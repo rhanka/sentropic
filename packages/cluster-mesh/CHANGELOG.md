@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.30.20
+
+- GL2 durable SQLite (`./storage/sqlite`, plan/09 rows 15–17: S1b, S2g, S3):
+  - S1b: Add durable SQLite journal lanes (`journal.ts`) and writer fences (`fences.ts`) with
+    restart-durable watermarks, contiguous replay, fenced checkpoints, poison/retry/resync,
+    post-lock-wait and commit-time fence verification, and durable profile advertisement.
+  - S2g: Add durable SQLite indexed generation backend (`generations.ts`, `001-generations.sql`),
+    leased pins v1/v2 with authenticated boundary reopening (`pins.ts`), and coordinated
+    single-writer aged/weighted hot-vs-historical scheduler (`scheduler.ts`).
+  - S3: Add durable SQLite visibility barriers and coverage hierarchy (`barriers.ts`), physical
+    disposal (`purge.ts`, `PRAGMA secure_delete = ON`, WAL truncate, `VACUUM`, temp-file
+    scrubbing), L6b m12 terminal progress compaction retaining idempotence receipts, and
+    manifest-driven SQLite schema migrations (`migrations.ts`, `002-lifecycle.sql`,
+    `manifest.json`) with bootstrap, upgrade, drift detection, and interrupted-migration
+    reconciliation.
+
 ## 0.30.19
 
 - K5b-1 & K5b-2 (`./storage`, rows 14b-1 and 14b-2, L3a v4.2 AMEND-L3A-1..5):

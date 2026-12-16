@@ -134,7 +134,7 @@ describe('S2g durable SQLite generations and leased pins', () => {
     const incarnation = 's2g-reopen-inc-1';
     const scope = { tenantId: 'tenant-reopen', workspaceId: 'ws-reopen' };
     const grant = liveGrant({ token: 'g-reopen', scope });
-    let nowMs = Date.parse('2026-12-16T02:00:00.000Z');
+    const nowMs = Date.parse('2026-12-16T02:00:00.000Z');
     const clock = () => new Date(nowMs).toISOString();
 
     let publishedId = '';
@@ -449,7 +449,7 @@ describe('S2g durable SQLite generations and leased pins', () => {
     const incarnation = 's2g-adv-inc-1';
     const scope = { tenantId: 't-adv', workspaceId: 'w-adv' };
     const grant = liveGrant({ token: 'g-adv', scope });
-    let nowMs = Date.parse('2026-12-16T04:00:00.000Z');
+    const nowMs = Date.parse('2026-12-16T04:00:00.000Z');
     const clock = () => new Date(nowMs).toISOString();
 
     let predHandle!: Awaited<ReturnType<ReturnType<ScopedRuntime['generationsExact']>['begin']>>;

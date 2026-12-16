@@ -40,7 +40,7 @@ describe('S3 SQLite crash-window hardening and in-transaction §4.3 ordering', (
     const incarnation = 's3-crash-inc-1';
     const scope = { tenantId: 't-crash', workspaceId: 'w-crash' };
     const grant = liveGrant({ token: 'g-crash-all', scope });
-    let nowMs = Date.parse('2026-12-16T07:00:00.000Z');
+    const nowMs = Date.parse('2026-12-16T07:00:00.000Z');
     const clock = () => new Date(nowMs).toISOString();
 
     const openKernel = () =>

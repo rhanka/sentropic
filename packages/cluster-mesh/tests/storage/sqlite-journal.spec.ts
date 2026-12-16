@@ -28,7 +28,7 @@ describe('S1b durable SQLite journal lanes', () => {
     const incarnation = 's1b-journal-inc-1';
     const scope = { tenantId: 'tenant-s1b', workspaceId: 'ws-s1b' };
     const grant = liveGrant({ token: 's1b-j-1', scope, principalId: 'writer-a' });
-    let now = Date.parse('2026-12-16T00:00:00.000Z');
+    const now = Date.parse('2026-12-16T00:00:00.000Z');
     const clock = () => new Date(now).toISOString();
 
     const k1 = createSqliteKernel({

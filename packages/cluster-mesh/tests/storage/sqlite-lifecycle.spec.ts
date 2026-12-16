@@ -71,7 +71,7 @@ describe('S3 durable SQLite barriers, disposal, compaction and migrations', () =
     const incarnation = 's3-disp-inc-1';
     const scope = { tenantId: 't-s3', workspaceId: 'w-s3' };
     const grant = liveGrant({ token: 'g-s3-disp', scope });
-    let nowMs = Date.parse('2026-12-16T05:00:00.000Z');
+    const nowMs = Date.parse('2026-12-16T05:00:00.000Z');
     const clock = () => new Date(nowMs).toISOString();
 
     const SECRET_PAYLOAD = 'TOP-SECRET-UNCOMMITTED-HUNK-SENTINEL-9876543210-XYZ';
