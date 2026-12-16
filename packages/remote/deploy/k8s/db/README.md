@@ -9,7 +9,7 @@ the deploy contract in [`../../README.md`](../../README.md).
 | --- | --- | --- |
 | StatefulSet | `remote-postgres` | 1 replica, `postgres:17-alpine` by digest, PVC `data-remote-postgres-0` 5Gi RWO on the default class |
 | Service | `remote-postgres` | ClusterIP, 5432, reachable in the namespace only |
-| CronJob | `remote-pgbackup` | daily 02:30 UTC; the `dump` initContainer runs `pg_dump -Fc` on `postgres:17-alpine`, the server's own major version; the `backup` container is the pinned toolbox, uploads to S3 and keeps 14 dumps |
+| CronJob | `remote-pgbackup` | daily 02:30 UTC; the `dump` initContainer runs `pg_dump -Fc` on `postgres:17-alpine`, the server's own major version, proves the archive reads back whole and records its size, its sha256 and the per-table row counts; the `backup` container is the pinned toolbox, uploads `remote-<UTC stamp>-<job pod>.dump` plus its `.manifest`, and keeps the 14 newest dumps |
 
 The pod carries `app.kubernetes.io/component: postgres`, which is what the
 platform `postgres-ingress` NetworkPolicy selects: TCP 5432 in from pods labelled
@@ -37,6 +37,35 @@ any manifest.
 
 Render check, from the repository root:
 `kubectl kustomize packages/remote/deploy/k8s/db/overlays/preprod` (and `prod`).
+
+## Quota fit
+
+The namespace ResourceQuota is `requests.cpu 500m`, `requests.memory 1Gi`,
+`limits.cpu 2`, `limits.memory 2Gi`, `count/pods 6`. The four workloads this tier
+runs are declared here, and the application pair is declared in
+[`../base/`](../base/):
+
+| Workload | Pods | requests CPU | requests memory | limits CPU | limits memory |
+| --- | --- | --- | --- | --- | --- |
+| `remote-postgres` StatefulSet | 1 | 50m | 192Mi | 500m | 512Mi |
+| `remote-pgbackup` Job pod (its two containers never run together, so the pod is the larger of them) | 1 | 50m | 128Mi | 500m | 512Mi |
+| `remote` Deployment (`Recreate`, so a rollout has no surge pod) | 1 | 100m | 128Mi | 500m | 256Mi |
+| `remote-migration` Job | 1 | 50m | 64Mi | 250m | 128Mi |
+| **peak, all four at once** | **4** | **250m** | **512Mi** | **1750m** | **1408Mi** |
+| ResourceQuota | 6 | 500m | 1Gi | 2 | 2Gi |
+| headroom | 2 | 250m | 512Mi | 250m | 640Mi |
+
+They fit with room to spare, so no value is lowered here. Two cases sit outside
+that row:
+
+- A second backup pod — the manual Job of step e running during the 02:30 UTC
+  window — adds 50m/128Mi of requests and 500m/512Mi of limits. Its requests
+  still fit (300m of 500m CPU, 640Mi of 1Gi memory) but the CPU limit quota does
+  not (2250m of 2), so that pod stays Pending until the scheduled Job finishes.
+  Run the manual proof outside the window; the retention logic of both runs is
+  safe when they do overlap.
+- A rolling restart of the application is a `Recreate`: one pod at a time, no
+  surge, and `count/pods` never above 5 with a backup in flight.
 
 ## Secrets
 
@@ -88,12 +117,20 @@ kubectl -n "$NS" create secret generic remote-postgres-auth \
 ```sh
 kubectl apply -k packages/remote/deploy/k8s/db/overlays/preprod
 kubectl -n "$NS" rollout status statefulset/remote-postgres --timeout=600s
+# Step c connects to the database `remote`, not to the server: wait for the
+# readiness that proves the database exists.
+kubectl -n "$NS" wait --for=condition=Ready pod/remote-postgres-0 --timeout=600s
 kubectl -n "$NS" get statefulset,pod,pvc,service,cronjob
 ```
 
-Readiness is `pg_isready` on the database `remote`, so a Ready pod also means the
-database exists. The first boot runs `initdb`; the startup probe keeps that long
-write out of the liveness path.
+Readiness and startup are both a TCP `pg_isready -h 127.0.0.1 -p 5432` and a
+query on `pg_database` that requires the database `remote` to be there, so a
+Ready pod means the tier's DSN can connect. The unix socket is deliberately not
+used: the official image's first boot runs a temporary server bound to the socket
+alone, so a socket ping answers while `initdb` is still writing. The startup
+probe keeps that long write out of the liveness path, and liveness is a plain TCP
+ping, so a database dropped by mistake does not restart the server under an
+operator.
 
 ## c. Bootstrap the roles
 
@@ -116,10 +153,18 @@ environment of every other process):
 What the file guarantees, in one transaction and proven before it commits: the
 `NOLOGIN` owners `remote_owner` and `audit_owner`; the `LOGIN` roles
 `remote_migration`, `remote_app` and `remote_audit_writer`; `remote_migration` as
-inheriting, non-admin member of both owner roles; `CREATE` on database `remote`
-for `remote_migration`. No superuser, no `CREATEROLE`, no other grant. An
-unset or short password stops the run before any role is touched, and a replay
-rotates the three passwords while leaving everything else unchanged.
+inheriting, non-admin member of both owner roles; on database `remote`, `CONNECT`
+for the three `LOGIN` roles and `CREATE` for `remote_migration`, after revoking
+the default `PUBLIC` grant that would otherwise hand every role `TEMP`. The
+verification then raises on any drift, in both directions: no `SUPERUSER`,
+`CREATEROLE`, `CREATEDB`, `REPLICATION` or `BYPASSRLS` on any of the five roles;
+the membership set exactly `remote_migration` in the two owner roles, no other
+member in either, and the other three members of nothing; the database
+privileges exactly `CONNECT` for the three and `CONNECT`+`CREATE` for the
+migration, `TEMP` for nobody, and no `PUBLIC` grant left. Object grants the
+migration makes later are not touched by it. An unset or short password stops
+the run before any role is touched, and a replay rotates the three passwords
+while leaving everything else unchanged.
 
 ## d. DSN Secrets
 
@@ -144,7 +189,7 @@ Ingress, LoadBalancer or NodePort fronts the Service. `remote-audit` is the
 INSERT-only writer's DSN — the application DSN is not a substitute, and
 `remote-db-migration` is projected by the migration Job only.
 
-## e. First backup, and proof of the object
+## e. First backup, and proof of the objects
 
 ```sh
 JOB="remote-pgbackup-manual-$(date -u +%Y%m%dT%H%M%SZ)"
@@ -154,19 +199,59 @@ kubectl -n "$NS" logs "job/$JOB" -c dump --tail=20
 kubectl -n "$NS" logs "job/$JOB" --tail=50
 ```
 
-The run fails closed: the `dump` container exits non-zero on an empty or
-unreadable archive, and the upload then never starts; a missing object after the
-upload, or a failed prune, fails the `backup` container. Verify the object with
-any S3 client, using the bindings of the `remote-pgbackup` Secret (names only,
-values never on a command line):
+Every run writes one `remote-<UTC YYYYMMDDTHHMMSSZ>-<job pod name>.dump` and its
+`<key>.manifest`. The stamp comes first and has a fixed width, so sorting the keys
+as strings sorts them in time; the pod name after it keeps two runs of the same
+second apart, which a second-resolution stamp alone does not —
+`concurrencyPolicy: Forbid` covers the scheduled runs only, never a Job created by
+hand.
+
+The run fails closed at each step:
+
+- the `dump` container exits non-zero on an empty archive, then reads the whole
+  archive back with `pg_restore -f /dev/null` — every data block, not just the
+  table of contents — before handing the file over;
+- it records the byte size, the sha256 and a manifest of the exact `count(*)` of
+  every table in schemas `remote` and `audit`; the uploader refuses a file whose
+  size or hash differs from the recorded ones;
+- the uploader lists the family once, fails on a listing error or an empty
+  listing, and requires the key it just uploaded — at the recorded size — to
+  appear in that parsed listing before it deletes anything;
+- it deletes only keys older than the 14 newest, then re-reads the family and
+  asserts that 14 or fewer dumps remain and that the new key is one of them.
+
+Two runs at once are safe without a lock: each one cuts its list from a single
+listing and deletes only keys strictly older than its own newest 14, so at least
+14 keys newer than anything it deletes survive, and no key younger than its
+cutoff is ever a candidate. One race is left and it is not a data risk: a run
+that listed before the other uploaded can see 15 keys in its final listing and
+fail that count assertion — nothing younger than its cutoff was deleted, and the
+next schedule trims the extra key. Keep the manual proof out of the 02:30 UTC
+window, for that reason and for the one given in [Quota fit](#quota-fit).
+
+Verify the objects with any S3 client. The Secret's key names map to what `s5cmd`
+reads exactly as the CronJob maps them, and no value ever reaches a command line.
+With the four bindings of the `remote-pgbackup` Secret loaded in the shell as
+`S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_REGION` and `S3_ENDPOINT`:
+
+| `remote-pgbackup` key | used as |
+| --- | --- |
+| `S3_ACCESS_KEY` | `AWS_ACCESS_KEY_ID` |
+| `S3_SECRET_KEY` | `AWS_SECRET_ACCESS_KEY` |
+| `S3_REGION` | `AWS_REGION` |
+| `S3_ENDPOINT` | `--endpoint-url` |
 
 ```sh
-s5cmd --endpoint-url "$S3_ENDPOINT" ls "s3://$S3_BUCKET/${S3_PREFIX}remote-*.dump"
+export AWS_ACCESS_KEY_ID="$S3_ACCESS_KEY"
+export AWS_SECRET_ACCESS_KEY="$S3_SECRET_KEY"
+export AWS_REGION="$S3_REGION"
+s5cmd --endpoint-url "$S3_ENDPOINT" ls "s3://$S3_BUCKET/${S3_PREFIX}remote-*"
 ```
 
-Each schedule keeps the 14 newest `remote-*.dump` objects under the prefix and
-deletes the older ones; nothing outside that family is ever considered. Delete
-the manual Job afterwards unless it should stay in the history.
+Every dump line has its `.manifest` line beside it, and the `backup` container's
+log names the size and the sha256 it verified before pruning anything. Nothing
+outside that family under the prefix is ever read, written or deleted. Delete the
+manual Job afterwards unless it should stay in the history.
 
 ## f. Restore test, per tier, before the platform receipt
 
@@ -175,60 +260,134 @@ own major version (17), so the restore proves what the platform rule asks — th
 this server reads the archive. Never restore with the toolbox client of another
 major: a newer `pg_restore` reading the dump says nothing about a v17 server.
 
-Fetch the newest dump into `$DIR/restore/` (outside the repository, mode 700)
-with the same S3 bindings:
+The receipt asks for two things, and they are proved differently:
+
+- **the rows**: the dump's own `<key>.manifest` holds the exact `count(*)` of
+  every table in schemas `remote` and `audit` at backup time. The restore
+  recomputes the same list and the two must be identical, so the reference is the
+  dump, never a live database moving under the test;
+- **owners and ACLs**: `pg_dump --schema-only` of the source and of the restored
+  database must match, and so must a `\dp`-style listing of schema and relation
+  owners and ACLs. A restore that silently lost ownership or grants fails here
+  instead of at the first query the application runs.
+
+Everything happens in a throwaway database `remote_restore_check`, and the shell
+drops it on exit whether the test passed, failed or stopped halfway. Run it right
+after step e, so the dump is the database you are serving.
 
 ```sh
+set -euo pipefail        # any failing step: the trap cleans up and the shell exits non-zero
 mkdir -p "$DIR/restore" && chmod 700 "$DIR/restore"
-# <latest> is the newest key listed by step e
-s5cmd --endpoint-url "$S3_ENDPOINT" cp \
-  "s3://$S3_BUCKET/${S3_PREFIX}<latest>.dump" "$DIR/restore/latest.dump"
+# `latest` is the newest dump key listed by step e, for example this one:
+latest=remote-20261216T023001Z-remote-pgbackup-29317565-h8x2v.dump
+scratch=remote_restore_check
+TOOLBOX=ghcr.io/rhanka/base/toolbox:1@sha256:513547c7ac89b681363da6859d6ea2eb04878dbe5e73ad19a28c5e8bee5e3a69
+
+cleanup() {
+  kubectl -n "$NS" exec remote-postgres-0 -- \
+      sh -ec 'dropdb -U "$POSTGRES_USER" --if-exists "$1"' _ "$scratch" \
+    || echo "restore test: could not drop $scratch, drop it by hand" >&2
+}
+trap cleanup EXIT
 ```
 
-Without a local `s5cmd`, stream the same object out of a one-shot toolbox pod of
-the pinned digest. Only stdout is the archive; the lifecycle messages go to
-stderr. The bindings come from the `remote-pgbackup` Secret, and the pod carries
-the `restricted` profile its namespace enforces:
+Fetch the dump and its manifest. Without a local `s5cmd`, stream each object out
+of a one-shot toolbox pod of the pinned digest: only stdout is the object, the
+lifecycle messages go to stderr, the bindings come from the `remote-pgbackup`
+Secret mapped to the AWS names `s5cmd` reads, and the pod carries the `restricted`
+profile its namespace enforces:
 
 ```sh
-kubectl -n "$NS" run pgbackup-s3pull --rm -i --restart=Never \
-  --image=ghcr.io/rhanka/base/toolbox:1@sha256:513547c7ac89b681363da6859d6ea2eb04878dbe5e73ad19a28c5e8bee5e3a69 \
-  --overrides='{"spec":{"containers":[{"name":"pgbackup-s3pull",
-    "image":"ghcr.io/rhanka/base/toolbox:1@sha256:513547c7ac89b681363da6859d6ea2eb04878dbe5e73ad19a28c5e8bee5e3a69",
-    "command":["sh","-c","s5cmd --endpoint-url \"$S3_ENDPOINT\" cat \"s3://$S3_BUCKET/${S3_PREFIX}<latest>.dump\""],
-    "envFrom":[{"secretRef":{"name":"remote-pgbackup"}}],
-    "securityContext":{"runAsNonRoot":true,"runAsUser":65534,"seccompProfile":{"type":"RuntimeDefault"},
-      "allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]}}}]}}' \
-  > "$DIR/restore/latest.dump"
+s3cat() {
+  kubectl -n "$NS" run pgbackup-s3pull --rm -i --restart=Never \
+    --image="$TOOLBOX" \
+    --overrides="$(cat <<JSON
+{"spec":{"containers":[{"name":"pgbackup-s3pull","image":"$TOOLBOX",
+  "command":["sh","-c","s5cmd --endpoint-url \"\$S3_ENDPOINT\" cat \"s3://\$S3_BUCKET/\${S3_PREFIX}$1\""],
+  "env":[{"name":"AWS_ACCESS_KEY_ID","valueFrom":{"secretKeyRef":{"name":"remote-pgbackup","key":"S3_ACCESS_KEY"}}},
+         {"name":"AWS_SECRET_ACCESS_KEY","valueFrom":{"secretKeyRef":{"name":"remote-pgbackup","key":"S3_SECRET_KEY"}}},
+         {"name":"AWS_REGION","valueFrom":{"secretKeyRef":{"name":"remote-pgbackup","key":"S3_REGION"}}},
+         {"name":"S3_ENDPOINT","valueFrom":{"secretKeyRef":{"name":"remote-pgbackup","key":"S3_ENDPOINT"}}}],
+  "securityContext":{"runAsNonRoot":true,"runAsUser":65534,"seccompProfile":{"type":"RuntimeDefault"},
+    "allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]}}}]}}
+JSON
+)"
+}
+s3cat "$latest.manifest" > "$DIR/restore/latest.manifest"
+s3cat "$latest" > "$DIR/restore/latest.dump"
 ```
 
-Then stream the file into the server pod on STDIN and restore it into a scratch
-database of the same instance:
+Restore that same dump into the scratch database of the same instance, in one
+transaction, then compare the per-table counts against the manifest. The query is
+the one the `dump` container ran, so the two lists are comparable line by line:
 
 ```sh
-kubectl -n "$NS" exec -i remote-postgres-0 -- sh -ec \
-  'createdb -U "$POSTGRES_USER" remote_restore_check \
-   && pg_restore -U "$POSTGRES_USER" -d remote_restore_check --exit-on-error' \
-  < "$DIR/restore/latest.dump"
-```
+kubectl -n "$NS" exec -i remote-postgres-0 -- sh -ec '
+  dropdb -U "$POSTGRES_USER" --if-exists "$1"
+  createdb -U "$POSTGRES_USER" --template=template0 "$1"
+  pg_restore -U "$POSTGRES_USER" -d "$1" --single-transaction --exit-on-error
+' _ "$scratch" < "$DIR/restore/latest.dump"
 
-Compare the object counts of the two databases, then drop the scratch one:
-
-```sh
-for db in remote remote_restore_check; do
-  printf '%s: ' "$db"
-  kubectl -n "$NS" exec -i remote-postgres-0 -- \
-    sh -ec 'psql -U "$POSTGRES_USER" -d "$1" -tA -f -' _ "$db" <<'SQL'
-select count(*) from pg_tables where schemaname in ('remote', 'audit');
+cat > "$DIR/restore/counts.sql" <<'SQL'
+select format('%I.%I|%s', n.nspname, c.relname,
+              ((xpath('/row/c/text()', query_to_xml(
+                  format('select count(*) as c from %I.%I', n.nspname, c.relname),
+                  false, false, '')))[1])::text)
+  from pg_class c
+  join pg_namespace n on n.oid = c.relnamespace
+ where c.relkind = 'r'
+   and n.nspname in ('remote', 'audit')
+ order by n.nspname, c.relname;
 SQL
+grep -v '^#' "$DIR/restore/latest.manifest" | sort > "$DIR/restore/expected.txt"
+kubectl -n "$NS" exec -i remote-postgres-0 -- \
+    sh -ec 'psql -U "$POSTGRES_USER" -d "$1" -tA -f -' _ "$scratch" \
+  < "$DIR/restore/counts.sql" | sort > "$DIR/restore/restored.txt"
+diff -u "$DIR/restore/expected.txt" "$DIR/restore/restored.txt"
+# The audit trail is the point of the tier: an empty one is not a restore.
+kubectl -n "$NS" exec remote-postgres-0 -- \
+  sh -ec 'test "$(psql -U "$POSTGRES_USER" -d "$1" -tAc "select count(*) from audit.events")" -gt 0' \
+  _ "$scratch"
+```
+
+Then the owners and the ACLs: the plain dumps must be identical, and so must the
+`\dp`-style listing. PostgreSQL 17.6 and later wrap a plain dump in
+`\restrict`/`\unrestrict` with a per-run token, so those two lines are dropped
+before the comparison — they are noise, not an ownership difference:
+
+```sh
+cat > "$DIR/restore/acl.sql" <<'SQL'
+select format('schema|%s|%s|%s', n.nspname, pg_get_userbyid(n.nspowner), coalesce(n.nspacl::text, '-'))
+  from pg_namespace n
+ where n.nspname in ('remote', 'audit')
+union all
+select format('relation|%s.%s|%s|%s', n.nspname, c.relname, pg_get_userbyid(c.relowner), coalesce(c.relacl::text, '-'))
+  from pg_class c
+  join pg_namespace n on n.oid = c.relnamespace
+ where c.relkind in ('r', 'p', 'S', 'v', 'm')
+   and n.nspname in ('remote', 'audit')
+ order by 1;
+SQL
+for db in remote "$scratch"; do
+  kubectl -n "$NS" exec remote-postgres-0 -- \
+    sh -ec 'pg_dump -U "$POSTGRES_USER" --schema-only -d "$1"' _ "$db" \
+    > "$DIR/restore/$db.schema.sql"
+  sed -e '/^\\restrict /d' -e '/^\\unrestrict /d' \
+    "$DIR/restore/$db.schema.sql" > "$DIR/restore/$db.schema.norm.sql"
+  kubectl -n "$NS" exec -i remote-postgres-0 -- \
+    sh -ec 'psql -U "$POSTGRES_USER" -d "$1" -tA -f -' _ "$db" \
+    < "$DIR/restore/acl.sql" > "$DIR/restore/$db.acl.txt"
 done
-kubectl -n "$NS" exec remote-postgres-0 -- sh -ec 'dropdb -U "$POSTGRES_USER" remote_restore_check'
+diff -u "$DIR/restore/remote.schema.norm.sql" "$DIR/restore/$scratch.schema.norm.sql"
+diff -u "$DIR/restore/remote.acl.txt" "$DIR/restore/$scratch.acl.txt"
+echo "restore test: rows, owners and ACLs of $scratch match $latest"
 rm -f "$DIR/restore/latest.dump"
 ```
 
-Equal counts on both lines, with `audit.events` non-empty, are the restore
-evidence the receipt asks for. The dump carries ownership and ACLs: restoring it
-into a fresh cluster needs step c first (the roles), then `pg_restore`.
+Both `diff`s empty, the counts identical table by table, and `audit.events`
+non-empty are the restore evidence the receipt asks for. The dump carries
+ownership and ACLs: restoring it into a fresh cluster needs step c first (the
+roles), then `pg_restore`.
 
 ## g. Rotation cycle
 
@@ -271,4 +430,5 @@ and the cycle must complete before 2027-03-16.
 - Replace `postgres:17-alpine` with the hardened server image once it exists
   (owner decision of 16/12: the pinned official image now). The digest bump is a
   reviewed change with a proved restore, and it must keep the UID/GID 70 layout,
-  the `PGDATA` subdirectory and the `pg_isready` probes intact.
+  the `PGDATA` subdirectory, `pg_isready` and `psql` — startup and readiness run
+  both, the second one to assert that database `remote` exists.

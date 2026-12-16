@@ -36,8 +36,9 @@ spec:
         app.kubernetes.io/component: postgres
         app.kubernetes.io/part-of: remote
     spec:
-      # No pod calls the Kubernetes API; the Pod Security Admission
-      # `restricted` profile requires the token to stay unmounted.
+      # No pod of this tier calls the Kubernetes API. Unmounting the token is
+      # this manifest's own choice, not a requirement of the Pod Security
+      # Admission `restricted` profile: PSA does not look at the token mount.
       automountServiceAccountToken: false
       # UID/GID 70 is the `postgres` user of the official alpine image, so
       # nothing is created as root, and `fsGroup` 70 makes the volume writable
@@ -81,8 +82,11 @@ spec:
             - name: data
               mountPath: /var/lib/postgresql/data
             # The socket directory and the scratch space stay off the data
-            # volume, so a snapshot of `data` is a consistent cluster and the
-            # two paths survive a read-only image layer.
+            # volume: `/var/run/postgresql` must be writable by uid 70 whatever
+            # the read-only image layer says, and `/tmp` absorbs the temporary
+            # files `psql` and `pg_dump` write. Neither path affects the
+            # consistency of `data` — a backup is consistent because `pg_dump`
+            # takes its own snapshot, not because of how volumes are split.
             - name: run
               mountPath: /var/run/postgresql
             - name: tmp
@@ -97,26 +101,40 @@ spec:
             limits:
               cpu: 500m
               memory: 512Mi
-          # `pg_isready` answers 0 only once the server accepts connections for
-          # the named database, so readiness also covers a first boot whose
-          # `initdb` has not finished. The startup probe keeps a long `initdb`
-          # out of the liveness path: no restart while the cluster is being
-          # created.
+          # TCP only, never the unix socket: the official image's first boot
+          # runs a temporary server bound to the socket alone (its
+          # `listen_addresses` is empty), so a socket `pg_isready` answers 0
+          # while `initdb` and the database creation are still running. TCP is
+          # opened by the real server only. Startup and readiness also require
+          # the database `remote` to exist, so a Ready pod means the database the
+          # tier's DSNs name is there; liveness stays a plain TCP ping, so a
+          # database dropped by mistake does not restart the server under an
+          # operator.
           startupProbe:
             exec:
-              command: [sh, -c, 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"']
+              command:
+                - sh
+                - -ec
+                - |
+                  pg_isready -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB" > /dev/null
+                  [ "$(PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d postgres -tAc "select 1 from pg_database where datname = 'remote'")" = "1" ]
             periodSeconds: 5
             timeoutSeconds: 5
             failureThreshold: 60
           readinessProbe:
             exec:
-              command: [sh, -c, 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"']
+              command:
+                - sh
+                - -ec
+                - |
+                  pg_isready -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB" > /dev/null
+                  [ "$(PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d postgres -tAc "select 1 from pg_database where datname = 'remote'")" = "1" ]
             periodSeconds: 10
             timeoutSeconds: 5
             failureThreshold: 3
           livenessProbe:
             exec:
-              command: [sh, -c, 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"']
+              command: [sh, -c, 'pg_isready -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB"']
             periodSeconds: 20
             timeoutSeconds: 5
             failureThreshold: 3

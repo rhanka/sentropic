@@ -92,6 +92,7 @@ spec:
                   # or none.
                   set -eu
                   : "${PGDATABASE:?PGDATABASE is required}"
+                  : "${WORK:?WORK is required}"
 
                   echo "dumping ${PGDATABASE} from ${PGHOST}:${PGPORT}"
                   # Custom format: one self-describing archive that pg_restore
@@ -100,15 +101,52 @@ spec:
                   # come from bootstrap-roles.sql on a fresh cluster.
                   pg_dump --format=custom --dbname="${PGDATABASE}" --file="${DUMP_FILE}"
 
-                  # An empty or truncated archive must never reach the bucket:
-                  # prove it has bytes AND a readable custom-format header.
-                  # pg_restore is the same major version here, so the header
-                  # check is the restore path's own check.
+                  # An empty archive must never reach the bucket.
                   test -s "${DUMP_FILE}" \
                     || { echo "pg_dump produced an empty archive" >&2; exit 1; }
-                  pg_restore --list "${DUMP_FILE}" > /dev/null \
-                    || { echo "the dump is not a readable custom-format archive" >&2; exit 1; }
-                  echo "dump ${DUMP_FILE} complete: $(wc -c < "${DUMP_FILE}") bytes"
+
+                  # Read the WHOLE archive, not its catalogue: `pg_restore --list`
+                  # proves the table of contents alone, while writing the archive
+                  # out to /dev/null decompresses every data block and fails on a
+                  # truncated or corrupt payload. This pg_restore is the server's
+                  # own major version, so it is the restore path's own check.
+                  pg_restore --file=/dev/null "${DUMP_FILE}" \
+                    || { echo "the archive does not read back end to end" >&2; exit 1; }
+
+                  # The identity of the archive, in the shared volume: the
+                  # uploader refuses a file whose size or hash differs from these,
+                  # and it prunes nothing before the bucket reports that same
+                  # size.
+                  wc -c < "${DUMP_FILE}" > "${WORK}/remote.dump.size"
+                  sha256sum "${DUMP_FILE}" > "${WORK}/remote.dump.sha256.sum"
+                  awk '{ print $1 }' "${WORK}/remote.dump.sha256.sum" > "${WORK}/remote.dump.sha256"
+
+                  # Per-table exact counts at backup time, uploaded next to the
+                  # dump as <key>.manifest and compared by the restore test
+                  # (README.md, step f) against the restored scratch database.
+                  # Equal counts are proved against what the dump held, never
+                  # against a live database that moves under the test.
+                  psql -X -q -t -A -v ON_ERROR_STOP=1 -d "${PGDATABASE}" > "${WORK}/remote.manifest.body" <<'SQL'
+                  select format('%I.%I|%s', n.nspname, c.relname,
+                                ((xpath('/row/c/text()', query_to_xml(
+                                    format('select count(*) as c from %I.%I', n.nspname, c.relname),
+                                    false, false, '')))[1])::text)
+                    from pg_class c
+                    join pg_namespace n on n.oid = c.relnamespace
+                   where c.relkind = 'r'
+                     and n.nspname in ('remote', 'audit')
+                   order by n.nspname, c.relname;
+                  SQL
+                  test -s "${WORK}/remote.manifest.body" \
+                    || { echo "the manifest lists no table in schemas remote and audit" >&2; exit 1; }
+
+                  {
+                    printf '# bytes=%s\n' "$(cat "${WORK}/remote.dump.size")"
+                    printf '# sha256=%s\n' "$(cat "${WORK}/remote.dump.sha256")"
+                    cat "${WORK}/remote.manifest.body"
+                  } > "${WORK}/remote.manifest"
+
+                  echo "dump ${DUMP_FILE} complete: $(cat "${WORK}/remote.dump.size") bytes, sha256 $(cat "${WORK}/remote.dump.sha256"), $(wc -l < "${WORK}/remote.manifest.body") table(s) in the manifest"
               env:
                 # Dump as the superuser the server itself was created with: the
                 # same Secret the postgres container projects, so a credential
@@ -133,10 +171,14 @@ spec:
                 - name: PGPORT
                   value: "5432"
                 # The file handed over to the upload container, in the shared
-                # volume. The uploader decides the object name, so the stamp is
-                # the upload time and the retention sort stays chronological.
+                # volume, and the directory holding the sidecars of the hand-over
+                # (size, sha256, manifest). The uploader names the object from the
+                # UTC upload time plus the Job pod name, so the retention sort
+                # stays chronological.
                 - name: DUMP_FILE
                   value: /work/remote.dump
+                - name: WORK
+                  value: /work
                 # Every write of this container lands in /work: the root
                 # filesystem is read-only.
                 - name: HOME
@@ -175,52 +217,175 @@ spec:
                   set -eu
                   : "${S3_BUCKET:?S3_BUCKET is required}"
                   : "${S3_ENDPOINT:?S3_ENDPOINT is required}"
+                  # BusyBox ash has pipefail; enable it where the shell provides
+                  # it, so no intermediate stage of a pipeline can fail silently.
+                  # Nothing below depends on it — every stage writes a file and
+                  # its exit status is checked — but a later edit that adds a pipe
+                  # stays fail-closed.
+                  if ( set -o pipefail ) 2>/dev/null; then
+                    set -o pipefail
+                  fi
+
+                  work=/work
                   # How many dumps stay under the prefix after this run.
                   keep=14
-
+                  dump="${work}/remote.dump"
+                  die() {
+                    echo "backup: $*" >&2
+                    exit 1
+                  }
                   s3() { s5cmd --endpoint-url "${S3_ENDPOINT}" "$@"; }
 
-                  # The initContainer proved the dump; a missing file here means
-                  # the hand-over is broken, not the upload.
-                  test -s "${DUMP_FILE}" \
-                    || { echo "no dump to upload at ${DUMP_FILE}" >&2; exit 1; }
+                  # The one family this Job owns, uploads and prunes: nothing else
+                  # under the prefix is ever read, written or deleted. A
+                  # fixed-width UTC stamp comes first, so a lexicographic sort is
+                  # chronological; the suffix after it keeps two runs of the same
+                  # second apart.
+                  key_re='^remote-[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9._-]+\.dump$'
 
-                  ts="$(date -u +%Y%m%dT%H%M%SZ)"
-                  name="remote-${ts}.dump"
-                  object="s3://${S3_BUCKET}/${S3_PREFIX}${name}"
+                  # The archive the dump initContainer proved, with the size and
+                  # the hash it recorded: a file that changed in the volume between
+                  # the two containers is not uploaded.
+                  test -s "${dump}" || die "no dump to upload at ${dump}"
+                  tr -d ' \n' < "${work}/remote.dump.size" > "${work}/size.recorded" \
+                    || die "cannot read ${work}/remote.dump.size"
+                  size_recorded="$(cat "${work}/size.recorded")"
+                  [ -n "${size_recorded}" ] || die "the dump container recorded no size"
+                  tr -d ' \n' < "${work}/remote.dump.sha256" > "${work}/sha.recorded" \
+                    || die "cannot read ${work}/remote.dump.sha256"
+                  sha_recorded="$(cat "${work}/sha.recorded")"
+                  [ -n "${sha_recorded}" ] || die "the dump container recorded no sha256"
 
-                  s3 cp "${DUMP_FILE}" "${object}"
-                  rm -f "${DUMP_FILE}"
+                  wc -c < "${dump}" > "${work}/size.local.raw" || die "cannot size ${dump}"
+                  tr -d ' \n' < "${work}/size.local.raw" > "${work}/size.local"
+                  size_local="$(cat "${work}/size.local")"
+                  [ "${size_local}" = "${size_recorded}" ] \
+                    || die "the volume holds ${size_local} bytes, the dump container recorded ${size_recorded}"
 
-                  # The object proves the upload, never s5cmd's exit status
-                  # alone.
-                  s3 ls "${object}" > /dev/null \
-                    || { echo "the uploaded object ${object} is missing" >&2; exit 1; }
+                  sha256sum "${dump}" > "${work}/sha.local.raw" || die "cannot hash ${dump}"
+                  awk '{ print $1 }' "${work}/sha.local.raw" > "${work}/sha.local"
+                  sha_local="$(cat "${work}/sha.local")"
+                  [ "${sha_local}" = "${sha_recorded}" ] \
+                    || die "the volume hashes to ${sha_local}, the dump container recorded ${sha_recorded}"
 
-                  # Retention: keep the newest `keep` dumps of this product and
-                  # delete the older ones under the prefix. Object names carry
-                  # an ISO-8601 UTC stamp, so a lexicographic sort is
-                  # chronological, and the glob stays inside the
-                  # `remote-` family under the prefix, so no other product's
-                  # object is ever considered.
-                  s3 ls "s3://${S3_BUCKET}/${S3_PREFIX}remote-*.dump" > /work/listing.txt
-                  # Both `s5cmd ls` shapes are read: one S3 URL per line for a
-                  # wildcard, and `date time size name` for a single object.
-                  sed 's#.*/##' /work/listing.txt \
-                    | awk '{ print $NF }' \
-                    | grep -E '^remote-[0-9]{8}T[0-9]{6}Z\.dump$' \
-                    | sort > /work/dumps.txt
-                  total="$(wc -l < /work/dumps.txt)"
-                  prune=$((total - keep))
+                  # Object name: remote-<UTC stamp>-<suffix>.dump. The suffix is
+                  # the Job pod name, which Kubernetes makes unique per Job, so a
+                  # manual Job and the scheduled one cannot collide inside the same
+                  # second; 8 random hex bytes cover a shell that exports no
+                  # HOSTNAME. `concurrencyPolicy: Forbid` covers the scheduled runs
+                  # only, never a Job created by hand.
+                  ts="$(date -u +%Y%m%dT%H%M%SZ)" || die "cannot read the clock"
+                  suffix="${HOSTNAME:-}"
+                  if [ -z "${suffix}" ]; then
+                    suffix="$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+                  fi
+                  [ -n "${suffix}" ] || die "no suffix for the object name"
+                  key="remote-${ts}-${suffix}.dump"
+                  object="s3://${S3_BUCKET}/${S3_PREFIX}${key}"
+                  manifest_object="${object}.manifest"
+
+                  # --- upload, then exactly one listing of the family ---------
+                  s3 cp "${dump}" "${object}" || die "upload of ${object} failed"
+                  s3 cp "${work}/remote.manifest" "${manifest_object}" \
+                    || die "upload of ${manifest_object} failed"
+
+                  listing="${work}/listing.txt"
+                  s3 ls "s3://${S3_BUCKET}/${S3_PREFIX}remote-*" > "${listing}" \
+                    || die "listing s3://${S3_BUCKET}/${S3_PREFIX}remote-* failed"
+                  test -s "${listing}" \
+                    || die "the listing of ${S3_PREFIX}remote-* is empty right after the upload"
+
+                  # Parse that one listing in checked stages: a masked stage would
+                  # turn a broken listing into an empty key set, and an empty key
+                  # set would skip retention without a word. Both documented
+                  # `s5cmd ls` shapes are read — one S3 URL per line for a
+                  # wildcard, `date time size name` for a single object — because
+                  # the key is the last field in either.
+                  sed 's#.*/##' "${listing}" > "${work}/names.txt" \
+                    || die "cannot strip paths from the listing"
+                  awk '{ print $NF }' "${work}/names.txt" > "${work}/names.txt.last" \
+                    || die "cannot read the key field of the listing"
+                  grep -E "${key_re}" "${work}/names.txt.last" > "${work}/keys.txt" \
+                    || die "the listing holds no key of the dump family, although ${key} was just uploaded"
+                  sort "${work}/keys.txt" > "${work}/dumps.txt" || die "cannot sort the key list"
+                  total="$(wc -l < "${work}/dumps.txt")"
+                  grep -Fx -- "${key}" "${work}/dumps.txt" > /dev/null \
+                    || die "${key} is in the bucket but not in the listing this run parsed"
+
+                  # The bucket must report the size of the archive this pod holds,
+                  # before anything is pruned. A wildcard listing carries the size
+                  # column; when a listing shape carries none, one targeted query
+                  # on the single object supplies it. The retention enumeration
+                  # itself is never repeated.
+                  size_in() {
+                    awk -v k="${key}" '
+                      { n = $NF; sub(/^.*\//, "", n)
+                        if (n != k) next
+                        for (i = 1; i < NF; i++) if ($i ~ /^[0-9]+$/) s = $i
+                        if (s != "") { print s; exit } }' "$1"
+                  }
+                  listed_size="$(size_in "${listing}")"
+                  if [ -z "${listed_size}" ]; then
+                    s3 ls "${object}" > "${work}/object.txt" || die "listing ${object} failed"
+                    listed_size="$(size_in "${work}/object.txt")"
+                  fi
+                  [ -n "${listed_size}" ] || die "no listing reports a size for ${key}"
+                  [ "${listed_size}" = "${size_local}" ] \
+                    || die "${key} is ${listed_size} bytes in the bucket and ${size_local} locally"
+
+                  # --- retention ----------------------------------------------
+                  prune=$(( total - keep ))
                   if [ "${prune}" -gt 0 ]; then
-                    head -n "${prune}" /work/dumps.txt > /work/prune.txt
+                    # Delete the head of ONE sorted listing, and only keys
+                    # strictly older than the `keep` newest keys of that same
+                    # listing. A manual Job and the scheduled one may run
+                    # together: each prunes from its own listing and keeps its own
+                    # newest `keep`, so `keep` keys newer than anything it deletes
+                    # always survive and a key younger than the cutoff is never a
+                    # candidate. No lock is needed for that to hold.
+                    #
+                    # One race is left and it is not a data risk: a run that
+                    # listed before the other uploaded can see `keep`+1 keys in its
+                    # final listing and fail the count assertion below. Nothing
+                    # younger than the cutoff was deleted, and the next schedule
+                    # trims the extra key, so a manual run outside the 02:30 UTC
+                    # window stays quiet.
+                    head -n "${prune}" "${work}/dumps.txt" > "${work}/prune.txt" \
+                      || die "cannot compute the prune set"
                     while IFS= read -r victim; do
                       [ -n "${victim}" ] || continue
-                      echo "pruning s3://${S3_BUCKET}/${S3_PREFIX}${victim}"
-                      s3 rm "s3://${S3_BUCKET}/${S3_PREFIX}${victim}"
-                    done < /work/prune.txt
+                      [ "${victim}" != "${key}" ] || die "refusing to prune the object this run uploaded"
+                      echo "pruning s3://${S3_BUCKET}/${S3_PREFIX}${victim} (and its .manifest)"
+                      s3 rm "s3://${S3_BUCKET}/${S3_PREFIX}${victim}" \
+                        || die "pruning ${victim} failed"
+                      s3 rm "s3://${S3_BUCKET}/${S3_PREFIX}${victim}.manifest" \
+                        || die "pruning ${victim}.manifest failed"
+                    done < "${work}/prune.txt"
                   fi
-                  echo "backup ${object} complete; ${total} dump(s) under the prefix"
+
+                  # --- the state this Job claims -------------------------------
+                  # Re-read the family: the retained count and the presence of the
+                  # new key are what this Job asserts, not the deletions it meant
+                  # to make.
+                  s3 ls "s3://${S3_BUCKET}/${S3_PREFIX}remote-*" > "${work}/listing.after.txt" \
+                    || die "the listing after the prune failed"
+                  test -s "${work}/listing.after.txt" || die "the listing after the prune is empty"
+                  sed 's#.*/##' "${work}/listing.after.txt" > "${work}/names.after.txt" \
+                    || die "cannot strip paths from the final listing"
+                  awk '{ print $NF }' "${work}/names.after.txt" > "${work}/names.after.last" \
+                    || die "cannot read the key field of the final listing"
+                  grep -E "${key_re}" "${work}/names.after.last" > "${work}/keys.after.txt" \
+                    || die "the final listing holds no key of the dump family"
+                  sort "${work}/keys.after.txt" > "${work}/dumps.after.txt" \
+                    || die "cannot sort the final key list"
+                  final="$(wc -l < "${work}/dumps.after.txt")"
+                  [ "${final}" -le "${keep}" ] \
+                    || die "${final} dumps remain under the prefix, more than the ${keep} this Job keeps"
+                  grep -Fx -- "${key}" "${work}/dumps.after.txt" > /dev/null \
+                    || die "${key} is not in the final listing"
+
+                  echo "backup ${object} complete: ${size_local} bytes, sha256 ${sha_local}; ${final} dump(s) under the prefix (keep ${keep})"
+
               env:
                 # S3 bindings, from the platform Secret `remote-pgbackup`. No
                 # database credential: this container uploads a file.
