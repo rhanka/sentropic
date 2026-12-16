@@ -1,0 +1,282 @@
+// Row 17 (S3) — Crash-window hardening across staging, sealing, publication and
+// disposal + in-transaction §4.3 revocation/barrier/fence race proofs on real SQLite.
+// Plan/09 L3b-S named RED:
+//   "every staging sealing publication and disposal crash window recovers to the previous complete generation with pending work rescheduled"
+
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, it } from 'vitest';
+import { GENERATION_FAMILY_CATALOGUE, type GenerationFamilyClaim } from '../../src/storage/profiles.js';
+import type { ScopedRuntime } from '../../src/storage/scope-runtime.js';
+import { createSqliteKernel } from '../../src/storage/sqlite/index.js';
+import { StorageDeniedError } from '../../src/storage/errors.js';
+import { grantFor } from './authority-corpus.js';
+
+const GEN_V1_CLAIM = GENERATION_FAMILY_CATALOGUE.find((c) => c.profile === 'generations-v1')! as GenerationFamilyClaim;
+const LEASE_V2_CLAIM = GENERATION_FAMILY_CATALOGUE.find((c) => c.profile === 'leased-snapshots-v2')! as GenerationFamilyClaim;
+
+const liveGrant = (overrides: Partial<Parameters<typeof grantFor>[0]> = {}) =>
+  grantFor({
+    moduleId: 'engram-live',
+    operations: ['read', 'write', 'publish', 'maintain'],
+    ...overrides,
+  });
+
+const killOwnerAndClose = (kernel: ReturnType<typeof createSqliteKernel>): void => {
+  process.kill(kernel.engine.receipt.ownerPid, 'SIGKILL');
+  try {
+    kernel.close();
+  } catch {
+    /* terminal-loss after SIGKILL */
+  }
+};
+
+describe('S3 SQLite crash-window hardening and in-transaction §4.3 ordering', () => {
+  it('every staging sealing publication and disposal crash window recovers to the previous complete generation with pending work rescheduled', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-crashes-'));
+    const path = join(dir, 'crash-windows.db');
+    const incarnation = 's3-crash-inc-1';
+    const scope = { tenantId: 't-crash', workspaceId: 'w-crash' };
+    const grant = liveGrant({ token: 'g-crash-all', scope });
+    let nowMs = Date.parse('2026-12-16T07:00:00.000Z');
+    const clock = () => new Date(nowMs).toISOString();
+
+    const openKernel = () =>
+      createSqliteKernel({
+        path,
+        moduleId: 'engram-live',
+        incarnation,
+        cursorSecret: 's3-crash-secret',
+        now: clock,
+        durable: { journal: true, fences: true, generations: true, lifecycle: true },
+      });
+
+    // Seed complete G1
+    let g1Id = '';
+    const k0 = openKernel();
+    try {
+      const g = (k0.bindNew(grant) as unknown as ScopedRuntime).generationsExact(GEN_V1_CLAIM);
+      const h1 = await g.begin('repo:w');
+      await g.stage(h1, { records: { 'ref:main': 'c1', 'commit:c1': 'v1' } });
+      await g.sealStep(h1, 10);
+      await g.publish(h1, { metadata: 'G1-complete' });
+      g1Id = h1.generation;
+    } finally {
+      k0.close();
+    }
+
+    // ---- Window 1: Crash during STAGING ----
+    let stagingHandle!: Awaited<ReturnType<ReturnType<ScopedRuntime['generationsExact']>['begin']>>;
+    const kStage = openKernel();
+    try {
+      const g = (kStage.bindNew(grant) as unknown as ScopedRuntime).generationsExact(GEN_V1_CLAIM);
+      stagingHandle = await g.begin('repo:w');
+      await g.stage(stagingHandle, { records: { 'ref:main': 'c2', 'commit:c2': 'v2' } });
+      kStage.purge!.recordProgress(scope, { operationKey: 'win-staging', status: 'pending', cursor: stagingHandle.generation });
+      killOwnerAndClose(kStage);
+    } catch {
+      killOwnerAndClose(kStage);
+    }
+
+    const kStageRec = openKernel();
+    try {
+      const g = (kStageRec.bindNew(grant) as unknown as ScopedRuntime).generationsExact(GEN_V1_CLAIM);
+      assert.deepEqual(await g.pointer('repo:w'), { generation: g1Id, version: 1, metadata: 'G1-complete' });
+      assert.equal(await g.readRecord('repo:w', 'ref:main'), 'c1', 'staging crash keeps G1 active');
+      assert.equal(await g.readRecord('repo:w', 'commit:c2'), null, 'staging generation stays invisible');
+      assert.equal(await g.state('repo:w', stagingHandle.generation), 'staging');
+      const pending = kStageRec.purge!.listPendingProgress(scope);
+      assert.ok(pending.some((p) => p.operationKey === 'win-staging'), 'pending staging work is rescheduled on restart');
+
+      // ---- Window 2: Crash mid-SEALING (1 of 2 entries sealed) ----
+      const partialSeal = await g.sealStep(stagingHandle, 1);
+      assert.equal(partialSeal.state, 'sealing');
+      assert.equal(partialSeal.remaining, 1);
+      kStageRec.purge!.recordProgress(scope, { operationKey: 'win-sealing', status: 'pending', cursor: stagingHandle.generation });
+      killOwnerAndClose(kStageRec);
+    } catch (error) {
+      killOwnerAndClose(kStageRec);
+      throw error;
+    }
+
+    const kSealRec = openKernel();
+    try {
+      const g = (kSealRec.bindNew(grant) as unknown as ScopedRuntime).generationsExact(GEN_V1_CLAIM);
+      assert.deepEqual(await g.pointer('repo:w'), { generation: g1Id, version: 1, metadata: 'G1-complete' });
+      assert.equal(await g.readRecord('repo:w', 'ref:main'), 'c1', 'sealing crash keeps G1 active');
+      assert.equal(await g.state('repo:w', stagingHandle.generation), 'sealing');
+      assert.ok(kSealRec.purge!.listPendingProgress(scope).some((p) => p.operationKey === 'win-sealing'));
+
+      // Complete sealing -> ---- Window 3: Crash during PUBLICATION ----
+      const finishedSeal = await g.sealStep(stagingHandle, 10);
+      assert.equal(finishedSeal.state, 'sealed');
+      kSealRec.purge!.recordProgress(scope, { operationKey: 'win-publish', status: 'pending', cursor: stagingHandle.generation });
+      kSealRec.generations!.failNextCommit();
+      await assert.rejects(() => g.publish(stagingHandle, { metadata: 'G2-interrupted' }));
+      killOwnerAndClose(kSealRec);
+    } catch (error) {
+      killOwnerAndClose(kSealRec);
+      throw error;
+    }
+
+    const kPubRec = openKernel();
+    let g2Id = '';
+    try {
+      const g = (kPubRec.bindNew(grant) as unknown as ScopedRuntime).generationsExact(GEN_V1_CLAIM);
+      assert.deepEqual(await g.pointer('repo:w'), { generation: g1Id, version: 1, metadata: 'G1-complete' });
+      assert.equal(await g.readRecord('repo:w', 'ref:main'), 'c1', 'publication crash keeps G1 active');
+      assert.equal(await g.state('repo:w', stagingHandle.generation), 'sealed');
+      assert.ok(kPubRec.purge!.listPendingProgress(scope).some((p) => p.operationKey === 'win-publish'));
+
+      // Rescheduled publication now succeeds -> G2 becomes active, G1 superseded
+      const receipt = await g.publish(stagingHandle, { metadata: 'G2-complete' });
+      assert.equal(receipt.pointerVersion, 2);
+      g2Id = stagingHandle.generation;
+
+      // ---- Window 4: Crash during DISPOSAL ----
+      kPubRec.purge!.createPurgeJob(scope, 'win-disposal-g1', 'repo:w', 'committed');
+      kPubRec.purge!.recordProgress(scope, { operationKey: 'win-disposal', status: 'pending', cursor: g1Id });
+      killOwnerAndClose(kPubRec);
+    } catch (error) {
+      killOwnerAndClose(kPubRec);
+      throw error;
+    }
+
+    const kDispRec = openKernel();
+    try {
+      const g = (kDispRec.bindNew(grant) as unknown as ScopedRuntime).generationsExact(GEN_V1_CLAIM);
+      assert.deepEqual(await g.pointer('repo:w'), { generation: g2Id, version: 2, metadata: 'G2-complete' });
+      assert.equal(await g.readRecord('repo:w', 'ref:main'), 'c2', 'disposal crash keeps G2 active and intact');
+      assert.ok(kDispRec.purge!.listPendingProgress(scope).some((p) => p.operationKey === 'win-disposal'));
+
+      const pendingJob = kDispRec.purge!.inspectPurgeJob(scope, 'win-disposal-g1');
+      assert.ok(pendingJob && pendingJob.state === 'pending', 'pending disposal job survives crash');
+
+      const completed = await kDispRec.purge!.executePhysicalDisposal({
+        scope,
+        intentId: 'win-disposal-g1',
+        moduleId: 'engram-live',
+        storeIncarnation: incarnation,
+        targetViews: ['repo:w'],
+        targetChains: [],
+        privacy: 'committed',
+        mandatoryOnly: true,
+        generations: kDispRec.generations!,
+        backend: kDispRec.backend,
+        ctx: {
+          moduleId: 'engram-live',
+          scope,
+          storeIncarnation: incarnation,
+          requiredOperation: 'maintain',
+          fence: null,
+          descriptorDigest: null,
+          kernelClock: clock,
+          assertCommitAuthority: async () => undefined,
+        },
+      });
+      assert.equal(completed.state, 'complete');
+      assert.equal(await g.state('repo:w', g1Id), null, 'superseded G1 physically disposed after recovery');
+      assert.equal(await g.readRecord('repo:w', 'ref:main'), 'c2', 'active G2 stays completely readable');
+    } finally {
+      kDispRec.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('enforces in-transaction §4.3 revocation, barrier activation, and maintenance-fence changes under concurrency', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-races-'));
+    const path = join(dir, 'races.db');
+    const incarnation = 's3-race-inc-1';
+    const scope = { tenantId: 't-race', workspaceId: 'w-race' };
+    const grant = liveGrant({ token: 'g-race-1', scope });
+    let nowMs = Date.parse('2026-12-16T08:00:00.000Z');
+    const clock = () => new Date(nowMs).toISOString();
+    let currentMaintFence: { fenceId: string; epoch: string } | null = { fenceId: 'maint-race', epoch: '1' };
+
+    const kernel = createSqliteKernel({
+      path,
+      moduleId: 'engram-live',
+      incarnation,
+      cursorSecret: 's3-race-secret',
+      now: clock,
+      durable: { journal: true, fences: true, generations: true, lifecycle: true },
+      generation: {
+        fencing: 'required',
+        maintenance: {
+          maintenanceFence: () => currentMaintFence,
+        },
+      },
+    });
+    try {
+      kernel.provisionFence(scope, grant.principalId, { fenceId: 'writer-race', epoch: '1' });
+      const b = kernel.bindNew(grant) as unknown as ScopedRuntime;
+      const g = b.generationsExact(GEN_V1_CLAIM);
+      const v2 = b.leasedSnapshotsV2(LEASE_V2_CLAIM);
+      const creds = { fence: { fenceId: 'writer-race', epoch: '1' } };
+
+      const h1 = await g.begin('v-race', {}, creds);
+      await g.stage(h1, { records: { k: 'v1' } }, creds);
+      await g.sealStep(h1, 10, creds);
+      await g.publish(h1, { metadata: 'G1' }, creds);
+      const pin = await v2.pin(['v-race'], 60_000);
+
+      // 1. Barrier activated while writer holds sealed generation -> publish fails inside tx with reason undefined
+      const h2 = await g.begin('v-race', {}, creds);
+      await g.stage(h2, { records: { k: 'v2' } }, creds);
+      await g.sealStep(h2, 10, creds);
+
+      kernel.barriers!.activateBarrier(scope, 'v-race', 'race-barrier');
+      await assert.rejects(
+        () => g.publish(h2, { metadata: 'G2-blocked' }, creds),
+        (error: unknown) => error instanceof StorageDeniedError && error.reason === undefined,
+        'barrier blocks publish with reason undefined',
+      );
+      await assert.rejects(
+        () => v2.readPinned(pin, 'v-race', 'k'),
+        (error: unknown) => error instanceof StorageDeniedError && error.reason === undefined,
+        'barrier blocks v2 readPinned with reason undefined',
+      );
+      kernel.barriers!.clearBarrier(scope, 'v-race');
+
+      // 2. Maintenance fence revoked (returns null) -> dispose fails with denied/undefined
+      currentMaintFence = null;
+      await assert.rejects(
+        () => g.dispose('v-race'),
+        (error: unknown) => error instanceof StorageDeniedError && error.reason === undefined,
+        'unavailable maintenance fence denies dispose',
+      );
+      currentMaintFence = { fenceId: 'maint-race', epoch: '1' };
+
+      // 3. Writer fence rotated -> publish with stale epoch 1 fails with denied/undefined
+      kernel.rotateFence(scope, { fenceId: 'writer-race', epoch: '2' });
+      await assert.rejects(
+        () => g.publish(h2, { metadata: 'G2-stale-fence' }, creds),
+        (error: unknown) => error instanceof StorageDeniedError && error.reason === undefined,
+        'rotated durable fence blocks publish with stale epoch',
+      );
+
+      // Publish succeeds with fresh epoch 2
+      await g.publish(h2, { metadata: 'G2-fresh' }, { fence: { fenceId: 'writer-race', epoch: '2' } });
+      assert.equal(await g.readRecord('v-race', 'k'), 'v2');
+
+      // 4. Grant revoked -> readPinned & reopen fail with denied/undefined even if pin is expired
+      nowMs += 60_000;
+      kernel.revoke(grant.token);
+      await assert.rejects(
+        () => v2.readPinned(pin, 'v-race', 'k'),
+        (error: unknown) => error instanceof StorageDeniedError && error.reason === undefined,
+        'revoked grant beats v2 expired reason',
+      );
+      await assert.rejects(
+        () => v2.pin(['v-race'], 60_000, { reopenBoundary: pin.boundaryToken }),
+        (error: unknown) => error instanceof StorageDeniedError && error.reason === undefined,
+        'revoked grant denies v2 reopening',
+      );
+    } finally {
+      kernel.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+});

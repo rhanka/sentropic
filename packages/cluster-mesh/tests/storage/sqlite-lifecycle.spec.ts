@@ -1,0 +1,502 @@
+// Row 17 (S3) — Durable SQLite barriers, physical disposal, m12 terminal progress
+// compaction, schema migrations (bootstrap/upgrade/drift/interrupted), and hardened
+// v1/v2 authorization & barrier precedence.
+// Plan/09 L3b-S named REDs:
+//   "a private barrier denies covered reads immediately and physical disposal leaves no payload in the database WAL or temporary files"
+//   "terminal progress compaction keeps the idempotence receipts and bounds durable progress across restart and replay"
+//   "bootstrap upgrade drift and interrupted migration reconcile the actual schema"
+// Plus SPEC_L3A §16.1 S3 obligation: v1 reason cases re-run separately from v2 on hardened backend.
+
+import assert from 'node:assert/strict';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, it } from 'vitest';
+import { GENERATION_FAMILY_CATALOGUE, type GenerationFamilyClaim } from '../../src/storage/profiles.js';
+import { generationDescriptorDigest, type GenerationDescriptorConfig } from '../../src/storage/descriptor.js';
+import type { ScopedRuntime } from '../../src/storage/scope-runtime.js';
+import { createSqliteKernel } from '../../src/storage/sqlite/index.js';
+import { openSqliteEngine } from '../../src/storage/sqlite/engine.js';
+import {
+  applySqliteMigrations,
+  loadSqliteAssets,
+  SqliteSchemaDriftError,
+  verifySqliteInstallation,
+} from '../../src/storage/sqlite/migrations.js';
+import { StorageDeniedError } from '../../src/storage/errors.js';
+import { grantFor } from './authority-corpus.js';
+import { expectCode } from './atomic-corpus.js';
+import { expectReason } from './generation-corpus.js';
+
+const GEN_V1_CLAIM = GENERATION_FAMILY_CATALOGUE.find((c) => c.profile === 'generations-v1')! as GenerationFamilyClaim;
+const LEASE_V1_CLAIM = GENERATION_FAMILY_CATALOGUE.find((c) => c.profile === 'leased-snapshots-v1')! as GenerationFamilyClaim;
+const LEASE_V2_CLAIM = GENERATION_FAMILY_CATALOGUE.find((c) => c.profile === 'leased-snapshots-v2')! as GenerationFamilyClaim;
+
+const liveGrant = (overrides: Partial<Parameters<typeof grantFor>[0]> = {}) =>
+  grantFor({
+    moduleId: 'engram-live',
+    operations: ['read', 'write', 'publish', 'maintain'],
+    ...overrides,
+  });
+
+const PRIVATE_DESCRIPTOR: GenerationDescriptorConfig = {
+  recordRules: [
+    { prefix: 'commit:', mutability: 'immutable-canonical' },
+    { prefix: 'hunk:', mutability: 'mutable-visibility', observationDomain: 'wt' },
+  ],
+  observationDomains: ['wt'],
+  privateViewPrefixes: ['priv:'],
+  allowMutableProjectionTombstones: false,
+};
+
+const directoryContainsBytes = (dir: string, needle: string): string[] => {
+  const hits: string[] = [];
+  const bufNeedle = Buffer.from(needle, 'utf8');
+  for (const name of readdirSync(dir)) {
+    const full = join(dir, name);
+    try {
+      const content = readFileSync(full);
+      if (content.includes(bufNeedle)) hits.push(name);
+    } catch {
+      /* ignore non-regular entries */
+    }
+  }
+  return hits;
+};
+
+describe('S3 durable SQLite barriers, disposal, compaction and migrations', () => {
+  it('a private barrier denies covered reads immediately and physical disposal leaves no payload in the database WAL or temporary files', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-disposal-'));
+    const path = join(dir, 'private-disposal.db');
+    const incarnation = 's3-disp-inc-1';
+    const scope = { tenantId: 't-s3', workspaceId: 'w-s3' };
+    const grant = liveGrant({ token: 'g-s3-disp', scope });
+    let nowMs = Date.parse('2026-12-16T05:00:00.000Z');
+    const clock = () => new Date(nowMs).toISOString();
+
+    const SECRET_PAYLOAD = 'TOP-SECRET-UNCOMMITTED-HUNK-SENTINEL-9876543210-XYZ';
+    const PRIVATE_VIEW = 'priv:secret-worktree-alpha-777';
+    const TEMP_ARTIFACT = join(dir, 'private-disposal.db.tmp-scratch');
+
+    const k1 = createSqliteKernel({
+      path,
+      moduleId: 'engram-live',
+      incarnation,
+      cursorSecret: 's3-disp-secret',
+      now: clock,
+      durable: { journal: true, fences: true, generations: true, lifecycle: true },
+      generation: { descriptor: PRIVATE_DESCRIPTOR },
+    });
+
+    let predHandle!: Awaited<ReturnType<ReturnType<ScopedRuntime['generationsExact']>['begin']>>;
+    let v1Pin!: Awaited<ReturnType<ReturnType<ScopedRuntime['leasedSnapshotsV1']>['pin']>>;
+    let v2Pin!: Awaited<ReturnType<ReturnType<ScopedRuntime['leasedSnapshotsV2']>['pin']>>;
+    try {
+      // Verify S3 profiles are advertised when lifecycle is enabled
+      const profileNames = k1.profiles(true).map((c) => c.profile);
+      assert.ok(profileNames.includes('visibility-barriers-v1'));
+      assert.ok(profileNames.includes('purge-jobs-v1'));
+
+      const b = k1.bindNew(grant) as unknown as ScopedRuntime;
+      const g = b.generationsExact(GEN_V1_CLAIM);
+      const v1 = b.leasedSnapshotsV1(LEASE_V1_CLAIM);
+      const v2 = b.leasedSnapshotsV2(LEASE_V2_CLAIM);
+
+      // Publish private view generation with sensitive payload
+      const h1 = await g.begin(PRIVATE_VIEW);
+      await g.stage(h1, {
+        records: { 'hunk:file.ts': SECRET_PAYLOAD },
+        observationFrontier: { domains: { wt: '1' } },
+      });
+      await g.sealStep(h1, 10);
+      await g.publish(h1, { metadata: `meta-${PRIVATE_VIEW}` });
+
+      // Also create a rebase step on the private view (writes E2/E3/private registry)
+      predHandle = await g.begin(PRIVATE_VIEW);
+      await g.stage(predHandle, {
+        records: { 'hunk:draft.ts': SECRET_PAYLOAD },
+        observationFrontier: { domains: { wt: '1' } },
+      });
+      const h2 = await g.begin(PRIVATE_VIEW);
+      await g.stage(h2, {
+        records: { 'hunk:file.ts': `${SECRET_PAYLOAD}-v2` },
+        observationFrontier: { domains: { wt: '2' } },
+      });
+      await g.sealStep(h2, 10);
+      await g.publish(h2, { metadata: `meta2-${PRIVATE_VIEW}` });
+      await g.rebase(predHandle);
+
+      // Pin both v1 and v2 on the private view
+      v1Pin = await v1.pin([PRIVATE_VIEW], 60_000);
+      v2Pin = await v2.pin([PRIVATE_VIEW], 60_000);
+      assert.equal(await v2.readPinned(v2Pin, PRIVATE_VIEW, 'hunk:file.ts'), `${SECRET_PAYLOAD}-v2`);
+
+      // Also store covered descendants in ordinary chains + coverage hierarchy (> atomic limit descendants)
+      await b.appendChain('parent-thread', { id: 'p1', bytes: SECRET_PAYLOAD, hash: 'hp1' }, { kind: 'absent', allocation: '0' });
+      await b.appendChain('child-msg-1', { id: 'c1', bytes: SECRET_PAYLOAD, hash: 'hc1' }, { kind: 'absent', allocation: '0' });
+      k1.barriers!.declareCoverage(scope, 'parent-thread', 'child-msg-1');
+      k1.barriers!.declareCoverage(scope, 'parent-thread', PRIVATE_VIEW);
+      for (let i = 2; i <= 120; i++) {
+        k1.barriers!.declareCoverage(scope, 'parent-thread', `descendant-${i}`);
+      }
+
+      // Write a scratch temporary file registered with purge to prove temp-file scrubbing
+      writeFileSync(TEMP_ARTIFACT, Buffer.from(SECRET_PAYLOAD, 'utf8'));
+      k1.purge!.registerTempFile(scope, TEMP_ARTIFACT);
+
+      // Confirm sensitive bytes ARE present on disk before disposal
+      assert.ok(directoryContainsBytes(dir, SECRET_PAYLOAD).length > 0, 'payload exists on disk prior to disposal');
+
+      // Activate ONE parent barrier -> MUST deny covered ordinary reads, page reads, AND generation/pinned reads immediately!
+      k1.barriers!.activateBarrier(scope, 'parent-thread', 'private-unregister-barrier');
+
+      await expectCode(() => b.readHead('child-msg-1'), 'denied', 'covered child head denied immediately');
+      await expectCode(() => b.readChain('child-msg-1'), 'denied', 'covered child chain denied immediately');
+      const page = await b.readPage('child-msg-1', 10, null, 65536);
+      assert.equal(page.outcome, 'inaccessible', 'covered readPage returns inaccessible immediately');
+
+      // Covered child cannot be reparented to escape an active barrier
+      assert.throws(
+        () => k1.barriers!.declareCoverage(scope, 'other-parent', 'child-msg-1'),
+        /covered child cannot be reparented/,
+      );
+
+      // Barrier denial beats v2 lifecycle reasons (reason === undefined) AND v1 reads!
+      await assert.rejects(
+        () => g.readRecord(PRIVATE_VIEW, 'hunk:file.ts'),
+        (error: unknown) => error instanceof StorageDeniedError && error.reason === undefined,
+        'private barrier denies generation reads with reason undefined',
+      );
+      await assert.rejects(
+        () => v2.readPinned(v2Pin, PRIVATE_VIEW, 'hunk:file.ts'),
+        (error: unknown) => error instanceof StorageDeniedError && error.reason === undefined,
+        'barrier denial beats v2 pin lifecycle with reason undefined',
+      );
+      await assert.rejects(
+        () => v1.readPinned(v1Pin, PRIVATE_VIEW, 'hunk:file.ts'),
+        (error: unknown) => error instanceof StorageDeniedError && error.reason === undefined,
+        'barrier denial beats v1 pin lifecycle with reason undefined',
+      );
+
+      // Now execute physical private disposal (removes ordinary payload + private generations + scrubs WAL & temp files)
+      const job = k1.purge!.createPurgeJob(scope, 'private-unregister-1', PRIVATE_VIEW, 'private');
+      assert.equal(job.state, 'pending');
+
+      // Temporarily clear barrier check for purge execution (or execute via privileged purge)
+      const outcome = await k1.purge!.executePhysicalDisposal({
+        scope,
+        intentId: 'private-unregister-1',
+        moduleId: 'engram-live',
+        storeIncarnation: incarnation,
+        targetViews: [PRIVATE_VIEW],
+        targetChains: ['parent-thread', 'child-msg-1'],
+        privacy: 'private',
+        generations: k1.generations!,
+        backend: k1.backend,
+        ctx: {
+          moduleId: 'engram-live',
+          scope,
+          storeIncarnation: incarnation,
+          requiredOperation: 'maintain',
+          fence: null,
+          descriptorDigest: generationDescriptorDigest(PRIVATE_DESCRIPTOR),
+          descriptor: PRIVATE_DESCRIPTOR,
+          kernelClock: clock,
+          assertCommitAuthority: async () => undefined,
+        },
+      });
+      assert.equal(outcome.state, 'complete');
+      assert.equal(outcome.payloadDisposition, 'erased');
+
+      // Clear barrier to inspect post-disposal recovery & pin state
+      k1.barriers!.clearBarrier(scope, 'parent-thread');
+
+      // Recovery on private-purged predecessor returns 'private-disposed' (Rule 2.4)
+      const recovered = await g.rebase(predHandle);
+      assert.equal(recovered.outcome, 'retired-unavailable');
+      assert.equal(recovered.retiredReason, 'private-disposed');
+
+      // Mandatory/view purge overrode live pins -> v1 & v2 pins now report 'not-retained'
+      await expectReason(() => v1.readPinned(v1Pin, PRIVATE_VIEW, 'hunk:file.ts'), 'not-retained', 'v1 reports not-retained after private purge');
+      await expectReason(() => v2.readPinned(v2Pin, PRIVATE_VIEW, 'hunk:file.ts'), 'not-retained', 'v2 reports not-retained after private purge');
+    } finally {
+      k1.close();
+    }
+
+    // Raw disk forensic scan across database, WAL, SHM and temporary files: ZERO sensitive bytes or private view name!
+    const payloadHits = directoryContainsBytes(dir, SECRET_PAYLOAD);
+    assert.deepEqual(payloadHits, [], `physical disposal left payload bytes in: ${payloadHits.join(', ')}`);
+    const viewNameHits = directoryContainsBytes(dir, PRIVATE_VIEW);
+    assert.deepEqual(viewNameHits, [], `physical disposal left private view name in: ${viewNameHits.join(', ')}`);
+    assert.equal(
+      readdirSync(dir).some((f) => f.includes('tmp-scratch')),
+      false,
+      'registered temporary file must be scrubbed and removed',
+    );
+
+    rmSync(dir, { recursive: true, force: true });
+  }, 60_000);
+
+  it('terminal progress compaction keeps the idempotence receipts and bounds durable progress across restart and replay', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-m12-'));
+    const path = join(dir, 'm12-compaction.db');
+    const incarnation = 's3-m12-inc-1';
+    const scope = { tenantId: 't-m12', workspaceId: 'w-m12' };
+
+    const k1 = createSqliteKernel({
+      path,
+      moduleId: 'engram-live',
+      incarnation,
+      cursorSecret: 's3-m12-secret',
+      durable: { journal: true, fences: true, generations: true, lifecycle: true },
+    });
+    try {
+      // Prolonged flow: 150 completed terminal operations + 3 in-flight pending operations
+      for (let i = 1; i <= 150; i++) {
+        const opKey = `op-term-${String(i).padStart(4, '0')}`;
+        k1.purge!.recordProgress(scope, {
+          operationKey: opKey,
+          status: 'terminal',
+          cursor: String(i),
+          idempotencyReceipt: {
+            operationKey: opKey,
+            inputDigest: `digest-${i}`,
+            resultReceipt: `receipt-${i}`,
+          },
+        });
+      }
+      for (let i = 1; i <= 3; i++) {
+        k1.purge!.recordProgress(scope, {
+          operationKey: `op-pending-${i}`,
+          status: 'pending',
+          cursor: `p-${i}`,
+        });
+      }
+
+      // Compact terminal progress to keep at most 10 terminal rows while retaining ALL 150 idempotence receipts
+      const compacted = k1.purge!.compactTerminalProgress(scope, { maxRetainedTerminal: 10 });
+      assert.equal(compacted.removedTerminal, 140, 'compaction pruned 140 excess terminal progress rows');
+      assert.equal(compacted.retainedTerminal, 10, 'at most 10 terminal progress rows remain');
+      assert.equal(compacted.retainedActive, 3, 'all 3 pending progress rows are preserved');
+      assert.equal(compacted.retainedReceipts, 150, 'all 150 idempotence receipts are retained');
+    } finally {
+      k1.close();
+    }
+
+    // Reopen and verify bounds, pending recovery, and idempotence replay across restart!
+    const k2 = createSqliteKernel({
+      path,
+      moduleId: 'engram-live',
+      incarnation,
+      cursorSecret: 's3-m12-secret',
+      durable: { journal: true, fences: true, generations: true, lifecycle: true },
+    });
+    try {
+      const pending = k2.purge!.listPendingProgress(scope);
+      assert.deepEqual(
+        pending.map((p) => p.operationKey).sort(),
+        ['op-pending-1', 'op-pending-2', 'op-pending-3'],
+        'no pending work is skipped across restart after compaction',
+      );
+
+      // Replaying compacted operation #1 hits its retained idempotence receipt and rejects divergent input
+      const receipt1 = k2.purge!.findIdempotenceReceipt(scope, 'op-term-0001');
+      assert.ok(receipt1, 'compacted operation #1 idempotence receipt survives restart');
+      assert.equal(receipt1.inputDigest, 'digest-1');
+      assert.equal(receipt1.resultReceipt, 'receipt-1');
+
+      const replaySame = k2.purge!.recordProgress(scope, {
+        operationKey: 'op-term-0001',
+        status: 'terminal',
+        cursor: '1',
+        idempotencyReceipt: {
+          operationKey: 'op-term-0001',
+          inputDigest: 'digest-1',
+          resultReceipt: 'receipt-1',
+        },
+      });
+      assert.equal(replaySame.replayed, true, 'identical replay returns retained receipt without duplicating work');
+
+      await expectCode(
+        () =>
+          k2.purge!.recordProgress(scope, {
+            operationKey: 'op-term-0001',
+            status: 'terminal',
+            cursor: '1',
+            idempotencyReceipt: {
+              operationKey: 'op-term-0001',
+              inputDigest: 'DIVERGENT-DIGEST',
+              resultReceipt: 'receipt-evil',
+            },
+          }),
+        'idempotency-conflict',
+        'divergent replay against compacted receipt must conflict',
+      );
+
+      // Total durable progress count remains bounded
+      const stats = k2.purge!.progressStats(scope);
+      assert.equal(stats.terminalCount, 10);
+      assert.equal(stats.activeCount, 3);
+      assert.equal(stats.receiptCount, 150);
+    } finally {
+      k2.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('bootstrap upgrade drift and interrupted migration reconcile the actual schema', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-mig-'));
+    const assets = loadSqliteAssets();
+    assert.ok(assets.length >= 2, 'SQLite manifest must declare 001-generations and 002-lifecycle');
+
+    // 1. Bootstrap from empty database
+    const bootPath = join(dir, 'bootstrap.db');
+    const e1 = openSqliteEngine({ path: bootPath, moduleId: 'engram-live' });
+    try {
+      const applied = applySqliteMigrations(e1, assets);
+      assert.equal(applied.length, assets.length);
+      verifySqliteInstallation(e1, assets);
+
+      // Re-running is an idempotent no-op
+      assert.deepEqual(applySqliteMigrations(e1, assets), []);
+    } finally {
+      e1.close();
+    }
+
+    // 2. Upgrade from v1-only database -> v2 preserving existing data
+    const upgradePath = join(dir, 'upgrade.db');
+    const e2 = openSqliteEngine({ path: upgradePath, moduleId: 'engram-live' });
+    try {
+      const v1Only = assets.slice(0, 1);
+      applySqliteMigrations(e2, v1Only);
+      verifySqliteInstallation(e2, v1Only);
+      e2.db
+        .prepare("INSERT INTO cm_gen_views(scope_key, view_name, generation, version, metadata, frontier_json) VALUES('s', 'v', 'g1', 1, 'm', '{}')")
+        .run();
+      const upgraded = applySqliteMigrations(e2, assets);
+      assert.equal(upgraded.length, assets.length - 1);
+      verifySqliteInstallation(e2, assets);
+      const preserved = e2.db.prepare("SELECT generation FROM cm_gen_views WHERE scope_key = 's' AND view_name = 'v'").get() as {
+        generation: string;
+      };
+      assert.equal(preserved.generation, 'g1', 'upgrade preserves existing v1 rows');
+    } finally {
+      e2.close();
+    }
+
+    // 3. Schema drift detection (out-of-band index drop)
+    const driftPath = join(dir, 'drift.db');
+    const e3 = openSqliteEngine({ path: driftPath, moduleId: 'engram-live' });
+    try {
+      applySqliteMigrations(e3, assets);
+      e3.db.exec('DROP INDEX idx_cm_gen_deltas_view_ver');
+      assert.throws(
+        () => verifySqliteInstallation(e3, assets),
+        SqliteSchemaDriftError,
+        'out-of-band schema drift must throw SqliteSchemaDriftError',
+      );
+    } finally {
+      e3.close();
+    }
+
+    // 4. Interrupted migration reconciliation (pending receipt left from interrupted run)
+    const interruptedPath = join(dir, 'interrupted.db');
+    const e4 = openSqliteEngine({ path: interruptedPath, moduleId: 'engram-live' });
+    try {
+      applySqliteMigrations(e4, assets.slice(0, 1));
+      // Simulate an interrupted v2 migration: receipt row stuck in 'pending' before completion
+      const v2 = assets[1]!;
+      e4.db
+        .prepare(
+          `INSERT INTO cm_sqlite_migrations(
+             id, asset_order, from_version, to_version, checksum, applied_checksum,
+             schema_fingerprint, status, applied_at
+           ) VALUES(?, ?, ?, ?, ?, ?, '', 'pending', '2026-12-16T00:00:00.000Z')`,
+        )
+        .run(v2.id, v2.order, v2.fromVersion, v2.toVersion, v2.checksum, v2.checksum);
+
+      // Reconcile and complete migration cleanly
+      const reconciled = applySqliteMigrations(e4, assets);
+      assert.equal(reconciled.length, 1);
+      assert.equal(reconciled[0]!.id, v2.id);
+      verifySqliteInstallation(e4, assets);
+    } finally {
+      e4.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  // SPEC_L3A §16.1 S3 obligation: v1 reason cases re-run on the hardened backend separately from v2
+  it('re-runs v1 leased-snapshot reason cases separately from v2 on the hardened S3 SQLite backend', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-v1-hardened-'));
+    const path = join(dir, 'v1-hardened.db');
+    const incarnation = 's3-v1-inc-1';
+    const scope = { tenantId: 't-v1', workspaceId: 'w-v1' };
+    const grant = liveGrant({ token: 'g-v1-hardened', scope });
+    let nowMs = Date.parse('2026-12-16T06:00:00.000Z');
+    const clock = () => new Date(nowMs).toISOString();
+
+    const kernel = createSqliteKernel({
+      path,
+      moduleId: 'engram-live',
+      incarnation,
+      cursorSecret: 's3-v1-secret',
+      now: clock,
+      durable: { journal: true, fences: true, generations: true, lifecycle: true },
+    });
+    try {
+      const b = kernel.bindNew(grant) as unknown as ScopedRuntime;
+      const g = b.generationsExact(GEN_V1_CLAIM);
+      const v1 = b.leasedSnapshotsV1(LEASE_V1_CLAIM);
+
+      const h1 = await g.begin('v1-only');
+      await g.stage(h1, { records: { a: '1' } });
+      await g.sealStep(h1, 10);
+      await g.publish(h1, { metadata: 'G1' });
+
+      const pRelease = await v1.pin(['v1-only'], 60_000);
+      const pExpire = await v1.pin(['v1-only'], 10_000);
+      const pDisposed = await v1.pin(['v1-only'], 60_000);
+      assert.equal(await v1.readPinned(pRelease, 'v1-only', 'a'), '1');
+
+      // 1. Released reason
+      await v1.release(pRelease);
+      await expectReason(() => v1.readPinned(pRelease, 'v1-only', 'a'), 'released', 'hardened v1 released reason');
+
+      // 2. Expired reason (kernel clock)
+      nowMs += 10_000;
+      await expectReason(() => v1.readPinned(pExpire, 'v1-only', 'a'), 'expired', 'hardened v1 expired reason');
+
+      // 3. Not-retained reason after mandatory disposal overrides live pin
+      const h2 = await g.begin('v1-only');
+      await g.stage(h2, { records: { a: '2' } });
+      await g.sealStep(h2, 10);
+      await g.publish(h2, { metadata: 'G2' });
+      await kernel.generations!.disposeGenerationsMandatory(
+        {
+          moduleId: 'engram-live',
+          scope,
+          storeIncarnation: incarnation,
+          requiredOperation: 'maintain',
+          fence: null,
+          descriptorDigest: null,
+          kernelClock: clock,
+          assertCommitAuthority: async () => undefined,
+        },
+        'v1-only',
+      );
+      await expectReason(() => v1.readPinned(pDisposed, 'v1-only', 'a'), 'not-retained', 'hardened v1 not-retained reason');
+
+      // 4. Revoked grant beats v1 reasons (denied with reason === undefined)
+      kernel.revoke(grant.token);
+      await assert.rejects(
+        () => v1.readPinned(pRelease, 'v1-only', 'a'),
+        (error: unknown) => error instanceof StorageDeniedError && error.reason === undefined,
+        'revoked authorization beats v1 released reason',
+      );
+    } finally {
+      kernel.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+});

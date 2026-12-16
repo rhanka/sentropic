@@ -212,6 +212,7 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
   private barrierChecker?: (scope: StorageScope, view: string) => boolean;
   private fenceChecker?: (scope: StorageScope, fence: WriterFence | null, op: 'write' | 'publish' | 'maintain') => void;
   private pendingFailures = 0;
+  private privilegedDisposalDepth = 0;
 
   constructor(
     readonly engine: SqliteEngine,
@@ -373,8 +374,21 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
     }
   }
 
+  /** Privileged physical disposal hook for S3 SqlitePurgeStore: suspends barrier
+   * checks ONLY during authorized disposal inside the coordinated single writer. */
+  async runPrivilegedDisposal<T>(work: () => Promise<T>): Promise<T> {
+    return this.scheduler.schedule('hot', async () => {
+      this.privilegedDisposalDepth += 1;
+      try {
+        return await work();
+      } finally {
+        this.privilegedDisposalDepth -= 1;
+      }
+    });
+  }
+
   #checkBarriers(scope: StorageScope, views: readonly string[]): void {
-    if (!this.barrierChecker) return;
+    if (!this.barrierChecker || this.privilegedDisposalDepth > 0) return;
     for (const v of views) {
       if (this.barrierChecker(scope, v)) {
         throw new StorageDeniedError('Denied');
@@ -384,7 +398,7 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
 
   #txBarrierSnapshot(scope: StorageScope): ((view: string) => boolean) | undefined {
     const checker = this.barrierChecker;
-    if (!checker) return undefined;
+    if (!checker || this.privilegedDisposalDepth > 0) return undefined;
     return (view: string) => checker(scope, view);
   }
 
