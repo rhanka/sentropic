@@ -96,6 +96,7 @@ export interface ReplaceLatestSnapshotOptions {
   /** Test seam to simulate crash/interruption after a private replacement transition. */
   readonly injectFailureAfterStep?:
     | 'pre-publish'
+    | 'uncertain-publish'
     | 'after-publish-before-promotion'
     | 'publish'
     | 'swap-index'
@@ -685,7 +686,11 @@ export class LivePrivateLifecycle {
 
     let published: Awaited<ReturnType<LiveStorageAdapter['completeGeneration']>>;
     try {
-      published = await this.adapter.completeGeneration(scope, grant, completion, fencingToken);
+      published = await this.adapter.completeGeneration(scope, grant, completion, fencingToken, {
+        ...(options?.injectFailureAfterStep === 'uncertain-publish'
+          ? { injectUncertainPublishAfterCommit: true }
+          : {}),
+      });
     } catch (error) {
       // The publish outcome is UNCERTAIN here: the adapter can throw after the SQLite commit, so
       // the successor may already be current. Leave the prepared op durable for recovery to
