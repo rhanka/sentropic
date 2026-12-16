@@ -905,6 +905,27 @@ test('R2 fix2 m4: the local fence fires even when emitting to a pre-auth link th
   clock.advance(1_500);
 });
 
+test('R2 fix3 m1-r2: enforceHardExpiry latches — no reconnect or admission before v1ExpiresAtMs', () => {
+  const { adapter, clock, admissions } = harness();
+  clock.advance(timeboxEndMs - 5_000 - startTimeMs);
+  const peer = completeH2aHandshake(adapter, new WirePeer()).peer;
+  assert.equal(admissions[0]?.mayOperate(), true, 'the admitted link may operate before expiry');
+  // The authority watchdog fires inside the UTC bound window, before v1.
+  clock.advance(4_800);
+  adapter.enforceHardExpiry();
+  assert.equal(peer.last('enrol.lifecycle').kind, 'hard-expired');
+  assert.deepEqual(peer.closeCodes, [1008]);
+  assert.equal(admissions[0]?.mayOperate(), false, 'mayOperate must stay fenced after hard expiry');
+  // A reconnect before v1ExpiresAtMs must not be admitted (ready/state.active)
+  // after hard-expired was already sent.
+  const late = new WirePeer();
+  const { accepted } = dial(adapter, late);
+  assert.equal(accepted, undefined, 'dial must refuse after the hard-expired latch');
+  assert.equal(late.records().some((f) => f.t === 'hello'), false, 'no hello after hard expiry');
+  assert.equal(late.last('err').code, 'v1-timebox-expired');
+  assert.deepEqual(late.closeCodes, [1008]);
+});
+
 const browserSession = () => ({
   siteSessionId: 'site-1',
   userId: 'owner',
