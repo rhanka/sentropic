@@ -731,17 +731,37 @@ export class LiveStorageAdapter {
 
   /**
    * Publish witness of a producer lineage: the storage generation THIS attempt durably published,
-   * or null while it has no published outcome. Recovery compares it with the generation currently
-   * published on the view, so a prepared operation is only completed by the attempt that actually
-   * published the successor — a snapshot id alone is content-and-capture derived and cannot tell
-   * two attempts at the same capture apart.
+   * or null while it has not published the generation currently on its view. Recovery compares it
+   * with the generation currently published on the view, so a prepared operation is only completed
+   * by the attempt that actually published the successor — a snapshot id alone is
+   * content-and-capture derived and cannot tell two attempts at the same capture apart.
+   *
+   * The witness is the producer tag in the view metadata: `#stageManifestAndPublish` passes it as
+   * the publish input, so `publishGeneration` commits it in the SAME SQLite transaction as the
+   * generation and the view pointer. The session's `publishedOutcome` is deliberately never read
+   * here: it is written afterwards in a second transaction, so a crash in the uncertain-publish
+   * window (publish committed, session not yet saved) would lose the witness and recovery would
+   * discard an op whose successor DID publish. The session load only routes the producer to its
+   * view (bound before publish); the decision comes from the publish transaction itself.
    */
-  publishedGenerationForProducer(scope: StorageScope, producerGenerationId: string): string | null {
-    const outcome = this.#loadSession(scope, producerGenerationId)?.publishedOutcome;
-    // Only the published variant of the outcome union carries its storage generation witness.
-    return outcome !== null && outcome !== undefined && outcome.status === 'published'
-      ? outcome.storageGenerationId
-      : null;
+  async publishedGenerationForProducer(
+    scope: StorageScope,
+    grant: ScopeGrant<unknown>,
+    producerGenerationId: string,
+  ): Promise<string | null> {
+    const session = this.#loadSession(scope, producerGenerationId);
+    if (!session) return null;
+    const bound = this.#bind(grant);
+    const genPort = bound.generationsExact(LIVE_GENERATIONS_V1_CLAIM);
+    const ptr = await genPort.pointer(session.viewName);
+    if (!ptr.generation || !ptr.metadata) return null;
+    let taggedProducer: unknown;
+    try {
+      taggedProducer = (JSON.parse(ptr.metadata) as { producerGenerationId?: unknown }).producerGenerationId;
+    } catch {
+      return null;
+    }
+    return taggedProducer === producerGenerationId ? ptr.generation : null;
   }
 
   /** Write class 1: `fact` — durable batch reception (distinct from publication). */
