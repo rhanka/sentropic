@@ -31,16 +31,16 @@ export async function resolveEnrolmentKeyBinding({
       return null;
     }
   };
-  let admitted = await read(), check = 0;
+  let admitted = await read();
   if (admitted === null) return null;
   return {
     instanceKeyOf: (instanceId) => decodePublicKey(admitted?.get(instanceId) ?? ''),
     // An authoritative re-read that moved on kills this snapshot for good.
     isCurrent: async (owns = () => true) => {
-      const seq = (check += 1), revalidated = await read();
+      const revalidated = await read();
       const unchanged = admitted !== null && revalidated !== null &&
         admitted.size === revalidated.size && [...admitted].every(([id, key]) => revalidated.get(id) === key);
-      if (!unchanged && seq === check && owns()) admitted = null;
+      if (!unchanged && owns()) admitted = null;
       return unchanged;
     },
   };
