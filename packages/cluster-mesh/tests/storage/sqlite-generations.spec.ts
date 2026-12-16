@@ -10,6 +10,7 @@
 // B8/B9/B10/B11/R6-N06/R6-N11/M8/CTD-1, commit-before-response rebase recovery, opposite arrival order).
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,6 +22,7 @@ import {
   type GenerationFamilyClaim,
 } from '../../src/storage/profiles.js';
 import type { GenerationDescriptorConfig } from '../../src/storage/descriptor.js';
+import type { GenerationHandle } from '../../src/storage/generations.js';
 import type { ScopedRuntime } from '../../src/storage/scope-runtime.js';
 import {
   ADVERTISED_SQLITE_NODE_LINES,
@@ -31,6 +33,7 @@ import {
   type SqliteKernel,
 } from '../../src/storage/sqlite/index.js';
 import { openSqliteEngine, SQLITE_MIN_ENGINE } from '../../src/storage/sqlite/engine.js';
+import { generationDescriptorDigest } from '../../src/storage/descriptor.js';
 import { CanonicalOwnershipError } from '../../src/storage/instance-ownership.js';
 import { UnsupportedProfileError } from '../../src/storage/errors.js';
 import { grantFor } from './authority-corpus.js';
@@ -459,7 +462,7 @@ describe('S2g durable SQLite generations and leased pins', () => {
     const clock = () => new Date(nowMs).toISOString();
 
     let predHandle!: Awaited<ReturnType<ReturnType<ScopedRuntime['generationsExact']>['begin']>>;
-    let firstRebaseGen = '';
+    let committedBeforeDropGen = '';
     let activeGenForCorrupt = '';
     let v1PinForCorrupt!: Awaited<ReturnType<ReturnType<ScopedRuntime['leasedSnapshotsV1']>['pin']>>;
     let v2PinForCorrupt!: Awaited<ReturnType<ReturnType<ScopedRuntime['leasedSnapshotsV2']>['pin']>>;
@@ -527,11 +530,21 @@ describe('S2g durable SQLite generations and leased pins', () => {
       await g.publish(g1, { metadata: 'G1' }, creds1);
       activeGenForCorrupt = g1.generation;
 
-      // Commit-before-response rebase: rebase commits to SQLite, then process restarts before caller receives response
-      const rebased = await g.rebase(predHandle, { producerGenerationId: 'prod-1' }, creds1);
-      assert.equal(rebased.outcome, 'rebased');
-      firstRebaseGen = rebased.generation;
-      assert.deepEqual([...rebased.droppedRecords], ['ref:main']);
+      // Actual commit-before-response loss: SQLite COMMIT succeeds, then post-commit hook drops response before caller sees it
+      k1.generations!.setPostCommitHook(() => {
+        k1.generations!.setPostCommitHook(undefined);
+        const e1l = k1.engine.db
+          .prepare('SELECT tip FROM cm_gen_e1l WHERE lineage = ?')
+          .get(predHandle.generation) as { tip: string } | undefined;
+        committedBeforeDropGen = e1l?.tip ?? '';
+        throw new Error('connection dropped before rebase response');
+      });
+      await assert.rejects(
+        () => g.rebase(predHandle, { producerGenerationId: 'prod-1' }, creds1),
+        /connection dropped before rebase response/,
+        'caller must see error when response is lost after SQLite COMMIT',
+      );
+      assert.ok(committedBeforeDropGen.startsWith('gen-'), 'rebase successor committed durably before response loss');
 
       // Acquire v1 & v2 pins on G1
       v1PinForCorrupt = await v1.pin(['repo:adv'], 60_000);
@@ -543,7 +556,7 @@ describe('S2g durable SQLite generations and leased pins', () => {
       k1.close();
     }
 
-    // Reopen and retry rebase with renewed fence (epoch 2): MUST recover exact same successor without minting another
+    // Reopen and retry rebase with renewed fence (epoch 2): MUST recover exact committed successor without minting another
     const k2 = createSqliteKernel({
       path,
       moduleId: 'engram-live',
@@ -568,7 +581,12 @@ describe('S2g durable SQLite generations and leased pins', () => {
 
       const recovered = await g2.rebase(predHandle, { producerGenerationId: 'prod-1' }, creds2);
       assert.equal(recovered.outcome, 'rebased');
-      assert.equal(recovered.generation, firstRebaseGen, 'commit-before-response retry recovers exact same successor across restart');
+      assert.equal(recovered.generation, committedBeforeDropGen, 'commit-before-response retry recovers exact committed successor across restart');
+      assert.deepEqual([...recovered.droppedRecords], ['ref:main']);
+      const e2Count = Number(
+        (k2.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_gen_e2 WHERE predecessor = ?').get(predHandle.generation) as { c: number }).c,
+      );
+      assert.equal(e2Count, 1, 'recovery must not re-execute or duplicate E2');
 
       // Inject corruption on retained G1 -> v1 reports 'not-retained', v2 throws operational integrity error!
       k2.generations!.corruptGeneration(activeGenForCorrupt);
@@ -755,6 +773,440 @@ describe('S2g durable SQLite generations and leased pins', () => {
       } finally {
         k.close();
       }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  // BLOCKER 8: Disposable-key protection for private E2, E3, and metadata with verified destruction and restart-safe recovery
+  it('protects private E2 digest, effective producer, E3 report, and metadata under a disposable key and verifies destruction on private purge', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s2g-disposable-key-'));
+    const path = join(dir, 'disposable-key.db');
+    const incarnation = 's2g-priv-key-1';
+    const scope = { tenantId: 'tenant-s2g', workspaceId: 'ws-priv-key' };
+    const grant = liveGrant({ token: 's2g-priv-key-grant', scope });
+    const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+    const canonicalJcs = (value: unknown): string => {
+      if (value === null || typeof value !== 'object') return JSON.stringify(value);
+      if (Array.isArray(value)) return `[${value.map((v) => canonicalJcs(v)).join(',')}]`;
+      const rec = value as Record<string, unknown>;
+      return `{${Object.keys(rec)
+        .filter((k) => rec[k] !== undefined)
+        .sort(cmp)
+        .map((k) => `${JSON.stringify(k)}:${canonicalJcs(rec[k])}`)
+        .join(',')}}`;
+    };
+
+    const openKernel = () =>
+      createSqliteKernel({
+        path,
+        moduleId: 'engram-live',
+        incarnation,
+        cursorSecret: 's2g-priv-secret',
+        durable: { journal: true, fences: true, generations: true },
+        generation: {
+          descriptor: LIVE_DESCRIPTOR,
+          fencing: 'none',
+        },
+      });
+
+    let privPredecessor!: GenerationHandle;
+    let privRebasedGen = '';
+    const coupled = [[{ kind: 'record' as const, key: 'ref:main' }, { kind: 'projection' as const, key: 'hot:main' }]];
+    const rebaseOpts = {
+      producerGenerationId: 'prod-priv-secret-77',
+      guardedRecords: ['commit:other'],
+      coupledGroups: coupled,
+    };
+    const privMetadata = 'private-pointer-secret-meta-99';
+
+    const k1 = openKernel();
+    try {
+      const b1 = k1.bindNew(grant) as unknown as ScopedRuntime;
+      const g1 = b1.generationsExact(GEN_V1_CLAIM);
+
+      // Publish initial committed + private view generations
+      const initPub = await g1.begin('pub:v', {});
+      await g1.stage(initPub, { records: { 'ref:main': 'r0' }, projections: { 'hot:main': 'h0' }, observationFrontier: { domains: { refs: '1' } } });
+      await g1.sealStep(initPub, 10);
+      await g1.publish(initPub, { metadata: 'public-pointer-meta-11' });
+
+      const initPriv = await g1.begin('priv:v', {});
+      await g1.stage(initPriv, { records: { 'ref:main': 'r0' }, projections: { 'hot:main': 'h0' }, observationFrontier: { domains: { refs: '1' } } });
+      await g1.sealStep(initPriv, 10);
+      await g1.publish(initPriv, { metadata: privMetadata });
+
+      // Stage stale-base private work bound to a secret producer, then advance priv:v to force rebase
+      privPredecessor = await g1.begin('priv:v', { producerGenerationId: 'prod-priv-secret-77' });
+      await g1.stage(privPredecessor, {
+        records: { 'commit:k-priv': 'val-priv', 'ref:main': 'stale-ref' },
+        projections: { 'hot:main': 'stale-hot' },
+        observationFrontier: { domains: { refs: '2' } },
+      });
+
+      const advPriv = await g1.begin('priv:v', {});
+      await g1.stage(advPriv, { records: { 'ref:main': 'r2' }, projections: { 'hot:main': 'h2' }, observationFrontier: { domains: { refs: '3' } } });
+      await g1.sealStep(advPriv, 10);
+      await g1.publish(advPriv, { metadata: privMetadata });
+
+      const rebased = await g1.rebase(privPredecessor, rebaseOpts);
+      assert.equal(rebased.outcome, 'rebased');
+      privRebasedGen = rebased.generation;
+      assert.deepEqual([...rebased.droppedRecords], ['ref:main']);
+      assert.deepEqual([...rebased.droppedProjections], ['hot:main']);
+
+      // Inspect raw SQLite storage:
+      // 1) Disposable key table must exist and hold a key for priv:v's view_ref
+      const privKeyRows = k1.engine.db
+        .prepare('SELECT view_ref, key_hex FROM cm_gen_private_keys')
+        .all() as unknown as readonly { view_ref: string; key_hex: string }[];
+      assert.equal(privKeyRows.length, 1, 'private view must have a persisted disposable key');
+      assert.ok(/^[0-9a-f]{64}$/i.test(privKeyRows[0]!.key_hex), 'disposable key must be 256-bit hex');
+
+      // 2) Private E2 semantic_options_digest must NOT match unkeyed SHA-256 and must not store plaintext effective_producer
+      const unkeyedDigest = createHash('sha256')
+        .update(
+          canonicalJcs({
+            base: { generation: privPredecessor.base.generation, pointerVersion: privPredecessor.base.pointerVersion },
+            coupledGroups: [[{ kind: 'projection', key: 'hot:main' }, { kind: 'record', key: 'ref:main' }]],
+            guardedRecords: ['commit:other'],
+            maxLineageSteps: 16,
+            predecessor: privPredecessor.generation,
+            producer: 'prod-priv-secret-77',
+          }),
+        )
+        .digest('hex');
+      const e2Row = k1.engine.db
+        .prepare('SELECT semantic_options_digest, effective_producer FROM cm_gen_e2 WHERE predecessor = ?')
+        .get(privPredecessor.generation) as { semantic_options_digest: string; effective_producer: string | null } | undefined;
+      assert.ok(e2Row, 'E2 row must exist for rebased predecessor');
+      assert.notEqual(e2Row.semantic_options_digest, unkeyedDigest, 'private E2 digest must be keyed HMAC, not unkeyed SHA-256');
+      assert.notEqual(e2Row.effective_producer, 'prod-priv-secret-77', 'private E2 must not expose plaintext effective_producer');
+
+      // 3) Private E3 must not store plaintext dropped record/projection keys
+      const e3Row = k1.engine.db
+        .prepare('SELECT dropped_records_json, dropped_projections_json FROM cm_gen_e3 WHERE predecessor = ?')
+        .get(privPredecessor.generation) as { dropped_records_json: string; dropped_projections_json: string } | undefined;
+      assert.ok(e3Row, 'E3 row must exist for rebased predecessor');
+      assert.equal(e3Row.dropped_records_json.includes('ref:main'), false, 'private E3 must not store plaintext dropped records');
+      assert.equal(e3Row.dropped_projections_json.includes('hot:main'), false, 'private E3 must not store plaintext dropped projections');
+
+      // 4) Private view metadata in cm_gen_views must not be stored in plaintext, while committed metadata remains readable
+      const privViewRow = k1.engine.db
+        .prepare('SELECT metadata FROM cm_gen_views WHERE view_name = ?')
+        .get('priv:v') as { metadata: string | null } | undefined;
+      assert.ok(privViewRow?.metadata, 'private view row must persist sealed metadata');
+      assert.equal(privViewRow.metadata.includes(privMetadata), false, 'private view metadata must be encrypted at rest');
+    } finally {
+      k1.close();
+    }
+
+    // Restart BEFORE private purge: restart-safe recovery must unseal E2, E3, and metadata cleanly
+    const k2 = openKernel();
+    try {
+      const b2 = k2.bindNew(grant) as unknown as ScopedRuntime;
+      const g2 = b2.generationsExact(GEN_V1_CLAIM);
+
+      assert.equal((await g2.pointer('priv:v')).metadata, privMetadata, 'private pointer metadata recovers across restart');
+      assert.equal((await g2.pointer('pub:v')).metadata, 'public-pointer-meta-11');
+
+      const recovered = await g2.rebase(privPredecessor, rebaseOpts);
+      assert.equal(recovered.outcome, 'rebased');
+      assert.equal(recovered.generation, privRebasedGen);
+      assert.deepEqual([...recovered.droppedRecords], ['ref:main']);
+      assert.deepEqual([...recovered.droppedProjections], ['hot:main']);
+
+      // Private purge must verify disposable key destruction; if deletion is blocked by trigger, purge fails & rolls back
+      k2.engine.db.exec(`
+        CREATE TEMP TRIGGER block_priv_key_del BEFORE DELETE ON cm_gen_private_keys
+        BEGIN
+          SELECT RAISE(ABORT, 'simulated-key-retention-fault');
+        END;
+      `);
+      const purgeCtx = {
+        moduleId: 'engram-live',
+        scope,
+        storeIncarnation: incarnation,
+        requiredOperation: 'maintain' as const,
+        fence: null,
+        descriptorDigest: generationDescriptorDigest(LIVE_DESCRIPTOR),
+        descriptor: LIVE_DESCRIPTOR,
+        kernelClock: () => new Date().toISOString(),
+        assertCommitAuthority: async () => undefined,
+      };
+      await assert.rejects(() => k2.generations!.purgeViewGenerations(purgeCtx, 'priv:v', 'private'));
+      k2.engine.db.exec('DROP TRIGGER IF EXISTS block_priv_key_del;');
+      assert.equal(
+        Number((k2.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_gen_private_keys').get() as { c: number }).c),
+        1,
+        'failed private purge must roll back cleanly',
+      );
+
+      // Now execute real private purge -> verifies key + E2 + E3 + registry + metadata destruction
+      await k2.generations!.purgeViewGenerations(purgeCtx, 'priv:v', 'private');
+      assert.equal(Number((k2.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_gen_private_keys').get() as { c: number }).c), 0);
+      assert.equal(Number((k2.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_gen_e2').get() as { c: number }).c), 0);
+      assert.equal(Number((k2.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_gen_e3').get() as { c: number }).c), 0);
+      assert.equal(
+        Number((k2.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_gen_views WHERE view_name = ?').get('priv:v') as { c: number }).c),
+        0,
+      );
+    } finally {
+      k2.close();
+    }
+
+    // Reopen AFTER private purge -> returns retired-unavailable / private-disposed and never leaks
+    const k3 = openKernel();
+    try {
+      const b3 = k3.bindNew(grant) as unknown as ScopedRuntime;
+      const g3 = b3.generationsExact(GEN_V1_CLAIM);
+      const afterPurge = await g3.rebase(privPredecessor, rebaseOpts);
+      assert.equal(afterPurge.outcome, 'retired-unavailable');
+      assert.equal(afterPurge.retiredReason, 'private-disposed');
+    } finally {
+      k3.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  // MAJOR 1: Indexed base+overlay storage without full-map JSON materialization + work accounting & deadline enforcement through commit
+  it('stores published and staged entries via indexed base-plus-overlay without full-map JSON materialization and enforces rebase deadlines through commit', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s2g-indexed-overlay-'));
+    const path = join(dir, 'indexed-overlay.db');
+    let clockMs = 1_770_000_000_000;
+    const scope = { tenantId: 'tenant-s2g', workspaceId: 'ws-overlay' };
+    const grant = liveGrant({ token: 's2g-overlay-grant', scope });
+    const k = createSqliteKernel({
+      path,
+      moduleId: 'engram-live',
+      incarnation: 's2g-overlay-1',
+      cursorSecret: 's2g-overlay-secret',
+      now: () => new Date(clockMs).toISOString(),
+      durable: {
+        journal: true,
+        fences: true,
+        scheduler: { nowMs: () => clockMs },
+        generations: {
+          rebaseMaxima: {
+            maxExaminedRows: 8,
+            maxExaminedBytes: 1024,
+            maxComparisonBytes: 1024,
+            maxDependencyEdges: 32,
+            maxOutputBytes: 1024,
+            maxTransactionDurationMs: 50,
+          },
+        },
+      },
+      generation: {
+        descriptor: LIVE_DESCRIPTOR,
+        fencing: 'none',
+      },
+    });
+
+    try {
+      const bound = k.bindNew(grant) as unknown as ScopedRuntime;
+      const g = bound.generationsExact(GEN_V1_CLAIM);
+      const v1 = bound.leasedSnapshotsV1(LEASE_V1_CLAIM);
+      const v2 = bound.leasedSnapshotsV2(LEASE_V2_CLAIM);
+
+      // Publish 300 immutable historical records (~30 KB) + 1 mutable ref + 1 dependent projection
+      const histRecords: Record<string, string> = { 'ref:hot': 'hot-0' };
+      for (let i = 0; i < 300; i += 1) {
+        histRecords[`commit:hist-${String(i).padStart(3, '0')}`] = `payload-value-${String(i).padStart(3, '0')}-${'x'.repeat(64)}`;
+      }
+      const g1 = await g.begin('v-large', {});
+      await g.stage(g1, {
+        records: histRecords,
+        projections: { 'summary:hist-000': 'sum-0' },
+        observationFrontier: { domains: { refs: '1' } },
+      });
+      await g.sealStep(g1, 500);
+      await g.publish(g1, { metadata: 'G1-300' });
+
+      // Must NOT materialize entire historical JSON maps into cm_gen_generations
+      const g1Row = k.engine.db
+        .prepare(
+          'SELECT content_json, content_projections_json, content_memberships_json, content_relationships_json FROM cm_gen_generations WHERE generation = ?',
+        )
+        .get(g1.generation) as
+        | {
+            content_json: string | null;
+            content_projections_json: string | null;
+            content_memberships_json: string | null;
+            content_relationships_json: string | null;
+          }
+        | undefined;
+      assert.ok(g1Row, 'G1 row must exist');
+      assert.equal(g1Row.content_json, null, 'G1 must not materialize content_json');
+      assert.equal(g1Row.content_projections_json, null, 'G1 must not materialize content_projections_json');
+      assert.equal(g1Row.content_memberships_json, null, 'G1 must not materialize content_memberships_json');
+      assert.equal(g1Row.content_relationships_json, null, 'G1 must not materialize content_relationships_json');
+
+      const indexedCount = Number(
+        (k.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_gen_published_entries').get() as { c: number }).c,
+      );
+      assert.ok(indexedCount >= 302, 'indexed base-plus-overlay rows must be populated');
+
+      // Stage stale 1-key delta against G1 BEFORE G2 publishes
+      const stale = await g.begin('v-large', {});
+      await g.stage(stale, {
+        records: { 'ref:stale': 's-1' },
+        observationFrontier: { domains: { refs: '2' } },
+      });
+
+      // Publish 1-key delta G2 updating ref:hot = 'hot-1'
+      const g2 = await g.begin('v-large', {});
+      await g.stage(g2, {
+        records: { 'ref:hot': 'hot-1' },
+        observationFrontier: { domains: { refs: '2' } },
+      });
+      await g.sealStep(g2, 5);
+      await g.publish(g2, { metadata: 'G2-delta' });
+
+      const pinG2v1 = await v1.pin(['v-large'], 60_000);
+      const pinG2v2 = await v2.pin(['v-large'], 60_000);
+
+      // Tombstone ref:hot in G3 while pins keep 'hot-1'
+      const g3 = await g.begin('v-large', {});
+      await g.stage(g3, {
+        records: { 'ref:hot': null },
+        observationFrontier: { domains: { refs: '3' } },
+      });
+      await g.sealStep(g3, 5);
+      await g.publish(g3, { metadata: 'G3-tombstone' });
+
+      // Point reads over base + overlay + pins
+      assert.equal(await g.readRecord('v-large', 'commit:hist-123'), histRecords['commit:hist-123']);
+      assert.equal(await g.readRecord('v-large', 'ref:hot'), null);
+      assert.equal(await g.readProjection('v-large', 'summary:hist-000'), 'sum-0');
+      assert.equal(await v1.readPinned(pinG2v1, 'v-large', 'ref:hot'), 'hot-1');
+      assert.equal(await v2.readPinned(pinG2v2, 'v-large', 'ref:hot'), 'hot-1');
+      assert.equal(await v2.readPinned(pinG2v2, 'v-large', 'commit:hist-299'), histRecords['commit:hist-299']);
+
+      // Rebase the 1-key delta across G2 & G3 under tight bounds (8 rows, 1024 bytes) -> must succeed without touching 300 historical keys!
+      const rebased = await g.rebase(stale, {});
+      assert.equal(rebased.outcome, 'rebased');
+
+      // Now stage another 1-key delta at G1-like stale base (at G2), publish G4, and inject clock overrun RIGHT BEFORE COMMIT
+      const beforeDeadline = await g.begin('v-large', {});
+      await g.stage(beforeDeadline, {
+        records: { 'ref:late': 'v-late' },
+        observationFrontier: { domains: { refs: '4' } },
+      });
+      const g4 = await g.begin('v-large', {});
+      await g.stage(g4, { records: { 'ref:other': 'o4' }, observationFrontier: { domains: { refs: '4' } } });
+      await g.sealStep(g4, 5);
+      await g.publish(g4, { metadata: 'G4-advance' });
+
+      const tipBeforeCount = Number((k.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_gen_e2').get() as { c: number }).c);
+      k.generations!.setPreCommitHook(() => {
+        clockMs += 100;
+      });
+      try {
+        await expectCode(
+          () => g.rebase(beforeDeadline, {}),
+          'capacity-exceeded',
+          'rebase overrun right before commit must abort with capacity-exceeded',
+        );
+      } finally {
+        k.generations!.setPreCommitHook(undefined);
+      }
+      assert.equal(
+        Number((k.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_gen_e2').get() as { c: number }).c),
+        tipBeforeCount,
+        'deadline-aborted rebase must leave zero E2/successor mutation',
+      );
+      assert.equal(await g.state('v-large', beforeDeadline.generation), 'staging');
+    } finally {
+      k.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  // MAJOR 4: Persist and recover file store incarnation without explicit incarnation + reject incompatible reopenings
+  it('persists and recovers store incarnation when reopened without an explicit incarnation and rejects mismatched reopenings', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s2g-incarnation-'));
+    const path = join(dir, 'incarnation.db');
+    const scope = { tenantId: 'tenant-s2g', workspaceId: 'ws-inc-default' };
+    const grant = liveGrant({ token: 'g-inc-default', scope });
+
+    const openDefault = (incarnation?: string) =>
+      createSqliteKernel({
+        path,
+        moduleId: 'engram-live',
+        ...(incarnation !== undefined ? { incarnation } : {}),
+        cursorSecret: 's2g-inc-secret',
+        durable: { journal: true, fences: true, generations: true, lifecycle: true },
+        generation: {
+          descriptor: LIVE_DESCRIPTOR,
+          fencing: 'none',
+        },
+      });
+
+    let firstIncarnation = '';
+    const k1 = openDefault();
+    try {
+      firstIncarnation = k1.incarnation;
+      assert.ok(firstIncarnation.length > 0);
+      const b1 = k1.bindNew(grant) as unknown as ScopedRuntime & {
+        journalRead(consumer: string, after: number, limit: number): Promise<{ events: readonly { seq: number; eventId: string }[]; watermark: number }>;
+      };
+      const g1 = b1.generationsExact(GEN_V1_CLAIM);
+      const h1 = await g1.begin('v-inc');
+      await g1.stage(h1, { records: { 'commit:inc-1': 'val-inc-1' } });
+      await g1.sealStep(h1, 5);
+      await g1.publish(h1, { metadata: 'M-inc-1' });
+
+      await b1.commitAtomic({
+        guards: [],
+        records: [],
+        appends: [{ chainId: 'inc-chain', record: { id: 'e1', bytes: '{}', hash: 'he1' }, expectation: { kind: 'absent', allocation: '0' } }],
+        updates: [],
+        relationships: [],
+        barriers: [],
+        purgeIntents: [],
+        indexWrites: [],
+      });
+    } finally {
+      k1.close();
+    }
+
+    // Reopen WITHOUT explicit incarnation -> MUST recover exact persisted store incarnation, generations, and journal stream!
+    const k2 = openDefault();
+    try {
+      assert.equal(k2.incarnation, firstIncarnation, 'reopen without explicit incarnation must recover persisted file incarnation');
+      const b2 = k2.bindNew(grant) as unknown as ScopedRuntime & {
+        journalRead(consumer: string, after: number, limit: number): Promise<{ events: readonly { seq: number; eventId: string }[]; watermark: number }>;
+      };
+      const g2 = b2.generationsExact(GEN_V1_CLAIM);
+      assert.equal(await g2.readRecord('v-inc', 'commit:inc-1'), 'val-inc-1');
+      assert.equal((await g2.pointer('v-inc')).version, 1);
+
+      const j2 = await b2.journalRead('c-inc', 0, 10);
+      assert.equal(j2.events.length, 1);
+      assert.equal(j2.events[0]!.seq, 1);
+
+      // Mismatched journal appendSegment must reject rather than reusing the existing scope stream under a foreign incarnation
+      assert.throws(
+        () =>
+          k2.journal!.appendSegment(scope, 'foreign-inc-999', {
+            commitId: 'c-bad',
+            committedAt: new Date().toISOString(),
+            segmentCount: 1,
+          }),
+        CanonicalOwnershipError,
+      );
+    } finally {
+      k2.close();
+    }
+
+    // Reopen WITH mismatched explicit incarnation -> MUST reject loudly!
+    try {
+      assert.throws(
+        () => openDefault('incompatible-incarnation-999'),
+        (error: unknown) => error instanceof CanonicalOwnershipError && error.code === 'open-refused',
+        'mismatched explicit incarnation on reopen must be refused',
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

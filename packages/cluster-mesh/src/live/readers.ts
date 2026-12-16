@@ -18,8 +18,18 @@ import {
 } from '../storage/errors.js';
 import type { ScopedRuntime } from '../storage/scope-runtime.js';
 import type { SqliteKernel } from '../storage/sqlite/index.js';
-import { canonicalDecodeLiveValue, type LiveFactDto } from './codecs.js';
-import { LIVE_LEASED_V2_CLAIM, LIVE_MANIFEST_RECORD_KEY } from './descriptor.js';
+import {
+  canonicalEncodeValue,
+  decodeStoredLiveFact,
+  type LiveFactDto,
+} from './codecs.js';
+import {
+  LIVE_INDEX_CHUNK_SIZE,
+  LIVE_INDEX_META_KEY,
+  LIVE_LEASED_V2_CLAIM,
+  LIVE_MANIFEST_RECORD_KEY,
+  liveIndexChunkKey,
+} from './descriptor.js';
 
 export const MAX_READER_PAGE_FACTS = 200 as const;
 export const MAX_READER_PAGE_BYTES = 1_048_576 as const;
@@ -41,6 +51,8 @@ export interface LiveReadPageRequest {
   readonly limitBytes?: number;
   readonly ttlMs?: number;
   readonly allowReopen?: boolean;
+  /** Optional observer hook reporting every pinned record key read during bounded traversal. */
+  readonly onReadPinnedKey?: (view: string, key: string) => void;
 }
 
 export interface LivePinnedFactEntry {
@@ -90,6 +102,63 @@ const parseManifest = (raw: string | null): readonly string[] => {
   } catch {
     return [];
   }
+};
+
+interface ViewIndexMeta {
+  readonly view: string;
+  readonly totalKeys: number;
+  readonly chunkSize: number;
+  readonly chunkCount: number;
+  readonly legacyKeys: readonly string[] | null;
+}
+
+const buildSizedPage = (
+  views: readonly string[],
+  pin: GenerationPinV2,
+  storeIncarnation: string,
+  facts: readonly LivePinnedFactEntry[],
+  nextOffset: number | null,
+  reopened: boolean,
+): LiveReadPageSuccess => {
+  const cursor: LiveReaderCursor | null =
+    nextOffset === null
+      ? null
+      : Object.freeze({
+          cursorVersion: 1 as const,
+          storeIncarnation,
+          views,
+          generations: pin.generations,
+          pin,
+          offset: nextOffset,
+        });
+  let encodedBytes = 0;
+  for (let iter = 0; iter < 5; iter += 1) {
+    const candidate: LiveReadPageSuccess = {
+      outcome: 'page',
+      views,
+      generations: pin.generations,
+      storeIncarnation,
+      facts,
+      encodedBytes,
+      cursor,
+      reopened,
+    };
+    const measured = canonicalEncodeValue(candidate).byteLength;
+    if (measured === encodedBytes) {
+      return Object.freeze(candidate);
+    }
+    encodedBytes = measured;
+  }
+  return Object.freeze({
+    outcome: 'page',
+    views,
+    generations: pin.generations,
+    storeIncarnation,
+    facts,
+    encodedBytes,
+    cursor,
+    reopened,
+  });
 };
 
 export class LivePinnedReader {
@@ -145,85 +214,187 @@ export class LivePinnedReader {
       activePin = await v2.pin(views, ttlMs);
     }
 
-    const executePinnedSlice = async (pin: GenerationPinV2): Promise<{
-      readonly facts: readonly LivePinnedFactEntry[];
-      readonly encodedBytes: number;
-      readonly nextOffset: number | null;
-    }> => {
-      // Enumerate deterministic (view, key) index across the pinned generation vector
-      const allTargets: { readonly view: string; readonly key: string }[] = [];
+    const readPinnedObserved = async (
+      pin: GenerationPinV2,
+      view: string,
+      key: string,
+    ): Promise<string | null> => {
+      request.onReadPinnedKey?.(view, key);
+      return v2.readPinned(pin, view, key);
+    };
+
+    const executePinnedSlice = async (
+      pin: GenerationPinV2,
+      wasReopened: boolean,
+    ): Promise<LiveReadPageSuccess> => {
+      // Bounded indexed metadata lookup: read ONLY idx:meta per view (never materialize entire manifest!)
+      const viewMetas: ViewIndexMeta[] = [];
+      let totalTargetCount = 0;
       for (const view of views) {
-        const manifestRaw = await v2.readPinned(pin, view, LIVE_MANIFEST_RECORD_KEY);
-        const keys = parseManifest(manifestRaw);
-        for (const key of keys) {
-          allTargets.push({ view, key });
+        const metaRaw = await readPinnedObserved(pin, view, LIVE_INDEX_META_KEY);
+        if (metaRaw !== null) {
+          const parsed = JSON.parse(metaRaw) as {
+            totalKeys?: number;
+            chunkSize?: number;
+            chunkCount?: number;
+          };
+          const totalKeys = Number(parsed.totalKeys ?? 0);
+          const chunkSize = Math.max(1, Number(parsed.chunkSize ?? LIVE_INDEX_CHUNK_SIZE));
+          const chunkCount = Number(parsed.chunkCount ?? Math.ceil(totalKeys / chunkSize));
+          viewMetas.push({ view, totalKeys, chunkSize, chunkCount, legacyKeys: null });
+          totalTargetCount += totalKeys;
+        } else {
+          // Legacy fallback only for pre-chunked generations without idx:meta
+          const manifestRaw = await readPinnedObserved(pin, view, LIVE_MANIFEST_RECORD_KEY);
+          const keys = parseManifest(manifestRaw);
+          viewMetas.push({
+            view,
+            totalKeys: keys.length,
+            chunkSize: LIVE_INDEX_CHUNK_SIZE,
+            chunkCount: 0,
+            legacyKeys: keys,
+          });
+          totalTargetCount += keys.length;
         }
       }
 
+      // Lazy per-chunk cache: reads ONLY the chunk(s) intersecting [offset, end)
+      const chunkCache = new Map<string, readonly string[]>();
+      const resolveTargetAt = async (
+        globalIdx: number,
+      ): Promise<{ readonly view: string; readonly key: string } | null> => {
+        let remaining = globalIdx;
+        for (const meta of viewMetas) {
+          if (remaining < meta.totalKeys) {
+            if (meta.legacyKeys !== null) {
+              const key = meta.legacyKeys[remaining];
+              return key !== undefined ? { view: meta.view, key } : null;
+            }
+            const chunkIdx = Math.floor(remaining / meta.chunkSize);
+            const inChunkOffset = remaining - chunkIdx * meta.chunkSize;
+            const cacheKey = `${meta.view}\0${chunkIdx}`;
+            let chunk = chunkCache.get(cacheKey);
+            if (!chunk) {
+              const chunkRaw = await readPinnedObserved(pin, meta.view, liveIndexChunkKey(chunkIdx));
+              chunk = parseManifest(chunkRaw);
+              chunkCache.set(cacheKey, chunk);
+            }
+            const key = chunk[inChunkOffset];
+            return key !== undefined ? { view: meta.view, key } : null;
+          }
+          remaining -= meta.totalKeys;
+        }
+        return null;
+      };
+
       const collected: LivePinnedFactEntry[] = [];
-      let totalBytes = 2; // JSON array framing overhead
       let idx = offset;
 
-      while (idx < allTargets.length && collected.length < maxFacts) {
-        const target = allTargets[idx]!;
-        const raw = await v2.readPinned(pin, target.view, target.key);
+      // Exact empty-page framing overhead (with and without cursor)
+      const emptyWithCursorBytes = buildSizedPage(
+        views,
+        pin,
+        this.kernel.incarnation,
+        [],
+        totalTargetCount,
+        wasReopened,
+      ).encodedBytes;
+      const emptyNoCursorBytes = buildSizedPage(
+        views,
+        pin,
+        this.kernel.incarnation,
+        [],
+        null,
+        wasReopened,
+      ).encodedBytes;
+      let factsArrayContentBytes = 0;
+
+      while (idx < totalTargetCount && collected.length < maxFacts) {
+        const target = await resolveTargetAt(idx);
+        if (!target) {
+          idx += 1;
+          continue;
+        }
+        const raw = await readPinnedObserved(pin, target.view, target.key);
         if (raw === null) {
           idx += 1;
           continue;
         }
-        const entryBytes = Buffer.byteLength(raw, 'utf8') + Buffer.byteLength(target.view, 'utf8') + Buffer.byteLength(target.key, 'utf8') + 32;
-        if (collected.length > 0 && totalBytes + entryBytes > maxBytes) {
-          break;
+        const fact = decodeStoredLiveFact<LiveFactDto>(raw);
+        const entry: LivePinnedFactEntry = Object.freeze({ view: target.view, key: target.key, fact });
+        const entryBytes = canonicalEncodeValue(entry).byteLength;
+        const commaBytes = collected.length > 0 ? 1 : 0;
+        const willHaveMore = idx + 1 < totalTargetCount;
+        const estimatedTotal =
+          (willHaveMore ? emptyWithCursorBytes : emptyNoCursorBytes) +
+          factsArrayContentBytes +
+          commaBytes +
+          entryBytes +
+          16; // small slack for encodedBytes/offset digit growth
+
+        if (estimatedTotal > maxBytes) {
+          // Verify against the exact canonical serialized page size before rejecting!
+          const candidateFacts = [...collected, entry];
+          const exactCandidate = buildSizedPage(
+            views,
+            pin,
+            this.kernel.incarnation,
+            candidateFacts,
+            willHaveMore ? idx + 1 : null,
+            wasReopened,
+          );
+          if (exactCandidate.encodedBytes > maxBytes) {
+            if (collected.length === 0) {
+              throw new StorageInvalidCommandError(
+                `single fact ${target.key} exceeds page byte limit (${exactCandidate.encodedBytes} > ${maxBytes})`,
+              );
+            }
+            break;
+          }
         }
-        if (collected.length === 0 && entryBytes > maxBytes) {
-          throw new StorageInvalidCommandError(`single fact ${target.key} exceeds page byte limit (${entryBytes} > ${maxBytes})`);
-        }
-        const fact = canonicalDecodeLiveValue<LiveFactDto>(raw);
-        collected.push(Object.freeze({ view: target.view, key: target.key, fact }));
-        totalBytes += entryBytes;
+
+        collected.push(entry);
+        factsArrayContentBytes += commaBytes + entryBytes;
         idx += 1;
       }
 
-      return {
-        facts: Object.freeze(collected),
-        encodedBytes: totalBytes,
-        nextOffset: idx < allTargets.length ? idx : null,
-      };
+      // Final exact canonical response check (guarantees canonicalEncodeValue(page).byteLength === page.encodedBytes <= maxBytes)
+      let nextOffset: number | null = idx < totalTargetCount ? idx : null;
+      let page = buildSizedPage(
+        views,
+        pin,
+        this.kernel.incarnation,
+        Object.freeze([...collected]),
+        nextOffset,
+        wasReopened,
+      );
+      while (page.encodedBytes > maxBytes && collected.length > 1) {
+        collected.pop();
+        idx -= 1;
+        nextOffset = idx < totalTargetCount ? idx : null;
+        page = buildSizedPage(
+          views,
+          pin,
+          this.kernel.incarnation,
+          Object.freeze([...collected]),
+          nextOffset,
+          wasReopened,
+        );
+      }
+      if (page.encodedBytes > maxBytes && collected.length > 0) {
+        throw new StorageInvalidCommandError(
+          `single fact exceeds page byte limit (${page.encodedBytes} > ${maxBytes})`,
+        );
+      }
+
+      if (page.cursor === null) {
+        await v2.release(pin);
+      }
+      return page;
     };
 
     try {
-      const sliced = await executePinnedSlice(activePin);
-      if (sliced.nextOffset === null) {
-        await v2.release(activePin);
-        return Object.freeze({
-          outcome: 'page',
-          views,
-          generations: activePin.generations,
-          storeIncarnation: this.kernel.incarnation,
-          facts: sliced.facts,
-          encodedBytes: sliced.encodedBytes,
-          cursor: null,
-          reopened,
-        });
-      }
-      const nextCursor: LiveReaderCursor = Object.freeze({
-        cursorVersion: 1,
-        storeIncarnation: this.kernel.incarnation,
-        views,
-        generations: activePin.generations,
-        pin: activePin,
-        offset: sliced.nextOffset,
-      });
-      return Object.freeze({
-        outcome: 'page',
-        views,
-        generations: activePin.generations,
-        storeIncarnation: this.kernel.incarnation,
-        facts: sliced.facts,
-        encodedBytes: sliced.encodedBytes,
-        cursor: nextCursor,
-        reopened,
-      });
+      return await executePinnedSlice(activePin, reopened);
     } catch (error) {
       if (!(error instanceof StorageDeniedError)) throw error;
       // SPEC_L3A §15: undefined or unknown reason NEVER triggers reopening or resync!
@@ -236,38 +407,7 @@ export class LivePinnedReader {
             reopenBoundary: activePin.boundaryToken,
           });
           reopened = true;
-          const sliced = await executePinnedSlice(reopenedPin);
-          if (sliced.nextOffset === null) {
-            await v2.release(reopenedPin);
-            return Object.freeze({
-              outcome: 'page',
-              views,
-              generations: reopenedPin.generations,
-              storeIncarnation: this.kernel.incarnation,
-              facts: sliced.facts,
-              encodedBytes: sliced.encodedBytes,
-              cursor: null,
-              reopened,
-            });
-          }
-          const nextCursor: LiveReaderCursor = Object.freeze({
-            cursorVersion: 1,
-            storeIncarnation: this.kernel.incarnation,
-            views,
-            generations: reopenedPin.generations,
-            pin: reopenedPin,
-            offset: sliced.nextOffset,
-          });
-          return Object.freeze({
-            outcome: 'page',
-            views,
-            generations: reopenedPin.generations,
-            storeIncarnation: this.kernel.incarnation,
-            facts: sliced.facts,
-            encodedBytes: sliced.encodedBytes,
-            cursor: nextCursor,
-            reopened,
-          });
+          return await executePinnedSlice(reopenedPin, true);
         } catch (reopenErr) {
           if (reopenErr instanceof StorageDeniedError && isStorageDeniedReason(reopenErr.reason)) {
             return Object.freeze({

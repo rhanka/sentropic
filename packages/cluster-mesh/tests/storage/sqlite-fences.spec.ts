@@ -307,4 +307,281 @@ describe('S1b durable SQLite writer fences', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it('revalidates writer fence and authority inside the SQLite flush transaction on lease expiry, rotation, and revocation through the production facade', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s1b-flush-fence-'));
+    const path = join(dir, 'flush-fence.db');
+    const incarnation = 's1b-flush-inc-1';
+    const scope = { tenantId: 'tenant-ff', workspaceId: 'ws-ff' };
+    let nowMs = Date.parse('2026-12-16T01:30:00.000Z');
+    const clock = () => new Date(nowMs).toISOString();
+    const leaseExpiry = new Date(nowMs + 30_000).toISOString();
+    const grant = liveGrant({ token: 's1b-ff-1', scope, principalId: 'writer-ff' });
+
+    const k1 = createSqliteKernel({
+      path,
+      moduleId: 'engram-live',
+      incarnation,
+      cursorSecret: 's1b-ff-secret',
+      now: clock,
+      durable: { journal: true, fences: true },
+    });
+    try {
+      k1.provisionFence(scope, 'writer-ff', { fenceId: 'lane-ff', epoch: '1' }, leaseExpiry);
+      const bound = k1.bindNew(grant) as unknown as SqliteDurableBoundRuntime;
+
+      // Seed initial chain so UPDATE triggers fire on subsequent flushes too
+      await bound.commitAtomic(
+        {
+          guards: [],
+          records: [],
+          appends: [
+            {
+              chainId: 'ff-chain',
+              record: { id: 'ff0', bytes: '{"v":0}', hash: 'h-ff0' },
+              expectation: { kind: 'absent', allocation: '0' },
+            },
+          ],
+          updates: [],
+          relationships: [],
+          barriers: [],
+          purgeIntents: [],
+          indexWrites: [],
+        },
+        { fence: { fenceId: 'lane-ff', epoch: '1' } },
+      );
+
+      // 1. Lease expiry between coordinator preparation and SQLite COMMIT
+      let mode: 'none' | 'expire' | 'rotate' | 'revoke' = 'expire';
+      k1.engine.db.function('s1b_flush_fault', () => {
+        if (mode === 'expire') {
+          nowMs += 60_000;
+          mode = 'none';
+        } else if (mode === 'rotate') {
+          k1.engine.db.prepare("UPDATE cm_writer_fences SET epoch = '2' WHERE fence_id = 'lane-ff'").run();
+          mode = 'none';
+        } else if (mode === 'revoke') {
+          k1.revoke(grant.token);
+          mode = 'none';
+        }
+        return 0;
+      });
+      k1.engine.db.exec('CREATE TRIGGER s1b_flush_probe BEFORE UPDATE ON cm_scopes BEGIN SELECT s1b_flush_fault(); END');
+
+      await expectCode(
+        () =>
+          bound.commitAtomic(
+            {
+              guards: [],
+              records: [],
+              appends: [
+                {
+                  chainId: 'ff-chain',
+                  record: { id: 'ff-exp', bytes: '{"v":1}', hash: 'h-ff-exp' },
+                  expectation: { kind: 'head', hash: 'h-ff0' },
+                },
+              ],
+              updates: [],
+              relationships: [],
+              barriers: [],
+              purgeIntents: [],
+              indexWrites: [],
+            },
+            { fence: { fenceId: 'lane-ff', epoch: '1' } },
+          ),
+        'denied',
+        'lease expiry before SQLite COMMIT must abort and roll back commitAtomic',
+      );
+      assert.equal(await bound.readHead('ff-chain'), 'h-ff0', 'expired commit must roll back in-memory state');
+
+      // Reset clock and extend lease for rotation test via transact()
+      nowMs = Date.parse('2026-12-16T01:30:00.000Z');
+      mode = 'rotate';
+      await expectCode(
+        () =>
+          bound.transact({ fence: { fenceId: 'lane-ff', epoch: '1' } }, async (tx) => {
+            await tx.apply({
+              guards: [],
+              records: [],
+              appends: [
+                {
+                  chainId: 'ff-chain',
+                  record: { id: 'ff-rot', bytes: '{"v":2}', hash: 'h-ff-rot' },
+                  expectation: { kind: 'head', hash: 'h-ff0' },
+                },
+              ],
+              updates: [],
+              relationships: [],
+              barriers: [],
+              purgeIntents: [],
+              indexWrites: [],
+            });
+          }),
+        'denied',
+        'fence rotation before SQLite COMMIT must abort and roll back transact',
+      );
+      assert.equal(await bound.readHead('ff-chain'), 'h-ff0', 'rotated commit must roll back in-memory state');
+      assert.equal(k1.fences!.inspectFence(scope, 'lane-ff')?.epoch, '1', 'SQLite rollback restored pre-tx epoch');
+
+      // 3. Grant revocation between coordinator preparation and SQLite COMMIT
+      mode = 'revoke';
+      await expectCode(
+        () =>
+          bound.commitAtomic(
+            {
+              guards: [],
+              records: [],
+              appends: [
+                {
+                  chainId: 'ff-chain',
+                  record: { id: 'ff-rev', bytes: '{"v":3}', hash: 'h-ff-rev' },
+                  expectation: { kind: 'head', hash: 'h-ff0' },
+                },
+              ],
+              updates: [],
+              relationships: [],
+              barriers: [],
+              purgeIntents: [],
+              indexWrites: [],
+            },
+            { fence: { fenceId: 'lane-ff', epoch: '1' } },
+          ),
+        'denied',
+        'grant revocation before SQLite COMMIT must abort and roll back commitAtomic',
+      );
+    } finally {
+      try { k1.engine.db.exec('DROP TRIGGER IF EXISTS s1b_flush_probe'); } catch { /* ignore */ }
+      k1.close();
+    }
+
+    // Reopen and verify none of the rejected commits leaked to disk
+    const k2 = createSqliteKernel({
+      path,
+      moduleId: 'engram-live',
+      incarnation,
+      cursorSecret: 's1b-ff-secret',
+      now: clock,
+      durable: { journal: true, fences: true },
+    });
+    try {
+      const bound2 = k2.bindNew(liveGrant({ token: 's1b-ff-2', scope, principalId: 'writer-ff' })) as unknown as SqliteDurableBoundRuntime;
+      assert.equal(await bound2.readHead('ff-chain'), 'h-ff0', 'rejected flushes never persisted to SQLite');
+      assert.equal((await bound2.journalRead('c-ff', 0, 10)).watermark, 1, 'journal watermark remained 1');
+    } finally {
+      k2.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('uses transaction-local nesting so independent fence rotations cannot join another transaction and disappear on rollback', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s1b-txlocal-'));
+    const path = join(dir, 'txlocal.db');
+    const incarnation = 's1b-txlocal-inc-1';
+    const scope = { tenantId: 't-txl', workspaceId: 'w-txl' };
+    const grant = liveGrant({ token: 'g-txl', scope, principalId: 'owner-txl' });
+
+    const k = createSqliteKernel({
+      path,
+      moduleId: 'engram-live',
+      incarnation,
+      cursorSecret: 's1b-txl-secret',
+      durable: { journal: true, fences: true, generations: true },
+    });
+    try {
+      assert.ok(k.scheduler, 'durable kernel exposes unified writer scheduler');
+      k.provisionFence(scope, 'owner-txl', { fenceId: 'lane-a', epoch: '1' });
+      k.provisionFence(scope, 'owner-txl', { fenceId: 'lane-b', epoch: '1' });
+
+      let enteredWork!: () => void;
+      const workEntered = new Promise<void>((r) => {
+        enteredWork = r;
+      });
+      let releaseWork!: () => void;
+      const workGate = new Promise<void>((r) => {
+        releaseWork = r;
+      });
+
+      const failingWrite = k.fences!.withFencedWrite(
+        scope,
+        'owner-txl',
+        { fenceId: 'lane-a', epoch: '1' },
+        incarnation,
+        async () => {
+          enteredWork();
+          await workGate;
+          throw new Error('injected-fenced-write-failure');
+        },
+      );
+
+      await workEntered;
+
+      // An independent synchronous rotation from OUTSIDE withFencedWrite's AsyncLocalStorage
+      // context MUST NOT silently join lane-a's transaction via SAVEPOINT and return success!
+      let syncJoinedAndReturned = false;
+      try {
+        k.rotateFence(scope, { fenceId: 'lane-b', epoch: '2' });
+        syncJoinedAndReturned = true;
+      } catch {
+        // Refusing with instance-busy instead of silently joining is expected when db tx is open
+      }
+
+      releaseWork();
+      await assert.rejects(() => failingWrite, /injected-fenced-write-failure/);
+
+      // If sync rotateFence returned normally, epoch MUST NOT have vanished on lane-a's rollback!
+      if (syncJoinedAndReturned) {
+        assert.equal(
+          k.fences!.inspectFence(scope, 'lane-b')?.epoch,
+          '2',
+          'rotation that returned success must never disappear on another write rollback',
+        );
+      }
+
+      // Now test independent rotation during generation commit authority await (no SQLite tx held across await):
+      const b = k.bindNew(grant) as unknown as ScopedRuntime;
+      const g = b.generationsExact(
+        (await import('../../src/storage/profiles.js')).GENERATION_FAMILY_CATALOGUE.find(
+          (c) => c.profile === 'generations-v1',
+        )!,
+      );
+      let enteredAuth!: () => void;
+      const authEntered = new Promise<void>((r) => {
+        enteredAuth = r;
+      });
+      let releaseAuth!: () => void;
+      const authGate = new Promise<void>((r) => {
+        releaseAuth = r;
+      });
+
+      const failedGenBegin = k.generations!.beginGeneration(
+        {
+          moduleId: 'engram-live',
+          scope,
+          storeIncarnation: incarnation,
+          requiredOperation: 'write',
+          fence: null,
+          descriptorDigest: null,
+          kernelClock: () => new Date().toISOString(),
+          assertCommitAuthority: async () => {
+            enteredAuth();
+            await authGate;
+            throw new Error('injected-authority-failure');
+          },
+        },
+        'v-txl',
+        {},
+      );
+      await authEntered;
+      // Independent rotation while generation commit is awaiting authority must succeed without tx collision!
+      k.rotateFence(scope, { fenceId: 'lane-b', epoch: '2' });
+      releaseAuth();
+      await assert.rejects(() => failedGenBegin, /injected-authority-failure/);
+      assert.equal(k.fences!.inspectFence(scope, 'lane-b')?.epoch, '2', 'independent rotation survives failed generation write');
+      // Suppress unused warning on g
+      assert.ok(g);
+    } finally {
+      k.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

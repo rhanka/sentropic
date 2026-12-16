@@ -6,22 +6,25 @@
 
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { StorageDeniedError, StorageInvalidCommandError } from '../storage/errors.js';
+import {
+  LOCAL_SEAL_ALGORITHMS,
+  type LocalSealAlgorithm,
+  type LocalSnapshotMetadataReason,
+  type SealedSnapshotPayloadDto,
+} from './codecs.js';
 
-export const LIVE_SEAL_ALGORITHM = 'aes-256-gcm' as const;
+/**
+ * Contract wire seal algorithm tag from `@sentropic/engram-live@0.2.0-pre.1`
+ * (`LOCAL_SEAL_ALGORITHMS = ['fake-seal/1']`). Underlying key custody uses
+ * authenticated AES-256-GCM encryption outside SQLite.
+ */
+export const LIVE_SEAL_ALGORITHM: LocalSealAlgorithm = LOCAL_SEAL_ALGORITHMS[0];
+const INTERNAL_CIPHER = 'aes-256-gcm' as const;
 
-export interface LiveSealedPayloadEnvelope {
-  readonly state: 'sealed';
-  readonly algorithm: typeof LIVE_SEAL_ALGORITHM;
-  readonly keyRef: string;
-  readonly ciphertext: Uint8Array;
-}
-
-export interface LiveMetadataOnlyPayload {
-  readonly state: 'metadata-only';
-  readonly reason: 'metadata:key-unavailable' | 'metadata:policy-withheld';
-}
-
-export type LiveProtectedPayloadResult = LiveSealedPayloadEnvelope | LiveMetadataOnlyPayload;
+export type LiveSealedPayloadEnvelope = Extract<SealedSnapshotPayloadDto, { readonly state: 'sealed' }>;
+export type LiveMetadataOnlyPayload = Extract<SealedSnapshotPayloadDto, { readonly state: 'metadata-only' }>;
+export type LiveProtectedPayloadResult = SealedSnapshotPayloadDto;
+export type { LocalSnapshotMetadataReason };
 
 export interface ContentPolicyMatch {
   readonly excluded: boolean;
@@ -215,7 +218,7 @@ export const createInMemoryKeyProtectionPort = (): InMemoryKeyProtectionPort => 
       throw new StorageDeniedError(`decryption denied: target binding for ${envelope.keyRef} was revoked`);
     }
     const { iv, tag, encrypted } = unpackAesGcm(envelope.ciphertext);
-    const decipher = createDecipheriv(LIVE_SEAL_ALGORITHM, key, iv);
+    const decipher = createDecipheriv(INTERNAL_CIPHER, key, iv);
     decipher.setAAD(Buffer.from(targetKey, 'utf8'));
     decipher.setAuthTag(tag);
     try {
@@ -241,7 +244,7 @@ export const createInMemoryKeyProtectionPort = (): InMemoryKeyProtectionPort => 
       const key = randomBytes(32);
       const iv = randomBytes(12);
       const keyRef = `key:${randomUUID()}`;
-      const cipher = createCipheriv(LIVE_SEAL_ALGORITHM, key, iv);
+      const cipher = createCipheriv(INTERNAL_CIPHER, key, iv);
       cipher.setAAD(Buffer.from(targetKey, 'utf8'));
       const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
       const tag = cipher.getAuthTag();
@@ -314,11 +317,11 @@ export class LiveProtectedPayloadStore {
 
   async sealForTarget(targetKey: string, plaintext: Uint8Array): Promise<LiveProtectedPayloadResult> {
     if (!this.keyPort || !this.keyPort.isAvailable()) {
-      return Object.freeze({ state: 'metadata-only', reason: 'metadata:key-unavailable' });
+      return Object.freeze({ state: 'metadata-only', reason: 'metadata:no-key' });
     }
     const sealed = await this.keyPort.seal(targetKey, plaintext);
     if (!sealed) {
-      return Object.freeze({ state: 'metadata-only', reason: 'metadata:key-unavailable' });
+      return Object.freeze({ state: 'metadata-only', reason: 'metadata:no-key' });
     }
     return sealed;
   }

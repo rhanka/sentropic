@@ -19,6 +19,12 @@ export const LIVE_MODULE_ID = 'engram-live' as const;
 export const LIVE_COMMITTED_VIEW_PREFIX = 'committed:' as const;
 export const LIVE_PRIVATE_VIEW_PREFIX = 'priv:' as const;
 export const LIVE_MANIFEST_RECORD_KEY = 'idx:manifest' as const;
+export const LIVE_INDEX_META_KEY = 'idx:meta' as const;
+export const LIVE_INDEX_CHUNK_PREFIX = 'idx:chunk:' as const;
+export const LIVE_INDEX_CHUNK_SIZE = 200 as const;
+
+export const liveIndexChunkKey = (chunkIndex: number): string =>
+  `${LIVE_INDEX_CHUNK_PREFIX}${String(chunkIndex).padStart(6, '0')}`;
 
 /** Exact ratified generation-family claims for live consumers (K5b-2 Rule 7.4). */
 export const LIVE_GENERATIONS_V1_CLAIM: GenerationFamilyClaim = GENERATION_FAMILY_CATALOGUE.find(
@@ -100,6 +106,8 @@ const RAW_LIVE_DESCRIPTOR: GenerationDescriptorConfig = {
       prefix: 'ref:',
       mutability: 'mutable-visibility',
       observationDomain: 'refs',
+      dependentMemberships: ['m:ref:'],
+      dependentProjections: ['p:ref:'],
     },
     {
       prefix: 'cov:',
@@ -125,6 +133,8 @@ const RAW_LIVE_DESCRIPTOR: GenerationDescriptorConfig = {
       prefix: 'priv-snap:',
       mutability: 'mutable-visibility',
       observationDomain: 'worktree',
+      dependentMemberships: ['m:wt:'],
+      dependentProjections: ['p:wt:'],
     },
     {
       prefix: 'priv-diff:',
@@ -140,6 +150,8 @@ const RAW_LIVE_DESCRIPTOR: GenerationDescriptorConfig = {
       prefix: 'priv-code:',
       mutability: 'mutable-visibility',
       observationDomain: 'worktree',
+      dependentMemberships: ['m:priv-code:'],
+      dependentProjections: ['p:priv-code:'],
     },
     {
       prefix: 'idx:',
@@ -153,6 +165,7 @@ const RAW_LIVE_DESCRIPTOR: GenerationDescriptorConfig = {
     { prefix: 'm:pr:', allowRemoval: false },
     { prefix: 'm:ref:', allowRemoval: true, observationDomain: 'refs' },
     { prefix: 'm:wt:', allowRemoval: true, observationDomain: 'worktree' },
+    { prefix: 'm:priv-code:', allowRemoval: true, observationDomain: 'worktree' },
   ],
   projectionRules: [
     { prefix: 'p:commit:', allowTombstone: false },
@@ -161,6 +174,7 @@ const RAW_LIVE_DESCRIPTOR: GenerationDescriptorConfig = {
     { prefix: 'p:pr:', allowTombstone: false },
     { prefix: 'p:ref:', allowTombstone: true, observationDomain: 'refs' },
     { prefix: 'p:wt:', allowTombstone: true, observationDomain: 'worktree' },
+    { prefix: 'p:priv-code:', allowTombstone: true, observationDomain: 'worktree' },
   ],
   relationshipRules: [
     { relationshipType: 'parent', mutability: 'immutable-canonical' },
