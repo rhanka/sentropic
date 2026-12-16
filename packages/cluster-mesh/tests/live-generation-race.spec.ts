@@ -1043,18 +1043,25 @@ describe('L3a-L1 live generation race, bounded rebase and pin preservation', () 
       );
 
       // Rule 4.5(a): when caller cannot prove a safe rebuild (rebuildEvicted returns null), MUST abort & release lineage!
-      const abortRule45 = await store.adapter.completeGeneration(
-        scope,
-        grant,
-        makeCommittedCompletion(bAbortCase.generationId, bAbortCase.scope, declaration, [rAbortCase], nowMs + 3),
-        token,
-        {
-          allowRebase: true,
-          rebuildEvicted: () => null,
-        } as unknown as Record<string, unknown>,
+      const abortMessage45 = makeCommittedCompletion(
+        bAbortCase.generationId,
+        bAbortCase.scope,
+        declaration,
+        [rAbortCase],
+        nowMs + 3,
       );
+      const abortOptions45 = {
+        allowRebase: true,
+        rebuildEvicted: () => null,
+      } as unknown as Record<string, unknown>;
+      const abortRule45 = await store.adapter.completeGeneration(scope, grant, abortMessage45, token, abortOptions45);
       assert.equal(abortRule45.status, 'aborted', 'Rule 4.5 must abort when safe rebuild cannot be proven');
       assert.equal(store.adapter.generationHandleForProducer(scope, bAbortCase.generationId), null, 'Rule 4.5 abort must release session');
+      // Finding 13 residual: replaying the Rule 4.5 aborted completion returns the durable aborted
+      // outcome instead of degrading into unknown-producer (the session was released by the abort).
+      const abortReplay45 = await store.adapter.completeGeneration(scope, grant, abortMessage45, token, abortOptions45);
+      assert.equal(abortReplay45.status, 'aborted', 'Rule 4.5 abort replay must return the durable aborted outcome');
+      assert.equal(abortReplay45.published, false);
 
       // Rule 4.5(b): rebuild from new base + fresh observations with fresh stamps >= current publishes rebuilt record, membership, projection & relationship!
       const bRebuild = buildLiveFactBatch({
@@ -1332,13 +1339,8 @@ describe('L3a-L1 live generation race, bounded rebase and pin preservation', () 
       assert.equal(pubHot.status, 'published');
 
       // Rule 4.5 default: evicted closures and no rebuild callback MUST abort and release, never publish a silent drop
-      const outcome = await store.adapter.completeGeneration(
-        scope,
-        grant,
-        makeCommittedCompletion('gen:0000000802', bHist.scope, declaration, [rHist], nowMs + 2),
-        token,
-        { allowRebase: true },
-      );
+      const histMessage = makeCommittedCompletion('gen:0000000802', bHist.scope, declaration, [rHist], nowMs + 2);
+      const outcome = await store.adapter.completeGeneration(scope, grant, histMessage, token, { allowRebase: true });
       assert.equal(outcome.status, 'aborted', 'Rule 4.5 must not publish an evicted closure without a rebuild decision');
       assert.equal(outcome.published, false);
       assert.equal(
@@ -1350,6 +1352,17 @@ describe('L3a-L1 live generation race, bounded rebase and pin preservation', () 
         store.adapter.generationHandleForProducer(scope, 'gen:0000000802'),
         null,
         'default Rule 4.5 abort must release the lineage',
+      );
+
+      // Finding 13 residual: replaying the default Rule 4.5 aborted completion returns the durable
+      // aborted outcome instead of unknown-producer for the released lineage.
+      const replay = await store.adapter.completeGeneration(scope, grant, histMessage, token, { allowRebase: true });
+      assert.equal(replay.status, 'aborted', 'default Rule 4.5 abort replay must return the durable aborted outcome');
+      assert.equal(replay.published, false);
+      assert.equal(
+        replay.status === 'aborted' ? replay.reason : null,
+        'rule-4.5-evictions-require-rebuild',
+        'the replayed default Rule 4.5 abort must keep its reason',
       );
 
       // The lossy generation published nothing: the newer hot observation survives untouched
