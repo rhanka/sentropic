@@ -526,6 +526,33 @@ export class SqliteJournalStore {
     });
   }
 
+  /** Resolves the consumer bound to a snapshot at resync, for the bound
+   * façade's optional-consumer snapshotRead. Owner and incarnation are
+   * enforced exactly as in snapshotRead; an explicit consumer supplied to
+   * snapshotRead is still matched against this value there. */
+  snapshotConsumerOf(scope: StorageScope, snapshotRoot: string, ownerId: string, incarnation: string): string {
+    if (
+      typeof snapshotRoot !== 'string' ||
+      snapshotRoot.length === 0 ||
+      typeof ownerId !== 'string' ||
+      ownerId.length === 0 ||
+      typeof incarnation !== 'string' ||
+      incarnation.length === 0
+    ) {
+      throw new StorageInvalidCommandError('snapshot consumer lookup requires owner and incarnation binding');
+    }
+    const scopeKey = backendScopeKey(scope);
+    const row = this.engine.db
+      .prepare(
+        'SELECT consumer, owner_id AS ownerId, incarnation FROM cm_journal_snapshots WHERE scope_key = ? AND snapshot_root = ?',
+      )
+      .get(scopeKey, snapshotRoot) as { consumer: string; ownerId: string; incarnation: string } | undefined;
+    if (!row) throw new StorageInvalidCommandError('unknown snapshot root');
+    if (row.incarnation !== incarnation) throw new StorageInvalidCommandError('snapshot incarnation differs');
+    if (row.ownerId !== ownerId) throw new StorageDeniedError('snapshot belongs to another principal');
+    return row.consumer;
+  }
+
   snapshotRead(
     scope: StorageScope,
     snapshotRoot: string,
