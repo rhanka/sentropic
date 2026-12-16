@@ -492,8 +492,16 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
         throw new StorageCapacityExceededError(deadline.message ?? 'transaction exceeded maxTransactionDurationMs');
       }
     };
-    return this.scheduler.schedule(lane, async () => {
-      checkDeadline();
+    const scheduleOpts = deadline
+      ? {
+          deadlineMs: Math.max(0, deadline.maxDurationMs - Math.max(0, this.nowMsFn() - deadline.startMs)),
+          deadlineMessage: deadline.message ?? 'transaction exceeded maxTransactionDurationMs',
+        }
+      : undefined;
+    return this.scheduler.schedule(
+      lane,
+      async () => {
+        checkDeadline();
       this.engine.assertOwnership();
       await ctx.assertCommitAuthority(this.#txBarrierSnapshot(ctx.scope));
       checkDeadline();
@@ -526,7 +534,9 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
         }
         throw error;
       }
-    });
+      },
+      scheduleOpts,
+    );
   }
 
   #read<T>(ctx: QualifiedAuthorityReadContext, requiredViews: readonly string[], body: (scopeKey: string) => T): Promise<T> {
