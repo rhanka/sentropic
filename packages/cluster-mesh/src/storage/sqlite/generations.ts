@@ -237,6 +237,7 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
   private barrierChecker?: (scope: StorageScope, view: string) => boolean;
   private fenceChecker?: (scope: StorageScope, fence: WriterFence | null, op: 'write' | 'publish' | 'maintain') => void;
   private preCommitHook?: () => void;
+  private postCommitHook?: () => void;
   private pendingFailures = 0;
   private privilegedDisposalDepth = 0;
 
@@ -303,6 +304,10 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
 
   setPreCommitHook(fn: (() => void) | undefined): void {
     this.preCommitHook = fn;
+  }
+
+  setPostCommitHook(fn: (() => void) | undefined): void {
+    this.postCommitHook = fn;
   }
 
   failNextCommit(): void {
@@ -506,6 +511,7 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
       await ctx.assertCommitAuthority(this.#txBarrierSnapshot(ctx.scope));
       checkDeadline();
       this.#beginImmediate();
+      let committed = false;
       try {
         this.engine.assertOwnership();
         if (this.fenceChecker) this.fenceChecker(ctx.scope, ctx.fence, ctx.requiredOperation);
@@ -525,12 +531,16 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
         this.#checkBarriers(ctx.scope, targetViews);
         this.engine.assertOwnership();
         this.engine.db.exec('COMMIT');
+        committed = true;
+        this.postCommitHook?.();
         return result;
       } catch (error) {
-        try {
-          this.engine.db.exec('ROLLBACK');
-        } catch {
-          /* already rolled back */
+        if (!committed) {
+          try {
+            this.engine.db.exec('ROLLBACK');
+          } catch {
+            /* already rolled back */
+          }
         }
         throw error;
       }

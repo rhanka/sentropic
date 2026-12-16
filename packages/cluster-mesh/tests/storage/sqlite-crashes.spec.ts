@@ -135,10 +135,38 @@ describe('S3 SQLite crash-window hardening and in-transaction §4.3 ordering', (
       assert.equal(receipt.pointerVersion, 2);
       g2Id = stagingHandle.generation;
 
-      // ---- Window 4: Crash during DISPOSAL ----
+      // ---- Window 4: Mid-execution SIGKILL crash during DISPOSAL ----
       kPubRec.purge!.createPurgeJob(scope, 'win-disposal-g1', 'repo:w', 'committed');
       kPubRec.purge!.recordProgress(scope, { operationKey: 'win-disposal', status: 'pending', cursor: g1Id });
-      killOwnerAndClose(kPubRec);
+      kPubRec.purge!.setPhaseHook((phase) => {
+        if (phase === 'erasing_data') {
+          killOwnerAndClose(kPubRec);
+        }
+      });
+      await assert.rejects(() =>
+        kPubRec.purge!.executePhysicalDisposal({
+          scope,
+          intentId: 'win-disposal-g1',
+          moduleId: 'engram-live',
+          storeIncarnation: incarnation,
+          targetViews: ['repo:w'],
+          targetChains: [],
+          privacy: 'committed',
+          mandatoryOnly: true,
+          generations: kPubRec.generations!,
+          backend: kPubRec.backend,
+          ctx: {
+            moduleId: 'engram-live',
+            scope,
+            storeIncarnation: incarnation,
+            requiredOperation: 'maintain',
+            fence: null,
+            descriptorDigest: null,
+            kernelClock: clock,
+            assertCommitAuthority: async () => undefined,
+          },
+        }),
+      );
     } catch (error) {
       killOwnerAndClose(kPubRec);
       throw error;
@@ -152,7 +180,7 @@ describe('S3 SQLite crash-window hardening and in-transaction §4.3 ordering', (
       assert.ok(kDispRec.purge!.listPendingProgress(scope).some((p) => p.operationKey === 'win-disposal'));
 
       const pendingJob = kDispRec.purge!.inspectPurgeJob(scope, 'win-disposal-g1');
-      assert.ok(pendingJob && pendingJob.state === 'pending', 'pending disposal job survives crash');
+      assert.ok(pendingJob && pendingJob.state !== 'complete', 'interrupted mid-disposal job survives crash without premature completion');
 
       const completed = await kDispRec.purge!.executePhysicalDisposal({
         scope,
@@ -273,6 +301,163 @@ describe('S3 SQLite crash-window hardening and in-transaction §4.3 ordering', (
         () => v2.pin(['v-race'], 60_000, { reopenBoundary: pin.boundaryToken }),
         (error: unknown) => error instanceof StorageDeniedError && error.reason === undefined,
         'revoked grant denies v2 reopening',
+      );
+    } finally {
+      kernel.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('exercises concurrent §16.1 authority, barrier, fence, and pin races with deterministic latch synchronization', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-sync-races-'));
+    const path = join(dir, 'sync-races.db');
+    const incarnation = 's3-sync-race-inc-1';
+    const scope = { tenantId: 't-sync', workspaceId: 'w-sync' };
+    const clock = () => '2026-12-16T09:00:00.000Z';
+
+    const kernel = createSqliteKernel({
+      path,
+      moduleId: 'engram-live',
+      incarnation,
+      cursorSecret: 's3-sync-race-secret',
+      now: clock,
+      durable: { journal: true, fences: true, generations: true, lifecycle: true },
+      generation: {
+        fencing: 'required',
+        maintenance: {
+          maintenanceFence: () => ({ fenceId: 'maint-sync', epoch: '1' }),
+        },
+      },
+    });
+
+    const pauseScheduler = async (action: () => Promise<void> | void) => {
+      let release!: () => void;
+      const entered = new Promise<void>((resolve) => {
+        void kernel.scheduler!.schedule('hot', async () => {
+          resolve();
+          await new Promise<void>((done) => {
+            release = done;
+          });
+        });
+      });
+      await entered;
+      try {
+        await action();
+      } finally {
+        release();
+      }
+    };
+
+    try {
+      const grantA = liveGrant({ token: 'g-sync-A', scope });
+      const grantB = liveGrant({ token: 'g-sync-B', scope });
+      kernel.provisionFence(scope, grantA.principalId, { fenceId: 'w-sync', epoch: '1' });
+      const bA = kernel.bindNew(grantA) as unknown as ScopedRuntime;
+      const bB = kernel.bindNew(grantB) as unknown as ScopedRuntime;
+      const gA = bA.generationsExact(GEN_V1_CLAIM);
+      const gB = bB.generationsExact(GEN_V1_CLAIM);
+      const v2B = bB.leasedSnapshotsV2(LEASE_V2_CLAIM);
+      const f1 = { fenceId: 'w-sync', epoch: '1' };
+
+      const g0 = await gA.begin('v-sync', {}, { fence: f1 });
+      await gA.stage(g0, { records: { k: 'v0' } }, { fence: f1 });
+      await gA.sealStep(g0, 5, { fence: f1 });
+      await gA.publish(g0, { metadata: 'G0' }, { fence: f1 });
+
+      // 1. Concurrent authority revocation race
+      const hRev = await gA.begin('v-sync', {}, { fence: f1 });
+      await gA.stage(hRev, { records: { k: 'v-revoked' } }, { fence: f1 });
+      await gA.sealStep(hRev, 5, { fence: f1 });
+
+      let pubRevPromise!: Promise<unknown>;
+      await pauseScheduler(() => {
+        pubRevPromise = gA.publish(hRev, { metadata: 'revoked-in-flight' }, { fence: f1 });
+        kernel.revoke(grantA.token);
+      });
+      await assert.rejects(
+        () => pubRevPromise,
+        (error: unknown) => error instanceof StorageDeniedError && error.reason === undefined,
+        'concurrent grant revocation rejects in-flight publish at critical section',
+      );
+      assert.equal(await gB.readRecord('v-sync', 'k'), 'v0');
+
+      // 2. Concurrent barrier activation race
+      const hBar = await gB.begin('v-sync', {}, { fence: f1 });
+      await gB.stage(hBar, { records: { k: 'v-bar' } }, { fence: f1 });
+      await gB.sealStep(hBar, 5, { fence: f1 });
+
+      let pubBarPromise!: Promise<unknown>;
+      await pauseScheduler(() => {
+        pubBarPromise = gB.publish(hBar, { metadata: 'barrier-in-flight' }, { fence: f1 });
+        kernel.barriers!.activateBarrier(scope, 'v-sync', 'conc-sync-barrier');
+      });
+      await assert.rejects(
+        () => pubBarPromise,
+        (error: unknown) => error instanceof StorageDeniedError && error.reason === undefined,
+        'concurrent barrier activation rejects in-flight publish at critical section',
+      );
+      kernel.barriers!.clearBarrier(scope, 'v-sync');
+      assert.equal(await gB.readRecord('v-sync', 'k'), 'v0');
+
+      // 3. Concurrent fence rotation race
+      let pubFencePromise!: Promise<unknown>;
+      await pauseScheduler(() => {
+        pubFencePromise = gB.publish(hBar, { metadata: 'fence-in-flight' }, { fence: f1 });
+        kernel.rotateFence(scope, { fenceId: 'w-sync', epoch: '2' });
+      });
+      await assert.rejects(
+        () => pubFencePromise,
+        (error: unknown) => error instanceof StorageDeniedError && error.reason === undefined,
+        'concurrent fence rotation rejects stale epoch in-flight publish at critical section',
+      );
+      assert.equal(await gB.readRecord('v-sync', 'k'), 'v0');
+
+      // 4. Concurrent pin acquisition vs dispose / mandatory disposal race
+      const f2 = { fenceId: 'w-sync', epoch: '2' };
+      await gB.publish(hBar, { metadata: 'G1' }, { fence: f2 });
+      const livePin = await v2B.pin(['v-sync'], 60_000);
+      const hG2 = await gB.begin('v-sync', {}, { fence: f2 });
+      await gB.stage(hG2, { records: { k: 'v2' } }, { fence: f2 });
+      await gB.sealStep(hG2, 5, { fence: f2 });
+      await gB.publish(hG2, { metadata: 'G2' }, { fence: f2 });
+
+      await v2B.release(livePin);
+      let releasePinGate!: () => void;
+      const pinEntered = new Promise<void>((resolve) => {
+        void kernel.scheduler!.schedule('hot', async () => {
+          resolve();
+          await new Promise<void>((done) => {
+            releasePinGate = done;
+          });
+        });
+      });
+      await pinEntered;
+      const reopenP = v2B.pin(['v-sync'], 60_000, { reopenBoundary: livePin.boundaryToken });
+      const disposeP = gB.dispose('v-sync');
+      releasePinGate();
+      const [reopenOutcome, disposeOutcome] = await Promise.allSettled([reopenP, disposeP]);
+      assert.equal(disposeOutcome.status, 'fulfilled');
+      if (reopenOutcome.status !== 'fulfilled') {
+        assert.fail(`first queued reopen should win safely before ordinary dispose: ${String(reopenOutcome.reason)}`);
+      }
+
+      await kernel.generations!.disposeGenerationsMandatory(
+        {
+          moduleId: 'engram-live',
+          scope,
+          storeIncarnation: incarnation,
+          requiredOperation: 'maintain',
+          fence: { fenceId: 'maint-sync', epoch: '1' },
+          descriptorDigest: null,
+          kernelClock: clock,
+          assertCommitAuthority: async () => undefined,
+        },
+        'v-sync',
+      );
+      await assert.rejects(
+        () => v2B.readPinned(reopenOutcome.value, 'v-sync', 'k'),
+        (error: unknown) => error instanceof StorageDeniedError && error.reason === 'not-retained',
+        'mandatory disposal invalidates reopened pin cleanly',
       );
     } finally {
       kernel.close();
