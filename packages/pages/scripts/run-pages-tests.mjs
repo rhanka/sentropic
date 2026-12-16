@@ -100,7 +100,8 @@ const options = parse(process.argv.slice(2));
 const browser = await prepareBrowser();
 // `make test-pages SCOPE="tests/a.test.ts tests/b.test.ts"` hands over one
 // whitespace-separated list; `node --test` wants one path per argument.
-const scoped = options.scope.split(/\s+/).filter(Boolean);
+const scoped = options.scope.split(/\s+/).filter(Boolean)
+  .map((entry) => entry.startsWith('packages/pages/') ? entry.slice('packages/pages/'.length) : entry);
 const scope = scoped.length > 0 ? scoped : await suiteScope();
 const args = ['--disable-warning=ExperimentalWarning', '--test'];
 if (options.concurrency) args.push(`--test-concurrency=${options.concurrency}`);
