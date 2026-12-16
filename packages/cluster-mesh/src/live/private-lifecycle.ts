@@ -494,12 +494,13 @@ export class LivePrivateLifecycle {
           // currently published on the view proves the successor came from this attempt; anything
           // unproven is discarded without touching keys, index terms or payloads, because completing
           // it would track a keyRef that was never published and revoke the key of the snapshot that
-          // IS current.
+          // IS current. The witness is the producer tag committed with the publish itself (view
+          // metadata, same transaction), never the session outcome saved afterwards.
           const normalizedSnapshotId = normalizeSnapshotId(payload.snapshotId);
           const publishedGeneration =
             payload.producerGenerationId === undefined
               ? null
-              : this.adapter.publishedGenerationForProducer(scope, payload.producerGenerationId);
+              : await this.adapter.publishedGenerationForProducer(scope, grant, payload.producerGenerationId);
           const currentGeneration =
             publishedGeneration === null
               ? null
