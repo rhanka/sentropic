@@ -12,6 +12,13 @@ import {
   createMondayRemoteRuntime,
   readMondayServerConfig,
 } from '../src/main.ts';
+import type { MondayRuntimeDeps } from '../src/main.ts';
+import {
+  brokerAdvanceWatermarkSql,
+  brokerClaimSql,
+  brokerHeartbeatSql,
+} from '../src/server/broker-generation.ts';
+import type { BrokerGenerationPool } from '../src/server/broker-generation.ts';
 import { InMemoryControlStateStore } from '../src/server/control-state-store.ts';
 import { canonicalBytes, encodeRecord, FrameDecoder } from '../src/server/jcs-wire.ts';
 import type { SiteLoginBackend } from '../src/server/site-login-adapter.ts';
@@ -765,4 +772,140 @@ test('r4 §3.5 D6: /healthz/control carries the full r4 control-plane fields (de
   clock.advance(5_000);
   await stopping2;
   assert.equal(cleanMarkers, 1, 'no clean-stop marker while restrictive persistence is pending or ambiguous');
+});
+
+interface RuntimeGenRow {
+  broker_generation: number; boot_id: string | null; killed: boolean; quarantined: boolean;
+  recovery_required: boolean; overlap_observed: boolean; revoked_node_fingerprints: string[];
+  state_generation: number; fenced_through_generation: number; run_state: 'running' | 'clean';
+}
+
+function fakeGenerationPool() {
+  const row: RuntimeGenRow = {
+    broker_generation: 0, boot_id: null, killed: false, quarantined: false,
+    recovery_required: false, overlap_observed: false, revoked_node_fingerprints: [],
+    state_generation: 0, fenced_through_generation: 0, run_state: 'clean',
+  };
+  const pool: BrokerGenerationPool = {
+    query: (async (sql: string, values: unknown[] = []) => {
+      if (sql === brokerClaimSql) {
+        row.broker_generation += 1;
+        row.boot_id = values[0] as string;
+        row.run_state = 'running';
+        row.state_generation += 1;
+        return { rows: [{ ...row }], rowCount: 1 };
+      }
+      if (sql === brokerHeartbeatSql) {
+        if (row.broker_generation !== Number(values[0]) || row.boot_id !== values[1]) return { rows: [], rowCount: 0 };
+        return { rows: [{ ...row }], rowCount: 1 };
+      }
+      if (sql === brokerAdvanceWatermarkSql) {
+        row.fenced_through_generation = Math.max(row.fenced_through_generation, Number(values[2]) - 1);
+      }
+      return { rows: [{ ...row }], rowCount: 1 };
+    }) as BrokerGenerationPool['query'],
+  };
+  return { pool, row };
+}
+
+class RuntimePeer {
+  readonly bytes: Uint8Array[] = [];
+  readonly closeCodes: number[] = [];
+  #message = (_chunk: Uint8Array) => {};
+  #close = () => {};
+
+  write(bytes: Uint8Array) { this.bytes.push(bytes); return true; }
+  flush = () => Promise.resolve();
+  close = (code = 1000) => { this.closeCodes.push(code); this.#close(); };
+  onMessage(listener: (chunk: Uint8Array) => void) { this.#message = listener; }
+  onClose(listener: () => void) { this.#close = listener; }
+  send(record: unknown) { this.#message(encodeRecord(record, 32_768)); }
+  records(): Record<string, unknown>[] {
+    const decoder = new FrameDecoder();
+    return this.bytes.flatMap((chunk) => decoder.push(chunk));
+  }
+  last(t: string): Record<string, unknown> {
+    const rec = this.records().filter((f) => f.t === t).at(-1);
+    assert.ok(rec, `expected ${t} in ${JSON.stringify(this.records().map((f) => f.t))}`);
+    return rec;
+  }
+}
+
+const upgradeHeaders = { connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==' };
+
+function runtimeHandshake(runtime: ReturnType<typeof createMondayRemoteRuntime>, peer: RuntimePeer) {
+  const accepted = runtime.trunk.dial(
+    new Request('https://preprod.remote.sent-tech.ca/trunk/v1', { headers: upgradeHeaders }), peer,
+  );
+  assert.ok(accepted, 'dial must accept while the generation is confirmed');
+  const hello = peer.last('hello');
+  const payload = {
+    nonce: hello.nonce, meshId: hello.meshId, endpoint: hello.endpoint, tenantId: hello.tenantId,
+    serverTime: hello.serverTime, nodeId: 'ws-1', enrolmentRef: 'remote-pinned-node',
+    protocolVersions: [1, 2], clientTime: hello.serverTime,
+  };
+  const signature = sign(null, canonicalBytes(payload), ed25519.privateKey).toString('base64');
+  peer.send({ v: 1, t: 'auth', ch: 0, s: 1, nodeId: 'ws-1', enrolmentRef: 'remote-pinned-node', protocolVersions: [1, 2], clientTime: hello.serverTime, signature });
+  const sha = createHash('sha256').update(canonicalBytes(peer.last('state.begin'))).digest('hex');
+  assert.equal(peer.last('state.end').imageSha256, sha);
+  peer.send({ v: 1, t: 'state.applied', ch: 0, s: 2, syncGeneration: 1, stateRevision: 0, imageSha256: sha });
+  return 3;
+}
+
+async function runtimeWithFakeGeneration(t: { after: (fn: () => unknown) => void }, v1ExpiresAtMs: number) {
+  const clock = new Clock();
+  clock.advance(nowMs);
+  const { pool, row } = fakeGenerationPool();
+  const okPool = {
+    query: (async (sql: string) =>
+      sql === auditReadinessProbeSql ? { rows: [{ has_table_privilege: true }], rowCount: 1 } :
+      sql === stepUpJtiSchemaCheckSql ? { rows: [{ exists: true }], rowCount: 1 } :
+      { rows: [{ '?column?': 1 }], rowCount: 1 }) as never,
+  };
+  const qualifiedClock = {
+    sample: () => ({ bootTimeMs: 1_000 + (clock.now() - nowMs), utcMs: clock.now(), utcErrorBoundMs: 100 }),
+  };
+  const controlStateStore = new InMemoryControlStateStore({ now: () => clock.now() });
+  const config = readMondayServerConfig(mondayEnv({ REMOTE_V1_EXPIRES_AT: new Date(v1ExpiresAtMs).toISOString() }), {
+    readCredential: readFakeCredential, now: () => nowMs,
+  });
+  const deps: MondayRuntimeDeps = {
+    readCredential: readFakeCredential, clock, qualifiedClock,
+    auditSink: new AuditPgSink<BrokerReceipt>({ now: () => clock.now(), pool: okPool }),
+    stepUpJtiStore: new PgStepUpJtiStore({ now: () => clock.now(), pool: okPool }),
+    controlStateStore, siteLoginBackend: readySiteLoginBackend, stepUpProofSource: readyProofSource,
+    host: '127.0.0.1', log: () => {},
+    // The pool seam under test (added with the B1 fix); cast for the red run.
+    ...( { brokerGenerationPool: pool } as MondayRuntimeDeps & { brokerGenerationPool: BrokerGenerationPool }),
+  };
+  const runtime = createMondayRemoteRuntime(config, deps);
+  await runtime.start();
+  t.after(async () => { const stopping = runtime.stop(); clock.advance(5_000); await stopping; });
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  return { runtime, clock, row, controlStateStore, flush };
+}
+
+test('R2 fix2 B1: watchdog in the bound window sends the hard-expiry notice, no recovery latch', async (t) => {
+  const v1 = nowMs + 60_100;
+  const { runtime, clock, controlStateStore, flush } = await runtimeWithFakeGeneration(t, v1);
+  for (let i = 0; i < 8; i++) { clock.advance(1_500); await flush(); }
+  const peer = new RuntimePeer();
+  let seq = runtimeHandshake(runtime, peer);
+  let ponged = 0;
+  for (let i = 0; i < 32; i++) {
+    clock.advance(1_500);
+    await flush();
+    const pings = peer.records().filter((f) => f.t === 'ping' && typeof f.probeId !== 'string');
+    while (ponged < pings.length) { const p = pings[ponged++]; peer.send({ v: 1, t: 'pong', ch: 0, s: seq++, at: p.at }); }
+  }
+  // Fake time is now v1-100ms: the watchdog tick fired with utcUpper >= v1,
+  // before the trunk monotonic timer (due at v1) could run.
+  assert.equal(clock.now(), v1 - 100);
+  assert.equal(
+    peer.records().some((f) => f.t === 'err' && f.code === 'broker-generation-unconfirmed'), false,
+    'the watchdog path must not close 1008 without the hard-expiry notice',
+  );
+  assert.equal(peer.last('enrol.lifecycle').kind, 'hard-expired');
+  assert.deepEqual(peer.closeCodes, [1008]);
+  assert.equal(controlStateStore.snapshot().recoveryRequired, false, 'hard expiry must not latch recovery-required');
 });
