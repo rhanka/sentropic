@@ -1,0 +1,65 @@
+{
+  "reasons": {
+    "astra-q1": "open question to GPT-6.3 Astra (h2a Q1, queue #31.82): which side changes, line by line",
+    "broker-kill": "found by this gate, not in the h2a audit: the composed broker closes the trunk on its own kill latch before it emits `kill` (main.ts onFenceLocal, broker.ts refreshConnState)",
+    "broker-expiry": "found by this gate, not in the h2a audit: two broker timers race at the hard expiry, so the notice is not always sent; when it is, row 6 applies"
+  },
+  "cases": {
+    "row-1-protocol-revision": {
+      "reason": "astra-q1",
+      "error": "no link: h2a auth-refused/authority-support-required after broker err authority-support-required; h2a offered [1], the broker [1,2]"
+    },
+    "row-2-ready-boot-id": {
+      "reason": "astra-q1",
+      "error": "no link: h2a disconnected/invalid-record after broker ready; ready.bootId is 32 hexadecimal characters"
+    },
+    "row-3-ready-trunk-id": {
+      "reason": "astra-q1",
+      "error": "no link: h2a disconnected/invalid-record after broker ready; ready.trunkId is 22 base64url characters"
+    },
+    "row-4-ready-hard-expires-at": {
+      "reason": "astra-q1",
+      "error": "no link: h2a disconnected/invalid-record after broker ready; ready.hardExpiresAt is an ISO 8601 string"
+    },
+    "row-5-bye-kill-id": {
+      "reason": "astra-q1",
+      "error": "h2a answered kill with bye, reason killed, killId absent"
+    },
+    "row-6-hard-expiry-record": {
+      "reason": "astra-q1",
+      "error": "h2a disconnected/invalid-record after broker enrol.lifecycle hard-expired"
+    },
+    "scenario-handshake-ready": {
+      "reason": "astra-q1",
+      "error": "no link: h2a auth-refused/authority-support-required after broker err authority-support-required"
+    },
+    "scenario-heartbeat-renewal": {
+      "reason": "astra-q1",
+      "error": "no link: h2a auth-refused/authority-support-required after broker err authority-support-required"
+    },
+    "scenario-workstation-stop": {
+      "reason": "astra-q1",
+      "error": "no link: h2a auth-refused/authority-support-required after broker err authority-support-required"
+    },
+    "scenario-kill-acknowledged": {
+      "reason": "astra-q1",
+      "error": "no link: h2a auth-refused/authority-support-required after broker err authority-support-required"
+    },
+    "scenario-hard-expiry-notice": {
+      "reason": "astra-q1",
+      "error": "no link: h2a auth-refused/authority-support-required after broker err authority-support-required"
+    },
+    "scenario-broker-drain": {
+      "reason": "astra-q1",
+      "error": "no link: h2a auth-refused/authority-support-required after broker err authority-support-required"
+    },
+    "lifted-kill-acknowledged": {
+      "reason": "broker-kill",
+      "error": "the route answered fenced true, persisted true, workstationAcked false; kill absent from the wire, bye absent from the wire; h2a disconnected/ws-close-1000"
+    },
+    "lifted-hard-expiry-notice": {
+      "reason": "broker-expiry",
+      "error": "h2a read no hard-expiry notice"
+    }
+  }
+}
