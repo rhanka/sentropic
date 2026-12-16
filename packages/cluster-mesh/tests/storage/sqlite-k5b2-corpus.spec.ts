@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createSqliteKernel, type SqliteKernel } from '../../src/storage/sqlite/index.js';
+import { createInMemoryPrivateKeyProvider, createSqliteKernel, type SqliteKernel } from '../../src/storage/sqlite/index.js';
 import type { SqliteGenerationBackendOptions } from '../../src/storage/sqlite/generations.js';
 import type { ScopedRuntime } from '../../src/storage/scope-runtime.js';
 import { backendScopeKey } from '../../src/storage/backend.js';
@@ -145,6 +145,8 @@ const createSqliteIndexedFixture = (opts: {
   let kernelNow = Date.parse(opts.startIso ?? '2026-12-10T00:00:00.000Z');
   let backendNow = kernelNow;
   const tokenSecret = opts.backendOptions?.tokenSecret ?? 'sqlite-k5b2-token-secret';
+  // GL4-FIX1 F1: private views require an explicitly injected provider (test seam, per-fixture).
+  const privateKeyProvider = opts.backendOptions?.privateKeyProvider ?? createInMemoryPrivateKeyProvider();
   const blockedViews = new Set<string>();
   let fenceValidator: ((scope: { tenantId: string; workspaceId: string }, fence: WriterFence | null, op: 'write' | 'publish' | 'maintain') => void) | undefined;
 
@@ -159,6 +161,7 @@ const createSqliteIndexedFixture = (opts: {
       generations: {
         ...opts.backendOptions,
         tokenSecret,
+        privateKeyProvider,
         ...(opts.separateBackendClock
           ? {
               backendClock: () => new Date(backendNow).toISOString(),
