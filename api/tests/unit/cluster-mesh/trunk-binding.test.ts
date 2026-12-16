@@ -81,16 +81,10 @@ it('obsolete failure after newer success preserves evidence and fresh admission'
   expect([await a1, b1.authorizes(evB1), b1.authorizes(await admitEv(b1, next(b1, 4)))]).toEqual([ok, true, true]);
 });
 it('obsolete check before newer success preserves admission regardless of verdict', async () => {
-  const g2A = defer(), g2B = defer(), b2 = await queued(live(), g2A.promise, g2B.promise, live());
-  const a2 = b2.admit(next(b2, 2)), b2p = b2.admit(next(b2, 3));
-  g2A.resolve(null);
-  expect([await a2, b2.evidenceOf('instance-1')]).toEqual([ok, null]);
-  g2B.resolve(live());
-  expect([await b2p, b2.authorizes(b2.evidenceOf('instance-1')), b2.authorizes(await admitEv(b2, next(b2, 4)))]).toEqual([ok, true, true]);
-  const g3A = defer(), g3B = defer(), b3 = await queued(live(), g3A.promise, g3B.promise);
-  const a3 = b3.admit(next(b3, 2)), b3p = b3.admit(next(b3, 3));
-  g3A.resolve(live());
-  expect([await a3, b3.evidenceOf('instance-1')]).toEqual([ok, null]);
-  g3B.resolve(live());
-  expect([await b3p, b3.authorizes(b3.evidenceOf('instance-1'))]).toEqual([ok, true]);
+  for (const obsolete of [null, live()]) {
+    const gA = defer(), gB = defer(), b = await queued(live(), gA.promise, gB.promise, live());
+    const a = b.admit(next(b, 2)), bP = b.admit(next(b, 3));
+    gA.resolve(obsolete); expect([await a, b.evidenceOf('instance-1')]).toEqual([ok, null]);
+    gB.resolve(live()); expect([await bP, b.authorizes(b.evidenceOf('instance-1')), b.authorizes(await admitEv(b, next(b, 4)))]).toEqual([ok, true, true]);
+  }
 });

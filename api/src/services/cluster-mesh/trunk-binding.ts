@@ -23,7 +23,8 @@ export async function createTrunkBinding({ attachment, authorizedNodes, role, st
     return held.get(instanceId) ?? null;
   };
   return {
-    link,
+    link, evidenceOf,
+    authorizes: (candidate) => candidate !== null && evidenceOf(candidate.instanceId) === candidate,
     async admit(record) {
       const generation = link.generation(), result = link.dispatchInbound(link.transport(), record), bound = result.ok ? result.emitted[0] : undefined;
       if (bound?.t !== 'instance.bound') return result;
@@ -32,12 +33,10 @@ export async function createTrunkBinding({ attachment, authorizedNodes, role, st
       if (bound.status !== 'live') return result;
       const owns = () => link.termination() === null && link.generation() === generation && latest.get(instanceId) === seq, current = await keys.isCurrent(owns);
       if (!owns()) return result;
-      if (!current) { if (seq === turn) held.clear(); return result; }
+      if (!current) { held.clear(); return result; }
       if (link.instanceStatus(instanceId) === 'live') held.set(instanceId, Object.freeze({ linkId, generation, instanceId, enrolmentRef: attachment.enrolmentRef }));
       return result;
     },
-    evidenceOf,
-    authorizes: (candidate) => candidate !== null && evidenceOf(candidate.instanceId) === candidate,
     close(code) {
       turn += 1; held.clear(); latest.clear();
       if (link.termination() === null) link.terminate(code, { lifecycleToken: link.lifecycleToken() });
