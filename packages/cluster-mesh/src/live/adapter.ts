@@ -310,6 +310,20 @@ const parseManifestKeys = (raw: string | null): string[] => {
 const sortUnique = (values: Iterable<string>): string[] =>
   [...new Set(values)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
+/**
+ * A durable batch receipt replays only for the lineage that actually manifests it. A confirmed abort
+ * leaves the receipt behind while discarding the session, so the identical batch must re-stage into
+ * the fresh lineage instead of short-circuiting on the receipt alone.
+ */
+const manifestsBatch = (session: StoredGenerationSession, receipt: LiveBatchDeliveryReceipt): boolean =>
+  session.batches.some(
+    (entry) =>
+      entry.batchId === receipt.batchId &&
+      entry.batchDigest === receipt.batchDigest &&
+      entry.receiptId === receipt.receiptId &&
+      entry.byteLength === receipt.byteLength,
+  );
+
 export class LiveStorageAdapter {
   private readonly scopeWriteQueues = new Map<string, Promise<void>>();
   private readonly verifyFenceInTx: VerifyLiveFenceInTxFn;
@@ -711,19 +725,19 @@ export class LiveStorageAdapter {
              FROM cm_idempotence_receipts WHERE scope_key = ? AND operation_key = ?`,
           )
           .get(scopeKey, `batch:${batch.batchId}`) as { inputDigest: string; resultReceipt: string } | undefined;
-        if (existingRow) {
-          if (existingRow.inputDigest !== encoded.batchDigest) {
-            throw new StorageIdempotencyConflictError(
-              `batch ${batch.batchId} already received with different bytes/digest`,
-            );
-          }
-          return {
-            kind: 'committed',
-            receipt: Object.freeze(JSON.parse(existingRow.resultReceipt) as LiveBatchDeliveryReceipt),
-          };
+        if (existingRow && existingRow.inputDigest !== encoded.batchDigest) {
+          throw new StorageIdempotencyConflictError(
+            `batch ${batch.batchId} already received with different bytes/digest`,
+          );
         }
+        const replayReceipt = existingRow
+          ? Object.freeze(JSON.parse(existingRow.resultReceipt) as LiveBatchDeliveryReceipt)
+          : null;
 
         const existingSession = this.#loadSession(scope, batch.generationId);
+        if (replayReceipt && existingSession && manifestsBatch(existingSession, replayReceipt)) {
+          return { kind: 'committed', receipt: replayReceipt };
+        }
         if (existingSession) {
           if (existingSession.viewName !== viewName || existingSession.viewKind !== viewKind) {
             throw new StorageDeniedError('producer generation view mismatch');
@@ -773,7 +787,8 @@ export class LiveStorageAdapter {
           };
         }
 
-        const receiptId = `rcpt-${randomUUID()}`;
+        // Reclaiming a committed receipt into a fresh lineage keeps the already durable identity.
+        const receiptId = replayReceipt?.receiptId ?? `rcpt-${randomUUID()}`;
         const receivedAt = this.#nowMs();
         const nowIso = this.clock();
         this.kernel.engine.db
