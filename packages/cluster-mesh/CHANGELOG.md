@@ -9,8 +9,10 @@
     `PRAGMA temp_store = MEMORY` + `PRAGMA secure_delete = ON`, `VACUUM INTO` backups with keys
     strictly outside SQLite, and double-layer cryptographic erasure on purge preserving committed
     history. Replaced GL2's in-DB `cm_gen_private_keys` table with the external
-    `SqlitePrivateKeyProvider` seam (Row 22 L4b-H dependency in `rhanka/h2a`; zero key store in
-    cluster-mesh).
+    `SqlitePrivateKeyProvider` seam (Row 22 L4b-H dependency in `rhanka/h2a`; no
+    content-decryption key is stored in SQLite or its backups — the leased-pin HMAC
+    secret in `cm_gen_incarnations.token_secret` (Row 16) remains in SQLite, so backups
+    of that table stay sensitive; moving it behind the provider seam is a Row 16 follow-up).
   - L3b-S (Row 24): Add D-9 A SQLite engine predicate (`evaluateSqliteEnginePredicate`,
     `SQLITE_QUALIFIED_BACKPORT_VERSIONS`, `ADVERTISED_SQLITE_NODE_LINES`,
     `probeCurrentNodeSqliteLine`), procfs inter-process writer exclusivity probe
@@ -21,6 +23,15 @@
     (`qualification-q0.spec.ts`), and protocol record (`spec/QUALIFICATION_MODULE_STORAGE_Q0.md`)
     with process inventory, literal RSS baseline, and explicit `verdict: none` (class D full
     100,001 + 1,501 run reserved for conductor).
+  - GL4-FIX1 review corrections (DeepSeek GL4 review): the private-key provider is now
+    fail-closed (no fabricated ephemeral default; minting over sealed rows refused);
+    shipped asset `001` is restored byte-identically and forward asset `003` drops the
+    legacy `cm_gen_private_keys` table on upgraded databases (backups refuse while that
+    table is present); the GL3 private derived-index shape is rebuilt forward with
+    plaintext terms purged; sealed private values are AAD-bound to their row;
+    diagnostics accept closed codes only; `temp_store`/`secure_delete` apply at engine
+    open before bootstrap and migrations; Q0 case budgets scale by tier (routine 60 s
+    unchanged, opt-in qualification tier 1 h).
 
 ## 0.30.21
 
