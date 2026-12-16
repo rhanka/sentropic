@@ -26,6 +26,7 @@ import {
   storageKeyForLiveFact,
   type BatchDeliveryReceiptDto,
   type LiveCommitFactDto,
+  type LiveLocalSnapshotFactDto,
   type LiveScope,
 } from '../src/live/index.js';
 import {
@@ -196,7 +197,7 @@ const privateReplaceHarness = (label: string) => {
       payload: string,
       terms: readonly string[],
       frontierVersion: string,
-      injectFailureAfterStep?: 'pre-publish' | 'after-publish-before-promotion',
+      injectFailureAfterStep?: 'pre-publish' | 'uncertain-publish' | 'after-publish-before-promotion',
     ) =>
       store.privateLifecycle.replaceLatestSnapshot(
         scope,
@@ -1208,6 +1209,70 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
         'denied',
         'the superseded key of the retried capture must be revoked by the next replacement',
       );
+    } finally {
+      store2.close();
+      h.cleanup();
+    }
+  }, 60_000);
+
+  it('round-5 MAJOR: crash inside the uncertain-publish window (after storage commit, before session save) recovers from the publish-transaction witness', async () => {
+    const h = privateReplaceHarness('f12up-uncertain');
+    const V1 = 'F12UP-V1-BEFORE-UNCERTAIN-111';
+    const V2 = 'F12UP-V2-UNCERTAIN-PUBLISH-222';
+    const recordKey = `priv-snap:${h.worktree.worktreeId}:working-tree:unstaged`;
+    const currentSealed = async (store: ReturnType<typeof h.open>) => {
+      const raw = await store.adapter.readCurrentRecord(
+        h.scope,
+        h.grant,
+        privateViewName(h.clone.cloneId, h.worktree.worktreeId),
+        recordKey,
+      );
+      const dto = decodeStoredLiveFact<LiveLocalSnapshotFactDto>(raw!);
+      return dto.sealed.state === 'sealed' ? dto.sealed : null;
+    };
+    let v1Sealed!: NonNullable<Awaited<ReturnType<ReturnType<typeof h.open>['privateLifecycle']['replaceLatestSnapshot']>>['sealedPayload']>;
+    let k1: string | null = null;
+    const store1 = h.open();
+    try {
+      store1.declarations.register(h.scope, h.declaration);
+      const tok = await h.issueToken(store1);
+      const v1 = await h.replace(store1, tok, snapId('f12c21'), V1, ['f12up_v1_term'], '1');
+      v1Sealed = v1.sealedPayload!;
+      k1 = v1.keyRef;
+      assert.equal(h.activeKeyRef(store1), k1);
+      // The adapter commits the publish in SQLite, then throws BEFORE #saveSession records the
+      // published outcome: the generation is current, the op is still 'prepared', the tracked
+      // key still points at the superseded snapshot.
+      await assert.rejects(
+        () => h.replace(store1, tok, snapId('f12c22'), V2, ['f12up_v2_term'], '2', 'uncertain-publish'),
+        /uncertain/i,
+      );
+      assert.deepEqual(h.opStates(store1), ['prepared'], 'the crash must leave the replace op prepared');
+      assert.equal(h.activeKeyRef(store1), k1, 'promotion never ran, so the tracked key is still the superseded one');
+      const atCrash = await store1.privateLifecycle.readLatestSnapshot(h.scope, h.grant, h.query);
+      assert.equal(atCrash.snapshotId, snapId('f12c22'), 'the successor DID commit before the crash');
+    } finally {
+      store1.close();
+    }
+
+    const store2 = h.open();
+    try {
+      const recovered = await store2.privateLifecycle.recoverPendingOperations(h.scope, h.grant);
+      assert.equal(recovered, 1, 'recovery must complete an op whose publish committed in the uncertain window');
+      assert.deepEqual(h.opStates(store2), [], 'the recovered op row must be gone');
+      const v2Sealed = await currentSealed(store2);
+      assert.ok(v2Sealed, 'the current record must carry a sealed keyRef');
+      assert.equal(h.activeKeyRef(store2), v2Sealed.keyRef, 'exactly one live key: the tracked ref is the published record ref');
+      assert.notEqual(h.activeKeyRef(store2), k1, 'the superseded key must no longer be tracked');
+      await expectCode(() => store2.protectedPayloads.openSealed(v1Sealed), 'denied', 'recovery must revoke the superseded key');
+      const latest = await store2.privateLifecycle.readLatestSnapshot(h.scope, h.grant, h.query);
+      assert.equal(latest.status, 'available');
+      assert.equal(Buffer.from(latest.plaintext!).toString('utf8'), V2);
+      assert.deepEqual(store2.privateLifecycle.listDerivedIndexTerms(h.scope, h.clone.cloneId, h.worktree.worktreeId), ['f12up_v2_term']);
+      // No phantom: the next replacement must revoke the recovered successor key, not a stale ref.
+      const tok2 = await h.issueToken(store2);
+      await h.replace(store2, tok2, snapId('f12c23'), 'F12UP-V3-AFTER-333', ['f12up_v3_term'], '3');
+      await expectCode(() => store2.protectedPayloads.openSealed(v2Sealed), 'denied', 'the next replacement must revoke the recovered successor key');
     } finally {
       store2.close();
       h.cleanup();
