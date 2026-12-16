@@ -14,6 +14,9 @@ import { pathToFileURL } from 'node:url';
 //   external entries and every other field are hashed as they are.
 // - A workspace version only acts through range edges onto that workspace (dep-valid
 //   semver.satisfies); the validity bit of each such edge is hashed in its place.
+// - An edge that pins exactly one version of a workspace is frozen: it means the same thing
+//   whatever that workspace later releases, so the pin text is hashed in its place and only
+//   moving the pin changes the key (a frozen consumer must keep its release out of the key).
 // - A workspace manifest loses only its own version (INERT_FIELDS); every other field stays
 //   hashed (train 1b guard: only the workspace version field leaves the key). The image copy
 //   of each workspace manifest is shadowed by the source layer (ci-tools COPY --from=base).
@@ -70,6 +73,11 @@ export function satisfies(version, range) {
 }
 
 const isObject = value => value && typeof value === 'object' && !Array.isArray(value);
+// A spec that names exactly one version (optionally `=`-prefixed) freezes the workspace edge.
+const pinOf = spec => {
+  const text = spec.startsWith('=') ? spec.slice(1) : spec;
+  return parseVersion(text) ? text : null;
+};
 const parse = bytes => { try { const value = JSON.parse(bytes.toString('utf8')); return isObject(value) ? value : null; } catch { return null; } };
 const omit = (object, fields) => Object.fromEntries(Object.entries(object).filter(([key]) => !fields.includes(key)));
 const isLocal = key => key !== '' && !/(^|\/)node_modules\//.test(key) && !key.startsWith('../') && !key.startsWith('/');
@@ -106,6 +114,8 @@ export function depsKey(files) {
     for (const name of [...(names.get(dir) ?? [])].sort()) {
       keep ||= overrides.includes(name);
       for (const spec of [...(specs.get(name) ?? [])].filter(s => !s.startsWith('file:')).sort()) {
+        const pin = pinOf(spec);
+        if (pin) { lines.push(`${dir}\t${name}\t=${pin}`); continue; }
         const bits = versions.map(version => satisfies(version, spec));
         keep ||= bits.includes(null);
         lines.push(`${dir}\t${name}\t${spec}\t${bits.join('\t')}`);
