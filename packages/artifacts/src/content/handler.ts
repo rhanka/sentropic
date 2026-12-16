@@ -451,33 +451,41 @@ export function createContentHandler(deps: ContentHandlerDeps) {
       if (versions.statVersion !== undefined) {
         const stat = await versions.statVersion(ref).catch(() => undefined);
         if (stat === undefined || stat.byteLength !== size) return fail(404);
-      } else if (size > 0) {
+      } else {
+        // Size 0 is probed like any other size: priming distinguishes an
+        // existing empty version (immediate done) from a missing one (throw).
         const probed = await prime(versions.openVersionStream(ref));
         if (probed === undefined) return fail(404);
         await probed.iterator.return?.(undefined).catch(() => undefined);
+        if (probed.first === undefined && size > 0) return fail(404);
       }
       return range === undefined
         ? { status: 200, headers: { ...headersFor(size), 'accept-ranges': 'bytes' } }
         : { status: 206, headers: rangedHeaders() };
     }
-    if (size === 0 && versions.openVersionBody === undefined) {
-      // An empty pinned file is a served file, not a missing one.
-      emitRange(range === undefined ? 'full' : '206');
-      return range === undefined
-        ? { status: 200, headers: { ...headersFor(0), 'accept-ranges': 'bytes' },
-          stream: pinnedBody({ next: async () => ({ done: true, value: undefined }) }, 0) }
-        : { status: 206, headers: rangedHeaders(),
-          stream: pinnedBody({ next: async () => ({ done: true, value: undefined }) }, 0) };
-    }
     let stream: NonNullable<ContentResponse['stream']>;
     const length = range === undefined ? size : range.endInclusive - range.start + 1;
+    // Both reader shapes prime before the status line commits: a first-chunk
+    // failure or an immediately exhausted stream at a nonzero expected
+    // length is a missing version (404), never a truncated 200/206. An
+    // existing empty version primes to immediate done at length 0 and is
+    // served through the real reader like any other size.
     if (versions.openVersionBody !== undefined) {
       const opened = await versions.openVersionBody(ref, range).catch(() => undefined);
       if (opened === undefined) return fail(404);
-      stream = pinnedBody(opened.stream[Symbol.asyncIterator](), length, undefined, () => opened.cancel());
+      const primed = await prime(opened.stream);
+      if (primed === undefined || (primed.first === undefined && length > 0)) {
+        await opened.cancel().catch(() => undefined);
+        await primed?.iterator.return?.(undefined).catch(() => undefined);
+        return fail(404);
+      }
+      stream = pinnedBody(primed.iterator, length, primed.first, () => opened.cancel());
     } else {
       const primed = await prime(versions.openVersionStream(ref, range));
-      if (primed === undefined) return fail(404);
+      if (primed === undefined || (primed.first === undefined && length > 0)) {
+        await primed?.iterator.return?.(undefined).catch(() => undefined);
+        return fail(404);
+      }
       stream = pinnedBody(primed.iterator, length, primed.first);
     }
     if (range !== undefined) {
