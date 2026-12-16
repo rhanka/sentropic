@@ -57,17 +57,32 @@ function workload(resources) {
     resources,
     deployment: resources.find(({ kind }) => kind === 'Deployment'),
     service: resources.find(({ kind }) => kind === 'Service'),
+    job: resources.find(({ kind }) => kind === 'Job'),
     config: resources.find(({ kind, metadata }) => kind === 'ConfigMap' && metadata.name === 'remote-config-v1'),
   };
 }
 
 function violations(resources, namespace: string): string[] {
   const problems: string[] = [];
-  const { deployment, config } = workload(resources);
+  const { deployment, job, config } = workload(resources);
   const pod = deployment?.spec.template.spec;
+  const jobPod = job?.spec.template.spec;
   const container = pod?.containers.find(({ name }) => name === 'remote');
   const env = Object.fromEntries((container?.env ?? []).map(({ name, value }) => [name, value]));
   const text = JSON.stringify(resources);
+
+  // The Service is named `remote`: with service links the kubelet injects
+  // REMOTE_SERVICE_HOST and its siblings, and the strict startup parser refuses
+  // every unknown REMOTE_* key, so the pod would never start.
+  if (pod?.enableServiceLinks !== false) problems.push('the application pod must disable service links');
+  // Each workload runs under its own platform-provisioned identity, and neither
+  // receives a Kubernetes API token.
+  if (pod?.serviceAccountName !== 'remote' || pod?.automountServiceAccountToken !== false) {
+    problems.push('the application must run as remote without an API token');
+  }
+  if (jobPod?.serviceAccountName !== 'remote-migration' || jobPod?.automountServiceAccountToken !== false) {
+    problems.push('the migration Job must run as remote-migration without an API token');
+  }
 
   if (deployment?.spec.replicas !== 1) problems.push('replicas must equal 1');
   if (deployment?.spec.strategy?.type !== 'Recreate') problems.push('strategy must be Recreate');
@@ -270,6 +285,9 @@ function checkOverlay(resources, tier: string, namespace: string, origin: string
   assert.equal(merged.REMOTE_AUDIT_BACKEND, 'postgres',
     'REMOTE_AUDIT_BACKEND must stage the postgres audit backend');
   const startup = readRemoteConfig(merged);
+  const serviceLink = service.metadata.name.toUpperCase() + '_SERVICE_HOST';
+  assert.throws(() => readRemoteConfig({ ...merged, [serviceLink]: '10.3.0.1' }),
+    /REMOTE_SERVICE_HOST is unsupported/u, 'one injected service link is enough to refuse startup');
   assert.equal(startup.meshId, 'remote-' + tier);
   assert.equal(startup.publicOrigin, origin);
   assert.equal(startup.oidcRedirectUri, origin + '/auth/callback');

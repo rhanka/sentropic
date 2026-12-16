@@ -15,6 +15,9 @@ spec:
         app.kubernetes.io/name: remote
     spec:
       serviceAccountName: remote
+      # The Service is named `remote`: its links would inject REMOTE_SERVICE_HOST
+      # and siblings, which the strict startup parser refuses.
+      enableServiceLinks: false
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 30
       securityContext:

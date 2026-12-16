@@ -44,6 +44,8 @@ spec:
         app.kubernetes.io/name: remote-migration
     spec:
       restartPolicy: Never
+      # Provisioned by the platform in each tier namespace, without RBAC.
+      serviceAccountName: remote-migration
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
