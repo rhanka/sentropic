@@ -16,7 +16,9 @@ export interface LocalGitLiveOptions {
   registry: GitRepositoryRegistry;
   /** Transport and SG0-app lease host of the enrolled repositories; a lease is requested only for a registered target. */
   forge: GitForge; leaseHost: ForgeLeaseHost;
-  codeRights: GitCodeRightsPort; directory: GitHumanDirectory; committer: GitIdentity;
+  /** Also read inside the publication unit, under its locks: a local decision on current state, never a forge call. */
+  codeRights: GitCodeRightsPort;
+  directory: GitHumanDirectory; committer: GitIdentity;
   cursorKey: Uint8Array; draftKeys: LiveKeyPort;
   people: Omit<LiveInvitationPort, 'qualified'>;
   /** Decides for a principal without a live request: the owner of a background build, or an invited reader. It must read
