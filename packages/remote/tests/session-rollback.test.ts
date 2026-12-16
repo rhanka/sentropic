@@ -29,6 +29,7 @@ function restart(sessionKey: Uint8Array, previousSessionKey?: Uint8Array) {
     allowedUserIds: ['owner-sub'],
     allowedStepUpReturnPaths: ['/auth/step-up/done'],
     stepUpJtiStore: undefined,
+    maxStepUpProofAgeSeconds: 300,
     now: () => nowMs,
   }));
 }

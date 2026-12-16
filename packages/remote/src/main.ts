@@ -519,6 +519,7 @@ export function createMondayRemoteRuntime(
       allowedUserIds: config.auth.allowedUserIds,
       allowedStepUpReturnPaths: config.auth.allowedStepUpReturnPaths,
       stepUpJtiStore: libraryJtiStore,
+      maxStepUpProofAgeSeconds: config.base.maxStepUpProofAge,
       now: () => clock.now(),
     }));
   }
@@ -526,6 +527,7 @@ export function createMondayRemoteRuntime(
     proofSource: deps.stepUpProofSource ?? liveAuth?.proofSource ?? createUnavailableStepUpProofSource(),
     jtiStore,
     clock,
+    maxProofAgeSeconds: config.base.maxStepUpProofAge,
     log,
     // BLOCKER-5: the gate consumes through the library handle so the live
     // proof is pruned, consumption is recorded and `revokeStepUpAuthorizations`
