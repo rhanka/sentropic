@@ -119,7 +119,7 @@ KUSTOMIZE ?= kubectl kustomize
 REMOTE_PG_IMAGE := postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
 REMOTE_JOB_RUN_DIR := $(REMOTE_REPO_DIR)/tmp/remote-job-run
 REMOTE_RENDER_DIR := $(REMOTE_REPO_DIR)/tmp/remote-manifests
-REMOTE_MANIFEST_TESTS := tests/credential-projection.test.ts tests/image-contract.test.ts tests/overlay-contract.test.ts tests/manifests.test.ts tests/role-names.test.ts
+REMOTE_MANIFEST_TESTS := tests/activation-render.test.ts tests/credential-projection.test.ts tests/image-contract.test.ts tests/overlay-contract.test.ts tests/manifests.test.ts tests/role-names.test.ts
 REMOTE_PIPELINE_TESTS := tests/pipeline.test.ts tests/workflow-contract.test.ts
 # Suites that read the repository outside this package. Their name does not match
 # the package test glob, so the three installation topologies never select them.
@@ -143,7 +143,17 @@ render-remote-manifests: check-env
 	@set -e; mkdir -p "$(REMOTE_RENDER_DIR)"; \
 	for tier in preprod prod; do \
 		$(KUSTOMIZE) "$(REMOTE_PACKAGE_DIR)/deploy/k8s/overlays/$$tier" > "$(REMOTE_RENDER_DIR)/$$tier.yaml"; \
+		for activation in 1 2; do KUSTOMIZE="$(KUSTOMIZE)" sh "$(REMOTE_PACKAGE_DIR)/scripts/render-activation.sh" "$$tier" \
+			"$(REMOTE_PACKAGE_DIR)/tests/fixtures/manifests/activation-$$activation.env" "$(REMOTE_RENDER_DIR)/activation-$$activation/$$tier.yaml"; done; \
 	done; echo "rendered preprod/prod to $(REMOTE_RENDER_DIR)"
+
+# One deployment of a tier, with the values its receipt issues (deploy/README.md):
+#   make -f packages/remote/Makefile render-remote-activation TIER=preprod ACTIVATION=<values file> ENV=test-...
+TIER ?=
+ACTIVATION ?=
+.PHONY: render-remote-activation
+render-remote-activation: check-env
+	@KUSTOMIZE="$(KUSTOMIZE)" sh "$(REMOTE_PACKAGE_DIR)/scripts/render-activation.sh" "$(TIER)" "$(ACTIVATION)" "$(REMOTE_REPO_DIR)/tmp/remote-activation/$(TIER).yaml"
 
 test-remote-manifests: render-remote-manifests
 	@$(REMOTE_GATE_RUN) -e REMOTE_RENDERED_MANIFESTS=/render \
