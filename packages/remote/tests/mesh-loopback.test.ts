@@ -19,7 +19,7 @@ import { createRemoteMeshUpgrade, type BrowserSocket } from '../src/server/mesh-
 // closure (upgrade-bridge, mounts, namespace-registry) from the sibling
 // cluster-mesh sources into `.cm/` with `.js` specifiers rewritten to `.ts`
 // for Node's type stripping; the bytes are otherwise verbatim.
-import { createClusterMeshUpgradeBridge } from '../.cm/hono/upgrade-bridge.ts';
+import { createClusterMeshUpgradeBridge } from '#cluster-mesh/upgrade-bridge';
 
 const origin = 'https://preprod.remote.sent-tech.ca';
 const cookieName = '__Host-remote_session';
