@@ -23,7 +23,7 @@ describe('cluster mesh Hono plugin', () => {
       receipts,
     });
     const createHealthRouter = vi.fn((ports) => {
-      expect(ports).toEqual({ context, receipts });
+      expect(ports).toEqual({ context, receipts, generationId: 'generation-1' });
       return new Hono().get('/', (c) => c.json({ status: 'ok' }));
     });
     const createAdminRouter = vi.fn(() => new Hono().get('/', (c) => c.text('disabled')));

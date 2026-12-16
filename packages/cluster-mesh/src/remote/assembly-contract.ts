@@ -188,6 +188,36 @@ export interface ComposeRemoteRootOptions {
   readonly extraPluginNamespaces?: readonly ClusterMeshHonoNamespaceModule[];
 }
 
+export interface RemoteRootRoutesOptions {
+  /** The app answering the namespace root: the mesh plugin, or the enrolment router. */
+  readonly rootRouter: Hono;
+  readonly authRouter: Hono;
+  readonly uiRouter: Hono;
+  readonly upgradeAdapter: RemoteUpgradeAdapter;
+}
+
+/**
+ * The Remote root surface: auth, both upgrade decisions, the namespace root
+ * app, then the UI router. `composeRemoteRoot` and the mutualized remote
+ * namespace both build their root here, so the two deployments answer the same
+ * mount map in the same order instead of duplicating the routing.
+ */
+export function createRemoteRootRoutes(options: RemoteRootRoutesOptions): Hono {
+  const app = new Hono();
+  app.route(REMOTE_MOUNT_MAP_V1.authBase, options.authRouter);
+  app.get(REMOTE_MOUNT_MAP_V1.trunkUpgradePath, async (c) => {
+    const decision = await options.upgradeAdapter.handleTrunkUpgrade(c.req.raw);
+    return decision.ok ? (decision.response ?? c.json(decision, 200)) : c.json({ error: decision.code }, decision.status);
+  });
+  app.get(REMOTE_MOUNT_MAP_V1.browserUpgradePath, async (c) => {
+    const decision = await options.upgradeAdapter.handleBrowserUpgrade(c.req.raw);
+    return decision.ok ? (decision.response ?? c.json(decision, 200)) : c.json({ error: decision.code }, decision.status);
+  });
+  app.route(REMOTE_MOUNT_MAP_V1.root, options.rootRouter);
+  app.route(REMOTE_MOUNT_MAP_V1.root, options.uiRouter);
+  return app;
+}
+
 export function composeRemoteRoot(options: ComposeRemoteRootOptions) {
   const validated = validateRemoteAuthorityBinding(options.binding);
   if (!validated.ok) throw new RemoteAssemblyError(validated.code, validated.reason);
@@ -203,18 +233,11 @@ export function composeRemoteRoot(options: ComposeRemoteRootOptions) {
   createNamespaceRegistry(namespaces);
   if (namespaces.length > 1) throw new RemoteAssemblyError('multiple_namespace_mounts_forbidden', 'Remote root allows exactly one /apps namespace module');
   const plugin = createClusterMeshPlugin({ runtime: options.runtime, namespaces, mounts });
-
-  const app = new Hono();
-  app.route(REMOTE_MOUNT_MAP_V1.authBase, options.authRouter);
-  app.get(REMOTE_MOUNT_MAP_V1.trunkUpgradePath, async (c) => {
-    const decision = await options.upgradeAdapter.handleTrunkUpgrade(c.req.raw);
-    return decision.ok ? (decision.response ?? c.json(decision, 200)) : c.json({ error: decision.code }, decision.status);
+  const app = createRemoteRootRoutes({
+    rootRouter: plugin,
+    authRouter: options.authRouter,
+    uiRouter: options.uiRouter,
+    upgradeAdapter: options.upgradeAdapter,
   });
-  app.get(REMOTE_MOUNT_MAP_V1.browserUpgradePath, async (c) => {
-    const decision = await options.upgradeAdapter.handleBrowserUpgrade(c.req.raw);
-    return decision.ok ? (decision.response ?? c.json(decision, 200)) : c.json({ error: decision.code }, decision.status);
-  });
-  app.route('/', plugin);
-  app.route('/', options.uiRouter);
   return { app, binding: validated.binding, mountMap: REMOTE_MOUNT_MAP_V1 };
 }
