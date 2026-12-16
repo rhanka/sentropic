@@ -348,17 +348,24 @@ function normalizeClaim(claim: string): string {
   return `/${segments.join('/')}`;
 }
 
-// Namespace ownership must be unambiguous (B4, round 2/3): a root, wildcard or
-// Hono parameterized/pattern claim can overlap arbitrary routes on the shared
+// The one claim that is not a prefix: the dedicated Remote origin serves its UI
+// at `/`, so the literal `/` owns that exact path and nothing below it.
+const exactRootClaim = '/';
+
+// Namespace ownership must be unambiguous (B4, round 2/3): a wildcard or Hono
+// parameterized/pattern claim can overlap arbitrary routes on the shared
 // instance, and overlapping literal claims (including after canonicalization)
 // make ownership depend on registration order. Both are refused before any
-// route is registered, in either order. Returns the normalized claims in
-// declaration order.
+// route is registered, in either order. The exact root is accepted under its
+// literal spelling only: any other claim that reduces to `/` was written as a
+// prefix and is refused as one. Returns the normalized claims in declaration
+// order.
 export function assertUnambiguousClaims(claims: readonly string[]): readonly string[] {
   const normalized = claims.map((claim) => {
+    if (claim === exactRootClaim) return exactRootClaim;
     const prefix = normalizeClaim(claim);
-    if (prefix === '' || prefix === '/' || prefix.includes('*')) {
-      throw new Error(`Remote namespace claim ${claim} is an unrestricted root claim: a namespace owns bounded prefixes only`);
+    if (prefix === '/' || prefix.includes('*')) {
+      throw new Error(`Remote namespace claim ${claim} is an unrestricted root claim: a namespace owns bounded prefixes and the exact root "/" only`);
     }
     if (honoPatternSyntax.test(prefix)) {
       throw new Error(`Remote namespace claim ${claim} must be a literal prefix without parameters or pattern syntax`);
@@ -369,6 +376,7 @@ export function assertUnambiguousClaims(claims: readonly string[]): readonly str
     for (let right = left + 1; right < normalized.length; right += 1) {
       const a = normalized[left];
       const b = normalized[right];
+      // The exact root overlaps itself only: `//` never starts a claim.
       if (a === b || b.startsWith(`${a}/`) || a.startsWith(`${b}/`)) {
         throw new Error(`Remote namespace overlapping namespace claims: ${a} and ${b}`);
       }
@@ -407,21 +415,29 @@ export function createRemoteMeshRouterFromHandler(
       return Response.json({ error: 'invalid_path' }, { status: 400 });
     }
     const routePath = context.req.routePath ?? '';
-    const patternBase = routePath.endsWith('/*') ? routePath.slice(0, -2) : routePath;
-    const mountLength = patternBase.length - claim.length;
-    if (mountLength < 0 || !patternBase.endsWith(claim)) {
-      return Response.json({ error: 'not_found' }, { status: 404 });
-    }
-    const mountPrefix = patternBase.slice(0, mountLength);
-    if (mountPrefix !== '' && (!mountPrefix.startsWith('/') || mountPrefix.endsWith('/'))) {
-      return Response.json({ error: 'not_found' }, { status: 404 });
-    }
-    if (fullPath !== patternBase && !fullPath.startsWith(`${patternBase}/`)) {
-      return Response.json({ error: 'not_found' }, { status: 404 });
-    }
-    const relativePath = fullPath.slice(mountLength);
-    if (relativePath !== claim && !relativePath.startsWith(`${claim}/`)) {
-      return Response.json({ error: 'invalid_path' }, { status: 400 });
+    let relativePath: string;
+    if (claim === exactRootClaim) {
+      // Registered without a wildcard, so the route pattern is the mount itself
+      // and the only path it may answer.
+      if (fullPath !== routePath) return Response.json({ error: 'not_found' }, { status: 404 });
+      relativePath = exactRootClaim;
+    } else {
+      const patternBase = routePath.endsWith('/*') ? routePath.slice(0, -2) : routePath;
+      const mountLength = patternBase.length - claim.length;
+      if (mountLength < 0 || !patternBase.endsWith(claim)) {
+        return Response.json({ error: 'not_found' }, { status: 404 });
+      }
+      const mountPrefix = patternBase.slice(0, mountLength);
+      if (mountPrefix !== '' && (!mountPrefix.startsWith('/') || mountPrefix.endsWith('/'))) {
+        return Response.json({ error: 'not_found' }, { status: 404 });
+      }
+      if (fullPath !== patternBase && !fullPath.startsWith(`${patternBase}/`)) {
+        return Response.json({ error: 'not_found' }, { status: 404 });
+      }
+      relativePath = fullPath.slice(mountLength);
+      if (relativePath !== claim && !relativePath.startsWith(`${claim}/`)) {
+        return Response.json({ error: 'invalid_path' }, { status: 400 });
+      }
     }
     // The native handler re-parses this target before routing it: refuse any
     // target whose re-parse drifts from the path admitted and receipted here.
@@ -447,7 +463,7 @@ export function createRemoteMeshRouterFromHandler(
     // The claim is encoded once, when its routes are registered (R6-1).
     const dispatch = dispatchFor(prefix, new URL(prefix, 'http://remote.invalid').pathname);
     app.all(prefix, dispatch);
-    app.all(`${prefix}/*`, dispatch);
+    if (prefix !== exactRootClaim) app.all(`${prefix}/*`, dispatch);
   }
   return app as unknown as Hono;
 }
