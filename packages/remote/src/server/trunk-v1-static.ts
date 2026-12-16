@@ -315,7 +315,12 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
   const { audit } = config;
   const keyFingerprint = computeKeyFingerprint(config.publicKey);
   const controlState = config.controlState ?? new InMemoryControlStateStore({ now: () => clock.now() });
-  const mayOperate = mayOperateBefore(clock, config.v1ExpiresAtMs, controlState, keyFingerprint);
+  // m1-r2: latched by enforceHardExpiry() (which can fire inside the UTC
+  // bound window, before v1ExpiresAtMs). Once latched, no new link is
+  // admitted and no admitted link may operate — ever, on this adapter.
+  let hardExpired = false;
+  const mayOperateBase = mayOperateBefore(clock, config.v1ExpiresAtMs, controlState, keyFingerprint);
+  const mayOperate = () => !hardExpired && mayOperateBase();
   const attachment: CatalogueAttachment = Object.freeze({
     meshId: config.meshId, tenantId: config.tenantId, userId: config.userId,
     enrolmentRef: config.enrolmentRef, nodeId: config.nodeId,
@@ -349,9 +354,11 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
   }
 
   function enforceHardExpiry(): void {
-    if (live.size === 0 && preAuth.size === 0 && probing.size === 0) return;
+    if (hardExpired) return;
+    hardExpired = true;
     cancelTimeboxTimer?.();
     cancelTimeboxTimer = undefined;
+    if (live.size === 0 && preAuth.size === 0 && probing.size === 0) return;
     audit.record('timebox-expired');
     const hardExpiresAt = new Date(config.v1ExpiresAtMs).toISOString();
     for (const link of [...live, ...probing]) {
@@ -747,7 +754,7 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
     }
     if (!valid) return refuse(link, 'auth-refused', 'invalid-signature');
 
-    if (clock.now() >= config.v1ExpiresAtMs) {
+    if (hardExpired || clock.now() >= config.v1ExpiresAtMs) {
       return refuse(link, 'timebox-expired', 'v1-timebox-expired');
     }
     if (rejectIfControlFenced(link)) return;
@@ -832,7 +839,7 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
         record.imageSha256 !== link.expectedImageSha256) {
       return refuse(link, 'protocol-error', 'sync-state-invalid');
     }
-    if (clock.now() >= config.v1ExpiresAtMs) {
+    if (hardExpired || clock.now() >= config.v1ExpiresAtMs) {
       return refuse(link, 'timebox-expired', 'v1-timebox-expired');
     }
     if (rejectIfControlFenced(link)) return;
@@ -918,7 +925,7 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
         },
       } as Link;
 
-      if (clock.now() >= config.v1ExpiresAtMs) {
+      if (hardExpired || clock.now() >= config.v1ExpiresAtMs) {
         audit.record('timebox-expired');
         emit(link, { t: 'err', ch: 0, code: 'v1-timebox-expired', retryable: false });
         transport.close(WS_POLICY_VIOLATION);
@@ -1072,7 +1079,7 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
       // strictly newer valid deadline, cannot outlive the v1 hard expiry,
       // cannot reactivate an expired/cancelled/revoked window, and never
       // renews the controller lease's independent deadline.
-      if (clock.now() >= config.v1ExpiresAtMs || clock.now() >= authority.authorityExpiresAtMs) return 0;
+      if (hardExpired || clock.now() >= config.v1ExpiresAtMs || clock.now() >= authority.authorityExpiresAtMs) return 0;
       // A renewal can never outlive the v1 hard expiry.
       if (authority.authorityExpiresAtMs > config.v1ExpiresAtMs) return 0;
       const current = config.authority?.();
