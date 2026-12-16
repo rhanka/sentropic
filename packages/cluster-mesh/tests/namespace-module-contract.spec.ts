@@ -301,6 +301,22 @@ describe('cluster mesh namespace module contract', () => {
       unsupportedCapabilities: ['bogus.cap'],
     });
 
+    // Invalid advertised tokens are rejected, never silently dropped.
+    for (const token of ['', '__proto__', 'constructor', 'prototype', 42, null]) {
+      expect(
+        negotiateNamespaceCapabilities({
+          namespace: '/code-git',
+          advertisedCapabilities: [token as unknown as string],
+        }),
+      ).toMatchObject({
+        ok: false,
+        status: 'incompatible',
+        reason: 'unsupported_capability',
+        namespace: '/code-git',
+        unsupportedCapabilities: [String(token)],
+      });
+    }
+
     // No advertisement means no delivered capabilities: absence is explicit, never silently full.
     expect(
       negotiateNamespaceCapabilities({
