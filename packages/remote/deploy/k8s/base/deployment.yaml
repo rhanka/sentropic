@@ -63,7 +63,7 @@ spec:
               value: remote-audit
             - name: REMOTE_AUDIT_APPEND_CREDENTIAL_REF
               value: remote-audit
-            # Monday v1 keeps the audit trail in the shared PostgreSQL: the
+            # Monday v1 keeps the audit trail in the tier PostgreSQL: the
             # append-only writer role, reached through its own DSN.
             - name: REMOTE_AUDIT_BACKEND
               value: postgres

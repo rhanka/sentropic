@@ -327,6 +327,48 @@ test('the rollback runbook states the pinned session mechanism and its invalidat
   }
 });
 
+test('the rollback runbook withdraws what each tier renders and assigns the edge to the platform', () => {
+  const runbook = readFileSync(new URL('../deploy/ROLLBACK-r4.md', import.meta.url), 'utf8');
+  const rows = runbook.split('\n').filter((line) => line.startsWith('|'))
+    .map((line) => line.split('|').slice(1, -1).map((cell) => cell.trim()));
+  // The only namespaces an operator may read here are the two that render.
+  const namespaces = Object.keys(tiers).map((tier) => 'sentropic-apps-remote-' + tier);
+  assert.deepEqual([...new Set([...runbook.matchAll(/`(sentropic[a-z0-9-]*)`/gu)].map(([, name]) => name))], namespaces);
+  for (const tier of Object.keys(tiers) as (keyof typeof tiers)[]) {
+    assert.ok(rows.some((row) => row[1] === '`sentropic-apps-remote-' + tier + '`' && row[2] === '`' + tiers[tier].host + '`'),
+      tier + ': the runbook pairs the namespace with its host');
+  }
+
+  // Kind, name, owner, unit: the inventory of what a rollback takes away.
+  const inventory = rows.filter((row) => row.length === 4 && /^(?:Remote|Platform)$/u.test(row[2]));
+  const owned = (owner: string) => inventory.filter((row) => row[2] === owner);
+  const unhashed = (name: string) => name.replace(/^(remote-(?:config|sql))(?:-[a-z0-9]{10})?$/u, '$1-<content hash>');
+  for (const tier of Object.keys(tiers) as (keyof typeof tiers)[]) {
+    const docs = resources(tier, 'sentropic-apps-remote-' + tier);
+    const staged = docs.map((doc) => '`' + doc.kind + '` `' + unhashed(doc.metadata.name) + '`');
+    // The source graph has no generated SQL ConfigMap; a render does.
+    if (!renderDir) staged.push('`ConfigMap` `remote-sql-<content hash>`');
+    assert.deepEqual(owned('Remote').map(([kind, name]) => kind + ' ' + name).sort(), staged.sort(), tier);
+    for (const [kind] of owned('Platform')) {
+      assert.ok(!docs.some((doc) => '`' + doc.kind + '`' === kind), kind + ' is withdrawn by the platform, never rendered here');
+    }
+  }
+  assert.deepEqual(owned('Platform').map(([kind]) => kind), ['`IngressRoute`', '`Middleware`', 'DNS `A` record']);
+  assert.ok(owned('Platform').some(([, name]) => name === '`' + middleware + '`'));
+
+  // Unit 1 asks the platform for the edge and waits for its evidence.
+  const unit = (number: string) => rows.find((row) => row.length === 3 && row[0] === number)![2];
+  for (const action of ['The platform withdraws the `IngressRoute`', 'zone operator', 'prior target or absence']) {
+    assert.ok(unit('1').includes(action), 'unit 1 states: ' + action);
+  }
+  assert.doesNotMatch(runbook, /shared Remote apply|DNS record from the applied renders|additive kustomization entry/u);
+  // What the tier does share stays under regression checks.
+  for (const [number, check] of [['2', 'old client credentials/codes cannot obtain tokens'], ['4', 'unchanged unrelated OAuth client hashes'],
+    ['5', 'verify discovery/JWKS and Pages authentication'], ['6', 'Pages policies are unchanged'], ['7', 'three Pages canaries']]) {
+    assert.ok(unit(number).includes(check), 'unit ' + number + ' keeps: ' + check);
+  }
+});
+
 test('the platform request requires one isolated same-namespace database and both workload identities', () => {
   const requestDir = new URL('../deploy/requests/', import.meta.url);
   const request = readFileSync(new URL(readdirSync(requestDir)[0], requestDir), 'utf8').replace(/\s+/gu, ' ');

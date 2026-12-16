@@ -4,10 +4,47 @@ Operational runbook of the Remote workload staged in `packages/remote/deploy`.
 Nothing here is applied to a cluster without the owner's GO. The deploy contract
 it reverses is [`README.md`](README.md).
 
-Trigger: any Pages regression after a shared Remote apply, or failure of the
-candidate's rollback-safety checks. A missed planning date never authorizes
-bypassing a gate, and the expiry issued for the tier (`REMOTE_V1_EXPIRES_AT`) is
-never extended in place.
+Trigger: a Pages or identity-provider regression after a Remote activation, or
+failure of the candidate's rollback-safety checks. A missed planning date never
+authorizes bypassing a gate, and the expiry issued for the tier
+(`REMOTE_V1_EXPIRES_AT`) is never extended in place.
+
+## Rollback target
+
+Each tier is its own deployment, in its own namespace. A rollback works on one tier
+and starts by checking the Kubernetes context and this namespace:
+
+| Tier | Namespace | Host |
+|---|---|---|
+| Preprod | `sentropic-apps-remote-preprod` | `preprod.remote.sent-tech.ca` |
+| Prod | `sentropic-apps-remote-prod` | `remote.sent-tech.ca` |
+
+What a rollback withdraws, and who acts:
+
+| Object | Name | Owner | Unit |
+|---|---|---|---|
+| `IngressRoute` | `<name in the platform receipt>` | Platform | 1 |
+| `Middleware` | `remote-trunk-no-compression` | Platform | 1 |
+| DNS `A` record | `<tier host>` | Platform | 1 |
+| `Deployment` | `remote` | Remote | 1 |
+| `Service` | `remote` | Remote | 1 |
+| `Job` | `remote-migration` | Remote | 1 |
+| `ConfigMap` | `remote-config-<content hash>` | Remote | 1 |
+| `ConfigMap` | `remote-sql-<content hash>` | Remote | 1 |
+| `NetworkPolicy` | `remote` | Remote | 6 |
+| `NetworkPolicy` | `remote-migration` | Remote | 6 |
+
+- "Remote" objects are the render of `deploy/k8s`, removed by the operator who
+  applied it. Earlier activations may have left other `remote-config-*` objects:
+  remove them too. The finished Job may already be gone (24-hour retention).
+- "Platform" objects are never in that render. The k8s platform team withdraws the
+  route objects, and the zone operator named in the receipt withdraws the DNS record.
+  The Remote operator requests both, changes neither, and attaches the evidence.
+- The namespace, its ServiceAccounts, Secrets, TLS certificate and database are
+  platform-provisioned and stay in place, except the retired session key below.
+- Two things are shared with other products and live outside the tier namespace: the
+  identity provider (units 2 to 5) and the ingress controller. Pages depends on both,
+  so units 5 to 7 compare it with the captures.
 
 ## Preconditions (M9 — before Wave 3, hard gate)
 
@@ -50,12 +87,12 @@ same digest.
 
 | # | Unit | Remote-side actions and evidence |
 |---|---|---|
-| 1 | Remote access and sessions | Fence Remote control, disconnect the workstation, clear pending ceremonies/proofs and invalidate every application session as described under "Session invalidation"; remove the `packages/remote` workload and DNS record from the applied renders. This repository stages no route objects (the edge rules are platform-authored from the request), so there is no repo-owned IngressRoute or Middleware to remove; verify none renders before detachment. Prove old Remote cookies cannot authorize a redeployed workload. |
+| 1 | Remote access and sessions | Fence Remote control, disconnect the workstation, clear pending ceremonies/proofs and invalidate every application session as described under "Session invalidation". The platform withdraws the `IngressRoute` and its `Middleware`; the zone operator restores the DNS record captured before cutover (prior target or absence) and verifies authoritative and recursive answers after the 300-second TTL. Wait for both receipts: the host must no longer answer for Remote. Then remove the workload objects of the render from the tier namespace and verify that none is left. Prove old Remote cookies cannot authorize a redeployed workload. |
 | 2 | Remote OAuth client | Governed disablement + URI neutralization, or governed deletion of the exact client; revoke applicable grants. Verify old client credentials/codes cannot obtain tokens and authorization requests for old Remote redirects fail. |
 | 3 | Registration artifacts | Remove the `make oauth-register-client-job` Job, its Secret and the local temporary secret file; verify absence. |
 | 4 | Identity synchronization | Only after client neutralization is verified: restore the captured host-map row and identity-sync ConfigMap, restore the captured `suspend` state, run the sync once if previously enabled. Require success and unchanged unrelated OAuth client hashes. The Remote host-map row is not reverted until the retained OAuth row is proven policy-valid and safe under the restored map, or has been removed through the governed path. |
 | 5 | IdP/API configuration | Restore captured image digests and Remote-specific configuration if they moved; verify discovery/JWKS and Pages authentication against the capture. |
-| 6 | NetworkPolicies | Remove only the two Monday Remote-specific policies and their additive kustomization entry; verify the Pages policies are unchanged. |
+| 6 | NetworkPolicies | Once no Remote pod is left, remove the two Remote policies from the tier namespace. Compare capture 6: the Pages policies are unchanged. |
 | 7 | Final verification | Repeat the three Pages canaries (HTTP 200, OIDC discovery + authorize smoke, PG-AUTH-1 full login as the canary identity plus unauthenticated 401/redirect) and compare every pre-apply capture. Verify Remote endpoints remain disabled and old Remote sessions remain invalid. |
 
 ## Session invalidation
@@ -103,9 +140,9 @@ is never rotated. Reapplication uses the new key and cannot revive old sessions.
 Additive Remote database objects may remain after rollback; they must not
 retain any authority to activate Remote.
 
-The full sequence is rehearsed once in `sentropic-preprod` in Wave 3, followed
-by controlled reapplication; the transcript is attached to the conductor
-approval.
+The full sequence is rehearsed once in `sentropic-apps-remote-preprod` in Wave 3,
+with the platform withdrawing and restoring the edge, followed by controlled
+reapplication; the transcript is attached to the conductor approval.
 
 ## Mandatory workstation detachment (r4 §4.4 — before production activation)
 
