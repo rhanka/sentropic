@@ -3,7 +3,8 @@ import type { Pool } from 'pg';
 import { ArtifactOperationError, automaticPublicationDelegated, createPostgresLiveStore, type GitBuildJobRequest, type GitBuildPort,
   type GitCodeRightsPort, type GitPort, type GitPortTarget, type GitRepositoryRegistry } from '@sentropic/artifacts';
 import { createPostgresGitReleaseIndexStore } from '@sentropic/artifacts/adapters/postgres';
-import { candidateDigest, completionRecheck, LiveHostError, type AttemptFence, type CandidateFile, type KeyResolver, type SigningKey } from '@sentropic/artifacts/live-host';
+import { candidateDigest, completionRecheck, LiveHostError, type AttemptFence, type CandidateFile, type KeyResolver, type RecheckRefusal,
+  type SigningKey } from '@sentropic/artifacts/live-host';
 import { validateBuildOutput } from '@sentropic/artifacts/server/build-contract';
 import type { FinalizeResult, FinalizeTxClient } from '@sentropic/artifacts/server/commit-contract';
 import { validateFileBytes } from '@sentropic/artifacts/server/mime';
@@ -13,8 +14,8 @@ import { admitLocalCandidate, automaticPublicationEligible, closePendingBuild, c
   type LocalCompletionClaims, type LocalPublicationReceipt, type PublicationBinding, type PublicationObservation,
   type StoredPublicationReceipt } from '@sentropic/artifacts/server/publication-live';
 import { artifactReadClient, type createArtifactAuthorization } from '../authorization';
-import { admitLocalAttempt, attemptLost, LOCAL_ATTEMPTS_MAX, localJobId, localJobOpen, localRecheckView, sameFence,
-  type LocalBuildJob } from './build-jobs';
+import { admitLocalAttempt, assertJobClaims, attemptLost, holdsSeal, LOCAL_ATTEMPTS_MAX, localJobId, localJobOpen, localRecheckView, sameFence,
+  type LocalBuildJob, type SealHolder } from './build-jobs';
 import { readLocalBinding } from './forge-binding';
 import type { LocalBuildStore } from './postgres';
 import type { LocalCompletionOutcome, LocalCompletionPort, LocalExecutor, LocalSource } from './ports';
@@ -104,43 +105,66 @@ export function createLocalPublication(deps: LocalPublicationDeps) {
     if (refusal) throw publicationRefusal(refusal);
   }
 
-  /** Ends the current attempt of a job. Reports false, without effect, when another transition came first. */
-  async function close(job: LocalBuildJob, fence: AttemptFence | null, next: Pick<LocalBuildJob, 'state' | 'code' | 'reason'>): Promise<boolean> {
+  /** Ends the current attempt of a job. Everything is read again under the lock: a refusal means that another transition came
+   * first, and leaves the job untouched. A sealed candidate is ended only by its own completion; `superseded` ends any of
+   * them, because its binding no longer names the job. */
+  async function close(job: LocalBuildJob, fence: AttemptFence | null, next: Pick<LocalBuildJob, 'state' | 'code' | 'reason'>,
+    by: SealHolder | 'superseded'): Promise<RecheckRefusal | null> {
     return store.transaction(key(job), async client => {
       const pending = job.kind === 'explicit' ? await readLocalBinding(client, job) : undefined;
       const current = await store.job(client, job.jobId);
-      if (!current || !localJobOpen(current) || !sameFence(current.fence, fence)) return false;
+      if (!current || !localJobOpen(current)) return 'job_not_pending';
+      if (!sameFence(current.fence, fence)) return 'attempt_fenced';
+      if (by !== 'superseded' && !holdsSeal(current, by)) return 'job_not_pending';
       if (pending?.pendingJobId === job.jobId) await closePendingBuild(client, { ...key(job), jobId: job.jobId, state: 'build_failed',
         detail: next.reason ? `${next.code}:${next.reason}` : next.code ?? null, actorId: job.ownerId, invocationId: deps.id(), now: deps.now() });
       const { sealed: _sealed, ...rest } = current;
       await store.save(client, { ...rest, ...next });
-      return true;
+      return null;
     });
+  }
+  /** The ledger row of one release, verified under its own keys, in its scope and against its index row. No receipt leaves
+   * this module any other way. */
+  async function ledgerReceipt(storageScopeId: string, releaseId: string): Promise<StoredPublicationReceipt | undefined> {
+    const index = await releaseIndex.get(storageScopeId, releaseId);
+    if (!index) return undefined;
+    const stored = await store.receipt(storageScopeId, index.receiptId);
+    if (!stored) throw new LiveHostError('receipt_invalid');
+    verifyStoredReceipt(stored, { ...index, storageScopeId }, { local: deps.receiptKeys, archive: deps.archiveReceiptKeys });
+    return stored;
   }
   async function settled(job: LocalBuildJob, claims: LocalCompletionClaims): Promise<LocalPublicationReceipt | undefined> {
     const current = await store.read(job.jobId);
-    if (current?.state !== 'published' || !current.receiptId) return undefined;
-    const stored = await store.receipt(job.storageScopeId, current.receiptId);
-    if (stored?.origin !== 'local') throw new LiveHostError('receipt_invalid');
+    if (current?.state !== 'published') return undefined;
+    const stored = current.releaseId === undefined ? undefined : await ledgerReceipt(job.storageScopeId, current.releaseId);
+    if (stored?.origin !== 'local' || stored.receipt.jobId !== job.jobId || stored.receipt.receiptId !== current.receiptId) {
+      throw new LiveHostError('receipt_invalid');
+    }
     if (stored.receipt.nonce !== claims.nonce) throw new LiveHostError('handoff_replayed');
     return stored.receipt;
   }
+  /** The claims already match the job, so a refusal is about the current state, never about a mismatched completion. */
   async function refuse(job: LocalBuildJob, claims: LocalCompletionClaims, error: unknown): Promise<LocalCompletionOutcome> {
     if (!(error instanceof ArtifactOperationError)) throw error;
+    // A concurrent resend of this same completion may have committed it meanwhile: its receipt is the answer.
+    const committed = await settled(job, claims);
+    if (committed) return { state: 'published', receipt: committed };
     const reason = recheckRefusalOf(error);
     const fence = { runId: claims.runId, attempt: claims.attempt };
+    const by = { nonce: claims.nonce };
     if (reason && STALE.has(reason)) {
       // A wake, a commit race or an explicit publish took over: the idle attempt is over, whoever fenced it.
-      if (job.kind === 'idle') await close(job, fence, { state: 'cancelled', code: reason });
+      if (job.kind === 'idle') await close(job, fence, { state: 'cancelled', code: reason }, by);
       throw error;
     }
     const blocked = TERMINAL.has(error.kind) || error.kind === 'git_binding_paused';
     if (job.kind === 'idle' && blocked) {
-      await close(job, fence, { state: 'built', code: reason ?? error.kind });
+      const late = await close(job, fence, { state: 'built', code: reason ?? error.kind }, by);
+      if (late) throw publicationRefusal(late);
       return { state: 'built', reason: reason ?? error.kind };
     }
     // A pause is lifted by its operator: the sealed completion waits for `recover` with the same checks.
-    if (TERMINAL.has(error.kind)) await close(job, fence, { state: 'build_failed', code: reason ?? error.kind });
+    if (TERMINAL.has(error.kind)) await close(job, fence, { state: 'build_failed', code: reason ?? error.kind }, by);
     throw error;
   }
 
@@ -205,41 +229,43 @@ export function createLocalPublication(deps: LocalPublicationDeps) {
       const job = typeof jobId === 'string' ? await store.read(jobId) : undefined;
       if (!job) throw publicationRefusal('job_not_pending');
       const claims = verifyLocalCompletion(sealed, { scopeId: job.storageScopeId, keys: executor.keys, provenance: executor.provenance });
-      if (claims.artifactId !== job.artifactId) throw publicationRefusal('scope_mismatch');
+      assertJobClaims(job, claims);
       // A resend of the committed completion reads its receipt; any other completion of a published job is a replay.
       const committed = await settled(job, claims);
       if (committed) return { state: 'published', receipt: committed };
       admitLocalCandidate(claims, candidate, deps.now());
-      if (claims.kind !== job.kind || (job.treeSha !== null && claims.treeSha !== job.treeSha)) throw new LiveHostError('handoff_evidence_missing');
       const bytes = new Map(candidate.map(file => [file.path, new Uint8Array(file.bytes)]));
       const files = validateBuildOutput(candidate.map(file => ({ path: file.path, kind: 'file' as const, bytes: file.bytes.byteLength })))
         .map(file => ({ path: file.path, mimeType: file.mimeType, bytes: bytes.get(file.path)! }));
       for (const file of files) validateFileBytes(file.mimeType, file.bytes);
-      try { await precheck(job, claims); } catch (error) { return refuse(job, claims, error); }
       const fence = { runId: claims.runId, attempt: claims.attempt };
-      const verdict = job.kind === 'idle' ? await idleVerdict(job) : null;
-      if (verdict) {
-        if (!await close(job, fence, { state: 'built', code: verdict })) throw publicationRefusal('attempt_fenced');
-        return { state: 'built', reason: verdict };
-      }
-      await store.transaction(key(job), async client => {
-        const current = await store.job(client, job.jobId);
-        if (!current || !localJobOpen(current)) throw publicationRefusal('job_not_pending');
-        if (!sameFence(current.fence, fence)) throw publicationRefusal('attempt_fenced');
-        // One attempt has one result: the first sealed candidate wins, even before its release commits.
-        if (current.sealed && current.sealed.completion.claims.nonce !== claims.nonce) throw new LiveHostError('handoff_replayed');
-        if (!current.sealed) await store.save(client, { ...current, sealed: { completion: sealed, files: files.map(file => ({ path: file.path,
-          mimeType: file.mimeType, digest: createHash('sha256').update(file.bytes).digest('hex') })) } });
-      });
+      try {
+        await precheck(job, claims);
+        const verdict = job.kind === 'idle' ? await idleVerdict(job) : null;
+        if (verdict) {
+          const late = await close(job, fence, { state: 'built', code: verdict }, { nonce: claims.nonce });
+          if (late) throw publicationRefusal(late);
+          return { state: 'built', reason: verdict };
+        }
+        await store.transaction(key(job), async client => {
+          const current = await store.job(client, job.jobId);
+          if (!current || !localJobOpen(current)) throw publicationRefusal('job_not_pending');
+          if (!sameFence(current.fence, fence)) throw publicationRefusal('attempt_fenced');
+          // One attempt has one result: the first sealed candidate wins, even before its release commits.
+          if (!holdsSeal(current, { nonce: claims.nonce })) throw new LiveHostError('handoff_replayed');
+          if (!current.sealed) await store.save(client, { ...current, sealed: { completion: sealed, files: files.map(file => ({ path: file.path,
+            mimeType: file.mimeType, digest: createHash('sha256').update(file.bytes).digest('hex') })) } });
+        });
+      } catch (error) { return refuse(job, claims, error); }
       return finalize(job, claims, files);
     },
     async fail({ jobId, fence, code, reason }) {
       const job = await store.read(jobId);
-      if (!job || !localJobOpen(job) || job.sealed) throw publicationRefusal('job_not_pending');
+      if (!job) throw publicationRefusal('job_not_pending');
       if (!CODE.test(code)) throw new ArtifactOperationError('invalid_request');
-      if (!await close(job, fence, { state: 'build_failed', code, ...(reason === undefined ? {} : { reason: detail(reason) }) })) {
-        throw publicationRefusal('attempt_fenced');
-      }
+      // A failure report holds no seal: the candidate of a completion that sealed first is never discarded by it.
+      const refusal = await close(job, fence, { state: 'build_failed', code, ...(reason === undefined ? {} : { reason: detail(reason) }) }, {});
+      if (refusal) throw publicationRefusal(refusal);
     },
   };
 
@@ -253,7 +279,7 @@ export function createLocalPublication(deps: LocalPublicationDeps) {
     try { ({ treeSha } = await git.inspectCommit(target(job), job.commitSha)); } catch (error) {
       // A revoked owner or a vanished commit never becomes buildable again; a forge outage does.
       if (!(error instanceof ArtifactOperationError) || !TERMINAL.has(error.kind)) throw error;
-      await close(job, job.fence, { state: 'build_failed', code: error.kind });
+      await close(job, job.fence, { state: 'build_failed', code: error.kind }, {});
       return 'closed';
     }
     const admitted = await store.transaction(key(job), async client => {
@@ -299,7 +325,7 @@ export function createLocalPublication(deps: LocalPublicationDeps) {
     if (job.kind === 'explicit' && (binding?.generation !== job.generation || binding.pendingJobId !== job.jobId)) {
       // The job row precedes the binding write of git_publish; only an old orphan is abandoned.
       if (!job.fence && binding?.generation === job.generation && deps.now() - job.createdAt < deps.attemptTtlMs) return 'waiting';
-      await close(job, job.fence, { state: 'cancelled', code: 'superseded' });
+      await close(job, job.fence, { state: 'cancelled', code: 'superseded' }, 'superseded');
       return 'closed';
     }
     if (job.sealed) {
@@ -313,7 +339,7 @@ export function createLocalPublication(deps: LocalPublicationDeps) {
       }
     } else if (job.fence && !attemptLost(job, deps.now(), deps.attemptTtlMs)) return 'waiting';
     if ((job.fence?.attempt ?? 0) >= LOCAL_ATTEMPTS_MAX) {
-      await close(job, job.fence, { state: 'build_failed', code: 'attempts_exhausted' });
+      await close(job, job.fence, { state: 'build_failed', code: 'attempts_exhausted' }, { nonce: job.sealed?.completion.claims.nonce });
       return 'failed';
     }
     if (job.sealed) {
@@ -330,7 +356,7 @@ export function createLocalPublication(deps: LocalPublicationDeps) {
     if (outcome === 'unavailable' && deps.now() - job.createdAt >= LOCAL_ATTEMPTS_MAX * deps.attemptTtlMs) {
       // A pending job refuses every edit: an executor that stays away ends it instead of holding the binding.
       const current = await store.read(job.jobId);
-      if (current) await close(current, current.fence, { state: 'build_failed', code: 'executor_unavailable' });
+      if (current) await close(current, current.fence, { state: 'build_failed', code: 'executor_unavailable' }, {});
       return 'failed';
     }
     return outcome;
@@ -359,7 +385,7 @@ export function createLocalPublication(deps: LocalPublicationDeps) {
   return {
     build, completion, dispatch, available,
     /** One bounded recovery pass after a restart or on a host timer. A failed item never hides the others. */
-    async recover(limit?: number): Promise<RecoveredBuild[]> {
+    async recover(limit = 64): Promise<RecoveredBuild[]> {
       const done: RecoveredBuild[] = [];
       for (const job of await store.open(limit)) {
         const outcome = await recoverOne(job).catch((): RecoveredBuild['outcome'] => 'failed');
@@ -368,14 +394,7 @@ export function createLocalPublication(deps: LocalPublicationDeps) {
       return done;
     },
     /** Verified ledger row of one release, whatever its origin; undefined for a release that git.live did not publish. */
-    async receipt(storageScopeId: string, releaseId: string): Promise<StoredPublicationReceipt | undefined> {
-      const index = await releaseIndex.get(storageScopeId, releaseId);
-      if (!index) return undefined;
-      const stored = await store.receipt(storageScopeId, index.receiptId);
-      if (!stored) throw new LiveHostError('receipt_invalid');
-      verifyStoredReceipt(stored, index, { local: deps.receiptKeys, archive: deps.archiveReceiptKeys });
-      return stored;
-    },
+    receipt: ledgerReceipt,
     async status(storageScopeId: string, jobId: string) {
       const job = await store.read(jobId);
       return job?.storageScopeId === storageScopeId ? { jobId, kind: job.kind, state: job.state, attempt: job.fence?.attempt ?? 0,
