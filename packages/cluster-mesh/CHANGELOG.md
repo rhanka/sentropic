@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.30.22
+
+- GL4 SQLite hardening, content protection and Q0 indicative harness (plan/09 rows 21, 24, 23):
+  - L4b-S (Row 21): Enforce content protection on real SQLite (`protected-payload.ts`,
+    `private-lifecycle.ts`, `sqlite.ts`): pre-persistence secret/path exclusion before sealing,
+    blind-indexed encrypted derived search, visible capture instability, sanitized diagnostics,
+    `PRAGMA temp_store = MEMORY` + `PRAGMA secure_delete = ON`, `VACUUM INTO` backups with keys
+    strictly outside SQLite, and double-layer cryptographic erasure on purge preserving committed
+    history. Replaced GL2's in-DB `cm_gen_private_keys` table with the external
+    `SqlitePrivateKeyProvider` seam (Row 22 L4b-H dependency in `rhanka/h2a`; zero key store in
+    cluster-mesh).
+  - L3b-S (Row 24): Add D-9 A SQLite engine predicate (`evaluateSqliteEnginePredicate`,
+    `SQLITE_QUALIFIED_BACKPORT_VERSIONS`, `ADVERTISED_SQLITE_NODE_LINES`,
+    `probeCurrentNodeSqliteLine`), procfs inter-process writer exclusivity probe
+    (`inspectSqliteWriterExclusivity`), atomic single-transaction SQLite bootstrap, and
+    qualification record (`docs/operations/live-storage-sqlite.md`).
+  - Q0 (Row 23): Build backend-neutral indicative measurement harness (`storage/qualification.ts`),
+    L0-aligned deterministic fixture (`qualification-fixture.ts`), routine-tier SQLite tests
+    (`qualification-q0.spec.ts`), and protocol record (`spec/QUALIFICATION_MODULE_STORAGE_Q0.md`)
+    with process inventory, literal RSS baseline, and explicit `verdict: none` (class D full
+    100,001 + 1,501 run reserved for conductor).
+
 ## 0.30.21
 
 - GL3 engram live adapter (`./engram-live`, plan/09 rows 18–20: L3a-L1, P1-S, L3a-L2):
