@@ -1,0 +1,36 @@
+{
+  "providerId": "sentropic.engram.memory",
+  "version": "1.0.0",
+  "tools": [
+    {
+      "name": "engram_memory_search",
+      "inputSchemaSha256": "b14dd282ae589a0f347ee2fde7c7e4572b7580130ca4094e6fdd0be8c24e41ca",
+      "outputSchemaSha256": "035e7be610d691e12912543ac8d23bbd29c6afabe6031308ae0526cb4d922fb2"
+    },
+    {
+      "name": "engram_memory_get",
+      "inputSchemaSha256": "0e9b538d1bd52ff498422635ddd422debe4094f8d23bdc9a9e8701125ddac09e",
+      "outputSchemaSha256": "1571882efe8d3f07e3550a0629d689f052585d10944fba2248c51d8ed2781075"
+    },
+    {
+      "name": "engram_memory_capture",
+      "inputSchemaSha256": "99e00990d704ddb4edb9730a307ccab683fb589f1eb8f31a6b41d6344a989b53",
+      "outputSchemaSha256": "6307344ad6285ec031b0fdf93fd11509c9933b19d4e8ccbf3f35581147a4a816"
+    },
+    {
+      "name": "engram_memory_request_admission",
+      "inputSchemaSha256": "ea331cc0021dd5eda14317216990c72670c6516443aeb69d51323a51595a36c1",
+      "outputSchemaSha256": "ce46b5d5161bf4484a46e428e88f9fd511b637b58fa9e17741f28d2fb024ae4d"
+    },
+    {
+      "name": "engram_memory_withdraw",
+      "inputSchemaSha256": "6da2280dd73c0eeb6a724dcf693f27dffeed47c614adf5b28b330afb6e42efdf",
+      "outputSchemaSha256": "b1bbfb203298007b63e806f779e92cfd3df1ba929d1a792bcb29497955ab4eab"
+    },
+    {
+      "name": "engram_memory_forget",
+      "inputSchemaSha256": "14dd9ec8c8d51136e56817af57243c208cdb08bd6ce00372cb2b2d69f55f4eb0",
+      "outputSchemaSha256": "b632292bc6defb02f46d02407b2017f57c828cab0c8c9ce92631bd743d12029d"
+    }
+  ]
+}
