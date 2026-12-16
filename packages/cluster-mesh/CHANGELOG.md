@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.30.26
+
+- Access port: `verifyAuthority` also requires the verified mandate's `scope` to
+  be the port's workspace. A validly signed mandate of another workspace no
+  longer authorizes a citation ingest or a Point 6A write here.
+- Citation ingest: `/v1/session-front/ingest` with a citation body records
+  nothing for a workspace that has not opted in and answers
+  `403 memory_workspace_not_enrolled`, the refusal the journal and the host
+  adapter already give. `MemoryAccessPortOptions` therefore requires
+  `isEnrolled`, and the port refuses to construct without it.
+- `H2A_MEMORY_REGISTRY_ENTRY` publisher version follows the package.
+
 ## 0.30.25
 
 - h2a memory host adapter (MEM-C1, package root): `createH2AMemoryHostAdapterV1`
