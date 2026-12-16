@@ -198,6 +198,22 @@ const assertViewsAccessible = (
   }
 };
 
+// A fence authority answers "is this fence still current?" by throwing. A bare
+// denial is a staleness claim and is reported with this module's own wording; a
+// denial carrying a reason, and any non-denial fault, are the authority's own
+// verdict and must surface unchanged rather than be masked as staleness.
+const assertCallerFence = (assertFence: (fence: WriterFence) => void, fence: WriterFence): void => {
+  try {
+    assertFence(fence);
+  } catch (error) {
+    if (error instanceof StorageDeniedError) {
+      if (error.reason !== undefined) throw error;
+      throw new StorageDeniedError('stale writer fence');
+    }
+    throw error;
+  }
+};
+
 const assertFenceAtGate = async (
   access: IndexedGenerationAccess,
   fence: WriterFence | null,
@@ -224,12 +240,7 @@ const assertFenceAtGate = async (
     return;
   }
   if (!access.assertFence) throw new StorageDeniedError('writer fence unavailable');
-  try {
-    access.assertFence(fence);
-  } catch (error) {
-    if (error instanceof StorageDeniedError && error.reason === undefined) throw error;
-    throw new StorageDeniedError('stale writer fence');
-  }
+  assertCallerFence(access.assertFence, fence);
 };
 
 const checkName = (value: unknown, what: string): string => {
@@ -484,12 +495,7 @@ export class IndexedGenerationRuntime implements GenerationsPort {
       if (fence === null) throw new StorageDeniedError('writer fence required');
       if (!validateWriterFence(fence).ok) throw new StorageDeniedError('invalid writer fence');
       if (!this.#access.assertFence) throw new StorageDeniedError('writer fence unavailable');
-      try {
-        this.#access.assertFence(fence);
-      } catch (error) {
-        if (error instanceof StorageDeniedError && error.reason === undefined) throw error;
-        throw new StorageDeniedError('stale writer fence');
-      }
+      assertCallerFence(this.#access.assertFence, fence);
     } else if (fence !== null && !validateWriterFence(fence).ok) {
       throw new StorageInvalidCommandError('invalid writer fence');
     }
