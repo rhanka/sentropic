@@ -56,17 +56,23 @@ describe('local completion', () => {
     expect(nonce({}, NOW + 5_000)).toBe(nonce());
     expect(nonce({}, NOW, pair('executor-2').signer)).toBe(nonce());
     for (const change of [{ attempt: 2 }, { runId: 'other' }, { generation: 2 }, { candidateDigest: 'f'.repeat(64) }, { treeSha: '3'.repeat(40) },
-      { provenance: { ...provenance, recipeKeys: ['a'.repeat(64)] } }]) expect(nonce(change)).not.toBe(nonce());
+      { provenance: { ...provenance, recipeKeys: ['a'.repeat(64)] } }, { kind: 'idle' as const }, { expectedReleaseId: 'release' }]) {
+      expect(nonce(change), Object.keys(change)[0]).not.toBe(nonce());
+    }
     const { claims } = sealLocalCompletion(input, executor.signer, NOW);
     expect(() => admitLocalCandidate(claims, files, NOW + 599_999)).not.toThrow();
     expect(thrown(() => admitLocalCandidate(claims, files, NOW + 600_000))).toMatchObject({ code: 'handoff_expired' });
+    // The window opens at the seal: a future-dated completion would stay admissible for longer than its lifetime.
+    expect(() => admitLocalCandidate(claims, files, NOW)).not.toThrow();
+    expect(thrown(() => admitLocalCandidate(claims, files, NOW - 1))).toMatchObject({ code: 'handoff_expired' });
     expect(thrown(() => admitLocalCandidate({ ...claims, expiresAt: claims.expiresAt + 1 }, files, NOW))).toMatchObject({ code: 'handoff_expired' });
     expect(thrown(() => admitLocalCandidate(claims, [{ path: 'index.html', bytes: Buffer.from('other') }], NOW))).toMatchObject({ code: 'candidate_bytes_mismatch' });
   });
 });
 
 describe('receipt ledger', () => {
-  const index: ReceiptIndexRow = { releaseId: 'release', artifactId: 'artifact', commitSha: '1'.repeat(40), manifestDigest: 'manifest',
+  const index: ReceiptIndexRow = { storageScopeId: 'scope', receiptId: 'receipt', releaseId: 'release', artifactId: 'artifact',
+    commitSha: '1'.repeat(40), treeSha: '2'.repeat(40), manifestDigest: 'manifest',
     candidateDigest: 'candidate', jobId: 'job', buildRunId: 'run', attempt: 1 };
   const keys = { local: host.keys, archive: archive.keys };
   const local = (): LocalPublicationReceipt => signLocalReceipt({ receiptId: 'receipt', nonce: 'nonce', scopeId: 'scope', artifactId: 'artifact', jobId: 'job',
@@ -94,9 +100,14 @@ describe('receipt ledger', () => {
     for (const run of refused) expect(thrown(run)).toMatchObject({ code: 'receipt_invalid' });
     // Authentic, but about another row of the release index.
     for (const change of [{ releaseId: 'x' }, { artifactId: 'x' }, { commitSha: 'x' }, { manifestDigest: 'x' }, { candidateDigest: 'x' }, { jobId: 'x' },
-      { buildRunId: 'x' }, { attempt: 2 }]) {
+      { buildRunId: 'x' }, { attempt: 2 }, { storageScopeId: 'x' }]) {
       expect(thrown(() => verifyStoredReceipt({ origin: 'local', receipt: local() }, { ...index, ...change }, keys))).toMatchObject({ code: 'receipt_invalid' });
       expect(thrown(() => verifyStoredReceipt({ origin: 'd0-immo-archive', receipt: historical() }, { ...index, ...change }, keys))).toMatchObject({ code: 'receipt_invalid' });
+    }
+    // A local receipt also signs its own ledger identity and its tree. The historical format has neither, and stays readable.
+    for (const change of [{ receiptId: 'x' }, { treeSha: 'x' }, { treeSha: undefined }]) {
+      expect(thrown(() => verifyStoredReceipt({ origin: 'local', receipt: local() }, { ...index, ...change }, keys))).toMatchObject({ code: 'receipt_invalid' });
+      expect(() => verifyStoredReceipt({ origin: 'd0-immo-archive', receipt: historical() }, { ...index, ...change }, keys)).not.toThrow();
     }
   });
 });
