@@ -190,6 +190,30 @@ describe.each(backends.filter((backend) => backend.enabled))('session journal on
     expect(MEMORY_PATHS).toEqual(['/v1/health', '/v1/session-front/ingest']);
     await opened.service.close();
   });
+
+  it('should refuse a foreign-scope mandate and an un-enrolled workspace on the citation ingest', async () => {
+    const open = await storage();
+    const opened = await openClosingService({ sessionDb: await open() });
+    const turn = (idempotencyKey: string) => ({
+      citation: { sessionId: 's1', entryId: 'e1', ordinal: 1, contentDigest: digest('raw turn') },
+      metamodelClass: 'turn_text', payloadDigestSha256: digest('payload'), idempotencyKey, transcriptUtf8: 'raw turn',
+    });
+    await enroll(opened);
+    // A signed memory:capture mandate of ANOTHER workspace never ingests here.
+    expect(await opened.post(turn('citation-foreign'), FOREIGN))
+      .toMatchObject({ status: 401, body: { error: { code: 'authority_unverified', retriable: false } } });
+    expect(opened.service.port.status().pendingOutboxUnits).toBe(0);
+    // The mandate of this very workspace still ingests its citation.
+    expect((await opened.post(turn('citation-own'))).status).toBe(200);
+    expect(opened.service.port.status().pendingOutboxUnits).toBe(1);
+    // The citation ingest records nothing once the workspace opted out, exactly
+    // as the journal and the host adapter refuse it.
+    await enroll(opened, false);
+    expect(await opened.post(turn('citation-opted-out')))
+      .toMatchObject({ status: 403, body: { error: { code: 'memory_workspace_not_enrolled', retriable: false } } });
+    expect(opened.service.port.status().pendingOutboxUnits).toBe(1);
+    await opened.service.close();
+  });
 });
 
 /** The whole service on one PostgreSQL schema: session-db and the governed store. */
