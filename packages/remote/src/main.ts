@@ -571,7 +571,6 @@ export function createMondayRemoteRuntime(
   let superseded = false;
   let generationLost = false;
   let clockFenced = false;
-  let heartbeatKilled = controlState.snapshot().killed;
   const brokerGeneration = deps.brokerGeneration ?? createBrokerGeneration({
     connectionString: dbConnectionString,
     pool: deps.brokerGenerationPool,
@@ -627,16 +626,21 @@ export function createMondayRemoteRuntime(
         // §4.3.9: merge the full durable row. A restrictive transition written
         // by another broker immediately invalidates authorization, stops
         // renewals, releases leases and republishes conn.state.
+        // M1-r2: compare the pre-merge snapshot, not a stale boolean. A local
+        // kill latched `killed` synchronously (0 ms fence) before any
+        // heartbeat can arrive, so `wasKilled` is already true there; at boot
+        // the claim merge finds no trunk links yet, so the local-only kill
+        // below no-ops instead of re-writing the durable latch.
+        const wasKilled = controlState.snapshot().killed;
         controlState.mergeRow?.(row);
         const snap = controlState.snapshot();
-        if (snap.killed && !heartbeatKilled) {
-          heartbeatKilled = true;
-          // m3: another broker killed the node. Run the trunk kill before
-          // refreshConnState below can drop the link: the workstation gets
-          // the `kill` record and its bye wait, not a bare close 1000.
-          void trunk.killAll({ reason: 'killed' }).catch(() => undefined);
-        } else if (!snap.killed) {
-          heartbeatKilled = false;
+        if (!wasKilled && snap.killed) {
+          // m3 + M1-r2: another broker killed the node and the latch is
+          // already durable in PostgreSQL. Run the LOCAL-ONLY trunk kill
+          // before refreshConnState below can drop the link: the workstation
+          // gets the `kill` record and its bye wait, not a bare close 1000,
+          // and no second restrictive write or audit receipt is issued.
+          void trunk.killAll({ reason: 'killed', persist: false }).catch(() => undefined);
         }
         if (snap.killed || snap.quarantined || snap.recoveryRequired) {
           server.invalidateAuthorizations('durable-restriction-discovered');

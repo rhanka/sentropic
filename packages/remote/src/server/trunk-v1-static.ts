@@ -94,7 +94,16 @@ export interface StaticTrunkAdapter extends TrunkUpgradePort<TrunkServer> {
    * on the same authenticated link (1.5 s cap). EOF, close, timeout and unmatched
    * acknowledgements return false; with several targeted links ALL must ack.
    */
-  killAll(options?: { readonly reason?: string; readonly revokeKey?: boolean }): Promise<{ ackedByWorkstation: boolean }>;
+  /**
+   * `persist: false` is the local-only kill path for a kill already durable
+   * in PostgreSQL (discovered via a heartbeat row): it sends `kill` + `bye`
+   * wait and closes pre-auth/probing links WITHOUT a second
+   * `controlState.restrict('killed')` and without a `site-kill-all` receipt,
+   * and it no-ops when no trunk links exist (e.g. the claim merge at boot).
+   */
+  killAll(options?: {
+    readonly reason?: string; readonly revokeKey?: boolean; readonly persist?: boolean;
+  }): Promise<{ ackedByWorkstation: boolean }>;
   /**
    * MAJOR-3 (§4.3.3): the per-link acknowledgement state of the in-flight
    * kill. The HTTP kill route reads this at its 1.9 s deadline so the answer
@@ -961,10 +970,13 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
       // MAJOR-3: the targeted links stay visible to `killAckSnapshot` until
       // the combined promise settles, so the deadline answer sees per-link
       // acks even when persistence is still in flight.
-      const persistPromise = controlState.restrict('killed', {
+      // M1-r2: `persist: false` never writes the durable latch — the kill is
+      // already in PostgreSQL (heartbeat-discovered cross-broker kill).
+      const persist = options.persist !== false;
+      const persistPromise: Promise<unknown> = persist ? controlState.restrict('killed', {
         reason: options.reason ?? 'killed',
         ...(options.revokeKey ? { revokeKeyFingerprint: keyFingerprint } : {}),
-      });
+      }) : Promise.resolve();
       // A synchronous throw in the emit section below must not leave this
       // rejection unhandled on its way to the finally fence.
       void persistPromise.catch(() => undefined);
@@ -972,6 +984,12 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
       // `bye { reason: 'killed', killId }` on the same link counts.
       const killId = randomBytes(16).toString('base64url');
       const liveLinks = [...live];
+      // M1-r2: with nothing to kill, the local-only path is a no-op — in
+      // particular the claim merge at boot while `killed` is already durable
+      // must not fence, bump the generation, or log a false receipt.
+      if (!persist && liveLinks.length === 0 && preAuth.size === 0 && probing.size === 0) {
+        return { ackedByWorkstation: false };
+      }
       // Only a kill that targeted links owns the ack snapshot: a concurrent
       // kill with no live links must not overwrite (or clear) the settled
       // per-link acks of the kill still in flight.
@@ -984,7 +1002,7 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
       // finally also fences when an emit above throws synchronously, so
       // direct killAll callers never lose the 0 ms local fence.
       try {
-        audit.record('site-kill-all');
+        if (persist) audit.record('site-kill-all');
         for (const link of [...preAuth]) {
           emit(link, { t: 'err', ch: 0, code: 'killed', retryable: false });
           shutdown(link, 'draining', WS_POLICY_VIOLATION);
