@@ -1162,4 +1162,57 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
   }, 60_000);
 
 
+
+  it('Finding 12 residual MAJOR: a stale prepared op of the same capture is discarded after a retry published it', async () => {
+    const h = privateReplaceHarness('f12rd-retried');
+    const V1 = 'FINDING12RD-RETRY-PUBLISHED-222';
+    const S1 = snapId('f12c12');
+    let retryKeyRef: string | null = null;
+    let retrySealed!: NonNullable<
+      Awaited<ReturnType<ReturnType<typeof h.open>['privateLifecycle']['replaceLatestSnapshot']>>['sealedPayload']
+    >;
+    const store1 = h.open();
+    try {
+      store1.declarations.register(h.scope, h.declaration);
+      const tok = await h.issueToken(store1);
+      await h.replace(store1, tok, S1, V1, ['f12rd_first_term'], '1');
+      // Stale attempt at the same capture whose publish never happened.
+      await assert.rejects(
+        () => h.replace(store1, tok, S1, V1, ['f12rd_stale_term'], '1', 'pre-publish'),
+        /injected/i,
+      );
+      // Retry of the same capture publishes and is promoted, so the STALE op's snapshot id still
+      // matches the current record while its own publish never happened.
+      const retry = await h.replace(store1, tok, S1, V1, ['f12rd_retry_term'], '2');
+      retryKeyRef = retry.keyRef;
+      retrySealed = retry.sealedPayload!;
+      assert.equal(h.activeKeyRef(store1), retryKeyRef);
+      assert.deepEqual(h.opStates(store1), ['prepared'], 'the stale prepared op must survive the retry');
+    } finally {
+      store1.close();
+    }
+
+    const store2 = h.open();
+    try {
+      const recovered = await store2.privateLifecycle.recoverPendingOperations(h.scope, h.grant);
+      assert.equal(recovered, 0, 'only the attempt that published the current generation may complete its op');
+      assert.deepEqual(h.opStates(store2), [], 'the stale prepared op row must be gone');
+      assert.equal(h.activeKeyRef(store2), retryKeyRef, 'the phantom keyRef of the stale attempt must never be tracked');
+      assert.deepEqual(store2.privateLifecycle.listDerivedIndexTerms(h.scope, h.clone.cloneId, h.worktree.worktreeId), [
+        'f12rd_retry_term',
+      ]);
+      // The harm of the phantom keyRef: the next replacement revokes the key it finds tracked, so a
+      // phantom row leaves the real superseded key decryptable forever.
+      const tok = await h.issueToken(store2);
+      await h.replace(store2, tok, snapId('f12c13'), 'FINDING12RD-SUCCESSOR-333', ['f12rd_v3_term'], '3');
+      await expectCode(
+        () => store2.protectedPayloads.openSealed(retrySealed),
+        'denied',
+        'the superseded key of the retried capture must be revoked by the next replacement',
+      );
+    } finally {
+      store2.close();
+      h.cleanup();
+    }
+  }, 60_000);
 });
