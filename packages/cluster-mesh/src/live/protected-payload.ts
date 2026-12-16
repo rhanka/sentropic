@@ -7,6 +7,10 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { StorageDeniedError, StorageInvalidCommandError } from '../storage/errors.js';
 import {
+  createInMemoryPrivateKeyProvider,
+  type SqlitePrivateKeyProvider,
+} from '../storage/sqlite/generations.js';
+import {
   LOCAL_SEAL_ALGORITHMS,
   type LocalSealAlgorithm,
   type LocalSnapshotMetadataReason,
@@ -163,11 +167,14 @@ export interface ContentProtectionKeyPort {
   revokeTarget(targetKey: string): Promise<void>;
   disposableFingerprint(viewKey: string, data: Uint8Array): Promise<string | null>;
   revokeViewKey(viewKey: string): Promise<void>;
+  /** Optional external disposable key provider seam for SQLite private generation E2/E3/metadata (Row 22 L4b-H). */
+  readonly privateKeyProvider?: SqlitePrivateKeyProvider;
 }
 
 export interface InMemoryKeyProtectionPort extends ContentProtectionKeyPort {
   setAvailable(available: boolean): void;
   activeKeyCount(): number;
+  readonly privateKeyProvider: SqlitePrivateKeyProvider;
 }
 
 /**
@@ -180,6 +187,7 @@ export const createInMemoryKeyProtectionPort = (): InMemoryKeyProtectionPort => 
   const keysByRef = new Map<string, Buffer>();
   const refsByTarget = new Map<string, Set<string>>();
   const viewHmacKeys = new Map<string, Buffer>();
+  const privateKeyProvider = createInMemoryPrivateKeyProvider();
 
   const packAesGcm = (iv: Buffer, tag: Buffer, encrypted: Buffer): Uint8Array =>
     new Uint8Array(Buffer.concat([iv, tag, encrypted]));
@@ -230,6 +238,7 @@ export const createInMemoryKeyProtectionPort = (): InMemoryKeyProtectionPort => 
   };
 
   return {
+    privateKeyProvider,
     setAvailable(next: boolean): void {
       available = next;
     },

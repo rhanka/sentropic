@@ -10,7 +10,7 @@
       "fromVersion": 0,
       "toVersion": 1,
       "requires": [],
-      "checksum": "cbb9dbe6bd0670398be093d1db8ddb25def5d593b1447bf25692cdce7721a24b"
+      "checksum": "873470d621c01f142e5ccff5e1c3efce8c9ed0b284d1c3785c396bde3167699b"
     },
     {
       "id": "cluster-mesh-sqlite/002-lifecycle@1",
