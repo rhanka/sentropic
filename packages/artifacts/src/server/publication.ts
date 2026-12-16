@@ -113,6 +113,17 @@ export interface ReleaseReferencesStore {
   /** `false` means the release already has stored references: never replaced. */
   create(document: VersionedReferenceDocument): Promise<boolean>;
   /**
+   * Compensation for a sidecar whose release provably never committed
+   * (guard denial, `not_committed` outcome, or a lost current-pointer race):
+   * publication stores references before authorization, so a denied attempt
+   * would otherwise orphan one. Never call this for a committed or
+   * `unknown`-state release. Absent means the store cannot delete: at most
+   * one orphan sidecar per denied attempt then remains, keyed by a
+   * never-visible release id under the scope's `releases/<id>/` prefix,
+   * enumerable by listing that prefix.
+   */
+  delete?(releaseId: string): Promise<void>;
+  /**
    * N4 — get-or-create the pinned-publication cutover of the storage scope
    * and return the authoritative recorded instant. Create-only: the first
    * marker wins and is returned to every later caller, so concurrent first
@@ -452,6 +463,8 @@ export function createPublicationService(deps: {
     const won = await deps.state.compareAndSwapCurrent(input.artifactId, expected, releaseId);
     if (!won) {
       await deps.intents.markFailed(intent.intentId, 'commit race lost: explicit conflict');
+      // The loser never became visible: compensate its pre-commit sidecar.
+      await deps.references?.delete?.(releaseId).catch(() => undefined);
       throw new Error(`publication conflict for ${input.artifactId}: concurrent commit won`);
     }
     if (input.source !== undefined) await sources!.putSource(input.artifactId, input.source);
@@ -907,6 +920,10 @@ export function createGuardedPublicationService(deps: GuardedPublicationDeps): G
             /* already rolled back or never added */
           }
         }
+        // The sidecar was written before authorization; this release
+        // provably never committed, so compensate it too. An `unknown`
+        // outcome keeps the sidecar: the release may be visible.
+        await deps.references?.delete?.(releaseId).catch(() => undefined);
       }
       return outcome;
       } finally {
