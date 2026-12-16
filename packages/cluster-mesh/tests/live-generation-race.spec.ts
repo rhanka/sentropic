@@ -1143,4 +1143,98 @@ describe('L3a-L1 live generation race, bounded rebase and pin preservation', () 
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+  it('Finding 13 RED: an aborted lineage accepts the identical batch again into the fresh generation, and an aborted completion replay stays idempotent', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-live-f13-abort-redeliver-'));
+    const path = join(dir, 'live-f13.db');
+    const scope = { tenantId: 'tenant-f13', workspaceId: 'ws-f13' };
+    const grant = grantFor({
+      token: 'g-live-f13',
+      moduleId: 'engram-live',
+      scope,
+      operations: ['read', 'write', 'publish', 'maintain'],
+    });
+    const nowMs = Date.parse('2026-12-16T10:20:00.000Z');
+    const clock = () => new Date(nowMs).toISOString();
+    const { declaration, clone } = makeDeclarationFixture(scope.tenantId, 'repo-f13');
+    const view = committedViewName(clone.cloneId);
+
+    const store = openLiveSqliteStore({ path, incarnation: 'live-f13-inc-1', cursorSecret: 's-f13', now: clock });
+    try {
+      store.declarations.register(scope, declaration);
+      const { token } = await store.issueFencingToken({
+        scope,
+        declaration,
+        view: 'committed',
+        ownerId: grant.principalId,
+        ttlMs: 120_000,
+      });
+
+      // 1. Abort a lineage that already committed a durable batch receipt
+      const producerId = 'gen:0000000701';
+      const fact = makeCommitFact(clone.cloneId, '7001', 'redelivered after abort');
+      const batch = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: producerId,
+        batchId: 'batch:f13-attempt1',
+        facts: [fact],
+      });
+      const firstDelivery = await store.adapter.deliverBatch(scope, grant, batch, token);
+      const aborted = await store.adapter.completeGeneration(
+        scope,
+        grant,
+        makeCommittedCompletion(producerId, batch.scope, declaration, [firstDelivery], nowMs + 1, 'aborted', 'caller-cancel'),
+        token,
+      );
+      assert.equal(aborted.status, 'aborted');
+      assert.equal(store.adapter.generationHandleForProducer(scope, producerId), null, 'confirmed abort must release the stored session');
+
+      // 2. Rule 2.5 fresh attempt: the EXACT same batch bytes under the same producer generation
+      const redelivered = await store.adapter.deliverBatch(scope, grant, batch, token);
+      assert.equal(redelivered.receiptId, firstDelivery.receiptId, 'durable receipt identity is preserved across the restart');
+      assert.equal(redelivered.batchDigest, firstDelivery.batchDigest);
+
+      const republished = await store.adapter.completeGeneration(
+        scope,
+        grant,
+        makeCommittedCompletion(producerId, batch.scope, declaration, [redelivered], nowMs + 2),
+        token,
+      );
+      assert.equal(republished.status, 'published', 'the redelivered batch must stage and publish into the fresh lineage');
+      const stored = await store.adapter.readCurrentRecord(scope, grant, view, storageKeyForLiveFact(fact));
+      assert.ok(stored !== null, 'the redelivered batch fact must be present in the published generation');
+
+      // 3. Replaying a confirmed aborted completion returns the aborted outcome instead of unknown-producer
+      const producerId2 = 'gen:0000000702';
+      const batch2 = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: producerId2,
+        batchId: 'batch:f13-attempt2',
+        facts: [makeCommitFact(clone.cloneId, '7002', 'aborted replay')],
+      });
+      const delivery2 = await store.adapter.deliverBatch(scope, grant, batch2, token);
+      const abortMessage = makeCommittedCompletion(
+        producerId2,
+        batch2.scope,
+        declaration,
+        [delivery2],
+        nowMs + 3,
+        'aborted',
+        'caller-cancel',
+      );
+      const aborted2 = await store.adapter.completeGeneration(scope, grant, abortMessage, token);
+      assert.equal(aborted2.status, 'aborted');
+      const replay = await store.adapter.completeGeneration(scope, grant, abortMessage, token);
+      assert.equal(replay.status, 'aborted', 'aborted completion replay must return the aborted outcome, not unknown-producer');
+      assert.equal(replay.published, false);
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
