@@ -330,6 +330,7 @@ jobs:
       artifacts_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.artifacts_publish }}
       harness: ${{ steps.filter.outputs.harness }}
       local_scheduler: ${{ steps.filter.outputs.local_scheduler }}
+      pages: ${{ steps.filter.outputs.pages }}
       live_speech: ${{ steps.filter.outputs.live_speech }}
       harness_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.harness_publish }}
       local_scheduler_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.local_scheduler_publish }}
@@ -732,6 +733,12 @@ jobs:
               - 'package.json'
               - 'package-lock.json'
               - 'packages/local-scheduler/**'
+              - '.github/workflows/ci.yml'
+            pages:
+              - 'Makefile'
+              - 'package.json'
+              - 'package-lock.json'
+              - 'packages/pages/**'
               - '.github/workflows/ci.yml'
             live_speech:
               - 'package.json'
@@ -1805,6 +1812,20 @@ jobs:
         uses: docker/setup-buildx-action@v4
       - name: Test Live Speech
         run: make test-live-speech ENV=test-ci-live-speech
+
+  # Pages gates (PR03 fold of the M1c CI lane, static only): the package had
+  # no CI member, so its build/typecheck/lint/test gates were ad-hoc. The
+  # workspace-topology and disposable-database lanes stay with PR04.
+  validate-pages:
+    runs-on: ubuntu-latest
+    needs: [changes]
+    if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.pages == 'true' || needs.changes.outputs.global == 'true')
+    steps:
+      - uses: actions/checkout@v6
+      - name: Setup Docker
+        uses: docker/setup-buildx-action@v4
+      - name: Typecheck, lint and test Pages
+        run: make typecheck-pages lint-pages test-pages ENV=test-ci-pages
 
   # Build API Docker image (independent from API tests)
   build-api-image:
@@ -3954,6 +3975,7 @@ jobs:
       - validate-harness
       - validate-local-scheduler
       - validate-live-speech
+      - validate-pages
       - build-api-image
       - api-image-guards
       - build-api-tool-image
