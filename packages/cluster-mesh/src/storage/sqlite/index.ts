@@ -1053,8 +1053,8 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
     },
     profiles: (resync) => sqliteProfileClaims(moduleId, resync, durable, generations),
     close: (): void => {
-      backend.assertIdle();
       try {
+        backend.assertIdle();
         try {
           backend.flushAll();
         } catch (error) {
@@ -1062,7 +1062,8 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
         }
       } finally {
         // The engine (and its in-process registry slot) must be released even
-        // when the final flush fails, e.g. after the owner was SIGKILLed.
+        // when close is refused by a pending operation or the final flush
+        // fails, e.g. after the owner was SIGKILLed.
         engine.close();
       }
     },
