@@ -557,7 +557,22 @@ export function createPostgresPublicationUnitWriter(client: FinalizeTxClient): P
   };
 }
 
+/**
+ * CMF-3R — one additional writer of the finalization unit. Every hook receives the coordinator's leased client and
+ * nothing else: a participant opens no connection and never commits, so its rows and the release share one COMMIT.
+ * A same-key replay returns the stored outcome without running any hook.
+ */
+export interface PublicationParticipant {
+  /** `binding-identity` class, before the artifact row is locked. */
+  lockIdentity(client: FinalizeTxClient): Promise<void>;
+  /** `artifact-lifecycle` class, right after the artifact row is locked. */
+  lockObject(client: FinalizeTxClient): Promise<void>;
+  /** Last provisional step: rechecks the locked rows, then writes. A throw rolls the whole unit back. */
+  commit(client: FinalizeTxClient, unit: { releaseId: string; manifestDigest: string; previousReleaseId: string | null }): Promise<void>;
+}
+
 export interface GuardedPublishInput extends PublishInput {
+  readonly participant?: PublicationParticipant;
   readonly expectedCurrentReleaseId?: string | null;
   readonly metadata?: ArtifactMetadata;
   readonly operation?: 'publish' | 'revert';
@@ -726,11 +741,14 @@ export function createGuardedPublicationService(deps: GuardedPublicationDeps): G
         bindingName: null,
         policyRevision: input.policyRevision,
         quotaBytes: prepared.entries.reduce((total, entry) => total + entry.bytes.byteLength, 0),
-        locks: { ...deps.locks, 'artifact-lifecycle': [
-          async (client) => { finalizationClient = client;
-            current = await deps.createUnitWriter(client).lockCurrent(input.artifactId); },
-          ...(deps.locks?.['artifact-lifecycle'] ?? []),
-        ] },
+        locks: { ...deps.locks,
+          ...(input.participant === undefined ? {} : { 'binding-identity': [(client: FinalizeTxClient) => input.participant!.lockIdentity(client)] }),
+          'artifact-lifecycle': [
+            async (client) => { finalizationClient = client;
+              current = await deps.createUnitWriter(client).lockCurrent(input.artifactId);
+              await input.participant?.lockObject(client); },
+            ...(deps.locks?.['artifact-lifecycle'] ?? []),
+          ] },
         assertPrecondition: () => {
           if (input.expectedCurrentReleaseId !== undefined && current.currentReleaseId !== input.expectedCurrentReleaseId) {
             throw new ArtifactOperationError('pointer_conflict', { conflict: { ...current,
@@ -758,6 +776,7 @@ export function createGuardedPublicationService(deps: GuardedPublicationDeps): G
           await unit.promoteCurrentLatestWins(input.artifactId, releaseId);
           receiptData.metadata = await unit.updateMetadata(input.artifactId, input.metadata ?? {});
           if (source !== undefined) await unit.putSource(input.artifactId, source);
+          await input.participant?.commit(client, { releaseId, manifestDigest: prepared.digest, previousReleaseId: current.currentReleaseId });
         },
         guard: guard(() => {
           if (finalizationClient === undefined) throw new Error('publication guard needs the finalization client');
