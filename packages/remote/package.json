@@ -1,0 +1,40 @@
+{
+  "name": "@sentropic/remote",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Sentropic Remote control product: server, broker, catalogue, terminal UI and audit sinks (relocated from sentropic-apps apps/remote at b0a2fcc) and its Cluster Mesh feature (RC1 + RC2).",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rhanka/sentropic.git",
+    "directory": "packages/remote"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "lint": "tsc --noEmit",
+    "test": "node --disable-warning=ExperimentalWarning --test -- 'tests/**/*.test.ts'"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.11",
+    "@sentropic/auth-hono": "0.19.2",
+    "@sentropic/cluster-mesh": "0.30.18",
+    "@sentropic/events": "0.2.1",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
+    "hono": "4.13.23",
+    "pg": "8.23.1",
+    "ws": "8.23.1"
+  },
+  "peerDependencies": {
+    "@sentropic/contracts": "^0.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.17",
+    "@types/pg": "8.23.1",
+    "@types/ws": "8.18.2",
+    "happy-dom": "21.0.4",
+    "typescript": "5.9.3"
+  }
+}
