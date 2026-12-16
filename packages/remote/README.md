@@ -24,9 +24,14 @@ are the sentropic wiring; they are not relocated.
   `@sentropic/cluster-mesh` owns the mount resolver (`./hono/mounts`) and the
   upgrade bridge (`./hono/upgrade-bridge`); this package consumes the namespace
   contract and duplicates neither.
+- The shipped entrypoint (`src/main.ts`) serves its public listener through this
+  composition (`src/server/mesh-host.ts`): one runtime generation per process, the
+  feature at the origin root through the mesh plugin, both WebSocket paths through
+  the upgrade bridge. No other listener carries Remote; only the private health
+  port stays outside the mesh.
 - A disabled feature creates no factory, no route and no upgrade path.
-- WebSocket and trunk upgrades reuse the dedicated server's broker, with bounded
-  backpressure, disconnect propagation and generation drain.
+- WebSocket and trunk upgrades reach the broker with bounded backpressure,
+  disconnect propagation and generation drain.
 - On its own origin, the host passes `dedicatedOriginClaims` (`/`, `/assets`,
   `/api/v1`) as `claims`. `/` claims the exact root only, never a wildcard: any
   path outside the claims stays with the host. Every other spelling of a root
@@ -83,6 +88,11 @@ A suite that reads files above this package lives in `tests/repository` under th
 - `tests/image-contract.test.ts` requires exact pins that match registry entries in
   the package lock. `@sentropic/cluster-mesh` therefore stays on the published
   0.30.18 until 0.30.19 is published; `test-remote-packed` covers the candidate.
+- 0.30.18 has no `./hono/upgrade-bridge` export. Sources import it as
+  `#cluster-mesh/upgrade-bridge`: the default target is the package export, and the
+  `cluster-mesh-sources` condition, set by the registry gates only, selects the
+  workspace sources. The condition and `src/server/upgrade-bridge.d.ts` go away with
+  the 0.30.19 pin.
 - `@sentropic/contracts` is a peer dependency: the mesh and Remote must share one
   copy, because its identifiers are nominal types.
 - `make -f packages/remote/Makefile lock-remote` is the only way to author the

@@ -20,8 +20,9 @@ import { Clock } from './fixtures/broker/scenario.ts';
 import { preprodConfig } from './fixtures/config/activation.ts';
 
 // The dedicated Remote origin serves its UI at `/` (src/main.ts). These probes
-// run the real dedicated runtime twice: once behind its own public listener,
-// once as the root the registered feature serves through the mesh plugin.
+// run the shipped entrypoint composition, whose public listener is the mesh
+// plugin carrying the registered feature, against its own root served without
+// any mesh in between.
 const origin = 'https://preprod.remote.sent-tech.ca';
 const ownerCookie = '__Host-remote_session=owner-tok';
 const nowMs = Date.parse('2026-12-07T12:00:00.000Z');
@@ -50,7 +51,7 @@ function claimedGeneration(clock: Clock): BrokerGeneration {
   };
 }
 
-async function dedicatedRuntime(t: { after: (fn: () => unknown) => void }): Promise<{ publicPort: number; root: Hono }> {
+async function dedicatedRuntime(t: { after: (fn: () => unknown) => void }): Promise<{ publicPort: number; root: Hono; admissions: () => { accepted: number; refused: number } }> {
   const clock = new Clock();
   clock.advance(nowMs);
   const scratch = join(process.cwd(), '.tmp');
@@ -115,7 +116,7 @@ async function dedicatedRuntime(t: { after: (fn: () => unknown) => void }): Prom
     await stopping;
   });
   assert.ok(root, 'the dedicated composition mounts its login port on the root');
-  return { publicPort: ports.publicPort, root };
+  return { publicPort: ports.publicPort, root, admissions: () => runtime.host.admissions() };
 }
 
 const meshRuntime = () => createClusterMeshRuntime({
@@ -136,6 +137,13 @@ const meshRuntime = () => createClusterMeshRuntime({
   registration: { authorize: async () => { throw new Error('not exercised'); } },
   receipts: { append: async () => undefined },
 });
+
+async function listenRoot(t: { after: (fn: () => unknown) => void }, root: Hono): Promise<number> {
+  const server = createServer((req, res) => { void createRemoteNodeHandler(root, { origin })(req, res); });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  return (server.address() as { port: number }).port;
+}
 
 async function listenMesh(t: { after: (fn: () => unknown) => void }, root: Hono, claims: readonly string[]): Promise<number> {
   const app = createClusterMeshPlugin({
@@ -207,16 +215,31 @@ const probes: readonly Probe[] = [
   { method: 'POST', path: '/api/v1/kill', headers: owner, body: '{"revokeKey":false}', status: 200 },
 ];
 
-test('the mesh answers the dedicated UI and control routes exactly as the dedicated origin does', async (t) => {
-  const dedicated = await dedicatedRuntime(t);
-  const hosted = await dedicatedRuntime(t);
-  const meshPort = await listenMesh(t, hosted.root, feature.dedicatedOriginClaims);
+test('the shipped entrypoint answers the UI and control routes exactly as its own root does', async (t) => {
+  const shipped = await dedicatedRuntime(t);
+  const direct = await dedicatedRuntime(t);
+  const directPort = await listenRoot(t, direct.root);
   for (const probe of probes) {
     const label = `${probe.method} ${probe.path} ${JSON.stringify(probe.headers ?? {})}`;
-    const expected = await observe(dedicated.publicPort, probe);
-    assert.equal(expected.status, probe.status, `${label}: the dedicated origin answers as documented`);
-    assert.deepEqual(await observe(meshPort, probe), expected, label);
+    const expected = await observe(directPort, probe);
+    assert.equal(expected.status, probe.status, `${label}: the root answers as documented`);
+    assert.deepEqual(await observe(shipped.publicPort, probe), expected, label);
   }
+});
+
+test('the shipped entrypoint is the mesh composition: claims, path refusal and admission apply', async (t) => {
+  const { publicPort, admissions } = await dedicatedRuntime(t);
+  const before = admissions();
+  assert.equal((await observe(publicPort, { method: 'GET', path: '/', status: 200 })).status, 200);
+  assert.deepEqual(admissions(), { accepted: before.accepted + 1, refused: before.refused });
+  // An encoded separator is refused by the namespace router before any admission.
+  const refused = await observe(publicPort, { method: 'GET', path: '/assets/%2fapp.js', status: 400 });
+  assert.deepEqual([refused.status, refused.body], [400, '{"error":"invalid_path"}']);
+  // A path outside the dedicated-origin claims never reaches Remote.
+  for (const path of ['/index.html', '/apps', '/healthz/control', '/enrolment/v1/start']) {
+    assert.equal((await observe(publicPort, { method: 'GET', path, status: 404 })).status, 404, path);
+  }
+  assert.deepEqual(admissions(), { accepted: before.accepted + 1, refused: before.refused });
 });
 
 test('the exact root claim answers the root only', async (t) => {
@@ -232,11 +255,10 @@ test('the exact root claim answers the root only', async (t) => {
   assert.deepEqual(seen, ['/', '/']);
 });
 
-test('a HEAD probe of the root leaves the connection usable, as the dedicated origin does', async (t) => {
-  const dedicated = await dedicatedRuntime(t);
-  const hosted = await dedicatedRuntime(t);
-  const meshPort = await listenMesh(t, hosted.root, feature.dedicatedOriginClaims);
-  for (const [name, port] of [['dedicated', dedicated.publicPort], ['mesh', meshPort]] as const) {
+test('a HEAD probe of the root leaves the connection usable, as its own root does', async (t) => {
+  const shipped = await dedicatedRuntime(t);
+  const direct = await dedicatedRuntime(t);
+  for (const [name, port] of [['direct', await listenRoot(t, direct.root)], ['shipped', shipped.publicPort]] as const) {
     const socket = connect(port, '127.0.0.1');
     t.after(() => socket.destroy());
     let received = '';
