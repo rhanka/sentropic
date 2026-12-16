@@ -955,69 +955,77 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
         reason: options.reason ?? 'killed',
         ...(options.revokeKey ? { revokeKeyFingerprint: keyFingerprint } : {}),
       });
-      // The broker-level fence runs below, after `kill` is emitted and the
-      // broker connection detached: in the composed wiring it refreshes
-      // conn.state, which closes the trunk on the kill latch — firing it
-      // first closed the socket before `kill` could be sent.
-      audit.record('site-kill-all');
-      for (const link of [...preAuth]) {
-        emit(link, { t: 'err', ch: 0, code: 'killed', retryable: false });
-        shutdown(link, 'draining', WS_POLICY_VIOLATION);
-      }
-      for (const link of [...probing]) {
-        shutdown(link, 'draining', WS_POLICY_VIOLATION);
-      }
+      // A synchronous throw in the emit section below must not leave this
+      // rejection unhandled on its way to the finally fence.
+      void persistPromise.catch(() => undefined);
       // r4 §4.3.3: fresh 128-bit killId; only a matching explicit
       // `bye { reason: 'killed', killId }` on the same link counts.
       const killId = randomBytes(16).toString('base64url');
       const liveLinks = [...live];
-      activeKillLinks = liveLinks;
-      const byeWaits = liveLinks.map((link) => new Promise<void>((resolve) => {
-        live.delete(link);
-        link.live = false;
-        link.killAcked = false;
-        link.authoritySuppressed = true;
-        clearLinkTimers(link);
-        // Immediately detach broker connection so all leases release now,
-        // without letting broker.#dropLink close the WS before `kill` -> `bye` completes.
-        link.suppressChannelClose = true;
-        const conn = link.connection;
-        link.connection = undefined;
-        conn?.disconnect();
-
-        let done = false;
-        let cancelWait: (() => void) | undefined;
-        const finish = () => {
-          if (done) return;
-          done = true;
-          cancelWait?.();
-          cancelWait = undefined;
-          link.awaitingKillBye = undefined;
-          link.pendingKillId = undefined;
-          if (!link.closed) shutdown(link, 'draining', 1000);
-          resolve();
-        };
-        link.awaitingKillBye = finish;
-        link.pendingKillId = killId;
-        emit(link, {
-          t: 'kill', ch: 0, killId,
-          ...(options.reason ? { reason: options.reason } : {}),
-        });
-        if (link.closed) {
-          finish();
-          return;
+      // Only a kill that targeted links owns the ack snapshot: a concurrent
+      // kill with no live links must not overwrite (or clear) the settled
+      // per-link acks of the kill still in flight.
+      if (liveLinks.length > 0) activeKillLinks = liveLinks;
+      const byeWaits: Promise<void>[] = [];
+      // The broker-level fence runs in the finally, after `kill` is emitted
+      // and every broker connection detached: in the composed wiring it
+      // refreshes conn.state, which closes the trunk on the kill latch —
+      // firing it first closed the socket before `kill` could be sent. The
+      // finally also fences when an emit above throws synchronously, so
+      // direct killAll callers never lose the 0 ms local fence.
+      try {
+        audit.record('site-kill-all');
+        for (const link of [...preAuth]) {
+          emit(link, { t: 'err', ch: 0, code: 'killed', retryable: false });
+          shutdown(link, 'draining', WS_POLICY_VIOLATION);
         }
-        cancelWait = clock.schedule(KILL_BYE_WAIT_MS, finish);
-      }));
-      // r4: the broker-level fence invalidates grants, ceremonies, tickets and
-      // queued forwards synchronously, still before any await — but only now
-      // that every live link is detached (`suppressChannelClose`) and holds
-      // `kill`, so the fence's trunk close cannot pre-empt the record.
-      config.onFenceLocal?.('killed');
+        for (const link of [...probing]) {
+          shutdown(link, 'draining', WS_POLICY_VIOLATION);
+        }
+        byeWaits.push(...liveLinks.map((link) => new Promise<void>((resolve) => {
+          live.delete(link);
+          link.live = false;
+          link.killAcked = false;
+          link.authoritySuppressed = true;
+          clearLinkTimers(link);
+          // Immediately detach broker connection so all leases release now,
+          // without letting broker.#dropLink close the WS before `kill` -> `bye` completes.
+          link.suppressChannelClose = true;
+          const conn = link.connection;
+          link.connection = undefined;
+          conn?.disconnect();
+
+          let done = false;
+          let cancelWait: (() => void) | undefined;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            cancelWait?.();
+            cancelWait = undefined;
+            link.awaitingKillBye = undefined;
+            link.pendingKillId = undefined;
+            if (!link.closed) shutdown(link, 'draining', 1000);
+            resolve();
+          };
+          link.awaitingKillBye = finish;
+          link.pendingKillId = killId;
+          emit(link, {
+            t: 'kill', ch: 0, killId,
+            ...(options.reason ? { reason: options.reason } : {}),
+          });
+          if (link.closed) {
+            finish();
+            return;
+          }
+          cancelWait = clock.schedule(KILL_BYE_WAIT_MS, finish);
+        })));
+      } finally {
+        config.onFenceLocal?.('killed');
+      }
       try {
         await Promise.all([persistPromise, ...byeWaits]);
       } finally {
-        activeKillLinks = undefined;
+        if (activeKillLinks === liveLinks) activeKillLinks = undefined;
       }
       // §4.3.3: workstation acknowledgement reported separately from fencing
       // and persistence — the HTTP kill route answers it as `workstationAcked`.
@@ -1089,7 +1097,9 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
     close() {
       cancelTimeboxTimer?.();
       cancelTimeboxTimer = undefined;
-      for (const link of [...live, ...preAuth, ...probing]) {
+      // Links held only by an in-flight kill are no longer in `live`: close
+      // them too, or their socket and bye-wait timer outlive the adapter.
+      for (const link of [...live, ...(activeKillLinks ?? []), ...preAuth, ...probing]) {
         shutdown(link, 'draining', 1001);
       }
     },
