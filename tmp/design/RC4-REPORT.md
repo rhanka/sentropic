@@ -76,6 +76,8 @@ Every make ran through the fleet-slot wrapper in the background
 | Restart + rollback rehearsal (`tmp/design/rehearsal.sh`) | 0 | fresh DB Job apply + replay, image boot, `/readyz` 200, `/livez` 200, `/healthz/control` 200 (`pg:true, clockQualified:true`), container restart → probes 200 again, app removed → Job replay still green (`REHEARSAL-OK`) |
 | `node scripts/check-no-python.mjs` | 0 | ZERO PYTHON OK (2 allowlisted fixture invocations) |
 | R1 non-DB unit sanity (pre-rebase base `4b06a86`) | 0 | 198 tests, 198 pass, 0 skipped (`unit-r1.log`); not re-run after rebase — upstream mesh suites are R1's own gates |
+| `make clean DOCKER_COMPOSE="docker compose -f …" ENV=test-remote-rc4` | 0 | passes with the real `$HOME` (the redirected-HOME attempt broke compose plugin discovery, exit 125; retry log `clean-retry.log`) |
+| `make clean-node-modules ENV=test-remote-rc4` | 0 | RC4 scratch dirs (`.tmp/remote-*`, `packages/remote/node_modules`) removed |
 
 Fresh and existing PostgreSQL are both exercised: the DB gate applies the
 Job script on a fresh database, then replays it against the migrated one
