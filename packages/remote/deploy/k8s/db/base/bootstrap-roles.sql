@@ -9,11 +9,19 @@
 --   * membership of remote_migration in BOTH owner roles, WITH INHERIT and
 --     without the admin option, so the reviewed SQL issues its object grants
 --     as inheriting member of the owning roles;
---   * CREATE on database remote for remote_migration, which creates the
---     `remote` and `audit` schemas itself.
--- No superuser, no CREATEROLE, no other grant, and no membership beyond the two
--- above: every remaining privilege the migration needs is an object grant it
--- makes itself.
+--   * on database remote: CONNECT for the three LOGIN roles, and CREATE for
+--     remote_migration, which creates the `remote` and `audit` schemas itself.
+--     The default PUBLIC grant on the database is revoked first, so those four
+--     privileges are the whole database-level ACL.
+-- No superuser, no CREATEROLE/CREATEDB, no REPLICATION, no BYPASSRLS, no other
+-- grant, and no membership beyond the two above: every remaining privilege the
+-- migration needs is an object grant it makes itself.
+--
+-- The transaction ends with a verification of all of the above, in both
+-- directions: present grants, absent privileges, the exact membership set and
+-- the exact database-level privileges. Any drift raises an exception, so the
+-- transaction rolls back and a half-provisioned or over-provisioned tier never
+-- reaches the migration Job.
 --
 -- Idempotent. A replay rotates the three passwords from the psql variables and
 -- changes nothing else: roles, memberships and grants are created only when
@@ -93,8 +101,17 @@ select format('create role %I login nosuperuser nocreatedb nocreaterole noreplic
 grant remote_owner to remote_migration with inherit true, admin false;
 grant audit_owner to remote_migration with inherit true, admin false;
 
--- The one schema-creation privilege the migration needs: it creates the
--- `remote` and `audit` schemas itself, then hands them to the owner roles.
+-- The database-level privileges, and only those. A new database grants PUBLIC
+-- CONNECT and TEMP, so every role would hold TEMP whether or not this file
+-- meant it, and the verification at the end could not tell a deliberate grant
+-- from the default. Revoke the default first, then grant CONNECT to the three
+-- LOGIN identities and additionally CREATE to the migration, which creates the
+-- `remote` and `audit` schemas itself and hands them to the owner roles.
+-- TEMP is therefore not granted to anyone: none of the reviewed migration SQL
+-- creates a temporary table. A future migration that does needs an explicit
+-- `grant temp on database remote` here, and the assertion below updated with it.
+revoke all on database remote from public;
+grant connect on database remote to remote_migration, remote_app, remote_audit_writer;
 grant create on database remote to remote_migration;
 
 -- Rotation. PASSWORD is the only attribute a replay rewrites: a LOGIN or
@@ -119,50 +136,143 @@ begin
     raise exception 'bootstrap: missing role(s): %', offenders;
   end if;
 
-  -- Owner roles never authenticate and never hold cluster-wide authority.
+  -- Cluster-wide attributes, for all five roles: never SUPERUSER, CREATEROLE,
+  -- CREATEDB, REPLICATION or BYPASSRLS.
+  select string_agg(rolname || ' (' || concat_ws(', ',
+           case when rolsuper then 'SUPERUSER' end,
+           case when rolcreaterole then 'CREATEROLE' end,
+           case when rolcreatedb then 'CREATEDB' end,
+           case when rolreplication then 'REPLICATION' end,
+           case when rolbypassrls then 'BYPASSRLS' end) || ')', '; ' order by rolname)
+    into offenders
+    from pg_roles
+   where rolname in ('remote_owner', 'audit_owner',
+                     'remote_migration', 'remote_app', 'remote_audit_writer')
+     and (rolsuper or rolcreaterole or rolcreatedb or rolreplication or rolbypassrls);
+  if offenders is not null then
+    raise exception 'bootstrap: role(s) hold a cluster-wide privilege they must not have: %', offenders;
+  end if;
+
+  -- Owner roles never authenticate; the three application identities do.
   select string_agg(rolname, ', ' order by rolname)
     into offenders
     from pg_roles
    where rolname in ('remote_owner', 'audit_owner')
-     and (rolcanlogin or rolsuper or rolcreaterole or rolreplication or rolbypassrls);
+     and rolcanlogin;
   if offenders is not null then
-    raise exception 'bootstrap: owner role(s) not NOLOGIN-restricted: %', offenders;
+    raise exception 'bootstrap: owner role(s) must be NOLOGIN: %', offenders;
   end if;
 
-  -- The three application identities log in, and hold nothing beyond LOGIN.
   select string_agg(rolname, ', ' order by rolname)
     into offenders
     from pg_roles
    where rolname in ('remote_migration', 'remote_app', 'remote_audit_writer')
-     and (not rolcanlogin or rolsuper or rolcreaterole or rolreplication or rolbypassrls);
+     and not rolcanlogin;
   if offenders is not null then
-    raise exception 'bootstrap: application role(s) not LOGIN-restricted: %', offenders;
+    raise exception 'bootstrap: application role(s) must be LOGIN: %', offenders;
   end if;
 
-  -- Both memberships exist, inherit, and carry no admin option.
-  select string_agg(wanted.rolname, ', ' order by wanted.rolname)
+  -- The membership set, both directions and exact: remote_migration is a member
+  -- of the two owner roles and of nothing else, each owner role has that one
+  -- member and no other, and the other three roles are members of nothing and
+  -- have no member. An unexpected grant in either direction is an offender,
+  -- which is what "no membership beyond the two above" means operationally.
+  select string_agg(format('%s: member of {%s}, expected {%s}; member set {%s}, expected {%s}',
+                           wanted.rolname,
+                           array_to_string(actual.parents, ','),
+                           array_to_string(wanted.parents, ','),
+                           array_to_string(actual.members, ','),
+                           array_to_string(wanted.members, ',')), '; ' order by wanted.rolname)
     into offenders
-    from (values ('remote_owner'), ('audit_owner')) as wanted (rolname)
-   where not exists (
-     select 1
-       from pg_auth_members membership
-       join pg_roles parent on parent.oid = membership.roleid
-       join pg_roles member on member.oid = membership.member
-      where parent.rolname = wanted.rolname
-        and member.rolname = 'remote_migration'
-        and membership.inherit_option
-        and not membership.admin_option
-   );
+    from (values ('remote_owner',        array[]::text[],                       array['remote_migration']::text[]),
+                 ('audit_owner',         array[]::text[],                       array['remote_migration']::text[]),
+                 ('remote_migration',    array['audit_owner', 'remote_owner']::text[], array[]::text[]),
+                 ('remote_app',          array[]::text[],                       array[]::text[]),
+                 ('remote_audit_writer', array[]::text[],                       array[]::text[]))
+         as wanted (rolname, parents, members)
+   cross join lateral (
+     select coalesce((select array_agg(parent.rolname order by parent.rolname)
+                        from pg_auth_members edge
+                        join pg_roles parent on parent.oid = edge.roleid
+                        join pg_roles member on member.oid = edge.member
+                       where member.rolname = wanted.rolname), array[]::text[]) as parents,
+            coalesce((select array_agg(child.rolname order by child.rolname)
+                        from pg_auth_members edge
+                        join pg_roles child on child.oid = edge.member
+                        join pg_roles parent on parent.oid = edge.roleid
+                       where parent.rolname = wanted.rolname), array[]::text[]) as members
+   ) actual
+   where actual.parents <> wanted.parents
+      or actual.members <> wanted.members;
   if offenders is not null then
-    raise exception 'bootstrap: remote_migration is not an inheriting, non-admin member of: %', offenders;
+    raise exception 'bootstrap: membership set is not the expected one: %', offenders;
   end if;
 
-  if not has_database_privilege('remote_migration', 'remote', 'CREATE') then
-    raise exception 'bootstrap: remote_migration lacks CREATE on database remote';
+  -- No membership touching these roles carries the admin option, and the two
+  -- the migration holds are inheriting: the migration acts as the owning roles
+  -- through its own session and can neither re-grant nor hand the membership on.
+  select string_agg(format('%s -> %s (admin=%s, inherit=%s)',
+                           member.rolname, parent.rolname,
+                           edge.admin_option, edge.inherit_option), '; '
+                    order by member.rolname, parent.rolname)
+    into offenders
+    from pg_auth_members edge
+    join pg_roles parent on parent.oid = edge.roleid
+    join pg_roles member on member.oid = edge.member
+   where (member.rolname in ('remote_owner', 'audit_owner', 'remote_migration',
+                             'remote_app', 'remote_audit_writer')
+          or parent.rolname in ('remote_owner', 'audit_owner', 'remote_migration',
+                                'remote_app', 'remote_audit_writer'))
+     and (edge.admin_option
+          or (member.rolname in ('remote_owner', 'audit_owner', 'remote_migration',
+                                 'remote_app', 'remote_audit_writer')
+              and not edge.inherit_option));
+  if offenders is not null then
+    raise exception 'bootstrap: unexpected membership options: %', offenders;
+  end if;
+
+  -- Database privileges on `remote`, exactly: CONNECT for the three LOGIN
+  -- roles, CONNECT and CREATE for the migration, and nothing at all for the two
+  -- owner roles. TEMP is the privilege that would otherwise hide behind the
+  -- PUBLIC default, which is why the grant block above revokes it. This reads
+  -- pg_database only, so the object grants the migration creates for schema
+  -- `remote` and `audit` are untouched by it.
+  select string_agg(format('%s: CONNECT=%s CREATE=%s TEMP=%s, expected %s/%s/%s',
+                           wanted.rolname,
+                           has_database_privilege(wanted.rolname, 'remote', 'CONNECT'),
+                           has_database_privilege(wanted.rolname, 'remote', 'CREATE'),
+                           has_database_privilege(wanted.rolname, 'remote', 'TEMP'),
+                           wanted.connect_ok, wanted.create_ok, wanted.temp_ok), '; '
+                    order by wanted.rolname)
+    into offenders
+    from (values ('remote_owner',        false, false, false),
+                 ('audit_owner',         false, false, false),
+                 ('remote_migration',    true,  true,  false),
+                 ('remote_app',          true,  false, false),
+                 ('remote_audit_writer', true,  false, false))
+         as wanted (rolname, connect_ok, create_ok, temp_ok)
+   where has_database_privilege(wanted.rolname, 'remote', 'CONNECT') <> wanted.connect_ok
+      or has_database_privilege(wanted.rolname, 'remote', 'CREATE') <> wanted.create_ok
+      or has_database_privilege(wanted.rolname, 'remote', 'TEMP') <> wanted.temp_ok;
+  if offenders is not null then
+    raise exception 'bootstrap: unexpected database privileges on remote: %', offenders;
+  end if;
+  -- And no PUBLIC grant left on the database, or every role would hold CONNECT
+  -- and TEMP again and the check above would prove nothing. A null ACL means the
+  -- default one, which grants PUBLIC both.
+  if exists (
+    select 1
+      from pg_database db
+      cross join lateral aclexplode(coalesce(db.datacl, acldefault('d', db.datdba))) acl
+     where db.datname = 'remote'
+       and acl.grantee = 0
+       and acl.privilege_type in ('CONNECT', 'CREATE', 'TEMP')
+  ) then
+    raise exception 'bootstrap: database remote still grants a database privilege to PUBLIC';
   end if;
 end
 $$;
 
 commit;
 
-\echo 'bootstrap: roles, memberships, CREATE on database remote and the three passwords are in place'
+\echo 'bootstrap: roles, memberships, database privileges on remote and the three passwords are in place'
