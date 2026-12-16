@@ -417,7 +417,6 @@ const guardPortOwnership = <T extends object>(port: T, engine: SqliteEngine): T 
 const GENERATION_PORT_METHODS = new Set(['generationsExact', 'leasedSnapshotsV1', 'leasedSnapshotsV2']);
 
 const requiredOperationForMutation = (method: string): 'write' | 'publish' | 'maintain' => {
-  if (method === 'commitStaged') return 'publish';
   if (
     method === 'disposeChain' ||
     method === 'configureLifecycle' ||
@@ -427,9 +426,6 @@ const requiredOperationForMutation = (method: string): 'write' | 'publish' | 'ma
     method === 'completePurge' ||
     method === 'shareBlob' ||
     method === 'releaseBlob' ||
-    method === 'beginStaged' ||
-    method === 'sealStep' ||
-    method === 'abortStaged' ||
     method === 'journalCheckpoint' ||
     method === 'journalPause' ||
     method === 'journalRetry' ||
