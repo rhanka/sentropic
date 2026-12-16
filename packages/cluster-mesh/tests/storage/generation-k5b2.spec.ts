@@ -2013,12 +2013,15 @@ describe('K5b-2 Astra #1224 review regressions (Findings 1-8)', () => {
     await g2.stage(hGood, { records: { k: 'v-race' } }, { fence: f2 });
     await sealAllPort(g2, hGood, f2);
 
-    // 2d-lin. Queued linearization-point race: barrier & stale fence activated while op2 waits behind op1's lock
-    let flipOnFirstCommit = true;
+    // 2d-lin. Queued linearization-point race: the fence registry rotates while
+    // op2 waits behind op1's critical section. The rotation is driven by the
+    // backend seam, which only rotates and never denies, so the denial can only
+    // come from the gate's caller-fence re-check.
+    let rotateOnFirstCommit = true;
     backend.setFenceValidator(() => {
-      if (flipOnFirstCommit) {
-        flipOnFirstCommit = false;
-        backend.setViewBarrier('v-auth', true);
+      if (rotateOnFirstCommit) {
+        rotateOnFirstCommit = false;
+        currentFenceEpoch = '3';
       }
     });
     const [op1Res, op2Res] = await Promise.allSettled([
@@ -2026,14 +2029,18 @@ describe('K5b-2 Astra #1224 review regressions (Findings 1-8)', () => {
       g2.publish(hGood, { metadata: 'should-be-blocked-at-linearization' }, { fence: f2 }),
     ]);
     backend.setFenceValidator(undefined);
-    backend.setViewBarrier('v-auth', false);
+    expect(currentFenceEpoch).toBe('3');
     expect(op1Res.status).toBe('fulfilled');
     expect(op2Res.status).toBe('rejected');
     if (op2Res.status === 'rejected') {
       assert.ok(isStorageError(op2Res.reason) && op2Res.reason.code === 'denied');
       expect((op2Res.reason as StorageDeniedError).reason).toBeUndefined();
+      expect((op2Res.reason as Error).message).toBe('stale writer fence');
     }
+    // No barrier was raised, the view stays readable and the queued publish
+    // never linearized.
     expect(await g2.readRecord('v-auth', 'k')).toBe('v0');
+    expect((await g2.pointer('v-auth')).metadata).toBe('G0');
 
     // 2e. Maintenance fence rotated between entry and linearization point denied
     let maintCalls = 0;
