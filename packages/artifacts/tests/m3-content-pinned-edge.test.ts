@@ -128,6 +128,88 @@ describe('pinned serving edge cases', () => {
   });
 });
 
+/** An iterator that is already exhausted, recording whether it was closed. */
+function exhaustedStream(onClose: () => void): AsyncIterable<Uint8Array> {
+  return { [Symbol.asyncIterator]: () => ({
+    next: async (): Promise<IteratorResult<Uint8Array>> => ({ done: true, value: undefined }),
+    return: async (): Promise<IteratorResult<Uint8Array>> => { onClose(); return { done: true, value: undefined }; },
+  }) };
+}
+
+describe('priming before the status line (review findings 2 and 3)', () => {
+  it('answers 404 when an opened pinned body fails on its first chunk', async () => {
+    let cancelled = false;
+    const versions: VersionedBlobReader = {
+      async *openVersionStream() { yield new Uint8Array(1); },
+      async openVersionBody() {
+        return { cancel: async () => { cancelled = true; },
+          stream: (async function* () { throw new Error('transport reset before first byte'); })() };
+      },
+    };
+    for (const range of [undefined, 'bytes=0-3']) {
+      const response = await handlerFor({ versions })('GET', range);
+      expect(response.status, `range ${range}`).toBe(404);
+      expect(response.stream).toBeUndefined();
+    }
+    expect(cancelled).toBe(true);
+  });
+
+  it('answers 404 when an opened pinned body is immediately exhausted at a nonzero length', async () => {
+    let cancelled = false;
+    const versions: VersionedBlobReader = {
+      async *openVersionStream() { yield new Uint8Array(1); },
+      async openVersionBody() {
+        return { cancel: async () => { cancelled = true; }, stream: exhaustedStream(() => undefined) };
+      },
+    };
+    const response = await handlerFor({ versions })();
+    expect(response.status).toBe(404);
+    expect(response.stream).toBeUndefined();
+    expect(cancelled).toBe(true);
+  });
+
+  it('answers 404 when the pinned stream is immediately exhausted at a nonzero length', async () => {
+    let closed = false;
+    const versions: VersionedBlobReader = { openVersionStream: () => exhaustedStream(() => { closed = true; }) };
+    const response = await handlerFor({ versions })();
+    expect(response.status).toBe(404);
+    expect(response.stream).toBeUndefined();
+    expect(closed).toBe(true);
+  });
+
+  it('answers HEAD 404 when the probe stream is immediately exhausted at a nonzero length', async () => {
+    let closed = false;
+    const versions: VersionedBlobReader = { openVersionStream: () => exhaustedStream(() => { closed = true; }) };
+    expect((await handlerFor({ versions })('HEAD')).status).toBe(404);
+    expect(closed).toBe(true);
+  });
+
+  it('answers 404 for a missing empty pinned version instead of serving it blind', async () => {
+    const missing: VersionedBlobReader = {
+      async *openVersionStream() { throw new PinnedVersionMissingError(); },
+    };
+    const get = await handlerFor({ body: '', versions: missing })();
+    expect(get.status).toBe(404);
+    expect(get.stream).toBeUndefined();
+    expect((await handlerFor({ body: '', versions: missing })('HEAD')).status).toBe(404);
+    const missingBody: VersionedBlobReader = {
+      async *openVersionStream() { throw new PinnedVersionMissingError(); },
+      async openVersionBody() {
+        return { cancel: async () => undefined,
+          stream: (async function* () { throw new PinnedVersionMissingError(); })() };
+      },
+    };
+    expect((await handlerFor({ body: '', versions: missingBody })()).status).toBe(404);
+  });
+
+  it('answers HEAD 200 for an existing empty pinned version', async () => {
+    const empty: VersionedBlobReader = { async *openVersionStream() { /* no bytes */ } };
+    const head = await handlerFor({ body: '', versions: empty })('HEAD');
+    expect(head.status).toBe(200);
+    expect(head.headers['content-length']).toBe('0');
+  });
+});
+
 describe('verified references come from the sidecar', () => {
   const ref: VerifiedBlobRef = { key: KEY, versionId: 'v1', sha256: `sha256:${HEX}`, byteLength: Buffer.byteLength(TEXT) };
   const sidecar = { releaseId: RELEASE, verifiedAt: '2026-12-11T00:00:00.000Z',
