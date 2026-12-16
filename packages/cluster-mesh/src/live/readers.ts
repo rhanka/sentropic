@@ -18,7 +18,7 @@ import {
 } from '../storage/errors.js';
 import type { ScopedRuntime } from '../storage/scope-runtime.js';
 import type { SqliteKernel } from '../storage/sqlite/index.js';
-import { canonicalDecodeLiveValue, type LiveFactDto } from './codecs.js';
+import { decodeStoredLiveFact, type LiveFactDto } from './codecs.js';
 import { LIVE_LEASED_V2_CLAIM, LIVE_MANIFEST_RECORD_KEY } from './descriptor.js';
 
 export const MAX_READER_PAGE_FACTS = 200 as const;
@@ -178,7 +178,7 @@ export class LivePinnedReader {
         if (collected.length === 0 && entryBytes > maxBytes) {
           throw new StorageInvalidCommandError(`single fact ${target.key} exceeds page byte limit (${entryBytes} > ${maxBytes})`);
         }
-        const fact = canonicalDecodeLiveValue<LiveFactDto>(raw);
+        const fact = decodeStoredLiveFact<LiveFactDto>(raw);
         collected.push(Object.freeze({ view: target.view, key: target.key, fact }));
         totalBytes += entryBytes;
         idx += 1;

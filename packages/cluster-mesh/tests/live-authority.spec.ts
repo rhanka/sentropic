@@ -12,10 +12,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'vitest';
+import { toCommitAndChangedFileFacts } from '@sentropic/engram-live';
 import {
+  buildGenerationCompletionMessage,
   buildLiveFactBatch,
-  buildLiveGenerationCompletionMessage,
   committedViewName,
+  createGenerationCorrelation,
+  LIVE_CONTENT_POLICY_VERSION,
   LIVE_CONTRACT_VERSION,
   LIVE_POLICY_VERSION,
   LIVE_PRODUCER_NAME,
@@ -23,8 +26,10 @@ import {
   privateViewName,
   REQUIRED_STORAGE_FENCING_WRITE_CLASSES,
   storageKeyForLiveFact,
+  type BatchDeliveryReceiptDto,
   type LiveCommitFactDto,
   type LiveLocalSnapshotFactDto,
+  type LiveScope,
 } from '../src/live/index.js';
 import {
   deriveCloneIdentity,
@@ -69,39 +74,81 @@ const makeDeclarationFixture = (tenant: string, suffix: string, worktreeSuffix =
   return { clone, worktree, declId, declaration };
 };
 
-const makeCommitFact = (cloneId: string, hexSeed: string, message: string): LiveCommitFactDto => ({
-  kind: 'commit',
-  schemaVersion: 1,
-  cloneId,
-  oid: { algorithm: 'sha1', value: hexSeed.padEnd(40, 'a').slice(0, 40) },
-  treeOid: { algorithm: 'sha1', value: (`f${hexSeed}`).padEnd(40, 'b').slice(0, 40) },
-  parents: [],
-  authorName: 'Carol',
-  authorTimestamp: 1700000200,
-  committerName: 'Carol',
-  committerTimestamp: 1700000200,
-  message,
-});
+const makeCommitFact = (cloneId: string, hexSeed: string, message: string): LiveCommitFactDto =>
+  toCommitAndChangedFileFacts({
+    cloneId,
+    algorithm: 'sha1',
+    oid: hexSeed.padEnd(40, 'a').slice(0, 40),
+    tree: (`f${hexSeed}`).padEnd(40, 'b').slice(0, 40),
+    parents: [],
+    author: { name: 'Carol', email: 'carol@example.com', unixSeconds: 1700000200, offsetMinutes: 0 },
+    committer: { name: 'Carol', email: 'carol@example.com', unixSeconds: 1700000200, offsetMinutes: 0 },
+    subject: message.slice(0, 80),
+    message: new Uint8Array(Buffer.from(message, 'utf8')),
+    parentDiffs: [],
+    extractorVersion: 'git-stream/1',
+    policyVersion: LIVE_POLICY_VERSION,
+  }).commit;
 
 const makeLocalSnapshotFact = (
   tenant: string,
   cloneId: string,
   worktreeId: string,
-  snapshotId: string,
+  hexSeed: string,
 ): LiveLocalSnapshotFactDto => ({
   scope: { tenant, clone: cloneId, worktree: worktreeId },
   worktreeId,
-  snapshotId,
+  snapshotId: `lsnap:${hexSeed.padEnd(64, '0').slice(0, 64)}`,
   kind: 'working-tree',
   diffKind: 'unstaged',
   capturedAt: 1700000250,
   diffDigest: 'a'.repeat(64),
   sealed: {
     state: 'metadata-only',
-    reason: 'metadata:key-unavailable',
+    reason: 'metadata:no-key',
   },
-  policyVersion: 'live-content-policy/1',
+  policyVersion: LIVE_CONTENT_POLICY_VERSION,
 });
+
+const makeCommittedCompletion = (
+  producerGenerationId: string,
+  batchScope: LiveScope,
+  declaration: WorkspaceDeclarationDto,
+  receipts: readonly BatchDeliveryReceiptDto[],
+  completedAt: number,
+  declarationRevisionOverride?: number,
+) =>
+  buildGenerationCompletionMessage({
+    correlation: createGenerationCorrelation({
+      producerGenerationId,
+      policyVersion: LIVE_POLICY_VERSION,
+      view: 'committed',
+      scope: batchScope,
+      authorizingDeclaration: {
+        declarationId: declaration.declarationId,
+        cloneId: declaration.cloneId,
+        worktreeId: declaration.worktreeId,
+        declarationRevision: declarationRevisionOverride ?? declaration.declarationRevision,
+      },
+      sourceBoundary: {
+        view: 'committed',
+        oidAlgorithm: 'sha1',
+        observedAt: completedAt,
+        refsFingerprint: 'a'.repeat(64),
+        headCommit: null,
+        rootOids: [],
+        configAttributesFingerprint: 'b'.repeat(64),
+        completeHistoryFrontier: true,
+      },
+    }),
+    receipts,
+    completionState: 'complete',
+    coverage: [{ axis: 'dag', state: 'current', reason: 'complete', pendingCount: 0, complete: true }],
+    exclusions: [],
+    errors: [],
+    remainingWork: 0,
+    completedAt,
+  });
 
 describe('L3a-L1 live authority, m8 fencing, identity triangle and atomic unregister', () => {
   it('a fencing token revoked before any real write causes no mutation and no publication', async () => {
@@ -241,21 +288,13 @@ describe('L3a-L1 live authority, m8 fencing, identity triangle and atomic unregi
       assert.equal(store.adapter.listDeletedMarkers(scope).length, 0);
 
       // 7. generation-publish write
-      const completionMsg = buildLiveGenerationCompletionMessage({
-        producerGenerationId: seedBatch.generationId,
-        policyVersion: LIVE_POLICY_VERSION,
-        view: 'committed',
-        scope: seedBatch.scope,
-        authorizingDeclaration: {
-          declarationId: declaration.declarationId,
-          cloneId: declaration.cloneId,
-          worktreeId: declaration.worktreeId,
-          declarationRevision: declaration.declarationRevision,
-        },
-        receipts: [seedReceipt],
-        completionState: 'complete',
-        completedAt: nowMs,
-      });
+      const completionMsg = makeCommittedCompletion(
+        seedBatch.generationId,
+        seedBatch.scope,
+        declaration,
+        [seedReceipt],
+        nowMs,
+      );
       await expectCode(
         () => store.adapter.completeGeneration(scope, grant, completionMsg, validToken),
         'denied',
@@ -321,10 +360,10 @@ describe('L3a-L1 live authority, m8 fencing, identity triangle and atomic unregi
         scope: { tenant: scope.tenantId, clone: wtB.clone.cloneId, worktree: wtB.worktree.worktreeId },
         producerName: LIVE_PRODUCER_NAME,
         contractVersion: LIVE_CONTRACT_VERSION,
-        policyVersion: LIVE_POLICY_VERSION,
+        policyVersion: LIVE_CONTENT_POLICY_VERSION,
         generationId: 'gen:0000000201',
         batchId: 'batch:0000000201',
-        facts: [makeLocalSnapshotFact(scope.tenantId, wtB.clone.cloneId, wtB.worktree.worktreeId, 'snap:b1')],
+        facts: [makeLocalSnapshotFact(scope.tenantId, wtB.clone.cloneId, wtB.worktree.worktreeId, 'b1')],
       });
       await expectCode(
         () => store.adapter.deliverBatch(scope, grant, privateBatchB, cloneToken),
@@ -354,10 +393,10 @@ describe('L3a-L1 live authority, m8 fencing, identity triangle and atomic unregi
         scope: { tenant: scope.tenantId, clone: wtA.clone.cloneId, worktree: wtA.worktree.worktreeId },
         producerName: LIVE_PRODUCER_NAME,
         contractVersion: LIVE_CONTRACT_VERSION,
-        policyVersion: LIVE_POLICY_VERSION,
+        policyVersion: LIVE_CONTENT_POLICY_VERSION,
         generationId: 'gen:0000000202',
         batchId: 'batch:0000000202',
-        facts: [makeLocalSnapshotFact(scope.tenantId, wtA.clone.cloneId, wtA.worktree.worktreeId, 'snap:a1')],
+        facts: [makeLocalSnapshotFact(scope.tenantId, wtA.clone.cloneId, wtA.worktree.worktreeId, 'a1')],
       });
       const rPrivA = await store.adapter.deliverBatch(scope, grant, privateBatchA, tokenWtA, {
         observationFrontier: { domains: { worktree: '1' } },
@@ -455,21 +494,7 @@ describe('L3a-L1 live authority, m8 fencing, identity triangle and atomic unregi
       store.declarations.revise(scope, rev2Decl);
 
       // Attempting to publish with stale revision 1 token/completion MUST be denied!
-      const staleCompletion = buildLiveGenerationCompletionMessage({
-        producerGenerationId: b1.generationId,
-        policyVersion: LIVE_POLICY_VERSION,
-        view: 'committed',
-        scope: b1.scope,
-        authorizingDeclaration: {
-          declarationId: declaration.declarationId,
-          cloneId: declaration.cloneId,
-          worktreeId: declaration.worktreeId,
-          declarationRevision: 1,
-        },
-        receipts: [r1],
-        completionState: 'complete',
-        completedAt: nowMs,
-      });
+      const staleCompletion = makeCommittedCompletion(b1.generationId, b1.scope, declaration, [r1], nowMs, 1);
       await expectCode(
         () => store.adapter.completeGeneration(scope, grant, staleCompletion, rev1Token),
         'denied',

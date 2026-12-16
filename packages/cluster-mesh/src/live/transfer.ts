@@ -91,31 +91,37 @@ const sanitizeCommitEmail = (
   policy: LiveTransferEmailPolicy,
   secret?: string,
 ): LiveCommitFactDto => {
-  const transform = (email: string | undefined): string | undefined => {
-    if (email === undefined) return undefined;
-    if (policy === 'omit') return undefined;
+  const transform = (email: string): string => {
+    if (policy === 'omit') return '';
     if (!secret || secret.length === 0) {
       throw new StorageInvalidCommandError('pseudonymize email policy requires a non-empty pseudonymSecret');
     }
     const digest = createHmac('sha256', secret).update(`${tenantId}\0${email.toLowerCase()}`, 'utf8').digest('hex');
     return `pseudo:${digest.slice(0, 32)}`;
   };
-  const nextAuthorEmail = transform(fact.authorEmail);
-  const nextCommitterEmail = transform(fact.committerEmail);
   const sanitized: LiveCommitFactDto = {
     kind: fact.kind,
     schemaVersion: fact.schemaVersion,
     cloneId: fact.cloneId,
-    oid: fact.oid,
-    treeOid: fact.treeOid,
+    commit: fact.commit,
+    tree: fact.tree,
     parents: fact.parents,
-    authorName: fact.authorName,
-    ...(nextAuthorEmail !== undefined ? { authorEmail: nextAuthorEmail } : {}),
-    authorTimestamp: fact.authorTimestamp,
-    committerName: fact.committerName,
-    ...(nextCommitterEmail !== undefined ? { committerEmail: nextCommitterEmail } : {}),
-    committerTimestamp: fact.committerTimestamp,
+    author: Object.freeze({
+      name: fact.author.name,
+      email: transform(fact.author.email),
+      unixSeconds: fact.author.unixSeconds,
+      offsetMinutes: fact.author.offsetMinutes,
+    }),
+    committer: Object.freeze({
+      name: fact.committer.name,
+      email: transform(fact.committer.email),
+      unixSeconds: fact.committer.unixSeconds,
+      offsetMinutes: fact.committer.offsetMinutes,
+    }),
+    subject: fact.subject,
     message: fact.message,
+    extractorVersion: fact.extractorVersion,
+    policyVersion: fact.policyVersion,
   };
   return Object.freeze(sanitized);
 };

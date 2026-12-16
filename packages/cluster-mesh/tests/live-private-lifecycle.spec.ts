@@ -10,18 +10,23 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'vitest';
+import { toCommitAndChangedFileFacts } from '@sentropic/engram-live';
 import {
+  buildGenerationCompletionMessage,
   buildLiveFactBatch,
-  buildLiveGenerationCompletionMessage,
   committedViewName,
+  createGenerationCorrelation,
   createInMemoryKeyProtectionPort,
+  decodeStoredLiveFact,
   LIVE_CONTRACT_VERSION,
   LIVE_POLICY_VERSION,
   LIVE_PRODUCER_NAME,
   openLiveSqliteStore,
   privateViewName,
   storageKeyForLiveFact,
+  type BatchDeliveryReceiptDto,
   type LiveCommitFactDto,
+  type LiveScope,
 } from '../src/live/index.js';
 import {
   deriveCloneIdentity,
@@ -66,19 +71,62 @@ const makeDeclarationFixture = (tenant: string, suffix: string) => {
   return { clone, worktree, declId, declaration };
 };
 
-const makeCommitFact = (cloneId: string, hexSeed: string, message: string): LiveCommitFactDto => ({
-  kind: 'commit',
-  schemaVersion: 1,
-  cloneId,
-  oid: { algorithm: 'sha1', value: hexSeed.padEnd(40, 'a').slice(0, 40) },
-  treeOid: { algorithm: 'sha1', value: (`f${hexSeed}`).padEnd(40, 'b').slice(0, 40) },
-  parents: [],
-  authorName: 'Dana',
-  authorTimestamp: 1700002000,
-  committerName: 'Dana',
-  committerTimestamp: 1700002000,
-  message,
-});
+const makeCommitFact = (cloneId: string, hexSeed: string, message: string): LiveCommitFactDto =>
+  toCommitAndChangedFileFacts({
+    cloneId,
+    algorithm: 'sha1',
+    oid: hexSeed.padEnd(40, 'a').slice(0, 40),
+    tree: (`f${hexSeed}`).padEnd(40, 'b').slice(0, 40),
+    parents: [],
+    author: { name: 'Dana', email: 'dana@example.com', unixSeconds: 1700002000, offsetMinutes: 0 },
+    committer: { name: 'Dana', email: 'dana@example.com', unixSeconds: 1700002000, offsetMinutes: 0 },
+    subject: message.slice(0, 80),
+    message: new Uint8Array(Buffer.from(message, 'utf8')),
+    parentDiffs: [],
+    extractorVersion: 'git-stream/1',
+    policyVersion: LIVE_POLICY_VERSION,
+  }).commit;
+
+const makeCommittedCompletion = (
+  producerGenerationId: string,
+  batchScope: LiveScope,
+  declaration: WorkspaceDeclarationDto,
+  receipts: readonly BatchDeliveryReceiptDto[],
+  completedAt: number,
+) =>
+  buildGenerationCompletionMessage({
+    correlation: createGenerationCorrelation({
+      producerGenerationId,
+      policyVersion: LIVE_POLICY_VERSION,
+      view: 'committed',
+      scope: batchScope,
+      authorizingDeclaration: {
+        declarationId: declaration.declarationId,
+        cloneId: declaration.cloneId,
+        worktreeId: declaration.worktreeId,
+        declarationRevision: declaration.declarationRevision,
+      },
+      sourceBoundary: {
+        view: 'committed',
+        oidAlgorithm: 'sha1',
+        observedAt: completedAt,
+        refsFingerprint: 'a'.repeat(64),
+        headCommit: null,
+        rootOids: [],
+        configAttributesFingerprint: 'b'.repeat(64),
+        completeHistoryFrontier: true,
+      },
+    }),
+    receipts,
+    completionState: 'complete',
+    coverage: [{ axis: 'dag', state: 'current', reason: 'complete', pendingCount: 0, complete: true }],
+    exclusions: [],
+    errors: [],
+    remainingWork: 0,
+    completedAt,
+  });
+
+const snapId = (hex: string) => `lsnap:${hex.padEnd(64, '0').slice(0, 64)}`;
 
 const directoryContainsBytes = (dir: string, needle: string): string[] => {
   const hits: string[] = [];
@@ -154,21 +202,7 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
       await store.adapter.completeGeneration(
         scope,
         grant,
-        buildLiveGenerationCompletionMessage({
-          producerGenerationId: bCommit.generationId,
-          policyVersion: LIVE_POLICY_VERSION,
-          view: 'committed',
-          scope: bCommit.scope,
-          authorizingDeclaration: {
-            declarationId: declaration.declarationId,
-            cloneId: declaration.cloneId,
-            worktreeId: declaration.worktreeId,
-            declarationRevision: declaration.declarationRevision,
-          },
-          receipts: [rCommit],
-          completionState: 'complete',
-          completedAt: nowMs,
-        }),
+        makeCommittedCompletion(bCommit.generationId, bCommit.scope, declaration, [rCommit], nowMs),
         commitTok,
       );
 
@@ -180,7 +214,7 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
           declaration,
           cloneId: clone.cloneId,
           worktreeId: worktree.worktreeId,
-          snapshotId: 'snap:v1',
+          snapshotId: snapId('a1'),
           kind: 'working-tree',
           diffKind: 'unstaged',
           plaintextPayload: Buffer.from(PRIVATE_PLAINTEXT, 'utf8'),
@@ -252,7 +286,8 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
         committedView,
         storageKeyForLiveFact(committedFact),
       );
-      assert.ok(committedRead?.includes('committed history stays forever'));
+      assert.ok(committedRead !== null);
+      assert.equal(Buffer.from(decodeStoredLiveFact<LiveCommitFactDto>(committedRead).message).toString('utf8'), 'committed history stays forever');
     } finally {
       store.close();
       rmSync(dir, { recursive: true, force: true });
@@ -305,7 +340,7 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
           declaration,
           cloneId: clone.cloneId,
           worktreeId: worktree.worktreeId,
-          snapshotId: 'snap:u1',
+          snapshotId: snapId('b1'),
           kind: 'working-tree',
           diffKind: 'unstaged',
           plaintextPayload: Buffer.from(PAYLOAD_V1, 'utf8'),
@@ -324,7 +359,7 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
           declaration,
           cloneId: clone.cloneId,
           worktreeId: worktree.worktreeId,
-          snapshotId: 'snap:s1',
+          snapshotId: snapId('c1'),
           kind: 'index',
           diffKind: 'staged',
           plaintextPayload: Buffer.from(STAGED_PAYLOAD, 'utf8'),
@@ -343,7 +378,7 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
           declaration,
           cloneId: clone.cloneId,
           worktreeId: worktree.worktreeId,
-          snapshotId: 'snap:u2',
+          snapshotId: snapId('b2'),
           kind: 'working-tree',
           diffKind: 'unstaged',
           plaintextPayload: Buffer.from(PAYLOAD_V2, 'utf8'),
@@ -363,7 +398,7 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
         diffKind: 'unstaged',
       });
       assert.equal(latestUnstaged.status, 'available');
-      assert.equal(latestUnstaged.snapshotId, 'snap:u2');
+      assert.equal(latestUnstaged.snapshotId, snapId('b2'));
       assert.equal(Buffer.from(latestUnstaged.plaintext!).toString('utf8'), PAYLOAD_V2);
 
       const latestStaged = await store.privateLifecycle.readLatestSnapshot(scope, grant, {
@@ -398,7 +433,7 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
           declaration,
           cloneId: clone.cloneId,
           worktreeId: worktree.worktreeId,
-          snapshotId: 'snap:u3',
+          snapshotId: snapId('b3'),
           kind: 'working-tree',
           diffKind: 'unstaged',
           plaintextPayload: Buffer.from(NO_PLAINTEXT_SENTINEL, 'utf8'),
