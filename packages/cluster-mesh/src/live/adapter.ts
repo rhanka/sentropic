@@ -22,6 +22,7 @@ import {
   StorageDeniedError,
   StorageIdempotencyConflictError,
   StorageInvalidCommandError,
+  StorageUnavailableError,
 } from '../storage/errors.js';
 import { CanonicalOwnershipError } from '../storage/instance-ownership.js';
 import type { ScopedRuntime } from '../storage/scope-runtime.js';
@@ -41,24 +42,31 @@ import {
   validateLiveFencingToken,
   verifyGenerationCompletionMessage,
   type BatchManifestEntryDto,
+  type CodeRelationFactDto,
   type LiveBatchDeliveryReceipt,
+  type LiveChangedFileFactDto,
+  type LiveCommitFactDto,
   type LiveFactBatchDto,
   type LiveGenerationCompletionMessage,
   type LiveGenerationCompletionOutcome,
+  type LiveLocalSnapshotFactDto,
   type LivePrAttributionFactDto,
   type LiveProgressFactDto,
   type LivePrObjectJobDto,
   type LivePrSyncCursorDto,
   type LivePullRequestObservationFactDto,
   type LiveQualifiedOid,
+  type LiveRefStateFactDto,
   type LiveViewKind,
   type ScopeFencingTokenDto,
 } from './codecs.js';
 import type { LiveDeclarationRegistry, LiveFenceBindingRow } from './declarations.js';
 import {
   committedViewName,
+  LIVE_GENERATION_DESCRIPTOR,
   LIVE_GENERATIONS_V1_CLAIM,
   LIVE_MANIFEST_RECORD_KEY,
+  LIVE_MODULE_ID,
   privateViewName,
 } from './descriptor.js';
 
@@ -91,11 +99,42 @@ export interface DeliverLiveBatchOptions extends LiveWriteHookOptions {
   readonly injectFailureAfterStage?: boolean;
 }
 
+export interface LiveEvictedRebuildContext {
+  readonly view: string;
+  readonly baseGeneration: string | null;
+  readonly basePointerVersion: number;
+  readonly droppedRecords: readonly string[];
+  readonly droppedMemberships: readonly string[];
+  readonly droppedProjections: readonly string[];
+  readonly currentRecord: (key: string) => Promise<string | null>;
+  readonly currentProjection: (key: string) => Promise<string | null>;
+}
+
+export interface LiveEvictedRebuildPlan {
+  readonly records?: Readonly<Record<string, string | null>>;
+  readonly memberships?: Readonly<Record<string, boolean>>;
+  readonly projections?: Readonly<Record<string, string | null>>;
+  readonly relationships?: readonly RelationshipChange[];
+  readonly observationFrontier?: GenerationObservationFrontier;
+}
+
+export type LiveEvictedRebuildFn = (
+  ctx: LiveEvictedRebuildContext,
+) => Promise<LiveEvictedRebuildPlan | null> | LiveEvictedRebuildPlan | null;
+
 export interface CompleteLiveGenerationOptions extends LiveWriteHookOptions {
   readonly allowRebase?: boolean;
   readonly sealBudget?: number;
   readonly rebaseOptions?: GenerationRebaseOptions;
   readonly workBudget?: RebaseWorkBudget;
+  /** Rule 4.5 rebuild-or-abort callback invoked when rebase evicts closures. */
+  readonly rebuildEvicted?: LiveEvictedRebuildFn;
+  /** Maximum consecutive rebase hops on repeated CAS conflicts (default 8). */
+  readonly maxRebaseAttempts?: number;
+  /** Test seam invoked after rebase succeeds and before sealing/publishing the successor. */
+  readonly onRebasedBeforePublish?: (handle: GenerationHandle) => void | Promise<void>;
+  /** Test seam to simulate uncertain commit outcome (throws unavailable AFTER SQLite publish commits). */
+  readonly injectUncertainPublishAfterCommit?: boolean;
 }
 
 export interface LiveRebaseInput {
@@ -107,6 +146,14 @@ export interface LiveRebaseInput {
   readonly rebaseOptions?: GenerationRebaseOptions;
   readonly workBudget?: RebaseWorkBudget;
   readonly sealBudget?: number;
+  readonly rebuildEvicted?: LiveEvictedRebuildFn;
+  readonly maxRebaseAttempts?: number;
+  readonly onRebasedBeforePublish?: (handle: GenerationHandle) => void | Promise<void>;
+  readonly injectUncertainPublishAfterCommit?: boolean;
+}
+
+export interface RepairLiveRelationsOptions extends LiveWriteHookOptions {
+  readonly observationFrontier?: GenerationObservationFrontier;
 }
 
 export type LiveRebaseOutcome = LiveGenerationCompletionOutcome & {
@@ -210,6 +257,11 @@ export interface DurablePrObjectJobRecord extends LivePrObjectJobDto {
   readonly updatedAt: string;
 }
 
+interface StoredLastRebaseRequest {
+  readonly predecessorHandle: GenerationHandle;
+  readonly options: GenerationRebaseOptions;
+}
+
 interface StoredGenerationSession {
   readonly viewKind: LiveViewKind;
   readonly viewName: string;
@@ -227,6 +279,7 @@ interface StoredGenerationSession {
   readonly tombstonedKeys: readonly string[];
   readonly receiptIds: readonly string[];
   readonly publishedOutcome: LiveGenerationCompletionOutcome | null;
+  readonly lastRebaseRequest?: StoredLastRebaseRequest | null;
   readonly lastDroppedRecords: readonly string[];
   readonly lastDroppedMemberships: readonly string[];
   readonly lastDroppedProjections: readonly string[];
@@ -538,6 +591,24 @@ export class LiveStorageAdapter {
     }
   }
 
+  #clearSession(scope: StorageScope, producerGenerationId: string): void {
+    const scopeKey = backendScopeKey(scope);
+    this.#withImmediateTx(() => {
+      this.kernel.engine.db
+        .prepare(
+          `DELETE FROM cm_live_generation_sessions
+           WHERE scope_key = ? AND producer_generation_id = ?`,
+        )
+        .run(scopeKey, producerGenerationId);
+      this.kernel.engine.db
+        .prepare(
+          `DELETE FROM cm_live_batch_intents
+           WHERE scope_key = ? AND producer_generation_id = ? AND status = 'staging'`,
+        )
+        .run(scopeKey, producerGenerationId);
+    });
+  }
+
   findBatchReceipt(scope: StorageScope, batchId: string): LiveBatchDeliveryReceipt | null {
     const receiptRow = this.kernel.purge!.findIdempotenceReceipt(scope, `batch:${batchId}`);
     if (!receiptRow) return null;
@@ -752,27 +823,153 @@ export class LiveStorageAdapter {
         this.#saveSession(scope, batch.generationId, session);
       }
 
-      // Build records map for stage()
+      // Build indexed records, memberships, projections, and relationships for stage() (Rule 3.3 homogeneous stamps)
       const records: Record<string, string | null> = {};
+      const memberships: Record<string, boolean> = {};
+      const projections: Record<string, string | null> = {};
+      const relationships: RelationshipChange[] = [];
       const batchStagedKeys: string[] = [];
       const batchTombstonedKeys: string[] = [];
 
       for (const fact of batch.facts) {
         const key = storageKeyForLiveFact(fact, { worktreeId: batch.scope.worktree });
-        if (isLiveFactTombstone(fact)) {
+        const kind = classifyLiveFactKind(fact);
+        const tombstone = isLiveFactTombstone(fact);
+
+        if (tombstone) {
           records[key] = null;
           batchTombstonedKeys.push(key);
         } else {
           records[key] = encodeStoredLiveFact(batch.scope, fact);
           batchStagedKeys.push(key);
         }
+
+        if (key.startsWith('commit:')) {
+          const suffix = key.slice('commit:'.length);
+          const commitFact = fact as LiveCommitFactDto;
+          memberships[`m:commit:${suffix}`] = true;
+          projections[`p:commit:${suffix}`] = JSON.stringify({
+            cloneId: commitFact.cloneId,
+            commit: commitFact.commit,
+            tree: commitFact.tree,
+            parents: commitFact.parents,
+            subject: commitFact.subject,
+          });
+          for (const parent of commitFact.parents) {
+            relationships.push({
+              kind: 'add',
+              relation: 'parent',
+              from: key,
+              to: `commit:${parent.algorithm}:${parent.oid}`,
+            });
+          }
+        } else if (key.startsWith('file:')) {
+          const suffix = key.slice('file:'.length);
+          const fileFact = fact as LiveChangedFileFactDto;
+          memberships[`m:file:${suffix}`] = true;
+          projections[`p:file:${suffix}`] = JSON.stringify({
+            cloneId: fileFact.cloneId,
+            commit: fileFact.commit,
+            status: fileFact.status,
+          });
+          relationships.push({
+            kind: 'add',
+            relation: 'touches',
+            from: `commit:${fileFact.commit.algorithm}:${fileFact.commit.oid}`,
+            to: key,
+          });
+        } else if (key.startsWith('code:')) {
+          const suffix = key.slice('code:'.length);
+          memberships[`m:code:${suffix}`] = true;
+          projections[`p:code:${suffix}`] = JSON.stringify({ kind });
+          if (kind === 'code-relation') {
+            const relFact = fact as CodeRelationFactDto;
+            relationships.push({
+              kind: 'add',
+              relation: 'code-rel',
+              from: relFact.source.symbolId,
+              to: relFact.target.symbolId,
+            });
+          }
+        } else if (key.startsWith('pr-obs:')) {
+          const suffix = key.slice('pr-obs:'.length);
+          const prObs = fact as LivePullRequestObservationFactDto;
+          memberships[`m:pr:${suffix}`] = true;
+          projections[`p:pr:${suffix}`] = JSON.stringify({
+            owner: prObs.repositoryOwner,
+            repo: prObs.repositoryRepo,
+            number: prObs.number,
+            headOid: prObs.headOid,
+          });
+        } else if (key.startsWith('ref:')) {
+          const suffix = key.slice('ref:'.length);
+          const refFact = fact as LiveRefStateFactDto;
+          if (tombstone) {
+            memberships[`m:ref:${suffix}`] = false;
+            projections[`p:ref:${suffix}`] = null;
+            const prevProjRaw = await genPort.readProjection(viewName, `p:ref:${suffix}`);
+            if (prevProjRaw) {
+              try {
+                const prev = JSON.parse(prevProjRaw) as { target?: LiveQualifiedOid | null };
+                if (prev.target) {
+                  relationships.push({
+                    kind: 'remove',
+                    relation: 'points-to',
+                    from: key,
+                    to: `commit:${prev.target.algorithm}:${prev.target.oid}`,
+                  });
+                }
+              } catch {
+                /* ignore malformed historical projection */
+              }
+            }
+          } else {
+            memberships[`m:ref:${suffix}`] = true;
+            projections[`p:ref:${suffix}`] = JSON.stringify({
+              refName: refFact.refName,
+              kind: refFact.refKind,
+              target: refFact.target,
+            });
+            if (refFact.target) {
+              relationships.push({
+                kind: 'add',
+                relation: 'points-to',
+                from: key,
+                to: `commit:${refFact.target.algorithm}:${refFact.target.oid}`,
+              });
+            }
+          }
+        } else if (key.startsWith('priv-snap:')) {
+          const suffix = key.slice('priv-snap:'.length);
+          const snapFact = fact as LiveLocalSnapshotFactDto;
+          memberships[`m:wt:${suffix}`] = true;
+          projections[`p:wt:${suffix}`] = JSON.stringify({
+            worktreeId: snapFact.worktreeId,
+            snapshotId: snapFact.snapshotId,
+            kind: snapFact.kind,
+            diffKind: snapFact.diffKind,
+            state: snapFact.sealed.state,
+          });
+        } else if (key.startsWith('priv-code:')) {
+          const suffix = key.slice('priv-code:'.length);
+          memberships[`m:priv-code:${suffix}`] = true;
+          projections[`p:priv-code:${suffix}`] = JSON.stringify({ kind });
+        }
       }
 
-      if (Object.keys(records).length > 0) {
+      if (
+        Object.keys(records).length > 0 ||
+        Object.keys(memberships).length > 0 ||
+        Object.keys(projections).length > 0 ||
+        relationships.length > 0
+      ) {
         await genPort.stage(
           session.handle,
           {
             records,
+            ...(Object.keys(memberships).length > 0 ? { memberships } : {}),
+            ...(Object.keys(projections).length > 0 ? { projections } : {}),
+            ...(relationships.length > 0 ? { relationships } : {}),
             ...(options.observationFrontier ? { observationFrontier: options.observationFrontier } : {}),
           },
           { fence: writerFence },
@@ -1057,52 +1254,109 @@ export class LiveStorageAdapter {
     return Object.freeze(rows.map((r) => Object.freeze({ ...r, resumeAfterMs: Number(r.resumeAfterMs) })));
   }
 
-  /** Write class 5: `relation-repair` — durable fenced relation repair record. */
+  /** Write class 5: `relation-repair` — durable fenced relationship mutation & audit record. */
   async repairRelations(
     scope: StorageScope,
     grant: ScopeGrant<unknown>,
     input: RepairLiveRelationsInput,
     fencingToken: ScopeFencingTokenDto,
-    options: LiveWriteHookOptions = {},
+    options: RepairLiveRelationsOptions = {},
   ): Promise<RelationRepairReceipt> {
     if (!input.repairId || !input.view || !Array.isArray(input.changes)) {
       throw new StorageInvalidCommandError('repairRelations requires repairId, view, and changes');
     }
-    const viewKind: LiveViewKind = fencingToken.scope.worktree ? 'private' : 'committed';
-    const { writerFence, binding, viewName } = this.#assertScopeFenceAndDeclaration(scope, grant, fencingToken, {
-      view: viewKind,
-      cloneId: fencingToken.scope.clone,
-      worktreeId: fencingToken.scope.worktree,
-      operation: 'write',
-    });
-    if (options.beforeCommitHook) {
-      await options.beforeCommitHook();
+    // Validate every relationship change against the live generation descriptor BEFORE mutating anything
+    for (const change of input.changes) {
+      const rule = LIVE_GENERATION_DESCRIPTOR.relationshipRules?.find((r) => r.relationshipType === change.relation);
+      if (!rule) {
+        throw new StorageInvalidCommandError(`unregistered relationship type: ${change.relation}`);
+      }
+      if (change.kind === 'remove' && rule.mutability === 'immutable-canonical') {
+        throw new StorageInvalidCommandError(`cannot remove immutable-canonical relationship: ${change.relation}`);
+      }
+      if (rule.observationDomain && !options.observationFrontier?.domains?.[rule.observationDomain]) {
+        throw new StorageInvalidCommandError(
+          `relationship ${change.relation} requires observationFrontier for domain ${rule.observationDomain}`,
+        );
+      }
     }
+
+    const viewKind: LiveViewKind = fencingToken.scope.worktree ? 'private' : 'committed';
     const scopeKey = backendScopeKey(scope);
-    const nowIso = this.clock();
-    return this.#withImmediateTx(() => {
-      this.verifyFenceInTx(scope, writerFence, 'write', {
-        principalId: grant.principalId,
+    return this.#withScopeWriteLock(scopeKey, async () => {
+      const { writerFence, binding, viewName } = this.#assertScopeFenceAndDeclaration(scope, grant, fencingToken, {
         view: viewKind,
-        viewName,
         cloneId: fencingToken.scope.clone,
         worktreeId: fencingToken.scope.worktree,
-        declarationId: binding.declarationId,
-        declarationRevision: binding.declarationRevision,
+        operation: 'write',
       });
-      this.kernel.engine.db
-        .prepare(
-          `INSERT INTO cm_live_relation_repairs(scope_key, repair_id, view_name, changes_json, updated_at)
-           VALUES(?, ?, ?, ?, ?)
-           ON CONFLICT(scope_key, repair_id) DO UPDATE SET
-             view_name = excluded.view_name, changes_json = excluded.changes_json, updated_at = excluded.updated_at`,
-        )
-        .run(scopeKey, input.repairId, input.view, JSON.stringify(input.changes), nowIso);
-      return Object.freeze({
-        repairId: input.repairId,
-        view: input.view,
-        appliedCount: input.changes.length,
-        updatedAt: nowIso,
+      if (input.view !== viewName) {
+        throw new StorageDeniedError(`relation repair view ${input.view} does not match fenced view ${viewName}`);
+      }
+      if (options.beforeCommitHook) {
+        await options.beforeCommitHook();
+      }
+
+      const bound = this.#bind(grant);
+      const genPort = bound.generationsExact(LIVE_GENERATIONS_V1_CLAIM);
+      const handle = await genPort.begin(input.view, undefined, { fence: writerFence });
+      try {
+        if (input.changes.length > 0) {
+          await genPort.stage(
+            handle,
+            {
+              relationships: input.changes,
+              ...(options.observationFrontier ? { observationFrontier: options.observationFrontier } : {}),
+            },
+            { fence: writerFence },
+          );
+        }
+        let state = await genPort.state(input.view, handle.generation);
+        let remaining = 1;
+        while (state !== 'sealed' && remaining > 0) {
+          const step = await genPort.sealStep(handle, 1000, { fence: writerFence });
+          state = step.state;
+          remaining = step.remaining;
+        }
+        await genPort.publish(
+          handle,
+          { metadata: JSON.stringify({ kind: 'relation-repair', repairId: input.repairId }) },
+          { fence: writerFence },
+        );
+      } catch (error) {
+        try {
+          await genPort.abort(handle, { fence: writerFence });
+        } catch {
+          /* best effort abort on failure */
+        }
+        throw error;
+      }
+
+      const nowIso = this.clock();
+      return this.#withImmediateTx(() => {
+        this.verifyFenceInTx(scope, writerFence, 'write', {
+          principalId: grant.principalId,
+          view: viewKind,
+          viewName,
+          cloneId: fencingToken.scope.clone,
+          worktreeId: fencingToken.scope.worktree,
+          declarationId: binding.declarationId,
+          declarationRevision: binding.declarationRevision,
+        });
+        this.kernel.engine.db
+          .prepare(
+            `INSERT INTO cm_live_relation_repairs(scope_key, repair_id, view_name, changes_json, updated_at)
+             VALUES(?, ?, ?, ?, ?)
+             ON CONFLICT(scope_key, repair_id) DO UPDATE SET
+               view_name = excluded.view_name, changes_json = excluded.changes_json, updated_at = excluded.updated_at`,
+          )
+          .run(scopeKey, input.repairId, input.view, JSON.stringify(input.changes), nowIso);
+        return Object.freeze({
+          repairId: input.repairId,
+          view: input.view,
+          appliedCount: input.changes.length,
+          updatedAt: nowIso,
+        });
       });
     });
   }
@@ -1401,11 +1655,53 @@ export class LiveStorageAdapter {
       }
 
       const bound = this.#bind(grant);
+      const genPort = bound.generationsExact(LIVE_GENERATIONS_V1_CLAIM);
       const sealBudget = options.sealBudget ?? 1000;
 
+      const confirmPublished = async (
+        generationId: string,
+        currentSession: StoredGenerationSession,
+      ): Promise<LiveGenerationCompletionOutcome> => {
+        const existingReceipt = await genPort.receipt(currentSession.viewName, generationId);
+        const committedOutcome: LiveGenerationCompletionOutcome = Object.freeze({
+          controlVersion: LIVE_GENERATION_CONTROL_VERSION,
+          kind: 'generation-completion-outcome',
+          authority: STORAGE_KERNEL_AUTHORITY,
+          status: 'published',
+          published: true,
+          producerGenerationId: message.producerGenerationId,
+          completionMessageDigest: message.messageDigest,
+          view: message.view,
+          scope: message.scope,
+          storageGenerationId: generationId,
+          storeIncarnation: this.kernel.incarnation,
+          pointerVersion: existingReceipt?.pointerVersion ?? 0,
+          publicationReceiptId: existingReceipt?.receipt ?? '',
+          publishedAt: this.#nowMs(),
+        });
+        this.#saveSession(scope, message.producerGenerationId, {
+          ...currentSession,
+          publishedOutcome: committedOutcome,
+        });
+        return committedOutcome;
+      };
+
       if (message.completionState === 'aborted') {
-        const genPort = bound.generationsExact(LIVE_GENERATIONS_V1_CLAIM);
-        await genPort.abort(session.handle, { fence: writerFence });
+        try {
+          await genPort.abort(session.handle, { fence: writerFence });
+        } catch (error) {
+          // Rule 2.5: "cannot abort a published|superseded generation" -> committed, stop!
+          if (
+            error instanceof StorageInvalidCommandError &&
+            /cannot abort a (published|superseded) generation/i.test(error.message)
+          ) {
+            return confirmPublished(session.handle.generation, session);
+          }
+          // Rule 2.5: denied/fence error MUST NOT clear session or authorize blind begin
+          throw error;
+        }
+        // Confirmed abort -> release stored session so fresh observation + begin under same producer ID succeeds!
+        this.#clearSession(scope, message.producerGenerationId);
         return Object.freeze({
           controlVersion: LIVE_GENERATION_CONTROL_VERSION,
           kind: 'generation-completion-outcome',
@@ -1423,6 +1719,53 @@ export class LiveStorageAdapter {
         });
       }
 
+      // Rule 2.5 recovery inspection before attempting seal/publish (handles uncertain publish / restart / prior rebase)
+      const currentKernelState = await genPort.state(session.viewName, session.handle.generation);
+      if (currentKernelState === 'published' || currentKernelState === 'superseded') {
+        return confirmPublished(session.handle.generation, session);
+      }
+      if (currentKernelState === null || currentKernelState === 'aborted') {
+        if (session.lastRebaseRequest) {
+          return this.#rebaseGenerationLocked(
+            scope,
+            grant,
+            {
+              producerGenerationId: message.producerGenerationId,
+              view: message.view,
+              cloneId: message.scope.clone,
+              worktreeId: message.scope.worktree,
+              completionMessage: message,
+              rebaseOptions: session.lastRebaseRequest.options,
+              workBudget: options.workBudget,
+              sealBudget,
+              rebuildEvicted: options.rebuildEvicted,
+              maxRebaseAttempts: options.maxRebaseAttempts,
+              onRebasedBeforePublish: options.onRebasedBeforePublish,
+              injectUncertainPublishAfterCommit: options.injectUncertainPublishAfterCommit,
+            },
+            fencingToken,
+          );
+        }
+        if (currentKernelState === 'aborted') {
+          this.#clearSession(scope, message.producerGenerationId);
+          return Object.freeze({
+            controlVersion: LIVE_GENERATION_CONTROL_VERSION,
+            kind: 'generation-completion-outcome',
+            authority: STORAGE_KERNEL_AUTHORITY,
+            status: 'aborted',
+            published: false,
+            producerGenerationId: message.producerGenerationId,
+            completionMessageDigest: message.messageDigest,
+            view: message.view,
+            scope: message.scope,
+            reason: 'aborted-released',
+            abortedAt: this.#nowMs(),
+            storageGenerationId: session.handle.generation,
+            storeIncarnation: this.kernel.incarnation,
+          });
+        }
+      }
+
       try {
         const pubReceipt = await this.#stageManifestAndPublish(
           bound,
@@ -1434,6 +1777,9 @@ export class LiveStorageAdapter {
           writerFence,
           sealBudget,
         );
+        if (options.injectUncertainPublishAfterCommit) {
+          throw new StorageUnavailableError('injected uncertain publication outcome after SQLite commit');
+        }
         const outcome: LiveGenerationCompletionOutcome = Object.freeze({
           controlVersion: LIVE_GENERATION_CONTROL_VERSION,
           kind: 'generation-completion-outcome',
@@ -1469,12 +1815,33 @@ export class LiveStorageAdapter {
               rebaseOptions: options.rebaseOptions,
               workBudget: options.workBudget,
               sealBudget,
+              rebuildEvicted: options.rebuildEvicted,
+              maxRebaseAttempts: options.maxRebaseAttempts,
+              onRebasedBeforePublish: options.onRebasedBeforePublish,
+              injectUncertainPublishAfterCommit: options.injectUncertainPublishAfterCommit,
             },
             fencingToken,
           );
         }
         throw error;
       }
+    });
+  }
+
+  /**
+   * Normative AMEND-L3A Rule 2.5 caller recovery entrypoint:
+   * re-verifies credentials/fence and converges from the durable lineage tip.
+   */
+  async recoverGeneration(
+    scope: StorageScope,
+    grant: ScopeGrant<unknown>,
+    message: LiveGenerationCompletionMessage,
+    fencingToken: ScopeFencingTokenDto,
+    options: CompleteLiveGenerationOptions = {},
+  ): Promise<LiveGenerationCompletionOutcome> {
+    return this.completeGeneration(scope, grant, message, fencingToken, {
+      allowRebase: true,
+      ...options,
     });
   }
 
@@ -1533,34 +1900,281 @@ export class LiveStorageAdapter {
     const bound = this.#bind(grant);
     const genPort = bound.generationsExact(LIVE_GENERATIONS_V1_CLAIM);
     const sealBudget = input.sealBudget ?? 1000;
+    const maxRebaseAttempts = input.maxRebaseAttempts ?? 8;
 
-    const rebaseRes = await genPort.rebase(
-      session.handle,
-      {
-        ...(input.rebaseOptions ?? {}),
-        producerGenerationId: input.producerGenerationId,
-      },
-      {
-        fence: writerFence,
-        ...(input.workBudget ? { workBudget: input.workBudget } : {}),
-      },
-    );
+    let currentSession = session;
+    let predecessorHandle =
+      session.lastRebaseRequest && (await genPort.state(session.viewName, session.handle.generation)) === 'aborted'
+        ? session.lastRebaseRequest.predecessorHandle
+        : session.handle;
+    let rebaseOptions: GenerationRebaseOptions = {
+      ...(input.rebaseOptions ?? session.lastRebaseRequest?.options ?? {}),
+      producerGenerationId: input.producerGenerationId,
+    };
 
-    let activeHandle: GenerationHandle;
-    let droppedRecords: readonly string[] = [];
-    let droppedMemberships: readonly string[] = [];
-    let droppedProjections: readonly string[] = [];
-    let rebasedFrom: string | null = session.handle.generation;
+    for (let attempt = 1; attempt <= maxRebaseAttempts; attempt += 1) {
+      const rebaseRes = await genPort.rebase(
+        predecessorHandle,
+        rebaseOptions,
+        {
+          fence: writerFence,
+          ...(input.workBudget ? { workBudget: input.workBudget } : {}),
+        },
+      );
 
-    if (rebaseRes.outcome === 'rebased') {
-      droppedRecords = rebaseRes.droppedRecords;
-      droppedMemberships = rebaseRes.droppedMemberships;
-      droppedProjections = rebaseRes.droppedProjections;
-      rebasedFrom = rebaseRes.rebasedFrom;
+      const savedRebaseReq: StoredLastRebaseRequest = Object.freeze({
+        predecessorHandle,
+        options: rebaseOptions,
+      });
 
-      if (rebaseRes.state === 'published' || rebaseRes.state === 'superseded') {
-        const existingReceipt = await genPort.receipt(session.viewName, rebaseRes.generation);
-        const committedOutcome: LiveGenerationCompletionOutcome = Object.freeze({
+      let activeHandle: GenerationHandle;
+      let droppedRecords: readonly string[] = [];
+      let droppedMemberships: readonly string[] = [];
+      let droppedProjections: readonly string[] = [];
+      let rebasedFrom: string | null = predecessorHandle.generation;
+
+      if (rebaseRes.outcome === 'rebased') {
+        droppedRecords = rebaseRes.droppedRecords;
+        droppedMemberships = rebaseRes.droppedMemberships;
+        droppedProjections = rebaseRes.droppedProjections;
+        rebasedFrom = rebaseRes.rebasedFrom;
+
+        if (rebaseRes.state === 'published' || rebaseRes.state === 'superseded') {
+          const existingReceipt = await genPort.receipt(currentSession.viewName, rebaseRes.generation);
+          const committedOutcome: LiveGenerationCompletionOutcome = Object.freeze({
+            controlVersion: LIVE_GENERATION_CONTROL_VERSION,
+            kind: 'generation-completion-outcome',
+            authority: STORAGE_KERNEL_AUTHORITY,
+            status: 'published',
+            published: true,
+            producerGenerationId: input.producerGenerationId,
+            completionMessageDigest: input.completionMessage.messageDigest,
+            view: input.view,
+            scope: input.completionMessage.scope,
+            storageGenerationId: rebaseRes.generation,
+            storeIncarnation: this.kernel.incarnation,
+            pointerVersion: existingReceipt?.pointerVersion ?? rebaseRes.base.pointerVersion + 1,
+            publicationReceiptId: existingReceipt?.receipt ?? '',
+            publishedAt: this.#nowMs(),
+          });
+          this.#saveSession(scope, input.producerGenerationId, {
+            ...currentSession,
+            handle: Object.freeze({ view: rebaseRes.view, generation: rebaseRes.generation, base: rebaseRes.base }),
+            lastRebaseRequest: savedRebaseReq,
+            publishedOutcome: committedOutcome,
+            lastDroppedRecords: droppedRecords,
+            lastDroppedMemberships: droppedMemberships,
+            lastDroppedProjections: droppedProjections,
+            rebasedFrom,
+          });
+          return Object.freeze({
+            ...committedOutcome,
+            rebasedFrom,
+            droppedRecords,
+            droppedMemberships,
+            droppedProjections,
+          });
+        }
+        if (rebaseRes.state === 'aborted') {
+          const retKind = (rebaseRes.retirement as { readonly kind?: string } | null | undefined)?.kind;
+          const isPurged = retKind === 'purged';
+          if (!isPurged) {
+            this.#clearSession(scope, input.producerGenerationId);
+          }
+          return Object.freeze({
+            controlVersion: LIVE_GENERATION_CONTROL_VERSION,
+            kind: 'generation-completion-outcome',
+            authority: STORAGE_KERNEL_AUTHORITY,
+            status: 'aborted',
+            published: false,
+            producerGenerationId: input.producerGenerationId,
+            completionMessageDigest: input.completionMessage.messageDigest,
+            view: input.view,
+            scope: input.completionMessage.scope,
+            reason: isPurged ? 'purged' : 'aborted-released',
+            abortedAt: this.#nowMs(),
+            storageGenerationId: rebaseRes.generation,
+            storeIncarnation: this.kernel.incarnation,
+            rebasedFrom,
+            droppedRecords,
+            droppedMemberships,
+            droppedProjections,
+          });
+        }
+        activeHandle = Object.freeze({ view: rebaseRes.view, generation: rebaseRes.generation, base: rebaseRes.base });
+      } else {
+        // retired-unavailable: Rule 2.5 keys strictly on result.tip
+        const tip = rebaseRes.tip;
+        if (tip.state === 'published' || tip.state === 'superseded') {
+          const existingReceipt = await genPort.receipt(currentSession.viewName, tip.generation);
+          const committedOutcome: LiveGenerationCompletionOutcome = Object.freeze({
+            controlVersion: LIVE_GENERATION_CONTROL_VERSION,
+            kind: 'generation-completion-outcome',
+            authority: STORAGE_KERNEL_AUTHORITY,
+            status: 'published',
+            published: true,
+            producerGenerationId: input.producerGenerationId,
+            completionMessageDigest: input.completionMessage.messageDigest,
+            view: input.view,
+            scope: input.completionMessage.scope,
+            storageGenerationId: tip.generation,
+            storeIncarnation: this.kernel.incarnation,
+            pointerVersion: existingReceipt?.pointerVersion ?? 0,
+            publicationReceiptId: existingReceipt?.receipt ?? '',
+            publishedAt: this.#nowMs(),
+          });
+          this.#saveSession(scope, input.producerGenerationId, {
+            ...currentSession,
+            lastRebaseRequest: savedRebaseReq,
+            publishedOutcome: committedOutcome,
+          });
+          return Object.freeze({
+            ...committedOutcome,
+            rebasedFrom: rebaseRes.rebasedFrom,
+            droppedRecords: [],
+            droppedMemberships: [],
+            droppedProjections: [],
+          });
+        }
+        if (tip.state === 'aborted') {
+          const isReleased =
+            rebaseRes.retiredReason !== 'private-disposed' &&
+            tip.retirement?.kind === 'aborted';
+          if (isReleased) {
+            this.#clearSession(scope, input.producerGenerationId);
+          }
+          return Object.freeze({
+            controlVersion: LIVE_GENERATION_CONTROL_VERSION,
+            kind: 'generation-completion-outcome',
+            authority: STORAGE_KERNEL_AUTHORITY,
+            status: 'aborted',
+            published: false,
+            producerGenerationId: input.producerGenerationId,
+            completionMessageDigest: input.completionMessage.messageDigest,
+            view: input.view,
+            scope: input.completionMessage.scope,
+            reason: isReleased ? 'aborted-released' : rebaseRes.retiredReason,
+            abortedAt: this.#nowMs(),
+            storageGenerationId: tip.generation,
+            storeIncarnation: this.kernel.incarnation,
+            rebasedFrom: rebaseRes.rebasedFrom,
+            droppedRecords: [],
+            droppedMemberships: [],
+            droppedProjections: [],
+          });
+        }
+        if (!tip.handle) {
+          throw new StorageInvalidCommandError(
+            `integrity error: live tip ${tip.generation} (${tip.state}) is missing a retained handle`,
+          );
+        }
+        activeHandle = tip.handle;
+      }
+
+      // Persist lineage progress immediately after rebase so crashes/retries resume from the new tip
+      const droppedSet = new Set(droppedRecords);
+      let survivingStagedKeys = currentSession.stagedKeys.filter((k) => !droppedSet.has(k));
+      let survivingTombstonedKeys = currentSession.tombstonedKeys.filter((k) => !droppedSet.has(k));
+
+      currentSession = {
+        ...currentSession,
+        handle: activeHandle,
+        lastRebaseRequest: savedRebaseReq,
+        stagedKeys: survivingStagedKeys,
+        tombstonedKeys: survivingTombstonedKeys,
+        lastDroppedRecords: droppedRecords,
+        lastDroppedMemberships: droppedMemberships,
+        lastDroppedProjections: droppedProjections,
+        rebasedFrom,
+      };
+      this.#saveSession(scope, input.producerGenerationId, currentSession);
+
+      // Rule 4.5: rebuild evicted closures from new base + fresh observations, or abort and release lineage
+      const hasEvictions =
+        droppedRecords.length > 0 || droppedMemberships.length > 0 || droppedProjections.length > 0;
+      const tipState = await genPort.state(currentSession.viewName, activeHandle.generation);
+      if (hasEvictions && tipState === 'staging' && input.rebuildEvicted) {
+        const plan = await input.rebuildEvicted({
+          view: currentSession.viewName,
+          baseGeneration: activeHandle.base.generation,
+          basePointerVersion: activeHandle.base.pointerVersion,
+          droppedRecords,
+          droppedMemberships,
+          droppedProjections,
+          currentRecord: (key) => genPort.readRecord(currentSession.viewName, key),
+          currentProjection: (key) => genPort.readProjection(currentSession.viewName, key),
+        });
+        if (plan === null) {
+          await genPort.abort(activeHandle, { fence: writerFence });
+          this.#clearSession(scope, input.producerGenerationId);
+          return Object.freeze({
+            controlVersion: LIVE_GENERATION_CONTROL_VERSION,
+            kind: 'generation-completion-outcome',
+            authority: STORAGE_KERNEL_AUTHORITY,
+            status: 'aborted',
+            published: false,
+            producerGenerationId: input.producerGenerationId,
+            completionMessageDigest: input.completionMessage.messageDigest,
+            view: input.view,
+            scope: input.completionMessage.scope,
+            reason: 'rule-4.5-rebuild-aborted',
+            abortedAt: this.#nowMs(),
+            storageGenerationId: activeHandle.generation,
+            storeIncarnation: this.kernel.incarnation,
+            rebasedFrom,
+            droppedRecords,
+            droppedMemberships,
+            droppedProjections,
+          });
+        }
+        const hasPlanEntries =
+          (plan.records && Object.keys(plan.records).length > 0) ||
+          (plan.memberships && Object.keys(plan.memberships).length > 0) ||
+          (plan.projections && Object.keys(plan.projections).length > 0) ||
+          (plan.relationships && plan.relationships.length > 0);
+        if (hasPlanEntries) {
+          await genPort.stage(activeHandle, plan, { fence: writerFence });
+          const nextStaged = new Set(survivingStagedKeys);
+          const nextTombstoned = new Set(survivingTombstonedKeys);
+          for (const [k, v] of Object.entries(plan.records ?? {})) {
+            if (v === null) {
+              nextStaged.delete(k);
+              nextTombstoned.add(k);
+            } else {
+              nextStaged.add(k);
+              nextTombstoned.delete(k);
+            }
+          }
+          survivingStagedKeys = sortUnique(nextStaged);
+          survivingTombstonedKeys = sortUnique(nextTombstoned);
+          currentSession = {
+            ...currentSession,
+            stagedKeys: survivingStagedKeys,
+            tombstonedKeys: survivingTombstonedKeys,
+          };
+          this.#saveSession(scope, input.producerGenerationId, currentSession);
+        }
+      }
+
+      if (input.onRebasedBeforePublish) {
+        await input.onRebasedBeforePublish(activeHandle);
+      }
+
+      try {
+        const pubReceipt = await this.#stageManifestAndPublish(
+          bound,
+          activeHandle,
+          currentSession.viewName,
+          survivingStagedKeys,
+          survivingTombstonedKeys,
+          input.completionMessage,
+          writerFence,
+          sealBudget,
+        );
+        if (input.injectUncertainPublishAfterCommit) {
+          throw new StorageUnavailableError('injected uncertain rebased publication outcome after SQLite commit');
+        }
+        const outcome: LiveGenerationCompletionOutcome = Object.freeze({
           controlVersion: LIVE_GENERATION_CONTROL_VERSION,
           kind: 'generation-completion-outcome',
           authority: STORAGE_KERNEL_AUTHORITY,
@@ -1570,139 +2184,42 @@ export class LiveStorageAdapter {
           completionMessageDigest: input.completionMessage.messageDigest,
           view: input.view,
           scope: input.completionMessage.scope,
-          storageGenerationId: rebaseRes.generation,
+          storageGenerationId: pubReceipt.generation,
           storeIncarnation: this.kernel.incarnation,
-          pointerVersion: existingReceipt?.pointerVersion ?? rebaseRes.base.pointerVersion + 1,
-          publicationReceiptId: existingReceipt?.receipt ?? '',
+          pointerVersion: pubReceipt.pointerVersion,
+          publicationReceiptId: pubReceipt.receipt,
           publishedAt: this.#nowMs(),
         });
+
         this.#saveSession(scope, input.producerGenerationId, {
-          ...session,
-          handle: Object.freeze({ view: rebaseRes.view, generation: rebaseRes.generation, base: rebaseRes.base }),
-          publishedOutcome: committedOutcome,
-          lastDroppedRecords: droppedRecords,
-          lastDroppedMemberships: droppedMemberships,
-          lastDroppedProjections: droppedProjections,
-          rebasedFrom,
+          ...currentSession,
+          publishedOutcome: outcome,
         });
+
         return Object.freeze({
-          ...committedOutcome,
+          ...outcome,
           rebasedFrom,
           droppedRecords,
           droppedMemberships,
           droppedProjections,
         });
+      } catch (error) {
+        if (error instanceof StorageCasConflictError && attempt < maxRebaseAttempts) {
+          // Rule 2.5: publish -> cas-conflict -> issue a NEW rebase step from the tip handle!
+          predecessorHandle = activeHandle;
+          rebaseOptions = {
+            ...(input.rebaseOptions ?? {}),
+            producerGenerationId: input.producerGenerationId,
+          };
+          continue;
+        }
+        throw error;
       }
-      activeHandle = Object.freeze({ view: rebaseRes.view, generation: rebaseRes.generation, base: rebaseRes.base });
-    } else {
-      // retired-unavailable: Rule 2.5 keys on result.tip
-      const tip = rebaseRes.tip;
-      if (tip.state === 'published' || tip.state === 'superseded') {
-        const existingReceipt = await genPort.receipt(session.viewName, tip.generation);
-        const committedOutcome: LiveGenerationCompletionOutcome = Object.freeze({
-          controlVersion: LIVE_GENERATION_CONTROL_VERSION,
-          kind: 'generation-completion-outcome',
-          authority: STORAGE_KERNEL_AUTHORITY,
-          status: 'published',
-          published: true,
-          producerGenerationId: input.producerGenerationId,
-          completionMessageDigest: input.completionMessage.messageDigest,
-          view: input.view,
-          scope: input.completionMessage.scope,
-          storageGenerationId: tip.generation,
-          storeIncarnation: this.kernel.incarnation,
-          pointerVersion: existingReceipt?.pointerVersion ?? 0,
-          publicationReceiptId: existingReceipt?.receipt ?? '',
-          publishedAt: this.#nowMs(),
-        });
-        this.#saveSession(scope, input.producerGenerationId, {
-          ...session,
-          publishedOutcome: committedOutcome,
-        });
-        return Object.freeze({
-          ...committedOutcome,
-          rebasedFrom: rebaseRes.rebasedFrom,
-          droppedRecords: [],
-          droppedMemberships: [],
-          droppedProjections: [],
-        });
-      }
-      if (!tip.handle) {
-        return Object.freeze({
-          controlVersion: LIVE_GENERATION_CONTROL_VERSION,
-          kind: 'generation-completion-outcome',
-          authority: STORAGE_KERNEL_AUTHORITY,
-          status: 'aborted',
-          published: false,
-          producerGenerationId: input.producerGenerationId,
-          completionMessageDigest: input.completionMessage.messageDigest,
-          view: input.view,
-          scope: input.completionMessage.scope,
-          reason: rebaseRes.retiredReason,
-          abortedAt: this.#nowMs(),
-          storageGenerationId: tip.generation,
-          storeIncarnation: this.kernel.incarnation,
-          rebasedFrom: rebaseRes.rebasedFrom,
-          droppedRecords: [],
-          droppedMemberships: [],
-          droppedProjections: [],
-        });
-      }
-      activeHandle = tip.handle;
     }
 
-    // Rule 4.5: exclude dropped keys so we NEVER resurrect stale mutable values or tombstoned keys!
-    const droppedSet = new Set(droppedRecords);
-    const survivingStagedKeys = session.stagedKeys.filter((k) => !droppedSet.has(k));
-    const survivingTombstonedKeys = session.tombstonedKeys.filter((k) => !droppedSet.has(k));
-
-    const pubReceipt = await this.#stageManifestAndPublish(
-      bound,
-      activeHandle,
-      session.viewName,
-      survivingStagedKeys,
-      survivingTombstonedKeys,
-      input.completionMessage,
-      writerFence,
-      sealBudget,
+    throw new StorageCasConflictError(
+      `rebase exceeded maximum consecutive CAS retry attempts (${maxRebaseAttempts})`,
     );
-
-    const outcome: LiveGenerationCompletionOutcome = Object.freeze({
-      controlVersion: LIVE_GENERATION_CONTROL_VERSION,
-      kind: 'generation-completion-outcome',
-      authority: STORAGE_KERNEL_AUTHORITY,
-      status: 'published',
-      published: true,
-      producerGenerationId: input.producerGenerationId,
-      completionMessageDigest: input.completionMessage.messageDigest,
-      view: input.view,
-      scope: input.completionMessage.scope,
-      storageGenerationId: pubReceipt.generation,
-      storeIncarnation: this.kernel.incarnation,
-      pointerVersion: pubReceipt.pointerVersion,
-      publicationReceiptId: pubReceipt.receipt,
-      publishedAt: this.#nowMs(),
-    });
-
-    this.#saveSession(scope, input.producerGenerationId, {
-      ...session,
-      handle: activeHandle,
-      stagedKeys: survivingStagedKeys,
-      tombstonedKeys: survivingTombstonedKeys,
-      publishedOutcome: outcome,
-      lastDroppedRecords: droppedRecords,
-      lastDroppedMemberships: droppedMemberships,
-      lastDroppedProjections: droppedProjections,
-      rebasedFrom,
-    });
-
-    return Object.freeze({
-      ...outcome,
-      rebasedFrom,
-      droppedRecords,
-      droppedMemberships,
-      droppedProjections,
-    });
   }
 
   async readCurrentRecord(
@@ -1714,6 +2231,66 @@ export class LiveStorageAdapter {
     const bound = this.#bind(grant);
     const genPort = bound.generationsExact(LIVE_GENERATIONS_V1_CLAIM);
     return genPort.readRecord(view, key);
+  }
+
+  async readCurrentProjection(
+    _scope: StorageScope,
+    grant: ScopeGrant<unknown>,
+    view: string,
+    key: string,
+  ): Promise<string | null> {
+    const bound = this.#bind(grant);
+    const genPort = bound.generationsExact(LIVE_GENERATIONS_V1_CLAIM);
+    return genPort.readProjection(view, key);
+  }
+
+  async readCurrentMemberships(
+    scope: StorageScope,
+    grant: ScopeGrant<unknown>,
+    view: string,
+  ): Promise<Readonly<Record<string, boolean>>> {
+    const bound = this.#bind(grant);
+    bound.requireOperation('read');
+    const genPort = bound.generationsExact(LIVE_GENERATIONS_V1_CLAIM);
+    const ptr = await genPort.pointer(view);
+    if (!ptr.generation) return Object.freeze({});
+    const genScopeKey = JSON.stringify([LIVE_MODULE_ID, this.kernel.incarnation, scope.tenantId, scope.workspaceId]);
+    const row = this.kernel.engine.db
+      .prepare(
+        `SELECT content_memberships_json AS json
+         FROM cm_gen_generations WHERE scope_key = ? AND generation = ?`,
+      )
+      .get(genScopeKey, ptr.generation) as { json: string | null } | undefined;
+    if (!row?.json) return Object.freeze({});
+    return Object.freeze(JSON.parse(row.json) as Record<string, boolean>);
+  }
+
+  async readCurrentRelationships(
+    scope: StorageScope,
+    grant: ScopeGrant<unknown>,
+    view: string,
+  ): Promise<readonly RelationshipChange[]> {
+    const bound = this.#bind(grant);
+    bound.requireOperation('read');
+    const genPort = bound.generationsExact(LIVE_GENERATIONS_V1_CLAIM);
+    const ptr = await genPort.pointer(view);
+    if (!ptr.generation) return Object.freeze([]);
+    const genScopeKey = JSON.stringify([LIVE_MODULE_ID, this.kernel.incarnation, scope.tenantId, scope.workspaceId]);
+    const row = this.kernel.engine.db
+      .prepare(
+        `SELECT content_relationships_json AS json
+         FROM cm_gen_generations WHERE scope_key = ? AND generation = ?`,
+      )
+      .get(genScopeKey, ptr.generation) as { json: string | null } | undefined;
+    if (!row?.json) return Object.freeze([]);
+    const parsed = JSON.parse(row.json) as Record<string, RelationshipChange>;
+    return Object.freeze(
+      Object.values(parsed)
+        .map((r) => Object.freeze({ ...r }))
+        .sort((a, b) =>
+          `${a.relation}\0${a.from}\0${a.to}`.localeCompare(`${b.relation}\0${b.from}\0${b.to}`),
+        ),
+    );
   }
 
   async viewPointer(
