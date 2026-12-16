@@ -67,6 +67,16 @@ export const RESPONSE_ALREADY_SENT: Response = new Response(null, {
   headers: { 'x-hono-already-sent': 'true' },
 });
 
+// Hono answers HEAD by wrapping the routed response in `new Response(null, sent)`.
+// The lightweight Response of the Node listener then loses the marker, writes a
+// second head and destroys the connection, unless the wrapped response is
+// already materialized: reading `body` does that.
+function responseAlreadySent(): Response {
+  const sent = new Response(null, RESPONSE_ALREADY_SENT);
+  void sent.body;
+  return sent;
+}
+
 // The mesh ports this namespace binds to, under the actual typed authority
 // contract (B5, round 2): the same `VerifiedInvocationContextPort` the mesh
 // hands every namespace and the same `InvocationReceiptPort` its runtime
@@ -450,10 +460,10 @@ export function createRemoteMeshRouterFromHandler(
     // other namespaces (Pages): the same context admits the invocation and the
     // same receipts port records the decision before the handler acts (B5).
     if (!(await admit(authority, incoming, outgoing))) {
-      return RESPONSE_ALREADY_SENT;
+      return responseAlreadySent();
     }
     await handler(incoming, outgoing);
-    return RESPONSE_ALREADY_SENT;
+    return responseAlreadySent();
   };
   // Only the prefixes this namespace declares are registered: the mesh mounts
   // several namespaces on one instance, so a root-mounted wildcard would claim
