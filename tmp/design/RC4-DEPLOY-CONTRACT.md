@@ -146,11 +146,18 @@ Migration Job: requests 50m CPU / 64Mi, limits 250m CPU / 128Mi.
 Image: the staged Deployment carries the placeholder
 `ghcr.io/rhanka/sentropic-apps-remote@sha256:000…0`; the deploy workflow
 substitutes the approved candidate digest. Per the owner ruling, RC4 rebases
-the Dockerfile on `ghcr.io/rhanka/base/node` (today: `node:22.22.1-alpine3.23`
-pinned by digest) so the image has no Pages dependency. UNDECIDED: the final
-image repository name and the base-image digest pin (no
-`ghcr.io/rhanka/base/*` pin exists in either source tree yet), and whether
-`remote-image-pull` is required.
+the Dockerfile on `ghcr.io/rhanka/base/node` so the image has no Pages
+dependency. The base is pinned as
+`ghcr.io/rhanka/base/node:26@sha256:5b1f222ce36091f57c82023e7c0b45ecdd24f28c72d40879e4f61c2f169ef5f5`:
+a distroless-style runtime (only `/usr/bin/node`, image user 65532, workdir
+`/app`), so the Dockerfile is multi-stage — a digest-pinned alpine builder
+runs `npm ci` from `packages/remote/package-lock.json` and only
+`node_modules`, `src` and `deploy/sql` cross into the runtime stage.
+UNDECIDED: the final image repository name, and whether `remote-image-pull`
+is required. Note the reviewed Deployment pins `runAsUser: 1000` while the
+base image user is 65532; every shipped file is world-readable, so the pod
+security context wins at runtime — the platform receipt should confirm this
+alignment.
 
 ## 4) Workload, Service, namespace
 
