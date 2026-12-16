@@ -4,7 +4,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as mesh from '../../src/index.js';
 import { openSqliteSessionDb } from '../../src/compose/memory.js';
 import {
@@ -28,7 +28,8 @@ const open = async (enrolled = true) => {
   if (enrolled) await enroll(true);
   const probe = withToolProbe(opened.service);
   const central = await openCentral(probe.service, async () => { throw new Error('the probe asks for no context'); });
-  return { ...central, ...trust, enroll, requests: probe.requests, service: opened.service, port: central.registration.service(CONDUCTOR) };
+  return { ...central, ...trust, enroll, requests: probe.requests, service: opened.service, governedService: probe.service,
+    port: central.registration.service(CONDUCTOR) };
 };
 const turn = (name: string, ordinal = 1, text = `work event ${ordinal}`) => ({
   citation: { sessionId: session(name).sessionPseudoId, entryId: `entry-${ordinal}`, ordinal, contentDigest: digest(text) },
@@ -69,6 +70,38 @@ describe('the published h2a memory host adapter', { timeout: 60_000 }, () => {
     }
     expect(refusals).toHaveLength(18);
     expect(refusals.every((event) => event.code === 'memory_session_carrier_invalid')).toBe(true);
+  });
+
+  it('twoInstalledCopiesOfThePackageShareOneHostBindingNamespace', async () => {
+    const { governedService, members, requests } = await open();
+    vi.resetModules();
+    const copy = await import('../../src/index.js');
+    expect(copy, 'a second module instance, as two installed copies are').not.toBe(mesh);
+    const binding = { service: governedService, resolveMembership: (ref: string) => members.get(ref) ?? null,
+      resolveContext: () => ({ hostScope: 'host-demo' }) };
+    const unregister = mesh.registerH2AMemoryHostBindingV1(HOST_BINDING_REF, () => binding);
+    cleanups.push(unregister);
+    const adapter = await copy.createH2AMemoryHostAdapterV1({ hostBindingRef: HOST_BINDING_REF });
+    expect(adapter.contract).toBe('sentropic.h2a-memory-host/v1');
+    expect(await adapter.callTool('engram_memory_search', { query: 'q' }, { ...callOf('a'), principalRef: CONDUCTOR }))
+      .toEqual({ ok: true, probe: 'engram_memory_search' });
+    expect(requests, 'the other copy drove the bound host').toHaveLength(1);
+    expect(() => copy.registerH2AMemoryHostBindingV1(HOST_BINDING_REF, () => binding)).toThrow(refusedWith('memory_host_binding_conflict'));
+    unregister();
+    await expect(copy.createH2AMemoryHostAdapterV1({ hostBindingRef: HOST_BINDING_REF })).rejects.toEqual(refusedWith('memory_host_unbound'));
+  });
+
+  it('anAlienProcessGlobalHostRegistryIsRefusedNotAdopted', async () => {
+    const { service } = await open();
+    const slot = Symbol.for('sentropic.h2a-memory-host.host-bindings/v1');
+    const slots = globalThis as unknown as Record<symbol, unknown>;
+    const alien = { version: 2, bindings: new Map() };
+    slots[slot] = alien;
+    cleanups.push(() => { delete slots[slot]; });
+    const binding = { service, resolveMembership: () => null, resolveContext: () => ({}) };
+    expect(() => mesh.registerH2AMemoryHostBindingV1(HOST_BINDING_REF, () => binding)).toThrow(refusedWith('memory_host_binding_invalid'));
+    await expect(mesh.createH2AMemoryHostAdapterV1({ hostBindingRef: HOST_BINDING_REF })).rejects.toEqual(refusedWith('memory_host_binding_invalid'));
+    expect(slots[slot], 'the alien slot is never overwritten').toBe(alien);
   });
 
   it('everyOperationRevalidatesMembershipEnrollmentAndAuthority', async () => {
