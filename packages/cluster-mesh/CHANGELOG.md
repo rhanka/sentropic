@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.30.19
+
+- K5b-1 & K5b-2 (`./storage`, rows 14b-1 and 14b-2, L3a v4.2 AMEND-L3A-1..5):
+  - Add generation-family catalogue (`GENERATION_FAMILY_CATALOGUE`, `matchesGenerationClaim`),
+    `StorageDeniedReason` runtime vocabulary (`STORAGE_DENIED_REASONS`, `isStorageDeniedReason`),
+    generation descriptor validation & digest (`validateGenerationDescriptorConfig`,
+    `generationDescriptorDigest`), Q1-A mutable visibility tombstones, and Q2-A
+    `leased-snapshots-v2` authenticated boundary reopening contracts.
+  - Wire indexed generation runtime (`generations-indexed.ts`), `createKernel` composition
+    validation (`GenerationCompositionOptions`), exact-claim negotiation (`generationsExact`,
+    `leasedSnapshotsV1`, `leasedSnapshotsV2`, `CONSUMER_CLAIM_REQUIREMENTS`,
+    `satisfiesClaimRequirements`), and reference indexed backend with the full shared and
+    discriminating K5b corpus (`generation-pin-survives-rebase`, E0-1..E0-8, B8, B9, B10,
+    B11, B13, R6-N02..N11, M8, CTD-1). Legacy `src/storage/generations.ts` is preserved
+    byte-identical.
+
 ## 0.30.18
 
 - S5a workspace-store probe (`./workspace-store`, lot E0p): add `runS5aProbeV1`
