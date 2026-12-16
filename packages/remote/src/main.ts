@@ -606,15 +606,15 @@ export function createMondayRemoteRuntime(
         server.invalidateAuthorizations('authority-expired');
         server.releaseAllLeases();
         // Single hard-expiry close path: when the timebox ceiling itself is
-        // reached (the watchdog's utcUpper bound, or this clock plus the
-        // operator bound), the trunk sends the enrol.lifecycle notice and
-        // closes 1008 — the generic close would drop the notice — and no
-        // recovery-required latch is due for a plain timebox end.
-        // m3-r2: an explicit classification from the watchdog wins — the
-        // clock fallback applies only when no info was supplied at all, so
-        // a non-hard loss inside the final bound window is not upgraded.
-        const hardExpiry = info !== undefined ? info.hardExpiry :
-          clock.now() + config.utcErrorBoundMs >= config.v1ExpiresAtMs;
+        // reached (the watchdog's utcUpper bound), the trunk sends the
+        // enrol.lifecycle notice and closes 1008 — the generic close would
+        // drop the notice — and no recovery-required latch is due for a
+        // plain timebox end.
+        // m3-r2 + fix4: the watchdog always classifies (checkAuthority
+        // passes info.hardExpiry on its only call path) — the clock
+        // fallback is dead code, and a non-hard loss inside the final
+        // bound window is not upgraded.
+        const hardExpiry = info.hardExpiry;
         if (hardExpiry) {
           trunk.enforceHardExpiry();
         } else {
