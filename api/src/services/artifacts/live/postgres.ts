@@ -1,11 +1,17 @@
 import type { Pool, PoolClient } from 'pg';
+import type { FinalizeTxClient } from '@sentropic/artifacts/server/commit-contract';
+import { lockLiveArtifact, type StoredPublicationReceipt } from '@sentropic/artifacts/server/publication-live';
+import { artifactReadClient } from '../authorization';
 import type { LiveStore } from './ports';
 import type { LiveKey, LiveState } from './records';
-import type { BuildJobRecord, RecordStore } from './build-jobs';
+import type { BuildJobRecord, LocalBuildJob, RecordStore } from './build-jobs';
 import type { RemoteRows } from './remote-live';
 
 const namespace = 'artifact-live-runtime/v1';
 const jobNamespace = 'artifact-build-jobs/v1';
+const localJobNamespace = 'artifact-local-build-jobs/v1';
+/** Publication receipts of every origin, keyed by (scope, `git_release_index.receipt_id`). */
+const receiptNamespace = 'artifact-host-receipts/v1';
 const remoteNamespace = 'artifact-live-remote/v1';
 const rowKey = (key: LiveKey) => JSON.stringify([key.storageScopeId, key.artifactId]);
 const SELECT = 'SELECT value FROM control.artifact_host_kv WHERE storage_scope_id=$1 AND key=$2';
@@ -63,6 +69,56 @@ export function createPostgresBuildJobStore(pool: Pool): RecordStore {
       const { next, result } = change(current);
       return { value: next, result };
     }),
+  };
+}
+/** CMF-3R local build jobs and the publication receipt ledger. Job transitions hold the artifact's live lock, which every
+ * draft, commit and publication of that artifact takes first; the receipt is written only by the publication unit. */
+export interface LocalBuildStore {
+  read(jobId: string): Promise<LocalBuildJob | undefined>;
+  /** Jobs that still wait for an attempt, a completion or a finalization, oldest first. */
+  open(limit?: number): Promise<LocalBuildJob[]>;
+  receipt(storageScopeId: string, receiptId: string): Promise<StoredPublicationReceipt | undefined>;
+  transaction<T>(key: LiveKey, work: (client: FinalizeTxClient) => Promise<T>): Promise<T>;
+  job(client: FinalizeTxClient, jobId: string): Promise<LocalBuildJob | undefined>;
+  save(client: FinalizeTxClient, job: LocalBuildJob): Promise<void>;
+  saveReceipt(client: FinalizeTxClient, stored: StoredPublicationReceipt): Promise<void>;
+}
+const receiptKey = (storageScopeId: string, receiptId: string) => JSON.stringify([storageScopeId, receiptId]);
+export function createPostgresLocalBuilds(pool: Pool): LocalBuildStore {
+  return {
+    read: jobId => readRow<LocalBuildJob>(pool, localJobNamespace, jobId),
+    async open(limit = 64) {
+      const { rows } = await pool.query<{ value: string }>(`SELECT value FROM control.artifact_host_kv WHERE storage_scope_id=$1
+        AND value::jsonb->>'state' IN ('build_pending','building') ORDER BY (value::jsonb->>'createdAt')::bigint, key LIMIT $2`,
+      [localJobNamespace, limit]);
+      return rows.map(row => JSON.parse(row.value) as LocalBuildJob);
+    },
+    receipt: (storageScopeId, receiptId) => readRow<StoredPublicationReceipt>(pool, receiptNamespace, receiptKey(storageScopeId, receiptId)),
+    async transaction(key, work) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const unit = artifactReadClient(client);
+        await lockLiveArtifact(unit, key.storageScopeId, key.artifactId);
+        const result = await work(unit);
+        await client.query('COMMIT');
+        return result;
+      } catch (error) { await client.query('ROLLBACK').catch(() => undefined); throw error; }
+      finally { client.release(); }
+    },
+    async job(client, jobId) {
+      const { rows } = await client.query<{ value: string }>(`${SELECT} FOR UPDATE`, [localJobNamespace, jobId]);
+      return rows[0] && JSON.parse(rows[0].value) as LocalBuildJob;
+    },
+    async save(client, job) {
+      await client.query(`INSERT INTO control.artifact_host_kv (storage_scope_id, key, value) VALUES ($1,$2,$3)
+        ON CONFLICT (storage_scope_id,key) DO UPDATE SET value=EXCLUDED.value`, [localJobNamespace, job.jobId, JSON.stringify(job)]);
+    },
+    async saveReceipt(client, stored) {
+      const { receipt } = stored;
+      await client.query('INSERT INTO control.artifact_host_kv (storage_scope_id, key, value) VALUES ($1,$2,$3)', [receiptNamespace,
+        receiptKey(receipt.scopeId, 'receiptId' in receipt ? receipt.receiptId : receipt.nonce), JSON.stringify(stored)]);
+    },
   };
 }
 /** The remote host live state (package fences, session invitation state, staged draft pages), in the same host KV. */
