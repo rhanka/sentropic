@@ -25,19 +25,20 @@ test('Remote image builds and runs on the two mandated Node 26 bases', () => {
   const all = stages();
   assert.deepEqual(all.map(([from]) => from), [
     'FROM ' + buildBase + ' AS build',
+    'FROM scratch AS candidates',
     'FROM ' + buildBase + ' AS dependencies',
     'FROM ' + runtimeBase,
   ]);
-  const [, , runtime] = all;
+  const runtime = all.at(-1)!;
   // The runtime base has no shell: nothing runs there, and it stays non-root.
   assert.deepEqual(only(runtime, /^RUN\b/iu), []);
   assert.deepEqual(only(runtime, /^USER\b/iu), ['USER 65532']);
   assert.deepEqual(only(runtime, /^WORKDIR\b/iu), ['WORKDIR /app']);
-  assert.deepEqual(all.slice(0, 2).flatMap((stage) => only(stage, /^USER\b/iu)), [], 'the build base is already non-root');
+  assert.deepEqual(all.slice(0, -1).flatMap((stage) => only(stage, /^USER\b/iu)), [], 'the build base is already non-root');
 });
 
 test('Remote image carries the built browser shell and production dependencies only', () => {
-  const [build, dependencies, runtime] = stages();
+  const [build, , dependencies, runtime] = stages();
   // The shell is built from the committed lock, never copied from a host.
   assert.deepEqual(only(build, /^RUN\b/iu), [
     'RUN npm ci --ignore-scripts --no-audit --no-fund && node build.mjs',

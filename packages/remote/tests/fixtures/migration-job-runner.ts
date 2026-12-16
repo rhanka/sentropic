@@ -40,7 +40,8 @@ if (!superuserUrl) {
 const runDir = process.env.REMOTE_JOB_RUN_DIR ?? 'tmp/remote-job-run';
 const preprodRenderPath = join(runDir, 'renders', 'preprod.yaml');
 const prodRenderPath = join(runDir, 'renders', 'prod.yaml');
-const scriptDb = 'remote_migration_job_run';
+// The candidate gates migrate the platform database name instead (`remote`).
+const scriptDb = process.env.REMOTE_JOB_DATABASE ?? 'remote_migration_job_run';
 const jobPassword = 'remote-migration-job-run';
 
 function urlFor(role: string): string {
