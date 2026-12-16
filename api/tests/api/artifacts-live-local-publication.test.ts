@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { createPostgresDbBlobStore } from '@sentropic/artifacts/adapters/db-blob';
 import { createS3BlobStore } from '@sentropic/artifacts/adapters/s3';
 import type { PublicationBlobStore } from '@sentropic/artifacts/server/publication';
-import { createGitLiveWorld, PROVENANCE, type GitLiveWorld } from '../utils/git-live-local-fixture';
+import { createGitLiveWorld, gate, PROVENANCE, type GitLiveWorld } from '../utils/git-live-local-fixture';
 
 const FINALIZE = /INSERT INTO artifacts\.releases/;
 const refusal = (kind: string, reason?: string) => ({ kind, ...(reason ? { details: { cause: { code: 'handoff_mismatch', reason } } } : {}) });
@@ -299,7 +299,7 @@ const placements: Array<{ name: string; placement: 'db' | 'object'; skip: boolea
 ];
 describe.each(placements)('CMF-3R crash recovery on $name placement', ({ name, placement, skip, blobs }) => {
   /** Fails the process at a chosen blob operation, as a crash would: nothing after it runs. */
-  const crash: { put?: (index: number) => void } = {};
+  const crash: { put?: (index: number) => void | Promise<void> } = {};
   let w: GitLiveWorld;
   let puts = 0;
   beforeAll(async () => {
@@ -308,7 +308,7 @@ describe.each(placements)('CMF-3R crash recovery on $name placement', ({ name, p
     w = await createGitLiveWorld({ placement, blobs: pool => {
       const store = blobs(pool);
       return { ...store, getBlob: key => store.getBlob(key), listKeys: prefix => store.listKeys(prefix), deleteBlob: key => store.deleteBlob(key),
-        async putBlob(key, bytes) { crash.put?.(puts++); await store.putBlob(key, bytes); } };
+        async putBlob(key, bytes) { await crash.put?.(puts++); await store.putBlob(key, bytes); } };
     } });
   });
   afterEach(() => { crash.put = undefined; puts = 0; w?.faults.reset(); });
@@ -399,5 +399,80 @@ describe.each(placements)('CMF-3R crash recovery on $name placement', ({ name, p
     w.restart();
     expect((await w.live.recover()).filter(item => item.jobId === receipt.jobId)).toEqual([]);
     await served(second.artifactId, next.commitSha);
+  }, 60_000);
+
+  const build = async (text: string) => {
+    const { artifactId } = await w.attach();
+    const { commitSha } = await w.edit(artifactId, `<!doctype html><h1>${text} ${artifactId}</h1>`);
+    const { jobId } = await w.publish(artifactId, commitSha, null);
+    return { artifactId, jobId: jobId as string, commitSha, request: w.executor.last(artifactId) };
+  };
+  const outcomes = async (passes: Array<typeof w.live>, jobId: string) => (await Promise.all(passes.map(live => live.recover())))
+    .flat().filter(item => item.jobId === jobId).map(item => item.outcome).sort();
+  /** Three replicas recover at the same time. */
+  const overlap = (jobId: string) => outcomes([w.restart(), w.restart(), w.restart()].map(host => host.gitLive!), jobId);
+  const served = async (target: Awaited<ReturnType<typeof build>>) => {
+    const rows = await w.durable(target.artifactId);
+    expect(rows.index).toHaveLength(1);
+    expect(rows.releases).toEqual([{ id: rows.current, git_commit: target.commitSha }]);
+  };
+  /** Completes one build up to its blob writes, and leaves it there: none of its blobs is stored. */
+  const staging = async (request: Parameters<typeof w.executor.run>[0]) => {
+    const reached = gate(); const resume = gate();
+    crash.put = async () => { reached.open(); await resume.opened; };
+    const completing = w.executor.run(request);
+    completing.catch(() => undefined);
+    await reached.opened;
+    return { completing, resume() { crash.put = undefined; resume.open(); } };
+  };
+
+  it.skipIf(skip)('cmf3r_preparation_ownership', async () => {
+    // A healthy completion is staging its blobs: their absence proves nothing, and no overlapping pass touches the attempt.
+    const healthy = await build('healthy');
+    const slow = await staging(healthy.request);
+    const held = await w.job(healthy.jobId);
+    const started = w.executor.requests.length;
+    expect(await overlap(healthy.jobId)).toEqual(['waiting', 'waiting', 'waiting']);
+    expect(await w.job(healthy.jobId)).toEqual(held);
+    expect(w.executor.requests).toHaveLength(started);
+    slow.resume();
+    expect(await slow.completing).toMatchObject({ attempt: 1 });
+    await served(healthy);
+
+    // The process died while staging: its ownership expires, exactly one pass replaces the attempt, and the old one is fenced out.
+    const dead = await build('dead');
+    const lost = await staging(dead.request);
+    expect(await overlap(dead.jobId)).toEqual(['waiting', 'waiting', 'waiting']);
+    w.controls.now += 60_000;
+    expect(await overlap(dead.jobId)).toEqual(['started', 'waiting', 'waiting']);
+    const replaced = w.executor.last(dead.artifactId);
+    expect(replaced).toMatchObject({ jobId: dead.jobId, fence: { attempt: 2 } });
+    lost.resume();
+    await expect(lost.completing).rejects.toMatchObject({ kind: 'git_live_conflict' });
+    expect((await w.durable(dead.artifactId)).releases).toEqual([]);
+    expect(await w.executor.run(replaced)).toMatchObject({ attempt: 2 });
+    await served(dead);
+  }, 60_000);
+
+  it.skipIf(skip)('cmf3r_durable_seal_kept', async () => {
+    // A durable seal waits for its executor, however long it stays away, and is then published once without another build.
+    const kept = await build('kept');
+    w.faults.state.before = ({ text }) => {
+      if (/INSERT INTO artifacts\.git_release_index/.test(text)) throw Object.assign(new Error('process crash'), { code: 'XX000' });
+    };
+    await expect(w.executor.run(kept.request)).rejects.toBeDefined();
+    w.faults.reset();
+    const { sealed, fence } = await w.job(kept.jobId);
+    const absent = w.restart({ executor: null }).gitLive!;
+    for (const elapsed of [0, 3_600_000]) {
+      w.controls.now += elapsed;
+      expect(await outcomes([absent], kept.jobId)).toEqual(['unavailable']);
+      expect(await w.job(kept.jobId)).toMatchObject({ state: 'building', fence, sealed: { completion: sealed.completion, files: sealed.files } });
+    }
+    const requests = w.executor.requests.length;
+    const recovered = await overlap(kept.jobId);
+    expect(recovered.filter(outcome => outcome !== 'waiting')).toEqual(['published']);
+    expect(w.executor.requests).toHaveLength(requests);
+    await served(kept);
   }, 60_000);
 });
