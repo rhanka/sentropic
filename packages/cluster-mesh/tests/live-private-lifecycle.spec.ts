@@ -10,18 +10,23 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'vitest';
+import { toCommitAndChangedFileFacts } from '@sentropic/engram-live';
 import {
+  buildGenerationCompletionMessage,
   buildLiveFactBatch,
-  buildLiveGenerationCompletionMessage,
   committedViewName,
+  createGenerationCorrelation,
   createInMemoryKeyProtectionPort,
+  decodeStoredLiveFact,
   LIVE_CONTRACT_VERSION,
   LIVE_POLICY_VERSION,
   LIVE_PRODUCER_NAME,
   openLiveSqliteStore,
   privateViewName,
   storageKeyForLiveFact,
+  type BatchDeliveryReceiptDto,
   type LiveCommitFactDto,
+  type LiveScope,
 } from '../src/live/index.js';
 import {
   deriveCloneIdentity,
@@ -66,19 +71,62 @@ const makeDeclarationFixture = (tenant: string, suffix: string) => {
   return { clone, worktree, declId, declaration };
 };
 
-const makeCommitFact = (cloneId: string, hexSeed: string, message: string): LiveCommitFactDto => ({
-  kind: 'commit',
-  schemaVersion: 1,
-  cloneId,
-  oid: { algorithm: 'sha1', value: hexSeed.padEnd(40, 'a').slice(0, 40) },
-  treeOid: { algorithm: 'sha1', value: (`f${hexSeed}`).padEnd(40, 'b').slice(0, 40) },
-  parents: [],
-  authorName: 'Dana',
-  authorTimestamp: 1700002000,
-  committerName: 'Dana',
-  committerTimestamp: 1700002000,
-  message,
-});
+const makeCommitFact = (cloneId: string, hexSeed: string, message: string): LiveCommitFactDto =>
+  toCommitAndChangedFileFacts({
+    cloneId,
+    algorithm: 'sha1',
+    oid: hexSeed.padEnd(40, 'a').slice(0, 40),
+    tree: (`f${hexSeed}`).padEnd(40, 'b').slice(0, 40),
+    parents: [],
+    author: { name: 'Dana', email: 'dana@example.com', unixSeconds: 1700002000, offsetMinutes: 0 },
+    committer: { name: 'Dana', email: 'dana@example.com', unixSeconds: 1700002000, offsetMinutes: 0 },
+    subject: message.slice(0, 80),
+    message: new Uint8Array(Buffer.from(message, 'utf8')),
+    parentDiffs: [],
+    extractorVersion: 'git-stream/1',
+    policyVersion: LIVE_POLICY_VERSION,
+  }).commit;
+
+const makeCommittedCompletion = (
+  producerGenerationId: string,
+  batchScope: LiveScope,
+  declaration: WorkspaceDeclarationDto,
+  receipts: readonly BatchDeliveryReceiptDto[],
+  completedAt: number,
+) =>
+  buildGenerationCompletionMessage({
+    correlation: createGenerationCorrelation({
+      producerGenerationId,
+      policyVersion: LIVE_POLICY_VERSION,
+      view: 'committed',
+      scope: batchScope,
+      authorizingDeclaration: {
+        declarationId: declaration.declarationId,
+        cloneId: declaration.cloneId,
+        worktreeId: declaration.worktreeId,
+        declarationRevision: declaration.declarationRevision,
+      },
+      sourceBoundary: {
+        view: 'committed',
+        oidAlgorithm: 'sha1',
+        observedAt: completedAt,
+        refsFingerprint: 'a'.repeat(64),
+        headCommit: null,
+        rootOids: [],
+        configAttributesFingerprint: 'b'.repeat(64),
+        completeHistoryFrontier: true,
+      },
+    }),
+    receipts,
+    completionState: 'complete',
+    coverage: [{ axis: 'dag', state: 'current', reason: 'complete', pendingCount: 0, complete: true }],
+    exclusions: [],
+    errors: [],
+    remainingWork: 0,
+    completedAt,
+  });
+
+const snapId = (hex: string) => `lsnap:${hex.padEnd(64, '0').slice(0, 64)}`;
 
 const directoryContainsBytes = (dir: string, needle: string): string[] => {
   const hits: string[] = [];
@@ -154,21 +202,7 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
       await store.adapter.completeGeneration(
         scope,
         grant,
-        buildLiveGenerationCompletionMessage({
-          producerGenerationId: bCommit.generationId,
-          policyVersion: LIVE_POLICY_VERSION,
-          view: 'committed',
-          scope: bCommit.scope,
-          authorizingDeclaration: {
-            declarationId: declaration.declarationId,
-            cloneId: declaration.cloneId,
-            worktreeId: declaration.worktreeId,
-            declarationRevision: declaration.declarationRevision,
-          },
-          receipts: [rCommit],
-          completionState: 'complete',
-          completedAt: nowMs,
-        }),
+        makeCommittedCompletion(bCommit.generationId, bCommit.scope, declaration, [rCommit], nowMs),
         commitTok,
       );
 
@@ -180,7 +214,7 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
           declaration,
           cloneId: clone.cloneId,
           worktreeId: worktree.worktreeId,
-          snapshotId: 'snap:v1',
+          snapshotId: snapId('a1'),
           kind: 'working-tree',
           diffKind: 'unstaged',
           plaintextPayload: Buffer.from(PRIVATE_PLAINTEXT, 'utf8'),
@@ -252,7 +286,8 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
         committedView,
         storageKeyForLiveFact(committedFact),
       );
-      assert.ok(committedRead?.includes('committed history stays forever'));
+      assert.ok(committedRead !== null);
+      assert.equal(Buffer.from(decodeStoredLiveFact<LiveCommitFactDto>(committedRead).message).toString('utf8'), 'committed history stays forever');
     } finally {
       store.close();
       rmSync(dir, { recursive: true, force: true });
@@ -305,7 +340,7 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
           declaration,
           cloneId: clone.cloneId,
           worktreeId: worktree.worktreeId,
-          snapshotId: 'snap:u1',
+          snapshotId: snapId('b1'),
           kind: 'working-tree',
           diffKind: 'unstaged',
           plaintextPayload: Buffer.from(PAYLOAD_V1, 'utf8'),
@@ -324,7 +359,7 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
           declaration,
           cloneId: clone.cloneId,
           worktreeId: worktree.worktreeId,
-          snapshotId: 'snap:s1',
+          snapshotId: snapId('c1'),
           kind: 'index',
           diffKind: 'staged',
           plaintextPayload: Buffer.from(STAGED_PAYLOAD, 'utf8'),
@@ -343,7 +378,7 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
           declaration,
           cloneId: clone.cloneId,
           worktreeId: worktree.worktreeId,
-          snapshotId: 'snap:u2',
+          snapshotId: snapId('b2'),
           kind: 'working-tree',
           diffKind: 'unstaged',
           plaintextPayload: Buffer.from(PAYLOAD_V2, 'utf8'),
@@ -363,7 +398,7 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
         diffKind: 'unstaged',
       });
       assert.equal(latestUnstaged.status, 'available');
-      assert.equal(latestUnstaged.snapshotId, 'snap:u2');
+      assert.equal(latestUnstaged.snapshotId, snapId('b2'));
       assert.equal(Buffer.from(latestUnstaged.plaintext!).toString('utf8'), PAYLOAD_V2);
 
       const latestStaged = await store.privateLifecycle.readLatestSnapshot(scope, grant, {
@@ -398,7 +433,7 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
           declaration,
           cloneId: clone.cloneId,
           worktreeId: worktree.worktreeId,
-          snapshotId: 'snap:u3',
+          snapshotId: snapId('b3'),
           kind: 'working-tree',
           diffKind: 'unstaged',
           plaintextPayload: Buffer.from(NO_PLAINTEXT_SENTINEL, 'utf8'),
@@ -420,6 +455,216 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
       assert.equal(readUnavailable.plaintext, null);
     } finally {
       store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('Finding 7 RED: restart-safe durable producer IDs, pre-mutation maintenance authorization, and crash-recoverable replacement and purge transitions', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-live-f7-restart-'));
+    const path = join(dir, 'live-f7.db');
+    const incarnation = 'live-f7-inc-1';
+    const scope = { tenantId: 'tenant-f7', workspaceId: 'ws-f7' };
+    const fullGrant = grantFor({
+      token: 'g-live-f7-full',
+      moduleId: 'engram-live',
+      scope,
+      operations: ['read', 'write', 'publish', 'maintain'],
+    });
+    const noMaintainGrant = grantFor({
+      token: 'g-live-f7-nomaint',
+      moduleId: 'engram-live',
+      scope,
+      operations: ['read', 'write', 'publish'],
+    });
+    const nowMs = Date.parse('2026-12-16T08:30:00.000Z');
+    const clock = () => new Date(nowMs).toISOString();
+    const { declaration, clone, worktree } = makeDeclarationFixture(scope.tenantId, 'repo-f7');
+    const keyPort = createInMemoryKeyProtectionPort();
+
+    let v1Payload!: NonNullable<Awaited<ReturnType<ReturnType<typeof openLiveSqliteStore>['privateLifecycle']['replaceLatestSnapshot']>>['sealedPayload']>;
+    let v2Payload!: NonNullable<Awaited<ReturnType<ReturnType<typeof openLiveSqliteStore>['privateLifecycle']['replaceLatestSnapshot']>>['sealedPayload']>;
+    const SECRET_V1 = 'FINDING7-SUPERSEDED-SECRET-V1-888';
+    const SECRET_V2 = 'FINDING7-SUPERSEDED-SECRET-V2-999';
+    const SECRET_V3 = 'FINDING7-LATEST-SECRET-V3-000';
+
+    // 1. Open store1, write v1, close store1 -> reopen store2 and write v2 (durable producer ID MUST NOT collide!)
+    const store1 = openLiveSqliteStore({ path, incarnation, cursorSecret: 's-f7', now: clock, protectionKeyPort: keyPort });
+    try {
+      store1.declarations.register(scope, declaration);
+      const { token: tok1 } = await store1.issueFencingToken({
+        scope,
+        declaration,
+        view: 'private',
+        ownerId: fullGrant.principalId,
+        ttlMs: 120_000,
+      });
+      const r1 = await store1.privateLifecycle.replaceLatestSnapshot(
+        scope,
+        fullGrant,
+        {
+          declaration,
+          cloneId: clone.cloneId,
+          worktreeId: worktree.worktreeId,
+          snapshotId: snapId('f701'),
+          kind: 'working-tree',
+          diffKind: 'unstaged',
+          plaintextPayload: Buffer.from(SECRET_V1, 'utf8'),
+          derivedIndexTerms: ['f7_term_v1'],
+          frontierVersion: '1',
+        },
+        tok1,
+      );
+      v1Payload = r1.sealedPayload!;
+    } finally {
+      store1.close();
+    }
+
+    // Reopen SQLite: producer sequence MUST be durable (no collision with gen:0000100001)!
+    const store2 = openLiveSqliteStore({ path, incarnation, cursorSecret: 's-f7', now: clock, protectionKeyPort: keyPort });
+    try {
+      const { token: tok2 } = await store2.issueFencingToken({
+        scope,
+        declaration,
+        view: 'private',
+        ownerId: fullGrant.principalId,
+        ttlMs: 120_000,
+      });
+
+      // 2. Inject failure right after publishing v2 (before key revocation / disposal) -> close & reopen -> recovery MUST finish swapping index, revoking v1 key, and erasing v1 bytes!
+      await assert.rejects(
+        () =>
+          store2.privateLifecycle.replaceLatestSnapshot(
+            scope,
+            fullGrant,
+            {
+              declaration,
+              cloneId: clone.cloneId,
+              worktreeId: worktree.worktreeId,
+              snapshotId: snapId('f702'),
+              kind: 'working-tree',
+              diffKind: 'unstaged',
+              plaintextPayload: Buffer.from(SECRET_V2, 'utf8'),
+              derivedIndexTerms: ['f7_term_v2'],
+              frontierVersion: '2',
+            },
+            tok2,
+            { injectFailureAfterStep: 'publish' } as unknown as Record<string, unknown>,
+          ),
+        /injected/i,
+      );
+    } finally {
+      store2.close();
+    }
+
+    // Reopen store3 and recover pending private replacement operation -> v1 MUST become undecryptable & erased!
+    const store3 = openLiveSqliteStore({ path, incarnation, cursorSecret: 's-f7', now: clock, protectionKeyPort: keyPort });
+    try {
+      const lifecycleAny = store3.privateLifecycle as unknown as {
+        recoverPendingOperations?: (s: typeof scope, g: typeof fullGrant) => Promise<number>;
+      };
+      assert.equal(typeof lifecycleAny.recoverPendingOperations, 'function', 'privateLifecycle must expose recoverPendingOperations');
+      const recoveredCount = await lifecycleAny.recoverPendingOperations!(scope, fullGrant);
+      assert.ok(recoveredCount >= 1);
+
+      await expectCode(
+        () => store3.protectedPayloads.openSealed(v1Payload),
+        'denied',
+        'recovered replacement must revoke superseded v1 key',
+      );
+      assert.deepEqual(store3.privateLifecycle.listDerivedIndexTerms(scope, clone.cloneId, worktree.worktreeId), ['f7_term_v2']);
+      assert.deepEqual(directoryContainsBytes(dir, SECRET_V1), []);
+
+      // Write v3 cleanly and test unauthorized unregisterAndPurgePrivate (lacking 'maintain'):
+      // MUST fail with denied BEFORE withdrawing declaration, revoking keys, or deleting derived indexes!
+      const { token: tok3 } = await store3.issueFencingToken({
+        scope,
+        declaration,
+        view: 'private',
+        ownerId: fullGrant.principalId,
+        ttlMs: 120_000,
+      });
+      const r3 = await store3.privateLifecycle.replaceLatestSnapshot(
+        scope,
+        fullGrant,
+        {
+          declaration,
+          cloneId: clone.cloneId,
+          worktreeId: worktree.worktreeId,
+          snapshotId: snapId('f703'),
+          kind: 'working-tree',
+          diffKind: 'unstaged',
+          plaintextPayload: Buffer.from(SECRET_V3, 'utf8'),
+          derivedIndexTerms: ['f7_term_v3'],
+          frontierVersion: '3',
+        },
+        tok3,
+      );
+      v2Payload = r3.sealedPayload!;
+
+      const revocation: DeclarationRevocationDto = {
+        declarationId: declaration.declarationId,
+        tenant: scope.tenantId,
+        cloneId: clone.cloneId,
+        worktreeId: worktree.worktreeId,
+        declarationRevision: declaration.declarationRevision,
+        reason: 'owner-request',
+        requestPrivatePurge: {
+          purgePrivateSnapshots: true,
+          purgeDerivedIndexes: true,
+          revokeDecryptability: true,
+          preserveCommittedHistory: true,
+        },
+      };
+
+      await expectCode(
+        () => store3.privateLifecycle.unregisterAndPurgePrivate(scope, noMaintainGrant, revocation),
+        'denied',
+        'unregisterAndPurgePrivate without maintain must be denied before any destructive work',
+      );
+      // Declaration, derived index, and v3 decryptability MUST ALL remain completely intact!
+      assert.equal(
+        store3.declarations.status(scope, {
+          declarationId: declaration.declarationId,
+          cloneId: clone.cloneId,
+          worktreeId: worktree.worktreeId,
+        }),
+        'declared',
+      );
+      assert.deepEqual(store3.privateLifecycle.listDerivedIndexTerms(scope, clone.cloneId, worktree.worktreeId), ['f7_term_v3']);
+      const stillOpen = await store3.protectedPayloads.openSealed(v2Payload);
+      assert.equal(Buffer.from(stillOpen).toString('utf8'), SECRET_V3);
+
+      // 3. Inject failure after unregister during purge -> close & reopen -> recovery finishes key revocation, index wipe, and physical disposal!
+      await assert.rejects(
+        () =>
+          store3.privateLifecycle.unregisterAndPurgePrivate(
+            scope,
+            fullGrant,
+            revocation,
+            { injectFailureAfterStep: 'unregister' } as unknown as Record<string, unknown>,
+          ),
+        /injected/i,
+      );
+    } finally {
+      store3.close();
+    }
+
+    const store4 = openLiveSqliteStore({ path, incarnation, cursorSecret: 's-f7', now: clock, protectionKeyPort: keyPort });
+    try {
+      const lifecycleAny = store4.privateLifecycle as unknown as {
+        recoverPendingOperations: (s: typeof scope, g: typeof fullGrant) => Promise<number>;
+      };
+      const recoveredPurges = await lifecycleAny.recoverPendingOperations(scope, fullGrant);
+      assert.ok(recoveredPurges >= 1);
+      await expectCode(
+        () => store4.protectedPayloads.openSealed(v2Payload),
+        'denied',
+        'recovered purge must revoke decryptability',
+      );
+      assert.deepEqual(store4.privateLifecycle.listDerivedIndexTerms(scope, clone.cloneId, worktree.worktreeId), []);
+      assert.deepEqual(directoryContainsBytes(dir, SECRET_V3), []);
+    } finally {
+      store4.close();
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);

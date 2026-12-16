@@ -10,17 +10,25 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'vitest';
+import { toCommitAndChangedFileFacts } from '@sentropic/engram-live';
 import {
+  buildGenerationCompletionMessage,
   buildLiveFactBatch,
-  buildLiveGenerationCompletionMessage,
+  canonicalEncodeValue,
   committedViewName,
+  createGenerationCorrelation,
   LIVE_CONTRACT_VERSION,
+  LIVE_INDEX_CHUNK_PREFIX,
+  LIVE_INDEX_META_KEY,
+  LIVE_MANIFEST_RECORD_KEY,
   LIVE_POLICY_VERSION,
   LIVE_PRODUCER_NAME,
   MAX_READER_PAGE_BYTES,
   MAX_READER_PAGE_FACTS,
   openLiveSqliteStore,
+  type BatchDeliveryReceiptDto,
   type LiveCommitFactDto,
+  type LiveScope,
 } from '../src/live/index.js';
 import {
   deriveCloneIdentity,
@@ -66,20 +74,60 @@ const makeDeclarationFixture = (tenant: string, suffix: string) => {
 
 const makeCommitFact = (cloneId: string, idx: number, message: string): LiveCommitFactDto => {
   const hex = idx.toString(16).padStart(8, '0');
-  return {
-    kind: 'commit',
-    schemaVersion: 1,
+  return toCommitAndChangedFileFacts({
     cloneId,
-    oid: { algorithm: 'sha1', value: hex.padEnd(40, 'a') },
-    treeOid: { algorithm: 'sha1', value: (`f${hex}`).padEnd(40, 'b').slice(0, 40) },
+    algorithm: 'sha1',
+    oid: hex.padEnd(40, 'a'),
+    tree: (`f${hex}`).padEnd(40, 'b').slice(0, 40),
     parents: [],
-    authorName: 'ReaderTest',
-    authorTimestamp: 1700001000 + idx,
-    committerName: 'ReaderTest',
-    committerTimestamp: 1700001000 + idx,
-    message,
-  };
+    author: { name: 'ReaderTest', email: 'reader@example.com', unixSeconds: 1700001000 + idx, offsetMinutes: 0 },
+    committer: { name: 'ReaderTest', email: 'reader@example.com', unixSeconds: 1700001000 + idx, offsetMinutes: 0 },
+    subject: message.slice(0, 80),
+    message: new Uint8Array(Buffer.from(message, 'utf8')),
+    parentDiffs: [],
+    extractorVersion: 'git-stream/1',
+    policyVersion: LIVE_POLICY_VERSION,
+  }).commit;
 };
+
+const makeCommittedCompletion = (
+  producerGenerationId: string,
+  batchScope: LiveScope,
+  declaration: WorkspaceDeclarationDto,
+  receipts: readonly BatchDeliveryReceiptDto[],
+  completedAt: number,
+) =>
+  buildGenerationCompletionMessage({
+    correlation: createGenerationCorrelation({
+      producerGenerationId,
+      policyVersion: LIVE_POLICY_VERSION,
+      view: 'committed',
+      scope: batchScope,
+      authorizingDeclaration: {
+        declarationId: declaration.declarationId,
+        cloneId: declaration.cloneId,
+        worktreeId: declaration.worktreeId,
+        declarationRevision: declaration.declarationRevision,
+      },
+      sourceBoundary: {
+        view: 'committed',
+        oidAlgorithm: 'sha1',
+        observedAt: completedAt,
+        refsFingerprint: 'a'.repeat(64),
+        headCommit: null,
+        rootOids: [],
+        configAttributesFingerprint: 'b'.repeat(64),
+        completeHistoryFrontier: true,
+      },
+    }),
+    receipts,
+    completionState: 'complete',
+    coverage: [{ axis: 'dag', state: 'current', reason: 'complete', pendingCount: 0, complete: true }],
+    exclusions: [],
+    errors: [],
+    remainingWork: 0,
+    completedAt,
+  });
 
 describe('L3a-L2 bounded pinned readers', () => {
   // Plan/09 L3a-L2 named RED
@@ -127,23 +175,10 @@ describe('L3a-L2 bounded pinned readers', () => {
       const g1 = await store.adapter.completeGeneration(
         scope,
         grant,
-        buildLiveGenerationCompletionMessage({
-          producerGenerationId: b1.generationId,
-          policyVersion: LIVE_POLICY_VERSION,
-          view: 'committed',
-          scope: b1.scope,
-          authorizingDeclaration: {
-            declarationId: declaration.declarationId,
-            cloneId: declaration.cloneId,
-            worktreeId: declaration.worktreeId,
-            declarationRevision: declaration.declarationRevision,
-          },
-          receipts: [r1],
-          completionState: 'complete',
-          completedAt: nowMs,
-        }),
+        makeCommittedCompletion(b1.generationId, b1.scope, declaration, [r1], nowMs),
         token,
       );
+      assert.equal(g1.status, 'published');
 
       // Request page 1 asking for 500 facts (above 200 cap) -> MUST clamp to 200 facts & <= 1 MiB!
       const page1 = await store.readers.readPage(scope, grant, {
@@ -175,23 +210,10 @@ describe('L3a-L2 bounded pinned readers', () => {
       const g2 = await store.adapter.completeGeneration(
         scope,
         grant,
-        buildLiveGenerationCompletionMessage({
-          producerGenerationId: b2.generationId,
-          policyVersion: LIVE_POLICY_VERSION,
-          view: 'committed',
-          scope: b2.scope,
-          authorizingDeclaration: {
-            declarationId: declaration.declarationId,
-            cloneId: declaration.cloneId,
-            worktreeId: declaration.worktreeId,
-            declarationRevision: declaration.declarationRevision,
-          },
-          receipts: [r2],
-          completionState: 'complete',
-          completedAt: nowMs + 10,
-        }),
+        makeCommittedCompletion(b2.generationId, b2.scope, declaration, [r2], nowMs + 10),
         token,
       );
+      assert.equal(g2.status, 'published');
       assert.notEqual(g2.storageGenerationId, g1.storageGenerationId);
 
       // Continue with page1.cursor -> MUST stay pinned to G1 (50 remaining facts, ZERO g2 facts mixed in!)
@@ -205,7 +227,9 @@ describe('L3a-L2 bounded pinned readers', () => {
       assert.equal(page2.generations[view], g1.storageGenerationId);
       assert.equal(page2.facts.length, 50);
       assert.equal(page2.cursor, null);
-      const allMsgs = [...page1.facts, ...page2.facts].map((f) => (f.fact as LiveCommitFactDto).message);
+      const allMsgs = [...page1.facts, ...page2.facts].map((f) =>
+        Buffer.from((f.fact as LiveCommitFactDto).message).toString('utf8'),
+      );
       assert.equal(allMsgs.length, 250);
       assert.ok(allMsgs.every((m) => m.startsWith('g1-commit-')), 'cursor traversal never mixes G2 facts into G1');
 
@@ -238,21 +262,7 @@ describe('L3a-L2 bounded pinned readers', () => {
       await store.adapter.completeGeneration(
         scope,
         grant,
-        buildLiveGenerationCompletionMessage({
-          producerGenerationId: b3.generationId,
-          policyVersion: LIVE_POLICY_VERSION,
-          view: 'committed',
-          scope: b3.scope,
-          authorizingDeclaration: {
-            declarationId: largeFixture.declaration.declarationId,
-            cloneId: largeFixture.declaration.cloneId,
-            worktreeId: largeFixture.declaration.worktreeId,
-            declarationRevision: largeFixture.declaration.declarationRevision,
-          },
-          receipts: [r3],
-          completionState: 'complete',
-          completedAt: nowMs + 20,
-        }),
+        makeCommittedCompletion(b3.generationId, b3.scope, largeFixture.declaration, [r3], nowMs + 20),
         largeToken,
       );
 
@@ -324,23 +334,10 @@ describe('L3a-L2 bounded pinned readers', () => {
       const gA1 = await store.adapter.completeGeneration(
         scope,
         grant,
-        buildLiveGenerationCompletionMessage({
-          producerGenerationId: bA.generationId,
-          policyVersion: LIVE_POLICY_VERSION,
-          view: 'committed',
-          scope: bA.scope,
-          authorizingDeclaration: {
-            declarationId: repoA.declaration.declarationId,
-            cloneId: repoA.declaration.cloneId,
-            worktreeId: repoA.declaration.worktreeId,
-            declarationRevision: repoA.declaration.declarationRevision,
-          },
-          receipts: [rA],
-          completionState: 'complete',
-          completedAt: nowMs,
-        }),
+        makeCommittedCompletion(bA.generationId, bA.scope, repoA.declaration, [rA], nowMs),
         tokA,
       );
+      assert.equal(gA1.status, 'published');
 
       const bB = buildLiveFactBatch({
         scope: { tenant: scope.tenantId, clone: repoB.clone.cloneId },
@@ -355,23 +352,10 @@ describe('L3a-L2 bounded pinned readers', () => {
       const gB1 = await store.adapter.completeGeneration(
         scope,
         grant,
-        buildLiveGenerationCompletionMessage({
-          producerGenerationId: bB.generationId,
-          policyVersion: LIVE_POLICY_VERSION,
-          view: 'committed',
-          scope: bB.scope,
-          authorizingDeclaration: {
-            declarationId: repoB.declaration.declarationId,
-            cloneId: repoB.declaration.cloneId,
-            worktreeId: repoB.declaration.worktreeId,
-            declarationRevision: repoB.declaration.declarationRevision,
-          },
-          receipts: [rB],
-          completionState: 'complete',
-          completedAt: nowMs,
-        }),
+        makeCommittedCompletion(bB.generationId, bB.scope, repoB.declaration, [rB], nowMs),
         tokB,
       );
+      assert.equal(gB1.status, 'published');
 
       // Multi-repository vector read: page 1 takes 2 facts with short 10s TTL
       const p1 = await store.readers.readPage(scope, grant, {
@@ -400,21 +384,7 @@ describe('L3a-L2 bounded pinned readers', () => {
       await store.adapter.completeGeneration(
         scope,
         grant,
-        buildLiveGenerationCompletionMessage({
-          producerGenerationId: bA2.generationId,
-          policyVersion: LIVE_POLICY_VERSION,
-          view: 'committed',
-          scope: bA2.scope,
-          authorizingDeclaration: {
-            declarationId: repoA.declaration.declarationId,
-            cloneId: repoA.declaration.cloneId,
-            worktreeId: repoA.declaration.worktreeId,
-            declarationRevision: repoA.declaration.declarationRevision,
-          },
-          receipts: [rA2],
-          completionState: 'complete',
-          completedAt: nowMs,
-        }),
+        makeCommittedCompletion(bA2.generationId, bA2.scope, repoA.declaration, [rA2], nowMs),
         tokA,
       );
 
@@ -479,6 +449,133 @@ describe('L3a-L2 bounded pinned readers', () => {
           }),
         (err: unknown) => err instanceof StorageDeniedError && err.reason === undefined,
       );
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('Finding 10 RED: independently measured canonical serialized response stays within limitBytes (including binary facts, cursor & metadata) and uses bounded chunked traversal', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-live-f10-bounds-'));
+    const path = join(dir, 'live-f10.db');
+    const scope = { tenantId: 'tenant-f10', workspaceId: 'ws-f10' };
+    const grant = grantFor({
+      token: 'g-live-f10',
+      moduleId: 'engram-live',
+      scope,
+      operations: ['read', 'write', 'publish', 'maintain'],
+    });
+    const nowMs = Date.parse('2026-12-16T07:30:00.000Z');
+    const clock = () => new Date(nowMs).toISOString();
+    const { declaration, clone } = makeDeclarationFixture(scope.tenantId, 'repo-f10');
+    const view = committedViewName(clone.cloneId);
+
+    const store = openLiveSqliteStore({ path, incarnation: 'live-f10-inc-1', cursorSecret: 's-f10', now: clock });
+    try {
+      store.declarations.register(scope, declaration);
+      const { token } = await store.issueFencingToken({
+        scope,
+        declaration,
+        view: 'committed',
+        ownerId: grant.principalId,
+        ttlMs: 120_000,
+      });
+
+      // 1. Publish 450 commits (3 index chunks of 200) containing non-UTF-8 binary Uint8Array messages!
+      const rawBin = new Uint8Array(256);
+      for (let b = 0; b < 256; b += 1) rawBin[b] = b;
+      const facts = Array.from({ length: 450 }, (_, i) =>
+        toCommitAndChangedFileFacts({
+          cloneId: clone.cloneId,
+          algorithm: 'sha1',
+          oid: (i + 1).toString(16).padStart(40, '0'),
+          tree: (i + 10001).toString(16).padStart(40, '0'),
+          parents: [],
+          author: { name: 'Carol', email: 'carol@example.com', unixSeconds: 1700000200 + i, offsetMinutes: 0 },
+          committer: { name: 'Carol', email: 'carol@example.com', unixSeconds: 1700000200 + i, offsetMinutes: 0 },
+          subject: `bin-${i}`,
+          message: rawBin,
+          parentDiffs: [],
+          extractorVersion: 'git-stream/1',
+          policyVersion: LIVE_POLICY_VERSION,
+        }).commit,
+      );
+
+      // Deliver in 3 batches of 150
+      const receipts: BatchDeliveryReceiptDto[] = [];
+      for (let g = 0; g < 3; g += 1) {
+        const batch = buildLiveFactBatch({
+          scope: { tenant: scope.tenantId, clone: clone.cloneId },
+          producerName: LIVE_PRODUCER_NAME,
+          contractVersion: LIVE_CONTRACT_VERSION,
+          policyVersion: LIVE_POLICY_VERSION,
+          generationId: 'gen:0000004001',
+          batchId: `batch:f10-${g + 1}`,
+          facts: facts.slice(g * 150, (g + 1) * 150),
+        });
+        receipts.push(await store.adapter.deliverBatch(scope, grant, batch, token));
+      }
+      const pub = await store.adapter.completeGeneration(
+        scope,
+        grant,
+        makeCommittedCompletion('gen:0000004001', { tenant: scope.tenantId, clone: clone.cloneId }, declaration, receipts, nowMs),
+        token,
+      );
+      assert.equal(pub.status, 'published');
+
+      // 2. Verify chunked index metadata exists (bounded indexed traversal, NOT monolithic idx:manifest read!)
+      const metaRaw = await store.adapter.readCurrentRecord(scope, grant, view, LIVE_INDEX_META_KEY);
+      assert.ok(metaRaw !== null, 'published view must maintain chunked idx:meta for bounded traversal');
+
+      // 3. Test tight boundary limitBytes (e.g., 4096 bytes) and independently measure ACTUAL serialized response!
+      const tightLimitBytes = 4096;
+      const page = await store.readers.readPage(scope, grant, {
+        views: [view],
+        limitFacts: 50,
+        limitBytes: tightLimitBytes,
+        ttlMs: 60_000,
+      });
+      assert.equal(page.outcome, 'page');
+      assert.ok(page.facts.length >= 1, 'at least one fact fits in 4 KiB');
+      assert.ok(page.cursor !== null, 'tight byte bound must paginate with cursor');
+
+      // Independently serialize the ENTIRE returned page (including metadata, generations, cursor & binary facts)
+      const independentBytes = canonicalEncodeValue(page).byteLength;
+      assert.ok(
+        independentBytes <= tightLimitBytes,
+        `independently serialized response (${independentBytes} bytes) MUST NOT exceed limitBytes (${tightLimitBytes})`,
+      );
+      assert.equal(
+        page.encodedBytes,
+        independentBytes,
+        'reported encodedBytes must match actual canonical serialized response size',
+      );
+
+      // Verify binary Uint8Array payload survived intact
+      const firstCommit = page.facts[0]!.fact as LiveCommitFactDto;
+      assert.ok(firstCommit.message instanceof Uint8Array);
+      assert.deepEqual(Array.from(firstCommit.message), Array.from(rawBin));
+
+      // 4. Verify bounded indexed traversal does NOT read later chunks (idx:chunk:000001 / 000002) or idx:manifest on page 1!
+      const readKeys: string[] = [];
+      const pSmall = await store.readers.readPage(scope, grant, {
+        views: [view],
+        limitFacts: 5,
+        ttlMs: 60_000,
+        onReadPinnedKey: (_v, key) => {
+          readKeys.push(key);
+        },
+      });
+      assert.equal(pSmall.outcome, 'page');
+      assert.equal(pSmall.facts.length, 5);
+      assert.ok(!readKeys.includes(LIVE_MANIFEST_RECORD_KEY), 'bounded reader must not materialize monolithic idx:manifest');
+      assert.ok(readKeys.includes(LIVE_INDEX_META_KEY), 'bounded reader must consult idx:meta');
+      assert.ok(readKeys.includes(`${LIVE_INDEX_CHUNK_PREFIX}000000`), 'page 1 reads chunk 0');
+      assert.ok(!readKeys.includes(`${LIVE_INDEX_CHUNK_PREFIX}000001`), 'page 1 must not read chunk 1');
+      assert.ok(!readKeys.includes(`${LIVE_INDEX_CHUNK_PREFIX}000002`), 'page 1 must not read chunk 2');
+      if (pSmall.cursor) await store.readers.closeCursor(scope, grant, pSmall.cursor);
+
+      await store.readers.closeCursor(scope, grant, page.cursor);
     } finally {
       store.close();
       rmSync(dir, { recursive: true, force: true });

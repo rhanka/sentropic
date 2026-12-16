@@ -20,9 +20,11 @@ import type {
 } from '../live-storage/registration.js';
 import type { LiveStorageAdapter } from './adapter.js';
 import {
+  buildGenerationCompletionMessage,
   buildLiveFactBatch,
-  buildLiveGenerationCompletionMessage,
-  canonicalDecodeLiveValue,
+  createGenerationCorrelation,
+  decodeStoredLiveFact,
+  isStrictSnapshotId,
   LIVE_CONTENT_POLICY_VERSION,
   LIVE_CONTRACT_VERSION,
   LIVE_POLICY_VERSION,
@@ -90,11 +92,39 @@ export interface UnregisterPrivatePurgeOutcome {
   readonly committedHistoryPreserved: true;
 }
 
+export interface ReplaceLatestSnapshotOptions {
+  /** Test seam to simulate crash/interruption after a private replacement transition. */
+  readonly injectFailureAfterStep?: 'publish' | 'swap-index' | 'revoke-key';
+}
+
+export interface UnregisterPrivatePurgeOptions {
+  /** Test seam to simulate crash/interruption after a private purge transition. */
+  readonly injectFailureAfterStep?: 'unregister' | 'revoke-keys' | 'erase-index';
+}
+
+interface PendingReplacePayload {
+  readonly cloneId: string;
+  readonly worktreeId: string;
+  readonly targetKey: string;
+  readonly privView: string;
+  readonly snapshotId: string;
+  readonly newKeyRef: string | null;
+  readonly prevKeyRef: string | null;
+  readonly hadPrev: boolean;
+  readonly derivedIndexTerms: readonly string[];
+}
+
+interface PendingPurgePayload {
+  readonly cloneId: string;
+  readonly worktreeId: string;
+  readonly privView: string;
+  readonly purgeIntentId: string;
+  readonly keyRows: readonly { readonly targetKey: string; readonly keyRef: string | null }[];
+}
+
 const isBusyError = (error: unknown): boolean => /busy|locked/i.test((error as Error)?.message ?? '');
 
 export class LivePrivateLifecycle {
-  private producerSeq = 100_000;
-
   constructor(
     private readonly kernel: SqliteKernel,
     private readonly declarations: LiveDeclarationRegistry,
@@ -108,6 +138,25 @@ export class LivePrivateLifecycle {
 
   #ensureSchema(): void {
     this.kernel.engine.db.exec(`
+      CREATE TABLE IF NOT EXISTS cm_live_private_seq (
+        scope_key TEXT NOT NULL PRIMARY KEY,
+        next_seq INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS cm_live_private_ops (
+        scope_key TEXT NOT NULL,
+        op_id TEXT NOT NULL,
+        op_kind TEXT NOT NULL,
+        clone_id TEXT NOT NULL,
+        worktree_id TEXT NOT NULL,
+        state TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (scope_key, op_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_cm_live_private_ops_state
+        ON cm_live_private_ops(scope_key, state);
+      CREATE INDEX IF NOT EXISTS idx_cm_live_private_ops_wt
+        ON cm_live_private_ops(scope_key, clone_id, worktree_id);
       CREATE TABLE IF NOT EXISTS cm_live_private_active_keys (
         scope_key TEXT NOT NULL,
         clone_id TEXT NOT NULL,
@@ -128,6 +177,24 @@ export class LivePrivateLifecycle {
         PRIMARY KEY (scope_key, clone_id, worktree_id, target_key, term)
       );
     `);
+  }
+
+  #allocateDurableProducerSeq(scope: StorageScope): number {
+    const scopeKey = backendScopeKey(scope);
+    return this.#withImmediateTx(() => {
+      const existing = this.kernel.engine.db
+        .prepare('SELECT next_seq AS nextSeq FROM cm_live_private_seq WHERE scope_key = ?')
+        .get(scopeKey) as { nextSeq: number } | undefined;
+      const allocated = existing ? Number(existing.nextSeq) : 100_001;
+      this.kernel.engine.db
+        .prepare(
+          `INSERT INTO cm_live_private_seq(scope_key, next_seq)
+           VALUES(?, ?)
+           ON CONFLICT(scope_key) DO UPDATE SET next_seq = excluded.next_seq`,
+        )
+        .run(scopeKey, allocated + 1);
+      return allocated;
+    });
   }
 
   #withImmediateTx<T>(operation: () => T): T {
@@ -176,6 +243,229 @@ export class LivePrivateLifecycle {
     };
   }
 
+  async #completeReplaceOp(
+    scope: StorageScope,
+    grant: ScopeGrant<unknown>,
+    opId: string,
+    payload: PendingReplacePayload,
+    options?: ReplaceLatestSnapshotOptions,
+  ): Promise<{ readonly retiredSuperseded: boolean; readonly revokedDecryptability: boolean }> {
+    const scopeKey = backendScopeKey(scope);
+    const nowIso = this.clock();
+
+    // Step 1: Atomically swap active key tracking + derived index terms
+    this.#withImmediateTx(() => {
+      this.kernel.engine.db
+        .prepare(
+          `INSERT INTO cm_live_private_active_keys(scope_key, clone_id, worktree_id, target_key, snapshot_id, key_ref, updated_at)
+           VALUES(?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(scope_key, clone_id, worktree_id, target_key) DO UPDATE SET
+             snapshot_id = excluded.snapshot_id, key_ref = excluded.key_ref, updated_at = excluded.updated_at`,
+        )
+        .run(
+          scopeKey,
+          payload.cloneId,
+          payload.worktreeId,
+          payload.targetKey,
+          payload.snapshotId,
+          payload.newKeyRef,
+          nowIso,
+        );
+
+      this.kernel.engine.db
+        .prepare(
+          `DELETE FROM cm_live_private_derived_index
+           WHERE scope_key = ? AND clone_id = ? AND worktree_id = ? AND target_key = ?`,
+        )
+        .run(scopeKey, payload.cloneId, payload.worktreeId, payload.targetKey);
+
+      const insTerm = this.kernel.engine.db.prepare(
+        `INSERT OR IGNORE INTO cm_live_private_derived_index(
+           scope_key, clone_id, worktree_id, target_key, term, updated_at
+         ) VALUES(?, ?, ?, ?, ?, ?)`,
+      );
+      for (const term of payload.derivedIndexTerms) {
+        insTerm.run(scopeKey, payload.cloneId, payload.worktreeId, payload.targetKey, term, nowIso);
+      }
+    });
+
+    if (options?.injectFailureAfterStep === 'swap-index') {
+      throw new Error('injected private replacement failure after swap-index');
+    }
+
+    let retiredSuperseded = false;
+    let revokedDecryptability = false;
+
+    if (payload.hadPrev) {
+      retiredSuperseded = true;
+      if (payload.prevKeyRef) {
+        await this.protectedPayloads.revokeKeyRef(payload.prevKeyRef);
+        revokedDecryptability = true;
+      }
+      if (options?.injectFailureAfterStep === 'revoke-key') {
+        throw new Error('injected private replacement failure after revoke-key');
+      }
+      // Physically dispose superseded generations on the private view so no prior payload bytes survive!
+      const maintainCtx = this.#buildMaintainCtx(scope, grant);
+      this.kernel.engine.db.exec('PRAGMA secure_delete = ON');
+      await this.kernel.generations!.disposeGenerationsMandatory(maintainCtx, payload.privView);
+    }
+
+    // Delete completed op row with secure_delete enabled (never retain derived index terms in ops table!)
+    this.kernel.engine.db.exec('PRAGMA secure_delete = ON');
+    this.#withImmediateTx(() => {
+      this.kernel.engine.db
+        .prepare('DELETE FROM cm_live_private_ops WHERE scope_key = ? AND op_id = ?')
+        .run(scopeKey, opId);
+    });
+    if (payload.hadPrev) {
+      this.kernel.engine.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+      this.kernel.engine.db.exec('VACUUM');
+      this.kernel.engine.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    }
+
+    return { retiredSuperseded, revokedDecryptability };
+  }
+
+  async #completePurgeOp(
+    scope: StorageScope,
+    grant: ScopeGrant<unknown>,
+    opId: string,
+    payload: PendingPurgePayload,
+    options?: UnregisterPrivatePurgeOptions,
+  ): Promise<UnregisterPrivatePurgeOutcome> {
+    const scopeKey = backendScopeKey(scope);
+    const maintainCtx = this.#buildMaintainCtx(scope, grant);
+
+    // Step 1: Revoke all recorded + any still-tracked active keyRefs & view disposable key
+    const currentKeyRows = this.kernel.engine.db
+      .prepare(
+        `SELECT target_key AS targetKey, key_ref AS keyRef
+         FROM cm_live_private_active_keys
+         WHERE scope_key = ? AND clone_id = ? AND worktree_id = ?`,
+      )
+      .all(scopeKey, payload.cloneId, payload.worktreeId) as unknown as readonly {
+      targetKey: string;
+      keyRef: string | null;
+    }[];
+
+    const allKeyRows = [...payload.keyRows, ...currentKeyRows];
+    const revokedKeys = new Set<string>();
+    const revokedTargets = new Set<string>();
+    for (const row of allKeyRows) {
+      if (row.keyRef && !revokedKeys.has(row.keyRef)) {
+        revokedKeys.add(row.keyRef);
+        await this.protectedPayloads.revokeKeyRef(row.keyRef);
+      }
+      const targetId = `${scopeKey}:${payload.privView}:${row.targetKey}`;
+      if (!revokedTargets.has(targetId)) {
+        revokedTargets.add(targetId);
+        await this.protectedPayloads.revokeTarget(targetId);
+      }
+    }
+    await this.protectedPayloads.revokeViewKey(payload.privView);
+
+    if (options?.injectFailureAfterStep === 'revoke-keys') {
+      throw new Error('injected private purge failure after revoke-keys');
+    }
+
+    // Step 2: Erase private derived indexes, key tracking rows & any replace ops for this worktree with secure_delete enabled
+    this.kernel.engine.db.exec('PRAGMA secure_delete = ON');
+    this.#withImmediateTx(() => {
+      this.kernel.engine.db
+        .prepare(
+          `DELETE FROM cm_live_private_derived_index
+           WHERE scope_key = ? AND clone_id = ? AND worktree_id = ?`,
+        )
+        .run(scopeKey, payload.cloneId, payload.worktreeId);
+      this.kernel.engine.db
+        .prepare(
+          `DELETE FROM cm_live_private_active_keys
+           WHERE scope_key = ? AND clone_id = ? AND worktree_id = ?`,
+        )
+        .run(scopeKey, payload.cloneId, payload.worktreeId);
+      this.kernel.engine.db
+        .prepare(
+          `DELETE FROM cm_live_private_ops
+           WHERE scope_key = ? AND clone_id = ? AND worktree_id = ? AND op_kind = 'replace'`,
+        )
+        .run(scopeKey, payload.cloneId, payload.worktreeId);
+    });
+
+    if (options?.injectFailureAfterStep === 'erase-index') {
+      throw new Error('injected private purge failure after erase-index');
+    }
+
+    // Step 3: Execute physical disposal via S3 SqlitePurgeStore (private view only; committed view untouched!)
+    const completedJob = await this.kernel.purge!.executePhysicalDisposal({
+      scope,
+      intentId: payload.purgeIntentId,
+      moduleId: LIVE_MODULE_ID,
+      storeIncarnation: this.kernel.incarnation,
+      targetViews: [payload.privView],
+      targetChains: [],
+      privacy: 'private',
+      generations: this.kernel.generations,
+      backend: this.kernel.backend,
+      ctx: maintainCtx,
+    });
+
+    this.kernel.engine.db.exec('PRAGMA secure_delete = ON');
+    this.#withImmediateTx(() => {
+      this.kernel.engine.db
+        .prepare('DELETE FROM cm_live_private_ops WHERE scope_key = ? AND op_id = ?')
+        .run(scopeKey, opId);
+    });
+    this.kernel.engine.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    this.kernel.engine.db.exec('VACUUM');
+    this.kernel.engine.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+
+    return Object.freeze({
+      withdrawn: true,
+      purgeIntentId: payload.purgeIntentId,
+      purgeJobState: completedJob.state,
+      payloadDisposition: completedJob.payloadDisposition,
+      decryptabilityRevoked: true,
+      derivedIndexesPurged: true,
+      committedHistoryPreserved: true,
+    });
+  }
+
+  /**
+   * Resumes and completes any durable replacement or purge operations that were
+   * interrupted across crash or restart. Requires 'maintain' authority upfront.
+   */
+  async recoverPendingOperations(scope: StorageScope, grant: ScopeGrant<unknown>): Promise<number> {
+    this.#buildMaintainCtx(scope, grant);
+    const scopeKey = backendScopeKey(scope);
+    const pending = this.kernel.engine.db
+      .prepare(
+        `SELECT op_id AS opId, op_kind AS opKind, payload_json AS payloadJson
+         FROM cm_live_private_ops
+         WHERE scope_key = ? AND state = 'pending'
+         ORDER BY rowid ASC`,
+      )
+      .all(scopeKey) as unknown as readonly {
+      opId: string;
+      opKind: 'replace' | 'purge';
+      payloadJson: string;
+    }[];
+
+    let recovered = 0;
+    for (const row of pending) {
+      if (row.opKind === 'replace') {
+        const payload = JSON.parse(row.payloadJson) as PendingReplacePayload;
+        await this.#completeReplaceOp(scope, grant, row.opId, payload);
+        recovered += 1;
+      } else if (row.opKind === 'purge') {
+        const payload = JSON.parse(row.payloadJson) as PendingPurgePayload;
+        await this.#completePurgeOp(scope, grant, row.opId, payload);
+        recovered += 1;
+      }
+    }
+    return recovered;
+  }
+
   /**
    * Atomically stores the latest authorized local snapshot (encrypted or metadata-only
    * with zero plaintext fallback), retires any superseded snapshot for the same
@@ -187,12 +477,18 @@ export class LivePrivateLifecycle {
     grant: ScopeGrant<unknown>,
     input: ReplaceLatestSnapshotInput,
     fencingToken: ScopeFencingTokenDto,
+    options?: ReplaceLatestSnapshotOptions,
   ): Promise<ReplaceLatestSnapshotResult> {
     const scopeKey = backendScopeKey(scope);
     const targetKey = this.#targetKey(input.worktreeId, input.kind, input.diffKind);
     const privView = privateViewName(input.cloneId, input.worktreeId);
     const nowIso = this.clock();
     const nowMs = Date.parse(nowIso);
+
+    // Authorize BEFORE any mutation!
+    const bound = this.kernel.bindNew(grant) as unknown as ScopedRuntime;
+    bound.requireOperation('write');
+    bound.requireOperation('publish');
 
     // Check previous active keyRef for this target before replacement
     const prevRow = this.kernel.engine.db
@@ -205,6 +501,11 @@ export class LivePrivateLifecycle {
       | { snapshotId: string; keyRef: string | null }
       | undefined;
 
+    if (prevRow) {
+      // Superseded replacement will perform physical disposal: require 'maintain' BEFORE mutating anything!
+      this.#buildMaintainCtx(scope, grant);
+    }
+
     // Seal payload via external key port (no plaintext fallback if unavailable!)
     const sealed = await this.protectedPayloads.sealForTarget(
       `${scopeKey}:${privView}:${targetKey}`,
@@ -214,10 +515,13 @@ export class LivePrivateLifecycle {
       (await this.protectedPayloads.disposableFingerprint(privView, input.plaintextPayload)) ??
       createHash('sha256').update(`meta-only:${input.snapshotId}:${nowMs}`).digest('hex');
 
+    const snapshotId = isStrictSnapshotId(input.snapshotId)
+      ? input.snapshotId
+      : `lsnap:${createHash('sha256').update(input.snapshotId, 'utf8').digest('hex')}`;
     const fact: LiveLocalSnapshotFactDto = {
       scope: { tenant: scope.tenantId, clone: input.cloneId, worktree: input.worktreeId },
       worktreeId: input.worktreeId,
-      snapshotId: input.snapshotId,
+      snapshotId,
       kind: input.kind,
       diffKind: input.diffKind,
       capturedAt: nowMs,
@@ -227,13 +531,13 @@ export class LivePrivateLifecycle {
     };
     const recordKey = storageKeyForLiveFact(fact);
 
-    const seq = ++this.producerSeq;
+    const seq = this.#allocateDurableProducerSeq(scope);
     const producerGenerationId = `gen:${String(seq).padStart(10, '0')}`;
     const batch = buildLiveFactBatch({
       scope: { tenant: scope.tenantId, clone: input.cloneId, worktree: input.worktreeId },
       producerName: LIVE_PRODUCER_NAME,
       contractVersion: LIVE_CONTRACT_VERSION,
-      policyVersion: LIVE_POLICY_VERSION,
+      policyVersion: LIVE_CONTENT_POLICY_VERSION,
       generationId: producerGenerationId,
       batchId: `batch:priv-${randomUUID()}`,
       facts: [fact],
@@ -244,9 +548,9 @@ export class LivePrivateLifecycle {
       observationFrontier: { domains: { worktree: input.frontierVersion } },
     });
 
-    const completion = buildLiveGenerationCompletionMessage({
+    const correlation = createGenerationCorrelation({
       producerGenerationId,
-      policyVersion: LIVE_POLICY_VERSION,
+      policyVersion: LIVE_CONTENT_POLICY_VERSION,
       view: 'private',
       scope: batch.scope,
       authorizingDeclaration: {
@@ -255,59 +559,101 @@ export class LivePrivateLifecycle {
         worktreeId: input.declaration.worktreeId,
         declarationRevision: input.declaration.declarationRevision,
       },
+      sourceBoundary: {
+        view: 'private',
+        oidAlgorithm: 'sha1',
+        observedAt: nowMs,
+        worktreeId: input.worktreeId,
+        headCommit: null,
+        captureStable: true,
+        snapshotIds: [snapshotId],
+        configAttributesFingerprint: createHash('sha256').update(LIVE_CONTENT_POLICY_VERSION).digest('hex'),
+        ...(sealed.state === 'sealed'
+          ? {
+              contentFingerprintMode: 'disposable-keyed' as const,
+              disposableContentFingerprint: disposableFp,
+              disposableKeyRef: sealed.keyRef,
+            }
+          : { contentFingerprintMode: 'none' as const }),
+      },
+    });
+    const isComplete = sealed.state === 'sealed';
+    const completion = buildGenerationCompletionMessage({
+      correlation,
       receipts: [batchReceipt],
-      completionState: 'complete',
+      completionState: isComplete ? 'complete' : 'partial',
+      coverage: [
+        {
+          axis: input.kind,
+          state: isComplete ? 'current' : 'degraded',
+          reason: isComplete ? 'current:sealed-latest' : 'content_unavailable:no-key',
+          pendingCount: 0,
+          complete: isComplete,
+        },
+      ],
+      exclusions: [],
+      errors: [],
+      remainingWork: 0,
       completedAt: nowMs,
     });
 
-    const published = await this.adapter.completeGeneration(scope, grant, completion, fencingToken);
-
-    // Atomically replace derived index terms & active keyRef for this target
     const newKeyRef = sealed.state === 'sealed' ? sealed.keyRef : null;
+    const opId = `priv-replace-${randomUUID()}`;
+    const opPayload: PendingReplacePayload = {
+      cloneId: input.cloneId,
+      worktreeId: input.worktreeId,
+      targetKey,
+      privView,
+      snapshotId: input.snapshotId,
+      newKeyRef,
+      prevKeyRef: prevRow?.keyRef ?? null,
+      hadPrev: prevRow !== undefined,
+      derivedIndexTerms: [...input.derivedIndexTerms],
+    };
+
+    // Persist durable pending replacement operation BEFORE publish so even an interruption
+    // right after publish commits is deterministically recoverable across restart!
     this.#withImmediateTx(() => {
       this.kernel.engine.db
         .prepare(
-          `INSERT INTO cm_live_private_active_keys(scope_key, clone_id, worktree_id, target_key, snapshot_id, key_ref, updated_at)
-           VALUES(?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(scope_key, clone_id, worktree_id, target_key) DO UPDATE SET
-             snapshot_id = excluded.snapshot_id, key_ref = excluded.key_ref, updated_at = excluded.updated_at`,
+          `INSERT INTO cm_live_private_ops(scope_key, op_id, op_kind, clone_id, worktree_id, state, payload_json, updated_at)
+           VALUES(?, ?, 'replace', ?, ?, 'pending', ?, ?)`,
         )
-        .run(scopeKey, input.cloneId, input.worktreeId, targetKey, input.snapshotId, newKeyRef, nowIso);
-
-      this.kernel.engine.db
-        .prepare(
-          `DELETE FROM cm_live_private_derived_index
-           WHERE scope_key = ? AND clone_id = ? AND worktree_id = ? AND target_key = ?`,
-        )
-        .run(scopeKey, input.cloneId, input.worktreeId, targetKey);
-
-      const insTerm = this.kernel.engine.db.prepare(
-        `INSERT OR IGNORE INTO cm_live_private_derived_index(
-           scope_key, clone_id, worktree_id, target_key, term, updated_at
-         ) VALUES(?, ?, ?, ?, ?, ?)`,
-      );
-      for (const term of input.derivedIndexTerms) {
-        insTerm.run(scopeKey, input.cloneId, input.worktreeId, targetKey, term, nowIso);
-      }
+        .run(scopeKey, opId, input.cloneId, input.worktreeId, JSON.stringify(opPayload), nowIso);
     });
 
-    let retiredSuperseded = false;
-    let revokedDecryptability = false;
-
-    if (prevRow) {
-      retiredSuperseded = true;
-      if (prevRow.keyRef) {
-        await this.protectedPayloads.revokeKeyRef(prevRow.keyRef);
-        revokedDecryptability = true;
-      }
-      // Physically dispose superseded generations on the private view so no prior payload bytes survive!
-      const maintainCtx = this.#buildMaintainCtx(scope, grant);
-      this.kernel.engine.db.exec('PRAGMA secure_delete = ON');
-      await this.kernel.generations!.disposeGenerationsMandatory(maintainCtx, privView);
-      this.kernel.engine.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-      this.kernel.engine.db.exec('VACUUM');
-      this.kernel.engine.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    let published: Awaited<ReturnType<LiveStorageAdapter['completeGeneration']>>;
+    try {
+      published = await this.adapter.completeGeneration(scope, grant, completion, fencingToken);
+    } catch (error) {
+      // Publish failed before committing — cancel the pending replacement op cleanly
+      this.#withImmediateTx(() => {
+        this.kernel.engine.db
+          .prepare('DELETE FROM cm_live_private_ops WHERE scope_key = ? AND op_id = ?')
+          .run(scopeKey, opId);
+      });
+      throw error;
     }
+    if (published.status !== 'published') {
+      this.#withImmediateTx(() => {
+        this.kernel.engine.db
+          .prepare('DELETE FROM cm_live_private_ops WHERE scope_key = ? AND op_id = ?')
+          .run(scopeKey, opId);
+      });
+      throw new Error(`private snapshot generation did not publish: ${published.status}`);
+    }
+
+    if (options?.injectFailureAfterStep === 'publish') {
+      throw new Error('injected private replacement failure after publish');
+    }
+
+    const { retiredSuperseded, revokedDecryptability } = await this.#completeReplaceOp(
+      scope,
+      grant,
+      opId,
+      opPayload,
+      options,
+    );
 
     return Object.freeze({
       snapshotId: input.snapshotId,
@@ -332,7 +678,7 @@ export class LivePrivateLifecycle {
     if (raw === null) {
       return Object.freeze({ status: 'not_found', snapshotId: null, plaintext: null });
     }
-    const dto = canonicalDecodeLiveValue<LiveLocalSnapshotFactDto>(raw);
+    const dto = decodeStoredLiveFact<LiveLocalSnapshotFactDto>(raw);
     if (dto.sealed.state === 'metadata-only') {
       return Object.freeze({
         status: 'content_unavailable',
@@ -343,7 +689,7 @@ export class LivePrivateLifecycle {
     }
     const plaintext = await this.protectedPayloads.openSealed({
       state: 'sealed',
-      algorithm: dto.sealed.algorithm as 'aes-256-gcm',
+      algorithm: dto.sealed.algorithm,
       keyRef: dto.sealed.keyRef,
       ciphertext: dto.sealed.ciphertext,
     });
@@ -376,14 +722,13 @@ export class LivePrivateLifecycle {
     scope: StorageScope,
     grant: ScopeGrant<unknown>,
     revocation: DeclarationRevocationDto,
+    options?: UnregisterPrivatePurgeOptions,
   ): Promise<UnregisterPrivatePurgeOutcome> {
+    // 1. Authorize maintenance BEFORE ANY destructive work (declaration withdrawal, key revocation, index wipe)!
+    this.#buildMaintainCtx(scope, grant);
+
     const scopeKey = backendScopeKey(scope);
     const privView = privateViewName(revocation.cloneId, revocation.worktreeId);
-
-    // 1. Atomic declaration withdrawal + delayed-work cancellation + private barrier + durable purge job
-    const unregReceipt = this.declarations.unregister(scope, revocation);
-
-    // 2. Collect and revoke all active keyRefs & view disposable key
     const keyRows = this.kernel.engine.db
       .prepare(
         `SELECT target_key AS targetKey, key_ref AS keyRef
@@ -395,52 +740,31 @@ export class LivePrivateLifecycle {
       keyRef: string | null;
     }[];
 
-    for (const row of keyRows) {
-      if (row.keyRef) await this.protectedPayloads.revokeKeyRef(row.keyRef);
-      await this.protectedPayloads.revokeTarget(`${scopeKey}:${privView}:${row.targetKey}`);
-    }
-    await this.protectedPayloads.revokeViewKey(privView);
+    // 2. Atomic declaration withdrawal + delayed-work cancellation + fence revocation + private barrier + durable purge job
+    const unregReceipt = this.declarations.unregister(scope, revocation);
 
-    // 3. Erase private derived indexes & key tracking rows with secure_delete enabled
-    this.kernel.engine.db.exec('PRAGMA secure_delete = ON');
+    // 3. Persist durable pending purge op so any interruption across crash/restart converges cleanly
+    const opId = `priv-purge-${randomUUID()}`;
+    const opPayload: PendingPurgePayload = {
+      cloneId: revocation.cloneId,
+      worktreeId: revocation.worktreeId,
+      privView,
+      purgeIntentId: unregReceipt.purgeIntentId,
+      keyRows: keyRows.map((r) => ({ targetKey: r.targetKey, keyRef: r.keyRef })),
+    };
     this.#withImmediateTx(() => {
       this.kernel.engine.db
         .prepare(
-          `DELETE FROM cm_live_private_derived_index
-           WHERE scope_key = ? AND clone_id = ? AND worktree_id = ?`,
+          `INSERT INTO cm_live_private_ops(scope_key, op_id, op_kind, clone_id, worktree_id, state, payload_json, updated_at)
+           VALUES(?, ?, 'purge', ?, ?, 'pending', ?, ?)`,
         )
-        .run(scopeKey, revocation.cloneId, revocation.worktreeId);
-      this.kernel.engine.db
-        .prepare(
-          `DELETE FROM cm_live_private_active_keys
-           WHERE scope_key = ? AND clone_id = ? AND worktree_id = ?`,
-        )
-        .run(scopeKey, revocation.cloneId, revocation.worktreeId);
+        .run(scopeKey, opId, revocation.cloneId, revocation.worktreeId, JSON.stringify(opPayload), this.clock());
     });
 
-    // 4. Execute physical disposal via S3 SqlitePurgeStore (private view only; committed view untouched!)
-    const maintainCtx = this.#buildMaintainCtx(scope, grant);
-    const completedJob = await this.kernel.purge!.executePhysicalDisposal({
-      scope,
-      intentId: unregReceipt.purgeIntentId,
-      moduleId: LIVE_MODULE_ID,
-      storeIncarnation: this.kernel.incarnation,
-      targetViews: [privView],
-      targetChains: [],
-      privacy: 'private',
-      generations: this.kernel.generations,
-      backend: this.kernel.backend,
-      ctx: maintainCtx,
-    });
+    if (options?.injectFailureAfterStep === 'unregister') {
+      throw new Error('injected private purge failure after unregister');
+    }
 
-    return Object.freeze({
-      withdrawn: true,
-      purgeIntentId: unregReceipt.purgeIntentId,
-      purgeJobState: completedJob.state,
-      payloadDisposition: completedJob.payloadDisposition,
-      decryptabilityRevoked: true,
-      derivedIndexesPurged: true,
-      committedHistoryPreserved: true,
-    });
+    return this.#completePurgeOp(scope, grant, opId, opPayload, options);
   }
 }
