@@ -71,11 +71,28 @@ export function createPostgresBuildJobStore(pool: Pool): RecordStore {
     }),
   };
 }
+const recoveryNamespace = 'artifact-local-recovery/v1';
+/** Rows of one recovery scan handled per pass. */
+export const RECOVERY_PAGE = 64;
+/**
+ * One fair page of a recovery scan: the rows after the last page, then the first ones again. `source` selects the rows with a
+ * unique text `cursor_key`; its own parameters start at $3. The cursor is durable and moves before the page is handled, so rows
+ * that never settle, a crash, a restart or an overlapping pass cannot keep the later rows from being reached: n rows are all
+ * visited within ceil(n / limit) passes.
+ */
+export function recoveryPage<R extends { cursor_key: string }>(pool: Pool, scan: string, source: string, params: readonly unknown[] = [],
+  limit = RECOVERY_PAGE): Promise<R[]> {
+  return lockedRow<string, R[]>(pool, recoveryNamespace, scan, async (after, client) => {
+    const { rows } = await client.query<R>(`SELECT * FROM (${source}) scan ORDER BY (cursor_key COLLATE "C" > $1) DESC, cursor_key COLLATE "C" LIMIT $2`,
+      [after ?? '', limit, ...params]);
+    return { value: rows.at(-1)?.cursor_key, result: rows };
+  });
+}
 /** CMF-3R local build jobs and the publication receipt ledger. Job transitions hold the artifact's live lock, which every
  * draft, commit and publication of that artifact takes first; the receipt is written only by the publication unit. */
 export interface LocalBuildStore {
   read(jobId: string): Promise<LocalBuildJob | undefined>;
-  /** Jobs that still wait for an attempt, a completion or a finalization, oldest first. */
+  /** One fair page (`recoveryPage`) of the jobs that still wait for an attempt, a completion or a finalization. */
   open(limit?: number): Promise<LocalBuildJob[]>;
   receipt(storageScopeId: string, receiptId: string): Promise<StoredPublicationReceipt | undefined>;
   transaction<T>(key: LiveKey, work: (client: FinalizeTxClient) => Promise<T>): Promise<T>;
@@ -87,10 +104,9 @@ const receiptKey = (storageScopeId: string, receiptId: string) => JSON.stringify
 export function createPostgresLocalBuilds(pool: Pool): LocalBuildStore {
   return {
     read: jobId => readRow<LocalBuildJob>(pool, localJobNamespace, jobId),
-    async open(limit = 64) {
-      const { rows } = await pool.query<{ value: string }>(`SELECT value FROM control.artifact_host_kv WHERE storage_scope_id=$1
-        AND value::jsonb->>'state' IN ('build_pending','building') ORDER BY (value::jsonb->>'createdAt')::bigint, key LIMIT $2`,
-      [localJobNamespace, limit]);
+    async open(limit) {
+      const rows = await recoveryPage<{ cursor_key: string; value: string }>(pool, 'builds', `SELECT key AS cursor_key, value
+        FROM control.artifact_host_kv WHERE storage_scope_id=$3 AND value::jsonb->>'state' IN ('build_pending','building')`, [localJobNamespace], limit);
       return rows.map(row => JSON.parse(row.value) as LocalBuildJob);
     },
     receipt: (storageScopeId, receiptId) => readRow<StoredPublicationReceipt>(pool, receiptNamespace, receiptKey(storageScopeId, receiptId)),
