@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.30.21
+
+- GL3 engram live adapter (`./engram-live`, plan/09 rows 18–20: L3a-L1, P1-S, L3a-L2):
+  - L3a-L1: Add live generation descriptor (`descriptor.ts`), canonical binary-safe batch codecs
+    and 4 MiB guard (`codecs.ts`), S-L6a hardened declaration registry with exact identity
+    triangle, predecessor-revision predicates and atomic unregister (`declarations.ts`),
+    fenced live storage adapter covering all 7 write classes, m12 terminal progress compaction
+    and Rule 2.5 bounded rebase preserving leased pins (`adapter.ts`), and SQLite live
+    composition binding (`sqlite.ts`, `index.ts`).
+  - P1-S: Add typed PR mapping receipts (`deliverPrSyncBatch`, `getPrMetadataCursor`,
+    `listPrObjectJobs`) strictly separating metadata cursors from private object-acquisition
+    jobs, rejecting mismatched acquired OIDs and fabricated complete attribution on null bases.
+  - L3a-L2: Add bounded pinned readers over `leased-snapshots-v2` (200 facts / 1 MiB,
+    multi-repository vector continuation, Q2-A authenticated reopening, deterministic
+    stale-boundary restart; `readers.ts`), AES-256-GCM host-key protected payloads with zero
+    plaintext fallback (`protected-payload.ts`), latest-only private lifecycle and unregister
+    physical purge preserving committed history (`private-lifecycle.ts`), and committed-only
+    remote transfer with Q6-A email handling and rebind invalidation without redirection
+    (`transfer.ts`).
+
 ## 0.30.20
 
 - GL2 durable SQLite (`./storage/sqlite`, plan/09 rows 15–17: S1b, S2g, S3):
