@@ -142,4 +142,47 @@ describe('guarded pinned publication (publishFinalized)', () => {
     expect(() => createGuardedPublicationService({ ...withoutVersions, references: f.deps.references }))
       .toThrow(/versioned/);
   });
+
+  it('records the cutover before the pinned blobs and stores the sidecar before finalizing', async () => {
+    const f = guardedFixture();
+    expect((await f.service.publishFinalized(f.input)).ok).toBe(true);
+    const releaseId = f.current!;
+    expect(releaseId).toBeDefined();
+    expect(f.order[0]).toBe('cutover');
+    expect(f.written).toEqual(expect.arrayContaining([keyOf(FILES[0].bytes), keyOf(FILES[1].bytes)]));
+    expect(f.written).toHaveLength(2);
+    const lastPut = f.order.reduce((at, step, index) => (step.startsWith('put:') ? index : at), -1);
+    expect(f.order.indexOf('references')).toBeGreaterThan(lastPut);
+    expect(f.order.indexOf('finalize')).toBeGreaterThan(f.order.indexOf('references'));
+    expect(f.sidecarsAtFinalize).toEqual([releaseId]);
+    expect(JSON.parse(f.committed.get(releaseId)!.manifest).publicationMode).toBe('pinned');
+    const document = f.sidecars.get(releaseId)!;
+    expect(document.refs['index.html']).toMatchObject({ sha256: shaOf(FILES[0].bytes),
+      byteLength: FILES[0].bytes.byteLength });
+    expect(document.refs['app.js']).toMatchObject({ sha256: shaOf(FILES[1].bytes),
+      byteLength: FILES[1].bytes.byteLength });
+    expect(new Set([document.refs['index.html'].versionId, document.refs['app.js'].versionId]).size).toBe(2);
+    expect(await f.refs.count(shaOf(FILES[0].bytes))).toBe(1);
+  });
+
+  it('clamps the release instant to the authoritative cutover', async () => {
+    const f = guardedFixture({ cutover: '2027-06-01T00:00:00.000Z' });
+    expect((await f.service.publishFinalized(f.input)).ok).toBe(true);
+    expect(f.committed.get(f.current!)?.createdAt).toBe('2027-06-01T00:00:00.000Z');
+  });
+
+  it('leaves no visible release and compensates the sidecar on guard denial', async () => {
+    const f = guardedFixture({ lifecycle: 'withdrawn' });
+    const outcome = await f.service.publishFinalized(f.input);
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.failure.commitState).toBe('not_committed');
+    expect(f.current).toBeUndefined();
+    expect(f.committed.size).toBe(0);
+    expect(await f.refs.count(shaOf(FILES[0].bytes))).toBe(0);
+    // Finding 5: the sidecar written before authorization is compensated when
+    // the outcome provably never committed.
+    expect(f.createdSidecars).toHaveLength(1);
+    expect(f.deletedSidecars).toEqual(f.createdSidecars);
+    expect(f.sidecars.size).toBe(0);
+  });
 });
