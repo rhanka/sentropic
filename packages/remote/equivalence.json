@@ -62,6 +62,7 @@
     "tests/credential-projection.test.ts",
     "tests/fixtures/broker/claimed-generation.ts",
     "tests/fixtures/lint-repo.mjs",
+    "tests/fixtures/live/identity.ts",
     "tests/fixtures/migration-job-runner.ts",
     "tests/fixtures/pipeline/attribution.txt",
     "tests/fixtures/pipeline/fixture-import/src/entry.ts",
