@@ -36,6 +36,10 @@ export interface RemoteMeshUpgradeSocket {
   readonly request: IncomingMessage;
   readonly socket: Duplex;
   readonly head: Buffer;
+  /** Aborts when the owning generation drains. */
+  readonly signal?: AbortSignal;
+  /** `false` once the host stopped accepting upgrades. */
+  readonly accepting?: () => boolean;
 }
 
 export interface RemoteMeshUpgradeSurface {
