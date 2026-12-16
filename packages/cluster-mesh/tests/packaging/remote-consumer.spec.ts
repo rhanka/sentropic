@@ -83,7 +83,7 @@ const runtime = createClusterMeshRuntime({
 const mounts = { '/apps': '/' };
 const socket = () => {
   const written = [];
-  const self = { destroyed: false, end(chunk) { written.push(String(chunk)); return self; }, destroy() { self.destroyed = true; return self; } };
+  const self = { destroyed: false, on() { return self; }, end(chunk) { written.push(String(chunk)); return self; }, destroy() { self.destroyed = true; return self; } };
   return { self, written };
 };
 const dial = (bridge, url) => {

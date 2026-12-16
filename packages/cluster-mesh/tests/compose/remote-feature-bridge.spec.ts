@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import type { Duplex } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import { createClusterMeshPlugin } from '../../src/hono/plugin.js';
@@ -33,11 +34,11 @@ const sharedAuthority = () => {
 function fakeSocket() {
   const written: string[] = [];
   const state = { destroyed: false };
-  const socket = {
+  const socket = Object.assign(new EventEmitter(), {
     write(chunk: unknown) { written.push(String(chunk)); return true; },
     end(chunk?: unknown) { if (chunk !== undefined) written.push(String(chunk)); return socket; },
     destroy() { state.destroyed = true; return socket; },
-  };
+  });
   return { socket: socket as unknown as Duplex, written, state };
 }
 
