@@ -91,8 +91,8 @@ async function kills(context: Context, lifts: readonly LiftName[]): Promise<void
   }
 }
 
-// The candidate sends no `kill` today (see `lifted-kill-acknowledged`), so this row
-// hands h2a the record of trunk-v1-static.ts and reads the acknowledgement it returns.
+// This row hands h2a a `kill` record on a live link and reads the
+// acknowledgement it returns; the owner-kill route itself is the kill cases.
 async function acknowledges(context: Context): Promise<void> {
   const { tap } = await serve(context, without('bye-kill-id'));
   const killId = randomBytes(16).toString('base64url');
@@ -104,8 +104,7 @@ async function acknowledges(context: Context): Promise<void> {
   }
 }
 
-// The record of trunk-v1-static.ts, handed to h2a on a live link: at the real expiry
-// two timers of the broker race, and the notice is not always sent.
+// The record of trunk-v1-static.ts, handed to h2a on a live link.
 async function readsExpiryNotice(context: Context): Promise<void> {
   const workstation = await serve(context, rowLifts);
   workstation.tap.inject({ t: 'enrol.lifecycle', kind: 'hard-expired', hardExpiresAt: new Date().toISOString() });
@@ -124,10 +123,13 @@ async function expires(context: Context, lifts: readonly LiftName[]): Promise<vo
   const status = workstation.status();
   const notice = tap.last('broker', 'enrol.lifecycle');
   if (status.state === 'ready') throw new Error('h2a still serves 5 s after the hard expiry');
-  // Which of the two happened is a draw today, so it is printed, not part of the error.
   console.log(`hard expiry: notice ${notice === undefined ? 'absent from' : 'on'} the wire, close ${tap.closeCode}, ${ending({ tap, status })}`);
   const mustRead = lifts.includes('deadline-slack');
-  if (status.reason === 'invalid-record' || (mustRead && notice === undefined)) throw new Error('h2a read no hard-expiry notice');
+  // With the slack, the notice and its single 1008 close are deterministic;
+  // what remains is row 6: h2a rejects the record's format.
+  if (mustRead && notice === undefined) throw new Error('h2a read no hard-expiry notice');
+  if (mustRead && tap.closeCode !== 1008) throw new Error(`the hard-expiry close was ${tap.closeCode}, not 1008`);
+  if (status.reason === 'invalid-record') throw new Error(ending({ tap, status }));
 }
 
 async function stops(context: Context, lifts: readonly LiftName[]): Promise<void> {

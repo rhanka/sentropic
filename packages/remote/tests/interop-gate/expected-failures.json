@@ -1,8 +1,6 @@
 {
   "reasons": {
-    "astra-q1": "open question to GPT-6.3 Astra (h2a Q1, queue #31.82): which side changes, line by line",
-    "broker-kill": "found by this gate, not in the h2a audit: the composed broker closes the trunk on its own kill latch before it emits `kill` (main.ts onFenceLocal, broker.ts refreshConnState)",
-    "broker-expiry": "found by this gate, not in the h2a audit: two broker timers race at the hard expiry, so the notice is not always sent; when it is, row 6 applies"
+    "astra-q1": "open question to GPT-6.3 Astra (h2a Q1, queue #31.82): which side changes, line by line"
   },
   "cases": {
     "row-1-protocol-revision": {
@@ -53,13 +51,9 @@
       "reason": "astra-q1",
       "error": "no link: h2a auth-refused/authority-support-required after broker err authority-support-required"
     },
-    "lifted-kill-acknowledged": {
-      "reason": "broker-kill",
-      "error": "the route answered fenced true, persisted true, workstationAcked false; kill absent from the wire, bye absent from the wire; h2a disconnected/ws-close-1000"
-    },
     "lifted-hard-expiry-notice": {
-      "reason": "broker-expiry",
-      "error": "h2a read no hard-expiry notice"
+      "reason": "astra-q1",
+      "error": "h2a disconnected/invalid-record after broker enrol.lifecycle hard-expired"
     }
   }
 }
