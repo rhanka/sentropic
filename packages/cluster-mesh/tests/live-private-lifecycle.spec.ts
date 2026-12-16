@@ -1504,4 +1504,120 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  /**
+   * Round-6 MAJOR regression matrix: a replacement that dies inside its publish window and a
+   * withdrawal that dies right after its commit, on the SAME worktree. The withdrawal commits the
+   * private visibility barrier together with its purge op, so the replace op written first is now
+   * covered by a barrier: recovery must purge the withdrawn view instead of replaying the
+   * superseded replacement, whose publish-witness pointer read is denied on that view.
+   */
+  const replaceThenWithdrawRecovery = async (
+    label: string,
+    injectFailureAfterStep: 'pre-publish' | 'uncertain-publish',
+  ): Promise<void> => {
+    const h = privateReplaceHarness(label);
+    const privView = privateViewName(h.clone.cloneId, h.worktree.worktreeId);
+    const recordKey = `priv-snap:${h.worktree.worktreeId}:working-tree:unstaged`;
+    type Store = ReturnType<typeof h.open>;
+    const opLog = (store: Store): readonly string[] =>
+      (
+        store.kernel.engine.db
+          .prepare('SELECT op_kind AS opKind, state FROM cm_live_private_ops ORDER BY rowid ASC')
+          .all() as unknown as readonly { opKind: string; state: string }[]
+      ).map((row) => `${row.opKind}:${row.state}`);
+    const viewRows = (store: Store): number =>
+      Number(
+        (
+          store.kernel.engine.db
+            .prepare('SELECT COUNT(*) AS c FROM cm_gen_views WHERE view_name = ?')
+            .get(privView) as { c: number }
+        ).c,
+      );
+    const revocation: DeclarationRevocationDto = {
+      declarationId: h.declaration.declarationId,
+      tenant: h.scope.tenantId,
+      cloneId: h.clone.cloneId,
+      worktreeId: h.worktree.worktreeId,
+      declarationRevision: h.declaration.declarationRevision,
+      reason: 'workspace-remove',
+      requestPrivatePurge: {
+        purgePrivateSnapshots: true,
+        purgeDerivedIndexes: true,
+        revokeDecryptability: true,
+        preserveCommittedHistory: true,
+      },
+    };
+    let baseSealed: Parameters<Store['protectedPayloads']['openSealed']>[0] | null = null;
+    const store1 = h.open();
+    try {
+      store1.declarations.register(h.scope, h.declaration);
+      const tok = await h.issueToken(store1);
+      baseSealed = (await h.replace(store1, tok, snapId('f12r61'), `${label}-BASE-111`, [`${label}_base_term`], '1')).sealedPayload;
+      assert.ok(baseSealed, 'the base replacement must seal its payload');
+      // The successor attempt dies inside its publish window, leaving its durable op on this worktree.
+      await assert.rejects(
+        () => h.replace(store1, tok, snapId('f12r62'), `${label}-NEXT-222`, [`${label}_next_term`], '2', injectFailureAfterStep),
+        /injected|uncertain/i,
+      );
+      assert.deepEqual(opLog(store1), ['replace:prepared'], 'the crashed replacement must leave its op durable');
+      // The declaration is then withdrawn on the SAME worktree: barrier and purge op commit together,
+      // the purge body never runs.
+      await assert.rejects(
+        () =>
+          store1.privateLifecycle.unregisterAndPurgePrivate(h.scope, h.grant, revocation, {
+            injectFailureAfterStep: 'withdraw-committed',
+          }),
+        /injected/i,
+      );
+      assert.deepEqual(opLog(store1), ['replace:prepared', 'purge:pending'], 'the purge op ranks after the replace op');
+    } finally {
+      store1.close();
+    }
+
+    const store2 = h.open();
+    try {
+      // RED before the fix: the replace op is replayed first and its publish witness is read through
+      // a barrier-checked pointer, which the committed withdrawal denies, so the purge never runs.
+      assert.equal(
+        await store2.privateLifecycle.recoverPendingOperations(h.scope, h.grant),
+        1,
+        'recovery must purge the withdrawn worktree instead of wedging on its superseded replacement',
+      );
+      assert.deepEqual(opLog(store2), [], 'the purge must discard the replace op of the same worktree');
+      assert.equal(viewRows(store2), 0, 'the withdrawn private view must be physically purged');
+      assert.equal(
+        await store2.adapter.readCurrentRecord(h.scope, h.grant, privView, recordKey),
+        null,
+        'the purged private view must expose no record',
+      );
+      assert.deepEqual(
+        store2.privateLifecycle.listDerivedIndexTerms(h.scope, h.clone.cloneId, h.worktree.worktreeId),
+        [],
+        'the purge must empty the derived index of the withdrawn worktree',
+      );
+      assert.equal(h.activeKeyRef(store2), null, 'the purge must drop every active key row of the withdrawn worktree');
+      await expectCode(
+        () => store2.protectedPayloads.openSealed(baseSealed!),
+        'denied',
+        'the purge must revoke every key of the withdrawn worktree',
+      );
+      assert.equal(
+        await store2.privateLifecycle.recoverPendingOperations(h.scope, h.grant),
+        0,
+        'a second recovery pass must be a no-op, never a wedge',
+      );
+    } finally {
+      store2.close();
+      h.cleanup();
+    }
+  };
+
+  it('round-6 MAJOR: a pre-publish replacement op precedes the purge of its withdrawn worktree', async () => {
+    await replaceThenWithdrawRecovery('f12r6-pre', 'pre-publish');
+  }, 60_000);
+
+  it('round-6 MAJOR: an uncertain-publish replacement op precedes the purge of its withdrawn worktree', async () => {
+    await replaceThenWithdrawRecovery('f12r6-unc', 'uncertain-publish');
+  }, 60_000);
 });
