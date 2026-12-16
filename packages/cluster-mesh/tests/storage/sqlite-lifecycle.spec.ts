@@ -9,6 +9,7 @@
 
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'vitest';
@@ -1081,6 +1082,38 @@ describe('S3 durable SQLite barriers, disposal, compaction and migrations', () =
         /* ignore */
       }
       k.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('refuses malformed pre-existing ad-hoc owned tables (journal events, writer fences, scopes)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-adhoc-'));
+    try {
+      const openMalformed = (name: string, ddl: string, incarnation: string, durable: Parameters<typeof createSqliteKernel>[0]['durable']) => {
+        const path = join(dir, name);
+        const raw = new DatabaseSync(path);
+        raw.exec(ddl);
+        raw.close();
+        assert.throws(
+          () => createSqliteKernel({ path, moduleId: 'engram-live', incarnation, cursorSecret: 'adhoc-secret', durable }),
+          SqliteSchemaDriftError,
+          `malformed pre-existing ${name} must fail canonical validation`,
+        );
+      };
+      openMalformed(
+        'bad-journal.db',
+        'CREATE TABLE cm_journal_events (scope_key TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (scope_key, seq))',
+        'adhoc-journal-inc',
+        { journal: true, fences: true },
+      );
+      openMalformed(
+        'bad-fences.db',
+        'CREATE TABLE cm_writer_fences (scope_key TEXT NOT NULL, fence_id TEXT NOT NULL, PRIMARY KEY (scope_key, fence_id))',
+        'adhoc-fences-inc',
+        { journal: true, fences: true },
+      );
+      openMalformed('bad-scopes.db', 'CREATE TABLE cm_scopes (key TEXT PRIMARY KEY)', 'adhoc-scopes-inc', { lifecycle: true });
+    } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
