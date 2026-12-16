@@ -1819,7 +1819,9 @@ jobs:
 
   # Remote gates: the package carries its own Makefile. One suite runs on the
   # three installation topologies (package lock, root workspace lock, packed
-  # contracts and cluster-mesh candidates of this commit).
+  # contracts and cluster-mesh candidates of this commit). The deployment gates
+  # follow on the same checkout: renders, pipeline contracts, the database
+  # witness, then one Node 26 candidate image for the smoke and browser gates.
   validate-remote:
     runs-on: ubuntu-latest
     needs: [changes]
@@ -1836,6 +1838,16 @@ jobs:
         run: make -f packages/remote/Makefile test-remote-workspace ENV=test-ci-remote
       - name: Test Remote with the packed contracts and cluster-mesh candidates
         run: make -f packages/remote/Makefile test-remote-packed ENV=test-ci-remote
+      - name: Check the rendered manifests and the pipeline contracts
+        run: make -f packages/remote/Makefile test-remote-manifests test-remote-pipeline ENV=test-ci-remote
+      - name: Witness the migration Job and the stores on PostgreSQL (zero skip)
+        run: make -f packages/remote/Makefile test-remote-db ENV=test-ci-remote
+      - name: Build the Node 26 candidate image
+        run: make -f packages/remote/Makefile build-remote-image ENV=test-ci-remote
+      - name: Smoke the candidate image under the rendered pod contract
+        run: make -f packages/remote/Makefile test-remote-image ENV=test-ci-remote
+      - name: Drive the candidate image with a real browser
+        run: make -f packages/remote/Makefile test-remote-browser ENV=test-ci-remote
 
   # Build API Docker image (independent from API tests)
   build-api-image:

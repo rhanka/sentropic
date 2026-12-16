@@ -12,11 +12,32 @@ import { parse } from 'yaml';
 const repository = process.env.REMOTE_REPOSITORY_ROOT;
 assert.ok(repository, 'REMOTE_REPOSITORY_ROOT must name the mounted repository checkout');
 
-type Step = { name?: string; run?: string; uses?: string };
-type Job = { steps?: Step[] };
+type Step = { name?: string; run?: string; uses?: string; if?: string; 'continue-on-error'?: unknown };
+type Job = { steps?: Step[]; needs?: string[]; 'continue-on-error'?: unknown };
 const workflow = parse(readFileSync(join(repository, '.github/workflows/ci.yml'), 'utf8')) as { jobs?: Record<string, Job> };
 
 test('the repository ci.yml parses and runs the Remote package gates', () => {
   assert.ok(workflow?.jobs && Object.keys(workflow.jobs).length, 'ci.yml must define jobs');
   assert.ok(workflow.jobs['validate-remote'], 'ci.yml must define the validate-remote job');
+});
+
+// The three topologies, the deployment contracts, the database witness and the
+// candidate gates all run on the checkout of the same job: one combined head,
+// and one image built once, then exercised twice.
+test('the Remote job runs every gate, the candidate ones on a single build', () => {
+  const job = workflow.jobs!['validate-remote'];
+  const prefix = 'make -f packages/remote/Makefile ';
+  const makes = (job.steps ?? []).filter((step) => step.run?.includes('packages/remote/Makefile'));
+  for (const step of [job, ...makes]) assert.equal(step['continue-on-error'], undefined, 'a Remote gate never passes by default');
+  for (const step of makes) {
+    assert.ok(step.run!.startsWith(prefix) && step.run!.endsWith(' ENV=test-ci-remote'), step.run);
+    assert.equal(step.if, undefined, `${step.name} is unconditional`);
+  }
+  const targets = makes.flatMap((step) => step.run!.slice(prefix.length).split(' ').filter((word) => !word.includes('=')));
+  assert.deepEqual(targets, [
+    'typecheck-remote', 'lint-remote', 'build-remote', 'test-remote', 'test-remote-workspace', 'test-remote-packed',
+    'test-remote-manifests', 'test-remote-pipeline', 'test-remote-db',
+    'build-remote-image', 'test-remote-image', 'test-remote-browser',
+  ]);
+  assert.ok(workflow.jobs!['ci-gate'].needs?.includes('validate-remote'), 'the merge gate requires the Remote job');
 });
