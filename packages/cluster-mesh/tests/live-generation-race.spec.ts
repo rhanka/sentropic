@@ -17,6 +17,7 @@ import {
   committedViewName,
   createGenerationCorrelation,
   decodeStoredLiveFact,
+  encodeStoredLiveFact,
   LIVE_CONTRACT_VERSION,
   LIVE_LEASED_V2_CLAIM,
   LIVE_POLICY_VERSION,
@@ -24,6 +25,7 @@ import {
   openLiveSqliteStore,
   storageKeyForLiveFact,
   type BatchDeliveryReceiptDto,
+  type CodeRelationFactDto,
   type LiveCommitFactDto,
   type LiveRefStateFactDto,
   type LiveScope,
@@ -583,6 +585,559 @@ describe('L3a-L1 live generation race, bounded rebase and pin preservation', () 
       );
       assert.equal(abortOutcome.status, 'aborted');
       assert.equal(abortOutcome.published, false);
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('Finding 5 RED: AMEND-L3A Rule 2.5 recovery — fresh observation/begin/publish after abort under same producer ID, denied abort, subsequent CAS conflict, and uncertain publication recovery', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-live-f5-recovery-'));
+    const path = join(dir, 'live-f5.db');
+    const scope = { tenantId: 'tenant-f5', workspaceId: 'ws-f5' };
+    const grant = grantFor({
+      token: 'g-live-f5',
+      moduleId: 'engram-live',
+      scope,
+      operations: ['read', 'write', 'publish', 'maintain'],
+    });
+    const nowMs = Date.parse('2026-12-16T04:40:00.000Z');
+    const clock = () => new Date(nowMs).toISOString();
+    const { declaration, clone } = makeDeclarationFixture(scope.tenantId, 'repo-f5');
+    const view = committedViewName(clone.cloneId);
+
+    const store = openLiveSqliteStore({ path, incarnation: 'live-f5-inc-1', cursorSecret: 's-f5', now: clock });
+    try {
+      store.declarations.register(scope, declaration);
+      const { token } = await store.issueFencingToken({
+        scope,
+        declaration,
+        view: 'committed',
+        ownerId: grant.principalId,
+        ttlMs: 120_000,
+      });
+
+      // 1. Budget-exhaustion abort MUST release stored session so fresh observation -> begin -> deliver -> publish succeeds under EXACT SAME producerGenerationId!
+      const sameProdId = 'gen:0000000501';
+      const bFirst = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: sameProdId,
+        batchId: 'batch:f5-attempt1',
+        facts: [makeCommitFact(clone.cloneId, '5001', 'first attempt')],
+      });
+      const rFirst = await store.adapter.deliverBatch(scope, grant, bFirst, token);
+      const aborted = await store.adapter.completeGeneration(
+        scope,
+        grant,
+        makeCommittedCompletion(sameProdId, bFirst.scope, declaration, [rFirst], nowMs + 1, 'aborted', 'rebase-budget-exhausted'),
+        token,
+      );
+      assert.equal(aborted.status, 'aborted');
+
+      // Fresh observation -> begin -> deliver -> publish under the EXACT SAME producerGenerationId!
+      const cFresh = makeCommitFact(clone.cloneId, '5002', 'fresh attempt after abort');
+      const bFresh = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: sameProdId,
+        batchId: 'batch:f5-attempt2',
+        facts: [cFresh],
+      });
+      const rFresh = await store.adapter.deliverBatch(scope, grant, bFresh, token);
+      const pubFresh = await store.adapter.completeGeneration(
+        scope,
+        grant,
+        makeCommittedCompletion(sameProdId, bFresh.scope, declaration, [rFresh], nowMs + 2),
+        token,
+      );
+      assert.equal(pubFresh.status, 'published');
+      assert.ok(await store.adapter.readCurrentRecord(scope, grant, view, storageKeyForLiveFact(cFresh)));
+      assert.equal(await store.adapter.readCurrentRecord(scope, grant, view, storageKeyForLiveFact(bFirst.facts[0]!)), null);
+
+      // 2. Denied abort MUST NOT clear stored session (renewed credential still recovers & publishes!)
+      const { token: tok2 } = await store.issueFencingToken({
+        scope,
+        declaration,
+        view: 'committed',
+        ownerId: grant.principalId,
+        ttlMs: 120_000,
+      });
+      const bDeniedAbort = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: 'gen:0000000502',
+        batchId: 'batch:f5-denied-abort',
+        facts: [makeCommitFact(clone.cloneId, '5003', 'must survive denied abort')],
+      });
+      const rDeniedAbort = await store.adapter.deliverBatch(scope, grant, bDeniedAbort, tok2);
+      const handleBeforeDeniedAbort = store.adapter.generationHandleForProducer(scope, bDeniedAbort.generationId);
+      assert.ok(handleBeforeDeniedAbort);
+      store.revokeFencingToken(scope, tok2);
+      await expectCode(
+        () =>
+          store.adapter.completeGeneration(
+            scope,
+            grant,
+            makeCommittedCompletion(bDeniedAbort.generationId, bDeniedAbort.scope, declaration, [rDeniedAbort], nowMs + 3, 'aborted', 'caller-cancel'),
+            tok2,
+          ),
+        'denied',
+        'abort with revoked fence must be denied',
+      );
+      assert.equal(
+        store.adapter.generationHandleForProducer(scope, bDeniedAbort.generationId)?.generation,
+        handleBeforeDeniedAbort.generation,
+        'denied abort must not clear stored session',
+      );
+      // Renew fence and publish the still-live lineage cleanly
+      const { token: tok2Renewed } = await store.issueFencingToken({
+        scope,
+        declaration,
+        view: 'committed',
+        ownerId: grant.principalId,
+        ttlMs: 120_000,
+      });
+      const pubAfterDeniedAbort = await store.adapter.completeGeneration(
+        scope,
+        grant,
+        makeCommittedCompletion(bDeniedAbort.generationId, bDeniedAbort.scope, declaration, [rDeniedAbort], nowMs + 4),
+        tok2Renewed,
+        { allowRebase: true },
+      );
+      assert.equal(pubAfterDeniedAbort.status, 'published');
+
+      // 3. Subsequent CAS conflict during rebase (multi-hop CAS: G1 conflicts, then G2 commits mid-rebase -> second rebase step publishes cleanly!)
+      const cMulti = makeCommitFact(clone.cloneId, '5004', 'multi-hop rebase commit');
+      const bMulti = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: 'gen:0000000503',
+        batchId: 'batch:f5-multi-cas',
+        facts: [cMulti],
+      });
+      const rMulti = await store.adapter.deliverBatch(scope, grant, bMulti, tok2Renewed);
+
+      // Advance view with G1
+      const cG1 = makeCommitFact(clone.cloneId, '5005', 'concurrent G1');
+      const bG1 = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: 'gen:0000000504',
+        batchId: 'batch:f5-g1',
+        facts: [cG1],
+      });
+      const rG1 = await store.adapter.deliverBatch(scope, grant, bG1, tok2Renewed);
+      await store.adapter.completeGeneration(
+        scope,
+        grant,
+        makeCommittedCompletion(bG1.generationId, bG1.scope, declaration, [rG1], nowMs + 5),
+        tok2Renewed,
+      );
+
+      // Inject a SECOND concurrent publish (G2) right after rebase step 1 (before step 1 publishes)!
+      let injectedG2 = false;
+      const cG2 = makeCommitFact(clone.cloneId, '5006', 'concurrent G2 mid-rebase');
+      const pubMulti = await store.adapter.completeGeneration(
+        scope,
+        grant,
+        makeCommittedCompletion(bMulti.generationId, bMulti.scope, declaration, [rMulti], nowMs + 6),
+        tok2Renewed,
+        {
+          allowRebase: true,
+          onRebasedBeforePublish: async () => {
+            if (injectedG2) return;
+            injectedG2 = true;
+            // Directly advance view with a concurrent G2 generation via kernel
+            const bound = store.kernel.bindNew(grant) as unknown as ScopedRuntime;
+            const gPort = bound.generationsExact(LIVE_LEASED_V2_CLAIM.profile === 'leased-snapshots-v2' ? (await import('../src/live/index.js')).LIVE_GENERATIONS_V1_CLAIM : (await import('../src/live/index.js')).LIVE_GENERATIONS_V1_CLAIM);
+            const wf = { fenceId: tok2Renewed.tokenId, epoch: String(tok2Renewed.epoch) };
+            const h2 = await gPort.begin(view, { producerGenerationId: 'gen:0000000505' }, { fence: wf });
+            await gPort.stage(h2, { records: { [storageKeyForLiveFact(cG2)]: encodeStoredLiveFact(bG1.scope, cG2) } }, { fence: wf });
+            await gPort.sealStep(h2, 100, { fence: wf });
+            await gPort.publish(h2, { metadata: '{"concurrent":"G2"}' }, { fence: wf });
+          },
+        } as unknown as Record<string, unknown>,
+      );
+      assert.equal(injectedG2, true);
+      assert.equal(pubMulti.status, 'published');
+      assert.ok(await store.adapter.readCurrentRecord(scope, grant, view, storageKeyForLiveFact(cMulti)));
+      assert.ok(await store.adapter.readCurrentRecord(scope, grant, view, storageKeyForLiveFact(cG1)));
+      assert.ok(await store.adapter.readCurrentRecord(scope, grant, view, storageKeyForLiveFact(cG2)));
+
+      // 4. Uncertain publication outcome (commit succeeded in SQLite, response lost before session recorded publishedOutcome) -> retry recovers committed receipt without re-publishing!
+      const cUncertain = makeCommitFact(clone.cloneId, '5007', 'uncertain commit');
+      const bUncertain = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: 'gen:0000000506',
+        batchId: 'batch:f5-uncertain',
+        facts: [cUncertain],
+      });
+      const rUncertain = await store.adapter.deliverBatch(scope, grant, bUncertain, tok2Renewed);
+      const compUncertain = makeCommittedCompletion(bUncertain.generationId, bUncertain.scope, declaration, [rUncertain], nowMs + 7);
+      await expectCode(
+        () =>
+          store.adapter.completeGeneration(scope, grant, compUncertain, tok2Renewed, {
+            injectUncertainPublishAfterCommit: true,
+          } as unknown as Record<string, unknown>),
+        'unavailable',
+        'injected uncertain publish throws unavailable after commit',
+      );
+      const ptrAfterUncertain = await store.adapter.viewPointer(scope, grant, view);
+      assert.ok(ptrAfterUncertain.generation !== null);
+
+      // Recovery retry MUST confirm already-published generation & receipt without throwing or re-publishing!
+      const recovered = await store.adapter.completeGeneration(scope, grant, compUncertain, tok2Renewed);
+      assert.equal(recovered.status, 'published');
+      if (recovered.status === 'published') {
+        assert.equal(recovered.storageGenerationId, ptrAfterUncertain.generation);
+        assert.equal(recovered.pointerVersion, ptrAfterUncertain.version);
+        assert.ok(recovered.publicationReceiptId.length > 0);
+      }
+      assert.equal((await store.adapter.viewPointer(scope, grant, view)).version, ptrAfterUncertain.version);
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('Finding 6 RED: real indexed memberships/projections/relationships with homogeneous stamps, real relation repair, and Rule 4.5 rebuild-or-abort', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-live-f6-indexed-'));
+    const path = join(dir, 'live-f6.db');
+    const scope = { tenantId: 'tenant-f6', workspaceId: 'ws-f6' };
+    const grant = grantFor({
+      token: 'g-live-f6',
+      moduleId: 'engram-live',
+      scope,
+      operations: ['read', 'write', 'publish', 'maintain'],
+    });
+    const nowMs = Date.parse('2026-12-16T04:50:00.000Z');
+    const clock = () => new Date(nowMs).toISOString();
+    const { declaration, clone } = makeDeclarationFixture(scope.tenantId, 'repo-f6');
+    const view = committedViewName(clone.cloneId);
+
+    const store = openLiveSqliteStore({ path, incarnation: 'live-f6-inc-1', cursorSecret: 's-f6', now: clock });
+    try {
+      store.declarations.register(scope, declaration);
+      const { token } = await store.issueFencingToken({
+        scope,
+        declaration,
+        view: 'committed',
+        ownerId: grant.principalId,
+        ttlMs: 120_000,
+      });
+
+      // 1. Deliver commit (with parent) + changedFile + tracked ref + code-relation -> must stage REAL memberships, projections, relationships!
+      const parentOid = '1'.repeat(40);
+      const childOid = '2'.repeat(40);
+      const { commit, changedFiles } = toCommitAndChangedFileFacts({
+        cloneId: clone.cloneId,
+        algorithm: 'sha1',
+        oid: childOid,
+        tree: '3'.repeat(40),
+        parents: [parentOid],
+        author: { name: 'Ada', email: 'ada@example.com', unixSeconds: 1700000100, offsetMinutes: 0 },
+        committer: { name: 'Ada', email: 'ada@example.com', unixSeconds: 1700000100, offsetMinutes: 0 },
+        subject: 'indexed commit',
+        message: new Uint8Array(Buffer.from('indexed commit', 'utf8')),
+        parentDiffs: [
+          {
+            parentIndex: 0,
+            files: [
+              {
+                path: new Uint8Array(Buffer.from('src/app.ts', 'utf8')),
+                previousPath: null,
+                status: 'M',
+                statusScore: null,
+                oldMode: '100644',
+                newMode: '100644',
+                oldOid: '4'.repeat(40),
+                newOid: '5'.repeat(40),
+                added: 5,
+                deleted: 1,
+              },
+            ],
+          },
+        ],
+        extractorVersion: 'git-stream/1',
+        policyVersion: LIVE_POLICY_VERSION,
+      });
+      const refMain = makeRefFact(clone.cloneId, 'refs/heads/main', '2'.repeat(40));
+      const codeRel: CodeRelationFactDto = {
+        kind: 'code-relation',
+        schemaVersion: 1,
+        cloneId: clone.cloneId,
+        relationId: 'rel:calls:fnA->fnB',
+        role: 'calls',
+        source: {
+          symbolId: 'sym:fnA',
+          slot: 'slot:fnA',
+          path: new Uint8Array(Buffer.from('src/app.ts', 'utf8')),
+          tree: { algorithm: 'sha1', oid: '3'.repeat(40) },
+        },
+        target: {
+          symbolId: 'sym:fnB',
+          slot: 'slot:fnB',
+          path: new Uint8Array(Buffer.from('src/lib.ts', 'utf8')),
+          tree: { algorithm: 'sha1', oid: '3'.repeat(40) },
+        },
+        external: false,
+        extractorVersion: 'l5/1',
+        resolverVersion: 'l5-res/1',
+        policyVersion: LIVE_POLICY_VERSION,
+      };
+
+      const bIdx = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: 'gen:0000000601',
+        batchId: 'batch:f6-indexed',
+        facts: [commit, ...changedFiles, refMain, codeRel],
+      });
+      const rIdx = await store.adapter.deliverBatch(scope, grant, bIdx, token, {
+        observationFrontier: { domains: { refs: '1' } },
+      });
+      const pubIdx = await store.adapter.completeGeneration(
+        scope,
+        grant,
+        makeCommittedCompletion(bIdx.generationId, bIdx.scope, declaration, [rIdx], nowMs + 1),
+        token,
+      );
+      assert.equal(pubIdx.status, 'published');
+
+      const commitKey = storageKeyForLiveFact(commit);
+      const fileKey = storageKeyForLiveFact(changedFiles[0]!);
+      const refKey = storageKeyForLiveFact(refMain);
+      const commitSuffix = commitKey.slice('commit:'.length);
+      const fileSuffix = fileKey.slice('file:'.length);
+      const refSuffix = refKey.slice('ref:'.length);
+
+      // Verify REAL indexed projections, memberships, and relationships were published!
+      const adapterAny = store.adapter as unknown as {
+        readCurrentProjection?: (s: typeof scope, g: typeof grant, v: string, k: string) => Promise<string | null>;
+        readCurrentMemberships?: (s: typeof scope, g: typeof grant, v: string) => Promise<Record<string, boolean>>;
+        readCurrentRelationships?: (s: typeof scope, g: typeof grant, v: string) => Promise<readonly { relation: string; from: string; to: string }[]>;
+      };
+      assert.equal(typeof adapterAny.readCurrentProjection, 'function', 'adapter must expose readCurrentProjection');
+      assert.equal(typeof adapterAny.readCurrentMemberships, 'function', 'adapter must expose readCurrentMemberships');
+      assert.equal(typeof adapterAny.readCurrentRelationships, 'function', 'adapter must expose readCurrentRelationships');
+
+      assert.ok(await adapterAny.readCurrentProjection!(scope, grant, view, `p:commit:${commitSuffix}`), 'commit projection must exist');
+      assert.ok(await adapterAny.readCurrentProjection!(scope, grant, view, `p:file:${fileSuffix}`), 'file projection must exist');
+      assert.ok(await adapterAny.readCurrentProjection!(scope, grant, view, `p:ref:${refSuffix}`), 'ref projection must exist');
+
+      const mems = await adapterAny.readCurrentMemberships!(scope, grant, view);
+      assert.equal(mems[`m:commit:${commitSuffix}`], true);
+      assert.equal(mems[`m:file:${fileSuffix}`], true);
+      assert.equal(mems[`m:ref:${refSuffix}`], true);
+
+      const rels = await adapterAny.readCurrentRelationships!(scope, grant, view);
+      assert.ok(
+        rels.some((r) => r.relation === 'parent' && r.from === commitKey && r.to === `commit:sha1:${parentOid}`),
+        'parent relationship must be indexed',
+      );
+      assert.ok(
+        rels.some((r) => r.relation === 'touches' && r.from === commitKey && r.to === fileKey),
+        'touches relationship must be indexed',
+      );
+      assert.ok(
+        rels.some((r) => r.relation === 'code-rel' && r.from === 'sym:fnA' && r.to === 'sym:fnB'),
+        'code-rel relationship must be indexed',
+      );
+      assert.ok(
+        rels.some((r) => r.relation === 'points-to' && r.from === refKey && r.to === `commit:sha1:${childOid}`),
+        'points-to relationship must be indexed',
+      );
+
+      // 2. repairRelations MUST actually apply relationship changes to the generation view & forbid removing immutable-canonical relations!
+      await store.adapter.repairRelations(
+        scope,
+        grant,
+        {
+          repairId: 'repair:add-code-rel',
+          view,
+          changes: [{ kind: 'add', relation: 'code-rel', from: 'sym:fnB', to: 'sym:fnC' }],
+        },
+        token,
+      );
+      const relsAfterAdd = await adapterAny.readCurrentRelationships!(scope, grant, view);
+      assert.ok(
+        relsAfterAdd.some((r) => r.relation === 'code-rel' && r.from === 'sym:fnB' && r.to === 'sym:fnC'),
+        'repairRelations add must actually mutate published relationships',
+      );
+
+      await expectCode(
+        () =>
+          store.adapter.repairRelations(
+            scope,
+            grant,
+            {
+              repairId: 'repair:illegal-remove-immutable',
+              view,
+              changes: [{ kind: 'remove', relation: 'code-rel', from: 'sym:fnB', to: 'sym:fnC' }],
+            },
+            token,
+          ),
+        'invalid-command',
+        'removing immutable-canonical relationship must be rejected',
+      );
+
+      // 3. Rule 4.5 rebuild-or-abort on evicted closures during rebase!
+      const refFeatV1 = makeRefFact(clone.cloneId, 'refs/heads/feature', '6'.repeat(40));
+      const cFeat = makeCommitFact(clone.cloneId, '6001', 'feature commit');
+      const bAbortCase = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: 'gen:0000000602',
+        batchId: 'batch:f6-rule45-abort',
+        facts: [cFeat, refFeatV1],
+      });
+      const rAbortCase = await store.adapter.deliverBatch(scope, grant, bAbortCase, token, {
+        observationFrontier: { domains: { refs: '2' } },
+      });
+
+      // Hot G1 updates refs/heads/feature at frontier '3'
+      const refFeatV2 = makeRefFact(clone.cloneId, 'refs/heads/feature', '7'.repeat(40));
+      const bHotFeat = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: 'gen:0000000603',
+        batchId: 'batch:f6-hot-feat',
+        facts: [refFeatV2],
+      });
+      const rHotFeat = await store.adapter.deliverBatch(scope, grant, bHotFeat, token, {
+        observationFrontier: { domains: { refs: '3' } },
+      });
+      await store.adapter.completeGeneration(
+        scope,
+        grant,
+        makeCommittedCompletion(bHotFeat.generationId, bHotFeat.scope, declaration, [rHotFeat], nowMs + 2),
+        token,
+      );
+
+      // Rule 4.5(a): when caller cannot prove a safe rebuild (rebuildEvicted returns null), MUST abort & release lineage!
+      const abortRule45 = await store.adapter.completeGeneration(
+        scope,
+        grant,
+        makeCommittedCompletion(bAbortCase.generationId, bAbortCase.scope, declaration, [rAbortCase], nowMs + 3),
+        token,
+        {
+          allowRebase: true,
+          rebuildEvicted: () => null,
+        } as unknown as Record<string, unknown>,
+      );
+      assert.equal(abortRule45.status, 'aborted', 'Rule 4.5 must abort when safe rebuild cannot be proven');
+      assert.equal(store.adapter.generationHandleForProducer(scope, bAbortCase.generationId), null, 'Rule 4.5 abort must release session');
+
+      // Rule 4.5(b): rebuild from new base + fresh observations with fresh stamps >= current publishes rebuilt record, membership, projection & relationship!
+      const bRebuild = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: 'gen:0000000604',
+        batchId: 'batch:f6-rule45-rebuild',
+        facts: [makeCommitFact(clone.cloneId, '6002', 'rebuilt commit'), refFeatV1],
+      });
+      const rRebuild = await store.adapter.deliverBatch(scope, grant, bRebuild, token, {
+        observationFrontier: { domains: { refs: '3' } },
+      });
+
+      // Hot G2 tombstones refs/heads/feature at frontier '4' (m:ref = false vs staged true -> evicts full record + membership + projection closure!)
+      const refFeatTombstone: LiveRefStateFactDto = toTrackedRefFact(clone.cloneId, 'sha1', {
+        refName: 'refs/heads/feature',
+        kind: 'local-branch',
+        oid: null,
+        generation: 4,
+        activity: null,
+        deletedAt: nowMs + 4,
+        lastObservedAt: nowMs + 4,
+      });
+      const bHotFeat2 = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: 'gen:0000000605',
+        batchId: 'batch:f6-hot-feat2',
+        facts: [refFeatTombstone],
+      });
+      const rHotFeat2 = await store.adapter.deliverBatch(scope, grant, bHotFeat2, token, {
+        observationFrontier: { domains: { refs: '4' } },
+      });
+      await store.adapter.completeGeneration(
+        scope,
+        grant,
+        makeCommittedCompletion(bHotFeat2.generationId, bHotFeat2.scope, declaration, [rHotFeat2], nowMs + 4),
+        token,
+      );
+
+      const refFeatFresh = makeRefFact(clone.cloneId, 'refs/heads/feature', '9'.repeat(40));
+      const featKey = storageKeyForLiveFact(refFeatFresh);
+      const featSuffix = featKey.slice('ref:'.length);
+      let sawEvictedClosure = false;
+      const pubRebuilt = await store.adapter.completeGeneration(
+        scope,
+        grant,
+        makeCommittedCompletion(bRebuild.generationId, bRebuild.scope, declaration, [rRebuild], nowMs + 5),
+        token,
+        {
+          allowRebase: true,
+          rebuildEvicted: async (ctx: {
+            droppedRecords: readonly string[];
+            droppedMemberships: readonly string[];
+            droppedProjections: readonly string[];
+          }) => {
+            sawEvictedClosure =
+              ctx.droppedRecords.includes(featKey) &&
+              ctx.droppedMemberships.includes(`m:ref:${featSuffix}`) &&
+              ctx.droppedProjections.includes(`p:ref:${featSuffix}`);
+            return {
+              records: { [featKey]: encodeStoredLiveFact(bRebuild.scope, refFeatFresh) },
+              memberships: { [`m:ref:${featSuffix}`]: true },
+              projections: {
+                [`p:ref:${featSuffix}`]: JSON.stringify({
+                  refName: refFeatFresh.refName,
+                  kind: refFeatFresh.refKind,
+                  target: refFeatFresh.target,
+                }),
+              },
+              relationships: [
+                {
+                  kind: 'add',
+                  relation: 'points-to',
+                  from: featKey,
+                  to: `commit:sha1:${'9'.repeat(40)}`,
+                },
+              ],
+              observationFrontier: { domains: { refs: '5' } },
+            };
+          },
+        } as unknown as Record<string, unknown>,
+      );
+      assert.equal(sawEvictedClosure, true, 'Rule 4.5 callback must observe evicted record, membership, and projection');
+      assert.equal(pubRebuilt.status, 'published');
+      const rebuiltProj = await adapterAny.readCurrentProjection!(scope, grant, view, `p:ref:${featSuffix}`);
+      assert.ok(rebuiltProj?.includes('9'.repeat(40)), 'rebuilt projection must reflect fresh observation');
     } finally {
       store.close();
       rmSync(dir, { recursive: true, force: true });
