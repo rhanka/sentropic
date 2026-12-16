@@ -30,7 +30,7 @@ export interface LocalGitLiveOptions {
   archiveReceiptKeys?: KeyResolver;
   /** Operator pause of every git.live publication. */
   paused(): boolean;
-  /** An attempt without a completion for this long may be replaced. */
+  /** An attempt without a completion for this long may be replaced, and so may a sealed one whose preparation did not end. */
   attemptTtlMs: number;
   now?: () => number;
   journal?: GitToolsDeps['journal']; onWorkerEvent?: LiveServiceDeps['onWorkerEvent'];

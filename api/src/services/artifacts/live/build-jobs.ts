@@ -81,6 +81,8 @@ export const jobForgeBinding = (jobs: Pick<BuildJobs, 'read'>, bindings: Pick<Fo
 /** `built`: a clean idle build whose release was not publishable (§5.3.1, paused, or automatic policy off). */
 export type LocalBuildState = 'build_pending' | 'building' | 'published' | 'built' | 'build_failed' | 'cancelled';
 export interface SealedFile { path: string; mimeType: string; digest: string }
+/** Who prepares the blobs of a sealed candidate. Until it ends or expires, a missing blob proves nothing about the attempt. */
+export interface Preparation { owner: string; expiresAt: number }
 export interface LocalBuildJob extends LiveKey, ForgeBinding {
   jobId: string; kind: 'explicit' | 'idle'; state: LocalBuildState; requestHash: string; ownerId: string;
   generation: number; commitSha: string; treeSha: string | null; expectedReleaseId: string | null;
@@ -90,7 +92,9 @@ export interface LocalBuildJob extends LiveKey, ForgeBinding {
   /** Null with a fence: the attempt is known lost and may be replaced at once. */
   attemptStartedAt: number | null; createdAt: number;
   /** Durable before any blob write, so a restart finalizes the same candidate instead of building another one. */
-  sealed?: { completion: LocalCompletion; files: SealedFile[] };
+  sealed?: { completion: LocalCompletion; files: SealedFile[];
+    /** Absent once the preparation ended without a publication: a recovery pass may take it over at once. */
+    preparation?: Preparation };
   receiptId?: string; releaseId?: string; code?: string; reason?: string;
 }
 /** An executor that keeps losing attempts ends as a typed failure instead of holding the binding. */
@@ -113,10 +117,11 @@ export function assertJobClaims(job: LocalBuildJob, claims: LocalCompletionClaim
   if (claims.expectedReleaseId !== job.expectedReleaseId) throw publicationRefusal('release_conflict');
   if (!sameFence(job.fence, { runId: claims.runId, attempt: claims.attempt })) throw publicationRefusal('attempt_fenced');
 }
-/** Who may end an attempt whose candidate is sealed: that candidate's own completion. */
-export interface SealHolder { nonce?: string }
+/** Who may end an attempt whose candidate is sealed: that candidate's own completion, or the pass that owns its preparation. */
+export interface SealHolder { nonce?: string; owner?: string }
 export const holdsSeal = ({ sealed }: Pick<LocalBuildJob, 'sealed'>, by: SealHolder) => sealed === undefined
-  || (by.nonce !== undefined && sealed.completion.claims.nonce === by.nonce);
+  || (by.nonce !== undefined && sealed.completion.claims.nonce === by.nonce)
+  || (by.owner !== undefined && sealed.preparation?.owner === by.owner);
 
 /** The §8.3 view of one local job. An idle build is admitted by its DORMANT lease, not by a pending binding, so that it
  * never blocks an edit; the publication unit claims the binding for it under the same condition. */
