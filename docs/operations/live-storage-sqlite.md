@@ -61,14 +61,34 @@ All suites run via Docker (`node:24-bookworm-slim`, zero Python, zero skips):
 - **S2g durable generations, leased pins v1/v2, engine predicate & scheduler:** `tests/storage/sqlite-generations.spec.ts`, `tests/storage/sqlite-scheduler.spec.ts`
 - **S3 barriers, physical disposal, m12 compaction, migrations & crash windows + inter-process exclusivity:** `tests/storage/sqlite-lifecycle.spec.ts`, `tests/storage/sqlite-crashes.spec.ts`
 - **L3a-L1 / P1-S / L3a-L2 live adapter (m8 fencing & m12 compaction):** `tests/live-batches.spec.ts`, `tests/live-generation-race.spec.ts`, `tests/live-authority.spec.ts`, `tests/live-pr-mapping.spec.ts`, `tests/live-readers.spec.ts`, `tests/live-private-lifecycle.spec.ts`, `tests/live-transfer.spec.ts`
-- **L4b-S content protection on real SQLite (external key-provider seam; zero SQLite key store; Row 22 L4b-H in `rhanka/h2a`):** `tests/live-content-protection.spec.ts`
+- **L4b-S content protection on real SQLite (external key-provider seam; no content-decryption key in SQLite; Row 22 L4b-H in `rhanka/h2a`):** `tests/live-content-protection.spec.ts`
 
 ## 7. Key Custody Boundary (Engram L4b Ruling)
 
 Disposable per-view generation keys (for private E2/E3/metadata sealing) and local snapshot payload protection keys belong to L4b and remain strictly outside SQLite:
 
 - `@sentropic/cluster-mesh` exposes the `SqlitePrivateKeyProvider` and `ContentProtectionKeyPort` seams with ephemeral in-memory test providers only (`createInMemoryPrivateKeyProvider`, `createInMemoryKeyProtectionPort`).
-- No key store or raw key table (no `cm_gen_private_keys`) exists in SQLite or in SQLite backups.
-- Production local key custody and revocation are supplied by **Row 22 (`L4b-H`)** in `rhanka/h2a`.
+- No content-decryption key or raw content-key table exists in SQLite or in SQLite backups: the legacy `cm_gen_private_keys` table is dropped by forward asset `003-drop-private-keys` on upgraded databases (asset `001` is immutable and byte-identical to its shipped form), the generations bootstrap never resurrects it, and `createBackup` refuses while it is present instead of asserting `keysIncluded: false` uninspected.
+- **Narrowed claim (GL4-FIX1 F7):** a key-adjacent secret does remain in SQLite — the leased-pin HMAC secret `token_secret` in `cm_gen_incarnations` (pre-existing, Row 16). It is a pin/lease authorization secret, not a content key, but backups containing that table are sensitive. Moving it behind the same provider seam is an open Row 16 follow-up; until then the record claims only that no *content-decryption* key is stored.
+- Production local key custody and revocation are supplied by **Row 22 (`L4b-H`)** in `rhanka/h2a`. Without an injected provider, private sealing refuses fail-closed (`StorageUnavailableError`); cluster-mesh never fabricates an ephemeral default key.
 
 *Note:* This record qualifies the SQLite storage layer and hardening gate only. Full 100,001-commit + 1,501-commit-PR indicative measurement (Q0) and fixed-threshold numerical qualification (Q) remain separate conductor operations under class D disk floors.
+
+## 8. Scope Amendment — GL4 Files Outside Rows 21/23/24 Allowed Lists (GL4-FIX1 F5)
+
+GL4 grouped rows 21 → 24 (+ row 23 harness) on one branch by conductor order (15 Dec), with no file cap for the grouping; GL4-FIX1 records here, per file, the owning lot a defect returns to under plan/09 line 373. Lower stack PRs are not rebased in GL4-FIX1: the conductor restacks, and the seam removal plus forward `003` asset must land in GL2 (the lot that introduced the in-DB key table, Row 16) or be merged only inside this ordered stack — GL2/GL3 must not reach `main` without them.
+
+| File | Owning lot | Why GL4 touches it | Rollback |
+|---|---|---|---|
+| `src/storage/sqlite/engine.ts` | S3 (row 17) engine surface | Row 24 gate cases (engine predicate, procfs exclusivity) are exported here; F9 pragmas must precede bootstrap | Revert GL4 engine hunks with their row-24 tests |
+| `src/storage/sqlite/fences.ts`, `journal.ts` | S1b (row 15) | Atomic single-transaction bootstrap (row 24 K5b-2 corpus timing, zero timeouts raised) | Revert bootstrap hunks to owning lot |
+| `src/storage/sqlite/generations.ts` | S2g (row 16) | External key-provider seam is row 21's dependency surface; F1/F2/F8 hardening | Revert seam hunks to row 16 lot |
+| `assets/storage/sqlite/001-generations.sql` | S2g (row 16) | **Restored byte-identical by F2 — no longer in the GL4 diff** | n/a |
+| `assets/storage/sqlite/003-drop-private-keys.sql`, `manifest.json` | S3 (row 17, manifest owner) | F2 forward migration dropping the legacy raw-key table | Drop asset 003 + manifest entry (001 checksum already shipped) |
+| `src/live/adapter.ts` | L3a-L1 (row 18) | Membership/relationship reads moved to indexed published entries; GL3-on-GL2 defect blocked rows 21/24 gates | Revert to row 18 lot with its regression case |
+| `src/live/private-lifecycle.ts` | L3a-L2 (row 20) | Row 21 blind-indexed derived search necessarily lives here (not in `protected-payload.ts` alone); F3/F6 | Split blind-index hunks to row 21 lot on restack |
+| `src/live/index.ts` | L3a-L1 (row 18) | Mechanical re-exports of row 21 additions from `protected-payload.ts`/`private-lifecycle.ts` | Revert export lines with their sources |
+| `CHANGELOG.md` | Companion to the common files | Release record for the 0.30.22 common-file bump (`package.json`, `package-lock.json`) | Revert with the version bump |
+| `tests/packaging/fixtures/selected/package.json`, `package-lock.json` | Companion to the common files | Mechanical tarball-name alignment with the 0.30.22 bump | Revert with the version bump |
+
+Rows 15–17 file ownership above is recorded here for the conductor's plan/09 amendment; this repository record does not itself amend the engram plan.
