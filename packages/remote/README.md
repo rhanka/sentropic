@@ -1,4 +1,4 @@
-# @sentropic/remote (RC1 + RC2)
+# @sentropic/remote
 
 Remote-control product package: server, broker, catalogue, terminal UI and audit
 sinks (RC1), plus its Cluster Mesh feature: namespace module, HTTP transport and
@@ -6,15 +6,15 @@ WebSocket/trunk upgrade bridge (RC2). The package is private and is not publishe
 
 ## Source of truth
 
-The 77 files listed in `equivalence.json` (`src/`, `tests/`, `deploy/sql/`,
-`Dockerfile`, `tsconfig.json`) are byte-identical copies of `apps/remote` in
+The files pinned in `equivalence.json` (`src/`, `tests/`, `deploy/`,
+`Dockerfile`, `tsconfig.json`) were relocated from `apps/remote` in
 `sentropic-apps` at commit `b0a2fcc534a182ca622a661878f7ec73e8800fbb`. The
-relocation proof is executable: `equivalence.json` pins the SHA-256 of every
+baseline is executable: `equivalence.json` pins the current SHA-256 of every
 relocated file, lists every post-relocation addition by name, and
 `tests/relocation-equivalence.test.ts` fails on any drift, addition or removal.
 
-The 18 additions are the RC2 sources (`src/server/feature.ts`, `mesh.ts`,
-`mesh-transport.ts`, `mesh-upgrade.ts`, `stream-bridge.ts`) and 13 test files.
+The additions include the Cluster Mesh feature (`src/server/feature.ts`, `mesh.ts`,
+`mesh-transport.ts`, `mesh-upgrade.ts`, `stream-bridge.ts`), the deploy documents and tests.
 `Makefile`, `scripts/`, `package.json`, `package-lock.json`, `equivalence.json` and this file
 are the sentropic wiring; they are not relocated.
 
@@ -93,7 +93,7 @@ A suite that reads files above this package lives in `tests/repository` under th
 The `sentropic-apps` `Makefile`, `package.json` and `package-lock.json` are replaced
 by this package's wiring.
 
-## Lots out of scope
+## Deployment
 
-RC3 (live UI and step-up client, `sentropic-apps` PR #57) and RC4 (migrations,
-audit roles, config).
+[`deploy/README.md`](deploy/README.md) is the deploy contract. The platform request
+and the rollback runbook are linked from it.
