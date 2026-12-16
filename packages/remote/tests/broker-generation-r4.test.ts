@@ -272,6 +272,39 @@ test('r4 §4.3.9: authority expiry on the boot-time cap fires onAuthorityExpired
   await gen.close();
 });
 
+test('R2 fix2 B1: authority clamped to the timebox reports hardExpiry in the bound window', async () => {
+  const clock = new Clock();
+  clock.advance(startMs);
+  const fake = createPool();
+  const qc = controllableClock(sample(1_000, startMs, 100));
+  const infos: ({ readonly hardExpiry: boolean } | undefined)[] = [];
+  const v1 = startMs + 5_000;
+  const gen = createBrokerGeneration({
+    pool: fake.pool, clock, qualifiedClock: qc, v1ExpiresAtMs: v1,
+    heartbeatMs: 2_000, leaseTtlMs: 6_000,
+    hooks: {
+      onSuperseded: () => {},
+      onGenerationLost: () => {},
+      onAuthorityExpired: (info?: { readonly hardExpiry: boolean }) => { infos.push(info); },
+    },
+  });
+  await gen.claim();
+  assert.equal(gen.state().authorityExpiresAtMs, v1, 'the window is clamped to the timebox ceiling');
+  gen.start();
+  qc.set(() => sample(1_000 + (clock.now() - startMs), clock.now(), 100));
+  clock.advance(4_500);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(infos, [], 'utcUpper is still before v1 at +4.5 s');
+  // Watchdog tick at +6 s: utcUpper (+6.1 s) >= v1 while the boot cap holds.
+  clock.advance(1_500);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(infos, [{ hardExpiry: true }]);
+  clock.advance(3_000);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(infos.length, 1, 'announced exactly once');
+  await gen.close();
+});
+
 test('MINOR-4: the heartbeat hook observes the fresh authority window', async () => {
   const clock = new Clock();
   clock.advance(startMs);
