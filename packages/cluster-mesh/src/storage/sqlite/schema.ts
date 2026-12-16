@@ -1,9 +1,10 @@
 // Canonical schema for SQLite-owned tables created outside the migration
 // assets (engine, state backend, fences, journal, migration ledger). Every
 // such table is created from the single canonical DDL below, and a
-// pre-existing table is validated column-by-column against it before use,
-// so a malformed CREATE TABLE IF NOT EXISTS survivor is refused as schema
-// drift instead of being trusted as the baseline.
+// pre-existing table is validated against its canonical columns, indexes
+// and normalized DDL (CHECKs, STRICT/WITHOUT ROWID flags included) before
+// use, so a malformed CREATE TABLE IF NOT EXISTS survivor is refused as
+// schema drift instead of being trusted as the baseline.
 
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
@@ -71,17 +72,87 @@ export const createOwnedTableIfAbsent = (db: SchemaDb, table: string): void => {
   db.exec(canonicalDdlOf(table));
 };
 
-export const assertCanonicalOwnedTable = (db: SchemaDb, table: string): void => {
+const normalizeTableSql = (sql: string): string =>
+  sql
+    .replace(/["`]/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/\s*([(),])\s*/g, '$1')
+    .trim();
+
+interface OwnedTableSchemaInfo {
+  readonly columns: ReturnType<typeof columnInfoOf>;
+  readonly indexes: readonly (readonly unknown[])[];
+  readonly sql: string | null;
+}
+
+const indexInfoOf = (db: SchemaDb, table: string): readonly (readonly unknown[])[] => {
+  const indexes = db.prepare(`PRAGMA index_list(${table})`).all() as readonly {
+    name: string;
+    unique: number;
+    origin: string;
+    partial: number;
+  }[];
+  return indexes
+    .map((index) => {
+      const cols = db.prepare(`PRAGMA index_xinfo("${index.name.replace(/"/g, '""')}")`).all() as readonly {
+        seqno: number;
+        cid: number;
+        name: string | null;
+        desc: number;
+        coll: string;
+        key: number;
+      }[];
+      return [
+        index.name,
+        Number(index.unique),
+        index.origin,
+        Number(index.partial ?? 0),
+        cols.map((col) => [Number(col.seqno), col.cid, col.name, Number(col.desc), col.coll, Number(col.key)] as const),
+      ] as const;
+    })
+    .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+};
+
+const tableSqlOf = (db: SchemaDb, table: string): string | null => {
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) as
+    | { sql: string | null }
+    | undefined;
+  return row?.sql ? normalizeTableSql(row.sql) : null;
+};
+
+const schemaInfoOf = (db: SchemaDb, table: string): OwnedTableSchemaInfo => ({
+  columns: columnInfoOf(db, table),
+  indexes: indexInfoOf(db, table),
+  sql: tableSqlOf(db, table),
+});
+
+interface ExpectedOwnedTableSchema {
+  readonly info: OwnedTableSchemaInfo;
+  readonly fingerprint: string;
+}
+
+const expectedSchemaCache = new Map<string, ExpectedOwnedTableSchema>();
+
+const expectedSchemaOf = (table: string): ExpectedOwnedTableSchema => {
+  const cached = expectedSchemaCache.get(table);
+  if (cached) return cached;
   const mem = new DatabaseSync(':memory:');
   try {
     mem.exec(canonicalDdlOf(table));
-    const expected = columnInfoOf(mem as unknown as SchemaDb, table);
-    const actual = columnInfoOf(db, table);
-    if (JSON.stringify(actual) !== JSON.stringify(expected)) {
-      throw new SqliteSchemaDriftError(digest(JSON.stringify(expected)), digest(JSON.stringify(actual)));
-    }
+    const info = schemaInfoOf(mem as unknown as SchemaDb, table);
+    const entry: ExpectedOwnedTableSchema = Object.freeze({ info, fingerprint: digest(JSON.stringify(info)) });
+    expectedSchemaCache.set(table, entry);
+    return entry;
   } finally {
     mem.close();
+  }
+};
+
+export const assertCanonicalOwnedTable = (db: SchemaDb, table: string): void => {
+  const expected = expectedSchemaOf(table);
+  const actual = schemaInfoOf(db, table);
+  if (JSON.stringify(actual) !== JSON.stringify(expected.info)) {
+    throw new SqliteSchemaDriftError(expected.fingerprint, digest(JSON.stringify(actual)));
   }
 };
 
