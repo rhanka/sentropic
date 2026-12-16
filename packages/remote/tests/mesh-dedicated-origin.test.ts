@@ -28,7 +28,7 @@ const nowMs = Date.parse('2026-12-07T12:00:00.000Z');
 const generationId = 'remote-dedicated-origin';
 const publicPem = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString();
 const readCredential = (path: string) =>
-  path.endsWith('/preprod-pinned-node-pub') ? publicPem : 'postgres://stub@127.0.0.1:5432/stub';
+  path.endsWith('/REMOTE_PINNED_NODE_PUBLIC_KEY') ? publicPem : 'postgres://stub@127.0.0.1:5432/stub';
 
 function claimedGeneration(clock: Clock): BrokerGeneration {
   const state = (): BrokerGenerationState => ({
