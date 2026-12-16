@@ -28,6 +28,8 @@ Defined in `packages/cluster-mesh/src/storage/qualification.ts` (`Q0_CORPUS_TIER
 | `routine` | 257 commits (with 2-parent merges) | 17 commits | 274 | C | Build gate verification (`CM_Q0_TIER` unset) |
 | `qualification` | 100,001 commits (with 2-parent merges) | 1,501 commits | 101,502 | D (`>= 140 GiB`) | Conductor full-corpus run (`CM_Q0_TIER=qualification`) |
 
+**Case timeouts (GL4-FIX1 F4):** the routine tier keeps the shipped `60_000` ms per-case budget unchanged. The qualification tier is **explicit opt-in only** (`CM_Q0_TIER=qualification`), because its 101,502-commit corpus is ~370× the routine corpus: at ~2.5 s of routine ingest per case, a qualification case needs tens of minutes, so the shipped 60 s budget could never finish (it failed on timeout, not on a threshold). Qualification cases therefore carry an explicit `3_600_000` ms (1 h) execution budget via `q0CaseTimeoutMs` in `src/storage/qualification.ts`, covering corpus preparation, ingest, and the full-corpus run. This is an execution budget only — Q0 remains indicative with `verdict: none`.
+
 **Conductor command (class D host, once free disk >= 140 GiB):**
 
 ```bash
