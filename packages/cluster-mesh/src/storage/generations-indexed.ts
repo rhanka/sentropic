@@ -485,13 +485,9 @@ const makeReadContext = (access: IndexedGenerationAccess): QualifiedAuthorityRea
       access.require('read');
       assertViewsAccessible(access, requiredViews);
       if (authorityBinding !== undefined) {
-        const expected = canonicalJcs(authorityBinding);
-        const current = canonicalJcs(bindingSnapshot);
-        const currentModuleAuth =
-          access.grant.moduleAuthority !== null && access.grant.moduleAuthority !== undefined
-            ? canonicalJcs(access.grant.moduleAuthority)
-            : null;
-        if (current !== expected && (currentModuleAuth === null || currentModuleAuth !== expected)) {
+        // The binding is the whole snapshot: a bare moduleAuthority would skip
+        // issuer, authorityRevision and policyRevision, so it is never accepted.
+        if (canonicalJcs(bindingSnapshot) !== canonicalJcs(authorityBinding)) {
           throw new StorageDeniedError('authority binding mismatch');
         }
       }

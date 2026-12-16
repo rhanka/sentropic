@@ -16,6 +16,7 @@ import {
   type LeasedSnapshotsV1Port,
   type LeasedSnapshotsV2Port,
   type QualifiedAuthorityCommitContext,
+  type QualifiedAuthorityReadContext,
   type RebasedGenerationHandle,
   type RetiredGenerationRebaseResult,
   type WriterFence,
@@ -2596,5 +2597,81 @@ describe('K5b-2 Astra #1224 review regressions (Findings 1-8)', () => {
       'module authority moduleAuthority.self is cyclic',
       'cyclic module authority rejected',
     );
+  });
+
+  it('Round-2 finding 6: a bare moduleAuthority is no authority binding, and fence faults are not masked', async () => {
+    // (a) A backend that stores only grant.moduleAuthority must not satisfy the
+    // snapshot comparison: issuer, authorityRevision and policyRevision are part
+    // of the binding, so accepting the bare authority skips them.
+    const bare = {
+      declarationId: 'decl:bare-1',
+      cloneId: 'clone:1',
+      worktreeId: 'wt:1',
+      declarationRevision: 1,
+      bindingRevision: 1,
+      serverWorkspaceId: 'sw-1',
+      serverIssuer: 'si-1',
+    };
+    class BareAuthorityBackend extends TestIndexedGenerationBackend {
+      async readCurrentRecord(ctx: QualifiedAuthorityReadContext, view: string, key: string): Promise<string | null> {
+        await ctx.assertReadAuthority([view], bare);
+        return super.readCurrentRecord(ctx, view, key);
+      }
+    }
+    const bareKernel = createKernel({
+      moduleId: 'engram-live',
+      incarnation: 'inc-f6',
+      backend: new MemoryBackend(undefined, undefined, new BareAuthorityBackend()),
+    });
+    const bareGen = bareKernel.bindNew(makeGrant({ moduleAuthority: bare })).generationsExact(CLAIM_GEN);
+    const bareHeld = await bareGen.begin('v-f6');
+    await bareGen.stage(bareHeld, { records: { k: 'v0' } });
+    await sealAllPort(bareGen, bareHeld);
+    await bareGen.publish(bareHeld, { metadata: 'F6' });
+    await expectDeniedMessage(
+      () => bareGen.readRecord('v-f6', 'k'),
+      'authority binding mismatch',
+      'a bare moduleAuthority is not an authority binding',
+    );
+
+    // (b) Both fence handlers re-wrapped every throw, so a composition fault was
+    // reported as a stale fence and a reason-carrying denial lost its reason.
+    const fenceKernel = (hook: () => never) => {
+      const mem = new MemoryBackend(undefined, undefined, new TestIndexedGenerationBackend());
+      return createKernel({
+        moduleId: 'engram-live',
+        incarnation: 'inc-f6-fence',
+        backend: mem,
+        coordinator: new RootMutationCoordinator(mem, { fence: hook }),
+        generation: {
+          fencing: 'required',
+          maintenance: { maintenanceFence: () => ({ fenceId: 'maint-f6', epoch: '1' }) },
+        },
+      }).bindNew(makeGrant()).generationsExact(CLAIM_GEN);
+    };
+    const faultingGen = fenceKernel(() => {
+      throw new TypeError('fence registry offline');
+    });
+    let fault: unknown;
+    try {
+      await faultingGen.begin('v-fault', undefined, { fence: { fenceId: 'w-f', epoch: '1' } });
+      assert.fail('composition fault: expected a throw');
+    } catch (error) {
+      fault = error;
+    }
+    assert.ok(fault instanceof TypeError, `composition fault surfaces unchanged, got ${String(fault)}`);
+    expect(fault.message).toBe('fence registry offline');
+
+    const reasonedGen = fenceKernel(() => {
+      throw new StorageDeniedError('fence registry revoked', 'released');
+    });
+    try {
+      await reasonedGen.begin('v-reason', undefined, { fence: { fenceId: 'w-r', epoch: '1' } });
+      assert.fail('reasoned denial: expected a throw');
+    } catch (error) {
+      assert.ok(isStorageError(error) && error.code === 'denied', `reasoned denial stays a denial, got ${String(error)}`);
+      expect((error as StorageDeniedError).reason).toBe('released');
+      expect((error as StorageDeniedError).message).toBe('fence registry revoked');
+    }
   });
 });
