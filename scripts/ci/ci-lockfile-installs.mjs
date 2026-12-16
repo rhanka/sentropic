@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const AUTHORING_REF_MARKERS = ['lock-authoring.mjs', 'update-tool-locks.mjs', '--snapshot-toolchain'];
 const AUTHORING_MAKE_TARGETS = new Set(['install-ui', 'install-ui-dev', 'install-api', 'install-api-dev',
-  'lock-api', 'lock-root', 'lock-e2e', 'chat-migration-lockfiles', 'lock-idp-web', 'memory-l5-toolchain-snapshot']);
+  'lock-api', 'lock-root', 'lock-e2e', 'chat-migration-lockfiles', 'lock-idp-web', 'lock-pages', 'memory-l5-toolchain-snapshot']);
 
 function authorizedMakeLines(source) {
   const allowed = new Set();

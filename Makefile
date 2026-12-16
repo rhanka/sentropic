@@ -2163,6 +2163,50 @@ lint-artifacts: ## Lint @sentropic/artifacts sources and tests (same generated c
 			> "$$tool_dir/eslint.config.mjs"; \
 		"$$tool_dir/node_modules/.bin/eslint" --config "$$tool_dir/eslint.config.mjs" src tests'
 
+PAGES_NODE_IMAGE ?= node:22.22.1-alpine3.23@sha256:8094c002d08262dba12645a3b4a15cd6cd627d30bc782f53229a2ec13ee22a00
+# Browser availability: no gate mounts a host browser cache. Chromium comes
+# from the test image's own Alpine packages, extracted once per gate by
+# packages/pages/scripts/run-pages-tests.mjs (M1c harness folded into PR03);
+# PAGES_TEST_CHROMIUM only injects a path already visible in the container.
+PAGES_CHROMIUM_ENV = $(if $(PAGES_TEST_CHROMIUM),-e PAGES_TEST_CHROMIUM="$(PAGES_TEST_CHROMIUM)")
+PAGES_INSTALL = rm -rf /tmp/pages-app; cp -a /work /tmp/pages-app; rm -rf /tmp/pages-app/dist; cd /tmp/pages-app; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund)
+# Test layout keeps the packages/pages sibling shape: comments-dependencies
+# reads ../../../Makefile (the mounted root Makefile) for server/comments.
+PAGES_TEST_INSTALL = mkdir -p /tmp/ws/packages; cp -a /work /tmp/ws/packages/pages; rm -rf /tmp/ws/packages/pages/dist; cd /tmp/ws/packages/pages; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund)
+
+.PHONY: build-pages
+build-pages: ## Build @sentropic/pages shell bundle (standalone lock, container scratch copy; ENV inert, no compose stack)
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR)/packages/pages:/work" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; $(PAGES_INSTALL); npm run build; rm -rf /work/dist; cp -a dist /work/dist'
+
+.PHONY: typecheck-pages
+typecheck-pages: ## Run @sentropic/pages svelte-check type checks (standalone lock, container scratch copy; ENV inert, no compose stack)
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR)/packages/pages:/work" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; $(PAGES_INSTALL); npm run typecheck'
+
+.PHONY: lint-pages
+lint-pages: ## Lint @sentropic/pages with warnings as errors (standalone lock, container scratch copy; ENV inert, no compose stack)
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR)/packages/pages:/work" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; $(PAGES_INSTALL); ./node_modules/.bin/svelte-check --tsconfig ./tsconfig.json --fail-on-warnings'
+
+# AppArmor confinement is the default: the test container runs under the
+# host's default profile (no --security-opt). LOCAL OPT-IN ONLY: on hosts
+# whose AppArmor mediation denies container parent-to-child signalling
+# (kill EACCES), v0-server's SIGTERM entry-point test cannot signal its
+# spawned baseline server; set PAGES_TEST_APPARMOR=unconfined locally to
+# relax confinement for this test container only. Off by default, and the
+# recipe refuses it when CI is set: CI never sets it and always runs
+# confined.
+PAGES_TEST_APPARMOR ?=
+PAGES_APPARMOR_OPT = $(if $(filter unconfined,$(PAGES_TEST_APPARMOR)),--security-opt apparmor=unconfined)
+.PHONY: test-pages
+test-pages: ## Run @sentropic/pages node --test suites (standalone lock; DB suites self-skip without DATABASE_URL; SCOPE=<test files> narrows; PAGES_TEST_APPARMOR=unconfined local-only AppArmor opt-in, off by default; ENV inert, no compose stack)
+	@test -z "$(PAGES_TEST_APPARMOR)" || test "$(PAGES_TEST_APPARMOR)" = unconfined || { echo "PAGES_TEST_APPARMOR must be empty or 'unconfined' (got '$(PAGES_TEST_APPARMOR)')"; exit 1; }
+	@test -z "$${CI:-}" || test -z "$(PAGES_TEST_APPARMOR)" || { echo "PAGES_TEST_APPARMOR is a local-only opt-in; CI always runs confined"; exit 1; }
+	@docker run --rm $(PAGES_APPARMOR_OPT) -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache $(PAGES_CHROMIUM_ENV) -v "$(CURDIR)/packages/pages:/work" -v "$(CURDIR)/Makefile:/repo/Makefile:ro" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; $(PAGES_TEST_INSTALL); cp /repo/Makefile /tmp/ws/Makefile; npm run build; scope="$(SCOPE)"; if [ -n "$$scope" ]; then node scripts/run-pages-tests.mjs --scope "$$scope"; else node scripts/run-pages-tests.mjs; fi'
+
+.PHONY: lock-pages
+lock-pages: ## Update @sentropic/pages standalone lockfile (forbidden in CI; ENV inert, no compose stack)
+	@test -z "$${CI:-}" || { echo 'Lock authoring is forbidden in CI'; exit 1; }
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e CI -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR):/workspace" -w /workspace $(PAGES_NODE_IMAGE) sh -lc 'node /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace/packages/pages --no-workspaces'
+
 .PHONY: pack-artifacts
 pack-artifacts: build-artifacts ## Pack @sentropic/artifacts tarball without publishing (L-5a proof)
 	$(call manifest_guard_pack,artifacts)

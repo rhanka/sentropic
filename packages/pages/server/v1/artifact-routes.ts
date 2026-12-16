@@ -1,0 +1,239 @@
+import { projectArtifactHttpOutcome, type ArtifactApp } from '@sentropic/artifacts/http';
+import { ARTIFACTS_TOOL_DEFINITIONS, createArtifactsManifest, type ArtifactsToolName } from '@sentropic/artifacts/mcp-core';
+import { parseUploadPageCookie, renderUploadPageDocument } from '@sentropic/artifacts/server/upload-page';
+import { McpAuthError, type McpAuth } from '@sentropic/mcp-auth';
+import { userKeyFor } from '../adapters/s3.ts';
+import type { SiteActor } from '../ports.ts';
+import type { createPagesArtifactApplication } from './artifact-application.ts';
+import { deleteConfirmationPath } from './delete-confirmation.ts';
+import { verifyPagesMcpActor } from './mcp-auth.ts';
+
+const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
+const uploadPath = new RegExp(`^/api/v1/artifacts/upload/(${uuid})(/exchange|/files|/files/(${uuid})/commit)?$`);
+const confirmationPath = new RegExp(`^${deleteConfirmationPath}(${uuid})$`);
+export const pagesMcpPath = '/api/v1/mcp/apps/pages';
+const protocolVersions = ['2025-11-25', '2025-06-18', '2025-03-26'];
+const readScope = 'pages:artifacts:read';
+const writeScope = 'pages:artifacts:write';
+
+type Application = ReturnType<typeof createPagesArtifactApplication>;
+type Actor = SiteActor & { scopes: readonly string[] };
+export type PagesArtifactHost = Pick<Application, 'profile' | 'confirmation' | 'upload'> & {
+  storageScopeId: string;
+  actor(request: Request): Promise<Actor | null>;
+  invoke(tool: ArtifactsToolName, args: unknown, actor: Actor): ReturnType<ArtifactApp['execute']>;
+};
+
+const error = (status: number, code: string) => Response.json({ code }, { status });
+const scopeFor = (name: ArtifactsToolName) => ARTIFACTS_TOOL_DEFINITIONS[name].mutability === 'read-only' ? readScope : writeScope;
+
+export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = false, browserUpload = false, mcpAuth: McpAuth | null = null) {
+  const uploadPageEnabled = (name: ArtifactsToolName) => browserUpload || name !== 'artifacts_create_upload_page';
+  const allowedDuringCutover = (name: ArtifactsToolName) =>
+    scopeFor(name) === readScope && name !== 'artifacts_lookup_people';
+  const manifest = createArtifactsManifest({ profile: host.profile, displayName: 'Pages' });
+  const tools = new Map((manifest.tools as readonly { name: ArtifactsToolName }[]).map(({ name }) => {
+    const { description, inputSchema, outputSchema, mutability } = ARTIFACTS_TOOL_DEFINITIONS[name];
+    return [name, { name, description, inputSchema, outputSchema, annotations: {
+      readOnlyHint: mutability === 'read-only', destructiveHint: name === 'artifacts_delete',
+    } }] as const;
+  }));
+
+  async function mcp(request: Request, actor: Actor, read: () => Promise<Record<string, unknown>>) {
+    const message = await read();
+    const id = message.id;
+    const failure = (code: number, message: string) => Response.json({
+      jsonrpc: '2.0', id: typeof id === 'string' || typeof id === 'number' ? id : null, error: { code, message },
+    });
+    if (message.jsonrpc !== '2.0' || typeof message.method !== 'string' ||
+        (id !== undefined && typeof id !== 'number' && typeof id !== 'string')) {
+      return failure(-32600, 'Invalid Request');
+    }
+    if (id === undefined) return new Response(null, { status: 202 });
+    const params = message.params;
+    if (params !== undefined && (!params || typeof params !== 'object' || Array.isArray(params))) {
+      return failure(-32602, 'Invalid params');
+    }
+    const args = (params ?? {}) as Record<string, unknown>;
+    const reply = (result: unknown) => Response.json({ jsonrpc: '2.0', id, result });
+    const version = request.headers.get('mcp-protocol-version');
+    if (version && !protocolVersions.includes(version)) return error(400, 'invalid_protocol_version');
+    switch (message.method) {
+      case 'initialize': return reply({ protocolVersion: typeof args.protocolVersion === 'string' &&
+        protocolVersions.includes(args.protocolVersion) ? args.protocolVersion : protocolVersions[0],
+      capabilities: { tools: {} }, serverInfo: { name: 'pages', version: manifest.version } });
+      case 'ping': return reply({});
+      case 'tools/list': return reply({ tools: [...tools.values()].filter(({ name }) =>
+        actor.scopes.includes(scopeFor(name)) && (!readOnly || allowedDuringCutover(name)) && uploadPageEnabled(name)) });
+      case 'tools/call': {
+        const name = args.name as ArtifactsToolName;
+        if (!tools.has(name)) return failure(-32602, 'Unknown tool');
+        if (!actor.scopes.includes(scopeFor(name))) {
+          if (mcpAuth) {
+            return mcpAuth.challenge(new McpAuthError(403, 'insufficient_scope',
+              `Missing required scope: ${scopeFor(name)}.`, { requiredScopes: [scopeFor(name)] }));
+          }
+          return error(403, 'insufficient_scope');
+        }
+        if (readOnly && !allowedDuringCutover(name)) return error(503, 'pages_read_only');
+        if (!uploadPageEnabled(name)) return error(503, 'browser_upload_unavailable');
+        const result = await host.invoke(name, args.arguments ?? {}, actor);
+        const projected = projectArtifactHttpOutcome(result, true).body;
+        return reply({ isError: !result.ok, structuredContent: projected,
+          content: [{ type: 'text', text: JSON.stringify(projected) }] });
+      }
+      default: return failure(-32601, 'Method not found');
+    }
+  }
+
+  async function upload(request: Request, actor: Actor, match: RegExpExecArray,
+    read: () => Promise<Record<string, unknown>>) {
+    const { origin } = new URL(request.url);
+    const [ , pageSessionId, operation, uploadId ] = match;
+    const method = request.method;
+    const navigation = method === 'GET' && !operation;
+    const fetchSite = request.headers.get('sec-fetch-site');
+    const suppliedOrigin = request.headers.get('origin');
+    if ((suppliedOrigin !== null && suppliedOrigin !== origin) ||
+        (!navigation && (fetchSite !== 'same-origin' || request.headers.get('x-artifact-upload') !== '1')) ||
+        (method === 'POST' && suppliedOrigin !== origin)) return error(403, 'origin_forbidden');
+    const { pages, service, signer, s3Origins } = host.upload;
+    const row = await pages.get(pageSessionId);
+    if (!row || row.ownerId !== userKeyFor(actor.iss, actor.sub) || row.storageScopeId !== host.storageScopeId) {
+      return error(404, 'not_found');
+    }
+    if (row.state === 'closed' || row.state === 'expired' || Date.parse(row.expiresAt) <= Date.now()) {
+      return error(410, 'page_expired');
+    }
+    const target = await host.invoke('artifacts_get', { artifactId: row.artifactId }, actor);
+    if (!target.ok || (target.result.body as { permissions?: { write?: boolean } }).permissions?.write !== true) {
+      return error(404, 'not_found');
+    }
+    try {
+      if (navigation) {
+        // The document and the header come from one render so the inline script
+        // and style carry the nonce the header authorizes.
+        const { html, csp } = renderUploadPageDocument({ s3Origins });
+        return new Response(html, { headers: {
+          'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp,
+        } });
+      }
+      if (method === 'POST' && operation === '/exchange') {
+        const { token } = await read();
+        if (typeof token !== 'string' || !token) return error(400, 'invalid_request');
+        const exchanged = await service.exchange({ pageSessionId, token, origin });
+        return Response.json({ ok: true, maxAgeSeconds: exchanged.maxAgeSeconds }, {
+          headers: { 'Set-Cookie': exchanged.cookie },
+        });
+      }
+      const cookie = request.headers.get('cookie') ?? '';
+      const value = parseUploadPageCookie(cookie);
+      if (!value) return error(403, 'forbidden_page');
+      try {
+        if (signer.verify(value) !== pageSessionId) return error(403, 'forbidden_page');
+      } catch {
+        return error(403, 'forbidden_page');
+      }
+      const call = { cookie, origin, customHeader: true, artifactId: row.artifactId };
+      if (method === 'GET' && operation === '/files') return Response.json({
+        assets: (await service.listStaged(call)).map(({ uploadId, path, mimeType, size, digest }) =>
+          ({ uploadId, path, mimeType, size, digest })),
+      });
+      if (method !== 'POST' || (operation !== '/files' && !uploadId)) return error(405, 'method_not_allowed');
+      const { path, mimeType, size, digest, idempotencyKey } = await read();
+      if (typeof path !== 'string' || typeof mimeType !== 'string' || typeof size !== 'number') {
+        return error(400, 'invalid_request');
+      }
+      if (!uploadId) {
+        const { stagingKey: _internal, ...file } = await service.createFile({ ...call, path, mimeType, size });
+        return Response.json(file, { status: 201 });
+      }
+      if (typeof digest !== 'string' || typeof idempotencyKey !== 'string') return error(400, 'invalid_request');
+      const committed = await service.commitFile({ ...call, path, mimeType, size, digest, idempotencyKey, uploadId });
+      return Response.json({ path, mimeType, size, digest, uploadId: committed.uploadId });
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : '';
+      if (/expired/.test(message)) return error(410, 'page_expired');
+      if (/not open|idempotency conflict/.test(message)) return error(409, 'page_conflict');
+      if (/forbidden|token mismatch/.test(message)) return error(403, 'forbidden_page');
+      if (/quota exceeded/.test(message)) return error(429, 'rate_limited');
+      if (/^invalid|^unsupported/.test(message)) return error(400, 'invalid_request');
+      throw cause;
+    }
+  }
+
+  return async (request: Request, read: () => Promise<Record<string, unknown>>): Promise<Response | undefined> => {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const uploadMatch = uploadPath.exec(path);
+    const confirmationMatch = confirmationPath.exec(path);
+    const name = path.slice(5) as ArtifactsToolName;
+    const tool = path.startsWith('/api/') && tools.has(name) &&
+      !['artifacts_lookup_people', 'artifacts_list_access', 'artifacts_set_access'].includes(name);
+    if (!tool && !uploadMatch && !confirmationMatch && path !== pagesMcpPath) return;
+    const method = request.method;
+    const bearer = request.headers.has('authorization');
+    const origin = request.headers.get('origin');
+    if (origin !== null && origin !== url.origin) return error(403, 'origin_forbidden');
+    if (path === pagesMcpPath && method !== 'POST') return error(405, 'method_not_allowed');
+    if (path === pagesMcpPath && !bearer && !mcpAuth) {
+      return new Response(null, { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } });
+    }
+    if ((uploadMatch || confirmationMatch) && bearer) return error(401, 'cookie_required');
+    // MCP discovery clients do not send an Origin header: an unauthenticated
+    // MCP call must reach the verifier so it is challenged with the
+    // resource-metadata URL, not refused as a cross-origin browser POST.
+    const mcpDiscovery = mcpAuth && path === pagesMcpPath;
+    if (method === 'POST' && !bearer && !mcpDiscovery &&
+        (origin !== url.origin || request.headers.get('sec-fetch-site') !== 'same-origin')) {
+      return error(403, 'origin_forbidden');
+    }
+    if (path === pagesMcpPath && mcpAuth) {
+      let actor: Actor;
+      try {
+        actor = await verifyPagesMcpActor(mcpAuth, request);
+      } catch (challengeError) {
+        return mcpAuth.challenge(challengeError);
+      }
+      if (!actor.scopes.some((scope) => scope === readScope || scope === writeScope)) {
+        return mcpAuth.challenge(new McpAuthError(403, 'insufficient_scope',
+          'Missing required scope.', { requiredScopes: [readScope] }));
+      }
+      return mcp(request, actor, read);
+    }
+    const actor = await host.actor(request);
+    if (!actor) return path === pagesMcpPath
+      ? new Response(null, { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } }) : error(401, 'unauthorized');
+    if (path === pagesMcpPath) {
+      if (!actor.scopes.some((scope) => scope === readScope || scope === writeScope)) return error(403, 'insufficient_scope');
+      return mcp(request, actor, read);
+    }
+    if (uploadMatch || confirmationMatch) {
+      if (!actor.scopes.includes(writeScope)) return error(403, 'forbidden');
+      if (readOnly) return error(503, 'pages_read_only');
+      if (uploadMatch) return browserUpload ? upload(request, actor, uploadMatch, read) : error(503, 'browser_upload_unavailable');
+      const ref = confirmationMatch![1];
+      const actorId = userKeyFor(actor.iss, actor.sub);
+      if (method === 'POST') return await host.confirmation.approve(ref, actorId)
+        ? new Response(null, { status: 204 }) : error(404, 'not_found');
+      if (method !== 'GET') return error(405, 'method_not_allowed');
+      const challenge = await host.confirmation.read(ref, actorId);
+      if (!challenge) return error(404, 'not_found');
+      return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Confirm page deletion</title>
+        <main><h1>Delete this page?</h1><p>Page <code>${challenge.artifactId}</code></p>
+        <p>This permanently removes access to the page and all its versions.</p>
+        <form method="post"><button>Confirm deletion</button></form></main></html>`, {
+        headers: { 'Content-Type': 'text/html; charset=utf-8',
+          'Content-Security-Policy': "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'" },
+      });
+    }
+    if (method !== (name === 'artifacts_get' ? 'GET' : 'POST')) return error(405, 'method_not_allowed');
+    if (!actor.scopes.includes(scopeFor(name))) return error(403, 'forbidden');
+    if (readOnly && !allowedDuringCutover(name)) return error(503, 'pages_read_only');
+    if (!uploadPageEnabled(name)) return error(503, 'browser_upload_unavailable');
+    const { workspaceRef, ...args } = method === 'GET' ? Object.fromEntries(url.searchParams) : await read();
+    if (workspaceRef !== undefined && workspaceRef !== 'personal') return error(403, 'forbidden');
+    const result = projectArtifactHttpOutcome(await host.invoke(name, args, actor), true);
+    return Response.json(result.body, { status: result.status });
+  };
+}
