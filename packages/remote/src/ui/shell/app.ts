@@ -569,6 +569,7 @@ export async function bootstrapRemoteShell(
         // Released only once the next poll is scheduled: the wake-up accelerator stays
         // dropped until then instead of doubling the POST.
         recoveryFetchInFlight = false;
+        recoveryCeremony?.pending();
         return;
       }
       // Terminal answers: the body is read and validated BEFORE `finishRecovery` aborts

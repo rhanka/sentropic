@@ -736,6 +736,48 @@ test('should not let a wake-up seen before any handoff suppress the close settle
     'only a wake-up seen while handed off suppresses the close settle');
 });
 
+test('should release a tab whose popup closed after another tab\'s wake-up and no proof', async (t) => {
+  // The broadcast has no identity: the done page of another tab reaches this one
+  // while its ticket is handed off. Its own popup then ends on a refusal and is
+  // closed. Only the broker can tell that from a done page: it keeps answering
+  // `step-up-pending` to retries sent after the close.
+  const { fixture, scheduler, bus, popups, app } = harness();
+  t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
+  const held = 'ch_FFFFFFFFFFFFFFFFFFF';
+  const socket = openSession(fixture);
+  const pending = () => socket.emit({
+    ...address, t: 'term.ctl.state', state: 'step-up-pending', acquireChallengeId: held, expiresAtMs: 1_900_000_300_000,
+  } as unknown as ControlState);
+  button(fixture.root, 'Take control').click();
+  challenge(socket, held, ticketA);
+  sendReady(fixture, popups[0]);
+  bus.complete();
+  pending();
+  scheduler.advance(10_000);
+  pending();
+  await flushMicrotasks();
+  assert.doesNotMatch(fixture.root.textContent!, /fermée avant la fin/, 'an open popup keeps its ceremony');
+
+  scheduler.advance(2_000);
+  popups[0].closed = true;
+  pending();
+  scheduler.advance(1_000);
+  await flushMicrotasks();
+  assert.doesNotMatch(fixture.root.textContent!, /fermée avant la fin/, 'this answer may predate the close');
+  scheduler.advance(2_000);
+  const asked = acquireFrames(socket).length;
+  pending();
+  await flushMicrotasks();
+
+  assert.match(fixture.root.textContent!, /fermée avant la fin/, 'the broker holds no proof for a closed popup');
+  scheduler.advance(10_000);
+  assert.equal(acquireFrames(socket).length, asked, 'the settled ceremony retries nothing');
+  assert.equal(button(fixture.root, 'Take control').disabled, false, 'the tab can start over');
+  button(fixture.root, 'Take control').click();
+  assert.equal(popups.length, 2);
+  assert.deepEqual(acquireFrames(socket).at(-1), { ...address, t: 'term.ctl', action: 'acquire' }, 'with a fresh acquire');
+});
+
 test('should settle popup-closed instead of posting to a popup closed before the handoff', async (t) => {
   // The popup closed in the window between its ready beacon and the ticket post:
   // `postMessage` to a closed window is silently dropped, so no phantom handoff may be
