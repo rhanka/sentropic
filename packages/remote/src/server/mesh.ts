@@ -185,6 +185,16 @@ export class AuthorityRefusalError extends Error {
   }
 }
 
+// What an admission re-reads after each wait. An `AbortSignal` is one; an
+// upgrade adds the live accepting state of its host.
+export interface AdmissionCancellation {
+  readonly aborted: boolean;
+}
+
+function admissionCancelled(): AuthorityRefusalError {
+  return new AuthorityRefusalError(503, 'authority_unavailable', 'authority admission cancelled');
+}
+
 function mismatchOf(
   authority: RemoteSharedAuthority,
   invocation: RemoteInvocationRequest,
@@ -205,29 +215,24 @@ function mismatchOf(
 // verified context answering a different invocation or another runtime
 // generation is a refusal. A verification failure never produces a
 // `stage: 'verified'` receipt from untrusted request identifiers; it records a
-// distinct unverified refusal.
+// distinct unverified refusal. A cancellation is observed after each wait: none
+// is accepted once cancelled, and an append already entered is never recalled.
 export async function admitInvocation(
   authority: RemoteSharedAuthority,
   invocation: RemoteInvocationRequest,
-  signal?: AbortSignal,
+  cancellation?: AdmissionCancellation,
 ): Promise<VerifiedInvocationContext> {
-  if (signal?.aborted) {
-    throw new AuthorityRefusalError(503, 'authority_unavailable', 'authority verification aborted');
-  }
+  if (cancellation?.aborted) throw admissionCancelled();
   let verified: VerifiedInvocationContext;
   try {
     verified = await authority.context.verify(invocation);
   } catch (error) {
-    if (signal?.aborted) {
-      throw new AuthorityRefusalError(503, 'authority_unavailable', 'authority verification aborted');
-    }
+    if (cancellation?.aborted) throw admissionCancelled();
     const reason = error instanceof Error ? error.message : 'invocation refused';
     await Promise.resolve(authority.unverifiedRefusals?.record(unverifiedRefusalOf(invocation, reason))).catch(() => undefined);
     throw new AuthorityRefusalError(403, 'authority_refused', reason);
   }
-  if (signal?.aborted) {
-    throw new AuthorityRefusalError(503, 'authority_unavailable', 'authority verification aborted');
-  }
+  if (cancellation?.aborted) throw admissionCancelled();
   const mismatch = mismatchOf(authority, invocation, verified);
   if (mismatch !== undefined) {
     await authority.receipts.append(receiptOf(verified, 'refused', mismatch)).catch(() => undefined);
@@ -238,7 +243,20 @@ export async function admitInvocation(
   } catch {
     throw new AuthorityRefusalError(503, 'authority_unavailable', 'receipt port unavailable');
   }
+  if (cancellation?.aborted) throw admissionCancelled();
   return verified;
+}
+
+// Stops waiting for an admission as soon as `signal` aborts. The authority
+// ports take no cancellation, so the admission itself keeps running: a caller
+// that bounds outstanding work accounts for it until it settles.
+export function abandonOnAbort<T>(admission: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => { reject(admissionCancelled()); };
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+    admission.then(resolve, reject).finally(() => { signal.removeEventListener('abort', onAbort); });
+  });
 }
 
 function answer(outgoing: ServerResponse, status: number, body: unknown): void {
@@ -258,9 +276,11 @@ async function admit(
   authority: RemoteSharedAuthority,
   incoming: IncomingMessage,
   outgoing: ServerResponse,
+  signal: AbortSignal,
 ): Promise<boolean> {
   try {
-    await admitInvocation(authority, invocationOf(incoming, authority.generationId));
+    const invocation = invocationOf(incoming, authority.generationId);
+    await abandonOnAbort(admitInvocation(authority, invocation, signal), signal);
     return true;
   } catch (error) {
     if (error instanceof AuthorityRefusalError) {
@@ -480,10 +500,16 @@ export function createRemoteMeshRouterFromHandler(
     // The remote namespace shares the instance's account authority with the
     // other namespaces (Pages): the same context admits the invocation and the
     // same receipts port records the decision before the handler acts (B5).
-    if (!(await admit(authority, incoming, outgoing))) {
-      return responseAlreadySent();
+    // The cancellation is linked first: a client can leave while its admission
+    // is pending, and the handler must then never run.
+    const cancellation = linkRequestCancellation(incoming, outgoing);
+    try {
+      if (await admit(authority, incoming, outgoing, cancellation.signal)) {
+        await handler(incoming, outgoing);
+      }
+    } finally {
+      cancellation.dispose();
     }
-    await handler(incoming, outgoing);
     return responseAlreadySent();
   };
   // Only the prefixes this namespace declares are registered: the mesh mounts
