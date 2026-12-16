@@ -42,6 +42,12 @@ import {
   type LiveFactBatchDto,
   type LiveGenerationCompletionMessage,
   type LiveGenerationCompletionOutcome,
+  type LivePrAttributionFactDto,
+  type LiveProgressFactDto,
+  type LivePrObjectJobDto,
+  type LivePrSyncCursorDto,
+  type LivePullRequestObservationFactDto,
+  type LiveQualifiedOid,
   type LiveViewKind,
   type ScopeFencingTokenDto,
 } from './codecs.js';
@@ -139,6 +145,44 @@ export interface MarkerDeleteReceipt {
   readonly deletedAt: string;
 }
 
+export interface LivePrObservedSummary {
+  readonly repositoryOwner: string;
+  readonly repositoryRepo: string;
+  readonly prNumber: number;
+  readonly observationId: string;
+  readonly headOid: LiveQualifiedOid;
+}
+
+export interface LivePrAcknowledgedAcquisition {
+  readonly repositoryOwner: string;
+  readonly repositoryRepo: string;
+  readonly prNumber: number;
+  readonly headOid: LiveQualifiedOid;
+  readonly acquiredOid: LiveQualifiedOid;
+}
+
+export interface LivePrAttributionSummary {
+  readonly repositoryOwner: string;
+  readonly repositoryRepo: string;
+  readonly prNumber: number;
+  readonly status: 'complete' | 'partial';
+  readonly reason: string;
+}
+
+export interface LivePrMappingReceipt {
+  readonly batchReceipt: LiveBatchDeliveryReceipt;
+  readonly metadataCursorRecorded: boolean;
+  readonly observedPullRequests: readonly LivePrObservedSummary[];
+  readonly acknowledgedObjectAcquisitions: readonly LivePrAcknowledgedAcquisition[];
+  readonly pendingOrFailedObjectJobs: readonly LivePrObjectJobDto[];
+  readonly attributionSummaries: readonly LivePrAttributionSummary[];
+}
+
+export interface DurablePrObjectJobRecord extends LivePrObjectJobDto {
+  readonly acknowledged: boolean;
+  readonly updatedAt: string;
+}
+
 interface StoredGenerationSession {
   readonly viewName: string;
   readonly handle: GenerationHandle;
@@ -220,6 +264,24 @@ export class LiveStorageAdapter {
         marker_id TEXT NOT NULL,
         deleted_at TEXT NOT NULL,
         PRIMARY KEY (scope_key, marker_id)
+      );
+      CREATE TABLE IF NOT EXISTS cm_live_pr_cursors (
+        scope_key TEXT NOT NULL,
+        repo_key TEXT NOT NULL,
+        cursor_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (scope_key, repo_key)
+      );
+      CREATE TABLE IF NOT EXISTS cm_live_pr_object_jobs (
+        scope_key TEXT NOT NULL,
+        repo_key TEXT NOT NULL,
+        pr_number INTEGER NOT NULL,
+        head_oid_key TEXT NOT NULL,
+        state TEXT NOT NULL,
+        acknowledged INTEGER NOT NULL,
+        job_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (scope_key, repo_key, pr_number, head_oid_key)
       );
     `);
   }
@@ -1152,6 +1214,191 @@ export class LiveStorageAdapter {
     const bound = this.#bind(grant);
     const genPort = bound.generationsExact(LIVE_GENERATIONS_V1_CLAIM);
     return genPort.pointer(view);
+  }
+
+  /**
+   * Row 19 (P1-S): Deliver a PR synchronization batch and record typed PR
+   * mapping receipts while keeping metadata cursors strictly independent of
+   * private object-acquisition jobs (SPEC_LIVE §5; plan/09 P1-S).
+   */
+  async deliverPrSyncBatch(
+    scope: StorageScope,
+    grant: ScopeGrant<unknown>,
+    batch: LiveFactBatchDto,
+    fencingToken: ScopeFencingTokenDto,
+    options: DeliverLiveBatchOptions = {},
+  ): Promise<LivePrMappingReceipt> {
+    const observedPullRequests: LivePrObservedSummary[] = [];
+    const acknowledgedObjectAcquisitions: LivePrAcknowledgedAcquisition[] = [];
+    const pendingOrFailedObjectJobs: LivePrObjectJobDto[] = [];
+    const attributionSummaries: LivePrAttributionSummary[] = [];
+    const cursorsToRecord: LivePrSyncCursorDto[] = [];
+    const jobsToRecord: { readonly job: LivePrObjectJobDto; readonly acknowledged: boolean }[] = [];
+
+    for (const fact of batch.facts) {
+      const kind = classifyLiveFactKind(fact);
+      if (kind === 'pr-observation') {
+        const obs = fact as LivePullRequestObservationFactDto;
+        observedPullRequests.push(
+          Object.freeze({
+            repositoryOwner: obs.repositoryOwner,
+            repositoryRepo: obs.repositoryRepo,
+            prNumber: obs.number,
+            observationId: obs.observationId,
+            headOid: Object.freeze({ ...obs.headOid }),
+          }),
+        );
+      } else if (kind === 'pr-attribution') {
+        const attr = fact as LivePrAttributionFactDto;
+        if (attr.status === 'complete' && (attr.baseOid === null || attr.mergeBaseOids.length === 0)) {
+          throw new StorageInvalidCommandError(
+            'complete PR attribution requires a non-null baseOid and at least one mergeBaseOid',
+          );
+        }
+        attributionSummaries.push(
+          Object.freeze({
+            repositoryOwner: attr.repositoryOwner,
+            repositoryRepo: attr.repositoryRepo,
+            prNumber: attr.prNumber,
+            status: attr.status,
+            reason: attr.reason,
+          }),
+        );
+      } else if (kind === 'progress') {
+        const prog = fact as LiveProgressFactDto;
+        if (prog.progressKind === 'pr-cursor' && prog.cursor) {
+          cursorsToRecord.push(prog.cursor);
+        } else if (prog.progressKind === 'pr-object-job' && prog.job) {
+          const job = prog.job;
+          if (job.state === 'acquired') {
+            const oidMatch =
+              job.acquiredOid !== null &&
+              job.acquiredOid !== undefined &&
+              job.acquiredOid.algorithm === job.headOid.algorithm &&
+              job.acquiredOid.value === job.headOid.value;
+            if (!oidMatch || (job.lastError !== null && job.lastError !== undefined)) {
+              throw new StorageInvalidCommandError(
+                `PR #${job.prNumber} object acquisition cannot be acknowledged without exact observed headOid and zero error`,
+              );
+            }
+            acknowledgedObjectAcquisitions.push(
+              Object.freeze({
+                repositoryOwner: job.repositoryOwner,
+                repositoryRepo: job.repositoryRepo,
+                prNumber: job.prNumber,
+                headOid: Object.freeze({ ...job.headOid }),
+                acquiredOid: Object.freeze({ ...job.acquiredOid! }),
+              }),
+            );
+            jobsToRecord.push({ job, acknowledged: true });
+          } else {
+            pendingOrFailedObjectJobs.push(Object.freeze({ ...job }));
+            jobsToRecord.push({ job, acknowledged: false });
+          }
+        }
+      }
+    }
+
+    const batchReceipt = await this.deliverBatch(scope, grant, batch, fencingToken, options);
+    const writerFence = writerFenceFromToken(fencingToken);
+    const scopeKey = backendScopeKey(scope);
+    const nowIso = this.clock();
+
+    if (cursorsToRecord.length > 0 || jobsToRecord.length > 0) {
+      this.#withImmediateTx(() => {
+        this.kernel.fences!.verifyFence(scope, grant.principalId, writerFence, this.kernel.incarnation);
+        for (const cursor of cursorsToRecord) {
+          const repoKey = `${cursor.repositoryOwner}/${cursor.repositoryRepo}`;
+          this.kernel.engine.db
+            .prepare(
+              `INSERT INTO cm_live_pr_cursors(scope_key, repo_key, cursor_json, updated_at)
+               VALUES(?, ?, ?, ?)
+               ON CONFLICT(scope_key, repo_key) DO UPDATE SET
+                 cursor_json = excluded.cursor_json, updated_at = excluded.updated_at`,
+            )
+            .run(scopeKey, repoKey, JSON.stringify(cursor), nowIso);
+        }
+        for (const { job, acknowledged } of jobsToRecord) {
+          const repoKey = `${job.repositoryOwner}/${job.repositoryRepo}`;
+          const headOidKey = `${job.headOid.algorithm}:${job.headOid.value}`;
+          this.kernel.engine.db
+            .prepare(
+              `INSERT INTO cm_live_pr_object_jobs(
+                 scope_key, repo_key, pr_number, head_oid_key, state, acknowledged, job_json, updated_at
+               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(scope_key, repo_key, pr_number, head_oid_key) DO UPDATE SET
+                 state = excluded.state,
+                 acknowledged = excluded.acknowledged,
+                 job_json = excluded.job_json,
+                 updated_at = excluded.updated_at`,
+            )
+            .run(
+              scopeKey,
+              repoKey,
+              job.prNumber,
+              headOidKey,
+              job.state,
+              acknowledged ? 1 : 0,
+              JSON.stringify(job),
+              nowIso,
+            );
+        }
+      });
+    }
+
+    return Object.freeze({
+      batchReceipt,
+      metadataCursorRecorded: cursorsToRecord.length > 0,
+      observedPullRequests: Object.freeze(observedPullRequests),
+      acknowledgedObjectAcquisitions: Object.freeze(acknowledgedObjectAcquisitions),
+      pendingOrFailedObjectJobs: Object.freeze(pendingOrFailedObjectJobs),
+      attributionSummaries: Object.freeze(attributionSummaries),
+    });
+  }
+
+  getPrMetadataCursor(
+    scope: StorageScope,
+    repositoryOwner: string,
+    repositoryRepo: string,
+  ): LivePrSyncCursorDto | null {
+    this.kernel.engine.assertOwnership();
+    const scopeKey = backendScopeKey(scope);
+    const repoKey = `${repositoryOwner}/${repositoryRepo}`;
+    const row = this.kernel.engine.db
+      .prepare('SELECT cursor_json AS cursorJson FROM cm_live_pr_cursors WHERE scope_key = ? AND repo_key = ?')
+      .get(scopeKey, repoKey) as { cursorJson: string } | undefined;
+    return row ? Object.freeze(JSON.parse(row.cursorJson) as LivePrSyncCursorDto) : null;
+  }
+
+  listPrObjectJobs(
+    scope: StorageScope,
+    repositoryOwner: string,
+    repositoryRepo: string,
+  ): readonly DurablePrObjectJobRecord[] {
+    this.kernel.engine.assertOwnership();
+    const scopeKey = backendScopeKey(scope);
+    const repoKey = `${repositoryOwner}/${repositoryRepo}`;
+    const rows = this.kernel.engine.db
+      .prepare(
+        `SELECT job_json AS jobJson, acknowledged, updated_at AS updatedAt
+         FROM cm_live_pr_object_jobs
+         WHERE scope_key = ? AND repo_key = ?
+         ORDER BY pr_number ASC, head_oid_key ASC`,
+      )
+      .all(scopeKey, repoKey) as unknown as readonly {
+      jobJson: string;
+      acknowledged: number;
+      updatedAt: string;
+    }[];
+    return Object.freeze(
+      rows.map((r) =>
+        Object.freeze({
+          ...(JSON.parse(r.jobJson) as LivePrObjectJobDto),
+          acknowledged: Number(r.acknowledged) === 1,
+          updatedAt: r.updatedAt,
+        }),
+      ),
+    );
   }
 }
 

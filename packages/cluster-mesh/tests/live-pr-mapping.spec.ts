@@ -1,0 +1,429 @@
+// Row 19 (P1-S) — All-state GitHub PR mapping receipts on the live adapter
+// (SPEC_LIVE §5; plan/09 P1-S).
+// Plan/09 P1-S named GUARD:
+//   "PR metadata receipts never acknowledge a failed private object acquisition"
+
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, it } from 'vitest';
+import {
+  buildLiveFactBatch,
+  buildLiveGenerationCompletionMessage,
+  committedViewName,
+  LIVE_CONTRACT_VERSION,
+  LIVE_POLICY_VERSION,
+  LIVE_PRODUCER_NAME,
+  openLiveSqliteStore,
+  storageKeyForLiveFact,
+  type LivePrAttributionFactDto,
+  type LiveProgressFactDto,
+  type LivePullRequestObservationFactDto,
+} from '../src/live/index.js';
+import {
+  deriveCloneIdentity,
+  deriveDeclarationIdentity,
+  deriveWorktreeIdentity,
+  EXPLICIT_LIVE_CAPABILITY,
+  INITIAL_DECLARATION_REVISION,
+  type WorkspaceDeclarationDto,
+} from '../src/live-storage/registration.js';
+import { grantFor } from './storage/authority-corpus.js';
+import { expectCode } from './storage/atomic-corpus.js';
+
+const makeDeclarationFixture = (tenant: string, suffix: string) => {
+  const clone = deriveCloneIdentity({
+    hostScope: `host:${tenant}`,
+    commonDirRealpath: `/repos/${suffix}/.git`,
+    commonDirProjectFingerprint: `fp-proj-${suffix}`,
+    oidAlgorithm: 'sha1',
+  });
+  const worktree = deriveWorktreeIdentity({
+    hostScope: `host:${tenant}`,
+    clone,
+    worktreePath: `/repos/${suffix}`,
+    gitDir: `/repos/${suffix}/.git`,
+    worktreeFingerprint: `ws:${suffix}`,
+  });
+  const declId = deriveDeclarationIdentity({ hostScope: `host:${tenant}`, clone, worktree });
+  const declaration: WorkspaceDeclarationDto = {
+    tenant,
+    principal: 'principal-pr',
+    hostFingerprint: `ws:${suffix}`,
+    identityUncertainty: [],
+    declarationId: declId.declarationId,
+    cloneId: declId.cloneId,
+    worktreeId: declId.worktreeId,
+    authorizedRoots: [`/repos/${suffix}`],
+    liveCapability: EXPLICIT_LIVE_CAPABILITY,
+    policyVersion: LIVE_POLICY_VERSION,
+    declarationRevision: INITIAL_DECLARATION_REVISION,
+  };
+  return { clone, worktree, declId, declaration };
+};
+
+const sha1Oid = (seed: string) => ({
+  algorithm: 'sha1' as const,
+  value: seed.padEnd(40, '0').slice(0, 40),
+});
+
+describe('P1-S live PR mapping receipts', () => {
+  // Plan/09 P1-S named GUARD
+  it('PR metadata receipts never acknowledge a failed private object acquisition', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-live-pr-guard-'));
+    const path = join(dir, 'live-pr-guard.db');
+    const incarnation = 'live-pr-inc-1';
+    const scope = { tenantId: 'tenant-pr1', workspaceId: 'ws-pr1' };
+    const grant = grantFor({
+      token: 'g-live-pr1',
+      moduleId: 'engram-live',
+      scope,
+      operations: ['read', 'write', 'publish', 'maintain'],
+    });
+    const nowMs = Date.parse('2026-12-16T06:00:00.000Z');
+    const clock = () => new Date(nowMs).toISOString();
+    const { declaration, clone } = makeDeclarationFixture(scope.tenantId, 'repo-pr1');
+
+    const store1 = openLiveSqliteStore({ path, incarnation, cursorSecret: 's-pr1', now: clock });
+    try {
+      store1.declarations.register(scope, declaration);
+      const { token } = await store1.issueFencingToken({
+        scope,
+        declaration,
+        view: 'committed',
+        ownerId: grant.principalId,
+        ttlMs: 120_000,
+      });
+
+      const prObs: LivePullRequestObservationFactDto = {
+        kind: 'pr-observation',
+        schemaVersion: 1,
+        observationId: 'obs:pr:42:v1',
+        cloneId: clone.cloneId,
+        repositoryOwner: 'acme',
+        repositoryRepo: 'core',
+        number: 42,
+        state: 'open',
+        isDraft: false,
+        updatedAt: nowMs,
+        headOid: sha1Oid('42a1'),
+        headRef: 'feat/auth',
+        baseOid: sha1Oid('0001'),
+        baseRef: 'main',
+      };
+
+      const metadataCursorFact: LiveProgressFactDto = {
+        kind: 'progress',
+        schemaVersion: 1,
+        progressKind: 'pr-cursor',
+        cloneId: clone.cloneId,
+        cursor: {
+          repositoryOwner: 'acme',
+          repositoryRepo: 'core',
+          updatedAtCursor: nowMs,
+          lastSuccessAt: nowMs,
+          lastEtag: '"etag-page-1"',
+          sweepKind: 'incremental',
+        },
+      };
+
+      const failedObjectJobFact: LiveProgressFactDto = {
+        kind: 'progress',
+        schemaVersion: 1,
+        progressKind: 'pr-object-job',
+        cloneId: clone.cloneId,
+        job: {
+          repositoryOwner: 'acme',
+          repositoryRepo: 'core',
+          prNumber: 42,
+          headOid: sha1Oid('42a1'),
+          state: 'failed',
+          attempts: 2,
+          lastError: 'rate-limit',
+          acquiredOid: null,
+          totalCommits: 1501,
+          acquiredCommits: 0,
+        },
+      };
+
+      const batch = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: 'gen:0000001001',
+        batchId: 'batch:0000001001',
+        facts: [prObs, metadataCursorFact, failedObjectJobFact],
+      });
+
+      const prReceipt = await store1.adapter.deliverPrSyncBatch(scope, grant, batch, token, {
+        observationFrontier: { domains: { pr: '1' } },
+      });
+
+      // Metadata receipt succeeds (distinct from publication), while failed object job is NEVER acknowledged!
+      assert.equal(prReceipt.batchReceipt.received, true);
+      assert.equal(prReceipt.batchReceipt.published, false);
+      assert.equal(prReceipt.metadataCursorRecorded, true);
+      assert.equal(prReceipt.observedPullRequests.length, 1);
+      assert.equal(prReceipt.acknowledgedObjectAcquisitions.length, 0);
+      assert.equal(prReceipt.pendingOrFailedObjectJobs.length, 1);
+      assert.equal(prReceipt.pendingOrFailedObjectJobs[0]!.prNumber, 42);
+      assert.equal(prReceipt.pendingOrFailedObjectJobs[0]!.state, 'failed');
+      assert.equal(prReceipt.pendingOrFailedObjectJobs[0]!.lastError, 'rate-limit');
+
+      // Advancing metadata cursor in a later batch MUST STILL NOT acknowledge or clear the failed object job!
+      const nextCursorBatch = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: 'gen:0000001001',
+        batchId: 'batch:0000001002',
+        facts: [
+          {
+            kind: 'progress',
+            schemaVersion: 1,
+            progressKind: 'pr-cursor',
+            cloneId: clone.cloneId,
+            cursor: {
+              repositoryOwner: 'acme',
+              repositoryRepo: 'core',
+              updatedAtCursor: nowMs + 1000,
+              lastSuccessAt: nowMs + 1000,
+              lastEtag: '"etag-page-2"',
+              sweepKind: 'incremental',
+            },
+          },
+        ],
+      });
+      const cursorOnlyReceipt = await store1.adapter.deliverPrSyncBatch(scope, grant, nextCursorBatch, token, {
+        observationFrontier: { domains: { pr: '2' } },
+      });
+      assert.equal(cursorOnlyReceipt.metadataCursorRecorded, true);
+      assert.equal(cursorOnlyReceipt.acknowledgedObjectAcquisitions.length, 0);
+    } finally {
+      store1.close();
+    }
+
+    // Reopen SQLite from disk: metadata cursor advanced, yet PR #42 object job stays durably failed/unacknowledged!
+    const store2 = openLiveSqliteStore({ path, incarnation, cursorSecret: 's-pr1', now: clock });
+    try {
+      const savedCursor = store2.adapter.getPrMetadataCursor(scope, 'acme', 'core');
+      assert.ok(savedCursor);
+      assert.equal(savedCursor.updatedAtCursor, nowMs + 1000);
+      assert.equal(savedCursor.lastEtag, '"etag-page-2"');
+
+      const jobs = store2.adapter.listPrObjectJobs(scope, 'acme', 'core');
+      assert.equal(jobs.length, 1);
+      assert.equal(jobs[0]!.prNumber, 42);
+      assert.equal(jobs[0]!.state, 'failed');
+      assert.equal(jobs[0]!.acknowledged, false);
+    } finally {
+      store2.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('moving PR heads remain distinct observations, mismatched acquired OIDs are refused, and unknown base attribution stays partial', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-live-pr-bounds-'));
+    const path = join(dir, 'live-pr-bounds.db');
+    const scope = { tenantId: 'tenant-pr2', workspaceId: 'ws-pr2' };
+    const grant = grantFor({
+      token: 'g-live-pr2',
+      moduleId: 'engram-live',
+      scope,
+      operations: ['read', 'write', 'publish', 'maintain'],
+    });
+    const nowMs = Date.parse('2026-12-16T06:10:00.000Z');
+    const clock = () => new Date(nowMs).toISOString();
+    const { declaration, clone } = makeDeclarationFixture(scope.tenantId, 'repo-pr2');
+
+    const store = openLiveSqliteStore({ path, incarnation: 'live-pr2-inc-1', cursorSecret: 's-pr2', now: clock });
+    try {
+      store.declarations.register(scope, declaration);
+      const { token } = await store.issueFencingToken({
+        scope,
+        declaration,
+        view: 'committed',
+        ownerId: grant.principalId,
+        ttlMs: 120_000,
+      });
+
+      // 1. Refuse a job claiming 'acquired' when acquiredOid !== headOid (OID substitution forbidden!)
+      const substitutedJobBatch = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: 'gen:0000001010',
+        batchId: 'batch:0000001010',
+        facts: [
+          {
+            kind: 'progress',
+            schemaVersion: 1,
+            progressKind: 'pr-object-job',
+            cloneId: clone.cloneId,
+            job: {
+              repositoryOwner: 'acme',
+              repositoryRepo: 'core',
+              prNumber: 77,
+              headOid: sha1Oid('77a1'),
+              state: 'acquired',
+              attempts: 1,
+              lastError: null,
+              acquiredOid: sha1Oid('77b2'),
+            },
+          },
+        ],
+      });
+      await expectCode(
+        () => store.adapter.deliverPrSyncBatch(scope, grant, substitutedJobBatch, token, {
+          observationFrontier: { domains: { pr: '1' } },
+        }),
+        'invalid-command',
+        'acquired PR object job with mismatched OID is refused',
+      );
+
+      // 2. Refuse fabricated 'complete' attribution when baseOid is null
+      const fabricatedAttr: LivePrAttributionFactDto = {
+        kind: 'pr-attribution',
+        schemaVersion: 1,
+        cloneId: clone.cloneId,
+        repositoryOwner: 'acme',
+        repositoryRepo: 'core',
+        prNumber: 77,
+        baseOid: null,
+        headOid: sha1Oid('77a1'),
+        mergeBaseOids: [],
+        mergeStrategy: 'squash',
+        status: 'complete',
+        reason: 'fabricated',
+      };
+      const badAttrBatch = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: 'gen:0000001010',
+        batchId: 'batch:0000001011',
+        facts: [fabricatedAttr],
+      });
+      await expectCode(
+        () => store.adapter.deliverPrSyncBatch(scope, grant, badAttrBatch, token),
+        'invalid-command',
+        'complete attribution with null baseOid is refused',
+      );
+
+      // 3. Two observations of moving PR #77 head + valid partial attribution + verified object acquisition
+      const obs1: LivePullRequestObservationFactDto = {
+        kind: 'pr-observation',
+        schemaVersion: 1,
+        observationId: 'obs:pr:77:head1',
+        cloneId: clone.cloneId,
+        repositoryOwner: 'acme',
+        repositoryRepo: 'core',
+        number: 77,
+        state: 'open',
+        isDraft: false,
+        updatedAt: nowMs,
+        headOid: sha1Oid('77a1'),
+        headRef: 'feat/force-pushed',
+        baseOid: sha1Oid('0001'),
+        baseRef: 'main',
+      };
+      const obs2: LivePullRequestObservationFactDto = {
+        ...obs1,
+        observationId: 'obs:pr:77:head2',
+        updatedAt: nowMs + 500,
+        headOid: sha1Oid('77b2'),
+        state: 'merged',
+        mergeOid: sha1Oid('77c3'),
+        mergeStrategy: 'squash',
+      };
+      const partialAttr: LivePrAttributionFactDto = {
+        kind: 'pr-attribution',
+        schemaVersion: 1,
+        cloneId: clone.cloneId,
+        repositoryOwner: 'acme',
+        repositoryRepo: 'core',
+        prNumber: 77,
+        baseOid: null,
+        headOid: sha1Oid('77b2'),
+        mergeBaseOids: [],
+        mergeOid: sha1Oid('77c3'),
+        mergeStrategy: 'squash',
+        status: 'partial',
+        reason: 'missing-historical-base',
+      };
+      const verifiedJob: LiveProgressFactDto = {
+        kind: 'progress',
+        schemaVersion: 1,
+        progressKind: 'pr-object-job',
+        cloneId: clone.cloneId,
+        job: {
+          repositoryOwner: 'acme',
+          repositoryRepo: 'core',
+          prNumber: 77,
+          headOid: sha1Oid('77b2'),
+          state: 'acquired',
+          attempts: 1,
+          lastError: null,
+          acquiredOid: sha1Oid('77b2'),
+          totalCommits: 1501,
+          acquiredCommits: 1501,
+        },
+      };
+
+      const okBatch = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: 'gen:0000001012',
+        batchId: 'batch:0000001012',
+        facts: [obs1, obs2, partialAttr, verifiedJob],
+      });
+      const prReceipt = await store.adapter.deliverPrSyncBatch(scope, grant, okBatch, token, {
+        observationFrontier: { domains: { pr: '1' } },
+      });
+      assert.equal(prReceipt.observedPullRequests.length, 2);
+      assert.equal(prReceipt.acknowledgedObjectAcquisitions.length, 1);
+      assert.equal(prReceipt.acknowledgedObjectAcquisitions[0]!.acquiredOid.value, sha1Oid('77b2').value);
+      assert.equal(prReceipt.pendingOrFailedObjectJobs.length, 0);
+      assert.equal(prReceipt.attributionSummaries[0]!.status, 'partial');
+
+      // Publish and confirm BOTH moving observations remain distinct in the published view!
+      await store.adapter.completeGeneration(
+        scope,
+        grant,
+        buildLiveGenerationCompletionMessage({
+          producerGenerationId: okBatch.generationId,
+          policyVersion: LIVE_POLICY_VERSION,
+          view: 'committed',
+          scope: okBatch.scope,
+          authorizingDeclaration: {
+            declarationId: declaration.declarationId,
+            cloneId: declaration.cloneId,
+            worktreeId: declaration.worktreeId,
+            declarationRevision: declaration.declarationRevision,
+          },
+          receipts: [prReceipt.batchReceipt],
+          completionState: 'complete',
+          completedAt: nowMs + 600,
+        }),
+        token,
+      );
+
+      const view = committedViewName(clone.cloneId);
+      const savedObs1 = await store.adapter.readCurrentRecord(scope, grant, view, storageKeyForLiveFact(obs1));
+      const savedObs2 = await store.adapter.readCurrentRecord(scope, grant, view, storageKeyForLiveFact(obs2));
+      assert.ok(savedObs1?.includes('77a1'));
+      assert.ok(savedObs2?.includes('77b2'));
+      assert.notEqual(storageKeyForLiveFact(obs1), storageKeyForLiveFact(obs2));
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
