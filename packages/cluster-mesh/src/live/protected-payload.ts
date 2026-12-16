@@ -141,21 +141,44 @@ export const evaluatePrePersistencePolicy = (input: {
 const safeTokenField = (value: string | undefined): string | undefined => {
   if (value === undefined) return undefined;
   if (containsSecretText(value) || value.length > 160) return 'redacted';
+  if (value.includes('/') || value.includes('\\') || isProtectedLocalPath(value).protected) return 'redacted';
   return value;
 };
+
+/** GL4-FIX1 F6: closed diagnostic vocabularies. Caller-supplied free text (for
+ * example an unstable-capture reason carrying a protected path) must never
+ * reach the log sink verbatim; only named codes pass, anything else is dropped. */
+export const LIVE_DIAGNOSTIC_EVENTS: ReadonlySet<string> = Object.freeze(
+  new Set([
+    'sqlite-backup-created',
+    'private-unregister-purged',
+    'private-snapshot-unstable',
+    'private-snapshot-policy-withheld',
+    'private-snapshot-sealed',
+    'private-snapshot-key-unavailable',
+  ]),
+);
+export const LIVE_DIAGNOSTIC_STATES: ReadonlySet<string> = Object.freeze(
+  new Set(['unstable', 'metadata-only', 'sealed', 'complete', 'pending', 'held', 'failed', 'current', 'unavailable']),
+);
+export const isLiveDiagnosticCode = (value: string | undefined): boolean =>
+  value !== undefined &&
+  value.length <= 64 &&
+  /^[a-z][a-z0-9_-]*(:[a-z0-9][a-z0-9_-]*)*$/.test(value) &&
+  !containsSecretText(value);
 
 /** Allowlist-only diagnostic sanitizer: guarantees logs never contain plaintext,
  * keys, raw protected paths or secret tokens. */
 export const sanitizeLiveDiagnostic = (event: LiveStorageDiagnosticEvent): LiveStorageDiagnosticEvent =>
   Object.freeze({
-    event: safeTokenField(event.event) ?? 'unknown',
+    event: LIVE_DIAGNOSTIC_EVENTS.has(event.event) ? event.event : 'unknown',
     timestamp: event.timestamp,
     scopeKey: safeTokenField(event.scopeKey) ?? 'redacted',
     ...(event.cloneId !== undefined ? { cloneId: safeTokenField(event.cloneId) } : {}),
     ...(event.worktreeId !== undefined ? { worktreeId: safeTokenField(event.worktreeId) } : {}),
-    ...(event.state !== undefined ? { state: safeTokenField(event.state) } : {}),
-    ...(event.reason !== undefined ? { reason: safeTokenField(event.reason) } : {}),
-    ...(event.rule !== undefined ? { rule: safeTokenField(event.rule) } : {}),
+    ...(event.state !== undefined && LIVE_DIAGNOSTIC_STATES.has(event.state) ? { state: event.state } : {}),
+    ...(event.reason !== undefined && isLiveDiagnosticCode(event.reason) ? { reason: event.reason } : {}),
+    ...(event.rule !== undefined && isLiveDiagnosticCode(event.rule) ? { rule: event.rule } : {}),
   });
 
 export interface ContentProtectionKeyPort {

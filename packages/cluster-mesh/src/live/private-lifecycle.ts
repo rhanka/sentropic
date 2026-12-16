@@ -45,6 +45,7 @@ import {
 } from './descriptor.js';
 import {
   evaluatePrePersistencePolicy,
+  isLiveDiagnosticCode,
   sanitizeLiveDiagnostic,
   type LiveProtectedPayloadResult,
   type LiveProtectedPayloadStore,
@@ -702,7 +703,7 @@ export class LivePrivateLifecycle {
     if (input.captureStable === false) {
       sealed = Object.freeze({ state: 'metadata-only', reason: 'metadata:policy-withheld' });
       coverageState = 'unstable';
-      coverageReason = input.unstableReason ?? 'unstable-capture';
+      coverageReason = isLiveDiagnosticCode(input.unstableReason) ? input.unstableReason : 'unstable-capture';
       this.#emitDiagnostic({
         event: 'private-snapshot-unstable',
         scopeKey,
