@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import { createHash, createPrivateKey, generateKeyPairSync, sign } from 'node:crypto';
 import { test } from 'node:test';
-import type { BrokerAudit } from '../src/audit/broker.ts';
-import type { BrokerSocket, TrunkFrame } from '../src/broker/protocol.ts';
+import { BrokerAudit } from '../src/audit/broker.ts';
+import { RemoteBroker } from '../src/broker/broker.ts';
+import type { BrokerClock, BrokerSocket, BrowserFrame, TrunkFrame } from '../src/broker/protocol.ts';
 import { withKillDeadline } from '../src/main.ts';
 import { computeKeyFingerprint, InMemoryControlStateStore } from '../src/server/control-state-store.ts';
 import { canonicalBytes, encodeRecord, FrameDecoder } from '../src/server/jcs-wire.ts';
 import { createStaticTrunkAdapter } from '../src/server/trunk-v1-static.ts';
 import type { StaticPinnedNodeConfig } from '../src/server/trunk-v1-static.ts';
 import type { StaticTrunkAdapter, UpgradeSocket } from '../src/server/trunk-v1-static.ts';
-import { Clock } from './fixtures/broker/scenario.ts';
+import { Clock, Socket } from './fixtures/broker/scenario.ts';
 
 /**
  * Wire-compatibility tests mirroring `h2a` `trunk-client.ts`, `types.ts`,
@@ -703,4 +704,380 @@ test('MAJOR-3: killAckSnapshot stays truthful while persistence is slow, with th
     'the reported generation is current (kill advances it by one)',
   );
   clock.advance(1_500);
+});
+
+/**
+ * A clock whose timers fire only when the test says so. At the hard expiry
+ * the broker sweep and the trunk timebox timer are due at the same instant;
+ * `jumpTo` + `broker.sweep()` + `fireDue()` fire them in a chosen order, so
+ * the losing order of the production race is reproduced without any timing.
+ */
+class ManualClock implements BrokerClock {
+  #time: number;
+  readonly #timers = new Map<object, { at: number; run: () => void }>();
+
+  constructor(startMs: number) { this.#time = startMs; }
+
+  now = () => this.#time;
+  schedule = (delayMs: number, run: () => void) => {
+    const key = {};
+    this.#timers.set(key, { at: this.#time + delayMs, run });
+    return () => { this.#timers.delete(key); };
+  };
+
+  jumpTo(ms: number) { this.#time = ms; }
+
+  fireDue() {
+    for (;;) {
+      const due = [...this.#timers].filter(([, timer]) => timer.at <= this.#time)
+        .sort((a, b) => a[1].at - b[1].at)[0];
+      if (!due) return;
+      this.#timers.delete(due[0]);
+      due[1].run();
+    }
+  }
+}
+
+/** The composed wiring of `main.ts`: real broker behind the real trunk adapter. */
+function composedHarness() {
+  const clock = new ManualClock(startTimeMs);
+  const controlState = new InMemoryControlStateStore({ now: () => clock.now() });
+  const audit = new BrokerAudit({
+    log: () => {},
+    metric: () => {},
+    audit: { isReady: () => true, append: async () => {} },
+  });
+  const broker = new RemoteBroker(clock, audit, {
+    v1ExpiresAtMs: timeboxEndMs,
+    controlState,
+    barrierComplete: () => true,
+  });
+  const adapter = createStaticTrunkAdapter({
+    meshId: 'remote-preprod',
+    endpoint: 'wss://preprod.remote.sent-tech.ca/trunk/v1',
+    tenantId: 'sentropic',
+    userId: 'owner',
+    nodeId: 'workstation-1',
+    enrolmentRef: 'remote-pinned-node',
+    publicKey: keys.publicKey,
+    v1ExpiresAtMs: timeboxEndMs,
+    clock,
+    audit,
+    controlState,
+    generationConfirmed: () => true,
+    barrierComplete: () => true,
+    authority: () => ({
+      brokerGeneration: 1,
+      bootId: 'boot-test',
+      stateGeneration: 1,
+      trunkId: '',
+      authorityExpiresAtMs: Math.min(timeboxEndMs, clock.now() + 60_000),
+    }),
+    // main.ts `onFenceLocal`, verbatim in effect.
+    onFenceLocal: (reason) => {
+      broker.invalidateAuthorizations(reason);
+      broker.releaseAllLeases();
+      broker.refreshConnState();
+    },
+  });
+  adapter.install({
+    onAdmitted: (attachment, socket, mayOperate) => broker.connectTrunk(attachment, socket, mayOperate),
+  }, '/trunk/v1');
+  return { adapter, broker, clock, controlState };
+}
+
+test('R2 defect: composed kill sends `kill` before the trunk closes and reports the ack', async () => {
+  const { adapter, clock } = composedHarness();
+  const peer = completeH2aHandshake(adapter, new WirePeer()).peer;
+
+  const killDone = adapter.killAll({ reason: 'owner-kill' });
+  // Synchronously after the fence: the workstation holds `kill`, the socket is still open.
+  const kill = peer.last('kill');
+  assert.deepEqual(peer.closeCodes, [], 'the trunk must not close before `kill`');
+  peer.send({ v: 1, t: 'bye', ch: 0, s: 3, reason: 'killed', killId: kill.killId });
+  assert.equal((await killDone).ackedByWorkstation, true);
+  assert.deepEqual(peer.closeCodes, [1000], 'exactly one close, after the ack');
+  clock.jumpTo(clock.now() + 1_500);
+  clock.fireDue();
+});
+
+test('R2 defect: at hard expiry the broker sweep sends no close; the trunk notice closes once with 1008', () => {
+  const { adapter, broker, clock } = composedHarness();
+  clock.jumpTo(timeboxEndMs - 5_000);
+  const peer = completeH2aHandshake(adapter, new WirePeer()).peer;
+  assert.equal(adapter.activeLinkCount(), 1);
+
+  // The broker side fires first at the expiry instant (the losing race order).
+  clock.jumpTo(timeboxEndMs);
+  broker.sweep();
+  assert.deepEqual(peer.closeCodes, [], 'the broker sweep must not close the trunk');
+  assert.equal(peer.records().some((f) => f.t === 'enrol.lifecycle'), false);
+
+  // Then the trunk timebox timer: notice first, then exactly one close, 1008.
+  clock.fireDue();
+  assert.equal(peer.last('enrol.lifecycle').kind, 'hard-expired');
+  assert.equal(peer.records().at(-1)?.t, 'enrol.lifecycle', 'the notice is the last record before the close');
+  assert.deepEqual(peer.closeCodes, [1008]);
+  assert.equal(adapter.activeLinkCount(), 0);
+});
+
+test('R2 fix2 M2: composed duplicate quarantine probes L1 before the broker fence can close it', () => {
+  const { adapter, clock, controlState } = composedHarness();
+  const l1 = completeH2aHandshake(adapter, new WirePeer()).peer;
+  const l2 = new WirePeer();
+  dial(adapter, l2);
+  l2.send(encodeH2aAuth(l2.last('hello')));
+  assert.equal(l2.last('err').code, 'node-quarantined');
+  assert.deepEqual(l2.closeCodes, [1008]);
+  // The composed fence (refreshConnState -> broker.closeTrunk) must not
+  // pre-empt the diagnostic probe: L1 is detached first, then probed.
+  const probePing = l1.records().filter((f) => f.t === 'ping' && typeof f.probeId === 'string').at(-1);
+  assert.ok(probePing, 'L1 must receive the probeId ping even when the fence closes broker links');
+  assert.deepEqual(l1.closeCodes, [], 'the WS stays open for the 2 s probe');
+  l1.send({ v: 1, t: 'pong', ch: 0, s: 3, at: probePing.at, probeId: probePing.probeId });
+  assert.equal(l1.last('revoked').reason, 'duplicate-overlap');
+  assert.deepEqual(l1.closeCodes, [1008]);
+  assert.equal(controlState.isKeyRevoked(keyFingerprint), true, 'overlapping custody burns the key');
+  clock.jumpTo(clock.now() + 2_000);
+  clock.fireDue();
+});
+
+test('R2 fix2 m1: trunk.close() closes links held only by an in-flight kill', async () => {
+  const { adapter, clock } = harness();
+  const l1 = completeH2aHandshake(adapter).peer;
+  const killDone = adapter.killAll({ reason: 'owner-stop' });
+  assert.equal(l1.last('kill').t, 'kill');
+  assert.deepEqual(l1.closeCodes, []);
+  adapter.close();
+  assert.deepEqual(l1.closeCodes, [1001], 'close() must reach activeKillLinks, not only live/preAuth/probing');
+  assert.equal((await killDone).ackedByWorkstation, false);
+  clock.advance(1_500);
+});
+
+test('R2 fix2 m2: a concurrent killAll with no live links must not erase a settled ack', async () => {
+  const clock = new Clock();
+  clock.advance(startTimeMs);
+  let releasePersist!: () => void;
+  const persistGate = new Promise<void>((resolve) => { releasePersist = resolve; });
+  const gated = new InMemoryControlStateStore({ now: () => clock.now() });
+  const origRestrict = gated.restrict.bind(gated);
+  gated.restrict = (async (...args: Parameters<typeof origRestrict>) => {
+    await persistGate;
+    return origRestrict(...args);
+  }) as typeof origRestrict;
+  const { adapter } = harness({ clock, controlState: gated });
+  const l1 = completeH2aHandshake(adapter).peer;
+  const first = adapter.killAll({ reason: 'owner-stop' });
+  const kill = l1.last('kill');
+  l1.send({ v: 1, t: 'bye', ch: 0, s: 3, reason: 'killed', killId: kill.killId });
+  assert.equal(adapter.killAckSnapshot().ackedByWorkstation, true);
+  const second = adapter.killAll();
+  assert.equal(
+    adapter.killAckSnapshot().ackedByWorkstation, true,
+    'a second kill with no live links must not overwrite the settled snapshot',
+  );
+  releasePersist();
+  assert.equal((await first).ackedByWorkstation, true);
+  await second;
+  clock.advance(1_500);
+});
+
+class FlakyPeer extends WirePeer {
+  failWrites = false;
+
+  override write(bytes: Uint8Array) {
+    if (this.failWrites) throw new Error('transport write failed');
+    return super.write(bytes);
+  }
+}
+
+test('R2 fix2 m4: the local fence fires even when emitting to a pre-auth link throws synchronously', async () => {
+  const { adapter, clock, fenceLog } = harness();
+  const live = completeH2aHandshake(adapter, new WirePeer()).peer;
+  // A pre-auth link whose transport throws on the `err killed` emit: that
+  // loop runs outside any Promise executor, so a throw there must not
+  // bypass the synchronous local fence.
+  const flaky = new FlakyPeer();
+  dial(adapter, flaky);
+  flaky.failWrites = true;
+  const killPromise = adapter.killAll({ reason: 'owner-stop' });
+  const settled = killPromise.catch((e: unknown) => e);
+  // m2-r2: the failing pre-auth emit must not abort the kill to live links,
+  // and the in-flight snapshot must be cleared once the kill settles.
+  const kill = live.last('kill');
+  live.send({ v: 1, t: 'bye', ch: 0, s: 3, reason: 'killed', killId: kill.killId });
+  await assert.rejects(killPromise, /transport write failed/);
+  await settled;
+  assert.deepEqual(fenceLog, ['killed'], 'onFenceLocal must run from a finally around the emit section');
+  assert.equal(adapter.activeLinkCount(), 0, 'the live link was detached by the kill despite the pre-auth throw');
+  assert.equal(adapter.killAckSnapshot().ackedByWorkstation, false, 'activeKillLinks is cleared on settle');
+  clock.advance(1_500);
+});
+
+test('R2 fix3 m2-r2: a live-link write throw in killAll still closes the link and fences', async () => {
+  const { adapter, clock, fenceLog } = harness();
+  const flaky = new FlakyPeer();
+  completeH2aHandshake(adapter, flaky);
+  flaky.failWrites = true;
+  const killPromise = adapter.killAll({ reason: 'owner-stop' });
+  const settled = killPromise.catch((e: unknown) => e);
+  await assert.rejects(killPromise, /transport write failed/);
+  await settled;
+  assert.deepEqual(fenceLog, ['killed'], 'the fence runs even when the kill emit throws');
+  assert.deepEqual(flaky.closeCodes, [1000], 'the failed link is finished (draining close), not left open');
+  assert.equal(adapter.activeLinkCount(), 0);
+  clock.advance(1_500);
+});
+
+test('R2 fix3 m2-r2: quarantineDuplicate fences even when the probe emit throws', () => {
+  const { adapter, clock, fenceLog, controlState } = harness();
+  const prior = new FlakyPeer();
+  completeH2aHandshake(adapter, prior);
+  prior.failWrites = true;
+  const newcomer = new WirePeer();
+  dial(adapter, newcomer);
+  assert.throws(
+    () => newcomer.send(encodeH2aAuth(newcomer.last('hello'))),
+    /transport write failed/,
+    'the synchronous emit failure still propagates to the caller',
+  );
+  assert.deepEqual(fenceLog, ['duplicate-connection'], 'onFenceLocal must run from a finally');
+  assert.equal(controlState.snapshot().quarantined, true, 'the latch was set synchronously');
+  clock.advance(2_000);
+});
+
+test('R2 fix4: a throwing newcomer node-quarantined emit must not skip the prior-link probe', () => {
+  const { adapter, clock, fenceLog, controlState } = harness();
+  const prior = completeH2aHandshake(adapter).peer;
+  const newcomer = new FlakyPeer();
+  dial(adapter, newcomer);
+  newcomer.failWrites = true;
+  assert.throws(
+    () => newcomer.send(encodeH2aAuth(newcomer.last('hello'))),
+    /transport write failed/,
+    'the newcomer emit failure still propagates to the caller',
+  );
+  assert.deepEqual(newcomer.closeCodes, [1008], 'the newcomer is shut down despite the emit throw');
+  assert.equal(adapter.activeLinkCount(), 0, 'the prior link is detached from live');
+  const probePings = prior.records().filter((f) => f.t === 'ping' && typeof f.probeId === 'string');
+  assert.equal(probePings.length, 1, 'the prior link receives the diagnostic probe ping');
+  assert.deepEqual(fenceLog, ['duplicate-connection'], 'onFenceLocal must run from a finally');
+  assert.equal(controlState.snapshot().quarantined, true, 'the latch was set synchronously');
+  clock.advance(2_000);
+  assert.deepEqual(prior.closeCodes, [1008], 'the unresponsive prior link is shut down after the 2 s probe window');
+});
+
+test('R2 fix4: a throwing site-kill-all audit must not abort the kill to live links', async () => {
+  const auditEvents: string[] = [];
+  const audit = {
+    record: (event: string) => {
+      if (event === 'site-kill-all') throw new Error('audit write failed');
+      auditEvents.push(event);
+    },
+    flush: () => Promise.resolve(),
+  } as unknown as BrokerAudit;
+  const { adapter, clock, fenceLog } = harness({ audit });
+  const live = completeH2aHandshake(adapter).peer;
+  const killPromise = adapter.killAll({ reason: 'owner-stop' });
+  const settled = killPromise.catch((e: unknown) => e);
+  const kill = live.last('kill');
+  live.send({ v: 1, t: 'bye', ch: 0, s: 3, reason: 'killed', killId: kill.killId });
+  await assert.rejects(killPromise, /audit write failed/);
+  await settled;
+  assert.deepEqual(fenceLog, ['killed'], 'the fence runs despite the audit throw');
+  assert.equal(adapter.activeLinkCount(), 0, 'the live link was detached by the kill despite the audit throw');
+  assert.equal(adapter.killAckSnapshot().ackedByWorkstation, false, 'activeKillLinks is cleared on settle');
+  clock.advance(1_500);
+});
+
+test('R2 fix3 m1-r2: enforceHardExpiry latches — no reconnect or admission before v1ExpiresAtMs', () => {
+  const { adapter, clock, admissions } = harness();
+  clock.advance(timeboxEndMs - 5_000 - startTimeMs);
+  const peer = completeH2aHandshake(adapter, new WirePeer()).peer;
+  assert.equal(admissions[0]?.mayOperate(), true, 'the admitted link may operate before expiry');
+  // The authority watchdog fires inside the UTC bound window, before v1.
+  clock.advance(4_800);
+  adapter.enforceHardExpiry();
+  assert.equal(peer.last('enrol.lifecycle').kind, 'hard-expired');
+  assert.deepEqual(peer.closeCodes, [1008]);
+  assert.equal(admissions[0]?.mayOperate(), false, 'mayOperate must stay fenced after hard expiry');
+  // A reconnect before v1ExpiresAtMs must not be admitted (ready/state.active)
+  // after hard-expired was already sent.
+  const late = new WirePeer();
+  const { accepted } = dial(adapter, late);
+  assert.equal(accepted, undefined, 'dial must refuse after the hard-expired latch');
+  assert.equal(late.records().some((f) => f.t === 'hello'), false, 'no hello after hard expiry');
+  assert.equal(late.last('err').code, 'v1-timebox-expired');
+  assert.deepEqual(late.closeCodes, [1008]);
+});
+
+const browserSession = () => ({
+  siteSessionId: 'site-1',
+  userId: 'owner',
+  expiresAt: timeboxEndMs + 3_600_000,
+  meshId: 'remote-preprod',
+  tenantId: 'sentropic',
+});
+
+test('R2 fix2 M1: adapter.sweep() enforces hard expiry when the monotonic timer has lagged', () => {
+  const { adapter, clock } = composedHarness();
+  clock.jumpTo(timeboxEndMs - 5_000);
+  const peer = completeH2aHandshake(adapter, new WirePeer()).peer;
+  clock.jumpTo(timeboxEndMs - 1);
+  adapter.sweep();
+  assert.deepEqual(peer.closeCodes, [], 'sweep before expiry is a no-op');
+  clock.jumpTo(timeboxEndMs);
+  // No fireDue(): the CLOCK_MONOTONIC setTimeout is assumed lagged by a step.
+  adapter.sweep();
+  assert.equal(peer.last('enrol.lifecycle').kind, 'hard-expired');
+  assert.deepEqual(peer.closeCodes, [1008]);
+  adapter.sweep();
+  assert.deepEqual(peer.closeCodes, [1008], 'sweep is idempotent: exactly one close');
+});
+
+test('R2 fix2 M1: RemoteBroker.connectTrunk refuses new trunk links at/after hard expiry', () => {
+  const { broker, clock } = composedHarness();
+  const att = {
+    meshId: 'remote-preprod', tenantId: 'sentropic', userId: 'owner',
+    nodeId: 'workstation-1', enrolmentRef: 'remote-pinned-node',
+  };
+  assert.ok(broker.connectTrunk(att, new Socket<TrunkFrame>(), () => true));
+  clock.jumpTo(timeboxEndMs);
+  const late = new Socket<TrunkFrame>();
+  assert.equal(broker.connectTrunk(att, late, () => true), undefined);
+  assert.equal(late.closed, 'draining');
+});
+
+test('R2 fix2 m5: composed kill route sequence with a browser, silent workstation times out', async () => {
+  const { adapter, broker, clock } = composedHarness();
+  const peer = completeH2aHandshake(adapter, new WirePeer()).peer;
+  const browserSocket = new Socket<BrowserFrame>();
+  assert.ok(broker.connectBrowser(browserSession(), browserSocket));
+  // main.ts kill route order: broker killAll first, then trunk killAll.
+  broker.killAll();
+  assert.equal(browserSocket.closed, 'session-ended', 'the broker kill ends browsers at 0 ms');
+  const killSettled = adapter.killAll({ reason: 'owner-kill' });
+  const kill = peer.last('kill');
+  assert.match(String(kill.killId), base64Url22Re);
+  assert.deepEqual(peer.closeCodes, [], '`kill` reached the workstation before any close');
+  clock.jumpTo(clock.now() + 1_500);
+  clock.fireDue();
+  assert.equal((await killSettled).ackedByWorkstation, false, 'a silent workstation never acks');
+  assert.deepEqual(peer.closeCodes, [1000], 'the 1.5 s timeout closes draining 1000 exactly once');
+});
+
+test('R2 fix2 m5: composed hard expiry closes the browser and sends the trunk notice in one run', () => {
+  const { adapter, broker, clock } = composedHarness();
+  clock.jumpTo(timeboxEndMs - 5_000);
+  const peer = completeH2aHandshake(adapter, new WirePeer()).peer;
+  const browserSocket = new Socket<BrowserFrame>();
+  assert.ok(broker.connectBrowser(browserSession(), browserSocket));
+  clock.jumpTo(timeboxEndMs);
+  broker.sweep();
+  assert.equal(browserSocket.closed, 'session-ended', 'the broker sweep ends the browser at expiry');
+  assert.deepEqual(peer.closeCodes, [], 'the broker sweep must not close the trunk');
+  // The adapter sweep is the wall-clock second line for the trunk.
+  adapter.sweep();
+  assert.equal(peer.last('enrol.lifecycle').kind, 'hard-expired');
+  assert.deepEqual(peer.closeCodes, [1008]);
 });

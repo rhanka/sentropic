@@ -25,7 +25,7 @@ test('the repository ci.yml parses and runs the Remote package gates', () => {
 
 // The three topologies, the deployment contracts, the database witness and the
 // candidate gates all run on the checkout of the same job: one combined head,
-// and one image built once, then exercised twice.
+// and one image built once, then exercised by each candidate gate.
 test('the Remote job runs every gate, the candidate ones on a single build', () => {
   const job = workflow.jobs!['validate-remote'];
   const prefix = 'make -f packages/remote/Makefile ';
@@ -39,7 +39,7 @@ test('the Remote job runs every gate, the candidate ones on a single build', () 
   assert.deepEqual(targets, [
     'typecheck-remote', 'lint-remote', 'build-remote', 'test-remote', 'test-remote-workspace', 'test-remote-packed',
     'test-remote-manifests', 'test-remote-pipeline', 'test-remote-db',
-    'build-remote-image', 'test-remote-image', 'test-remote-browser',
+    'build-remote-image', 'test-remote-image', 'test-remote-browser', 'test-remote-interop',
   ]);
   assert.ok(workflow.jobs!['ci-gate'].needs?.includes('validate-remote'), 'the merge gate requires the Remote job');
 });

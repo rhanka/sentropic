@@ -94,7 +94,16 @@ export interface StaticTrunkAdapter extends TrunkUpgradePort<TrunkServer> {
    * on the same authenticated link (1.5 s cap). EOF, close, timeout and unmatched
    * acknowledgements return false; with several targeted links ALL must ack.
    */
-  killAll(options?: { readonly reason?: string; readonly revokeKey?: boolean }): Promise<{ ackedByWorkstation: boolean }>;
+  /**
+   * `persist: false` is the local-only kill path for a kill already durable
+   * in PostgreSQL (discovered via a heartbeat row): it sends `kill` + `bye`
+   * wait and closes pre-auth/probing links WITHOUT a second
+   * `controlState.restrict('killed')` and without a `site-kill-all` receipt,
+   * and it no-ops when no trunk links exist (e.g. the claim merge at boot).
+   */
+  killAll(options?: {
+    readonly reason?: string; readonly revokeKey?: boolean; readonly persist?: boolean;
+  }): Promise<{ ackedByWorkstation: boolean }>;
   /**
    * MAJOR-3 (§4.3.3): the per-link acknowledgement state of the in-flight
    * kill. The HTTP kill route reads this at its 1.9 s deadline so the answer
@@ -105,6 +114,14 @@ export interface StaticTrunkAdapter extends TrunkUpgradePort<TrunkServer> {
   killAckSnapshot(): { ackedByWorkstation: boolean };
   /** §4.3.9: closes every `/trunk/v1` link, e.g. on an unconfirmed generation. */
   closeTrunk(reason: string): void;
+  /**
+   * The single hard-expiry close path: `enrol.lifecycle { kind:
+   * 'hard-expired' }` notice, then close 1008, on every live/probing link.
+   * Idempotent — later calls (timer, sweep, authority watchdog) are no-ops.
+   */
+  enforceHardExpiry(): void;
+  /** §4.3.2 wall-clock second line: enforces hard expiry once `clock.now()` reaches it. */
+  sweep(): void;
   /**
    * r4 §4.3.9: sends `authority.renew` on every live link after a successful
    * generation confirmation. Only a strictly newer valid deadline on the same
@@ -298,7 +315,12 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
   const { audit } = config;
   const keyFingerprint = computeKeyFingerprint(config.publicKey);
   const controlState = config.controlState ?? new InMemoryControlStateStore({ now: () => clock.now() });
-  const mayOperate = mayOperateBefore(clock, config.v1ExpiresAtMs, controlState, keyFingerprint);
+  // m1-r2: latched by enforceHardExpiry() (which can fire inside the UTC
+  // bound window, before v1ExpiresAtMs). Once latched, no new link is
+  // admitted and no admitted link may operate — ever, on this adapter.
+  let hardExpired = false;
+  const mayOperateBase = mayOperateBefore(clock, config.v1ExpiresAtMs, controlState, keyFingerprint);
+  const mayOperate = () => !hardExpired && mayOperateBase();
   const attachment: CatalogueAttachment = Object.freeze({
     meshId: config.meshId, tenantId: config.tenantId, userId: config.userId,
     enrolmentRef: config.enrolmentRef, nodeId: config.nodeId,
@@ -332,10 +354,14 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
   }
 
   function enforceHardExpiry(): void {
-    if (live.size === 0 && preAuth.size === 0) return;
+    if (hardExpired) return;
+    hardExpired = true;
+    cancelTimeboxTimer?.();
+    cancelTimeboxTimer = undefined;
+    if (live.size === 0 && preAuth.size === 0 && probing.size === 0) return;
     audit.record('timebox-expired');
     const hardExpiresAt = new Date(config.v1ExpiresAtMs).toISOString();
-    for (const link of [...live]) {
+    for (const link of [...live, ...probing]) {
       emit(link, { t: 'enrol.lifecycle', ch: 0, kind: 'hard-expired', hardExpiresAt });
       shutdown(link, 'draining', WS_POLICY_VIOLATION);
     }
@@ -532,59 +558,90 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
   /**
    * r4 M4 — fence BEFORE probe. After a second link `L2` authenticates with the
    * pinned key while `L1` is open, and synchronously before the first `await`:
-   * set the local quarantine latch, advance the authorization fence, invalidate
-   * all grants and pending ceremonies, cancel queued forwards, release all
-   * controller leases and stop native authority renewal to both links. Only
-   * then start durable persistence (independently of the probe) and only then
-   * run the diagnostic 2 s probe. The probe cannot delay fencing or renew
-   * authority, and ZERO mutation forwarding is permitted throughout the probe.
+   * set the local quarantine latch (starting durable persistence, independently
+   * of the probe), stop native authority renewal, detach every prior link from
+   * the broker and emit the diagnostic probe — then advance the authorization
+   * fence through the broker-side hook, still in the same synchronous turn, so
+   * its trunk close cannot shut the socket before the probe ping. The probe
+   * cannot delay fencing or renew authority, and ZERO mutation forwarding is
+   * permitted throughout the probe.
    */
   function quarantineDuplicate(newcomer: Link): void {
     const existingLinks = [...live];
-    // 1. Synchronous local fence, before any await: latch + fence + grants +
-    //    ceremonies + queued forwards + leases + authority renewal stop.
+    // 1. Synchronous local fence, before any await: latch first, then stop
+    //    authority renewal on both links. The broker-side fence hook runs
+    //    last in step 3 — still in this synchronous turn, but only after
+    //    every prior link is detached, so its trunk close cannot pre-empt
+    //    the probe (the killAll ordering, applied here too).
     void controlState.restrict('quarantined', {
       reason: 'duplicate-connection',
       overlapObserved: false,
     });
-    config.onFenceLocal?.('duplicate-connection');
-    for (const link of [newcomer, ...existingLinks]) {
-      link.authoritySuppressed = true;
-    }
-    // 2. Close L2 without `ready`; begin durable quarantine persistence
-    //    immediately, independently of the probe.
-    emit(newcomer, { t: 'err', ch: 0, code: 'node-quarantined', retryable: false });
-    shutdown(newcomer, 'protocol-error', WS_POLICY_VIOLATION);
+    // m2-r2: the broker-side fence runs from a finally — a custom transport
+    // throwing synchronously on the newcomer err or the prior probe ping
+    // must not bypass it (the latch above is already set either way).
+    try {
+      for (const link of [newcomer, ...existingLinks]) {
+        link.authoritySuppressed = true;
+      }
+      // 2. Close L2 without `ready`; begin durable quarantine persistence
+      //    immediately, independently of the probe.
+      // fix4: a throwing newcomer emit must not skip the prior-link probe
+      // below or strand the newcomer open — capture the failure, always
+      // shut the newcomer down, serve every prior link, then rethrow.
+      let newcomerFailure: unknown;
+      let newcomerFailed = false;
+      try {
+        emit(newcomer, { t: 'err', ch: 0, code: 'node-quarantined', retryable: false });
+      } catch (e) {
+        newcomerFailed = true;
+        newcomerFailure = e;
+      }
+      try {
+        shutdown(newcomer, 'protocol-error', WS_POLICY_VIOLATION);
+      } catch (e) {
+        if (!newcomerFailed) {
+          newcomerFailed = true;
+          newcomerFailure = e;
+        }
+      }
 
-    for (const prior of existingLinks) {
-      live.delete(prior);
-      prior.live = false;
-      prior.probing = true;
-      probing.add(prior);
-      prior.cancelPing?.();
-      prior.cancelPing = undefined;
-      prior.cancelPong?.();
-      prior.cancelPong = undefined;
-      // Detach broker immediately so all leases release and zero terminal traffic passes,
-      // without letting broker.#dropLink close the underlying WS before the 2 s probe runs.
-      prior.suppressChannelClose = true;
-      const conn = prior.connection;
-      prior.connection = undefined;
-      conn?.disconnect();
+      for (const prior of existingLinks) {
+        live.delete(prior);
+        prior.live = false;
+        prior.probing = true;
+        probing.add(prior);
+        prior.cancelPing?.();
+        prior.cancelPing = undefined;
+        prior.cancelPong?.();
+        prior.cancelPong = undefined;
+        // Detach broker immediately so all leases release and zero terminal traffic passes,
+        // without letting broker.#dropLink close the underlying WS before the 2 s probe runs.
+        prior.suppressChannelClose = true;
+        const conn = prior.connection;
+        prior.connection = undefined;
+        conn?.disconnect();
 
-      // 3. The diagnostic-only probe. It never renews authority.
-      const probeId = randomBytes(16).toString('base64url');
-      prior.pendingProbeId = probeId;
-      emit(prior, { t: 'ping', ch: 0, at: clock.now(), probeId });
-      prior.cancelProbe = clock.schedule(CUSTODY_PROBE_MS, () => {
-        prior.cancelProbe = undefined;
-        prior.pendingProbeId = undefined;
-        if (prior.closed) return;
-        // No pong within 2 s: overlapping connections observed, prior link not
-        // responsive. The key is NOT burned (§4.3.6); recovery still needs 2FA.
-        audit.record('duplicate-key-quarantined', 1, { priorLinkResponsive: false });
-        shutdown(prior, 'protocol-error', WS_POLICY_VIOLATION);
-      });
+        // 3. The diagnostic-only probe. It never renews authority.
+        const probeId = randomBytes(16).toString('base64url');
+        prior.pendingProbeId = probeId;
+        emit(prior, { t: 'ping', ch: 0, at: clock.now(), probeId });
+        prior.cancelProbe = clock.schedule(CUSTODY_PROBE_MS, () => {
+          prior.cancelProbe = undefined;
+          prior.pendingProbeId = undefined;
+          if (prior.closed) return;
+          // No pong within 2 s: overlapping connections observed, prior link not
+          // responsive. The key is NOT burned (§4.3.6); recovery still needs 2FA.
+          audit.record('duplicate-key-quarantined', 1, { priorLinkResponsive: false });
+          shutdown(prior, 'protocol-error', WS_POLICY_VIOLATION);
+        });
+      }
+      if (newcomerFailed) throw newcomerFailure;
+    } finally {
+      // Broker-side fence (grants, ceremonies, leases, conn.state): every
+      // prior link now holds `suppressChannelClose` and the probe ping, so
+      // the fence's broker trunk close cannot shut the WS before the probe.
+      config.onFenceLocal?.('duplicate-connection');
     }
   }
 
@@ -721,7 +778,7 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
     }
     if (!valid) return refuse(link, 'auth-refused', 'invalid-signature');
 
-    if (clock.now() >= config.v1ExpiresAtMs) {
+    if (hardExpired || clock.now() >= config.v1ExpiresAtMs) {
       return refuse(link, 'timebox-expired', 'v1-timebox-expired');
     }
     if (rejectIfControlFenced(link)) return;
@@ -806,7 +863,7 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
         record.imageSha256 !== link.expectedImageSha256) {
       return refuse(link, 'protocol-error', 'sync-state-invalid');
     }
-    if (clock.now() >= config.v1ExpiresAtMs) {
+    if (hardExpired || clock.now() >= config.v1ExpiresAtMs) {
       return refuse(link, 'timebox-expired', 'v1-timebox-expired');
     }
     if (rejectIfControlFenced(link)) return;
@@ -892,7 +949,7 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
         },
       } as Link;
 
-      if (clock.now() >= config.v1ExpiresAtMs) {
+      if (hardExpired || clock.now() >= config.v1ExpiresAtMs) {
         audit.record('timebox-expired');
         emit(link, { t: 'err', ch: 0, code: 'v1-timebox-expired', retryable: false });
         transport.close(WS_POLICY_VIOLATION);
@@ -944,72 +1001,147 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
       // MAJOR-3: the targeted links stay visible to `killAckSnapshot` until
       // the combined promise settles, so the deadline answer sees per-link
       // acks even when persistence is still in flight.
-      const persistPromise = controlState.restrict('killed', {
+      // M1-r2: `persist: false` never writes the durable latch — the kill is
+      // already in PostgreSQL (heartbeat-discovered cross-broker kill).
+      const persist = options.persist !== false;
+      const persistPromise: Promise<unknown> = persist ? controlState.restrict('killed', {
         reason: options.reason ?? 'killed',
         ...(options.revokeKey ? { revokeKeyFingerprint: keyFingerprint } : {}),
-      });
-      // r4: the broker-level fence invalidates grants, ceremonies, tickets and
-      // queued forwards synchronously, before any await here.
-      config.onFenceLocal?.('killed');
-      audit.record('site-kill-all');
-      for (const link of [...preAuth]) {
-        emit(link, { t: 'err', ch: 0, code: 'killed', retryable: false });
-        shutdown(link, 'draining', WS_POLICY_VIOLATION);
-      }
-      for (const link of [...probing]) {
-        shutdown(link, 'draining', WS_POLICY_VIOLATION);
-      }
+      }) : Promise.resolve();
+      // A synchronous throw in the emit section below must not leave this
+      // rejection unhandled on its way to the finally fence.
+      void persistPromise.catch(() => undefined);
       // r4 §4.3.3: fresh 128-bit killId; only a matching explicit
       // `bye { reason: 'killed', killId }` on the same link counts.
       const killId = randomBytes(16).toString('base64url');
       const liveLinks = [...live];
-      activeKillLinks = liveLinks;
-      const byeWaits = liveLinks.map((link) => new Promise<void>((resolve) => {
-        live.delete(link);
-        link.live = false;
-        link.killAcked = false;
-        link.authoritySuppressed = true;
-        clearLinkTimers(link);
-        // Immediately detach broker connection so all leases release now,
-        // without letting broker.#dropLink close the WS before `kill` -> `bye` completes.
-        link.suppressChannelClose = true;
-        const conn = link.connection;
-        link.connection = undefined;
-        conn?.disconnect();
-
-        let done = false;
-        let cancelWait: (() => void) | undefined;
-        const finish = () => {
-          if (done) return;
-          done = true;
-          cancelWait?.();
-          cancelWait = undefined;
-          link.awaitingKillBye = undefined;
-          link.pendingKillId = undefined;
-          if (!link.closed) shutdown(link, 'draining', 1000);
-          resolve();
-        };
-        link.awaitingKillBye = finish;
-        link.pendingKillId = killId;
-        emit(link, {
-          t: 'kill', ch: 0, killId,
-          ...(options.reason ? { reason: options.reason } : {}),
-        });
-        if (link.closed) {
-          finish();
-          return;
-        }
-        cancelWait = clock.schedule(KILL_BYE_WAIT_MS, finish);
-      }));
-      try {
-        await Promise.all([persistPromise, ...byeWaits]);
-      } finally {
-        activeKillLinks = undefined;
+      // M1-r2: with nothing to kill, the local-only path is a no-op — in
+      // particular the claim merge at boot while `killed` is already durable
+      // must not fence, bump the generation, or log a false receipt.
+      if (!persist && liveLinks.length === 0 && preAuth.size === 0 && probing.size === 0) {
+        return { ackedByWorkstation: false };
       }
-      // §4.3.3: workstation acknowledgement reported separately from fencing
-      // and persistence — the HTTP kill route answers it as `workstationAcked`.
-      // With several targeted links, EVERY one must have acknowledged.
-      return { ackedByWorkstation: liveLinks.length > 0 && liveLinks.every((link) => link.killAcked === true) };
+      // Only a kill that targeted links owns the ack snapshot: a concurrent
+      // kill with no live links must not overwrite (or clear) the settled
+      // per-link acks of the kill still in flight. fix4: the local-only
+      // (persist:false) heartbeat-discovered kill does not publish either —
+      // no HTTP kill route is waiting on its snapshot.
+      if (persist && liveLinks.length > 0) activeKillLinks = liveLinks;
+      const byeWaits: Promise<void>[] = [];
+      // The broker-level fence runs in the finally, after `kill` is emitted
+      // and every broker connection detached: in the composed wiring it
+      // refreshes conn.state, which closes the trunk on the kill latch —
+      // firing it first closed the socket before `kill` could be sent. The
+      // finally also fences when an emit above throws synchronously, so
+      // direct killAll callers never lose the 0 ms local fence.
+      // m2-r2: per-link emit failures are isolated and captured — one bad
+      // transport must not abort the kill to the remaining links, and the
+      // outer finally always clears `activeKillLinks`. The first failure is
+      // rethrown after every link was served and the fence ran (m4 contract).
+      let emitFailure: unknown;
+      // fix4: a boolean latch, not `??=` — a `throw null` first failure must
+      // stay the reported failure instead of being overwritten by a later one.
+      let hasEmitFailure = false;
+      const captureEmitFailure = (e: unknown) => {
+        if (!hasEmitFailure) {
+          hasEmitFailure = true;
+          emitFailure = e;
+        }
+      };
+      try {
+        try {
+          // fix4: a throwing audit receipt must not abort the kill before
+          // any live link is served — feed it into emitFailure like the
+          // per-link emits below.
+          if (persist) {
+            try {
+              audit.record('site-kill-all');
+            } catch (e) { captureEmitFailure(e); }
+          }
+          for (const link of [...preAuth]) {
+            try {
+              emit(link, { t: 'err', ch: 0, code: 'killed', retryable: false });
+            } catch (e) { captureEmitFailure(e); }
+            try {
+              shutdown(link, 'draining', WS_POLICY_VIOLATION);
+            } catch (e) { captureEmitFailure(e); }
+          }
+          for (const link of [...probing]) {
+            try {
+              shutdown(link, 'draining', WS_POLICY_VIOLATION);
+            } catch (e) { captureEmitFailure(e); }
+          }
+          byeWaits.push(...liveLinks.map((link) => new Promise<void>((resolve) => {
+            live.delete(link);
+            link.live = false;
+            link.killAcked = false;
+            link.authoritySuppressed = true;
+
+            let done = false;
+            let cancelWait: (() => void) | undefined;
+            const finish = () => {
+              if (done) return;
+              done = true;
+              cancelWait?.();
+              cancelWait = undefined;
+              link.awaitingKillBye = undefined;
+              link.pendingKillId = undefined;
+              if (!link.closed) shutdown(link, 'draining', 1000);
+              resolve();
+            };
+            // fix4: a throwing timer clear, broker disconnect or bye-timer
+            // schedule must not abort the kill to the remaining links —
+            // capture the failure, finish this link, and keep serving.
+            try {
+              clearLinkTimers(link);
+              // Immediately detach broker connection so all leases release now,
+              // without letting broker.#dropLink close the WS before `kill` -> `bye` completes.
+              link.suppressChannelClose = true;
+              const conn = link.connection;
+              link.connection = undefined;
+              conn?.disconnect();
+            } catch (e) {
+              captureEmitFailure(e);
+              finish();
+              return;
+            }
+            link.awaitingKillBye = finish;
+            link.pendingKillId = killId;
+            try {
+              emit(link, {
+                t: 'kill', ch: 0, killId,
+                ...(options.reason ? { reason: options.reason } : {}),
+              });
+            } catch (e) {
+              // m2-r2: a throwing transport must not strand this link open
+              // (no bye timer is armed after the throw) — finish it now.
+              captureEmitFailure(e);
+              finish();
+              return;
+            }
+            if (link.closed) {
+              finish();
+              return;
+            }
+            try {
+              cancelWait = clock.schedule(KILL_BYE_WAIT_MS, finish);
+            } catch (e) {
+              captureEmitFailure(e);
+              finish();
+            }
+          })));
+        } finally {
+          config.onFenceLocal?.('killed');
+        }
+        await Promise.all([persistPromise, ...byeWaits]);
+        if (hasEmitFailure) throw emitFailure;
+        // §4.3.3: workstation acknowledgement reported separately from fencing
+        // and persistence — the HTTP kill route answers it as `workstationAcked`.
+        // With several targeted links, EVERY one must have acknowledged.
+        return { ackedByWorkstation: liveLinks.length > 0 && liveLinks.every((link) => link.killAcked === true) };
+      } finally {
+        if (activeKillLinks === liveLinks) activeKillLinks = undefined;
+      }
     },
 
     killAckSnapshot() {
@@ -1023,7 +1155,7 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
       // strictly newer valid deadline, cannot outlive the v1 hard expiry,
       // cannot reactivate an expired/cancelled/revoked window, and never
       // renews the controller lease's independent deadline.
-      if (clock.now() >= config.v1ExpiresAtMs || clock.now() >= authority.authorityExpiresAtMs) return 0;
+      if (hardExpired || clock.now() >= config.v1ExpiresAtMs || clock.now() >= authority.authorityExpiresAtMs) return 0;
       // A renewal can never outlive the v1 hard expiry.
       if (authority.authorityExpiresAtMs > config.v1ExpiresAtMs) return 0;
       const current = config.authority?.();
@@ -1058,6 +1190,11 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
       return renewed;
     },
 
+    enforceHardExpiry,
+    sweep() {
+      if (clock.now() >= config.v1ExpiresAtMs) enforceHardExpiry();
+    },
+
     closeTrunk(reason: 'superseded' | 'unconfirmed') {
       // §4.3.9: an unconfirmed or superseded generation closes every trunk link.
       for (const link of [...live, ...preAuth, ...probing]) {
@@ -1076,7 +1213,9 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
     close() {
       cancelTimeboxTimer?.();
       cancelTimeboxTimer = undefined;
-      for (const link of [...live, ...preAuth, ...probing]) {
+      // Links held only by an in-flight kill are no longer in `live`: close
+      // them too, or their socket and bye-wait timer outlive the adapter.
+      for (const link of [...live, ...(activeKillLinks ?? []), ...preAuth, ...probing]) {
         shutdown(link, 'draining', 1001);
       }
     },

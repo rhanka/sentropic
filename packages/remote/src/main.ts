@@ -23,7 +23,7 @@ import { createRemoteHealth } from './health/probes.ts';
 import type { ControlPlaneStatus } from './health/probes.ts';
 import type { AuditSinkPort, StepUpGatePort } from './ports/remote.ts';
 import { createBrokerGeneration } from './server/broker-generation.ts';
-import type { BrokerGeneration } from './server/broker-generation.ts';
+import type { BrokerGeneration, BrokerGenerationPool } from './server/broker-generation.ts';
 import { mountControlRoutes, stepUpDonePath } from './server/control-routes.ts';
 import { PgControlStateStore } from './server/control-state-store.ts';
 import type { ControlStateStore } from './server/control-state-store.ts';
@@ -398,6 +398,8 @@ export interface MondayRuntimeDeps {
   readonly stepUpGate?: StepUpGatePort;
   readonly controlStateStore?: ControlStateStore;
   readonly brokerGeneration?: BrokerGeneration;
+  /** Test seam: pool for the internally created broker generation. */
+  readonly brokerGenerationPool?: BrokerGenerationPool;
   /** r4 §4.3.2: the suspend-aware qualified clock (Linux CLOCK_BOOTTIME adapter by default). */
   readonly qualifiedClock?: QualifiedClockPort;
   readonly reconciler?: AuditReconciler;
@@ -571,6 +573,7 @@ export function createMondayRemoteRuntime(
   let clockFenced = false;
   const brokerGeneration = deps.brokerGeneration ?? createBrokerGeneration({
     connectionString: dbConnectionString,
+    pool: deps.brokerGenerationPool,
     clock,
     qualifiedClock,
     v1ExpiresAtMs: config.v1ExpiresAtMs,
@@ -594,7 +597,7 @@ export function createMondayRemoteRuntime(
         server.closeTrunk();
         trunk.closeTrunk('unconfirmed');
       },
-      onAuthorityExpired: () => {
+      onAuthorityExpired: (info) => {
         // §4.3.9 loss of generation authority: refuse the data plane, invalidate
         // grants and ceremonies, release leases, close the trunk and enter
         // recovery-required through the restrictive-transition path (persisted
@@ -602,9 +605,23 @@ export function createMondayRemoteRuntime(
         audit.record('broker-authority-expired');
         server.invalidateAuthorizations('authority-expired');
         server.releaseAllLeases();
-        trunk.closeTrunk('authority-expired');
-        if (!superseded) {
-          void controlState.restrict('recovery_required', { reason: 'authority-expired' }).catch(() => undefined);
+        // Single hard-expiry close path: when the timebox ceiling itself is
+        // reached (the watchdog's utcUpper bound), the trunk sends the
+        // enrol.lifecycle notice and closes 1008 — the generic close would
+        // drop the notice — and no recovery-required latch is due for a
+        // plain timebox end.
+        // m3-r2 + fix4: the watchdog always classifies (checkAuthority
+        // passes info.hardExpiry on its only call path) — the clock
+        // fallback is dead code, and a non-hard loss inside the final
+        // bound window is not upgraded.
+        const hardExpiry = info.hardExpiry;
+        if (hardExpiry) {
+          trunk.enforceHardExpiry();
+        } else {
+          trunk.closeTrunk('authority-expired');
+          if (!superseded) {
+            void controlState.restrict('recovery_required', { reason: 'authority-expired' }).catch(() => undefined);
+          }
         }
         server.refreshConnState();
       },
@@ -612,8 +629,22 @@ export function createMondayRemoteRuntime(
         // §4.3.9: merge the full durable row. A restrictive transition written
         // by another broker immediately invalidates authorization, stops
         // renewals, releases leases and republishes conn.state.
+        // M1-r2: compare the pre-merge snapshot, not a stale boolean. A local
+        // kill latched `killed` synchronously (0 ms fence) before any
+        // heartbeat can arrive, so `wasKilled` is already true there; at boot
+        // the claim merge finds no trunk links yet, so the local-only kill
+        // below no-ops instead of re-writing the durable latch.
+        const wasKilled = controlState.snapshot().killed;
         controlState.mergeRow?.(row);
         const snap = controlState.snapshot();
+        if (!wasKilled && snap.killed) {
+          // m3 + M1-r2: another broker killed the node and the latch is
+          // already durable in PostgreSQL. Run the LOCAL-ONLY trunk kill
+          // before refreshConnState below can drop the link: the workstation
+          // gets the `kill` record and its bye wait, not a bare close 1000,
+          // and no second restrictive write or audit receipt is issued.
+          void trunk.killAll({ reason: 'killed', persist: false }).catch(() => undefined);
+        }
         if (snap.killed || snap.quarantined || snap.recoveryRequired) {
           server.invalidateAuthorizations('durable-restriction-discovered');
           server.releaseAllLeases();
@@ -954,6 +985,7 @@ export function createMondayRemoteRuntime(
       // recovery-required through the restrictive-transition path.
       sweepTimer = setInterval(() => {
         server.sweep();
+        trunk.sweep();
         if (brokerGeneration.checkClockContinuity()) {
           clockFenced = false;
           return;

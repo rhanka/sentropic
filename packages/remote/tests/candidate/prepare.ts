@@ -4,7 +4,7 @@
 // image cannot run under fails the image and browser gates. That includes the values
 // issued at activation: they are read from the ConfigMap the Deployment names.
 import { strict as assert } from 'node:assert';
-import { generateKeyPairSync, randomBytes } from 'node:crypto';
+import { createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseAllDocuments } from 'yaml';
@@ -53,7 +53,10 @@ const flags = [
   `--memory-swap=${Number.parseInt(memory, 10)}m`,
 ];
 
+// The interop gate pins the key the published h2a client created for itself.
+const issuedKeyFile = process.env.REMOTE_GATE_NODE_PUBLIC_KEY_FILE;
 const workstation = generateKeyPairSync('ed25519');
+const pinnedKey = issuedKeyFile ? createPublicKey(readFileSync(issuedKeyFile, 'utf8')) : workstation.publicKey;
 const clientSecret = randomBytes(24).toString('hex');
 const databaseFile = (name: string) => readFileSync(join(run, name), 'utf8');
 const values: Record<string, string> = {
@@ -64,7 +67,7 @@ const values: Record<string, string> = {
   REMOTE_AUDIT_APPEND_URL: 'https://audit.invalid/append',
   REMOTE_AUDIT_APPEND_CREDENTIAL: randomBytes(24).toString('hex'),
   REMOTE_AUDIT_DB_URL: databaseFile('REMOTE_AUDIT_DB_URL'),
-  REMOTE_PINNED_NODE_PUBLIC_KEY: workstation.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+  REMOTE_PINNED_NODE_PUBLIC_KEY: pinnedKey.export({ type: 'spki', format: 'pem' }).toString(),
 };
 const { projected } = pod.volumes.find(({ name }: { name: string }) => name === 'remote-credentials');
 assert.equal(projected.defaultMode, 0o440);
