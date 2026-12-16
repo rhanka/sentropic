@@ -3,8 +3,25 @@
 Sentropic Pages product: publication flow, reader shell, and artifacts v1
 serving. The M1 mechanical relocation moved the implementation from
 `sentropic-apps` `apps/pages` at commit `176512a` byte-identically into this
-package (see the relocation commit; the SHA-256 source-equivalence proof is
+package (see the relocation commits; the SHA-256 source-equivalence proof is
 retained with the PR 03 evidence).
+
+The byte-equivalence claim covers the relocated files only. It does not
+cover `package.json`, `package-lock.json`, or `Makefile`, which are
+wiring-adapted for this repository (package name, private `0.0.0` version,
+root make targets and standalone lock). Six source files were not relocated
+because they are coupled to the `sentropic-apps` host harness rather than to
+this package: `tests/manifests.test.ts` and `tests/v1-manifests.test.ts`
+load a YAML parser from a host `~/repo-lint` checkout and require rendered
+Kustomize output (`PAGES_RENDERED_MANIFESTS`) from a dedicated apps target;
+`tests/fixtures/manifests/contract.ts` and
+`tests/fixtures/manifests/v0-contract.ts` are consumed solely by those two
+suites; and `tests/fixtures/v0/image-smoke.ts` with
+`tests/fixtures/v0/smoke-image.sh` form the Docker deployment-image smoke
+harness (bind-mounting the `apps/pages` layout and expecting the app
+listening on port 8080 in a sibling container). Every other `apps/pages`
+file at `176512a` is relocated byte-identically or listed as
+wiring-adapted in the equivalence proof.
 
 ## Layout (preserved from `apps/pages`)
 
