@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Add `./server/publication-live`: signed single-use completions of an isolated executor, the
+  git.live participant of the guarded publication unit (release index, baseline, binding, events
+  and signed receipt on the coordinator's client), and receipt verification for local and
+  historical (`d0-immo-archive`) ledger rows, each under its own key set.
+- `publishFinalized` accepts an optional `participant` that joins the finalization transaction.
+  Without one, publication is unchanged. No migration.
+- `./live-host` exports `completionRecheck`: the §8.3 order without the builder image check, which
+  `publicationRecheck` keeps.
+
 ## 0.2.30
 
 - Fix the Postgres uploads adapter: staged files now carry the `pageSessionId` of their upload

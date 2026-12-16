@@ -75,6 +75,10 @@
     },
     "./sql/*": "./sql/*",
     "./migrations/*": "./migrations/*",
+    "./server/publication-live": {
+      "types": "./dist/server/publication-live.d.ts",
+      "import": "./dist/server/publication-live.js"
+    },
     "./server/build-contract": {
       "types": "./dist/server/build-contract.d.ts",
       "import": "./dist/server/build-contract.js"
