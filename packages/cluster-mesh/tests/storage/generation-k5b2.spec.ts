@@ -21,7 +21,7 @@ import {
   type WriterFence,
 } from '../../src/storage/contracts.js';
 import { generationDescriptorDigest, type GenerationDescriptorConfig } from '../../src/storage/descriptor.js';
-import { IndexedGenerationRuntime } from '../../src/storage/generations-indexed.js';
+import { IndexedGenerationRuntime, type IndexedGenerationAccess } from '../../src/storage/generations-indexed.js';
 import {
   isStorageDeniedReason,
   isStorageError,
@@ -2535,5 +2535,66 @@ describe('K5b-2 Astra #1224 review regressions (Findings 1-8)', () => {
     await sealAllPort(g, pub);
     await g.publish(pub, { metadata: 'pub' });
     expect(await g.readRecord('repo:after-dispose', 'commit:dispose-canon-99')).toBe('COMMITTED-BODY');
+  });
+
+  it('Round-2 finding 5: one authority snapshot per port, and non-JSON authorities rejected instead of comparing equal', async () => {
+    // The only reader of `probe` is the snapshot clone, so it counts snapshot
+    // rebuilds exactly: the access path never touches it.
+    let probes = 0;
+    const counted: Record<string, unknown> = {};
+    Object.defineProperty(counted, 'probe', {
+      enumerable: true,
+      get: () => {
+        probes += 1;
+        return 1;
+      },
+    });
+    const directAccess = (moduleAuthority: unknown): IndexedGenerationAccess => ({
+      moduleId: 'engram-live',
+      scope: { tenantId: 'tenant-a', workspaceId: 'workspace-a' },
+      storeIncarnation: 'inc-f5',
+      grant: makeGrant({ moduleAuthority }),
+      clock: () => '2026-12-10T00:00:00.000Z',
+      descriptor: null,
+      descriptorDigest: null,
+      fencing: 'none',
+      require: () => undefined,
+    });
+
+    // (a) The binding snapshot is rebuilt on every read, so its cost is per read
+    // and its equality never depends on which call produced it.
+    const countedRuntime = new IndexedGenerationRuntime(new TestIndexedGenerationBackend(), directAccess(counted));
+    const seed = await countedRuntime.begin('v-f5');
+    await countedRuntime.stage(seed, { records: { k: 'v0' } });
+    await sealAllPort(countedRuntime, seed);
+    await countedRuntime.publish(seed, { metadata: 'F5' });
+    await countedRuntime.pointer('v-f5');
+    // The first read pays the snapshot once; every later read must pay nothing.
+    probes = 0;
+    await countedRuntime.readRecord('v-f5', 'k');
+    await countedRuntime.state('v-f5', seed.generation);
+    expect(probes).toBe(0);
+
+    // (b) Two different Dates used to canonicalise to '{}', so genuine drift in a
+    // non-JSON authority compared equal. Such an authority is now unrepresentable.
+    const datedRuntime = new IndexedGenerationRuntime(
+      new TestIndexedGenerationBackend(),
+      directAccess({ when: new Date(0) }),
+    );
+    await expectDeniedMessage(
+      () => datedRuntime.pointer('v-f5'),
+      'module authority moduleAuthority.when is not JSON-serializable',
+      'non-JSON module authority rejected',
+    );
+
+    // (c) A cyclic authority made deepFreeze recurse until the stack blew.
+    const cyclic: Record<string, unknown> = { name: 'cyc' };
+    cyclic['self'] = cyclic;
+    const cyclicRuntime = new IndexedGenerationRuntime(new TestIndexedGenerationBackend(), directAccess(cyclic));
+    await expectDeniedMessage(
+      () => cyclicRuntime.pointer('v-f5'),
+      'module authority moduleAuthority.self is cyclic',
+      'cyclic module authority rejected',
+    );
   });
 });
