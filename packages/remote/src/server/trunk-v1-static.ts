@@ -948,9 +948,10 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
         reason: options.reason ?? 'killed',
         ...(options.revokeKey ? { revokeKeyFingerprint: keyFingerprint } : {}),
       });
-      // r4: the broker-level fence invalidates grants, ceremonies, tickets and
-      // queued forwards synchronously, before any await here.
-      config.onFenceLocal?.('killed');
+      // The broker-level fence runs below, after `kill` is emitted and the
+      // broker connection detached: in the composed wiring it refreshes
+      // conn.state, which closes the trunk on the kill latch — firing it
+      // first closed the socket before `kill` could be sent.
       audit.record('site-kill-all');
       for (const link of [...preAuth]) {
         emit(link, { t: 'err', ch: 0, code: 'killed', retryable: false });
@@ -1001,6 +1002,11 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
         }
         cancelWait = clock.schedule(KILL_BYE_WAIT_MS, finish);
       }));
+      // r4: the broker-level fence invalidates grants, ceremonies, tickets and
+      // queued forwards synchronously, still before any await — but only now
+      // that every live link is detached (`suppressChannelClose`) and holds
+      // `kill`, so the fence's trunk close cannot pre-empt the record.
+      config.onFenceLocal?.('killed');
       try {
         await Promise.all([persistPromise, ...byeWaits]);
       } finally {
