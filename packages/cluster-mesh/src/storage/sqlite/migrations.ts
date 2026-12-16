@@ -7,6 +7,9 @@ import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { StorageInvalidCommandError } from '../errors.js';
 import { CanonicalOwnershipError } from '../instance-ownership.js';
 import type { SqliteEngine } from './engine.js';
+import { assertCanonicalOwnedTable, createOwnedTableIfAbsent, SqliteSchemaDriftError } from './schema.js';
+
+export { SqliteSchemaDriftError } from './schema.js';
 
 export interface SqliteAsset {
   readonly id: string;
@@ -31,17 +34,6 @@ export interface SqliteMigrationReceipt {
   readonly schemaFingerprint: string;
   readonly status: 'complete';
   readonly appliedAt: string;
-}
-
-export class SqliteSchemaDriftError extends Error {
-  readonly code = 'schema-drift' as const;
-  constructor(
-    readonly expectedFingerprint: string,
-    readonly actualFingerprint: string,
-  ) {
-    super(`SQLite schema drift detected: expected ${expectedFingerprint}, actual ${actualFingerprint}`);
-    this.name = 'SqliteSchemaDriftError';
-  }
 }
 
 const digest = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -154,19 +146,8 @@ export const computeSqliteSchemaFingerprint = (engine: SqliteEngine, assets: rea
 };
 
 const ensureMigrationTable = (engine: SqliteEngine): void => {
-  engine.db.exec(`
-    CREATE TABLE IF NOT EXISTS cm_sqlite_migrations (
-      id TEXT PRIMARY KEY,
-      asset_order INTEGER NOT NULL,
-      from_version INTEGER NOT NULL,
-      to_version INTEGER NOT NULL,
-      checksum TEXT NOT NULL,
-      applied_checksum TEXT NOT NULL,
-      schema_fingerprint TEXT NOT NULL,
-      status TEXT NOT NULL CHECK (status IN ('pending', 'complete')),
-      applied_at TEXT NOT NULL
-    );
-  `);
+  createOwnedTableIfAbsent(engine.db, 'cm_sqlite_migrations');
+  assertCanonicalOwnedTable(engine.db, 'cm_sqlite_migrations');
 };
 
 interface MigrationDbRow {
