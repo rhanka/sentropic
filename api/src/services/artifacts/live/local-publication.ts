@@ -10,7 +10,7 @@ import type { FinalizeResult, FinalizeTxClient } from '@sentropic/artifacts/serv
 import { validateFileBytes } from '@sentropic/artifacts/server/mime';
 import type { GuardedPublicationService, GuardedPublishInput, PublicationBlobStore } from '@sentropic/artifacts/server/publication';
 import { admitLocalCandidate, automaticPublicationEligible, closePendingBuild, createLivePublicationParticipant, initialUnpublishedBranch,
-  provenanceAdmitted, publicationRefusal, recheckRefusalOf, verifyLocalCompletion, verifyStoredReceipt, type LocalCompletion,
+  publicationRefusal, recheckRefusalOf, verifyLocalCompletion, verifyStoredReceipt, type LocalCompletion,
   type LocalCompletionClaims, type LocalPublicationReceipt, type PublicationBinding, type PublicationObservation,
   type StoredPublicationReceipt } from '@sentropic/artifacts/server/publication-live';
 import { artifactReadClient, type createArtifactAuthorization } from '../authorization';
@@ -106,8 +106,8 @@ export function createLocalPublication(deps: LocalPublicationDeps) {
   }
 
   /** Ends the current attempt of a job. Everything is read again under the lock: a refusal means that another transition came
-   * first, and leaves the job untouched. A sealed candidate is ended only by its own completion; `superseded` ends any of
-   * them, because its binding no longer names the job. */
+   * first, and leaves the job untouched. A sealed candidate is ended only by its own completion or by the owner of its
+   * preparation; `superseded` ends any of them, because its binding no longer names the job. */
   async function close(job: LocalBuildJob, fence: AttemptFence | null, next: Pick<LocalBuildJob, 'state' | 'code' | 'reason'>,
     by: SealHolder | 'superseded'): Promise<RecheckRefusal | null> {
     return store.transaction(key(job), async client => {
@@ -166,6 +166,31 @@ export function createLocalPublication(deps: LocalPublicationDeps) {
     // A pause is lifted by its operator: the sealed completion waits for `recover` with the same checks.
     if (TERMINAL.has(error.kind)) await close(job, fence, { state: 'build_failed', code: reason ?? error.kind }, by);
     throw error;
+  }
+
+  /* Preparation of a sealed candidate. Its owner stages the blobs outside SQL, so their absence means nothing while the
+   * ownership is live. An owner that fails gives it back at once; one that died loses it after one attempt lifetime, and then
+   * a single recovery pass takes it over under the lock. The last preparer owns it: candidate and release are the same. */
+  const preparation = (owner: string) => ({ owner, expiresAt: deps.now() + deps.attemptTtlMs });
+  async function takeOver(job: LocalBuildJob, owner: string): Promise<boolean> {
+    return store.transaction(key(job), async client => {
+      const current = await store.job(client, job.jobId);
+      if (!current?.sealed || !localJobOpen(current) || !sameFence(current.fence, job.fence)
+        || (current.sealed.preparation && deps.now() < current.sealed.preparation.expiresAt)) return false;
+      await store.save(client, { ...current, sealed: { ...current.sealed, preparation: preparation(owner) } });
+      return true;
+    });
+  }
+  async function owned<T>(job: LocalBuildJob, owner: string, work: () => Promise<T>): Promise<T> {
+    try { return await work(); } finally {
+      // Without this release the ownership only expires later, so its failure never hides the outcome.
+      await store.transaction(key(job), async client => {
+        const current = await store.job(client, job.jobId);
+        if (current?.sealed?.preparation?.owner !== owner) return;
+        const { preparation: _ended, ...sealed } = current.sealed;
+        await store.save(client, { ...current, sealed });
+      }).catch(() => undefined);
+    }
   }
 
   async function finalize(job: LocalBuildJob, claims: LocalCompletionClaims, files: GuardedPublishInput['files']): Promise<LocalCompletionOutcome> {
@@ -239,6 +264,7 @@ export function createLocalPublication(deps: LocalPublicationDeps) {
         .map(file => ({ path: file.path, mimeType: file.mimeType, bytes: bytes.get(file.path)! }));
       for (const file of files) validateFileBytes(file.mimeType, file.bytes);
       const fence = { runId: claims.runId, attempt: claims.attempt };
+      const owner = deps.id();
       try {
         await precheck(job, claims);
         const verdict = job.kind === 'idle' ? await idleVerdict(job) : null;
@@ -253,11 +279,12 @@ export function createLocalPublication(deps: LocalPublicationDeps) {
           if (!sameFence(current.fence, fence)) throw publicationRefusal('attempt_fenced');
           // One attempt has one result: the first sealed candidate wins, even before its release commits.
           if (!holdsSeal(current, { nonce: claims.nonce })) throw new LiveHostError('handoff_replayed');
-          if (!current.sealed) await store.save(client, { ...current, sealed: { completion: sealed, files: files.map(file => ({ path: file.path,
-            mimeType: file.mimeType, digest: createHash('sha256').update(file.bytes).digest('hex') })) } });
+          const result = current.sealed ?? { completion: sealed, files: files.map(file => ({ path: file.path,
+            mimeType: file.mimeType, digest: createHash('sha256').update(file.bytes).digest('hex') })) };
+          await store.save(client, { ...current, sealed: { ...result, preparation: preparation(owner) } });
         });
       } catch (error) { return refuse(job, claims, error); }
-      return finalize(job, claims, files);
+      return owned(job, owner, () => finalize(job, claims, files));
     },
     async fail({ jobId, fence, code, reason }) {
       const job = await store.read(jobId);
@@ -269,23 +296,25 @@ export function createLocalPublication(deps: LocalPublicationDeps) {
     },
   };
 
-  /** Admits one new attempt and hands it to the executor; nothing is started while another attempt is live. */
-  async function dispatch(jobId: string): Promise<DispatchOutcome> {
+  /** Admits one new attempt and hands it to the executor; nothing is started while another attempt is live. A sealed
+   * candidate is replaced only by the `owner` of its preparation. */
+  async function dispatch(jobId: string, owner?: string): Promise<DispatchOutcome> {
     const job = await store.read(jobId);
     if (!job || !localJobOpen(job)) return 'closed';
+    const by: SealHolder = owner === undefined ? {} : { owner };
     const executor = await available();
     if (!executor) return 'unavailable';
     let treeSha: string;
     try { ({ treeSha } = await git.inspectCommit(target(job), job.commitSha)); } catch (error) {
       // A revoked owner or a vanished commit never becomes buildable again; a forge outage does.
       if (!(error instanceof ArtifactOperationError) || !TERMINAL.has(error.kind)) throw error;
-      await close(job, job.fence, { state: 'build_failed', code: error.kind }, {});
-      return 'closed';
+      return await close(job, job.fence, { state: 'build_failed', code: error.kind }, by) ? 'waiting' : 'closed';
     }
     const admitted = await store.transaction(key(job), async client => {
       const current = await store.job(client, jobId);
       if (!current || !localJobOpen(current)) return 'closed' as const;
-      if (current.fence && !attemptLost(current, deps.now(), deps.attemptTtlMs)) return 'waiting' as const;
+      if (!holdsSeal(current, by)) return 'waiting' as const;
+      if (!current.sealed && current.fence && !attemptLost(current, deps.now(), deps.attemptTtlMs)) return 'waiting' as const;
       const binding = await readLocalBinding(client, job);
       // An idle job is durable before its session stops; it starts only once the runtime is confirmed gone.
       if (job.kind === 'idle' && binding?.lease?.leaseEpoch === job.leaseEpoch && binding?.lease?.phase !== 'DORMANT') return 'waiting' as const;
@@ -311,14 +340,29 @@ export function createLocalPublication(deps: LocalPublicationDeps) {
     }
   }
   /** The exact sealed candidate read back from the blob store, or undefined when preparation never finished. */
-  async function sealedFiles(job: LocalBuildJob): Promise<GuardedPublishInput['files'] | undefined> {
+  async function sealedFiles(sealed: NonNullable<LocalBuildJob['sealed']>, storageScopeId: string): Promise<GuardedPublishInput['files'] | undefined> {
     const files: GuardedPublishInput['files'] = [];
-    for (const file of job.sealed!.files) {
-      const bytes = await deps.blobs.getBlob(`artifacts/${job.storageScopeId}/blobs/sha256/${file.digest}`);
+    for (const file of sealed.files) {
+      const bytes = await deps.blobs.getBlob(`artifacts/${storageScopeId}/blobs/sha256/${file.digest}`);
       if (!bytes) return undefined;
       files.push({ path: file.path, mimeType: file.mimeType, bytes: new Uint8Array(bytes) });
     }
-    return candidateDigest(files) === job.sealed!.completion.claims.candidateDigest ? files : undefined;
+    return candidateDigest(files) === sealed.completion.claims.candidateDigest ? files : undefined;
+  }
+  /** Replaces a lost attempt, or ends the job after the last one. `job` may be stale: every decision is taken again under the lock. */
+  async function retry(job: LocalBuildJob, owner?: string): Promise<RecoveredBuild['outcome']> {
+    const by: SealHolder = owner === undefined ? {} : { owner };
+    if ((job.fence?.attempt ?? 0) >= LOCAL_ATTEMPTS_MAX) {
+      return await close(job, job.fence, { state: 'build_failed', code: 'attempts_exhausted' }, by) ? 'waiting' : 'failed';
+    }
+    const outcome = await dispatch(job.jobId, owner);
+    if (outcome === 'unavailable' && deps.now() - job.createdAt >= LOCAL_ATTEMPTS_MAX * deps.attemptTtlMs) {
+      // A pending job refuses every edit: an executor that stays away ends it instead of holding the binding.
+      const current = await store.read(job.jobId);
+      if (current && attemptLost(current, deps.now(), deps.attemptTtlMs)
+        && !await close(current, current.fence, { state: 'build_failed', code: 'executor_unavailable' }, by)) return 'failed';
+    }
+    return outcome;
   }
   async function recoverOne(job: LocalBuildJob): Promise<RecoveredBuild['outcome']> {
     const binding = await readLocalBinding(artifactReadClient(deps.pool), job);
@@ -328,38 +372,27 @@ export function createLocalPublication(deps: LocalPublicationDeps) {
       await close(job, job.fence, { state: 'cancelled', code: 'superseded' }, 'superseded');
       return 'closed';
     }
-    if (job.sealed) {
-      const executor = deps.executor();
-      const { claims } = job.sealed.completion;
-      const files = sameFence(job.fence, claims) ? await sealedFiles(job) : undefined;
-      // The candidate was admitted in time; current signer and provenance policy must still accept it.
-      if (files && executor && provenanceAdmitted(claims.provenance, executor.provenance)) {
-        verifyLocalCompletion(job.sealed.completion, { scopeId: job.storageScopeId, keys: executor.keys, provenance: executor.provenance });
-        return (await finalize(job, claims, files)).state;
+    const { sealed } = job;
+    if (!sealed) return job.fence && !attemptLost(job, deps.now(), deps.attemptTtlMs) ? 'waiting' : retry(job);
+    const owner = deps.id();
+    if (!await takeOver(job, owner)) return 'waiting';
+    return owned(job, owner, async () => {
+      const files = await sealedFiles(sealed, job.storageScopeId);
+      if (files) {
+        // Only a composed executor can vouch for the candidate. Until it is back the durable result waits: it needs no other build.
+        const executor = deps.executor();
+        if (!executor) return 'unavailable';
+        if (vouched(sealed.completion, job.storageScopeId, executor)) return (await finalize(job, sealed.completion.claims, files)).state;
       }
-    } else if (job.fence && !attemptLost(job, deps.now(), deps.attemptTtlMs)) return 'waiting';
-    if ((job.fence?.attempt ?? 0) >= LOCAL_ATTEMPTS_MAX) {
-      await close(job, job.fence, { state: 'build_failed', code: 'attempts_exhausted' }, { nonce: job.sealed?.completion.claims.nonce });
-      return 'failed';
+      return retry(job, owner);
+    });
+  }
+  /** The candidate was admitted in time; the current signer and provenance policy must still accept it. */
+  function vouched(completed: LocalCompletion, scopeId: string, { keys, provenance }: LocalExecutor): boolean {
+    try { verifyLocalCompletion(completed, { scopeId, keys, provenance }); return true; } catch (error) {
+      if (error instanceof LiveHostError) return false;
+      throw error;
     }
-    if (job.sealed) {
-      // Its blobs never became durable: the attempt is replaced, so a late resend of that candidate is fenced out.
-      await store.transaction(key(job), async client => {
-        const current = await store.job(client, job.jobId);
-        if (current && localJobOpen(current) && sameFence(current.fence, job.fence)) {
-          const { sealed: _sealed, ...rest } = current;
-          await store.save(client, { ...rest, attemptStartedAt: null });
-        }
-      });
-    }
-    const outcome = await dispatch(job.jobId);
-    if (outcome === 'unavailable' && deps.now() - job.createdAt >= LOCAL_ATTEMPTS_MAX * deps.attemptTtlMs) {
-      // A pending job refuses every edit: an executor that stays away ends it instead of holding the binding.
-      const current = await store.read(job.jobId);
-      if (current) await close(current, current.fence, { state: 'build_failed', code: 'executor_unavailable' }, {});
-      return 'failed';
-    }
-    return outcome;
   }
 
   const build: GitBuildPort = {
