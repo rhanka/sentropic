@@ -35,6 +35,8 @@ export interface SqliteOpenOptions {
   readonly instanceId?: string;
   readonly registry?: CanonicalInstanceRegistry;
   readonly qualifiedBackport?: SqliteBackportQualification;
+  /** Optional stricter SQLite engine version floor; never weakens SQLITE_MIN_ENGINE. */
+  readonly minEngineVersion?: string;
   /** Owning module: persisted at creation and validated on every reopen so
    * an existing file is never reinterpreted under another module. */
   readonly moduleId?: string;
@@ -175,13 +177,17 @@ export const openSqliteEngine = (options: SqliteOpenOptions): SqliteEngine => {
     try {
       db.exec('PRAGMA busy_timeout = 0');
       engineVersion = String((db.prepare('SELECT sqlite_version() AS version').get() as { version: unknown }).version);
+      const effectiveFloor =
+        options.minEngineVersion !== undefined && engineAtLeast(options.minEngineVersion, SQLITE_MIN_ENGINE)
+          ? options.minEngineVersion
+          : SQLITE_MIN_ENGINE;
       const qualified =
-        engineAtLeast(engineVersion, SQLITE_MIN_ENGINE) ||
+        engineAtLeast(engineVersion, effectiveFloor) ||
         (options.qualifiedBackport !== undefined &&
           options.qualifiedBackport.version === engineVersion &&
           options.qualifiedBackport.imageDigest.length > 0 &&
           options.qualifiedBackport.note.length > 0);
-      if (!qualified) throw new CanonicalOwnershipError('open-refused', `refused engine ${engineVersion}: minimum is ${SQLITE_MIN_ENGINE}`);
+      if (!qualified) throw new CanonicalOwnershipError('open-refused', `refused engine ${engineVersion}: minimum is ${effectiveFloor}`);
       db.exec('PRAGMA locking_mode = EXCLUSIVE');
       db.exec('PRAGMA journal_mode = WAL');
       db.exec('PRAGMA synchronous = FULL');
