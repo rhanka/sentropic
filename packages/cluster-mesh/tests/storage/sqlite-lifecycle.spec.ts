@@ -757,7 +757,7 @@ describe('S3 durable SQLite barriers, disposal, compaction and migrations', () =
       const bOwner = k1.bindNew(grantOwner) as unknown as ScopedRuntime & {
         journalFence(): Promise<unknown>;
         journalResync(consumer: string, fence: unknown): Promise<{ snapshotRoot: string; journalSeq: number }>;
-        snapshotRead(root: string, after: number, limit: number): Promise<{ rows: { kind: string; key: string }[]; next: number | null }>;
+        snapshotRead(root: string, after: number, limit: number, consumer: string): Promise<{ rows: { kind: string; key: string }[]; next: number | null }>;
       };
       const bOther = k1.bindNew(grantOther) as unknown as typeof bOwner;
       const fence = await bOwner.journalFence();
@@ -777,7 +777,7 @@ describe('S3 durable SQLite barriers, disposal, compaction and migrations', () =
       const seenKeys: string[] = [];
       let after: number | null = 0;
       while (after !== null) {
-        const page = await bOwner.snapshotRead(snap.snapshotRoot, after, 1);
+        const page = await bOwner.snapshotRead(snap.snapshotRoot, after, 1, 'c-snap-auth');
         for (const row of page.rows) seenKeys.push(row.key);
         after = page.next;
       }
@@ -787,16 +787,41 @@ describe('S3 durable SQLite barriers, disposal, compaction and migrations', () =
 
       // Foreign principal cannot read owner snapshot
       await expectCode(
-        () => bOther.snapshotRead(snap.snapshotRoot, 0, 10),
+        () => bOther.snapshotRead(snap.snapshotRoot, 0, 10, 'c-snap-auth'),
         'denied',
         'foreign principal cannot read another owner snapshot',
       );
       // Wrong incarnation cannot read snapshot
       await expectCode(
-        () => Promise.resolve().then(() => k1.journal!.snapshotRead(scope, snap.snapshotRoot, 0, 10, 'snap-owner', 'wrong-incarnation')),
+        () => Promise.resolve().then(() => k1.journal!.snapshotRead(scope, snap.snapshotRoot, 0, 10, 'snap-owner', 'wrong-incarnation', 'c-snap-auth')),
         'invalid-command',
         'snapshot read must reject mismatched incarnation',
       );
+
+      // Direct store access must not bypass the facade binding: owner, incarnation and consumer are mandatory
+      const directRead = k1.journal!.snapshotRead.bind(k1.journal!) as (...args: unknown[]) => unknown;
+      await expectCode(
+        () => directRead(scope, snap.snapshotRoot, 0, 10),
+        'invalid-command',
+        'direct snapshotRead without binding must be refused',
+      );
+      await expectCode(
+        () => directRead(scope, snap.snapshotRoot, 0, 10, 'snap-owner', incarnation),
+        'invalid-command',
+        'direct snapshotRead without consumer must be refused',
+      );
+      await expectCode(
+        () => directRead(scope, snap.snapshotRoot, 0, 10, 'snap-owner', incarnation, 'other-consumer'),
+        'denied',
+        'direct snapshotRead with foreign consumer must be refused',
+      );
+      await expectCode(
+        () => directRead(scope, snap.snapshotRoot, 0, 10, 'snap-other', incarnation, 'c-snap-auth'),
+        'denied',
+        'direct snapshotRead with foreign owner must be refused',
+      );
+      const directPage = k1.journal!.snapshotRead(scope, snap.snapshotRoot, 0, 10, 'snap-owner', incarnation, 'c-snap-auth');
+      assert.ok(directPage.rows.length > 0, 'fully bound direct snapshotRead succeeds');
 
       // Physical disposal erases SECRET_SNAP from both cm_scopes and cm_journal_snapshots!
       k1.purge!.createPurgeJob(scope, 'purge-snap-secret', 'snap-secret-purge', 'private');

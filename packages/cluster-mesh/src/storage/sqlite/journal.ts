@@ -569,13 +569,26 @@ export class SqliteJournalStore {
     snapshotRoot: string,
     after: number,
     limit: number,
-    ownerId?: string,
-    incarnation?: string,
+    ownerId: string,
+    incarnation: string,
+    consumer: string,
     isAccessible?: (key: string) => boolean,
   ): DurableSnapshotPage {
     this.#validateWindow(after, limit);
     if (typeof snapshotRoot !== 'string' || snapshotRoot.length === 0) {
       throw new StorageInvalidCommandError('unknown snapshot root');
+    }
+    // Owner, incarnation and consumer binding are mandatory on the store:
+    // direct callers must not bypass the facade's binding by omitting them.
+    if (
+      typeof ownerId !== 'string' ||
+      ownerId.length === 0 ||
+      typeof incarnation !== 'string' ||
+      incarnation.length === 0 ||
+      typeof consumer !== 'string' ||
+      consumer.length === 0
+    ) {
+      throw new StorageInvalidCommandError('snapshot read requires owner, incarnation and consumer binding');
     }
     const scopeKey = backendScopeKey(scope);
     return this.#withImmediateTx(false, () => {
@@ -599,11 +612,14 @@ export class SqliteJournalStore {
       if (!row) {
         throw new StorageInvalidCommandError('unknown snapshot root');
       }
-      if (incarnation !== undefined && row.incarnation !== incarnation) {
+      if (row.incarnation !== incarnation) {
         throw new StorageInvalidCommandError('snapshot incarnation differs');
       }
-      if (ownerId !== undefined && row.ownerId !== ownerId) {
+      if (row.ownerId !== ownerId) {
         throw new StorageDeniedError('snapshot belongs to another principal');
+      }
+      if (row.consumer !== consumer) {
+        throw new StorageDeniedError('snapshot belongs to another consumer');
       }
       const allRows = JSON.parse(row.rowsJson) as DurableSnapshotRow[];
       if (after > Number(row.consumed) || after > allRows.length) {
