@@ -15,7 +15,7 @@ import { describe, it } from 'vitest';
 import { GENERATION_FAMILY_CATALOGUE, type GenerationFamilyClaim } from '../../src/storage/profiles.js';
 import { generationDescriptorDigest, type GenerationDescriptorConfig } from '../../src/storage/descriptor.js';
 import type { ScopedRuntime } from '../../src/storage/scope-runtime.js';
-import { createSqliteKernel } from '../../src/storage/sqlite/index.js';
+import { createInMemoryPrivateKeyProvider, createSqliteKernel } from '../../src/storage/sqlite/index.js';
 import { openSqliteEngine } from '../../src/storage/sqlite/engine.js';
 import {
   applySqliteMigrations,
@@ -84,7 +84,13 @@ describe('S3 durable SQLite barriers, disposal, compaction and migrations', () =
       incarnation,
       cursorSecret: 's3-disp-secret',
       now: clock,
-      durable: { journal: true, fences: true, generations: true, lifecycle: true },
+      durable: {
+        journal: true,
+        fences: true,
+        generations: true,
+        lifecycle: true,
+        privateKeyProvider: createInMemoryPrivateKeyProvider(),
+      },
       generation: { descriptor: PRIVATE_DESCRIPTOR },
     });
 
