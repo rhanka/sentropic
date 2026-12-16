@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { parse, parseAllDocuments } from 'yaml';
+import { appConfig, overlayConfig } from './fixtures/manifests/overlay.ts';
 const k8s = new URL('../deploy/k8s/', import.meta.url);
 const renderDir = process.env.REMOTE_RENDERED_MANIFESTS;
 const middleware = 'remote-trunk-no-compression';
@@ -11,11 +12,6 @@ const tiers = {
   preprod: { host: 'preprod.remote.sent-tech.ca', tls: 'remote-preprod-tls', issuer: 'https://preprod.auth.sent-tech.ca' },
   prod: { host: 'remote.sent-tech.ca', tls: 'remote-prod-tls', issuer: 'https://auth.sent-tech.ca' },
 };
-// Option A compensation: the v1 deadline may never be more than 14 days ahead,
-// so the staged value is re-issued at each deploy and the bound below is the
-// invariant the overlays must keep.
-const v1ExpiresAt = '2026-12-20T00:00:00Z';
-const maxTimeboxMs = 14 * 86_400_000;
 
 type Manifest = {
   kind: string;
@@ -47,7 +43,7 @@ function resources(tier: string, namespace: string): Manifest[] {
   const docs = base.resources
     .filter((path) => !path.startsWith('../'))
     .map((path) => read('base/' + path));
-  docs.push(read('overlays/' + tier + '/config.yaml'));
+  docs.push(overlayConfig(tier));
   for (const doc of docs) doc.metadata.namespace = namespace;
   return docs;
 }
@@ -99,7 +95,7 @@ function assertWorkload(docs: Manifest[], tier: keyof typeof tiers, namespace: s
   assert.deepEqual(find(docs, 'Service').spec?.ports, [{ name: 'http', port: 8080, targetPort: 'http' }]);
 
   const env = Object.fromEntries((container.env as { name: string; value: string }[]).map(({ name, value }) => [name, value]));
-  const config = find(docs, 'ConfigMap', 'remote-config-v1').data ?? {};
+  const config = appConfig(docs).data;
   const merged: Record<string, string> = { ...config, ...env };
   for (const key of Object.keys(merged)) {
     assert.ok(!/^REMOTE_[A-Z0-9_]*_(?:SECRET|KEY|URL|CREDENTIAL)$/u.test(key), key + ' must be projected by reference');
@@ -109,9 +105,9 @@ function assertWorkload(docs: Manifest[], tier: keyof typeof tiers, namespace: s
   assert.equal(merged.REMOTE_OIDC_CLIENT_ID, 'remote');
   assert.equal(merged.REMOTE_EDGE_CLIENT_IP_MODE, 'unavailable');
   assert.equal(merged.REMOTE_AUDIT_BACKEND, 'postgres');
-  assert.equal(merged.REMOTE_V1_EXPIRES_AT, v1ExpiresAt);
-  const remaining = Date.parse(merged.REMOTE_V1_EXPIRES_AT) - Date.now();
-  assert.ok(Number.isFinite(remaining) && remaining > 0 && remaining <= maxTimeboxMs, 'the v1 timebox stays within 14 days');
+  // Option A compensation: the deadline is issued with each activation, at most
+  // 14 days ahead (`tests/activation-render.test.ts`). None is staged here.
+  assert.ok(!('REMOTE_V1_EXPIRES_AT' in merged), 'no deadline is staged in the repository');
   assert.match(merged.REMOTE_PINNED_NODE_ID, /^[A-Za-z0-9._-]{1,36}$/u);
   assert.ok(merged.REMOTE_OWNER_USER_ID.length > 0);
   assert.equal(merged.REMOTE_PINNED_NODE_PUBLIC_KEY_REF, 'remote-pinned-node');
@@ -207,10 +203,11 @@ test('base stages workload sources only: the edge rules live in the platform req
   for (const tier of Object.keys(tiers) as (keyof typeof tiers)[]) {
     // No overlay patch may reintroduce a route object: the platform team
     // authors the IngressRoute and its middleware from the request rule list.
-    assert.deepEqual(read('overlays/' + tier + '/kustomization.yaml'),
+    const { configMapGenerator: _generated, ...overlay } = read('overlays/' + tier + '/kustomization.yaml') as any;
+    assert.deepEqual(overlay,
       { apiVersion: 'kustomize.config.k8s.io/v1beta1', kind: 'Kustomization',
         namespace: 'sentropic-apps-remote-' + tier,
-        resources: ['../../base', 'config.yaml'] });
+        resources: ['../../base'] });
   }
   for (const path of ['base/ingress.yaml', 'base/middleware.yaml',
     'overlays/preprod/ingress-patch.yaml', 'overlays/prod/ingress-patch.yaml']) {
@@ -367,7 +364,7 @@ test('the maintained deploy contract carries the operational requirements', () =
   for (const requirement of ['https://preprod.remote.sent-tech.ca', 'https://remote.sent-tech.ca',
     'ghcr.io/rhanka/sentropic-apps-remote', 'sentropic-apps-remote-preprod', 'sentropic-apps-remote-prod',
     'requests/sentropic-remote.md', 'ROLLBACK-r4.md', '`REMOTE_UTC_ERROR_BOUND_MS`', '`REMOTE_V1_EXPIRES_AT`',
-    'the identical digest']) {
+    'the identical digest', 'render-remote-activation', '`remote-config-<content hash>`']) {
     assert.ok(contract.includes(requirement), 'the contract carries ' + requirement);
   }
   assert.doesNotMatch(contract, /UNDECIDED|tmp\/design/u);

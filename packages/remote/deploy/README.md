@@ -72,16 +72,34 @@ Secret names only appear here, never values.
 
 ## Configuration issued at activation
 
-The overlays stage placeholders that fail closed. The platform receipt supplies the
-real values, per tier, before the workload is applied:
+The overlays stage placeholders that fail closed: without an expiry and a clock bound
+the server refuses to start. The platform receipt supplies the real values, per tier
+and per deployment:
 
 | Setting | Requirement |
 | --- | --- |
 | `REMOTE_UTC_ERROR_BOUND_MS` | Verified bound, whole milliseconds in 1..250, with its synchronization source. Unset in the overlays: the server refuses to start without it. |
-| `REMOTE_V1_EXPIRES_AT` | Issued at each deploy. Startup refuses a past value or one more than 14 days ahead. |
+| `REMOTE_V1_EXPIRES_AT` | Issued for each deployment, never staged in the overlays. Startup refuses a past value or one more than 14 days ahead. |
 | `REMOTE_OWNER_USER_ID`, `REMOTE_AUTH_ALLOWED_USER_IDS` | Real owner subject of the tier identity provider; both name the same owner. |
 | `REMOTE_PINNED_NODE_ID`, Secret `remote-pinned-node` | Real workstation id and its Ed25519 public key in PEM. |
 | Secret `remote-session` | Canonical base64 of 32 random bytes. |
+
+The five `REMOTE_*` settings above go into one values file, which is the record of the
+activation, and the render comes from it:
+
+```sh
+make -f packages/remote/Makefile render-remote-activation TIER=preprod ACTIVATION=<values file> ENV=test-remote-activation
+```
+
+- The configuration is an immutable ConfigMap named `remote-config-<content hash>`, and
+  the Deployment reference carries the same name. New values are a new object and a new
+  pod template, so applying the whole render starts one `Recreate` rollout. Never patch
+  the expiry of an applied object: the API refuses it, and a running pod keeps the
+  values it started with.
+- Keep the previous ConfigMap until the new pod is ready, then delete it. Do not use
+  `kubectl rollout undo` to go back to it: its expiry may have passed. Issue a new
+  activation instead, with the earlier image digest if needed.
+- The renderer refuses a values file with a missing or an additional setting.
 
 Each credential is projected as a read-only file named after its key under
 `/run/remote/credentials`. The matching `*_REF` variable names the Secret, not the

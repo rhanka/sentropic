@@ -91,6 +91,11 @@ host, both issued by cert-manager with `letsencrypt-prod` DNS-01.
   source is verified for either tier yet, and the server refuses to boot
   without a whole-millisecond bound in 1..250. The deploy therefore fails closed until the platform confirms, per tier, the bound value and the synchronization source it was verified against. The receipt must confirm
   both before the workload is treated as bootable.
+- `REMOTE_V1_EXPIRES_AT` is intentionally unset too. The receipt issues it for each
+  deployment, at most 14 days ahead, together with the owner, the workstation id and
+  the clock bound. Each issue renders a new immutable ConfigMap and a new Deployment
+  reference (`../README.md`, "Configuration issued at activation"); apply that whole
+  render and never edit an applied ConfigMap.
 
 - The pre-install migration Job runs with no service-account token
   (`automountServiceAccountToken: false`) and authenticates to PostgreSQL as
