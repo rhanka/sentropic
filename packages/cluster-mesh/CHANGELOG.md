@@ -11,6 +11,13 @@
   namespace's own upgrade surface is handed the Node upgrade triple. Namespace
   modules may declare `createUpgrade`, and the runtime generation is forwarded
   to both factories, so a namespace serves the generation that owns it.
+- Upgrade drain reaches admissions already in flight: the bridge takes an
+  optional `signal` that aborts when the owning generation drains, and hands the
+  namespace that `signal` and an `accepting()` check with the Node triple, so an
+  asynchronous admission is cancelled instead of completing on a draining
+  instance. The bridge also owns the socket errors Node stops handling once
+  `'upgrade'` fires: a client reset during admission no longer raises an
+  uncaught exception.
 - Remote-control composition (`./compose/remote`): prepare the `/apps`
   remote-control feature as a first-party in-process module on the mutualized
   instance. A disabled feature mounts neither routes nor upgrades and never

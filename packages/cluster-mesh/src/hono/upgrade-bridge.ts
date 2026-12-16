@@ -18,6 +18,11 @@ export interface ClusterMeshUpgradeBridgeOptions {
   readonly generationId?: string;
   /** `false` while the instance drains: every upgrade is refused with 503. */
   readonly accept?: () => boolean;
+  /**
+   * The generation's drain signal. Once aborted every upgrade is refused with
+   * 503, and the namespaces cancel the admissions they still have in flight.
+   */
+  readonly signal?: AbortSignal;
   readonly log?: (message: string) => void;
 }
 
@@ -55,6 +60,7 @@ function refuse(socket: Duplex, status: keyof typeof statusLines): void {
  */
 export function createClusterMeshUpgradeBridge(options: ClusterMeshUpgradeBridgeOptions): ClusterMeshUpgradeBridge {
   const log = options.log ?? (() => undefined);
+  const accepting = () => !options.signal?.aborted && (options.accept?.() ?? true);
   const registry = createNamespaceRegistry(options.namespaces);
   const routes = new Map<string, Route>();
   for (const module of registry.enabled()) {
@@ -75,7 +81,11 @@ export function createClusterMeshUpgradeBridge(options: ClusterMeshUpgradeBridge
   return {
     paths: [...routes.keys()].sort(),
     handle(request, socket, head) {
-      if (options.accept && !options.accept()) {
+      // Node detaches its own listeners before `'upgrade'`: without one here, a
+      // client reset during a refusal or a pending admission is an uncaught
+      // error. The socket destroys itself, so there is nothing else to do.
+      socket.on('error', () => undefined);
+      if (!accepting()) {
         refuse(socket, 503);
         return;
       }
@@ -98,7 +108,7 @@ export function createClusterMeshUpgradeBridge(options: ClusterMeshUpgradeBridge
           path,
           route: route.declared,
           headers: request.headers,
-        }, { request, socket, head });
+        }, { request, socket, head, accepting, ...(options.signal ? { signal: options.signal } : {}) });
         if (settled && typeof settled.then === 'function') void settled.catch(fail);
       } catch {
         fail();

@@ -15,7 +15,7 @@
 # Three installation topologies, one suite:
 #   standalone  the committed package lock, registry packages only;
 #   workspace   the committed root lock, hoisting and root overrides applied;
-#   packed      the standalone closure carrying the packed contracts and
+#   packed      the package lock re-resolved with the packed contracts and
 #               cluster-mesh candidates of this commit, before publication.
 REMOTE_NODE_IMAGE ?= node:22.22.1-alpine3.23@sha256:8094c002d08262dba12645a3b4a15cd6cd627d30bc782f53229a2ec13ee22a00
 # The root lock is authored and installed with the Node 24 npm, as every CI lane
@@ -69,20 +69,22 @@ test-remote-workspace: check-remote-env
 		for sibling in contracts events oauth-verify auth-hono; do node_modules/.bin/tsc -p packages/$$sibling/tsconfig.json; done; \
 		mesh=/repo/packages/cluster-mesh; cd packages/remote; npm run typecheck; $(REMOTE_BRIDGE_SOURCES); $(REMOTE_SUITE)'
 
-# Packed-consumer topology: the exact archives this commit would publish replace
-# the registry copies inside the otherwise unchanged standalone closure, and the
-# loopback drives the packaged `./hono/upgrade-bridge` export, not the sources.
+# Packed-consumer topology: npm resolves the exact archives this commit would
+# publish, together, into an isolated copy of Remote; every other package comes
+# from the committed locks (scripts/ci/locked-consumer.mjs). The verifier proves
+# that resolution before the build. The suite then reads the committed manifests
+# (exact registry pins) over the resolved tree, and the loopback drives the
+# packaged `./hono/upgrade-bridge` export, not the sources.
 .PHONY: test-remote-packed
 test-remote-packed: check-remote-env
 	@$(MAKE) --no-print-directory -C "$(REMOTE_REPO_DIR)" -f Makefile build-contracts build-cluster-mesh ENV=$(ENV)
 	@$(REMOTE_REPO_RUN) $(REMOTE_NODE_IMAGE) sh -ec 'mkdir -p /tmp/packed; \
 		for sibling in contracts cluster-mesh; do (cd /repo/packages/$$sibling && npm pack --silent --pack-destination /tmp/packed >/dev/null); done; \
 		sha256sum /tmp/packed/*.tgz; \
-		pkg=/repo/packages/remote; $(REMOTE_STANDALONE); \
-		for sibling in contracts cluster-mesh; do target=node_modules/@sentropic/$$sibling; rm -rf "$$target"; mkdir -p "$$target"; \
-			tar -xzf /tmp/packed/sentropic-$$sibling-*.tgz -C "$$target" --strip-components=1; \
-			cmp "$$target/package.json" /repo/packages/$$sibling/package.json; done; \
-		npm run typecheck; mkdir -p .cm/hono; \
+		pkg=/repo/packages/remote; tar -C "$$pkg" --exclude=./node_modules -cf - . | tar -C /work -xf -; \
+		node /repo/scripts/ci/locked-consumer.mjs --loglevel=error /tmp/packed/*.tgz; \
+		node scripts/verify-packed-consumer.mjs /work /tmp/packed/*.tgz; \
+		npm run build; cp "$$pkg/package.json" "$$pkg/package-lock.json" .; mkdir -p .cm/hono; \
 		echo "export * from \"@sentropic/cluster-mesh/hono/upgrade-bridge\";" > .cm/hono/upgrade-bridge.ts; $(REMOTE_SUITE)'
 
 # The standalone lock is authored in the container through the single guarded

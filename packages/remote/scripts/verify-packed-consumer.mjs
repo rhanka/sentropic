@@ -1,0 +1,65 @@
+// Proves that an installed Remote consumer holds the packed candidates because
+// npm resolved them, not because their files were put there by hand:
+//   node verify-packed-consumer.mjs <consumer directory> <archive>...
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { findPackageJSON } from 'node:module';
+import { basename, join, resolve } from 'node:path';
+
+const contracts = '@sentropic/contracts';
+const [directory, ...archives] = process.argv.slice(2);
+if (!directory || archives.length === 0) throw new Error('usage: verify-packed-consumer.mjs <consumer> <archive>...');
+const consumer = resolve(directory);
+const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
+const problems = [];
+
+const locks = ['package-lock.json', 'node_modules/.package-lock.json'];
+const candidates = archives.map((file) => ({
+  file: basename(file),
+  integrity: `sha512-${createHash('sha512').update(readFileSync(file)).digest('base64')}`,
+  manifest: JSON.parse(execFileSync('tar', ['-xOzf', file, 'package/package.json'], { encoding: 'utf8' })),
+}));
+
+// The lock npm wrote and the tree npm recorded both name the exact archives.
+for (const lock of locks) {
+  const packages = existsSync(join(consumer, lock)) ? readJson(join(consumer, lock)).packages : {};
+  for (const { file, integrity, manifest } of candidates) {
+    const entries = Object.entries(packages).filter(([path]) => path.endsWith(`node_modules/${manifest.name}`));
+    if (entries.length !== 1) problems.push(`${lock}: ${entries.length} entries for ${manifest.name}, expected one`);
+    for (const [path, entry] of entries) {
+      if (entry.version !== manifest.version) problems.push(`${lock}: ${path} is ${entry.version}, the candidate is ${manifest.version}`);
+      if (!entry.resolved?.startsWith('file:') || basename(entry.resolved) !== file) problems.push(`${lock}: ${path} resolved to ${entry.resolved}, not to ${file}`);
+      if (entry.integrity !== integrity) problems.push(`${lock}: ${path} does not carry the integrity of ${file}`);
+    }
+  }
+}
+
+// One contracts copy on disk, and the same one from every package that uses it.
+const modules = join(consumer, 'node_modules');
+const copies = readdirSync(modules, { recursive: true })
+  .filter((path) => `/${path}`.endsWith(`/${contracts}/package.json`));
+if (copies.length !== 1) problems.push(`${copies.length} installed ${contracts} copies: ${copies.join(', ')}`);
+const shared = realpathSync(join(modules, contracts, 'package.json'));
+const users = readdirSync(join(modules, '@sentropic')).map((name) => join(modules, '@sentropic', name, 'package.json'))
+  .filter((file) => {
+    const manifest = readJson(file);
+    return manifest.dependencies?.[contracts] || manifest.peerDependencies?.[contracts];
+  });
+if (users.length < 2) problems.push(`only ${users.length} installed packages use ${contracts}`);
+for (const base of [join(consumer, 'package.json'), ...users]) {
+  const found = findPackageJSON(contracts, base);
+  if (!found || realpathSync(found) !== shared) problems.push(`${base} resolves ${contracts} to ${found}`);
+}
+
+// Every declared range is satisfied by what is installed.
+const tree = spawnSync('npm', ['ls', '--all'], { cwd: consumer, encoding: 'utf8' });
+if (tree.status !== 0) problems.push(`npm ls exited ${tree.status}:\n${tree.stderr}`);
+
+if (problems.length > 0) {
+  console.error(`packed consumer is not a resolved install:\n- ${problems.join('\n- ')}`);
+  process.exitCode = 1;
+} else {
+  for (const { manifest, integrity } of candidates) console.log(`resolved ${manifest.name}@${manifest.version} ${integrity}`);
+  console.log(`one ${contracts} shared by Remote and ${users.length} installed packages`);
+}

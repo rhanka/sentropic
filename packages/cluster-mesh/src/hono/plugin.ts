@@ -15,6 +15,16 @@ export interface ClusterMeshUpgradeSocket {
   readonly request: IncomingMessage;
   readonly socket: Duplex;
   readonly head: Buffer;
+  /**
+   * Aborts when the owning generation drains. A namespace that admits
+   * asynchronously refuses the upgrade on abort, whatever it is waiting for.
+   */
+  readonly signal?: AbortSignal;
+  /**
+   * `false` once the host stopped accepting. A namespace that admits
+   * asynchronously re-reads it after its last wait, before the handshake.
+   */
+  readonly accepting?: () => boolean;
 }
 
 export type ClusterMeshHonoNamespaceModule = ClusterMeshNamespaceModule<

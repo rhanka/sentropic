@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { Hono } from 'hono';
@@ -6,7 +7,7 @@ import { createRemoteNamespaceModule } from '../../src/compose/remote.js';
 import { createClusterMeshPlugin } from '../../src/hono/plugin.js';
 import { createClusterMeshUpgradeBridge } from '../../src/hono/upgrade-bridge.js';
 import { REMOTE_MOUNT_MAP_V1 } from '../../src/remote/assembly-contract.js';
-import type { ClusterMeshHonoNamespaceModule } from '../../src/hono/plugin.js';
+import type { ClusterMeshHonoNamespaceModule, ClusterMeshUpgradeSocket } from '../../src/hono/plugin.js';
 import { createClusterMeshRuntime } from '../../src/runtime/generation.js';
 import { NamespaceRegistrationError } from '../../src/runtime/namespace-registry.js';
 
@@ -16,7 +17,7 @@ const receipts = { append: vi.fn(async () => undefined) };
 function fakeSocket() {
   const written: string[] = [];
   const state = { ended: false, destroyed: false };
-  const socket = {
+  const socket = Object.assign(new EventEmitter(), {
     write(chunk: unknown) { written.push(String(chunk)); return true; },
     end(chunk?: unknown) {
       if (chunk !== undefined) written.push(String(chunk));
@@ -24,7 +25,7 @@ function fakeSocket() {
       return socket;
     },
     destroy() { state.destroyed = true; return socket; },
-  };
+  });
   return { socket: socket as unknown as Duplex, written, state };
 }
 
@@ -122,6 +123,49 @@ describe('cluster mesh upgrade bridge', () => {
     bridge.handle(fakeRequest('/trunk/v1'), draining.socket, Buffer.alloc(0));
     expect(draining.written[0]).toContain('503 Service Unavailable');
     expect(seen).toEqual([]);
+  });
+
+  // Admission is asynchronous on the namespace side: the bridge hands over what
+  // a pending admission needs to notice a drain that starts after the dispatch.
+  it('should hand the drain signal and the live accepting state to the namespace', () => {
+    const drain = new AbortController();
+    let accepting = true;
+    const handed: ClusterMeshUpgradeSocket[] = [];
+    const module = createRemoteNamespaceModule({
+      enabled: true,
+      createRouter: () => new Hono(),
+      createUpgrade: () => ({
+        paths: [REMOTE_MOUNT_MAP_V1.trunkUpgradePath],
+        handle: (_request, socket) => { handed.push(socket); },
+      }),
+    });
+    const bridge = createClusterMeshUpgradeBridge({
+      namespaces: [module], mounts: rootMounts, context, receipts, accept: () => accepting, signal: drain.signal,
+    });
+    bridge.handle(fakeRequest('/trunk/v1'), fakeSocket().socket, Buffer.alloc(0));
+    expect(handed).toHaveLength(1);
+    expect(handed[0].signal).toBe(drain.signal);
+    expect(handed[0].accepting?.()).toBe(true);
+    accepting = false;
+    expect(handed[0].accepting?.()).toBe(false);
+    accepting = true;
+    drain.abort();
+    expect(handed[0].accepting?.()).toBe(false);
+    const late = fakeSocket();
+    bridge.handle(fakeRequest('/trunk/v1'), late.socket, Buffer.alloc(0));
+    expect(late.written[0]).toContain('503 Service Unavailable');
+    expect(handed).toHaveLength(1);
+  });
+
+  // Node detaches its own listeners before `'upgrade'`, so an unhandled socket
+  // error would otherwise end the whole mesh process.
+  it('should own the socket errors of a routed and of a refused upgrade', () => {
+    const bridge = createClusterMeshUpgradeBridge({ namespaces: [remoteModule()], mounts: rootMounts, context, receipts });
+    for (const path of ['/trunk/v1', '/nope']) {
+      const { socket } = fakeSocket();
+      bridge.handle(fakeRequest(path), socket, Buffer.alloc(0));
+      expect(() => socket.emit('error', new Error('ECONNRESET'))).not.toThrow();
+    }
   });
 
   it('should expose no paths and refuse every remote upgrade when the feature is disabled', () => {
