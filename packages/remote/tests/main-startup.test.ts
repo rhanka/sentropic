@@ -1,0 +1,816 @@
+import assert from 'node:assert/strict';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { WebSocket } from 'ws';
+import { AuditHttpSink } from '../src/audit/http-sink.ts';
+import { AuditPgSink, auditReadinessProbeSql } from '../src/audit/pg-sink.ts';
+import type { BrokerReceipt } from '../src/audit/broker.ts';
+import {
+  buildContentSecurityPolicy,
+  createMondayRemoteRuntime,
+  readMondayServerConfig,
+} from '../src/main.ts';
+import type { BrokerGeneration, BrokerGenerationState } from '../src/server/broker-generation.ts';
+import { InMemoryControlStateStore } from '../src/server/control-state-store.ts';
+import { canonicalBytes, encodeRecord, FrameDecoder } from '../src/server/jcs-wire.ts';
+import type { SiteLoginBackend } from '../src/server/site-login-adapter.ts';
+import { PgStepUpJtiStore, stepUpJtiConsumeSql, stepUpJtiSchemaCheckSql } from '../src/server/step-up.ts';
+import type { StepUpProof, StepUpProofSource } from '../src/server/step-up.ts';
+import { passkeyFreshAcr } from '../src/ports/remote.ts';
+import { Clock } from './fixtures/broker/scenario.ts';
+import { preprodConfig } from './fixtures/config/activation.ts';
+
+const ed25519 = generateKeyPairSync('ed25519');
+const publicPem = ed25519.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+const nowMs = Date.parse('2026-12-07T12:00:00.000Z');
+const validExpiresAt = '2026-12-21T00:00:00.000Z';
+
+function mondayEnv(overrides: Record<string, string | undefined> = {}) {
+  return {
+    ...preprodConfig,
+    REMOTE_AUDIT_BACKEND: 'postgres',
+    REMOTE_TENANT_ID: 'sentropic',
+    REMOTE_OWNER_USER_ID: 'owner-sub',
+    REMOTE_PINNED_NODE_ID: 'ws-1',
+    REMOTE_PINNED_NODE_PUBLIC_KEY_REF: 'preprod-pinned-node-pub',
+    REMOTE_V1_EXPIRES_AT: validExpiresAt,
+    REMOTE_PUBLIC_PORT: '0',
+    REMOTE_HEALTH_PORT: '0',
+    REMOTE_UTC_ERROR_BOUND_MS: '100',
+    ...overrides,
+  };
+}
+
+function readFakeCredential(path: string): string {
+  if (path.endsWith('/preprod-pinned-node-pub')) return publicPem;
+  return 'postgres://stub@127.0.0.1:5432/stub';
+}
+
+const readySiteLoginBackend: SiteLoginBackend = {
+  isAvailable: () => true,
+  mount(root, routes) {
+    root.post(routes.path + '/logout', () => new Response(null, { status: 200 }));
+  },
+  authorizeWebSocket: async () => null,
+  authorizeRequest: async () => null,
+};
+
+const readyProofSource: StepUpProofSource = {
+  isAvailable: () => true,
+  readProof: async () => null,
+};
+
+/**
+ * r4 §4.3.9: a runtime without PostgreSQL cannot claim a broker generation,
+ * and an unclaimed generation keeps `/trunk/v1` closed. Tests that drive a
+ * live trunk inject this claimed, barrier-complete stand-in.
+ */
+function fakeClaimedBrokerGeneration(clock: Clock): BrokerGeneration {
+  const state = (): BrokerGenerationState => ({
+    confirmed: true,
+    brokerGeneration: 1,
+    bootId: 'boot-test',
+    runState: 'running',
+    recoveryRequiredAtBoot: false,
+    confirmedAgeMs: 0,
+    superseded: false,
+    stateGeneration: 1,
+    fencedThroughGeneration: 0,
+    authorityExpiresAtMs: clock.now() + 6_000,
+    authorityBootDeadline: null,
+    barrierPending: false,
+    barrierComplete: true,
+    clockUnqualified: false,
+  });
+  return {
+    claim: async () => ({
+      kind: 'claimed',
+      claim: {
+        brokerGeneration: 1,
+        bootId: 'boot-test',
+        recoveryRequired: false,
+        killed: false,
+        quarantined: false,
+        revokedNodeFingerprints: [],
+        stateGeneration: 1,
+        fencedThroughGeneration: 0,
+      },
+    }),
+    start: () => {},
+    isConfirmed: () => true,
+    authorityValid: () => true,
+    barrierComplete: () => true,
+    checkClockContinuity: () => true,
+    state,
+    markCleanStop: async () => true,
+    stop: () => {},
+    close: async () => {},
+  };
+}
+
+test('should enforce mandatory REMOTE_V1_EXPIRES_AT within 14 days, reject calendar rollover and http audit, and require Ed25519', () => {
+  const config = readMondayServerConfig(mondayEnv(), {
+    readCredential: readFakeCredential,
+    now: () => nowMs,
+  });
+  assert.equal(config.tenantId, 'sentropic');
+  assert.equal(config.v1ExpiresAtMs, Date.parse(validExpiresAt));
+  assert.equal(config.publicKey.asymmetricKeyType, 'ed25519');
+
+  assert.throws(
+    () => readMondayServerConfig(mondayEnv({ REMOTE_V1_EXPIRES_AT: undefined }), {
+      readCredential: readFakeCredential,
+      now: () => nowMs,
+    }),
+    /REMOTE_V1_EXPIRES_AT/,
+  );
+
+  assert.throws(
+    () => readMondayServerConfig(mondayEnv({ REMOTE_V1_EXPIRES_AT: '2027-01-15T00:00:00.000Z' }), {
+      readCredential: readFakeCredential,
+      now: () => nowMs,
+    }),
+    /14-day timebox/,
+  );
+
+  // Review #13: reject calendar rollover (Feb 31) and already-expired timestamps.
+  assert.throws(
+    () => readMondayServerConfig(mondayEnv({ REMOTE_V1_EXPIRES_AT: '2026-02-31T00:00:00.000Z' }), {
+      readCredential: readFakeCredential,
+      now: () => nowMs,
+    }),
+    /calendar/,
+  );
+  assert.throws(
+    () => readMondayServerConfig(mondayEnv({ REMOTE_V1_EXPIRES_AT: '2026-12-07T11:59:59.000Z' }), {
+      readCredential: readFakeCredential,
+      now: () => nowMs,
+    }),
+    /14-day timebox/,
+  );
+
+  // Review #9: reject non-probing HTTP audit backend for Monday deployment.
+  assert.throws(
+    () => readMondayServerConfig(mondayEnv({
+      REMOTE_AUDIT_BACKEND: 'http',
+      REMOTE_AUDIT_APPEND_URL_REF: 'audit-url',
+      REMOTE_AUDIT_APPEND_CREDENTIAL_REF: 'audit-cred',
+    }), {
+      readCredential: readFakeCredential,
+      now: () => nowMs,
+    }),
+    /REMOTE_AUDIT_BACKEND/,
+  );
+
+  assert.throws(
+    () => readMondayServerConfig(mondayEnv({ REMOTE_TENANT_ID: 'other' }), {
+      readCredential: readFakeCredential,
+      now: () => nowMs,
+    }),
+    /REMOTE_TENANT_ID/,
+  );
+});
+
+test('should require the operator UTC bound and pin the live-auth allowlists (BLOCKER-5/6)', () => {
+  const credential = { readCredential: readFakeCredential, now: () => nowMs };
+  const config = readMondayServerConfig(mondayEnv(), credential);
+  assert.equal(config.utcErrorBoundMs, 100);
+  assert.deepEqual(config.auth.allowedUserIds, ['owner-sub']);
+  assert.deepEqual(config.auth.allowedStepUpReturnPaths, ['/auth/step-up/done']);
+
+  for (const bound of [undefined, '0', '251', 'abc', '10.5']) {
+    assert.throws(
+      () => readMondayServerConfig(mondayEnv({ REMOTE_UTC_ERROR_BOUND_MS: bound }), credential),
+      /REMOTE_UTC_ERROR_BOUND_MS/,
+      `bound ${String(bound)} must be refused`,
+    );
+  }
+  assert.throws(
+    () => readMondayServerConfig(mondayEnv({ REMOTE_AUTH_ALLOWED_USER_IDS: 'someone-else' }), credential),
+    /REMOTE_AUTH_ALLOWED_USER_IDS/,
+  );
+  assert.throws(
+    () => readMondayServerConfig(
+      mondayEnv({ REMOTE_AUTH_ALLOWED_STEP_UP_RETURN_PATHS: '/elsewhere' }), credential,
+    ),
+    /REMOTE_AUTH_ALLOWED_STEP_UP_RETURN_PATHS/,
+  );
+  const multi = readMondayServerConfig(mondayEnv({
+    REMOTE_AUTH_ALLOWED_USER_IDS: 'owner-sub,second-sub',
+    REMOTE_AUTH_ALLOWED_STEP_UP_RETURN_PATHS: '/auth/step-up/done,/auth/step-up/blank',
+  }), credential);
+  assert.deepEqual(multi.auth.allowedUserIds, ['owner-sub', 'second-sub']);
+  assert.deepEqual(
+    multi.auth.allowedStepUpReturnPaths,
+    ['/auth/step-up/done', '/auth/step-up/blank'],
+  );
+});
+
+test('should fail /readyz and /startupz 503 when auth backends are placeholders or audit sink does not probe (Review #9)', async (t) => {
+  const clock = new Clock();
+  clock.advance(nowMs);
+  const config = readMondayServerConfig(mondayEnv(), {
+    readCredential: readFakeCredential,
+    now: () => clock.now(),
+  });
+  const makePgAudit = () => new AuditPgSink<BrokerReceipt>({
+    now: () => clock.now(),
+    pool: {
+      query: (async (sql: string) => {
+        // PR 46 readiness proves append capability: the privilege probe must
+        // answer a real boolean column, not a bare `select 1` row.
+        if (sql === auditReadinessProbeSql) return { rows: [{ has_table_privilege: true }], rowCount: 1 };
+        return { rows: [{ '?column?': 1 }], rowCount: 1 };
+      }) as never,
+    },
+  });
+  const makeJtiStore = () => new PgStepUpJtiStore({
+    now: () => clock.now(),
+    pool: {
+      query: (async (sql: string) =>
+        sql === stepUpJtiSchemaCheckSql
+          ? { rows: [{ exists: true }], rowCount: 1 }
+          : { rows: [{ '?column?': 1 }], rowCount: 1 }) as never,
+    },
+  });
+
+  // 1. Default placeholder siteLoginBackend & stepUpProofSource -> 503.
+  const rtPlaceholder = createMondayRemoteRuntime(config, {
+    readCredential: readFakeCredential,
+    clock,
+    auditSink: makePgAudit(),
+    stepUpJtiStore: makeJtiStore(),
+    controlStateStore: new InMemoryControlStateStore({ now: () => clock.now() }),
+    host: '127.0.0.1',
+  });
+  const ports1 = await rtPlaceholder.start();
+  t.after(() => rtPlaceholder.stop());
+  assert.equal((await fetch(`http://127.0.0.1:${ports1.healthPort}/startupz`)).status, 503);
+  assert.equal((await fetch(`http://127.0.0.1:${ports1.healthPort}/readyz`)).status, 503);
+  assert.equal((await fetch(`http://127.0.0.1:${ports1.healthPort}/livez`)).status, 200);
+
+  // 2. Non-probing AuditHttpSink -> startupz 503; R3-X1: /readyz stays 200 so
+  // the pod is never removed from the Service on an audit failure.
+  const rtHttpAudit = createMondayRemoteRuntime(config, {
+    readCredential: readFakeCredential,
+    clock,
+    siteLoginBackend: readySiteLoginBackend,
+    stepUpProofSource: readyProofSource,
+    auditSink: new AuditHttpSink<BrokerReceipt>({ url: 'https://audit.invalid/append', credential: 'tok' }),
+    stepUpJtiStore: makeJtiStore(),
+    controlStateStore: new InMemoryControlStateStore({ now: () => clock.now() }),
+    host: '127.0.0.1',
+  });
+  const ports2 = await rtHttpAudit.start();
+  t.after(() => rtHttpAudit.stop());
+  assert.equal((await fetch(`http://127.0.0.1:${ports2.healthPort}/startupz`)).status, 503);
+  assert.equal((await fetch(`http://127.0.0.1:${ports2.healthPort}/readyz`)).status, 200);
+  const control2 = await (await fetch(`http://127.0.0.1:${ports2.healthPort}/healthz/control`)).json() as { audit: boolean };
+  assert.equal(control2.audit, false);
+});
+
+test('should boot dual listeners with AuditPgSink fail-closed, strict UI CSP, popup HTML, and timebox health gate', async (t) => {
+  const clock = new Clock();
+  clock.advance(nowMs);
+  const scratchRoot = join(process.cwd(), '.tmp');
+  mkdirSync(scratchRoot, { recursive: true });
+  const uiDir = mkdtempSync(join(scratchRoot, 'ui-'));
+  t.after(() => rmSync(uiDir, { recursive: true, force: true }));
+  writeFileSync(join(uiDir, 'index.html'), '<!doctype html><html><body>remote</body></html>', 'utf8');
+
+  let auditHealthy = true;
+  let schemaPresent = true;
+  const auditSink = new AuditPgSink<BrokerReceipt>({
+    now: () => clock.now(),
+    pool: {
+      query: (async (sql: string) => {
+        if (!auditHealthy) throw new Error('audit unreachable');
+        if (sql === auditReadinessProbeSql) return { rows: [{ has_table_privilege: true }], rowCount: 1 };
+        return { rows: [{ '?column?': 1 }], rowCount: 1 };
+      }) as never,
+    },
+  });
+  const jtiStore = new PgStepUpJtiStore({
+    now: () => clock.now(),
+    pool: {
+      query: (async (sql: string) => {
+        if (sql === stepUpJtiSchemaCheckSql) return { rows: [{ exists: schemaPresent }], rowCount: 1 };
+        return { rows: [{ '?column?': 1 }], rowCount: 1 };
+      }) as never,
+    },
+  });
+
+  const config = readMondayServerConfig(mondayEnv({ REMOTE_UI_DIST_DIR: uiDir }), {
+    readCredential: readFakeCredential,
+    now: () => clock.now(),
+  });
+  const runtime = createMondayRemoteRuntime(config, {
+    readCredential: readFakeCredential,
+    clock,
+    siteLoginBackend: readySiteLoginBackend,
+    stepUpProofSource: readyProofSource,
+    auditSink,
+    stepUpJtiStore: jtiStore,
+    controlStateStore: new InMemoryControlStateStore({ now: () => clock.now() }),
+    host: '127.0.0.1',
+  });
+  const ports = await runtime.start();
+  t.after(async () => {
+    const stopping = runtime.stop();
+    clock.advance(5_000);
+    await stopping;
+  });
+
+  // Static UI on public port with strict CSP; /readyz is 404 on public port.
+  const index = await fetch(`http://127.0.0.1:${ports.publicPort}/`);
+  assert.equal(index.status, 200);
+  assert.equal(
+    index.headers.get('content-security-policy'),
+    buildContentSecurityPolicy(config.base.publicOrigin),
+  );
+  assert.equal((await fetch(`http://127.0.0.1:${ports.publicPort}/readyz`)).status, 404);
+  assert.equal((await fetch(`http://127.0.0.1:${ports.publicPort}/../package.json`)).status, 404);
+
+  // Popup step-up HTML routes serve CSP-clean HTML with zero inline scripts.
+  // S1: the r2 navigable launcher `GET /auth/step-up/launch` is deleted (404).
+  assert.equal((await fetch(`http://127.0.0.1:${ports.publicPort}/auth/step-up/launch?targetId=x`)).status, 404);
+  for (const path of ['/auth/step-up/blank', '/auth/step-up/done']) {
+    const res = await fetch(`http://127.0.0.1:${ports.publicPort}${path}`);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-security-policy'), buildContentSecurityPolicy(config.base.publicOrigin));
+    const html = await res.text();
+    assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/iu);
+  }
+
+  // Health probes on private port reflect schema, AuditPgSink, and timebox fail-closed.
+  assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/livez`)).status, 200);
+  assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/startupz`)).status, 200);
+  assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/readyz`)).status, 200);
+
+  // Missing remote.step_up_jti schema -> /startupz 503 (Review #8); R3-X1:
+  // a database failure never turns /readyz 503 — the pod stays in the Service.
+  schemaPresent = false;
+  assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/startupz`)).status, 503);
+  assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/readyz`)).status, 200);
+  schemaPresent = true;
+
+  // AuditPgSink outage: /readyz stays 200 once the readiness cache expires
+  // (R3-X1) and /healthz/control reports `audit: false`; /livez stays 200.
+  auditHealthy = false;
+  clock.advance(10_000);
+  assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/readyz`)).status, 200);
+  const controlOutage = await (await fetch(`http://127.0.0.1:${ports.healthPort}/healthz/control`)).json() as { audit: boolean };
+  assert.equal(controlOutage.audit, false);
+  assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/livez`)).status, 200);
+
+  auditHealthy = true;
+  clock.advance(10_000);
+  assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/readyz`)).status, 200);
+
+  // Past REMOTE_V1_EXPIRES_AT, /readyz fails closed as well.
+  clock.advance(config.v1ExpiresAtMs - clock.now() + 1);
+  assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/readyz`)).status, 503);
+});
+
+test('should fail closed on real /trunk/v1 and /ws/v1 dials past REMOTE_V1_EXPIRES_AT', async (t) => {
+  const clock = new Clock();
+  clock.advance(Date.parse(validExpiresAt) + 1);
+  const config = readMondayServerConfig(mondayEnv(), {
+    readCredential: readFakeCredential,
+    now: () => nowMs,
+  });
+  const auditSink = new AuditPgSink<BrokerReceipt>({
+    now: () => clock.now(),
+    pool: {
+      query: (async (sql: string) => {
+        if (sql === auditReadinessProbeSql) return { rows: [{ has_table_privilege: true }], rowCount: 1 };
+        return { rows: [{ '?column?': 1 }], rowCount: 1 };
+      }) as never,
+    },
+  });
+  const jtiStore = new PgStepUpJtiStore({
+    now: () => clock.now(),
+    pool: {
+      query: (async (sql: string) =>
+        sql === stepUpJtiSchemaCheckSql
+          ? { rows: [{ exists: true }], rowCount: 1 }
+          : { rows: [{ '?column?': 1 }], rowCount: 1 }) as never,
+    },
+  });
+  const runtime = createMondayRemoteRuntime(config, {
+    readCredential: readFakeCredential,
+    clock,
+    siteLoginBackend: readySiteLoginBackend,
+    stepUpProofSource: readyProofSource,
+    auditSink,
+    stepUpJtiStore: jtiStore,
+    controlStateStore: new InMemoryControlStateStore({ now: () => clock.now() }),
+    host: '127.0.0.1',
+  });
+  const ports = await runtime.start();
+  t.after(async () => {
+    const stopping = runtime.stop();
+    clock.advance(5_000);
+    await stopping;
+  });
+
+  assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/readyz`)).status, 503);
+  const trunkWs = new WebSocket(`ws://127.0.0.1:${ports.publicPort}/trunk/v1`);
+  t.after(() => trunkWs.terminate());
+  // Bounded: a missing refusal must fail the test (t.after then stops the
+  // runtime), never leave node --test waiting forever. The deadline timer is
+  // cleared once the race settles, so a prompt close leaves no pending timer.
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  const trunkCloseCode = await Promise.race([
+    new Promise<number>((resolve) => {
+      trunkWs.once('close', (code) => resolve(code));
+      trunkWs.on('error', () => undefined);
+    }),
+    new Promise<never>((_, reject) => {
+      deadline = setTimeout(() => reject(new Error('timed out waiting for trunk close')), 5_000);
+    }),
+  ]).finally(() => clearTimeout(deadline));
+  assert.equal(trunkCloseCode, 1008);
+  assert.equal(runtime.trunk.activeLinkCount(), 0);
+});
+
+test('should flip /readyz to 503 immediately on write-ahead audit outage and recover when AuditPgSink probes healthy again', async (t) => {
+  const clock = new Clock();
+  clock.advance(nowMs);
+  const origin = 'https://preprod.remote.sent-tech.ca';
+  const cookie = '__Host-remote_session=owner-tok';
+  let auditMode: 'ok' | 'hang' | 'down' = 'ok';
+  const consumed = new Set<string>();
+  // r4 §2.4: the targetId is server-derived (`${meshId}:${connectionId}:${acquireChallengeId}`)
+  // and never travels on the wire, so the fake IdP mints the proof for whatever
+  // target the broker asks about once the ceremony is armed.
+  let armedProof: Omit<StepUpProof, 'targetId'> | null = null;
+
+  const auditSink = new AuditPgSink<BrokerReceipt>({
+    now: () => clock.now(),
+    pool: {
+      query: (async (sql: string) => {
+        // PR 46 readiness proves append capability: the privilege probe must
+        // answer a real boolean column. In hang/down mode the probe reads
+        // not-ready, exactly like a stalled or revoked backend.
+        if (sql === auditReadinessProbeSql) {
+          return { rows: [{ has_table_privilege: auditMode === 'ok' }], rowCount: 1 };
+        }
+        if (auditMode === 'down') throw new Error('pg audit down');
+        if (auditMode === 'hang') {
+          if (sql.includes('insert into audit.events')) return new Promise(() => {});
+          throw new Error('pg audit slow/down');
+        }
+        return { rows: [{ '?column?': 1 }], rowCount: 1 };
+      }) as never,
+    },
+  });
+  const jtiStore = new PgStepUpJtiStore({
+    now: () => clock.now(),
+    pool: {
+      query: (async (sql: string, values: unknown[] = []) => {
+        if (sql === stepUpJtiSchemaCheckSql) return { rows: [{ exists: true }], rowCount: 1 };
+        if (sql === stepUpJtiConsumeSql) {
+          const jti = values[0] as string;
+          if (consumed.has(jti)) return { rows: [], rowCount: 0 };
+          consumed.add(jti);
+          return { rows: [{ jti }], rowCount: 1 };
+        }
+        return { rows: [{ '?column?': 1 }], rowCount: 1 };
+      }) as never,
+    },
+  });
+  const config = readMondayServerConfig(mondayEnv(), {
+    readCredential: readFakeCredential,
+    now: () => clock.now(),
+  });
+  const runtime = createMondayRemoteRuntime(config, {
+    readCredential: readFakeCredential,
+    clock,
+    siteLoginBackend: {
+      isAvailable: () => true,
+      mount(root, routes) {
+        root.post(routes.path + '/logout', () => new Response(null, { status: 200 }));
+      },
+      authorizeWebSocket: async (req) =>
+        req.headers.get('cookie') === cookie
+          ? {
+              siteSessionId: 'site-1',
+              expiresAt: clock.now() + 3_600_000,
+              meshId: 'remote-preprod',
+              tenantId: 'sentropic',
+              userId: 'owner-sub',
+            }
+          : null,
+    },
+    stepUpProofSource: {
+      isAvailable: () => true,
+      readProof: async (req) => (armedProof ? { ...armedProof, targetId: req.targetId } : null),
+    },
+    auditSink,
+    stepUpJtiStore: jtiStore,
+    controlStateStore: new InMemoryControlStateStore({ now: () => clock.now() }),
+    brokerGeneration: fakeClaimedBrokerGeneration(clock),
+    // r4 §4.3.2 M5: the host clocksource (often `tsc`) is deliberately not a
+    // qualified source, so the Linux adapter refuses to sample and the data
+    // plane would fail closed. Inject an explicitly verified qualified clock.
+    qualifiedClock: {
+      sample: () => ({ bootTimeMs: 1_000, utcMs: clock.now(), utcErrorBoundMs: 10 }),
+    },
+    termInBatchMs: 0,
+    auditTimeoutMs: 30,
+    host: '127.0.0.1',
+  });
+  const ports = await runtime.start();
+  t.after(async () => {
+    const stopping = runtime.stop();
+    clock.advance(5_000);
+    await stopping;
+  });
+
+  // Populate AuditPgSink's 10 s readiness cache with `true`.
+  assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/readyz`)).status, 200);
+
+  // A missing forward must fail the test, never hang the suite: every wait is
+  // bounded, so a regression surfaces as an assertion failure (t.after then
+  // stops the runtime) instead of a pending promise that keeps node --test
+  // alive forever.
+  const withDeadline = <T>(p: Promise<T>, what: string): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`timed out waiting for ${what}`)), 5_000);
+    });
+    return Promise.race([p, expired]).finally(() => clearTimeout(timer));
+  };
+
+  // Connect a trunk and complete the r4 §4.3.9 handshake. The audit fence
+  // closes every trunk link on the audit-unavailable transition, so the M8
+  // re-acquire at the end of this test runs over a reconnected trunk.
+  const openTrunk = async () => {
+    const ws = new WebSocket(`ws://127.0.0.1:${ports.publicPort}/trunk/v1`);
+    t.after(() => ws.terminate());
+    const decoder = new FrameDecoder();
+    const received: Record<string, unknown>[] = [];
+    const waiters: ((rec: Record<string, unknown>) => void)[] = [];
+    let seq = 0;
+    const send = (rec: Record<string, unknown>) =>
+      ws.send(encodeRecord({ v: 1, s: ++seq, ...rec }, 32_768), { binary: true });
+    const wait = (pred: (rec: Record<string, unknown>) => boolean) => {
+      const hit = received.find(pred);
+      if (hit) return Promise.resolve(hit);
+      return withDeadline(new Promise<Record<string, unknown>>((resolve) => {
+        const check = (rec: Record<string, unknown>) => {
+          if (pred(rec)) resolve(rec);
+          else waiters.push(check);
+        };
+        waiters.push(check);
+      }), 'trunk frame');
+    };
+    ws.on('message', (data) => {
+      for (const rec of decoder.push(new Uint8Array(data as Buffer))) {
+        received.push(rec);
+        waiters.shift()?.(rec);
+      }
+    });
+    const hello = await wait((r) => r.t === 'hello');
+    const authPayload = {
+      nonce: hello.nonce,
+      meshId: hello.meshId,
+      endpoint: hello.endpoint,
+      tenantId: hello.tenantId,
+      serverTime: hello.serverTime,
+      nodeId: 'ws-1',
+      enrolmentRef: 'remote-pinned-node',
+      protocolVersions: [1, 2],
+      clientTime: hello.serverTime,
+    };
+    send({
+      // r4 §4.3.9: the trunk must negotiate protocol revision 2 (authority support).
+      t: 'auth', ch: 0, nodeId: 'ws-1', enrolmentRef: 'remote-pinned-node', protocolVersions: [1, 2],
+      clientTime: hello.serverTime, signature: sign(null, canonicalBytes(authPayload), ed25519.privateKey).toString('base64'),
+    });
+    const stateBegin = await wait((r) => r.t === 'state.begin');
+    await wait((r) => r.t === 'state.end');
+    const sha = createHash('sha256').update(canonicalBytes(stateBegin)).digest('hex');
+    send({ t: 'state.applied', ch: 0, syncGeneration: 1, stateRevision: 0, imageSha256: sha });
+    await wait((r) => r.t === 'state.active');
+    return { ws, send, wait, received };
+  };
+  const trunk = await openTrunk();
+  const sendTrunk = trunk.send;
+  const waitTrunk = trunk.wait;
+
+  // Connect browser, open terminal, acquire control with step-up.
+  const browserWs = new WebSocket(`ws://127.0.0.1:${ports.publicPort}/ws/v1`, { headers: { origin, cookie } });
+  t.after(() => browserWs.terminate());
+  const browserReceived: Record<string, unknown>[] = [];
+  const browserWaiters: ((rec: Record<string, unknown>) => void)[] = [];
+  let browserSeq = 0;
+  const sendBrowser = (rec: Record<string, unknown>) =>
+    browserWs.send(JSON.stringify({ v: 1, s: ++browserSeq, ...rec }));
+  const waitBrowser = (pred: (rec: Record<string, unknown>) => boolean) => {
+    const hit = browserReceived.find(pred);
+    if (hit) return Promise.resolve(hit);
+    return withDeadline(new Promise<Record<string, unknown>>((resolve) => {
+      const check = (rec: Record<string, unknown>) => {
+        if (pred(rec)) resolve(rec);
+        else browserWaiters.push(check);
+      };
+      browserWaiters.push(check);
+    }), 'browser frame');
+  };
+  browserWs.on('message', (data) => {
+    const rec = JSON.parse(String(data)) as Record<string, unknown>;
+    browserReceived.push(rec);
+    browserWaiters.shift()?.(rec);
+  });
+  await withDeadline(new Promise<void>((resolve) => browserWs.once('open', resolve)), 'browser socket open');
+  await waitTrunk((r) => r.t === 'watch.start');
+  await waitTrunk((r) => r.t === 'credit' && r.ch === 1);
+  sendBrowser({ t: 'credit', ch: 1, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
+  sendTrunk({
+    t: 'cat.snapshot.part', ch: 1, catSeq: 1, nodeId: 'ws-1', snapId: 's1', part: 0,
+    rows: [{
+      sid: 'sess-1', name: 'main', workspaceLabel: 'repo', cliHost: 'claude',
+      workStatus: 'idle', terminalHost: 'h2a', updatedAt: '2026-12-07T12:00:00.000Z', operable: true,
+      // r4 §4.3.4: the SHARED predicate requires the exact current identity.
+      generation: 1, incarnation: 'inc-1',
+    }],
+  });
+  sendTrunk({ t: 'cat.snapshot.end', ch: 1, catSeq: 2, nodeId: 'ws-1', snapId: 's1', partCount: 1, totalRows: 1, truncatedRows: 0 });
+  await waitBrowser((r) => r.t === 'cat.snapshot.end');
+  sendBrowser({ t: 'term.open', ch: 2, sid: 'sess-1', nodeId: 'ws-1', mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
+  const openFrame = await waitTrunk((r) => r.t === 'term.open');
+  const trunkCh = openFrame.ch as number;
+  sendTrunk({
+    t: 'term.opened', ch: trunkCh, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    status: 'running', latestSeq: 0, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none', size: { cols: 80, rows: 24 },
+  });
+  await waitBrowser((r) => r.t === 'term.opened');
+
+  sendBrowser({ t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire' });
+  const chal = await waitBrowser((r) => r.t === 'term.ctl.state' && r.state === 'refused-step-up-required');
+  armedProof = {
+    jti: '11111111-2222-4333-8444-555555555599',
+    siteSessionId: 'site-1',
+    userId: 'owner-sub',
+    purpose: 'operate-acquire',
+    expiresAtMs: clock.now() + 300_000,
+    authorizationExpiresAtMs: clock.now() + 3_600_000,
+    // SAT-03: the exact fresh-passkey ACR plus hwk/user/mfa AMR are mandatory.
+    acr: passkeyFreshAcr,
+    amr: ['hwk', 'user', 'mfa'],
+    authTime: Math.floor(clock.now() / 1000),
+    issuedAtMs: clock.now(),
+    meshId: 'remote-preprod',
+    tenantId: 'sentropic',
+  };
+  sendBrowser({
+    t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    action: 'acquire', acquireChallengeId: chal.acquireChallengeId,
+  });
+  await waitTrunk((r) => r.t === 'term.ctl' && r.action === 'acquire');
+  sendTrunk({ t: 'term.ctl.state', ch: trunkCh, sid: 'sess-1', generation: 1, incarnation: 'inc-1', state: 'granted', epoch: 1 });
+  await waitBrowser((r) => r.t === "term.ctl.state" && r.state === "granted");
+
+  // Trigger a write-ahead audit hang (> 30 ms) while AuditPgSink's readiness cache is still warm!
+  auditMode = 'hang';
+  sendBrowser({
+    t: 'term.in', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    epoch: 1, inSeq: 1, ackThrough: 0, origin: 'user', dataB64: Buffer.from('a').toString('base64'),
+  });
+  const refusal = await waitBrowser((r) => r.t === "term.in.ack" && r.reason === "audit-unavailable");
+  assert.equal(refusal.result, 'refused');
+  // r4 §3.5 D6: an audit failure never removes the emergency plane from the
+  // Service — /readyz stays 200 (listener valid, neither draining nor
+  // superseded); the outage is reported on /startupz (503) and
+  // /healthz/control (`audit: false`) without waiting for the 10 s cache.
+  assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/readyz`)).status, 200);
+  assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/startupz`)).status, 503);
+  const controlDown = await (await fetch(`http://127.0.0.1:${ports.healthPort}/healthz/control`)).json() as { audit: boolean };
+  assert.equal(controlDown.audit, false);
+
+  // When AuditPgSink recovers after the 10 s probe cache expires, /startupz
+  // and /healthz/control report healthy again; /readyz never left 200.
+  auditMode = 'ok';
+  clock.advance(10_000);
+  assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/readyz`)).status, 200);
+  assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/startupz`)).status, 200);
+  const controlUp = await (await fetch(`http://127.0.0.1:${ports.healthPort}/healthz/control`)).json() as { audit: boolean };
+  assert.equal(controlUp.audit, true);
+  // r4 §4.3.5 / §4.3.8 M8: the transition into audit-unavailable invalidated the
+  // connection grant, and audit recovery does NOT restore it. The saturation
+  // fence also closed the trunk link and unmapped the browser channel, so the
+  // workstation reconnects (the re-admitted link re-opens the terminal
+  // mapping) before the re-acquire mints a FRESH ceremony (new challenge) and
+  // forwards nothing to the trunk.
+  const trunk2 = await openTrunk();
+  const reopen = await trunk2.wait((r) => r.t === 'term.open');
+  trunk2.send({
+    t: 'term.opened', ch: reopen.ch as number, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    status: 'running', latestSeq: 0, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none', size: { cols: 80, rows: 24 },
+  });
+  await waitBrowser((r) => r.t === 'term.opened' && browserReceived.filter((x) => x.t === 'term.opened').length >= 2);
+
+  sendBrowser({ t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire' });
+  const fresh = await waitBrowser((r) =>
+    r.t === 'term.ctl.state' && r.state === 'refused-step-up-required' &&
+    typeof r.acquireChallengeId === 'string' && r.acquireChallengeId !== chal.acquireChallengeId);
+  assert.ok(fresh.acquireChallengeId, 'a fresh ceremony is issued, the spent grant is not resurrected');
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(
+    trunk2.received.filter((r) => r.t === 'term.ctl' && r.action === 'acquire').length,
+    0,
+    'zero new acquire forwarded after the audit-unavailable transition',
+  );
+});
+
+test('r4 §3.5 D6: /healthz/control carries the full r4 control-plane fields (decimal-string generations) and the clean-stop marker is forbidden while a restriction is unpersisted', async (t) => {
+  const clock = new Clock();
+  clock.advance(nowMs);
+  const okPool = {
+    query: (async (sql: string) => {
+      if (sql === auditReadinessProbeSql) return { rows: [{ has_table_privilege: true }], rowCount: 1 };
+      if (sql === stepUpJtiSchemaCheckSql) return { rows: [{ exists: true }], rowCount: 1 };
+      return { rows: [{ '?column?': 1 }], rowCount: 1 };
+    }) as never,
+  };
+  const auditSink = new AuditPgSink<BrokerReceipt>({ now: () => clock.now(), pool: okPool });
+  const jtiStore = new PgStepUpJtiStore({ now: () => clock.now(), pool: okPool });
+  const config = readMondayServerConfig(mondayEnv(), {
+    readCredential: readFakeCredential,
+    now: () => clock.now(),
+  });
+
+  let cleanMarkers = 0;
+  const spiedGeneration = (): BrokerGeneration => {
+    const inner = fakeClaimedBrokerGeneration(clock);
+    return {
+      ...inner,
+      markCleanStop: async () => {
+        cleanMarkers += 1;
+        return true;
+      },
+    };
+  };
+  const qualifiedClock = {
+    sample: () => ({ bootTimeMs: 1_000, utcMs: clock.now(), utcErrorBoundMs: 10 }),
+  };
+  const makeRuntime = (controlStateStore: InMemoryControlStateStore) => createMondayRemoteRuntime(config, {
+    readCredential: readFakeCredential,
+    clock,
+    siteLoginBackend: readySiteLoginBackend,
+    stepUpProofSource: readyProofSource,
+    auditSink,
+    stepUpJtiStore: jtiStore,
+    controlStateStore,
+    brokerGeneration: spiedGeneration(),
+    qualifiedClock,
+    host: '127.0.0.1',
+  });
+
+  // 1. A claimed, barrier-complete generation: /healthz/control reports every
+  //    r4 field, with all generations as canonical decimal strings.
+  const store1 = new InMemoryControlStateStore({ now: () => clock.now() });
+  const runtime1 = makeRuntime(store1);
+  t.after(() => runtime1.stop());
+  const ports1 = await runtime1.start();
+  const control = await (await fetch(`http://127.0.0.1:${ports1.healthPort}/healthz/control`)).json() as Record<string, unknown>;
+  assert.equal(control.pg, true);
+  assert.equal(control.audit, true);
+  assert.equal(control.clockQualified, true);
+  assert.equal(typeof control.brokerGenerationConfirmedAgeMs, 'number');
+  assert.equal(control.brokerGeneration, '1', 'brokerGeneration is a decimal string');
+  assert.equal(typeof control.stateGeneration, 'string', 'stateGeneration is a decimal string');
+  assert.equal(typeof control.fencedThroughGeneration, 'string', 'fencedThroughGeneration is a decimal string');
+  assert.equal(control.brokerFencePending, false);
+  assert.deepEqual(control.latches, []);
+  assert.equal(control.pendingRestrictive, false);
+  assert.equal(control.runState, 'running');
+  assert.equal(control.superseded, false);
+
+  // 2. Clean drain with zero pending restriction writes the marker exactly once.
+  const stopping1 = runtime1.stop();
+  clock.advance(5_000);
+  await stopping1;
+  assert.equal(cleanMarkers, 1, 'a clean drain writes the conditional clean-stop marker');
+
+  // 3. A pending/unpersisted restrictive transition forbids the marker: the
+  //    replacement must start locked (fail-closed), never clean.
+  const store2 = new InMemoryControlStateStore({ now: () => clock.now() });
+  store2.setDbAvailable(false);
+  await store2.restrict('killed', { reason: 'owner-kill' });
+  assert.equal(store2.pendingRestrictive(), true);
+  const runtime2 = makeRuntime(store2);
+  t.after(() => runtime2.stop());
+  const ports2 = await runtime2.start();
+  const control2 = await (await fetch(`http://127.0.0.1:${ports2.healthPort}/healthz/control`)).json() as Record<string, unknown>;
+  assert.deepEqual(control2.latches, ['killed']);
+  assert.equal(control2.pendingRestrictive, true);
+  const stopping2 = runtime2.stop();
+  clock.advance(5_000);
+  await stopping2;
+  assert.equal(cleanMarkers, 1, 'no clean-stop marker while restrictive persistence is pending or ambiguous');
+});

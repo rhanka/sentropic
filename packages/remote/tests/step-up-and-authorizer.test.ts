@@ -1,0 +1,1504 @@
+import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
+import { test } from 'node:test';
+import { Hono } from 'hono';
+import { BrokerAudit } from '../src/audit/broker.ts';
+import type { BrokerReceipt } from '../src/audit/broker.ts';
+import { RemoteBroker } from '../src/broker/broker.ts';
+import type { BrowserFrame, BrowserSession, BrokerSocket, TrunkFrame } from '../src/broker/protocol.ts';
+import { buildOperateAcquireTargetId, buildRecoveryTargetId, passkeyFreshAcr } from '../src/ports/remote.ts';
+import type { StepUpConsumeRequest } from '../src/ports/remote.ts';
+import { createStubStepUpCeremonyBackend } from '../src/auth/auth-hono-adapter.ts';
+import { mountControlRoutes } from '../src/server/control-routes.ts';
+import { computeKeyFingerprint, InMemoryControlStateStore } from '../src/server/control-state-store.ts';
+import { createSiteLoginAdapter } from '../src/server/site-login-adapter.ts';
+import { createStepUpGate, PgStepUpJtiStore, stepUpJtiConsumeSql } from '../src/server/step-up.ts';
+import type { StepUpPool, StepUpProof, StepUpProofSource } from '../src/server/step-up.ts';
+import { Clock } from './fixtures/broker/scenario.ts';
+
+/**
+ * Security Acceptance Test suite covering SAT-01..SAT-12 (broker & HTTP server
+ * controls runnable without `@sentropic/auth-hono@0.19.0` or Docker).
+ */
+const origin = 'https://preprod.remote.sent-tech.ca';
+const cookieName = '__Host-remote_session';
+const validCookie = `${cookieName}=owner-token`;
+const keys = generateKeyPairSync('ed25519');
+const keyFingerprint = computeKeyFingerprint(keys.publicKey);
+const startMs = Date.parse('2026-12-07T12:00:00.000Z');
+const v1ExpiresAtMs = Date.parse('2026-12-21T00:00:00.000Z');
+const loginJti = '99999999-8888-4777-8666-555555555555';
+const jti1 = '11111111-2222-4333-8444-555555555551';
+const jti2 = '11111111-2222-4333-8444-555555555552';
+const jti3 = '11111111-2222-4333-8444-555555555553';
+
+function createFakeJtiStore(clock: Clock) {
+  const consumed = new Set<string>();
+  const pool: StepUpPool = {
+    query: (async (sql: string, values: unknown[] = []) => {
+      if (sql === 'select 1') return { rows: [{ '?column?': 1 }], rowCount: 1 };
+      if (sql === stepUpJtiConsumeSql) {
+        const jti = values[0] as string;
+        if (consumed.has(jti)) return { rows: [], rowCount: 0 };
+        consumed.add(jti);
+        return { rows: [{ jti }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    }) as StepUpPool['query'],
+  };
+  return new PgStepUpJtiStore({ pool, now: () => clock.now() });
+}
+
+class MemoryProofSource implements StepUpProofSource {
+  #byTarget = new Map<string, StepUpProof>();
+
+  put(proof: StepUpProof): void {
+    this.#byTarget.set(proof.targetId, proof);
+  }
+
+  clear(): void {
+    this.#byTarget.clear();
+  }
+
+  async readProof(request: StepUpConsumeRequest): Promise<StepUpProof | null> {
+    return this.#byTarget.get(request.targetId) ?? [...this.#byTarget.values()][0] ?? null;
+  }
+}
+
+function makeBrokerHarness(options: {
+  readonly auditTimeoutMs?: number;
+  readonly sessionExpiresAtMs?: number;
+  readonly pinnedKeyFingerprint?: string;
+} = {}) {
+  const clock = new Clock();
+  clock.advance(startMs);
+  const jtiStore = createFakeJtiStore(clock);
+  const proofSource = new MemoryProofSource();
+  const stepUpGate = createStepUpGate({ proofSource, jtiStore, clock });
+  const controlState = new InMemoryControlStateStore({ now: () => clock.now() });
+  const auditRows: BrokerReceipt[] = [];
+  let auditMode: 'ok' | 'throw' | 'hang' = 'ok';
+  let auditUnavailableCallbacks = 0;
+
+  const auditSink = {
+    isReady: () => auditMode === 'ok',
+    append: async (receipt: BrokerReceipt) => {
+      if (auditMode === 'throw') throw new Error('pg audit writer unreachable');
+      if (auditMode === 'hang') return new Promise<void>(() => {});
+      auditRows.push(receipt);
+    },
+  };
+  const audit = new BrokerAudit({ log: () => {}, metric: () => {}, audit: auditSink });
+  const broker = new RemoteBroker(clock, audit, {
+    stepUpGate,
+    durableAudit: true,
+    termInBatchMs: 0,
+    auditTimeoutMs: options.auditTimeoutMs ?? 40,
+    v1ExpiresAtMs,
+    controlState,
+    onAuditUnavailable: () => { auditUnavailableCallbacks += 1; },
+    ...(options.pinnedKeyFingerprint === undefined ? {} : { pinnedKeyFingerprint: options.pinnedKeyFingerprint }),
+  });
+
+  const trunkFrames: TrunkFrame[] = [];
+  let trunkClosed: string | undefined;
+  const trunkSocket: BrokerSocket<TrunkFrame> = {
+    write: (frame) => { trunkFrames.push(frame); return true; },
+    flush: () => Promise.resolve(),
+    close: (reason) => { trunkClosed = reason; },
+  };
+  const attachment = {
+    meshId: 'remote-preprod', tenantId: 'sentropic', userId: 'owner-1',
+    enrolmentRef: 'remote-pinned-node', nodeId: 'ws-1',
+  };
+  const trunk = broker.connectTrunk(attachment, trunkSocket, () => clock.now() < v1ExpiresAtMs && controlState.isOperational())!;
+
+  let cataloguePublished = false;
+  function ensureCataloguePublished() {
+    if (cataloguePublished) return;
+    cataloguePublished = true;
+    // Publish one opted-in operable session `sess-1` (while `S_priv` is absent/not opted in).
+    trunk.receive({
+      v: 1, s: 1, t: 'cat.snapshot.part', ch: 1, catSeq: 1, nodeId: 'ws-1', snapId: 's1', part: 0,
+      rows: [{
+        sid: 'sess-1', name: 'main', workspaceLabel: 'repo', cliHost: 'claude',
+        workStatus: 'idle', terminalHost: 'h2a', updatedAt: '2026-12-07T12:00:00.000Z', operable: true, generation: 1, incarnation: 'inc-1',
+      }],
+    }, 260);
+    trunk.receive({
+      v: 1, s: 2, t: 'cat.snapshot.end', ch: 1, catSeq: 2, nodeId: 'ws-1', snapId: 's1',
+      partCount: 1, totalRows: 1, truncatedRows: 0,
+    }, 140);
+  }
+
+  const session: BrowserSession = {
+    siteSessionId: 'site-1',
+    expiresAt: options.sessionExpiresAtMs ?? startMs + 8 * 3_600_000,
+    meshId: 'remote-preprod',
+    tenantId: 'sentropic',
+    userId: 'owner-1',
+    loginJti,
+  };
+
+  function connectBrowser(customSession = session) {
+    const frames: BrowserFrame[] = [];
+    let closed: string | undefined;
+    const socket: BrokerSocket<BrowserFrame> = {
+      write: (frame) => { frames.push(frame); return true; },
+      flush: () => Promise.resolve(),
+      close: (reason) => { closed = reason; },
+    };
+    const conn = broker.connectBrowser(customSession, socket)!;
+    ensureCataloguePublished();
+    return { conn, frames, getClosed: () => closed };
+  }
+
+  function openChannel(conn: NonNullable<ReturnType<RemoteBroker['connectBrowser']>>, ch = 2, sid = 'sess-1') {
+    conn.receive({
+      t: 'term.open', ch, sid, nodeId: 'ws-1', mode: 'observe',
+      afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24,
+    });
+    const openFrame = trunkFrames.findLast((f) => f.t === 'term.open' && f.sid === sid);
+    if (!openFrame) return undefined;
+    trunk.receive({
+      t: 'term.opened', ch: openFrame.ch, sid, generation: 1, incarnation: 'inc-1',
+      status: 'running', latestSeq: 0, gap: false, modePrefix: '',
+      controllerEpoch: 0, holderKind: 'none', size: { cols: 80, rows: 24 },
+    });
+    return openFrame.ch;
+  }
+
+  async function acquireWithStepUp(
+    client: ReturnType<typeof connectBrowser>,
+    trunkCh: number,
+    jti: string,
+    epoch: number,
+  ) {
+    client.conn.receive({
+      t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire',
+    });
+    const chal = client.frames.findLast((f) => f.t === 'term.ctl.state' && f.state === 'refused-step-up-required');
+    assert.ok(chal && chal.t === 'term.ctl.state' && chal.state === 'refused-step-up-required' && chal.acquireChallengeId);
+    proofSource.put({
+      jti,
+      siteSessionId: session.siteSessionId,
+      userId: session.userId,
+      purpose: 'operate-acquire',
+      targetId: buildOperateAcquireTargetId('remote-preprod', client.conn.connectionId, chal.acquireChallengeId!),
+      binding: { kind: 'connection', value: client.conn.connectionId },
+      expiresAtMs: clock.now() + 300_000,
+      authorizationExpiresAtMs: session.expiresAt,
+      acr: passkeyFreshAcr,
+      amr: ['hwk', 'user', 'mfa'],
+      authTime: Math.floor(clock.now() / 1000),
+      issuedAtMs: clock.now(),
+      meshId: 'remote-preprod',
+      tenantId: 'sentropic',
+    });
+    client.conn.receive({
+      t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+      action: 'acquire', acquireChallengeId: chal.acquireChallengeId,
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    trunk.receive({
+      t: 'term.ctl.state', ch: trunkCh, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+      state: 'granted', epoch,
+    });
+    return chal;
+  }
+
+  return {
+    clock, broker, trunk, trunkFrames, getTrunkClosed: () => trunkClosed,
+    proofSource, stepUpGate, controlState, auditRows, session,
+    setAuditMode: (m: 'ok' | 'throw' | 'hang') => { auditMode = m; },
+    getAuditUnavailableCallbacks: () => auditUnavailableCallbacks,
+    connectBrowser, openChannel, acquireWithStepUp,
+  };
+}
+
+test('SAT-01 & SAT-03: single-use challenge & jti, loginJti reuse, auth_time/acr/amr bounds', async () => {
+  const h = makeBrokerHarness();
+  const a = h.connectBrowser();
+  const trunkCh = h.openChannel(a.conn)!;
+
+  // Request challenge once.
+  a.conn.receive({ t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire' });
+  const chal = a.frames.findLast((f) => f.t === 'term.ctl.state');
+  assert.ok(chal && chal.t === 'term.ctl.state' && chal.state === 'refused-step-up-required' && chal.acquireChallengeId);
+
+  // SAT-03: bad acr, missing hwk in amr, stale auth_time (>300s), pre-issued auth_time, and loginJti reuse all fail!
+  const targetId = buildOperateAcquireTargetId('remote-preprod', a.conn.connectionId, chal.acquireChallengeId);
+  const nowSec = Math.floor(h.clock.now() / 1000);
+  const baseReq: StepUpConsumeRequest = {
+    siteSessionId: 'site-1',
+    userId: 'owner-1',
+    purpose: 'operate-acquire',
+    targetId,
+    binding: { kind: 'connection', value: a.conn.connectionId },
+    meshId: 'remote-preprod',
+    tenantId: 'sentropic',
+    loginJti,
+  };
+
+  for (const [label, badProof, expectedReason] of [
+    ['loginJti reuse', { jti: loginJti }, 'step-up-already-consumed'],
+    ['wrong acr', { jti: jti1, acr: 'password' }, 'step-up-target-mismatch'],
+    ['bare acr nickname is refused (SAT-03)', { jti: jti1, acr: 'passkey-fresh' }, 'step-up-target-mismatch'],
+    ['missing acr', { jti: jti1, acr: undefined }, 'step-up-target-mismatch'],
+    ['missing hwk in amr', { jti: jti1, amr: ['user', 'mfa'] }, 'step-up-target-mismatch'],
+    ['missing amr', { jti: jti1, amr: undefined }, 'step-up-target-mismatch'],
+    ['missing auth_time', { jti: jti1, authTime: undefined }, 'step-up-target-mismatch'],
+    ['missing tenant', { jti: jti1, tenantId: undefined }, 'step-up-target-mismatch'],
+    ['missing mesh', { jti: jti1, meshId: undefined }, 'step-up-target-mismatch'],
+    ['auth_time older than 5 min', { jti: jti1, authTime: nowSec - 301 }, 'step-up-expired'],
+    ['auth_time before step-up issued', { jti: jti1, issuedAtMs: h.clock.now(), authTime: nowSec - 10 }, 'step-up-expired'],
+  ] as const) {
+    h.proofSource.clear();
+    h.proofSource.put({
+      jti: jti1,
+      siteSessionId: 'site-1',
+      userId: 'owner-1',
+      purpose: 'operate-acquire',
+      targetId,
+      binding: { kind: 'connection', value: a.conn.connectionId },
+      expiresAtMs: h.clock.now() + 300_000,
+      acr: passkeyFreshAcr,
+      amr: ['hwk', 'user', 'mfa'],
+      authTime: nowSec,
+      issuedAtMs: h.clock.now(),
+      meshId: 'remote-preprod',
+      tenantId: 'sentropic',
+      ...badProof,
+    });
+    const res = await h.stepUpGate.consumeStepUpProof(baseReq);
+    assert.deepEqual(res, { ok: false, reason: expectedReason }, label);
+  }
+
+  // SAT-01: replaying the same acquireChallengeId succeeds once and rejects replay with step-up-already-consumed.
+  h.proofSource.clear();
+  h.proofSource.put({
+    jti: jti1,
+    siteSessionId: 'site-1',
+    userId: 'owner-1',
+    purpose: 'operate-acquire',
+    targetId,
+    binding: { kind: 'connection', value: a.conn.connectionId },
+    expiresAtMs: h.clock.now() + 300_000,
+    acr: passkeyFreshAcr,
+    amr: ['hwk', 'user', 'mfa'],
+    authTime: nowSec,
+    issuedAtMs: h.clock.now(),
+    meshId: 'remote-preprod',
+    tenantId: 'sentropic',
+  });
+  a.conn.receive({
+    t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    action: 'acquire', acquireChallengeId: chal.acquireChallengeId,
+  });
+  // Immediate second attempt with the SAME acquireChallengeId before first finishes -> refused!
+  a.conn.receive({
+    t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    action: 'acquire', acquireChallengeId: chal.acquireChallengeId,
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length, 1);
+  assert.ok(trunkCh >= 2);
+  const drained = h.broker.drain();
+  h.clock.advance(5_000);
+  await drained;
+});
+
+test('SAT-02 & SAT-12: stolen-cookie connection isolation and release/kill vs term.stop separation', async () => {
+  const h = makeBrokerHarness();
+  const a = h.connectBrowser();
+  const b = h.connectBrowser(); // Same siteSessionId cookie!
+  const trunkChA = h.openChannel(a.conn)!;
+  h.openChannel(b.conn);
+
+  await h.acquireWithStepUp(a, trunkChA, jti1, 1);
+
+  // Stolen-cookie connection B cannot type, resize, or stop.
+  b.conn.receive({
+    t: 'term.in', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    epoch: 1, inSeq: 1, ackThrough: 0, origin: 'user', dataB64: Buffer.from('id\n').toString('base64'),
+  });
+  assert.equal(b.frames.findLast((f) => f.t === 'term.in.ack')?.reason, 'stale-epoch');
+
+  b.conn.receive({ t: 'term.stop', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1' });
+  assert.equal(b.frames.findLast((f) => f.t === 'err')?.code, 'not-controller');
+  assert.equal(h.trunkFrames.filter((f) => f.t === 'term.stop').length, 0);
+
+  // SAT-12: Release control NEVER emits term.stop (local CLI stays running).
+  a.conn.receive({ t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'release', epoch: 1 });
+  assert.equal(h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'release').length, 1);
+  assert.equal(h.trunkFrames.filter((f) => f.t === 'term.stop').length, 0);
+
+  // Re-acquiring on A (no second step-up) and invoking explicit term.stop forwards exact (sid, generation, incarnation).
+  a.conn.receive({ t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire' });
+  await new Promise((r) => setTimeout(r, 15));
+  h.trunk.receive({
+    t: 'term.ctl.state', ch: trunkChA, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    state: 'granted', epoch: 2,
+  });
+  // §4.3.7: term.stop also needs the explicit confirmation flag.
+  a.conn.receive({ t: 'term.stop', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', confirm: 'terminate-cli' });
+  await new Promise((r) => setTimeout(r, 15));
+  const stopFrame = h.trunkFrames.findLast((f) => f.t === 'term.stop');
+  assert.ok(stopFrame && stopFrame.t === 'term.stop');
+  assert.deepEqual(
+    { sid: stopFrame.sid, generation: stopFrame.generation, incarnation: stopFrame.incarnation },
+    { sid: 'sess-1', generation: 1, incarnation: 'inc-1' },
+  );
+  const drained = h.broker.drain();
+  h.clock.advance(5_000);
+  await drained;
+});
+
+test('SAT-04: active-connection and input timebox expiry (REMOTE_V1_EXPIRES_AT and 8 h session expiry)', async () => {
+  // Part 1: 8 h session.expiresAt mid-lease releases lease and closes browser socket within <= 1 s.
+  const h1 = makeBrokerHarness();
+  const a1 = h1.connectBrowser();
+  const ch1 = h1.openChannel(a1.conn)!;
+  await h1.acquireWithStepUp(a1, ch1, jti1, 1);
+  h1.clock.advance(8 * 3_600_000);
+  assert.equal(a1.getClosed(), 'session-ended');
+  assert.equal(h1.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'release').length, 1);
+  await h1.broker.drain();
+
+  // Part 2: REMOTE_V1_EXPIRES_AT mid-lease refuses term.in, releases lease, and closes both hops.
+  // The session outlives the v1 timebox so the v1 deadline is the one that fires.
+  const h2 = makeBrokerHarness({ sessionExpiresAtMs: v1ExpiresAtMs + 60_000 });
+  h2.clock.advance(v1ExpiresAtMs - startMs - 60_000);
+  const a2 = h2.connectBrowser();
+  const ch2 = h2.openChannel(a2.conn)!;
+  await h2.acquireWithStepUp(a2, ch2, jti2, 1);
+  h2.clock.advance(60_000);
+  assert.equal(a2.getClosed(), 'session-ended');
+  assert.ok(h2.getTrunkClosed() !== undefined);
+  assert.equal(h2.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'release').length, 1);
+  await h2.broker.drain();
+});
+
+test('SAT-05: default-deny unshared sid, OSC 52 / terminal-reply allowlist & 10/s rate limit, 4 KiB paste cap', async () => {
+  const h = makeBrokerHarness();
+  const a = h.connectBrowser();
+  const trunkCh = h.openChannel(a.conn)!;
+
+  // Forged term.open targeting unshared `S_priv` is refused server-side.
+  a.conn.receive({
+    t: 'term.open', ch: 3, sid: 'S_priv', nodeId: 'ws-1', mode: 'observe',
+    afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24,
+  });
+  assert.equal(a.frames.findLast((f) => f.t === 'err' && f.ch === 3)?.code, 'not-available');
+
+  await h.acquireWithStepUp(a, trunkCh, jti1, 1);
+
+  // OSC 52 and arbitrary text on origin: 'terminal-reply' are refused server-side.
+  const osc52 = Buffer.from('\x1b]52;c;c2VjcmV0\x07').toString('base64');
+  a.conn.receive({
+    t: 'term.in', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    epoch: 1, inSeq: 1, ackThrough: 0, origin: 'terminal-reply', dataB64: osc52,
+  });
+  assert.equal(a.frames.findLast((f) => f.t === 'term.in.ack')?.reason, 'disallowed-terminal-reply');
+  assert.equal(h.trunkFrames.filter((f) => f.t === 'term.in').length, 0);
+
+  // Valid CPR terminal-reply is allowed up to burst 20, then rate-limited on the 21st.
+  const cpr = Buffer.from('\x1b[12;34R').toString('base64');
+  for (let seq = 1; seq <= 20; seq++) {
+    a.conn.receive({
+      t: 'term.in', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+      epoch: 1, inSeq: seq, ackThrough: Math.max(0, seq - 1), origin: 'terminal-reply', dataB64: cpr,
+    });
+    await new Promise((r) => setTimeout(r, 5));
+    h.trunk.receive({ t: 'term.in.ack', ch: trunkCh, inSeq: seq, result: 'applied' });
+  }
+  assert.equal(h.trunkFrames.filter((f) => f.t === 'term.in').length, 20);
+  a.conn.receive({
+    t: 'term.in', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    epoch: 1, inSeq: 21, ackThrough: 20, origin: 'terminal-reply', dataB64: cpr,
+  });
+  assert.equal(a.frames.findLast((f) => f.t === 'term.in.ack')?.reason, 'rate-limited');
+  assert.equal(h.trunkFrames.filter((f) => f.t === 'term.in').length, 20);
+
+  // Oversize (> 4096 B) paste fails closed and drops connection with zero bytes forwarded.
+  const huge = Buffer.alloc(4097, 65).toString('base64');
+  a.conn.receive({
+    t: 'term.in', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    epoch: 1, inSeq: 21, ackThrough: 20, origin: 'user', dataB64: huge,
+  });
+  assert.equal(a.getClosed(), 'protocol-error');
+  assert.equal(h.trunkFrames.filter((f) => f.t === 'term.in').length, 20);
+  const drained = h.broker.drain();
+  h.clock.advance(5_000);
+  await drained;
+});
+
+test('SAT-06: write-ahead audit outage fails mutating ops closed, releases lease, keeps release open, zero secrets', async () => {
+  const h = makeBrokerHarness({ auditTimeoutMs: 30 });
+  const a = h.connectBrowser();
+  const trunkCh = h.openChannel(a.conn)!;
+  await h.acquireWithStepUp(a, trunkCh, jti1, 1);
+
+  // 1. Healthy term.in commits correlated intent -> forwards -> outcome with zero raw secret bytes.
+  const secretText = 'SUPER_SECRET_PASSWORD_12345\n';
+  const secretB64 = Buffer.from(secretText).toString('base64');
+  a.conn.receive({
+    t: 'term.in', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    epoch: 1, inSeq: 1, ackThrough: 0, origin: 'user', dataB64: secretB64,
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(h.trunkFrames.filter((f) => f.t === 'term.in').length, 1);
+  h.trunk.receive({ t: 'term.in.ack', ch: trunkCh, inSeq: 1, result: 'applied' });
+  await new Promise((r) => setTimeout(r, 10));
+
+  const intentRow = h.auditRows.find((r) => r.event === 'term-in-intent' && r.inSeq === 1);
+  const outcomeRow = h.auditRows.find((r) => r.event === 'term-in-outcome' && r.opId === intentRow?.opId);
+  assert.ok(intentRow?.opId);
+  assert.equal(outcomeRow?.outcome, 'applied');
+  assert.equal(intentRow.byteCount, secretText.length);
+  const serializedAudit = JSON.stringify(h.auditRows);
+  assert.equal(serializedAudit.includes(secretText), false);
+  assert.equal(serializedAudit.includes(secretB64), false);
+
+  // 2. Audit outage (throw): term.in is refused audit-unavailable, zero frames forwarded, lease released!
+  h.setAuditMode('throw');
+  a.conn.receive({
+    t: 'term.in', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    epoch: 1, inSeq: 2, ackThrough: 1, origin: 'user', dataB64: secretB64,
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(h.trunkFrames.filter((f) => f.t === 'term.in').length, 1, 'no unaudited term.in may reach trunk');
+  assert.equal(a.frames.findLast((f) => f.t === 'term.in.ack')?.reason, 'audit-unavailable');
+  assert.equal(h.broker.isAuditHealthy(), false);
+  assert.ok(h.getAuditUnavailableCallbacks() >= 1);
+  assert.equal(h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'release').length, 1);
+
+  // 3. Audit outage (hang > timeoutMs): acquire also fails closed audit-unavailable.
+  h.setAuditMode('hang');
+  a.conn.receive({ t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire' });
+  await new Promise((r) => setTimeout(r, 60));
+  const acquireRefusal = a.frames.findLast((f) => f.t === 'term.ctl.state' && f.state === 'refused-step-up-required');
+  assert.ok(acquireRefusal && acquireRefusal.t === 'term.ctl.state' && acquireRefusal.reason === 'audit-unavailable');
+  assert.equal(h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length, 1);
+
+  // 4. Audit recovers -> r4 §4.3.5 M8: the outage TRANSITION invalidated the
+  // connection grant and audit recovery does not restore it, so a re-acquire
+  // mints a FRESH ceremony (nothing is forwarded until a new proof is consumed),
+  // then resize fails closed when audit breaks again -> release still works.
+  h.setAuditMode('ok');
+  h.broker.resetAuditHealthy();
+  const acquireForwardsBefore = h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length;
+  a.conn.receive({ t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire' });
+  await new Promise((r) => setTimeout(r, 15));
+  const freshChal = a.frames.findLast((f) => f.t === 'term.ctl.state' && f.state === 'refused-step-up-required');
+  assert.ok(freshChal && freshChal.t === 'term.ctl.state' && freshChal.acquireChallengeId, 'a fresh ceremony is issued');
+  assert.notEqual(freshChal.acquireChallengeId, undefined);
+  assert.equal(
+    h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length,
+    acquireForwardsBefore,
+    'the invalidated grant is not resurrected: zero new acquire forwarded',
+  );
+  await h.acquireWithStepUp(a, trunkCh, jti2, 2);
+  h.setAuditMode('throw');
+  a.conn.receive({ t: 'term.resize', ch: 2, sid: 'sess-1', cols: 120, rows: 40 });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(a.frames.findLast((f) => f.t === 'err')?.code, 'audit-unavailable');
+  assert.equal(h.trunkFrames.filter((f) => f.t === 'term.resize').length, 0);
+
+  const drained = h.broker.drain();
+  h.clock.advance(5_000);
+  await drained;
+});
+
+test('SAT-07, SAT-09 & SAT-11: 2FA-gated recovery over the live socket, revokeKey permanence, quarantine recovery, CSWSH guards', async () => {
+  const clock = new Clock();
+  clock.advance(startMs);
+  const jtiStore = createFakeJtiStore(clock);
+  const proofSource = new MemoryProofSource();
+  const stepUpGate = createStepUpGate({ proofSource, jtiStore, clock });
+  const controlState = new InMemoryControlStateStore({
+    now: () => clock.now(),
+    initial: { brokerGeneration: 1, bootId: 'boot-test', runState: 'running', fencedThroughGeneration: 1 },
+  });
+  const auditRows: BrokerReceipt[] = [];
+  const audit = new BrokerAudit({
+    log: () => {},
+    metric: () => {},
+    audit: { isReady: () => true, append: async (r) => { auditRows.push(r); } },
+  });
+  const broker = new RemoteBroker(clock, audit, {
+    stepUpGate,
+    durableAudit: true,
+    termInBatchMs: 0,
+    v1ExpiresAtMs,
+    controlState,
+    isGenerationConfirmed: () => true,
+  });
+
+  const app = new Hono();
+  const siteLogin = createSiteLoginAdapter({
+    backend: {
+      isAvailable: () => true,
+      mount(root, routes) {
+        root.post(routes.path + '/logout', () => new Response(null, { status: 200 }));
+      },
+      authorizeWebSocket: async (req) =>
+        req.headers.get('cookie') === validCookie
+          ? {
+              siteSessionId: 'site-1',
+              expiresAt: startMs + 8 * 3_600_000,
+              meshId: 'remote-preprod',
+              tenantId: 'sentropic',
+              userId: 'owner-1',
+              loginJti,
+            }
+          : null,
+    },
+    origin,
+    cookieName,
+    meshId: 'remote-preprod',
+    tenantId: 'sentropic',
+    ownerUserId: 'owner-1',
+    audit,
+    kill: async ({ revokeKey }) => {
+      // §4.3.8: restrictive, in memory first (0 ms), persisted in background.
+      const restricted = await controlState.restrict('killed', {
+        reason: 'owner-kill',
+        ...(revokeKey ? { revokeKeyFingerprint: keyFingerprint } : {}),
+      });
+      // §4.3.3: the answer reports fenced / persisted / workstationAcked separately.
+      return {
+        fenced: true,
+        persisted: restricted.persisted,
+        workstationAcked: false,
+        stateGeneration: String(restricted.stateGeneration),
+      };
+    },
+  });
+  siteLogin.mount(app, { path: '/auth', stepUp: { method: 'POST', path: '/auth/step-up' } });
+  mountControlRoutes(app, {
+    origin,
+    meshId: 'remote-preprod',
+    tenantId: 'sentropic',
+    keyFingerprint,
+    uiDistDir: '/nonexistent',
+    csp: "default-src 'self'; script-src 'self'",
+    audit,
+    controlState,
+    stepUpGate,
+    stepUpCeremony: createStubStepUpCeremonyBackend(),
+    recovery: {
+      reserveRecoveryChallenge: (id) => broker.reserveRecoveryChallenge(id),
+      releaseRecoveryChallenge: (id) => broker.releaseRecoveryChallenge(id),
+      completeRecoveryChallenge: (id, outcome) => broker.completeRecoveryChallenge(id, outcome),
+      isRecoveryChallengeContended: (id) => broker.isRecoveryChallengeContended(id),
+      authorizationFence: () => broker.authorizationFence(),
+      refreshConnState: () => broker.refreshConnState(),
+      isConnectionLive: (connectionId, siteSessionId) => broker.isConnectionLive(connectionId, siteSessionId),
+      redeemStartTicket: (ticket) => broker.redeemStartTicket(ticket),
+    },
+    isGenerationConfirmed: () => true,
+    barrierComplete: () => true,
+    brokerCaller: () => ({ brokerGeneration: 1, bootId: 'boot-test' }),
+    verifyOwnerSession: (req) => siteLogin.verifyOwnerSession(req),
+    clock,
+  });
+
+  function connectWs() {
+    const frames: BrowserFrame[] = [];
+    const socket: BrokerSocket<BrowserFrame> = {
+      write: (frame) => { frames.push(frame); return true; },
+      flush: () => Promise.resolve(),
+      close: () => {},
+    };
+    const conn = broker.connectBrowser({
+      siteSessionId: 'site-1',
+      expiresAt: startMs + 8 * 3_600_000,
+      meshId: 'remote-preprod',
+      tenantId: 'sentropic',
+      userId: 'owner-1',
+      loginJti,
+    }, socket)!;
+    return { conn, frames };
+  }
+
+  /** §2.4 frozen recovery contract: challenge over the live socket, execute over HTTP. */
+  async function requestRecoveryChallenge(op: 'reactivate' | 'resume-after-unclean' | 'unquarantine') {
+    const ws = connectWs();
+    ws.conn.receive({ t: 'ctl.recover', ch: 0, op });
+    const chal = ws.frames.findLast((f) => f.t === 'ctl.recover.state');
+    assert.ok(chal && chal.t === 'ctl.recover.state' && chal.state === 'step-up-required' && chal.recoveryChallengeId);
+    assert.match(String(chal.startTicket), /^[A-Za-z0-9_-]{22}$/u);
+    return { ws, chal };
+  }
+
+  async function executeRecovery(
+    op: 'reactivate' | 'unquarantine',
+    ws: ReturnType<typeof connectWs>,
+    chal: Extract<BrowserFrame, { t: 'ctl.recover.state' }>,
+    jti: string,
+    path: '/api/v1/reactivate' | '/api/v1/quarantine/recover',
+  ) {
+    proofSource.put({
+      jti,
+      siteSessionId: 'site-1',
+      userId: 'owner-1',
+      purpose: 'anomaly-step-up',
+      targetId: buildRecoveryTargetId('remote-preprod', op, ws.conn.connectionId, chal.recoveryChallengeId!, chal.stateGeneration!),
+      binding: { kind: 'connection', value: ws.conn.connectionId },
+      expiresAtMs: clock.now() + 300_000,
+      acr: passkeyFreshAcr,
+      amr: ['hwk', 'user', 'mfa'],
+      authTime: Math.floor(clock.now() / 1000),
+      issuedAtMs: clock.now(),
+      meshId: 'remote-preprod',
+      tenantId: 'sentropic',
+    });
+    return app.fetch(new Request(origin + path, {
+      method: 'POST',
+      headers: { origin, cookie: validCookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ recoveryChallengeId: chal.recoveryChallengeId }),
+    }));
+  }
+
+  // SAT-11: CSWSH origin & duplicate cookie checks on every POST control route.
+  // `POST /auth/step-up/start` answers the single generic 400 for every failure
+  // (§2.4: the route is not an oracle), so its origin/cookie failures are 400.
+  for (const path of ['/api/v1/kill', '/api/v1/reactivate', '/api/v1/quarantine/recover']) {
+    const noOrigin = await app.fetch(new Request(origin + path, { method: 'POST', headers: { cookie: validCookie } }));
+    assert.equal(noOrigin.status, 403, path + ' missing origin');
+    const siblingOrigin = await app.fetch(new Request(origin + path, {
+      method: 'POST',
+      headers: { origin: 'https://remote.sent-tech.ca', cookie: validCookie },
+    }));
+    assert.equal(siblingOrigin.status, 403, path + ' sibling origin');
+    const dupCookie = await app.fetch(new Request(origin + path, {
+      method: 'POST',
+      headers: { origin, cookie: `${validCookie}; ${cookieName}=evil` },
+    }));
+    assert.equal(dupCookie.status, 401, path + ' duplicate cookie');
+  }
+  for (const headers of [
+    { cookie: validCookie },
+    { origin: 'https://remote.sent-tech.ca', cookie: validCookie },
+    { origin, cookie: `${validCookie}; ${cookieName}=evil` },
+  ]) {
+    const startRes = await app.fetch(new Request(origin + '/auth/step-up/start', { method: 'POST', headers }));
+    assert.equal(startRes.status, 400);
+    assert.equal((await startRes.json() as { code: string }).code, 'step-up-start-refused');
+  }
+  // ADDENDUM 12:05: the library route is disabled under `stepUpInitiation: 'programmatic'`.
+  const libRoute = await app.fetch(new Request(origin + '/auth/step-up', {
+    method: 'POST',
+    headers: { origin, cookie: validCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ purpose: 'operate-acquire', targetId: 'mesh:conn:chal' }),
+  }));
+  assert.equal(libRoute.status, 404);
+  assert.equal((await libRoute.json() as { code: string }).code, 'step_up_route_disabled');
+
+  // SAT-07 part A: kill answers fenced/persisted/workstationAcked separately, then 2FA reactivate succeeds.
+  const killRes = await app.fetch(new Request(origin + '/api/v1/kill', {
+    method: 'POST', headers: { origin, cookie: validCookie },
+  }));
+  assert.equal(killRes.status, 200);
+  const killBody = await killRes.json() as { fenced: boolean; persisted: boolean; workstationAcked: boolean; stateGeneration: string | null };
+  assert.equal(killBody.fenced, true);
+  assert.equal(typeof killBody.stateGeneration, 'string');
+  assert.equal(controlState.snapshot().mode, 'killed');
+
+  const react = await requestRecoveryChallenge('reactivate');
+  const reactivateOk = await executeRecovery('reactivate', react.ws, react.chal, jti1, '/api/v1/reactivate');
+  assert.equal(reactivateOk.status, 200);
+  assert.equal(controlState.isOperational(), true);
+
+  // SAT-09 part A: an unquarantine challenge cannot be executed via /api/v1/reactivate...
+  await controlState.restrict('quarantined', { reason: 'duplicate-connection' });
+  const wrong = await requestRecoveryChallenge('unquarantine');
+  const wrongEndpointRes = await app.fetch(new Request(origin + '/api/v1/reactivate', {
+    method: 'POST',
+    headers: { origin, cookie: validCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ recoveryChallengeId: wrong.chal.recoveryChallengeId }),
+  }));
+  // MAJOR-5: the frozen recovery contract has no 403 — a challenge presented
+  // to the wrong endpoint answers 409 `refused-state-changed`, so the polling
+  // client re-mints instead of branching on codes outside the frozen table.
+  assert.equal(wrongEndpointRes.status, 409);
+  assert.equal((await wrongEndpointRes.json() as { code: string }).code, 'refused-state-changed');
+  assert.equal(controlState.snapshot().mode, 'quarantined');
+
+  // ...and recovers cleanly via /api/v1/quarantine/recover after 2FA.
+  const q = await requestRecoveryChallenge('unquarantine');
+  const qRecoverOk = await executeRecovery('unquarantine', q.ws, q.chal, jti2, '/api/v1/quarantine/recover');
+  assert.equal(qRecoverOk.status, 200);
+  assert.equal(controlState.isOperational(), true);
+
+  // SAT-07 part B: kill with `{ revokeKey: true }` permanently blocks reactivation on the same key even with 2FA.
+  assert.equal((await app.fetch(new Request(origin + '/api/v1/kill', {
+    method: 'POST',
+    headers: { origin, cookie: validCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ revokeKey: true }),
+  }))).status, 200);
+  assert.equal(controlState.isKeyRevoked(keyFingerprint), true);
+
+  const rev = await requestRecoveryChallenge('reactivate');
+  const revBlocked = await executeRecovery('reactivate', rev.ws, rev.chal, jti3, '/api/v1/reactivate');
+  assert.equal(revBlocked.status, 409);
+  assert.equal((await revBlocked.json() as { code: string }).code, 'key-rotation-required');
+  assert.equal(controlState.isOperational(), false);
+  // No transition ever removes the fingerprint.
+  assert.equal(controlState.snapshot().revokedNodeFingerprints.includes(keyFingerprint), true);
+  await broker.drain();
+  clock.advance(5_000);
+});
+
+test('SAT-08 & SAT-10 (broker side): clean drain/restart drops grants to observe-only and taken-back fences stale epochs', async () => {
+  const h = makeBrokerHarness();
+  const a = h.connectBrowser();
+  const trunkCh = h.openChannel(a.conn)!;
+  await h.acquireWithStepUp(a, trunkCh, jti1, 1);
+
+  // SAT-10 (broker side): workstation takes back control -> subsequent browser term.in on old epoch is fenced!
+  h.trunk.receive({
+    t: 'term.ctl.state', ch: trunkCh, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    state: 'taken-back', epoch: 1,
+  });
+  assert.equal(a.frames.findLast((f) => f.t === 'term.ctl.state')?.state, 'taken-back');
+  a.conn.receive({
+    t: 'term.in', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    epoch: 1, inSeq: 1, ackThrough: 0, origin: 'user', dataB64: Buffer.from('ls\n').toString('base64'),
+  });
+  assert.equal(a.frames.findLast((f) => f.t === 'term.in.ack')?.reason, 'stale-epoch');
+
+  // SAT-08: draining broker releases leases & closes sockets; fresh broker instance starts observe-only requiring step-up.
+  await h.broker.drain();
+  assert.equal(h.broker.isAccepting(), false);
+  assert.equal(a.getClosed(), 'draining');
+
+  // Reconnecting to a restarted broker starts with zero grants -> requires step-up before control.
+  const hNext = makeBrokerHarness();
+  const aNext = hNext.connectBrowser();
+  hNext.openChannel(aNext.conn);
+  aNext.conn.receive({ t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire' });
+  const nextRefusal = aNext.frames.findLast((f) => f.t === 'term.ctl.state');
+  assert.equal(nextRefusal?.t, 'term.ctl.state');
+  assert.equal(nextRefusal.state, 'refused-step-up-required');
+  await hNext.broker.drain();
+});
+
+test('r4 §2.4 frozen recovery HTTP contract: challenge refused before the barrier, 202 pending retains it, 503 re-check, 409 on stale state, 200 decimal-string result', async () => {
+  const clock = new Clock();
+  clock.advance(startMs);
+  const jtiStore = createFakeJtiStore(clock);
+  const proofSource = new MemoryProofSource();
+  const stepUpGate = createStepUpGate({ proofSource, jtiStore, clock });
+  const controlState = new InMemoryControlStateStore({
+    now: () => clock.now(),
+    initial: { brokerGeneration: 1, bootId: 'boot-test', runState: 'running', fencedThroughGeneration: 1 },
+  });
+  const auditRows: BrokerReceipt[] = [];
+  const audit = new BrokerAudit({
+    log: () => {}, metric: () => {},
+    audit: { isReady: () => true, append: async (r) => { auditRows.push(r); } },
+  });
+  let barrier = true;
+  const broker = new RemoteBroker(clock, audit, {
+    stepUpGate,
+    durableAudit: true,
+    termInBatchMs: 0,
+    auditTimeoutMs: 40,
+    v1ExpiresAtMs,
+    controlState,
+    isGenerationConfirmed: () => true,
+    barrierComplete: () => barrier,
+  });
+  // An unclean predecessor left the durable recovery-required latch set.
+  await controlState.restrict('recovery_required', { reason: 'unclean-boot' });
+
+  const app = new Hono();
+  const siteLogin = createSiteLoginAdapter({
+    backend: {
+      isAvailable: () => true,
+      mount(root, routes) {
+        root.post(routes.path + '/logout', () => new Response(null, { status: 200 }));
+      },
+      authorizeWebSocket: async (req) =>
+        req.headers.get('cookie') === validCookie
+          ? {
+              siteSessionId: 'site-1',
+              expiresAt: startMs + 8 * 3_600_000,
+              meshId: 'remote-preprod',
+              tenantId: 'sentropic',
+              userId: 'owner-1',
+              loginJti,
+            }
+          : null,
+    },
+    origin,
+    cookieName,
+    meshId: 'remote-preprod',
+    tenantId: 'sentropic',
+    ownerUserId: 'owner-1',
+    audit,
+    kill: async () => ({ fenced: true, persisted: true, workstationAcked: false, stateGeneration: String(controlState.snapshot().stateGeneration) }),
+  });
+  siteLogin.mount(app, { path: '/auth', stepUp: { method: 'POST', path: '/auth/step-up' } });
+  mountControlRoutes(app, {
+    origin,
+    meshId: 'remote-preprod',
+    tenantId: 'sentropic',
+    keyFingerprint,
+    uiDistDir: '/nonexistent',
+    csp: "default-src 'self'; script-src 'self'",
+    audit,
+    controlState,
+    stepUpGate,
+    stepUpCeremony: createStubStepUpCeremonyBackend(),
+    recovery: {
+      reserveRecoveryChallenge: (id) => broker.reserveRecoveryChallenge(id),
+      releaseRecoveryChallenge: (id) => broker.releaseRecoveryChallenge(id),
+      completeRecoveryChallenge: (id, outcome) => broker.completeRecoveryChallenge(id, outcome),
+      isRecoveryChallengeContended: (id) => broker.isRecoveryChallengeContended(id),
+      authorizationFence: () => broker.authorizationFence(),
+      refreshConnState: () => broker.refreshConnState(),
+      isConnectionLive: (connectionId, siteSessionId) => broker.isConnectionLive(connectionId, siteSessionId),
+      redeemStartTicket: (ticket) => broker.redeemStartTicket(ticket),
+    },
+    isGenerationConfirmed: () => true,
+    barrierComplete: () => barrier,
+    brokerCaller: () => ({ brokerGeneration: 1, bootId: 'boot-test' }),
+    verifyOwnerSession: (req) => siteLogin.verifyOwnerSession(req),
+    clock,
+  });
+
+  function connectWs() {
+    const frames: BrowserFrame[] = [];
+    const socket: BrokerSocket<BrowserFrame> = {
+      write: (frame) => { frames.push(frame); return true; },
+      flush: () => Promise.resolve(),
+      close: () => {},
+    };
+    const conn = broker.connectBrowser({
+      siteSessionId: 'site-1',
+      expiresAt: startMs + 8 * 3_600_000,
+      meshId: 'remote-preprod',
+      tenantId: 'sentropic',
+      userId: 'owner-1',
+      loginJti,
+    }, socket)!;
+    return { conn, frames };
+  }
+
+  function mint(op: 'resume-after-unclean') {
+    const ws = connectWs();
+    ws.conn.receive({ t: 'ctl.recover', ch: 0, op });
+    const chal = ws.frames.findLast((f) => f.t === 'ctl.recover.state');
+    assert.ok(chal && chal.t === 'ctl.recover.state' && chal.state === 'step-up-required' && chal.recoveryChallengeId);
+    return { ws, chal };
+  }
+
+  const post = (path: string, id: string) => app.fetch(new Request(origin + path, {
+    method: 'POST',
+    headers: { origin, cookie: validCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ recoveryChallengeId: id }),
+  }));
+
+  // Phase 1 gate: while the predecessor barrier is incomplete, NO challenge is
+  // issued at all — recovery answers refused/recovery-unavailable.
+  barrier = false;
+  const earlyWs = connectWs();
+  earlyWs.conn.receive({ t: 'ctl.recover', ch: 0, op: 'resume-after-unclean' });
+  const early = earlyWs.frames.findLast((f) => f.t === 'ctl.recover.state');
+  assert.ok(early && early.t === 'ctl.recover.state');
+  assert.equal(early.state, 'refused');
+  assert.equal(early.reason, 'recovery-unavailable');
+
+  // Mint a challenge with the barrier complete, then fence again before execution:
+  // the route re-evaluates recover-init and answers 503 without spending anything.
+  barrier = true;
+  const c1 = mint('resume-after-unclean');
+  barrier = false;
+  const fenced = await post('/api/v1/reactivate', c1.chal.recoveryChallengeId!);
+  assert.equal(fenced.status, 503);
+  assert.equal((await fenced.json() as { code: string }).code, 'recovery-unavailable');
+
+  // Barrier back: the same challenge is still live. Without a proof the execution
+  // is 202 step-up-pending, the challenge is NOT consumed, and polling may repeat.
+  barrier = true;
+  const pending1 = await post('/api/v1/reactivate', c1.chal.recoveryChallengeId!);
+  assert.equal(pending1.status, 202);
+  const pendingBody = await pending1.json() as { code: string; retryAfterMs: number };
+  assert.equal(pendingBody.code, 'step-up-pending');
+  assert.equal(pendingBody.retryAfterMs, 2_000);
+  const pending2 = await post('/api/v1/reactivate', c1.chal.recoveryChallengeId!);
+  assert.equal(pending2.status, 202, 'the retained challenge answers pending again, still unconsumed');
+
+  // Matching proof: 200 with { control, latches, stateGeneration } — decimal string.
+  proofSource.put({
+    jti: jti1,
+    siteSessionId: 'site-1',
+    userId: 'owner-1',
+    purpose: 'anomaly-step-up',
+    targetId: buildRecoveryTargetId('remote-preprod', 'resume-after-unclean', c1.ws.conn.connectionId, c1.chal.recoveryChallengeId!, c1.chal.stateGeneration!),
+    binding: { kind: 'connection', value: c1.ws.conn.connectionId },
+    expiresAtMs: clock.now() + 300_000,
+    acr: passkeyFreshAcr,
+    amr: ['hwk', 'user', 'mfa'],
+    authTime: Math.floor(clock.now() / 1000),
+    issuedAtMs: clock.now(),
+    meshId: 'remote-preprod',
+    tenantId: 'sentropic',
+  });
+  const okRes = await post('/api/v1/reactivate', c1.chal.recoveryChallengeId!);
+  assert.equal(okRes.status, 200);
+  const okBody = await okRes.json() as { control: string; latches: string[]; stateGeneration: string };
+  assert.equal(okBody.control, 'active');
+  assert.deepEqual(okBody.latches, []);
+  assert.equal(typeof okBody.stateGeneration, 'string', 'stateGeneration is a decimal string, never a JSON number');
+  assert.equal(controlState.snapshot().recoveryRequired, false, 'the targeted latch is cleared');
+  // BLOCKER-2: the recovery intent and its outcome carry the claimed generation and boot identity.
+  const reactivateIntent = auditRows.find((r) => r.event === 'site-reactivate' && r.phase === 'intent');
+  assert.equal(reactivateIntent?.brokerGeneration, '1', 'MINOR-3: decimal text in the payload');
+  assert.equal(reactivateIntent?.bootId, 'boot-test');
+  const reactivateOutcome = auditRows.find(
+    (r) => r.event === 'site-reactivate' && r.phase === 'outcome' && r.opId === reactivateIntent?.opId,
+  );
+  assert.equal(reactivateOutcome?.brokerGeneration, '1', 'MINOR-3: decimal text in the payload');
+  assert.equal(reactivateOutcome?.bootId, 'boot-test');
+
+  // Stale state: a fresh challenge is captured, then a kill lands before execution.
+  // The proof is spent, the answer is 409 refused-state-changed, and the kill stands.
+  await controlState.restrict('recovery_required', { reason: 'unclean-boot-2' });
+  const c2 = mint('resume-after-unclean');
+  proofSource.clear();
+  proofSource.put({
+    jti: jti2,
+    siteSessionId: 'site-1',
+    userId: 'owner-1',
+    purpose: 'anomaly-step-up',
+    targetId: buildRecoveryTargetId('remote-preprod', 'resume-after-unclean', c2.ws.conn.connectionId, c2.chal.recoveryChallengeId!, c2.chal.stateGeneration!),
+    binding: { kind: 'connection', value: c2.ws.conn.connectionId },
+    expiresAtMs: clock.now() + 300_000,
+    acr: passkeyFreshAcr,
+    amr: ['hwk', 'user', 'mfa'],
+    authTime: Math.floor(clock.now() / 1000),
+    issuedAtMs: clock.now(),
+    meshId: 'remote-preprod',
+    tenantId: 'sentropic',
+  });
+  await controlState.restrict('killed', { reason: 'owner-kill' });
+  const stale = await post('/api/v1/reactivate', c2.chal.recoveryChallengeId!);
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json() as { code: string }).code, 'refused-state-changed');
+  assert.equal(controlState.snapshot().killed, true, 'the newer restriction is never cleared by the stale CAS');
+
+  // MINOR-1: the ceremony start order — Sec-Fetch-Site, initiation gate, burn once.
+  const postStart = (startTicket: unknown, headers: Record<string, string> = {}) =>
+    app.fetch(new Request(origin + '/auth/step-up/start', {
+      method: 'POST',
+      headers: { origin, cookie: validCookie, 'content-type': 'application/json', ...headers },
+      body: JSON.stringify({ startTicket }),
+    }));
+  const c3 = mint('resume-after-unclean');
+  const crossSite = await postStart(c3.chal.startTicket, { 'sec-fetch-site': 'cross-site' });
+  assert.equal(crossSite.status, 400, 'cross-site fetch metadata refuses the start');
+  // The cross-site refusal happens before the burn: the same ticket starts same-origin.
+  const started = await postStart(c3.chal.startTicket, { 'sec-fetch-site': 'same-origin' });
+  assert.equal(started.status, 503, 'stub beginStepUp forwards its 503 only after a successful redeem');
+  const replay = await postStart(c3.chal.startTicket, { 'sec-fetch-site': 'same-origin' });
+  assert.equal(replay.status, 400, 'the ticket burns on first redeem');
+
+  // MAJOR-5: a concurrent execution holding the challenge answers 202 pending,
+  // not 403 — the double-click race stays retryable.
+  const c4 = mint('resume-after-unclean');
+  assert.ok(broker.reserveRecoveryChallenge(c4.chal.recoveryChallengeId!));
+  const raced = await post('/api/v1/reactivate', c4.chal.recoveryChallengeId!);
+  assert.equal(raced.status, 202);
+  assert.equal((await raced.json() as { code: string }).code, 'step-up-pending');
+  broker.releaseRecoveryChallenge(c4.chal.recoveryChallengeId!);
+
+  // MAJOR-5: an invalidation landing between reservation and CAS is a 409.
+  // The proof consumption is held mid-flight so the fence moves after the
+  // reserve succeeded; the step-7 recheck then fires even though the snapshot
+  // generation still matches.
+  const c5 = mint('resume-after-unclean');
+  const jti4 = '44444444-4444-4444-8444-555555555554';
+  proofSource.put({
+    jti: jti4,
+    siteSessionId: 'site-1',
+    userId: 'owner-1',
+    purpose: 'anomaly-step-up',
+    targetId: buildRecoveryTargetId('remote-preprod', 'resume-after-unclean', c5.ws.conn.connectionId, c5.chal.recoveryChallengeId!, c5.chal.stateGeneration!),
+    binding: { kind: 'connection', value: c5.ws.conn.connectionId },
+    expiresAtMs: clock.now() + 300_000,
+    acr: passkeyFreshAcr,
+    amr: ['hwk', 'user', 'mfa'],
+    authTime: Math.floor(clock.now() / 1000),
+    issuedAtMs: clock.now(),
+    meshId: 'remote-preprod',
+    tenantId: 'sentropic',
+  });
+  let releaseProof!: () => void;
+  const proofHeld = new Promise<void>((resolve) => { releaseProof = resolve; });
+  const readProof = proofSource.readProof.bind(proofSource);
+  proofSource.readProof = (async (request: StepUpConsumeRequest) => {
+    await proofHeld;
+    return readProof(request);
+  }) as typeof proofSource.readProof;
+  const fencedFlight = post('/api/v1/reactivate', c5.chal.recoveryChallengeId!);
+  await new Promise((r) => setTimeout(r, 10));
+  broker.invalidateAuthorizations('probe-fence');
+  releaseProof();
+  const fencedRace = await fencedFlight;
+  proofSource.readProof = readProof;
+  assert.equal(fencedRace.status, 409);
+  assert.equal((await fencedRace.json() as { code: string }).code, 'refused-state-changed');
+
+  await broker.drain();
+  clock.advance(5_000);
+});
+
+function makeFrozenHarness(overrides: {
+  readonly clockQualified?: () => boolean;
+  readonly authorityValid?: () => boolean;
+  readonly authorityExpiresAtMs?: () => number | null | undefined;
+} = {}) {
+  const clock = new Clock();
+  clock.advance(startMs);
+  const jtiStore = createFakeJtiStore(clock);
+  const proofSource = new MemoryProofSource();
+  const stepUpGate = createStepUpGate({ proofSource, jtiStore, clock });
+  const controlState = new InMemoryControlStateStore({
+    now: () => clock.now(),
+    initial: { brokerGeneration: 1, bootId: 'boot-test', runState: 'running', fencedThroughGeneration: 1 },
+  });
+  const auditRows: BrokerReceipt[] = [];
+  const audit = new BrokerAudit({
+    log: () => {}, metric: () => {},
+    audit: { isReady: () => true, append: async (r) => { auditRows.push(r); } },
+  });
+  const broker = new RemoteBroker(clock, audit, {
+    stepUpGate,
+    durableAudit: true,
+    termInBatchMs: 0,
+    auditTimeoutMs: 40,
+    v1ExpiresAtMs,
+    controlState,
+    isGenerationConfirmed: () => true,
+    barrierComplete: () => true,
+  });
+  const app = new Hono();
+  const siteLogin = createSiteLoginAdapter({
+    backend: {
+      isAvailable: () => true,
+      mount(root, routes) {
+        root.post(routes.path + '/logout', () => new Response(null, { status: 200 }));
+      },
+      authorizeWebSocket: async (req) =>
+        req.headers.get('cookie') === validCookie
+          ? {
+              siteSessionId: 'site-1',
+              expiresAt: startMs + 8 * 3_600_000,
+              meshId: 'remote-preprod',
+              tenantId: 'sentropic',
+              userId: 'owner-1',
+              loginJti,
+            }
+          : null,
+    },
+    origin,
+    cookieName,
+    meshId: 'remote-preprod',
+    tenantId: 'sentropic',
+    ownerUserId: 'owner-1',
+    audit,
+    kill: async () => ({ fenced: true, persisted: true, workstationAcked: false, stateGeneration: String(controlState.snapshot().stateGeneration) }),
+  });
+  siteLogin.mount(app, { path: '/auth', stepUp: { method: 'POST', path: '/auth/step-up' } });
+  mountControlRoutes(app, {
+    origin,
+    meshId: 'remote-preprod',
+    tenantId: 'sentropic',
+    keyFingerprint,
+    uiDistDir: '/nonexistent',
+    csp: "default-src 'self'; script-src 'self'",
+    audit,
+    controlState,
+    stepUpGate,
+    stepUpCeremony: createStubStepUpCeremonyBackend(),
+    recovery: {
+      reserveRecoveryChallenge: (id) => broker.reserveRecoveryChallenge(id),
+      releaseRecoveryChallenge: (id) => broker.releaseRecoveryChallenge(id),
+      completeRecoveryChallenge: (id, outcome) => broker.completeRecoveryChallenge(id, outcome),
+      isRecoveryChallengeContended: (id) => broker.isRecoveryChallengeContended(id),
+      authorizationFence: () => broker.authorizationFence(),
+      refreshConnState: () => broker.refreshConnState(),
+      isConnectionLive: (connectionId, siteSessionId) => broker.isConnectionLive(connectionId, siteSessionId),
+      redeemStartTicket: (ticket) => broker.redeemStartTicket(ticket),
+    },
+    isGenerationConfirmed: () => true,
+    barrierComplete: () => true,
+    ...overrides,
+    brokerCaller: () => ({ brokerGeneration: 1, bootId: 'boot-test' }),
+    verifyOwnerSession: (req) => siteLogin.verifyOwnerSession(req),
+    clock,
+  });
+
+  function connectWs() {
+    const frames: BrowserFrame[] = [];
+    const socket: BrokerSocket<BrowserFrame> = {
+      write: (frame) => { frames.push(frame); return true; },
+      flush: () => Promise.resolve(),
+      close: () => {},
+    };
+    const conn = broker.connectBrowser({
+      siteSessionId: 'site-1',
+      expiresAt: startMs + 8 * 3_600_000,
+      meshId: 'remote-preprod',
+      tenantId: 'sentropic',
+      userId: 'owner-1',
+      loginJti,
+    }, socket)!;
+    return { conn, frames };
+  }
+
+  function mint(op: 'resume-after-unclean' | 'reactivate') {
+    const ws = connectWs();
+    ws.conn.receive({ t: 'ctl.recover', ch: 0, op });
+    const chal = ws.frames.findLast((f) => f.t === 'ctl.recover.state');
+    assert.ok(chal && chal.t === 'ctl.recover.state' && chal.state === 'step-up-required' && chal.recoveryChallengeId);
+    return { ws, chal };
+  }
+
+  const post = (path: string, id: string) => app.fetch(new Request(origin + path, {
+    method: 'POST',
+    headers: { origin, cookie: validCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ recoveryChallengeId: id }),
+  }));
+
+  function putProof(
+    jti: string,
+    ws: ReturnType<typeof connectWs>,
+    chal: { readonly recoveryChallengeId?: string; readonly stateGeneration?: number },
+    extra: Partial<StepUpProof> = {},
+  ) {
+    proofSource.put({
+      jti,
+      siteSessionId: 'site-1',
+      userId: 'owner-1',
+      purpose: 'anomaly-step-up',
+      targetId: buildRecoveryTargetId('remote-preprod', 'resume-after-unclean', ws.conn.connectionId, chal.recoveryChallengeId!, chal.stateGeneration!),
+      binding: { kind: 'connection', value: ws.conn.connectionId },
+      expiresAtMs: clock.now() + 300_000,
+      acr: passkeyFreshAcr,
+      amr: ['hwk', 'user', 'mfa'],
+      authTime: Math.floor(clock.now() / 1000),
+      issuedAtMs: clock.now(),
+      meshId: 'remote-preprod',
+      tenantId: 'sentropic',
+      ...extra,
+    });
+  }
+
+  return { clock, broker, controlState, proofSource, app, connectWs, mint, post, putProof, auditRows };
+}
+
+test('MAJOR-5: every execution refusal maps onto the frozen recovery codes', async () => {
+  const h = makeFrozenHarness();
+  await h.controlState.restrict('recovery_required', { reason: 'unclean-boot' });
+  const jtiA = 'aaaaaaaa-1111-4333-8444-5555555555aa';
+  const jtiB = 'bbbbbbbb-2222-4333-8444-5555555555bb';
+
+  // No challenge id at all: 409, not 428 — the polling client re-mints.
+  const missing = await h.app.fetch(new Request(origin + '/api/v1/reactivate', {
+    method: 'POST',
+    headers: { origin, cookie: validCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({}),
+  }));
+  assert.equal(missing.status, 409);
+  assert.equal((await missing.json() as { code: string }).code, 'refused-state-changed');
+
+  // Unknown challenge id: 409, not 403.
+  const unknown = await h.post('/api/v1/reactivate', 'no-such-challenge');
+  assert.equal(unknown.status, 409);
+  assert.equal((await unknown.json() as { code: string }).code, 'refused-state-changed');
+
+  // Matching proof executes 200; replaying the spent challenge is 409, not 403.
+  const c1 = h.mint('resume-after-unclean');
+  h.putProof(jtiA, c1.ws, c1.chal);
+  assert.equal((await h.post('/api/v1/reactivate', c1.chal.recoveryChallengeId!)).status, 200);
+  const replay = await h.post('/api/v1/reactivate', c1.chal.recoveryChallengeId!);
+  assert.equal(replay.status, 409);
+  assert.equal((await replay.json() as { code: string }).code, 'refused-state-changed');
+
+  // A definitive gate refusal (stale proof) is 409, never a raw 403 code.
+  await h.controlState.restrict('recovery_required', { reason: 'unclean-boot-2' });
+  const c2 = h.mint('resume-after-unclean');
+  h.putProof(jtiB, c2.ws, c2.chal, { authTime: Math.floor(h.clock.now() / 1000) - 3_600 });
+  const expired = await h.post('/api/v1/reactivate', c2.chal.recoveryChallengeId!);
+  assert.equal(expired.status, 409);
+  assert.equal((await expired.json() as { code: string }).code, 'refused-state-changed');
+
+  await h.broker.drain();
+  h.clock.advance(5_000);
+});
+
+test('MAJOR-5: a fence move during the CAS persists recovery_required and republishes conn.state', async () => {
+  const h = makeFrozenHarness();
+  await h.controlState.restrict('recovery_required', { reason: 'unclean-boot' });
+  const c = h.mint('resume-after-unclean');
+  h.putProof(jti1, c.ws, c.chal);
+  const seenBefore = c.ws.frames.length;
+  // Move the authorization fence while the CAS is in flight: step 7 passed,
+  // but step 9 must see the move.
+  const origPermit = h.controlState.permit.bind(h.controlState);
+  h.controlState.permit = (async (...args: Parameters<typeof origPermit>) => {
+    const pending = origPermit(...args);
+    h.broker.invalidateAuthorizations('probe-fence');
+    return pending;
+  }) as typeof origPermit;
+  const res = await h.post('/api/v1/reactivate', c.chal.recoveryChallengeId!);
+  assert.equal(res.status, 409);
+  assert.equal((await res.json() as { code: string }).code, 'refused-state-changed');
+  // §4.3.8 rule 7: the fence loss fences locally and persists
+  // `recovery_required` — recovery succeeded in the database while the owner
+  // was told it was refused is the failure this prevents.
+  assert.equal(h.controlState.snapshot().recoveryRequired, true);
+  const republished = c.ws.frames.slice(seenBefore).filter((f) => f.t === 'conn.state');
+  assert.ok(republished.length > 0, 'conn.state is republished after the fence move');
+  await h.broker.drain();
+  h.clock.advance(5_000);
+});
+
+test('MAJOR-5: execution rechecks AUTHORITY — unqualified clock or invalid authority refuse 503', async () => {
+  for (const overrides of [{ clockQualified: () => false }, { authorityValid: () => false }]) {
+    const h = makeFrozenHarness(overrides);
+    await h.controlState.restrict('recovery_required', { reason: 'unclean-boot' });
+    const c = h.mint('resume-after-unclean');
+    h.putProof(jti1, c.ws, c.chal);
+    // Challenge issuance evaluates AUTHORITY in full; the execution route
+    // re-checks the same terms after every await instead of only the flag.
+    const res = await h.post('/api/v1/reactivate', c.chal.recoveryChallengeId!);
+    assert.equal(res.status, 503);
+    assert.equal((await res.json() as { code: string }).code, 'recovery-unavailable');
+    await h.broker.drain();
+    h.clock.advance(5_000);
+  }
+});
+
+test('MINOR-1: step-up start is refused while the pinned key is revoked', async () => {
+  const h = makeFrozenHarness();
+  await h.controlState.restrict('killed', { reason: 'owner-kill', revokeKeyFingerprint: keyFingerprint });
+  const c = h.mint('reactivate');
+  const res = await h.app.fetch(new Request(origin + '/auth/step-up/start', {
+    method: 'POST',
+    headers: { origin, cookie: validCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ startTicket: c.chal.startTicket }),
+  }));
+  // The ceremony never starts on a revoked key — 400 before the ticket burns.
+  // Without the initiation recheck the stub would answer 503 instead.
+  assert.equal(res.status, 400);
+  assert.equal((await res.json() as { code: string }).code, 'step-up-start-refused');
+  await h.broker.drain();
+  h.clock.advance(5_000);
+});
+
+test('MINOR-2: the phase-1 predicate refuses recovery on a revoked pinned key', async () => {
+  const pinned = computeKeyFingerprint(generateKeyPairSync('ed25519').publicKey);
+  // Control: with the pinned key eligible, the challenge is issued.
+  const good = makeBrokerHarness({ pinnedKeyFingerprint: pinned });
+  await good.controlState.restrict('killed', { reason: 'owner-kill' });
+  const ga = good.connectBrowser();
+  ga.conn.receive({ t: 'ctl.recover', ch: 0, op: 'reactivate' });
+  const issued = ga.frames.findLast((f) => f.t === 'ctl.recover.state');
+  assert.ok(issued && issued.t === 'ctl.recover.state' && issued.state === 'step-up-required' && issued.recoveryChallengeId);
+  const drainedGood = good.broker.drain();
+  good.clock.advance(5_000);
+  await drainedGood;
+  // The only delta is the revocation: the challenge is refused.
+  const h = makeBrokerHarness({ pinnedKeyFingerprint: pinned });
+  await h.controlState.restrict('killed', { reason: 'owner-kill', revokeKeyFingerprint: pinned });
+  const a = h.connectBrowser();
+  a.conn.receive({ t: 'ctl.recover', ch: 0, op: 'reactivate' });
+  const refused = a.frames.findLast((f) => f.t === 'ctl.recover.state');
+  assert.ok(refused && refused.t === 'ctl.recover.state');
+  assert.equal(refused.state, 'refused');
+  const drained = h.broker.drain();
+  h.clock.advance(5_000);
+  await drained;
+});
+
+test('MAJOR-2: a workstation granted arriving after invalidation installs no lease', async () => {
+  const h = makeBrokerHarness();
+  const a = h.connectBrowser();
+  const trunkCh = h.openChannel(a.conn)!;
+
+  // Mint the challenge and arm the matching proof.
+  a.conn.receive({ t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire' });
+  const chal = a.frames.findLast((f) => f.t === 'term.ctl.state' && f.state === 'refused-step-up-required');
+  assert.ok(chal && chal.t === 'term.ctl.state' && chal.acquireChallengeId);
+  const targetId = buildOperateAcquireTargetId('remote-preprod', a.conn.connectionId, chal.acquireChallengeId);
+  const nowSec = Math.floor(h.clock.now() / 1000);
+  h.proofSource.put({
+    jti: jti1,
+    siteSessionId: h.session.siteSessionId,
+    userId: h.session.userId,
+    purpose: 'operate-acquire',
+    targetId,
+    binding: { kind: 'connection', value: a.conn.connectionId },
+    expiresAtMs: h.clock.now() + 300_000,
+    authorizationExpiresAtMs: h.session.expiresAt,
+    acr: passkeyFreshAcr,
+    amr: ['hwk', 'user', 'mfa'],
+    authTime: nowSec,
+    issuedAtMs: h.clock.now(),
+    meshId: h.session.meshId,
+    tenantId: h.session.tenantId,
+  });
+  a.conn.receive({
+    t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    action: 'acquire', acquireChallengeId: chal.acquireChallengeId,
+  });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length, 1);
+
+  // An invalidation lands while the workstation acknowledgement is in flight
+  // (grant revoked, ceremony cancelled, fence advanced).
+  h.broker.invalidateAuthorizations('probe-revocation');
+  h.trunk.receive({
+    t: 'term.ctl.state', ch: trunkCh, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    state: 'granted', epoch: 1,
+  });
+  await new Promise((r) => setTimeout(r, 15));
+
+  // No lease, no fake "in control": the browser answers with a loss state and
+  // the workstation epoch is released for the next legitimate acquire.
+  assert.equal(a.frames.some((f) => f.t === 'term.ctl.state' && f.state === 'granted'), false);
+  const loss = a.frames.findLast((f) => f.t === 'term.ctl.state');
+  assert.ok(loss && loss.t === 'term.ctl.state');
+  assert.equal(loss.state, 'released');
+  const release = h.trunkFrames.findLast((f) => f.t === 'term.ctl' && f.action === 'release');
+  assert.ok(release && release.t === 'term.ctl');
+  assert.equal(release.epoch, 1);
+
+  // The terminal receives nothing: typing is refused and zero bytes forward.
+  const before = h.trunkFrames.filter((f) => f.t === 'term.in').length;
+  a.conn.receive({
+    t: 'term.in', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    epoch: 1, inSeq: 1, ackThrough: 0, origin: 'user', dataB64: Buffer.from('id\n').toString('base64'),
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(h.trunkFrames.filter((f) => f.t === 'term.in').length, before);
+  const ack = a.frames.findLast((f) => f.t === 'term.in.ack');
+  assert.ok(ack && ack.t === 'term.in.ack');
+  assert.equal(ack.result, 'refused');
+
+  const drained = h.broker.drain();
+  h.clock.advance(5_000);
+  await drained;
+});
+
+test('r4 M2 / SAT-01: polling before the callback keeps the SAME challenge pending — nothing consumed, no grant, no lease, zero forwards', async () => {
+  const h = makeBrokerHarness();
+  const a = h.connectBrowser();
+  const trunkCh = h.openChannel(a.conn)!;
+
+  // First acquire mints the challenge (acquire-init: no grant, no lease needed).
+  a.conn.receive({ t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire' });
+  const chal = a.frames.findLast((f) => f.t === 'term.ctl.state' && f.state === 'refused-step-up-required');
+  assert.ok(chal && chal.t === 'term.ctl.state' && chal.acquireChallengeId);
+
+  // Poll the same challenge while no proof exists: step-up-pending, SAME id,
+  // and the challenge is NOT consumed — repeated polls behave identically.
+  for (let i = 0; i < 3; i++) {
+    a.conn.receive({
+      t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+      action: 'acquire', acquireChallengeId: chal.acquireChallengeId,
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    const pending = a.frames.findLast((f) => f.t === 'term.ctl.state' && f.state === 'step-up-pending');
+    assert.ok(pending && pending.t === 'term.ctl.state',
+      'poll ' + i + ' answers step-up-pending; last frames: ' + JSON.stringify(a.frames.slice(-3)));
+    assert.equal(pending.acquireChallengeId, chal.acquireChallengeId, 'the same challenge survives polling');
+  }
+  assert.equal(h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length, 0,
+    'no acquire is forwarded while the proof is pending');
+  assert.equal(a.frames.some((f) => f.t === 'term.ctl.state' && f.state === 'granted'), false, 'no grant appears');
+
+  // The callback completes: exactly one consumption succeeds and one grant is installed.
+  await h.acquireWithStepUp(a, trunkCh, jti1, 1);
+  assert.equal(h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length, 1);
+  assert.equal(a.frames.findLast((f) => f.t === 'term.ctl.state' && f.state === 'granted')?.state, 'granted');
+
+  // Replaying the spent challenge is refused even though the connection now holds a grant.
+  a.conn.receive({
+    t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    action: 'acquire', acquireChallengeId: chal.acquireChallengeId,
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  const replay = a.frames.findLast((f) => f.t === 'term.ctl.state');
+  assert.ok(replay && replay.t === 'term.ctl.state');
+  assert.notEqual(replay.state, 'granted');
+  assert.equal(h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length, 1,
+    'the spent challenge never forwards again');
+
+  const drained = h.broker.drain();
+  h.clock.advance(5_000);
+  await drained;
+});
+
+test('r4 M2/M8: a proof consumption completing after the ceremony was cancelled installs no grant and forwards nothing', async () => {
+  const h = makeBrokerHarness();
+  const a = h.connectBrowser();
+  h.openChannel(a.conn);
+
+  // Mint the challenge, arm the matching proof, and start the consumption.
+  a.conn.receive({ t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire' });
+  const chal = a.frames.findLast((f) => f.t === 'term.ctl.state' && f.state === 'refused-step-up-required');
+  assert.ok(chal && chal.t === 'term.ctl.state' && chal.acquireChallengeId);
+  const targetId = buildOperateAcquireTargetId('remote-preprod', a.conn.connectionId, chal.acquireChallengeId);
+  h.proofSource.put({
+    jti: jti1,
+    siteSessionId: h.session.siteSessionId,
+    userId: h.session.userId,
+    purpose: 'operate-acquire',
+    targetId,
+    binding: { kind: 'connection', value: a.conn.connectionId },
+    expiresAtMs: h.clock.now() + 300_000,
+    authorizationExpiresAtMs: h.session.expiresAt,
+    acr: passkeyFreshAcr,
+    amr: ['hwk', 'user', 'mfa'],
+    authTime: Math.floor(h.clock.now() / 1000),
+    issuedAtMs: h.clock.now(),
+    meshId: h.session.meshId,
+    tenantId: h.session.tenantId,
+  });
+  a.conn.receive({
+    t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    action: 'acquire', acquireChallengeId: chal.acquireChallengeId,
+  });
+  // Cancel the ceremony synchronously (M8 restrictive transition) while the
+  // consumption is still in flight.
+  h.broker.invalidateAuthorizations('killed');
+  await new Promise((r) => setTimeout(r, 40));
+
+  assert.equal(a.frames.some((f) => f.t === 'term.ctl.state' && f.state === 'granted'), false,
+    'a cancelled ceremony never installs a grant, even when its proof was durably consumed');
+  assert.equal(h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length, 0,
+    'nothing is forwarded after cancellation');
+
+  // The cancelled challenge is terminal: a retry is refused and mints a fresh one.
+  a.conn.receive({
+    t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    action: 'acquire', acquireChallengeId: chal.acquireChallengeId,
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  const retry = a.frames.findLast((f) => f.t === 'term.ctl.state');
+  assert.ok(retry && retry.t === 'term.ctl.state');
+  assert.notEqual(retry.state, 'granted');
+  assert.notEqual(retry.acquireChallengeId, chal.acquireChallengeId,
+    'the cancelled challenge is never revived; a fresh ceremony is issued');
+
+  const drained = h.broker.drain();
+  h.clock.advance(5_000);
+  await drained;
+});

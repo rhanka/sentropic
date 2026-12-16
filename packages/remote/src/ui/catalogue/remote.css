@@ -1,0 +1,82 @@
+@import '@xterm/xterm/css/xterm.css';
+
+.remote-ui {
+  max-inline-size: 62rem;
+  min-inline-size: 0;
+  margin-inline: auto;
+  padding: 1rem;
+  color: #1d2b3e;
+  font: 1rem/1.5 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+
+.remote-ui [hidden] { display: none; }
+.remote-ui h1, .remote-ui h2, .remote-ui p { margin: 0; }
+.remote-ui h1 { font-size: 1.625rem; }
+.remote-ui h2 { font-size: 1.125rem; }
+.remote-ui p:empty { display: none; }
+
+.remote-node,
+.remote-confirm {
+  margin-block-start: .875rem;
+  padding: .875rem;
+  border: 1px solid #cad6e3;
+  border-radius: .625rem;
+  background: #f5f8fc;
+}
+
+.remote-node ul {
+  padding: 0;
+  margin: .5rem 0;
+  list-style: none;
+}
+
+.remote-node li + li {
+  margin-block-start: .625rem;
+  padding-block-start: .625rem;
+  border-block-start: 1px solid #cad6e3;
+}
+
+.remote-row-meta,
+.remote-actions,
+.remote-terminal header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+}
+
+.remote-row-meta { font-size: .875rem; }
+.remote-terminal header { justify-content: space-between; }
+
+.remote-ui button {
+  min-block-size: 44px;
+  min-inline-size: 44px;
+  max-inline-size: 100%;
+  padding: .5rem .75rem;
+  border: 1px solid #62768c;
+  border-radius: .45rem;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+
+.remote-ui button:enabled { cursor: pointer; }
+.remote-ui button:disabled { opacity: .55; }
+.remote-ui button:focus-visible { outline: 3px solid #238274; outline-offset: 2px; }
+.remote-actions, .remote-screen { margin-block-start: .625rem; }
+.remote-confirm button { margin: .5rem .5rem 0 0; }
+
+.remote-screen {
+  box-sizing: border-box;
+  min-inline-size: 0;
+  inline-size: 100%;
+  block-size: clamp(16rem, 50dvh, 36rem);
+  overflow: hidden;
+  padding: .375rem;
+  border-radius: .5rem;
+  background: #101824;
+}
+
+.remote-screen .xterm { height: 100%; }

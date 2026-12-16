@@ -1,0 +1,403 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  address, attachment, b64, controlled, forwarded, origin, output, scenario, terminal, typed,
+} from './fixtures/broker/scenario.ts';
+
+const timeout = 2_000;
+
+test('should guard upgrades, multiplex catalogue and terminals, and bind one controller with multiple observers', { timeout }, async (t) => {
+  const s = scenario(t);
+  assert.deepEqual(s.mounted, ['/auth', '/ws/v1', '/trunk/v1']);
+  for (const options of [
+    { origin: origin + '.evil' }, { origin: 'null' }, { cookie: 'remote=valid' },
+    { cookie: '__Host-remote=valid; __Host-remote=other' },
+  ]) assert.equal((await s.dial(options)).accepted, undefined);
+  assert.equal(s.loginChecks(), 0);
+  assert.equal((await s.dial({ cookie: '__Host-remote=invalid' })).accepted, undefined);
+
+  const { browser, node, ch } = await controlled(s);
+  browser.credit(1);
+  assert.deepEqual(browser.socket.all('cat.snapshot.part').map((record) => record.catSeq), [1]);
+  assert.equal(browser.socket.last('cat.snapshot.end').catSeq, 2);
+  // §2.4 step 0: `conn.state` travels first at connect, then the catalogue
+  // slice and the granted control state.
+  assert.deepEqual(browser.socket.frames.map((record) => record.s), [1, 2, 3, 4, 5]);
+  const observers = [await s.browser(), await s.browser(), browser];
+  const observerMappings: number[] = [];
+  for (const [index, peer] of observers.entries()) {
+    const browserCh = index === 2 ? 3 : 2;
+    peer.open(browserCh);
+    const trunkCh = node.socket.last('term.open').ch;
+    observerMappings.push(trunkCh);
+    assert.notEqual(trunkCh, ch);
+    node.opened(trunkCh, 7);
+    peer.credit(browserCh);
+    peer.acquire(browserCh);
+    assert.equal(peer.socket.last('term.ctl.state').state, 'refused-held');
+    node.receive({
+      t: 'term.out', ch: trunkCh, sid: terminal.sid, incarnation: terminal.incarnation,
+      firstSeq: 1, lastSeq: 2, seg: 0, segLast: true, dataB64: b64(output),
+    });
+    assert.equal(peer.socket.last('term.out').ch, browserCh);
+  }
+  observers[0].type(7, 1);
+  assert.equal(observers[0].socket.last('term.in.ack').reason, 'stale-epoch');
+  assert.equal(node.socket.all('term.in').length, 0);
+  observers[0].socket.rejectOutput = true;
+  node.receive({
+    t: 'term.out', ch: observerMappings[0], sid: terminal.sid, incarnation: terminal.incarnation,
+    firstSeq: 3, lastSeq: 3, seg: 0, segLast: true, dataB64: b64(output),
+  });
+  assert.equal(observers[0].socket.closed, 'disconnected');
+  assert.equal(node.socket.closed, undefined);
+  browser.type(7, 1);
+  assert.equal(node.socket.last('term.in').dataB64, b64(typed));
+  for (let seq = 2; seq <= 5; seq++) browser.type(7, seq, 0, 'x'.repeat(4096));
+  assert.equal(node.socket.last('term.in').inSeq, 4);
+  assert.equal(browser.socket.last('term.in.ack').reason, 'log-full');
+});
+
+test('should reopen mid-segment at the last delivered per-browser cursor and sync after opened', { timeout }, async (t) => {
+  const s = scenario(t);
+  const { browser, node, ch } = await controlled(s);
+  browser.type(7, 1);
+  node.receive({ t: 'term.in.ack', ch, inSeq: 1, result: 'applied' });
+  browser.type(7, 2, 1);
+  node.receive({ t: 'term.in.ack', ch, inSeq: 2, result: 'uncertain' });
+  browser.credit();
+  const codemark = Buffer.from('é');
+  const seg0 = Buffer.concat([Buffer.alloc(16_383, 65), codemark.subarray(0, 1)]);
+  const seg1 = codemark.subarray(1);
+  const send = (target: typeof node, channel: number, firstSeq: number, lastSeq: number, seg: number, segLast: boolean,
+    bytes = Buffer.from(output)) => {
+    target.receive({
+      t: 'term.out', ch: channel, sid: terminal.sid, incarnation: terminal.incarnation,
+      firstSeq, lastSeq, seg, segLast, dataB64: bytes.toString('base64'),
+    });
+  };
+  send(node, ch, 1, 2, 0, true);
+  send(node, ch, 3, 3, 0, false, seg0);
+  node.drop();
+  send(node, ch, 3, 3, 1, true, seg1);
+  assert.equal(browser.socket.all('term.out').length, 2);
+  const replacement = s.node();
+  const reopen = replacement.socket.last('term.open');
+  assert.equal(reopen.afterSeq, 2);
+  assert.equal(reopen.receivedSegBytes, 16_384);
+  assert.equal(replacement.socket.all('term.in.sync').length, 0);
+  replacement.opened(reopen.ch, 7);
+  assert.equal(replacement.socket.last('term.in.sync').lastAckedInSeq, 1);
+  browser.type(7, 3, 1);
+  assert.equal(replacement.socket.all('term.in').length, 0);
+  replacement.receive({ t: 'term.in.ack', ch: reopen.ch, inSeq: 2, result: 'uncertain' });
+  replacement.receive({
+    t: 'term.in.synced', ch: reopen.ch, sid: terminal.sid, epoch: 7, syncedThroughInSeq: 2, evicted: false,
+  });
+  browser.type(7, 2, 1);
+  assert.equal(replacement.socket.all('term.in').length, 0);
+  browser.type(7, 3, 2);
+  assert.equal(replacement.socket.last('term.in').inSeq, 3);
+  send(replacement, reopen.ch, 3, 3, 0, false, seg0);
+  send(replacement, reopen.ch, 3, 3, 1, true, seg1);
+  assert.equal(browser.socket.last('term.out').segLast, true);
+  replacement.drop();
+  const next = s.node().socket.last('term.open');
+  assert.equal(next.afterSeq, 3);
+  assert.equal(next.receivedSegBytes, 0);
+});
+
+test('should close a channel when the terminal incarnation changes and require a fresh open', { timeout }, async (t) => {
+  const s = scenario(t);
+  const { browser, node: former } = await controlled(s);
+  former.drop();
+  const node = s.node();
+  const incarnation = 'host-2';
+  function opened(ch: number) {
+    node.receive({
+      t: 'term.opened', ch, ...terminal, incarnation, status: 'running', latestSeq: 0,
+      gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none', size: { cols: 80, rows: 24 },
+    });
+  }
+
+  const retired = node.socket.last('term.open').ch;
+  opened(retired);
+  assert.equal(browser.socket.last('term.exit').ch, 2);
+  assert.equal(node.socket.last('term.close').ch, retired);
+  assert.equal(node.socket.all('term.open').length, 1);
+  assert.equal(node.socket.all('term.in.sync').length, 0);
+
+  // MAJOR-1: the rebooted incarnation is a different terminal until the
+  // workstation publishes it — the broker captures the fresh catalogue
+  // identity at open time and the workstation must match it exactly.
+  node.receive({
+    v: 1, ch: 1, s: 1, catSeq: 1, t: 'cat.snapshot.part', nodeId: attachment.nodeId,
+    snapId: 'snapshot-2', part: 0, rows: [{
+      sid: terminal.sid, operable: true, workStatus: 'working',
+      generation: terminal.generation, incarnation,
+    }],
+  }, 300);
+  node.receive({
+    v: 1, ch: 1, s: 2, catSeq: 2, t: 'cat.snapshot.end', nodeId: attachment.nodeId,
+    snapId: 'snapshot-2', partCount: 1, totalRows: 1, truncatedRows: 0,
+  }, 180);
+
+  browser.open();
+  const fresh = node.socket.last('term.open');
+  assert.notEqual(fresh.ch, retired);
+  assert.equal(fresh.afterSeq, null);
+  // MAJOR-1: the fresh forward carries the captured catalogue identity.
+  const freshIdentity = fresh as unknown as Record<string, unknown>;
+  assert.equal(freshIdentity.generation, terminal.generation);
+  assert.equal(freshIdentity.incarnation, incarnation);
+  opened(fresh.ch);
+  assert.equal(browser.socket.last('term.opened').incarnation, incarnation);
+  assert.deepEqual(browser.socket.all('err'), []);
+});
+
+test('should replace the offline catalogue slice and allow opens after re-enrolment', { timeout }, async (t) => {
+  const s = scenario(t);
+  const { browser, node: former } = await controlled(s);
+  browser.credit(1);
+  former.drop();
+  assert.equal(browser.socket.last('cat.snapshot.end').totalRows, 0);
+
+  const node = s.node({ scope: { ...attachment, enrolmentRef: 're-enrolled' } });
+  node.catalogue();
+  assert.equal(browser.socket.last('cat.snapshot.end').totalRows, 1);
+  browser.credit(1);
+  assert.deepEqual(browser.socket.all('cat.snapshot.end').map(({ nodeId, totalRows }) => [nodeId, totalRows]), [
+    [attachment.nodeId, 1], [attachment.nodeId, 0], [attachment.nodeId, 1],
+  ]);
+
+  assert.equal(browser.socket.last('term.exit').ch, 2);
+  browser.open();
+  assert.equal(node.socket.last('term.open').sid, terminal.sid);
+  node.opened();
+  assert.equal(browser.socket.all('term.opened').length, 2);
+  assert.deepEqual(browser.socket.all('err'), []);
+});
+
+test('should keep control for the original browser during 30 seconds of grace and release at expiry', { timeout }, async (t) => {
+  const s = scenario(t);
+  const { browser, node, ch } = await controlled(s);
+  browser.drop();
+  const stranger = await s.browser();
+  stranger.open();
+  node.opened(node.socket.last('term.open').ch, 7);
+  stranger.acquire();
+  assert.equal(stranger.socket.last('term.ctl.state').state, 'refused-held');
+
+  s.clock.advance(29_999);
+  const restored = await s.browser(browser.id);
+  restored.type(7, 1);
+  assert.equal(restored.socket.last('term.in.ack').reason, 'not-controller');
+  assert.equal(node.socket.all('term.in').length, 0);
+  restored.resume(7);
+  const replacementCh = node.socket.last('term.open').ch;
+  node.opened(replacementCh, 7);
+  assert.equal(node.socket.last('term.in.sync').epoch, 7);
+  node.receive({
+    t: 'term.in.synced', ch: replacementCh, sid: terminal.sid, epoch: 7, syncedThroughInSeq: 0, evicted: false,
+  });
+  assert.notEqual(replacementCh, ch);
+  restored.type(7, 1);
+  assert.equal(node.socket.last('term.in').inSeq, 1);
+  restored.drop();
+  s.clock.advance(29_999);
+  assert.equal(node.socket.all('term.ctl').filter((record) => record.action === 'release').length, 0);
+  s.clock.advance(1);
+  assert.equal(node.socket.last('term.ctl').action, 'release');
+  assert.equal(node.socket.last('term.ctl').ch, ch);
+  assert.deepEqual(node.socket.all('term.close').map((record) => record.ch), [ch, replacementCh]);
+  const late = await s.browser();
+  late.resume(7);
+  node.opened(node.socket.last('term.open').ch);
+  assert.equal(late.socket.last('term.ctl.state').state, 'lost-link');
+  late.type(7, 2);
+  assert.equal(late.socket.last('term.in.ack').reason, 'stale-epoch');
+});
+
+test('should idle-release after 15 minutes without input even while output or observer traffic continues', { timeout }, async (t) => {
+  const s = scenario(t);
+  const { browser, node } = await controlled(s);
+  s.clock.advance(899_999);
+  browser.credit();
+  assert.equal(node.socket.last('term.ctl').action, 'acquire');
+  s.clock.advance(1);
+  assert.equal(browser.socket.last('term.ctl.state').state, 'idle-released');
+  assert.equal(node.socket.last('term.ctl').action, 'release');
+  browser.type(7, 1);
+  assert.equal(node.socket.all('term.in').length, 0);
+});
+
+test('should fence a taken-back epoch and preserve observe while replaying uncertain outcomes', { timeout }, async (t) => {
+  const s = scenario(t);
+  const { browser, node, ch } = await controlled(s);
+  browser.type(7, 1);
+  node.receive({ t: 'term.ctl.state', ch, ...terminal, state: 'taken-back', epoch: 7 });
+  browser.drop();
+  const restored = await s.browser(browser.id);
+  restored.resume(7);
+  const next = node.socket.last('term.open').ch;
+  node.opened(next);
+  assert.equal(restored.socket.last('term.ctl.state').state, 'taken-back');
+  assert.equal(node.socket.last('term.in.sync').epoch, 7);
+  node.receive({ t: 'term.in.ack', ch: next, inSeq: 1, result: 'uncertain' });
+  node.receive({ t: 'term.in.synced', ch: next, sid: terminal.sid, epoch: 7, syncedThroughInSeq: 1, evicted: false });
+  assert.equal(restored.socket.last('term.in.ack').result, 'uncertain');
+  assert.equal(restored.socket.last('term.in.synced').syncedThroughInSeq, 1);
+  restored.type(7, 1);
+  assert.equal(node.socket.all('term.in').length, 1);
+});
+
+test('should refuse step-up-required while preserving observe and keeping telemetry free of payloads and network metadata', { timeout }, async (t) => {
+  const s = scenario(t);
+  const guard = { stepUp: true };
+  const node = s.node(guard);
+  const browser = await s.browser();
+  node.catalogue();
+  browser.open();
+  const ch = node.socket.last('term.open').ch;
+  node.opened();
+  browser.acquire();
+  assert.equal(browser.socket.last('term.ctl.state').state, 'refused-step-up-required');
+  assert.equal(node.socket.all('term.ctl').length, 0);
+  browser.credit();
+  node.receive({
+    t: 'term.out', ch, sid: terminal.sid, incarnation: terminal.incarnation,
+    firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: b64(output),
+  });
+  assert.equal(browser.socket.last('term.out').dataB64, b64(output));
+  guard.stepUp = false;
+  browser.acquire();
+  node.receive({ t: 'term.ctl.state', ch, ...terminal, state: 'granted', epoch: 7 });
+  browser.type(7, 1);
+  assert.equal(node.socket.last('term.in').dataB64, b64(typed));
+  await s.observers.flush();
+  for (const sink of [s.logs, s.metrics, s.audit]) {
+    assert.ok(sink.length);
+    const serialized = JSON.stringify(sink);
+    // The network-metadata needles are quoted so a random base64url
+    // connection/challenge identifier cannot collide by substring (`asn`
+    // and `ZZ` are short enough to appear inside those ids).
+    for (const needle of [output, typed, b64(output), b64(typed), address, forwarded, '"asn"', '"country"', '"AS64500"', '"ZZ"']) {
+      assert.equal(serialized.includes(needle), false, needle);
+    }
+  }
+});
+
+test('should reopen observe-only after restart even when the host still reports the old controller epoch', { timeout }, async (t) => {
+  const first = scenario(t);
+  const { browser, node: former } = await controlled(first);
+  browser.type(7, 1);
+  former.drop();
+  browser.drop();
+  const restarted = scenario(t);
+  const node = restarted.node();
+  const next = await restarted.browser(browser.id);
+  node.catalogue();
+  next.resume(7, 0, 11);
+  const open = node.socket.last('term.open');
+  assert.equal(open.mode, 'observe');
+  assert.equal(open.afterSeq, 11);
+  node.opened(open.ch, 7);
+  assert.equal(next.socket.last('term.opened').holderKind, 'remote');
+  assert.equal(node.socket.last('term.in.sync').epoch, 7);
+  node.receive({ t: 'term.in.ack', ch: open.ch, inSeq: 1, result: 'uncertain' });
+  node.receive({ t: 'term.in.synced', ch: open.ch, sid: terminal.sid, epoch: 7, syncedThroughInSeq: 1, evicted: false });
+  next.type(7, 2);
+  assert.equal(next.socket.last('term.in.ack').reason, 'stale-epoch');
+  assert.equal(node.socket.all('term.in').length, 0);
+  next.acquire();
+  node.receive({ t: 'term.ctl.state', ch: open.ch, ...terminal, state: 'granted', epoch: 9 });
+  next.type(9, 1);
+  assert.equal(node.socket.last('term.in').epoch, 9);
+});
+
+test('should stop admission and input, release leases, and close both hops by the drain deadline', { timeout }, async (t) => {
+  const s = scenario(t);
+  const { browser, node } = await controlled(s);
+  node.socket.blockFlush = true;
+  const drained = s.service.drain();
+  assert.equal(s.service.isAccepting(), false);
+  assert.equal(s.service.drain(), drained);
+  assert.equal((await s.dial()).accepted, undefined);
+  const incoming = s.dialTrunk();
+  assert.equal(incoming.link, undefined);
+  assert.equal(incoming.socket.closed, 'draining');
+  browser.type(7, 1);
+  assert.equal(node.socket.all('term.in').length, 0);
+  assert.equal(node.socket.last('term.ctl').action, 'release');
+  assert.equal(node.socket.closed, undefined);
+  s.clock.advance(5_000);
+  await drained;
+  assert.equal(node.socket.closed, 'draining');
+  assert.equal(browser.socket.closed, 'draining');
+});
+
+test('r4 §2.4 step 0 conn.state wire shape and §4.3.4 shareRevision on every forwarded session op', { timeout }, async (t) => {
+  const s = scenario(t);
+  const node = s.node();
+  const publish = (snapId: string, catSeq: number, shareRevision: string) => {
+    node.receive({
+      v: 1, ch: 1, s: catSeq, catSeq, t: 'cat.snapshot.part', nodeId: attachment.nodeId,
+      snapId, part: 0, rows: [{
+        sid: terminal.sid, operable: true, workStatus: 'working',
+        generation: terminal.generation, incarnation: terminal.incarnation, shareRevision,
+      }],
+    }, 300);
+    node.receive({
+      v: 1, ch: 1, s: catSeq + 1, catSeq: catSeq + 1, t: 'cat.snapshot.end', nodeId: attachment.nodeId,
+      snapId, partCount: 1, totalRows: 1, truncatedRows: 0,
+    }, 180);
+  };
+  const browser = await s.browser();
+  publish('s1', 1, 'rev-1');
+
+  // §2.4 step 0: conn.state travels first at connect with the complete r4 shape.
+  const connState = browser.socket.frames[0];
+  assert.equal(connState.t, 'conn.state');
+  assert.equal(connState.mode, 'full');
+  assert.equal(connState.control, 'active');
+  assert.deepEqual(connState.latches, []);
+  assert.equal(connState.controlGrant, false);
+  assert.equal(connState.persisted, true);
+  assert.ok(connState.stateGeneration === null || typeof connState.stateGeneration === 'string',
+    'stateGeneration is a decimal string or null, never a JSON number');
+  assert.equal(connState.brokerFencePending, false);
+  assert.equal(connState.recoveryAvailable, false);
+
+  browser.open();
+  const ch = node.socket.last('term.open').ch;
+  node.opened(ch);
+  browser.acquire();
+  node.receive({ t: 'term.ctl.state', ch, ...terminal, state: 'granted', epoch: 7 });
+  assert.equal(browser.socket.last('term.ctl.state').state, 'granted');
+  assert.equal(node.socket.last('term.ctl').shareRevision, 'rev-1',
+    'the forwarded acquire carries the captured current share revision');
+  browser.type(7, 1);
+  assert.equal(node.socket.last('term.in').shareRevision, 'rev-1',
+    'the forwarded input carries the captured current share revision');
+
+  // Off/on of the same incarnation publishes a FRESH share revision (never reused).
+  publish('s2', 3, 'rev-2');
+  // The old channel identity (rev-1) is stale now: mutation is refused `excluded`, zero bytes forwarded.
+  browser.type(7, 2);
+  assert.equal(browser.socket.last('term.in.ack').reason, 'excluded');
+  assert.equal(node.socket.all('term.in').length, 1, 'no frame with the stale share revision reaches the trunk');
+
+  // A fresh open re-captures the current revision and forwards again.
+  browser.open(3);
+  const ch2 = node.socket.last('term.open').ch;
+  node.opened(ch2);
+  browser.acquire(3);
+  node.receive({ t: 'term.ctl.state', ch: ch2, ...terminal, state: 'granted', epoch: 8 });
+  assert.equal(browser.socket.last('term.ctl.state').state, 'granted');
+  assert.equal(node.socket.last('term.ctl').shareRevision, 'rev-2');
+  browser.send({
+    t: 'term.in', ch: 3, ...terminal, epoch: 8, inSeq: 1, ackThrough: 0, origin: 'user', dataB64: b64(typed),
+  });
+  assert.equal(node.socket.last('term.in').shareRevision, 'rev-2');
+  assert.equal(node.socket.all('term.in').length, 2);
+});
