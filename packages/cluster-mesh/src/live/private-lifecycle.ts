@@ -94,7 +94,12 @@ export interface UnregisterPrivatePurgeOutcome {
 
 export interface ReplaceLatestSnapshotOptions {
   /** Test seam to simulate crash/interruption after a private replacement transition. */
-  readonly injectFailureAfterStep?: 'pre-publish' | 'publish' | 'swap-index' | 'revoke-key';
+  readonly injectFailureAfterStep?:
+    | 'pre-publish'
+    | 'after-publish-before-promotion'
+    | 'publish'
+    | 'swap-index'
+    | 'revoke-key';
 }
 
 export interface UnregisterPrivatePurgeOptions {
@@ -124,6 +129,11 @@ interface PendingPurgePayload {
 
 const isBusyError = (error: unknown): boolean => /busy|locked/i.test((error as Error)?.message ?? '');
 
+const normalizeSnapshotId = (rawSnapshotId: string): string =>
+  isStrictSnapshotId(rawSnapshotId)
+    ? rawSnapshotId
+    : `lsnap:${createHash('sha256').update(rawSnapshotId, 'utf8').digest('hex')}`;
+
 export class LivePrivateLifecycle {
   constructor(
     private readonly kernel: SqliteKernel,
@@ -138,10 +148,12 @@ export class LivePrivateLifecycle {
 
   #ensureSchema(): void {
     // `cm_live_private_ops` is the durable resumption log. A `replace` op advances
-    // 'prepared' (persisted before publish) -> 'published' (publish committed) and is only
-    // completed from 'published', so recovery can never revoke the key of a snapshot whose
-    // successor was never published. A `purge` op is inserted 'pending' inside the same
-    // transaction that withdraws the declaration, so a withdrawal can never outlive its op.
+    // 'prepared' (persisted before publish) -> 'published' (publish committed, promotion
+    // recorded). A crash between the publish commit and the promotion leaves the op 'prepared'
+    // even though the successor is current, so recovery reconciles 'prepared' ops against the
+    // currently published snapshot instead of trusting op state alone. A `purge` op is inserted
+    // 'pending' inside the same transaction that withdraws the declaration, so a withdrawal can
+    // never outlive its op.
     this.kernel.engine.db.exec(`
       CREATE TABLE IF NOT EXISTS cm_live_private_seq (
         scope_key TEXT NOT NULL PRIMARY KEY,
@@ -460,13 +472,35 @@ export class LivePrivateLifecycle {
     let recovered = 0;
     for (const row of pending) {
       if (row.opKind === 'replace') {
-        if (row.state !== 'published') {
-          // Interrupted before the publish transition was recorded: the successor generation never
-          // became current, so its op MUST be discarded without touching keys, index terms or payloads!
-          this.#deletePrivateOp(scopeKey, row.opId);
+        const payload = JSON.parse(row.payloadJson) as PendingReplacePayload;
+        if (row.state === 'prepared') {
+          // The publish may have committed before the crash (or before an uncertain-publish error
+          // was returned) without the 'published' promotion being recorded. Reconcile against the
+          // currently published snapshot: complete only iff this op's successor is the current
+          // snapshot, otherwise discard without touching keys, index terms or payloads.
+          const normalizedSnapshotId = normalizeSnapshotId(payload.snapshotId);
+          const rawCurrent = await this.adapter.readCurrentRecord(
+            scope,
+            grant,
+            payload.privView,
+            `priv-snap:${payload.targetKey}`,
+          );
+          let currentSnapshotId: string | null = null;
+          if (rawCurrent !== null) {
+            try {
+              currentSnapshotId = decodeStoredLiveFact<LiveLocalSnapshotFactDto>(rawCurrent).snapshotId;
+            } catch {
+              currentSnapshotId = null;
+            }
+          }
+          if (currentSnapshotId === null || currentSnapshotId !== normalizedSnapshotId) {
+            this.#deletePrivateOp(scopeKey, row.opId);
+            continue;
+          }
+          await this.#completeReplaceOp(scope, grant, row.opId, { ...payload, snapshotId: normalizedSnapshotId });
+          recovered += 1;
           continue;
         }
-        const payload = JSON.parse(row.payloadJson) as PendingReplacePayload;
         await this.#completeReplaceOp(scope, grant, row.opId, payload);
         recovered += 1;
       } else if (row.opKind === 'purge') {
@@ -527,9 +561,7 @@ export class LivePrivateLifecycle {
       (await this.protectedPayloads.disposableFingerprint(privView, input.plaintextPayload)) ??
       createHash('sha256').update(`meta-only:${input.snapshotId}:${nowMs}`).digest('hex');
 
-    const snapshotId = isStrictSnapshotId(input.snapshotId)
-      ? input.snapshotId
-      : `lsnap:${createHash('sha256').update(input.snapshotId, 'utf8').digest('hex')}`;
+    const snapshotId = normalizeSnapshotId(input.snapshotId);
     const fact: LiveLocalSnapshotFactDto = {
       scope: { tenant: scope.tenantId, clone: input.cloneId, worktree: input.worktreeId },
       worktreeId: input.worktreeId,
@@ -616,16 +648,16 @@ export class LivePrivateLifecycle {
       worktreeId: input.worktreeId,
       targetKey,
       privView,
-      snapshotId: input.snapshotId,
+      snapshotId,
       newKeyRef,
       prevKeyRef: prevRow?.keyRef ?? null,
       hadPrev: prevRow !== undefined,
       derivedIndexTerms: [...input.derivedIndexTerms],
     };
 
-    // Persist the durable replacement operation BEFORE publish in state 'prepared': an interruption
-    // before the publish transition is recorded means the successor never became current, so
-    // recovery discards it without touching keys, index terms or the current snapshot.
+    // Persist the durable replacement operation BEFORE publish in state 'prepared': if the process
+    // dies before the publish transition is recorded, recovery reconciles the op against the
+    // currently published snapshot and only completes it when this successor actually became current.
     this.#withImmediateTx(() => {
       this.kernel.engine.db
         .prepare(
@@ -643,8 +675,9 @@ export class LivePrivateLifecycle {
     try {
       published = await this.adapter.completeGeneration(scope, grant, completion, fencingToken);
     } catch (error) {
-      // Publish failed before committing — cancel the prepared replacement op cleanly
-      this.#deletePrivateOp(scopeKey, opId);
+      // The publish outcome is UNCERTAIN here: the adapter can throw after the SQLite commit, so
+      // the successor may already be current. Leave the prepared op durable for recovery to
+      // reconcile against the published snapshot instead of assuming the publish never committed.
       throw error;
     }
     if (published.status !== 'published') {
@@ -652,8 +685,12 @@ export class LivePrivateLifecycle {
       throw new Error(`private snapshot generation did not publish: ${published.status}`);
     }
 
-    // Record the publish transition durably BEFORE any key/index mutation: only a 'published' op
-    // may revoke the superseded key, swap the active index or dispose private generations.
+    if (options?.injectFailureAfterStep === 'after-publish-before-promotion') {
+      throw new Error('injected private replacement failure after publish before promotion');
+    }
+
+    // Record the publish transition durably BEFORE any key/index mutation. Recovery completes a
+    // 'published' op directly and reconciles a leftover 'prepared' op against the published snapshot.
     this.#withImmediateTx(() => {
       this.kernel.engine.db
         .prepare(
