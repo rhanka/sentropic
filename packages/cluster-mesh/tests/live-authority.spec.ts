@@ -12,10 +12,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'vitest';
+import { toCommitAndChangedFileFacts } from '@sentropic/engram-live';
 import {
+  buildGenerationCompletionMessage,
   buildLiveFactBatch,
-  buildLiveGenerationCompletionMessage,
   committedViewName,
+  createGenerationCorrelation,
+  LIVE_CONTENT_POLICY_VERSION,
   LIVE_CONTRACT_VERSION,
   LIVE_POLICY_VERSION,
   LIVE_PRODUCER_NAME,
@@ -23,8 +26,10 @@ import {
   privateViewName,
   REQUIRED_STORAGE_FENCING_WRITE_CLASSES,
   storageKeyForLiveFact,
+  type BatchDeliveryReceiptDto,
   type LiveCommitFactDto,
   type LiveLocalSnapshotFactDto,
+  type LiveScope,
 } from '../src/live/index.js';
 import {
   deriveCloneIdentity,
@@ -69,39 +74,81 @@ const makeDeclarationFixture = (tenant: string, suffix: string, worktreeSuffix =
   return { clone, worktree, declId, declaration };
 };
 
-const makeCommitFact = (cloneId: string, hexSeed: string, message: string): LiveCommitFactDto => ({
-  kind: 'commit',
-  schemaVersion: 1,
-  cloneId,
-  oid: { algorithm: 'sha1', value: hexSeed.padEnd(40, 'a').slice(0, 40) },
-  treeOid: { algorithm: 'sha1', value: (`f${hexSeed}`).padEnd(40, 'b').slice(0, 40) },
-  parents: [],
-  authorName: 'Carol',
-  authorTimestamp: 1700000200,
-  committerName: 'Carol',
-  committerTimestamp: 1700000200,
-  message,
-});
+const makeCommitFact = (cloneId: string, hexSeed: string, message: string): LiveCommitFactDto =>
+  toCommitAndChangedFileFacts({
+    cloneId,
+    algorithm: 'sha1',
+    oid: hexSeed.padEnd(40, 'a').slice(0, 40),
+    tree: (`f${hexSeed}`).padEnd(40, 'b').slice(0, 40),
+    parents: [],
+    author: { name: 'Carol', email: 'carol@example.com', unixSeconds: 1700000200, offsetMinutes: 0 },
+    committer: { name: 'Carol', email: 'carol@example.com', unixSeconds: 1700000200, offsetMinutes: 0 },
+    subject: message.slice(0, 80),
+    message: new Uint8Array(Buffer.from(message, 'utf8')),
+    parentDiffs: [],
+    extractorVersion: 'git-stream/1',
+    policyVersion: LIVE_POLICY_VERSION,
+  }).commit;
 
 const makeLocalSnapshotFact = (
   tenant: string,
   cloneId: string,
   worktreeId: string,
-  snapshotId: string,
+  hexSeed: string,
 ): LiveLocalSnapshotFactDto => ({
   scope: { tenant, clone: cloneId, worktree: worktreeId },
   worktreeId,
-  snapshotId,
+  snapshotId: `lsnap:${hexSeed.padEnd(64, '0').slice(0, 64)}`,
   kind: 'working-tree',
   diffKind: 'unstaged',
   capturedAt: 1700000250,
   diffDigest: 'a'.repeat(64),
   sealed: {
     state: 'metadata-only',
-    reason: 'metadata:key-unavailable',
+    reason: 'metadata:no-key',
   },
-  policyVersion: 'live-content-policy/1',
+  policyVersion: LIVE_CONTENT_POLICY_VERSION,
 });
+
+const makeCommittedCompletion = (
+  producerGenerationId: string,
+  batchScope: LiveScope,
+  declaration: WorkspaceDeclarationDto,
+  receipts: readonly BatchDeliveryReceiptDto[],
+  completedAt: number,
+  declarationRevisionOverride?: number,
+) =>
+  buildGenerationCompletionMessage({
+    correlation: createGenerationCorrelation({
+      producerGenerationId,
+      policyVersion: LIVE_POLICY_VERSION,
+      view: 'committed',
+      scope: batchScope,
+      authorizingDeclaration: {
+        declarationId: declaration.declarationId,
+        cloneId: declaration.cloneId,
+        worktreeId: declaration.worktreeId,
+        declarationRevision: declarationRevisionOverride ?? declaration.declarationRevision,
+      },
+      sourceBoundary: {
+        view: 'committed',
+        oidAlgorithm: 'sha1',
+        observedAt: completedAt,
+        refsFingerprint: 'a'.repeat(64),
+        headCommit: null,
+        rootOids: [],
+        configAttributesFingerprint: 'b'.repeat(64),
+        completeHistoryFrontier: true,
+      },
+    }),
+    receipts,
+    completionState: 'complete',
+    coverage: [{ axis: 'dag', state: 'current', reason: 'complete', pendingCount: 0, complete: true }],
+    exclusions: [],
+    errors: [],
+    remainingWork: 0,
+    completedAt,
+  });
 
 describe('L3a-L1 live authority, m8 fencing, identity triangle and atomic unregister', () => {
   it('a fencing token revoked before any real write causes no mutation and no publication', async () => {
@@ -241,21 +288,13 @@ describe('L3a-L1 live authority, m8 fencing, identity triangle and atomic unregi
       assert.equal(store.adapter.listDeletedMarkers(scope).length, 0);
 
       // 7. generation-publish write
-      const completionMsg = buildLiveGenerationCompletionMessage({
-        producerGenerationId: seedBatch.generationId,
-        policyVersion: LIVE_POLICY_VERSION,
-        view: 'committed',
-        scope: seedBatch.scope,
-        authorizingDeclaration: {
-          declarationId: declaration.declarationId,
-          cloneId: declaration.cloneId,
-          worktreeId: declaration.worktreeId,
-          declarationRevision: declaration.declarationRevision,
-        },
-        receipts: [seedReceipt],
-        completionState: 'complete',
-        completedAt: nowMs,
-      });
+      const completionMsg = makeCommittedCompletion(
+        seedBatch.generationId,
+        seedBatch.scope,
+        declaration,
+        [seedReceipt],
+        nowMs,
+      );
       await expectCode(
         () => store.adapter.completeGeneration(scope, grant, completionMsg, validToken),
         'denied',
@@ -321,10 +360,10 @@ describe('L3a-L1 live authority, m8 fencing, identity triangle and atomic unregi
         scope: { tenant: scope.tenantId, clone: wtB.clone.cloneId, worktree: wtB.worktree.worktreeId },
         producerName: LIVE_PRODUCER_NAME,
         contractVersion: LIVE_CONTRACT_VERSION,
-        policyVersion: LIVE_POLICY_VERSION,
+        policyVersion: LIVE_CONTENT_POLICY_VERSION,
         generationId: 'gen:0000000201',
         batchId: 'batch:0000000201',
-        facts: [makeLocalSnapshotFact(scope.tenantId, wtB.clone.cloneId, wtB.worktree.worktreeId, 'snap:b1')],
+        facts: [makeLocalSnapshotFact(scope.tenantId, wtB.clone.cloneId, wtB.worktree.worktreeId, 'b1')],
       });
       await expectCode(
         () => store.adapter.deliverBatch(scope, grant, privateBatchB, cloneToken),
@@ -354,10 +393,10 @@ describe('L3a-L1 live authority, m8 fencing, identity triangle and atomic unregi
         scope: { tenant: scope.tenantId, clone: wtA.clone.cloneId, worktree: wtA.worktree.worktreeId },
         producerName: LIVE_PRODUCER_NAME,
         contractVersion: LIVE_CONTRACT_VERSION,
-        policyVersion: LIVE_POLICY_VERSION,
+        policyVersion: LIVE_CONTENT_POLICY_VERSION,
         generationId: 'gen:0000000202',
         batchId: 'batch:0000000202',
-        facts: [makeLocalSnapshotFact(scope.tenantId, wtA.clone.cloneId, wtA.worktree.worktreeId, 'snap:a1')],
+        facts: [makeLocalSnapshotFact(scope.tenantId, wtA.clone.cloneId, wtA.worktree.worktreeId, 'a1')],
       });
       const rPrivA = await store.adapter.deliverBatch(scope, grant, privateBatchA, tokenWtA, {
         observationFrontier: { domains: { worktree: '1' } },
@@ -455,21 +494,7 @@ describe('L3a-L1 live authority, m8 fencing, identity triangle and atomic unregi
       store.declarations.revise(scope, rev2Decl);
 
       // Attempting to publish with stale revision 1 token/completion MUST be denied!
-      const staleCompletion = buildLiveGenerationCompletionMessage({
-        producerGenerationId: b1.generationId,
-        policyVersion: LIVE_POLICY_VERSION,
-        view: 'committed',
-        scope: b1.scope,
-        authorizingDeclaration: {
-          declarationId: declaration.declarationId,
-          cloneId: declaration.cloneId,
-          worktreeId: declaration.worktreeId,
-          declarationRevision: 1,
-        },
-        receipts: [r1],
-        completionState: 'complete',
-        completedAt: nowMs,
-      });
+      const staleCompletion = makeCommittedCompletion(b1.generationId, b1.scope, declaration, [r1], nowMs, 1);
       await expectCode(
         () => store.adapter.completeGeneration(scope, grant, staleCompletion, rev1Token),
         'denied',
@@ -603,6 +628,224 @@ describe('L3a-L1 live authority, m8 fencing, identity triangle and atomic unregi
         ),
         null,
       );
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('Finding 4 RED: sibling declarations are not interchangeable, withdrawal revokes issued fences, and revocation between admission and commit blocks all 7 write classes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-live-f4-fence-'));
+    const path = join(dir, 'live-f4.db');
+    const scope = { tenantId: 'tenant-f4', workspaceId: 'ws-f4' };
+    const grant = grantFor({
+      token: 'g-live-f4',
+      moduleId: 'engram-live',
+      scope,
+      operations: ['read', 'write', 'publish', 'maintain'],
+    });
+    const nowMs = Date.parse('2026-12-16T05:40:00.000Z');
+    const clock = () => new Date(nowMs).toISOString();
+    const wtA = makeDeclarationFixture(scope.tenantId, 'repo-f4', 'wt-a');
+    const wtB = makeDeclarationFixture(scope.tenantId, 'repo-f4', 'wt-b');
+    assert.equal(wtA.clone.cloneId, wtB.clone.cloneId);
+
+    const store = openLiveSqliteStore({ path, incarnation: 'live-f4-inc-1', cursorSecret: 's-f4', now: clock });
+    try {
+      store.declarations.register(scope, wtA.declaration);
+      store.declarations.register(scope, wtB.declaration);
+
+      // Issue committed token bound strictly to wtA
+      const { token: tokA } = await store.issueFencingToken({
+        scope,
+        declaration: wtA.declaration,
+        view: 'committed',
+        ownerId: grant.principalId,
+        ttlMs: 120_000,
+      });
+      // Withdraw wtA while sibling wtB remains active at the same revision 1!
+      store.declarations.unregister(scope, {
+        declarationId: wtA.declaration.declarationId,
+        tenant: scope.tenantId,
+        cloneId: wtA.clone.cloneId,
+        worktreeId: wtA.worktree.worktreeId,
+        declarationRevision: wtA.declaration.declarationRevision,
+        reason: 'owner-request',
+        requestPrivatePurge: {
+          purgePrivateSnapshots: true,
+          purgeDerivedIndexes: true,
+          revokeDecryptability: true,
+          preserveCommittedHistory: true,
+        },
+      });
+
+      // Sibling wtB MUST NOT authorize tokA (withdrawn wtA)!
+      const bSibling = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: wtA.clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: 'gen:0000000701',
+        batchId: 'batch:f4-sibling',
+        facts: [makeCommitFact(wtA.clone.cloneId, 'f401', 'must be denied after wtA withdrawal')],
+      });
+      await expectCode(
+        () => store.adapter.deliverBatch(scope, grant, bSibling, tokA),
+        'denied',
+        'withdrawn declaration fence cannot piggyback on sibling declaration on same clone',
+      );
+      assert.equal(store.adapter.findBatchReceipt(scope, bSibling.batchId), null);
+
+      // Now test revocation injected BETWEEN admission and commit for all 7 write classes using fresh wtB tokens!
+      const view = committedViewName(wtB.clone.cloneId);
+
+      // Pre-stage one batch for class 7 (generation-publish)
+      const { token: tokPub } = await store.issueFencingToken({
+        scope,
+        declaration: wtB.declaration,
+        view: 'committed',
+        ownerId: grant.principalId,
+        ttlMs: 120_000,
+      });
+      const bSeed = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: wtB.clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: 'gen:0000000702',
+        batchId: 'batch:f4-seed',
+        facts: [makeCommitFact(wtB.clone.cloneId, 'f402', 'seed for publish race')],
+      });
+      const rSeed = await store.adapter.deliverBatch(scope, grant, bSeed, tokPub);
+      const compSeed = makeCommittedCompletion(bSeed.generationId, bSeed.scope, wtB.declaration, [rSeed], nowMs);
+
+      const raceClasses: {
+        readonly name: string;
+        readonly run: (tok: Awaited<ReturnType<typeof store.issueFencingToken>>['token']) => Promise<unknown>;
+      }[] = [
+        {
+          name: 'fact',
+          run: (tok) =>
+            store.adapter.deliverBatch(
+              scope,
+              grant,
+              buildLiveFactBatch({
+                scope: { tenant: scope.tenantId, clone: wtB.clone.cloneId },
+                producerName: LIVE_PRODUCER_NAME,
+                contractVersion: LIVE_CONTRACT_VERSION,
+                policyVersion: LIVE_POLICY_VERSION,
+                generationId: 'gen:0000000703',
+                batchId: 'batch:f4-race-fact',
+                facts: [makeCommitFact(wtB.clone.cloneId, 'f403', 'race fact')],
+              }),
+              tok,
+              { beforeCommitHook: () => store.revokeFencingToken(scope, tok) } as unknown as Record<string, unknown>,
+            ),
+        },
+        {
+          name: 'cursor',
+          run: (tok) =>
+            store.adapter.writeCursor(
+              scope,
+              grant,
+              { cursorKey: 'race:cursor', value: 'v1' },
+              tok,
+              { beforeCommitHook: () => store.revokeFencingToken(scope, tok) } as unknown as Record<string, unknown>,
+            ),
+        },
+        {
+          name: 'progress',
+          run: (tok) =>
+            store.adapter.recordProgress(
+              scope,
+              grant,
+              { operationKey: 'race:prog', status: 'pending', cursor: 'c1' },
+              tok,
+              { beforeCommitHook: () => store.revokeFencingToken(scope, tok) } as unknown as Record<string, unknown>,
+            ),
+        },
+        {
+          name: 'park',
+          run: (tok) =>
+            store.adapter.parkWork(
+              scope,
+              grant,
+              { parkKey: 'race:park', reason: 'test', resumeAfterMs: nowMs + 1000 },
+              tok,
+              { beforeCommitHook: () => store.revokeFencingToken(scope, tok) } as unknown as Record<string, unknown>,
+            ),
+        },
+        {
+          name: 'relation-repair',
+          run: (tok) =>
+            store.adapter.repairRelations(
+              scope,
+              grant,
+              {
+                repairId: 'race:repair',
+                view,
+                changes: [{ kind: 'add', relation: 'code-rel', from: 'code:a', to: 'code:b' }],
+              },
+              tok,
+              { beforeCommitHook: () => store.revokeFencingToken(scope, tok) } as unknown as Record<string, unknown>,
+            ),
+        },
+        {
+          name: 'marker-delete',
+          run: (tok) =>
+            store.adapter.deleteMarker(
+              scope,
+              grant,
+              { markerId: 'race:marker' },
+              tok,
+              { beforeCommitHook: () => store.revokeFencingToken(scope, tok) } as unknown as Record<string, unknown>,
+            ),
+        },
+      ];
+
+      for (const item of raceClasses) {
+        const { token: tok } = await store.issueFencingToken({
+          scope,
+          declaration: wtB.declaration,
+          view: 'committed',
+          ownerId: grant.principalId,
+          ttlMs: 120_000,
+        });
+        await expectCode(() => item.run(tok), 'denied', `in-tx revocation blocks ${item.name}`);
+      }
+
+      // Class 7: generation-publish — inject declaration withdrawal between admission and commit!
+      await expectCode(
+        () =>
+          store.adapter.completeGeneration(scope, grant, compSeed, tokPub, {
+            beforeCommitHook: () =>
+              store.declarations.unregister(scope, {
+                declarationId: wtB.declaration.declarationId,
+                tenant: scope.tenantId,
+                cloneId: wtB.clone.cloneId,
+                worktreeId: wtB.worktree.worktreeId,
+                declarationRevision: wtB.declaration.declarationRevision,
+                reason: 'policy-withdrawn',
+                requestPrivatePurge: {
+                  purgePrivateSnapshots: true,
+                  purgeDerivedIndexes: true,
+                  revokeDecryptability: true,
+                  preserveCommittedHistory: true,
+                },
+              }),
+          } as unknown as Record<string, unknown>),
+        'denied',
+        'in-tx declaration withdrawal blocks generation-publish',
+      );
+
+      // Verify ZERO mutations persisted across all 7 write classes!
+      assert.equal(store.adapter.findBatchReceipt(scope, 'batch:f4-race-fact'), null);
+      assert.equal(store.adapter.readCursor(scope, 'race:cursor'), null);
+      assert.equal(store.adapter.listPendingProgress(scope).length, 0);
+      assert.equal(store.adapter.listParkedWork(scope).length, 0);
+      assert.equal(store.adapter.listRelationRepairs(scope).length, 0);
+      assert.equal(store.adapter.listDeletedMarkers(scope).length, 0);
+      assert.equal((await store.adapter.viewPointer(scope, grant, view)).generation, null);
     } finally {
       store.close();
       rmSync(dir, { recursive: true, force: true });
