@@ -19,6 +19,7 @@ import {
   decodeStoredLiveFact,
   encodeStoredLiveFact,
   LIVE_CONTRACT_VERSION,
+  LIVE_GENERATIONS_V1_CLAIM,
   LIVE_LEASED_V2_CLAIM,
   LIVE_POLICY_VERSION,
   LIVE_PRODUCER_NAME,
@@ -1378,6 +1379,117 @@ describe('L3a-L1 live generation race, bounded rebase and pin preservation', () 
         (await store.adapter.viewPointer(scope, grant, view)).version,
         pubHot.status === 'published' ? pubHot.pointerVersion : -1,
         'the aborted rebase must not advance the view pointer',
+      );
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('Finding 13 RED: a retired successor releases the lineage and its completion replay stays a durable abort', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-live-f13-released-'));
+    const path = join(dir, 'live-f13-rel.db');
+    const scope = { tenantId: 'tenant-f13rel', workspaceId: 'ws-f13rel' };
+    const grant = grantFor({
+      token: 'g-live-f13rel',
+      moduleId: 'engram-live',
+      scope,
+      operations: ['read', 'write', 'publish', 'maintain'],
+    });
+    const nowMs = Date.parse('2026-12-16T11:20:00.000Z');
+    const clock = () => new Date(nowMs).toISOString();
+    const { declaration, clone } = makeDeclarationFixture(scope.tenantId, 'repo-f13rel');
+    const view = committedViewName(clone.cloneId);
+    const producerId = 'gen:0000000901';
+    const batchFor = (fact: LiveCommitFactDto, generationId: string, batchId: string) =>
+      buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId,
+        batchId,
+        facts: [fact],
+      });
+
+    const store = openLiveSqliteStore({ path, incarnation: 'live-f13rel-inc-1', cursorSecret: 's-f13rel', now: clock });
+    try {
+      store.declarations.register(scope, declaration);
+      const { token } = await store.issueFencingToken({
+        scope,
+        declaration,
+        view: 'committed',
+        ownerId: grant.principalId,
+        ttlMs: 120_000,
+      });
+      const fence = { fenceId: token.tokenId, epoch: String(token.epoch) };
+
+      // G0 baseline, then the lineage stages its batch against G0.
+      const cBase = makeCommitFact(clone.cloneId, '9000', 'f13 released base');
+      const bBase = batchFor(cBase, 'gen:0000000900', 'batch:f13rel-base');
+      const rBase = await store.adapter.deliverBatch(scope, grant, bBase, token);
+      await store.adapter.completeGeneration(
+        scope,
+        grant,
+        makeCommittedCompletion('gen:0000000900', bBase.scope, declaration, [rBase], nowMs),
+        token,
+      );
+      const cStaged = makeCommitFact(clone.cloneId, '9001', 'f13 released staged');
+      const bStaged = batchFor(cStaged, producerId, 'batch:f13rel-staged');
+      const rStaged = await store.adapter.deliverBatch(scope, grant, bStaged, token);
+      const message = makeCommittedCompletion(producerId, bStaged.scope, declaration, [rStaged], nowMs + 1);
+
+      // A concurrent publication moves the view, so the staged publish must rebase.
+      const cConcurrent = makeCommitFact(clone.cloneId, '9002', 'f13 released concurrent');
+      const bConcurrent = batchFor(cConcurrent, 'gen:0000000902', 'batch:f13rel-concurrent');
+      const rConcurrent = await store.adapter.deliverBatch(scope, grant, bConcurrent, token);
+      const pubConcurrent = await store.adapter.completeGeneration(
+        scope,
+        grant,
+        makeCommittedCompletion('gen:0000000902', bConcurrent.scope, declaration, [rConcurrent], nowMs + 2),
+        token,
+      );
+      assert.equal(pubConcurrent.status, 'published');
+
+      // The rebase creates a successor and the producer dies before publishing it.
+      await assert.rejects(
+        () =>
+          store.adapter.completeGeneration(scope, grant, message, token, {
+            allowRebase: true,
+            rebuildEvicted: () => ({}),
+            onRebasedBeforePublish: () => {
+              throw new Error('injected crash after rebase before publish');
+            },
+          } as unknown as Record<string, unknown>),
+        /injected/i,
+      );
+      const successor = store.adapter.generationHandleForProducer(scope, producerId);
+      assert.ok(successor !== null, 'the interrupted rebase must leave its successor handle in the session');
+
+      // Retiring the lineage tip also releases its producer binding, so the storage can no longer
+      // resume this lineage: the Rule 2.5 recovery inspection must read that as a released abort.
+      const bound = store.kernel.bindNew(grant) as unknown as ScopedRuntime;
+      await bound.generationsExact(LIVE_GENERATIONS_V1_CLAIM).abort(successor, { fence });
+
+      const released = await store.adapter.completeGeneration(scope, grant, message, token);
+      assert.equal(released.status, 'aborted', 'a released lineage MUST NOT resolve as a publication');
+      assert.equal(released.published, false);
+      assert.equal(released.status === 'aborted' ? released.reason : null, 'aborted-released');
+      assert.equal(
+        store.adapter.generationHandleForProducer(scope, producerId),
+        null,
+        'the released abort must clear the stored session',
+      );
+
+      // Finding 13 residual: the replay of a released completion returns the durable aborted
+      // outcome instead of degrading into a lineage error.
+      const replay = await store.adapter.completeGeneration(scope, grant, message, token);
+      assert.equal(replay.status, 'aborted', 'the released abort replay must return the durable outcome');
+      assert.equal(replay.published, false);
+      assert.equal(replay.status === 'aborted' ? replay.reason : null, 'aborted-released');
+      assert.ok(
+        await store.adapter.readCurrentRecord(scope, grant, view, storageKeyForLiveFact(cConcurrent)),
+        'the concurrent publication must stay current and untouched',
       );
     } finally {
       store.close();
