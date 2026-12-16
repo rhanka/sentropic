@@ -41,13 +41,15 @@ import {
   type SessionFrontIngestInput,
 } from '../memory/access-port.js';
 import {
-  composeMemoryService, MemoryJournalConflictError, MemoryJournalDisabledError,
+  composeMemoryService, isSessionEventEnvelope, MemoryJournalConflictError, MemoryJournalDisabledError,
   type MemoryJournalDelivery, type MemoryServiceCore, type MemoryServiceOptions,
 } from '../memory/service.js';
 
 export type { AtomicNeutralOutboxCapability } from '../memory/access-port.js';
 export { MemoryJournalConflictError, MemoryJournalDisabledError } from '../memory/service.js';
-export type { MemoryJournalDelivery, MemoryServiceOptions, ResolvedMemorySession } from '../memory/service.js';
+export type {
+  MemoryJournalDelivery, MemoryServiceOptions, MemoryServiceToolCall, ResolvedMemorySession,
+} from '../memory/service.js';
 export {
   openPostgresSessionDb, openSqliteSessionDb, SESSION_FRONT_OUTBOX_CHAIN, type MemoryServiceSessionDb,
 } from '../session-db/open.js';
@@ -173,10 +175,6 @@ const requireAtomicOutboxCapability = (outbox: AtomicNeutralOutboxCapability): v
     );
   }
 };
-
-/** The published session event names itself; every other body is the citation ingest. */
-const isSessionEventEnvelope = (value: unknown): boolean =>
-  isPlainObjectBody(value) && (value as Record<string, unknown>).schemaVersion === 'engram.session-event/v1';
 
 export const createMemoryNamespaceModule = (
   options: MemoryNamespaceOptions,
