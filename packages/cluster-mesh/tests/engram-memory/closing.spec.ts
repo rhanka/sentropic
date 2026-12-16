@@ -48,7 +48,8 @@ const outbox = async (db: MemoryServiceSessionDb) =>
 const enroll = (opened: Awaited<ReturnType<typeof openClosingService>>, enrolled = true, idempotencyKey = `opt-in-${enrolled}`) =>
   opened.service.enrollment.set({ enrolled, idempotencyKey, reasonRef: 'fixture:owner-request' }, OWNER);
 
-describe.each(backends.filter((backend) => backend.enabled))('session journal on the durable $name kernel', ({ storage }) => {
+// Every event is several fsynced commits: the 5 s unit default is too tight for a loaded runner.
+describe.each(backends.filter((backend) => backend.enabled))('session journal on the durable $name kernel', { timeout: 60_000 }, ({ storage }) => {
   it('should journal an enrolled event exactly once and keep keys, ordinals and outbox across a restart', async () => {
     const open = await storage();
     let db = await open();
