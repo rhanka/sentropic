@@ -634,14 +634,14 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
       const stillOpen = await store3.protectedPayloads.openSealed(v2Payload);
       assert.equal(Buffer.from(stillOpen).toString('utf8'), SECRET_V3);
 
-      // 3. Inject failure after unregister during purge -> close & reopen -> recovery finishes key revocation, index wipe, and physical disposal!
+      // 3. Inject failure after the withdrawal commits during purge -> close & reopen -> recovery finishes key revocation, index wipe, and physical disposal!
       await assert.rejects(
         () =>
           store3.privateLifecycle.unregisterAndPurgePrivate(
             scope,
             fullGrant,
             revocation,
-            { injectFailureAfterStep: 'unregister' } as unknown as Record<string, unknown>,
+            { injectFailureAfterStep: 'withdraw-committed' } as unknown as Record<string, unknown>,
           ),
         /injected/i,
       );
@@ -668,6 +668,7 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
   it('Finding 12 RED: a replacement interrupted before publish is discarded without revoking keys, swapping the index, or disposing the current snapshot', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cm-live-f12-pre-publish-'));
     const path = join(dir, 'live-f12-pre-publish.db');
@@ -774,6 +775,110 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
         'f12a_current_term',
       ]);
       assert.deepEqual(directoryContainsBytes(dir, ABANDONED_PAYLOAD), []);
+    } finally {
+      store2.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('Finding 12 RED: the durable purge op commits with the declaration withdrawal so a crash right after it stays recoverable', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-live-f12-purge-commit-'));
+    const path = join(dir, 'live-f12-purge-commit.db');
+    const incarnation = 'live-f12-inc-2';
+    const scope = { tenantId: 'tenant-f12b', workspaceId: 'ws-f12b' };
+    const grant = grantFor({
+      token: 'g-live-f12b',
+      moduleId: 'engram-live',
+      scope,
+      operations: ['read', 'write', 'publish', 'maintain'],
+    });
+    const nowMs = Date.parse('2026-12-16T09:20:00.000Z');
+    const clock = () => new Date(nowMs).toISOString();
+    const { declaration, clone, worktree } = makeDeclarationFixture(scope.tenantId, 'repo-f12b');
+    const keyPort = createInMemoryKeyProtectionPort();
+    const PRIVATE_SECRET = 'FINDING12-WITHDRAWN-PRIVATE-SECRET-676767';
+    let sealed!: NonNullable<
+      Awaited<ReturnType<ReturnType<typeof openLiveSqliteStore>['privateLifecycle']['replaceLatestSnapshot']>>['sealedPayload']
+    >;
+    const revocation: DeclarationRevocationDto = {
+      declarationId: declaration.declarationId,
+      tenant: scope.tenantId,
+      cloneId: clone.cloneId,
+      worktreeId: worktree.worktreeId,
+      declarationRevision: declaration.declarationRevision,
+      reason: 'owner-request',
+      requestPrivatePurge: {
+        purgePrivateSnapshots: true,
+        purgeDerivedIndexes: true,
+        revokeDecryptability: true,
+        preserveCommittedHistory: true,
+      },
+    };
+
+    const store1 = openLiveSqliteStore({ path, incarnation, cursorSecret: 's-f12b', now: clock, protectionKeyPort: keyPort });
+    try {
+      store1.declarations.register(scope, declaration);
+      const { token } = await store1.issueFencingToken({
+        scope,
+        declaration,
+        view: 'private',
+        ownerId: grant.principalId,
+        ttlMs: 120_000,
+      });
+      const snap = await store1.privateLifecycle.replaceLatestSnapshot(
+        scope,
+        grant,
+        {
+          declaration,
+          cloneId: clone.cloneId,
+          worktreeId: worktree.worktreeId,
+          snapshotId: snapId('f12b01'),
+          kind: 'working-tree',
+          diffKind: 'unstaged',
+          plaintextPayload: Buffer.from(PRIVATE_SECRET, 'utf8'),
+          derivedIndexTerms: ['f12b_term'],
+          frontierVersion: '1',
+        },
+        token,
+      );
+      assert.equal(snap.sealedState, 'sealed');
+      sealed = snap.sealedPayload!;
+
+      // Crash window of finding 12: the withdrawal commits, then the process dies before any cleanup.
+      await assert.rejects(
+        () =>
+          store1.privateLifecycle.unregisterAndPurgePrivate(scope, grant, revocation, {
+            injectFailureAfterStep: 'withdraw-committed',
+          }),
+        /injected/i,
+      );
+      assert.equal(
+        store1.declarations.status(scope, {
+          declarationId: declaration.declarationId,
+          cloneId: clone.cloneId,
+          worktreeId: worktree.worktreeId,
+        }),
+        'withdrawn',
+        'the withdrawal itself must remain durable',
+      );
+    } finally {
+      store1.close();
+    }
+
+    const store2 = openLiveSqliteStore({ path, incarnation, cursorSecret: 's-f12b', now: clock, protectionKeyPort: keyPort });
+    try {
+      const recovered = await store2.privateLifecycle.recoverPendingOperations(scope, grant);
+      assert.ok(
+        recovered >= 1,
+        'a withdrawn private declaration MUST retain a durable purge op that recovery resumes',
+      );
+      await expectCode(
+        () => store2.protectedPayloads.openSealed(sealed),
+        'denied',
+        'recovered purge must revoke decryptability of withdrawn private snapshots',
+      );
+      assert.deepEqual(store2.privateLifecycle.listDerivedIndexTerms(scope, clone.cloneId, worktree.worktreeId), []);
+      assert.deepEqual(directoryContainsBytes(dir, PRIVATE_SECRET), []);
     } finally {
       store2.close();
       rmSync(dir, { recursive: true, force: true });
