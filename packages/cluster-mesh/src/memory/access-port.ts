@@ -65,6 +65,12 @@ export type {
   TrackTemplateHead,
 } from './track-guard.js';
 
+// The production bindings of this port on the durable session-db kernel.
+export {
+  createKernelMemoryStore, createKernelSessionDb, createSessionCallerDirectory, SessionCallerMismatchError,
+  type KernelMemoryStoreOptions, type SessionCallerDirectory,
+} from './kernel-bindings.js';
+
 export const MEMORY_ACCESS_NAMESPACE = '/memory' as const;
 export const MEMORY_PROJECTION_OUTBOX_KIND = 'memory-projection-outbox' as const;
 /** D17: the remote probe budget bounds the degraded transition. */
@@ -624,7 +630,8 @@ const validateEnvelope = (envelope: DomainBlindRecordEnvelope): void => {
   }
 };
 
-const entryMatchesCitation = (
+/** Whether a sealed session turn is the one a citation names. */
+export const entryMatchesCitation = (
   entry: SessionDbEntry | null,
   citation: SessionDbCitation,
   transcript: string | undefined,
@@ -870,6 +877,9 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
       return await operation();
     } catch (error) {
       if (error instanceof MemoryAccessInputError) throw error;
+      // The session-db is durable storage too: a fault it names transient is
+      // the same retriable degraded response as a transient store fault.
+      if (error instanceof MemoryStoreTransientError) throw new ClusterMeshMemoryDegradedError(error.message);
       throw new MemorySessionDbError('the neutral session-db refused the operation');
     }
   };
