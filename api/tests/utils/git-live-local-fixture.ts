@@ -195,13 +195,15 @@ const identity = { subject: 'alice', tenantId: 'tenant-a', clientId: 'app', cred
 export type GitLiveWorld = Awaited<ReturnType<typeof createGitLiveWorld>>;
 
 export async function createGitLiveWorld(options: { placement?: 'db' | 'object'; blobs?: (pool: Pool) => PublicationBlobStore;
-  executor?: boolean } = {}) {
+  executor?: boolean; poolMax?: number; leaseReadsPool?: boolean } = {}) {
   const admin = new Pool({ connectionString: process.env.DATABASE_URL });
   const database = `git_live_${randomUUID().replaceAll('-', '')}`;
   await admin.query(`CREATE DATABASE "${database}"`);
   const url = new URL(process.env.DATABASE_URL!); url.pathname = `/${database}`;
   const ends: Promise<void>[] = [];
-  const pool = new Pool({ connectionString: url.toString(), idleTimeoutMillis: 0 });
+  // A bounded pool also bounds the wait for a connection, so a nested acquisition fails the test instead of hanging it.
+  const pool = new Pool({ connectionString: url.toString(), idleTimeoutMillis: 0,
+    ...(options.poolMax ? { max: options.poolMax, connectionTimeoutMillis: 5_000 } : {}) });
   pool.on('connect', client => ends.push(new Promise<void>(resolve => client.once('end', resolve))));
   await migrateCmFixtureDatabase(pool);
   await seedCmArtifactIdentity(pool, { otherUsers: ['bob'] });
@@ -230,8 +232,12 @@ export async function createGitLiveWorld(options: { placement?: 'db' | 'object';
     writablePaths: ['ui/**'], refusedWritePaths: ['api/**', 'deploy/**'],
     publicationPolicy: { personalBranchPrefix: 'artifact/p/', sharedPublishers: [], delegatedPublication: 'personal-only' },
     canWrite: true, codePolicyRef: 'fixture' };
-  const leaseAcquire = vi.fn(async () => ({ token: 'fixture-lease', repositoryId: '123', expiresAt: '2099-01-01T00:00:00Z',
-    permissions: { contents: 'write', metadata: 'read' } as const, credentialVersion: 'v1' }));
+  const leaseAcquire = vi.fn(async () => {
+    // The product lease host keeps its credential envelopes in this same database, behind this same pool.
+    if (options.leaseReadsPool) await pool.query('SELECT 1');
+    return { token: 'fixture-lease', repositoryId: '123', expiresAt: '2099-01-01T00:00:00Z',
+      permissions: { contents: 'write', metadata: 'read' } as const, credentialVersion: 'v1' };
+  });
   const leaseHost = { targets: [{ locator: repository.locator, storageScopeId, repoId: repository.repoId }],
     acquire: leaseAcquire, subscribe: () => () => undefined };
   const onRevoked = vi.fn(async () => undefined);

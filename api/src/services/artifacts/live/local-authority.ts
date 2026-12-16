@@ -1,10 +1,12 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Pool } from 'pg';
 import { ArtifactOperationError, createGitPort, createGitToolService, createLiveService, createPostgresLiveStore, LIVE_IDLE_THRESHOLD_MS,
   type GitCodeRightsPort, type GitForge, type GitHumanDirectory, type GitIdentity, type GitInstallationLeasePort, type GitPort,
   type GitPortTarget, type GitRepositoryRegistry, type GitToolsDeps, type LiveAuthority, type LiveDraftRecord, type LiveIdentity, type LiveInvitationPort,
-  type LiveKeyPort, type LiveServiceDeps, type LiveSessionService, type LiveWorkerPort } from '@sentropic/artifacts';
+  type LiveKeyPort, type LiveServiceDeps, type LiveSessionService, type LiveStore, type LiveWorkerPort } from '@sentropic/artifacts';
 import { createPostgresGitBindingStore } from '@sentropic/artifacts/adapters/postgres';
 import { liveStoreDrafts, liveStoreFences } from '@sentropic/artifacts/live-host';
+import type { FinalizeTxClient } from '@sentropic/artifacts/server/commit-contract';
 import { artifactReadClient } from '../authorization';
 import { localJobId } from './build-jobs';
 import { readLocalBinding } from './forge-binding';
@@ -19,14 +21,14 @@ const TOOL_OPERATIONS = ['fetch_app_source', 'git_attach', 'git_publish'] as con
 export const LOCAL_GIT_LIVE_OPERATIONS = [...TOOL_OPERATIONS, ...LIVE_OPERATIONS] as const;
 
 export interface LocalAuthorityDeps {
-  readonly pool: Pool; readonly store: LocalBuildStore;
+  readonly pool: Pool; /** Where live-locked transactions connect (`lockedUnitPool`). */ readonly units: Pool; readonly store: LocalBuildStore;
   readonly registry: GitRepositoryRegistry; readonly forge: GitForge; readonly leases: GitInstallationLeasePort;
   readonly codeRights: GitCodeRightsPort; readonly directory: GitHumanDirectory; readonly committer: GitIdentity;
   readonly cursorKey: Uint8Array; readonly draftKeys: LiveKeyPort; readonly people: Omit<LiveInvitationPort, 'qualified'>;
   readonly journal?: GitToolsDeps['journal']; readonly onWorkerEvent?: LiveServiceDeps['onWorkerEvent'];
   executor(): LocalExecutor | undefined;
   /** Current authority of a principal without a live request (binding owner in the background, invited reader). */
-  authority(storageScopeId: string, principalId: string): Promise<LocalAuthorization>;
+  authority(storageScopeId: string, principalId: string, client?: FinalizeTxClient): Promise<LocalAuthorization>;
   now(): number;
 }
 /** A verified request: its own credential answers for its actor, never for another principal. */
@@ -36,10 +38,22 @@ export interface IdleSession extends LiveKey { readonly jobId: string | null; re
 /**
  * Local git.live authority: every decision reads this database, the registry and the code-rights port again. It owns
  * the forge leases, the draft store and the session lifecycle; the executor only projects or stops what it is told to.
+ * The live service asks it again inside its transactions: those reads run on the transaction's own client (`reader`), so a
+ * request never waits for a second connection while it holds an artifact's lock.
  */
 export function createLocalAuthority(deps: LocalAuthorityDeps) {
+  /** The client is withdrawn when its transaction ends: work started inside one and still running afterwards reads the pool. */
+  const unit = new AsyncLocalStorage<{ client?: FinalizeTxClient }>();
+  const reader = (): FinalizeTxClient => unit.getStore()?.client ?? artifactReadClient(deps.pool);
   const bindings = createPostgresGitBindingStore(deps.pool);
-  const store = createPostgresLiveStore(deps.pool);
+  /** The binding read uses only `query`, so the transaction client serves it as a pool does. */
+  const currentBinding = (storageScopeId: string, artifactId: string) =>
+    createPostgresGitBindingStore(reader() as unknown as Pool).get(storageScopeId, artifactId);
+  const sessions = createPostgresLiveStore(deps.units);
+  const store: LiveStore = { ...sessions, transaction: (identity, action) => sessions.transaction(identity, async tx => {
+    const current: { client?: FinalizeTxClient } = { client: tx.client };
+    try { return await unit.run(current, () => action(tx)); } finally { current.client = undefined; }
+  }) };
   const drafts = liveStoreDrafts(store, deps.draftKeys, deps.now);
   const fences = liveStoreFences(store);
   const codeRight = (storageScopeId: string, repoId: string, actorId: string) =>
@@ -49,14 +63,14 @@ export function createLocalAuthority(deps: LocalAuthorityDeps) {
     return executor?.live !== undefined && await executor.admits().then(value => value === true, () => false);
   };
   const artifact = async (storageScopeId: string, artifactId: string) => {
-    const { rows } = await deps.pool.query<{ owner_id: string; lifecycle_state: string }>(
+    const { rows } = await reader().query<{ owner_id: string; lifecycle_state: string }>(
       'SELECT owner_id, lifecycle_state FROM artifacts.artifacts WHERE storage_scope_id=$1 AND id=$2', [storageScopeId, artifactId]);
     if (rows[0]?.lifecycle_state !== 'active') throw new ArtifactOperationError('access_denied');
     return rows[0];
   };
   /** An active invitation to the session that runs now; a plain read, because it is asked under the live lock. */
   const invited = async (storageScopeId: string, artifactId: string, generation: number, principalId: string) => {
-    const { rows } = await deps.pool.query(`SELECT 1 FROM artifacts.live_invitations i JOIN artifacts.live_drafts d
+    const { rows } = await reader().query(`SELECT 1 FROM artifacts.live_invitations i JOIN artifacts.live_drafts d
       ON d.storage_scope_id=i.storage_scope_id AND d.artifact_id=i.artifact_id AND d.binding_generation=i.binding_generation
       WHERE i.storage_scope_id=$1 AND i.artifact_id=$2 AND i.binding_generation=$3 AND i.principal_id=$4 AND i.status='active'
         AND i.expires_at > $5 AND d.record #>> '{runtime,liveSessionId}' = i.live_session_id::text
@@ -95,7 +109,7 @@ export function createLocalAuthority(deps: LocalAuthorityDeps) {
    * that a re-drive settles, instead of the oldest ones of a scope. */
   function session(caller?: LocalCaller, pending?: LiveIdentity[]) {
     const member = async (storageScopeId: string, principalId: string) => (caller && caller.actorId === principalId
-      && caller.storageScopeId === storageScopeId ? caller.authorization : await deps.authority(storageScopeId, principalId)).current();
+      && caller.storageScopeId === storageScopeId ? caller.authorization : await deps.authority(storageScopeId, principalId, reader())).current(reader());
     const git = createGitPort({ registry: deps.registry, leases: deps.leases, forge: deps.forge, directory: deps.directory,
       committer: deps.committer, cursorKey: deps.cursorKey, now: deps.now,
       async authorize(target, write) {
@@ -108,7 +122,7 @@ export function createLocalAuthority(deps: LocalAuthorityDeps) {
       ...(deps.onWorkerEvent ? { onWorkerEvent: deps.onWorkerEvent } : {}), invitations: { ...deps.people, qualified: true },
       async authorize({ actorId, storageScopeId }, artifactId): Promise<LiveAuthority> {
         const row = await artifact(storageScopeId, artifactId);
-        const binding = await bindings.get(storageScopeId, artifactId);
+        const binding = await currentBinding(storageScopeId, artifactId);
         if (!binding || binding.state === 'detached') throw new ArtifactOperationError('git_not_attached');
         const repository = await deps.registry.get(storageScopeId, binding.repoId);
         if (!repository) throw new ArtifactOperationError('git_repo_not_registered');
