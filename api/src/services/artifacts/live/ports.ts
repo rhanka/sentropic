@@ -145,8 +145,10 @@ export type LocalCompletionOutcome = { readonly state: 'published'; readonly rec
   | { readonly state: 'built'; readonly reason: string };
 /** The only way back into the authority. */
 export interface LocalCompletionPort {
+  /** Every claim that the request fixed must be sealed back unchanged: a mismatch is refused without effect. */
   complete(completion: LocalCompletion, files: readonly CandidateFile[]): Promise<LocalCompletionOutcome>;
-  /** Terminal executor failure of the current attempt; a fenced-out attempt is refused without effect. */
+  /** Terminal executor failure of the current attempt; a fenced-out attempt, or one whose candidate is already sealed, is
+   * refused without effect. */
   fail(input: { jobId: string; fence: AttemptFence; code: string; reason?: string }): Promise<void>;
 }
 export interface LocalExecutor {

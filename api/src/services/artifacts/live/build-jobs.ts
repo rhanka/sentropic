@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { resolvePendingJob, type AttemptFence, type Handoff, type HandoffReceipt, type HostRecheckView } from '@sentropic/artifacts/live-host';
-import type { LocalCompletion } from '@sentropic/artifacts/server/publication-live';
+import { LiveHostError, resolvePendingJob, type AttemptFence, type Handoff, type HandoffReceipt, type HostRecheckView } from '@sentropic/artifacts/live-host';
+import { publicationRefusal, type LocalCompletion, type LocalCompletionClaims } from '@sentropic/artifacts/server/publication-live';
 import { LiveError, type LiveKey } from './records';
 import { unconfigured, type ForgeBinding, type ForgeBindings, type LocalBinding } from './forge-binding';
 import type { HandoffOutcomes } from './handoff-publication';
@@ -102,6 +102,21 @@ export const localJobId = (identity: readonly unknown[]) =>
 export const sameFence = (a: AttemptFence | null, b: AttemptFence | null) => a?.runId === b?.runId && a?.attempt === b?.attempt;
 export const attemptLost = (job: LocalBuildJob, now: number, ttlMs: number) =>
   job.attemptStartedAt === null || now - job.attemptStartedAt >= ttlMs;
+
+/** Every signed claim that the admitted job already fixes. A completion that differs says nothing about the job it names: it
+ * is refused before any transition and before any receipt is read, so it can neither end that job nor borrow its receipt. */
+export function assertJobClaims(job: LocalBuildJob, claims: LocalCompletionClaims): void {
+  if (claims.scopeId !== job.storageScopeId || claims.artifactId !== job.artifactId) throw publicationRefusal('scope_mismatch');
+  if (claims.generation !== job.generation) throw publicationRefusal('generation_mismatch');
+  if (claims.jobId !== job.jobId || claims.commitSha !== job.commitSha) throw publicationRefusal('job_not_pending');
+  if (claims.kind !== job.kind || (job.treeSha !== null && claims.treeSha !== job.treeSha)) throw new LiveHostError('handoff_evidence_missing');
+  if (claims.expectedReleaseId !== job.expectedReleaseId) throw publicationRefusal('release_conflict');
+  if (!sameFence(job.fence, { runId: claims.runId, attempt: claims.attempt })) throw publicationRefusal('attempt_fenced');
+}
+/** Who may end an attempt whose candidate is sealed: that candidate's own completion. */
+export interface SealHolder { nonce?: string }
+export const holdsSeal = ({ sealed }: Pick<LocalBuildJob, 'sealed'>, by: SealHolder) => sealed === undefined
+  || (by.nonce !== undefined && sealed.completion.claims.nonce === by.nonce);
 
 /** The §8.3 view of one local job. An idle build is admitted by its DORMANT lease, not by a pending binding, so that it
  * never blocks an edit; the publication unit claims the binding for it under the same condition. */
