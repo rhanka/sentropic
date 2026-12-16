@@ -1,6 +1,7 @@
 // K1 profile catalogue and capability negotiation (L3a v4.1 frozen §3).
 // Data-pure: no backend, no enforcement; enforcement lives in K3/composition.
 
+import { createHash } from 'node:crypto';
 import { errResult, okResult, type ValidationResult } from './contracts.js';
 import { UnsupportedProfileError } from './errors.js';
 
@@ -106,3 +107,52 @@ export const requireProfile = (advertised: readonly ProfileId[], profile: Profil
 Object.freeze(PROFILE_IDS);
 for (const entry of Object.values(CONSUMER_REQUIREMENTS)) Object.freeze(entry);
 Object.freeze(CONSUMER_REQUIREMENTS);
+
+// K5b-1 (AMEND-L3A-2 §12.2 B, Rule 7.2): generation-family catalogue under
+// owner-ratified Q1-A and Q2-A. PROFILE_IDS and CONSUMER_REQUIREMENTS stay
+// untouched in K5b-1 (SF-2).
+export type GenerationFamilyProfile = 'generations-v1' | 'leased-snapshots-v1' | 'leased-snapshots-v2';
+
+export interface GenerationFamilyClaim {
+  readonly profile: GenerationFamilyProfile;
+  readonly version: string;
+  readonly digest: string;
+}
+
+const K5B_GENERATIONS_V1_MEANING =
+  'kernel-issued ids;begin captures generation and pointer version;caller cannot refresh base;bounded typed seal freezes input;atomic pointer metadata projections receipt journal publication;stale base cas-conflict;bounded rebase keeps newer observations under guarded heads entry-bound observation frontiers and typed closures;canonical dedup before closure eviction;lineage-tip recovery evidence;producer binding fixed at begin released on abort consumed on publish;composition-registered descriptor classifies records memberships projections relationships;qualified commit authority;composition maintenance fence;descriptor-authorized mutable visibility tombstones';
+
+const K5_LEASED_V1_MEANING =
+  'generation-vector pins;explicit release;kernel-clock expiry;no renewal;read-only;superseded writers never extended;unpinned disposal';
+
+const K5B_LEASED_V2_MEANING =
+  'generation-vector pins;explicit release;backend-clock expiry;bounded pin lifetime;no renewal;read-only;superseded writers never extended;unpinned disposal;typed denial reasons released expired not-retained;durable retention evidence;restart-durable pin metadata with bounded horizon;profile-bound pin provenance;authenticated boundary reopening';
+
+const familyDigest = (domainPrefix: string, profile: GenerationFamilyProfile, meaning: string): string =>
+  createHash('sha256').update(`${domainPrefix}:${profile}:${meaning}`, 'utf8').digest('hex');
+
+export const GENERATION_FAMILY_CATALOGUE: readonly GenerationFamilyClaim[] = Object.freeze([
+  Object.freeze({
+    profile: 'generations-v1' as const,
+    version: '1',
+    digest: familyDigest('k5b-generations', 'generations-v1', K5B_GENERATIONS_V1_MEANING),
+  }),
+  Object.freeze({
+    profile: 'leased-snapshots-v1' as const,
+    version: '1',
+    digest: familyDigest('k5-generations-v1', 'leased-snapshots-v1', K5_LEASED_V1_MEANING),
+  }),
+  Object.freeze({
+    profile: 'leased-snapshots-v2' as const,
+    version: '2',
+    digest: familyDigest('k5b-generations', 'leased-snapshots-v2', K5B_LEASED_V2_MEANING),
+  }),
+]);
+
+export const matchesGenerationClaim = (
+  declared: GenerationFamilyClaim,
+  expected: GenerationFamilyClaim,
+): boolean =>
+  declared.profile === expected.profile &&
+  declared.version === expected.version &&
+  declared.digest === expected.digest;
