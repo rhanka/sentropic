@@ -139,6 +139,13 @@ export function createFixtureExecutor(clock: () => number = Date.now) {
     } };
 }
 
+/** Holds one side of a race until the test lets it go on. */
+export function gate() {
+  let open!: () => void;
+  const opened = new Promise<void>(resolve => { open = resolve; });
+  return { opened, open };
+}
+
 /** Records every TCP destination of the process: only PostgreSQL (and an explicit blob endpoint) may appear. */
 export function watchSockets() {
   const destinations = new Set<string>();
@@ -249,6 +256,7 @@ export async function createGitLiveWorld(options: { placement?: 'db' | 'object';
   let sequence = 0;
   const world = {
     pool, faults, blobs, forge, executor, controls, storageScopeId, receiptKeys, archiveSigner, repository, leaseAcquire, onRevoked, identity,
+    receiptSigner: { kid: 'receipt-1', key: receipt.privateKey } as SigningKey,
     get host() { return host; }, get live() { return host.gitLive!; },
     /** A new process: every in-memory object is rebuilt from PostgreSQL and the blob store. */
     restart(overrides: Parameters<typeof build>[0] = {}) { host = build(overrides); return host; },
