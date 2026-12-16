@@ -28,13 +28,14 @@ import type { ScopedRuntime } from '../storage/scope-runtime.js';
 import type { SqliteKernel } from '../storage/sqlite/index.js';
 import type { CompactionResult, DurableProgressEntry } from '../storage/sqlite/purge.js';
 import {
-  canonicalEncodeLiveValue,
   classifyLiveFactKind,
   classifyLiveFactPrivacy,
   computeLogicalBatchSetRoot,
   encodeLiveFactBatch,
+  encodeStoredLiveFact,
   isLiveFactTombstone,
   LIVE_GENERATION_CONTROL_VERSION,
+  STORAGE_KERNEL_AUTHORITY,
   storageKeyForLiveFact,
   validateLiveFactBatch,
   validateLiveFencingToken,
@@ -82,12 +83,12 @@ export interface LiveRebaseInput {
   readonly sealBudget?: number;
 }
 
-export interface LiveRebaseOutcome extends LiveGenerationCompletionOutcome {
+export type LiveRebaseOutcome = LiveGenerationCompletionOutcome & {
   readonly rebasedFrom: string | null;
   readonly droppedRecords: readonly string[];
   readonly droppedMemberships: readonly string[];
   readonly droppedProjections: readonly string[];
-}
+};
 
 export interface WriteLiveCursorInput {
   readonly cursorKey: string;
@@ -432,13 +433,15 @@ export class LiveStorageAdapter {
     let hasPrivate = false;
     let hasCommitted = false;
     for (const fact of batch.facts) {
-      if (classifyLiveFactPrivacy(fact) === 'private') hasPrivate = true;
-      else hasCommitted = true;
+      const privacy = classifyLiveFactPrivacy(fact);
+      const kind = classifyLiveFactKind(fact);
+      if (privacy === 'private' || kind === 'local-coverage') hasPrivate = true;
+      else if (privacy === 'committed') hasCommitted = true;
     }
     if (hasPrivate && hasCommitted) {
       throw new StorageInvalidCommandError('batch cannot mix committed and private facts');
     }
-    const viewKind: LiveViewKind = hasPrivate ? 'private' : 'committed';
+    const viewKind: LiveViewKind = hasPrivate || batch.scope.worktree !== undefined ? 'private' : 'committed';
     if (viewKind === 'private' && !batch.scope.worktree) {
       throw new StorageDeniedError('private fact batch requires an explicit worktree scope');
     }
@@ -498,13 +501,13 @@ export class LiveStorageAdapter {
     const newTombstonedKeys = new Set<string>(session.tombstonedKeys);
 
     for (const fact of batch.facts) {
-      const key = storageKeyForLiveFact(fact);
+      const key = storageKeyForLiveFact(fact, { worktreeId: batch.scope.worktree });
       if (isLiveFactTombstone(fact)) {
         records[key] = null;
         newStagedKeys.delete(key);
         newTombstonedKeys.add(key);
       } else {
-        records[key] = canonicalEncodeLiveValue(fact);
+        records[key] = encodeStoredLiveFact(batch.scope, fact);
         newStagedKeys.add(key);
         newTombstonedKeys.delete(key);
       }
@@ -923,17 +926,17 @@ export class LiveStorageAdapter {
       return Object.freeze({
         controlVersion: LIVE_GENERATION_CONTROL_VERSION,
         kind: 'generation-completion-outcome',
+        authority: STORAGE_KERNEL_AUTHORITY,
         status: 'aborted',
         published: false,
         producerGenerationId: message.producerGenerationId,
         completionMessageDigest: message.messageDigest,
         view: message.view,
         scope: message.scope,
+        reason: message.abortReason ?? 'producer-aborted',
+        abortedAt: this.#nowMs(),
         storageGenerationId: session.handle.generation,
         storeIncarnation: this.kernel.incarnation,
-        pointerVersion: session.handle.base.pointerVersion,
-        publicationReceiptId: '',
-        publishedAt: this.#nowMs(),
       });
     }
 
@@ -951,6 +954,7 @@ export class LiveStorageAdapter {
       const outcome: LiveGenerationCompletionOutcome = Object.freeze({
         controlVersion: LIVE_GENERATION_CONTROL_VERSION,
         kind: 'generation-completion-outcome',
+        authority: STORAGE_KERNEL_AUTHORITY,
         status: 'published',
         published: true,
         producerGenerationId: message.producerGenerationId,
@@ -1056,6 +1060,7 @@ export class LiveStorageAdapter {
         const committedOutcome: LiveGenerationCompletionOutcome = Object.freeze({
           controlVersion: LIVE_GENERATION_CONTROL_VERSION,
           kind: 'generation-completion-outcome',
+          authority: STORAGE_KERNEL_AUTHORITY,
           status: 'published',
           published: true,
           producerGenerationId: input.producerGenerationId,
@@ -1094,6 +1099,7 @@ export class LiveStorageAdapter {
         const committedOutcome: LiveGenerationCompletionOutcome = Object.freeze({
           controlVersion: LIVE_GENERATION_CONTROL_VERSION,
           kind: 'generation-completion-outcome',
+          authority: STORAGE_KERNEL_AUTHORITY,
           status: 'published',
           published: true,
           producerGenerationId: input.producerGenerationId,
@@ -1122,17 +1128,17 @@ export class LiveStorageAdapter {
         return Object.freeze({
           controlVersion: LIVE_GENERATION_CONTROL_VERSION,
           kind: 'generation-completion-outcome',
+          authority: STORAGE_KERNEL_AUTHORITY,
           status: 'aborted',
           published: false,
           producerGenerationId: input.producerGenerationId,
           completionMessageDigest: input.completionMessage.messageDigest,
           view: input.view,
           scope: input.completionMessage.scope,
+          reason: rebaseRes.retiredReason,
+          abortedAt: this.#nowMs(),
           storageGenerationId: tip.generation,
           storeIncarnation: this.kernel.incarnation,
-          pointerVersion: 0,
-          publicationReceiptId: '',
-          publishedAt: this.#nowMs(),
           rebasedFrom: rebaseRes.rebasedFrom,
           droppedRecords: [],
           droppedMemberships: [],
@@ -1161,6 +1167,7 @@ export class LiveStorageAdapter {
     const outcome: LiveGenerationCompletionOutcome = Object.freeze({
       controlVersion: LIVE_GENERATION_CONTROL_VERSION,
       kind: 'generation-completion-outcome',
+      authority: STORAGE_KERNEL_AUTHORITY,
       status: 'published',
       published: true,
       producerGenerationId: input.producerGenerationId,
@@ -1266,16 +1273,16 @@ export class LiveStorageAdapter {
         );
       } else if (kind === 'progress') {
         const prog = fact as LiveProgressFactDto;
-        if (prog.progressKind === 'pr-cursor' && prog.cursor) {
+        if (prog.progressKind === 'pr-cursor') {
           cursorsToRecord.push(prog.cursor);
-        } else if (prog.progressKind === 'pr-object-job' && prog.job) {
+        } else if (prog.progressKind === 'pr-object-job') {
           const job = prog.job;
           if (job.state === 'acquired') {
             const oidMatch =
               job.acquiredOid !== null &&
               job.acquiredOid !== undefined &&
               job.acquiredOid.algorithm === job.headOid.algorithm &&
-              job.acquiredOid.value === job.headOid.value;
+              job.acquiredOid.oid === job.headOid.oid;
             if (!oidMatch || (job.lastError !== null && job.lastError !== undefined)) {
               throw new StorageInvalidCommandError(
                 `PR #${job.prNumber} object acquisition cannot be acknowledged without exact observed headOid and zero error`,
@@ -1320,7 +1327,7 @@ export class LiveStorageAdapter {
         }
         for (const { job, acknowledged } of jobsToRecord) {
           const repoKey = `${job.repositoryOwner}/${job.repositoryRepo}`;
-          const headOidKey = `${job.headOid.algorithm}:${job.headOid.value}`;
+          const headOidKey = `${job.headOid.algorithm}:${job.headOid.oid}`;
           this.kernel.engine.db
             .prepare(
               `INSERT INTO cm_live_pr_object_jobs(

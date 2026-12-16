@@ -9,17 +9,21 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'vitest';
 import {
+  buildGenerationCompletionMessage,
   buildLiveFactBatch,
-  buildLiveGenerationCompletionMessage,
   committedViewName,
+  createGenerationCorrelation,
+  decodeStoredLiveFact,
   LIVE_CONTRACT_VERSION,
   LIVE_POLICY_VERSION,
   LIVE_PRODUCER_NAME,
   openLiveSqliteStore,
   storageKeyForLiveFact,
+  type BatchDeliveryReceiptDto,
   type LivePrAttributionFactDto,
   type LiveProgressFactDto,
   type LivePullRequestObservationFactDto,
+  type LiveScope,
 } from '../src/live/index.js';
 import {
   deriveCloneIdentity,
@@ -65,8 +69,47 @@ const makeDeclarationFixture = (tenant: string, suffix: string) => {
 
 const sha1Oid = (seed: string) => ({
   algorithm: 'sha1' as const,
-  value: seed.padEnd(40, '0').slice(0, 40),
+  oid: seed.padEnd(40, '0').slice(0, 40),
 });
+
+const makeCommittedCompletion = (
+  producerGenerationId: string,
+  batchScope: LiveScope,
+  declaration: WorkspaceDeclarationDto,
+  receipts: readonly BatchDeliveryReceiptDto[],
+  completedAt: number,
+) =>
+  buildGenerationCompletionMessage({
+    correlation: createGenerationCorrelation({
+      producerGenerationId,
+      policyVersion: LIVE_POLICY_VERSION,
+      view: 'committed',
+      scope: batchScope,
+      authorizingDeclaration: {
+        declarationId: declaration.declarationId,
+        cloneId: declaration.cloneId,
+        worktreeId: declaration.worktreeId,
+        declarationRevision: declaration.declarationRevision,
+      },
+      sourceBoundary: {
+        view: 'committed',
+        oidAlgorithm: 'sha1',
+        observedAt: completedAt,
+        refsFingerprint: 'a'.repeat(64),
+        headCommit: null,
+        rootOids: [],
+        configAttributesFingerprint: 'b'.repeat(64),
+        completeHistoryFrontier: true,
+      },
+    }),
+    receipts,
+    completionState: 'complete',
+    coverage: [{ axis: 'pr-metadata', state: 'current', reason: 'complete', pendingCount: 0, complete: true }],
+    exclusions: [],
+    errors: [],
+    remainingWork: 0,
+    completedAt,
+  });
 
 describe('P1-S live PR mapping receipts', () => {
   // Plan/09 P1-S named GUARD
@@ -140,7 +183,7 @@ describe('P1-S live PR mapping receipts', () => {
           headOid: sha1Oid('42a1'),
           state: 'failed',
           attempts: 2,
-          lastError: 'rate-limit',
+          lastError: 'rate_limited',
           acquiredOid: null,
           totalCommits: 1501,
           acquiredCommits: 0,
@@ -170,7 +213,7 @@ describe('P1-S live PR mapping receipts', () => {
       assert.equal(prReceipt.pendingOrFailedObjectJobs.length, 1);
       assert.equal(prReceipt.pendingOrFailedObjectJobs[0]!.prNumber, 42);
       assert.equal(prReceipt.pendingOrFailedObjectJobs[0]!.state, 'failed');
-      assert.equal(prReceipt.pendingOrFailedObjectJobs[0]!.lastError, 'rate-limit');
+      assert.equal(prReceipt.pendingOrFailedObjectJobs[0]!.lastError, 'rate_limited');
 
       // Advancing metadata cursor in a later batch MUST STILL NOT acknowledge or clear the failed object job!
       const nextCursorBatch = buildLiveFactBatch({
@@ -300,15 +343,16 @@ describe('P1-S live PR mapping receipts', () => {
         status: 'complete',
         reason: 'fabricated',
       };
-      const badAttrBatch = buildLiveFactBatch({
+      const badAttrBatch = {
         scope: { tenant: scope.tenantId, clone: clone.cloneId },
         producerName: LIVE_PRODUCER_NAME,
         contractVersion: LIVE_CONTRACT_VERSION,
         policyVersion: LIVE_POLICY_VERSION,
         generationId: 'gen:0000001010',
         batchId: 'batch:0000001011',
+        batchDigest: '0'.repeat(64),
         facts: [fabricatedAttr],
-      });
+      };
       await expectCode(
         () => store.adapter.deliverPrSyncBatch(scope, grant, badAttrBatch, token),
         'invalid-command',
@@ -389,7 +433,7 @@ describe('P1-S live PR mapping receipts', () => {
       });
       assert.equal(prReceipt.observedPullRequests.length, 2);
       assert.equal(prReceipt.acknowledgedObjectAcquisitions.length, 1);
-      assert.equal(prReceipt.acknowledgedObjectAcquisitions[0]!.acquiredOid.value, sha1Oid('77b2').value);
+      assert.equal(prReceipt.acknowledgedObjectAcquisitions[0]!.acquiredOid.oid, sha1Oid('77b2').oid);
       assert.equal(prReceipt.pendingOrFailedObjectJobs.length, 0);
       assert.equal(prReceipt.attributionSummaries[0]!.status, 'partial');
 
@@ -397,29 +441,15 @@ describe('P1-S live PR mapping receipts', () => {
       await store.adapter.completeGeneration(
         scope,
         grant,
-        buildLiveGenerationCompletionMessage({
-          producerGenerationId: okBatch.generationId,
-          policyVersion: LIVE_POLICY_VERSION,
-          view: 'committed',
-          scope: okBatch.scope,
-          authorizingDeclaration: {
-            declarationId: declaration.declarationId,
-            cloneId: declaration.cloneId,
-            worktreeId: declaration.worktreeId,
-            declarationRevision: declaration.declarationRevision,
-          },
-          receipts: [prReceipt.batchReceipt],
-          completionState: 'complete',
-          completedAt: nowMs + 600,
-        }),
+        makeCommittedCompletion(okBatch.generationId, okBatch.scope, declaration, [prReceipt.batchReceipt], nowMs + 600),
         token,
       );
 
       const view = committedViewName(clone.cloneId);
       const savedObs1 = await store.adapter.readCurrentRecord(scope, grant, view, storageKeyForLiveFact(obs1));
       const savedObs2 = await store.adapter.readCurrentRecord(scope, grant, view, storageKeyForLiveFact(obs2));
-      assert.ok(savedObs1?.includes('77a1'));
-      assert.ok(savedObs2?.includes('77b2'));
+      assert.ok(savedObs1 !== null && decodeStoredLiveFact<LivePullRequestObservationFactDto>(savedObs1).headOid.oid.startsWith('77a1'));
+      assert.ok(savedObs2 !== null && decodeStoredLiveFact<LivePullRequestObservationFactDto>(savedObs2).headOid.oid.startsWith('77b2'));
       assert.notEqual(storageKeyForLiveFact(obs1), storageKeyForLiveFact(obs2));
     } finally {
       store.close();

@@ -11,15 +11,19 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'vitest';
+import { toCommitAndChangedFileFacts } from '@sentropic/engram-live';
 import {
+  buildGenerationCompletionMessage,
   buildLiveFactBatch,
-  buildLiveGenerationCompletionMessage,
+  createGenerationCorrelation,
   createInMemoryKeyProtectionPort,
   LIVE_CONTRACT_VERSION,
   LIVE_POLICY_VERSION,
   LIVE_PRODUCER_NAME,
   openLiveSqliteStore,
+  type BatchDeliveryReceiptDto,
   type LiveCommitFactDto,
+  type LiveScope,
 } from '../src/live/index.js';
 import {
   deriveCloneIdentity,
@@ -67,21 +71,60 @@ const makeBoundDeclarationFixture = (tenant: string, suffix: string) => {
   return { clone, worktree, declId, declaration };
 };
 
-const makeCommitWithEmail = (cloneId: string, hexSeed: string, message: string, email: string): LiveCommitFactDto => ({
-  kind: 'commit',
-  schemaVersion: 1,
-  cloneId,
-  oid: { algorithm: 'sha1', value: hexSeed.padEnd(40, 'a').slice(0, 40) },
-  treeOid: { algorithm: 'sha1', value: (`f${hexSeed}`).padEnd(40, 'b').slice(0, 40) },
-  parents: [],
-  authorName: 'Eve',
-  authorEmail: email,
-  authorTimestamp: 1700003000,
-  committerName: 'Eve',
-  committerEmail: email,
-  committerTimestamp: 1700003000,
-  message,
-});
+const makeCommitWithEmail = (cloneId: string, hexSeed: string, message: string, email: string): LiveCommitFactDto =>
+  toCommitAndChangedFileFacts({
+    cloneId,
+    algorithm: 'sha1',
+    oid: hexSeed.padEnd(40, 'a').slice(0, 40),
+    tree: (`f${hexSeed}`).padEnd(40, 'b').slice(0, 40),
+    parents: [],
+    author: { name: 'Eve', email, unixSeconds: 1700003000, offsetMinutes: 0 },
+    committer: { name: 'Eve', email, unixSeconds: 1700003000, offsetMinutes: 0 },
+    subject: message.slice(0, 80),
+    message: new Uint8Array(Buffer.from(message, 'utf8')),
+    parentDiffs: [],
+    extractorVersion: 'git-stream/1',
+    policyVersion: LIVE_POLICY_VERSION,
+  }).commit;
+
+const makeCommittedCompletion = (
+  producerGenerationId: string,
+  batchScope: LiveScope,
+  declaration: WorkspaceDeclarationDto,
+  receipts: readonly BatchDeliveryReceiptDto[],
+  completedAt: number,
+) =>
+  buildGenerationCompletionMessage({
+    correlation: createGenerationCorrelation({
+      producerGenerationId,
+      policyVersion: LIVE_POLICY_VERSION,
+      view: 'committed',
+      scope: batchScope,
+      authorizingDeclaration: {
+        declarationId: declaration.declarationId,
+        cloneId: declaration.cloneId,
+        worktreeId: declaration.worktreeId,
+        declarationRevision: declaration.declarationRevision,
+      },
+      sourceBoundary: {
+        view: 'committed',
+        oidAlgorithm: 'sha1',
+        observedAt: completedAt,
+        refsFingerprint: 'a'.repeat(64),
+        headCommit: null,
+        rootOids: [],
+        configAttributesFingerprint: 'b'.repeat(64),
+        completeHistoryFrontier: true,
+      },
+    }),
+    receipts,
+    completionState: 'complete',
+    coverage: [{ axis: 'dag', state: 'current', reason: 'complete', pendingCount: 0, complete: true }],
+    exclusions: [],
+    errors: [],
+    remainingWork: 0,
+    completedAt,
+  });
 
 describe('L3a-L2 committed-only remote publication transfer', () => {
   // Plan/09 L3a-L2 named RED
@@ -143,21 +186,7 @@ describe('L3a-L2 committed-only remote publication transfer', () => {
       await store.adapter.completeGeneration(
         scope,
         grant,
-        buildLiveGenerationCompletionMessage({
-          producerGenerationId: bCommit.generationId,
-          policyVersion: LIVE_POLICY_VERSION,
-          view: 'committed',
-          scope: bCommit.scope,
-          authorizingDeclaration: {
-            declarationId: declaration.declarationId,
-            cloneId: declaration.cloneId,
-            worktreeId: declaration.worktreeId,
-            declarationRevision: declaration.declarationRevision,
-          },
-          receipts: [rCommit],
-          completionState: 'complete',
-          completedAt: nowMs,
-        }),
+        makeCommittedCompletion(bCommit.generationId, bCommit.scope, declaration, [rCommit], nowMs),
         commitTok,
       );
 
@@ -168,7 +197,7 @@ describe('L3a-L2 committed-only remote publication transfer', () => {
           declaration,
           cloneId: clone.cloneId,
           worktreeId: worktree.worktreeId,
-          snapshotId: 'snap:x1',
+          snapshotId: `lsnap:${'d1'.padEnd(64, '0')}`,
           kind: 'working-tree',
           diffKind: 'unstaged',
           plaintextPayload: Buffer.from(PRIVATE_HUNK, 'utf8'),
@@ -197,7 +226,7 @@ describe('L3a-L2 committed-only remote publication transfer', () => {
       assert.ok(!serializedTransfer.includes('private_local_symbol'), 'private derived symbols never enter transfer');
       assert.ok(!serializedTransfer.includes(RAW_EMAIL), 'raw author/committer email never leaks in transfer');
       const transferredCommit = staged.facts[0] as LiveCommitFactDto;
-      assert.ok(transferredCommit.authorEmail?.startsWith('pseudo:'));
+      assert.ok(transferredCommit.author.email.startsWith('pseudo:'));
 
       // 3. Rebind declaration to a NEW destination (srv-ws-beta / bindingRevision 2):
       //    pending transfer bound to bindingRevision 1 MUST be invalidated, NEVER redirected!
@@ -243,7 +272,7 @@ describe('L3a-L2 committed-only remote publication transfer', () => {
       });
       assert.equal(freshTransfer.serverWorkspaceId, 'srv-ws-beta');
       assert.equal(freshTransfer.bindingRevision, 2);
-      assert.equal((freshTransfer.facts[0] as LiveCommitFactDto).authorEmail, undefined);
+      assert.equal((freshTransfer.facts[0] as LiveCommitFactDto).author.email, '');
 
       // Mismatched destination receipt digest is refused
       await expectCode(

@@ -20,9 +20,11 @@ import type {
 } from '../live-storage/registration.js';
 import type { LiveStorageAdapter } from './adapter.js';
 import {
+  buildGenerationCompletionMessage,
   buildLiveFactBatch,
-  buildLiveGenerationCompletionMessage,
-  canonicalDecodeLiveValue,
+  createGenerationCorrelation,
+  decodeStoredLiveFact,
+  isStrictSnapshotId,
   LIVE_CONTENT_POLICY_VERSION,
   LIVE_CONTRACT_VERSION,
   LIVE_POLICY_VERSION,
@@ -214,10 +216,13 @@ export class LivePrivateLifecycle {
       (await this.protectedPayloads.disposableFingerprint(privView, input.plaintextPayload)) ??
       createHash('sha256').update(`meta-only:${input.snapshotId}:${nowMs}`).digest('hex');
 
+    const snapshotId = isStrictSnapshotId(input.snapshotId)
+      ? input.snapshotId
+      : `lsnap:${createHash('sha256').update(input.snapshotId, 'utf8').digest('hex')}`;
     const fact: LiveLocalSnapshotFactDto = {
       scope: { tenant: scope.tenantId, clone: input.cloneId, worktree: input.worktreeId },
       worktreeId: input.worktreeId,
-      snapshotId: input.snapshotId,
+      snapshotId,
       kind: input.kind,
       diffKind: input.diffKind,
       capturedAt: nowMs,
@@ -233,7 +238,7 @@ export class LivePrivateLifecycle {
       scope: { tenant: scope.tenantId, clone: input.cloneId, worktree: input.worktreeId },
       producerName: LIVE_PRODUCER_NAME,
       contractVersion: LIVE_CONTRACT_VERSION,
-      policyVersion: LIVE_POLICY_VERSION,
+      policyVersion: LIVE_CONTENT_POLICY_VERSION,
       generationId: producerGenerationId,
       batchId: `batch:priv-${randomUUID()}`,
       facts: [fact],
@@ -244,9 +249,9 @@ export class LivePrivateLifecycle {
       observationFrontier: { domains: { worktree: input.frontierVersion } },
     });
 
-    const completion = buildLiveGenerationCompletionMessage({
+    const correlation = createGenerationCorrelation({
       producerGenerationId,
-      policyVersion: LIVE_POLICY_VERSION,
+      policyVersion: LIVE_CONTENT_POLICY_VERSION,
       view: 'private',
       scope: batch.scope,
       authorizingDeclaration: {
@@ -255,12 +260,48 @@ export class LivePrivateLifecycle {
         worktreeId: input.declaration.worktreeId,
         declarationRevision: input.declaration.declarationRevision,
       },
+      sourceBoundary: {
+        view: 'private',
+        oidAlgorithm: 'sha1',
+        observedAt: nowMs,
+        worktreeId: input.worktreeId,
+        headCommit: null,
+        captureStable: true,
+        snapshotIds: [snapshotId],
+        configAttributesFingerprint: createHash('sha256').update(LIVE_CONTENT_POLICY_VERSION).digest('hex'),
+        ...(sealed.state === 'sealed'
+          ? {
+              contentFingerprintMode: 'disposable-keyed' as const,
+              disposableContentFingerprint: disposableFp,
+              disposableKeyRef: sealed.keyRef,
+            }
+          : { contentFingerprintMode: 'none' as const }),
+      },
+    });
+    const isComplete = sealed.state === 'sealed';
+    const completion = buildGenerationCompletionMessage({
+      correlation,
       receipts: [batchReceipt],
-      completionState: 'complete',
+      completionState: isComplete ? 'complete' : 'partial',
+      coverage: [
+        {
+          axis: input.kind,
+          state: isComplete ? 'current' : 'degraded',
+          reason: isComplete ? 'current:sealed-latest' : 'content_unavailable:no-key',
+          pendingCount: 0,
+          complete: isComplete,
+        },
+      ],
+      exclusions: [],
+      errors: [],
+      remainingWork: 0,
       completedAt: nowMs,
     });
 
     const published = await this.adapter.completeGeneration(scope, grant, completion, fencingToken);
+    if (published.status !== 'published') {
+      throw new Error(`private snapshot generation did not publish: ${published.status}`);
+    }
 
     // Atomically replace derived index terms & active keyRef for this target
     const newKeyRef = sealed.state === 'sealed' ? sealed.keyRef : null;
@@ -332,7 +373,7 @@ export class LivePrivateLifecycle {
     if (raw === null) {
       return Object.freeze({ status: 'not_found', snapshotId: null, plaintext: null });
     }
-    const dto = canonicalDecodeLiveValue<LiveLocalSnapshotFactDto>(raw);
+    const dto = decodeStoredLiveFact<LiveLocalSnapshotFactDto>(raw);
     if (dto.sealed.state === 'metadata-only') {
       return Object.freeze({
         status: 'content_unavailable',
@@ -343,7 +384,7 @@ export class LivePrivateLifecycle {
     }
     const plaintext = await this.protectedPayloads.openSealed({
       state: 'sealed',
-      algorithm: dto.sealed.algorithm as 'aes-256-gcm',
+      algorithm: dto.sealed.algorithm,
       keyRef: dto.sealed.keyRef,
       ciphertext: dto.sealed.ciphertext,
     });

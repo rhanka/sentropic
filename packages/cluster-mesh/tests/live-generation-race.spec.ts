@@ -10,18 +10,23 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'vitest';
+import { toCommitAndChangedFileFacts, toTrackedRefFact } from '@sentropic/engram-live';
 import {
+  buildGenerationCompletionMessage,
   buildLiveFactBatch,
-  buildLiveGenerationCompletionMessage,
   committedViewName,
+  createGenerationCorrelation,
+  decodeStoredLiveFact,
   LIVE_CONTRACT_VERSION,
   LIVE_LEASED_V2_CLAIM,
   LIVE_POLICY_VERSION,
   LIVE_PRODUCER_NAME,
   openLiveSqliteStore,
   storageKeyForLiveFact,
+  type BatchDeliveryReceiptDto,
   type LiveCommitFactDto,
   type LiveRefStateFactDto,
+  type LiveScope,
 } from '../src/live/index.js';
 import {
   deriveCloneIdentity,
@@ -66,29 +71,74 @@ const makeDeclarationFixture = (tenant: string, suffix: string) => {
   return { clone, worktree, declId, declaration };
 };
 
-const makeCommitFact = (cloneId: string, hexSeed: string, message: string): LiveCommitFactDto => ({
-  kind: 'commit',
-  schemaVersion: 1,
-  cloneId,
-  oid: { algorithm: 'sha1', value: hexSeed.padEnd(40, 'a').slice(0, 40) },
-  treeOid: { algorithm: 'sha1', value: (`f${hexSeed}`).padEnd(40, 'b').slice(0, 40) },
-  parents: [],
-  authorName: 'Bob',
-  authorTimestamp: 1700000100,
-  committerName: 'Bob',
-  committerTimestamp: 1700000100,
-  message,
-});
+const makeCommitFact = (cloneId: string, hexSeed: string, message: string): LiveCommitFactDto =>
+  toCommitAndChangedFileFacts({
+    cloneId,
+    algorithm: 'sha1',
+    oid: hexSeed.padEnd(40, 'a').slice(0, 40),
+    tree: (`f${hexSeed}`).padEnd(40, 'b').slice(0, 40),
+    parents: [],
+    author: { name: 'Bob', email: 'bob@example.com', unixSeconds: 1700000100, offsetMinutes: 0 },
+    committer: { name: 'Bob', email: 'bob@example.com', unixSeconds: 1700000100, offsetMinutes: 0 },
+    subject: message.slice(0, 80),
+    message: new Uint8Array(Buffer.from(message, 'utf8')),
+    parentDiffs: [],
+    extractorVersion: 'git-stream/1',
+    policyVersion: LIVE_POLICY_VERSION,
+  }).commit;
 
-const makeRefFact = (cloneId: string, name: string, hexSeed: string): LiveRefStateFactDto => ({
-  kind: 'ref-state',
-  schemaVersion: 1,
-  cloneId,
-  name,
-  refKind: 'local-branch',
-  targetOid: { algorithm: 'sha1', value: hexSeed.padEnd(40, 'a').slice(0, 40) },
-  active: true,
-});
+const makeRefFact = (cloneId: string, refName: string, hexSeed: string): LiveRefStateFactDto =>
+  toTrackedRefFact(cloneId, 'sha1', {
+    refName,
+    kind: 'local-branch',
+    oid: hexSeed.padEnd(40, 'a').slice(0, 40),
+    generation: 1,
+    activity: null,
+    deletedAt: null,
+    lastObservedAt: 1700000100000,
+  });
+
+const makeCommittedCompletion = (
+  producerGenerationId: string,
+  batchScope: LiveScope,
+  declaration: WorkspaceDeclarationDto,
+  receipts: readonly BatchDeliveryReceiptDto[],
+  completedAt: number,
+  completionState: 'complete' | 'aborted' = 'complete',
+  abortReason?: string,
+) =>
+  buildGenerationCompletionMessage({
+    correlation: createGenerationCorrelation({
+      producerGenerationId,
+      policyVersion: LIVE_POLICY_VERSION,
+      view: 'committed',
+      scope: batchScope,
+      authorizingDeclaration: {
+        declarationId: declaration.declarationId,
+        cloneId: declaration.cloneId,
+        worktreeId: declaration.worktreeId,
+        declarationRevision: declaration.declarationRevision,
+      },
+      sourceBoundary: {
+        view: 'committed',
+        oidAlgorithm: 'sha1',
+        observedAt: completedAt,
+        refsFingerprint: 'a'.repeat(64),
+        headCommit: null,
+        rootOids: [],
+        configAttributesFingerprint: 'b'.repeat(64),
+        completeHistoryFrontier: true,
+      },
+    }),
+    receipts,
+    completionState,
+    coverage: [{ axis: 'dag', state: 'current', reason: 'complete', pendingCount: 0, complete: true }],
+    exclusions: [],
+    errors: [],
+    remainingWork: 0,
+    ...(abortReason !== undefined ? { abortReason } : {}),
+    completedAt,
+  });
 
 describe('L3a-L1 live generation race, bounded rebase and pin preservation', () => {
   // Astra GL3 first named RED
@@ -136,21 +186,7 @@ describe('L3a-L1 live generation race, bounded rebase and pin preservation', () 
       const g0 = await store.adapter.completeGeneration(
         scope,
         grant,
-        buildLiveGenerationCompletionMessage({
-          producerGenerationId: b0.generationId,
-          policyVersion: LIVE_POLICY_VERSION,
-          view: 'committed',
-          scope: b0.scope,
-          authorizingDeclaration: {
-            declarationId: declaration.declarationId,
-            cloneId: declaration.cloneId,
-            worktreeId: declaration.worktreeId,
-            declarationRevision: declaration.declarationRevision,
-          },
-          receipts: [r0],
-          completionState: 'complete',
-          completedAt: nowMs,
-        }),
+        makeCommittedCompletion(b0.generationId, b0.scope, declaration, [r0], nowMs),
         token,
       );
       assert.equal(g0.status, 'published');
@@ -161,10 +197,10 @@ describe('L3a-L1 live generation race, bounded rebase and pin preservation', () 
       const pinG0 = await v2.pin([view], 60_000);
       assert.equal(pinG0.generations[view], g0.storageGenerationId);
       const g0RefBefore = await v2.readPinned(pinG0, view, storageKeyForLiveFact(ref0));
-      assert.ok(g0RefBefore?.includes('c000'));
+      assert.ok(g0RefBefore !== null && decodeStoredLiveFact<LiveRefStateFactDto>(g0RefBefore).target?.oid.startsWith('c000'));
 
       // 3. Historical backfill begins at G0 (stages historical commit h1 + stale ref main->c0)
-      const h1 = makeCommitFact(clone.cloneId, '00h1', 'historical h1');
+      const h1 = makeCommitFact(clone.cloneId, '00f1', 'historical h1');
       const bHist = buildLiveFactBatch({
         scope: { tenant: scope.tenantId, clone: clone.cloneId },
         producerName: LIVE_PRODUCER_NAME,
@@ -196,21 +232,7 @@ describe('L3a-L1 live generation race, bounded rebase and pin preservation', () 
       const g1 = await store.adapter.completeGeneration(
         scope,
         grant,
-        buildLiveGenerationCompletionMessage({
-          producerGenerationId: bHot.generationId,
-          policyVersion: LIVE_POLICY_VERSION,
-          view: 'committed',
-          scope: bHot.scope,
-          authorizingDeclaration: {
-            declarationId: declaration.declarationId,
-            cloneId: declaration.cloneId,
-            worktreeId: declaration.worktreeId,
-            declarationRevision: declaration.declarationRevision,
-          },
-          receipts: [rHot],
-          completionState: 'complete',
-          completedAt: nowMs + 10,
-        }),
+        makeCommittedCompletion(bHot.generationId, bHot.scope, declaration, [rHot], nowMs + 10),
         token,
       );
       assert.equal(g1.status, 'published');
@@ -221,21 +243,7 @@ describe('L3a-L1 live generation race, bounded rebase and pin preservation', () 
       assert.equal(pinG1.generations[view], g1.storageGenerationId);
 
       // 5. Historical rebase against G1 succeeds and publishes G2 with h1 + G1's newer ref main->c1
-      const histCompletion = buildLiveGenerationCompletionMessage({
-        producerGenerationId: bHist.generationId,
-        policyVersion: LIVE_POLICY_VERSION,
-        view: 'committed',
-        scope: bHist.scope,
-        authorizingDeclaration: {
-          declarationId: declaration.declarationId,
-          cloneId: declaration.cloneId,
-          worktreeId: declaration.worktreeId,
-          declarationRevision: declaration.declarationRevision,
-        },
-        receipts: [rHist],
-        completionState: 'complete',
-        completedAt: nowMs + 20,
-      });
+      const histCompletion = makeCommittedCompletion(bHist.generationId, bHist.scope, declaration, [rHist], nowMs + 20);
 
       const rebasedOutcome = await store.adapter.completeGeneration(scope, grant, histCompletion, token, {
         allowRebase: true,
@@ -251,13 +259,14 @@ describe('L3a-L1 live generation race, bounded rebase and pin preservation', () 
       assert.equal(await v2.readPinned(pinG0, view, storageKeyForLiveFact(c1)), null);
 
       const g1RefAfter = await v2.readPinned(pinG1, view, storageKeyForLiveFact(ref1));
-      assert.ok(g1RefAfter?.includes('c111'));
+      assert.ok(g1RefAfter !== null && decodeStoredLiveFact<LiveRefStateFactDto>(g1RefAfter).target?.oid.startsWith('c111'));
       assert.equal(await v2.readPinned(pinG1, view, storageKeyForLiveFact(h1)), null);
 
       // Current published G2 has c0, c1, h1 AND keeps G1's newer ref main->c1 (NOT stale c000!)
       const currentRef = await store.adapter.readCurrentRecord(scope, grant, view, storageKeyForLiveFact(ref1));
-      assert.ok(currentRef?.includes('c111'));
-      assert.ok((await store.adapter.readCurrentRecord(scope, grant, view, storageKeyForLiveFact(h1)))?.includes('historical h1'));
+      assert.ok(currentRef !== null && decodeStoredLiveFact<LiveRefStateFactDto>(currentRef).target?.oid.startsWith('c111'));
+      const currentH1 = await store.adapter.readCurrentRecord(scope, grant, view, storageKeyForLiveFact(h1));
+      assert.ok(currentH1 !== null && Buffer.from(decodeStoredLiveFact<LiveCommitFactDto>(currentH1).message).toString('utf8') === 'historical h1');
 
       await v2.release(pinG0);
       await v2.release(pinG1);
@@ -311,21 +320,7 @@ describe('L3a-L1 live generation race, bounded rebase and pin preservation', () 
       await store.adapter.completeGeneration(
         scope,
         grant,
-        buildLiveGenerationCompletionMessage({
-          producerGenerationId: b0.generationId,
-          policyVersion: LIVE_POLICY_VERSION,
-          view: 'committed',
-          scope: b0.scope,
-          authorizingDeclaration: {
-            declarationId: declaration.declarationId,
-            cloneId: declaration.cloneId,
-            worktreeId: declaration.worktreeId,
-            declarationRevision: declaration.declarationRevision,
-          },
-          receipts: [r0],
-          completionState: 'complete',
-          completedAt: nowMs,
-        }),
+        makeCommittedCompletion(b0.generationId, b0.scope, declaration, [r0], nowMs),
         token,
       );
 
@@ -363,41 +358,13 @@ describe('L3a-L1 live generation race, bounded rebase and pin preservation', () 
       const g1 = await store.adapter.completeGeneration(
         scope,
         grant,
-        buildLiveGenerationCompletionMessage({
-          producerGenerationId: bHot.generationId,
-          policyVersion: LIVE_POLICY_VERSION,
-          view: 'committed',
-          scope: bHot.scope,
-          authorizingDeclaration: {
-            declarationId: declaration.declarationId,
-            cloneId: declaration.cloneId,
-            worktreeId: declaration.worktreeId,
-            declarationRevision: declaration.declarationRevision,
-          },
-          receipts: [rHot],
-          completionState: 'complete',
-          completedAt: nowMs + 10,
-        }),
+        makeCommittedCompletion(bHot.generationId, bHot.scope, declaration, [rHot], nowMs + 10),
         token,
       );
       assert.equal(g1.status, 'published');
 
       // Direct publication of historical work without rebase MUST fail with cas-conflict!
-      const histCompletion = buildLiveGenerationCompletionMessage({
-        producerGenerationId: bHist.generationId,
-        policyVersion: LIVE_POLICY_VERSION,
-        view: 'committed',
-        scope: bHist.scope,
-        authorizingDeclaration: {
-          declarationId: declaration.declarationId,
-          cloneId: declaration.cloneId,
-          worktreeId: declaration.worktreeId,
-          declarationRevision: declaration.declarationRevision,
-        },
-        receipts: [rHist],
-        completionState: 'complete',
-        completedAt: nowMs + 20,
-      });
+      const histCompletion = makeCommittedCompletion(bHist.generationId, bHist.scope, declaration, [rHist], nowMs + 20);
 
       await expectCode(
         () => store.adapter.completeGeneration(scope, grant, histCompletion, token, { allowRebase: false }),
@@ -423,12 +390,10 @@ describe('L3a-L1 live generation race, bounded rebase and pin preservation', () 
       assert.ok(rebaseOutcome.droppedRecords.includes(storageKeyForLiveFact(staleRef)));
 
       const finalRef = await store.adapter.readCurrentRecord(scope, grant, view, storageKeyForLiveFact(hotRef));
-      assert.ok(finalRef?.includes('0100'), 'G1 newer ref observation MUST be preserved after rebase');
-      assert.ok(!finalRef?.includes('0000'), 'stale G0 ref MUST NOT overwrite G1');
+      assert.ok(finalRef !== null && decodeStoredLiveFact<LiveRefStateFactDto>(finalRef).target?.oid.startsWith('0100'), 'G1 newer ref observation MUST be preserved after rebase');
+      const finalHist = await store.adapter.readCurrentRecord(scope, grant, view, storageKeyForLiveFact(histCommit));
       assert.ok(
-        (await store.adapter.readCurrentRecord(scope, grant, view, storageKeyForLiveFact(histCommit)))?.includes(
-          'old ancestor 99',
-        ),
+        finalHist !== null && Buffer.from(decodeStoredLiveFact<LiveCommitFactDto>(finalHist).message).toString('utf8') === 'old ancestor 99',
         'historical commit survived rebase',
       );
 
@@ -495,21 +460,7 @@ describe('L3a-L1 live generation race, bounded rebase and pin preservation', () 
       await store.adapter.completeGeneration(
         scope,
         grant,
-        buildLiveGenerationCompletionMessage({
-          producerGenerationId: b0.generationId,
-          policyVersion: LIVE_POLICY_VERSION,
-          view: 'committed',
-          scope: b0.scope,
-          authorizingDeclaration: {
-            declarationId: declaration.declarationId,
-            cloneId: declaration.cloneId,
-            worktreeId: declaration.worktreeId,
-            declarationRevision: declaration.declarationRevision,
-          },
-          receipts: [r0],
-          completionState: 'complete',
-          completedAt: nowMs,
-        }),
+        makeCommittedCompletion(b0.generationId, b0.scope, declaration, [r0], nowMs),
         token,
       );
       assert.ok((await store.adapter.readCurrentRecord(scope, grant, view, storageKeyForLiveFact(refEph))) !== null);
@@ -529,16 +480,16 @@ describe('L3a-L1 live generation race, bounded rebase and pin preservation', () 
         observationFrontier: { domains: { refs: '1' } },
       });
 
-      // Hot work deletes refs/heads/ephemeral as a Q1-A tombstone (active: false / null targetOid) in G1
-      const refDeleted: LiveRefStateFactDto = {
-        kind: 'ref-state',
-        schemaVersion: 1,
-        cloneId: clone.cloneId,
-        name: 'refs/heads/ephemeral',
-        refKind: 'local-branch',
-        targetOid: null,
-        active: false,
-      };
+      // Hot work deletes refs/heads/ephemeral as a Q1-A tombstone (target: null, deletedAt !== null) in G1
+      const refDeleted: LiveRefStateFactDto = toTrackedRefFact(clone.cloneId, 'sha1', {
+        refName: 'refs/heads/ephemeral',
+        kind: 'local-branch',
+        oid: null,
+        generation: 2,
+        activity: null,
+        deletedAt: nowMs + 5,
+        lastObservedAt: nowMs + 5,
+      });
       const bDel = buildLiveFactBatch({
         scope: { tenant: scope.tenantId, clone: clone.cloneId },
         producerName: LIVE_PRODUCER_NAME,
@@ -554,41 +505,13 @@ describe('L3a-L1 live generation race, bounded rebase and pin preservation', () 
       await store.adapter.completeGeneration(
         scope,
         grant,
-        buildLiveGenerationCompletionMessage({
-          producerGenerationId: bDel.generationId,
-          policyVersion: LIVE_POLICY_VERSION,
-          view: 'committed',
-          scope: bDel.scope,
-          authorizingDeclaration: {
-            declarationId: declaration.declarationId,
-            cloneId: declaration.cloneId,
-            worktreeId: declaration.worktreeId,
-            declarationRevision: declaration.declarationRevision,
-          },
-          receipts: [rDel],
-          completionState: 'complete',
-          completedAt: nowMs + 10,
-        }),
+        makeCommittedCompletion(bDel.generationId, bDel.scope, declaration, [rDel], nowMs + 10),
         token,
       );
       assert.equal(await store.adapter.readCurrentRecord(scope, grant, view, storageKeyForLiveFact(refEph)), null);
 
       // Rebase historical batch over G1: MUST NOT resurrect the tombstoned ref!
-      const histCompletion = buildLiveGenerationCompletionMessage({
-        producerGenerationId: bHist.generationId,
-        policyVersion: LIVE_POLICY_VERSION,
-        view: 'committed',
-        scope: bHist.scope,
-        authorizingDeclaration: {
-          declarationId: declaration.declarationId,
-          cloneId: declaration.cloneId,
-          worktreeId: declaration.worktreeId,
-          declarationRevision: declaration.declarationRevision,
-        },
-        receipts: [rHist],
-        completionState: 'complete',
-        completedAt: nowMs + 20,
-      });
+      const histCompletion = makeCommittedCompletion(bHist.generationId, bHist.scope, declaration, [rHist], nowMs + 20);
 
       const rebased = await store.adapter.completeGeneration(scope, grant, histCompletion, token, {
         allowRebase: true,
@@ -628,39 +551,11 @@ describe('L3a-L1 live generation race, bounded rebase and pin preservation', () 
       await store.adapter.completeGeneration(
         scope,
         grant,
-        buildLiveGenerationCompletionMessage({
-          producerGenerationId: bAdv.generationId,
-          policyVersion: LIVE_POLICY_VERSION,
-          view: 'committed',
-          scope: bAdv.scope,
-          authorizingDeclaration: {
-            declarationId: declaration.declarationId,
-            cloneId: declaration.cloneId,
-            worktreeId: declaration.worktreeId,
-            declarationRevision: declaration.declarationRevision,
-          },
-          receipts: [rAdv],
-          completionState: 'complete',
-          completedAt: nowMs + 30,
-        }),
+        makeCommittedCompletion(bAdv.generationId, bAdv.scope, declaration, [rAdv], nowMs + 30),
         token,
       );
 
-      const budgetCompletion = buildLiveGenerationCompletionMessage({
-        producerGenerationId: bBudget.generationId,
-        policyVersion: LIVE_POLICY_VERSION,
-        view: 'committed',
-        scope: bBudget.scope,
-        authorizingDeclaration: {
-          declarationId: declaration.declarationId,
-          cloneId: declaration.cloneId,
-          worktreeId: declaration.worktreeId,
-          declarationRevision: declaration.declarationRevision,
-        },
-        receipts: [rBudget],
-        completionState: 'complete',
-        completedAt: nowMs + 40,
-      });
+      const budgetCompletion = makeCommittedCompletion(bBudget.generationId, bBudget.scope, declaration, [rBudget], nowMs + 40);
       await expectCode(
         () =>
           store.adapter.rebaseGeneration(
@@ -683,21 +578,7 @@ describe('L3a-L1 live generation race, bounded rebase and pin preservation', () 
       const abortOutcome = await store.adapter.completeGeneration(
         scope,
         grant,
-        buildLiveGenerationCompletionMessage({
-          producerGenerationId: bBudget.generationId,
-          policyVersion: LIVE_POLICY_VERSION,
-          view: 'committed',
-          scope: bBudget.scope,
-          authorizingDeclaration: {
-            declarationId: declaration.declarationId,
-            cloneId: declaration.cloneId,
-            worktreeId: declaration.worktreeId,
-            declarationRevision: declaration.declarationRevision,
-          },
-          receipts: [rBudget],
-          completionState: 'aborted',
-          completedAt: nowMs + 50,
-        }),
+        makeCommittedCompletion(bBudget.generationId, bBudget.scope, declaration, [rBudget], nowMs + 50, 'aborted', 'rebase-budget-exhausted'),
         token,
       );
       assert.equal(abortOutcome.status, 'aborted');

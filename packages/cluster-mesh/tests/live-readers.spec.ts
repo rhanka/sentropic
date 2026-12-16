@@ -10,17 +10,21 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'vitest';
+import { toCommitAndChangedFileFacts } from '@sentropic/engram-live';
 import {
+  buildGenerationCompletionMessage,
   buildLiveFactBatch,
-  buildLiveGenerationCompletionMessage,
   committedViewName,
+  createGenerationCorrelation,
   LIVE_CONTRACT_VERSION,
   LIVE_POLICY_VERSION,
   LIVE_PRODUCER_NAME,
   MAX_READER_PAGE_BYTES,
   MAX_READER_PAGE_FACTS,
   openLiveSqliteStore,
+  type BatchDeliveryReceiptDto,
   type LiveCommitFactDto,
+  type LiveScope,
 } from '../src/live/index.js';
 import {
   deriveCloneIdentity,
@@ -66,20 +70,60 @@ const makeDeclarationFixture = (tenant: string, suffix: string) => {
 
 const makeCommitFact = (cloneId: string, idx: number, message: string): LiveCommitFactDto => {
   const hex = idx.toString(16).padStart(8, '0');
-  return {
-    kind: 'commit',
-    schemaVersion: 1,
+  return toCommitAndChangedFileFacts({
     cloneId,
-    oid: { algorithm: 'sha1', value: hex.padEnd(40, 'a') },
-    treeOid: { algorithm: 'sha1', value: (`f${hex}`).padEnd(40, 'b').slice(0, 40) },
+    algorithm: 'sha1',
+    oid: hex.padEnd(40, 'a'),
+    tree: (`f${hex}`).padEnd(40, 'b').slice(0, 40),
     parents: [],
-    authorName: 'ReaderTest',
-    authorTimestamp: 1700001000 + idx,
-    committerName: 'ReaderTest',
-    committerTimestamp: 1700001000 + idx,
-    message,
-  };
+    author: { name: 'ReaderTest', email: 'reader@example.com', unixSeconds: 1700001000 + idx, offsetMinutes: 0 },
+    committer: { name: 'ReaderTest', email: 'reader@example.com', unixSeconds: 1700001000 + idx, offsetMinutes: 0 },
+    subject: message.slice(0, 80),
+    message: new Uint8Array(Buffer.from(message, 'utf8')),
+    parentDiffs: [],
+    extractorVersion: 'git-stream/1',
+    policyVersion: LIVE_POLICY_VERSION,
+  }).commit;
 };
+
+const makeCommittedCompletion = (
+  producerGenerationId: string,
+  batchScope: LiveScope,
+  declaration: WorkspaceDeclarationDto,
+  receipts: readonly BatchDeliveryReceiptDto[],
+  completedAt: number,
+) =>
+  buildGenerationCompletionMessage({
+    correlation: createGenerationCorrelation({
+      producerGenerationId,
+      policyVersion: LIVE_POLICY_VERSION,
+      view: 'committed',
+      scope: batchScope,
+      authorizingDeclaration: {
+        declarationId: declaration.declarationId,
+        cloneId: declaration.cloneId,
+        worktreeId: declaration.worktreeId,
+        declarationRevision: declaration.declarationRevision,
+      },
+      sourceBoundary: {
+        view: 'committed',
+        oidAlgorithm: 'sha1',
+        observedAt: completedAt,
+        refsFingerprint: 'a'.repeat(64),
+        headCommit: null,
+        rootOids: [],
+        configAttributesFingerprint: 'b'.repeat(64),
+        completeHistoryFrontier: true,
+      },
+    }),
+    receipts,
+    completionState: 'complete',
+    coverage: [{ axis: 'dag', state: 'current', reason: 'complete', pendingCount: 0, complete: true }],
+    exclusions: [],
+    errors: [],
+    remainingWork: 0,
+    completedAt,
+  });
 
 describe('L3a-L2 bounded pinned readers', () => {
   // Plan/09 L3a-L2 named RED
@@ -127,23 +171,10 @@ describe('L3a-L2 bounded pinned readers', () => {
       const g1 = await store.adapter.completeGeneration(
         scope,
         grant,
-        buildLiveGenerationCompletionMessage({
-          producerGenerationId: b1.generationId,
-          policyVersion: LIVE_POLICY_VERSION,
-          view: 'committed',
-          scope: b1.scope,
-          authorizingDeclaration: {
-            declarationId: declaration.declarationId,
-            cloneId: declaration.cloneId,
-            worktreeId: declaration.worktreeId,
-            declarationRevision: declaration.declarationRevision,
-          },
-          receipts: [r1],
-          completionState: 'complete',
-          completedAt: nowMs,
-        }),
+        makeCommittedCompletion(b1.generationId, b1.scope, declaration, [r1], nowMs),
         token,
       );
+      assert.equal(g1.status, 'published');
 
       // Request page 1 asking for 500 facts (above 200 cap) -> MUST clamp to 200 facts & <= 1 MiB!
       const page1 = await store.readers.readPage(scope, grant, {
@@ -175,23 +206,10 @@ describe('L3a-L2 bounded pinned readers', () => {
       const g2 = await store.adapter.completeGeneration(
         scope,
         grant,
-        buildLiveGenerationCompletionMessage({
-          producerGenerationId: b2.generationId,
-          policyVersion: LIVE_POLICY_VERSION,
-          view: 'committed',
-          scope: b2.scope,
-          authorizingDeclaration: {
-            declarationId: declaration.declarationId,
-            cloneId: declaration.cloneId,
-            worktreeId: declaration.worktreeId,
-            declarationRevision: declaration.declarationRevision,
-          },
-          receipts: [r2],
-          completionState: 'complete',
-          completedAt: nowMs + 10,
-        }),
+        makeCommittedCompletion(b2.generationId, b2.scope, declaration, [r2], nowMs + 10),
         token,
       );
+      assert.equal(g2.status, 'published');
       assert.notEqual(g2.storageGenerationId, g1.storageGenerationId);
 
       // Continue with page1.cursor -> MUST stay pinned to G1 (50 remaining facts, ZERO g2 facts mixed in!)
@@ -205,7 +223,9 @@ describe('L3a-L2 bounded pinned readers', () => {
       assert.equal(page2.generations[view], g1.storageGenerationId);
       assert.equal(page2.facts.length, 50);
       assert.equal(page2.cursor, null);
-      const allMsgs = [...page1.facts, ...page2.facts].map((f) => (f.fact as LiveCommitFactDto).message);
+      const allMsgs = [...page1.facts, ...page2.facts].map((f) =>
+        Buffer.from((f.fact as LiveCommitFactDto).message).toString('utf8'),
+      );
       assert.equal(allMsgs.length, 250);
       assert.ok(allMsgs.every((m) => m.startsWith('g1-commit-')), 'cursor traversal never mixes G2 facts into G1');
 
@@ -238,21 +258,7 @@ describe('L3a-L2 bounded pinned readers', () => {
       await store.adapter.completeGeneration(
         scope,
         grant,
-        buildLiveGenerationCompletionMessage({
-          producerGenerationId: b3.generationId,
-          policyVersion: LIVE_POLICY_VERSION,
-          view: 'committed',
-          scope: b3.scope,
-          authorizingDeclaration: {
-            declarationId: largeFixture.declaration.declarationId,
-            cloneId: largeFixture.declaration.cloneId,
-            worktreeId: largeFixture.declaration.worktreeId,
-            declarationRevision: largeFixture.declaration.declarationRevision,
-          },
-          receipts: [r3],
-          completionState: 'complete',
-          completedAt: nowMs + 20,
-        }),
+        makeCommittedCompletion(b3.generationId, b3.scope, largeFixture.declaration, [r3], nowMs + 20),
         largeToken,
       );
 
@@ -324,23 +330,10 @@ describe('L3a-L2 bounded pinned readers', () => {
       const gA1 = await store.adapter.completeGeneration(
         scope,
         grant,
-        buildLiveGenerationCompletionMessage({
-          producerGenerationId: bA.generationId,
-          policyVersion: LIVE_POLICY_VERSION,
-          view: 'committed',
-          scope: bA.scope,
-          authorizingDeclaration: {
-            declarationId: repoA.declaration.declarationId,
-            cloneId: repoA.declaration.cloneId,
-            worktreeId: repoA.declaration.worktreeId,
-            declarationRevision: repoA.declaration.declarationRevision,
-          },
-          receipts: [rA],
-          completionState: 'complete',
-          completedAt: nowMs,
-        }),
+        makeCommittedCompletion(bA.generationId, bA.scope, repoA.declaration, [rA], nowMs),
         tokA,
       );
+      assert.equal(gA1.status, 'published');
 
       const bB = buildLiveFactBatch({
         scope: { tenant: scope.tenantId, clone: repoB.clone.cloneId },
@@ -355,23 +348,10 @@ describe('L3a-L2 bounded pinned readers', () => {
       const gB1 = await store.adapter.completeGeneration(
         scope,
         grant,
-        buildLiveGenerationCompletionMessage({
-          producerGenerationId: bB.generationId,
-          policyVersion: LIVE_POLICY_VERSION,
-          view: 'committed',
-          scope: bB.scope,
-          authorizingDeclaration: {
-            declarationId: repoB.declaration.declarationId,
-            cloneId: repoB.declaration.cloneId,
-            worktreeId: repoB.declaration.worktreeId,
-            declarationRevision: repoB.declaration.declarationRevision,
-          },
-          receipts: [rB],
-          completionState: 'complete',
-          completedAt: nowMs,
-        }),
+        makeCommittedCompletion(bB.generationId, bB.scope, repoB.declaration, [rB], nowMs),
         tokB,
       );
+      assert.equal(gB1.status, 'published');
 
       // Multi-repository vector read: page 1 takes 2 facts with short 10s TTL
       const p1 = await store.readers.readPage(scope, grant, {
@@ -400,21 +380,7 @@ describe('L3a-L2 bounded pinned readers', () => {
       await store.adapter.completeGeneration(
         scope,
         grant,
-        buildLiveGenerationCompletionMessage({
-          producerGenerationId: bA2.generationId,
-          policyVersion: LIVE_POLICY_VERSION,
-          view: 'committed',
-          scope: bA2.scope,
-          authorizingDeclaration: {
-            declarationId: repoA.declaration.declarationId,
-            cloneId: repoA.declaration.cloneId,
-            worktreeId: repoA.declaration.worktreeId,
-            declarationRevision: repoA.declaration.declarationRevision,
-          },
-          receipts: [rA2],
-          completionState: 'complete',
-          completedAt: nowMs,
-        }),
+        makeCommittedCompletion(bA2.generationId, bA2.scope, repoA.declaration, [rA2], nowMs),
         tokA,
       );
 
