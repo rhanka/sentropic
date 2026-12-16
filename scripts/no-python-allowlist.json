@@ -1,14 +1,5 @@
 {
-  "_comment": "Exact repo-relative exemptions for the SJ-0s / SJ-0s-2 no-Python guard (path names and exact invocation lines). Both lists are empty on main. RC4 adds two exact invocation lines inside pipeline-test fixtures that exist solely to be rejected by the vendored repository linter.",
+  "_comment": "Exact repo-relative exemptions for the SJ-0s / SJ-0s-2 no-Python guard (path names and exact invocation lines). Both lists are empty on main.",
   "allowedPaths": [],
-  "allowedInvocations": [
-    {
-      "file": "packages/remote/tests/fixtures/pipeline/python-command/check.sh",
-      "text": "python3 -V"
-    },
-    {
-      "file": "packages/remote/tests/fixtures/pipeline/uv-command/Dockerfile",
-      "text": "RUN [\"uv\", \"--version\"]"
-    }
-  ]
+  "allowedInvocations": []
 }

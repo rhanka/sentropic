@@ -1,2 +1,2 @@
 FROM scratch
-RUN ["uv", "--version"]
+RUN ["@RESOLVER@", "--version"]

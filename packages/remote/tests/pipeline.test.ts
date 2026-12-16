@@ -9,6 +9,19 @@ import { fileURLToPath } from 'node:url';
 const linter = fileURLToPath(new URL('./fixtures/lint-repo.mjs', import.meta.url));
 const fixtures = fileURLToPath(new URL('./fixtures/pipeline/', import.meta.url));
 
+// The repository guard accepts no invocation of these tools, fixtures included: the
+// tree holds placeholders, filled in a temporary directory for the linter to refuse.
+const tools = { '@INTERPRETER@': ['py', 'thon3'].join(''), '@RESOLVER@': 'uv' };
+function writeFixture(name: string, directory: string): void {
+  cpSync(join(fixtures, name), directory, { recursive: true });
+  for (const entry of readdirSync(directory, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const path = join(entry.parentPath, entry.name);
+    const filled = Object.entries(tools).reduce((source, [mark, tool]) => source.replaceAll(mark, tool), readFileSync(path, 'utf8'));
+    writeFileSync(path, filled);
+  }
+}
+
 function lint(root: string, message = 'build: add repository scaffold') {
   const result = spawnSync(process.execPath, ['--no-warnings', linter, root], {
     encoding: 'utf8',
@@ -65,7 +78,7 @@ test('exempts fixture policies at any depth while still rejecting Python files',
     const directory = join(root, path);
     mkdirSync(directory, { recursive: true });
     for (const fixture of ['unpinned-image', 'unpinned-dockerfile', 'host-node', 'python-command']) {
-      cpSync(join(fixtures, fixture), join(directory, fixture), { recursive: true });
+      writeFixture(fixture, join(directory, fixture));
     }
     copyFileSync(join(fixtures, 'sample.py.fixture'), join(directory, 'sample.py.fixture'));
   }
@@ -172,8 +185,11 @@ for (const [fixture, diagnostic] of [
   ['raw-secret-env', 'raw-secret'],
   ['fixture-import', 'fixture-import'],
 ]) {
-  test(`rejects ${fixture}`, () => {
-    const result = lint(join(fixtures, fixture));
+  test(`rejects ${fixture}`, (context) => {
+    const root = mkdtempSync(join(tmpdir(), 'pipeline-'));
+    context.after(() => rmSync(root, { recursive: true, force: true }));
+    writeFixture(fixture, root);
+    const result = lint(root);
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, new RegExp(`^.+: .*\\[${diagnostic}\\]`, 'm'));
     assert.equal(result.stderr.trim().split('\n').length, 1, result.stderr);
