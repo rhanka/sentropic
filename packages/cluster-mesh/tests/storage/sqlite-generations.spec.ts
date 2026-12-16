@@ -1032,7 +1032,7 @@ describe('S2g durable SQLite generations and leased pins', () => {
         'private begin without an injected provider must refuse instead of minting an ephemeral key',
       );
       const pub = await g.begin('pub:v', {});
-      await g.stage(pub, { records: { 'ref:main': 'r0' } });
+      await g.stage(pub, { records: { 'ref:main': 'r0' }, observationFrontier: { domains: { refs: '1' } } });
       await g.sealStep(pub, 10);
       await g.publish(pub, { metadata: 'public-meta-f1' });
       assert.equal((await g.pointer('pub:v')).metadata, 'public-meta-f1', 'committed views keep working without a provider');
@@ -1085,7 +1085,7 @@ describe('S2g durable SQLite generations and leased pins', () => {
     try {
       const g = (k.bindNew(grant) as unknown as ScopedRuntime).generationsExact(GEN_V1_CLAIM);
       const init = await g.begin('priv:v', {});
-      await g.stage(init, { records: { 'ref:main': 'r0' } });
+      await g.stage(init, { records: { 'ref:main': 'r0' }, observationFrontier: { domains: { refs: '1' } } });
       await g.sealStep(init, 10);
       await g.publish(init, { metadata: 'meta-f8' });
       const hA = await g.begin('priv:v', { producerGenerationId: 'prod-f8-a' });
@@ -1093,7 +1093,7 @@ describe('S2g durable SQLite generations and leased pins', () => {
       const hB = await g.begin('priv:v', { producerGenerationId: 'prod-f8-b' });
       await g.stage(hB, { records: { 'commit:k-b': 'vb' } });
       const adv = await g.begin('priv:v', {});
-      await g.stage(adv, { records: { 'ref:main': 'r2' } });
+      await g.stage(adv, { records: { 'ref:main': 'r2' }, observationFrontier: { domains: { refs: '2' } } });
       await g.sealStep(adv, 10);
       await g.publish(adv, { metadata: 'meta-f8' });
 
