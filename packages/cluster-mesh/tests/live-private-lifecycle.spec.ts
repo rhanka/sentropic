@@ -668,4 +668,115 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+  it('Finding 12 RED: a replacement interrupted before publish is discarded without revoking keys, swapping the index, or disposing the current snapshot', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-live-f12-pre-publish-'));
+    const path = join(dir, 'live-f12-pre-publish.db');
+    const incarnation = 'live-f12-inc-1';
+    const scope = { tenantId: 'tenant-f12a', workspaceId: 'ws-f12a' };
+    const grant = grantFor({
+      token: 'g-live-f12a',
+      moduleId: 'engram-live',
+      scope,
+      operations: ['read', 'write', 'publish', 'maintain'],
+    });
+    const nowMs = Date.parse('2026-12-16T09:00:00.000Z');
+    const clock = () => new Date(nowMs).toISOString();
+    const { declaration, clone, worktree } = makeDeclarationFixture(scope.tenantId, 'repo-f12a');
+    const keyPort = createInMemoryKeyProtectionPort();
+    const CURRENT_PAYLOAD = 'FINDING12-CURRENT-PUBLISHED-SNAPSHOT-424242';
+    const ABANDONED_PAYLOAD = 'FINDING12-NEVER-PUBLISHED-SNAPSHOT-535353';
+    const query = {
+      cloneId: clone.cloneId,
+      worktreeId: worktree.worktreeId,
+      kind: 'working-tree' as const,
+      diffKind: 'unstaged' as const,
+    };
+    let currentSealed!: NonNullable<
+      Awaited<ReturnType<ReturnType<typeof openLiveSqliteStore>['privateLifecycle']['replaceLatestSnapshot']>>['sealedPayload']
+    >;
+
+    const store1 = openLiveSqliteStore({ path, incarnation, cursorSecret: 's-f12a', now: clock, protectionKeyPort: keyPort });
+    try {
+      store1.declarations.register(scope, declaration);
+      const { token } = await store1.issueFencingToken({
+        scope,
+        declaration,
+        view: 'private',
+        ownerId: grant.principalId,
+        ttlMs: 120_000,
+      });
+      const current = await store1.privateLifecycle.replaceLatestSnapshot(
+        scope,
+        grant,
+        {
+          declaration,
+          cloneId: clone.cloneId,
+          worktreeId: worktree.worktreeId,
+          snapshotId: snapId('f12a01'),
+          kind: 'working-tree',
+          diffKind: 'unstaged',
+          plaintextPayload: Buffer.from(CURRENT_PAYLOAD, 'utf8'),
+          derivedIndexTerms: ['f12a_current_term'],
+          frontierVersion: '1',
+        },
+        token,
+      );
+      assert.equal(current.sealedState, 'sealed');
+      currentSealed = current.sealedPayload!;
+
+      // Crash window of finding 12: the durable op is persisted, the publish never commits.
+      await assert.rejects(
+        () =>
+          store1.privateLifecycle.replaceLatestSnapshot(
+            scope,
+            grant,
+            {
+              declaration,
+              cloneId: clone.cloneId,
+              worktreeId: worktree.worktreeId,
+              snapshotId: snapId('f12a02'),
+              kind: 'working-tree',
+              diffKind: 'unstaged',
+              plaintextPayload: Buffer.from(ABANDONED_PAYLOAD, 'utf8'),
+              derivedIndexTerms: ['f12a_abandoned_term'],
+              frontierVersion: '2',
+            },
+            token,
+            { injectFailureAfterStep: 'pre-publish' },
+          ),
+        /injected/i,
+      );
+    } finally {
+      store1.close();
+    }
+
+    const store2 = openLiveSqliteStore({ path, incarnation, cursorSecret: 's-f12a', now: clock, protectionKeyPort: keyPort });
+    try {
+      const recovered = await store2.privateLifecycle.recoverPendingOperations(scope, grant);
+      assert.equal(recovered, 0, 'an interrupted pre-publish replacement MUST NOT be completed');
+      const opRows = store2.kernel.engine.db
+        .prepare('SELECT COUNT(*) AS total FROM cm_live_private_ops')
+        .get() as { total: number };
+      assert.equal(Number(opRows.total), 0, 'the pre-publish replacement op row must be discarded');
+
+      // The still-current published snapshot MUST stay readable, decrypted, indexed, and untouched!
+      const latest = await store2.privateLifecycle.readLatestSnapshot(scope, grant, query);
+      assert.equal(latest.status, 'available');
+      assert.equal(latest.snapshotId, snapId('f12a01'));
+      assert.equal(Buffer.from(latest.plaintext!).toString('utf8'), CURRENT_PAYLOAD);
+      const stillDecryptable = await store2.protectedPayloads.openSealed(currentSealed);
+      assert.equal(
+        Buffer.from(stillDecryptable).toString('utf8'),
+        CURRENT_PAYLOAD,
+        'the current published snapshot key MUST NOT be revoked by recovering an unpublished replacement',
+      );
+      assert.deepEqual(store2.privateLifecycle.listDerivedIndexTerms(scope, clone.cloneId, worktree.worktreeId), [
+        'f12a_current_term',
+      ]);
+      assert.deepEqual(directoryContainsBytes(dir, ABANDONED_PAYLOAD), []);
+    } finally {
+      store2.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
