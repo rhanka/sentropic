@@ -626,6 +626,54 @@ export class LiveStorageAdapter {
     });
   }
 
+  #abortedCompletionKey(producerGenerationId: string): string {
+    return `completion-aborted:${producerGenerationId}`;
+  }
+
+  /**
+   * A confirmed abort discards the session, so the durable aborted outcome is what keeps a completion
+   * replay idempotent instead of degrading into `unknown producer generation`.
+   */
+  #recordAbortedOutcome(
+    scope: StorageScope,
+    message: LiveGenerationCompletionMessage,
+    outcome: LiveGenerationCompletionOutcome,
+  ): void {
+    this.kernel.engine.db
+      .prepare(
+        `INSERT INTO cm_idempotence_receipts(scope_key, operation_key, input_digest, result_receipt, recorded_at)
+         VALUES(?, ?, ?, ?, ?)
+         ON CONFLICT(scope_key, operation_key) DO UPDATE SET
+           input_digest = excluded.input_digest,
+           result_receipt = excluded.result_receipt,
+           recorded_at = excluded.recorded_at`,
+      )
+      .run(
+        backendScopeKey(scope),
+        this.#abortedCompletionKey(message.producerGenerationId),
+        message.messageDigest,
+        JSON.stringify(outcome),
+        this.clock(),
+      );
+  }
+
+  #loadAbortedOutcome(
+    scope: StorageScope,
+    message: LiveGenerationCompletionMessage,
+  ): LiveGenerationCompletionOutcome | null {
+    const row = this.kernel.purge!.findIdempotenceReceipt(
+      scope,
+      this.#abortedCompletionKey(message.producerGenerationId),
+    );
+    if (!row) return null;
+    if (row.inputDigest !== message.messageDigest) {
+      throw new StorageIdempotencyConflictError(
+        `aborted completion replay for ${message.producerGenerationId} has conflicting messageDigest`,
+      );
+    }
+    return Object.freeze(JSON.parse(row.resultReceipt) as LiveGenerationCompletionOutcome);
+  }
+
   findBatchReceipt(scope: StorageScope, batchId: string): LiveBatchDeliveryReceipt | null {
     const receiptRow = this.kernel.purge!.findIdempotenceReceipt(scope, `batch:${batchId}`);
     if (!receiptRow) return null;
@@ -1717,6 +1765,8 @@ export class LiveStorageAdapter {
     return this.#withScopeWriteLock(scopeKey, async () => {
       const session = this.#loadSession(scope, message.producerGenerationId);
       if (!session) {
+        const replayedAbort = this.#loadAbortedOutcome(scope, message);
+        if (replayedAbort) return replayedAbort;
         throw new StorageInvalidCommandError(`unknown producer generation ${message.producerGenerationId}`);
       }
 
@@ -1792,7 +1842,7 @@ export class LiveStorageAdapter {
         }
         // Confirmed abort -> release stored session so fresh observation + begin under same producer ID succeeds!
         this.#clearSession(scope, message.producerGenerationId);
-        return Object.freeze({
+        const abortedOutcome: LiveGenerationCompletionOutcome = Object.freeze({
           controlVersion: LIVE_GENERATION_CONTROL_VERSION,
           kind: 'generation-completion-outcome',
           authority: STORAGE_KERNEL_AUTHORITY,
@@ -1807,6 +1857,8 @@ export class LiveStorageAdapter {
           storageGenerationId: session.handle.generation,
           storeIncarnation: this.kernel.incarnation,
         });
+        this.#recordAbortedOutcome(scope, message, abortedOutcome);
+        return abortedOutcome;
       }
 
       // Rule 2.5 recovery inspection before attempting seal/publish (handles uncertain publish / restart / prior rebase)
@@ -1838,7 +1890,7 @@ export class LiveStorageAdapter {
         }
         if (currentKernelState === 'aborted') {
           this.#clearSession(scope, message.producerGenerationId);
-          return Object.freeze({
+          const releasedOutcome: LiveGenerationCompletionOutcome = Object.freeze({
             controlVersion: LIVE_GENERATION_CONTROL_VERSION,
             kind: 'generation-completion-outcome',
             authority: STORAGE_KERNEL_AUTHORITY,
@@ -1853,6 +1905,8 @@ export class LiveStorageAdapter {
             storageGenerationId: session.handle.generation,
             storeIncarnation: this.kernel.incarnation,
           });
+          this.#recordAbortedOutcome(scope, message, releasedOutcome);
+          return releasedOutcome;
         }
       }
 
