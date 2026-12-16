@@ -66,16 +66,17 @@ anything for a workspace that has not opted in to memory.
   - [x] Confirm command style: `make ... API_PORT=9181 UI_PORT=5381 MAILDEV_UI_PORT=1181 ENV=test-mem-ingest`.
   - [x] Validate scope boundaries (`Allowed`/`Forbidden`/`Conditional`).
 
-- [ ] **Lot 1 — Scope and enrollment on the citation ingest**
+- [x] **Lot 1 — Scope and enrollment on the citation ingest**
   - [x] Red first: a FOREIGN-mandate HTTP citation ingest test, plus an un-enrolled refusal test.
-  - [ ] Compare `mandate.scope` against the port workspace in `verifyAuthority`.
-  - [ ] Gate the citation ingest on the durable workspace enrollment.
-  - [ ] Align the existing mandate fixtures and the packaging snippet with the contract.
-  - [ ] Lot gate:
-    - [ ] `make test-cluster-mesh SCOPE=tests/engram-memory/closing.spec.ts API_PORT=9181 UI_PORT=5381 MAILDEV_UI_PORT=1181 ENV=test-mem-ingest`
-    - [ ] `make test-cluster-mesh SCOPE=tests/memory/r12-access-and-degraded.spec.ts API_PORT=9181 UI_PORT=5381 MAILDEV_UI_PORT=1181 ENV=test-mem-ingest`
-    - [ ] `make typecheck-cluster-mesh API_PORT=9181 UI_PORT=5381 MAILDEV_UI_PORT=1181 ENV=test-mem-ingest`
-    - [ ] `make lint-cluster-mesh API_PORT=9181 UI_PORT=5381 MAILDEV_UI_PORT=1181 ENV=test-mem-ingest`
+  - [x] Compare `mandate.scope` against the port workspace in `verifyAuthority`.
+  - [x] Gate the citation ingest on the durable workspace enrollment.
+  - [x] Align the existing mandate fixtures and the packaging snippet with the contract.
+  - [x] Lot gate:
+    - [x] `make test-cluster-mesh SCOPE=tests/engram-memory/closing.spec.ts API_PORT=9181 UI_PORT=5381 MAILDEV_UI_PORT=1181 ENV=test-mem-ingest`
+    - [x] `make test-cluster-mesh SCOPE=tests/memory/r12-access-and-degraded.spec.ts API_PORT=9181 UI_PORT=5381 MAILDEV_UI_PORT=1181 ENV=test-mem-ingest`
+    - [x] `make test-cluster-mesh SCOPE=tests/packaging/prepare-artifacts.spec.ts API_PORT=9181 UI_PORT=5381 MAILDEV_UI_PORT=1181 ENV=test-mem-ingest`
+    - [x] `make typecheck-cluster-mesh API_PORT=9181 UI_PORT=5381 MAILDEV_UI_PORT=1181 ENV=test-mem-ingest`
+    - [x] `make lint-cluster-mesh API_PORT=9181 UI_PORT=5381 MAILDEV_UI_PORT=1181 ENV=test-mem-ingest`
 
 - [ ] **Lot 2 — Publication**
   - [ ] Bump `packages/cluster-mesh/package.json` (patch) for the `src/**` change.
