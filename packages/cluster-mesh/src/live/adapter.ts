@@ -130,7 +130,10 @@ export interface CompleteLiveGenerationOptions extends LiveWriteHookOptions {
   readonly sealBudget?: number;
   readonly rebaseOptions?: GenerationRebaseOptions;
   readonly workBudget?: RebaseWorkBudget;
-  /** Rule 4.5 rebuild-or-abort callback invoked when rebase evicts closures. */
+  /**
+   * Rule 4.5 rebuild-or-abort callback invoked when rebase evicts closures. When it is omitted an
+   * evicting rebase aborts and releases the lineage; returning an empty plan accepts the drop.
+   */
   readonly rebuildEvicted?: LiveEvictedRebuildFn;
   /** Maximum consecutive rebase hops on repeated CAS conflicts (default 8). */
   readonly maxRebaseAttempts?: number;
@@ -2237,6 +2240,31 @@ export class LiveStorageAdapter {
       const hasEvictions =
         droppedRecords.length > 0 || droppedMemberships.length > 0 || droppedProjections.length > 0;
       const tipState = await genPort.state(currentSession.viewName, activeHandle.generation);
+      if (hasEvictions && tipState === 'staging' && !input.rebuildEvicted) {
+        // Rule 4.5 default: without a rebuild decision an evicted closure MUST never be dropped and
+        // published silently, so abort and release the lineage instead.
+        await genPort.abort(activeHandle, { fence: writerFence });
+        this.#clearSession(scope, input.producerGenerationId);
+        return Object.freeze({
+          controlVersion: LIVE_GENERATION_CONTROL_VERSION,
+          kind: 'generation-completion-outcome',
+          authority: STORAGE_KERNEL_AUTHORITY,
+          status: 'aborted',
+          published: false,
+          producerGenerationId: input.producerGenerationId,
+          completionMessageDigest: input.completionMessage.messageDigest,
+          view: input.view,
+          scope: input.completionMessage.scope,
+          reason: 'rule-4.5-evictions-require-rebuild',
+          abortedAt: this.#nowMs(),
+          storageGenerationId: activeHandle.generation,
+          storeIncarnation: this.kernel.incarnation,
+          rebasedFrom,
+          droppedRecords,
+          droppedMemberships,
+          droppedProjections,
+        });
+      }
       if (hasEvictions && tipState === 'staging' && input.rebuildEvicted) {
         const plan = await input.rebuildEvicted({
           view: currentSession.viewName,
