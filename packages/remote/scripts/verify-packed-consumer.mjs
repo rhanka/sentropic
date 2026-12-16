@@ -3,8 +3,9 @@
 //   node verify-packed-consumer.mjs <consumer directory> <archive>...
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
+import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 
 const contracts = '@sentropic/contracts';
@@ -21,7 +22,9 @@ const candidates = archives.map((file) => ({
   manifest: JSON.parse(execFileSync('tar', ['-xOzf', file, 'package/package.json'], { encoding: 'utf8' })),
 }));
 
-// The lock npm wrote and the tree npm recorded both name the exact archives.
+// The lock npm wrote and the tree npm recorded both name the exact archives. npm 11
+// records no integrity for an archive that is also a root peer: the byte
+// comparison below covers it, and a recorded integrity must still match.
 for (const lock of locks) {
   const packages = existsSync(join(consumer, lock)) ? readJson(join(consumer, lock)).packages : {};
   for (const { file, integrity, manifest } of candidates) {
@@ -30,9 +33,22 @@ for (const lock of locks) {
     for (const [path, entry] of entries) {
       if (entry.version !== manifest.version) problems.push(`${lock}: ${path} is ${entry.version}, the candidate is ${manifest.version}`);
       if (!entry.resolved?.startsWith('file:') || basename(entry.resolved) !== file) problems.push(`${lock}: ${path} resolved to ${entry.resolved}, not to ${file}`);
-      if (entry.integrity !== integrity) problems.push(`${lock}: ${path} does not carry the integrity of ${file}`);
+      if (entry.integrity !== undefined && entry.integrity !== integrity) problems.push(`${lock}: ${path} does not carry the integrity of ${file}`);
     }
   }
+}
+
+// The installed files are the bytes of the archive, no more and no less.
+const filesOf = (base) => readdirSync(base, { recursive: true })
+  .filter((path) => !path.startsWith('node_modules') && statSync(join(base, path)).isFile()).sort();
+for (const [index, { file, manifest }] of candidates.entries()) {
+  const unpacked = mkdtempSync(join(tmpdir(), 'candidate-'));
+  execFileSync('tar', ['-xzf', resolve(archives[index]), '-C', unpacked]);
+  const expected = join(unpacked, 'package');
+  const installed = join(consumer, 'node_modules', manifest.name);
+  const names = filesOf(expected);
+  if (names.join('\n') !== filesOf(installed).join('\n')) problems.push(`${manifest.name}: installed file list differs from ${file}`);
+  else if (names.some((name) => !readFileSync(join(expected, name)).equals(readFileSync(join(installed, name))))) problems.push(`${manifest.name}: installed bytes differ from ${file}`);
 }
 
 // One contracts copy on disk, and the same one from every package that uses it.
