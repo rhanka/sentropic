@@ -103,11 +103,13 @@ const browser = await prepareBrowser();
 const scoped = options.scope.split(/\s+/).filter(Boolean)
   .map((entry) => entry.startsWith('packages/pages/') ? entry.slice('packages/pages/'.length) : entry);
 const scope = scoped.length > 0 ? scoped : await suiteScope();
-// --test-force-exit: several suites leave servers/browsers/drivers open after
-// their last TAP result in this scratch container; without it the file
-// process never exits, its concurrency slot stays blocked and queued suites
-// (v0-server, v0-sharing) never run. Failures still set the exit code.
-const args = ['--disable-warning=ExperimentalWarning', '--test', '--test-force-exit'];
+// No `--test-force-exit`: it cuts every file process off as soon as its TAP
+// results are in, so a delayed asynchronous failure (e.g. an uncaught
+// exception from a timer fired after the last test) never surfaces and the
+// gate exits 0. Suites must close their servers, browsers, drivers and
+// timers so each file process exits on its own, exactly as under standard
+// `node --test`. tests/runner-force-exit.test.ts pins this contract.
+const args = ['--disable-warning=ExperimentalWarning', '--test'];
 if (options.concurrency) args.push(`--test-concurrency=${options.concurrency}`);
 args.push(...scope);
 const child = spawn(process.execPath, args, { stdio: 'inherit', env: { ...process.env, ...browser.env } });
