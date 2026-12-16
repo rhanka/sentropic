@@ -6,9 +6,15 @@
 // extend the same coordinated writer. No Python, no addon, no helper binary.
 
 import { createHash } from 'node:crypto';
-import type { ScopeGrant } from '../authority.js';
+import type { AtomicUnit, CommitOptions } from '../atomic.js';
+import { canOperate, type ScopeGrant } from '../authority.js';
 import type { StorageScope, WriterFence } from '../contracts.js';
-import { StorageInvalidCommandError, UnsupportedProfileError } from '../errors.js';
+import {
+  StorageDeniedError,
+  StorageIdempotencyConflictError,
+  StorageInvalidCommandError,
+  UnsupportedProfileError,
+} from '../errors.js';
 import {
   CANONICAL_INSTANCE_OWNERSHIP_CONTRACT,
   CanonicalInstanceRegistry,
@@ -32,6 +38,7 @@ import {
   type OperationRecovery,
   type RecoveryEvidence,
 } from '../staged-recovery.js';
+import { mergeAtomicUnits } from '../record-runtime.js';
 import { indexedGenerationClaims } from '../generations-indexed.js';
 import type { KernelTransaction, ScopedRuntime } from '../scope-runtime.js';
 import { SqliteStateBackend } from './backend.js';
@@ -390,6 +397,31 @@ const guardPortOwnership = <T extends object>(port: T, engine: SqliteEngine): T 
 
 const GENERATION_PORT_METHODS = new Set(['generationsExact', 'leasedSnapshotsV1', 'leasedSnapshotsV2']);
 
+const requiredOperationForMutation = (method: string): 'write' | 'publish' | 'maintain' => {
+  if (method === 'commitStaged') return 'publish';
+  if (
+    method === 'disposeChain' ||
+    method === 'configureLifecycle' ||
+    method === 'declareCoverage' ||
+    method === 'holdTarget' ||
+    method === 'releaseHold' ||
+    method === 'completePurge' ||
+    method === 'shareBlob' ||
+    method === 'releaseBlob' ||
+    method === 'beginStaged' ||
+    method === 'sealStep' ||
+    method === 'abortStaged' ||
+    method === 'journalCheckpoint' ||
+    method === 'journalPause' ||
+    method === 'journalRetry' ||
+    method === 'journalResync' ||
+    method === 'journalMarkPoison'
+  ) {
+    return 'maintain';
+  }
+  return 'write';
+};
+
 const persistAfter = <T extends object>(
   bound: T,
   backend: SqliteStateBackend,
@@ -474,16 +506,30 @@ const persistAfter = <T extends object>(
           // or durable publication has completed. Inner-op atomicity stays
           // with the coordinator and its captured root identity.
           const snapshot = backend.snapshotScope(scope);
-          const invoke = async () => (value as (...args: unknown[]) => unknown).apply(target, args);
-          const outcome = property === 'transact' ? await backend.withTransaction(scope, invoke) : await invoke();
-          try {
+          const requiredOp = requiredOperationForMutation(String(property));
+          const commitFence =
+            property === 'commitAtomic'
+              ? (args[1] as CommitOptions | undefined)?.fence
+              : property === 'transact'
+                ? (args[0] as CommitOptions | undefined)?.fence
+                : undefined;
+          const preCommitCheck = () => {
             engine.assertOwnership();
-            backend.flushScope(scope);
+            (target as RootScopedRuntime).requireOperation(requiredOp);
+            if (commitFence && aux.durable.fences && aux.fences) {
+              aux.fences.verifyFence(scope, (target as RootScopedRuntime).grant.principalId, commitFence, aux.incarnation);
+            }
+          };
+          const invoke = async () => (value as (...args: unknown[]) => unknown).apply(target, args);
+          try {
+            const outcome = property === 'transact' ? await backend.withTransaction(scope, invoke) : await invoke();
+            engine.assertOwnership();
+            backend.flushScope(scope, preCommitCheck);
+            return outcome;
           } catch (error) {
             backend.restoreScope(scope, snapshot);
             throw error;
           }
-          return outcome;
         } finally {
           release();
         }
@@ -613,16 +659,166 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
       if (durable.journal && fences) {
         journal = new SqliteJournalStore(engine, fences, moduleId, clock);
       }
+      const validateDurableEffects = (grant: ScopeGrant<unknown>, merged: AtomicUnit): void => {
+        if (!durable.lifecycle) {
+          if (merged.barriers.length > 0) throw new UnsupportedProfileError('visibility-barriers-v1');
+          if (merged.purgeIntents.length > 0) throw new UnsupportedProfileError('purge-jobs-v1');
+          if (merged.relationships.length > 0) throw new UnsupportedProfileError('registered-module-effects');
+          return;
+        }
+        const durableBarriers = barriers!;
+        const durablePurge = purge!;
+        const subjects = [
+          ...merged.appends.map((entry) => entry.chainId),
+          ...merged.records.map((entry) => entry.key),
+          ...merged.updates.map((entry) => entry.key),
+          ...merged.indexWrites.map((entry) => entry.key),
+        ];
+        for (const subject of subjects) {
+          if (durableBarriers.coveredBy(grant.scope, subject) !== null) {
+            throw new StorageInvalidCommandError('a covered subject cannot escape its boundary');
+          }
+        }
+        for (const barrier of merged.barriers) {
+          if (
+            typeof barrier.boundary !== 'string' ||
+            barrier.boundary.length === 0 ||
+            barrier.boundary.length > 4096 ||
+            typeof barrier.reason !== 'string' ||
+            barrier.reason.length === 0 ||
+            barrier.reason.length > 4096
+          ) {
+            throw new StorageInvalidCommandError('invalid barrier');
+          }
+        }
+        const addedCoverage = new Map<string, string>();
+        const addedRels = new Set<string>();
+        for (const change of merged.relationships) {
+          if (
+            typeof change.relation !== 'string' ||
+            change.relation.length === 0 ||
+            change.relation.length > 4096 ||
+            typeof change.from !== 'string' ||
+            change.from.length === 0 ||
+            change.from.length > 4096 ||
+            typeof change.to !== 'string' ||
+            change.to.length === 0 ||
+            change.to.length > 4096
+          ) {
+            throw new StorageInvalidCommandError('invalid relationship');
+          }
+          const relKey = JSON.stringify([change.relation, change.from, change.to]);
+          if (change.relation === 'coverage-parent-v1') {
+            if (change.kind !== 'add') throw new StorageInvalidCommandError('coverage removal is not supported');
+            const ancestryFrom = durableBarriers.ancestryOf(grant.scope, change.from);
+            const ancestryTo = durableBarriers.ancestryOf(grant.scope, change.to);
+            const existingParent = ancestryTo.length > 1 ? ancestryTo[1] : undefined;
+            const effectiveParent = addedCoverage.get(change.to) ?? existingParent;
+            if (
+              (durableBarriers.coveredBy(grant.scope, change.to) !== null && effectiveParent !== change.from) ||
+              ancestryFrom.includes(change.to)
+            ) {
+              throw new StorageInvalidCommandError('covered relationship refused');
+            }
+            let cur: string | undefined = change.from;
+            const seen = new Set<string>([change.to]);
+            while (cur !== undefined) {
+              if (seen.has(cur)) throw new StorageInvalidCommandError('coverage cycle');
+              seen.add(cur);
+              const nextBatch = addedCoverage.get(cur);
+              if (nextBatch !== undefined) {
+                cur = nextBatch;
+              } else {
+                const chain = durableBarriers.ancestryOf(grant.scope, cur);
+                cur = chain.length > 1 ? chain[1] : undefined;
+              }
+            }
+            addedCoverage.set(change.to, change.from);
+          } else if (change.kind === 'remove') {
+            if (!addedRels.has(relKey) && !durableBarriers.hasRelationship(grant.scope, change.relation, change.from, change.to)) {
+              throw new StorageInvalidCommandError('relationship target missing');
+            }
+            addedRels.delete(relKey);
+          }
+          if (change.kind === 'add') addedRels.add(relKey);
+        }
+        if (merged.purgeIntents.length > 0) {
+          if (!canOperate(grant, 'maintain')) throw new StorageDeniedError('grant lacks maintain');
+          const seenIntents = new Map<string, { target: string; authorizedBy: string }>();
+          for (const intent of merged.purgeIntents) {
+            if (intent.authorizedBy !== grant.principalId) {
+              throw new StorageDeniedError('purge intent does not name its verified authorizer');
+            }
+            if (
+              typeof intent.intentId !== 'string' ||
+              intent.intentId.length === 0 ||
+              intent.intentId.length > 4096 ||
+              typeof intent.target !== 'string' ||
+              intent.target.length === 0 ||
+              intent.target.length > 4096
+            ) {
+              throw new StorageInvalidCommandError('invalid purge intent');
+            }
+            const inBatch = seenIntents.get(intent.intentId);
+            if (inBatch && (inBatch.target !== intent.target || inBatch.authorizedBy !== intent.authorizedBy)) {
+              throw new StorageIdempotencyConflictError(`purge intent conflict for ${intent.intentId}`);
+            }
+            const existing = durablePurge.inspectPurgeJob(grant.scope, intent.intentId);
+            if (
+              existing &&
+              (existing.target !== intent.target ||
+                existing.privacy !== 'committed' ||
+                (existing.authorizedBy !== null && existing.authorizedBy !== undefined && existing.authorizedBy !== intent.authorizedBy))
+            ) {
+              throw new StorageIdempotencyConflictError(`purge intent conflict for ${intent.intentId}`);
+            }
+            seenIntents.set(intent.intentId, { target: intent.target, authorizedBy: intent.authorizedBy });
+          }
+        }
+      };
+
       const coordinator = new RootMutationCoordinator(
         backend,
         {
-          ...(durable.journal
+          ...(durable.journal || durable.lifecycle
             ? {
+                validateEffects: validateDurableEffects,
                 prepare: (_base, _prepared, grant, notice) => {
-                  backend.stagePendingJournalEvent(grant.scope, {
-                    commitId: notice.receipt.commitId,
-                    committedAt: notice.receipt.committedAt,
-                  });
+                  if (barriers && (notice.kind === 'append' || notice.kind === 'index' || notice.kind === 'genesis')) {
+                    for (const key of notice.keys) {
+                      if (!barriers.isAccessible(grant.scope, key)) {
+                        throw new StorageInvalidCommandError('covered mutation refused');
+                      }
+                    }
+                  }
+                  if (notice.units.length > 0) {
+                    const merged = mergeAtomicUnits(notice.units);
+                    validateDurableEffects(grant, merged);
+                    if (
+                      durable.lifecycle &&
+                      (merged.relationships.length > 0 || merged.barriers.length > 0 || merged.purgeIntents.length > 0)
+                    ) {
+                      backend.stagePendingModuleEffects(grant.scope, {
+                        relationships: merged.relationships,
+                        barriers: merged.barriers,
+                        purgeIntents: merged.purgeIntents,
+                        authorizedBy: grant.principalId,
+                      });
+                    }
+                  }
+                  if (durable.journal) {
+                    backend.stagePendingJournalEvent(grant.scope, {
+                      commitId: notice.receipt.commitId,
+                      committedAt: notice.receipt.committedAt,
+                      ...(notice.options.idempotencyKey !== undefined ? { operationKey: notice.options.idempotencyKey } : {}),
+                    });
+                  }
+                  if (durable.fences && fences && notice.options.fence) {
+                    const pendingFence = notice.options.fence;
+                    backend.stagePendingCommitCheck(grant.scope, () => {
+                      fences!.verifyFence(grant.scope, grant.principalId, pendingFence, boundIncarnation);
+                    });
+                  }
                 },
               }
             : {}),
@@ -643,11 +839,24 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
       );
       inner = createKernel({ ...neutral, backend, coordinator, moduleId });
       boundIncarnation = inner.incarnation;
-      if (durable.journal && journal) {
+      if ((durable.journal && journal) || (durable.lifecycle && barriers && purge)) {
         const durableJournal = journal;
-        backend.setFlushHook((scope, pending) => {
-          if (pending) {
-            durableJournal.appendSegment(scope, boundIncarnation, pending, true);
+        const durableBarriers = barriers;
+        const durablePurge = purge;
+        backend.setFlushHook((scope, pendingJournal, pendingEffects) => {
+          if (pendingEffects && durableBarriers && durablePurge) {
+            for (const change of pendingEffects.relationships) {
+              durableBarriers.applyRelationship(scope, change, true);
+            }
+            for (const barrier of pendingEffects.barriers) {
+              durableBarriers.activateBarrier(scope, barrier.boundary, barrier.reason, true);
+            }
+            for (const intent of pendingEffects.purgeIntents) {
+              durablePurge.createPurgeJob(scope, intent.intentId, intent.target, 'committed', intent.authorizedBy, true);
+            }
+          }
+          if (pendingJournal && durableJournal) {
+            durableJournal.appendSegment(scope, boundIncarnation, pendingJournal, true);
           }
         });
       }

@@ -22,7 +22,13 @@ export class SqliteBarrierStore {
     private readonly clock: () => string = () => new Date().toISOString(),
   ) {}
 
-  #withImmediateTx<T>(operation: () => T): T {
+  #withImmediateTx<T>(inTx: boolean, operation: () => T): T {
+    if (inTx) {
+      this.engine.assertOwnership();
+      const result = operation();
+      this.engine.assertOwnership();
+      return result;
+    }
     const db = this.engine.db;
     try {
       db.exec('BEGIN IMMEDIATE');
@@ -78,11 +84,11 @@ export class SqliteBarrierStore {
     return this.coveredBy(scope, subject) === null;
   }
 
-  declareCoverage(scope: StorageScope, parent: string, child: string): void {
+  declareCoverage(scope: StorageScope, parent: string, child: string, inTx = false): void {
     checkName(parent, 'coverage parent');
     checkName(child, 'coverage child');
     const scopeKey = backendScopeKey(scope);
-    this.#withImmediateTx(() => {
+    this.#withImmediateTx(inTx, () => {
       const existingParent = this.#parentOf(scopeKey, child);
       if (this.coveredBy(scope, child) !== null && existingParent !== parent) {
         throw new StorageInvalidCommandError('covered child cannot be reparented');
@@ -105,12 +111,12 @@ export class SqliteBarrierStore {
     });
   }
 
-  activateBarrier(scope: StorageScope, boundary: string, reason: string): void {
+  activateBarrier(scope: StorageScope, boundary: string, reason: string, inTx = false): void {
     checkName(boundary, 'barrier boundary');
     checkName(reason, 'barrier reason');
     const scopeKey = backendScopeKey(scope);
     const nowIso = this.clock();
-    this.#withImmediateTx(() => {
+    this.#withImmediateTx(inTx, () => {
       this.engine.db
         .prepare(
           `INSERT INTO cm_visibility_barriers(scope_key, boundary, reason, created_at)
@@ -124,7 +130,7 @@ export class SqliteBarrierStore {
   clearBarrier(scope: StorageScope, boundary: string): void {
     checkName(boundary, 'barrier boundary');
     const scopeKey = backendScopeKey(scope);
-    this.#withImmediateTx(() => {
+    this.#withImmediateTx(false, () => {
       this.engine.db
         .prepare('DELETE FROM cm_visibility_barriers WHERE scope_key = ? AND boundary = ?')
         .run(scopeKey, boundary);
@@ -135,7 +141,7 @@ export class SqliteBarrierStore {
   scrubPrivateReferences(scope: StorageScope, subjects: readonly string[]): void {
     if (subjects.length === 0) return;
     const scopeKey = backendScopeKey(scope);
-    this.#withImmediateTx(() => {
+    this.#withImmediateTx(false, () => {
       const delBarrier = this.engine.db.prepare('DELETE FROM cm_visibility_barriers WHERE scope_key = ? AND boundary = ?');
       const delChild = this.engine.db.prepare('DELETE FROM cm_coverage_edges WHERE scope_key = ? AND child = ?');
       const delParent = this.engine.db.prepare('DELETE FROM cm_coverage_edges WHERE scope_key = ? AND parent = ?');
@@ -143,6 +149,48 @@ export class SqliteBarrierStore {
         delBarrier.run(scopeKey, subject);
         delChild.run(scopeKey, subject);
         delParent.run(scopeKey, subject);
+      }
+    });
+  }
+
+  hasRelationship(scope: StorageScope, relation: string, fromKey: string, toKey: string): boolean {
+    this.engine.assertOwnership();
+    const scopeKey = backendScopeKey(scope);
+    const row = this.engine.db
+      .prepare('SELECT 1 AS present FROM cm_scope_relationships WHERE scope_key = ? AND relation = ? AND from_key = ? AND to_key = ?')
+      .get(scopeKey, relation, fromKey, toKey) as { present: number } | undefined;
+    return row !== undefined;
+  }
+
+  applyRelationship(
+    scope: StorageScope,
+    change: { readonly kind: 'add' | 'remove'; readonly relation: string; readonly from: string; readonly to: string },
+    inTx = false,
+  ): void {
+    checkName(change.relation, 'relationship relation');
+    checkName(change.from, 'relationship from');
+    checkName(change.to, 'relationship to');
+    const scopeKey = backendScopeKey(scope);
+    this.#withImmediateTx(inTx, () => {
+      if (change.relation === 'coverage-parent-v1') {
+        if (change.kind !== 'add') throw new StorageInvalidCommandError('coverage removal is not supported');
+        this.declareCoverage(scope, change.from, change.to, true);
+      }
+      if (change.kind === 'add') {
+        this.engine.db
+          .prepare(
+            `INSERT INTO cm_scope_relationships(scope_key, relation, from_key, to_key)
+             VALUES(?, ?, ?, ?)
+             ON CONFLICT(scope_key, relation, from_key, to_key) DO NOTHING`,
+          )
+          .run(scopeKey, change.relation, change.from, change.to);
+      } else {
+        const res = this.engine.db
+          .prepare('DELETE FROM cm_scope_relationships WHERE scope_key = ? AND relation = ? AND from_key = ? AND to_key = ?')
+          .run(scopeKey, change.relation, change.from, change.to) as { changes?: number };
+        if (Number(res.changes ?? 0) === 0) {
+          throw new StorageInvalidCommandError('relationship target missing');
+        }
       }
     });
   }

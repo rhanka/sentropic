@@ -15,6 +15,7 @@ import {
   type GenerationBackendPort,
 } from '../backend.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { AuthorizedPurgeIntent, BarrierWrite, RelationshipChange } from '../atomic.js';
 import type { StorageScope } from '../contracts.js';
 import { IndexedHistory } from '../indexed-history.js';
 import { IndexedMap } from '../indexed-map.js';
@@ -92,10 +93,23 @@ export interface SqliteScopeSnapshot {
   readonly attachment: unknown;
 }
 
+export interface PendingModuleEffects {
+  readonly relationships: readonly RelationshipChange[];
+  readonly barriers: readonly BarrierWrite[];
+  readonly purgeIntents: readonly AuthorizedPurgeIntent[];
+  readonly authorizedBy: string;
+}
+
 export class SqliteStateBackend extends MemoryBackend {
   private readonly knownScopes = new Map<string, StorageScope>();
   private readonly pendingJournal = new Map<string, AppendJournalSegmentInput>();
-  private onFlushInTx?: (scope: StorageScope, pending: AppendJournalSegmentInput | null) => void;
+  private readonly pendingEffects = new Map<string, PendingModuleEffects>();
+  private readonly pendingCommitChecks = new Map<string, (() => void)[]>();
+  private onFlushInTx?: (
+    scope: StorageScope,
+    pendingJournal: AppendJournalSegmentInput | null,
+    pendingEffects: PendingModuleEffects | null,
+  ) => void;
   private admitted = false;
   private readonly transactions = new AsyncLocalStorage<{ key: string; active: boolean }>();
 
@@ -127,12 +141,31 @@ export class SqliteStateBackend extends MemoryBackend {
     engine.db.exec('CREATE TABLE IF NOT EXISTS cm_scopes(key TEXT PRIMARY KEY, state TEXT NOT NULL)');
   }
 
-  setFlushHook(hook: ((scope: StorageScope, pending: AppendJournalSegmentInput | null) => void) | undefined): void {
+  setFlushHook(
+    hook:
+      | ((
+          scope: StorageScope,
+          pendingJournal: AppendJournalSegmentInput | null,
+          pendingEffects: PendingModuleEffects | null,
+        ) => void)
+      | undefined,
+  ): void {
     this.onFlushInTx = hook;
   }
 
   stagePendingJournalEvent(scope: StorageScope, event: AppendJournalSegmentInput): void {
     this.pendingJournal.set(backendScopeKey(scope), event);
+  }
+
+  stagePendingModuleEffects(scope: StorageScope, effects: PendingModuleEffects): void {
+    this.pendingEffects.set(backendScopeKey(scope), effects);
+  }
+
+  stagePendingCommitCheck(scope: StorageScope, check: () => void): void {
+    const key = backendScopeKey(scope);
+    const list = this.pendingCommitChecks.get(key) ?? [];
+    list.push(check);
+    this.pendingCommitChecks.set(key, list);
   }
 
   snapshotRows(scope: StorageScope): readonly DurableSnapshotRow[] {
@@ -183,6 +216,8 @@ export class SqliteStateBackend extends MemoryBackend {
   restoreScope(scope: StorageScope, snapshot: SqliteScopeSnapshot): void {
     const key = backendScopeKey(scope);
     this.pendingJournal.delete(key);
+    this.pendingEffects.delete(key);
+    this.pendingCommitChecks.delete(key);
     if (snapshot.state === null) {
       this.scopes.delete(key);
       this.knownScopes.delete(key);
@@ -193,11 +228,18 @@ export class SqliteStateBackend extends MemoryBackend {
     this.scopes.set(key, restored);
   }
 
-  flushScope(scope: StorageScope): void {
+  flushScope(scope: StorageScope, preCommitCheck?: () => void): void {
     const key = backendScopeKey(scope);
     const state = this.scopes.get(key);
-    const pending = this.pendingJournal.get(key) ?? null;
-    if (!state && !pending) return;
+    const pendingJournal = this.pendingJournal.get(key) ?? null;
+    const pendingEffects = this.pendingEffects.get(key) ?? null;
+    const checks = this.pendingCommitChecks.get(key) ?? [];
+    if (!state && !pendingJournal && !pendingEffects) {
+      preCommitCheck?.();
+      for (const check of checks) check();
+      this.pendingCommitChecks.delete(key);
+      return;
+    }
     const snapshot = state ? encodeScopeState(state) : null;
     const db = this.engine.db;
     try {
@@ -215,13 +257,19 @@ export class SqliteStateBackend extends MemoryBackend {
         );
       }
       if (this.onFlushInTx) {
-        this.onFlushInTx(scope, pending);
+        this.onFlushInTx(scope, pendingJournal, pendingEffects);
       }
+      for (const check of checks) check();
+      preCommitCheck?.();
       this.engine.assertOwnership();
       db.exec('COMMIT');
       this.pendingJournal.delete(key);
+      this.pendingEffects.delete(key);
+      this.pendingCommitChecks.delete(key);
     } catch (error) {
       this.pendingJournal.delete(key);
+      this.pendingEffects.delete(key);
+      this.pendingCommitChecks.delete(key);
       try { db.exec('ROLLBACK'); } catch { /* already rolled back */ }
       throw error;
     }
