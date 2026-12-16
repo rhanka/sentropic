@@ -385,9 +385,10 @@ export class RemoteBroker {
   }
 
   /**
-   * §4.3.2 second line: the 1 s sweep. Releases leases and closes `/ws/v1` and
-   * `/trunk/v1` within ≤ 1 s when `v1ExpiresAtMs` or a `session.expiresAt` is
-   * reached; the per-lease timers fire first and independently.
+   * §4.3.2 second line: the 1 s sweep. Releases leases and closes `/ws/v1`
+   * within ≤ 1 s when `v1ExpiresAtMs` or a `session.expiresAt` is reached;
+   * the per-lease timers fire first and independently. `/trunk/v1` links are
+   * closed by the trunk adapter alone, notice first, at the same deadline.
    */
   sweep(): void {
     this.#expire();
@@ -464,6 +465,13 @@ export class RemoteBroker {
     const { meshId, tenantId, userId, enrolmentRef, nodeId } = attachment;
     const key = JSON.stringify([meshId, tenantId, userId, enrolmentRef, nodeId]);
     if (!this.#accepting) {
+      socket.close('draining');
+      return undefined;
+    }
+    // Match connectBrowser: no new trunk link at/after the hard expiry. The
+    // trunk adapter refuses its own dials there too; this guard keeps a
+    // standalone broker from accepting one the adapter never sees.
+    if (this.#v1ExpiresAtMs !== undefined && this.#clock.now() >= this.#v1ExpiresAtMs) {
       socket.close('draining');
       return undefined;
     }
@@ -2954,11 +2962,12 @@ export class RemoteBroker {
     if (!this.#accepting) return;
     const now = this.#clock.now();
     // S2 / Review #6: active hard timebox expiry closes browsers and releases all leases in <= 1 s.
+    // Trunk links are not dropped here: the trunk adapter owns that single
+    // close path (the `hard-expired` notice, then 1008). Dropping the link
+    // from this timer — or from the 1 s sweep below — raced it and closed
+    // the socket with 1000 and no notice.
     if (this.#v1ExpiresAtMs !== undefined && now >= this.#v1ExpiresAtMs) {
       for (const browser of [...this.#browsers.values()]) this.#endBrowser(browser);
-      for (const node of [...this.#nodes.values()]) {
-        if (node.link) this.#dropLink(node.link, 'disconnected');
-      }
       return;
     }
     for (const browser of [...this.#browsers.values()]) {
@@ -2995,7 +3004,10 @@ export class RemoteBroker {
   #schedule(): void {
     this.#cancelTimer?.();
     if (!this.#accepting) return;
-    let next = this.#v1ExpiresAtMs !== undefined && (this.#browsers.size > 0 || this.#nodes.size > 0)
+    // The hard-expiry wake-up exists to end browsers; the trunk adapter's
+    // own timer closes trunk links. Scheduling it for nodes alone would
+    // only re-enter `#expire` at an already-past deadline.
+    let next = this.#v1ExpiresAtMs !== undefined && this.#browsers.size > 0
       ? this.#v1ExpiresAtMs
       : Infinity;
     for (const browser of this.#browsers.values()) {

@@ -1,0 +1,177 @@
+// The cases of the interoperability gate, grouped by life of the candidate.
+//
+//   row-N       one row of the h2a audit of activation condition (5), with every
+//               other row lifted: the case fails on that row alone;
+//   scenario-*  the real exchange, no lift: what must pass once the rows are ruled;
+//   lifted-*    the same exchange with the rows lifted: no other mismatch hides
+//               behind them.
+import { randomBytes } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
+import type { Tier } from '../browser-gate/tier.ts';
+import { Workstation } from './h2a-workstation.ts';
+import { ownerKill } from './site.ts';
+import { rowLifts } from './wire-tap.ts';
+import type { LiftName, WireRecord } from './wire-tap.ts';
+
+export interface Context {
+  readonly tier: Tier;
+  /** Dials with these lifts; the gate stops the workstation after the case. */
+  dial(lifts: readonly LiftName[]): Promise<Workstation>;
+  /** Asks the gate script to stop the candidate with SIGTERM. */
+  stopCandidate(): void;
+}
+export interface InteropCase { readonly id: string; readonly phase: string; run(context: Context): Promise<void> }
+
+const pending = new Set(['idle', 'connecting', 'syncing']);
+const protocolVersionsOf = (record: WireRecord | undefined) => JSON.stringify(record?.protocolVersions);
+const without = (lift: LiftName) => rowLifts.filter((name) => name !== lift);
+
+/** The format of an identifier or deadline, so the error on record is exact without its random value. */
+export function formatOf(value: unknown): string {
+  if (typeof value === 'number') return 'a number';
+  if (typeof value !== 'string') return typeof value;
+  if (/^(?:0|[1-9][0-9]*)$/u.test(value)) return 'a canonical decimal string';
+  if (/^[0-9a-f]{32}$/u.test(value)) return '32 hexadecimal characters';
+  if (/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/u.test(value)) return 'an ISO 8601 string';
+  return /^[A-Za-z0-9_-]+$/u.test(value) ? `${value.length} base64url characters` : 'another string';
+}
+
+async function until(limitMs: number, probe: () => boolean): Promise<boolean> {
+  for (const started = Date.now(); Date.now() - started < limitMs; await sleep(20)) if (probe()) return true;
+  return probe();
+}
+
+function ending({ tap, status }: { tap: Workstation['tap']; status: { state: string; reason?: string } }): string {
+  const last = tap.last('broker');
+  const record = last === undefined ? 'nothing' : `${last.t}${last.code === undefined ? '' : ` ${last.code}`}${last.kind === undefined ? '' : ` ${last.kind}`}`;
+  return `h2a ${status.state}/${status.reason} after broker ${record}`;
+}
+
+/** Dials and waits until h2a itself reports the link `ready`. */
+async function serve(context: Context, lifts: readonly LiftName[]): Promise<Workstation> {
+  const workstation = await context.dial(lifts);
+  await until(15_000, () => { const { state } = workstation.status(); return state === 'ready' || !pending.has(state); });
+  const status = workstation.status();
+  if (status.state !== 'ready') throw new Error(`no link: ${ending({ tap: workstation.tap, status })}`);
+  return workstation;
+}
+
+async function row(context: Context, lift: LiftName, detail: (workstation: Workstation) => string): Promise<void> {
+  let dialled: Workstation | undefined;
+  const observed: Context = { ...context, dial: async (lifts) => (dialled = await context.dial(lifts)) };
+  await serve(observed, without(lift)).catch((error: Error) => { throw new Error(`${error.message}; ${detail(dialled!)}`); });
+}
+
+// The authority window is 6 s and the broker renews it every 2 s, so a link that
+// serves for 20 s lives on renewals; 15 s is the ping interval of both sides.
+async function renews(context: Context, lifts: readonly LiftName[]): Promise<void> {
+  const workstation = await serve(context, lifts);
+  const { tap } = workstation;
+  const first = tap.last('broker', 'ready')!.authorityExpiresAtMs as number;
+  await until(20_000, () => workstation.status().state !== 'ready');
+  const status = workstation.status();
+  if (status.state !== 'ready') throw new Error(`the link ended before 20 s: ${ending({ tap, status })}`);
+  const renewals = tap.events.filter(({ record }) => record.t === 'authority.renew').map(({ record }) => record.authorityExpiresAtMs as number);
+  if (!renewals.every((value, index) => value > (renewals[index - 1] ?? first))) throw new Error('a renewal did not advance the deadline');
+  if (renewals.length < 5 || Date.now() <= first) throw new Error(`only ${renewals.length} renewals in 20 s`);
+  for (const [from, t] of [['broker', 'ping'], ['h2a', 'pong'], ['h2a', 'ping'], ['broker', 'pong']] as const) {
+    if (tap.count(from, t) === 0) throw new Error(`no ${t} from ${from} in 20 s`);
+  }
+}
+
+async function kills(context: Context, lifts: readonly LiftName[]): Promise<void> {
+  const workstation = await serve(context, lifts);
+  const answer = await ownerKill(context.tier);
+  await until(3_000, () => workstation.status().state !== 'ready');
+  const status = workstation.status();
+  if (!answer.fenced || !answer.persisted || !answer.workstationAcked || status.state !== 'killed') {
+    const sent = ['kill', 'bye'].map((t) => `${t} ${workstation.tap.events.some(({ record }) => record.t === t) ? 'on' : 'absent from'} the wire`);
+    throw new Error(`the route answered fenced ${answer.fenced}, persisted ${answer.persisted}, workstationAcked ${answer.workstationAcked}; ${sent.join(', ')}; `
+      + `h2a ${status.state}/${status.reason}`);
+  }
+}
+
+// This row hands h2a a `kill` record on a live link and reads the
+// acknowledgement it returns; the owner-kill route itself is the kill cases.
+async function acknowledges(context: Context): Promise<void> {
+  const { tap } = await serve(context, without('bye-kill-id'));
+  const killId = randomBytes(16).toString('base64url');
+  tap.inject({ t: 'kill', killId, reason: 'owner-kill' });
+  await until(3_000, () => tap.count('h2a', 'bye') > 0);
+  const bye = tap.last('h2a', 'bye');
+  if (bye?.reason !== 'killed' || bye.killId !== killId) {
+    throw new Error(`h2a answered kill with ${bye === undefined ? 'nothing' : `bye, reason ${bye.reason}, killId ${bye.killId === undefined ? 'absent' : 'different'}`}`);
+  }
+}
+
+// The record of trunk-v1-static.ts, handed to h2a on a live link.
+async function readsExpiryNotice(context: Context): Promise<void> {
+  const workstation = await serve(context, rowLifts);
+  workstation.tap.inject({ t: 'enrol.lifecycle', kind: 'hard-expired', hardExpiresAt: new Date().toISOString() });
+  await until(2_000, () => workstation.status().state !== 'ready');
+  const status = workstation.status();
+  if (status.reason === 'invalid-record') throw new Error(ending({ tap: workstation.tap, status }));
+}
+
+// Without the slack h2a may end the link on its own deadline, a moment before the
+// notice: that is a clean end too. With the slack the notice itself must be read.
+async function expires(context: Context, lifts: readonly LiftName[]): Promise<void> {
+  const workstation = await serve(context, lifts);
+  const { tap } = workstation;
+  const hard = new Date(tap.last('broker', 'ready')!.hardExpiresAt as string | number).getTime();
+  await until(hard - Date.now() + 5_000, () => workstation.status().state !== 'ready' && tap.closeCode !== undefined);
+  const status = workstation.status();
+  const notice = tap.last('broker', 'enrol.lifecycle');
+  if (status.state === 'ready') throw new Error('h2a still serves 5 s after the hard expiry');
+  console.log(`hard expiry: notice ${notice === undefined ? 'absent from' : 'on'} the wire, close ${tap.closeCode}, ${ending({ tap, status })}`);
+  const mustRead = lifts.includes('deadline-slack');
+  // With the slack, the notice and its single 1008 close are deterministic;
+  // what remains is row 6: h2a rejects the record's format.
+  if (mustRead && notice === undefined) throw new Error('h2a read no hard-expiry notice');
+  if (mustRead && tap.closeCode !== 1008) throw new Error(`the hard-expiry close was ${tap.closeCode}, not 1008`);
+  if (status.reason === 'invalid-record') throw new Error(ending({ tap, status }));
+}
+
+async function stops(context: Context, lifts: readonly LiftName[]): Promise<void> {
+  const workstation = await serve(context, lifts);
+  workstation.stop();
+  await until(5_000, () => workstation.tap.closeCode !== undefined);
+  if (workstation.tap.count('h2a', 'bye') !== 1) throw new Error('h2a left without bye');
+  if (workstation.tap.closeCode !== 1000) throw new Error(`the link closed with ${workstation.tap.closeCode}, not 1000`);
+  if (workstation.status().state !== 'stopped') throw new Error(`h2a ${workstation.status().state} after stop`);
+  // No duplicate custody is latched: the same workstation comes straight back.
+  await serve(context, lifts);
+}
+
+async function drains(context: Context, lifts: readonly LiftName[]): Promise<void> {
+  const workstation = await serve(context, lifts);
+  context.stopCandidate();
+  await until(30_000, () => workstation.tap.closeCode !== undefined);
+  const status = workstation.status();
+  if (workstation.tap.closeCode !== 1000 && workstation.tap.closeCode !== 1001) throw new Error(`the drain closed the link with ${workstation.tap.closeCode}`);
+  // h2a keeps dialling: the next candidate finds its workstation back.
+  if (status.state !== 'disconnected' && status.state !== 'connecting') throw new Error(`h2a will not come back: ${status.state}/${status.reason}`);
+}
+
+const field = (name: string) => ({ tap }: Workstation) => `ready.${name} is ${formatOf(tap.last('broker', 'ready')?.[name])}`;
+
+export const cases: readonly InteropCase[] = [
+  { id: 'row-1-protocol-revision', phase: 'link', run: (context) => row(context, 'protocol-revision', ({ tap }) =>
+    `h2a offered ${protocolVersionsOf(tap.last('h2a', 'auth'))}, the broker ${protocolVersionsOf(tap.last('broker', 'hello'))}`) },
+  { id: 'row-2-ready-boot-id', phase: 'link', run: (context) => row(context, 'boot-id', field('bootId')) },
+  { id: 'row-3-ready-trunk-id', phase: 'link', run: (context) => row(context, 'trunk-id', field('trunkId')) },
+  { id: 'row-4-ready-hard-expires-at', phase: 'link', run: (context) => row(context, 'hard-expires-at', field('hardExpiresAt')) },
+  { id: 'scenario-handshake-ready', phase: 'link', run: async (context) => { await serve(context, []); } },
+  { id: 'scenario-heartbeat-renewal', phase: 'link', run: (context) => renews(context, []) },
+  { id: 'scenario-workstation-stop', phase: 'link', run: (context) => stops(context, []) },
+  { id: 'lifted-heartbeat-renewal', phase: 'link', run: (context) => renews(context, rowLifts) },
+  { id: 'lifted-workstation-stop', phase: 'link', run: (context) => stops(context, rowLifts) },
+  { id: 'row-5-bye-kill-id', phase: 'link', run: acknowledges },
+  { id: 'row-6-hard-expiry-record', phase: 'link', run: readsExpiryNotice },
+  { id: 'scenario-kill-acknowledged', phase: 'kill', run: (context) => kills(context, []) },
+  { id: 'lifted-kill-acknowledged', phase: 'kill-lifted', run: (context) => kills(context, rowLifts) },
+  { id: 'lifted-hard-expiry-notice', phase: 'expiry-lifted', run: (context) => expires(context, [...rowLifts, 'deadline-slack']) },
+  { id: 'scenario-hard-expiry-notice', phase: 'expiry', run: (context) => expires(context, []) },
+  { id: 'scenario-broker-drain', phase: 'drain', run: (context) => drains(context, []) },
+  { id: 'lifted-broker-drain', phase: 'drain-lifted', run: (context) => drains(context, rowLifts) },
+];

@@ -1848,6 +1848,8 @@ jobs:
         run: make -f packages/remote/Makefile test-remote-image ENV=test-ci-remote
       - name: Drive the candidate image with a real browser
         run: make -f packages/remote/Makefile test-remote-browser ENV=test-ci-remote
+      - name: Hold the trunk of the candidate image with the published h2a client
+        run: make -f packages/remote/Makefile test-remote-interop ENV=test-ci-remote
 
   # Build API Docker image (independent from API tests)
   build-api-image:

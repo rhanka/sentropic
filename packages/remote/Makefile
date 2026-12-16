@@ -102,14 +102,16 @@ test-remote-packed: pack-remote-candidates
 		npm run build; node_modules/.bin/tsc -p tsconfig.packed.json; \
 		cp "$$pkg/package.json" "$$pkg/package-lock.json" .; $(REMOTE_SUITE)'
 
-# The standalone lock is authored in the container through the single guarded
-# authoring command and written back to the package; never hand-edited.
+# The standalone lock, and the lock of the h2a client of the interoperability gate,
+# are authored in the container through the single guarded authoring command and
+# written back to the package; never hand-edited.
 .PHONY: lock-remote
 lock-remote: check-remote-env
 	@test -z "$${CI:-}" || { echo 'Lock authoring is forbidden in CI'; exit 1; }
 	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e CI -e npm_config_cache=/tmp/npm-cache \
 		-v "$(REMOTE_REPO_DIR):/workspace" -w /workspace $(REMOTE_NODE_IMAGE) \
-		node scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace/packages/remote --no-workspaces
+		sh -ec 'for locked in packages/remote packages/remote/tests/interop-gate/h2a-client; do \
+			node scripts/ci/lock-authoring.mjs --write-locks lock --prefix "/workspace/$$locked" --no-workspaces; done'
 
 # RC4 deployment gates: manifest renders, contract suites, the real
 # migration-Job database witness and the production-equivalent image. Every Node
@@ -232,7 +234,7 @@ build-remote-image: pack-remote-candidates
 		--build-context "candidates=$(REMOTE_CANDIDATES_DIR)" -t "$(REMOTE_IMAGE)" "$(REMOTE_REPO_DIR)"
 	@docker image inspect "$(REMOTE_IMAGE)" --format '{{.Id}} {{.Config.User}} {{json .Config.Cmd}}'
 
-# Both gates below run REMOTE_IMAGE as built or pulled, never a rebuild: the same
+# The gates below run REMOTE_IMAGE as built or pulled, never a rebuild: the same
 # candidate goes through `build-remote-image` once, then through each gate.
 REMOTE_STACK_RUN_DIR := $(REMOTE_REPO_DIR)/tmp/remote-candidate-run
 REMOTE_CANDIDATE_GATE = REMOTE_STACK=sentropic-remote-$(ENV) REMOTE_STACK_RUN_DIR="$(REMOTE_STACK_RUN_DIR)-$(ENV)" \
@@ -254,3 +256,14 @@ REMOTE_BROWSER_IMAGE ?= mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38
 .PHONY: test-remote-browser
 test-remote-browser: check-env
 	@$(REMOTE_CANDIDATE_GATE) REMOTE_TOOLS_IMAGE="$(REMOTE_BROWSER_IMAGE)" sh "$(REMOTE_PACKAGE_DIR)/scripts/candidate-gate.sh" browser
+
+# Interoperability gate: the published h2a workstation client, pinned with its
+# integrity in tests/interop-gate/h2a-client/package-lock.json, holds the trunk of
+# the same candidate pod. Known mismatches are expected failures, each with its
+# exact error (tests/interop-gate/expected-failures.json); INTEROP_STRICT=1 fails
+# on every one of them. The browser image only lends openssl.
+INTEROP_STRICT ?=
+.PHONY: test-remote-interop
+test-remote-interop: check-env
+	@$(REMOTE_CANDIDATE_GATE) REMOTE_TOOLS_IMAGE="$(REMOTE_NODE_IMAGE)" REMOTE_CERTIFICATE_IMAGE="$(REMOTE_BROWSER_IMAGE)" \
+		INTEROP_STRICT="$(INTEROP_STRICT)" sh "$(REMOTE_PACKAGE_DIR)/scripts/candidate-gate.sh" interop
