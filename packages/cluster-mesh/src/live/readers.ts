@@ -132,7 +132,7 @@ const buildSizedPage = (
           offset: nextOffset,
         });
   let encodedBytes = 0;
-  for (let iter = 0; iter < 5; iter += 1) {
+  for (let iter = 0; iter < 8; iter += 1) {
     const candidate: LiveReadPageSuccess = {
       outcome: 'page',
       views,
@@ -149,16 +149,9 @@ const buildSizedPage = (
     }
     encodedBytes = measured;
   }
-  return Object.freeze({
-    outcome: 'page',
-    views,
-    generations: pin.generations,
-    storeIncarnation,
-    facts,
-    encodedBytes,
-    cursor,
-    reopened,
-  });
+  // `encodedBytes` MUST equal the canonical serialized response size: a non-converged framing
+  // would report a size that no longer matches the page it describes.
+  throw new Error('reader page framing failed to reach a canonical fixed point');
 };
 
 export class LivePinnedReader {
@@ -381,9 +374,11 @@ export class LivePinnedReader {
           wasReopened,
         );
       }
-      if (page.encodedBytes > maxBytes && collected.length > 0) {
+      if (page.encodedBytes > maxBytes) {
         throw new StorageInvalidCommandError(
-          `single fact exceeds page byte limit (${page.encodedBytes} > ${maxBytes})`,
+          collected.length > 0
+            ? `single fact exceeds page byte limit (${page.encodedBytes} > ${maxBytes})`
+            : `empty page framing exceeds page byte limit (${page.encodedBytes} > ${maxBytes})`,
         );
       }
 
