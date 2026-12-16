@@ -2,30 +2,42 @@
 // VACUUM + temp-file scrubbing) and L6b m12 terminal progress compaction with
 // retained durable idempotence receipts (SPEC_L3A §§10.3-10.4, 14.1, 16.1).
 
-import { randomUUID } from 'node:crypto';
-import { existsSync, openSync, closeSync, statSync, unlinkSync, writeSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { closeSync, existsSync, fsyncSync, openSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { backendScopeKey, type BackendChainRecord } from '../backend.js';
 import { IndexedHistory } from '../indexed-history.js';
 import type { QualifiedAuthorityCommitContext, StorageScope } from '../contracts.js';
-import { StorageIdempotencyConflictError, StorageInvalidCommandError } from '../errors.js';
+import { StorageIdempotencyConflictError, StorageInvalidCommandError, StorageUnavailableError } from '../errors.js';
 import { CanonicalOwnershipError } from '../instance-ownership.js';
 import type { SqliteStateBackend } from './backend.js';
 import type { SqliteBarrierStore } from './barriers.js';
 import type { SqliteEngine } from './engine.js';
 import type { SqliteGenerationBackend } from './generations.js';
+import type { SqliteJournalStore } from './journal.js';
+import type { SqliteWriterScheduler } from './scheduler.js';
 
 export type SqlitePurgeJobState = 'pending' | 'held' | 'complete' | 'failed';
 export type SqlitePayloadDisposition = 'pending' | 'erased' | 'held' | 'failed';
+export type SqlitePurgePhase = 'pending' | 'erasing_data' | 'scrubbing_temp' | 'compacting_wal' | 'complete';
 
 export interface SqlitePurgeJobRow {
   readonly intentId: string;
   readonly target: string;
   readonly privacy: 'committed' | 'private';
   readonly state: SqlitePurgeJobState;
+  readonly phase?: SqlitePurgePhase;
   readonly outcomeId: string | null;
   readonly payloadDisposition: SqlitePayloadDisposition;
+  readonly authorizedBy?: string | null;
   readonly createdAt: string;
   readonly completedAt: string | null;
+}
+
+export interface SqlitePurgePlan {
+  readonly targetViews?: readonly string[];
+  readonly targetChains?: readonly string[];
+  readonly mandatoryOnly?: boolean;
+  readonly authorizedBy?: string | null;
 }
 
 export interface ExecutePhysicalDisposalInput {
@@ -85,42 +97,86 @@ const checkName = (value: string, what: string): void => {
 
 const scrubAndUnlink = (filePath: string): void => {
   if (!existsSync(filePath)) return;
-  try {
-    const stat = statSync(filePath);
-    if (stat.isFile() && stat.size > 0) {
-      const fd = openSync(filePath, 'r+');
-      try {
-        const chunk = Buffer.alloc(Math.min(stat.size, 65_536), 0);
-        let remaining = stat.size;
-        let position = 0;
-        while (remaining > 0) {
-          const toWrite = Math.min(remaining, chunk.length);
-          writeSync(fd, chunk, 0, toWrite, position);
-          position += toWrite;
-          remaining -= toWrite;
-        }
-      } finally {
-        closeSync(fd);
-      }
-    }
-    unlinkSync(filePath);
-  } catch {
+  const stat = statSync(filePath);
+  if (stat.isFile() && stat.size > 0) {
+    const fd = openSync(filePath, 'r+');
     try {
-      unlinkSync(filePath);
-    } catch {
-      /* best effort cleanup */
+      const chunk = Buffer.alloc(Math.min(stat.size, 65_536), 0);
+      let remaining = stat.size;
+      let position = 0;
+      while (remaining > 0) {
+        const toWrite = Math.min(remaining, chunk.length);
+        writeSync(fd, chunk, 0, toWrite, position);
+        position += toWrite;
+        remaining -= toWrite;
+      }
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
     }
+  }
+  unlinkSync(filePath);
+  if (existsSync(filePath)) {
+    throw new StorageUnavailableError(`temp file still exists after unlink: ${filePath}`);
   }
 };
 
+const normalizeTargets = (items: readonly string[]): readonly string[] => [...new Set(items)].sort();
+
+const planDigest = (
+  privacy: 'committed' | 'private',
+  targetViews: readonly string[],
+  targetChains: readonly string[],
+  mandatoryOnly: boolean,
+): string =>
+  createHash('sha256')
+    .update(JSON.stringify([privacy, normalizeTargets(targetViews), normalizeTargets(targetChains), mandatoryOnly]), 'utf8')
+    .digest('hex');
+
+interface PurgeJobDbRow {
+  intentId: string;
+  target: string;
+  privacy: 'committed' | 'private';
+  state: SqlitePurgeJobState;
+  outcomeId: string | null;
+  payloadDisposition: SqlitePayloadDisposition;
+  authorizedBy: string | null;
+  targetViewsJson: string;
+  targetChainsJson: string;
+  mandatoryOnly: number;
+  planSealed: number;
+  phase: SqlitePurgePhase;
+  erasedEvidenceJson: string;
+  createdAt: string;
+  completedAt: string | null;
+}
+
 export class SqlitePurgeStore {
+  private journal?: SqliteJournalStore;
+  private phaseHook?: (phase: SqlitePurgePhase) => void;
+
   constructor(
     private readonly engine: SqliteEngine,
     private readonly barriers: SqliteBarrierStore,
     private readonly clock: () => string = () => new Date().toISOString(),
+    private readonly scheduler?: SqliteWriterScheduler,
   ) {}
 
-  #withImmediateTx<T>(operation: () => T): T {
+  setJournalStore(journal: SqliteJournalStore | undefined): void {
+    this.journal = journal;
+  }
+
+  setPhaseHook(hook: ((phase: SqlitePurgePhase) => void) | undefined): void {
+    this.phaseHook = hook;
+  }
+
+  #withImmediateTx<T>(operation: () => T, inTx = false): T {
+    if (inTx) {
+      this.engine.assertOwnership();
+      const result = operation();
+      this.engine.assertOwnership();
+      return result;
+    }
     const db = this.engine.db;
     try {
       db.exec('BEGIN IMMEDIATE');
@@ -188,74 +244,218 @@ export class SqlitePurgeStore {
     });
   }
 
+  #readJobRow(scope: StorageScope, intentId: string): PurgeJobDbRow | null {
+    const scopeKey = backendScopeKey(scope);
+    const row = this.engine.db
+      .prepare(
+        `SELECT intent_id AS intentId, target, privacy, state, outcome_id AS outcomeId,
+                payload_disposition AS payloadDisposition, authorized_by AS authorizedBy,
+                target_views_json AS targetViewsJson, target_chains_json AS targetChainsJson,
+                mandatory_only AS mandatoryOnly, plan_sealed AS planSealed, phase,
+                erased_evidence_json AS erasedEvidenceJson,
+                created_at AS createdAt, completed_at AS completedAt
+         FROM cm_purge_jobs
+         WHERE scope_key = ? AND intent_id = ?`,
+      )
+      .get(scopeKey, intentId) as PurgeJobDbRow | undefined;
+    return row ?? null;
+  }
+
   createPurgeJob(
     scope: StorageScope,
     intentId: string,
     target: string,
     privacy: 'committed' | 'private',
+    authorizedBy: string | null = null,
+    inTx = false,
+    plan?: SqlitePurgePlan,
   ): SqlitePurgeJobRow {
     checkName(intentId, 'purge intentId');
     checkName(target, 'purge target');
     const scopeKey = backendScopeKey(scope);
     const nowIso = this.clock();
+    const hasExplicitPlan = plan !== undefined && (plan.targetViews !== undefined || plan.targetChains !== undefined);
+    const targetViews = hasExplicitPlan ? normalizeTargets(plan?.targetViews ?? []) : [];
+    const targetChains = hasExplicitPlan ? normalizeTargets(plan?.targetChains ?? []) : [];
+    const mandatoryOnly = plan?.mandatoryOnly ? 1 : 0;
+    const effAuth = plan?.authorizedBy ?? authorizedBy;
+    if (hasExplicitPlan && targetViews.length === 0 && targetChains.length === 0) {
+      throw new StorageInvalidCommandError('disposal plan requires at least one target');
+    }
     return this.#withImmediateTx(() => {
-      const existing = this.inspectPurgeJob(scope, intentId);
-      if (existing) return existing;
+      const existing = this.#readJobRow(scope, intentId);
+      if (existing) {
+        if (
+          existing.target !== target ||
+          existing.privacy !== privacy ||
+          (effAuth !== null && existing.authorizedBy !== null && existing.authorizedBy !== undefined && existing.authorizedBy !== effAuth)
+        ) {
+          throw new StorageIdempotencyConflictError(`purge intent conflict for ${intentId}`);
+        }
+        if (hasExplicitPlan && Number(existing.planSealed) === 1) {
+          if (
+            existing.targetViewsJson !== JSON.stringify(targetViews) ||
+            existing.targetChainsJson !== JSON.stringify(targetChains) ||
+            Number(existing.mandatoryOnly) !== mandatoryOnly
+          ) {
+            throw new StorageIdempotencyConflictError(`purge disposal plan conflict for ${intentId}`);
+          }
+        }
+        return Object.freeze({
+          intentId: existing.intentId,
+          target: existing.target,
+          privacy: existing.privacy,
+          state: existing.state,
+          phase: existing.phase,
+          outcomeId: existing.outcomeId,
+          payloadDisposition: existing.payloadDisposition,
+          authorizedBy: existing.authorizedBy,
+          createdAt: existing.createdAt,
+          completedAt: existing.completedAt,
+        });
+      }
       this.engine.db
         .prepare(
           `INSERT INTO cm_purge_jobs(
              scope_key, intent_id, target, privacy, state, outcome_id,
-             payload_disposition, created_at, completed_at
-           ) VALUES(?, ?, ?, ?, 'pending', NULL, 'pending', ?, NULL)`,
+             payload_disposition, authorized_by, target_views_json, target_chains_json,
+             mandatory_only, plan_sealed, phase, erased_evidence_json, created_at, completed_at
+           ) VALUES(?, ?, ?, ?, 'pending', NULL, 'pending', ?, ?, ?, ?, ?, 'pending', '[]', ?, NULL)`,
         )
-        .run(scopeKey, intentId, target, privacy, nowIso);
+        .run(
+          scopeKey,
+          intentId,
+          target,
+          privacy,
+          effAuth,
+          JSON.stringify(targetViews),
+          JSON.stringify(targetChains),
+          mandatoryOnly,
+          hasExplicitPlan ? 1 : 0,
+          nowIso,
+        );
       return Object.freeze({
         intentId,
         target,
         privacy,
         state: 'pending',
+        phase: 'pending',
         outcomeId: null,
         payloadDisposition: 'pending',
+        authorizedBy: effAuth,
         createdAt: nowIso,
         completedAt: null,
       });
-    });
+    }, inTx);
   }
 
   inspectPurgeJob(scope: StorageScope, intentId: string): SqlitePurgeJobRow | null {
     this.engine.assertOwnership();
-    const scopeKey = backendScopeKey(scope);
-    const row = this.engine.db
-      .prepare(
-        `SELECT intent_id AS intentId, target, privacy, state, outcome_id AS outcomeId,
-                payload_disposition AS payloadDisposition, created_at AS createdAt, completed_at AS completedAt
-         FROM cm_purge_jobs
-         WHERE scope_key = ? AND intent_id = ?`,
-      )
-      .get(scopeKey, intentId) as SqlitePurgeJobRow | undefined;
-    return row ? Object.freeze({ ...row }) : null;
+    const row = this.#readJobRow(scope, intentId);
+    if (!row) return null;
+    return Object.freeze({
+      intentId: row.intentId,
+      target: row.target,
+      privacy: row.privacy,
+      state: row.state,
+      phase: row.phase,
+      outcomeId: row.outcomeId,
+      payloadDisposition: row.payloadDisposition,
+      authorizedBy: row.authorizedBy,
+      createdAt: row.createdAt,
+      completedAt: row.completedAt,
+    });
   }
 
-  /** Executes physical disposal for a durable purge job:
-   * - Respects holds (marks job 'held' without erasing).
-   * - Enables PRAGMA secure_delete = ON.
-   * - Purges target views & target ordinary chain payloads.
-   * - Scrubs private view names from barriers, coverage edges and purge metadata.
-   * - Overwrites and removes registered temporary files.
-   * - Runs PRAGMA wal_checkpoint(TRUNCATE) + VACUUM + PRAGMA wal_checkpoint(TRUNCATE)
-   *   so zero disposed bytes remain in the database, WAL or SHM. */
+  /** Executes physical disposal for a durable purge job with an immutable disposal
+   * plan, resumable phases, verified filesystem & WAL compaction, and rechecked
+   * authority/holds at execution and completion. */
   async executePhysicalDisposal(input: ExecutePhysicalDisposalInput): Promise<SqlitePurgeJobRow> {
-    this.engine.assertOwnership();
-    const scopeKey = backendScopeKey(input.scope);
-    const job = this.inspectPurgeJob(input.scope, input.intentId);
-    if (!job) throw new StorageInvalidCommandError(`unknown purge intent: ${input.intentId}`);
-    if (job.state === 'complete') return job;
+    const run = async (): Promise<SqlitePurgeJobRow> => this.#executePhysicalDisposalInternal(input);
+    return this.scheduler ? this.scheduler.schedule('hot', run) : run();
+  }
 
-    const held =
+  #assertWalTruncated(): void {
+    const row = this.engine.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() as
+      | { busy: number; log: number; checkpointed: number }
+      | undefined;
+    if (row && Number(row.busy) !== 0) {
+      throw new StorageUnavailableError('WAL checkpoint could not truncate all frames');
+    }
+  }
+
+  #targetMatchesJob(scope: StorageScope, jobTarget: string, views: readonly string[], chains: readonly string[]): boolean {
+    if (jobTarget === 'private-purged') return true;
+    if (views.includes(jobTarget) || chains.includes(jobTarget)) return true;
+    for (const v of views) {
+      if (this.barriers.ancestryOf(scope, v).includes(jobTarget)) return true;
+    }
+    for (const c of chains) {
+      if (this.barriers.ancestryOf(scope, c).includes(jobTarget)) return true;
+    }
+    return false;
+  }
+
+  async #executePhysicalDisposalInternal(input: ExecutePhysicalDisposalInput): Promise<SqlitePurgeJobRow> {
+    this.engine.assertOwnership();
+    await input.ctx.assertCommitAuthority();
+
+    const normViews = normalizeTargets(input.targetViews);
+    const normChains = normalizeTargets(input.targetChains);
+    const mandatoryOnly = Boolean(input.mandatoryOnly);
+    if (normViews.length === 0 && normChains.length === 0) {
+      throw new StorageInvalidCommandError('disposal plan requires at least one target');
+    }
+    if (normViews.length > 0 && !input.generations) {
+      throw new StorageInvalidCommandError('view disposal requires generation backend');
+    }
+
+    const scopeKey = backendScopeKey(input.scope);
+    const reqPlanDigest = planDigest(input.privacy, normViews, normChains, mandatoryOnly);
+
+    const job = this.#withImmediateTx(() => {
+      const existing = this.#readJobRow(input.scope, input.intentId);
+      if (!existing) throw new StorageInvalidCommandError(`unknown purge intent: ${input.intentId}`);
+      if (existing.privacy !== input.privacy) {
+        throw new StorageIdempotencyConflictError(`purge disposal privacy mismatch for ${input.intentId}`);
+      }
+      if (Number(existing.planSealed) === 1) {
+        if (existing.targetViewsJson.startsWith('digest:')) {
+          if (existing.targetViewsJson !== `digest:${reqPlanDigest}`) {
+            throw new StorageIdempotencyConflictError(`purge disposal plan mismatch for ${input.intentId}`);
+          }
+        } else if (
+          existing.targetViewsJson !== JSON.stringify(normViews) ||
+          existing.targetChainsJson !== JSON.stringify(normChains) ||
+          Number(existing.mandatoryOnly) !== (mandatoryOnly ? 1 : 0)
+        ) {
+          throw new StorageIdempotencyConflictError(`purge disposal plan mismatch for ${input.intentId}`);
+        }
+      } else {
+        if (!this.#targetMatchesJob(input.scope, existing.target, normViews, normChains)) {
+          throw new StorageIdempotencyConflictError(`disposal targets do not cover job target ${existing.target}`);
+        }
+        this.engine.db
+          .prepare(
+            `UPDATE cm_purge_jobs
+             SET target_views_json = ?, target_chains_json = ?, mandatory_only = ?, plan_sealed = 1
+             WHERE scope_key = ? AND intent_id = ?`,
+          )
+          .run(JSON.stringify(normViews), JSON.stringify(normChains), mandatoryOnly ? 1 : 0, scopeKey, input.intentId);
+      }
+      return this.#readJobRow(input.scope, input.intentId)!;
+    });
+
+    if (job.state === 'complete') {
+      return this.inspectPurgeJob(input.scope, input.intentId)!;
+    }
+
+    const checkHeld = (): boolean =>
       this.#isHeld(input.scope, job.target) ||
-      input.targetViews.some((v) => this.#isHeld(input.scope, v)) ||
-      input.targetChains.some((c) => this.#isHeld(input.scope, c));
-    if (held) {
+      normViews.some((v) => this.#isHeld(input.scope, v)) ||
+      normChains.some((c) => this.#isHeld(input.scope, c));
+
+    if (checkHeld()) {
       this.#withImmediateTx(() => {
         this.engine.db
           .prepare("UPDATE cm_purge_jobs SET state = 'held', payload_disposition = 'held' WHERE scope_key = ? AND intent_id = ?")
@@ -264,72 +464,202 @@ export class SqlitePurgeStore {
       return this.inspectPurgeJob(input.scope, input.intentId)!;
     }
 
+    let phase: SqlitePurgePhase = job.phase;
+    let evidence: string[] = [];
+    try {
+      evidence = JSON.parse(job.erasedEvidenceJson) as string[];
+    } catch {
+      evidence = [];
+    }
+
     // 1. Enable secure_delete so freed pages are zeroed immediately on DELETE
     this.engine.db.exec('PRAGMA secure_delete = ON');
 
-    // 2. Purge target generation views (temporarily suspending barrier check only for
-    //    this privileged disposal inside the coordinated single writer)
-    if (input.generations && input.targetViews.length > 0) {
-      await input.generations.runPrivilegedDisposal(async () => {
-        for (const view of input.targetViews) {
-          if (input.mandatoryOnly) {
-            await input.generations!.disposeGenerationsMandatory(input.ctx, view);
-          } else {
-            await input.generations!.purgeViewGenerations(input.ctx, view, input.privacy);
+    // Phase 1: erasing_data
+    if (phase === 'pending') {
+      if (input.generations && normViews.length > 0) {
+        const preViewExists = new Map<string, boolean>();
+        for (const view of normViews) {
+          const hasView =
+            this.engine.db
+              .prepare('SELECT 1 FROM cm_gen_views WHERE scope_key = ? AND view_name = ? LIMIT 1')
+              .get(JSON.stringify([input.moduleId, input.storeIncarnation, input.scope.tenantId, input.scope.workspaceId]), view) !==
+              undefined ||
+            this.engine.db
+              .prepare('SELECT 1 FROM cm_gen_view_registry WHERE scope_key = ? AND view_name = ? LIMIT 1')
+              .get(JSON.stringify([input.moduleId, input.storeIncarnation, input.scope.tenantId, input.scope.workspaceId]), view) !==
+              undefined;
+          preViewExists.set(view, hasView);
+        }
+
+        let holdTriggeredMidExec = false;
+        await input.generations.runPrivilegedDisposal(async () => {
+          for (const view of normViews) {
+            await input.ctx.assertCommitAuthority();
+            if (checkHeld()) {
+              holdTriggeredMidExec = true;
+              return;
+            }
+            if (mandatoryOnly) {
+              const disposed = await input.generations!.disposeGenerationsMandatory(input.ctx, view);
+              for (const id of disposed) evidence.push(`gen:${view}:${id}`);
+            } else {
+              const purged = await input.generations!.purgeViewGenerations(input.ctx, view, input.privacy);
+              if (purged.length > 0 || preViewExists.get(view)) {
+                evidence.push(`view:${view}:${purged.length}`);
+              }
+            }
+          }
+        });
+
+        if (holdTriggeredMidExec || checkHeld()) {
+          this.#withImmediateTx(() => {
+            this.engine.db
+              .prepare("UPDATE cm_purge_jobs SET state = 'held', payload_disposition = 'held' WHERE scope_key = ? AND intent_id = ?")
+              .run(scopeKey, input.intentId);
+          });
+          return this.inspectPurgeJob(input.scope, input.intentId)!;
+        }
+      }
+
+      if (normChains.length > 0) {
+        const state = input.backend.scopeState(input.scope);
+        let modifiedScope = false;
+        for (const chainId of normChains) {
+          const existing = state.chains.get(chainId);
+          if (existing && (!existing.disposed || existing.records.length > 0 || existing.head !== null)) {
+            existing.records = new IndexedHistory<BackendChainRecord>();
+            existing.disposed = true;
+            existing.head = null;
+            modifiedScope = true;
+            evidence.push(`chain:${chainId}`);
+          } else if (state.records.has(chainId)) {
+            state.records.delete(chainId);
+            modifiedScope = true;
+            evidence.push(`record:${chainId}`);
           }
         }
-      });
-    }
-
-    // 3. Physically erase target ordinary chain payloads from scope state & SQLite cm_scopes
-    if (input.targetChains.length > 0) {
-      const state = input.backend.scopeState(input.scope);
-      for (const chainId of input.targetChains) {
-        const existing = state.chains.get(chainId);
-        if (existing) {
-          // Retain minimal allocation/disposed sentinel; erase all payload bytes!
-          existing.records = new IndexedHistory<BackendChainRecord>();
-          existing.disposed = true;
-          existing.head = null;
+        if (modifiedScope) {
+          input.backend.flushScope(input.scope);
         }
       }
-      input.backend.flushScope(input.scope);
+
+      if (this.journal) {
+        const disposedTargets = new Set<string>([...normViews, ...normChains, job.target]);
+        this.journal.purgeSnapshotPayloads(input.scope, disposedTargets, false);
+      }
+
+      if (evidence.length === 0) {
+        this.#withImmediateTx(() => {
+          this.engine.db
+            .prepare("UPDATE cm_purge_jobs SET state = 'failed', payload_disposition = 'failed', outcome_id = NULL WHERE scope_key = ? AND intent_id = ?")
+            .run(scopeKey, input.intentId);
+        });
+        return this.inspectPurgeJob(input.scope, input.intentId)!;
+      }
+
+      this.#withImmediateTx(() => {
+        this.engine.db
+          .prepare("UPDATE cm_purge_jobs SET state = 'pending', phase = 'erasing_data', erased_evidence_json = ? WHERE scope_key = ? AND intent_id = ?")
+          .run(JSON.stringify(evidence), scopeKey, input.intentId);
+      });
+      phase = 'erasing_data';
+      this.phaseHook?.('erasing_data');
     }
 
-    // 4. For private disposal: scrub private view names from barriers, coverage edges & job metadata
-    if (input.privacy === 'private') {
-      this.barriers.scrubPrivateReferences(input.scope, input.targetViews);
-      // Also scrub any registered temp files for this scope
-      const tempRows = this.engine.db
-        .prepare('SELECT file_path AS filePath FROM cm_purge_temp_files WHERE scope_key = ?')
-        .all(scopeKey) as unknown as readonly { filePath: string }[];
-      for (const row of tempRows) {
-        scrubAndUnlink(row.filePath);
+    // Phase 2: scrubbing_temp (and redacting private view names before VACUUM)
+    if (phase === 'erasing_data') {
+      if (input.privacy === 'private') {
+        this.barriers.scrubPrivateReferences(input.scope, normViews);
+        const tempRows = this.engine.db
+          .prepare('SELECT file_path AS filePath FROM cm_purge_temp_files WHERE scope_key = ?')
+          .all(scopeKey) as unknown as readonly { filePath: string }[];
+        const delTemp = this.engine.db.prepare('DELETE FROM cm_purge_temp_files WHERE scope_key = ? AND file_path = ?');
+        for (const row of tempRows) {
+          scrubAndUnlink(row.filePath);
+          this.#withImmediateTx(() => {
+            delTemp.run(scopeKey, row.filePath);
+          });
+        }
       }
       this.#withImmediateTx(() => {
-        this.engine.db.prepare('DELETE FROM cm_purge_temp_files WHERE scope_key = ?').run(scopeKey);
+        if (input.privacy === 'private') {
+          this.engine.db
+            .prepare(
+              `UPDATE cm_purge_jobs
+               SET target = 'private-purged',
+                   target_views_json = ?,
+                   target_chains_json = '[]',
+                   erased_evidence_json = ?,
+                   phase = 'scrubbing_temp'
+               WHERE scope_key = ? AND intent_id = ?`,
+            )
+            .run(`digest:${reqPlanDigest}`, JSON.stringify([`redacted:${evidence.length}`]), scopeKey, input.intentId);
+        } else {
+          this.engine.db
+            .prepare("UPDATE cm_purge_jobs SET phase = 'scrubbing_temp' WHERE scope_key = ? AND intent_id = ?")
+            .run(scopeKey, input.intentId);
+        }
       });
+      phase = 'scrubbing_temp';
+      this.phaseHook?.('scrubbing_temp');
     }
 
-    // 5. Mark job complete with single verified outcome id (redacting private target name)
+    // Phase 3: compacting_wal (verified WAL truncate + VACUUM + WAL truncate)
+    if (phase === 'scrubbing_temp') {
+      this.engine.assertOwnership();
+      this.#assertWalTruncated();
+      this.engine.db.exec('VACUUM');
+      this.#assertWalTruncated();
+      this.#withImmediateTx(() => {
+        this.engine.db
+          .prepare("UPDATE cm_purge_jobs SET phase = 'compacting_wal' WHERE scope_key = ? AND intent_id = ?")
+          .run(scopeKey, input.intentId);
+      });
+      phase = 'compacting_wal';
+      this.phaseHook?.('compacting_wal');
+    }
+
+    // Phase 4: verified completion — re-check authority, holds, temp files, evidence, and WAL before issuing outcome
+    await input.ctx.assertCommitAuthority();
     const outcomeId = `purge-outcome-${randomUUID()}`;
     const completedAt = this.clock();
-    const storedTarget = input.privacy === 'private' ? 'private-purged' : job.target;
-    this.#withImmediateTx(() => {
+
+    const finalState = this.#withImmediateTx(() => {
+      if (checkHeld()) {
+        this.engine.db
+          .prepare("UPDATE cm_purge_jobs SET state = 'held', payload_disposition = 'held' WHERE scope_key = ? AND intent_id = ?")
+          .run(scopeKey, input.intentId);
+        return 'held' as const;
+      }
+      const latest = this.#readJobRow(input.scope, input.intentId)!;
+      if (latest.state === 'complete') return 'complete' as const;
+      if (input.privacy === 'private') {
+        const remainingTemps = this.engine.db
+          .prepare('SELECT file_path AS filePath FROM cm_purge_temp_files WHERE scope_key = ?')
+          .all(scopeKey) as unknown as readonly { filePath: string }[];
+        if (remainingTemps.length > 0 || remainingTemps.some((r) => existsSync(r.filePath))) {
+          throw new StorageUnavailableError('temp files still exist before purge completion');
+        }
+      }
+      const parsedEvidence = JSON.parse(latest.erasedEvidenceJson) as unknown[];
+      if (!Array.isArray(parsedEvidence) || parsedEvidence.length === 0) {
+        throw new StorageInvalidCommandError('cannot complete purge without disposal evidence');
+      }
       this.engine.db
         .prepare(
           `UPDATE cm_purge_jobs
-           SET target = ?, state = 'complete', outcome_id = ?, payload_disposition = 'erased', completed_at = ?
+           SET state = 'complete', phase = 'complete', outcome_id = ?, payload_disposition = 'erased', completed_at = ?
            WHERE scope_key = ? AND intent_id = ?`,
         )
-        .run(storedTarget, outcomeId, completedAt, scopeKey, input.intentId);
+        .run(outcomeId, completedAt, scopeKey, input.intentId);
+      return 'complete' as const;
     });
 
-    // 6. Physically compact and zero out free pages & WAL frames so zero residual bytes survive on disk
-    this.engine.assertOwnership();
-    this.engine.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-    this.engine.db.exec('VACUUM');
-    this.engine.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    if (finalState === 'complete') {
+      this.#assertWalTruncated();
+      this.phaseHook?.('complete');
+    }
 
     return this.inspectPurgeJob(input.scope, input.intentId)!;
   }

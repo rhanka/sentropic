@@ -3,6 +3,7 @@
 
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { StorageInvalidCommandError } from '../errors.js';
 import { CanonicalOwnershipError } from '../instance-ownership.js';
 import type { SqliteEngine } from './engine.js';
@@ -114,11 +115,13 @@ const ownedObjectsOf = (assets: readonly SqliteAsset[]): readonly { readonly typ
   return objects;
 };
 
-export const computeSqliteSchemaFingerprint = (engine: SqliteEngine, assets: readonly SqliteAsset[]): string => {
-  engine.assertOwnership();
+const computeDbSchemaFingerprint = (
+  db: { prepare(sql: string): Pick<StatementSync, 'get'> },
+  assets: readonly SqliteAsset[],
+): string => {
   const owned = ownedObjectsOf(assets);
   const rows: [string, string, string | null, string | null][] = [];
-  const stmt = engine.db.prepare("SELECT type, name, tbl_name AS tblName, sql FROM sqlite_master WHERE type = ? AND name = ?");
+  const stmt = db.prepare('SELECT type, name, tbl_name AS tblName, sql FROM sqlite_master WHERE type = ? AND name = ?');
   for (const obj of owned) {
     const found = stmt.get(obj.type, obj.name) as
       | { type: string; name: string; tblName: string; sql: string | null }
@@ -131,6 +134,23 @@ export const computeSqliteSchemaFingerprint = (engine: SqliteEngine, assets: rea
     }
   }
   return digest(JSON.stringify(rows));
+};
+
+export const computeCanonicalSqliteSchemaFingerprint = (assets: readonly SqliteAsset[]): string => {
+  const mem = new DatabaseSync(':memory:');
+  try {
+    for (const asset of assets) {
+      mem.exec(asset.sql);
+    }
+    return computeDbSchemaFingerprint(mem, assets);
+  } finally {
+    mem.close();
+  }
+};
+
+export const computeSqliteSchemaFingerprint = (engine: SqliteEngine, assets: readonly SqliteAsset[]): string => {
+  engine.assertOwnership();
+  return computeDbSchemaFingerprint(engine.db, assets);
 };
 
 const ensureMigrationTable = (engine: SqliteEngine): void => {
@@ -197,7 +217,11 @@ export const verifySqliteInstallation = (engine: SqliteEngine, assets: readonly 
     }
   }
   const expected = rows.at(-1)?.schema_fingerprint ?? '';
+  const canonical = computeCanonicalSqliteSchemaFingerprint(assets);
   const actual = computeSqliteSchemaFingerprint(engine, assets);
+  if (actual !== canonical) {
+    throw new SqliteSchemaDriftError(canonical, actual);
+  }
   if (expected !== actual) {
     throw new SqliteSchemaDriftError(expected, actual);
   }
@@ -238,7 +262,11 @@ export const applySqliteMigrations = (
       }
     }
     const expectedPrefixFp = completeRows.at(-1)!.schema_fingerprint;
+    const canonicalPrefixFp = computeCanonicalSqliteSchemaFingerprint(completedAssets);
     const actualPrefixFp = computeSqliteSchemaFingerprint(engine, completedAssets);
+    if (actualPrefixFp !== canonicalPrefixFp) {
+      throw new SqliteSchemaDriftError(canonicalPrefixFp, actualPrefixFp);
+    }
     if (expectedPrefixFp !== actualPrefixFp) {
       throw new SqliteSchemaDriftError(expectedPrefixFp, actualPrefixFp);
     }
@@ -283,13 +311,17 @@ export const applySqliteMigrations = (
       db.exec(asset.sql);
 
       const nextPrefix = [...appliedAssetsSoFar, asset];
-      const fp = computeSqliteSchemaFingerprint(engine, nextPrefix);
+      const canonicalFp = computeCanonicalSqliteSchemaFingerprint(nextPrefix);
+      const actualFp = computeSqliteSchemaFingerprint(engine, nextPrefix);
+      if (actualFp !== canonicalFp) {
+        throw new SqliteSchemaDriftError(canonicalFp, actualFp);
+      }
 
       db.prepare(
         `UPDATE cm_sqlite_migrations
          SET schema_fingerprint = ?, status = 'complete', applied_at = ?
          WHERE id = ?`,
-      ).run(fp, nowIso, asset.id);
+      ).run(canonicalFp, nowIso, asset.id);
 
       db.prepare("INSERT INTO cm_meta(key, value) VALUES('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(
         String(asset.toVersion),
@@ -308,7 +340,7 @@ export const applySqliteMigrations = (
           toVersion: asset.toVersion,
           checksum: asset.checksum,
           appliedChecksum: asset.checksum,
-          schemaFingerprint: fp,
+          schemaFingerprint: canonicalFp,
           status: 'complete',
           appliedAt: nowIso,
         }),
