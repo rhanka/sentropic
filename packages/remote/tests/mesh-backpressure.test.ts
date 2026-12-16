@@ -130,7 +130,8 @@ test('trunk frames written while the peer is stalled arrive in order after it dr
   const peer = new WebSocket(`ws://127.0.0.1:${port}/trunk/v1`);
   t.after(() => peer.terminate());
   peer.on('message', (data) => { frames.push(Buffer.from(data as Buffer).readUInt32BE(0)); });
-  await until(() => seen.transport !== undefined, 'trunk dial');
+  // The server dials before the client has read the 101: pause only an open peer.
+  await until(() => seen.transport !== undefined && peer.readyState === WebSocket.OPEN, 'trunk dial');
   pauseReader(peer);
   const frameFor = (sequence: number): Uint8Array => {
     const frame = new Uint8Array(chunkBytes).fill(7);
@@ -195,7 +196,14 @@ test('an http response body stops pulling while the client is stalled and comple
     t.after(() => call.destroy());
   });
   await until(() => firstChunk, 'first response chunk');
-  const stalledAt = pulls;
+  // The source still fills the socket buffers when the client reads its first chunk:
+  // the plateau starts when it has stopped. A source that never stops ends at
+  // chunkCount, above the bound below.
+  let stalledAt = -1;
+  while (stalledAt !== pulls) {
+    stalledAt = pulls;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
   await new Promise((resolve) => setTimeout(resolve, 400));
   assert.equal(pulls, stalledAt, 'the source must not keep pulling while the client is stalled');
   assert.ok(pulls <= chunkCount / 4, `stalled plateau ${pulls} chunks must stay under the ${chunkCount / 4} bound`);
