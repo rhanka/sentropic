@@ -71,7 +71,7 @@ spec:
             - name: MIGRATION_URL_FILE
               value: /run/remote/credentials/REMOTE_DB_MIGRATION_URL
             - name: AUDIT_WRITER_URL_FILE
-              value: /run/remote/credentials/REMOTE_AUDIT_APPEND_URL
+              value: /run/remote/credentials/REMOTE_AUDIT_DB_URL
             # remote_app is the only role that may move the control-state latch,
             # so the Job proves its refusals with that DSN.
             - name: APP_URL_FILE
@@ -206,9 +206,16 @@ spec:
                 "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'remote' and c.relname in ('step_up_jti', 'v1_control_state') and pg_get_userbyid(c.relowner) <> 'remote_owner'")"
               [ "$$owner_check" = "0" ] || { printf 'a state table is not owned by remote_owner\n' >&2; exit 1; }
 
+              # The application appends every audit event through this same DSN
+              # and stays in startup (`/startupz` 503) while it cannot. Prove the
+              # append here, in a rolled-back transaction.
+              writer_url="$$(cat "$$AUDIT_WRITER_URL_FILE")"
+              if ! out="$$(psql "$$writer_url" -v ON_ERROR_STOP=1 -q -c "begin; insert into audit.events (event, count, payload) values ('migration-probe', 1, '{}'); rollback" 2>&1)"; then
+                printf 'the audit writer DSN cannot append: %s\n' "$$out" >&2
+                exit 1
+              fi
               # remote_audit_writer is INSERT-only. Probe the forbidden
               # statements; each must be refused with `permission denied`.
-              writer_url="$$(cat "$$AUDIT_WRITER_URL_FILE")"
               for statement in 'UPDATE audit.events SET count = count' \
                                'DELETE FROM audit.events' \
                                'TRUNCATE audit.events' \
@@ -289,8 +296,8 @@ spec:
               - secret:
                   name: remote-audit
                   items:
-                    - key: REMOTE_AUDIT_APPEND_URL
-                      path: REMOTE_AUDIT_APPEND_URL
+                    - key: REMOTE_AUDIT_DB_URL
+                      path: REMOTE_AUDIT_DB_URL
               # The application DSN, read only to prove its latch refusals.
               - secret:
                   name: remote-db-app

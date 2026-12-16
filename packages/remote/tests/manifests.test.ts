@@ -528,6 +528,33 @@ test('the migration Job proves the r4 D4 privilege matrix and the reconciliation
   assert.ok(!/\[ "\$\$reconciled" = "0" \]/u.test(script), 'never assert a global zero on a reused database');
 });
 
+test('the migration Job proves the audit writer DSN the application appends through', () => {
+  // `/startupz` stays 503 until the application can append an audit event. The
+  // Job therefore probes the very file the application reads: a Secret whose
+  // writer DSN names another role, or cannot insert, stops the rollout before
+  // the Deployment starts instead of exhausting its startup probe.
+  const auditItem = (doc: Manifest) => (doc.spec?.template.spec.volumes as { projected?: { sources: { secret: { name: string; items: { key: string; path: string }[] } }[] } }[])
+    .flatMap((volume) => volume.projected?.sources ?? [])
+    .filter(({ secret }) => secret.name === 'remote-audit')
+    .flatMap(({ secret }) => secret.items)
+    .filter(({ key }) => key === 'REMOTE_AUDIT_DB_URL');
+  const expected = [{ key: 'REMOTE_AUDIT_DB_URL', path: 'REMOTE_AUDIT_DB_URL' }];
+  for (const tier of Object.keys(tiers) as (keyof typeof tiers)[]) {
+    const docs = resources(tier, 'sentropic-apps-remote-' + tier);
+    const job = find(docs, 'Job');
+    assert.deepEqual(auditItem(find(docs, 'Deployment')), expected, 'the application reads the writer DSN');
+    assert.deepEqual(auditItem(job), expected, 'the Job reads the same writer DSN');
+    const [container] = job.spec?.template.spec.containers;
+    const env = Object.fromEntries(container.env.map(({ name, value }: { name: string; value: string }) => [name, value]));
+    assert.equal(env.AUDIT_WRITER_URL_FILE, '/run/remote/credentials/REMOTE_AUDIT_DB_URL');
+    const script = container.args[0] as string;
+    const positive = script.indexOf("insert into audit.events (event, count, payload) values ('migration-probe', 1, '{}'); rollback");
+    assert.ok(positive > 0, 'the Job appends through the writer DSN in a rolled-back transaction');
+    assert.ok(positive < script.indexOf('UPDATE audit.events'), 'the positive probe runs before the refusals');
+    assert.match(script, /the audit writer DSN cannot append/u);
+  }
+});
+
 test('the platform request states the migration-role preconditions', () => {
   // The reviewed SQL creates the schemas and objects as the migration login
   // and grants as an inheriting member of the owners: a plain login without

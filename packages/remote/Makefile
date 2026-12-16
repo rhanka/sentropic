@@ -151,7 +151,7 @@ test-remote-manifests: render-remote-manifests
 # exit 0 before the script-phase objects are dropped below. Sourcing
 # under `sh -ec` executes the extracted text with the Job's `-e` flag
 # (the Job runs `sh -ec` with the script as its command string).
-REMOTE_JOB_EXEC = docker exec --env MIGRATION_URL_FILE=/jobrun/REMOTE_DB_MIGRATION_URL --env AUDIT_WRITER_URL_FILE=/jobrun/REMOTE_AUDIT_APPEND_URL --env APP_URL_FILE=/jobrun/REMOTE_DB_URL
+REMOTE_JOB_EXEC = docker exec --env MIGRATION_URL_FILE=/jobrun/REMOTE_DB_MIGRATION_URL --env AUDIT_WRITER_URL_FILE=/jobrun/REMOTE_AUDIT_DB_URL --env APP_URL_FILE=/jobrun/REMOTE_DB_URL
 REMOTE_DB_SUPERUSER_URL := postgres://postgres:postgres@127.0.0.1:5432/postgres
 test-remote-db: check-env
 	@set -e; c="sentropic-remote-$(ENV)-pg"; \
