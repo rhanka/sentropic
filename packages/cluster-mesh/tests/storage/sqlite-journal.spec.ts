@@ -152,6 +152,13 @@ describe('S1b durable SQLite journal lanes', () => {
       // Captured resync snapshot survives reopen and excludes post-snapshot seq 4
       const snapPage = await bound2.snapshotRead(snapshot.snapshotRoot, 0, 100, 'c-resync');
       assert.equal(snapPage.watermark, 3);
+      await expectCode(
+        () => bound2.snapshotRead(snapshot.snapshotRoot, 0, 100, 'c-other'),
+        'denied',
+        'bound snapshotRead with a foreign consumer must still be denied',
+      );
+      const snapPageNoConsumer = await bound2.snapshotRead(snapshot.snapshotRoot, 0, 100);
+      assert.equal(snapPageNoConsumer.watermark, 3, 'bound snapshotRead without consumer injects the snapshot consumer');
       assert.ok(snapPage.rows.some((r) => r.kind === 'chain' && r.key === 'seg-1'));
       assert.ok(!snapPage.rows.some((r) => r.key === 'seg-4'), 'snapshot excludes post-boundary writes');
     } finally {
