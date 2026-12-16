@@ -179,8 +179,13 @@ describe('S3 durable SQLite barriers, disposal, compaction and migrations', () =
         'barrier denial beats v1 pin lifecycle with reason undefined',
       );
 
-      // Now execute physical private disposal (removes ordinary payload + private generations + scrubs WAL & temp files)
-      const job = k1.purge!.createPurgeJob(scope, 'private-unregister-1', PRIVATE_VIEW, 'private');
+      // Now execute physical private disposal (removes ordinary payload + private generations + scrubs WAL & temp files).
+      // The ancestor/sibling chains are not in the intent-derived seal, so the
+      // widened plan is recorded explicitly at creation.
+      const job = k1.purge!.createPurgeJob(scope, 'private-unregister-1', PRIVATE_VIEW, 'private', null, false, {
+        targetViews: [PRIVATE_VIEW],
+        targetChains: ['parent-thread', 'child-msg-1'],
+      });
       assert.equal(job.state, 'pending');
 
       // Temporarily clear barrier check for purge execution (or execute via privileged purge)
