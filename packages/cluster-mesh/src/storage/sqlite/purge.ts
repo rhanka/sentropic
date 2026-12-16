@@ -717,6 +717,10 @@ export class SqlitePurgeStore {
 
     // Phase 4: verified completion — re-check authority, holds, temp files, evidence, and WAL before issuing outcome
     await input.ctx.assertCommitAuthority();
+    // Verify WAL truncation BEFORE issuing the outcome: once the outcome
+    // transaction commits, a failed checkpoint must not leave a complete
+    // job standing behind a thrown error (retries early-return complete).
+    this.#assertWalTruncated();
     const outcomeId = `purge-outcome-${randomUUID()}`;
     const completedAt = this.clock();
 
@@ -755,7 +759,6 @@ export class SqlitePurgeStore {
     });
 
     if (finalState === 'complete') {
-      this.#assertWalTruncated();
       this.phaseHook?.('complete');
     }
 
