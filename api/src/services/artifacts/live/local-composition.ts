@@ -74,11 +74,11 @@ export function createLocalGitLive(options: LocalGitLiveOptions, host: LocalGitL
     /** Stops idle and superseded sessions, then starts the clean builds whose session is confirmed gone. */
     async idle(): Promise<IdleSession[]> {
       const stopped = await authority.idle();
-      if (stopped.length) await authority.redrive();
       for (const { jobId } of stopped) if (jobId) await publication.dispatch(jobId).catch(() => undefined);
       return stopped;
     },
-    /** Settles interrupted sessions first, because an idle build waits for its stopped runtime, then interrupted builds. */
+    /** Settles interrupted sessions first, because an idle build waits for its stopped runtime, then interrupted builds. One
+     * fair page of each per pass, on durable cursors: call it on a timer, from any replica. */
     async recover(): Promise<RecoveredBuild[]> {
       await authority.redrive();
       return publication.recover();
