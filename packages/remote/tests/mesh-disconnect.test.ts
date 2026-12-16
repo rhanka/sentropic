@@ -175,3 +175,85 @@ test('an http request disconnect aborts the signal and stops the body read', asy
   await new Promise((resolve) => setTimeout(resolve, 150));
   assert.equal(flags.completed, false, 'the body read must not complete after the client is gone');
 });
+
+function gate(): { readonly opened: Promise<void>; open(): void } {
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => { open = resolve; });
+  return { opened, open };
+}
+
+// The registered plugin admits through the account authority before the
+// handler acts. The client can leave while that admission is pending, so the
+// cancellation is linked before it starts.
+test('a client that leaves during delayed admission never reaches the handler through the plugin', async (t) => {
+  for (const stage of ['host middleware', 'verification', 'receipt'] as const) {
+    const pending = gate();
+    const seen = { reached: 0, verified: 0, appended: [] as string[], handled: 0 };
+    const wait = async (at: typeof stage) => {
+      if (at !== stage) return;
+      seen.reached += 1;
+      await pending.opened;
+    };
+    const app = new Hono();
+    app.use(async (_context, next) => { await wait('host middleware'); await next(); });
+    app.route('/', createClusterMeshPlugin({
+      runtime: createClusterMeshRuntime({
+        generationId: 'remote-mesh-disconnect',
+        config: { capacity: { poolSize: 1 } },
+        context: {
+          verify: async (input) => {
+            seen.verified += 1;
+            await wait('verification');
+            return {
+              invocationId: input.invocationId,
+              correlationId: input.correlationId,
+              generationId: 'remote-mesh-disconnect',
+              principal: { principalId: 'owner-sub', kind: 'human' as const, verifierId: 'auth-hono' },
+              workspace: { bindingId: 'binding-1', workspaceId: 'workspace-1', revision: '1' },
+              scopes: ['remote.control'],
+              policyRevision: 'policy-1',
+              issuedAt: '2026-01-01T00:00:00.000Z',
+            };
+          },
+        },
+        registration: { authorize: refused('cluster registration') },
+        receipts: {
+          append: async (receipt) => {
+            await wait('receipt');
+            seen.appended.push((receipt as { decision: string }).decision);
+          },
+        },
+      }),
+      namespaces: [createRemoteFeatureModule({
+        enabled: true,
+        generationId: 'remote-mesh-disconnect',
+        createHandler: () => createRemoteNodeHandler(new Hono().all('*', (c) => { seen.handled += 1; return c.text('served'); })),
+      })],
+      mounts: { '/apps': '/' },
+    }));
+    const server = createServer(getRequestListener(app.fetch));
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    let closed = 0;
+    server.on('connection', (socket) => { socket.once('close', () => { closed += 1; }); });
+    const port = (server.address() as { port: number }).port;
+    for (const method of ['GET', 'POST']) {
+      const call = httpRequest({ host: '127.0.0.1', port, path: '/auth/callback', method, agent: false });
+      call.on('error', () => undefined);
+      call.end(method === 'POST' ? 'payload' : undefined);
+      const before = seen.reached;
+      await until(() => seen.reached > before, `${method} pending on ${stage}`);
+      call.destroy();
+    }
+    await until(() => closed === 2, `${stage}: both clients gone`);
+    pending.open();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(seen.handled, 0, `${stage}: the handler never runs for a departed client`);
+    assert.deepEqual(seen.appended, stage === 'receipt' ? ['accepted', 'accepted'] : [],
+      `${stage}: no acceptance is recorded once the client is gone`);
+    assert.equal(seen.verified, stage === 'host middleware' ? 0 : 2, `${stage}: the authority is not asked for a departed client`);
+    // The same server still serves a client that stays.
+    const answer = await fetch(`http://127.0.0.1:${port}/auth/callback`);
+    assert.equal(await answer.text(), 'served');
+  }
+});
