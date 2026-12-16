@@ -2186,12 +2186,21 @@ typecheck-pages: ## Run @sentropic/pages svelte-check type checks (standalone lo
 lint-pages: ## Lint @sentropic/pages with warnings as errors (standalone lock, container scratch copy; ENV inert, no compose stack)
 	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR)/packages/pages:/work" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; $(PAGES_INSTALL); ./node_modules/.bin/svelte-check --tsconfig ./tsconfig.json --fail-on-warnings'
 
-# apparmor=unconfined: the host AppArmor mediation denies container
-# parent-to-child signalling (kill EACCES), which v0-server's SIGTERM
-# entry-point test requires; confined to this test container only.
+# AppArmor confinement is the default: the test container runs under the
+# host's default profile (no --security-opt). LOCAL OPT-IN ONLY: on hosts
+# whose AppArmor mediation denies container parent-to-child signalling
+# (kill EACCES), v0-server's SIGTERM entry-point test cannot signal its
+# spawned baseline server; set PAGES_TEST_APPARMOR=unconfined locally to
+# relax confinement for this test container only. Off by default, and the
+# recipe refuses it when CI is set: CI never sets it and always runs
+# confined.
+PAGES_TEST_APPARMOR ?=
+PAGES_APPARMOR_OPT = $(if $(filter unconfined,$(PAGES_TEST_APPARMOR)),--security-opt apparmor=unconfined)
 .PHONY: test-pages
-test-pages: ## Run @sentropic/pages node --test suites (standalone lock; DB suites self-skip without DATABASE_URL; SCOPE=<test files> narrows; ENV inert, no compose stack)
-	@docker run --rm --security-opt apparmor=unconfined -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache $(PAGES_CHROMIUM_ENV) -v "$(CURDIR)/packages/pages:/work" -v "$(CURDIR)/Makefile:/repo/Makefile:ro" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; $(PAGES_TEST_INSTALL); cp /repo/Makefile /tmp/ws/Makefile; npm run build; scope="$(SCOPE)"; if [ -n "$$scope" ]; then node scripts/run-pages-tests.mjs --scope "$$scope"; else node scripts/run-pages-tests.mjs; fi'
+test-pages: ## Run @sentropic/pages node --test suites (standalone lock; DB suites self-skip without DATABASE_URL; SCOPE=<test files> narrows; PAGES_TEST_APPARMOR=unconfined local-only AppArmor opt-in, off by default; ENV inert, no compose stack)
+	@test -z "$(PAGES_TEST_APPARMOR)" || test "$(PAGES_TEST_APPARMOR)" = unconfined || { echo "PAGES_TEST_APPARMOR must be empty or 'unconfined' (got '$(PAGES_TEST_APPARMOR)')"; exit 1; }
+	@test -z "$${CI:-}" || test -z "$(PAGES_TEST_APPARMOR)" || { echo "PAGES_TEST_APPARMOR is a local-only opt-in; CI always runs confined"; exit 1; }
+	@docker run --rm $(PAGES_APPARMOR_OPT) -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache $(PAGES_CHROMIUM_ENV) -v "$(CURDIR)/packages/pages:/work" -v "$(CURDIR)/Makefile:/repo/Makefile:ro" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; $(PAGES_TEST_INSTALL); cp /repo/Makefile /tmp/ws/Makefile; npm run build; scope="$(SCOPE)"; if [ -n "$$scope" ]; then node scripts/run-pages-tests.mjs --scope "$$scope"; else node scripts/run-pages-tests.mjs; fi'
 
 .PHONY: lock-pages
 lock-pages: ## Update @sentropic/pages standalone lockfile (forbidden in CI; ENV inert, no compose stack)
