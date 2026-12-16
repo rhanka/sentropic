@@ -737,7 +737,11 @@ export class LiveStorageAdapter {
    * two attempts at the same capture apart.
    */
   publishedGenerationForProducer(scope: StorageScope, producerGenerationId: string): string | null {
-    return this.#loadSession(scope, producerGenerationId)?.publishedOutcome?.storageGenerationId ?? null;
+    const outcome = this.#loadSession(scope, producerGenerationId)?.publishedOutcome;
+    // Only the published variant of the outcome union carries its storage generation witness.
+    return outcome !== null && outcome !== undefined && outcome.status === 'published'
+      ? outcome.storageGenerationId
+      : null;
   }
 
   /** Write class 1: `fact` — durable batch reception (distinct from publication). */
