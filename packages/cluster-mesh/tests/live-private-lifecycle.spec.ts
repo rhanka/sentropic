@@ -960,9 +960,9 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
         ownerId: grant.principalId,
         ttlMs: 120_000,
       });
-      v1Sealed = (await replace(store1, tok1, snapId('f12r01'), V1, ['f12r_v1_term'], '1')).sealedPayload!;
+      v1Sealed = (await replace(store1, tok1, snapId('f12c01'), V1, ['f12r_v1_term'], '1')).sealedPayload!;
       await assert.rejects(
-        () => replace(store1, tok1, snapId('f12r02'), V2, ['f12r_v2_term'], '2', 'after-publish-before-promotion'),
+        () => replace(store1, tok1, snapId('f12c02'), V2, ['f12r_v2_term'], '2', 'after-publish-before-promotion'),
         /injected/i,
       );
       assert.deepEqual(opStates(store1), ['prepared'], 'the crash window must leave the replace op prepared');
@@ -973,7 +973,7 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
     const store2 = openLiveSqliteStore({ path, incarnation, cursorSecret: 's-f12r', now: clock, protectionKeyPort: keyPort });
     try {
       const beforeRecovery = await store2.privateLifecycle.readLatestSnapshot(scope, grant, query);
-      assert.equal(beforeRecovery.snapshotId, snapId('f12r02'), 'the successor DID become current before the crash');
+      assert.equal(beforeRecovery.snapshotId, snapId('f12c02'), 'the successor DID become current before the crash');
       const recovered = await store2.privateLifecycle.recoverPendingOperations(scope, grant);
       assert.equal(recovered, 1, 'recovery must complete a prepared op whose successor is current');
       assert.deepEqual(opStates(store2), [], 'the completed prepared op row must be gone');
@@ -999,7 +999,7 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
         ownerId: grant.principalId,
         ttlMs: 120_000,
       });
-      await assert.rejects(() => replace(store2, tok2, snapId('f12r03'), V3, ['f12r_v3_term'], '3', 'pre-publish'), /injected/i);
+      await assert.rejects(() => replace(store2, tok2, snapId('f12c03'), V3, ['f12r_v3_term'], '3', 'pre-publish'), /injected/i);
     } finally {
       store2.close();
     }
@@ -1011,7 +1011,7 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
       assert.deepEqual(opStates(store3), [], 'the discarded prepared op row must be gone');
       const latest = await store3.privateLifecycle.readLatestSnapshot(scope, grant, query);
       assert.equal(latest.status, 'available');
-      assert.equal(latest.snapshotId, snapId('f12r02'));
+      assert.equal(latest.snapshotId, snapId('f12c02'));
       assert.equal(Buffer.from(latest.plaintext!).toString('utf8'), V2);
       assert.deepEqual(store3.privateLifecycle.listDerivedIndexTerms(scope, clone.cloneId, worktree.worktreeId), [
         'f12r_v2_term',
