@@ -176,6 +176,25 @@ describe('pinned publication', () => {
     expect(() => createPublicationService({ ...base, versions: versionedWriter() })).toThrow(/references/);
     expect(() => createPublicationService({ ...base, references: { create: async () => true } })).toThrow(/versioned/);
   });
+
+  it('compensates the sidecar when the current-pointer race is lost', async () => {
+    const state = createMemoryStateStore();
+    const losing = { ...state, compareAndSwapCurrent: async () => false };
+    const created: string[] = [];
+    const deleted: string[] = [];
+    const references: ReleaseReferencesStore & { deleted: string[] } = {
+      deleted,
+      async create(document) { created.push(document.releaseId); return true; },
+      async delete(releaseId) { deleted.push(releaseId); },
+      async ensureCutover(cutoverAt) { return cutoverAt; },
+    };
+    const published = createPublicationService({ state: losing, blobs: createMemoryBlobStore(),
+      intents: createMemoryIntentStore(), versions: versionedWriter(), references });
+    await expect(published.publish(input)).rejects.toThrow(/conflict/);
+    expect(created).toHaveLength(1);
+    expect(deleted).toEqual(created);
+    expect(await state.getCurrentReleaseId(ARTIFACT)).toBeUndefined();
+  });
 });
 
 const cutoverBody = (text: string): AsyncIterable<Uint8Array> => (async function* () {
@@ -196,6 +215,16 @@ describe('createS3VersionedReferences', () => {
     const failing = { async send() { throw Object.assign(new Error('exists'), { name: 'PreconditionFailed' }); } };
     const store = createS3VersionedReferences({ client: failing as never, bucket: 'b', scopeId: SCOPE });
     expect(await store.create({ releaseId: 'r1', refs: {} })).toBe(false);
+  });
+
+  it('deletes a sidecar by its release key when compensating', async () => {
+    const sent: Array<{ constructor: { name: string }; input: { Key: string } }> = [];
+    const client = { async send(command: unknown) { sent.push(command as never); return {}; } };
+    const store = createS3VersionedReferences({ client: client as never, bucket: 'b', scopeId: SCOPE });
+    await store.delete!('r1');
+    expect(sent).toHaveLength(1);
+    expect(sent[0].constructor.name).toBe('DeleteObjectCommand');
+    expect(sent[0].input.Key).toBe(`artifacts/${SCOPE}/releases/r1/versions.json`);
   });
 
   it('records the cutover marker create-only under the scope layout', async () => {
