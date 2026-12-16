@@ -9,7 +9,7 @@ the deploy contract in [`../../README.md`](../../README.md).
 | --- | --- | --- |
 | StatefulSet | `remote-postgres` | 1 replica, `postgres:17-alpine` by digest, PVC `data-remote-postgres-0` 5Gi RWO on the default class |
 | Service | `remote-postgres` | ClusterIP, 5432, reachable in the namespace only |
-| CronJob | `remote-pgbackup` | daily 02:30 UTC; the `dump` initContainer runs `pg_dump -Fc` on `postgres:17-alpine`, the server's own major version, proves the archive reads back whole and records its size, its sha256 and the per-table row counts; the `backup` container is the pinned toolbox, uploads `remote-<UTC stamp>-<job pod>.dump` plus its `.manifest`, and keeps the 14 newest dumps |
+| CronJob | `remote-pgbackup` | daily 02:30 UTC; the `dump` initContainer runs `pg_dump -Fc` on `postgres:17-alpine`, the server's own major version, proves the archive reads back whole and records its size, its sha256 and the per-table row counts — all of them in the dump's own exported snapshot; the `backup` container is the pinned toolbox, uploads `remote-<UTC stamp>-<job pod>.dump` plus its `.manifest`, and keeps the 14 newest dumps; a run is a single pod, and a finished one is deleted with its Job an hour later |
 
 The pod carries `app.kubernetes.io/component: postgres`, which is what the
 platform `postgres-ingress` NetworkPolicy selects: TCP 5432 in from pods labelled
@@ -43,29 +43,54 @@ Render check, from the repository root:
 The namespace ResourceQuota is `requests.cpu 500m`, `requests.memory 1Gi`,
 `limits.cpu 2`, `limits.memory 2Gi`, `count/pods 6`. The four workloads this tier
 runs are declared here, and the application pair is declared in
-[`../base/`](../base/):
+[`../base/`](../base/). One of those quotas counts differently from the others:
+`count/pods` charges every pod in the namespace, `Succeeded` and `Failed`
+included, for as long as the pod exists, while `requests.*` and `limits.*` are
+charged to running pods only. So the table has to carry both numbers:
 
-| Workload | Pods | requests CPU | requests memory | limits CPU | limits memory |
-| --- | --- | --- | --- | --- | --- |
-| `remote-postgres` StatefulSet | 1 | 50m | 192Mi | 500m | 512Mi |
-| `remote-pgbackup` Job pod (its two containers never run together, so the pod is the larger of them) | 1 | 50m | 128Mi | 500m | 512Mi |
-| `remote` Deployment (`Recreate`, so a rollout has no surge pod) | 1 | 100m | 128Mi | 500m | 256Mi |
-| `remote-migration` Job | 1 | 50m | 64Mi | 250m | 128Mi |
-| **peak, all four at once** | **4** | **250m** | **512Mi** | **1750m** | **1408Mi** |
-| ResourceQuota | 6 | 500m | 1Gi | 2 | 2Gi |
-| headroom | 2 | 250m | 512Mi | 250m | 640Mi |
+| Workload | Running pods | Retained pods | Pods at one instant | requests CPU | requests memory | limits CPU | limits memory |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `remote-postgres` StatefulSet | 1 | 0 | 1 | 50m | 192Mi | 500m | 512Mi |
+| `remote-pgbackup` Job pod (its two containers never run together, so the pod is the larger of them; `ttlSecondsAfterFinished: 3600`, one successful and one failed Job at most) | 1 | 2 | 3 | 50m | 128Mi | 500m | 512Mi |
+| `remote` Deployment (`Recreate`, so a rollout has no surge pod) | 1 | 0 | 1 | 100m | 128Mi | 500m | 256Mi |
+| `remote-migration` Job (`ttlSecondsAfterFinished: 86400`, in [`../base/migration-job.yaml`](../base/migration-job.yaml), not this render) | 1 | 1 | 1 | 50m | 64Mi | 250m | 128Mi |
+| **worst case** | **4** | **3** | **6** | **250m** | **512Mi** | **1750m** | **1408Mi** |
+| ResourceQuota | | | 6 | 500m | 1Gi | 2 | 2Gi |
+| headroom | | | **0** | 250m | 512Mi | 250m | 640Mi |
 
-They fit with room to spare, so no value is lowered here. Two cases sit outside
-that row:
+A pod is either running or finished, never both, so each workload contributes the
+larger of its two pod columns to the instant count — `1 + 3 + 1 + 1 = 6` — and
+that total is exactly the ceiling: no surge pod would be admitted, which is why
+the application Deployment is `Recreate` and why every retention knob below
+exists. The resource columns stay the four-pod peak, because a finished pod is
+charged to nothing but `count/pods`.
 
-- A second backup pod — the manual Job of step e running during the 02:30 UTC
-  window — adds 50m/128Mi of requests and 500m/512Mi of limits. Its requests
-  still fit (300m of 500m CPU, 640Mi of 1Gi memory) but the CPU limit quota does
-  not (2250m of 2), so that pod stays Pending until the scheduled Job finishes.
-  Run the manual proof outside the window; the retention logic of both runs is
-  safe when they do overlap.
-- A rolling restart of the application is a `Recreate`: one pod at a time, no
-  surge, and `count/pods` never above 5 with a backup in flight.
+- `remote-pgbackup` accounts for three pods: the run in flight, plus one finished
+  success and one finished failure, which is what `successfulJobsHistoryLimit: 1`
+  and `failedJobsHistoryLimit: 1` allow. A failed run is a single pod
+  (`backoffLimit: 0`): it alerts, it does not retry, and
+  `ttlSecondsAfterFinished: 3600` deletes it with its Job an hour later.
+- `remote-migration` is not declared here, and its retention is not ours to
+  change: that Job keeps `ttlSecondsAfterFinished: 86400`, so one finished
+  migration pod lives for a day. A rerun deletes the finished Job first
+  ([`../README.md`](../README.md)), so two migration pods never coexist and it is
+  counted once, running or retained.
+- A manual backup (step e) takes the same `ttlSecondsAfterFinished` and
+  `backoffLimit` from the CronJob's job template, and step e deletes it instead of
+  waiting for the TTL, so it adds one pod to the count until then.
+- The one-shot `pgbackup-s3pull` pod of step f is the only other pod that runs in
+  this namespace. Step e deletes the manual Job before step f, which frees its
+  pod, so the pull starts from `1 + 1 + 1 + 1 = 4`.
+
+Two backup pods can also run at once — the manual Job of step e overlapping the
+scheduled one, which `concurrencyPolicy: Forbid` does not cover. Their requests
+fit (300m of 500m CPU, 640Mi of 1Gi memory) and, as long as no `remote-migration`
+pod is running, so do their limits: `500m + 500m + 500m + 500m` is 2000m of the 2
+CPU limit, exactly the quota, and 1792Mi of the 2Gi memory limit. A migration pod
+in flight at that instant makes the CPU limit `2250m` of 2, and the second backup
+pod then waits for it to finish. That, not the retention accounting, is why the
+manual proof belongs outside the 02:30 UTC window; the retention logic of both
+runs is safe when they do overlap.
 
 ## Secrets
 
@@ -197,6 +222,9 @@ kubectl -n "$NS" create job --from=cronjob/remote-pgbackup "$JOB"
 kubectl -n "$NS" wait --for=condition=complete "job/$JOB" --timeout=900s
 kubectl -n "$NS" logs "job/$JOB" -c dump --tail=20
 kubectl -n "$NS" logs "job/$JOB" --tail=50
+# The finished Job holds its pod until its TTL expires an hour later, and step f
+# adds a one-shot pod of its own: free the room once the logs are read.
+kubectl -n "$NS" delete job "$JOB"
 ```
 
 Every run writes one `remote-<UTC YYYYMMDDTHHMMSSZ>-<job pod name>.dump` and its
@@ -212,27 +240,42 @@ The run fails closed at each step:
   archive back with `pg_restore -f /dev/null` — every data block, not just the
   table of contents — before handing the file over;
 - it records the byte size, the sha256 and a manifest of the exact `count(*)` of
-  every table in schemas `remote` and `audit`; the uploader refuses a file whose
+  every table in schemas `remote` and `audit`, and those counts come from the
+  dump's own snapshot: a `psql` session runs `BEGIN ISOLATION LEVEL REPEATABLE
+  READ` and exports its snapshot with `pg_export_snapshot()`, `pg_dump
+  --snapshot=` pins the archive to that snapshot, and the count query then runs
+  in the same session and the same transaction. The manifest and the archive
+  describe the same rows even while `audit.events` is being appended to, so the
+  restore test of step f can demand equality; the uploader refuses a file whose
   size or hash differs from the recorded ones;
 - the uploader lists the family once, fails on a listing error or an empty
   listing, and requires the key it just uploaded — at the recorded size — to
   appear in that parsed listing before it deletes anything;
 - it deletes only keys older than the 14 newest, then re-reads the family and
-  asserts that 14 or fewer dumps remain and that the new key is one of them.
+  asserts that 14 or fewer dumps remain and that the new key is one of them;
+- a delete that finds its key already gone — the other run pruned it first — is
+  logged as already pruned and does not fail the run, because gone is the state
+  the run wanted. Any other object-store error still fails it, and the count and
+  presence assertions above are the backstop either way.
 
 Two runs at once are safe without a lock: each one cuts its list from a single
 listing and deletes only keys strictly older than its own newest 14, so at least
 14 keys newer than anything it deletes survive, and no key younger than its
-cutoff is ever a candidate. One race is left and it is not a data risk: a run
-that listed before the other uploaded can see 15 keys in its final listing and
-fail that count assertion — nothing younger than its cutoff was deleted, and the
-next schedule trims the extra key. Keep the manual proof out of the 02:30 UTC
-window, for that reason and for the one given in [Quota fit](#quota-fit).
+cutoff is ever a candidate; when both pick the same oldest key, the second delete
+finds it gone and the previous bullet covers it. One race is left and it is not a
+data risk: a run that listed before the other uploaded can see 15 keys in its
+final listing and fail that count assertion — nothing younger than its cutoff was
+deleted, and the next schedule trims the extra key. Keep the manual proof out of
+the 02:30 UTC window, for that reason and for the one given in
+[Quota fit](#quota-fit).
 
 Verify the objects with any S3 client. The Secret's key names map to what `s5cmd`
 reads exactly as the CronJob maps them, and no value ever reaches a command line.
-With the four bindings of the `remote-pgbackup` Secret loaded in the shell as
-`S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_REGION` and `S3_ENDPOINT`:
+All six bindings are needed, not just the four credentials: the two path keys
+select the bucket and the prefix, so a shell holding only the keys cannot address
+the family at all. With the six bindings of the `remote-pgbackup` Secret loaded in
+the shell as `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_REGION`, `S3_ENDPOINT`,
+`S3_BUCKET` and `S3_PREFIX`:
 
 | `remote-pgbackup` key | used as |
 | --- | --- |
@@ -240,6 +283,8 @@ With the four bindings of the `remote-pgbackup` Secret loaded in the shell as
 | `S3_SECRET_KEY` | `AWS_SECRET_ACCESS_KEY` |
 | `S3_REGION` | `AWS_REGION` |
 | `S3_ENDPOINT` | `--endpoint-url` |
+| `S3_BUCKET` | `s3://$S3_BUCKET/` |
+| `S3_PREFIX` | the key prefix joined to `remote-*` |
 
 ```sh
 export AWS_ACCESS_KEY_ID="$S3_ACCESS_KEY"
@@ -250,8 +295,30 @@ s5cmd --endpoint-url "$S3_ENDPOINT" ls "s3://$S3_BUCKET/${S3_PREFIX}remote-*"
 
 Every dump line has its `.manifest` line beside it, and the `backup` container's
 log names the size and the sha256 it verified before pruning anything. Nothing
-outside that family under the prefix is ever read, written or deleted. Delete the
-manual Job afterwards unless it should stay in the history.
+outside that family under the prefix is ever read, written or deleted. The block
+deletes the manual Job once its logs are read: keeping it would sit in
+`count/pods` for the hour its TTL allows, and step f needs that room for its own
+one-shot pod. If the Job's history matters more than the room, skip that delete and
+remove the Job after step f instead.
+
+The policy attached to the restricted key is the platform's, and no static review
+can prove it accepts what this Job asks of it: the family listing
+`s3 ls "s3://$S3_BUCKET/${S3_PREFIX}remote-*"`, the single-object listing
+`s3 ls "s3://$S3_BUCKET/${S3_PREFIX}<key>"` that supplies the size when the family
+listing carries none, and `rm` of an older key. Qualifying those three live with
+that key is part of the preprod activation checklist: the operator runs them on
+the first apply, instead of leaving a scheduled run at 02:30 UTC to discover a
+policy that refuses one. Run both listing forms by hand — the second with a real
+key taken from the first — then the manual backup above:
+
+```sh
+s5cmd --endpoint-url "$S3_ENDPOINT" ls "s3://$S3_BUCKET/${S3_PREFIX}remote-*"
+s5cmd --endpoint-url "$S3_ENDPOINT" ls "s3://$S3_BUCKET/${S3_PREFIX}<key>"
+```
+
+A policy that refuses either listing turns the first run red rather than stopping
+retention quietly: the `backup` container fails on a listing error, on an empty
+listing and on a delete that fails for any reason but a key already gone.
 
 ## f. Restore test, per tier, before the platform receipt
 
@@ -263,9 +330,12 @@ major: a newer `pg_restore` reading the dump says nothing about a v17 server.
 The receipt asks for two things, and they are proved differently:
 
 - **the rows**: the dump's own `<key>.manifest` holds the exact `count(*)` of
-  every table in schemas `remote` and `audit` at backup time. The restore
-  recomputes the same list and the two must be identical, so the reference is the
-  dump, never a live database moving under the test;
+  every table in schemas `remote` and `audit`, taken in the snapshot the archive
+  was made from (`pg_export_snapshot()` and `pg_dump --snapshot=`, step e), so the
+  manifest and the dump describe the same rows. The restore recomputes the same
+  list and the two must be identical — every table, `audit.events` included, with
+  no allowance for growth: the reference is the archive, never a live database
+  that kept appending while the backup ran;
 - **owners and ACLs**: `pg_dump --schema-only` of the source and of the restored
   database must match, and so must a `\dp`-style listing of schema and relation
   owners and ACLs. A restore that silently lost ownership or grants fails here
@@ -294,8 +364,10 @@ trap cleanup EXIT
 Fetch the dump and its manifest. Without a local `s5cmd`, stream each object out
 of a one-shot toolbox pod of the pinned digest: only stdout is the object, the
 lifecycle messages go to stderr, the bindings come from the `remote-pgbackup`
-Secret mapped to the AWS names `s5cmd` reads, and the pod carries the `restricted`
-profile its namespace enforces:
+Secret mapped to the AWS names `s5cmd` reads — all six of them, the bucket and the
+prefix included, so the object path comes from the Secret and never from the shell
+running this — and the pod carries the `restricted` profile its namespace
+enforces:
 
 ```sh
 s3cat() {
@@ -307,7 +379,9 @@ s3cat() {
   "env":[{"name":"AWS_ACCESS_KEY_ID","valueFrom":{"secretKeyRef":{"name":"remote-pgbackup","key":"S3_ACCESS_KEY"}}},
          {"name":"AWS_SECRET_ACCESS_KEY","valueFrom":{"secretKeyRef":{"name":"remote-pgbackup","key":"S3_SECRET_KEY"}}},
          {"name":"AWS_REGION","valueFrom":{"secretKeyRef":{"name":"remote-pgbackup","key":"S3_REGION"}}},
-         {"name":"S3_ENDPOINT","valueFrom":{"secretKeyRef":{"name":"remote-pgbackup","key":"S3_ENDPOINT"}}}],
+         {"name":"S3_ENDPOINT","valueFrom":{"secretKeyRef":{"name":"remote-pgbackup","key":"S3_ENDPOINT"}}},
+         {"name":"S3_BUCKET","valueFrom":{"secretKeyRef":{"name":"remote-pgbackup","key":"S3_BUCKET"}}},
+         {"name":"S3_PREFIX","valueFrom":{"secretKeyRef":{"name":"remote-pgbackup","key":"S3_PREFIX"}}}],
   "securityContext":{"runAsNonRoot":true,"runAsUser":65534,"seccompProfile":{"type":"RuntimeDefault"},
     "allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]}}}]}}
 JSON
@@ -319,7 +393,11 @@ s3cat "$latest" > "$DIR/restore/latest.dump"
 
 Restore that same dump into the scratch database of the same instance, in one
 transaction, then compare the per-table counts against the manifest. The query is
-the one the `dump` container ran, so the two lists are comparable line by line:
+the one the `dump` container ran, so the two lists are comparable line by line.
+The manifest's leading `# bytes`, `# sha256` and `# snapshot` lines are dropped
+before the comparison — the last one names the snapshot the counts were taken on,
+which the restore cannot reproduce and does not need to — leaving table lines
+only:
 
 ```sh
 kubectl -n "$NS" exec -i remote-postgres-0 -- sh -ec '
