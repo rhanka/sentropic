@@ -1,16 +1,24 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  CLUSTER_MESH_NAMESPACE_CONTRACT_VERSION,
+  CLUSTER_MESH_NAMESPACE_LEGACY_CONTRACT_VERSION,
   CLUSTER_MESH_NAMESPACES,
   CLUSTER_MESH_NAMESPACES_V0_3_0,
   CODE_GIT_CAPABILITIES,
   CODE_GIT_CONTRACT_VERSION,
+  CODE_GIT_CORE_CAPABILITIES,
+  CODE_GIT_N_N1_FIXTURE_DIGEST,
   CODE_GIT_N_N1_NEGOTIATION_FIXTURES,
   CODE_GIT_NAMESPACE,
+  CODE_GIT_NAMESPACE_CONTRACT_MANIFEST,
+  CODE_GIT_READ_SIDE_CAPABILITIES,
   isClusterMeshNamespace,
   isCodeGitCapability,
+  isLegacyClusterMeshNamespaceV030,
   MEMORY_NAMESPACE,
   negotiateNamespaceCapabilities,
+  serializeCodeGitNegotiationFixtures,
   type ClusterMeshNamespaceModule,
   type VerifiedInvocationContextPort,
 } from '../../contracts/src/index.js';
@@ -24,18 +32,40 @@ describe('cluster mesh namespace module contract', () => {
     expect(new Set(CLUSTER_MESH_NAMESPACES_V0_3_0).size).toBe(29);
     expect(CLUSTER_MESH_NAMESPACES.slice(0, 29)).toEqual(CLUSTER_MESH_NAMESPACES_V0_3_0);
     expect(CLUSTER_MESH_NAMESPACES_V0_3_0).not.toContain('/code-git');
+    expect(isLegacyClusterMeshNamespaceV030('/session')).toBe(true);
+    expect(isLegacyClusterMeshNamespaceV030('/memory')).toBe(true);
+    expect(isLegacyClusterMeshNamespaceV030('/code-git')).toBe(false);
     expect(MEMORY_NAMESPACE).toBe('/memory');
     expect(CLUSTER_MESH_NAMESPACES).toContain('/memory');
 
-    // Existing namespaces remain valid for N-1 clients, while /memory refuses /code-git reuse.
+    // Existing namespaces remain valid for N-1 and N clients, while unknown versions are rejected.
     expect(
       negotiateNamespaceCapabilities({
         namespace: '/session',
-        clientVersion: 'cluster-mesh.namespace/0.3.0',
+        clientVersion: CLUSTER_MESH_NAMESPACE_LEGACY_CONTRACT_VERSION,
         supportedNamespaces: CLUSTER_MESH_NAMESPACES_V0_3_0,
       }),
-    ).toMatchObject({ ok: true, status: 'compatible', namespace: '/session' });
+    ).toMatchObject({
+      ok: true,
+      status: 'compatible',
+      namespace: '/session',
+      contractVersion: CLUSTER_MESH_NAMESPACE_LEGACY_CONTRACT_VERSION,
+    });
 
+    expect(
+      negotiateNamespaceCapabilities({
+        namespace: '/session',
+        clientVersion: 'cluster-mesh.namespace/9.9.9',
+        supportedNamespaces: CLUSTER_MESH_NAMESPACES_V0_3_0,
+      }),
+    ).toMatchObject({
+      ok: false,
+      status: 'incompatible',
+      reason: 'incompatible_contract_version',
+      namespace: '/session',
+    });
+
+    // /memory refuses /code-git reuse via required or advertised capabilities.
     expect(
       negotiateNamespaceCapabilities({
         namespace: '/memory',
@@ -46,6 +76,35 @@ describe('cluster mesh namespace module contract', () => {
       status: 'incompatible',
       reason: 'memory_namespace_isolation',
       namespace: '/memory',
+      unsupportedCapabilities: ['code-git.history'],
+    });
+
+    expect(
+      negotiateNamespaceCapabilities({
+        namespace: '/memory',
+        advertisedCapabilities: ['/code-git', 'code-git.diff'],
+      }),
+    ).toMatchObject({
+      ok: false,
+      status: 'incompatible',
+      reason: 'memory_namespace_isolation',
+      namespace: '/memory',
+      unsupportedCapabilities: ['/code-git', 'code-git.diff'],
+    });
+
+    // Other existing namespaces cannot hijack /code-git capabilities either.
+    expect(
+      negotiateNamespaceCapabilities({
+        namespace: '/session',
+        requiredCapabilities: ['code-git.history'],
+        advertisedCapabilities: ['code-git.history'],
+      }),
+    ).toMatchObject({
+      ok: false,
+      status: 'incompatible',
+      reason: 'unsupported_capability',
+      namespace: '/session',
+      unsupportedCapabilities: ['code-git.history'],
     });
 
     for (const invalid of ['/unknown-namespace', '', '__proto__', 'constructor', 'toString', null, undefined, 42]) {
@@ -71,12 +130,30 @@ describe('cluster mesh namespace module contract', () => {
     expect(CLUSTER_MESH_NAMESPACES).toContain('/code-git');
     expect(isClusterMeshNamespace('/code-git')).toBe(true);
     expect(CODE_GIT_NAMESPACE).not.toBe(MEMORY_NAMESPACE);
+
+    expect(Object.isFrozen(CODE_GIT_CORE_CAPABILITIES)).toBe(true);
+    expect(Object.isFrozen(CODE_GIT_READ_SIDE_CAPABILITIES)).toBe(true);
     expect(Object.isFrozen(CODE_GIT_CAPABILITIES)).toBe(true);
     expect(Object.isFrozen(CODE_GIT_N_N1_NEGOTIATION_FIXTURES)).toBe(true);
+    expect(Object.isFrozen(CODE_GIT_NAMESPACE_CONTRACT_MANIFEST)).toBe(true);
+
+    expect(CODE_GIT_CAPABILITIES).toEqual([
+      'code-git.registry',
+      'code-git.history',
+      'code-git.pr',
+      'code-git.diff',
+      'code-git.code',
+      'code-git.coverage',
+      'code-git.cross-repository',
+      'code-git.line-attribution',
+      'code-git.symbol-history',
+      'code-git.reasons',
+    ]);
     for (const cap of CODE_GIT_CAPABILITIES) {
       expect(isCodeGitCapability(cap)).toBe(true);
     }
     expect(isCodeGitCapability('memory.read')).toBe(false);
+    expect(isCodeGitCapability('code-git.unknown')).toBe(false);
     expect(isCodeGitCapability('__proto__')).toBe(false);
 
     // N client negotiates /code-git and all advertised capabilities cleanly.
@@ -93,6 +170,22 @@ describe('cluster mesh namespace module contract', () => {
       namespace: '/code-git',
       contractVersion: CODE_GIT_CONTRACT_VERSION,
       negotiatedCapabilities: [...CODE_GIT_CAPABILITIES],
+    });
+
+    // N client using the 0.3.1 namespace contract version negotiates /code-git core capabilities cleanly.
+    expect(
+      negotiateNamespaceCapabilities({
+        namespace: '/code-git',
+        clientVersion: CLUSTER_MESH_NAMESPACE_CONTRACT_VERSION,
+        supportedNamespaces: CLUSTER_MESH_NAMESPACES,
+        requiredCapabilities: [...CODE_GIT_CORE_CAPABILITIES],
+      }),
+    ).toEqual({
+      ok: true,
+      status: 'compatible',
+      namespace: '/code-git',
+      contractVersion: CODE_GIT_CONTRACT_VERSION,
+      negotiatedCapabilities: [...CODE_GIT_CORE_CAPABILITIES],
     });
 
     // N-1 client (0.3.0 closed 29-namespace list) explicitly rejects /code-git.
@@ -113,7 +206,21 @@ describe('cluster mesh namespace module contract', () => {
     expect(
       negotiateNamespaceCapabilities({
         namespace: '/code-git',
-        clientVersion: 'cluster-mesh.namespace/0.3.0',
+        clientVersion: CLUSTER_MESH_NAMESPACE_LEGACY_CONTRACT_VERSION,
+        requiredCapabilities: ['code-git.history'],
+      }),
+    ).toMatchObject({
+      ok: false,
+      status: 'incompatible',
+      reason: 'incompatible_contract_version',
+      namespace: '/code-git',
+    });
+
+    // N+1 or unknown /code-git contract version is explicitly rejected.
+    expect(
+      negotiateNamespaceCapabilities({
+        namespace: '/code-git',
+        clientVersion: 'code-git.contract/2',
         requiredCapabilities: ['code-git.history'],
       }),
     ).toMatchObject({
@@ -128,7 +235,7 @@ describe('cluster mesh namespace module contract', () => {
       negotiateNamespaceCapabilities({
         namespace: '/code-git',
         clientVersion: CODE_GIT_CONTRACT_VERSION,
-        requiredCapabilities: ['code-git.registry', 'code-git.history', 'code-git.code'],
+        requiredCapabilities: ['code-git.registry', 'code-git.diff', 'code-git.reasons'],
         advertisedCapabilities: ['code-git.registry'],
       }),
     ).toMatchObject({
@@ -136,7 +243,23 @@ describe('cluster mesh namespace module contract', () => {
       status: 'incompatible',
       reason: 'unsupported_capability',
       namespace: '/code-git',
-      unsupportedCapabilities: ['code-git.history', 'code-git.code'],
+      unsupportedCapabilities: ['code-git.diff', 'code-git.reasons'],
+    });
+
+    // Closed capability contract rejects unknown capabilities even when advertised by both peers.
+    expect(
+      negotiateNamespaceCapabilities({
+        namespace: '/code-git',
+        clientVersion: CODE_GIT_CONTRACT_VERSION,
+        requiredCapabilities: ['code-git.unknown'],
+        advertisedCapabilities: ['code-git.unknown'],
+      }),
+    ).toMatchObject({
+      ok: false,
+      status: 'incompatible',
+      reason: 'unsupported_capability',
+      namespace: '/code-git',
+      unsupportedCapabilities: ['code-git.unknown'],
     });
 
     // Memory capabilities cannot be piggybacked on /code-git either.
@@ -151,19 +274,36 @@ describe('cluster mesh namespace module contract', () => {
       status: 'incompatible',
       reason: 'memory_namespace_isolation',
       namespace: '/code-git',
+      unsupportedCapabilities: ['memory.read'],
     });
 
     // Every exported N/N-1 negotiation fixture reproduces its declared outcome deterministically.
-    expect(CODE_GIT_N_N1_NEGOTIATION_FIXTURES.length).toBeGreaterThanOrEqual(6);
+    expect(CODE_GIT_N_N1_NEGOTIATION_FIXTURES.length).toBeGreaterThanOrEqual(12);
+    const seenFixtureIds = new Set<string>();
     for (const fixture of CODE_GIT_N_N1_NEGOTIATION_FIXTURES) {
+      expect(seenFixtureIds.has(fixture.id), `duplicate fixture id: ${fixture.id}`).toBe(false);
+      seenFixtureIds.add(fixture.id);
       const actual = negotiateNamespaceCapabilities(fixture.request);
       expect(actual, fixture.id).toMatchObject(fixture.expected);
     }
 
-    const digest = createHash('sha256')
-      .update(JSON.stringify(CODE_GIT_N_N1_NEGOTIATION_FIXTURES), 'utf8')
-      .digest('hex');
+    // Public fixture canonical digest matches the pinned R-C contract manifest digest.
+    const canonicalFixtures = serializeCodeGitNegotiationFixtures();
+    const digest = createHash('sha256').update(canonicalFixtures, 'utf8').digest('hex');
     expect(digest).toMatch(/^[0-9a-f]{64}$/u);
+    expect(CODE_GIT_N_N1_FIXTURE_DIGEST).toBe(digest);
+    expect(CODE_GIT_NAMESPACE_CONTRACT_MANIFEST).toMatchObject({
+      packageName: '@sentropic/contracts',
+      packageVersion: '0.3.1',
+      namespace: '/code-git',
+      namespaceContractVersion: CLUSTER_MESH_NAMESPACE_CONTRACT_VERSION,
+      legacyNamespaceContractVersion: CLUSTER_MESH_NAMESPACE_LEGACY_CONTRACT_VERSION,
+      codeGitContractVersion: CODE_GIT_CONTRACT_VERSION,
+      namespaceCount: 30,
+      legacyNamespaceCount: 29,
+      fixtureCount: CODE_GIT_N_N1_NEGOTIATION_FIXTURES.length,
+      fixtureDigest: digest,
+    });
   });
 
   it('should construct a module with synthetic injected ports', () => {
@@ -188,7 +328,16 @@ describe('cluster mesh namespace module contract', () => {
       },
     };
     const receipts: InvocationReceiptPort = { append: vi.fn(async () => undefined) };
-    const module: ClusterMeshNamespaceModule<
+    const sessionModule: ClusterMeshNamespaceModule<
+      { readonly mount: string },
+      VerifiedInvocationContextPort,
+      InvocationReceiptPort
+    > = {
+      namespace: '/session',
+      enabled: true,
+      createRouter: () => ({ mount: '/session' }),
+    };
+    const codeGitModule: ClusterMeshNamespaceModule<
       { readonly mount: string },
       VerifiedInvocationContextPort,
       InvocationReceiptPort
@@ -198,6 +347,7 @@ describe('cluster mesh namespace module contract', () => {
       createRouter: () => ({ mount: '/code-git' }),
     };
 
-    expect(module.createRouter({ context, receipts })).toEqual({ mount: '/code-git' });
+    expect(sessionModule.createRouter({ context, receipts })).toEqual({ mount: '/session' });
+    expect(codeGitModule.createRouter({ context, receipts })).toEqual({ mount: '/code-git' });
   });
 });
