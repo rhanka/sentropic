@@ -3,9 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { enabled, fixtureDir, read, trainVersion } from './helpers.js';
 
 // MCP tuple (Lot 7): the packed candidate installs alongside the locally-packed
-// mcp-platform sibling (the unpublished 0.3.0 candidate) and the registry SDK,
-// with every member inside the candidate's declared peer ranges. Runs only on
-// the prepared packaging fixtures (CI lazy-package); skipped otherwise.
+// mcp-platform sibling (the unpublished 0.3.0 candidate), the same-PR contracts
+// release its floor requires, and the registry SDK, with every member inside the
+// candidate's declared peer ranges. Runs only on the prepared packaging fixtures
+// (CI lazy-package); skipped otherwise.
 const installed = (dir: string, name: string): string => {
   try {
     const pkg = JSON.parse(read(join(fixtureDir(dir), 'node_modules', ...name.split('/'), 'package.json')));
@@ -18,11 +19,12 @@ const installed = (dir: string, name: string): string => {
 describe.skipIf(!enabled)('mcp tuple', () => {
   it('installs candidate, platform sibling and registry SDK together', () => {
     const pkg = JSON.parse(read(join(fixtureDir('mcp-consumer'), 'package.json')));
-    expect(Object.keys(pkg.dependencies)).toEqual(['@sentropic/cluster-mesh']);
+    expect(Object.keys(pkg.dependencies)).toEqual(['@sentropic/cluster-mesh', '@sentropic/contracts']);
     const mesh = installed('mcp-consumer', '@sentropic/cluster-mesh');
     const platform = installed('mcp-consumer', '@sentropic/mcp-platform');
     const sdk = installed('mcp-consumer', '@modelcontextprotocol/sdk');
     expect(mesh, 'cluster-mesh').not.toBe('absent');
+    expect(installed('mcp-consumer', '@sentropic/contracts'), 'contracts').toBe(trainVersion('contracts'));
     expect(platform, 'mcp-platform').toBe(trainVersion('mcp-platform'));
     expect(sdk, 'sdk').not.toBe('absent');
   });
