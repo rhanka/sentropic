@@ -151,7 +151,7 @@ const buildSizedPage = (
   }
   // `encodedBytes` MUST equal the canonical serialized response size: a non-converged framing
   // would report a size that no longer matches the page it describes.
-  throw new Error('reader page framing failed to reach a canonical fixed point');
+  throw new StorageInvalidCommandError('reader page framing failed to reach a canonical fixed point');
 };
 
 export class LivePinnedReader {
