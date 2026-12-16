@@ -1126,6 +1126,112 @@ describe('S3 durable SQLite barriers, disposal, compaction and migrations', () =
     }
   }, 60_000);
 
+  it('resumes a mid-erasing_data SIGKILL with incremental evidence and completes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-mid-erase-'));
+    const path = join(dir, 'mid-erase.db');
+    const incarnation = 's3-mid-erase-inc';
+    const scope = { tenantId: 't-mid', workspaceId: 'w-mid' };
+    const grant = liveGrant({ token: 'g-mid', scope });
+    const clock = () => '2026-12-16T11:00:00.000Z';
+    const SECRET_A = 'MID-ERASURE-SECRET-A-111';
+    const SECRET_B = 'MID-ERASURE-SECRET-B-222';
+    const openKernel = () =>
+      createSqliteKernel({
+        path,
+        moduleId: 'engram-live',
+        incarnation,
+        cursorSecret: 's3-mid-secret',
+        now: clock,
+        durable: { journal: true, fences: true, generations: true, lifecycle: true },
+        generation: { descriptor: PRIVATE_DESCRIPTOR },
+      });
+    const makeCtx = (assertAuth: () => Promise<void> = async () => undefined) => ({
+      moduleId: 'engram-live' as const,
+      scope,
+      storeIncarnation: incarnation,
+      requiredOperation: 'maintain' as const,
+      fence: null,
+      descriptorDigest: generationDescriptorDigest(PRIVATE_DESCRIPTOR),
+      descriptor: PRIVATE_DESCRIPTOR,
+      kernelClock: clock,
+      assertCommitAuthority: assertAuth,
+    });
+    const disposalInput = (k: ReturnType<typeof openKernel>, assertAuth?: () => Promise<void>) => ({
+      scope,
+      intentId: 'job-mid-erase',
+      moduleId: 'engram-live',
+      storeIncarnation: incarnation,
+      targetViews: ['priv:mid-a', 'priv:mid-b'],
+      targetChains: [],
+      privacy: 'private' as const,
+      generations: k.generations!,
+      backend: k.backend,
+      ctx: makeCtx(assertAuth),
+    });
+
+    const k1 = openKernel();
+    try {
+      const g = (k1.bindNew(grant) as unknown as ScopedRuntime).generationsExact(GEN_V1_CLAIM);
+      for (const [view, secret] of [
+        ['priv:mid-a', SECRET_A],
+        ['priv:mid-b', SECRET_B],
+      ] as const) {
+        const h = await g.begin(view);
+        await g.stage(h, { records: { 'hunk:file.ts': secret }, observationFrontier: { domains: { wt: '1' } } });
+        await g.sealStep(h, 10);
+        await g.publish(h, { metadata: `meta-${view}` });
+      }
+      k1.purge!.createPurgeJob(scope, 'job-mid-erase', 'priv:mid-a', 'private', null, false, {
+        targetViews: ['priv:mid-a', 'priv:mid-b'],
+      });
+      let authCalls = 0;
+      await assert.rejects(() =>
+        k1.purge!.executePhysicalDisposal(
+          disposalInput(k1, async () => {
+            authCalls += 1;
+            if (authCalls === 3) {
+              // SIGKILL mid-erasure: the erasing_data phase is in flight,
+              // neither complete nor merely acknowledged.
+              process.kill(k1.engine.receipt.ownerPid, 'SIGKILL');
+              throw new Error('killed-mid-erasure');
+            }
+          }),
+        ),
+      );
+    } catch {
+      /* owner SIGKILLed mid-erasure */
+    } finally {
+      try {
+        k1.close();
+      } catch {
+        /* terminal loss after SIGKILL */
+      }
+    }
+
+    const k2 = openKernel();
+    try {
+      const resumed = k2.purge!.inspectPurgeJob(scope, 'job-mid-erase');
+      assert.equal(
+        resumed?.phase,
+        'erasing_data',
+        'phase must be persisted before erasure so a mid-erasure crash resumes instead of restarting blind',
+      );
+      const raw = k2.engine.db
+        .prepare('SELECT erased_evidence_json AS e FROM cm_purge_jobs WHERE intent_id = ?')
+        .get('job-mid-erase') as { e: string };
+      assert.ok(raw.e.includes('priv:mid-a'), 'incremental evidence for the first target survives the kill');
+      const outcome = await k2.purge!.executePhysicalDisposal(disposalInput(k2));
+      assert.equal(outcome.state, 'complete', 'resumed disposal completes instead of failing forever on empty evidence');
+      assert.equal(outcome.payloadDisposition, 'erased');
+      assert.ok(outcome.outcomeId);
+    } finally {
+      k2.close();
+    }
+    assert.deepEqual(directoryContainsBytes(dir, SECRET_A), [], 'first view payload erased');
+    assert.deepEqual(directoryContainsBytes(dir, SECRET_B), [], 'second view payload erased on resume');
+    rmSync(dir, { recursive: true, force: true });
+  }, 60_000);
+
   it('refuses malformed pre-existing ad-hoc owned tables (journal events, writer fences, scopes)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'cm-s3-adhoc-'));
     try {
