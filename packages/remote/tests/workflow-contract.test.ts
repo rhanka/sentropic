@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const { parse } = createRequire(new URL('../node_modules/yaml/package.json', import.meta.url))('yaml');
-const workflows = new URL('../../../.github/workflows/', import.meta.url);
+import { parse } from 'yaml';
+
 const fixtures = new URL('./fixtures/workflows/', import.meta.url);
 const imageDigest = /^[^\s@]+@sha256:[a-f0-9]{64}$/;
 const actionCommit = /^(?:[^/\s@]+\/){1,}[^/\s@]+@([a-f0-9]{40})$/i;
@@ -76,13 +75,9 @@ function lintWorkflows(directory: URL) {
 // Adapted from the sentropic-apps real-workflow tests: that repo's ci.yml
 // and deploy.yml (SHA-pinned actions, render-gated prod deploys) do not
 // exist in the monorepo, whose own CI conventions differ. The contract
-// logic itself is exercised against the fixtures below plus a valid
-// deploy-workflow fixture; the monorepo ci.yml gets a parse smoke only.
-test('monorepo ci.yml parses and defines jobs', () => {
-  const workflow = parse(readFileSync(new URL('ci.yml', workflows), 'utf8'));
-  assert.ok(workflow?.jobs && Object.keys(workflow.jobs).length, 'ci.yml must define jobs');
-});
-
+// logic is exercised against the fixtures below plus a valid deploy-workflow
+// fixture. The repository's own ci.yml lives outside this package and is
+// checked by `tests/repository/ci-workflow.repo-test.ts`.
 test('accepts a valid gated deploy workflow fixture', () => {
   assert.deepEqual(violations(new URL('valid-deploy.yml', fixtures), true), []);
 });
