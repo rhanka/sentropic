@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.30.25
+
+- h2a memory host adapter (MEM-C1, package root): `createH2AMemoryHostAdapterV1`
+  returns `{ contract, entry, builtin, resolveSession, callTool, ingest }` for a
+  host bound with `registerH2AMemoryHostBindingV1`, and
+  `composeH2AMemoryRegistrationV1` the `{ entry, builtin, service }` a central
+  registers, with `service(principalRef)` fixed to one verified principal. Every
+  operation resolves membership, the closed session carrier, the durable
+  enrollment and the signed mandate again. No endpoint is added.
+- `H2A_MEMORY_REGISTRY_ENTRY`: the registry descriptor of the memory provider,
+  with `contracts/memory-mcp.manifest.json` as its pinned asset.
+- `MemoryService`: `scope`, `authorize`, `ingest` and `callTool`. A citation body
+  given to `ingest` needs a mandate of this workspace and cites the caller's own
+  session.
+- Governed runtime: `invalidateProjections` lets the host's `coverage.verify` run
+  the engine's invalidation cascade, so a forget can report `complete`.
+- Governed store: a withdrawn candidate can no longer be admitted. Engram 0.29.2
+  kept it pending in memory until the next open, and an admission in between made
+  it a record again; the neutral handle now refuses that commit.
+- The `journalCursor` of a journaled commit is its decimal position in the causal
+  journal instead of an opaque `cursor-…` string.
+
 ## 0.30.24
 
 - Memory service (MEM-C1, `./compose/memory`): `createMemoryService` composes the
