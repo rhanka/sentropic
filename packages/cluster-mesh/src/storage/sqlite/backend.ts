@@ -91,6 +91,8 @@ export interface SqliteScopeSnapshot {
   /** Pre-operation staged attachment reference. Attachments are frozen at
    * publication, so holding the reference across the persist is safe. */
   readonly attachment: unknown;
+  /** Exact object reference in `this.scopes` prior to the operation, when present. */
+  readonly ref?: BackendScopeState;
 }
 
 export interface PendingModuleEffects {
@@ -236,7 +238,7 @@ export class SqliteStateBackend extends MemoryBackend {
   snapshotScope(scope: StorageScope): SqliteScopeSnapshot {
     const state = this.scopes.get(backendScopeKey(scope));
     if (!state) return { state: null, attachment: undefined };
-    return { state: encodeScopeState(state), attachment: state.attachment };
+    return { state: encodeScopeState(state), attachment: state.attachment, ref: state };
   }
 
   restoreScope(scope: StorageScope, snapshot: SqliteScopeSnapshot): void {
@@ -247,6 +249,28 @@ export class SqliteStateBackend extends MemoryBackend {
     if (snapshot.state === null) {
       this.scopes.delete(key);
       this.knownScopes.delete(key);
+      return;
+    }
+    if (snapshot.ref) {
+      if (Object.isFrozen(snapshot.ref)) {
+        this.scopes.set(key, snapshot.ref);
+        return;
+      }
+      const restored = decodeScopeState(snapshot.state);
+      Object.assign(snapshot.ref, {
+        chains: restored.chains,
+        genesis: restored.genesis,
+        index: restored.index,
+        records: restored.records,
+        aggregates: restored.aggregates,
+        commits: restored.commits,
+      });
+      if (snapshot.attachment !== undefined) {
+        Object.assign(snapshot.ref, { attachment: snapshot.attachment });
+      } else {
+        delete (snapshot.ref as { attachment?: unknown }).attachment;
+      }
+      this.scopes.set(key, snapshot.ref);
       return;
     }
     const restored = decodeScopeState(snapshot.state);
