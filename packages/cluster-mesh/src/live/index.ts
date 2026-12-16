@@ -126,3 +126,46 @@ export {
   type LiveSqliteStore,
   type OpenLiveSqliteStoreOptions,
 } from './sqlite.js';
+
+export {
+  DEFAULT_READER_PIN_TTL_MS,
+  LivePinnedReader,
+  MAX_READER_PAGE_BYTES,
+  MAX_READER_PAGE_FACTS,
+  type LivePinnedFactEntry,
+  type LiveReaderCursor,
+  type LiveReadPageRequest,
+  type LiveReadPageResult,
+  type LiveReadPageStaleBoundary,
+  type LiveReadPageSuccess,
+} from './readers.js';
+
+export {
+  createInMemoryKeyProtectionPort,
+  LIVE_SEAL_ALGORITHM,
+  LiveProtectedPayloadStore,
+  type ContentProtectionKeyPort,
+  type InMemoryKeyProtectionPort,
+  type LiveMetadataOnlyPayload,
+  type LiveProtectedPayloadResult,
+  type LiveSealedPayloadEnvelope,
+} from './protected-payload.js';
+
+export {
+  LivePrivateLifecycle,
+  type ReadLatestSnapshotQuery,
+  type ReadLatestSnapshotResult,
+  type ReplaceLatestSnapshotInput,
+  type ReplaceLatestSnapshotResult,
+  type UnregisterPrivatePurgeOutcome,
+} from './private-lifecycle.js';
+
+export {
+  LiveTransferCoordinator,
+  type CompleteCommittedTransferInput,
+  type DestinationPublicationReceipt,
+  type LiveTransferEmailPolicy,
+  type LiveTransferRecord,
+  type LiveTransferStatus,
+  type StageCommittedTransferInput,
+} from './transfer.js';
