@@ -5,7 +5,7 @@
 // bindings, and v1/v2 leased pins in real SQLite tables coordinated by one
 // single-writer scheduler and verified inside BEGIN IMMEDIATE transactions.
 
-import { createHash, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type {
   GenerationBackendPort,
@@ -152,6 +152,29 @@ const canonicalJcs = (value: unknown): string => {
 };
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
+const hmacSha256 = (key: Buffer, text: string): string => createHmac('sha256', key).update(text, 'utf8').digest('hex');
+
+const sealPrivateValue = (key: Buffer, plaintext: string): string => {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const ct = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `enc:v1:${iv.toString('hex')}:${tag.toString('hex')}:${ct.toString('hex')}`;
+};
+
+const unsealPrivateValue = (key: Buffer, encoded: string): string => {
+  const parts = encoded.split(':');
+  if (parts.length !== 5 || parts[0] !== 'enc' || parts[1] !== 'v1') {
+    throw new StorageUnavailableError('corrupt private sealed payload');
+  }
+  const iv = Buffer.from(parts[2]!, 'hex');
+  const tag = Buffer.from(parts[3]!, 'hex');
+  const ct = Buffer.from(parts[4]!, 'hex');
+  const decipher = createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
+};
+
 const issue = (prefix: string): string => `${prefix}-${randomBytes(12).toString('hex')}`;
 const own = <T>(map: Record<string, T>, key: string): T | undefined => (Object.hasOwn(map, key) ? map[key] : undefined);
 
@@ -226,6 +249,10 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
     this.scheduler = options.scheduler ?? new SqliteWriterScheduler();
 
     this.engine.db.exec(loadGenerationsSql());
+    this.#ensureColumn('cm_gen_views', 'metadata_sealed', 'INTEGER NOT NULL DEFAULT 0');
+    this.#ensureColumn('cm_gen_e2', 'sealed_producer', 'TEXT');
+    this.#ensureColumn('cm_gen_e3', 'sealed_report', 'TEXT');
+    this.#ensureColumn('cm_gen_producers', 'sealed_producer', 'TEXT');
 
     const pinHost: SqlitePinHost = {
       engine: this.engine,
@@ -312,6 +339,38 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
 
   #scopeKey(moduleId: string, incarnation: string, scope: StorageScope): string {
     return JSON.stringify([moduleId, incarnation, scope.tenantId, scope.workspaceId]);
+  }
+
+  #ensureColumn(table: string, column: string, definition: string): void {
+    const cols = this.engine.db.prepare(`PRAGMA table_info(${table})`).all() as unknown as readonly { name: string }[];
+    if (!cols.some((c) => c.name === column)) {
+      this.engine.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+  }
+
+  #lookupPrivateKey(scopeKey: string, viewRef: string): Buffer | undefined {
+    const row = this.engine.db
+      .prepare('SELECT key_hex AS keyHex FROM cm_gen_private_keys WHERE scope_key = ? AND view_ref = ?')
+      .get(scopeKey, viewRef) as { keyHex: string } | undefined;
+    return row ? Buffer.from(row.keyHex, 'hex') : undefined;
+  }
+
+  #ensurePrivateKey(scopeKey: string, viewRef: string): Buffer {
+    const existing = this.#lookupPrivateKey(scopeKey, viewRef);
+    if (existing) return existing;
+    const key = randomBytes(32);
+    this.engine.db
+      .prepare('INSERT INTO cm_gen_private_keys(scope_key, view_ref, key_hex) VALUES(?, ?, ?)')
+      .run(scopeKey, viewRef, key.toString('hex'));
+    return key;
+  }
+
+  #requirePrivateKey(scopeKey: string, viewRef: string): Buffer {
+    const key = this.#lookupPrivateKey(scopeKey, viewRef);
+    if (!key) {
+      throw new StorageUnavailableError('missing disposable private key');
+    }
+    return key;
   }
 
   #incarnationKey(moduleId: string, incarnation: string): string {
@@ -515,6 +574,9 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
     this.engine.db
       .prepare('INSERT INTO cm_gen_view_registry(scope_key, view_name, view_ref, privacy) VALUES(?, ?, ?, ?)')
       .run(scopeKey, valid, viewRef, privacy);
+    if (privacy === 'private') {
+      this.#ensurePrivateKey(scopeKey, viewRef);
+    }
     return { viewRef, view: valid, privacy };
   }
 
@@ -538,13 +600,25 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
   ): { generation: string | null; version: number; metadata: string | null; frontier: Record<string, DecimalCounter> } {
     const valid = checkName(view, 'view');
     const row = this.engine.db
-      .prepare('SELECT generation, version, metadata, frontier_json AS frontierJson FROM cm_gen_views WHERE scope_key = ? AND view_name = ?')
-      .get(scopeKey, valid) as { generation: string | null; version: number; metadata: string | null; frontierJson: string } | undefined;
+      .prepare(
+        'SELECT generation, version, metadata, metadata_sealed AS metadataSealed, frontier_json AS frontierJson FROM cm_gen_views WHERE scope_key = ? AND view_name = ?',
+      )
+      .get(scopeKey, valid) as
+      | { generation: string | null; version: number; metadata: string | null; metadataSealed: number; frontierJson: string }
+      | undefined;
     if (!row) return { generation: null, version: 0, metadata: null, frontier: {} };
+    let metadata = row.metadata;
+    if (metadata !== null && Number(row.metadataSealed) === 1) {
+      const reg = this.#lookupViewRegistry(scopeKey, valid);
+      if (!reg) {
+        throw new StorageUnavailableError('missing private view registry for sealed metadata');
+      }
+      metadata = unsealPrivateValue(this.#requirePrivateKey(scopeKey, reg.viewRef), metadata);
+    }
     return {
       generation: row.generation,
       version: Number(row.version),
-      metadata: row.metadata,
+      metadata,
       frontier: JSON.parse(row.frontierJson) as Record<string, DecimalCounter>,
     };
   }
@@ -598,9 +672,17 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
 
   #producerOfLineage(scopeKey: string, lineage: string): string | null {
     const row = this.engine.db
-      .prepare('SELECT producer_id AS producerId FROM cm_gen_producers WHERE scope_key = ? AND lineage = ?')
-      .get(scopeKey, lineage) as { producerId: string } | undefined;
-    return row?.producerId ?? null;
+      .prepare(
+        'SELECT producer_id AS producerId, view_ref AS viewRef, privacy, sealed_producer AS sealedProducer FROM cm_gen_producers WHERE scope_key = ? AND lineage = ?',
+      )
+      .get(scopeKey, lineage) as
+      | { producerId: string; viewRef: string; privacy: string; sealedProducer: string | null }
+      | undefined;
+    if (!row) return null;
+    if (row.privacy === 'private' && row.sealedProducer !== null) {
+      return unsealPrivateValue(this.#requirePrivateKey(scopeKey, row.viewRef), row.sealedProducer);
+    }
+    return row.producerId;
   }
 
   #findCanonicalRecord(scopeKey: string, key: string): string | undefined {
@@ -641,9 +723,24 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
       const producer = options?.producerGenerationId;
       if (producer !== undefined) {
         checkName(producer, 'producerGenerationId');
-        const existingProd = this.engine.db
+        let existingProd = this.engine.db
           .prepare('SELECT lineage FROM cm_gen_producers WHERE scope_key = ? AND producer_id = ?')
           .get(scopeKey, producer) as { lineage: string } | undefined;
+        if (!existingProd) {
+          const privKeys = this.engine.db
+            .prepare('SELECT view_ref AS viewRef, key_hex AS keyHex FROM cm_gen_private_keys WHERE scope_key = ?')
+            .all(scopeKey) as unknown as readonly { viewRef: string; keyHex: string }[];
+          for (const pk of privKeys) {
+            const keyedId = hmacSha256(Buffer.from(pk.keyHex, 'hex'), `producer:${producer}`);
+            const candidate = this.engine.db
+              .prepare('SELECT lineage FROM cm_gen_producers WHERE scope_key = ? AND view_ref = ? AND producer_id = ?')
+              .get(scopeKey, pk.viewRef, keyedId) as { lineage: string } | undefined;
+            if (candidate) {
+              existingProd = candidate;
+              break;
+            }
+          }
+        }
         if (existingProd) {
           const existingLineage = this.#readE1l(scopeKey, existingProd.lineage);
           if (existingLineage?.binding === 'active') {
@@ -683,13 +780,20 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
         .run(scopeKey, id, reg.viewRef, id, producer !== undefined ? 'active' : 'unbound');
 
       if (producer !== undefined) {
+        const privKey = reg.privacy === 'private' ? this.#ensurePrivateKey(scopeKey, reg.viewRef) : null;
+        const storedProducerId = privKey ? hmacSha256(privKey, `producer:${producer}`) : producer;
+        const sealedProducer = privKey ? sealPrivateValue(privKey, producer) : null;
         this.engine.db
           .prepare(
-            `INSERT INTO cm_gen_producers(scope_key, producer_id, lineage, view_ref, privacy)
-             VALUES(?, ?, ?, ?, ?)
-             ON CONFLICT(scope_key, producer_id) DO UPDATE SET lineage = excluded.lineage, view_ref = excluded.view_ref, privacy = excluded.privacy`,
+            `INSERT INTO cm_gen_producers(scope_key, producer_id, lineage, view_ref, privacy, sealed_producer)
+             VALUES(?, ?, ?, ?, ?, ?)
+             ON CONFLICT(scope_key, producer_id) DO UPDATE SET
+               lineage = excluded.lineage,
+               view_ref = excluded.view_ref,
+               privacy = excluded.privacy,
+               sealed_producer = excluded.sealed_producer`,
           )
-          .run(scopeKey, producer, id, reg.viewRef, reg.privacy);
+          .run(scopeKey, storedProducerId, id, reg.viewRef, reg.privacy, sealedProducer);
       }
       return handleOf(validView, id, base);
     });
@@ -1163,17 +1267,22 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
           .run(scopeKey, e1.lineage);
       }
 
+      const privMetaKey = reg?.privacy === 'private' ? this.#ensurePrivateKey(scopeKey, reg.viewRef) : null;
+      const storedMetadata = privMetaKey ? sealPrivateValue(privMetaKey, input.metadata) : input.metadata;
+      const metadataSealed = privMetaKey ? 1 : 0;
+
       this.engine.db
         .prepare(
-          `INSERT INTO cm_gen_views(scope_key, view_name, generation, version, metadata, frontier_json)
-           VALUES(?, ?, ?, ?, ?, ?)
+          `INSERT INTO cm_gen_views(scope_key, view_name, generation, version, metadata, metadata_sealed, frontier_json)
+           VALUES(?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(scope_key, view_name) DO UPDATE SET
              generation = excluded.generation,
              version = excluded.version,
              metadata = excluded.metadata,
+             metadata_sealed = excluded.metadata_sealed,
              frontier_json = excluded.frontier_json`,
         )
-        .run(scopeKey, row.view_name, handle.generation, nextVersion, input.metadata, JSON.stringify(nextFrontier));
+        .run(scopeKey, row.view_name, handle.generation, nextVersion, storedMetadata, metadataSealed, JSON.stringify(nextFrontier));
 
       this.engine.db
         .prepare(
@@ -1266,6 +1375,7 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
       }
 
       const e1l = this.#readE1l(scopeKey, e1.lineage)!;
+      const isPrivatePredecessor = e1l.purged === 'private' || this.#isPrivateViewRef(scopeKey, e1.viewRef);
       const computeDigest = (producerEffective: string | null): string => {
         const guardedRecords = [...new Set(options.guardedRecords ?? [])].sort(cmp);
         const coupledGroups = (options.coupledGroups ?? [])
@@ -1283,7 +1393,11 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
           predecessor: handle.generation,
           producer: producerEffective,
         };
-        return sha256(canonicalJcs(payload));
+        const canonical = canonicalJcs(payload);
+        if (isPrivatePredecessor) {
+          return hmacSha256(this.#requirePrivateKey(scopeKey, e1.viewRef), canonical);
+        }
+        return sha256(canonical);
       };
 
       const resolveProducer = (): string | null => {
@@ -1344,7 +1458,8 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
             `SELECT report_available AS reportAvailable, advanced_steps AS advancedSteps,
                     dropped_records_json AS droppedRecordsJson,
                     dropped_memberships_json AS droppedMembershipsJson,
-                    dropped_projections_json AS droppedProjectionsJson
+                    dropped_projections_json AS droppedProjectionsJson,
+                    sealed_report AS sealedReport
              FROM cm_gen_e3 WHERE scope_key = ? AND predecessor = ?`,
           )
           .get(scopeKey, handle.generation) as
@@ -1354,9 +1469,27 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
               droppedRecordsJson: string;
               droppedMembershipsJson: string;
               droppedProjectionsJson: string;
+              sealedReport: string | null;
             }
           | undefined;
         if (!e3 || Number(e3.reportAvailable) !== 1) return retired('report-pruned');
+
+        let advancedSteps = Number(e3.advancedSteps);
+        let droppedRecords = JSON.parse(e3.droppedRecordsJson) as string[];
+        let droppedMemberships = JSON.parse(e3.droppedMembershipsJson) as string[];
+        let droppedProjections = JSON.parse(e3.droppedProjectionsJson) as string[];
+        if (e3.sealedReport !== null) {
+          const report = JSON.parse(unsealPrivateValue(this.#requirePrivateKey(scopeKey, e1.viewRef), e3.sealedReport)) as {
+            advancedSteps: number;
+            droppedRecords: string[];
+            droppedMemberships: string[];
+            droppedProjections: string[];
+          };
+          advancedSteps = report.advancedSteps;
+          droppedRecords = report.droppedRecords;
+          droppedMemberships = report.droppedMemberships;
+          droppedProjections = report.droppedProjections;
+        }
 
         return Object.freeze({
           outcome: 'rebased' as const,
@@ -1366,10 +1499,10 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
           state: S.state,
           retirement: (S.retirement ? Object.freeze({ ...S.retirement }) : null) as null | { readonly kind: 'aborted' },
           rebasedFrom: handle.generation,
-          advancedSteps: Number(e3.advancedSteps),
-          droppedRecords: Object.freeze(JSON.parse(e3.droppedRecordsJson) as string[]),
-          droppedMemberships: Object.freeze(JSON.parse(e3.droppedMembershipsJson) as string[]),
-          droppedProjections: Object.freeze(JSON.parse(e3.droppedProjectionsJson) as string[]),
+          advancedSteps,
+          droppedRecords: Object.freeze(droppedRecords),
+          droppedMemberships: Object.freeze(droppedMemberships),
+          droppedProjections: Object.freeze(droppedProjections),
         });
       }
 
@@ -1743,29 +1876,45 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
         .prepare('UPDATE cm_gen_e1l SET tip = ?, steps = steps + 1 WHERE scope_key = ? AND lineage = ?')
         .run(nextId, scopeKey, e1.lineage);
 
+      const privKeyForEvidence = privacy === 'private' ? this.#ensurePrivateKey(scopeKey, e1.viewRef) : null;
       this.engine.db
         .prepare(
-          `INSERT INTO cm_gen_e2(scope_key, predecessor, view_ref, privacy, semantic_options_digest, effective_producer)
-           VALUES(?, ?, ?, ?, ?, ?)`,
-        )
-        .run(scopeKey, handle.generation, e1.viewRef, privacy, digest, pEff);
-
-      this.engine.db
-        .prepare(
-          `INSERT INTO cm_gen_e3(
-             scope_key, predecessor, view_ref, privacy, report_available, advanced_steps,
-             dropped_records_json, dropped_memberships_json, dropped_projections_json
-           ) VALUES(?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+          `INSERT INTO cm_gen_e2(scope_key, predecessor, view_ref, privacy, semantic_options_digest, effective_producer, sealed_producer)
+           VALUES(?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           scopeKey,
           handle.generation,
           e1.viewRef,
           privacy,
-          hops,
-          JSON.stringify(droppedRecords),
-          JSON.stringify(droppedMemberships),
-          JSON.stringify(droppedProjections),
+          digest,
+          privKeyForEvidence ? null : pEff,
+          privKeyForEvidence && pEff !== null ? sealPrivateValue(privKeyForEvidence, pEff) : null,
+        );
+
+      const sealedReport = privKeyForEvidence
+        ? sealPrivateValue(
+            privKeyForEvidence,
+            JSON.stringify({ advancedSteps: hops, droppedRecords, droppedMemberships, droppedProjections }),
+          )
+        : null;
+      this.engine.db
+        .prepare(
+          `INSERT INTO cm_gen_e3(
+             scope_key, predecessor, view_ref, privacy, report_available, advanced_steps,
+             dropped_records_json, dropped_memberships_json, dropped_projections_json, sealed_report
+           ) VALUES(?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          scopeKey,
+          handle.generation,
+          e1.viewRef,
+          privacy,
+          privKeyForEvidence ? 0 : hops,
+          privKeyForEvidence ? '[]' : JSON.stringify(droppedRecords),
+          privKeyForEvidence ? '[]' : JSON.stringify(droppedMemberships),
+          privKeyForEvidence ? '[]' : JSON.stringify(droppedProjections),
+          sealedReport,
         );
 
       const result: RebasedGenerationHandle = {
@@ -1965,6 +2114,7 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
             .run(scopeKey, viewRef);
           this.engine.db.prepare('DELETE FROM cm_gen_e2 WHERE scope_key = ? AND view_ref = ?').run(scopeKey, viewRef);
           this.engine.db.prepare('DELETE FROM cm_gen_e3 WHERE scope_key = ? AND view_ref = ?').run(scopeKey, viewRef);
+          this.engine.db.prepare('DELETE FROM cm_gen_private_keys WHERE scope_key = ? AND view_ref = ?').run(scopeKey, viewRef);
           this.pinStore.purgePrivateTokensForViewRef(scopeKey, viewRef);
         }
       }
@@ -1974,9 +2124,28 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
         this.engine.db.prepare('DELETE FROM cm_gen_views WHERE scope_key = ? AND view_name = ?').run(scopeKey, validView);
         this.engine.db.prepare('DELETE FROM cm_gen_receipts WHERE scope_key = ? AND view_name = ?').run(scopeKey, validView);
         this.engine.db.prepare('DELETE FROM cm_gen_journal WHERE scope_key = ? AND view_name = ?').run(scopeKey, validView);
+
+        // Verified destruction check: confirm disposable key, private evidence, and metadata are gone before commit.
+        const countWhere = (sql: string, param: string): number =>
+          Number((this.engine.db.prepare(sql).get(scopeKey, param) as { c: number }).c);
+        const remainingViewRows = countWhere('SELECT COUNT(*) AS c FROM cm_gen_views WHERE scope_key = ? AND view_name = ?', validView) +
+          countWhere('SELECT COUNT(*) AS c FROM cm_gen_view_registry WHERE scope_key = ? AND view_name = ?', validView);
+        const remainingPrivateRows = viewRef
+          ? countWhere('SELECT COUNT(*) AS c FROM cm_gen_private_keys WHERE scope_key = ? AND view_ref = ?', viewRef) +
+            countWhere('SELECT COUNT(*) AS c FROM cm_gen_e2 WHERE scope_key = ? AND view_ref = ?', viewRef) +
+            countWhere('SELECT COUNT(*) AS c FROM cm_gen_e3 WHERE scope_key = ? AND view_ref = ?', viewRef) +
+            countWhere('SELECT COUNT(*) AS c FROM cm_gen_producers WHERE scope_key = ? AND view_ref = ?', viewRef) +
+            countWhere(
+              'SELECT COUNT(*) AS c FROM cm_gen_private_canonical_records WHERE scope_key = ? AND view_ref = ?',
+              viewRef,
+            )
+          : 0;
+        if (remainingViewRows > 0 || remainingPrivateRows > 0) {
+          throw new StorageUnavailableError('verified private key and metadata destruction failed');
+        }
       } else {
         this.engine.db
-          .prepare('UPDATE cm_gen_views SET generation = NULL, metadata = NULL WHERE scope_key = ? AND view_name = ?')
+          .prepare('UPDATE cm_gen_views SET generation = NULL, metadata = NULL, metadata_sealed = 0 WHERE scope_key = ? AND view_name = ?')
           .run(scopeKey, validView);
       }
 

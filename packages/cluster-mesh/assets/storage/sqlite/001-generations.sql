@@ -20,12 +20,20 @@ CREATE TABLE IF NOT EXISTS cm_gen_view_registry (
 CREATE INDEX IF NOT EXISTS idx_cm_gen_view_registry_ref
   ON cm_gen_view_registry (scope_key, view_ref);
 
+CREATE TABLE IF NOT EXISTS cm_gen_private_keys (
+  scope_key TEXT NOT NULL,
+  view_ref TEXT NOT NULL,
+  key_hex TEXT NOT NULL,
+  PRIMARY KEY (scope_key, view_ref)
+);
+
 CREATE TABLE IF NOT EXISTS cm_gen_views (
   scope_key TEXT NOT NULL,
   view_name TEXT NOT NULL,
   generation TEXT,
   version INTEGER NOT NULL DEFAULT 0,
   metadata TEXT,
+  metadata_sealed INTEGER NOT NULL DEFAULT 0,
   frontier_json TEXT NOT NULL DEFAULT '{}',
   PRIMARY KEY (scope_key, view_name)
 );
@@ -147,6 +155,7 @@ CREATE TABLE IF NOT EXISTS cm_gen_e2 (
   privacy TEXT NOT NULL CHECK (privacy IN ('committed', 'private')),
   semantic_options_digest TEXT NOT NULL,
   effective_producer TEXT,
+  sealed_producer TEXT,
   PRIMARY KEY (scope_key, predecessor)
 );
 
@@ -160,6 +169,7 @@ CREATE TABLE IF NOT EXISTS cm_gen_e3 (
   dropped_records_json TEXT NOT NULL DEFAULT '[]',
   dropped_memberships_json TEXT NOT NULL DEFAULT '[]',
   dropped_projections_json TEXT NOT NULL DEFAULT '[]',
+  sealed_report TEXT,
   PRIMARY KEY (scope_key, predecessor)
 );
 
@@ -169,6 +179,7 @@ CREATE TABLE IF NOT EXISTS cm_gen_producers (
   lineage TEXT NOT NULL,
   view_ref TEXT NOT NULL,
   privacy TEXT NOT NULL CHECK (privacy IN ('committed', 'private')),
+  sealed_producer TEXT,
   PRIMARY KEY (scope_key, producer_id)
 );
 

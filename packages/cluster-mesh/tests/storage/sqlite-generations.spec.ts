@@ -10,6 +10,7 @@
 // B8/B9/B10/B11/R6-N06/R6-N11/M8/CTD-1, commit-before-response rebase recovery, opposite arrival order).
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,12 +20,14 @@ import {
   type GenerationFamilyClaim,
 } from '../../src/storage/profiles.js';
 import type { GenerationDescriptorConfig } from '../../src/storage/descriptor.js';
+import type { GenerationHandle } from '../../src/storage/generations.js';
 import type { ScopedRuntime } from '../../src/storage/scope-runtime.js';
 import {
   createSqliteKernel,
   type SqliteKernel,
 } from '../../src/storage/sqlite/index.js';
 import { openSqliteEngine, SQLITE_MIN_ENGINE } from '../../src/storage/sqlite/engine.js';
+import { generationDescriptorDigest } from '../../src/storage/descriptor.js';
 import { CanonicalOwnershipError } from '../../src/storage/instance-ownership.js';
 import { UnsupportedProfileError } from '../../src/storage/errors.js';
 import { grantFor } from './authority-corpus.js';
@@ -657,6 +660,197 @@ describe('S2g durable SQLite generations and leased pins', () => {
         plain.close();
       }
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  // BLOCKER 8: Disposable-key protection for private E2, E3, and metadata with verified destruction and restart-safe recovery
+  it('protects private E2 digest, effective producer, E3 report, and metadata under a disposable key and verifies destruction on private purge', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s2g-disposable-key-'));
+    const path = join(dir, 'disposable-key.db');
+    const incarnation = 's2g-priv-key-1';
+    const scope = { tenantId: 'tenant-s2g', workspaceId: 'ws-priv-key' };
+    const grant = liveGrant({ token: 's2g-priv-key-grant', scope });
+    const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+    const canonicalJcs = (value: unknown): string => {
+      if (value === null || typeof value !== 'object') return JSON.stringify(value);
+      if (Array.isArray(value)) return `[${value.map((v) => canonicalJcs(v)).join(',')}]`;
+      const rec = value as Record<string, unknown>;
+      return `{${Object.keys(rec)
+        .filter((k) => rec[k] !== undefined)
+        .sort(cmp)
+        .map((k) => `${JSON.stringify(k)}:${canonicalJcs(rec[k])}`)
+        .join(',')}}`;
+    };
+
+    const openKernel = () =>
+      createSqliteKernel({
+        path,
+        moduleId: 'engram-live',
+        incarnation,
+        cursorSecret: 's2g-priv-secret',
+        durable: { journal: true, fences: true, generations: true },
+        generation: {
+          descriptor: LIVE_DESCRIPTOR,
+          fencing: 'none',
+        },
+      });
+
+    let privPredecessor!: GenerationHandle;
+    let privRebasedGen = '';
+    const coupled = [[{ kind: 'record' as const, key: 'ref:main' }, { kind: 'projection' as const, key: 'hot:main' }]];
+    const rebaseOpts = {
+      producerGenerationId: 'prod-priv-secret-77',
+      guardedRecords: ['commit:other'],
+      coupledGroups: coupled,
+    };
+    const privMetadata = 'private-pointer-secret-meta-99';
+
+    const k1 = openKernel();
+    try {
+      const b1 = k1.bindNew(grant) as unknown as ScopedRuntime;
+      const g1 = b1.generationsExact(GEN_V1_CLAIM);
+
+      // Publish initial committed + private view generations
+      const initPub = await g1.begin('pub:v', {});
+      await g1.stage(initPub, { records: { 'ref:main': 'r0' }, projections: { 'hot:main': 'h0' }, observationFrontier: { domains: { refs: '1' } } });
+      await g1.sealStep(initPub, 10);
+      await g1.publish(initPub, { metadata: 'public-pointer-meta-11' });
+
+      const initPriv = await g1.begin('priv:v', {});
+      await g1.stage(initPriv, { records: { 'ref:main': 'r0' }, projections: { 'hot:main': 'h0' }, observationFrontier: { domains: { refs: '1' } } });
+      await g1.sealStep(initPriv, 10);
+      await g1.publish(initPriv, { metadata: privMetadata });
+
+      // Stage stale-base private work bound to a secret producer, then advance priv:v to force rebase
+      privPredecessor = await g1.begin('priv:v', { producerGenerationId: 'prod-priv-secret-77' });
+      await g1.stage(privPredecessor, {
+        records: { 'commit:k-priv': 'val-priv', 'ref:main': 'stale-ref' },
+        projections: { 'hot:main': 'stale-hot' },
+        observationFrontier: { domains: { refs: '2' } },
+      });
+
+      const advPriv = await g1.begin('priv:v', {});
+      await g1.stage(advPriv, { records: { 'ref:main': 'r2' }, projections: { 'hot:main': 'h2' }, observationFrontier: { domains: { refs: '3' } } });
+      await g1.sealStep(advPriv, 10);
+      await g1.publish(advPriv, { metadata: privMetadata });
+
+      const rebased = await g1.rebase(privPredecessor, rebaseOpts);
+      assert.equal(rebased.outcome, 'rebased');
+      privRebasedGen = rebased.generation;
+      assert.deepEqual([...rebased.droppedRecords], ['ref:main']);
+      assert.deepEqual([...rebased.droppedProjections], ['hot:main']);
+
+      // Inspect raw SQLite storage:
+      // 1) Disposable key table must exist and hold a key for priv:v's view_ref
+      const privKeyRows = k1.engine.db
+        .prepare('SELECT view_ref, key_hex FROM cm_gen_private_keys')
+        .all() as unknown as readonly { view_ref: string; key_hex: string }[];
+      assert.equal(privKeyRows.length, 1, 'private view must have a persisted disposable key');
+      assert.ok(/^[0-9a-f]{64}$/i.test(privKeyRows[0]!.key_hex), 'disposable key must be 256-bit hex');
+
+      // 2) Private E2 semantic_options_digest must NOT match unkeyed SHA-256 and must not store plaintext effective_producer
+      const unkeyedDigest = createHash('sha256')
+        .update(
+          canonicalJcs({
+            base: { generation: privPredecessor.base.generation, pointerVersion: privPredecessor.base.pointerVersion },
+            coupledGroups: [[{ kind: 'projection', key: 'hot:main' }, { kind: 'record', key: 'ref:main' }]],
+            guardedRecords: ['commit:other'],
+            maxLineageSteps: 16,
+            predecessor: privPredecessor.generation,
+            producer: 'prod-priv-secret-77',
+          }),
+        )
+        .digest('hex');
+      const e2Row = k1.engine.db
+        .prepare('SELECT semantic_options_digest, effective_producer FROM cm_gen_e2 WHERE predecessor = ?')
+        .get(privPredecessor.generation) as { semantic_options_digest: string; effective_producer: string | null } | undefined;
+      assert.ok(e2Row, 'E2 row must exist for rebased predecessor');
+      assert.notEqual(e2Row.semantic_options_digest, unkeyedDigest, 'private E2 digest must be keyed HMAC, not unkeyed SHA-256');
+      assert.notEqual(e2Row.effective_producer, 'prod-priv-secret-77', 'private E2 must not expose plaintext effective_producer');
+
+      // 3) Private E3 must not store plaintext dropped record/projection keys
+      const e3Row = k1.engine.db
+        .prepare('SELECT dropped_records_json, dropped_projections_json FROM cm_gen_e3 WHERE predecessor = ?')
+        .get(privPredecessor.generation) as { dropped_records_json: string; dropped_projections_json: string } | undefined;
+      assert.ok(e3Row, 'E3 row must exist for rebased predecessor');
+      assert.equal(e3Row.dropped_records_json.includes('ref:main'), false, 'private E3 must not store plaintext dropped records');
+      assert.equal(e3Row.dropped_projections_json.includes('hot:main'), false, 'private E3 must not store plaintext dropped projections');
+
+      // 4) Private view metadata in cm_gen_views must not be stored in plaintext, while committed metadata remains readable
+      const privViewRow = k1.engine.db
+        .prepare('SELECT metadata FROM cm_gen_views WHERE view_name = ?')
+        .get('priv:v') as { metadata: string | null } | undefined;
+      assert.ok(privViewRow?.metadata, 'private view row must persist sealed metadata');
+      assert.equal(privViewRow.metadata.includes(privMetadata), false, 'private view metadata must be encrypted at rest');
+    } finally {
+      k1.close();
+    }
+
+    // Restart BEFORE private purge: restart-safe recovery must unseal E2, E3, and metadata cleanly
+    const k2 = openKernel();
+    try {
+      const b2 = k2.bindNew(grant) as unknown as ScopedRuntime;
+      const g2 = b2.generationsExact(GEN_V1_CLAIM);
+
+      assert.equal((await g2.pointer('priv:v')).metadata, privMetadata, 'private pointer metadata recovers across restart');
+      assert.equal((await g2.pointer('pub:v')).metadata, 'public-pointer-meta-11');
+
+      const recovered = await g2.rebase(privPredecessor, rebaseOpts);
+      assert.equal(recovered.outcome, 'rebased');
+      assert.equal(recovered.generation, privRebasedGen);
+      assert.deepEqual([...recovered.droppedRecords], ['ref:main']);
+      assert.deepEqual([...recovered.droppedProjections], ['hot:main']);
+
+      // Private purge must verify disposable key destruction; if deletion is blocked by trigger, purge fails & rolls back
+      k2.engine.db.exec(`
+        CREATE TEMP TRIGGER block_priv_key_del BEFORE DELETE ON cm_gen_private_keys
+        BEGIN
+          SELECT RAISE(ABORT, 'simulated-key-retention-fault');
+        END;
+      `);
+      const purgeCtx = {
+        moduleId: 'engram-live',
+        scope,
+        storeIncarnation: incarnation,
+        requiredOperation: 'maintain' as const,
+        fence: null,
+        descriptorDigest: generationDescriptorDigest(LIVE_DESCRIPTOR),
+        descriptor: LIVE_DESCRIPTOR,
+        kernelClock: () => new Date().toISOString(),
+        assertCommitAuthority: async () => undefined,
+      };
+      await assert.rejects(() => k2.generations!.purgeViewGenerations(purgeCtx, 'priv:v', 'private'));
+      k2.engine.db.exec('DROP TRIGGER IF EXISTS block_priv_key_del;');
+      assert.equal(
+        Number((k2.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_gen_private_keys').get() as { c: number }).c),
+        1,
+        'failed private purge must roll back cleanly',
+      );
+
+      // Now execute real private purge -> verifies key + E2 + E3 + registry + metadata destruction
+      await k2.generations!.purgeViewGenerations(purgeCtx, 'priv:v', 'private');
+      assert.equal(Number((k2.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_gen_private_keys').get() as { c: number }).c), 0);
+      assert.equal(Number((k2.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_gen_e2').get() as { c: number }).c), 0);
+      assert.equal(Number((k2.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_gen_e3').get() as { c: number }).c), 0);
+      assert.equal(
+        Number((k2.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_gen_views WHERE view_name = ?').get('priv:v') as { c: number }).c),
+        0,
+      );
+    } finally {
+      k2.close();
+    }
+
+    // Reopen AFTER private purge -> returns retired-unavailable / private-disposed and never leaks
+    const k3 = openKernel();
+    try {
+      const b3 = k3.bindNew(grant) as unknown as ScopedRuntime;
+      const g3 = b3.generationsExact(GEN_V1_CLAIM);
+      const afterPurge = await g3.rebase(privPredecessor, rebaseOpts);
+      assert.equal(afterPurge.outcome, 'retired-unavailable');
+      assert.equal(afterPurge.retiredReason, 'private-disposed');
+    } finally {
+      k3.close();
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
