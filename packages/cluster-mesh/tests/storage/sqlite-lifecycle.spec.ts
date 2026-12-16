@@ -417,7 +417,7 @@ describe('S3 durable SQLite barriers, disposal, compaction and migrations', () =
 
       // Reconcile and complete migration cleanly
       const reconciled = applySqliteMigrations(e4, assets);
-      assert.equal(reconciled.length, 1);
+      assert.equal(reconciled.length, assets.length - 1);
       assert.equal(reconciled[0]!.id, v2.id);
       verifySqliteInstallation(e4, assets);
     } finally {
