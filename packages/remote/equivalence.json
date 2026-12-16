@@ -98,6 +98,8 @@
     "tests/fixtures/workflows/placeholder-action.yml",
     "tests/fixtures/workflows/unpinned-action.yml",
     "tests/fixtures/workflows/valid-deploy.yml",
+    "tests/interop-gate/verdict.ts",
+    "tests/interop-verdict.test.ts",
     "tests/live-shell-ui.test.ts",
     "tests/manifests.test.ts",
     "tests/mesh-admission.test.ts",
