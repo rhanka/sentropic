@@ -74,9 +74,9 @@ Disposable per-view generation keys (for private E2/E3/metadata sealing) and loc
 
 *Note:* This record qualifies the SQLite storage layer and hardening gate only. Full 100,001-commit + 1,501-commit-PR indicative measurement (Q0) and fixed-threshold numerical qualification (Q) remain separate conductor operations under class D disk floors.
 
-## 8. Scope Amendment — GL4 Files Outside Rows 21/23/24 Allowed Lists (GL4-FIX1 F5)
+## 8. Scope Amendment — GL4 Files Outside Rows 21/23/24 Allowed Lists (GL4-FIX1 F5, completed by GL4-FIX2 F2)
 
-GL4 grouped rows 21 → 24 (+ row 23 harness) on one branch by conductor order (15 Dec), with no file cap for the grouping; GL4-FIX1 records here, per file, the owning lot a defect returns to under plan/09 line 373. Lower stack PRs are not rebased in GL4-FIX1: the conductor restacks, and the seam removal plus forward `003` asset must land in GL2 (the lot that introduced the in-DB key table, Row 16) or be merged only inside this ordered stack — GL2/GL3 must not reach `main` without them.
+GL4 grouped rows 21 → 24 (+ row 23 harness) on one branch by conductor order (15 Dec), with no file cap for the grouping; GL4-FIX1 records here, per file, the owning lot a defect returns to under plan/09 line 373. Lower stack PRs are not rebased in GL4-FIX1: the conductor restacks, and the seam removal plus forward `003` asset must land in GL2 (the lot that introduced the in-DB key table, Row 16) or be merged only inside this ordered stack — GL2/GL3 must not reach `main` without them. GL4-FIX2 F2 adds the three test files the GL4 diff also touches, so the amendment covers all 13 out-of-scope files (10 source/asset/packaging + 3 tests).
 
 | File | Owning lot | Why GL4 touches it | Rollback |
 |---|---|---|---|
@@ -90,5 +90,18 @@ GL4 grouped rows 21 → 24 (+ row 23 harness) on one branch by conductor order (
 | `src/live/index.ts` | L3a-L1 (row 18) | Mechanical re-exports of row 21 additions from `protected-payload.ts`/`private-lifecycle.ts` | Revert export lines with their sources |
 | `CHANGELOG.md` | Companion to the common files | Release record for the 0.30.22 common-file bump (`package.json`, `package-lock.json`) | Revert with the version bump |
 | `tests/packaging/fixtures/selected/package.json`, `package-lock.json` | Companion to the common files | Mechanical tarball-name alignment with the 0.30.22 bump | Revert with the version bump |
+| `tests/live-authority.spec.ts` | L3a-L1 (row 18) | F1: the live-authority fence cases must inject the explicit key provider now that no default is fabricated; the file is outside row 21's Allowed list | Revert with the row 18 lot (test-only, provider injection) |
+| `tests/live-private-lifecycle.spec.ts` | L3a-L2 (row 20) | F3/F6: red cases for the GL3 derived-index upgrade and the closed diagnostic codes, plus the F1 provider injection; outside row 21's Allowed list | Revert with the row 20 lot; the F3/F6 cases move to row 21 with their source hunks |
+| `tests/storage/sqlite-k5b2-corpus.spec.ts` | S2g (row 16) | F1/F8: kernel corpus cases set `observationFrontier` and inject the explicit key provider instead of relying on a fabricated default | Revert with the row 16 lot (test-only) |
 
 Rows 15–17 file ownership above is recorded here for the conductor's plan/09 amendment; this repository record does not itself amend the engram plan.
+
+### Restack and plan/09 amendment owed by the conductor (GL4-FIX2 F2)
+
+GL4-FIX2 does not rebase lower stack PRs. The conductor applies this record's owning-lot mapping as follows:
+
+1. Into **GL2** (Row 16 lot that shipped `cm_gen_private_keys`): the key-provider seam hunks of `src/storage/sqlite/generations.ts` (including the bootstrap drop of the legacy table), forward asset `assets/storage/sqlite/003-drop-private-keys.sql` with its `manifest.json` entry, and the `tests/storage/sqlite-k5b2-corpus.spec.ts` provider/`observationFrontier` fixtures that depend on them.
+2. Into **GL3**: `src/live/adapter.ts` and `src/live/index.ts` (row 18), `src/live/private-lifecycle.ts` F3/F6 hunks with `tests/live-private-lifecycle.spec.ts`, and `tests/live-authority.spec.ts`.
+3. Into the **row 17 S3 surface**: `src/storage/sqlite/engine.ts`, `src/storage/sqlite/fences.ts`, `src/storage/sqlite/journal.ts`, and the `manifest.json` ownership entry.
+4. **`plan/09` line 373 amendment** (engram plan, not this repository): record rows 15–17 file ownership for the files above, record `L3a-L1` for `tests/live-authority.spec.ts` and `src/live/adapter.ts`/`src/live/index.ts`, `L3a-L2` for `tests/live-private-lifecycle.spec.ts` and the `private-lifecycle.ts` blind-index/F3/F6 hunks, and `S2g` for `tests/storage/sqlite-k5b2-corpus.spec.ts`.
+5. Until that restack lands, GL2 and GL3 reach `main` only inside this ordered stack, never alone.
