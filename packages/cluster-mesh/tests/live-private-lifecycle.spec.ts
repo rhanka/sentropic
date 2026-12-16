@@ -6,6 +6,7 @@
 //   "only the latest authorized local state is retained and a superseded payload is not readable"
 
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -667,5 +668,96 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
       store4.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  }, 60_000);
+
+  // GL4-FIX1 F3: a GL3-shaped database upgrades forward; plaintext terms are purged, new writes succeed.
+  it('migrates the legacy GL3 derived-index shape and purges plaintext terms', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-live-priv-f3-'));
+    const path = join(dir, 'live-priv-f3.db');
+    const scope = { tenantId: 'tenant-f3', workspaceId: 'ws-f3' };
+    const grant = grantFor({
+      token: 'g-live-f3',
+      moduleId: 'engram-live',
+      scope,
+      operations: ['read', 'write', 'publish', 'maintain'],
+    });
+    const nowMs = Date.parse('2026-12-16T09:00:00.000Z');
+    const clock = () => new Date(nowMs).toISOString();
+    const { declaration, worktree } = makeDeclarationFixture(scope.tenantId, 'repo-f3');
+    const legacyMarker = 'legacyPlaintextTermMarkerF3';
+
+    const seed = new DatabaseSync(path);
+    try {
+      seed.exec(`
+        CREATE TABLE cm_live_private_active_keys (
+          scope_key TEXT NOT NULL, clone_id TEXT NOT NULL, worktree_id TEXT NOT NULL,
+          target_key TEXT NOT NULL, snapshot_id TEXT NOT NULL, key_ref TEXT,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (scope_key, clone_id, worktree_id, target_key)
+        );
+        CREATE TABLE cm_live_private_derived_index (
+          scope_key TEXT NOT NULL, clone_id TEXT NOT NULL, worktree_id TEXT NOT NULL,
+          target_key TEXT NOT NULL, term TEXT NOT NULL, updated_at TEXT NOT NULL,
+          PRIMARY KEY (scope_key, clone_id, worktree_id, target_key, term)
+        );
+      `);
+      seed
+        .prepare('INSERT INTO cm_live_private_derived_index VALUES(?, ?, ?, ?, ?, ?)')
+        .run('legacy-scope', 'legacy-clone', 'legacy-wt', 'legacy-target', legacyMarker, '2026-12-16T00:00:00.000Z');
+    } finally {
+      seed.close();
+    }
+
+    const keyPort = createInMemoryKeyProtectionPort();
+    const store = openLiveSqliteStore({
+      path,
+      incarnation: 'live-f3-inc-1',
+      cursorSecret: 's-f3',
+      now: clock,
+      protectionKeyPort: keyPort,
+    });
+    try {
+      const columnsOf = (table: string): string[] =>
+        (store.kernel.engine.db.prepare(`PRAGMA table_info(${table})`).all() as unknown as readonly { name: string }[]).map(
+          (c) => c.name,
+        );
+      assert.deepEqual(
+        columnsOf('cm_live_private_derived_index').filter((c) => ['snapshot_id', 'term_token', 'sealed_term'].includes(c)),
+        ['snapshot_id', 'term_token', 'sealed_term'],
+        'derived index must carry the blind-index columns after upgrade',
+      );
+      assert.equal(columnsOf('cm_live_private_derived_index').includes('term'), false, 'plaintext term column must be gone');
+      assert.ok(columnsOf('cm_live_private_active_keys').includes('term_key_refs'), 'active keys must gain term_key_refs');
+
+      store.declarations.register(scope, declaration);
+      const { token: privTok } = await store.issueFencingToken({
+        scope,
+        declaration,
+        view: 'private',
+        ownerId: grant.principalId,
+        ttlMs: 120_000,
+      });
+      const snapRes = await store.privateLifecycle.replaceLatestSnapshot(
+        scope,
+        grant,
+        {
+          declaration,
+          cloneId: declaration.cloneId,
+          worktreeId: worktree.worktreeId,
+          snapshotId: snapId('f3'),
+          kind: 'working-tree',
+          diffKind: 'unstaged',
+          plaintextPayload: Buffer.from('F3-PRIVATE-PAYLOAD', 'utf8'),
+          derivedIndexTerms: ['f3DerivedTerm'],
+          frontierVersion: '1',
+        },
+        privTok,
+      );
+      assert.equal(snapRes.sealedState, 'sealed', 'blind-indexed write must succeed on the migrated schema');
+    } finally {
+      store.close();
+    }
+    assert.deepEqual(directoryContainsBytes(dir, legacyMarker), [], 'legacy plaintext term bytes must not survive the upgrade');
+    rmSync(dir, { recursive: true, force: true });
   }, 60_000);
 });
