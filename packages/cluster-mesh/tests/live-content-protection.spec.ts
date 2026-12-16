@@ -27,6 +27,7 @@ import {
   LIVE_POLICY_VERSION,
   LIVE_PRODUCER_NAME,
   openLiveSqliteStore,
+  sanitizeLiveDiagnostic,
   storageKeyForLiveFact,
   type BatchDeliveryReceiptDto,
   type ContentProtectionKeyPort,
@@ -696,4 +697,26 @@ describe('Row 21 (L4b-S) — Content protection on real SQLite', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  // GL4-FIX1 F6: diagnostics accept closed codes only; caller free text never reaches the log sink.
+  it('restricts diagnostics to closed event/state/reason codes and drops free text', () => {
+    const base: LiveStorageDiagnosticEvent = {
+      event: 'private-snapshot-unstable',
+      timestamp: '2026-12-16T00:00:00.000Z',
+      scopeKey: 'store',
+      state: 'unstable',
+    };
+    const clean = sanitizeLiveDiagnostic({ ...base, reason: 'unstable: src/auth.ts changed mid-read' });
+    assert.equal(clean.event, 'private-snapshot-unstable');
+    assert.equal(clean.state, 'unstable');
+    assert.equal(clean.reason, undefined, 'free-text reason with a protected path must be dropped, not logged verbatim');
+
+    const coded = sanitizeLiveDiagnostic({ ...base, reason: 'policy-withheld', rule: 'secret:aws-access-key' });
+    assert.equal(coded.reason, 'policy-withheld', 'closed reason codes pass through');
+    assert.equal(coded.rule, 'secret:aws-access-key', 'closed rule codes pass through');
+
+    const unknown = sanitizeLiveDiagnostic({ ...base, event: 'some caller-invented event with spaces', state: 'free text state' });
+    assert.equal(unknown.event, 'unknown', 'events outside the closed set collapse to unknown');
+    assert.equal(unknown.state, undefined, 'states outside the closed set are dropped');
+  });
 });
