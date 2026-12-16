@@ -55,6 +55,7 @@
     "tests/browser-gate/gate-server.ts",
     "tests/browser-gate/issuer.ts",
     "tests/browser-gate/tier.ts",
+    "tests/browser-gate/workstation.ts",
     "tests/candidate/image-smoke.ts",
     "tests/candidate/prepare.ts",
     "tests/conn-state-ui.test.ts",
