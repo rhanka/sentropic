@@ -532,22 +532,25 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
   /**
    * r4 M4 — fence BEFORE probe. After a second link `L2` authenticates with the
    * pinned key while `L1` is open, and synchronously before the first `await`:
-   * set the local quarantine latch, advance the authorization fence, invalidate
-   * all grants and pending ceremonies, cancel queued forwards, release all
-   * controller leases and stop native authority renewal to both links. Only
-   * then start durable persistence (independently of the probe) and only then
-   * run the diagnostic 2 s probe. The probe cannot delay fencing or renew
-   * authority, and ZERO mutation forwarding is permitted throughout the probe.
+   * set the local quarantine latch (starting durable persistence, independently
+   * of the probe), stop native authority renewal, detach every prior link from
+   * the broker and emit the diagnostic probe — then advance the authorization
+   * fence through the broker-side hook, still in the same synchronous turn, so
+   * its trunk close cannot shut the socket before the probe ping. The probe
+   * cannot delay fencing or renew authority, and ZERO mutation forwarding is
+   * permitted throughout the probe.
    */
   function quarantineDuplicate(newcomer: Link): void {
     const existingLinks = [...live];
-    // 1. Synchronous local fence, before any await: latch + fence + grants +
-    //    ceremonies + queued forwards + leases + authority renewal stop.
+    // 1. Synchronous local fence, before any await: latch first, then stop
+    //    authority renewal on both links. The broker-side fence hook runs
+    //    last in step 3 — still in this synchronous turn, but only after
+    //    every prior link is detached, so its trunk close cannot pre-empt
+    //    the probe (the killAll ordering, applied here too).
     void controlState.restrict('quarantined', {
       reason: 'duplicate-connection',
       overlapObserved: false,
     });
-    config.onFenceLocal?.('duplicate-connection');
     for (const link of [newcomer, ...existingLinks]) {
       link.authoritySuppressed = true;
     }
@@ -586,6 +589,10 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
         shutdown(prior, 'protocol-error', WS_POLICY_VIOLATION);
       });
     }
+    // 3. Broker-side fence (grants, ceremonies, leases, conn.state): every
+    //    prior link now holds `suppressChannelClose` and the probe ping, so
+    //    the fence's broker trunk close cannot shut the WS before the probe.
+    config.onFenceLocal?.('duplicate-connection');
   }
 
   function handleChannel0(link: Link, record: Record<string, unknown>): boolean {
