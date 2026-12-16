@@ -194,6 +194,8 @@ export interface SqliteOpenReceipt {
   readonly journalMode: string;
   readonly synchronous: string;
   readonly lockingMode: string;
+  readonly tempStore: string;
+  readonly secureDelete: string;
   readonly instanceId: string;
   readonly storageEpoch: string;
   readonly schemaVersion: string;
@@ -363,6 +365,8 @@ export const openSqliteEngine = (options: SqliteOpenOptions): SqliteEngine => {
     let engineVersion: string;
     let journalMode: string;
     let lockingMode: string;
+    let tempStore: string;
+    let secureDelete: string;
     try {
       db.exec('PRAGMA busy_timeout = 0');
       engineVersion = String((db.prepare('SELECT sqlite_version() AS version').get() as { version: unknown }).version);
@@ -376,12 +380,21 @@ export const openSqliteEngine = (options: SqliteOpenOptions): SqliteEngine => {
       db.exec('PRAGMA locking_mode = EXCLUSIVE');
       db.exec('PRAGMA journal_mode = WAL');
       db.exec('PRAGMA synchronous = FULL');
+      // GL4-FIX1 F9: temp/secure-delete guarantees apply here, before the kernel
+      // bootstrap and any migration DDL, so every durable open has them from
+      // the first statement (temp B-trees stay in memory; freed pages zeroed).
+      db.exec('PRAGMA temp_store = MEMORY');
+      db.exec('PRAGMA secure_delete = ON');
       journalMode = readPragma(db, 'journal_mode');
       const synchronous = readPragma(db, 'synchronous');
       lockingMode = readPragma(db, 'locking_mode');
+      tempStore = readPragma(db, 'temp_store');
+      secureDelete = readPragma(db, 'secure_delete');
       if (journalMode.toLowerCase() !== 'wal') throw new CanonicalOwnershipError('open-refused', `WAL not effective: ${journalMode}`);
       if (synchronous !== '2') throw new CanonicalOwnershipError('open-refused', `FULL not effective: ${synchronous}`);
       if (lockingMode.toLowerCase() !== 'exclusive') throw new CanonicalOwnershipError('open-refused', `EXCLUSIVE not effective: ${lockingMode}`);
+      if (tempStore !== '2') throw new CanonicalOwnershipError('open-refused', `temp_store MEMORY not effective: ${tempStore}`);
+      if (secureDelete !== '1') throw new CanonicalOwnershipError('open-refused', `secure_delete ON not effective: ${secureDelete}`);
     } catch (error) {
       if (error instanceof CanonicalOwnershipError) throw error;
       if (isBusyError(error)) throw new CanonicalOwnershipError('instance-busy', `live holder present: ${(error as Error).message}`);
@@ -427,7 +440,9 @@ export const openSqliteEngine = (options: SqliteOpenOptions): SqliteEngine => {
     const fileId = storeFileIdentityOf(canonicalPath);
     const receipt: SqliteOpenReceipt = Object.freeze({ ownerPid: db.ownerPid, isolation: 'process', nodeVersion: process.version, engineVersion,
       realPath: canonicalPath, journalMode: journalMode.toLowerCase(), synchronous: 'FULL',
-      lockingMode: lockingMode.toLowerCase(), instanceId: won.instanceId, storageEpoch: String(won.epoch),
+      lockingMode: lockingMode.toLowerCase(), tempStore: tempStore === '2' ? 'MEMORY' : tempStore,
+      secureDelete: secureDelete === '1' ? 'ON' : secureDelete,
+      instanceId: won.instanceId, storageEpoch: String(won.epoch),
       schemaVersion: SQLITE_SCHEMA_VERSION, openedAt: new Date().toISOString(), lockLiveness });
     let closed = false;
     const assertOwnership = (): void => {
