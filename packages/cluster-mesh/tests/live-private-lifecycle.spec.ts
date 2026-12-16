@@ -1161,8 +1161,6 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
     }
   }, 60_000);
 
-
-
   it('Finding 12 residual MAJOR: a stale prepared op of the same capture is discarded after a retry published it', async () => {
     const h = privateReplaceHarness('f12rd-retried');
     const V1 = 'FINDING12RD-RETRY-PUBLISHED-222';
@@ -1213,6 +1211,127 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
     } finally {
       store2.close();
       h.cleanup();
+    }
+  }, 60_000);
+
+  it('Finding 12 recovery authority: recovery requires read up front and is denied before any durable op is processed', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-live-f12-auth-'));
+    const path = join(dir, 'live-f12-auth.db');
+    const scope = { tenantId: 'tenant-f12auth', workspaceId: 'ws-f12auth' };
+    const grant = grantFor({
+      token: 'g-live-f12auth',
+      moduleId: 'engram-live',
+      scope,
+      operations: ['read', 'write', 'publish', 'maintain'],
+    });
+    const maintainOnly = grantFor({
+      token: 'g-live-f12auth-maint',
+      moduleId: 'engram-live',
+      scope,
+      operations: ['maintain'],
+    });
+    const clock = () => new Date(Date.parse('2026-12-16T10:10:00.000Z')).toISOString();
+    const purgeTarget = makeDeclarationFixture(scope.tenantId, 'repo-f12a');
+    const replaceTarget = makeDeclarationFixture(scope.tenantId, 'repo-f12b');
+    const keyPort = createInMemoryKeyProtectionPort();
+    const opStates = (store: ReturnType<typeof openLiveSqliteStore>): readonly string[] =>
+      (
+        store.kernel.engine.db
+          .prepare('SELECT op_kind AS opKind, state FROM cm_live_private_ops ORDER BY rowid ASC')
+          .all() as unknown as readonly { opKind: string; state: string }[]
+      ).map((row) => `${row.opKind}:${row.state}`);
+    const replaceAt = async (
+      store: ReturnType<typeof openLiveSqliteStore>,
+      fixture: typeof purgeTarget,
+      token: Awaited<ReturnType<ReturnType<typeof openLiveSqliteStore>['issueFencingToken']>>['token'],
+      payload: string,
+      injectFailureAfterStep?: 'publish',
+    ) =>
+      store.privateLifecycle.replaceLatestSnapshot(
+        scope,
+        grant,
+        {
+          declaration: fixture.declaration,
+          cloneId: fixture.clone.cloneId,
+          worktreeId: fixture.worktree.worktreeId,
+          snapshotId: snapId('f12a01'),
+          kind: 'working-tree',
+          diffKind: 'unstaged',
+          plaintextPayload: Buffer.from(payload, 'utf8'),
+          derivedIndexTerms: ['f12auth_term'],
+          frontierVersion: '1',
+        },
+        token,
+        injectFailureAfterStep ? { injectFailureAfterStep } : undefined,
+      );
+
+    let purgeSealed!: NonNullable<Awaited<ReturnType<typeof replaceAt>>['sealedPayload']>;
+    const store1 = openLiveSqliteStore({ path, incarnation: 'live-f12auth-inc-1', cursorSecret: 's-f12auth', now: clock, protectionKeyPort: keyPort });
+    try {
+      store1.declarations.register(scope, purgeTarget.declaration);
+      store1.declarations.register(scope, replaceTarget.declaration);
+      const purgeTok = (
+        await store1.issueFencingToken({ scope, declaration: purgeTarget.declaration, view: 'private', ownerId: grant.principalId, ttlMs: 120_000 })
+      ).token;
+      const replaceTok = (
+        await store1.issueFencingToken({ scope, declaration: replaceTarget.declaration, view: 'private', ownerId: grant.principalId, ttlMs: 120_000 })
+      ).token;
+      purgeSealed = (await replaceAt(store1, purgeTarget, purgeTok, 'F12AUTH-PURGE-TARGET-111')).sealedPayload!;
+      await replaceAt(store1, replaceTarget, replaceTok, 'F12AUTH-REPLACE-BASE-222');
+      // A published-but-unpromoted replacement ranks BEFORE the purge op staged with the withdrawal.
+      await assert.rejects(
+        () => replaceAt(store1, replaceTarget, replaceTok, 'F12AUTH-REPLACE-SUCCESSOR-333', 'publish'),
+        /injected/i,
+      );
+      await assert.rejects(
+        () =>
+          store1.privateLifecycle.unregisterAndPurgePrivate(scope, grant, {
+            declarationId: purgeTarget.declaration.declarationId,
+            tenant: scope.tenantId,
+            cloneId: purgeTarget.clone.cloneId,
+            worktreeId: purgeTarget.worktree.worktreeId,
+            declarationRevision: purgeTarget.declaration.declarationRevision,
+            reason: 'workspace-remove',
+            requestPrivatePurge: {
+              purgePrivateSnapshots: true,
+              purgeDerivedIndexes: true,
+              revokeDecryptability: true,
+              preserveCommittedHistory: true,
+            },
+          }, { injectFailureAfterStep: 'withdraw-committed' }),
+        /injected/i,
+      );
+      assert.deepEqual(opStates(store1), ['replace:published', 'purge:pending']);
+    } finally {
+      store1.close();
+    }
+
+    const store2 = openLiveSqliteStore({ path, incarnation: 'live-f12auth-inc-1', cursorSecret: 's-f12auth', now: clock, protectionKeyPort: keyPort });
+    try {
+      await expectCode(
+        () => store2.privateLifecycle.recoverPendingOperations(scope, maintainOnly),
+        'denied',
+        'recovery reads the publish witness, so a maintain-only grant must be denied before any op is processed',
+      );
+      assert.deepEqual(
+        opStates(store2),
+        ['replace:published', 'purge:pending'],
+        'a denied recovery pass must leave every durable op untouched',
+      );
+      assert.ok(
+        (await store2.protectedPayloads.openSealed(purgeSealed)).byteLength > 0,
+        'a denied recovery pass must not revoke the withdrawn declaration key',
+      );
+      assert.equal(await store2.privateLifecycle.recoverPendingOperations(scope, grant), 2);
+      assert.deepEqual(opStates(store2), []);
+      await expectCode(
+        () => store2.protectedPayloads.openSealed(purgeSealed),
+        'denied',
+        'the authorized recovery pass must still purge the withdrawn declaration',
+      );
+    } finally {
+      store2.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
 });
