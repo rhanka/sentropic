@@ -168,22 +168,28 @@ export class SqliteStateBackend extends MemoryBackend {
     this.pendingCommitChecks.set(key, list);
   }
 
-  snapshotRows(scope: StorageScope): readonly DurableSnapshotRow[] {
+  snapshotRows(scope: StorageScope, isAccessible?: (key: string) => boolean): readonly DurableSnapshotRow[] {
     const state = this.scopeState(scope);
     const rows: DurableSnapshotRow[] = [];
     for (const [key, chain] of state.chains) {
+      if (chain.disposed) continue;
+      if (isAccessible && !isAccessible(key)) continue;
       rows.push({ kind: 'chain', key, value: { allocation: chain.allocation, head: chain.head, disposed: chain.disposed } });
     }
     for (const [key, entry] of state.index) {
+      if (isAccessible && !isAccessible(key)) continue;
       rows.push({ kind: 'index', key, value: { ...entry, resultIds: [...entry.resultIds] } });
     }
     for (const [key, record] of state.records) {
+      if (isAccessible && !isAccessible(key)) continue;
       rows.push({ kind: 'record', key, value: { ...record } });
     }
     for (const [key, agg] of state.aggregates) {
+      if (isAccessible && !isAccessible(key)) continue;
       rows.push({ kind: 'aggregate', key, value: { ...agg } });
     }
     for (const [key, gen] of state.genesis) {
+      if (isAccessible && !isAccessible(key)) continue;
       rows.push({ kind: 'genesis', key, value: { ...gen } });
     }
     return rows;

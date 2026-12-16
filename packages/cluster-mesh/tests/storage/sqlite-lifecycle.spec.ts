@@ -688,4 +688,99 @@ describe('S3 durable SQLite barriers, disposal, compaction and migrations', () =
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it('filters resync snapshots by current coverage on every page, binds snapshots to consumer/owner/incarnation, and erases snapshot payloads on physical disposal', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-snap-filter-'));
+    const path = join(dir, 'snap-filter.db');
+    const incarnation = 's3-snap-inc-1';
+    const scope = { tenantId: 't-snap', workspaceId: 'w-snap' };
+    const grantOwner = liveGrant({ token: 'g-snap-owner', scope, principalId: 'snap-owner' });
+    const grantOther = liveGrant({ token: 'g-snap-other', scope, principalId: 'snap-other' });
+    const clock = () => '2026-12-16T09:00:00.000Z';
+    const SECRET_SNAP = 'SECRET-SNAPSHOT-PAYLOAD-SHOULD-BE-DISPOSED-999111';
+
+    const k1 = createSqliteKernel({
+      path,
+      moduleId: 'engram-live',
+      incarnation,
+      cursorSecret: 's3-snap-secret',
+      now: clock,
+      durable: { journal: true, fences: true, lifecycle: true },
+    });
+    try {
+      const bOwner = k1.bindNew(grantOwner) as unknown as ScopedRuntime & {
+        journalFence(): Promise<unknown>;
+        journalResync(consumer: string, fence: unknown): Promise<{ snapshotRoot: string; journalSeq: number }>;
+        snapshotRead(root: string, after: number, limit: number): Promise<{ rows: { kind: string; key: string }[]; next: number | null }>;
+      };
+      const bOther = k1.bindNew(grantOther) as unknown as typeof bOwner;
+      const fence = await bOwner.journalFence();
+
+      await bOwner.appendChain('snap-covered-before', { id: '1', bytes: '{"a":1}', hash: 'h1' }, { kind: 'absent', allocation: '0' });
+      await bOwner.appendChain('snap-covered-after', { id: '2', bytes: '{"a":2}', hash: 'h2' }, { kind: 'absent', allocation: '0' });
+      await bOwner.appendChain('snap-visible', { id: '3', bytes: '{"a":3}', hash: 'h3' }, { kind: 'absent', allocation: '0' });
+      await bOwner.appendChain('snap-secret-purge', { id: '4', bytes: SECRET_SNAP, hash: 'h4' }, { kind: 'absent', allocation: '0' });
+
+      // Barrier active BEFORE resync excludes snap-covered-before from snapshot capture
+      k1.barriers!.activateBarrier(scope, 'snap-covered-before', 'pre-resync');
+      const snap = await bOwner.journalResync('c-snap-auth', fence);
+
+      // Activate barrier AFTER resync -> page 2+ must NOT return snap-covered-after!
+      k1.barriers!.activateBarrier(scope, 'snap-covered-after', 'post-resync');
+
+      const seenKeys: string[] = [];
+      let after: number | null = 0;
+      while (after !== null) {
+        const page = await bOwner.snapshotRead(snap.snapshotRoot, after, 1);
+        for (const row of page.rows) seenKeys.push(row.key);
+        after = page.next;
+      }
+      assert.ok(!seenKeys.includes('snap-covered-before'), 'pre-resync covered chain excluded from snapshot');
+      assert.ok(!seenKeys.includes('snap-covered-after'), 'post-resync barrier-covered chain excluded from snapshot pages');
+      assert.ok(seenKeys.includes('snap-visible'), 'accessible chain returned');
+
+      // Foreign principal cannot read owner snapshot
+      await expectCode(
+        () => bOther.snapshotRead(snap.snapshotRoot, 0, 10),
+        'denied',
+        'foreign principal cannot read another owner snapshot',
+      );
+      // Wrong incarnation cannot read snapshot
+      await expectCode(
+        () => Promise.resolve().then(() => k1.journal!.snapshotRead(scope, snap.snapshotRoot, 0, 10, 'snap-owner', 'wrong-incarnation')),
+        'invalid-command',
+        'snapshot read must reject mismatched incarnation',
+      );
+
+      // Physical disposal erases SECRET_SNAP from both cm_scopes and cm_journal_snapshots!
+      k1.purge!.createPurgeJob(scope, 'purge-snap-secret', 'snap-secret-purge', 'private');
+      const outcome = await k1.purge!.executePhysicalDisposal({
+        scope,
+        intentId: 'purge-snap-secret',
+        moduleId: 'engram-live',
+        storeIncarnation: incarnation,
+        targetViews: [],
+        targetChains: ['snap-secret-purge'],
+        privacy: 'private',
+        backend: k1.backend,
+        ctx: {
+          moduleId: 'engram-live',
+          scope,
+          storeIncarnation: incarnation,
+          requiredOperation: 'maintain',
+          fence: null,
+          descriptorDigest: null,
+          kernelClock: clock,
+          assertCommitAuthority: async () => undefined,
+        },
+      });
+      assert.equal(outcome.state, 'complete');
+    } finally {
+      k1.close();
+    }
+
+    const hits = directoryContainsBytes(dir, SECRET_SNAP);
+    assert.deepEqual(hits, [], `disposed payload must not survive in snapshot rows or WAL: ${hits.join(', ')}`);
+    rmSync(dir, { recursive: true, force: true });
+  }, 60_000);
 });

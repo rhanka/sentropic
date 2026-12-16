@@ -274,6 +274,7 @@ interface DurableAuxServices {
   readonly scheduler?: SqliteWriterScheduler;
   readonly fences?: SqliteFenceStore;
   readonly journal?: SqliteJournalStore;
+  readonly barriers?: SqliteBarrierStore;
   readonly generations?: SqliteGenerationBackend;
 }
 
@@ -362,14 +363,16 @@ const buildDurableExtras = (
       runScheduled(() => {
         engine.assertOwnership();
         target.requireOperation('maintain');
-        const rows = backend.snapshotRows(scope);
+        const isAccessible = aux.barriers ? (key: string) => aux.barriers!.isAccessible(scope, key) : undefined;
+        const rows = backend.snapshotRows(scope, isAccessible);
         return journal.resync(scope, ownerId, consumer, fence, aux.incarnation, rows);
       });
     extras['snapshotRead'] = async (snapshotRoot: string, after: number, limit: number) =>
       runScheduled(() => {
         engine.assertOwnership();
         target.requireOperation('read');
-        return journal.snapshotRead(scope, snapshotRoot, after, limit);
+        const isAccessible = aux.barriers ? (key: string) => aux.barriers!.isAccessible(scope, key) : undefined;
+        return journal.snapshotRead(scope, snapshotRoot, after, limit, ownerId, aux.incarnation, isAccessible);
       });
   }
 
@@ -677,6 +680,7 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
       }
       if (durable.journal && fences) {
         journal = new SqliteJournalStore(engine, fences, moduleId, clock);
+        purge?.setJournalStore(journal);
       }
       const validateDurableEffects = (grant: ScopeGrant<unknown>, merged: AtomicUnit): void => {
         if (!durable.lifecycle) {
@@ -896,7 +900,15 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
     throw error;
   }
 
-  const aux: DurableAuxServices = { durable, incarnation: boundIncarnation, scheduler, fences, journal, generations };
+  const aux: DurableAuxServices = {
+    durable,
+    incarnation: boundIncarnation,
+    scheduler,
+    fences,
+    journal,
+    barriers,
+    generations,
+  };
   const wrapScope = <T extends object>(bound: T, grant: ScopeGrant<unknown>): T =>
     persistAfter(bound, backend, engine, { tenantId: grant.scope.tenantId, workspaceId: grant.scope.workspaceId }, aux);
 
