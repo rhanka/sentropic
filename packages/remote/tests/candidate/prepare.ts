@@ -1,8 +1,8 @@
-// Turns the RENDERED preprod manifests into what a kubelet hands the candidate
+// Turns the RENDERED preprod activation into what a kubelet hands the candidate
 // image: the environment, the security context as `docker run` flags, and one
 // file per projected credential. Nothing is restated here, so a manifest the
-// image cannot run under fails the image and browser gates. The only additions
-// are the two values the platform issues at activation (`deploy/README.md`).
+// image cannot run under fails the image and browser gates. That includes the values
+// issued at activation: they are read from the ConfigMap the Deployment names.
 import { strict as assert } from 'node:assert';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -33,8 +33,7 @@ if (pod.enableServiceLinks !== false) {
     Object.assign(env, { [prefix + '_SERVICE_HOST']: '10.0.0.2', [prefix + '_PORT']: `tcp://10.0.0.2:${spec.ports[0].port}` });
   }
 }
-env.REMOTE_UTC_ERROR_BOUND_MS = '100';
-env.REMOTE_V1_EXPIRES_AT = new Date(Date.now() + 7 * 86_400_000).toISOString();
+for (const issued of ['REMOTE_UTC_ERROR_BOUND_MS', 'REMOTE_V1_EXPIRES_AT']) assert.ok(env[issued], `prepare: the activation issues ${issued}`);
 
 const podContext = pod.securityContext;
 const context = container.securityContext;
