@@ -12,13 +12,13 @@ import {
   createMondayRemoteRuntime,
   readMondayServerConfig,
 } from '../src/main.ts';
-import type { BrokerGeneration, BrokerGenerationState } from '../src/server/broker-generation.ts';
 import { InMemoryControlStateStore } from '../src/server/control-state-store.ts';
 import { canonicalBytes, encodeRecord, FrameDecoder } from '../src/server/jcs-wire.ts';
 import type { SiteLoginBackend } from '../src/server/site-login-adapter.ts';
 import { PgStepUpJtiStore, stepUpJtiConsumeSql, stepUpJtiSchemaCheckSql } from '../src/server/step-up.ts';
 import type { StepUpProof, StepUpProofSource } from '../src/server/step-up.ts';
 import { passkeyFreshAcr } from '../src/ports/remote.ts';
+import { fakeClaimedBrokerGeneration } from './fixtures/broker/claimed-generation.ts';
 import { Clock } from './fixtures/broker/scenario.ts';
 import { preprodConfig } from './fixtures/config/activation.ts';
 
@@ -61,54 +61,6 @@ const readyProofSource: StepUpProofSource = {
   isAvailable: () => true,
   readProof: async () => null,
 };
-
-/**
- * r4 §4.3.9: a runtime without PostgreSQL cannot claim a broker generation,
- * and an unclaimed generation keeps `/trunk/v1` closed. Tests that drive a
- * live trunk inject this claimed, barrier-complete stand-in.
- */
-function fakeClaimedBrokerGeneration(clock: Clock): BrokerGeneration {
-  const state = (): BrokerGenerationState => ({
-    confirmed: true,
-    brokerGeneration: 1,
-    bootId: 'boot-test',
-    runState: 'running',
-    recoveryRequiredAtBoot: false,
-    confirmedAgeMs: 0,
-    superseded: false,
-    stateGeneration: 1,
-    fencedThroughGeneration: 0,
-    authorityExpiresAtMs: clock.now() + 6_000,
-    authorityBootDeadline: null,
-    barrierPending: false,
-    barrierComplete: true,
-    clockUnqualified: false,
-  });
-  return {
-    claim: async () => ({
-      kind: 'claimed',
-      claim: {
-        brokerGeneration: 1,
-        bootId: 'boot-test',
-        recoveryRequired: false,
-        killed: false,
-        quarantined: false,
-        revokedNodeFingerprints: [],
-        stateGeneration: 1,
-        fencedThroughGeneration: 0,
-      },
-    }),
-    start: () => {},
-    isConfirmed: () => true,
-    authorityValid: () => true,
-    barrierComplete: () => true,
-    checkClockContinuity: () => true,
-    state,
-    markCleanStop: async () => true,
-    stop: () => {},
-    close: async () => {},
-  };
-}
 
 test('should enforce mandatory REMOTE_V1_EXPIRES_AT within 14 days, reject calendar rollover and http audit, and require Ed25519', () => {
   const config = readMondayServerConfig(mondayEnv(), {
