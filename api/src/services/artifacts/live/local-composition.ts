@@ -38,7 +38,7 @@ export interface LocalGitLiveOptions {
 }
 /** What the artifact host lends: its database, its blob placement, its authorization and its commit coordinator. */
 export interface LocalGitLiveHost extends Pick<LocalPublicationDeps, 'authority' | 'publisher'> {
-  pool: Pool; blobs: PublicationBlobStore;
+  pool: Pool; units: Pool; blobs: PublicationBlobStore;
 }
 
 /**
@@ -53,9 +53,9 @@ export function createLocalGitLive(options: LocalGitLiveOptions, host: LocalGitL
   // Every receipt signed from now on must stay verifiable by the composed key set.
   if (!options.receiptKeys(options.receiptKey().kid)) throw new Error('Local git.live receipt signer has no public key');
   const now = options.now ?? Date.now;
-  const store = createPostgresLocalBuilds(host.pool);
+  const store = createPostgresLocalBuilds(host.pool, host.units);
   let executor: LocalExecutor | undefined;
-  const shared = { pool: host.pool, store, registry: options.registry, codeRights: options.codeRights, authority: host.authority,
+  const shared = { pool: host.pool, units: host.units, store, registry: options.registry, codeRights: options.codeRights, authority: host.authority,
     executor: () => executor, now };
   const authority = createLocalAuthority({ ...shared, forge: options.forge, leases: createLocalLeases(options.leaseHost, options.registry),
     directory: options.directory, committer: options.committer, cursorKey: options.cursorKey, draftKeys: options.draftKeys, people: options.people,

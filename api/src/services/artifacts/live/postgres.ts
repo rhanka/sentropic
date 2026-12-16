@@ -88,6 +88,27 @@ export function recoveryPage<R extends { cursor_key: string }>(pool: Pool, scan:
     return { value: rows.at(-1)?.cursor_key, result: rows };
   });
 }
+/**
+ * The connections of every unit that takes an artifact's live lock: drafts, build transitions and publications. Together they
+ * leave one connection of the pool free, so a host port that reads this database under such a lock (the forge lease and its
+ * credential envelope) always makes progress. The units themselves never take a second connection.
+ */
+export function lockedUnitPool(pool: Pool): Pool {
+  const slots = Math.max(1, (pool.options?.max ?? 10) - 1);
+  const waiting: Array<() => void> = [];
+  let held = 0;
+  const free = () => { const next = waiting.shift(); if (next) next(); else held--; };
+  async function connect(): Promise<PoolClient> {
+    if (held < slots) held++; else await new Promise<void>(resolve => { waiting.push(resolve); });
+    try {
+      const client = await pool.connect();
+      const release = client.release.bind(client);
+      client.release = (error?: Error | boolean) => { client.release = release; free(); release(error); };
+      return client;
+    } catch (error) { free(); throw error; }
+  }
+  return { connect, query: pool.query.bind(pool) } as unknown as Pool;
+}
 /** CMF-3R local build jobs and the publication receipt ledger. Job transitions hold the artifact's live lock, which every
  * draft, commit and publication of that artifact takes first; the receipt is written only by the publication unit. */
 export interface LocalBuildStore {
@@ -101,7 +122,7 @@ export interface LocalBuildStore {
   saveReceipt(client: FinalizeTxClient, stored: StoredPublicationReceipt): Promise<void>;
 }
 const receiptKey = (storageScopeId: string, receiptId: string) => JSON.stringify([storageScopeId, receiptId]);
-export function createPostgresLocalBuilds(pool: Pool): LocalBuildStore {
+export function createPostgresLocalBuilds(pool: Pool, units: Pool): LocalBuildStore {
   return {
     read: jobId => readRow<LocalBuildJob>(pool, localJobNamespace, jobId),
     async open(limit) {
@@ -111,7 +132,7 @@ export function createPostgresLocalBuilds(pool: Pool): LocalBuildStore {
     },
     receipt: (storageScopeId, receiptId) => readRow<StoredPublicationReceipt>(pool, receiptNamespace, receiptKey(storageScopeId, receiptId)),
     async transaction(key, work) {
-      const client = await pool.connect();
+      const client = await units.connect();
       try {
         await client.query('BEGIN');
         const unit = artifactReadClient(client);

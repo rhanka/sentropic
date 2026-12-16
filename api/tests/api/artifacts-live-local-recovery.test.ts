@@ -212,3 +212,46 @@ describe('CMF-3R fair recovery', () => {
     expect(await w.executor.run(w.executor.last(artifactId))).toMatchObject({ jobId });
   }, 60_000);
 });
+
+describe('CMF-3R bounded connections', () => {
+  /** One editing flow, from the attachment to the served release and an invited reader. */
+  async function flow(w: GitLiveWorld) {
+    const { artifactId } = await w.attach();
+    await w.write(artifactId, '<!doctype html><h1>B</h1>');
+    const read = await w.call('live_read', { artifactId, paths: ['ui/index.html', 'ui/app.ts'] });
+    expect(read).toMatchObject({ files: [{ text: '<!doctype html><h1>B</h1>' }, { path: 'ui/app.ts' }] });
+    const { commitSha } = await w.commit(artifactId, '<!doctype html><h1>B</h1>');
+    await w.publish(artifactId, commitSha, null);
+    expect(await w.executor.run(w.executor.last(artifactId))).toMatchObject({ artifactId, commitSha });
+    return artifactId;
+  }
+
+  it('cmf3r_pool_saturation (one connection)', async () => {
+    // One connection is enough for a whole flow: no authorization read takes a second one while a live transaction is open.
+    const single = await createGitLiveWorld({ poolMax: 1 });
+    try {
+      const artifactId = await flow(single);
+      await single.write(artifactId, '<!doctype html><h1>shared</h1>');
+      const { liveSessionId } = (await single.quiet(artifactId)).runtime;
+      single.controls.codeReaders.add('bob');
+      const { invitationId } = await single.call('live_invite', { artifactId, liveSessionId, userRef: 'ref-bob', expiresInSeconds: 3600, idempotencyKey: 'i' });
+      await single.call('live_accept_invitation', { artifactId, invitationId, idempotencyKey: 'a' }, 'bob');
+      expect(await single.call('live_read', { artifactId, paths: ['ui/index.html'] }, 'bob')).toMatchObject({ files: [{ text: '<!doctype html><h1>shared</h1>' }] });
+      single.controls.now += 900_001;
+      expect(await single.live.idle()).toMatchObject([{ artifactId, reason: null }]);
+      await single.live.recover();
+    } finally { await single.close(); }
+  }, 60_000);
+
+  it('cmf3r_pool_saturation (concurrent flows)', async () => {
+    // Saturation: more concurrent flows than connections, with a lease host that reads the same pool under the live lock.
+    const busy = await createGitLiveWorld({ poolMax: 3, leaseReadsPool: true });
+    try {
+      const flows = await Promise.allSettled(Array.from({ length: 12 }, () => flow(busy)));
+      expect(flows.filter(result => result.status === 'rejected').map(result => String((result as PromiseRejectedResult).reason?.cause ?? (result as PromiseRejectedResult).reason))).toEqual([]);
+      const { rows } = await busy.pool.query('SELECT count(*)::int AS releases FROM artifacts.git_release_index');
+      expect(rows).toEqual([{ releases: 12 }]);
+      expect(busy.pool.waitingCount).toBe(0);
+    } finally { await busy.close(); }
+  }, 60_000);
+});

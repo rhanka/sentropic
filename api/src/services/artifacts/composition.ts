@@ -13,8 +13,9 @@ import { createPostgresClaimGuardedRefs } from '@sentropic/artifacts/server/gc';
 import { createGuardedPublicationService, createPostgresPublicationUnitWriter, type GuardedPublicationDeps,
   type PublicationBlobStore } from '@sentropic/artifacts/server/publication';
 import { createArtifactHostKv } from './host-storage';
-import { createArtifactAuthorization, type ArtifactHostIdentity, type CurrentArtifactIdentity } from './authorization';
+import { artifactReadClient, createArtifactAuthorization, type ArtifactHostIdentity, type CurrentArtifactIdentity } from './authorization';
 import { createLocalGitLive, type LocalGitLiveOptions } from './live/local-composition';
+import { lockedUnitPool } from './live/postgres';
 
 export interface ArtifactHostOptions {
   pool: Pool;
@@ -48,10 +49,11 @@ export function createArtifactHost(options: ArtifactHostOptions) {
         [artifactId, storageScopeId]);
     }] },
   }) satisfies Omit<GuardedPublicationDeps, 'coordinator'>;
-  const live = options.gitLive && createLocalGitLive(options.gitLive, { pool, blobs,
+  const units = options.gitLive ? lockedUnitPool(pool) : pool;
+  const live = options.gitLive && createLocalGitLive(options.gitLive, { pool, units, blobs,
     /** Current authority of a principal without a live request. Only a workspace that this host already mapped has one. */
-    async authority(storageScopeId, principalId) {
-      const { rows } = await pool.query<{ key: string }>(
+    async authority(storageScopeId, principalId, client = artifactReadClient(pool)) {
+      const { rows } = await client.query<{ key: string }>(
         `SELECT key FROM control.artifact_host_kv WHERE storage_scope_id = 'app-artifact-scopes/v1' AND value = $1`, [storageScopeId]);
       if (rows.length !== 1) throw new ArtifactOperationError('access_denied');
       const [tenantId, workspaceId] = JSON.parse(rows[0]!.key) as [string, string];
@@ -60,7 +62,7 @@ export function createArtifactHost(options: ArtifactHostOptions) {
     },
     publisher: (authorization, { storageScopeId, artifactId }) => createGuardedPublicationService({
       ...publicationDeps(storageScopeId, artifactId),
-      coordinator: createArtifactCommitCoordinator({ executor: createPostgresCommitExecutor(pool), policy: authorization.policy }) }),
+      coordinator: createArtifactCommitCoordinator({ executor: createPostgresCommitExecutor(units), policy: authorization.policy }) }),
   });
   async function bind(verified: ArtifactHostIdentity, workspaceId: string) {
     if (!verified || Object.values(verified).some((value) => typeof value !== 'string' || !value) ||

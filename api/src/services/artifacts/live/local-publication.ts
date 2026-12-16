@@ -23,13 +23,15 @@ import type { LiveKey } from './records';
 
 export type LocalAuthorization = ReturnType<typeof createArtifactAuthorization>;
 export interface LocalPublicationDeps {
-  readonly pool: Pool; readonly store: LocalBuildStore; readonly blobs: PublicationBlobStore;
+  readonly pool: Pool; /** Where live-locked transactions connect (`lockedUnitPool`). */ readonly units: Pool;
+  readonly store: LocalBuildStore; readonly blobs: PublicationBlobStore;
   /** Reads under the binding owner's current code right; never called inside a transaction. */
   readonly git: GitPort;
   executor(): LocalExecutor | undefined;
   source(target: GitPortTarget, commitSha: string, treeSha: string): LocalSource;
-  /** Current workspace and credential authority of a principal without a live request; refuses an unknown scope. */
-  authority(storageScopeId: string, principalId: string): Promise<LocalAuthorization>;
+  /** Current workspace and credential authority of a principal without a live request; refuses an unknown scope. A caller
+   * inside a transaction supplies its client. */
+  authority(storageScopeId: string, principalId: string, client?: FinalizeTxClient): Promise<LocalAuthorization>;
   /** The host's existing guarded publication service, on its existing commit coordinator. */
   publisher(authorization: LocalAuthorization, key: LiveKey): GuardedPublicationService;
   readonly codeRights: GitCodeRightsPort; readonly registry: GitRepositoryRegistry;
@@ -66,7 +68,7 @@ function refusalIn(failure: Extract<FinalizeResult, { ok: false }>['failure']): 
 export function createLocalPublication(deps: LocalPublicationDeps) {
   const { store, git } = deps;
   const releaseIndex = createPostgresGitReleaseIndexStore(deps.pool);
-  const drafts = createPostgresLiveStore(deps.pool);
+  const drafts = createPostgresLiveStore(deps.units);
   const key = (job: LiveKey): LiveKey => ({ storageScopeId: job.storageScopeId, artifactId: job.artifactId });
   const target = (job: LocalBuildJob) => localTarget(job, job.ownerId);
   async function available(): Promise<LocalExecutor | undefined> {
