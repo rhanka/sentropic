@@ -142,16 +142,17 @@ export const composeMemoryService = async (options: MemoryServiceOptions): Promi
   const { kernel } = sessionDb;
   const turns = createKernelSessionDb(kernel);
   const enrollment = createWorkspaceEnrollment({ kernel, scope, trustRoot, clock });
+  const isEnrolled = async (): Promise<boolean> => (await enrollment.status()).enrolled;
   const callers = createSessionCallerDirectory({ kernel, scopeRef: options.scopeRef, now: () => new Date(clock()) });
   const port = createMemoryAccessPort({
     mode: options.mode, remote: options.remote, trustRoot, storeId: options.storeId, fenceId: options.fenceId, tenantId, workspaceId,
     audit: options.audit, drainUnit: options.drainUnit, clock, probeBudgetMs: options.probeBudgetMs, drainLeaseMs: options.drainLeaseMs,
     store: createKernelMemoryStore({ kernel, outbox: sessionDb.outbox, storeId: options.storeId, fenceId: options.fenceId }),
-    outbox: sessionDb.outbox, sessionDb: turns,
+    outbox: sessionDb.outbox, sessionDb: turns, isEnrolled,
   });
   const sessionFront = await createSessionFrontProvider({
     modules: options.modules, kernel, scope, clock,
-    isEnrolled: async () => (await enrollment.status()).enrolled,
+    isEnrolled,
     readySlices: () => {
       const { state, userVisibleBanner } = port.status();
       return state === 'healthy' || userVisibleBanner === null ? { readySlices: [], syncState: 'synced' }
