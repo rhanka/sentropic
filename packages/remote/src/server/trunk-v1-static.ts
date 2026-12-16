@@ -106,6 +106,14 @@ export interface StaticTrunkAdapter extends TrunkUpgradePort<TrunkServer> {
   /** §4.3.9: closes every `/trunk/v1` link, e.g. on an unconfirmed generation. */
   closeTrunk(reason: string): void;
   /**
+   * The single hard-expiry close path: `enrol.lifecycle { kind:
+   * 'hard-expired' }` notice, then close 1008, on every live/probing link.
+   * Idempotent — later calls (timer, sweep, authority watchdog) are no-ops.
+   */
+  enforceHardExpiry(): void;
+  /** §4.3.2 wall-clock second line: enforces hard expiry once `clock.now()` reaches it. */
+  sweep(): void;
+  /**
    * r4 §4.3.9: sends `authority.renew` on every live link after a successful
    * generation confirmation. Only a strictly newer valid deadline on the same
    * generation/boot/state identity is sent; never beyond the v1 expiry.
@@ -332,10 +340,12 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
   }
 
   function enforceHardExpiry(): void {
-    if (live.size === 0 && preAuth.size === 0) return;
+    if (live.size === 0 && preAuth.size === 0 && probing.size === 0) return;
+    cancelTimeboxTimer?.();
+    cancelTimeboxTimer = undefined;
     audit.record('timebox-expired');
     const hardExpiresAt = new Date(config.v1ExpiresAtMs).toISOString();
-    for (const link of [...live]) {
+    for (const link of [...live, ...probing]) {
       emit(link, { t: 'enrol.lifecycle', ch: 0, kind: 'hard-expired', hardExpiresAt });
       shutdown(link, 'draining', WS_POLICY_VIOLATION);
     }
@@ -1077,6 +1087,11 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
         }
       }
       return renewed;
+    },
+
+    enforceHardExpiry,
+    sweep() {
+      if (clock.now() >= config.v1ExpiresAtMs) enforceHardExpiry();
     },
 
     closeTrunk(reason: 'superseded' | 'unconfirmed') {

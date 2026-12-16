@@ -874,9 +874,7 @@ async function runtimeWithFakeGeneration(t: { after: (fn: () => unknown) => void
     auditSink: new AuditPgSink<BrokerReceipt>({ now: () => clock.now(), pool: okPool }),
     stepUpJtiStore: new PgStepUpJtiStore({ now: () => clock.now(), pool: okPool }),
     controlStateStore, siteLoginBackend: readySiteLoginBackend, stepUpProofSource: readyProofSource,
-    host: '127.0.0.1', log: () => {},
-    // The pool seam under test (added with the B1 fix); cast for the red run.
-    ...( { brokerGenerationPool: pool } as MondayRuntimeDeps & { brokerGenerationPool: BrokerGenerationPool }),
+    host: '127.0.0.1', log: () => {}, brokerGenerationPool: pool,
   };
   const runtime = createMondayRemoteRuntime(config, deps);
   await runtime.start();

@@ -23,7 +23,7 @@ import { createRemoteHealth } from './health/probes.ts';
 import type { ControlPlaneStatus } from './health/probes.ts';
 import type { AuditSinkPort, StepUpGatePort } from './ports/remote.ts';
 import { createBrokerGeneration } from './server/broker-generation.ts';
-import type { BrokerGeneration } from './server/broker-generation.ts';
+import type { BrokerGeneration, BrokerGenerationPool } from './server/broker-generation.ts';
 import { mountControlRoutes, stepUpDonePath } from './server/control-routes.ts';
 import { PgControlStateStore } from './server/control-state-store.ts';
 import type { ControlStateStore } from './server/control-state-store.ts';
@@ -398,6 +398,8 @@ export interface MondayRuntimeDeps {
   readonly stepUpGate?: StepUpGatePort;
   readonly controlStateStore?: ControlStateStore;
   readonly brokerGeneration?: BrokerGeneration;
+  /** Test seam: pool for the internally created broker generation. */
+  readonly brokerGenerationPool?: BrokerGenerationPool;
   /** r4 §4.3.2: the suspend-aware qualified clock (Linux CLOCK_BOOTTIME adapter by default). */
   readonly qualifiedClock?: QualifiedClockPort;
   readonly reconciler?: AuditReconciler;
@@ -571,6 +573,7 @@ export function createMondayRemoteRuntime(
   let clockFenced = false;
   const brokerGeneration = deps.brokerGeneration ?? createBrokerGeneration({
     connectionString: dbConnectionString,
+    pool: deps.brokerGenerationPool,
     clock,
     qualifiedClock,
     v1ExpiresAtMs: config.v1ExpiresAtMs,
@@ -594,7 +597,7 @@ export function createMondayRemoteRuntime(
         server.closeTrunk();
         trunk.closeTrunk('unconfirmed');
       },
-      onAuthorityExpired: () => {
+      onAuthorityExpired: (info) => {
         // §4.3.9 loss of generation authority: refuse the data plane, invalidate
         // grants and ceremonies, release leases, close the trunk and enter
         // recovery-required through the restrictive-transition path (persisted
@@ -602,9 +605,20 @@ export function createMondayRemoteRuntime(
         audit.record('broker-authority-expired');
         server.invalidateAuthorizations('authority-expired');
         server.releaseAllLeases();
-        trunk.closeTrunk('authority-expired');
-        if (!superseded) {
-          void controlState.restrict('recovery_required', { reason: 'authority-expired' }).catch(() => undefined);
+        // Single hard-expiry close path: when the timebox ceiling itself is
+        // reached (the watchdog's utcUpper bound, or this clock plus the
+        // operator bound), the trunk sends the enrol.lifecycle notice and
+        // closes 1008 — the generic close would drop the notice — and no
+        // recovery-required latch is due for a plain timebox end.
+        const hardExpiry = info?.hardExpiry === true ||
+          clock.now() + config.utcErrorBoundMs >= config.v1ExpiresAtMs;
+        if (hardExpiry) {
+          trunk.enforceHardExpiry();
+        } else {
+          trunk.closeTrunk('authority-expired');
+          if (!superseded) {
+            void controlState.restrict('recovery_required', { reason: 'authority-expired' }).catch(() => undefined);
+          }
         }
         server.refreshConnState();
       },
@@ -954,6 +968,7 @@ export function createMondayRemoteRuntime(
       // recovery-required through the restrictive-transition path.
       sweepTimer = setInterval(() => {
         server.sweep();
+        trunk.sweep();
         if (brokerGeneration.checkClockContinuity()) {
           clockFenced = false;
           return;
