@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createServer, request as httpRequest, type Server } from 'node:http';
+import { readFileSync } from 'node:fs';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { test } from 'node:test';
@@ -17,7 +18,7 @@ const cookieName = '__Host-remote_session';
 const refused = (what: string) => async (): Promise<never> => { throw new Error(`${what} refused`); };
 const chunkBytes = 16 * 1024;
 const chunkCount = 2048;
-const highWaterMark = 64 * 1024;
+const pressureBytes = 64 * 1024;
 const maxBufferedBytes = 512 * 1024;
 
 const runtime = () => createClusterMeshRuntime({
@@ -76,7 +77,7 @@ function resumeReader(peer: WebSocket): void {
 
 test('a stalled browser peer exposes its queue and is refused at the bound instead of growing without limit', async (t) => {
   const seen: { socket?: { write(frame: unknown): boolean } } = {};
-  const upgrade = createRemoteMeshUpgrade({ origin, cookieName, audit: audit(), highWaterMark, maxBufferedBytes, trunk: { dial: () => undefined } });
+  const upgrade = createRemoteMeshUpgrade({ origin, cookieName, audit: audit(), maxBufferedBytes, trunk: { dial: () => undefined } });
   upgrade.browserPort.install('/ws/v1', async (_request, socket) => {
     seen.socket = socket;
     return { connectionId: 'connection-bp', receive: () => undefined, disconnect: () => undefined };
@@ -99,9 +100,9 @@ test('a stalled browser peer exposes its queue and is refused at the bound inste
   for (let index = 0; index < chunkCount; index += 1) {
     if (!seen.socket!.write({ v: 1, s: index + 1, t: payload })) { refused += 1; break; }
     accepted += 1;
-    if (upgrade.bufferedBytes() >= highWaterMark) pressureSeen = true;
+    if (upgrade.bufferedBytes() >= pressureBytes) pressureSeen = true;
   }
-  assert.equal(pressureSeen, true, 'the transport must report a queue above the high-water mark');
+  assert.equal(pressureSeen, true, 'the transport must report its queue before the hard cap refuses a write');
   assert.ok(accepted > 0, 'frames below the bound are accepted, never dropped');
   assert.equal(refused, 1, 'the transport must refuse beyond the hard cap instead of buffering without bound');
   // Bounded, not merely refused once: the queue never exceeds the cap plus the
@@ -112,7 +113,7 @@ test('a stalled browser peer exposes its queue and is refused at the bound inste
 test('trunk frames written while the peer is stalled arrive in order after it drains', async (t) => {
   const seen: { transport?: Parameters<Parameters<typeof createRemoteMeshUpgrade>[0]['trunk']['dial']>[1] } = {};
   const upgrade = createRemoteMeshUpgrade({
-    origin, cookieName, audit: audit(), highWaterMark, maxBufferedBytes,
+    origin, cookieName, audit: audit(), maxBufferedBytes,
     trunk: {
       dial(_request, transport) {
         seen.transport = transport;
@@ -137,13 +138,13 @@ test('trunk frames written while the peer is stalled arrive in order after it dr
     return frame;
   };
   let accepted = 0;
-  while (!(upgrade.bufferedBytes() >= highWaterMark) && accepted < chunkCount) {
+  while (!(upgrade.bufferedBytes() >= pressureBytes) && accepted < chunkCount) {
     assert.equal(seen.transport!.write(frameFor(accepted)), true, `frame ${accepted} is accepted under the bound`);
     accepted += 1;
     await new Promise((resolve) => setTimeout(resolve, 1));
   }
   assert.ok(accepted > 0, 'frames below the bound are accepted, never dropped');
-  assert.ok(upgrade.bufferedBytes() >= highWaterMark, 'the stalled peer shows real pressure');
+  assert.ok(upgrade.bufferedBytes() >= pressureBytes, 'the stalled peer shows real pressure');
   resumeReader(peer);
   // M4 (round 3): deterministic transport-quiescence barrier — flush the
   // server-side writer, confirm the send buffer drained to zero, and close the
@@ -203,4 +204,16 @@ test('an http response body stops pulling while the client is stalled and comple
   await finished;
   assert.equal(received, chunkCount * chunkBytes, 'every byte arrives after resume');
   assert.equal(pulls, chunkCount, 'the source is pulled exactly once per chunk');
+});
+
+// Every option the upgrade surface advertises must act. An option the module
+// never reads is a limit the host believes it configured.
+test('the upgrade surface reads every option it advertises', () => {
+  const source = readFileSync(new URL('../src/server/mesh-upgrade.ts', import.meta.url), 'utf8');
+  const declaration = source.match(/export interface RemoteMeshUpgradeOptions \{\n([\s\S]*?)\n\}/);
+  assert.ok(declaration, 'the options are declared in mesh-upgrade.ts');
+  const declared = [...declaration[1].matchAll(/^ {2}readonly (\w+)\??:/gm)].map((match) => match[1]);
+  assert.ok(declared.includes('maxBufferedBytes'), 'the declaration is parsed');
+  const inert = declared.filter((name) => !new RegExp(`\\boptions\\.${name}\\b`).test(source));
+  assert.deepEqual(inert, [], 'no advertised option may be inert');
 });

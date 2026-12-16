@@ -20,7 +20,6 @@ export const browserUpgradePath = '/ws/v1' as const;
 export const trunkUpgradePath = remoteMounts.trunk;
 export const maxPayloadBytes = 32_772;
 export const defaultMaxBufferedBytes = 4 * 1024 * 1024;
-export const defaultHighWaterMarkBytes = 64 * 1024;
 
 /** One upgrade as the mesh resolved it; the shapes mirror the mesh contract. */
 export interface RemoteMeshUpgradeRequest {
@@ -61,8 +60,6 @@ export interface RemoteMeshUpgradeOptions {
   readonly cookieName: string;
   readonly audit: BrokerAudit;
   readonly trunk: { readonly dial: MeshTrunkDial };
-  /** Queue depth reported as pressure before the hard cap refuses a write. */
-  readonly highWaterMarkBytes?: number;
   /** Hard cap: beyond it the peer is closed instead of buffering without bound. */
   readonly maxBufferedBytes?: number;
   readonly maxPayload?: number;
