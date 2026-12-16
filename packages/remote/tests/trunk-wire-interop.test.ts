@@ -946,6 +946,50 @@ test('R2 fix3 m2-r2: quarantineDuplicate fences even when the probe emit throws'
   clock.advance(2_000);
 });
 
+test('R2 fix4: a throwing newcomer node-quarantined emit must not skip the prior-link probe', () => {
+  const { adapter, clock, fenceLog, controlState } = harness();
+  const prior = completeH2aHandshake(adapter).peer;
+  const newcomer = new FlakyPeer();
+  dial(adapter, newcomer);
+  newcomer.failWrites = true;
+  assert.throws(
+    () => newcomer.send(encodeH2aAuth(newcomer.last('hello'))),
+    /transport write failed/,
+    'the newcomer emit failure still propagates to the caller',
+  );
+  assert.deepEqual(newcomer.closeCodes, [1008], 'the newcomer is shut down despite the emit throw');
+  assert.equal(adapter.activeLinkCount(), 0, 'the prior link is detached from live');
+  const probePings = prior.records().filter((f) => f.t === 'ping' && typeof f.probeId === 'string');
+  assert.equal(probePings.length, 1, 'the prior link receives the diagnostic probe ping');
+  assert.deepEqual(fenceLog, ['duplicate-connection'], 'onFenceLocal must run from a finally');
+  assert.equal(controlState.snapshot().quarantined, true, 'the latch was set synchronously');
+  clock.advance(2_000);
+  assert.deepEqual(prior.closeCodes, [1008], 'the unresponsive prior link is shut down after the 2 s probe window');
+});
+
+test('R2 fix4: a throwing site-kill-all audit must not abort the kill to live links', async () => {
+  const auditEvents: string[] = [];
+  const audit = {
+    record: (event: string) => {
+      if (event === 'site-kill-all') throw new Error('audit write failed');
+      auditEvents.push(event);
+    },
+    flush: () => Promise.resolve(),
+  } as unknown as BrokerAudit;
+  const { adapter, clock, fenceLog } = harness({ audit });
+  const live = completeH2aHandshake(adapter).peer;
+  const killPromise = adapter.killAll({ reason: 'owner-stop' });
+  const settled = killPromise.catch((e: unknown) => e);
+  const kill = live.last('kill');
+  live.send({ v: 1, t: 'bye', ch: 0, s: 3, reason: 'killed', killId: kill.killId });
+  await assert.rejects(killPromise, /audit write failed/);
+  await settled;
+  assert.deepEqual(fenceLog, ['killed'], 'the fence runs despite the audit throw');
+  assert.equal(adapter.activeLinkCount(), 0, 'the live link was detached by the kill despite the audit throw');
+  assert.equal(adapter.killAckSnapshot().ackedByWorkstation, false, 'activeKillLinks is cleared on settle');
+  clock.advance(1_500);
+});
+
 test('R2 fix3 m1-r2: enforceHardExpiry latches — no reconnect or admission before v1ExpiresAtMs', () => {
   const { adapter, clock, admissions } = harness();
   clock.advance(timeboxEndMs - 5_000 - startTimeMs);
