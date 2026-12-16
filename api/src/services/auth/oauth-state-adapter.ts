@@ -191,7 +191,14 @@ export const createOauthStateStoreAdapter = (
   };
 };
 
-const toOauthClientRecord = (row: typeof oauthClients.$inferSelect): OauthClientRecord => ({
+const toRefreshMaxSessionAgeSeconds = (value: unknown): number | null => {
+  if (value === null || value === undefined) return null;
+  return typeof value === 'number' && Number.isInteger(value) && value >= 28800 && value <= 43200
+    ? value
+    : -1;
+};
+
+export const toOauthClientRecord = (row: typeof oauthClients.$inferSelect): OauthClientRecord => ({
   allowedScopes: row.allowedScopes,
   allowedUserIds: row.allowedUserIds ?? [],
   clientId: row.clientId,
@@ -204,7 +211,9 @@ const toOauthClientRecord = (row: typeof oauthClients.$inferSelect): OauthClient
   name: row.name,
   ownerUserId: row.ownerUserId,
   redirectUris: row.redirectUris,
+  refreshMaxSessionAgeSeconds: toRefreshMaxSessionAgeSeconds(row.refreshMaxSessionAgeSeconds),
   requirePkce: row.requirePkce,
+  requireTenant: row.requireTenant,
   requiredAcr: row.requiredAcr ?? null,
   resourceIndicators: row.resourceIndicators,
   responseTypes: row.responseTypes,

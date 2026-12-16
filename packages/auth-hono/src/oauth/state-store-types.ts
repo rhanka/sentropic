@@ -23,6 +23,13 @@ export interface OauthClientRecord {
    */
   requiredAcr?: string | null;
   /**
+   * L1a: bounded refresh session-age window in seconds (28800-43200).
+   * null/undefined = no bounded-session policy. Malformed stored values map to -1.
+   */
+  refreshMaxSessionAgeSeconds?: number | null;
+  /** A1: false = tenant-less consent is allowed for this client (default true in DB). */
+  requireTenant?: boolean;
+  /**
    * C1: per-client subject allowlist (empty/undefined = no restriction).
    * Enforced at authorize before consent with `access_denied`.
    */
