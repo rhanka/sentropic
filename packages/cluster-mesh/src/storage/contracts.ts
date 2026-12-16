@@ -431,6 +431,10 @@ export interface QualifiedAuthorityReadContext {
   readonly scope: StorageScope;
   readonly storeIncarnation: string;
   readonly kernelClock: () => string;
+  /** Composition-registered frozen GenerationDescriptorConfig, or null (Rule 9.1 / Rule 2.6). */
+  readonly descriptor?: GenerationDescriptorConfig | null;
+  /** Canonical authority binding snapshot captured at leased-snapshots-v2 acquisition (§8.3 (d)/(f)). */
+  readonly authorityBinding?: unknown;
   assertReadAuthority(requiredViews: readonly string[], authorityBinding?: unknown): Promise<void>;
 }
 

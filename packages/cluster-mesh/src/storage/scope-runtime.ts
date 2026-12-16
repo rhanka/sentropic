@@ -347,16 +347,24 @@ export class ScopedRuntime {
 
   #indexedGenerationAccess(): IndexedGenerationAccess {
     const gen = this.#deps.generation;
+    const coordinator = this.#deps.coordinator;
     return {
       moduleId: this.moduleId,
       scope: this.boundScope,
       storeIncarnation: this.#deps.incarnation,
+      grant: this.grant,
       clock: this.#deps.clock,
       descriptor: gen?.descriptor ?? null,
       descriptorDigest: gen?.descriptorDigest ?? null,
       fencing: gen?.fencing ?? 'none',
       maintenance: gen?.maintenance,
       require: (operation) => this.requireOperation(operation),
+      isViewAccessible: coordinator ? (view) => coordinator.accessible(this.grant, 'record', view) : undefined,
+      assertFence: coordinator?.hooks.fence
+        ? (fence) => {
+            coordinator.hooks.fence!(this.grant, fence);
+          }
+        : undefined,
     };
   }
 

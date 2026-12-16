@@ -4,6 +4,7 @@
 // composition-registered descriptor validation and exact-claim negotiation.
 // Legacy GenerationRuntime in src/storage/generations.ts stays untouched.
 
+import { validateLiveIdentityTriangle, type ScopeGrant } from './authority.js';
 import type { GenerationBackendPort, LeasedSnapshotsV2Policy } from './backend.js';
 import {
   MAX_REBASE_LINEAGE_STEPS,
@@ -93,13 +94,144 @@ export interface IndexedGenerationAccess {
   readonly moduleId: string;
   readonly scope: StorageScope;
   readonly storeIncarnation: string;
+  readonly grant: ScopeGrant<unknown>;
   readonly clock: () => string;
   readonly descriptor: GenerationDescriptorConfig | null;
   readonly descriptorDigest: string | null;
   readonly fencing: 'required' | 'none';
   readonly maintenance?: GenerationMaintenanceAuthority;
   require(operation: 'read' | 'write' | 'publish' | 'maintain'): void;
+  readonly isViewAccessible?: (view: string) => boolean;
+  readonly assertFence?: (fence: WriterFence) => void;
 }
+
+const cmpCodeUnit = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+const canonicalJcs = (value: unknown): string => {
+  if (value === null || typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) return `[${value.map((v) => canonicalJcs(v)).join(',')}]`;
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj).filter((k) => obj[k] !== undefined).sort(cmpCodeUnit);
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJcs(obj[k])}`).join(',')}}`;
+};
+
+const deepFreeze = (value: unknown): void => {
+  if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return;
+  for (const entry of Object.values(value)) deepFreeze(entry);
+  Object.freeze(value);
+};
+
+const extractAuthorityBinding = (grant: ScopeGrant<unknown>): Readonly<Record<string, unknown>> => {
+  const binding = {
+    issuer: grant.issuer,
+    authorityRevision: grant.authorityRevision,
+    policyRevision: grant.policyRevision,
+    moduleAuthority: grant.moduleAuthority === undefined ? null : structuredClone(grant.moduleAuthority),
+  };
+  deepFreeze(binding);
+  return binding;
+};
+
+const assertModuleAuthorityForViews = (grant: ScopeGrant<unknown>, views: readonly string[]): void => {
+  const ma = grant.moduleAuthority;
+  if (typeof ma !== 'object' || ma === null) return;
+  const rec = ma as Record<string, unknown>;
+  if ('declarationId' in rec || 'cloneId' in rec || 'worktreeId' in rec) {
+    const valid = validateLiveIdentityTriangle(rec);
+    if (!valid.ok) throw new StorageDeniedError(valid.errors.join('; '));
+  }
+  const allowed = Array.isArray(rec['allowedViews'])
+    ? (rec['allowedViews'] as readonly unknown[])
+    : Array.isArray(rec['views'])
+      ? (rec['views'] as readonly unknown[])
+      : null;
+  if (allowed !== null) {
+    for (const view of views) {
+      if (!allowed.includes(view)) {
+        throw new StorageDeniedError('view not authorized by grant');
+      }
+    }
+  }
+};
+
+const snapshotHasBarrier = (snapshot: unknown, view: string | undefined): boolean => {
+  if (snapshot === undefined || snapshot === null) return false;
+  if (typeof snapshot === 'boolean') return snapshot;
+  if (snapshot instanceof Set) return view !== undefined && snapshot.has(view);
+  if (snapshot instanceof Map) return view !== undefined && snapshot.has(view);
+  if (Array.isArray(snapshot)) return view !== undefined && snapshot.includes(view);
+  if (typeof snapshot === 'function') return view !== undefined && Boolean((snapshot as (v: string) => unknown)(view));
+  if (typeof snapshot === 'object') {
+    const rec = snapshot as Record<string, unknown>;
+    if (typeof rec['hasBarrier'] === 'function' && view !== undefined) {
+      return Boolean((rec['hasBarrier'] as (v: string) => unknown)(view));
+    }
+    if (typeof rec['isBlocked'] === 'function' && view !== undefined) {
+      return Boolean((rec['isBlocked'] as (v: string) => unknown)(view));
+    }
+    if ('barriers' in rec && snapshotHasBarrier(rec['barriers'], view)) return true;
+    if ('activeBarriers' in rec && snapshotHasBarrier(rec['activeBarriers'], view)) return true;
+    if ('views' in rec && snapshotHasBarrier(rec['views'], view)) return true;
+    if (view !== undefined && Object.hasOwn(rec, view) && Boolean(rec[view])) return true;
+  }
+  return false;
+};
+
+const assertViewsAccessible = (
+  access: IndexedGenerationAccess,
+  views: readonly string[],
+  txBarrierSnapshot?: unknown,
+): void => {
+  assertModuleAuthorityForViews(access.grant, views);
+  for (const view of views) {
+    if (access.isViewAccessible && !access.isViewAccessible(view)) {
+      throw new StorageDeniedError('visibility barrier active');
+    }
+    if (txBarrierSnapshot !== undefined && snapshotHasBarrier(txBarrierSnapshot, view)) {
+      throw new StorageDeniedError('visibility barrier active');
+    }
+  }
+  if (views.length === 0 && txBarrierSnapshot === true) {
+    throw new StorageDeniedError('visibility barrier active');
+  }
+};
+
+const assertFenceAtGate = async (
+  access: IndexedGenerationAccess,
+  fence: WriterFence | null,
+  requiredOperation: 'write' | 'publish' | 'maintain',
+  verifyMaintenanceFreshness: boolean,
+): Promise<void> => {
+  if (access.fencing !== 'required') return;
+  if (fence === null) {
+    throw new StorageDeniedError(requiredOperation === 'maintain' ? 'maintenance fence unavailable' : 'writer fence required');
+  }
+  if (!validateWriterFence(fence).ok) {
+    throw new StorageDeniedError(requiredOperation === 'maintain' ? 'invalid maintenance fence' : 'invalid writer fence');
+  }
+  if (requiredOperation === 'maintain') {
+    if (verifyMaintenanceFreshness) {
+      if (!access.maintenance) throw new StorageDeniedError('maintenance fence unavailable');
+      const current = await access.maintenance.maintenanceFence(access.scope);
+      if (current === null || current === undefined) throw new StorageDeniedError('maintenance fence unavailable');
+      if (!validateWriterFence(current).ok) throw new StorageDeniedError('invalid maintenance fence');
+      if (current.fenceId !== fence.fenceId || current.epoch !== fence.epoch) {
+        throw new StorageDeniedError('stale maintenance fence');
+      }
+    }
+    return;
+  }
+  if (access.assertFence) {
+    try {
+      access.assertFence(fence);
+    } catch (error) {
+      if (error instanceof StorageDeniedError && error.reason === undefined) throw error;
+      throw new StorageDeniedError('stale writer fence');
+    }
+  }
+};
 
 const checkName = (value: unknown, what: string): string => {
   if (typeof value !== 'string' || value.length === 0 || value === '__proto__') {
@@ -288,20 +420,38 @@ const validateRebaseOptions = (
   return options;
 };
 
-const makeReadContext = (access: IndexedGenerationAccess): QualifiedAuthorityReadContext => ({
-  moduleId: access.moduleId,
-  scope: access.scope,
-  storeIncarnation: access.storeIncarnation,
-  kernelClock: access.clock,
-  assertReadAuthority: async () => {
-    access.require('read');
-  },
-});
+const makeReadContext = (access: IndexedGenerationAccess): QualifiedAuthorityReadContext => {
+  const bindingSnapshot = extractAuthorityBinding(access.grant);
+  return {
+    moduleId: access.moduleId,
+    scope: access.scope,
+    storeIncarnation: access.storeIncarnation,
+    kernelClock: access.clock,
+    descriptor: access.descriptor,
+    authorityBinding: bindingSnapshot,
+    assertReadAuthority: async (requiredViews: readonly string[], authorityBinding?: unknown) => {
+      access.require('read');
+      assertViewsAccessible(access, requiredViews);
+      if (authorityBinding !== undefined) {
+        const expected = canonicalJcs(authorityBinding);
+        const current = canonicalJcs(bindingSnapshot);
+        const currentModuleAuth =
+          access.grant.moduleAuthority !== null && access.grant.moduleAuthority !== undefined
+            ? canonicalJcs(access.grant.moduleAuthority)
+            : null;
+        if (current !== expected && (currentModuleAuth === null || currentModuleAuth !== expected)) {
+          throw new StorageDeniedError('authority binding mismatch');
+        }
+      }
+    },
+  };
+};
 
 const makeCommitContext = (
   access: IndexedGenerationAccess,
   requiredOperation: 'write' | 'publish' | 'maintain',
   fence: WriterFence | null,
+  targetView?: string,
 ): QualifiedAuthorityCommitContext => ({
   moduleId: access.moduleId,
   scope: access.scope,
@@ -311,11 +461,11 @@ const makeCommitContext = (
   descriptorDigest: access.descriptorDigest,
   descriptor: access.descriptor,
   kernelClock: access.clock,
-  assertCommitAuthority: async () => {
+  assertCommitAuthority: async (txBarrierSnapshot?: unknown) => {
     access.require(requiredOperation);
-    if (access.fencing === 'required' && fence === null) {
-      throw new StorageDeniedError(requiredOperation === 'maintain' ? 'maintenance fence unavailable' : 'writer fence required');
-    }
+    await assertFenceAtGate(access, fence, requiredOperation, true);
+    const views = typeof targetView === 'string' && targetView.length > 0 ? [targetView] : [];
+    assertViewsAccessible(access, views, txBarrierSnapshot);
   },
 });
 
@@ -334,10 +484,27 @@ export class IndexedGenerationRuntime implements GenerationsPort {
     if (this.#access.fencing === 'required') {
       if (fence === null) throw new StorageDeniedError('writer fence required');
       if (!validateWriterFence(fence).ok) throw new StorageDeniedError('invalid writer fence');
+      if (this.#access.assertFence) {
+        try {
+          this.#access.assertFence(fence);
+        } catch (error) {
+          if (error instanceof StorageDeniedError && error.reason === undefined) throw error;
+          throw new StorageDeniedError('stale writer fence');
+        }
+      }
     } else if (fence !== null && !validateWriterFence(fence).ok) {
       throw new StorageInvalidCommandError('invalid writer fence');
     }
     return fence;
+  }
+
+  #checkEntryView(view: unknown): string | undefined {
+    if (typeof view === 'string' && view.length > 0) {
+      assertViewsAccessible(this.#access, [view]);
+      return view;
+    }
+    assertViewsAccessible(this.#access, []);
+    return undefined;
   }
 
   async #resolveMaintenanceFence(): Promise<WriterFence | null> {
@@ -352,8 +519,9 @@ export class IndexedGenerationRuntime implements GenerationsPort {
   begin(view: string, options?: GenerationBeginOptions, credentials?: GenerationWriteCredentials): Promise<GenerationHandle> {
     try {
       this.#access.require('write');
+      const targetView = this.#checkEntryView(view);
       const fence = this.#resolveCallerFence(credentials);
-      const ctx = makeCommitContext(this.#access, 'write', fence);
+      const ctx = makeCommitContext(this.#access, 'write', fence, targetView);
       return this.#backend.beginGeneration(ctx, view, options ?? {});
     } catch (error) {
       return Promise.reject(error);
@@ -363,9 +531,10 @@ export class IndexedGenerationRuntime implements GenerationsPort {
   stage(handle: GenerationHandle, input: GenerationStageInput, credentials?: GenerationWriteCredentials): Promise<void> {
     try {
       this.#access.require('write');
+      const targetView = this.#checkEntryView(handle?.view);
       const fence = this.#resolveCallerFence(credentials);
       validateStageInput(this.#access.descriptor, input);
-      const ctx = makeCommitContext(this.#access, 'write', fence);
+      const ctx = makeCommitContext(this.#access, 'write', fence, targetView);
       return this.#backend.stageGeneration(ctx, handle, input);
     } catch (error) {
       return Promise.reject(error);
@@ -383,8 +552,9 @@ export class IndexedGenerationRuntime implements GenerationsPort {
     }
     try {
       this.#access.require('write');
+      const targetView = this.#checkEntryView(handle?.view);
       const fence = this.#resolveCallerFence(credentials);
-      const ctx = makeCommitContext(this.#access, 'write', fence);
+      const ctx = makeCommitContext(this.#access, 'write', fence, targetView);
       return this.#backend.sealGenerationStep(ctx, handle, budget);
     } catch (error) {
       return Promise.reject(error);
@@ -394,8 +564,9 @@ export class IndexedGenerationRuntime implements GenerationsPort {
   publish(handle: GenerationHandle, input: { readonly metadata: string }, credentials?: GenerationWriteCredentials): Promise<GenerationReceipt> {
     try {
       this.#access.require('publish');
+      const targetView = this.#checkEntryView(handle?.view);
       const fence = this.#resolveCallerFence(credentials);
-      const ctx = makeCommitContext(this.#access, 'publish', fence);
+      const ctx = makeCommitContext(this.#access, 'publish', fence, targetView);
       return this.#backend.publishGeneration(ctx, handle, input);
     } catch (error) {
       return Promise.reject(error);
@@ -409,10 +580,11 @@ export class IndexedGenerationRuntime implements GenerationsPort {
   ): Promise<GenerationRebaseResult> {
     try {
       this.#access.require('write');
+      const targetView = this.#checkEntryView(handle?.view);
       const fence = this.#resolveCallerFence(execution);
       const effectiveLimits = resolveRebaseLimits(this.#backend.rebaseMaxima, execution?.workBudget);
       const validOptions = validateRebaseOptions(options ?? {}, effectiveLimits);
-      const ctx = makeCommitContext(this.#access, 'write', fence);
+      const ctx = makeCommitContext(this.#access, 'write', fence, targetView);
       return this.#backend.rebaseGeneration(ctx, handle, validOptions, effectiveLimits);
     } catch (error) {
       return Promise.reject(error);
@@ -422,8 +594,9 @@ export class IndexedGenerationRuntime implements GenerationsPort {
   abort(handle: GenerationHandle, credentials?: GenerationWriteCredentials): Promise<void> {
     try {
       this.#access.require('write');
+      const targetView = this.#checkEntryView(handle?.view);
       const fence = this.#resolveCallerFence(credentials);
-      const ctx = makeCommitContext(this.#access, 'write', fence);
+      const ctx = makeCommitContext(this.#access, 'write', fence, targetView);
       return this.#backend.abortGeneration(ctx, handle);
     } catch (error) {
       return Promise.reject(error);
@@ -486,8 +659,9 @@ export class IndexedGenerationRuntime implements GenerationsPort {
 
   async dispose(view: string): Promise<readonly string[]> {
     this.#access.require('maintain');
+    const targetView = this.#checkEntryView(view);
     const fence = await this.#resolveMaintenanceFence();
-    const ctx = makeCommitContext(this.#access, 'maintain', fence);
+    const ctx = makeCommitContext(this.#access, 'maintain', fence, targetView);
     return this.#backend.reclaimGenerations(ctx, view);
   }
 }
