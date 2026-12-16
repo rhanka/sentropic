@@ -102,7 +102,7 @@ KUSTOMIZE ?= kubectl kustomize
 REMOTE_PG_IMAGE := postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
 REMOTE_JOB_RUN_DIR := $(REMOTE_REPO_DIR)/tmp/remote-job-run
 REMOTE_RENDER_DIR := $(REMOTE_REPO_DIR)/tmp/remote-manifests
-REMOTE_MANIFEST_TESTS := tests/image-contract.test.ts tests/overlay-contract.test.ts tests/manifests.test.ts tests/role-names.test.ts
+REMOTE_MANIFEST_TESTS := tests/credential-projection.test.ts tests/image-contract.test.ts tests/overlay-contract.test.ts tests/manifests.test.ts tests/role-names.test.ts
 REMOTE_PIPELINE_TESTS := tests/pipeline.test.ts tests/workflow-contract.test.ts
 # Suites that read the repository outside this package. Their name does not match
 # the package test glob, so the three installation topologies never select them.

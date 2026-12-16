@@ -17,7 +17,7 @@ import { createAuditReconciler } from './audit/reconciler.ts';
 import type { AuditReconciler } from './audit/reconciler.ts';
 import type { BrokerClock } from './broker/protocol.ts';
 import { systemClock } from './broker/protocol.ts';
-import { credentialDirectory, readRemoteConfig } from './config/startup.ts';
+import { credentialFile, readRemoteConfig } from './config/startup.ts';
 import type { RemoteConfig } from './config/startup.ts';
 import { createRemoteHealth } from './health/probes.ts';
 import type { ControlPlaneStatus } from './health/probes.ts';
@@ -276,7 +276,7 @@ export function readMondayServerConfig(
   if (!secretRefPattern.test(publicKeyRef)) {
     invalid('REMOTE_PINNED_NODE_PUBLIC_KEY_REF', 'must be a lowercase secret reference name');
   }
-  const publicKeyPath = credentialDirectory + '/' + publicKeyRef;
+  const publicKeyPath = credentialFile('REMOTE_PINNED_NODE_PUBLIC_KEY_REF');
   let publicKey: KeyObject;
   try {
     publicKey = createPublicKey(readSecretFile(publicKeyPath, readCredential));
@@ -461,7 +461,7 @@ export function createMondayRemoteRuntime(
   });
 
   const dbConnectionString = !deps.stepUpJtiStore || !deps.controlStateStore
-    ? readSecretFile(credentialDirectory + '/' + config.base.secretRefs.REMOTE_DB_URL_REF!, readCredential)
+    ? readSecretFile(credentialFile('REMOTE_DB_URL_REF'), readCredential)
     : undefined;
 
   const jtiStore = deps.stepUpJtiStore ?? new PgStepUpJtiStore({
@@ -484,19 +484,17 @@ export function createMondayRemoteRuntime(
         deps.stepUpProofSource !== undefined || deps.stepUpGate !== undefined) {
       throw new Error('Invalid Remote Monday configuration: useLiveAuth never mixes with explicit auth deps');
     }
-    const clientSecret = readSecretFile(
-      credentialDirectory + '/' + config.auth.clientSecretRef, readCredential,
-    );
+    const clientSecret = readSecretFile(credentialFile('REMOTE_OIDC_CLIENT_SECRET_REF'), readCredential);
     if (!clientSecret || /[\s\x00-\x1f\x7f]/u.test(clientSecret)) {
       throw new Error('Invalid Remote Monday configuration: OIDC client secret must be nonempty');
     }
     const sessionKey = decodeSessionKeyFile(
-      readSecretFile(credentialDirectory + '/' + config.auth.sessionKeyRef, readCredential),
+      readSecretFile(credentialFile('REMOTE_SESSION_KEY_REF'), readCredential),
       'REMOTE_SESSION_KEY_REF',
     );
     const previousRef = config.auth.previousSessionKeyRef;
     const previousSessionKey = previousRef === undefined ? undefined : decodeSessionKeyFile(
-      readSecretFile(credentialDirectory + '/' + previousRef, readCredential),
+      readSecretFile(credentialFile('REMOTE_PREVIOUS_SESSION_KEY_REF'), readCredential),
       'REMOTE_PREVIOUS_SESSION_KEY_REF',
     );
     // The server JTI store doubles as the library's `stepUpJtiStore`: its

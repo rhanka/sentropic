@@ -44,7 +44,7 @@ function mondayEnv(overrides: Record<string, string | undefined> = {}) {
 }
 
 function readFakeCredential(path: string): string {
-  if (path.endsWith('/preprod-pinned-node-pub')) return publicPem;
+  if (path.endsWith('/REMOTE_PINNED_NODE_PUBLIC_KEY')) return publicPem;
   return 'postgres://stub@127.0.0.1:5432/stub';
 }
 
