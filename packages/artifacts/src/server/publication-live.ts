@@ -60,9 +60,9 @@ const LOCAL_RECEIPT_TAG = 'sentropic.sg4b.local-receipt.v1\n';
 const HEX = /^[0-9a-f]{64}$/;
 const PROVENANCE_KEYS = 'compilerBundleDigest,descriptorDigest,mirrorManifestDigest,policyRevision,profile,recipeKeys';
 const sha = (value: unknown) => createHash('sha256').update(canonical(value)).digest('hex');
-/** Deterministic per attempt and candidate: a resend keeps its nonce and reads the committed receipt. */
-const nonceOf = (c: LocalCompletionInput) => sha([c.scopeId, c.artifactId, c.jobId, c.runId, c.attempt, c.generation,
-  c.commitSha, c.treeSha, c.candidateDigest, c.provenance]);
+/** Deterministic per attempt, candidate and job claim: a resend keeps its nonce and reads the committed receipt. */
+const nonceOf = (c: LocalCompletionInput) => sha([c.scopeId, c.artifactId, c.jobId, c.kind, c.runId, c.attempt, c.generation,
+  c.commitSha, c.treeSha, c.expectedReleaseId, c.candidateDigest, c.provenance]);
 
 export function sealLocalCompletion(input: LocalCompletionInput, signer: SigningKey, now: number): LocalCompletion {
   assertSigner(signer);
@@ -98,9 +98,10 @@ export function verifyLocalCompletion(completion: LocalCompletion, options: { sc
   if (claims.scopeId !== options.scopeId) throw new LiveHostError('handoff_mismatch', 'scope_mismatch');
   return claims;
 }
-/** First admission only: a bounded lifetime, and exactly the sealed bytes. */
+/** First admission only: inside the window that opens at the seal and lasts one lifetime, with exactly the sealed bytes. The
+ * executor and the host read the same clock, so a future-dated seal is refused and never waited for. */
 export function admitLocalCandidate(claims: LocalCompletionClaims, files: readonly CandidateFile[], now: number): void {
-  if (now >= claims.expiresAt || claims.sealedAt > claims.expiresAt || claims.expiresAt - claims.sealedAt > HANDOFF_LIFETIME_MS) {
+  if (now < claims.sealedAt || now >= claims.expiresAt || claims.expiresAt - claims.sealedAt > HANDOFF_LIFETIME_MS) {
     throw new LiveHostError('handoff_expired');
   }
   if (candidateDigest(files) !== claims.candidateDigest) throw new LiveHostError('candidate_bytes_mismatch');
@@ -116,23 +117,28 @@ export function verifyLocalReceipt(receipt: LocalPublicationReceipt, keys: KeyRe
   const { signature, ...body } = receipt;
   if (receipt.v !== 1 || !valid(LOCAL_RECEIPT_TAG, body, signature, keys(receipt.kid))) throw new LiveHostError('receipt_invalid');
 }
-/** The release index row a receipt must bind. */
+/** The release index row a receipt must bind, with the storage scope it was read under. */
 export interface ReceiptIndexRow {
-  readonly releaseId: string; readonly artifactId: string; readonly commitSha: string; readonly manifestDigest: string;
+  readonly storageScopeId: string; readonly receiptId: string; readonly releaseId: string; readonly artifactId: string;
+  readonly commitSha: string; readonly treeSha?: string; readonly manifestDigest: string;
   readonly candidateDigest: string; readonly jobId: string; readonly buildRunId?: string; readonly attempt?: number;
 }
-/** Verifies a ledger row of either origin under its own key set and against its release index row. A historical receipt
+/** Verifies a ledger row of either origin under its own key set, in its scope and against its release index row. A local
+ * receipt also signs its own ledger id and tree; the historical format has neither, so only the ledger key names it. It
  * keeps its original tag and keys: an archive key never authenticates a local receipt, nor the reverse. */
 export function verifyStoredReceipt(stored: StoredPublicationReceipt, index: ReceiptIndexRow,
   keys: { local: KeyResolver; archive: KeyResolver }): void {
   const { receipt } = stored;
-  if (stored.origin === 'local') verifyLocalReceipt(stored.receipt, keys.local);
-  else if (stored.origin === 'd0-immo-archive') {
+  if (stored.origin === 'local') {
+    verifyLocalReceipt(stored.receipt, keys.local);
+    if (stored.receipt.receiptId !== index.receiptId || stored.receipt.treeSha !== index.treeSha) throw new LiveHostError('receipt_invalid');
+  } else if (stored.origin === 'd0-immo-archive') {
     const { signature, ...body } = stored.receipt;
     if (stored.receipt.v !== 1 || !liveKeyId(stored.receipt.kid)
       || !valid(RECEIPT_TAG, body, signature, keys.archive(stored.receipt.kid))) throw new LiveHostError('receipt_invalid');
   } else throw new LiveHostError('receipt_invalid');
-  if (receipt.releaseId !== index.releaseId || receipt.artifactId !== index.artifactId || receipt.commitSha !== index.commitSha
+  if (receipt.scopeId !== index.storageScopeId || receipt.releaseId !== index.releaseId
+    || receipt.artifactId !== index.artifactId || receipt.commitSha !== index.commitSha
     || receipt.manifestDigest !== index.manifestDigest || receipt.candidateDigest !== index.candidateDigest
     || receipt.jobId !== index.jobId || receipt.runId !== index.buildRunId || receipt.attempt !== index.attempt) {
     throw new LiveHostError('receipt_invalid');

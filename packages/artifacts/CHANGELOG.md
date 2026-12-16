@@ -10,6 +10,9 @@
   Without one, publication is unchanged. No migration.
 - `./live-host` exports `completionRecheck`: the §8.3 order without the builder image check, which
   `publicationRecheck` keeps.
+- Local completions: the nonce also covers `kind` and `expectedReleaseId`, and the first admission
+  refuses a completion sealed in the future. `verifyStoredReceipt` also compares the storage scope of
+  both origins and, for a local receipt, its ledger id and tree; historical receipts keep verifying.
 
 ## 0.2.30
 
