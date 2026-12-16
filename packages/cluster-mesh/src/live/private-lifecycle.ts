@@ -461,6 +461,14 @@ export class LivePrivateLifecycle {
    * generation), so both requirements are asserted BEFORE any operation is processed: a denial
    * raised mid-loop would leave later operations — including the purge of an already withdrawn
    * declaration — unprocessed.
+   *
+   * Purges are processed BEFORE replacements, and a replacement whose worktree already carries a
+   * purge op is dropped untouched. A withdrawal commits the private visibility barrier in the same
+   * transaction that stages its purge op, so every barrier-checked read of that view — the
+   * replacement's publish witness, its view pointer, its superseded-generation disposal — is denied
+   * from then on. Replaying such a replacement first would abort the loop on the withdrawn view and
+   * leave the purge, its keys and its derived index pending forever; dropping it costs nothing
+   * because `#completePurgeOp` deletes the worktree's replace rows anyway.
    */
   async recoverPendingOperations(scope: StorageScope, grant: ScopeGrant<unknown>): Promise<number> {
     const bound = this.kernel.bindNew(grant) as unknown as ScopedRuntime;
@@ -469,7 +477,8 @@ export class LivePrivateLifecycle {
     const scopeKey = backendScopeKey(scope);
     const pending = this.kernel.engine.db
       .prepare(
-        `SELECT op_id AS opId, op_kind AS opKind, state, payload_json AS payloadJson
+        `SELECT op_id AS opId, op_kind AS opKind, state, clone_id AS cloneId, worktree_id AS worktreeId,
+                payload_json AS payloadJson
          FROM cm_live_private_ops
          WHERE scope_key = ?
          ORDER BY rowid ASC`,
@@ -478,11 +487,23 @@ export class LivePrivateLifecycle {
       opId: string;
       opKind: 'replace' | 'purge';
       state: 'prepared' | 'published' | 'pending';
+      cloneId: string;
+      worktreeId: string;
       payloadJson: string;
     }[];
 
+    const purgedWorktrees = new Set(
+      pending.filter((row) => row.opKind === 'purge').map((row) => `${row.cloneId}\0${row.worktreeId}`),
+    );
+    const ordered = [
+      ...pending.filter((row) => row.opKind === 'purge'),
+      ...pending.filter(
+        (row) => row.opKind === 'replace' && !purgedWorktrees.has(`${row.cloneId}\0${row.worktreeId}`),
+      ),
+    ];
+
     let recovered = 0;
-    for (const row of pending) {
+    for (const row of ordered) {
       if (row.opKind === 'replace') {
         const payload = JSON.parse(row.payloadJson) as PendingReplacePayload;
         if (row.state === 'prepared') {
