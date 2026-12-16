@@ -884,4 +884,142 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it('Finding 12 residual: a replacement that published but crashed before promotion is completed by recovery, while an unpublished prepared op is discarded', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-live-f12r-pub-crash-'));
+    const path = join(dir, 'live-f12r.db');
+    const incarnation = 'live-f12r-inc-1';
+    const scope = { tenantId: 'tenant-f12r', workspaceId: 'ws-f12r' };
+    const grant = grantFor({
+      token: 'g-live-f12r',
+      moduleId: 'engram-live',
+      scope,
+      operations: ['read', 'write', 'publish', 'maintain'],
+    });
+    const nowMs = Date.parse('2026-12-16T09:40:00.000Z');
+    const clock = () => new Date(nowMs).toISOString();
+    const { declaration, clone, worktree } = makeDeclarationFixture(scope.tenantId, 'repo-f12r');
+    const keyPort = createInMemoryKeyProtectionPort();
+    const V1 = 'FINDING12R-SUPERSEDED-SECRET-111';
+    const V2 = 'FINDING12R-PUBLISHED-SUCCESSOR-222';
+    const V3 = 'FINDING12R-UNPUBLISHED-SUCCESSOR-333';
+    const query = {
+      cloneId: clone.cloneId,
+      worktreeId: worktree.worktreeId,
+      kind: 'working-tree' as const,
+      diffKind: 'unstaged' as const,
+    };
+    type Store = ReturnType<typeof openLiveSqliteStore>;
+    type Token = Awaited<ReturnType<Store['issueFencingToken']>>['token'];
+    const replace = (
+      store: Store,
+      token: Token,
+      snapshotId: string,
+      payload: string,
+      terms: readonly string[],
+      frontierVersion: string,
+      injectFailureAfterStep?: 'pre-publish' | 'after-publish-before-promotion',
+    ) =>
+      store.privateLifecycle.replaceLatestSnapshot(
+        scope,
+        grant,
+        {
+          declaration,
+          cloneId: clone.cloneId,
+          worktreeId: worktree.worktreeId,
+          snapshotId,
+          kind: 'working-tree',
+          diffKind: 'unstaged',
+          plaintextPayload: Buffer.from(payload, 'utf8'),
+          derivedIndexTerms: terms,
+          frontierVersion,
+        },
+        token,
+        injectFailureAfterStep ? { injectFailureAfterStep } : undefined,
+      );
+    const opStates = (store: Store): readonly string[] =>
+      (
+        store.kernel.engine.db
+          .prepare(`SELECT state FROM cm_live_private_ops WHERE op_kind = 'replace' ORDER BY rowid ASC`)
+          .all() as unknown as readonly { state: string }[]
+      ).map((row) => row.state);
+    let v1Sealed!: NonNullable<
+      Awaited<ReturnType<Store['privateLifecycle']['replaceLatestSnapshot']>>['sealedPayload']
+    >;
+
+    // Side A: v2 PUBLISHES (becomes current) but the process crashes before the op is promoted
+    // to 'published', leaving it 'prepared'. Recovery must recognize the successor is current
+    // and still complete the revocation, disposal and index swap.
+    const store1 = openLiveSqliteStore({ path, incarnation, cursorSecret: 's-f12r', now: clock, protectionKeyPort: keyPort });
+    try {
+      store1.declarations.register(scope, declaration);
+      const { token: tok1 } = await store1.issueFencingToken({
+        scope,
+        declaration,
+        view: 'private',
+        ownerId: grant.principalId,
+        ttlMs: 120_000,
+      });
+      v1Sealed = (await replace(store1, tok1, snapId('f12r01'), V1, ['f12r_v1_term'], '1')).sealedPayload!;
+      await assert.rejects(
+        () => replace(store1, tok1, snapId('f12r02'), V2, ['f12r_v2_term'], '2', 'after-publish-before-promotion'),
+        /injected/i,
+      );
+      assert.deepEqual(opStates(store1), ['prepared'], 'the crash window must leave the replace op prepared');
+    } finally {
+      store1.close();
+    }
+
+    const store2 = openLiveSqliteStore({ path, incarnation, cursorSecret: 's-f12r', now: clock, protectionKeyPort: keyPort });
+    try {
+      const beforeRecovery = await store2.privateLifecycle.readLatestSnapshot(scope, grant, query);
+      assert.equal(beforeRecovery.snapshotId, snapId('f12r02'), 'the successor DID become current before the crash');
+      const recovered = await store2.privateLifecycle.recoverPendingOperations(scope, grant);
+      assert.equal(recovered, 1, 'recovery must complete a prepared op whose successor is current');
+      assert.deepEqual(opStates(store2), [], 'the completed prepared op row must be gone');
+      await expectCode(
+        () => store2.protectedPayloads.openSealed(v1Sealed),
+        'denied',
+        'recovery of a published successor must revoke the superseded key',
+      );
+      const latest = await store2.privateLifecycle.readLatestSnapshot(scope, grant, query);
+      assert.equal(latest.status, 'available');
+      assert.equal(Buffer.from(latest.plaintext!).toString('utf8'), V2);
+      assert.deepEqual(store2.privateLifecycle.listDerivedIndexTerms(scope, clone.cloneId, worktree.worktreeId), [
+        'f12r_v2_term',
+      ]);
+      assert.deepEqual(directoryContainsBytes(dir, V1), [], 'recovery must dispose the superseded payload');
+
+      // Side B: v3 crashes BEFORE publish, so the successor never became current. Recovery must
+      // discard the prepared op without touching the still-current v2 snapshot.
+      const { token: tok2 } = await store2.issueFencingToken({
+        scope,
+        declaration,
+        view: 'private',
+        ownerId: grant.principalId,
+        ttlMs: 120_000,
+      });
+      await assert.rejects(() => replace(store2, tok2, snapId('f12r03'), V3, ['f12r_v3_term'], '3', 'pre-publish'), /injected/i);
+    } finally {
+      store2.close();
+    }
+
+    const store3 = openLiveSqliteStore({ path, incarnation, cursorSecret: 's-f12r', now: clock, protectionKeyPort: keyPort });
+    try {
+      const recovered = await store3.privateLifecycle.recoverPendingOperations(scope, grant);
+      assert.equal(recovered, 0, 'an unpublished prepared op MUST be discarded, not completed');
+      assert.deepEqual(opStates(store3), [], 'the discarded prepared op row must be gone');
+      const latest = await store3.privateLifecycle.readLatestSnapshot(scope, grant, query);
+      assert.equal(latest.status, 'available');
+      assert.equal(latest.snapshotId, snapId('f12r02'));
+      assert.equal(Buffer.from(latest.plaintext!).toString('utf8'), V2);
+      assert.deepEqual(store3.privateLifecycle.listDerivedIndexTerms(scope, clone.cloneId, worktree.worktreeId), [
+        'f12r_v2_term',
+      ]);
+      assert.deepEqual(directoryContainsBytes(dir, V3), []);
+    } finally {
+      store3.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
