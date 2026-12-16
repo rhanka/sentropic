@@ -1,6 +1,6 @@
 import type { ClusterMeshHonoNamespaceModule } from '@sentropic/cluster-mesh';
 import { remoteMounts } from '../ports/remote.ts';
-import { admitInvocation, assertUnambiguousClaims, AuthorityRefusalError, createRemoteMeshRouterFromHandler, invocationFrom, type RemoteRequestHandler, type RemoteSharedAuthority, type UnverifiedRefusalPort } from './mesh.ts';
+import { abandonOnAbort, admitInvocation, assertUnambiguousClaims, AuthorityRefusalError, createRemoteMeshRouterFromHandler, invocationFrom, type RemoteRequestHandler, type RemoteSharedAuthority, type UnverifiedRefusalPort } from './mesh.ts';
 import type { RemoteMeshUpgradeRequest, RemoteMeshUpgradeSocket, RemoteMeshUpgradeSurface } from './mesh-upgrade.ts';
 
 /**
@@ -38,7 +38,8 @@ export interface RemoteFeatureOptions {
   readonly createUpgrade?: (authority: RemoteFeatureInput) => RemoteMeshUpgradeSurface | undefined;
   // Records unverified invocation refusals without promoting caller claims.
   readonly unverifiedRefusals?: UnverifiedRefusalPort;
-  // Bounded upgrade admission reservation and timeout before awaiting authority.
+  // Bounds the admissions whose authority work has not settled, and the time a
+  // socket waits for one.
   readonly maxPendingUpgradeAdmissions?: number;
   readonly upgradeAdmissionTimeoutMs?: number;
 }
@@ -69,67 +70,62 @@ function refuseUpgrade(socket: RemoteMeshUpgradeSocket, status: 403 | 503): void
 // with bounded pre-auth admission reservation and timeout before awaiting the
 // authority (N5, round 3): invalid protocol/origin requests are rejected at
 // preflight without reaching the authority, concurrent pending verifications
-// are capped and timed out with guaranteed release on every outcome, and no
-// handshake, browser admission or trunk dial happens before verification and
-// receipt persistence succeed.
+// are capped, and no handshake, browser admission or trunk dial happens before
+// verification and receipt persistence succeed. A timeout, a drain of the
+// owning generation and a departed client all cancel the pending admission.
 function withAuthorityAdmission(
   surface: RemoteMeshUpgradeSurface,
   authority: RemoteSharedAuthority,
   limits: { readonly maxPendingAdmissions: number; readonly admissionTimeoutMs: number },
 ): RemoteMeshUpgradeSurface {
-  let pendingAdmissions = 0;
+  let unsettledAdmissions = 0;
   return {
     paths: surface.paths,
     ...(surface.preflight ? { preflight: surface.preflight.bind(surface) } : {}),
     async handle(request: RemoteMeshUpgradeRequest, socket: RemoteMeshUpgradeSocket) {
-      if (socket.socket.destroyed) return;
+      const raw = socket.socket;
+      if (raw.destroyed) return;
       if (surface.preflight && !surface.preflight(request, socket)) return;
-      if (pendingAdmissions >= limits.maxPendingAdmissions) {
+      if (unsettledAdmissions >= limits.maxPendingAdmissions) {
         refuseUpgrade(socket, 503);
         return;
       }
-      pendingAdmissions += 1;
-      let released = false;
-      const release = () => {
-        if (!released) {
-          released = true;
-          pendingAdmissions -= 1;
-        }
-      };
       const invocation = invocationFrom(request.method, request.route, (name) => {
         const value = request.headers[name] ?? request.headers[name.toLowerCase()];
         return Array.isArray(value) ? value[0] : value;
       }, authority.generationId);
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      let timedOut = false;
       const abort = new AbortController();
-      const admission = admitInvocation(authority, invocation, abort.signal);
-      admission.catch(() => undefined);
-      // The timer bounds socket service, not authority work (R4-2, round 4):
-      // the abort is observed before the accepted receipt append, but an append
-      // already awaited is never recalled, so a slow receipts port can still
-      // write an `accepted` receipt for the upgrade this timeout refuses. Nothing
-      // is served without that receipt either way.
-      const timeout = new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => {
-          timedOut = true;
-          abort.abort();
-          reject(new AuthorityRefusalError(503, 'authority_unavailable', 'authority verification timed out'));
-        }, limits.admissionTimeoutMs);
-      });
+      const cancel = () => { abort.abort(); };
+      const cancellation = {
+        get aborted() { return abort.signal.aborted || socket.signal?.aborted === true || socket.accepting?.() === false; },
+      };
+      const timer = setTimeout(cancel, limits.admissionTimeoutMs);
+      raw.once('close', cancel);
+      socket.signal?.addEventListener('abort', cancel, { once: true });
+      // The reservation is held until the authority work settles, not until the
+      // socket is answered: the ports take no cancellation, so a stalled
+      // authority keeps at most `maxPendingAdmissions` operations outstanding
+      // however many clients time out. An append already entered is never
+      // recalled either (R4-2, round 4): a slow receipts port can still write an
+      // `accepted` receipt for an upgrade refused here. Nothing is served.
+      unsettledAdmissions += 1;
+      const admission = admitInvocation(authority, invocation, cancellation)
+        .finally(() => { unsettledAdmissions -= 1; });
       try {
-        await Promise.race([admission, timeout]);
+        await abandonOnAbort(admission, abort.signal);
       } catch (error) {
-        if (error instanceof AuthorityRefusalError) {
-          refuseUpgrade(socket, error.status);
-          return;
-        }
-        throw error;
+        if (!(error instanceof AuthorityRefusalError)) throw error;
+        refuseUpgrade(socket, error.status);
+        return;
       } finally {
-        if (timer !== undefined) clearTimeout(timer);
-        release();
+        clearTimeout(timer);
+        raw.off('close', cancel);
+        socket.signal?.removeEventListener('abort', cancel);
       }
-      if (timedOut || socket.socket.destroyed) return;
+      if (raw.destroyed || cancellation.aborted) {
+        refuseUpgrade(socket, 503);
+        return;
+      }
       return surface.handle(request, socket);
     },
   };
