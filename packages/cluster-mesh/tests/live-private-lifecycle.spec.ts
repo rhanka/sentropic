@@ -1279,6 +1279,111 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
     }
   }, 60_000);
 
+  it('round-5 crash-point matrix: every publish window recovers to exactly one live key with no phantom ref', async () => {
+    const h = privateReplaceHarness('f12mx-matrix');
+    const V1 = 'MX-V1-111';
+    const V2 = 'MX-V2-222';
+    const V3 = 'MX-V3-SAME-CAPTURE-333';
+    const recordKey = `priv-snap:${h.worktree.worktreeId}:working-tree:unstaged`;
+    const currentSealed = async (store: ReturnType<typeof h.open>) => {
+      const raw = await store.adapter.readCurrentRecord(h.scope, h.grant, privateViewName(h.clone.cloneId, h.worktree.worktreeId), recordKey);
+      const dto = decodeStoredLiveFact<LiveLocalSnapshotFactDto>(raw!);
+      return dto.sealed.state === 'sealed' ? dto.sealed : null;
+    };
+    const terms = (store: ReturnType<typeof h.open>) => store.privateLifecycle.listDerivedIndexTerms(h.scope, h.clone.cloneId, h.worktree.worktreeId);
+    const latestText = async (store: ReturnType<typeof h.open>) => {
+      const latest = await store.privateLifecycle.readLatestSnapshot(h.scope, h.grant, h.query);
+      assert.equal(latest.status, 'available');
+      return Buffer.from(latest.plaintext!).toString('utf8');
+    };
+    let store = h.open();
+    try {
+      store.declarations.register(h.scope, h.declaration);
+      let tok = await h.issueToken(store);
+      await h.replace(store, tok, snapId('f12c31'), V1, ['mx_v1_term'], '1');
+      // Window 1: crash BEFORE publish — the attempt never became current, recovery discards it.
+      await assert.rejects(() => h.replace(store, tok, snapId('f12c32'), 'MX-NEVER-999', ['mx_never_term'], '2', 'pre-publish'), /injected/i);
+      assert.deepEqual(h.opStates(store), ['prepared']);
+    } finally {
+      store.close();
+    }
+    store = h.open();
+    try {
+      assert.equal(await store.privateLifecycle.recoverPendingOperations(h.scope, h.grant), 0, 'before-publish op must be discarded');
+      assert.equal(h.activeKeyRef(store), (await currentSealed(store))?.keyRef, 'the live key is still the V1 record key');
+      assert.equal(await latestText(store), V1);
+      assert.deepEqual(terms(store), ['mx_v1_term']);
+      // Window 2: crash INSIDE the uncertain-publish window (committed, session not saved).
+      const tok = await h.issueToken(store);
+      await assert.rejects(() => h.replace(store, tok, snapId('f12c33'), V2, ['mx_v2_term'], '3', 'uncertain-publish'), /uncertain/i);
+      assert.deepEqual(h.opStates(store), ['prepared']);
+    } finally {
+      store.close();
+    }
+    store = h.open();
+    let v2Sealed!: NonNullable<Awaited<ReturnType<typeof currentSealed>>>;
+    let k3: string | null = null;
+    try {
+      assert.equal(await store.privateLifecycle.recoverPendingOperations(h.scope, h.grant), 1, 'uncertain-publish op must complete');
+      v2Sealed = (await currentSealed(store))!;
+      assert.equal(h.activeKeyRef(store), v2Sealed.keyRef, 'tracked ref is the published V2 record ref, no phantom');
+      assert.equal(await latestText(store), V2);
+      assert.deepEqual(terms(store), ['mx_v2_term']);
+      // Window 3: crash AFTER the session save but BEFORE promotion to 'published'.
+      const tok = await h.issueToken(store);
+      await assert.rejects(() => h.replace(store, tok, snapId('f12c34'), V3, ['mx_v3_term'], '4', 'after-publish-before-promotion'), /injected/i);
+      assert.deepEqual(h.opStates(store), ['prepared']);
+    } finally {
+      store.close();
+    }
+    store = h.open();
+    try {
+      assert.equal(await store.privateLifecycle.recoverPendingOperations(h.scope, h.grant), 1, 'published-before-promotion op must complete');
+      k3 = (await currentSealed(store))?.keyRef ?? null;
+      assert.equal(h.activeKeyRef(store), k3);
+      await expectCode(() => store.protectedPayloads.openSealed(v2Sealed), 'denied', 'recovery must revoke the V2 key');
+      assert.equal(await latestText(store), V3);
+      assert.deepEqual(terms(store), ['mx_v3_term']);
+      // Window 4a: same-capture re-delivery ABANDONED before publish — discarded, V3 key untouched.
+      const tok = await h.issueToken(store);
+      await assert.rejects(() => h.replace(store, tok, snapId('f12c34'), V3, ['mx_stale_term'], '5', 'pre-publish'), /injected/i);
+      assert.deepEqual(h.opStates(store), ['prepared']);
+    } finally {
+      store.close();
+    }
+    store = h.open();
+    try {
+      assert.equal(await store.privateLifecycle.recoverPendingOperations(h.scope, h.grant), 0, 'abandoned re-delivery must be discarded');
+      assert.equal(h.activeKeyRef(store), k3, 'the published V3 key must remain the only tracked key');
+      assert.equal(await latestText(store), V3);
+      assert.deepEqual(terms(store), ['mx_v3_term']);
+      // Window 4b: same-capture stale op left behind, then a RETRY of the capture publishes.
+      const tok = await h.issueToken(store);
+      await assert.rejects(() => h.replace(store, tok, snapId('f12c34'), V3, ['mx_stale_term'], '6', 'pre-publish'), /injected/i);
+      const retry = await h.replace(store, tok, snapId('f12c34'), V3, ['mx_retry_term'], '7');
+      assert.equal(h.activeKeyRef(store), retry.keyRef);
+      assert.deepEqual(h.opStates(store), ['prepared'], 'the stale op survives the successful retry');
+    } finally {
+      store.close();
+    }
+    store = h.open();
+    try {
+      assert.equal(await store.privateLifecycle.recoverPendingOperations(h.scope, h.grant), 0, 'stale same-capture op must be discarded after retry');
+      assert.deepEqual(h.opStates(store), []);
+      const retrySealedNow = (await currentSealed(store))!;
+      assert.equal(h.activeKeyRef(store), retrySealedNow.keyRef, 'no phantom ref from the stale attempt');
+      assert.equal(await latestText(store), V3);
+      assert.deepEqual(terms(store), ['mx_retry_term']);
+      // No phantom: the next replacement revokes the retry key (the one live key), nothing else.
+      const tok = await h.issueToken(store);
+      await h.replace(store, tok, snapId('f12c35'), 'MX-V4-444', ['mx_v4_term'], '8');
+      await expectCode(() => store.protectedPayloads.openSealed(retrySealedNow), 'denied', 'next replacement must revoke the retry key');
+    } finally {
+      store.close();
+      h.cleanup();
+    }
+  }, 60_000);
+
   it('Finding 12 recovery authority: recovery requires read up front and is denied before any durable op is processed', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cm-live-f12-auth-'));
     const path = join(dir, 'live-f12-auth.db');
