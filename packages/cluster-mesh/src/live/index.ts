@@ -282,7 +282,9 @@ export {
   type ReadLatestSnapshotQuery,
   type ReadLatestSnapshotResult,
   type ReplaceLatestSnapshotInput,
+  type ReplaceLatestSnapshotOptions,
   type ReplaceLatestSnapshotResult,
+  type UnregisterPrivatePurgeOptions,
   type UnregisterPrivatePurgeOutcome,
 } from './private-lifecycle.js';
 

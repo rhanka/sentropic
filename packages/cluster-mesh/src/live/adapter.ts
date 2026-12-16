@@ -65,8 +65,11 @@ import {
   committedViewName,
   LIVE_GENERATION_DESCRIPTOR,
   LIVE_GENERATIONS_V1_CLAIM,
+  LIVE_INDEX_CHUNK_SIZE,
+  LIVE_INDEX_META_KEY,
   LIVE_MANIFEST_RECORD_KEY,
   LIVE_MODULE_ID,
+  liveIndexChunkKey,
   privateViewName,
 } from './descriptor.js';
 
@@ -628,6 +631,18 @@ export class LiveStorageAdapter {
     fencingToken: ScopeFencingTokenDto,
     options: DeliverLiveBatchOptions = {},
   ): Promise<LiveBatchDeliveryReceipt> {
+    const res = await this.#deliverBatchCore(scope, grant, batch, fencingToken, options);
+    return res.receipt;
+  }
+
+  async #deliverBatchCore(
+    scope: StorageScope,
+    grant: ScopeGrant<unknown>,
+    batch: LiveFactBatchDto,
+    fencingToken: ScopeFencingTokenDto,
+    options: DeliverLiveBatchOptions = {},
+    inCommitTx?: (receipt: LiveBatchDeliveryReceipt, nowIso: string) => void,
+  ): Promise<{ readonly receipt: LiveBatchDeliveryReceipt; readonly replayed: boolean }> {
     const valid = validateLiveFactBatch(batch);
     if (!valid.ok) {
       throw new StorageInvalidCommandError(`invalid live fact batch: ${valid.errors.join('; ')}`);
@@ -784,7 +799,7 @@ export class LiveStorageAdapter {
       });
 
       if (prepared.kind === 'committed') {
-        return prepared.receipt;
+        return { receipt: prepared.receipt, replayed: true };
       }
 
       const bound = this.#bind(grant);
@@ -1017,7 +1032,10 @@ export class LiveStorageAdapter {
           if (dup.inputDigest !== encoded.batchDigest) {
             throw new StorageIdempotencyConflictError(`batch ${batch.batchId} conflict inside commit`);
           }
-          return Object.freeze(JSON.parse(dup.resultReceipt) as LiveBatchDeliveryReceipt);
+          return {
+            receipt: Object.freeze(JSON.parse(dup.resultReceipt) as LiveBatchDeliveryReceipt),
+            replayed: true,
+          };
         }
 
         const latestSession = this.#loadSession(scope, batch.generationId) ?? session;
@@ -1065,7 +1083,10 @@ export class LiveStorageAdapter {
           .run(nowIso, scopeKey, batch.batchId);
 
         this.#saveSession(scope, batch.generationId, updatedSession, true);
-        return candidateReceipt;
+        if (inCommitTx) {
+          inCommitTx(candidateReceipt, nowIso);
+        }
+        return { receipt: candidateReceipt, replayed: false };
       });
     });
   }
@@ -1452,18 +1473,58 @@ export class LiveStorageAdapter {
     const currentState = await genPort.state(viewName, handle.generation);
 
     if (currentState === 'staging') {
-      const existingManifestRaw = await genPort.readRecord(viewName, LIVE_MANIFEST_RECORD_KEY);
-      const manifestSet = new Set<string>(parseManifestKeys(existingManifestRaw));
+      // Read existing keys from chunked index (idx:meta + idx:chunk:*), falling back to legacy idx:manifest
+      const manifestSet = new Set<string>();
+      const existingMetaRaw = await genPort.readRecord(viewName, LIVE_INDEX_META_KEY);
+      let prevChunkCount = 0;
+      if (existingMetaRaw) {
+        try {
+          const meta = JSON.parse(existingMetaRaw) as { chunkCount?: number };
+          prevChunkCount = Number(meta.chunkCount ?? 0);
+          for (let c = 0; c < prevChunkCount; c += 1) {
+            const chunkRaw = await genPort.readRecord(viewName, liveIndexChunkKey(c));
+            for (const k of parseManifestKeys(chunkRaw)) {
+              if (!k.startsWith('idx:')) manifestSet.add(k);
+            }
+          }
+        } catch {
+          /* fall through to legacy manifest if malformed */
+        }
+      } else {
+        const existingManifestRaw = await genPort.readRecord(viewName, LIVE_MANIFEST_RECORD_KEY);
+        for (const k of parseManifestKeys(existingManifestRaw)) {
+          if (!k.startsWith('idx:')) manifestSet.add(k);
+        }
+      }
+
       for (const k of stagedKeys) {
-        if (k !== LIVE_MANIFEST_RECORD_KEY) manifestSet.add(k);
+        if (!k.startsWith('idx:')) manifestSet.add(k);
       }
       for (const k of tombstonedKeys) {
         manifestSet.delete(k);
       }
-      const nextManifest = sortUnique(manifestSet);
+
+      const nextKeys = sortUnique(manifestSet);
+      const chunkCount = Math.ceil(nextKeys.length / LIVE_INDEX_CHUNK_SIZE);
+      const indexRecords: Record<string, string | null> = {
+        [LIVE_INDEX_META_KEY]: JSON.stringify({
+          version: 1,
+          totalKeys: nextKeys.length,
+          chunkSize: LIVE_INDEX_CHUNK_SIZE,
+          chunkCount,
+        }),
+      };
+      for (let c = 0; c < chunkCount; c += 1) {
+        const slice = nextKeys.slice(c * LIVE_INDEX_CHUNK_SIZE, (c + 1) * LIVE_INDEX_CHUNK_SIZE);
+        indexRecords[liveIndexChunkKey(c)] = JSON.stringify(slice);
+      }
+      for (let c = chunkCount; c < prevChunkCount; c += 1) {
+        indexRecords[liveIndexChunkKey(c)] = null;
+      }
+
       await genPort.stage(
         handle,
-        { records: { [LIVE_MANIFEST_RECORD_KEY]: JSON.stringify(nextManifest) } },
+        { records: indexRecords },
         { fence: writerFence },
       );
     }
@@ -2386,16 +2447,37 @@ export class LiveStorageAdapter {
       }
     }
 
-    const batchReceipt = await this.deliverBatch(scope, grant, batch, fencingToken, options);
-    const writerFence = writerFenceFromToken(fencingToken);
     const scopeKey = backendScopeKey(scope);
-    const nowIso = this.clock();
 
-    if (cursorsToRecord.length > 0 || jobsToRecord.length > 0) {
-      this.#withImmediateTx(() => {
-        this.kernel.fences!.verifyFence(scope, grant.principalId, writerFence, this.kernel.incarnation);
+    // Atomically commit batch reception + monotonic PR cursor/job upserts inside ONE BEGIN IMMEDIATE tx.
+    // Replaying an already-committed batch is 100% side-effect-free (inCommitTx is never invoked on replay!).
+    const { receipt: batchReceipt } = await this.#deliverBatchCore(
+      scope,
+      grant,
+      batch,
+      fencingToken,
+      options,
+      (_committedReceipt, nowIso) => {
         for (const cursor of cursorsToRecord) {
           const repoKey = `${cursor.repositoryOwner}/${cursor.repositoryRepo}`;
+          const existingRow = this.kernel.engine.db
+            .prepare('SELECT cursor_json AS cursorJson FROM cm_live_pr_cursors WHERE scope_key = ? AND repo_key = ?')
+            .get(scopeKey, repoKey) as { cursorJson: string } | undefined;
+          if (existingRow) {
+            const existing = JSON.parse(existingRow.cursorJson) as LivePrSyncCursorDto;
+            // Monotonic cursor transition: never regress updatedAtCursor or lastSuccessAt
+            const incomingUpdated = cursor.updatedAtCursor ?? -1;
+            const existingUpdated = existing.updatedAtCursor ?? -1;
+            if (incomingUpdated < existingUpdated) {
+              continue;
+            }
+            if (
+              incomingUpdated === existingUpdated &&
+              (cursor.lastSuccessAt ?? 0) < (existing.lastSuccessAt ?? 0)
+            ) {
+              continue;
+            }
+          }
           this.kernel.engine.db
             .prepare(
               `INSERT INTO cm_live_pr_cursors(scope_key, repo_key, cursor_json, updated_at)
@@ -2405,9 +2487,32 @@ export class LiveStorageAdapter {
             )
             .run(scopeKey, repoKey, JSON.stringify(cursor), nowIso);
         }
+
         for (const { job, acknowledged } of jobsToRecord) {
           const repoKey = `${job.repositoryOwner}/${job.repositoryRepo}`;
           const headOidKey = `${job.headOid.algorithm}:${job.headOid.oid}`;
+          const existingRow = this.kernel.engine.db
+            .prepare(
+              `SELECT state, acknowledged, job_json AS jobJson
+               FROM cm_live_pr_object_jobs
+               WHERE scope_key = ? AND repo_key = ? AND pr_number = ? AND head_oid_key = ?`,
+            )
+            .get(scopeKey, repoKey, job.prNumber, headOidKey) as
+            | { state: string; acknowledged: number; jobJson: string }
+            | undefined;
+
+          if (existingRow) {
+            // Monotonic job transition: once acknowledged/acquired, NEVER regress!
+            if (Number(existingRow.acknowledged) === 1 || existingRow.state === 'acquired') {
+              continue;
+            }
+            // Among non-acquired states, never regress attempt counter when incoming is not acquired
+            const existingJob = JSON.parse(existingRow.jobJson) as LivePrObjectJobDto;
+            if (!acknowledged && job.attempts < existingJob.attempts) {
+              continue;
+            }
+          }
+
           this.kernel.engine.db
             .prepare(
               `INSERT INTO cm_live_pr_object_jobs(
@@ -2430,8 +2535,8 @@ export class LiveStorageAdapter {
               nowIso,
             );
         }
-      });
-    }
+      },
+    );
 
     return Object.freeze({
       batchReceipt,

@@ -29,6 +29,8 @@ import {
   canonicalEncodeLiveValue,
   classifyLiveFactKind,
   classifyLiveFactPrivacy,
+  decodeStoredLiveFact,
+  encodeStoredLiveFact,
   LIVE_CONTRACT_VERSION,
   type LiveCommitFactDto,
   type LiveFactDto,
@@ -285,6 +287,14 @@ export class LiveTransferCoordinator {
       .update(canonicalPayload, 'utf8')
       .digest('hex');
 
+    // Encode each fact canonically using @sentropic/engram-live's batch codec so binary Uint8Array fields
+    // reconstruct losslessly across SQLite close/reopen without JSON.parse corruption.
+    const factScope = { tenant: scope.tenantId, clone: decl.cloneId };
+    const encodedFactsEnvelope = JSON.stringify({
+      codec: 'engram-live-stored-facts/1',
+      items: collected.map((fact) => encodeStoredLiveFact(factScope, fact)),
+    });
+
     const transferId = `xfer-${randomUUID()}`;
     const scopeKey = backendScopeKey(scope);
     const nowIso = this.clock();
@@ -324,7 +334,7 @@ export class LiveTransferCoordinator {
           sourceGenerationId,
           this.kernel.incarnation,
           payloadDigest,
-          canonicalPayload,
+          encodedFactsEnvelope,
           nowIso,
         );
       return Object.freeze({
@@ -371,12 +381,26 @@ export class LiveTransferCoordinator {
       | undefined;
     if (!row) return null;
     const { factsJson, ...rest } = row;
+    const parsedEnvelope = JSON.parse(factsJson) as unknown;
+    let decodedFacts: readonly LiveFactDto[];
+    if (
+      typeof parsedEnvelope === 'object' &&
+      parsedEnvelope !== null &&
+      !Array.isArray(parsedEnvelope) &&
+      (parsedEnvelope as { codec?: unknown }).codec === 'engram-live-stored-facts/1' &&
+      Array.isArray((parsedEnvelope as { items?: unknown }).items)
+    ) {
+      const items = (parsedEnvelope as { readonly items: readonly string[] }).items;
+      decodedFacts = items.map((item) => decodeStoredLiveFact<LiveFactDto>(item));
+    } else {
+      decodedFacts = parsedEnvelope as readonly LiveFactDto[];
+    }
     return Object.freeze({
       ...rest,
       declarationRevision: Number(rest.declarationRevision),
       bindingRevision: Number(rest.bindingRevision),
       contractVersion: Number(rest.contractVersion),
-      facts: Object.freeze(JSON.parse(factsJson) as LiveFactDto[]),
+      facts: Object.freeze(decodedFacts),
     });
   }
 
@@ -391,19 +415,27 @@ export class LiveTransferCoordinator {
     const scopeKey = backendScopeKey(scope);
     const nowIso = this.clock();
 
-    return this.#withImmediateTx(() => {
+    // Commit durable invalidation inside the transaction BEFORE throwing denied
+    // (throwing inside #withImmediateTx would roll back the invalidation UPDATE!).
+    const outcome = this.#withImmediateTx(():
+      | { readonly kind: 'ok'; readonly record: LiveTransferRecord }
+      | { readonly kind: 'denied'; readonly message: string } => {
       const existing = this.inspectTransfer(scope, input.transferId);
       if (!existing) {
         throw new StorageInvalidCommandError(`unknown transfer ${input.transferId}`);
       }
       if (existing.status === 'invalidated' || existing.status === 'revoked') {
-        throw new StorageDeniedError(`transfer ${input.transferId} is ${existing.status} and cannot complete or redirect`);
+        return {
+          kind: 'denied',
+          message: `transfer ${input.transferId} is ${existing.status} and cannot complete or redirect`,
+        };
       }
       if (existing.status === 'completed') {
-        return existing;
+        return { kind: 'ok', record: existing };
       }
 
-      // Re-check active declaration and exact binding triplet (no stale completion!)
+      // Re-check complete original publication binding (declaration status, declarationRevision,
+      // binding triplet, and policyVersion — no stale completion or redirection!)
       const active = this.declarations.find(scope, {
         declarationId: existing.declarationId,
         cloneId: existing.cloneId,
@@ -412,14 +444,16 @@ export class LiveTransferCoordinator {
       if (
         !active ||
         active.status !== 'declared' ||
+        active.declaration.declarationRevision !== existing.declarationRevision ||
         active.declaration.serverWorkspaceId !== existing.serverWorkspaceId ||
         active.declaration.serverIssuer !== existing.serverIssuer ||
-        active.declaration.bindingRevision !== existing.bindingRevision
+        active.declaration.bindingRevision !== existing.bindingRevision ||
+        active.declaration.policyVersion !== existing.policyVersion
       ) {
         this.kernel.engine.db
           .prepare("UPDATE cm_live_transfers SET status = 'invalidated', updated_at = ? WHERE scope_key = ? AND transfer_id = ?")
           .run(nowIso, scopeKey, existing.transferId);
-        throw new StorageDeniedError('transfer binding is no longer current');
+        return { kind: 'denied', message: 'transfer publication binding or declaration revision is no longer current' };
       }
 
       // Verify destination publication receipt strictly matches staged transfer
@@ -445,7 +479,12 @@ export class LiveTransferCoordinator {
         )
         .run(rcpt.destinationGenerationId, rcpt.destinationReceiptId, nowIso, scopeKey, existing.transferId);
 
-      return this.inspectTransfer(scope, existing.transferId)!;
+      return { kind: 'ok', record: this.inspectTransfer(scope, existing.transferId)! };
     });
+
+    if (outcome.kind === 'denied') {
+      throw new StorageDeniedError(outcome.message);
+    }
+    return outcome.record;
   }
 }

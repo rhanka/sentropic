@@ -14,9 +14,13 @@ import { toCommitAndChangedFileFacts } from '@sentropic/engram-live';
 import {
   buildGenerationCompletionMessage,
   buildLiveFactBatch,
+  canonicalEncodeValue,
   committedViewName,
   createGenerationCorrelation,
   LIVE_CONTRACT_VERSION,
+  LIVE_INDEX_CHUNK_PREFIX,
+  LIVE_INDEX_META_KEY,
+  LIVE_MANIFEST_RECORD_KEY,
   LIVE_POLICY_VERSION,
   LIVE_PRODUCER_NAME,
   MAX_READER_PAGE_BYTES,
@@ -445,6 +449,133 @@ describe('L3a-L2 bounded pinned readers', () => {
           }),
         (err: unknown) => err instanceof StorageDeniedError && err.reason === undefined,
       );
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('Finding 10 RED: independently measured canonical serialized response stays within limitBytes (including binary facts, cursor & metadata) and uses bounded chunked traversal', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-live-f10-bounds-'));
+    const path = join(dir, 'live-f10.db');
+    const scope = { tenantId: 'tenant-f10', workspaceId: 'ws-f10' };
+    const grant = grantFor({
+      token: 'g-live-f10',
+      moduleId: 'engram-live',
+      scope,
+      operations: ['read', 'write', 'publish', 'maintain'],
+    });
+    const nowMs = Date.parse('2026-12-16T07:30:00.000Z');
+    const clock = () => new Date(nowMs).toISOString();
+    const { declaration, clone } = makeDeclarationFixture(scope.tenantId, 'repo-f10');
+    const view = committedViewName(clone.cloneId);
+
+    const store = openLiveSqliteStore({ path, incarnation: 'live-f10-inc-1', cursorSecret: 's-f10', now: clock });
+    try {
+      store.declarations.register(scope, declaration);
+      const { token } = await store.issueFencingToken({
+        scope,
+        declaration,
+        view: 'committed',
+        ownerId: grant.principalId,
+        ttlMs: 120_000,
+      });
+
+      // 1. Publish 450 commits (3 index chunks of 200) containing non-UTF-8 binary Uint8Array messages!
+      const rawBin = new Uint8Array(256);
+      for (let b = 0; b < 256; b += 1) rawBin[b] = b;
+      const facts = Array.from({ length: 450 }, (_, i) =>
+        toCommitAndChangedFileFacts({
+          cloneId: clone.cloneId,
+          algorithm: 'sha1',
+          oid: (i + 1).toString(16).padStart(40, '0'),
+          tree: (i + 10001).toString(16).padStart(40, '0'),
+          parents: [],
+          author: { name: 'Carol', email: 'carol@example.com', unixSeconds: 1700000200 + i, offsetMinutes: 0 },
+          committer: { name: 'Carol', email: 'carol@example.com', unixSeconds: 1700000200 + i, offsetMinutes: 0 },
+          subject: `bin-${i}`,
+          message: rawBin,
+          parentDiffs: [],
+          extractorVersion: 'git-stream/1',
+          policyVersion: LIVE_POLICY_VERSION,
+        }).commit,
+      );
+
+      // Deliver in 3 batches of 150
+      const receipts: BatchDeliveryReceiptDto[] = [];
+      for (let g = 0; g < 3; g += 1) {
+        const batch = buildLiveFactBatch({
+          scope: { tenant: scope.tenantId, clone: clone.cloneId },
+          producerName: LIVE_PRODUCER_NAME,
+          contractVersion: LIVE_CONTRACT_VERSION,
+          policyVersion: LIVE_POLICY_VERSION,
+          generationId: 'gen:0000004001',
+          batchId: `batch:f10-${g + 1}`,
+          facts: facts.slice(g * 150, (g + 1) * 150),
+        });
+        receipts.push(await store.adapter.deliverBatch(scope, grant, batch, token));
+      }
+      const pub = await store.adapter.completeGeneration(
+        scope,
+        grant,
+        makeCommittedCompletion('gen:0000004001', { tenant: scope.tenantId, clone: clone.cloneId }, declaration, receipts, nowMs),
+        token,
+      );
+      assert.equal(pub.status, 'published');
+
+      // 2. Verify chunked index metadata exists (bounded indexed traversal, NOT monolithic idx:manifest read!)
+      const metaRaw = await store.adapter.readCurrentRecord(scope, grant, view, LIVE_INDEX_META_KEY);
+      assert.ok(metaRaw !== null, 'published view must maintain chunked idx:meta for bounded traversal');
+
+      // 3. Test tight boundary limitBytes (e.g., 4096 bytes) and independently measure ACTUAL serialized response!
+      const tightLimitBytes = 4096;
+      const page = await store.readers.readPage(scope, grant, {
+        views: [view],
+        limitFacts: 50,
+        limitBytes: tightLimitBytes,
+        ttlMs: 60_000,
+      });
+      assert.equal(page.outcome, 'page');
+      assert.ok(page.facts.length >= 1, 'at least one fact fits in 4 KiB');
+      assert.ok(page.cursor !== null, 'tight byte bound must paginate with cursor');
+
+      // Independently serialize the ENTIRE returned page (including metadata, generations, cursor & binary facts)
+      const independentBytes = canonicalEncodeValue(page).byteLength;
+      assert.ok(
+        independentBytes <= tightLimitBytes,
+        `independently serialized response (${independentBytes} bytes) MUST NOT exceed limitBytes (${tightLimitBytes})`,
+      );
+      assert.equal(
+        page.encodedBytes,
+        independentBytes,
+        'reported encodedBytes must match actual canonical serialized response size',
+      );
+
+      // Verify binary Uint8Array payload survived intact
+      const firstCommit = page.facts[0]!.fact as LiveCommitFactDto;
+      assert.ok(firstCommit.message instanceof Uint8Array);
+      assert.deepEqual(Array.from(firstCommit.message), Array.from(rawBin));
+
+      // 4. Verify bounded indexed traversal does NOT read later chunks (idx:chunk:000001 / 000002) or idx:manifest on page 1!
+      const readKeys: string[] = [];
+      const pSmall = await store.readers.readPage(scope, grant, {
+        views: [view],
+        limitFacts: 5,
+        ttlMs: 60_000,
+        onReadPinnedKey: (_v, key) => {
+          readKeys.push(key);
+        },
+      });
+      assert.equal(pSmall.outcome, 'page');
+      assert.equal(pSmall.facts.length, 5);
+      assert.ok(!readKeys.includes(LIVE_MANIFEST_RECORD_KEY), 'bounded reader must not materialize monolithic idx:manifest');
+      assert.ok(readKeys.includes(LIVE_INDEX_META_KEY), 'bounded reader must consult idx:meta');
+      assert.ok(readKeys.includes(`${LIVE_INDEX_CHUNK_PREFIX}000000`), 'page 1 reads chunk 0');
+      assert.ok(!readKeys.includes(`${LIVE_INDEX_CHUNK_PREFIX}000001`), 'page 1 must not read chunk 1');
+      assert.ok(!readKeys.includes(`${LIVE_INDEX_CHUNK_PREFIX}000002`), 'page 1 must not read chunk 2');
+      if (pSmall.cursor) await store.readers.closeCursor(scope, grant, pSmall.cursor);
+
+      await store.readers.closeCursor(scope, grant, page.cursor);
     } finally {
       store.close();
       rmSync(dir, { recursive: true, force: true });
