@@ -100,6 +100,7 @@
     "tests/fixtures/workflows/valid-deploy.yml",
     "tests/interop-gate/cases.ts",
     "tests/interop-gate/expected-failures.json",
+    "tests/interop-gate/gate-driver.ts",
     "tests/interop-gate/h2a-client/package-lock.json",
     "tests/interop-gate/h2a-client/package.json",
     "tests/interop-gate/h2a-workstation.ts",
