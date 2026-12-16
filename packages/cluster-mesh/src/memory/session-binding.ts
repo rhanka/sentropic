@@ -13,6 +13,8 @@ import {
 export const H2A_SESSION_META_KEY = 'sentropic.h2a.session';
 /** The one right that gives a mandated caller its role and digest (S6A:394). */
 export const MEMORY_CONTEXT_ASSEMBLE_RIGHT = 'memory:context:assemble';
+/** The right every session event and every captured turn needs on its workspace. */
+export const MEMORY_CAPTURE_RIGHT = 'memory:capture';
 
 /** Structurally identical to h2a `SessionCallerRefV1` (SJ §12 block E), written by h2a
  * (row 54) and read here as JSON it validates: property names as written, the two

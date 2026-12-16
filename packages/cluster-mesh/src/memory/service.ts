@@ -8,7 +8,9 @@ import {
   citedSessionTurn, createSessionFrontProvider, type SessionFrontProvider, type VerifiedSessionCaller,
 } from '../engram-memory/session-front.js';
 import type { RawSessionEventEnvelope, RawSessionEventReceipt } from '@sentropic/engram/session-front-contracts';
-import type { EngramMemoryBuiltin, EngramMemoryDefinitionOptions, EngramMemorySessionBindingActivation } from '../integrations/mcp/memory.js';
+import type {
+  EngramMemoryBuiltin, EngramMemoryDefinitionOptions, EngramMemorySessionBindingActivation, EngramMemoryToolCall,
+} from '../integrations/mcp/memory.js';
 import type { ClusterMeshModules } from '../modules/contracts.js';
 import {
   verifyH2AMandateCarrier, type H2AMandateTrustRootPort, type H2AMandateVerification, type VerifiedH2AMandateV1,
@@ -19,9 +21,11 @@ import {
   ClusterMeshMemoryDegradedError, createKernelMemoryStore, createKernelSessionDb, createMemoryAccessPort, createSessionCallerDirectory,
   entryMatchesCitation, MemoryAccessInputError, MemoryAccessUnauthorizedError, MemoryStoreTransientError, SessionCallerMismatchError,
   type MemoryAccessAuthorityRequest, type MemoryAccessPort, type MemoryAccessPortOptions, type SessionCallerDirectory,
+  type SessionFrontIngestInput, type SessionFrontIngestReceipt,
 } from './access-port.js';
 import {
-  buildSessionContextBinding, mcpMandateVerificationState, readSessionCallerFromMcpMeta, type SessionMandateHeaderV1,
+  buildSessionContextBinding, MEMORY_CAPTURE_RIGHT, mcpMandateVerificationState, readSessionCallerFromMcpMeta,
+  type SessionCallerRefV1, type SessionMandateHeaderV1,
 } from './session-binding.js';
 import { createHash } from 'node:crypto';
 
@@ -67,7 +71,19 @@ export interface ResolvedMemorySession {
   readonly enrollment: { readonly enrolled: boolean; readonly workspace_id: string };
 }
 
+/** One governed tool call; the service fixes the scope its trusted context must name. */
+export type MemoryServiceToolCall = Omit<EngramMemoryToolCall, 'scope'>;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** The published session event names itself; every other body is the citation ingest. */
+export const isSessionEventEnvelope = (value: unknown): value is Record<string, unknown> =>
+  isRecord(value) && value.schemaVersion === 'engram.session-event/v1';
+
 export interface MemoryServiceCore {
+  /** The one tenant and workspace this service answers for. */
+  readonly scope: { readonly tenantId: string; readonly workspaceId: string };
   readonly port: MemoryAccessPort;
   readonly enrollment: WorkspaceEnrollment;
   readonly callers: SessionCallerDirectory;
@@ -79,6 +95,13 @@ export interface MemoryServiceCore {
   /** Bind the session a verified principal presents on a memory tool call; null when it may not. */
   resolveSession(input: { readonly principalRef: string; readonly meta: unknown; readonly header?: SessionMandateHeaderV1 }):
     Promise<ResolvedMemorySession | null>;
+  /** The mandate of a call, when it is verified now, scoped to this workspace and grants the right. */
+  authorize(authority: MemoryAccessAuthorityRequest, right: string): Promise<VerifiedH2AMandateV1>;
+  /** Ingest one session event or one cited turn of the caller's own session, for the verified principal. */
+  ingest(input: unknown, authority: MemoryAccessAuthorityRequest, caller: { readonly principalRef: string; readonly session: SessionCallerRefV1 }):
+    Promise<RawSessionEventReceipt | SessionFrontIngestReceipt>;
+  /** Call one governed memory tool in process, under the binding `resolveSession` returned. */
+  callTool(call: MemoryServiceToolCall): Promise<Record<string, unknown>>;
   /** The governed memory tools, and the hop activation that reads this service's callers. */
   readonly governed?: EngramMemoryBuiltin;
   readonly sessionBinding?: EngramMemorySessionBindingActivation;
@@ -136,13 +159,17 @@ export const composeMemoryService = async (options: MemoryServiceOptions): Promi
     },
   });
 
-  const admit = async (input: unknown, authority: MemoryAccessAuthorityRequest) => {
+  const verifyRight = async (authority: MemoryAccessAuthorityRequest, right: string) => {
     const verification = await verifyH2AMandateCarrier(authority?.carrier, trustRoot, { now: clock() });
     if (!verification.ok) throw new MemoryAccessUnauthorizedError(`mandate verification refused: ${verification.code} (${verification.reason})`);
     const { mandate } = verification;
-    if (mandate.scope !== workspaceId || !mandate.rights.includes('memory:capture')) {
-      throw new MemoryAccessUnauthorizedError('a session event requires memory:capture on its workspace');
+    if (mandate.scope !== workspaceId || !mandate.rights.includes(right)) {
+      throw new MemoryAccessUnauthorizedError(`the call requires ${right} on its workspace`);
     }
+    return { mandate, verification };
+  };
+  const admit = async (input: unknown, authority: MemoryAccessAuthorityRequest) => {
+    const { mandate, verification } = await verifyRight(authority, MEMORY_CAPTURE_RIGHT);
     const valid = sessionFront.validate(input);
     if (!valid.ok) throw new MemoryAccessInputError(valid.error.message);
     const envelope = valid.value;
@@ -179,17 +206,17 @@ export const composeMemoryService = async (options: MemoryServiceOptions): Promi
       throw new MemoryAccessInputError('the session event cites a turn that is sealed differently');
     }
   };
-  const commitSessionFirst = async (envelope: RawSessionEventEnvelope, caller: VerifiedSessionCaller): Promise<void> => {
-    await callers.note(caller.session, options.principalOf?.(caller.mandate) ?? caller.mandate.instance);
+  const commitSessionFirst = async (envelope: RawSessionEventEnvelope, caller: VerifiedSessionCaller, principalRef?: string): Promise<void> => {
+    await callers.note(caller.session, principalRef ?? options.principalOf?.(caller.mandate) ?? caller.mandate.instance);
     await sealCitedTurn(envelope);
   };
   const bindingOf = (envelope: RawSessionEventEnvelope, verification: H2AMandateVerification) =>
     buildSessionContextBinding({ call: { transport: 'journal', envelope }, identity: scope, mandateVerification: { state: 'verified', verification } });
 
-  const deliver: MemoryJournalDelivery['deliver'] = (input, authority) => degradable(async () => {
+  const deliver = (input: unknown, authority: MemoryAccessAuthorityRequest, principalRef?: string) => degradable(async () => {
     const { envelope, verification, caller } = await admit(input, authority);
     if (!(await enrollment.status()).enrolled) throw new MemoryJournalDisabledError();
-    await commitSessionFirst(envelope, caller);
+    await commitSessionFirst(envelope, caller, principalRef);
     const binding = bindingOf(envelope, verification);
     const { recorded } = await sessionFront.journalFor(caller).noteSessionEvent(envelope, binding === undefined ? {} : { binding });
     if (recorded.ok) return recorded.value;
@@ -207,7 +234,24 @@ export const composeMemoryService = async (options: MemoryServiceOptions): Promi
   const builtin = definition === undefined ? undefined : tools?.createEngramMemoryBuiltin({ modules: options.modules, definition });
 
   return Object.freeze({
-    port, enrollment, callers, sessionFront, journal: Object.freeze({ deliver }),
+    scope: Object.freeze(scope), port, enrollment, callers, sessionFront,
+    journal: Object.freeze({ deliver: (input: unknown, authority: MemoryAccessAuthorityRequest) => deliver(input, authority) }),
+    authorize: async (authority: MemoryAccessAuthorityRequest, right: string) => (await verifyRight(authority, right)).mandate,
+    ingest: (input: unknown, authority: MemoryAccessAuthorityRequest,
+      { principalRef, session }: { readonly principalRef: string; readonly session: SessionCallerRefV1 }) => degradable(async () => {
+      await verifyRight(authority, MEMORY_CAPTURE_RIGHT);
+      const named = isSessionEventEnvelope(input)
+        ? input.sessionPseudoId === session.sessionPseudoId && input.derivedWorktreeId === session.derivedWorktreeId
+        : isRecord(input) && isRecord(input.citation) && input.citation.sessionId === session.sessionPseudoId;
+      if (!named) throw new MemoryAccessInputError('the ingest body names another session than its call');
+      return isSessionEventEnvelope(input) ? deliver(input, authority, principalRef)
+        : port.ingestSessionTurn(input as unknown as SessionFrontIngestInput, authority);
+    }),
+    callTool: async (call: MemoryServiceToolCall) => {
+      if (tools === undefined || builtin === undefined) throw new Error('the memory service composes no governed tools');
+      await builtin.load(); // memoized: the registry of the host and this call share one runtime
+      return tools.callEngramMemoryTool(builtin, { ...call, scope });
+    },
     recordSessionEvent: (input: unknown, authority: MemoryAccessAuthorityRequest) => degradable(async () => {
       const { envelope, caller } = await admit(input, authority);
       await commitSessionFirst(envelope, caller);

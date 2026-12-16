@@ -99,7 +99,9 @@ export const createKernelMemoryStore = (options: KernelMemoryStoreOptions): Memo
         head = hash;
         units.push(unit);
       }
-      const intent: CommitIntent = { inputHash, commitId, journalCursor: `cursor-${commitId}`, units };
+      // A commit that journals is addressed by its position in the causal journal.
+      const journalCursor = units.length === 0 ? `cursor-${commitId}` : String(causalSeq);
+      const intent: CommitIntent = { inputHash, commitId, journalCursor, units };
       const data = JSON.stringify(intent);
       await tx.apply(sessionDbUnit({
         records: [...records, { key: intentKey, bytes: { format: 'utf8', data }, contentHash: `sha256:${sha256(data)}` }],
