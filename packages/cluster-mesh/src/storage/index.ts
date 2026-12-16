@@ -53,7 +53,7 @@ export type {
   GenerationRecordMutability,
   GenerationRelationshipRule,
 } from './descriptor.js';
-export { GENERATION_FAMILY_CATALOGUE, matchesGenerationClaim } from './profiles.js';
+export { CONSUMER_CLAIM_REQUIREMENTS, GENERATION_FAMILY_CATALOGUE, matchesGenerationClaim, satisfiesClaimRequirements } from './profiles.js';
 export type { GenerationFamilyClaim, GenerationFamilyProfile } from './profiles.js';
 export { STORAGE_DENIED_REASONS, isStorageDeniedReason, type StorageDeniedReason } from './errors.js';
 export { MemoryBackend, backendScopeKey, createBackendScopeState, incrementBackendAllocation } from './backend.js';
