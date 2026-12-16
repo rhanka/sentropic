@@ -999,6 +999,123 @@ describe('S2g durable SQLite generations and leased pins', () => {
     }
   }, 60_000);
 
+  // GL4-FIX1 F1: without an injected provider the backend must fail closed, never fabricate an ephemeral key.
+  it('fails closed without an injected private key provider and refuses to mint over sealed rows', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s2g-f1-'));
+    const path = join(dir, 'f1.db');
+    const incarnation = 's2g-f1-inc-1';
+    const scope = { tenantId: 'tenant-f1', workspaceId: 'ws-f1' };
+    const grant = liveGrant({ token: 's2g-f1-grant', scope });
+    const openKernel = (provider?: SqlitePrivateKeyProvider) =>
+      createSqliteKernel({
+        path,
+        moduleId: 'engram-live',
+        incarnation,
+        cursorSecret: 's2g-f1-secret',
+        durable: {
+          journal: true,
+          fences: true,
+          generations: true,
+          ...(provider ? { privateKeyProvider: provider } : {}),
+        },
+        generation: { descriptor: LIVE_DESCRIPTOR, fencing: 'none' },
+      });
+    const genOf = (k: SqliteKernel) =>
+      (k.bindNew(grant) as unknown as ScopedRuntime).generationsExact(GEN_V1_CLAIM);
+
+    const kNo = openKernel();
+    try {
+      const g = genOf(kNo);
+      await expectCode(
+        () => g.begin('priv:v', {}),
+        'unavailable',
+        'private begin without an injected provider must refuse instead of minting an ephemeral key',
+      );
+      const pub = await g.begin('pub:v', {});
+      await g.stage(pub, { records: { 'ref:main': 'r0' } });
+      await g.sealStep(pub, 10);
+      await g.publish(pub, { metadata: 'public-meta-f1' });
+      assert.equal((await g.pointer('pub:v')).metadata, 'public-meta-f1', 'committed views keep working without a provider');
+    } finally {
+      kNo.close();
+    }
+
+    const providerA = createInMemoryPrivateKeyProvider();
+    const kA = openKernel(providerA);
+    try {
+      const g = genOf(kA);
+      const h = await g.begin('priv:v', { producerGenerationId: 'prod-f1-old' });
+      await g.stage(h, { records: { 'commit:k-old': 'v-old' } });
+    } finally {
+      kA.close();
+    }
+
+    const providerB = createInMemoryPrivateKeyProvider();
+    const kB = openKernel(providerB);
+    try {
+      const g = genOf(kB);
+      await expectCode(
+        () => g.begin('priv:v', { producerGenerationId: 'prod-f1-new' }),
+        'unavailable',
+        'must refuse to mint a fresh key for a view_ref that already has sealed rows',
+      );
+      assert.equal(providerB.keyCount(), 0, 'no key may be minted over existing sealed rows');
+    } finally {
+      kB.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  // GL4-FIX1 F8: sealed values are AAD-bound to their row; swapping within one view must be refused.
+  it('binds sealed producer values to their row so an in-view swap fails authentication', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s2g-f8-'));
+    const path = join(dir, 'f8.db');
+    const incarnation = 's2g-f8-inc-1';
+    const scope = { tenantId: 'tenant-f8', workspaceId: 'ws-f8' };
+    const grant = liveGrant({ token: 's2g-f8-grant', scope });
+    const provider = createInMemoryPrivateKeyProvider();
+    const k = createSqliteKernel({
+      path,
+      moduleId: 'engram-live',
+      incarnation,
+      cursorSecret: 's2g-f8-secret',
+      durable: { journal: true, fences: true, generations: true, privateKeyProvider: provider },
+      generation: { descriptor: LIVE_DESCRIPTOR, fencing: 'none' },
+    });
+    try {
+      const g = (k.bindNew(grant) as unknown as ScopedRuntime).generationsExact(GEN_V1_CLAIM);
+      const init = await g.begin('priv:v', {});
+      await g.stage(init, { records: { 'ref:main': 'r0' } });
+      await g.sealStep(init, 10);
+      await g.publish(init, { metadata: 'meta-f8' });
+      const hA = await g.begin('priv:v', { producerGenerationId: 'prod-f8-a' });
+      await g.stage(hA, { records: { 'commit:k-a': 'va' } });
+      const hB = await g.begin('priv:v', { producerGenerationId: 'prod-f8-b' });
+      await g.stage(hB, { records: { 'commit:k-b': 'vb' } });
+      const adv = await g.begin('priv:v', {});
+      await g.stage(adv, { records: { 'ref:main': 'r2' } });
+      await g.sealStep(adv, 10);
+      await g.publish(adv, { metadata: 'meta-f8' });
+
+      const rows = k.engine.db
+        .prepare('SELECT producer_id AS producerId, sealed_producer AS sealedProducer FROM cm_gen_producers WHERE sealed_producer IS NOT NULL')
+        .all() as unknown as readonly { producerId: string; sealedProducer: string }[];
+      assert.equal(rows.length, 2, 'both producer lineages must carry sealed producer values');
+      const upd = k.engine.db.prepare('UPDATE cm_gen_producers SET sealed_producer = ? WHERE producer_id = ?');
+      upd.run(rows[1]!.sealedProducer, rows[0]!.producerId);
+      upd.run(rows[0]!.sealedProducer, rows[1]!.producerId);
+
+      await expectCode(
+        () => g.rebase(hA, { producerGenerationId: 'prod-f8-a' }),
+        'unavailable',
+        'swapped sealed_producer within one view must fail AAD authentication, not silently rebind',
+      );
+    } finally {
+      k.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   // MAJOR 1: Indexed base+overlay storage without full-map JSON materialization + work accounting & deadline enforcement through commit
   it('stores published and staged entries via indexed base-plus-overlay without full-map JSON materialization and enforces rebase deadlines through commit', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cm-s2g-indexed-overlay-'));
