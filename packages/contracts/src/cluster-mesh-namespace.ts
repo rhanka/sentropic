@@ -36,6 +36,10 @@ export const CLUSTER_MESH_NAMESPACES_V0_3_0 = Object.freeze([
 export const CODE_GIT_NAMESPACE = '/code-git' as const;
 export const MEMORY_NAMESPACE = '/memory' as const;
 
+/**
+ * Frozen at 0.3.1, unlike the unfrozen readonly-typed 0.3.0 export: third-party
+ * mutation that worked at 0.3.0 now throws. Recorded in the R-C release evidence.
+ */
 export const CLUSTER_MESH_NAMESPACES = Object.freeze([
   ...CLUSTER_MESH_NAMESPACES_V0_3_0,
   CODE_GIT_NAMESPACE,
@@ -53,6 +57,14 @@ export const SUPPORTED_LEGACY_NAMESPACE_CONTRACT_VERSIONS = Object.freeze([
   CLUSTER_MESH_NAMESPACE_CONTRACT_VERSION,
 ] as const);
 
+/**
+ * One-dimensional version mapping until a split-field lot: for `/code-git` a
+ * single `clientVersion` may carry `code-git.contract/*` or the 0.3.1 namespace
+ * version, and the answer is always `code-git.contract/1`. Legacy namespaces
+ * accept only `cluster-mesh.namespace/*`. Negotiating a future
+ * `code-git.contract/2` over namespace 0.3.1 requires splitting
+ * `namespaceContractVersion` from `capabilityContractVersion` first.
+ */
 export const SUPPORTED_CODE_GIT_CONTRACT_VERSIONS = Object.freeze([
   CODE_GIT_CONTRACT_VERSION,
   CLUSTER_MESH_NAMESPACE_CONTRACT_VERSION,
@@ -199,6 +211,10 @@ const dedupeStrings = (values: readonly string[]): string[] => {
  * Rejects unknown namespaces, `/memory` <-> `/code-git` boundary crossings,
  * mismatched or unknown contract versions, and unknown or unadvertised
  * capabilities explicitly rather than accepting silently.
+ * `advertisedCapabilities` defaults to empty for every namespace: the closed
+ * capability set is validation vocabulary only, and callers inject what they
+ * actually deliver. Legacy namespaces carry no capability vocabulary, so a
+ * required capability there is unsupported unless explicitly advertised.
  */
 export function negotiateNamespaceCapabilities(
   request: NamespaceCapabilityNegotiationRequest,
@@ -380,7 +396,8 @@ export const CODE_GIT_N_N1_NEGOTIATION_FIXTURES: readonly CodeGitNegotiationFixt
     }),
     Object.freeze({
       id: 'n-client-code-git-namespace-version-compatible',
-      description: 'N client using 0.3.1 namespace version negotiates /code-git core capabilities',
+      description:
+        'One-dimensional mapping: 0.3.1 namespace version in, code-git.contract/1 out, for /code-git core capabilities',
       request: Object.freeze({
         namespace: CODE_GIT_NAMESPACE,
         clientVersion: CLUSTER_MESH_NAMESPACE_CONTRACT_VERSION,
@@ -542,6 +559,21 @@ export const CODE_GIT_N_N1_NEGOTIATION_FIXTURES: readonly CodeGitNegotiationFixt
       }),
     }),
     Object.freeze({
+      id: 'legacy-namespace-without-advertisement-rejected',
+      description: 'Legacy namespaces carry no capability vocabulary: required without advertisement is unsupported',
+      request: Object.freeze({
+        namespace: '/session',
+        requiredCapabilities: Object.freeze(['session.read']),
+      }),
+      expected: Object.freeze({
+        ok: false,
+        status: 'incompatible',
+        reason: 'unsupported_capability',
+        namespace: '/session',
+        unsupportedCapabilities: Object.freeze(['session.read']),
+      }),
+    }),
+    Object.freeze({
       id: 'unknown-namespace-rejected',
       description: 'Unknown namespace is never implicitly accepted',
       request: Object.freeze({
@@ -636,7 +668,7 @@ export function serializeCodeGitNegotiationFixtures(): string {
 
 /** Pinned SHA-256 hex digest of `serializeCodeGitNegotiationFixtures()` for R-C evidence. */
 export const CODE_GIT_N_N1_FIXTURE_DIGEST =
-  '5edbee22b9aa6a234caf9f60514f1ea9893dda3af562f58e2a4918cb969fe614' as const;
+  'd94ece735fce9ee701c9c6e1526fe3abfcca1e1c58766035675f1b0caf31b513' as const;
 
 export interface CodeGitNamespaceContractManifest {
   readonly packageName: '@sentropic/contracts';
