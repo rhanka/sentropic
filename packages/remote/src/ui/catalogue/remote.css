@@ -1,14 +1,14 @@
-@import '@xterm/xterm/css/xterm.css';
-
-.remote-ui {
-  max-inline-size: 62rem;
-  min-inline-size: 0;
-  margin-inline: auto;
-  padding: 1rem;
-  color: #1d2b3e;
-  font: 1rem/1.5 system-ui, sans-serif;
-  overflow-wrap: anywhere;
+.remote-shell, .remote-ui {
+  max-inline-size: 86rem; min-inline-size: 0; margin-inline: auto;
+  color: #1d2b3e; font: 1rem/1.5 system-ui, sans-serif; overflow-wrap: anywhere;
 }
+.remote-shell { padding: 1rem; }
+.remote-shell-header {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: .75rem; margin-block-end: 1rem; padding-block-end: .75rem; border-block-end: 1px solid #cad6e3;
+}
+.remote-ui { display: grid; grid-template-columns: 100%; gap: 1rem; }
+@media (min-width: 48rem) { .remote-ui.remote-ui-split { grid-template-columns: minmax(18rem, 24rem) 1fr; align-items: start; } }
 
 .remote-ui [hidden] { display: none; }
 .remote-ui h1, .remote-ui h2, .remote-ui p { margin: 0; }
@@ -80,3 +80,19 @@
 }
 
 .remote-screen .xterm { height: 100%; }
+.remote-row.is-active { padding: .5rem; border-radius: .5rem; background: #e6f2ef; }
+.remote-badge { display: inline-flex; align-items: center; gap: .35rem; padding: .125rem .5rem; border-radius: 999px; background: #e7eef6; font-size: .8125rem; }
+.remote-badge-live, .remote-badge-status.is-working { background: #daf2ea; color: #14594c; }
+.remote-live-dot { display: inline-block; inline-size: .55rem; block-size: .55rem; margin-inline-end: .4rem; border-radius: 50%; background: #1f9d7a; }
+@media (prefers-reduced-motion: no-preference) {
+  .remote-live-dot { animation: remote-pulse 2s ease-in-out infinite; }
+  @keyframes remote-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+}
+.remote-prompt-bar { position: sticky; inset-block-end: 0; margin-block-start: .625rem; padding: .5rem; border: 1px solid #cad6e3; border-radius: .5rem; background: #f5f8fc; }
+.remote-prompt-form { display: flex; gap: .5rem; }
+.remote-prompt-input { flex: 1 1 auto; min-inline-size: 0; min-block-size: 44px; padding: .5rem .75rem; border: 1px solid #62768c; border-radius: .45rem; font: inherit; }
+.remote-signin, .remote-killed { max-inline-size: 30rem; margin: 3rem auto; padding: 1.5rem; border: 1px solid #cad6e3; border-radius: .75rem; background: #f5f8fc; }
+.remote-cta { display: inline-flex; align-items: center; min-block-size: 44px; margin-block-start: 1rem; padding: .5rem 1rem; border-radius: .45rem; background: #1d2b3e; color: #fff; text-decoration: none; }
+.remote-step-up { border-color: #238274; background: #eff8f5; }
+.remote-step-up-detail { margin-block-start: .375rem; color: #8c2323; font-size: .9375rem; }
+.remote-ui button.remote-step-up-confirm { border-color: #1d2b3e; background: #1d2b3e; color: #fff; }
