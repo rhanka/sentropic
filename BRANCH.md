@@ -61,6 +61,13 @@ uncoded `TypeError`.
   - Non-systematic means at least one success on the same commit and same command.
   - Never amend tests with additive timeouts.
   - Capture explicit user sign-off before merge.
+- `flaky accepted` (host contention, non-systematic): `refuses SQLite commits after
+  the ownership row moves, without partial persist` in
+  `packages/cluster-mesh/tests/storage/instance-ownership.spec.ts` timed out at 5000 ms
+  (`make test-cluster-mesh SCOPE=tests/storage/instance-ownership.spec.ts ... ENV=test-mem-followups`)
+  while the host load average was 34-36, and passed on the very same commit and command
+  (10 passed, 1.02 s). The base commit shows the same load sensitivity. No test timeout
+  was amended.
 
 ## Orchestration Mode (AI-selected)
 - [x] **Mono-branch + cherry-pick** (default for orthogonal tasks; single final test cycle)
@@ -68,28 +75,28 @@ uncoded `TypeError`.
 - Rationale: three review follow-ups in one package surface, one final test cycle.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 0 — Baseline & constraints**
+- [x] **Lot 0 — Baseline & constraints**
   - [x] Confirm the base commit (`34cc0a3b`, head of `fix/memory-ingest-mandate-scope`).
   - [x] Read the flagged code: `host-adapter.ts`, `engine.ts`, the engines range.
   - [x] Confirm command style: `make ... API_PORT=9211 UI_PORT=5411 MAILDEV_UI_PORT=1211 ENV=test-mem-followups`.
   - [x] Read Node 24's own release data: v24.15.0 bundles SQLite 3.51.3, v24.14.1 and v24.14.0 bundle 3.51.2.
 
-- [ ] **Lot 1 — Finding 5: a non-object `call.meta` is a coded refusal**
-  - [ ] Red first: `resolveSession`, `callTool` and `ingest` answer `memory_session_carrier_invalid` for a `meta` that is not a record.
-  - [ ] Guard `call.meta` as a record before reading the session key.
-  - [ ] Lot gate: `make test-cluster-mesh SCOPE=tests/engram-memory/h2a-host-adapter.spec.ts ...`
+- [x] **Lot 1 — Finding 5: a non-object `call.meta` is a coded refusal**
+  - [x] Red first: `resolveSession`, `callTool` and `ingest` answer `memory_session_carrier_invalid` for a `meta` that is not a record. Red showed the uncoded `TypeError` at `host-adapter.ts:261`.
+  - [x] Guard `call.meta` as a record before reading the session key.
+  - [x] Lot gate: `make test-cluster-mesh SCOPE=tests/engram-memory/h2a-host-adapter.spec.ts ...` — 9 passed.
 
-- [ ] **Lot 2 — Finding 2: one host binding registry per process**
-  - [ ] Red first: two module instances of the package share one binding namespace; a poisoned global slot refuses.
-  - [ ] Move the bindings to a process-global registry under a versioned `Symbol.for(...)`, fail-closed.
-  - [ ] Lot gate: `make test-cluster-mesh SCOPE=tests/engram-memory/h2a-host-adapter.spec.ts ...`
+- [x] **Lot 2 — Finding 2: one host binding registry per process**
+  - [x] Red first: two module instances of the package share one binding namespace; a poisoned global slot refuses. Red showed `memory_host_unbound` across copies.
+  - [x] Move the bindings to a process-global registry under a versioned `Symbol.for(...)`, fail-closed.
+  - [x] Lot gate: `make test-cluster-mesh SCOPE=tests/engram-memory/h2a-host-adapter.spec.ts ...` — 9 passed.
 
-- [ ] **Lot 3 — Finding 3: the engines range matches the real floor**
-  - [ ] Red first: the manifest range, the SQLite floor and the refusal message name the same Node release.
-  - [ ] Declare `engines.node` as `>=24.15.0` and name that release in the open refusal.
-  - [ ] Lot gate: `make test-cluster-mesh SCOPE=tests/engram-memory/sqlite-driver-injection.spec.ts ...`
-  - [ ] Lot gate: `make test-cluster-mesh SCOPE=tests/session-archive ...`
+- [x] **Lot 3 — Finding 3: the engines range matches the real floor**
+  - [x] Red first: the manifest range, the SQLite floor and the refusal message name the same Node release.
+  - [x] Declare `engines.node` as `>=24.15.0 <25.0.0 || >=25.9.0` and name those releases in the open refusal.
+  - [x] Lot gate: `make test-cluster-mesh SCOPE=tests/engram-memory/sqlite-driver-injection.spec.ts ...` — 7 passed.
+  - [x] Lot gate: `make test-cluster-mesh SCOPE=tests/session-archive ...` — 170 passed.
 
-- [ ] **Lot 4 — Release and publication**
-  - [ ] Bump `packages/cluster-mesh` (patch) and the registry entry publisher version.
-  - [ ] Push the branch and open the PR against `main`.
+- [x] **Lot 4 — Release and publication**
+  - [x] Bump `packages/cluster-mesh` (patch) and the registry entry publisher version.
+  - [x] Push the branch and open the PR against `main`.
