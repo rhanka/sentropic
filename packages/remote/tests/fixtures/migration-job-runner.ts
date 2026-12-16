@@ -123,7 +123,7 @@ async function main(): Promise<void> {
 
   writeFileSync(join(runDir, 'REMOTE_DB_MIGRATION_URL'), urlFor('remote_migration'));
   writeFileSync(join(runDir, 'REMOTE_DB_URL'), urlFor('remote_app'));
-  writeFileSync(join(runDir, 'REMOTE_AUDIT_APPEND_URL'), urlFor('remote_audit_writer'));
+  writeFileSync(join(runDir, 'REMOTE_AUDIT_DB_URL'), urlFor('remote_audit_writer'));
 
   // Canonical platform roles with exactly the platform-stated grants: the
   // two NOLOGIN owners, the three LOGIN roles, migration membership in both
