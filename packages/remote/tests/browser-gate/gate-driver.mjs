@@ -2,7 +2,7 @@
 // RC3 browser gate driver: a real Chromium against the candidate image through
 // the tier edge, with the identity provider on its own origin.
 //   sign-in, success (plus a visible terminal), refusal, cancellation, then
-//   challenge expiry and installed-grant expiry side by side on two pages.
+//   challenge expiry and installed-grant expiry, waited for together on two pages.
 // Every ceremony that ends without control, or loses it, must leave the input
 // disabled and nothing typed may reach the workstation.
 //
@@ -252,21 +252,24 @@ async function challengeExpiry(page) {
   await closeTerminal(page);
 }
 
-// A grant that was installed and used lapses on its own, with no user action.
-async function grantExpiry(page) {
+let grantedAt;
+async function grantInstall(page) {
   await acquire(page, shells.grant);
-  const startedAt = Date.now();
+  grantedAt = Date.now();
   const before = (await eventsOf('term-in', shells.grant.sid)).length;
   await typeInTerminal(page, 'echo GRANT-$((40+2))');
   await assertVisibleOutput(page, 'GRANT-42');
   assert.ok((await eventsOf('term-in', shells.grant.sid)).length > before, 'the grant delivers input');
+}
+
+// A grant that was installed and used lapses on its own, with no user action.
+async function grantExpiry(page) {
   // Most of the lifetime later it still does, so what follows is the expiry.
-  await sleep(ttlMs - 60_000 - (Date.now() - startedAt));
+  await sleep(ttlMs - 60_000 - (Date.now() - grantedAt));
   await assertInput(page);
   assert.equal(await statusOf(page).textContent(), copy.granted);
   await waitStatus(page, copy.grantInvalidated, ttlWaitMs);
-  const heldSeconds = Math.round((Date.now() - startedAt) / 1000);
-  console.log(`installed grant expired after ${heldSeconds} s`);
+  console.log(`installed grant expired after ${Math.round((Date.now() - grantedAt) / 1000)} s`);
   await assertNoInput(page, shells.grant);
   // Only a new passkey confirmation brings control back.
   await confirmPasskey(await takeControl(page));
@@ -309,6 +312,9 @@ try {
   await run('success', page, success);
   await run('refusal', page, refusal);
   await run('cancellation', page, cancellation);
+  // A browser holds one step-up ceremony at a time (one `__Host-…_stepup` cookie):
+  // the grant is in place before the next ceremony opens, then both lapse together.
+  await run('grant-install', second, grantInstall);
   await Promise.all([run('challenge-expiry', page, challengeExpiry), run('grant-expiry', second, grantExpiry)]);
   assert.equal((await eventsOf('issuer-saw-cookie')).length, 0, 'no Remote cookie reaches the identity provider');
   assert.equal((await eventsOf('issuer-refused')).length, 0);
