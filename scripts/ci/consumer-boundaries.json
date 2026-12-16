@@ -40,6 +40,7 @@
     { "slug": "mcp-connector-stripe", "kind": "library", "validation": null, "note": "no dedicated validation job; changes select full blocking integration until one exists" },
     { "slug": "mcp-platform", "kind": "library", "validation": "validate-mcp-platform" },
     { "slug": "oauth-verify", "kind": "library", "validation": "validate-oauth-verify" },
+    { "slug": "pages", "kind": "library", "validation": "validate-pages", "note": "private Pages product package; owning validation runs build/typecheck/lint/test from the standalone lock" },
     { "slug": "skills", "kind": "library", "validation": "validate-skills" },
     { "slug": "ubo-contracts", "kind": "library", "validation": null, "note": "private; owning validation is the real API integration api/tests/object-registry/object-type-registry.test.ts, not the delegated package test script" },
     { "slug": "api", "kind": "app", "validation": "test-api-unit-integration" },
