@@ -43,8 +43,8 @@ describe.skipIf(!enabled)('packed release matrix', () => {
       expect(lock.packages[`node_modules/${name}`]?.version, name).toBe(version);
     }
     expect(tuple).toMatchObject({
-      ...pinned, '@sentropic/mcp-auth': '0.2.1',
-      '@sentropic/oauth-verify': '0.1.0', jose: '5.10.0', hono: '4.13.17',
+      ...pinned, '@sentropic/mcp-auth': trainVersion('mcp-auth'),
+      '@sentropic/oauth-verify': trainVersion('oauth-verify'), jose: '5.10.0', hono: '4.13.17',
       '@sentropic/auth-hono': trainVersion('auth-hono'), '@sentropic/mcp-platform': trainVersion('mcp-platform'),
     });
   });

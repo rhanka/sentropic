@@ -32,7 +32,7 @@ describe('published package manifest', () => {
         '-xOf', join(destination, filename), 'package/package.json',
       ], { encoding: 'utf8' }));
       expect(packed.version).toBe(manifest.version);
-      expect(packed.dependencies).toEqual({ '@sentropic/oauth-verify': '^0.1.0' });
+      expect(packed.dependencies).toEqual({ '@sentropic/oauth-verify': '^0.1.1' });
       expect(packed.peerDependencies).toEqual(manifest.peerDependencies);
       expect(packed.optionalDependencies).toEqual(manifest.optionalDependencies);
       console.log('PACKED package.json dependencies:', JSON.stringify(packed.dependencies, null, 2));
