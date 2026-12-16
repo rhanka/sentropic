@@ -8,7 +8,7 @@
 // Plus SPEC_L3A §16.1 S3 obligation: v1 reason cases re-run separately from v2 on hardened backend.
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'vitest';
@@ -782,5 +782,235 @@ describe('S3 durable SQLite barriers, disposal, compaction and migrations', () =
     const hits = directoryContainsBytes(dir, SECRET_SNAP);
     assert.deepEqual(hits, [], `disposed payload must not survive in snapshot rows or WAL: ${hits.join(', ')}`);
     rmSync(dir, { recursive: true, force: true });
+  }, 60_000);
+
+  it('enforces immutable disposal plans, verifies authority and holds at execution/completion, requires evidence, and propagates temp-file failures', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-purge-plan-'));
+    const path = join(dir, 'purge-plan.db');
+    const incarnation = 's3-purge-plan-inc-1';
+    const scope = { tenantId: 't-pp', workspaceId: 'w-pp' };
+    const grant = liveGrant({ token: 'g-pp', scope });
+    const clock = () => '2026-12-16T09:30:00.000Z';
+
+    const k = createSqliteKernel({
+      path,
+      moduleId: 'engram-live',
+      incarnation,
+      cursorSecret: 's3-pp-secret',
+      now: clock,
+      durable: { journal: true, fences: true, generations: true, lifecycle: true },
+    });
+    const lockedSubdir = join(dir, 'locked-temp');
+    mkdirSync(lockedSubdir);
+    try {
+      const b = k.bindNew(grant) as unknown as ScopedRuntime;
+      await b.appendChain('real-chain-1', { id: 'rc1', bytes: '{"s":"v1"}', hash: 'hrc1' }, { kind: 'absent', allocation: '0' });
+      await b.appendChain('real-chain-2', { id: 'rc2', bytes: 'PRIVATE-TEMP-SECRET-123', hash: 'hrc2' }, { kind: 'absent', allocation: '0' });
+
+      const makeCtx = (assertAuth: () => Promise<void> = async () => undefined) => ({
+        moduleId: 'engram-live' as const,
+        scope,
+        storeIncarnation: incarnation,
+        requiredOperation: 'maintain' as const,
+        fence: null,
+        descriptorDigest: null,
+        kernelClock: clock,
+        assertCommitAuthority: assertAuth,
+      });
+
+      // 1. Empty target lists must NOT produce an erased outcome
+      k.purge!.createPurgeJob(scope, 'job-empty', 'real-chain-1', 'committed');
+      await expectCode(
+        () =>
+          k.purge!.executePhysicalDisposal({
+            scope,
+            intentId: 'job-empty',
+            moduleId: 'engram-live',
+            storeIncarnation: incarnation,
+            targetViews: [],
+            targetChains: [],
+            privacy: 'committed',
+            backend: k.backend,
+            ctx: makeCtx(),
+          }),
+        'invalid-command',
+        'empty target lists must be refused, never marked erased',
+      );
+      assert.notEqual(k.purge!.inspectPurgeJob(scope, 'job-empty')?.payloadDisposition, 'erased');
+
+      // 2. Nonexistent target produces failed disposition (not erased) when zero payloads existed
+      k.purge!.createPurgeJob(scope, 'job-ghost', 'ghost-chain', 'committed');
+      const ghostOutcome = await k.purge!.executePhysicalDisposal({
+        scope,
+        intentId: 'job-ghost',
+        moduleId: 'engram-live',
+        storeIncarnation: incarnation,
+        targetViews: [],
+        targetChains: ['ghost-chain'],
+        privacy: 'committed',
+        backend: k.backend,
+        ctx: makeCtx(),
+      });
+      assert.equal(ghostOutcome.state, 'failed');
+      assert.equal(ghostOutcome.payloadDisposition, 'failed');
+      assert.equal(ghostOutcome.outcomeId, null);
+
+      // 3. Immutable disposal plan rejects divergent retries (privacy or target mismatch)
+      k.purge!.createPurgeJob(scope, 'job-sealed', 'real-chain-1', 'committed');
+      await expectCode(
+        () =>
+          k.purge!.executePhysicalDisposal({
+            scope,
+            intentId: 'job-sealed',
+            moduleId: 'engram-live',
+            storeIncarnation: incarnation,
+            targetViews: [],
+            targetChains: ['real-chain-1'],
+            privacy: 'private',
+            backend: k.backend,
+            ctx: makeCtx(),
+          }),
+        'idempotency-conflict',
+        'divergent privacy must be rejected',
+      );
+
+      // Execute once cleanly -> locks plan, then retry with divergent targetChains must fail
+      const done1 = await k.purge!.executePhysicalDisposal({
+        scope,
+        intentId: 'job-sealed',
+        moduleId: 'engram-live',
+        storeIncarnation: incarnation,
+        targetViews: [],
+        targetChains: ['real-chain-1'],
+        privacy: 'committed',
+        backend: k.backend,
+        ctx: makeCtx(),
+      });
+      assert.equal(done1.state, 'complete');
+      await expectCode(
+        () =>
+          k.purge!.executePhysicalDisposal({
+            scope,
+            intentId: 'job-sealed',
+            moduleId: 'engram-live',
+            storeIncarnation: incarnation,
+            targetViews: [],
+            targetChains: ['real-chain-2'],
+            privacy: 'committed',
+            backend: k.backend,
+            ctx: makeCtx(),
+          }),
+        'idempotency-conflict',
+        'divergent retry on completed disposal plan must conflict',
+      );
+
+      // 4. Temp-file cleanup failure must propagate and retain tracking record, never mark complete
+      const lockedTemp = join(lockedSubdir, 'secret.tmp');
+      writeFileSync(lockedTemp, 'PRIVATE-TEMP-SECRET-123');
+      k.purge!.registerTempFile(scope, lockedTemp);
+      chmodSync(lockedTemp, 0o444);
+      chmodSync(lockedSubdir, 0o555);
+      k.purge!.createPurgeJob(scope, 'job-temp-fail', 'real-chain-2', 'private');
+      await assert.rejects(
+        () =>
+          k.purge!.executePhysicalDisposal({
+            scope,
+            intentId: 'job-temp-fail',
+            moduleId: 'engram-live',
+            storeIncarnation: incarnation,
+            targetViews: [],
+            targetChains: ['real-chain-2'],
+            privacy: 'private',
+            backend: k.backend,
+            ctx: makeCtx(),
+          }),
+        /EACCES|EPERM|permission/i,
+        'temp file cleanup failure must not be suppressed',
+      );
+      assert.notEqual(k.purge!.inspectPurgeJob(scope, 'job-temp-fail')?.state, 'complete');
+      assert.ok(existsSync(lockedTemp), 'temp file remains on disk after unlink error');
+      const tracked = k.engine.db
+        .prepare('SELECT COUNT(*) AS c FROM cm_purge_temp_files WHERE file_path = ?')
+        .get(lockedTemp) as { c: number };
+      assert.equal(tracked.c, 1, 'tracking row retained until verified unlink');
+
+      // Restore permissions and retry -> completes cleanly with single outcome
+      chmodSync(lockedSubdir, 0o755);
+      chmodSync(lockedTemp, 0o644);
+      const recoveredTemp = await k.purge!.executePhysicalDisposal({
+        scope,
+        intentId: 'job-temp-fail',
+        moduleId: 'engram-live',
+        storeIncarnation: incarnation,
+        targetViews: [],
+        targetChains: ['real-chain-2'],
+        privacy: 'private',
+        backend: k.backend,
+        ctx: makeCtx(),
+      });
+      assert.equal(recoveredTemp.state, 'complete');
+      assert.equal(existsSync(lockedTemp), false);
+
+      // 5. Hold injected mid-disposal (during authority re-check / generation phase) stops completion
+      const g = b.generationsExact(GEN_V1_CLAIM);
+      const h1 = await g.begin('held-late-view');
+      await g.stage(h1, { records: { k: 'v' } });
+      await g.sealStep(h1, 10);
+      await g.publish(h1, { metadata: 'G1' });
+      k.purge!.createPurgeJob(scope, 'job-late-hold', 'held-late-view', 'committed');
+      let authCalls = 0;
+      const heldRes = await k.purge!.executePhysicalDisposal({
+        scope,
+        intentId: 'job-late-hold',
+        moduleId: 'engram-live',
+        storeIncarnation: incarnation,
+        targetViews: ['held-late-view'],
+        targetChains: [],
+        privacy: 'committed',
+        generations: k.generations!,
+        backend: k.backend,
+        ctx: makeCtx(async () => {
+          authCalls += 1;
+          if (authCalls === 2) {
+            k.purge!.setHold(scope, 'held-late-view', 'late-legal-hold');
+          }
+        }),
+      });
+      assert.equal(heldRes.state, 'held');
+      assert.equal(heldRes.outcomeId, null);
+
+      // 6. Authority revoked before completion must fail with denied and never complete
+      k.purge!.setHold(scope, 'held-late-view', null);
+      let revokeCalls = 0;
+      await expectCode(
+        () =>
+          k.purge!.executePhysicalDisposal({
+            scope,
+            intentId: 'job-late-hold',
+            moduleId: 'engram-live',
+            storeIncarnation: incarnation,
+            targetViews: ['held-late-view'],
+            targetChains: [],
+            privacy: 'committed',
+            generations: k.generations!,
+            backend: k.backend,
+            ctx: makeCtx(async () => {
+              revokeCalls += 1;
+              if (revokeCalls >= 2) throw new StorageDeniedError('revoked before completion');
+            }),
+          }),
+        'denied',
+        'authority loss before completion must prevent completion',
+      );
+      assert.notEqual(k.purge!.inspectPurgeJob(scope, 'job-late-hold')?.state, 'complete');
+    } finally {
+      try {
+        chmodSync(lockedSubdir, 0o755);
+      } catch {
+        /* ignore */
+      }
+      k.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   }, 60_000);
 });

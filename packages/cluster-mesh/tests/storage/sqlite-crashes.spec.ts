@@ -4,7 +4,7 @@
 //   "every staging sealing publication and disposal crash window recovers to the previous complete generation with pending work rescheduled"
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'vitest';
@@ -276,6 +276,107 @@ describe('S3 SQLite crash-window hardening and in-transaction §4.3 ordering', (
       );
     } finally {
       kernel.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('recovers from SIGKILL crashes at every physical disposal phase and issues the unique outcome only after verified erasure', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-purge-phases-'));
+    const path = join(dir, 'purge-phases.db');
+    const incarnation = 's3-purge-phases-inc-1';
+    const scope = { tenantId: 't-pp', workspaceId: 'w-pp' };
+    const grant = liveGrant({ token: 'g-pp-crash', scope });
+    const clock = () => '2026-12-16T10:00:00.000Z';
+
+    const openKernel = () =>
+      createSqliteKernel({
+        path,
+        moduleId: 'engram-live',
+        incarnation,
+        cursorSecret: 's3-pp-crash-secret',
+        now: clock,
+        durable: { journal: true, fences: true, generations: true, lifecycle: true },
+      });
+
+    const tempFile = join(dir, 'phase-temp.tmp');
+    writeFileSync(tempFile, 'PHASE-SECRET-TEMP-999');
+
+    const kSeed = openKernel();
+    try {
+      const b = kSeed.bindNew(grant) as unknown as ScopedRuntime;
+      await b.appendChain('phase-chain', { id: 'pc1', bytes: '{"secret":"phase"}', hash: 'hpc1' }, { kind: 'absent', allocation: '0' });
+      kSeed.purge!.registerTempFile(scope, tempFile);
+      kSeed.purge!.createPurgeJob(scope, 'job-phase-crash', 'phase-chain', 'private');
+    } finally {
+      kSeed.close();
+    }
+
+    const disposalInput = (k: ReturnType<typeof openKernel>) => ({
+      scope,
+      intentId: 'job-phase-crash',
+      moduleId: 'engram-live',
+      storeIncarnation: incarnation,
+      targetViews: [],
+      targetChains: ['phase-chain'],
+      privacy: 'private' as const,
+      backend: k.backend,
+      ctx: {
+        moduleId: 'engram-live',
+        scope,
+        storeIncarnation: incarnation,
+        requiredOperation: 'maintain' as const,
+        fence: null,
+        descriptorDigest: null,
+        kernelClock: clock,
+        assertCommitAuthority: async () => undefined,
+      },
+    });
+
+    // Crash after erasing_data, before scrubbing_temp
+    const k1 = openKernel();
+    k1.purge!.setPhaseHook((phase) => {
+      if (phase === 'erasing_data') {
+        killOwnerAndClose(k1);
+      }
+    });
+    await assert.rejects(() => k1.purge!.executePhysicalDisposal(disposalInput(k1)));
+
+    // Reopen: job must NOT be complete, temp file still exists, resume and crash after scrubbing_temp
+    const k2 = openKernel();
+    const afterErase = k2.purge!.inspectPurgeJob(scope, 'job-phase-crash');
+    assert.ok(afterErase && afterErase.state !== 'complete', 'job not complete after erasing_data crash');
+    assert.ok(existsSync(tempFile), 'temp file not yet unlinked');
+    k2.purge!.setPhaseHook((phase) => {
+      if (phase === 'scrubbing_temp') {
+        killOwnerAndClose(k2);
+      }
+    });
+    await assert.rejects(() => k2.purge!.executePhysicalDisposal(disposalInput(k2)));
+
+    // Reopen: temp file now unlinked, job still NOT complete, crash during compacting_wal before completion
+    const k3 = openKernel();
+    const afterScrub = k3.purge!.inspectPurgeJob(scope, 'job-phase-crash');
+    assert.ok(afterScrub && afterScrub.state !== 'complete', 'job not complete before WAL compaction finishes');
+    assert.equal(existsSync(tempFile), false, 'temp file scrubbed & unlinked');
+    k3.purge!.setPhaseHook((phase) => {
+      if (phase === 'compacting_wal') {
+        killOwnerAndClose(k3);
+      }
+    });
+    await assert.rejects(() => k3.purge!.executePhysicalDisposal(disposalInput(k3)));
+
+    // Final resume completes verification and issues unique outcomeId
+    const k4 = openKernel();
+    try {
+      assert.notEqual(k4.purge!.inspectPurgeJob(scope, 'job-phase-crash')?.state, 'complete');
+      const final1 = await k4.purge!.executePhysicalDisposal(disposalInput(k4));
+      assert.equal(final1.state, 'complete');
+      assert.equal(final1.payloadDisposition, 'erased');
+      assert.ok(final1.outcomeId);
+      const final2 = await k4.purge!.executePhysicalDisposal(disposalInput(k4));
+      assert.equal(final2.outcomeId, final1.outcomeId, 'retry after completion returns unique outcomeId');
+    } finally {
+      k4.close();
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
