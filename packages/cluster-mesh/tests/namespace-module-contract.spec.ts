@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import {
   CLUSTER_MESH_NAMESPACE_CONTRACT_VERSION,
@@ -23,6 +24,12 @@ import {
   type VerifiedInvocationContextPort,
 } from '../../contracts/src/index.js';
 import type { InvocationReceiptPort } from '../../events/src/index.js';
+
+const contractsPackageVersion = (
+  JSON.parse(
+    readFileSync(new URL('../../contracts/package.json', import.meta.url), 'utf8'),
+  ) as { readonly version: string }
+).version;
 
 describe('cluster mesh namespace module contract', () => {
   it('existing namespaces and memory restrictions remain unchanged', () => {
@@ -353,7 +360,7 @@ describe('cluster mesh namespace module contract', () => {
     expect(CODE_GIT_N_N1_FIXTURE_DIGEST).toBe(digest);
     expect(CODE_GIT_NAMESPACE_CONTRACT_MANIFEST).toMatchObject({
       packageName: '@sentropic/contracts',
-      packageVersion: '0.3.1',
+      packageVersion: contractsPackageVersion,
       namespace: '/code-git',
       namespaceContractVersion: CLUSTER_MESH_NAMESPACE_CONTRACT_VERSION,
       legacyNamespaceContractVersion: CLUSTER_MESH_NAMESPACE_LEGACY_CONTRACT_VERSION,
