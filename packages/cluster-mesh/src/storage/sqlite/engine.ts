@@ -382,9 +382,6 @@ export const openSqliteEngine = (options: SqliteOpenOptions): SqliteEngine => {
       if (journalMode.toLowerCase() !== 'wal') throw new CanonicalOwnershipError('open-refused', `WAL not effective: ${journalMode}`);
       if (synchronous !== '2') throw new CanonicalOwnershipError('open-refused', `FULL not effective: ${synchronous}`);
       if (lockingMode.toLowerCase() !== 'exclusive') throw new CanonicalOwnershipError('open-refused', `EXCLUSIVE not effective: ${lockingMode}`);
-      db.exec('CREATE TABLE IF NOT EXISTS cm_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)');
-      db.exec('CREATE TABLE IF NOT EXISTS cm_ownership(id INTEGER PRIMARY KEY CHECK(id = 1), instance_id TEXT NOT NULL, epoch TEXT NOT NULL)');
-      gateModuleIdentity(db, options.moduleId);
     } catch (error) {
       if (error instanceof CanonicalOwnershipError) throw error;
       if (isBusyError(error)) throw new CanonicalOwnershipError('instance-busy', `live holder present: ${(error as Error).message}`);
@@ -396,6 +393,9 @@ export const openSqliteEngine = (options: SqliteOpenOptions): SqliteEngine => {
       throw error;
     }
     try {
+      db.exec('CREATE TABLE IF NOT EXISTS cm_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+      db.exec('CREATE TABLE IF NOT EXISTS cm_ownership(id INTEGER PRIMARY KEY CHECK(id = 1), instance_id TEXT NOT NULL, epoch TEXT NOT NULL)');
+      gateModuleIdentity(db, options.moduleId);
       const row = db.prepare('SELECT instance_id AS instanceId, epoch FROM cm_ownership WHERE id = 1').get() as
         | { instanceId: string; epoch: string } | undefined;
       won = row === undefined
@@ -406,6 +406,8 @@ export const openSqliteEngine = (options: SqliteOpenOptions): SqliteEngine => {
       db.exec('COMMIT');
     } catch (error) {
       try { db.exec('ROLLBACK'); } catch { /* already rolled back */ }
+      if (error instanceof CanonicalOwnershipError) throw error;
+      if (isBusyError(error)) throw new CanonicalOwnershipError('instance-busy', `live holder present: ${(error as Error).message}`);
       throw error;
     }
     let handle: CanonicalInstanceHandle;
