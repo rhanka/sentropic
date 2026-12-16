@@ -5,7 +5,8 @@ import type { PackageFences, RemoteSession } from './remote-live';
 import type { LiveAdmission } from './admission';
 import type { LiveHeavyGate } from './heavy';
 import type { CacheIdentity, CacheReceipt } from './cache';
-import type { AttemptFence, HostJob } from '@sentropic/artifacts/live-host';
+import type { AttemptFence, CandidateFile, HostJob, KeyResolver } from '@sentropic/artifacts/live-host';
+import type { IsolateProvenancePolicy, LocalCompletion, LocalPublicationReceipt } from '@sentropic/artifacts/server/publication-live';
 import type { Gb1Source } from './gb1-qualification';
 
 export interface LiveStore {
@@ -112,3 +113,56 @@ export interface LivePorts {
     commit(unit: { client?: PoolClient }, key: LiveKey, attempt: LiveAttempt, runtime: LiveRuntime): Promise<{ releaseId: string }>;
   };
 }
+
+/* CMF-3R — local git.live authority. The authority owns sessions, drafts, jobs and publication; an executor only turns
+ * one pinned source into signed output. These are the only contracts between them: no executor receives a pool, a forge
+ * credential, a draft key or a receipt key, and none can publish without a fenced completion. */
+
+/** Bounded reads at one pinned commit, under the binding owner's current code right. */
+export interface LocalSource {
+  readonly commitSha: string; readonly treeSha: string;
+  /** Regular files of the pinned tree, as repository paths; metadata only. */
+  entries(): Promise<ReadonlyArray<{ path: string; mode: string; size?: number }>>;
+  /** UTF-8 text files in request order; a binary, missing or over-limit file refuses the whole read. */
+  read(paths: readonly string[]): Promise<ReadonlyArray<{ path: string; text: string }>>;
+}
+export interface LocalBuildRequest {
+  readonly key: LiveKey; readonly jobId: string; readonly kind: 'explicit' | 'idle';
+  /** Sealed into the completion; a newer attempt fences this one out. */
+  readonly fence: AttemptFence;
+  readonly generation: number; readonly expectedReleaseId: string | null; readonly source: LocalSource;
+}
+/** One live projection: the base source plus the durable draft revision, under the current runtime fences. */
+export interface LocalProjection {
+  readonly key: LiveKey; readonly generation: number; readonly ownerId: string;
+  readonly liveSessionId: string; readonly leaseEpoch: number; readonly routeEpoch: number; readonly revision: string;
+  readonly source: LocalSource;
+  readonly overlay: ReadonlyArray<{ path: string; text: string | null; mode: string }>;
+  readonly invitation: { epoch: number; expiresAt: number | null };
+}
+export type LocalCompletionOutcome = { readonly state: 'published'; readonly receipt: LocalPublicationReceipt }
+  /** The clean idle build succeeded, but policy or §5.3.1 eligibility keeps the served release. */
+  | { readonly state: 'built'; readonly reason: string };
+/** The only way back into the authority. */
+export interface LocalCompletionPort {
+  complete(completion: LocalCompletion, files: readonly CandidateFile[]): Promise<LocalCompletionOutcome>;
+  /** Terminal executor failure of the current attempt; a fenced-out attempt is refused without effect. */
+  fail(input: { jobId: string; fence: AttemptFence; code: string; reason?: string }): Promise<void>;
+}
+export interface LocalExecutor {
+  /** Anything but `true` is an explicit `builder_unavailable`; there is no fallback. */
+  admits(): Promise<boolean>;
+  /** Public completion keys by kid, and the exact provenance values currently admitted. */
+  readonly keys: KeyResolver; readonly provenance: IsolateProvenancePolicy;
+  /** Accepts the attempt and returns; the result arrives through the completion port. */
+  start(request: LocalBuildRequest): Promise<void>;
+  /** Absent: edits and sessions refuse `builder_unavailable`, builds stay possible. */
+  readonly live?: {
+    project(input: LocalProjection): Promise<{ ready: boolean; failure?: { code: string; reason: string } }>;
+    /** Total: confirms the session is gone, including when it never started here. */
+    stop(input: { key: LiveKey; generation: number; liveSessionId: string; leaseEpoch: number }): Promise<void>;
+  };
+}
+/** Supplied by the VD-2.8/9 lot. Production composes none, so execution stays unavailable. */
+export type LocalExecutionProvider = (ports: { readonly completion: LocalCompletionPort }) => LocalExecutor;
+export type LocalExecutorPorts = Parameters<LocalExecutionProvider>[0];
