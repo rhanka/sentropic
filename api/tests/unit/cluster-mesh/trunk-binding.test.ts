@@ -5,7 +5,6 @@ import { buildTrunkReady, rawEd25519PublicKey, trunkEd25519Fingerprint } from '.
 import type { TrunkLinkOwner } from '../../../../packages/cluster-mesh/src/trunk/link';
 import { buildTrunkAuthorityImage } from '../../../../packages/cluster-mesh/src/trunk/state-sync';
 import { createTrunkBinding, type TrunkBinding } from '../../../src/services/cluster-mesh/trunk-binding';
-
 const SCOPE = { meshId: 'mesh-1', tenantId: 'tenant-1', enrolmentRef: 'ref-1' };
 const NONCE = 'AAAAAAAAAAAAAAAAAAAAAA', STAMP = '2026-12-11T00:00:00.000Z', ENDPOINT = 'wss://remote.example/trunk/v1';
 const enrolled = generateKeyPairSync('ed25519');
@@ -42,7 +41,6 @@ const bindingOf = async (read: () => unknown = live) => {
   activate(binding.link); return binding;
 };
 const queued = (...items: unknown[]) => bindingOf(() => items.shift());
-
 it('trunk_binding_requires_fresh_enrolled_proof_for_current_generation', async () => {
   const binding = await bindingOf();
   expect(await admitEv(binding, next(binding, 2, generateKeyPairSync('ed25519')))).toBeNull();
@@ -62,7 +60,6 @@ it('trunk_binding_requires_fresh_enrolled_proof_for_current_generation', async (
   binding.link.beginGeneration(2, binding.link.lifecycleToken());
   expect([binding.evidenceOf('instance-1'), binding.authorizes(current)]).toEqual([null, false]);
 });
-
 it('drift, disconnect and late completion invalidate evidence', async () => {
   expect(await createTrunkBinding({ attachment: SCOPE, authorizedNodes: ['node-1'], role: 'app', store: { findEnrolment: async () => null } })).toBeNull();
   const moved = await queued(live(), live(generateKeyPairSync('ed25519')));
@@ -77,7 +74,6 @@ it('drift, disconnect and late completion invalidate evidence', async () => {
   expect(await late).toMatchObject({ ok: true });
   expect(racing.evidenceOf('instance-1')).toBeNull();
 });
-
 it('replacement evicts previous evidence before revalidation completes', async () => {
   const gate = defer(), binding = await queued(live(), live(), gate.promise);
   const first = await admitEv(binding, next(binding, 2));
@@ -88,7 +84,6 @@ it('replacement evicts previous evidence before revalidation completes', async (
   expect(await replacing).toMatchObject({ ok: true });
   expect([binding.authorizes(first), binding.authorizes(binding.evidenceOf('instance-1'))]).toEqual([false, true]);
 });
-
 it('obsolete admission cannot alter evidence in either completion order', async () => {
   const g1 = defer(), b1 = await queued(live(), g1.promise, live()), a1 = b1.admit(next(b1, 2));
   const evB1 = await admitEv(b1, next(b1, 3));
