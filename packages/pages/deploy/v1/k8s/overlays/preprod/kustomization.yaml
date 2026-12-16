@@ -1,0 +1,70 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: sentropic-apps-pages-preprod
+resources:
+  - ../../base
+configMapGenerator:
+  - name: pages-hosts
+    options:
+      disableNameSuffixHash: true
+    literals:
+      - PAGES_SITE_ORIGIN=https://preprod.pages.sent-tech.ca
+      - PAGES_RAW_BASE=preprod.artefacts.sent-tech.ca
+      - siteHost=preprod.pages.sent-tech.ca
+      - artifactWildcard=*.preprod.pages.sent-tech.ca
+      - rawWildcard=*.preprod.artefacts.sent-tech.ca
+      - artifactHostRule=^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.]preprod[.]pages[.]sent-tech[.]ca$
+      - rawHostRule=^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.]preprod[.]artefacts[.]sent-tech[.]ca$
+replacements:
+  - source: { kind: ConfigMap, name: pages-hosts, fieldPath: data.siteHost }
+    targets:
+      - select: { kind: IngressRoute, name: pages-site }
+        fieldPaths: [spec.routes.*.match]
+        options: { delimiter: '`', index: 1 }
+      - select: { kind: IngressRoute, name: pages-site }
+        fieldPaths: [spec.tls.domains.0.main]
+  - source: { kind: ConfigMap, name: pages-hosts, fieldPath: data.artifactHostRule }
+    targets:
+      - select: { kind: IngressRoute, name: pages-artifact-page }
+        fieldPaths: [spec.routes.*.match]
+        options: { delimiter: '`', index: 1 }
+  - source: { kind: ConfigMap, name: pages-hosts, fieldPath: data.artifactWildcard }
+    targets:
+      - select: { kind: IngressRoute, name: pages-artifact-page }
+        fieldPaths: [spec.tls.domains.0.main]
+  - source: { kind: ConfigMap, name: pages-hosts, fieldPath: data.rawHostRule }
+    targets:
+      - select: { kind: IngressRoute, name: pages-raw-artifact }
+        fieldPaths: [spec.routes.*.match]
+        options: { delimiter: '`', index: 1 }
+  - source: { kind: ConfigMap, name: pages-hosts, fieldPath: data.rawWildcard }
+    targets:
+      - select: { kind: IngressRoute, name: pages-raw-artifact }
+        fieldPaths: [spec.tls.domains.0.main]
+  - source: { kind: ConfigMap, name: pages-hosts, fieldPath: data.siteHost }
+    targets:
+      - select: { kind: Deployment, name: pages-shell }
+        fieldPaths:
+          - spec.template.spec.containers.[name=pages-shell].readinessProbe.httpGet.httpHeaders.[name=Host].value
+# Comments runtime wiring for the v1 pod: PAGES_COMMENTS turns the mount on and
+# COMMENTS_CURSOR_KEY comes from a Secret referenced by name only — no secret
+# value ever lives in this repository (see ../README.md for creation/rotation).
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: pages-shell
+      spec:
+        template:
+          spec:
+            containers:
+              - name: pages-shell
+                env:
+                  - name: PAGES_COMMENTS
+                    value: 'on'
+                  - name: COMMENTS_CURSOR_KEY
+                    valueFrom:
+                      secretKeyRef:
+                        name: pages-comments
+                        key: COMMENTS_CURSOR_KEY

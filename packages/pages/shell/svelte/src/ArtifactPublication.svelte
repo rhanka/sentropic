@@ -1,0 +1,150 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { Alert, Button, Input, Link, Modal } from '@sentropic/design-system-svelte';
+  import { bundleError } from '../../../core/src/ports/profile.ts';
+  import { artifactPublication, pageError } from './api.ts';
+  import { translate } from './locale.ts';
+  import PublishVersion from './PublishVersion.svelte';
+
+  let { pageId, pageTitle = '', readOnly = false, browserUpload = false, onclose, onpublished }: {
+    pageId?: string;
+    pageTitle?: string;
+    readOnly?: boolean;
+    browserUpload?: boolean;
+    onclose: () => void;
+    onpublished: (url?: string) => void;
+  } = $props();
+  let title = $state('');
+  let binding = '';
+  let upload = $state<{ artifactId: string; pageSessionId: string; url: string; head: string | null; key: string }>();
+  let assets = $state<Awaited<ReturnType<typeof artifactPublication.staged>>>();
+  let history = $state<Awaited<ReturnType<typeof artifactPublication.versions>>>();
+  let busy = $state(false);
+  let error = $state('');
+  const validation = $derived(assets ? bundleError(assets.map(({ mimeType, ...asset }) => ({ ...asset, mime: mimeType })), true) : '');
+
+  async function run(action: () => Promise<void>) {
+    if (busy) return;
+    busy = true;
+    error = '';
+    try {
+      await action();
+    } catch (cause) {
+      const conflict = $translate('La version courante a changé. Rouvrez la liste des versions.', 'The current version changed. Reopen version history.');
+      error = pageError(cause, $translate('Impossible de terminer cette opération.', 'Could not complete this operation.'), {
+        pointer_conflict: conflict, conflict,
+      });
+    } finally {
+      busy = false;
+    }
+  }
+
+  onMount(() => {
+    const id = pageId;
+    if (id) void run(async () => { history = await artifactPublication.versions(id); });
+  });
+
+  function prepare(event: SubmitEvent) {
+    event.preventDefault();
+    void run(async () => {
+      if (pageId ? !history : !title.trim()) return;
+      binding ||= crypto.randomUUID();
+      const artifactId = pageId ?? (await artifactPublication.ensure(title.trim(), binding)).artifactId;
+      const { uploadPageUrl, pageSessionId } = await artifactPublication.uploadPage(artifactId);
+      const url = new URL(uploadPageUrl);
+      if (url.origin !== location.origin || url.pathname !== '/api/v1/artifacts/upload/' + pageSessionId) throw new Error();
+      upload = { artifactId, pageSessionId, url: url.href, head: history?.currentReleaseId ?? null, key: crypto.randomUUID() };
+    });
+  }
+
+  function review() {
+    if (!upload) return;
+    const { artifactId, pageSessionId } = upload;
+    void run(async () => {
+      assets = await artifactPublication.staged(artifactId, pageSessionId);
+    });
+  }
+
+  function publish() {
+    if (!upload || !assets || validation) return;
+    const { artifactId, head, key } = upload;
+    const files = assets;
+    void run(async () => {
+      const { stableUrl } = await artifactPublication.publish({
+        artifactId, expectedCurrentReleaseId: head, idempotencyKey: key, assets: files,
+      });
+      onpublished(stableUrl);
+    });
+  }
+
+  function more() {
+    if (!pageId || !history?.nextCursor) return;
+    const id = pageId;
+    const current = history;
+    void run(async () => {
+      const next = await artifactPublication.versions(id, current.nextCursor ?? undefined);
+      history = { ...current, nextCursor: next.nextCursor, versions: [...current.versions, ...next.versions] };
+    });
+  }
+
+  function revert(target: string) {
+    if (!pageId || !history || !window.confirm($translate('Publier une copie de cette version ?', 'Publish a copy of this version?'))) return;
+    const id = pageId;
+    const head = history.currentReleaseId;
+    void run(async () => {
+      await artifactPublication.revert(id, target, head, crypto.randomUUID());
+      onpublished();
+    });
+  }
+</script>
+
+<Modal open title={pageId ? $translate('Versions de la page', 'Page versions') : $translate('Publier une page', 'Publish a page')}
+  closeLabel={$translate('Fermer', 'Close')} dismissible={!busy} onclose={() => { if (!busy) onclose(); }}>
+  {#if error}<Alert tone="error" title={error} />{/if}
+  {#if upload}
+    <div class="page-actions">
+      <Link href={upload.url} target="_blank" rel="noopener">{$translate('Ouvrir la page d’envoi', 'Open upload page')}</Link>
+      <Button variant="secondary" onclick={review} disabled={busy}>{$translate('Vérifier les fichiers', 'Review files')}</Button>
+    </div>
+    {#if assets}
+      <ul>{#each assets as asset (asset.uploadId)}<li>{asset.path}</li>{/each}</ul>
+      {#if validation}<Alert title={validation} />{/if}
+      <Button onclick={publish} disabled={busy || !!validation}>{$translate('Publier', 'Publish')}</Button>
+    {/if}
+  {:else}
+    {#if history?.versions.length}
+      <ul>
+        {#each history.versions as version (version.releaseId)}
+          <li class="page-actions">
+            {#if version.versionUrl}
+              <Link href={version.versionUrl}>{new Date(version.createdAt).toLocaleString()}</Link>
+              {#if version.isCurrent}
+                <span>{$translate('Version courante', 'Current version')}</span>
+              {:else if !readOnly}
+                <Button variant="secondary" onclick={() => revert(version.releaseId)} disabled={busy}>{$translate('Rétablir', 'Revert')}</Button>
+              {/if}
+            {:else}
+              <span>{new Date(version.createdAt).toLocaleString()}</span>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+      {#if history.nextCursor}
+        <Button variant="secondary" onclick={more} disabled={busy}>{$translate('Plus de versions', 'More versions')}</Button>
+      {/if}
+    {/if}
+    {#if !readOnly && browserUpload}
+      <form class="field-stack" onsubmit={prepare}>
+        {#if !pageId}
+          <Input label={$translate('Titre', 'Title')} bind:value={title} required maxlength={160} disabled={busy} />
+        {/if}
+        <Button type="submit" disabled={busy || (pageId ? !history : !title.trim())}>
+          {pageId ? $translate('Préparer une nouvelle version', 'Prepare a new version') : $translate('Préparer l’envoi', 'Prepare upload')}
+        </Button>
+      </form>
+    {:else if !readOnly && pageId && history?.currentReleaseId}
+      <PublishVersion {pageId} {pageTitle} expectedCurrentReleaseId={history.currentReleaseId} bind:busy
+        onpublished={() => onpublished()} />
+    {/if}
+  {/if}
+</Modal>

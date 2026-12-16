@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><title>Attacker</title></head>
+<body>
+<script>
+  // Wrong-origin frame: same protocol shape, no challenge, no grant.
+  // The parent must refuse it without disturbing the live session.
+  const ready = { protocol: "stp.review/1", kind: "ready", nonce: "AAAAAAAAAAAAAAAAAAAAAA" };
+  let count = 0;
+  const timer = setInterval(() => {
+    try {
+      parent.postMessage(ready, "*");
+    } catch {
+      /* gone */
+    }
+    count += 1;
+    if (count >= 5) clearInterval(timer);
+  }, 100);
+</script>
+</body>
+</html>
