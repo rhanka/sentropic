@@ -453,9 +453,17 @@ export class LivePrivateLifecycle {
 
   /**
    * Resumes and completes any durable replacement or purge operations that were
-   * interrupted across crash or restart. Requires 'maintain' authority upfront.
+   * interrupted across crash or restart.
+   *
+   * Requires 'read' AND 'maintain' authority upfront. Reconciliation reads each prepared
+   * replacement's publish witness (its durable published generation plus the view's current
+   * generation), so both requirements are asserted BEFORE any operation is processed: a denial
+   * raised mid-loop would leave later operations — including the purge of an already withdrawn
+   * declaration — unprocessed.
    */
   async recoverPendingOperations(scope: StorageScope, grant: ScopeGrant<unknown>): Promise<number> {
+    const bound = this.kernel.bindNew(grant) as unknown as ScopedRuntime;
+    bound.requireOperation('read');
     this.#buildMaintainCtx(scope, grant);
     const scopeKey = backendScopeKey(scope);
     const pending = this.kernel.engine.db
