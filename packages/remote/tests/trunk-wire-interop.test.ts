@@ -3,14 +3,14 @@ import { createHash, createPrivateKey, generateKeyPairSync, sign } from 'node:cr
 import { test } from 'node:test';
 import { BrokerAudit } from '../src/audit/broker.ts';
 import { RemoteBroker } from '../src/broker/broker.ts';
-import type { BrokerClock, BrokerSocket, TrunkFrame } from '../src/broker/protocol.ts';
+import type { BrokerClock, BrokerSocket, BrowserFrame, TrunkFrame } from '../src/broker/protocol.ts';
 import { withKillDeadline } from '../src/main.ts';
 import { computeKeyFingerprint, InMemoryControlStateStore } from '../src/server/control-state-store.ts';
 import { canonicalBytes, encodeRecord, FrameDecoder } from '../src/server/jcs-wire.ts';
 import { createStaticTrunkAdapter } from '../src/server/trunk-v1-static.ts';
 import type { StaticPinnedNodeConfig } from '../src/server/trunk-v1-static.ts';
 import type { StaticTrunkAdapter, UpgradeSocket } from '../src/server/trunk-v1-static.ts';
-import { Clock } from './fixtures/broker/scenario.ts';
+import { Clock, Socket } from './fixtures/broker/scenario.ts';
 
 /**
  * Wire-compatibility tests mirroring `h2a` `trunk-client.ts`, `types.ts`,
@@ -903,4 +903,78 @@ test('R2 fix2 m4: the local fence fires even when emitting to a pre-auth link th
   await assert.rejects(adapter.killAll({ reason: 'owner-stop' }), /transport write failed/);
   assert.deepEqual(fenceLog, ['killed'], 'onFenceLocal must run from a finally around the emit section');
   clock.advance(1_500);
+});
+
+const browserSession = () => ({
+  siteSessionId: 'site-1',
+  userId: 'owner',
+  expiresAt: timeboxEndMs + 3_600_000,
+  meshId: 'remote-preprod',
+  tenantId: 'sentropic',
+});
+
+test('R2 fix2 M1: adapter.sweep() enforces hard expiry when the monotonic timer has lagged', () => {
+  const { adapter, clock } = composedHarness();
+  clock.jumpTo(timeboxEndMs - 5_000);
+  const peer = completeH2aHandshake(adapter, new WirePeer()).peer;
+  const sweep = (adapter as StaticTrunkAdapter & { sweep?: () => void }).sweep;
+  assert.ok(sweep, 'the adapter must expose a wall-clock sweep as the second line');
+  clock.jumpTo(timeboxEndMs - 1);
+  sweep.call(adapter);
+  assert.deepEqual(peer.closeCodes, [], 'sweep before expiry is a no-op');
+  clock.jumpTo(timeboxEndMs);
+  // No fireDue(): the CLOCK_MONOTONIC setTimeout is assumed lagged by a step.
+  sweep.call(adapter);
+  assert.equal(peer.last('enrol.lifecycle').kind, 'hard-expired');
+  assert.deepEqual(peer.closeCodes, [1008]);
+  sweep.call(adapter);
+  assert.deepEqual(peer.closeCodes, [1008], 'sweep is idempotent: exactly one close');
+});
+
+test('R2 fix2 M1: RemoteBroker.connectTrunk refuses new trunk links at/after hard expiry', () => {
+  const { broker, clock } = composedHarness();
+  const att = {
+    meshId: 'remote-preprod', tenantId: 'sentropic', userId: 'owner',
+    nodeId: 'workstation-1', enrolmentRef: 'remote-pinned-node',
+  };
+  assert.ok(broker.connectTrunk(att, new Socket<TrunkFrame>(), () => true));
+  clock.jumpTo(timeboxEndMs);
+  const late = new Socket<TrunkFrame>();
+  assert.equal(broker.connectTrunk(att, late, () => true), undefined);
+  assert.equal(late.closed, 'draining');
+});
+
+test('R2 fix2 m5: composed kill route sequence with a browser, silent workstation times out', async () => {
+  const { adapter, broker, clock } = composedHarness();
+  const peer = completeH2aHandshake(adapter, new WirePeer()).peer;
+  const browserSocket = new Socket<BrowserFrame>();
+  assert.ok(broker.connectBrowser(browserSession(), browserSocket));
+  // main.ts kill route order: broker killAll first, then trunk killAll.
+  broker.killAll();
+  assert.equal(browserSocket.closed, 'session-ended', 'the broker kill ends browsers at 0 ms');
+  const killSettled = adapter.killAll({ reason: 'owner-kill' });
+  const kill = peer.last('kill');
+  assert.match(String(kill.killId), base64Url22Re);
+  assert.deepEqual(peer.closeCodes, [], '`kill` reached the workstation before any close');
+  clock.jumpTo(clock.now() + 1_500);
+  clock.fireDue();
+  assert.equal((await killSettled).ackedByWorkstation, false, 'a silent workstation never acks');
+  assert.deepEqual(peer.closeCodes, [1000], 'the 1.5 s timeout closes draining 1000 exactly once');
+});
+
+test('R2 fix2 m5: composed hard expiry closes the browser and sends the trunk notice in one run', () => {
+  const { adapter, broker, clock } = composedHarness();
+  clock.jumpTo(timeboxEndMs - 5_000);
+  const peer = completeH2aHandshake(adapter, new WirePeer()).peer;
+  const browserSocket = new Socket<BrowserFrame>();
+  assert.ok(broker.connectBrowser(browserSession(), browserSocket));
+  clock.jumpTo(timeboxEndMs);
+  broker.sweep();
+  assert.equal(browserSocket.closed, 'session-ended', 'the broker sweep ends the browser at expiry');
+  assert.deepEqual(peer.closeCodes, [], 'the broker sweep must not close the trunk');
+  const sweep = (adapter as StaticTrunkAdapter & { sweep?: () => void }).sweep;
+  assert.ok(sweep, 'the adapter sweep is the wall-clock second line for the trunk');
+  sweep.call(adapter);
+  assert.equal(peer.last('enrol.lifecycle').kind, 'hard-expired');
+  assert.deepEqual(peer.closeCodes, [1008]);
 });
