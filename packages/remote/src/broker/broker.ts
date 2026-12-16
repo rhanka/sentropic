@@ -468,6 +468,13 @@ export class RemoteBroker {
       socket.close('draining');
       return undefined;
     }
+    // Match connectBrowser: no new trunk link at/after the hard expiry. The
+    // trunk adapter refuses its own dials there too; this guard keeps a
+    // standalone broker from accepting one the adapter never sees.
+    if (this.#v1ExpiresAtMs !== undefined && this.#clock.now() >= this.#v1ExpiresAtMs) {
+      socket.close('draining');
+      return undefined;
+    }
     for (const stale of this.#nodes.values()) {
       if (stale.link || stale.key === key || stale.attachment.nodeId !== nodeId ||
           !sameScope(stale.attachment, attachment)) continue;
