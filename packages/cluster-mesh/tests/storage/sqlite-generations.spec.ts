@@ -26,11 +26,13 @@ import type { GenerationHandle } from '../../src/storage/generations.js';
 import type { ScopedRuntime } from '../../src/storage/scope-runtime.js';
 import {
   ADVERTISED_SQLITE_NODE_LINES,
+  createInMemoryPrivateKeyProvider,
   createSqliteKernel,
   evaluateSqliteEnginePredicate,
   probeCurrentNodeSqliteLine,
   SQLITE_QUALIFIED_BACKPORT_VERSIONS,
   type SqliteKernel,
+  type SqlitePrivateKeyProvider,
 } from '../../src/storage/sqlite/index.js';
 import { openSqliteEngine, SQLITE_MIN_ENGINE } from '../../src/storage/sqlite/engine.js';
 import { generationDescriptorDigest } from '../../src/storage/descriptor.js';
@@ -778,8 +780,9 @@ describe('S2g durable SQLite generations and leased pins', () => {
     }
   }, 60_000);
 
-  // BLOCKER 8: Disposable-key protection for private E2, E3, and metadata with verified destruction and restart-safe recovery
-  it('protects private E2 digest, effective producer, E3 report, and metadata under a disposable key and verifies destruction on private purge', async () => {
+  // BLOCKER 8 & Engram L4b ruling: External disposable-key provider seam for private E2, E3, and metadata
+  // (keys remain strictly outside SQLite; Row 22 L4b-H in h2a supplies the host provider)
+  it('protects private E2 digest, effective producer, E3 report, and metadata under an external disposable key provider and verifies destruction on private purge', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cm-s2g-disposable-key-'));
     const path = join(dir, 'disposable-key.db');
     const incarnation = 's2g-priv-key-1';
@@ -797,13 +800,24 @@ describe('S2g durable SQLite generations and leased pins', () => {
         .join(',')}}`;
     };
 
-    const openKernel = () =>
+    // External test key provider (simulating h2a Row 22 L4b-H outside SQLite)
+    const innerKeyProvider = createInMemoryPrivateKeyProvider();
+    let blockDestroy = false;
+    const externalKeyProvider: SqlitePrivateKeyProvider = {
+      getKey: (sk, vr) => innerKeyProvider.getKey(sk, vr),
+      ensureKey: (sk, vr) => innerKeyProvider.ensureKey(sk, vr),
+      listScopeKeys: (sk) => innerKeyProvider.listScopeKeys(sk),
+      destroyKey: (sk, vr) => (blockDestroy ? false : innerKeyProvider.destroyKey(sk, vr)),
+      hasKey: (sk, vr) => innerKeyProvider.hasKey(sk, vr),
+    };
+
+    const openKernel = (provider: SqlitePrivateKeyProvider = externalKeyProvider) =>
       createSqliteKernel({
         path,
         moduleId: 'engram-live',
         incarnation,
         cursorSecret: 's2g-priv-secret',
-        durable: { journal: true, fences: true, generations: true },
+        durable: { journal: true, fences: true, generations: true, privateKeyProvider: provider },
         generation: {
           descriptor: LIVE_DESCRIPTOR,
           fencing: 'none',
@@ -856,12 +870,12 @@ describe('S2g durable SQLite generations and leased pins', () => {
       assert.deepEqual([...rebased.droppedProjections], ['hot:main']);
 
       // Inspect raw SQLite storage:
-      // 1) Disposable key table must exist and hold a key for priv:v's view_ref
-      const privKeyRows = k1.engine.db
-        .prepare('SELECT view_ref, key_hex FROM cm_gen_private_keys')
-        .all() as unknown as readonly { view_ref: string; key_hex: string }[];
-      assert.equal(privKeyRows.length, 1, 'private view must have a persisted disposable key');
-      assert.ok(/^[0-9a-f]{64}$/i.test(privKeyRows[0]!.key_hex), 'disposable key must be 256-bit hex');
+      // 1) NO key-store table exists inside SQLite; disposable key lives strictly in the external provider
+      const keyTables = k1.engine.db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'cm_gen_private_keys'")
+        .all();
+      assert.equal(keyTables.length, 0, 'cluster-mesh must never persist a key store table inside SQLite');
+      assert.equal(innerKeyProvider.keyCount(), 1, 'external provider must hold the single disposable key for priv:v');
 
       // 2) Private E2 semantic_options_digest must NOT match unkeyed SHA-256 and must not store plaintext effective_producer
       const unkeyedDigest = createHash('sha256')
@@ -901,7 +915,27 @@ describe('S2g durable SQLite generations and leased pins', () => {
       k1.close();
     }
 
-    // Restart BEFORE private purge: restart-safe recovery must unseal E2, E3, and metadata cleanly
+    // Reopen WITHOUT the external key provider -> unsealing private metadata & E2/E3 MUST fail (keys stay outside DB!)
+    const kWithoutKey = openKernel(createInMemoryPrivateKeyProvider());
+    try {
+      const bNoKey = kWithoutKey.bindNew(grant) as unknown as ScopedRuntime;
+      const gNoKey = bNoKey.generationsExact(GEN_V1_CLAIM);
+      assert.equal((await gNoKey.pointer('pub:v')).metadata, 'public-pointer-meta-11');
+      await expectCode(
+        () => gNoKey.pointer('priv:v'),
+        'unavailable',
+        'reopening without external disposable key must refuse to unseal private metadata',
+      );
+      await expectCode(
+        () => gNoKey.rebase(privPredecessor, rebaseOpts),
+        'unavailable',
+        'reopening without external disposable key must refuse to unseal private E2/E3 evidence',
+      );
+    } finally {
+      kWithoutKey.close();
+    }
+
+    // Restart WITH the external key provider BEFORE private purge: restart-safe recovery must unseal E2, E3, and metadata cleanly
     const k2 = openKernel();
     try {
       const b2 = k2.bindNew(grant) as unknown as ScopedRuntime;
@@ -916,13 +950,8 @@ describe('S2g durable SQLite generations and leased pins', () => {
       assert.deepEqual([...recovered.droppedRecords], ['ref:main']);
       assert.deepEqual([...recovered.droppedProjections], ['hot:main']);
 
-      // Private purge must verify disposable key destruction; if deletion is blocked by trigger, purge fails & rolls back
-      k2.engine.db.exec(`
-        CREATE TEMP TRIGGER block_priv_key_del BEFORE DELETE ON cm_gen_private_keys
-        BEGIN
-          SELECT RAISE(ABORT, 'simulated-key-retention-fault');
-        END;
-      `);
+      // Private purge must verify external disposable key destruction; if external destruction fails, purge fails & rolls back SQLite cleanly
+      blockDestroy = true;
       const purgeCtx = {
         moduleId: 'engram-live',
         scope,
@@ -935,16 +964,17 @@ describe('S2g durable SQLite generations and leased pins', () => {
         assertCommitAuthority: async () => undefined,
       };
       await assert.rejects(() => k2.generations!.purgeViewGenerations(purgeCtx, 'priv:v', 'private'));
-      k2.engine.db.exec('DROP TRIGGER IF EXISTS block_priv_key_del;');
+      blockDestroy = false;
+      assert.equal(innerKeyProvider.keyCount(), 1, 'failed private purge must leave external key and roll back SQLite cleanly');
       assert.equal(
-        Number((k2.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_gen_private_keys').get() as { c: number }).c),
+        Number((k2.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_gen_views WHERE view_name = ?').get('priv:v') as { c: number }).c),
         1,
-        'failed private purge must roll back cleanly',
+        'failed private purge must roll back SQLite view deletion cleanly',
       );
 
-      // Now execute real private purge -> verifies key + E2 + E3 + registry + metadata destruction
+      // Now execute real private purge -> verifies external key + E2 + E3 + registry + metadata destruction
       await k2.generations!.purgeViewGenerations(purgeCtx, 'priv:v', 'private');
-      assert.equal(Number((k2.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_gen_private_keys').get() as { c: number }).c), 0);
+      assert.equal(innerKeyProvider.keyCount(), 0, 'private purge must destroy external disposable key');
       assert.equal(Number((k2.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_gen_e2').get() as { c: number }).c), 0);
       assert.equal(Number((k2.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_gen_e3').get() as { c: number }).c), 0);
       assert.equal(

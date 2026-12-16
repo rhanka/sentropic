@@ -52,6 +52,89 @@ import type { SqliteEngine } from './engine.js';
 import { DEFAULT_SQLITE_LEASE_POLICY_V2, SqlitePinStore, type SqlitePinHost } from './pins.js';
 import { SqliteWriterScheduler, type SqliteWriterLane } from './scheduler.js';
 
+/**
+ * External key-provider seam for per-view disposable private generation keys
+ * (Engram L4b ruling; Row 22 L4b-H in rhanka/h2a supplies the host key provider).
+ * cluster-mesh never persists raw key material inside SQLite or builds a key store.
+ */
+export interface SqlitePrivateKeyProvider {
+  getKey(scopeKey: string, viewRef: string): Uint8Array | undefined;
+  ensureKey(scopeKey: string, viewRef: string): Uint8Array | undefined;
+  listScopeKeys(scopeKey: string): readonly { readonly viewRef: string; readonly key: Uint8Array }[];
+  destroyKey(scopeKey: string, viewRef: string): boolean;
+  hasKey(scopeKey: string, viewRef: string): boolean;
+}
+
+export interface InMemoryPrivateKeyProvider extends SqlitePrivateKeyProvider {
+  setAvailable(available: boolean): void;
+  keyCount(): number;
+}
+
+/**
+ * Ephemeral in-memory test/seam implementation of SqlitePrivateKeyProvider.
+ * Keys remain strictly outside SQLite (zeros buffers on destruction) and are
+ * NOT persisted; production local custody is provided by h2a Row 22 (L4b-H).
+ */
+export const createInMemoryPrivateKeyProvider = (): InMemoryPrivateKeyProvider => {
+  let available = true;
+  const byScope = new Map<string, Map<string, Buffer>>();
+
+  return {
+    setAvailable(next: boolean): void {
+      available = next;
+    },
+    keyCount(): number {
+      let total = 0;
+      for (const m of byScope.values()) total += m.size;
+      return total;
+    },
+    getKey(scopeKey: string, viewRef: string): Uint8Array | undefined {
+      if (!available) return undefined;
+      return byScope.get(scopeKey)?.get(viewRef);
+    },
+    ensureKey(scopeKey: string, viewRef: string): Uint8Array | undefined {
+      if (!available) return undefined;
+      let scopeMap = byScope.get(scopeKey);
+      if (!scopeMap) {
+        scopeMap = new Map<string, Buffer>();
+        byScope.set(scopeKey, scopeMap);
+      }
+      let key = scopeMap.get(viewRef);
+      if (!key) {
+        key = randomBytes(32);
+        scopeMap.set(viewRef, key);
+      }
+      return key;
+    },
+    listScopeKeys(scopeKey: string): readonly { readonly viewRef: string; readonly key: Uint8Array }[] {
+      if (!available) return [];
+      const scopeMap = byScope.get(scopeKey);
+      if (!scopeMap) return [];
+      const entries: { viewRef: string; key: Uint8Array }[] = [];
+      for (const [viewRef, key] of scopeMap.entries()) {
+        entries.push({ viewRef, key });
+      }
+      return entries;
+    },
+    destroyKey(scopeKey: string, viewRef: string): boolean {
+      const scopeMap = byScope.get(scopeKey);
+      if (!scopeMap) return true;
+      const existing = scopeMap.get(viewRef);
+      if (existing) {
+        existing.fill(0);
+        scopeMap.delete(viewRef);
+      }
+      if (scopeMap.size === 0) {
+        byScope.delete(scopeKey);
+      }
+      return true;
+    },
+    hasKey(scopeKey: string, viewRef: string): boolean {
+      return byScope.get(scopeKey)?.has(viewRef) ?? false;
+    },
+  };
+};
+
 export interface SqliteGenerationBackendOptions {
   readonly claims?: readonly GenerationFamilyClaim[];
   readonly rebaseMaxima?: Readonly<RebaseBackendMaxima>;
@@ -61,6 +144,8 @@ export interface SqliteGenerationBackendOptions {
   readonly nowMs?: () => number;
   readonly tokenSecret?: string;
   readonly scheduler?: SqliteWriterScheduler;
+  /** External disposable key provider seam (Row 22 L4b-H in h2a; test provider in cluster-mesh). */
+  readonly privateKeyProvider?: SqlitePrivateKeyProvider;
 }
 
 interface StoredRelationship {
@@ -230,6 +315,7 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
   readonly scheduler: SqliteWriterScheduler;
 
   private readonly pinStore: SqlitePinStore;
+  private readonly privateKeyProvider: SqlitePrivateKeyProvider;
   private readonly backendClockFn?: () => string;
   private readonly nowMsFn: () => number;
   private readonly tokenSecretOverride?: string;
@@ -252,12 +338,24 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
     this.tokenSecretOverride = options.tokenSecret;
     this.scheduler = options.scheduler ?? new SqliteWriterScheduler();
     this.nowMsFn = options.nowMs ?? (() => this.scheduler.currentTimeMs());
+    this.privateKeyProvider = options.privateKeyProvider ?? createInMemoryPrivateKeyProvider();
 
-    this.engine.db.exec(loadGenerationsSql());
-    this.#ensureColumn('cm_gen_views', 'metadata_sealed', 'INTEGER NOT NULL DEFAULT 0');
-    this.#ensureColumn('cm_gen_e2', 'sealed_producer', 'TEXT');
-    this.#ensureColumn('cm_gen_e3', 'sealed_report', 'TEXT');
-    this.#ensureColumn('cm_gen_producers', 'sealed_producer', 'TEXT');
+    this.engine.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.engine.db.exec(loadGenerationsSql());
+      this.#ensureColumn('cm_gen_views', 'metadata_sealed', 'INTEGER NOT NULL DEFAULT 0');
+      this.#ensureColumn('cm_gen_e2', 'sealed_producer', 'TEXT');
+      this.#ensureColumn('cm_gen_e3', 'sealed_report', 'TEXT');
+      this.#ensureColumn('cm_gen_producers', 'sealed_producer', 'TEXT');
+      this.engine.db.exec('COMMIT');
+    } catch (error) {
+      try {
+        this.engine.db.exec('ROLLBACK');
+      } catch {
+        /* already rolled back */
+      }
+      throw error;
+    }
 
     const pinHost: SqlitePinHost = {
       engine: this.engine,
@@ -363,20 +461,17 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
   }
 
   #lookupPrivateKey(scopeKey: string, viewRef: string): Buffer | undefined {
-    const row = this.engine.db
-      .prepare('SELECT key_hex AS keyHex FROM cm_gen_private_keys WHERE scope_key = ? AND view_ref = ?')
-      .get(scopeKey, viewRef) as { keyHex: string } | undefined;
-    return row ? Buffer.from(row.keyHex, 'hex') : undefined;
+    const raw = this.privateKeyProvider.getKey(scopeKey, viewRef);
+    if (!raw || raw.byteLength !== 32) return undefined;
+    return Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
   }
 
   #ensurePrivateKey(scopeKey: string, viewRef: string): Buffer {
-    const existing = this.#lookupPrivateKey(scopeKey, viewRef);
-    if (existing) return existing;
-    const key = randomBytes(32);
-    this.engine.db
-      .prepare('INSERT INTO cm_gen_private_keys(scope_key, view_ref, key_hex) VALUES(?, ?, ?)')
-      .run(scopeKey, viewRef, key.toString('hex'));
-    return key;
+    const raw = this.privateKeyProvider.ensureKey(scopeKey, viewRef);
+    if (!raw || raw.byteLength !== 32) {
+      throw new StorageUnavailableError('disposable private key provider is unavailable');
+    }
+    return Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
   }
 
   #requirePrivateKey(scopeKey: string, viewRef: string): Buffer {
@@ -867,11 +962,13 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
           .prepare('SELECT lineage FROM cm_gen_producers WHERE scope_key = ? AND producer_id = ?')
           .get(scopeKey, producer) as { lineage: string } | undefined;
         if (!existingProd) {
-          const privKeys = this.engine.db
-            .prepare('SELECT view_ref AS viewRef, key_hex AS keyHex FROM cm_gen_private_keys WHERE scope_key = ?')
-            .all(scopeKey) as unknown as readonly { viewRef: string; keyHex: string }[];
+          const privKeys = this.privateKeyProvider.listScopeKeys(scopeKey);
           for (const pk of privKeys) {
-            const keyedId = hmacSha256(Buffer.from(pk.keyHex, 'hex'), `producer:${producer}`);
+            if (pk.key.byteLength !== 32) continue;
+            const keyedId = hmacSha256(
+              Buffer.from(pk.key.buffer, pk.key.byteOffset, pk.key.byteLength),
+              `producer:${producer}`,
+            );
             const candidate = this.engine.db
               .prepare('SELECT lineage FROM cm_gen_producers WHERE scope_key = ? AND view_ref = ? AND producer_id = ?')
               .get(scopeKey, pk.viewRef, keyedId) as { lineage: string } | undefined;
@@ -2347,8 +2444,11 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
             .run(scopeKey, viewRef);
           this.engine.db.prepare('DELETE FROM cm_gen_e2 WHERE scope_key = ? AND view_ref = ?').run(scopeKey, viewRef);
           this.engine.db.prepare('DELETE FROM cm_gen_e3 WHERE scope_key = ? AND view_ref = ?').run(scopeKey, viewRef);
-          this.engine.db.prepare('DELETE FROM cm_gen_private_keys WHERE scope_key = ? AND view_ref = ?').run(scopeKey, viewRef);
           this.pinStore.purgePrivateTokensForViewRef(scopeKey, viewRef);
+          const keyDestroyed = this.privateKeyProvider.destroyKey(scopeKey, viewRef);
+          if (!keyDestroyed || this.privateKeyProvider.hasKey(scopeKey, viewRef)) {
+            throw new StorageUnavailableError('verified external disposable private key destruction failed');
+          }
         }
       }
 
@@ -2358,13 +2458,13 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
         this.engine.db.prepare('DELETE FROM cm_gen_receipts WHERE scope_key = ? AND view_name = ?').run(scopeKey, validView);
         this.engine.db.prepare('DELETE FROM cm_gen_journal WHERE scope_key = ? AND view_name = ?').run(scopeKey, validView);
 
-        // Verified destruction check: confirm disposable key, private evidence, and metadata are gone before commit.
+        // Verified destruction check: confirm external disposable key, private evidence, and metadata are gone before commit.
         const countWhere = (sql: string, param: string): number =>
           Number((this.engine.db.prepare(sql).get(scopeKey, param) as { c: number }).c);
         const remainingViewRows = countWhere('SELECT COUNT(*) AS c FROM cm_gen_views WHERE scope_key = ? AND view_name = ?', validView) +
           countWhere('SELECT COUNT(*) AS c FROM cm_gen_view_registry WHERE scope_key = ? AND view_name = ?', validView);
         const remainingPrivateRows = viewRef
-          ? countWhere('SELECT COUNT(*) AS c FROM cm_gen_private_keys WHERE scope_key = ? AND view_ref = ?', viewRef) +
+          ? (this.privateKeyProvider.hasKey(scopeKey, viewRef) ? 1 : 0) +
             countWhere('SELECT COUNT(*) AS c FROM cm_gen_e2 WHERE scope_key = ? AND view_ref = ?', viewRef) +
             countWhere('SELECT COUNT(*) AS c FROM cm_gen_e3 WHERE scope_key = ? AND view_ref = ?', viewRef) +
             countWhere('SELECT COUNT(*) AS c FROM cm_gen_producers WHERE scope_key = ? AND view_ref = ?', viewRef) +

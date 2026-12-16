@@ -20,13 +20,6 @@ CREATE TABLE IF NOT EXISTS cm_gen_view_registry (
 CREATE INDEX IF NOT EXISTS idx_cm_gen_view_registry_ref
   ON cm_gen_view_registry (scope_key, view_ref);
 
-CREATE TABLE IF NOT EXISTS cm_gen_private_keys (
-  scope_key TEXT NOT NULL,
-  view_ref TEXT NOT NULL,
-  key_hex TEXT NOT NULL,
-  PRIMARY KEY (scope_key, view_ref)
-);
-
 CREATE TABLE IF NOT EXISTS cm_gen_views (
   scope_key TEXT NOT NULL,
   view_name TEXT NOT NULL,

@@ -12,12 +12,15 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, w
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'vitest';
+import { toCommitAndChangedFileFacts } from '@sentropic/engram-live';
 import {
+  buildGenerationCompletionMessage,
   buildLiveFactBatch,
-  buildLiveGenerationCompletionMessage,
   committedViewName,
   containsSecretText,
+  createGenerationCorrelation,
   createInMemoryKeyProtectionPort,
+  decodeStoredLiveFact,
   evaluatePrePersistencePolicy,
   isProtectedLocalPath,
   LIVE_CONTRACT_VERSION,
@@ -25,11 +28,14 @@ import {
   LIVE_PRODUCER_NAME,
   openLiveSqliteStore,
   storageKeyForLiveFact,
+  type BatchDeliveryReceiptDto,
   type ContentProtectionKeyPort,
   type LiveCommitFactDto,
+  type LiveScope,
   type LiveSealedPayloadEnvelope,
   type LiveStorageDiagnosticEvent,
 } from '../src/live/index.js';
+import { createInMemoryPrivateKeyProvider } from '../src/storage/sqlite/index.js';
 import {
   deriveCloneIdentity,
   deriveDeclarationIdentity,
@@ -73,19 +79,62 @@ const makeDeclarationFixture = (tenant: string, suffix: string) => {
   return { clone, worktree, declId, declaration };
 };
 
-const makeCommitFact = (cloneId: string, hexSeed: string, message: string): LiveCommitFactDto => ({
-  kind: 'commit',
-  schemaVersion: 1,
-  cloneId,
-  oid: { algorithm: 'sha1', value: hexSeed.padEnd(40, 'a').slice(0, 40) },
-  treeOid: { algorithm: 'sha1', value: (`f${hexSeed}`).padEnd(40, 'b').slice(0, 40) },
-  parents: [],
-  authorName: 'Alice',
-  authorTimestamp: 1700003000,
-  committerName: 'Alice',
-  committerTimestamp: 1700003000,
-  message,
-});
+const makeCommitFact = (cloneId: string, hexSeed: string, message: string): LiveCommitFactDto =>
+  toCommitAndChangedFileFacts({
+    cloneId,
+    algorithm: 'sha1',
+    oid: hexSeed.padEnd(40, 'a').slice(0, 40),
+    tree: (`f${hexSeed}`).padEnd(40, 'b').slice(0, 40),
+    parents: [],
+    author: { name: 'Alice', email: 'alice@example.com', unixSeconds: 1700003000, offsetMinutes: 0 },
+    committer: { name: 'Alice', email: 'alice@example.com', unixSeconds: 1700003000, offsetMinutes: 0 },
+    subject: message.slice(0, 80),
+    message: new Uint8Array(Buffer.from(message, 'utf8')),
+    parentDiffs: [],
+    extractorVersion: 'git-stream/1',
+    policyVersion: LIVE_POLICY_VERSION,
+  }).commit;
+
+const makeCommittedCompletion = (
+  producerGenerationId: string,
+  batchScope: LiveScope,
+  declaration: WorkspaceDeclarationDto,
+  receipts: readonly BatchDeliveryReceiptDto[],
+  completedAt: number,
+) =>
+  buildGenerationCompletionMessage({
+    correlation: createGenerationCorrelation({
+      producerGenerationId,
+      policyVersion: LIVE_POLICY_VERSION,
+      view: 'committed',
+      scope: batchScope,
+      authorizingDeclaration: {
+        declarationId: declaration.declarationId,
+        cloneId: declaration.cloneId,
+        worktreeId: declaration.worktreeId,
+        declarationRevision: declaration.declarationRevision,
+      },
+      sourceBoundary: {
+        view: 'committed',
+        oidAlgorithm: 'sha1',
+        observedAt: completedAt,
+        refsFingerprint: 'a'.repeat(64),
+        headCommit: null,
+        rootOids: [],
+        configAttributesFingerprint: 'b'.repeat(64),
+        completeHistoryFrontier: true,
+      },
+    }),
+    receipts,
+    completionState: 'complete',
+    coverage: [{ axis: 'dag', state: 'current', reason: 'complete', pendingCount: 0, complete: true }],
+    exclusions: [],
+    errors: [],
+    remainingWork: 0,
+    completedAt,
+  });
+
+const snapId = (hex: string) => `lsnap:${hex.padEnd(64, '0').slice(0, 64)}`;
 
 const scanTreeForNeedles = (rootDir: string, needles: readonly string[]): { file: string; needle: string }[] => {
   const hits: { file: string; needle: string }[] = [];
@@ -138,6 +187,7 @@ const createSpyKeyPort = () => {
     revokeTarget: (targetKey) => inner.revokeTarget(targetKey),
     disposableFingerprint: (viewKey, data) => inner.disposableFingerprint(viewKey, data),
     revokeViewKey: (viewKey) => inner.revokeViewKey(viewKey),
+    privateKeyProvider: inner.privateKeyProvider,
   };
   return port;
 };
@@ -184,12 +234,14 @@ describe('Row 21 (L4b-S) — Content protection on real SQLite', () => {
 
     const diagnosticLog: LiveStorageDiagnosticEvent[] = [];
     const keyPort = createSpyKeyPort();
+    const privateKeyProvider = createInMemoryPrivateKeyProvider();
     const store = openLiveSqliteStore({
       path: dbPath,
       incarnation: 'l4bs-inc-1',
       cursorSecret: 's-l4bs',
       now: clock,
       protectionKeyPort: keyPort,
+      privateKeyProvider,
       onDiagnostic: (evt) => diagnosticLog.push(evt),
     });
 
@@ -204,6 +256,10 @@ describe('Row 21 (L4b-S) — Content protection on real SQLite', () => {
         .prepare("SELECT name FROM sqlite_master WHERE sql LIKE '%fts%' AND name LIKE '%private%'")
         .all();
       assert.equal(ftsTables.length, 0, 'no plaintext FTS table may exist over private state');
+      const keyStoreTables = store.kernel.engine.db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'cm_gen_private_keys'")
+        .all();
+      assert.equal(keyStoreTables.length, 0, 'no key store table may exist inside SQLite (keys belong to L4b-H outside DB)');
 
       store.declarations.register(scope, declaration);
       const { token: commitTok } = await store.issueFencingToken({
@@ -237,21 +293,7 @@ describe('Row 21 (L4b-S) — Content protection on real SQLite', () => {
       await store.adapter.completeGeneration(
         scope,
         grant,
-        buildLiveGenerationCompletionMessage({
-          producerGenerationId: bCommit.generationId,
-          policyVersion: LIVE_POLICY_VERSION,
-          view: 'committed',
-          scope: bCommit.scope,
-          authorizingDeclaration: {
-            declarationId: declaration.declarationId,
-            cloneId: declaration.cloneId,
-            worktreeId: declaration.worktreeId,
-            declarationRevision: declaration.declarationRevision,
-          },
-          receipts: [rCommit],
-          completionState: 'complete',
-          completedAt: nowMs,
-        }),
+        makeCommittedCompletion(bCommit.generationId, bCommit.scope, declaration, [rCommit], nowMs),
         commitTok,
       );
 
@@ -263,7 +305,7 @@ describe('Row 21 (L4b-S) — Content protection on real SQLite', () => {
           declaration,
           cloneId: clone.cloneId,
           worktreeId: worktree.worktreeId,
-          snapshotId: 'snap:l4bs-v1',
+          snapshotId: snapId('4b01'),
           kind: 'working-tree',
           diffKind: 'unstaged',
           path: 'src/auth.ts',
@@ -283,7 +325,7 @@ describe('Row 21 (L4b-S) — Content protection on real SQLite', () => {
           declaration,
           cloneId: clone.cloneId,
           worktreeId: worktree.worktreeId,
-          snapshotId: 'snap:l4bs-v2',
+          snapshotId: snapId('4b02'),
           kind: 'working-tree',
           diffKind: 'unstaged',
           path: 'src/auth.ts',
@@ -314,7 +356,7 @@ describe('Row 21 (L4b-S) — Content protection on real SQLite', () => {
         DERIVED_SEARCH_TERM_1,
       );
       assert.equal(hits1.length, 1);
-      assert.equal(hits1[0]!.snapshotId, 'snap:l4bs-v2');
+      assert.equal(hits1[0]!.snapshotId, snapId('4b02'));
       const staleHits = await store.privateLifecycle.searchDerivedIndex(
         scope,
         clone.cloneId,
@@ -332,7 +374,7 @@ describe('Row 21 (L4b-S) — Content protection on real SQLite', () => {
           declaration,
           cloneId: clone.cloneId,
           worktreeId: worktree.worktreeId,
-          snapshotId: 'snap:l4bs-secret',
+          snapshotId: snapId('4b03'),
           kind: 'index',
           diffKind: 'staged',
           path: 'src/config.ts',
@@ -359,7 +401,7 @@ describe('Row 21 (L4b-S) — Content protection on real SQLite', () => {
           declaration,
           cloneId: clone.cloneId,
           worktreeId: worktree.worktreeId,
-          snapshotId: 'snap:l4bs-env',
+          snapshotId: snapId('4b04'),
           kind: 'index',
           diffKind: 'conflict',
           path: '.env.local',
@@ -386,8 +428,8 @@ describe('Row 21 (L4b-S) — Content protection on real SQLite', () => {
           declaration,
           cloneId: clone.cloneId,
           worktreeId: worktree.worktreeId,
-          snapshotId: 'snap:l4bs-unstable',
-          kind: 'working-tree',
+          snapshotId: snapId('4b05'),
+          kind: 'index',
           diffKind: 'conflict',
           path: 'src/volatile.ts',
           plaintextPayload: Buffer.from(UNSTABLE_PLAINTEXT, 'utf8'),
@@ -487,7 +529,12 @@ describe('Row 21 (L4b-S) — Content protection on real SQLite', () => {
       // Committed history survives purge completely intact on the live store
       const committedView = committedViewName(clone.cloneId);
       const liveCommitted = await store.adapter.readCurrentRecord(scope, grant, committedView, committedFactKey);
-      assert.ok(liveCommitted?.includes('committed baseline survives private purge'));
+      assert.ok(liveCommitted !== null);
+      assert.equal(
+        Buffer.from(decodeStoredLiveFact<LiveCommitFactDto>(liveCommitted).message).toString('utf8'),
+        'committed baseline survives private purge',
+      );
+      assert.equal(privateKeyProvider.keyCount(), 0, 'external disposable view key must be destroyed on purge');
 
       // Re-scan logs after purge too
       const postPurgeLogs = JSON.stringify(diagnosticLog);
@@ -507,12 +554,24 @@ describe('Row 21 (L4b-S) — Content protection on real SQLite', () => {
       cursorSecret: 's-l4bs',
       now: clock,
       protectionKeyPort: keyPort,
+      privateKeyProvider,
     });
     try {
+      const backupKeyTables = backupStore.kernel.engine.db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'cm_gen_private_keys'")
+        .all();
+      assert.equal(backupKeyTables.length, 0, 'backup SQLite DB must contain zero key store tables');
+
       const committedView = committedViewName(clone.cloneId);
       const backupCommitted = await backupStore.adapter.readCurrentRecord(scope, grant, committedView, committedFactKey);
-      assert.ok(backupCommitted?.includes('committed baseline survives private purge'));
+      assert.ok(backupCommitted !== null);
+      assert.equal(
+        Buffer.from(decodeStoredLiveFact<LiveCommitFactDto>(backupCommitted).message).toString('utf8'),
+        'committed baseline survives private purge',
+      );
 
+      // Layer 1 cryptographic erasure: external disposable view key was destroyed on purge,
+      // so the pre-purge backup cannot even unseal the private view pointer/metadata!
       await expectCode(
         () =>
           backupStore.privateLifecycle.readLatestSnapshot(scope, grant, {
@@ -521,8 +580,15 @@ describe('Row 21 (L4b-S) — Content protection on real SQLite', () => {
             kind: 'working-tree',
             diffKind: 'unstaged',
           }),
+        'unavailable',
+        'pre-purge backup private view must refuse to unseal after external disposable key destruction',
+      );
+      // Layer 2 cryptographic erasure: even with the raw sealed payload envelope extracted from the backup,
+      // payload keyRef revocation denies decryption!
+      await expectCode(
+        () => backupStore.protectedPayloads.openSealed(capturedPrePurgeEnvelope!),
         'denied',
-        'pre-purge backup private snapshot must be undecryptable after purge key revocation',
+        'pre-purge backup sealed payload must be undecryptable after purge key revocation',
       );
       assert.equal(
         backupStore.privateLifecycle.listDerivedIndexTerms(scope, clone.cloneId, worktree.worktreeId).length,
@@ -600,7 +666,7 @@ describe('Row 21 (L4b-S) — Content protection on real SQLite', () => {
           declaration,
           cloneId: clone.cloneId,
           worktreeId: worktree.worktreeId,
-          snapshotId: 'snap:nokey-1',
+          snapshotId: snapId('4b06'),
           kind: 'working-tree',
           diffKind: 'unstaged',
           path: 'src/app.ts',

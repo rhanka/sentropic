@@ -65,8 +65,11 @@ import {
   type DurableWriterFenceRow,
 } from './fences.js';
 import {
+  createInMemoryPrivateKeyProvider,
   SqliteGenerationBackend,
+  type InMemoryPrivateKeyProvider,
   type SqliteGenerationBackendOptions,
+  type SqlitePrivateKeyProvider,
 } from './generations.js';
 import {
   SqliteJournalStore,
@@ -205,6 +208,8 @@ export interface SqliteDurableOptions {
   readonly generations?: boolean | SqliteGenerationBackendOptions;
   readonly lifecycle?: boolean;
   readonly scheduler?: SqliteWriterSchedulerOptions;
+  /** External disposable key-provider seam (Row 22 L4b-H in h2a; test provider in cluster-mesh). */
+  readonly privateKeyProvider?: SqlitePrivateKeyProvider;
 }
 
 interface ResolvedDurableOptions {
@@ -214,6 +219,7 @@ interface ResolvedDurableOptions {
   readonly lifecycle: boolean;
   readonly generationOptions?: SqliteGenerationBackendOptions;
   readonly schedulerOptions?: SqliteWriterSchedulerOptions;
+  readonly privateKeyProvider?: SqlitePrivateKeyProvider;
 }
 
 const resolveDurableOptions = (
@@ -234,6 +240,7 @@ const resolveDurableOptions = (
     lifecycle: durable.lifecycle === true,
     generationOptions: genOpt,
     schedulerOptions: durable.scheduler,
+    privateKeyProvider: durable.privateKeyProvider,
   };
 };
 
@@ -738,6 +745,9 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
     if (durable.generations) {
       generations = new SqliteGenerationBackend(engine, {
         ...(durable.generationOptions ?? {}),
+        ...(durable.privateKeyProvider && !durable.generationOptions?.privateKeyProvider
+          ? { privateKeyProvider: durable.privateKeyProvider }
+          : {}),
         scheduler,
         backendClock: durable.generationOptions?.backendClock ?? clock,
       });
@@ -1053,6 +1063,7 @@ export {
   applySqliteMigrations,
   CanonicalInstanceRegistry,
   computeSqliteSchemaFingerprint,
+  createInMemoryPrivateKeyProvider,
   DEFAULT_SQLITE_LEASE_POLICY_V2,
   evaluateSqliteEnginePredicate,
   inspectSqliteWriterExclusivity,
@@ -1078,6 +1089,7 @@ export {
   type DurableSnapshotPage,
   type DurableWriterFenceRow,
   type ExecutePhysicalDisposalInput,
+  type InMemoryPrivateKeyProvider,
   type RecordProgressInput,
   type SqliteAsset,
   type SqliteEnginePredicateResult,
@@ -1086,6 +1098,7 @@ export {
   type SqliteNodeLineAdvertisement,
   type SqliteNodeLineProbe,
   type SqlitePayloadDisposition,
+  type SqlitePrivateKeyProvider,
   type SqlitePurgeJobRow,
   type SqlitePurgeJobState,
   type SqliteQualifiedBackportVersion,

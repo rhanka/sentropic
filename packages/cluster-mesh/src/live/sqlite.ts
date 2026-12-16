@@ -16,6 +16,7 @@ import { CanonicalOwnershipError } from '../storage/instance-ownership.js';
 import {
   createSqliteKernel,
   type SqliteKernel,
+  type SqlitePrivateKeyProvider,
   type SqliteWriterSchedulerOptions,
 } from '../storage/sqlite/index.js';
 import type { WorkspaceDeclarationDto } from '../live-storage/registration.js';
@@ -51,7 +52,10 @@ export interface OpenLiveSqliteStoreOptions {
   readonly cursorSecret?: string;
   readonly now?: () => string;
   readonly scheduler?: SqliteWriterSchedulerOptions;
+  /** External L4b-H content protection key port (Row 22 in rhanka/h2a; test provider in cluster-mesh). */
   readonly protectionKeyPort?: ContentProtectionKeyPort;
+  /** External L4b-H disposable key provider seam for private generation E2/E3/metadata (never stored in SQLite). */
+  readonly privateKeyProvider?: SqlitePrivateKeyProvider;
   readonly onDiagnostic?: (event: LiveStorageDiagnosticEvent) => void;
 }
 
@@ -130,6 +134,9 @@ export const openLiveSqliteStore = (options: OpenLiveSqliteStoreOptions): LiveSq
       generations: true,
       lifecycle: true,
       ...(options.scheduler ? { scheduler: options.scheduler } : {}),
+      ...((options.privateKeyProvider ?? options.protectionKeyPort?.privateKeyProvider)
+        ? { privateKeyProvider: options.privateKeyProvider ?? options.protectionKeyPort?.privateKeyProvider }
+        : {}),
     },
     generation: {
       descriptor: LIVE_GENERATION_DESCRIPTOR,
