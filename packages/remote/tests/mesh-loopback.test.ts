@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
+import { connect } from 'node:net';
 import { test } from 'node:test';
 import { Hono } from 'hono';
 import { getRequestListener } from '@hono/node-server';
@@ -22,6 +23,7 @@ import { createClusterMeshUpgradeBridge } from '../.cm/hono/upgrade-bridge.ts';
 
 const origin = 'https://preprod.remote.sent-tech.ca';
 const cookieName = '__Host-remote_session';
+const runtimeGeneration = 'remote-mesh-loopback';
 const refused = (what: string) => async (): Promise<never> => { throw new Error(`${what} refused`); };
 
 interface LoopbackSeen {
@@ -45,6 +47,10 @@ async function loopbackStack(
     onVerify?: () => void;
     maxPendingUpgradeAdmissions?: number;
     upgradeAdmissionTimeoutMs?: number;
+    verifiedGeneration?: string;
+    onReceipt?: () => void;
+    accept?: () => boolean;
+    drain?: AbortSignal;
   },
 ): Promise<{ port: number; seen: LoopbackSeen }> {
   const seen: LoopbackSeen = {
@@ -59,7 +65,7 @@ async function loopbackStack(
   // The real runtime: one account authority (deriving verifier) and one
   // receipts port shared by the HTTP plugin and the upgrade bridge alike.
   const runtime = createClusterMeshRuntime({
-    generationId: 'remote-mesh-loopback',
+    generationId: runtimeGeneration,
     config: { capacity: { poolSize: 1 } },
     context: {
       verify: async (input) => {
@@ -68,7 +74,7 @@ async function loopbackStack(
         return {
           invocationId: input.invocationId,
           correlationId: input.correlationId,
-          generationId: 'generation-verified',
+          generationId: flags.verifiedGeneration ?? runtimeGeneration,
           principal: { principalId: 'owner-sub', kind: 'human' as const, verifierId: 'auth-hono' },
           workspace: { bindingId: 'binding-1', workspaceId: 'workspace-1', revision: '1' },
           scopes: ['remote.control'],
@@ -80,6 +86,7 @@ async function loopbackStack(
     registration: { authorize: refused('cluster registration') },
     receipts: {
       append: async (receipt) => {
+        flags.onReceipt?.();
         if (flags.receiptFails) throw new Error('loopback receipt port unavailable');
         if (flags.receiptGate) await flags.receiptGate;
         seen.receipts.push(receipt as Record<string, unknown>);
@@ -129,6 +136,8 @@ async function loopbackStack(
     mounts: { '/apps': '/' },
     context: runtime.context,
     receipts: runtime.receiptPort,
+    accept: flags.accept,
+    signal: flags.drain,
     generationId: runtime.generation.generationId,
   });
   const server: Server = createServer(getRequestListener(plugin.fetch));
@@ -184,7 +193,7 @@ test('browser protocol traverses bridge, feature and mesh upgrade over a real so
   assert.deepEqual(seen.browserRecords[0], { v: 1, s: 1, ch: 0, t: 'hello' }, 'client record reaches the broker connection');
   assert.equal(seen.receipts.length, 1, 'the bridge admission is receipted by the shared authority');
   assert.equal(seen.receipts[0].invocationId, 'inv-browser-1');
-  assert.equal(seen.receipts[0].generationId, 'generation-verified', 'receipt binds to the verified generation, not the claimed one');
+  assert.equal(seen.receipts[0].generationId, runtimeGeneration, 'receipt binds to the runtime generation, not the claimed one');
   peer.terminate();
   await until(() => seen.browserDisconnects === 1, 'browser disconnect propagation');
 });
@@ -372,4 +381,173 @@ test('a timeout during the accepted receipt append refuses the upgrade and still
   assert.equal(seen.receipts[0].invocationId, 'inv-slow-append');
   assert.equal(seen.receipts[0].decision, 'accepted', 'an accepted receipt exists for an upgrade that was never served');
   assert.equal(seen.browserAdmissions, 0, 'the receipt never turns into a served upgrade');
+});
+
+// The bridge authority is the bound runtime: a context verified for another
+// generation is refused through the real bridge before any acceptance.
+test('a foreign verified generation is refused through the bridge on http and upgrades', async (t) => {
+  const { port, seen } = await loopbackStack(t, { receiptFails: false, verifiedGeneration: 'generation-foreign' });
+  const http = await fetch(`http://127.0.0.1:${port}/enrolment/v1/start`, { headers: { 'x-generation-id': 'generation-foreign' } });
+  assert.equal(http.status, 403);
+  const browser = new WebSocket(`ws://127.0.0.1:${port}/ws/v1`, { headers: { origin, cookie: `${cookieName}=valid-token` } });
+  const trunk = new WebSocket(`ws://127.0.0.1:${port}/trunk/v1`);
+  t.after(() => { browser.terminate(); trunk.terminate(); });
+  const refusals = [wsOpened(browser), wsOpened(trunk)];
+  for (const refusal of refusals) refusal.catch(() => undefined);
+  for (const refusal of refusals) await assert.rejects(refusal, /status 403/);
+  assert.equal(seen.browserAdmissions + seen.trunkDials, 0, 'nothing is served for a foreign generation');
+  assert.deepEqual(seen.receipts.map((receipt) => receipt.decision), ['refused', 'refused', 'refused']);
+});
+
+function gate(): { readonly opened: Promise<void>; open(): void } {
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => { open = resolve; });
+  return { opened, open };
+}
+
+const upgradePaths = [
+  ['/ws/v1', { origin, cookie: `${cookieName}=valid-token` }],
+  ['/trunk/v1', {}],
+] as const;
+
+// A drain signal cancels the admissions in flight: the sockets are refused
+// while the authority is still stalled, not once it answers.
+test('a generation drained during authority verification refuses the pending upgrades at once', async (t) => {
+  const verification = gate();
+  const drain = new AbortController();
+  let verifyCalls = 0;
+  const { port, seen } = await loopbackStack(t, {
+    receiptFails: false, verifyGate: verification.opened, onVerify: () => { verifyCalls += 1; }, drain: drain.signal,
+  });
+  const refusals = upgradePaths.map(([path, headers]) => {
+    const peer = new WebSocket(`ws://127.0.0.1:${port}${path}`, { handshakeTimeout: 2_000, headers });
+    t.after(() => peer.terminate());
+    const opened = wsOpened(peer);
+    opened.catch(() => undefined);
+    return opened;
+  });
+  await until(() => verifyCalls === 2, 'both pending verifications');
+  drain.abort();
+  for (const refusal of refusals) await assert.rejects(refusal, /status 503/, 'the pending admission is cancelled by the drain');
+  verification.open();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(seen.receipts.length, 0, 'a cancelled admission is never receipted as accepted');
+  assert.equal(seen.browserAdmissions + seen.trunkDials, 0, 'no upgrade completes after the drain');
+  const late = new WebSocket(`ws://127.0.0.1:${port}/trunk/v1`);
+  t.after(() => late.terminate());
+  await assert.rejects(wsOpened(late), /status 503/, 'the drained bridge refuses later upgrades');
+  assert.equal(verifyCalls, 2, 'a refused upgrade never reaches the authority');
+});
+
+test('a generation drained during receipt persistence refuses the pending upgrades at once', async (t) => {
+  const persistence = gate();
+  const drain = new AbortController();
+  let appends = 0;
+  const { port, seen } = await loopbackStack(t, {
+    receiptFails: false, receiptGate: persistence.opened, onReceipt: () => { appends += 1; }, drain: drain.signal,
+  });
+  const refusals = upgradePaths.map(([path, headers]) => {
+    const peer = new WebSocket(`ws://127.0.0.1:${port}${path}`, { handshakeTimeout: 2_000, headers });
+    t.after(() => peer.terminate());
+    const opened = wsOpened(peer);
+    opened.catch(() => undefined);
+    return opened;
+  });
+  await until(() => appends === 2, 'both pending receipts');
+  drain.abort();
+  for (const refusal of refusals) await assert.rejects(refusal, /status 503/, 'the pending persistence is abandoned by the drain');
+  persistence.open();
+  await until(() => seen.receipts.length === 2, 'the appends already entered');
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(seen.browserAdmissions + seen.trunkDials, 0, 'no upgrade completes after the drain');
+});
+
+// A host that only exposes the polled `accept` seam gets the same guarantee:
+// the answer is re-checked after each wait, so nothing completes once it is
+// `false`.
+test('an admission completing after the bridge stopped accepting is refused', async (t) => {
+  for (const stage of ['verification', 'receipt'] as const) {
+    const pending = gate();
+    let accepting = true;
+    let reached = 0;
+    const { port, seen } = await loopbackStack(t, {
+      receiptFails: false,
+      accept: () => accepting,
+      ...(stage === 'verification'
+        ? { verifyGate: pending.opened, onVerify: () => { reached += 1; } }
+        : { receiptGate: pending.opened, onReceipt: () => { reached += 1; } }),
+    });
+    const refusals = upgradePaths.map(([path, headers]) => {
+      const peer = new WebSocket(`ws://127.0.0.1:${port}${path}`, { handshakeTimeout: 2_000, headers });
+      t.after(() => peer.terminate());
+      const opened = wsOpened(peer);
+      opened.catch(() => undefined);
+      return opened;
+    });
+    await until(() => reached === 2, `both admissions pending on ${stage}`);
+    accepting = false;
+    pending.open();
+    for (const refusal of refusals) await assert.rejects(refusal, /status 503/, `${stage}: refused after the bridge stopped accepting`);
+    assert.equal(seen.browserAdmissions + seen.trunkDials, 0, `${stage}: nothing is served`);
+    assert.equal(seen.receipts.length, stage === 'verification' ? 0 : 2, `${stage}: no acceptance is recorded after the stop`);
+  }
+});
+
+// The reservation follows the authority operation, not the socket: a timeout
+// answers the client but the operation is still outstanding.
+test('successive timeout waves against a stalled authority never exceed the bound', async (t) => {
+  const verification = gate();
+  let verifyCalls = 0;
+  const flags = {
+    receiptFails: false,
+    verifyGate: verification.opened as Promise<void> | undefined,
+    onVerify: () => { verifyCalls += 1; },
+    maxPendingUpgradeAdmissions: 2,
+    upgradeAdmissionTimeoutMs: 60,
+  };
+  const { port, seen } = await loopbackStack(t, flags);
+  for (let wave = 1; wave <= 4; wave += 1) {
+    const refusals = Array.from({ length: 3 }, () => {
+      const peer = new WebSocket(`ws://127.0.0.1:${port}/trunk/v1`, { handshakeTimeout: 2_000 });
+      t.after(() => peer.terminate());
+      const opened = wsOpened(peer);
+      opened.catch(() => undefined);
+      return opened;
+    });
+    for (const refusal of refusals) await assert.rejects(refusal, /status 503/, `wave ${wave} is refused`);
+    assert.equal(verifyCalls, 2, `wave ${wave}: the authority holds no more than the bound`);
+  }
+  // The reservations come back when the authority finally settles.
+  flags.verifyGate = undefined;
+  verification.open();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const recovered = new WebSocket(`ws://127.0.0.1:${port}/trunk/v1`);
+  t.after(() => recovered.terminate());
+  await wsOpened(recovered);
+  await until(() => seen.trunkDials === 1, 'trunk dial once the authority settled');
+  assert.equal(seen.receipts.length, 1, 'the timed-out operations settle without an accepted receipt');
+});
+
+// A client that resets its connection while the authority is verifying must
+// cost its own socket only: the mesh host owns the socket until the handshake.
+test('a connection reset during upgrade admission never reaches the host as an uncaught error', async (t) => {
+  const verification = gate();
+  let verifyCalls = 0;
+  const { port, seen } = await loopbackStack(t, {
+    receiptFails: false, verifyGate: verification.opened, onVerify: () => { verifyCalls += 1; },
+  });
+  const raw = connect(port, '127.0.0.1');
+  raw.on('error', () => undefined);
+  raw.write(`GET /trunk/v1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n`
+    + 'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n');
+  await until(() => verifyCalls === 1, 'the pending verification');
+  raw.resetAndDestroy();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  verification.open();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(seen.trunkDials, 0, 'the departed client is never dialled');
+  assert.equal(seen.receipts.length, 0, 'the departed client is never receipted as accepted');
+  const healthy = new WebSocket(`ws://127.0.0.1:${port}/trunk/v1`);
+  t.after(() => healthy.terminate());
+  await wsOpened(healthy);
 });

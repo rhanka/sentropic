@@ -61,6 +61,9 @@ export function linkRequestCancellation(req: IncomingMessage, res: ServerRespons
     abort();
     req.destroy?.();
   };
+  // A client that left before this call closed the response already: its
+  // `close` event is gone, only the state remains.
+  if (res.destroyed) onResponseClose();
   res.once('close', onResponseClose);
   req.once('aborted', abort);
   return {

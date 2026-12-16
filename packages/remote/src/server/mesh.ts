@@ -67,6 +67,16 @@ export const RESPONSE_ALREADY_SENT: Response = new Response(null, {
   headers: { 'x-hono-already-sent': 'true' },
 });
 
+// Hono answers HEAD by wrapping the routed response in `new Response(null, sent)`.
+// The lightweight Response of the Node listener then loses the marker, writes a
+// second head and destroys the connection, unless the wrapped response is
+// already materialized: reading `body` does that.
+function responseAlreadySent(): Response {
+  const sent = new Response(null, RESPONSE_ALREADY_SENT);
+  void sent.body;
+  return sent;
+}
+
 // The mesh ports this namespace binds to, under the actual typed authority
 // contract (B5, round 2): the same `VerifiedInvocationContextPort` the mesh
 // hands every namespace and the same `InvocationReceiptPort` its runtime
@@ -91,6 +101,9 @@ export interface UnverifiedRefusalPort {
 }
 
 export interface RemoteSharedAuthority {
+  // The immutable generation of the runtime this authority serves. Admission
+  // asks for it and refuses a context verified for any other generation.
+  readonly generationId: string;
   readonly context: VerifiedInvocationContextPort;
   readonly receipts: InvocationReceiptPort;
   readonly unverifiedRefusals?: UnverifiedRefusalPort;
@@ -103,24 +116,27 @@ function headerValue(incoming: IncomingMessage, name: string): string | undefine
 
 // One invocation identity derivation for HTTP requests and upgrade requests
 // alike: caller-supplied ids when present, generated otherwise. The values
-// are claims until the authority verifies them (B5, round 2).
+// are claims until the authority verifies them (B5, round 2). The generation
+// is not a claim: it is the bound runtime's, whatever the caller sends.
 export function invocationFrom(
   method: string,
   path: string,
   header: (name: string) => string | undefined,
+  generationId: string,
 ): RemoteInvocationRequest {
   const invocationId = header('x-invocation-id') ?? randomUUID();
   return {
     invocationId,
     correlationId: header('x-correlation-id') ?? invocationId,
-    generationId: header('x-generation-id') ?? 'remote-mesh',
+    generationId,
     method,
     path,
   };
 }
 
-function invocationOf(incoming: IncomingMessage): RemoteInvocationRequest {
-  return invocationFrom(incoming.method ?? 'GET', (incoming.url ?? '/').split('?', 1)[0], (name) => headerValue(incoming, name));
+function invocationOf(incoming: IncomingMessage, generationId: string): RemoteInvocationRequest {
+  const path = (incoming.url ?? '/').split('?', 1)[0];
+  return invocationFrom(incoming.method ?? 'GET', path, (name) => headerValue(incoming, name), generationId);
 }
 
 function receiptOf(
@@ -169,45 +185,78 @@ export class AuthorityRefusalError extends Error {
   }
 }
 
+// What an admission re-reads after each wait. An `AbortSignal` is one; an
+// upgrade adds the live accepting state of its host.
+export interface AdmissionCancellation {
+  readonly aborted: boolean;
+}
+
+function admissionCancelled(): AuthorityRefusalError {
+  return new AuthorityRefusalError(503, 'authority_unavailable', 'authority admission cancelled');
+}
+
+function mismatchOf(
+  authority: RemoteSharedAuthority,
+  invocation: RemoteInvocationRequest,
+  verified: VerifiedInvocationContext,
+): string | undefined {
+  if (verified.invocationId !== invocation.invocationId || verified.correlationId !== invocation.correlationId) {
+    return 'verified invocation context does not match the invocation';
+  }
+  if (verified.generationId !== authority.generationId) {
+    return 'verified generation does not match the bound runtime generation';
+  }
+  return undefined;
+}
+
 // Admits one invocation through the shared account authority and binds every
 // downstream artefact to the SAME verified context: the receipt is built
 // from the verified identity (never from the request's claims), and a
-// verified context answering a different invocation is a refusal. A
-// verification failure never produces a `stage: 'verified'` receipt from
-// untrusted request identifiers; it records a distinct unverified refusal.
+// verified context answering a different invocation or another runtime
+// generation is a refusal. A verification failure never produces a
+// `stage: 'verified'` receipt from untrusted request identifiers; it records a
+// distinct unverified refusal. A cancellation is observed after each wait: none
+// is accepted once cancelled, and an append already entered is never recalled.
 export async function admitInvocation(
   authority: RemoteSharedAuthority,
   invocation: RemoteInvocationRequest,
-  signal?: AbortSignal,
+  cancellation?: AdmissionCancellation,
 ): Promise<VerifiedInvocationContext> {
-  if (signal?.aborted) {
-    throw new AuthorityRefusalError(503, 'authority_unavailable', 'authority verification aborted');
-  }
+  if (cancellation?.aborted) throw admissionCancelled();
   let verified: VerifiedInvocationContext;
   try {
     verified = await authority.context.verify(invocation);
   } catch (error) {
-    if (signal?.aborted) {
-      throw new AuthorityRefusalError(503, 'authority_unavailable', 'authority verification aborted');
-    }
+    if (cancellation?.aborted) throw admissionCancelled();
     const reason = error instanceof Error ? error.message : 'invocation refused';
     await Promise.resolve(authority.unverifiedRefusals?.record(unverifiedRefusalOf(invocation, reason))).catch(() => undefined);
     throw new AuthorityRefusalError(403, 'authority_refused', reason);
   }
-  if (signal?.aborted) {
-    throw new AuthorityRefusalError(503, 'authority_unavailable', 'authority verification aborted');
-  }
-  if (verified.invocationId !== invocation.invocationId || verified.correlationId !== invocation.correlationId) {
-    const reason = 'verified invocation context does not match the invocation';
-    await authority.receipts.append(receiptOf(verified, 'refused', reason)).catch(() => undefined);
-    throw new AuthorityRefusalError(403, 'authority_refused', reason);
+  if (cancellation?.aborted) throw admissionCancelled();
+  const mismatch = mismatchOf(authority, invocation, verified);
+  if (mismatch !== undefined) {
+    await authority.receipts.append(receiptOf(verified, 'refused', mismatch)).catch(() => undefined);
+    throw new AuthorityRefusalError(403, 'authority_refused', mismatch);
   }
   try {
     await authority.receipts.append(receiptOf(verified, 'accepted'));
   } catch {
     throw new AuthorityRefusalError(503, 'authority_unavailable', 'receipt port unavailable');
   }
+  if (cancellation?.aborted) throw admissionCancelled();
   return verified;
+}
+
+// Stops waiting for an admission as soon as `signal` aborts. The authority
+// ports take no cancellation, so the admission itself keeps running: a caller
+// that bounds outstanding work accounts for it until it settles.
+export function abandonOnAbort<T>(admission: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => { reject(admissionCancelled()); };
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+    admission.then(resolve, reject).finally(() => { signal.removeEventListener('abort', onAbort); });
+  });
 }
 
 function answer(outgoing: ServerResponse, status: number, body: unknown): void {
@@ -227,9 +276,11 @@ async function admit(
   authority: RemoteSharedAuthority,
   incoming: IncomingMessage,
   outgoing: ServerResponse,
+  signal: AbortSignal,
 ): Promise<boolean> {
   try {
-    await admitInvocation(authority, invocationOf(incoming));
+    const invocation = invocationOf(incoming, authority.generationId);
+    await abandonOnAbort(admitInvocation(authority, invocation, signal), signal);
     return true;
   } catch (error) {
     if (error instanceof AuthorityRefusalError) {
@@ -348,17 +399,24 @@ function normalizeClaim(claim: string): string {
   return `/${segments.join('/')}`;
 }
 
-// Namespace ownership must be unambiguous (B4, round 2/3): a root, wildcard or
-// Hono parameterized/pattern claim can overlap arbitrary routes on the shared
+// The one claim that is not a prefix: the dedicated Remote origin serves its UI
+// at `/`, so the literal `/` owns that exact path and nothing below it.
+const exactRootClaim = '/';
+
+// Namespace ownership must be unambiguous (B4, round 2/3): a wildcard or Hono
+// parameterized/pattern claim can overlap arbitrary routes on the shared
 // instance, and overlapping literal claims (including after canonicalization)
 // make ownership depend on registration order. Both are refused before any
-// route is registered, in either order. Returns the normalized claims in
-// declaration order.
+// route is registered, in either order. The exact root is accepted under its
+// literal spelling only: any other claim that reduces to `/` was written as a
+// prefix and is refused as one. Returns the normalized claims in declaration
+// order.
 export function assertUnambiguousClaims(claims: readonly string[]): readonly string[] {
   const normalized = claims.map((claim) => {
+    if (claim === exactRootClaim) return exactRootClaim;
     const prefix = normalizeClaim(claim);
-    if (prefix === '' || prefix === '/' || prefix.includes('*')) {
-      throw new Error(`Remote namespace claim ${claim} is an unrestricted root claim: a namespace owns bounded prefixes only`);
+    if (prefix === '/' || prefix.includes('*')) {
+      throw new Error(`Remote namespace claim ${claim} is an unrestricted root claim: a namespace owns bounded prefixes and the exact root "/" only`);
     }
     if (honoPatternSyntax.test(prefix)) {
       throw new Error(`Remote namespace claim ${claim} must be a literal prefix without parameters or pattern syntax`);
@@ -369,6 +427,7 @@ export function assertUnambiguousClaims(claims: readonly string[]): readonly str
     for (let right = left + 1; right < normalized.length; right += 1) {
       const a = normalized[left];
       const b = normalized[right];
+      // The exact root overlaps itself only: `//` never starts a claim.
       if (a === b || b.startsWith(`${a}/`) || a.startsWith(`${b}/`)) {
         throw new Error(`Remote namespace overlapping namespace claims: ${a} and ${b}`);
       }
@@ -407,21 +466,29 @@ export function createRemoteMeshRouterFromHandler(
       return Response.json({ error: 'invalid_path' }, { status: 400 });
     }
     const routePath = context.req.routePath ?? '';
-    const patternBase = routePath.endsWith('/*') ? routePath.slice(0, -2) : routePath;
-    const mountLength = patternBase.length - claim.length;
-    if (mountLength < 0 || !patternBase.endsWith(claim)) {
-      return Response.json({ error: 'not_found' }, { status: 404 });
-    }
-    const mountPrefix = patternBase.slice(0, mountLength);
-    if (mountPrefix !== '' && (!mountPrefix.startsWith('/') || mountPrefix.endsWith('/'))) {
-      return Response.json({ error: 'not_found' }, { status: 404 });
-    }
-    if (fullPath !== patternBase && !fullPath.startsWith(`${patternBase}/`)) {
-      return Response.json({ error: 'not_found' }, { status: 404 });
-    }
-    const relativePath = fullPath.slice(mountLength);
-    if (relativePath !== claim && !relativePath.startsWith(`${claim}/`)) {
-      return Response.json({ error: 'invalid_path' }, { status: 400 });
+    let relativePath: string;
+    if (claim === exactRootClaim) {
+      // Registered without a wildcard, so the route pattern is the mount itself
+      // and the only path it may answer.
+      if (fullPath !== routePath) return Response.json({ error: 'not_found' }, { status: 404 });
+      relativePath = exactRootClaim;
+    } else {
+      const patternBase = routePath.endsWith('/*') ? routePath.slice(0, -2) : routePath;
+      const mountLength = patternBase.length - claim.length;
+      if (mountLength < 0 || !patternBase.endsWith(claim)) {
+        return Response.json({ error: 'not_found' }, { status: 404 });
+      }
+      const mountPrefix = patternBase.slice(0, mountLength);
+      if (mountPrefix !== '' && (!mountPrefix.startsWith('/') || mountPrefix.endsWith('/'))) {
+        return Response.json({ error: 'not_found' }, { status: 404 });
+      }
+      if (fullPath !== patternBase && !fullPath.startsWith(`${patternBase}/`)) {
+        return Response.json({ error: 'not_found' }, { status: 404 });
+      }
+      relativePath = fullPath.slice(mountLength);
+      if (relativePath !== claim && !relativePath.startsWith(`${claim}/`)) {
+        return Response.json({ error: 'invalid_path' }, { status: 400 });
+      }
     }
     // The native handler re-parses this target before routing it: refuse any
     // target whose re-parse drifts from the path admitted and receipted here.
@@ -433,11 +500,17 @@ export function createRemoteMeshRouterFromHandler(
     // The remote namespace shares the instance's account authority with the
     // other namespaces (Pages): the same context admits the invocation and the
     // same receipts port records the decision before the handler acts (B5).
-    if (!(await admit(authority, incoming, outgoing))) {
-      return RESPONSE_ALREADY_SENT;
+    // The cancellation is linked first: a client can leave while its admission
+    // is pending, and the handler must then never run.
+    const cancellation = linkRequestCancellation(incoming, outgoing);
+    try {
+      if (await admit(authority, incoming, outgoing, cancellation.signal)) {
+        await handler(incoming, outgoing);
+      }
+    } finally {
+      cancellation.dispose();
     }
-    await handler(incoming, outgoing);
-    return RESPONSE_ALREADY_SENT;
+    return responseAlreadySent();
   };
   // Only the prefixes this namespace declares are registered: the mesh mounts
   // several namespaces on one instance, so a root-mounted wildcard would claim
@@ -447,7 +520,7 @@ export function createRemoteMeshRouterFromHandler(
     // The claim is encoded once, when its routes are registered (R6-1).
     const dispatch = dispatchFor(prefix, new URL(prefix, 'http://remote.invalid').pathname);
     app.all(prefix, dispatch);
-    app.all(`${prefix}/*`, dispatch);
+    if (prefix !== exactRootClaim) app.all(`${prefix}/*`, dispatch);
   }
   return app as unknown as Hono;
 }

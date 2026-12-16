@@ -13,9 +13,9 @@ relocation proof is executable: `equivalence.json` pins the SHA-256 of every
 relocated file, lists every post-relocation addition by name, and
 `tests/relocation-equivalence.test.ts` fails on any drift, addition or removal.
 
-The 17 additions are the RC2 sources (`src/server/feature.ts`, `mesh.ts`,
-`mesh-transport.ts`, `mesh-upgrade.ts`, `stream-bridge.ts`) and 12 test files.
-`Makefile`, `package.json`, `package-lock.json`, `equivalence.json` and this file
+The 18 additions are the RC2 sources (`src/server/feature.ts`, `mesh.ts`,
+`mesh-transport.ts`, `mesh-upgrade.ts`, `stream-bridge.ts`) and 13 test files.
+`Makefile`, `scripts/`, `package.json`, `package-lock.json`, `equivalence.json` and this file
 are the sentropic wiring; they are not relocated.
 
 ## Cluster Mesh feature
@@ -27,6 +27,15 @@ are the sentropic wiring; they are not relocated.
 - A disabled feature creates no factory, no route and no upgrade path.
 - WebSocket and trunk upgrades reuse the dedicated server's broker, with bounded
   backpressure, disconnect propagation and generation drain.
+- On its own origin, the host passes `dedicatedOriginClaims` (`/`, `/assets`,
+  `/api/v1`) as `claims`. `/` claims the exact root only, never a wildcard: any
+  path outside the claims stays with the host. Every other spelling of a root
+  claim is rejected at preparation.
+- Every invocation carries the generation of the bound runtime. A verified
+  context from another generation is refused with 403, on HTTP and on upgrades.
+- A drain, an admission timeout and a departed client cancel a pending admission.
+  `maxPendingUpgradeAdmissions` counts authority operations until they settle, so
+  an authority that never answers keeps upgrades refused with 503.
 
 ## Gates
 
@@ -46,7 +55,12 @@ make -f packages/remote/Makefile test-remote-packed ENV=test-remote
 | --- | --- | --- |
 | `test-remote` | package lock, registry packages only | published 0.30.18 plus the workspace bridge sources |
 | `test-remote-workspace` | root lock, hoisting and root overrides | nested 0.30.18 plus the workspace bridge sources |
-| `test-remote-packed` | package lock with the contracts and cluster-mesh archives packed from the same commit | packed candidate, through its `./hono/upgrade-bridge` export |
+| `test-remote-packed` | package lock re-resolved by npm with the contracts and cluster-mesh archives packed from the same commit | packed candidate, through its `./hono/upgrade-bridge` export |
+
+`test-remote-packed` installs both archives together in an isolated copy of the
+package, through the frozen registry of `scripts/ci/locked-consumer.mjs`. Then
+`scripts/verify-packed-consumer.mjs` checks the resolved versions and integrity,
+the single contracts copy and `npm ls`, before the build and the suite.
 
 Suites that need PostgreSQL skip without `REMOTE_DB_SERVER_URL`. Their gate is
 `test-remote-db`, which refuses any skipped test. The deployment gates need Docker

@@ -23,6 +23,12 @@ const verifiedFrom = (input: { invocationId: string; correlationId: string; gene
   issuedAt: '2026-01-01T00:00:00.000Z',
 });
 
+const boundAuthority = () => ({
+  generationId: 'remote-mesh-isolation',
+  context: { verify: async (input: Parameters<typeof verifiedFrom>[0]) => verifiedFrom(input) },
+  receipts: { append: async () => undefined },
+});
+
 const runtime = () => createClusterMeshRuntime({
   generationId: 'remote-mesh-isolation',
   config: { capacity: { poolSize: 1 } },
@@ -93,32 +99,57 @@ test('the remote namespace never claims the routes of another namespace', async 
   }
 });
 
-// B4 (round 2): a claim of `/` is an unrestricted root claim — it reclaims
-// every neighbour route regardless of registration order — and overlapping
-// claims make ownership ambiguous. Both are rejected, in either order.
-test('an unrestricted root claim is rejected by the feature and by the router factory', () => {
+// B4 (round 2): an unrestricted root claim reclaims every neighbour route
+// regardless of registration order, and overlapping claims make ownership
+// ambiguous. Both are rejected, in either order. The literal `/` is the one
+// root spelling accepted: it owns the exact root and nothing below it.
+test('a root claim is exact: every wildcard or aliased root is rejected', () => {
   const handler = createRemoteNodeHandler(new Hono());
-  const authority = { context: { verify: async (input) => verifiedFrom(input) }, receipts: { append: async () => undefined } };
+  const authority = boundAuthority();
+  for (const claim of ['/*', '//', '/.', '/x/..', '/%2e']) {
+    assert.throws(
+      () => createRemoteMeshRouterFromHandler(handler, [claim], authority),
+      /unrestricted root claim/,
+      `the router factory refuses ${claim}`,
+    );
+    assert.throws(
+      () => createRemoteFeatureModule({ enabled: true, claims: [claim], createHandler: () => handler }),
+      /unrestricted root claim/,
+      `the feature refuses ${claim} at preparation`,
+    );
+  }
   assert.throws(
-    () => createRemoteMeshRouterFromHandler(handler, ['/'], authority),
-    /unrestricted root claim/,
-    'the router factory refuses a root claim',
+    () => createRemoteMeshRouterFromHandler(handler, ['/', '/'], authority),
+    /overlapping namespace claims/,
+    'the exact root has one owner',
   );
-  assert.throws(
-    () => createRemoteFeatureModule({ enabled: true, claims: ['/'], createHandler: () => handler }),
-    /unrestricted root claim/,
-    'the feature refuses a root claim at preparation',
-  );
-  assert.throws(
-    () => createRemoteMeshRouterFromHandler(handler, ['/*'], authority),
-    /unrestricted root claim/,
-    'a wildcard claim is a root claim',
-  );
+  assert.doesNotThrow(() => createRemoteMeshRouterFromHandler(handler, ['/', '/auth'], authority));
+});
+
+test('an exact root claim leaves every neighbour route to its owner, in either order', async (t) => {
+  const rooted = () => createRemoteFeatureModule({
+    enabled: true,
+    generationId: 'remote-mesh-isolation',
+    claims: ['/'],
+    createHandler: () => createRemoteNodeHandler(new Hono().all('*', (c) => c.json({ route: 'remote', path: c.req.path }))),
+  });
+  for (const [name, namespaces] of [
+    ['remote first', [rooted(), neighbourModule()]],
+    ['neighbour first', [neighbourModule(), rooted()]],
+  ] as const) {
+    const plugin = createClusterMeshPlugin({ runtime: runtime(), namespaces, mounts: { '/apps': '/', '/pages': '/' } });
+    const { port } = await listen(t, plugin);
+    const root = await fetch(`http://127.0.0.1:${port}/`);
+    assert.deepEqual(await root.json(), { route: 'remote', path: '/' }, `${name}: the remote owns the exact root`);
+    const neighbour = await fetch(`http://127.0.0.1:${port}/session/control/drive`);
+    assert.deepEqual(await neighbour.json(), { route: 'pages-session' }, `${name}: the neighbour keeps its routes`);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/unclaimed`)).status, 404, `${name}: the root is not a wildcard`);
+  }
 });
 
 test('overlapping claims are rejected in both registration orders', () => {
   const handler = createRemoteNodeHandler(new Hono());
-  const authority = { context: { verify: async (input) => verifiedFrom(input) }, receipts: { append: async () => undefined } };
+  const authority = boundAuthority();
   for (const claims of [['/auth', '/auth/callback'], ['/auth/callback', '/auth']] as const) {
     assert.throws(
       () => createRemoteMeshRouterFromHandler(handler, [...claims], authority),
@@ -151,7 +182,7 @@ test('overlapping claims are rejected in both registration orders', () => {
 
 test('parameterized and pattern claims are rejected as ambiguous namespace ownership', () => {
   const handler = createRemoteNodeHandler(new Hono());
-  const authority = { context: { verify: async (input) => verifiedFrom(input) }, receipts: { append: async () => undefined } };
+  const authority = boundAuthority();
   for (const claim of ['/:tenant', '/auth/:id', '/remote/:id?', '/files/:name{.*}', '/auth/:id/callback', '/a+b', '/a(b)']) {
     assert.throws(
       () => createRemoteMeshRouterFromHandler(handler, [claim], authority),
@@ -222,7 +253,7 @@ function rawGet(port: number, rawPath: string): Promise<{ status: number; body: 
 
 test('claims with overlapping normalised forms and encoded separators are rejected', () => {
   const handler = createRemoteNodeHandler(new Hono());
-  const authority = { context: { verify: async (input) => verifiedFrom(input) }, receipts: { append: async () => undefined } };
+  const authority = boundAuthority();
   for (const claims of [
     ['/auth', '/./auth'],
     ['/auth', '/x/../auth'],
