@@ -1037,21 +1037,37 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
       // outer finally always clears `activeKillLinks`. The first failure is
       // rethrown after every link was served and the fence ran (m4 contract).
       let emitFailure: unknown;
+      // fix4: a boolean latch, not `??=` — a `throw null` first failure must
+      // stay the reported failure instead of being overwritten by a later one.
+      let hasEmitFailure = false;
+      const captureEmitFailure = (e: unknown) => {
+        if (!hasEmitFailure) {
+          hasEmitFailure = true;
+          emitFailure = e;
+        }
+      };
       try {
         try {
-          if (persist) audit.record('site-kill-all');
+          // fix4: a throwing audit receipt must not abort the kill before
+          // any live link is served — feed it into emitFailure like the
+          // per-link emits below.
+          if (persist) {
+            try {
+              audit.record('site-kill-all');
+            } catch (e) { captureEmitFailure(e); }
+          }
           for (const link of [...preAuth]) {
             try {
               emit(link, { t: 'err', ch: 0, code: 'killed', retryable: false });
-            } catch (e) { emitFailure ??= e; }
+            } catch (e) { captureEmitFailure(e); }
             try {
               shutdown(link, 'draining', WS_POLICY_VIOLATION);
-            } catch (e) { emitFailure ??= e; }
+            } catch (e) { captureEmitFailure(e); }
           }
           for (const link of [...probing]) {
             try {
               shutdown(link, 'draining', WS_POLICY_VIOLATION);
-            } catch (e) { emitFailure ??= e; }
+            } catch (e) { captureEmitFailure(e); }
           }
         byeWaits.push(...liveLinks.map((link) => new Promise<void>((resolve) => {
           live.delete(link);
@@ -1088,7 +1104,7 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
           } catch (e) {
             // m2-r2: a throwing transport must not strand this link open
             // (no bye timer is armed after the throw) — finish it now.
-            emitFailure ??= e;
+            captureEmitFailure(e);
             finish();
             return;
           }
@@ -1102,7 +1118,7 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
           config.onFenceLocal?.('killed');
         }
         await Promise.all([persistPromise, ...byeWaits]);
-        if (emitFailure !== undefined) throw emitFailure;
+        if (hasEmitFailure) throw emitFailure;
         // §4.3.3: workstation acknowledgement reported separately from fencing
         // and persistence — the HTTP kill route answers it as `workstationAcked`.
         // With several targeted links, EVERY one must have acknowledged.
