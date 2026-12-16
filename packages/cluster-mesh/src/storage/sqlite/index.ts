@@ -208,7 +208,8 @@ export interface SqliteDurableOptions {
   readonly generations?: boolean | SqliteGenerationBackendOptions;
   readonly lifecycle?: boolean;
   readonly scheduler?: SqliteWriterSchedulerOptions;
-  /** External disposable key-provider seam (Row 22 L4b-H in h2a; test provider in cluster-mesh). */
+  /** External disposable key-provider seam (Row 22 L4b-H in h2a; test provider in cluster-mesh).
+   * Required for private views: without an injection, private sealing refuses fail-closed. */
   readonly privateKeyProvider?: SqlitePrivateKeyProvider;
 }
 

@@ -54,7 +54,8 @@ export interface OpenLiveSqliteStoreOptions {
   readonly scheduler?: SqliteWriterSchedulerOptions;
   /** External L4b-H content protection key port (Row 22 in rhanka/h2a; test provider in cluster-mesh). */
   readonly protectionKeyPort?: ContentProtectionKeyPort;
-  /** External L4b-H disposable key provider seam for private generation E2/E3/metadata (never stored in SQLite). */
+  /** External L4b-H disposable key provider seam for private generation E2/E3/metadata (never stored in SQLite).
+   * Required for private views (directly or via protectionKeyPort); without one, private sealing refuses fail-closed. */
   readonly privateKeyProvider?: SqlitePrivateKeyProvider;
   readonly onDiagnostic?: (event: LiveStorageDiagnosticEvent) => void;
 }
