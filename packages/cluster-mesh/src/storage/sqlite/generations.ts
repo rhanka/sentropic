@@ -420,10 +420,10 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
     const scopeKey = this.#scopeKey(ctx.moduleId, ctx.storeIncarnation, ctx.scope);
     return this.scheduler.schedule(lane, async () => {
       this.engine.assertOwnership();
+      await ctx.assertCommitAuthority(this.#txBarrierSnapshot(ctx.scope));
       this.#beginImmediate();
       try {
         this.engine.assertOwnership();
-        await ctx.assertCommitAuthority(this.#txBarrierSnapshot(ctx.scope));
         if (this.fenceChecker) this.fenceChecker(ctx.scope, ctx.fence, ctx.requiredOperation);
         this.#checkBarriers(ctx.scope, targetViews);
         this.#checkDescriptorDigest(ctx.moduleId, ctx.storeIncarnation, ctx.descriptorDigest);
@@ -435,6 +435,8 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
           this.pendingFailures -= 1;
           throw new StorageUnavailableError('injected commit failure');
         }
+        if (this.fenceChecker) this.fenceChecker(ctx.scope, ctx.fence, ctx.requiredOperation);
+        this.#checkBarriers(ctx.scope, targetViews);
         this.engine.assertOwnership();
         this.engine.db.exec('COMMIT');
         return result;
@@ -467,13 +469,14 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
   ): Promise<T> {
     return this.scheduler.schedule('hot', async () => {
       this.engine.assertOwnership();
+      await ctx.assertReadAuthority(requiredViews);
       this.#beginImmediate();
       try {
         this.engine.assertOwnership();
-        await ctx.assertReadAuthority(requiredViews);
         this.#checkBarriers(ctx.scope, requiredViews);
         this.#resolveDescriptor(ctx.moduleId, ctx.storeIncarnation, ctx.descriptor);
         const result = await body();
+        this.#checkBarriers(ctx.scope, requiredViews);
         this.engine.assertOwnership();
         this.engine.db.exec('COMMIT');
         return result;

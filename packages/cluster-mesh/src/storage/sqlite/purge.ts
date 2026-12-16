@@ -13,6 +13,7 @@ import type { SqliteStateBackend } from './backend.js';
 import type { SqliteBarrierStore } from './barriers.js';
 import type { SqliteEngine } from './engine.js';
 import type { SqliteGenerationBackend } from './generations.js';
+import type { SqliteWriterScheduler } from './scheduler.js';
 
 export type SqlitePurgeJobState = 'pending' | 'held' | 'complete' | 'failed';
 export type SqlitePayloadDisposition = 'pending' | 'erased' | 'held' | 'failed';
@@ -119,6 +120,7 @@ export class SqlitePurgeStore {
     private readonly engine: SqliteEngine,
     private readonly barriers: SqliteBarrierStore,
     private readonly clock: () => string = () => new Date().toISOString(),
+    private readonly scheduler?: SqliteWriterScheduler,
   ) {}
 
   #withImmediateTx<T>(operation: () => T, inTx = false): T {
@@ -265,6 +267,11 @@ export class SqlitePurgeStore {
    * - Runs PRAGMA wal_checkpoint(TRUNCATE) + VACUUM + PRAGMA wal_checkpoint(TRUNCATE)
    *   so zero disposed bytes remain in the database, WAL or SHM. */
   async executePhysicalDisposal(input: ExecutePhysicalDisposalInput): Promise<SqlitePurgeJobRow> {
+    const run = async (): Promise<SqlitePurgeJobRow> => this.#executePhysicalDisposalInternal(input);
+    return this.scheduler ? this.scheduler.schedule('hot', run) : run();
+  }
+
+  async #executePhysicalDisposalInternal(input: ExecutePhysicalDisposalInput): Promise<SqlitePurgeJobRow> {
     this.engine.assertOwnership();
     const scopeKey = backendScopeKey(input.scope);
     const job = this.inspectPurgeJob(input.scope, input.intentId);

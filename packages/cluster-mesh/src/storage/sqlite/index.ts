@@ -271,6 +271,7 @@ const SYNC_METHODS = new Set([
 interface DurableAuxServices {
   readonly durable: ResolvedDurableOptions;
   readonly incarnation: string;
+  readonly scheduler?: SqliteWriterScheduler;
   readonly fences?: SqliteFenceStore;
   readonly journal?: SqliteJournalStore;
   readonly generations?: SqliteGenerationBackend;
@@ -300,63 +301,76 @@ const buildDurableExtras = (
   const leaseExpiresAt = target.grant.lifetime.kind === 'lease' ? target.grant.lifetime.expiresAt : null;
   const extras: Record<string, (...args: never[]) => unknown> = {};
 
+  const runScheduled = <T>(work: () => T): Promise<T> =>
+    aux.scheduler ? aux.scheduler.schedule('hot', async () => work()) : Promise.resolve().then(work);
+
   if (aux.fences) {
     const fences = aux.fences;
-    extras['journalFence'] = async (): Promise<DurableJournalFence> => {
-      engine.assertOwnership();
-      target.requireOperation('maintain');
-      return fences.acquireJournalFence(scope, ownerId, aux.incarnation, leaseExpiresAt);
-    };
+    extras['journalFence'] = async (): Promise<DurableJournalFence> =>
+      runScheduled(() => {
+        engine.assertOwnership();
+        target.requireOperation('maintain');
+        return fences.acquireJournalFence(scope, ownerId, aux.incarnation, leaseExpiresAt);
+      });
   }
 
   if (aux.journal) {
     const journal = aux.journal;
-    extras['journalRead'] = async (consumer: string, after: number, limit: number) => {
-      engine.assertOwnership();
-      target.requireOperation('read');
-      return journal.read(scope, after, limit, consumer);
-    };
-    extras['externalRead'] = async (after: number, limit: number) => {
-      engine.assertOwnership();
-      target.requireOperation('read');
-      return journal.read(scope, after, limit);
-    };
-    extras['journalCheckpoint'] = async (consumer: string, expected: number, next: number, fence: DurableJournalFence) => {
-      engine.assertOwnership();
-      target.requireOperation('maintain');
-      journal.checkpoint(scope, ownerId, consumer, expected, next, fence, aux.incarnation);
-    };
-    extras['journalInspect'] = async (consumer: string) => {
-      engine.assertOwnership();
-      target.requireOperation('read');
-      return journal.inspect(scope, consumer);
-    };
-    extras['journalMarkPoison'] = async (consumer: string, eventId: string, reason: string) => {
-      engine.assertOwnership();
-      target.requireOperation('maintain');
-      journal.markPoison(scope, consumer, eventId, reason);
-    };
-    extras['journalPause'] = async (consumer: string, fence: DurableJournalFence) => {
-      engine.assertOwnership();
-      target.requireOperation('maintain');
-      journal.pause(scope, ownerId, consumer, fence, aux.incarnation);
-    };
-    extras['journalRetry'] = async (consumer: string, expectedFailure: string | null, fence: DurableJournalFence) => {
-      engine.assertOwnership();
-      target.requireOperation('maintain');
-      journal.retry(scope, ownerId, consumer, expectedFailure, fence, aux.incarnation);
-    };
-    extras['journalResync'] = async (consumer: string, fence: DurableJournalFence) => {
-      engine.assertOwnership();
-      target.requireOperation('maintain');
-      const rows = backend.snapshotRows(scope);
-      return journal.resync(scope, ownerId, consumer, fence, aux.incarnation, rows);
-    };
-    extras['snapshotRead'] = async (snapshotRoot: string, after: number, limit: number) => {
-      engine.assertOwnership();
-      target.requireOperation('read');
-      return journal.snapshotRead(scope, snapshotRoot, after, limit);
-    };
+    extras['journalRead'] = async (consumer: string, after: number, limit: number) =>
+      runScheduled(() => {
+        engine.assertOwnership();
+        target.requireOperation('read');
+        return journal.read(scope, after, limit, consumer);
+      });
+    extras['externalRead'] = async (after: number, limit: number) =>
+      runScheduled(() => {
+        engine.assertOwnership();
+        target.requireOperation('read');
+        return journal.read(scope, after, limit);
+      });
+    extras['journalCheckpoint'] = async (consumer: string, expected: number, next: number, fence: DurableJournalFence) =>
+      runScheduled(() => {
+        engine.assertOwnership();
+        target.requireOperation('maintain');
+        journal.checkpoint(scope, ownerId, consumer, expected, next, fence, aux.incarnation);
+      });
+    extras['journalInspect'] = async (consumer: string) =>
+      runScheduled(() => {
+        engine.assertOwnership();
+        target.requireOperation('read');
+        return journal.inspect(scope, consumer);
+      });
+    extras['journalMarkPoison'] = async (consumer: string, eventId: string, reason: string) =>
+      runScheduled(() => {
+        engine.assertOwnership();
+        target.requireOperation('maintain');
+        journal.markPoison(scope, consumer, eventId, reason);
+      });
+    extras['journalPause'] = async (consumer: string, fence: DurableJournalFence) =>
+      runScheduled(() => {
+        engine.assertOwnership();
+        target.requireOperation('maintain');
+        journal.pause(scope, ownerId, consumer, fence, aux.incarnation);
+      });
+    extras['journalRetry'] = async (consumer: string, expectedFailure: string | null, fence: DurableJournalFence) =>
+      runScheduled(() => {
+        engine.assertOwnership();
+        target.requireOperation('maintain');
+        journal.retry(scope, ownerId, consumer, expectedFailure, fence, aux.incarnation);
+      });
+    extras['journalResync'] = async (consumer: string, fence: DurableJournalFence) =>
+      runScheduled(() => {
+        engine.assertOwnership();
+        target.requireOperation('maintain');
+        const rows = backend.snapshotRows(scope);
+        return journal.resync(scope, ownerId, consumer, fence, aux.incarnation, rows);
+      });
+    extras['snapshotRead'] = async (snapshotRoot: string, after: number, limit: number) =>
+      runScheduled(() => {
+        engine.assertOwnership();
+        target.requireOperation('read');
+        return journal.snapshotRead(scope, snapshotRoot, after, limit);
+      });
   }
 
   return extras;
@@ -490,49 +504,52 @@ const persistAfter = <T extends object>(
       }
       return async (...args: unknown[]) => {
         const joined = property === 'transact' && backend.joinsTransaction(scope);
-        const release = joined ? () => {} : backend.admit();
-        try {
-          engine.assertOwnership();
-          if (property === 'transact' && typeof args[1] === 'function') {
-            const callback = args[1] as (tx: KernelTransaction) => Promise<unknown>;
-            args[1] = (tx: KernelTransaction) => withSqliteTransaction(engine, tx, callback);
-          }
-          if (READONLY_METHODS.has(String(property)) || joined) {
-            const outcome = await (value as (...args: unknown[]) => unknown).apply(target, args);
-            engine.assertOwnership();
-            return outcome;
-          }
-          // Admission excludes readers and other mutations until rollback
-          // or durable publication has completed. Inner-op atomicity stays
-          // with the coordinator and its captured root identity.
-          const snapshot = backend.snapshotScope(scope);
-          const requiredOp = requiredOperationForMutation(String(property));
-          const commitFence =
-            property === 'commitAtomic'
-              ? (args[1] as CommitOptions | undefined)?.fence
-              : property === 'transact'
-                ? (args[0] as CommitOptions | undefined)?.fence
-                : undefined;
-          const preCommitCheck = () => {
-            engine.assertOwnership();
-            (target as RootScopedRuntime).requireOperation(requiredOp);
-            if (commitFence && aux.durable.fences && aux.fences) {
-              aux.fences.verifyFence(scope, (target as RootScopedRuntime).grant.principalId, commitFence, aux.incarnation);
-            }
-          };
-          const invoke = async () => (value as (...args: unknown[]) => unknown).apply(target, args);
+        const execute = async () => {
+          const release = joined ? () => {} : backend.admit();
           try {
-            const outcome = property === 'transact' ? await backend.withTransaction(scope, invoke) : await invoke();
             engine.assertOwnership();
-            backend.flushScope(scope, preCommitCheck);
-            return outcome;
-          } catch (error) {
-            backend.restoreScope(scope, snapshot);
-            throw error;
+            if (property === 'transact' && typeof args[1] === 'function') {
+              const callback = args[1] as (tx: KernelTransaction) => Promise<unknown>;
+              args[1] = (tx: KernelTransaction) => withSqliteTransaction(engine, tx, callback);
+            }
+            if (READONLY_METHODS.has(String(property)) || joined) {
+              const outcome = await (value as (...args: unknown[]) => unknown).apply(target, args);
+              engine.assertOwnership();
+              return outcome;
+            }
+            // Admission excludes readers and other mutations until rollback
+            // or durable publication has completed. Inner-op atomicity stays
+            // with the coordinator and its captured root identity.
+            const snapshot = backend.snapshotScope(scope);
+            const requiredOp = requiredOperationForMutation(String(property));
+            const commitFence =
+              property === 'commitAtomic'
+                ? (args[1] as CommitOptions | undefined)?.fence
+                : property === 'transact'
+                  ? (args[0] as CommitOptions | undefined)?.fence
+                  : undefined;
+            const preCommitCheck = () => {
+              engine.assertOwnership();
+              (target as RootScopedRuntime).requireOperation(requiredOp);
+              if (commitFence && aux.durable.fences && aux.fences) {
+                aux.fences.verifyFence(scope, (target as RootScopedRuntime).grant.principalId, commitFence, aux.incarnation);
+              }
+            };
+            const invoke = async () => (value as (...args: unknown[]) => unknown).apply(target, args);
+            try {
+              const outcome = property === 'transact' ? await backend.withTransaction(scope, invoke) : await invoke();
+              engine.assertOwnership();
+              backend.flushScope(scope, preCommitCheck);
+              return outcome;
+            } catch (error) {
+              backend.restoreScope(scope, snapshot);
+              throw error;
+            }
+          } finally {
+            release();
           }
-        } finally {
-          release();
-        }
+        };
+        return aux.scheduler && !joined ? aux.scheduler.schedule('hot', execute) : execute();
       };
     },
   }) as T;
@@ -631,15 +648,17 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
   let boundIncarnation = '';
 
   try {
+    if (durableEnabled) {
+      scheduler = durable.generationOptions?.scheduler ?? new SqliteWriterScheduler(durable.schedulerOptions);
+    }
     if (durable.lifecycle) {
       const assets = loadSqliteAssets();
       applySqliteMigrations(engine, assets, clock);
       verifySqliteInstallation(engine, assets);
       barriers = new SqliteBarrierStore(engine, clock);
-      purge = new SqlitePurgeStore(engine, barriers, clock);
+      purge = new SqlitePurgeStore(engine, barriers, clock, scheduler);
     }
     if (durable.generations) {
-      scheduler = durable.generationOptions?.scheduler ?? new SqliteWriterScheduler(durable.schedulerOptions);
       generations = new SqliteGenerationBackend(engine, {
         ...(durable.generationOptions ?? {}),
         scheduler,
@@ -654,7 +673,7 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
 
     if (durableEnabled) {
       if (durable.fences || durable.journal) {
-        fences = new SqliteFenceStore(engine, clock);
+        fences = new SqliteFenceStore(engine, clock, scheduler);
       }
       if (durable.journal && fences) {
         journal = new SqliteJournalStore(engine, fences, moduleId, clock);
@@ -877,7 +896,7 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
     throw error;
   }
 
-  const aux: DurableAuxServices = { durable, incarnation: boundIncarnation, fences, journal, generations };
+  const aux: DurableAuxServices = { durable, incarnation: boundIncarnation, scheduler, fences, journal, generations };
   const wrapScope = <T extends object>(bound: T, grant: ScopeGrant<unknown>): T =>
     persistAfter(bound, backend, engine, { tenantId: grant.scope.tenantId, workspaceId: grant.scope.workspaceId }, aux);
 
