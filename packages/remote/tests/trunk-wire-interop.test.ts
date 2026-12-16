@@ -820,3 +820,87 @@ test('R2 defect: at hard expiry the broker sweep sends no close; the trunk notic
   assert.deepEqual(peer.closeCodes, [1008]);
   assert.equal(adapter.activeLinkCount(), 0);
 });
+
+test('R2 fix2 M2: composed duplicate quarantine probes L1 before the broker fence can close it', () => {
+  const { adapter, clock, controlState } = composedHarness();
+  const l1 = completeH2aHandshake(adapter, new WirePeer()).peer;
+  const l2 = new WirePeer();
+  dial(adapter, l2);
+  l2.send(encodeH2aAuth(l2.last('hello')));
+  assert.equal(l2.last('err').code, 'node-quarantined');
+  assert.deepEqual(l2.closeCodes, [1008]);
+  // The composed fence (refreshConnState -> broker.closeTrunk) must not
+  // pre-empt the diagnostic probe: L1 is detached first, then probed.
+  const probePing = l1.records().filter((f) => f.t === 'ping' && typeof f.probeId === 'string').at(-1);
+  assert.ok(probePing, 'L1 must receive the probeId ping even when the fence closes broker links');
+  assert.deepEqual(l1.closeCodes, [], 'the WS stays open for the 2 s probe');
+  l1.send({ v: 1, t: 'pong', ch: 0, s: 3, at: probePing.at, probeId: probePing.probeId });
+  assert.equal(l1.last('revoked').reason, 'duplicate-overlap');
+  assert.deepEqual(l1.closeCodes, [1008]);
+  assert.equal(controlState.isKeyRevoked(keyFingerprint), true, 'overlapping custody burns the key');
+  clock.jumpTo(clock.now() + 2_000);
+  clock.fireDue();
+});
+
+test('R2 fix2 m1: trunk.close() closes links held only by an in-flight kill', async () => {
+  const { adapter, clock } = harness();
+  const l1 = completeH2aHandshake(adapter).peer;
+  const killDone = adapter.killAll({ reason: 'owner-stop' });
+  assert.equal(l1.last('kill').t, 'kill');
+  assert.deepEqual(l1.closeCodes, []);
+  adapter.close();
+  assert.deepEqual(l1.closeCodes, [1001], 'close() must reach activeKillLinks, not only live/preAuth/probing');
+  assert.equal((await killDone).ackedByWorkstation, false);
+  clock.advance(1_500);
+});
+
+test('R2 fix2 m2: a concurrent killAll with no live links must not erase a settled ack', async () => {
+  const clock = new Clock();
+  clock.advance(startTimeMs);
+  let releasePersist!: () => void;
+  const persistGate = new Promise<void>((resolve) => { releasePersist = resolve; });
+  const gated = new InMemoryControlStateStore({ now: () => clock.now() });
+  const origRestrict = gated.restrict.bind(gated);
+  gated.restrict = (async (...args: Parameters<typeof origRestrict>) => {
+    await persistGate;
+    return origRestrict(...args);
+  }) as typeof origRestrict;
+  const { adapter } = harness({ clock, controlState: gated });
+  const l1 = completeH2aHandshake(adapter).peer;
+  const first = adapter.killAll({ reason: 'owner-stop' });
+  const kill = l1.last('kill');
+  l1.send({ v: 1, t: 'bye', ch: 0, s: 3, reason: 'killed', killId: kill.killId });
+  assert.equal(adapter.killAckSnapshot().ackedByWorkstation, true);
+  const second = adapter.killAll();
+  assert.equal(
+    adapter.killAckSnapshot().ackedByWorkstation, true,
+    'a second kill with no live links must not overwrite the settled snapshot',
+  );
+  releasePersist();
+  assert.equal((await first).ackedByWorkstation, true);
+  await second;
+  clock.advance(1_500);
+});
+
+class FlakyPeer extends WirePeer {
+  failWrites = false;
+
+  override write(bytes: Uint8Array) {
+    if (this.failWrites) throw new Error('transport write failed');
+    return super.write(bytes);
+  }
+}
+
+test('R2 fix2 m4: the local fence fires even when emitting to a pre-auth link throws synchronously', async () => {
+  const { adapter, clock, fenceLog } = harness();
+  completeH2aHandshake(adapter, new WirePeer());
+  // A pre-auth link whose transport throws on the `err killed` emit: that
+  // loop runs outside any Promise executor, so a throw there must not
+  // bypass the synchronous local fence.
+  const flaky = new FlakyPeer();
+  dial(adapter, flaky);
+  flaky.failWrites = true;
+  await assert.rejects(adapter.killAll({ reason: 'owner-stop' }), /transport write failed/);
+  assert.deepEqual(fenceLog, ['killed'], 'onFenceLocal must run from a finally around the emit section');
+  clock.advance(1_500);
+});
