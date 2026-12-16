@@ -13,7 +13,6 @@ import {
   jwtVerify,
   type JWK,
   type JWTPayload,
-  type KeyLike,
 } from 'jose';
 
 // ---------------------------------------------------------------------------
@@ -57,9 +56,28 @@ export interface TokenKeyHeader {
   alg?: string;
 }
 
+/**
+ * The key shape jose 5 published as `KeyLike = { type: string }` (node's
+ * `KeyObject` and the WebCrypto `CryptoKey` both expose `type`). It stays in
+ * the public port so a 0.1.x key source that returns jose's own key type — for
+ * example straight from `importJWK`, which jose 5 types `KeyLike | Uint8Array`
+ * — keeps compiling against this package.
+ */
+export interface StructuralKey {
+  type: string;
+}
+
+/**
+ * Verification key material accepted by the port: aliased to `StructuralKey`
+ * (`{ type: string }`) so the published declarations avoid `node:crypto` and
+ * DOM `CryptoKey` dependencies while staying assignable from both jose 5's
+ * `KeyLike` and jose 6's `CryptoKey | KeyObject`.
+ */
+export type TokenKey = StructuralKey;
+
 export interface TokenKeySource {
   /** Resolve the verification key for a token's protected header. */
-  resolveKey(header: TokenKeyHeader): Promise<KeyLike | Uint8Array>;
+  resolveKey(header: TokenKeyHeader): Promise<TokenKey | Uint8Array>;
 }
 
 /**
@@ -91,6 +109,8 @@ export function fromRemoteJwks(
   return {
     async resolveKey(header) {
       try {
+        // Both jose 5 (KeyLike) and jose 6 (CryptoKey | KeyObject) expose a
+        // structural `{ type: string }` key; jose 5's Node build may return KeyObject.
         return await remoteSet({ alg: header.alg, kid: header.kid });
       } catch (error) {
         throw new TokenVerifyError(

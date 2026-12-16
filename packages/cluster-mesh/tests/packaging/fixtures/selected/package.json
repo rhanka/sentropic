@@ -11,7 +11,7 @@
     "@sentropic/comments": "0.4.0",
     "@sentropic/llm-gateway": "0.26.4",
     "@sentropic/llm-mesh": "0.38.18",
-    "@sentropic/mcp-auth": "0.2.1",
+    "@sentropic/mcp-auth": "0.2.3",
     "@sentropic/artifacts": "0.2.31",
     "@sentropic/auth-hono": "0.19.2",
     "@sentropic/mcp-platform": "0.4.4",
