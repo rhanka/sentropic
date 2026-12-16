@@ -5,8 +5,9 @@
 import assert from 'node:assert/strict';
 import { describe, expect, it } from 'vitest';
 import { createKernel, type ScopedRuntime } from '../../src/storage/index.js';
-import { MemoryBackend, type GenerationBackendPort } from '../../src/storage/backend.js';
+import { MemoryBackend, createIndexedBackendScopeState, type GenerationBackendPort } from '../../src/storage/backend.js';
 import { RootMutationCoordinator } from '../../src/storage/mutation-coordinator.js';
+import { createRootStagedKernel } from '../../src/storage/staged-factory.js';
 import {
   DEFAULT_REBASE_BACKEND_MAXIMA,
   type GenerationCompositionOptions,
@@ -1872,7 +1873,7 @@ describe('K5b-2 Astra #1224 review regressions (Findings 1-8)', () => {
     const backend = new TestIndexedGenerationBackend();
     const mem = new MemoryBackend(undefined, undefined, backend);
     const coordinator = new RootMutationCoordinator(mem, {
-      accessible: (_state, _kind, key) => key !== coordBlockedView,
+      viewAccessible: (_state, view) => view !== coordBlockedView,
       fence: (_grant, fence) => {
         if (fence.epoch !== currentFenceEpoch) {
           throw new StorageDeniedError('stale coordinator fence');
@@ -2351,5 +2352,36 @@ describe('K5b-2 Astra #1224 review regressions (Findings 1-8)', () => {
     }
     expect(await g.state('v-stamp-budget', histStamp.generation)).toBe('staging');
     expect((await g.rebase(histStamp, {}, { workBudget: { maxOutputBytes: 1024 } })).outcome).toBe('rebased');
+  });
+
+  it('Round-2 finding 1: the production staged composition enforces the view-barrier channel on every generation operation', async () => {
+    // createRootStagedKernel is the production composition itself: real
+    // StagedCore, real coordinator hooks. The only test-owned part is the
+    // generation backend, which has no durable implementation yet.
+    const backend = new TestIndexedGenerationBackend();
+    const mem = new MemoryBackend(createIndexedBackendScopeState, undefined, backend);
+    const kernel = createRootStagedKernel({ moduleId: 'comments', backend: mem });
+    const bound = kernel.bindNew(makeGrant({ moduleId: 'comments' }));
+    const g = bound.generationsExact(CLAIM_GEN);
+
+    const h0 = await g.begin('v-held');
+    await g.stage(h0, { records: { k: 'v0' } });
+    await sealAllPort(g, h0);
+    await g.publish(h0, { metadata: 'G0' });
+    expect(await g.readRecord('v-held', 'k')).toBe('v0');
+
+    // The production view barrier is the maintenance hold: administered by
+    // holdTarget, it must deny generation operations on the held view. The
+    // record-key hook (no barrier is registered on 'k' or 'v-held' there)
+    // cannot express this.
+    await bound.holdTarget('v-held', 'retention-hold-1');
+    await expectDeniedNoReason(() => g.begin('v-held'), 'held view denies begin');
+    await expectDeniedNoReason(() => g.readRecord('v-held', 'k'), 'held view denies readRecord');
+    await expectDeniedNoReason(() => g.pointer('v-held'), 'held view denies pointer');
+    await expectDeniedNoReason(() => g.dispose('v-held'), 'held view denies dispose');
+
+    await bound.releaseHold('v-held');
+    expect(await g.readRecord('v-held', 'k')).toBe('v0');
+    expect((await g.begin('v-held')).view).toBe('v-held');
   });
 });
