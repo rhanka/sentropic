@@ -24,6 +24,7 @@ export interface SqlitePurgeJobRow {
   readonly state: SqlitePurgeJobState;
   readonly outcomeId: string | null;
   readonly payloadDisposition: SqlitePayloadDisposition;
+  readonly authorizedBy?: string | null;
   readonly createdAt: string;
   readonly completedAt: string | null;
 }
@@ -120,7 +121,13 @@ export class SqlitePurgeStore {
     private readonly clock: () => string = () => new Date().toISOString(),
   ) {}
 
-  #withImmediateTx<T>(operation: () => T): T {
+  #withImmediateTx<T>(operation: () => T, inTx = false): T {
+    if (inTx) {
+      this.engine.assertOwnership();
+      const result = operation();
+      this.engine.assertOwnership();
+      return result;
+    }
     const db = this.engine.db;
     try {
       db.exec('BEGIN IMMEDIATE');
@@ -193,6 +200,8 @@ export class SqlitePurgeStore {
     intentId: string,
     target: string,
     privacy: 'committed' | 'private',
+    authorizedBy: string | null = null,
+    inTx = false,
   ): SqlitePurgeJobRow {
     checkName(intentId, 'purge intentId');
     checkName(target, 'purge target');
@@ -200,15 +209,24 @@ export class SqlitePurgeStore {
     const nowIso = this.clock();
     return this.#withImmediateTx(() => {
       const existing = this.inspectPurgeJob(scope, intentId);
-      if (existing) return existing;
+      if (existing) {
+        if (
+          existing.target !== target ||
+          existing.privacy !== privacy ||
+          (authorizedBy !== null && existing.authorizedBy !== null && existing.authorizedBy !== undefined && existing.authorizedBy !== authorizedBy)
+        ) {
+          throw new StorageIdempotencyConflictError(`purge intent conflict for ${intentId}`);
+        }
+        return existing;
+      }
       this.engine.db
         .prepare(
           `INSERT INTO cm_purge_jobs(
              scope_key, intent_id, target, privacy, state, outcome_id,
-             payload_disposition, created_at, completed_at
-           ) VALUES(?, ?, ?, ?, 'pending', NULL, 'pending', ?, NULL)`,
+             payload_disposition, authorized_by, created_at, completed_at
+           ) VALUES(?, ?, ?, ?, 'pending', NULL, 'pending', ?, ?, NULL)`,
         )
-        .run(scopeKey, intentId, target, privacy, nowIso);
+        .run(scopeKey, intentId, target, privacy, authorizedBy, nowIso);
       return Object.freeze({
         intentId,
         target,
@@ -216,10 +234,11 @@ export class SqlitePurgeStore {
         state: 'pending',
         outcomeId: null,
         payloadDisposition: 'pending',
+        authorizedBy,
         createdAt: nowIso,
         completedAt: null,
       });
-    });
+    }, inTx);
   }
 
   inspectPurgeJob(scope: StorageScope, intentId: string): SqlitePurgeJobRow | null {
@@ -228,7 +247,8 @@ export class SqlitePurgeStore {
     const row = this.engine.db
       .prepare(
         `SELECT intent_id AS intentId, target, privacy, state, outcome_id AS outcomeId,
-                payload_disposition AS payloadDisposition, created_at AS createdAt, completed_at AS completedAt
+                payload_disposition AS payloadDisposition, authorized_by AS authorizedBy,
+                created_at AS createdAt, completed_at AS completedAt
          FROM cm_purge_jobs
          WHERE scope_key = ? AND intent_id = ?`,
       )
