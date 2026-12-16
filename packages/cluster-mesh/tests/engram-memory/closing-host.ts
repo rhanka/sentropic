@@ -13,9 +13,11 @@ import {
   createInMemoryH2AMandateTrustRoot, type H2AMandateAuthority, type H2AMandateRevocation, type VerifiedH2AMandateV1,
 } from '../../src/runtime/h2a-mandate-verifier.js';
 import type { H2ANhiTrustBundleV1 } from '../../src/nhi.js';
-import { createMemoryService, type MemoryService, type MemoryServiceSessionDb } from '../../src/compose/memory.js';
+import { createMemoryService, openPostgresSessionDb, type MemoryService, type MemoryServiceSessionDb } from '../../src/compose/memory.js';
 import type { MemoryAccessAuditEvent } from '../../src/memory/access-port.js';
-import { NOW } from './mcp-dependencies.js';
+import { h2aNhiSpiffeId } from '../../src/nhi.js';
+import { D, NOW } from './mcp-dependencies.js';
+import type { memoryPgHost } from './pg-host.js';
 
 interface MandateVector {
   readonly trustDomain: string;
@@ -27,6 +29,12 @@ const VECTOR = JSON.parse(
   readFileSync(new URL('../fixtures/h2a-mandate.vector.json', import.meta.url), 'utf8'),
 ) as MandateVector;
 export const trustRoot = createInMemoryH2AMandateTrustRoot(VECTOR);
+/** A trust root of its own, whose mandate issuer can be revoked without touching the shared one. */
+export const revocableTrustRoot = () => {
+  const root = createInMemoryH2AMandateTrustRoot(VECTOR);
+  const issuer = h2aNhiSpiffeId(VECTOR.trustDomain, 'vector:principal');
+  return { root, revokeIssuer: async () => { for (const { kid } of await root.keys(issuer)) root.revoke(issuer, kid, 1); } };
+};
 
 const sha256 = (data: string): string => createHash('sha256').update(data, 'utf8').digest('hex');
 export const digest = (data: string): `sha256:${string}` => `sha256:${sha256(data)}`;
@@ -39,6 +47,21 @@ const signingKey = (instance: string) => createPrivateKey({
 
 export const TENANT = 'tenant-a';
 export const WORKSPACE = 'workspace-memory';
+export const scope = { tenantId: TENANT, workspaceId: WORKSPACE };
+
+export type PgHost = Awaited<ReturnType<typeof memoryPgHost>>;
+export const pgSessionDb = (pg: PgHost): Promise<MemoryServiceSessionDb> => openPostgresSessionDb({
+  driver: pg.options.driver, layout: pg.layout, history: pg.history, assets: pg.registration.assets,
+  cursorSecret: 'session-db-closing-secret', scope, principalId: 'memory-service' });
+
+/** A decision with its source, as a session captures it. */
+export const DECISION = 'Adopt the segmented eviction policy for the demo index cache.';
+export const decision = (idempotency_key: string, text = DECISION) => ({ idempotency_key,
+  payload: { schema_version: 2, purpose_ref: 'purpose-memory', valid_time: { t: 1 },
+    components: [{ component_id: 'component-decision', kind: 'decision', text, citation_ids: ['citation-notes'] }],
+    primary_component_id: 'component-decision', primary_event: { at: 1, type_ref: 'event-decision', citation_id: 'citation-notes' },
+    citations: [{ citation_id: 'citation-notes', source_ref: 'fixture:meeting-notes/7', locator: { scheme: 'line', value: '12' }, content_digest: D }] },
+  evidence: { evidence_ref: 'evidence-notes', evidence_digest: D, citation_ids: ['citation-notes'] } });
 
 /** A signed mandate of the vector's principal for one worker instance and one workspace. */
 export const mandateFor = (input: {
@@ -103,11 +126,11 @@ export interface ClosingService {
 
 export const openClosingService = async (input: {
   readonly sessionDb: MemoryServiceSessionDb; readonly governed?: EngramMemoryDefinitionOptions;
-  readonly modules?: ReturnType<typeof createModuleRegistry>;
+  readonly modules?: ReturnType<typeof createModuleRegistry>; readonly trustRoot?: typeof trustRoot;
 }): Promise<ClosingService> => {
   const audit: MemoryAccessAuditEvent[] = [];
   const service = await createMemoryService({
-    modules: input.modules ?? createModuleRegistry(), sessionDb: input.sessionDb, trustRoot,
+    modules: input.modules ?? createModuleRegistry(), sessionDb: input.sessionDb, trustRoot: input.trustRoot ?? trustRoot,
     storeId: 'store-closing', fenceId: 'fence-closing', tenantId: TENANT, workspaceId: WORKSPACE, scopeRef: `scope-${TENANT}`,
     mode: 'embedded-local', remote: { probe: async () => undefined }, drainUnit: async () => undefined,
     audit: (event) => { audit.push(event); }, clock: () => NOW,
