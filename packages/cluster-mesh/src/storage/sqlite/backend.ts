@@ -285,9 +285,12 @@ export class SqliteStateBackend extends MemoryBackend {
     const pendingEffects = this.pendingEffects.get(key) ?? null;
     const checks = this.pendingCommitChecks.get(key) ?? [];
     if (!state && !pendingJournal && !pendingEffects) {
-      preCommitCheck?.();
-      for (const check of checks) check();
+      // No-state path: run the same checks as the transactional path (staged
+      // checks, then the pre-commit check) but take-and-clear the staged list
+      // first so a throwing check cannot leak it into a later flush.
       this.pendingCommitChecks.delete(key);
+      for (const check of checks) check();
+      preCommitCheck?.();
       return;
     }
     const snapshot = state ? encodeScopeState(state) : null;

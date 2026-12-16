@@ -1059,4 +1059,41 @@ describe('S3 durable SQLite barriers, disposal, compaction and migrations', () =
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it('clears staged commit checks on the no-state flush path even when a check throws', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-flush-nostate-'));
+    const path = join(dir, 'flush-nostate.db');
+    const k = createSqliteKernel({
+      path,
+      moduleId: 'engram-live',
+      incarnation: 's3-flush-nostate-inc',
+      cursorSecret: 's3-flush-secret',
+      durable: { lifecycle: true },
+    });
+    try {
+      const scope = { tenantId: 't-flush', workspaceId: 'w-flush' };
+      let stagedRuns = 0;
+      k.backend.stagePendingCommitCheck(scope, () => {
+        stagedRuns += 1;
+      });
+      assert.throws(
+        () =>
+          k.backend.flushScope(scope, () => {
+            throw new Error('pre-commit-refused');
+          }),
+        /pre-commit-refused/,
+      );
+      assert.equal(stagedRuns, 1, 'staged checks run before the pre-commit check throws');
+      k.backend.flushScope(scope);
+      assert.equal(stagedRuns, 1, 'staged check list must be cleared when the no-state flush path throws');
+      k.backend.stagePendingCommitCheck(scope, () => {
+        throw new Error('staged-refused');
+      });
+      assert.throws(() => k.backend.flushScope(scope), /staged-refused/);
+      k.backend.flushScope(scope);
+    } finally {
+      k.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
