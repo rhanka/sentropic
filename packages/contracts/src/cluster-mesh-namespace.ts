@@ -331,8 +331,12 @@ export function negotiateNamespaceCapabilities(
   }
 
   if (namespace === CODE_GIT_NAMESPACE) {
-    for (const token of advertisedStrings) {
-      if (!CODE_GIT_CAPABILITY_SET.has(token) && !unsupportedSeen.has(token)) {
+    for (const entry of rawAdvertised) {
+      const token = typeof entry === 'string' ? entry : String(entry);
+      if (
+        (!isValidCapabilityToken(entry) || !CODE_GIT_CAPABILITY_SET.has(entry)) &&
+        !unsupportedSeen.has(token)
+      ) {
         unsupportedSeen.add(token);
         unsupported.push(token);
       }
@@ -513,6 +517,22 @@ export const CODE_GIT_N_N1_NEGOTIATION_FIXTURES: readonly CodeGitNegotiationFixt
       }),
     }),
     Object.freeze({
+      id: 'closed-code-git-capability-rejects-invalid-advertised',
+      description: 'Invalid advertised /code-git token is rejected even when nothing is required',
+      request: Object.freeze({
+        namespace: CODE_GIT_NAMESPACE,
+        clientVersion: CODE_GIT_CONTRACT_VERSION,
+        advertisedCapabilities: Object.freeze(['__proto__']),
+      }),
+      expected: Object.freeze({
+        ok: false,
+        status: 'incompatible',
+        reason: 'unsupported_capability',
+        namespace: CODE_GIT_NAMESPACE,
+        unsupportedCapabilities: Object.freeze(['__proto__']),
+      }),
+    }),
+    Object.freeze({
       id: 'code-git-capability-without-advertisement-rejected',
       description: 'Required read-side capability with no advertisement is explicitly unsupported',
       request: Object.freeze({
@@ -668,7 +688,7 @@ export function serializeCodeGitNegotiationFixtures(): string {
 
 /** Pinned SHA-256 hex digest of `serializeCodeGitNegotiationFixtures()` for R-C evidence. */
 export const CODE_GIT_N_N1_FIXTURE_DIGEST =
-  'd94ece735fce9ee701c9c6e1526fe3abfcca1e1c58766035675f1b0caf31b513' as const;
+  'a05a0938028e770c6d9952b5fe3600fa9088535ff6a6ef839bec60d96e649537' as const;
 
 export interface CodeGitNamespaceContractManifest {
   readonly packageName: '@sentropic/contracts';
