@@ -93,3 +93,31 @@ lock-remote: check-remote-env
 	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e CI -e npm_config_cache=/tmp/npm-cache \
 		-v "$(REMOTE_REPO_DIR):/workspace" -w /workspace $(REMOTE_NODE_IMAGE) \
 		node scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace/packages/remote --no-workspaces
+
+# RC3 browser gate: the standalone closure builds the terminal UI and the gate
+# server, then a real Chromium (Playwright image) drives the four RC3
+# ceremonies against a live TLS deployment — browser → shared mesh → broker →
+# trunk → an interactive bash on the container host. The image ships the
+# browsers (/ms-playwright) but no playwright npm package, so the pinned
+# playwright@1.66.0 — matching the image's chromium build — installs from the
+# registry next to the closure.
+REMOTE_BROWSER_IMAGE ?= mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe
+# GNU tar (the Playwright image) restores the archive root's mode and mtime,
+# which fails on the root-owned /work tmpfs — so the closure extracts into a
+# user-owned subdirectory, not /work itself.
+REMOTE_BROWSER_STANDALONE = set -eu; mkdir -p /work/pkg; tar -C "$$pkg" --exclude=./node_modules -cf - . | tar -C /work/pkg -xf -; cd /work/pkg; npm ci --no-audit --no-fund --loglevel=error >/dev/null
+.PHONY: test-remote-browser
+test-remote-browser: check-remote-env
+	@docker run --rm -i -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache \
+		--add-host remote.gate.test:127.0.0.1 \
+		--tmpfs /work:mode=1777,exec -w /work \
+		--mount "type=bind,source=$(REMOTE_PACKAGE_DIR),target=/pkg,readonly" \
+		--mount "type=bind,source=$(CLUSTER_MESH_DIR),target=/cluster-mesh,readonly" \
+		$(REMOTE_BROWSER_IMAGE) sh -ec 'pkg=/pkg; $(REMOTE_BROWSER_STANDALONE); mesh=/cluster-mesh; \
+		npm install --no-save --no-audit --no-fund --loglevel=error playwright@1.66.0 >/dev/null; \
+		$(REMOTE_BRIDGE_SOURCES); npm run build; \
+		openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/gate.key -out /tmp/gate.crt -days 2 \
+			-subj "/CN=remote.gate.test" -addext "subjectAltName=DNS:remote.gate.test,IP:127.0.0.1" >/dev/null 2>&1; \
+		GATE_TLS_KEY=/tmp/gate.key GATE_TLS_CRT=/tmp/gate.crt node tests/browser-gate/gate-server.ts & server=$$!; \
+		trap "kill $$server 2>/dev/null || true" EXIT; \
+		node tests/browser-gate/gate-driver.mjs'
