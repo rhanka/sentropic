@@ -191,6 +191,21 @@ export const collectProcessInventory = (
 export const resolveQ0TierFromEnv = (env: Readonly<Record<string, string | undefined>> = process.env): Q0Tier =>
   env['CM_Q0_TIER'] === 'qualification' ? 'qualification' : 'routine';
 
+/** GL4-FIX1 F4: per-case vitest budgets (ms), scaled by tier. The routine tier
+ * (274 commits) keeps the shipped 60 s budget unchanged. The qualification
+ * tier is explicit opt-in only (`CM_Q0_TIER=qualification`, class D floor):
+ * its 101,502-commit corpus is ~370x the routine corpus (~2.5 s of ingest per
+ * routine case extrapolates to tens of minutes per qualification case), so
+ * the shipped 60 s could never finish — it failed on timeout, not on a
+ * threshold. The 1 h budget covers corpus preparation, ingest, and both
+ * cases' full-corpus runs; it is an execution budget, not a verdict. */
+export const Q0_CASE_TIMEOUT_MS: Readonly<Record<Q0Tier, number>> = Object.freeze({
+  routine: 60_000,
+  qualification: 3_600_000,
+});
+
+export const q0CaseTimeoutMs = (tier: Q0Tier): number => Q0_CASE_TIMEOUT_MS[tier];
+
 export const measureDurationMs = async <T>(fn: () => Promise<T>): Promise<{ readonly value: T; readonly durationMs: number }> => {
   const start = performance.now();
   const value = await fn();
