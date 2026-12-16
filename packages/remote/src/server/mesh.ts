@@ -101,6 +101,9 @@ export interface UnverifiedRefusalPort {
 }
 
 export interface RemoteSharedAuthority {
+  // The immutable generation of the runtime this authority serves. Admission
+  // asks for it and refuses a context verified for any other generation.
+  readonly generationId: string;
   readonly context: VerifiedInvocationContextPort;
   readonly receipts: InvocationReceiptPort;
   readonly unverifiedRefusals?: UnverifiedRefusalPort;
@@ -113,24 +116,27 @@ function headerValue(incoming: IncomingMessage, name: string): string | undefine
 
 // One invocation identity derivation for HTTP requests and upgrade requests
 // alike: caller-supplied ids when present, generated otherwise. The values
-// are claims until the authority verifies them (B5, round 2).
+// are claims until the authority verifies them (B5, round 2). The generation
+// is not a claim: it is the bound runtime's, whatever the caller sends.
 export function invocationFrom(
   method: string,
   path: string,
   header: (name: string) => string | undefined,
+  generationId: string,
 ): RemoteInvocationRequest {
   const invocationId = header('x-invocation-id') ?? randomUUID();
   return {
     invocationId,
     correlationId: header('x-correlation-id') ?? invocationId,
-    generationId: header('x-generation-id') ?? 'remote-mesh',
+    generationId,
     method,
     path,
   };
 }
 
-function invocationOf(incoming: IncomingMessage): RemoteInvocationRequest {
-  return invocationFrom(incoming.method ?? 'GET', (incoming.url ?? '/').split('?', 1)[0], (name) => headerValue(incoming, name));
+function invocationOf(incoming: IncomingMessage, generationId: string): RemoteInvocationRequest {
+  const path = (incoming.url ?? '/').split('?', 1)[0];
+  return invocationFrom(incoming.method ?? 'GET', path, (name) => headerValue(incoming, name), generationId);
 }
 
 function receiptOf(
@@ -179,12 +185,27 @@ export class AuthorityRefusalError extends Error {
   }
 }
 
+function mismatchOf(
+  authority: RemoteSharedAuthority,
+  invocation: RemoteInvocationRequest,
+  verified: VerifiedInvocationContext,
+): string | undefined {
+  if (verified.invocationId !== invocation.invocationId || verified.correlationId !== invocation.correlationId) {
+    return 'verified invocation context does not match the invocation';
+  }
+  if (verified.generationId !== authority.generationId) {
+    return 'verified generation does not match the bound runtime generation';
+  }
+  return undefined;
+}
+
 // Admits one invocation through the shared account authority and binds every
 // downstream artefact to the SAME verified context: the receipt is built
 // from the verified identity (never from the request's claims), and a
-// verified context answering a different invocation is a refusal. A
-// verification failure never produces a `stage: 'verified'` receipt from
-// untrusted request identifiers; it records a distinct unverified refusal.
+// verified context answering a different invocation or another runtime
+// generation is a refusal. A verification failure never produces a
+// `stage: 'verified'` receipt from untrusted request identifiers; it records a
+// distinct unverified refusal.
 export async function admitInvocation(
   authority: RemoteSharedAuthority,
   invocation: RemoteInvocationRequest,
@@ -207,10 +228,10 @@ export async function admitInvocation(
   if (signal?.aborted) {
     throw new AuthorityRefusalError(503, 'authority_unavailable', 'authority verification aborted');
   }
-  if (verified.invocationId !== invocation.invocationId || verified.correlationId !== invocation.correlationId) {
-    const reason = 'verified invocation context does not match the invocation';
-    await authority.receipts.append(receiptOf(verified, 'refused', reason)).catch(() => undefined);
-    throw new AuthorityRefusalError(403, 'authority_refused', reason);
+  const mismatch = mismatchOf(authority, invocation, verified);
+  if (mismatch !== undefined) {
+    await authority.receipts.append(receiptOf(verified, 'refused', mismatch)).catch(() => undefined);
+    throw new AuthorityRefusalError(403, 'authority_refused', mismatch);
   }
   try {
     await authority.receipts.append(receiptOf(verified, 'accepted'));
@@ -239,7 +260,7 @@ async function admit(
   outgoing: ServerResponse,
 ): Promise<boolean> {
   try {
-    await admitInvocation(authority, invocationOf(incoming));
+    await admitInvocation(authority, invocationOf(incoming, authority.generationId));
     return true;
   } catch (error) {
     if (error instanceof AuthorityRefusalError) {

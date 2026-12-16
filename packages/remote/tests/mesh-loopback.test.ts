@@ -68,7 +68,7 @@ async function loopbackStack(
         return {
           invocationId: input.invocationId,
           correlationId: input.correlationId,
-          generationId: 'generation-verified',
+          generationId: 'remote-mesh-loopback',
           principal: { principalId: 'owner-sub', kind: 'human' as const, verifierId: 'auth-hono' },
           workspace: { bindingId: 'binding-1', workspaceId: 'workspace-1', revision: '1' },
           scopes: ['remote.control'],
@@ -184,7 +184,7 @@ test('browser protocol traverses bridge, feature and mesh upgrade over a real so
   assert.deepEqual(seen.browserRecords[0], { v: 1, s: 1, ch: 0, t: 'hello' }, 'client record reaches the broker connection');
   assert.equal(seen.receipts.length, 1, 'the bridge admission is receipted by the shared authority');
   assert.equal(seen.receipts[0].invocationId, 'inv-browser-1');
-  assert.equal(seen.receipts[0].generationId, 'generation-verified', 'receipt binds to the verified generation, not the claimed one');
+  assert.equal(seen.receipts[0].generationId, 'remote-mesh-loopback', 'receipt binds to the runtime generation, not the claimed one');
   peer.terminate();
   await until(() => seen.browserDisconnects === 1, 'browser disconnect propagation');
 });

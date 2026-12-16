@@ -16,11 +16,13 @@ import { createRemoteMeshUpgrade, type RemoteMeshUpgrade } from '../src/server/m
 // mesh-provided context verifies the invocation and the mesh-provided receipts
 // port records the decision. The feature must not discard either port.
 
+const runtimeGeneration = 'remote-mesh-authority';
+
 // N3 (round 2): the fixture derives the verified context FROM the invocation
 // it was handed — identity echoed, generation owned by the authority — so a
 // receipt bound to the verified context is distinguishable from one bound to
 // the untrusted request headers.
-function sharedAuthority(options: { readonly mismatchInvocation?: boolean; readonly receiptFails?: boolean } = {}) {
+function sharedAuthority(options: { readonly mismatchInvocation?: boolean; readonly receiptFails?: boolean; readonly verifiedGeneration?: string } = {}) {
   const seen = {
     verified: [] as { invocationId: string; correlationId: string; generationId: string }[],
     refused: 0,
@@ -36,7 +38,7 @@ function sharedAuthority(options: { readonly mismatchInvocation?: boolean; reado
       return {
         invocationId: options.mismatchInvocation ? 'verified-other-invocation' : input.invocationId,
         correlationId: input.correlationId,
-        generationId: 'generation-verified',
+        generationId: options.verifiedGeneration ?? runtimeGeneration,
         principal: { principalId: 'owner-sub', kind: 'human' as const, verifierId: 'auth-hono' },
         workspace: { bindingId: 'binding-1', workspaceId: 'workspace-1', revision: '1' },
         scopes: ['remote.control'],
@@ -68,7 +70,7 @@ function hittingHandler(hits: { count: number }) {
 }
 
 const runtime = (ports: { context: unknown; receipts: unknown }) => createClusterMeshRuntime({
-  generationId: 'remote-mesh-authority',
+  generationId: runtimeGeneration,
   config: { capacity: { poolSize: 1 } },
   context: ports.context as never,
   registration: { authorize: async () => ({ ok: false, reason: 'missing_registration' }) } as never,
@@ -85,13 +87,13 @@ async function listen(
   return { server, port: (server.address() as { port: number }).port };
 }
 
-const requested = { 'x-invocation-id': 'invocation-1', 'x-correlation-id': 'correlation-1', 'x-generation-id': 'generation-1' };
+const requested = { 'x-invocation-id': 'invocation-1', 'x-correlation-id': 'correlation-1', 'x-generation-id': 'generation-claimed' };
 
 test('an admitted request is verified and receipted through the shared authority', async (t) => {
   const authority = sharedAuthority();
   const module = createRemoteFeatureModule({
     enabled: true,
-    generationId: 'remote-mesh-authority',
+    generationId: runtimeGeneration,
     createHandler: (input) => {
       authority.seen.ports = input as { context: unknown; receipts: unknown };
       return createRemoteNodeHandler(new Hono().get('/auth/callback', (c) => c.json({ route: 'auth-callback' })));
@@ -108,10 +110,10 @@ test('an admitted request is verified and receipted through the shared authority
   assert.deepEqual(authority.seen.verified, [{
     invocationId: 'invocation-1',
     correlationId: 'correlation-1',
-    generationId: 'generation-1',
+    generationId: runtimeGeneration,
     method: 'GET',
     path: '/auth/callback',
-  }], 'the invocation request carries the caller identifiers and the resolved route');
+  }], 'the invocation carries the caller identifiers, the resolved route and the generation of the bound runtime');
   assert.equal(authority.seen.receipts.length, 1, 'one admission receipt is recorded');
   assert.deepEqual(
     { stage: authority.seen.receipts[0].stage, decision: authority.seen.receipts[0].decision },
@@ -128,7 +130,7 @@ test('a refused invocation never reaches the remote handler and records an unver
 
   const module = createRemoteFeatureModule({
     enabled: true,
-    generationId: 'remote-mesh-authority',
+    generationId: runtimeGeneration,
     unverifiedRefusals: authority.unverifiedRefusals,
     createHandler: hittingHandler(hits),
   });
@@ -157,14 +159,14 @@ test('a refused invocation never reaches the remote handler and records an unver
 test('the accepted receipt is bound to the verified context', async (t) => {
   const authority = sharedAuthority();
   const hits = { count: 0 };
-  const module = createRemoteFeatureModule({ enabled: true, generationId: 'remote-mesh-authority', createHandler: hittingHandler(hits) });
+  const module = createRemoteFeatureModule({ enabled: true, generationId: runtimeGeneration, createHandler: hittingHandler(hits) });
   const app = createClusterMeshPlugin({ runtime: runtime(authority), namespaces: [module], mounts: { '/apps': '/' } });
   const { port } = await listen(t, app);
   const answer = await fetch(`http://127.0.0.1:${port}/auth/callback`, { headers: requested });
   assert.equal(answer.status, 200);
   assert.equal(hits.count, 1);
   assert.equal(authority.seen.receipts.length, 1);
-  assert.equal(authority.seen.receipts[0].generationId, 'generation-verified', 'the receipt generation is the verified one, not the claimed one');
+  assert.equal(authority.seen.receipts[0].generationId, runtimeGeneration, 'the receipt generation is the bound one, not the claimed one');
   assert.equal(authority.seen.receipts[0].invocationId, 'invocation-1');
   assert.equal(authority.seen.receipts[0].correlationId, 'correlation-1');
   assert.equal(authority.seen.receipts[0].idempotencyKey, 'invocation-1:verified');
@@ -176,7 +178,7 @@ test('the accepted receipt is bound to the verified context', async (t) => {
 test('a mismatched verified context is refused and receipted against the verified identity', async (t) => {
   const authority = sharedAuthority({ mismatchInvocation: true });
   const hits = { count: 0 };
-  const module = createRemoteFeatureModule({ enabled: true, generationId: 'remote-mesh-authority', createHandler: hittingHandler(hits) });
+  const module = createRemoteFeatureModule({ enabled: true, generationId: runtimeGeneration, createHandler: hittingHandler(hits) });
   const app = createClusterMeshPlugin({ runtime: runtime(authority), namespaces: [module], mounts: { '/apps': '/' } });
   const { port } = await listen(t, app);
   const answer = await fetch(`http://127.0.0.1:${port}/auth/callback`, { headers: requested });
@@ -192,12 +194,35 @@ test('a mismatched verified context is refused and receipted against the verifie
   assert.match(String(authority.seen.receipts[0].reason), /does not match/);
 });
 
+// The verified generation must be the one the bound runtime serves: a context
+// verified for another generation is refused before any acceptance, and the
+// caller's generation header is never an input of the decision.
+test('a context verified for another generation is refused on http and never accepted', async (t) => {
+  const authority = sharedAuthority({ verifiedGeneration: 'generation-foreign' });
+  const hits = { count: 0 };
+  const module = createRemoteFeatureModule({ enabled: true, generationId: runtimeGeneration, createHandler: hittingHandler(hits) });
+  const app = createClusterMeshPlugin({ runtime: runtime(authority), namespaces: [module], mounts: { '/apps': '/' } });
+  const { port } = await listen(t, app);
+  // Claiming the foreign generation does not make it acceptable.
+  for (const claimed of [{}, { 'x-generation-id': 'generation-foreign' }, { 'x-generation-id': runtimeGeneration }]) {
+    const answer = await fetch(`http://127.0.0.1:${port}/auth/callback`, { headers: claimed });
+    assert.equal(answer.status, 403);
+    assert.deepEqual(await answer.json(), { error: 'authority_refused' });
+  }
+  assert.equal(hits.count, 0, 'the handler is never reached');
+  assert.deepEqual(authority.seen.verified.map((input) => input.generationId), [runtimeGeneration, runtimeGeneration, runtimeGeneration],
+    'the authority is always asked about the bound runtime generation');
+  assert.deepEqual(authority.seen.receipts.map((receipt) => [receipt.decision, receipt.generationId]),
+    Array.from({ length: 3 }, () => ['refused', 'generation-foreign']), 'only refusals are receipted');
+  assert.match(String(authority.seen.receipts[0].reason), /generation does not match/);
+});
+
 // B5/N3 (round 2): when the receipts port cannot record an acceptance, the
 // invocation is refused as unavailable instead of acting unreceipted.
 test('an unavailable receipts port refuses an otherwise admitted invocation', async (t) => {
   const authority = sharedAuthority({ receiptFails: true });
   const hits = { count: 0 };
-  const module = createRemoteFeatureModule({ enabled: true, generationId: 'remote-mesh-authority', createHandler: hittingHandler(hits) });
+  const module = createRemoteFeatureModule({ enabled: true, generationId: runtimeGeneration, createHandler: hittingHandler(hits) });
   const app = createClusterMeshPlugin({ runtime: runtime(authority), namespaces: [module], mounts: { '/apps': '/' } });
   const { port } = await listen(t, app);
   const answer = await fetch(`http://127.0.0.1:${port}/auth/callback`, { headers: requested });
@@ -239,13 +264,13 @@ function featureUpgradeServer(
   });
   const module = createRemoteFeatureModule({
     enabled: true,
-    generationId: 'remote-mesh-authority',
+    generationId: runtimeGeneration,
     unverifiedRefusals: authority.unverifiedRefusals,
     createHandler: () => createRemoteNodeHandler(new Hono()),
     createUpgrade: () => upgrade.upgrade,
   });
   const app = createClusterMeshPlugin({ runtime: runtime(portAuthority), namespaces: [module], mounts: { '/apps': '/' } });
-  const surface = module.createUpgrade?.({ ...portAuthority, generationId: 'remote-mesh-authority' } as never);
+  const surface = module.createUpgrade?.({ ...portAuthority, generationId: runtimeGeneration } as never);
   assert.ok(surface, 'the enabled feature exposes an upgrade surface');
   const server = createServer(getRequestListener(app.fetch));
   server.on('upgrade', (incoming: IncomingMessage, socket: Duplex, head: Buffer) => {
@@ -282,8 +307,26 @@ test('a browser upgrade is admitted and receipted through the shared authority',
   await wsOpen(peer);
   assert.equal(seen.browserAdmissions, 1, 'the admitted upgrade reaches the browser port');
   assert.equal(authority.seen.receipts.length, 1, 'the upgrade acceptance is receipted');
-  assert.equal(authority.seen.receipts[0].generationId, 'generation-verified', 'the upgrade receipt binds to the verified context');
+  assert.equal(authority.seen.receipts[0].generationId, runtimeGeneration, 'the upgrade receipt binds to the bound runtime generation');
   assert.equal(authority.seen.receipts[0].invocationId, 'invocation-1');
+});
+
+test('a context verified for another generation is refused on upgrades before any handshake', async (t) => {
+  const authority = sharedAuthority({ verifiedGeneration: 'generation-foreign' });
+  const seen = { browserAdmissions: 0, trunkDials: 0 };
+  const { port } = await featureUpgradeServer(t, authority, seen);
+  const claimed = { 'x-generation-id': 'generation-foreign' };
+  const browser = new WebSocket(`ws://127.0.0.1:${port}/ws/v1`, {
+    headers: { origin: upgradeOrigin, cookie: `${upgradeCookie}=valid-token`, ...claimed },
+  });
+  t.after(() => browser.terminate());
+  await assert.rejects(wsOpen(browser), /status 403/, 'browser upgrade refused for a foreign generation');
+  const trunk = new WebSocket(`ws://127.0.0.1:${port}/trunk/v1`, { headers: claimed });
+  t.after(() => trunk.terminate());
+  await assert.rejects(wsOpen(trunk), /status 403/, 'trunk upgrade refused for a foreign generation');
+  assert.deepEqual(seen, { browserAdmissions: 0, trunkDials: 0 });
+  assert.deepEqual(authority.seen.verified.map((input) => input.generationId), [runtimeGeneration, runtimeGeneration]);
+  assert.deepEqual(authority.seen.receipts.map((receipt) => receipt.decision), ['refused', 'refused']);
 });
 
 test('an upgrade whose acceptance cannot be receipted is refused with 503 before dial', async (t) => {
