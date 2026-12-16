@@ -3,6 +3,7 @@
 # against it. Called by packages/remote/Makefile, never directly:
 #   candidate-gate.sh image     startup, durable append, restart, wrong writer DSN
 #   candidate-gate.sh browser   the step-up ceremonies in a real Chromium
+#   candidate-gate.sh interop   the trunk contract against the published h2a client
 #
 # One network namespace holds everything, so the pod listens on its real ports
 # and both tier hosts resolve to this machine:
@@ -75,20 +76,9 @@ stop_app() {
   [ "$code" = 0 ] || { echo "the candidate exited $code on SIGTERM" >&2; return 1; }
 }
 
-mkdir -p "$run/renders" "$run/sql" "$run/credentials" "$run/gate"
-# Both renders are activations, so the candidate reads what a deployment would: the
-# issued values reach it through the generated ConfigMap and nowhere else.
-cat > "$run/activation.env" <<EOF
-REMOTE_V1_EXPIRES_AT=$(date -u -d "@$(($(date +%s) + 604800))" +%Y-%m-%dT%H:%M:%SZ)
-REMOTE_UTC_ERROR_BOUND_MS=100
-REMOTE_OWNER_USER_ID=gate-owner
-REMOTE_AUTH_ALLOWED_USER_IDS=gate-owner
-REMOTE_PINNED_NODE_ID=gate-node
-EOF
-for tier in preprod prod; do
-  KUSTOMIZE="$KUSTOMIZE" sh "$REMOTE_PACKAGE_DIR/scripts/render-activation.sh" "$tier" "$run/activation.env" "$run/renders/$tier.yaml"
-done
+utc_in() { date -u -d "@$(($(date +%s) + $1))" +%Y-%m-%dT%H:%M:%SZ; }
 
+mkdir -p "$run/renders" "$run/sql" "$run/credentials" "$run/gate"
 # The data directory stays in memory: the broker fences itself after 6 s without a
 # committed heartbeat, and a busy build host can hold an fsync for longer.
 docker run -d --name "$pg" --hostname remote-candidate --tmpfs /var/lib/postgresql/data \
@@ -108,10 +98,36 @@ in_tools() { docker exec -w /work/pkg "$tools" "$@"; }
 
 wait_for 'the candidate database' docker exec -e PGPASSWORD=postgres "$pg" psql -h 127.0.0.1 -U postgres -tAc 'SELECT 1'
 wait_for 'the test closure' docker exec "$tools" test -f /tmp/tools-ready
+
+# The interop gate enrols the identity the h2a client creates for itself.
+node_id=gate-node
+node_key_file=
+interop() { in_tools env REMOTE_H2A_CLIENT_DIR=/tmp/h2a NODE_EXTRA_CA_CERTS=/run-dir/gate/ca.crt INTEROP_STRICT="${INTEROP_STRICT:-}" node --disable-warning=ExperimentalWarning tests/interop-gate/gate-driver.ts "$@"; }
+if [ "$mode" = interop ]; then
+  docker run --rm --network none -u "$(id -u):$(id -g)" --mount "type=bind,source=$REMOTE_PACKAGE_DIR,target=/pkg,readonly" \
+    --mount "type=bind,source=$run,target=/run-dir" "$REMOTE_CERTIFICATE_IMAGE" sh /pkg/tests/browser-gate/certificates.sh /run-dir/gate
+  # Exact version and integrity from the lock, no lifecycle script.
+  in_tools sh -ec 'mkdir /tmp/h2a; cp tests/interop-gate/h2a-client/package*.json /tmp/h2a/; cd /tmp/h2a; npm ci --ignore-scripts --no-audit --no-fund --loglevel=error'
+  node_id=$(interop identity)
+  node_key_file=/run-dir/gate/h2a-node.pub
+fi
+
+# Both renders are activations, so the candidate reads what a deployment would: the
+# issued values reach it through the generated ConfigMap and nowhere else.
+cat > "$run/activation.env" <<EOF
+REMOTE_V1_EXPIRES_AT=$(utc_in 604800)
+REMOTE_UTC_ERROR_BOUND_MS=100
+REMOTE_OWNER_USER_ID=gate-owner
+REMOTE_AUTH_ALLOWED_USER_IDS=gate-owner
+REMOTE_PINNED_NODE_ID=$node_id
+EOF
+for tier in preprod prod; do
+  KUSTOMIZE="$KUSTOMIZE" sh "$REMOTE_PACKAGE_DIR/scripts/render-activation.sh" "$tier" "$run/activation.env" "$run/renders/$tier.yaml"
+done
 in_tools node --disable-warning=ExperimentalWarning tests/fixtures/migration-job-runner.ts
 # shellcheck disable=SC2086
 docker exec $job_files "$pg" sh -ec '. /run-dir/job.sh'
-in_tools node --disable-warning=ExperimentalWarning tests/candidate/prepare.ts
+in_tools env REMOTE_GATE_NODE_PUBLIC_KEY_FILE="$node_key_file" node --disable-warning=ExperimentalWarning tests/candidate/prepare.ts
 project_credentials "$credentials"
 
 case "$mode" in
@@ -135,6 +151,27 @@ browser)
     --mount "type=bind,source=$run/gate/ca.crt,target=/gate/ca.crt,readonly"
   docker exec -d -w /work/pkg "$tools" sh -c 'exec node tests/browser-gate/gate-server.ts >/tmp/gate-server.log 2>&1'
   in_tools node tests/browser-gate/gate-driver.mjs || { in_tools tail -n 40 /tmp/gate-server.log >&2; exit 1; }
+  ;;
+interop)
+  # One life of the candidate per phase: a kill and a hard expiry both end it. The
+  # latches are lifted as superuser in between, for want of the owner's passkey.
+  for phase in $(interop phases); do
+    echo "--- $phase"
+    rm -f "$run/gate/stop-requested"
+    docker exec "$pg" psql -U postgres -d remote -v ON_ERROR_STOP=1 -qc \
+      "update remote.v1_control_state set killed = false, quarantined = false, recovery_required = false, overlap_observed = false, revoked_node_fingerprints = '{}'"
+    set -- -e NODE_EXTRA_CA_CERTS=/gate/ca.crt --mount "type=bind,source=$run/gate/ca.crt,target=/gate/ca.crt,readonly"
+    # The one issued value a phase changes: an expiry the link lives to see.
+    case "$phase" in expiry*) set -- "$@" -e "REMOTE_V1_EXPIRES_AT=$(utc_in 45)" ;; esac
+    start_app "$credentials" "$@"
+    interop run "$phase" &
+    driver=$!
+    while kill -0 "$driver" 2>/dev/null && [ ! -e "$run/gate/stop-requested" ]; do sleep 1; done
+    stop_app
+    wait "$driver"
+    docker rm "$app" >/dev/null
+  done
+  interop report
   ;;
 *)
   echo "unknown candidate gate: $mode" >&2

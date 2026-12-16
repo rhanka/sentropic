@@ -80,12 +80,22 @@ committed package lock:
 | `build-remote-image` | the Node 26 candidate image, from the packed contracts and cluster-mesh archives |
 | `test-remote-image` | that image under the rendered pod contract: startup, durable audit append, restart, wrong writer DSN |
 | `test-remote-browser` | that image driven by a real Chromium: sign-in, control, refusal, cancellation, two tabs at once, challenge expiry, grant expiry |
+| `test-remote-interop` | that image holding a trunk with the published h2a workstation client: handshake, renewal, kill, hard expiry, drain |
 
-The last two never rebuild: they run `REMOTE_IMAGE` (default `sentropic-remote:$(ENV)`)
+The last three never rebuild: they run `REMOTE_IMAGE` (default `sentropic-remote:$(ENV)`)
 as built or pulled, on a database the real migration Job prepared. The browser gate
 puts the edge rules of the platform request in front of it and the identity provider
 on its own origin. It waits for the two real 300-second expiries. Screenshots and
 certificates stay in `tmp/remote-candidate-run-<ENV>/gate`.
+
+The interoperability gate runs `@sentropic/h2a` from its own lock,
+`tests/interop-gate/h2a-client/package-lock.json`: exact version, registry integrity,
+no lifecycle script. The known mismatches of the trunk contract are expected failures
+in `tests/interop-gate/expected-failures.json`, each with its reason and its exact
+error. A case that starts to pass, or fails in another way, turns the gate red.
+`INTEROP_STRICT=1` ignores that file, so every mismatch fails. When a mismatch is
+settled, delete its expected failure and, for a `row-*` case, its lift in
+`wire-tap.ts`.
 
 A suite that reads files above this package lives in `tests/repository` under the
 `.repo-test.ts` suffix, so no installation topology selects it.
@@ -103,7 +113,7 @@ A suite that reads files above this package lives in `tests/repository` under th
 - `@sentropic/contracts` is a peer dependency: the mesh and Remote must share one
   copy, because its identifiers are nominal types.
 - `make -f packages/remote/Makefile lock-remote` is the only way to author the
-  package lock. It is refused in CI.
+  package lock and the lock of the h2a client. It is refused in CI.
 
 ## Not relocated
 
