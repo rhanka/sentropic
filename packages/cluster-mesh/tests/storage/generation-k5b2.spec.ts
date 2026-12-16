@@ -21,6 +21,7 @@ import {
   type WriterFence,
 } from '../../src/storage/contracts.js';
 import { generationDescriptorDigest, type GenerationDescriptorConfig } from '../../src/storage/descriptor.js';
+import { IndexedGenerationRuntime } from '../../src/storage/generations-indexed.js';
 import {
   isStorageDeniedReason,
   isStorageError,
@@ -70,6 +71,20 @@ const expectDeniedNoReason = async (operation: () => unknown, message: string): 
   assert.fail(`${message}: expected denied with undefined reason, but succeeded`);
 };
 
+/** Rule 1.1 denials must name the barrier that denied: an unasserted message
+ * lets "unavailable", "invalid" and "stale" all pass the same test. */
+const expectDeniedMessage = async (operation: () => unknown, expected: string, message: string): Promise<void> => {
+  try {
+    await operation();
+  } catch (error) {
+    assert.ok(isStorageError(error), `${message}: expected storage error, got ${String(error)}`);
+    assert.equal(error.code, 'denied', message);
+    assert.equal(error.message, expected, `${message}: denial message`);
+    return;
+  }
+  assert.fail(`${message}: expected denied, but succeeded`);
+};
+
 const expectSyncCode = (operation: () => unknown, code: string, message: string): void => {
   try {
     operation();
@@ -104,6 +119,8 @@ const createIndexedFixture = (opts: {
   incarnation?: string;
   startIso?: string;
   separateBackendClock?: boolean;
+  /** Composition fence registry: fenced generations require one (kernel.ts). */
+  fence?: (fence: WriterFence) => void;
 } = {}) => {
   let kernelNow = Date.parse(opts.startIso ?? '2026-12-10T00:00:00.000Z');
   let backendNow = kernelNow;
@@ -118,6 +135,7 @@ const createIndexedFixture = (opts: {
     backend: mem,
     now: () => new Date(kernelNow).toISOString(),
     generation: opts.generation,
+    ...(opts.fence ? { coordinator: new RootMutationCoordinator(mem, { fence: (_grant, fence) => opts.fence!(fence) }) } : {}),
   });
   const grant = makeGrant({ moduleId: opts.moduleId ?? 'engram-live' });
   const bound = kernel.bindNew(grant);
@@ -555,6 +573,19 @@ describe('K5b-2 composition, negotiation, applied descriptor and input validatio
       'fencing without maintenance refused',
     );
 
+    // fencing: 'required' without a fence registry: the linearization-point
+    // gate could only check the fence shape, so the composition is refused.
+    expectSyncCode(
+      () =>
+        createKernel({
+          moduleId: 'engram-live',
+          backend: new MemoryBackend(undefined, undefined, new TestIndexedGenerationBackend()),
+          generation: { fencing: 'required', maintenance: { maintenanceFence: () => null } },
+        }),
+      'invalid-command',
+      'fencing without a fence authority refused',
+    );
+
     // Unmet requiredClaims at createKernel
     expectSyncCode(
       () =>
@@ -781,11 +812,9 @@ describe('K5b-2 B13, typed seal (R6-N02), maintenance fence (R6-N04) and precede
         fencing: 'required',
         maintenance: { maintenanceFence: () => activeMaintFence },
       },
-    });
-    ctx.backend.setFenceValidator((_scope, fence, op) => {
-      if (!fence) throw new StorageDeniedError('missing fence');
-      if (op === 'maintain' && fence.epoch === '0') throw new StorageDeniedError('stale maintenance fence');
-      if (op !== 'maintain' && fence.epoch === '0') throw new StorageDeniedError('stale caller fence');
+      fence: (fence) => {
+        if (fence.epoch === '0') throw new StorageDeniedError('stale caller fence');
+      },
     });
 
     const g = ctx.bound.generationsExact(CLAIM_GEN);
@@ -818,11 +847,19 @@ describe('K5b-2 B13, typed seal (R6-N02), maintenance fence (R6-N04) and precede
     // Both v1 and v2 live pins protect g0 and g1
     expect(await g.dispose('v-f')).toEqual([]);
 
-    // Null or stale maintenance fence -> denied with reason undefined
+    // Null maintenance fence -> denied with reason undefined
     activeMaintFence = null;
     await expectDeniedNoReason(() => g.dispose('v-f'), 'null maintenance fence denied');
-    activeMaintFence = { fenceId: 'maint-1', epoch: '0' };
-    await expectDeniedNoReason(() => g.dispose('v-f'), 'stale maintenance fence denied');
+
+    // A maintenance fence that rotates between the entry read and the
+    // linearization point is denied as stale. The blocker op holds the scope
+    // lane so the rotation lands strictly between the two reads.
+    activeMaintFence = { fenceId: 'maint-1', epoch: '1' };
+    const blocker = g.begin('v-f', undefined, { fence: goodFence });
+    const rotated = expectDeniedMessage(() => g.dispose('v-f'), 'stale maintenance fence', 'rotated maintenance fence denied');
+    activeMaintFence = { fenceId: 'maint-1', epoch: '3' };
+    await blocker;
+    await rotated;
 
     // Release both pins and restore valid maintenance fence -> disposed sorted & frozen; state() null; receipt & journal survive
     await v1.release(pinV1);
@@ -1041,6 +1078,9 @@ describe('K5b-2 B9 rebase recovery, lineage tip, producer binding and view purge
         descriptor: desc,
         fencing: 'required',
         maintenance: { maintenanceFence: () => ({ fenceId: 'm', epoch: '1' }) },
+      },
+      fence: (fence) => {
+        if (fence.fenceId !== 'w1' && fence.fenceId !== 'w2') throw new StorageDeniedError('unknown fence lane');
       },
     });
     const f1: WriterFence = { fenceId: 'w1', epoch: '1' };
@@ -1997,10 +2037,12 @@ describe('K5b-2 Astra #1224 review regressions (Findings 1-8)', () => {
 
     // 2e. Maintenance fence rotated between entry and linearization point denied
     let maintCalls = 0;
+    const maintMem = new MemoryBackend(undefined, undefined, new TestIndexedGenerationBackend());
     const mKernel = createKernel({
       moduleId: 'engram-live',
       incarnation: 'inc-f2-maint',
-      backend: new MemoryBackend(undefined, undefined, new TestIndexedGenerationBackend()),
+      backend: maintMem,
+      coordinator: new RootMutationCoordinator(maintMem, { fence: () => undefined }),
       generation: {
         fencing: 'required',
         maintenance: {
@@ -2383,5 +2425,28 @@ describe('K5b-2 Astra #1224 review regressions (Findings 1-8)', () => {
     await bound.releaseHold('v-held');
     expect(await g.readRecord('v-held', 'k')).toBe('v0');
     expect((await g.begin('v-held')).view).toBe('v-held');
+  });
+
+  it('Round-2 finding 1 (fence channel): fenced generations without a fence registry fail closed', async () => {
+    // The gate can only decide currency against a registry. Without one it
+    // must deny rather than validate the fence shape and accept it.
+    const grant = makeGrant();
+    const runtime = new IndexedGenerationRuntime(new TestIndexedGenerationBackend(), {
+      moduleId: 'engram-live',
+      scope: { ...grant.scope },
+      storeIncarnation: 'inc-fence-channel',
+      grant,
+      clock: () => '2026-12-10T00:00:00.000Z',
+      descriptor: null,
+      descriptorDigest: null,
+      fencing: 'required',
+      maintenance: { maintenanceFence: () => ({ fenceId: 'm', epoch: '1' }) },
+      require: () => undefined,
+    });
+    await expectDeniedMessage(
+      () => runtime.begin('v-gate', undefined, { fence: { fenceId: 'w-1', epoch: '1' } }),
+      'writer fence unavailable',
+      'fence gate fails closed without a fence registry',
+    );
   });
 });

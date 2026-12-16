@@ -223,13 +223,12 @@ const assertFenceAtGate = async (
     }
     return;
   }
-  if (access.assertFence) {
-    try {
-      access.assertFence(fence);
-    } catch (error) {
-      if (error instanceof StorageDeniedError && error.reason === undefined) throw error;
-      throw new StorageDeniedError('stale writer fence');
-    }
+  if (!access.assertFence) throw new StorageDeniedError('writer fence unavailable');
+  try {
+    access.assertFence(fence);
+  } catch (error) {
+    if (error instanceof StorageDeniedError && error.reason === undefined) throw error;
+    throw new StorageDeniedError('stale writer fence');
   }
 };
 
@@ -484,13 +483,12 @@ export class IndexedGenerationRuntime implements GenerationsPort {
     if (this.#access.fencing === 'required') {
       if (fence === null) throw new StorageDeniedError('writer fence required');
       if (!validateWriterFence(fence).ok) throw new StorageDeniedError('invalid writer fence');
-      if (this.#access.assertFence) {
-        try {
-          this.#access.assertFence(fence);
-        } catch (error) {
-          if (error instanceof StorageDeniedError && error.reason === undefined) throw error;
-          throw new StorageDeniedError('stale writer fence');
-        }
+      if (!this.#access.assertFence) throw new StorageDeniedError('writer fence unavailable');
+      try {
+        this.#access.assertFence(fence);
+      } catch (error) {
+        if (error instanceof StorageDeniedError && error.reason === undefined) throw error;
+        throw new StorageDeniedError('stale writer fence');
       }
     } else if (fence !== null && !validateWriterFence(fence).ok) {
       throw new StorageInvalidCommandError('invalid writer fence');
