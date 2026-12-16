@@ -123,6 +123,7 @@ export {
   openLiveSqliteStore,
   type IssueLiveFencingTokenInput,
   type LiveFencingTokenRecord,
+  type LiveSqliteBackupReceipt,
   type LiveSqliteStore,
   type OpenLiveSqliteStoreOptions,
 } from './sqlite.js';
@@ -141,18 +142,26 @@ export {
 } from './readers.js';
 
 export {
+  containsSecretText,
   createInMemoryKeyProtectionPort,
+  evaluatePrePersistencePolicy,
+  isProtectedLocalPath,
   LIVE_SEAL_ALGORITHM,
   LiveProtectedPayloadStore,
+  matchSecretRule,
+  sanitizeLiveDiagnostic,
+  type ContentPolicyMatch,
   type ContentProtectionKeyPort,
   type InMemoryKeyProtectionPort,
   type LiveMetadataOnlyPayload,
   type LiveProtectedPayloadResult,
   type LiveSealedPayloadEnvelope,
+  type LiveStorageDiagnosticEvent,
 } from './protected-payload.js';
 
 export {
   LivePrivateLifecycle,
+  type DerivedSearchMatch,
   type ReadLatestSnapshotQuery,
   type ReadLatestSnapshotResult,
   type ReplaceLatestSnapshotInput,
