@@ -610,7 +610,10 @@ export function createMondayRemoteRuntime(
         // operator bound), the trunk sends the enrol.lifecycle notice and
         // closes 1008 — the generic close would drop the notice — and no
         // recovery-required latch is due for a plain timebox end.
-        const hardExpiry = info?.hardExpiry === true ||
+        // m3-r2: an explicit classification from the watchdog wins — the
+        // clock fallback applies only when no info was supplied at all, so
+        // a non-hard loss inside the final bound window is not upgraded.
+        const hardExpiry = info !== undefined ? info.hardExpiry :
           clock.now() + config.utcErrorBoundMs >= config.v1ExpiresAtMs;
         if (hardExpiry) {
           trunk.enforceHardExpiry();
