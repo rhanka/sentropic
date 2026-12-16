@@ -21,6 +21,7 @@ const shells = { main: { sid: 'gate-shell', name: 'Gate shell' }, grant: { sid: 
 // src/ui/catalogue/conn-state.ts).
 const copy = {
   prompt: 'Confirme avec ta passkey pour prendre le contrôle',
+  pending: 'Confirmation en cours de vérification…',
   expired: 'Ta confirmation passkey a expiré. Confirme avec ta passkey pour prendre le contrôle',
   timeout: 'La confirmation passkey a expiré. Réessaie.',
   popupClosed: 'La fenêtre de confirmation a été fermée avant la fin. Réessaie.',
@@ -88,7 +89,8 @@ async function takeControl(page) {
   // handoff, then leaves for the identity provider.
   await popup.locator('#gate-approve').waitFor({ timeout: 30_000 });
   assert.equal(new URL(popup.url()).origin, issuerOrigin, 'the passkey is confirmed on the provider origin');
-  await waitStatus(page, copy.prompt, 15_000);
+  // The prompt stands until the first retry, 2 s in, learns the challenge is pending.
+  await waitStatus(page, [copy.prompt, copy.pending], 15_000);
   return popup;
 }
 
