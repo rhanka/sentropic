@@ -14,6 +14,7 @@
     "tsconfig.json"
   ],
   "addedAfterRelocation": [
+    "README.md",
     "deploy/README.md",
     "deploy/ROLLBACK-r4.md",
     "deploy/TRACEABILITY-r4.md",
@@ -119,6 +120,7 @@
     "tests/role-names.test.ts",
     "tests/session-rollback.test.ts",
     "tests/step-up-auth-hono.test.ts",
+    "tests/step-up-concurrent-tabs.test.ts",
     "tests/step-up-connection.test.ts",
     "tests/step-up-proof-age.test.ts",
     "tests/step-up-recovery-ui.test.ts",

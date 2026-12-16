@@ -79,7 +79,7 @@ committed package lock:
 | `test-remote-db` | the rendered migration Job script, applied twice, then the per-role database witness |
 | `build-remote-image` | the Node 26 candidate image, from the packed contracts and cluster-mesh archives |
 | `test-remote-image` | that image under the rendered pod contract: startup, durable audit append, restart, wrong writer DSN |
-| `test-remote-browser` | that image driven by a real Chromium: sign-in, control, refusal, cancellation, challenge expiry, grant expiry |
+| `test-remote-browser` | that image driven by a real Chromium: sign-in, control, refusal, cancellation, two tabs at once, challenge expiry, grant expiry |
 
 The last two never rebuild: they run `REMOTE_IMAGE` (default `sentropic-remote:$(ENV)`)
 as built or pulled, on a database the real migration Job prepared. The browser gate

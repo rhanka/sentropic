@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // RC3 browser gate driver: a real Chromium against the candidate image through
 // the tier edge, with the identity provider on its own origin.
-//   sign-in, success (plus a visible terminal), refusal, cancellation, then
+//   sign-in, success (plus a visible terminal), refusal, cancellation, two tabs at once, then
 //   challenge expiry and installed-grant expiry, waited for together on two pages.
 // Every ceremony that ends without control, or loses it, must leave the input
 // disabled and nothing typed may reach the workstation.
@@ -236,6 +236,35 @@ async function cancellation(page) {
   await closeTerminal(page);
 }
 
+// Two tabs confirm at once. One browser holds one ceremony: the later tab replaces
+// the earlier one, whose passkey then proves nothing, and which must be able to
+// start over while the other tab keeps its control.
+async function concurrentTabs(replaced, current) {
+  await openTerminal(replaced, shells.main);
+  await openTerminal(current, shells.grant);
+  const acquires = (await eventsOf('term-ctl', shells.main.sid)).length;
+  const popup = await takeControl(replaced);
+  await confirmPasskey(await takeControl(current));
+  await waitStatus(current, copy.granted, 20_000);
+
+  // The done page of the current tab has just woken this one up for nothing.
+  const callback = popup.waitForResponse((response) => new URL(response.url()).pathname === '/auth/callback', { timeout: 20_000 });
+  await popup.locator('#gate-approve').click();
+  assert.equal((await callback).status(), 400, 'the replaced ceremony is refused');
+  assert.equal(popup.isClosed(), false, 'a refusal never closes as a done page does');
+  await assertNoInput(replaced, shells.main);
+  await popup.close();
+  await waitStatus(replaced, copy.popupClosed, 15_000);
+  assert.equal((await eventsOf('term-ctl', shells.main.sid)).length, acquires, 'a refused ceremony never asks the workstation');
+
+  await confirmPasskey(await takeControl(replaced));
+  await waitStatus(replaced, copy.granted, 20_000);
+  await assertInput(replaced);
+  await assertInput(current);
+  assert.equal(await statusOf(current).textContent(), copy.granted, 'the recovery leaves the other tab in control');
+  await Promise.all([closeTerminal(replaced), closeTerminal(current)]);
+}
+
 // The popup stays at the provider until the challenge lapses: the client timer
 // or the broker's `step-up-expired` settles first, and control is never granted.
 async function challengeExpiry(page) {
@@ -312,6 +341,7 @@ try {
   await run('success', page, success);
   await run('refusal', page, refusal);
   await run('cancellation', page, cancellation);
+  await run('concurrent-tabs', page, (first) => concurrentTabs(first, second));
   // A browser holds one step-up ceremony at a time (one `__Host-…_stepup` cookie):
   // the grant is in place before the next ceremony opens, then both lapse together.
   await run('grant-install', second, grantInstall);
