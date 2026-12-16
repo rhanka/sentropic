@@ -98,12 +98,13 @@ describe.skipIf(!enabled)('packed memory service with the installed Engram peer'
     // A real node process on the packed dist with fsynced commits (see types-and-bundlers.spec.ts).
   }, 60_000);
 
-  it('should refuse the service without the optional Engram peer and keep the namespace module usable', () => {
+  it('should refuse the service without the optional Engram peer and keep the namespace module and the h2a host exports usable', () => {
     const run = runNode(fixtureDir('bare'), `
-import { mkdtempSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createClusterMeshModules } from '@sentropic/cluster-mesh';
+import { createClusterMeshModules, createH2AMemoryHostAdapterV1, H2A_MEMORY_REGISTRY_ENTRY } from '@sentropic/cluster-mesh';
 import { createDegradedMemoryNamespaceModule, createMemoryService, openSqliteSessionDb } from '@sentropic/cluster-mesh/compose/memory';
 const scope = { tenantId: 'tenant-x', workspaceId: 'workspace-x' };
 const dir = mkdtempSync(join(tmpdir(), 'cm-pkg-memory-bare-'));
@@ -113,9 +114,14 @@ const outcome = await createMemoryService({ modules: createClusterMeshModules(),
   audit: () => {}, trustRoot: { trustDomain: 'example.test', keys: async () => [], authority: async () => undefined } }).then(() => 'opened', (error) => error.reason ?? error.message);
 await sessionDb.close();
 rmSync(dir, { recursive: true, force: true });
-console.log(JSON.stringify({ outcome, degraded: typeof createDegradedMemoryNamespaceModule }));
+const unbound = await createH2AMemoryHostAdapterV1({ hostBindingRef: 'host-memory' }).then(() => 'opened', (error) => error.code);
+const { publisher, assets: [asset] } = H2A_MEMORY_REGISTRY_ENTRY;
+const root = 'node_modules/@sentropic/cluster-mesh/';
+const pinned = createHash('sha256').update(readFileSync(root + asset.path)).digest('hex') === asset.sha256
+  && publisher.packageVersion === JSON.parse(readFileSync(root + 'package.json', 'utf8')).version;
+console.log(JSON.stringify({ outcome, degraded: typeof createDegradedMemoryNamespaceModule, unbound, pinned }));
 `);
     expect(run.status, run.stderr).toBe(0);
-    expect(JSON.parse(run.stdout.trim().split('\n').pop()!)).toEqual({ outcome: 'not_installed', degraded: 'function' });
+    expect(JSON.parse(run.stdout.trim().split('\n').pop()!)).toEqual({ outcome: 'not_installed', degraded: 'function', unbound: 'memory_host_unbound', pinned: true });
   }, 60_000);
 });
