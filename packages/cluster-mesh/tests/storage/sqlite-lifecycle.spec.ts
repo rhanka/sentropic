@@ -422,6 +422,52 @@ describe('S3 durable SQLite barriers, disposal, compaction and migrations', () =
       verifySqliteInstallation(e4, assets);
     } finally {
       e4.close();
+    }
+
+    // 5. MAJOR 3: Malformed pre-existing object accepted by CREATE IF NOT EXISTS must fail bootstrap & interrupted upgrade
+    const malformedBootPath = join(dir, 'malformed-boot.db');
+    const e5 = openSqliteEngine({ path: malformedBootPath, moduleId: 'engram-live' });
+    try {
+      e5.db.exec('CREATE TABLE cm_gen_views (scope_key TEXT NOT NULL, view_name TEXT NOT NULL, PRIMARY KEY (scope_key, view_name));');
+      assert.throws(
+        () => applySqliteMigrations(e5, assets),
+        SqliteSchemaDriftError,
+        'malformed pre-existing table during bootstrap must fail against canonical schema',
+      );
+      const completeRows = e5.db
+        .prepare("SELECT id FROM cm_sqlite_migrations WHERE status = 'complete'")
+        .all() as unknown as readonly { id: string }[];
+      assert.equal(completeRows.length, 0, 'failed bootstrap must not record completion');
+    } finally {
+      e5.close();
+    }
+
+    const malformedPendingPath = join(dir, 'malformed-pending.db');
+    const e6 = openSqliteEngine({ path: malformedPendingPath, moduleId: 'engram-live' });
+    try {
+      applySqliteMigrations(e6, assets.slice(0, 1));
+      const v2 = assets[1]!;
+      e6.db.exec('CREATE TABLE cm_purge_jobs (scope_key TEXT NOT NULL, intent_id TEXT NOT NULL PRIMARY KEY);');
+      e6.db
+        .prepare(
+          `INSERT INTO cm_sqlite_migrations(
+             id, asset_order, from_version, to_version, checksum, applied_checksum,
+             schema_fingerprint, status, applied_at
+           ) VALUES(?, ?, ?, ?, ?, ?, '', 'pending', '2026-12-16T00:00:00.000Z')`,
+        )
+        .run(v2.id, v2.order, v2.fromVersion, v2.toVersion, v2.checksum, v2.checksum);
+
+      assert.throws(
+        () => applySqliteMigrations(e6, assets),
+        SqliteSchemaDriftError,
+        'malformed pre-existing table during interrupted upgrade must fail against canonical schema',
+      );
+      const v2Row = e6.db
+        .prepare('SELECT status FROM cm_sqlite_migrations WHERE id = ?')
+        .get(v2.id) as { status: string } | undefined;
+      assert.notEqual(v2Row?.status, 'complete', 'failed interrupted upgrade must not record complete');
+    } finally {
+      e6.close();
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);

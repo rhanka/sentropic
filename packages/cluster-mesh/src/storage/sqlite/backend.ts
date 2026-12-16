@@ -208,6 +208,26 @@ export class SqliteStateBackend extends MemoryBackend {
     return state;
   }
 
+  override bindIdentity(moduleId: string, incarnation: string | undefined, create: () => string): string {
+    const row = this.engine.db
+      .prepare("SELECT value FROM cm_meta WHERE key = 'sqlite_store_incarnation'")
+      .get() as { value: string } | undefined;
+    if (row !== undefined) {
+      if (incarnation !== undefined && incarnation !== row.value) {
+        throw new CanonicalOwnershipError(
+          'open-refused',
+          `SQLite store incarnation ${row.value}: refused incompatible reopening as ${incarnation}`,
+        );
+      }
+      return super.bindIdentity(moduleId, row.value, create);
+    }
+    const bound = super.bindIdentity(moduleId, incarnation, create);
+    this.engine.db
+      .prepare("INSERT INTO cm_meta(key, value) VALUES('sqlite_store_incarnation', ?) ON CONFLICT(key) DO NOTHING")
+      .run(bound);
+    return bound;
+  }
+
   /** Pre-mutation snapshot for atomic rollback: a rejected persist must
    * not leave the in-memory root, receipts or related state published.
    * The snapshot carries the pre-operation staged attachment, so restoring
