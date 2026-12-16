@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -21,6 +21,32 @@ function lint(root: string, message = 'build: add repository scaffold') {
 test('accepts pinned images, containerized commands, and secret references', () => {
   const result = lint(join(fixtures, 'green'));
   assert.equal(result.status, 0, result.stderr);
+});
+
+test('the package Makefile runs every npm and node command inside a container', (context) => {
+  const root = mkdtempSync(join(tmpdir(), 'pipeline-'));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  copyFileSync(fileURLToPath(new URL('../Makefile', import.meta.url)), join(root, 'Makefile'));
+  const result = lint(root);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+// The standalone and packed installations carry this package only. A suite that
+// reads above the package root belongs to `tests/repository`, which the package
+// test glob does not select.
+test('no package suite or fixture resolves a file above the package root', () => {
+  const tests = fileURLToPath(new URL('./', import.meta.url));
+  const outside: string[] = [];
+  for (const entry of readdirSync(tests, { recursive: true, encoding: 'utf8' })) {
+    if (!/\.(?:ts|mjs)$/u.test(entry) || entry.startsWith('repository/')) continue;
+    const source = readFileSync(join(tests, entry), 'utf8');
+    const references = [...source.matchAll(/new URL\(\s*'(\.[^']*)',\s*import\.meta\.url|from '(\.[^']*)'/gu)];
+    for (const [, url, specifier] of references) {
+      const target = join('tests', dirname(entry), url ?? specifier);
+      if (target.startsWith('..')) outside.push(`${entry}: ${url ?? specifier}`);
+    }
+  }
+  assert.deepEqual(outside, []);
 });
 
 test('rejects a .py file', (context) => {
