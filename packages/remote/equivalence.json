@@ -98,6 +98,8 @@
     "tests/fixtures/workflows/placeholder-action.yml",
     "tests/fixtures/workflows/unpinned-action.yml",
     "tests/fixtures/workflows/valid-deploy.yml",
+    "tests/interop-gate/h2a-client/package-lock.json",
+    "tests/interop-gate/h2a-client/package.json",
     "tests/interop-gate/verdict.ts",
     "tests/interop-verdict.test.ts",
     "tests/live-shell-ui.test.ts",
