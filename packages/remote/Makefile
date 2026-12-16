@@ -167,13 +167,16 @@ test-remote-manifests: render-remote-manifests
 # exit 0 before the script-phase objects are dropped below. Sourcing
 # under `sh -ec` executes the extracted text with the Job's `-e` flag
 # (the Job runs `sh -ec` with the script as its command string).
+# The throwaway data directory stays in memory: on a host with a saturated disk,
+# closing sessions can outlast the 5 s PostgreSQL waits before it gives up the
+# removal of a witness database.
 REMOTE_JOB_EXEC = docker exec --env MIGRATION_URL_FILE=/jobrun/REMOTE_DB_MIGRATION_URL --env AUDIT_WRITER_URL_FILE=/jobrun/REMOTE_AUDIT_DB_URL --env APP_URL_FILE=/jobrun/REMOTE_DB_URL
 REMOTE_DB_SUPERUSER_URL := postgres://postgres:postgres@127.0.0.1:5432/postgres
 test-remote-db: check-env
 	@set -e; c="sentropic-remote-$(ENV)-pg"; \
 	docker rm -f "$$c" >/dev/null 2>&1 || true; \
 	mkdir -p "$(REMOTE_JOB_RUN_DIR)/renders" "$(REMOTE_JOB_RUN_DIR)/sql"; \
-	cid=$$(docker run -d --name "$$c" --hostname remote-pg \
+	cid=$$(docker run -d --name "$$c" --hostname remote-pg --tmpfs /var/lib/postgresql/data \
 		-e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=postgres \
 		--mount "type=bind,source=$(REMOTE_JOB_RUN_DIR)/sql,target=/sql,readonly" \
 		--mount "type=bind,source=$(REMOTE_JOB_RUN_DIR),target=/jobrun,readonly" \
