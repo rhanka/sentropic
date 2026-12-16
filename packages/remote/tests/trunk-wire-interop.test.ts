@@ -893,16 +893,57 @@ class FlakyPeer extends WirePeer {
 
 test('R2 fix2 m4: the local fence fires even when emitting to a pre-auth link throws synchronously', async () => {
   const { adapter, clock, fenceLog } = harness();
-  completeH2aHandshake(adapter, new WirePeer());
+  const live = completeH2aHandshake(adapter, new WirePeer()).peer;
   // A pre-auth link whose transport throws on the `err killed` emit: that
   // loop runs outside any Promise executor, so a throw there must not
   // bypass the synchronous local fence.
   const flaky = new FlakyPeer();
   dial(adapter, flaky);
   flaky.failWrites = true;
-  await assert.rejects(adapter.killAll({ reason: 'owner-stop' }), /transport write failed/);
+  const killPromise = adapter.killAll({ reason: 'owner-stop' });
+  const settled = killPromise.catch((e: unknown) => e);
+  // m2-r2: the failing pre-auth emit must not abort the kill to live links,
+  // and the in-flight snapshot must be cleared once the kill settles.
+  const kill = live.last('kill');
+  live.send({ v: 1, t: 'bye', ch: 0, s: 3, reason: 'killed', killId: kill.killId });
+  await assert.rejects(killPromise, /transport write failed/);
+  await settled;
   assert.deepEqual(fenceLog, ['killed'], 'onFenceLocal must run from a finally around the emit section');
+  assert.equal(adapter.activeLinkCount(), 0, 'the live link was detached by the kill despite the pre-auth throw');
+  assert.equal(adapter.killAckSnapshot().ackedByWorkstation, false, 'activeKillLinks is cleared on settle');
   clock.advance(1_500);
+});
+
+test('R2 fix3 m2-r2: a live-link write throw in killAll still closes the link and fences', async () => {
+  const { adapter, clock, fenceLog } = harness();
+  const flaky = new FlakyPeer();
+  completeH2aHandshake(adapter, flaky);
+  flaky.failWrites = true;
+  const killPromise = adapter.killAll({ reason: 'owner-stop' });
+  const settled = killPromise.catch((e: unknown) => e);
+  await assert.rejects(killPromise, /transport write failed/);
+  await settled;
+  assert.deepEqual(fenceLog, ['killed'], 'the fence runs even when the kill emit throws');
+  assert.deepEqual(flaky.closeCodes, [1000], 'the failed link is finished (draining close), not left open');
+  assert.equal(adapter.activeLinkCount(), 0);
+  clock.advance(1_500);
+});
+
+test('R2 fix3 m2-r2: quarantineDuplicate fences even when the probe emit throws', () => {
+  const { adapter, clock, fenceLog, controlState } = harness();
+  const prior = new FlakyPeer();
+  completeH2aHandshake(adapter, prior);
+  prior.failWrites = true;
+  const newcomer = new WirePeer();
+  dial(adapter, newcomer);
+  assert.throws(
+    () => newcomer.send(encodeH2aAuth(newcomer.last('hello'))),
+    /transport write failed/,
+    'the synchronous emit failure still propagates to the caller',
+  );
+  assert.deepEqual(fenceLog, ['duplicate-connection'], 'onFenceLocal must run from a finally');
+  assert.equal(controlState.snapshot().quarantined, true, 'the latch was set synchronously');
+  clock.advance(2_000);
 });
 
 test('R2 fix3 m1-r2: enforceHardExpiry latches — no reconnect or admission before v1ExpiresAtMs', () => {
