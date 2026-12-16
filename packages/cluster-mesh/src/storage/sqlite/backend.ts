@@ -7,13 +7,20 @@
 // staged attachment, journal lanes, consumers and grant issuance stay
 // session-local and are documented in index.ts.
 
-import { BackendScopeState, MemoryBackend, backendScopeKey, createIndexedBackendScopeState } from '../backend.js';
+import {
+  BackendScopeState,
+  MemoryBackend,
+  backendScopeKey,
+  createIndexedBackendScopeState,
+  type GenerationBackendPort,
+} from '../backend.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { StorageScope } from '../contracts.js';
 import { IndexedHistory } from '../indexed-history.js';
 import { IndexedMap } from '../indexed-map.js';
 import { CanonicalOwnershipError } from '../instance-ownership.js';
 import type { SqliteEngine } from './engine.js';
+import type { AppendJournalSegmentInput, DurableSnapshotRow } from './journal.js';
 
 export const SQLITE_SCOPE_SNAPSHOT_VERSION = '1';
 
@@ -87,6 +94,8 @@ export interface SqliteScopeSnapshot {
 
 export class SqliteStateBackend extends MemoryBackend {
   private readonly knownScopes = new Map<string, StorageScope>();
+  private readonly pendingJournal = new Map<string, AppendJournalSegmentInput>();
+  private onFlushInTx?: (scope: StorageScope, pending: AppendJournalSegmentInput | null) => void;
   private admitted = false;
   private readonly transactions = new AsyncLocalStorage<{ key: string; active: boolean }>();
 
@@ -113,9 +122,38 @@ export class SqliteStateBackend extends MemoryBackend {
     return () => { this.admitted = false; };
   }
 
-  constructor(private readonly engine: SqliteEngine) {
-    super(createIndexedBackendScopeState);
+  constructor(private readonly engine: SqliteEngine, generationBackend?: GenerationBackendPort) {
+    super(createIndexedBackendScopeState, undefined, generationBackend);
     engine.db.exec('CREATE TABLE IF NOT EXISTS cm_scopes(key TEXT PRIMARY KEY, state TEXT NOT NULL)');
+  }
+
+  setFlushHook(hook: ((scope: StorageScope, pending: AppendJournalSegmentInput | null) => void) | undefined): void {
+    this.onFlushInTx = hook;
+  }
+
+  stagePendingJournalEvent(scope: StorageScope, event: AppendJournalSegmentInput): void {
+    this.pendingJournal.set(backendScopeKey(scope), event);
+  }
+
+  snapshotRows(scope: StorageScope): readonly DurableSnapshotRow[] {
+    const state = this.scopeState(scope);
+    const rows: DurableSnapshotRow[] = [];
+    for (const [key, chain] of state.chains) {
+      rows.push({ kind: 'chain', key, value: { allocation: chain.allocation, head: chain.head, disposed: chain.disposed } });
+    }
+    for (const [key, entry] of state.index) {
+      rows.push({ kind: 'index', key, value: { ...entry, resultIds: [...entry.resultIds] } });
+    }
+    for (const [key, record] of state.records) {
+      rows.push({ kind: 'record', key, value: { ...record } });
+    }
+    for (const [key, agg] of state.aggregates) {
+      rows.push({ kind: 'aggregate', key, value: { ...agg } });
+    }
+    for (const [key, gen] of state.genesis) {
+      rows.push({ kind: 'genesis', key, value: { ...gen } });
+    }
+    return rows;
   }
 
   override scopeState(scope: { readonly tenantId: string; readonly workspaceId: string }): BackendScopeState {
@@ -144,6 +182,7 @@ export class SqliteStateBackend extends MemoryBackend {
 
   restoreScope(scope: StorageScope, snapshot: SqliteScopeSnapshot): void {
     const key = backendScopeKey(scope);
+    this.pendingJournal.delete(key);
     if (snapshot.state === null) {
       this.scopes.delete(key);
       this.knownScopes.delete(key);
@@ -157,8 +196,9 @@ export class SqliteStateBackend extends MemoryBackend {
   flushScope(scope: StorageScope): void {
     const key = backendScopeKey(scope);
     const state = this.scopes.get(key);
-    if (!state) return;
-    const snapshot = encodeScopeState(state);
+    const pending = this.pendingJournal.get(key) ?? null;
+    if (!state && !pending) return;
+    const snapshot = state ? encodeScopeState(state) : null;
     const db = this.engine.db;
     try {
       db.exec('BEGIN IMMEDIATE');
@@ -168,13 +208,20 @@ export class SqliteStateBackend extends MemoryBackend {
     }
     try {
       this.engine.assertOwnership();
-      db.prepare('INSERT INTO cm_scopes(key, state) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET state = excluded.state').run(
-        key,
-        snapshot,
-      );
+      if (snapshot !== null) {
+        db.prepare('INSERT INTO cm_scopes(key, state) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET state = excluded.state').run(
+          key,
+          snapshot,
+        );
+      }
+      if (this.onFlushInTx) {
+        this.onFlushInTx(scope, pending);
+      }
       this.engine.assertOwnership();
       db.exec('COMMIT');
+      this.pendingJournal.delete(key);
     } catch (error) {
+      this.pendingJournal.delete(key);
       try { db.exec('ROLLBACK'); } catch { /* already rolled back */ }
       throw error;
     }
