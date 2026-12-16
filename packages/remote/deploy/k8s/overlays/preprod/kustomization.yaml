@@ -3,4 +3,11 @@ kind: Kustomization
 namespace: sentropic-apps-remote-preprod
 resources:
   - ../../base
-  - config.yaml
+# An applied ConfigMap is immutable. Its name carries a hash of its content and
+# Kustomize rewrites the Deployment reference with it, so new values are a new
+# object and a new pod template, never an update in place.
+configMapGenerator:
+  - name: remote-config
+    envs: [config.env]
+    options:
+      immutable: true

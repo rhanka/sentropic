@@ -43,7 +43,7 @@ spec:
               containerPort: 9090
           envFrom:
             - configMapRef:
-                name: remote-config-v1
+                name: remote-config
           env:
             - name: REMOTE_MAX_ENROLMENT_AGE_DAYS
               value: "90"
