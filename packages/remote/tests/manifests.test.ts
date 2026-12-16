@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-const { parse, parseAllDocuments } = createRequire(new URL('../node_modules/yaml/package.json', import.meta.url))('yaml');
+import { parse, parseAllDocuments } from 'yaml';
 const k8s = new URL('../deploy/k8s/', import.meta.url);
 const renderDir = process.env.REMOTE_RENDERED_MANIFESTS;
 const middleware = 'remote-trunk-no-compression';
@@ -377,7 +376,7 @@ test('the migration Job probes are executed end to end by a real-database witnes
     'the script phase must not replicate /sql from the source directory');
   assert.ok(makefile.includes('renders/preprod.yaml') && makefile.includes('renders/prod.yaml'),
     'make test-remote-db renders both tiers before extraction');
-  assert.ok(makefile.includes('packages/remote/tests/migration-job-pg.test.ts'),
+  assert.ok(makefile.includes('tests/migration-job-pg.test.ts'),
     'make test-remote-db runs the Job probe witness');
   assert.ok(makefile.includes('grep -q "^# pass $(REMOTE_DB_EXPECTED_PASS)$$"'),
     'an all-skipped database run cannot read green: the pass count is pinned');
