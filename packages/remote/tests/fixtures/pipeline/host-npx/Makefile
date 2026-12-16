@@ -1,2 +1,2 @@
 lint:
-	@env CI=1 npx eslint .
+	@env CI=1 npx --no-install eslint .
