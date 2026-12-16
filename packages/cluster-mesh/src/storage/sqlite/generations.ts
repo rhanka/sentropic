@@ -242,15 +242,18 @@ const canonicalJcs = (value: unknown): string => {
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 const hmacSha256 = (key: Buffer, text: string): string => createHmac('sha256', key).update(text, 'utf8').digest('hex');
 
-const sealPrivateValue = (key: Buffer, plaintext: string): string => {
+const aadOf = (...parts: readonly string[]): string => JSON.stringify(parts);
+
+const sealPrivateValue = (key: Buffer, plaintext: string, aad: string): string => {
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', key, iv);
+  cipher.setAAD(Buffer.from(aad, 'utf8'));
   const ct = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
   return `enc:v1:${iv.toString('hex')}:${tag.toString('hex')}:${ct.toString('hex')}`;
 };
 
-const unsealPrivateValue = (key: Buffer, encoded: string): string => {
+const unsealPrivateValue = (key: Buffer, encoded: string, aad: string): string => {
   const parts = encoded.split(':');
   if (parts.length !== 5 || parts[0] !== 'enc' || parts[1] !== 'v1') {
     throw new StorageUnavailableError('corrupt private sealed payload');
@@ -259,8 +262,13 @@ const unsealPrivateValue = (key: Buffer, encoded: string): string => {
   const tag = Buffer.from(parts[3]!, 'hex');
   const ct = Buffer.from(parts[4]!, 'hex');
   const decipher = createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAAD(Buffer.from(aad, 'utf8'));
   decipher.setAuthTag(tag);
-  return Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
+  try {
+    return Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
+  } catch {
+    throw new StorageUnavailableError('corrupt private sealed payload');
+  }
 };
 
 const issue = (prefix: string): string => `${prefix}-${randomBytes(12).toString('hex')}`;
@@ -785,7 +793,11 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
       if (!reg) {
         throw new StorageUnavailableError('missing private view registry for sealed metadata');
       }
-      metadata = unsealPrivateValue(this.#requirePrivateKey(scopeKey, reg.viewRef), metadata);
+      metadata = unsealPrivateValue(
+        this.#requirePrivateKey(scopeKey, reg.viewRef),
+        metadata,
+        aadOf('cm_gen_views', scopeKey, reg.viewRef, valid),
+      );
     }
     return {
       generation: row.generation,
@@ -953,7 +965,11 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
       | undefined;
     if (!row) return null;
     if (row.privacy === 'private' && row.sealedProducer !== null) {
-      return unsealPrivateValue(this.#requirePrivateKey(scopeKey, row.viewRef), row.sealedProducer);
+      return unsealPrivateValue(
+        this.#requirePrivateKey(scopeKey, row.viewRef),
+        row.sealedProducer,
+        aadOf('cm_gen_producers', scopeKey, row.viewRef, row.producerId),
+      );
     }
     return row.producerId;
   }
@@ -1057,7 +1073,9 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
       if (producer !== undefined) {
         const privKey = reg.privacy === 'private' ? this.#ensurePrivateKey(scopeKey, reg.viewRef) : null;
         const storedProducerId = privKey ? hmacSha256(privKey, `producer:${producer}`) : producer;
-        const sealedProducer = privKey ? sealPrivateValue(privKey, producer) : null;
+        const sealedProducer = privKey
+          ? sealPrivateValue(privKey, producer, aadOf('cm_gen_producers', scopeKey, reg.viewRef, storedProducerId))
+          : null;
         this.engine.db
           .prepare(
             `INSERT INTO cm_gen_producers(scope_key, producer_id, lineage, view_ref, privacy, sealed_producer)
@@ -1559,7 +1577,9 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
       }
 
       const privMetaKey = reg?.privacy === 'private' ? this.#ensurePrivateKey(scopeKey, reg.viewRef) : null;
-      const storedMetadata = privMetaKey ? sealPrivateValue(privMetaKey, input.metadata) : input.metadata;
+      const storedMetadata = privMetaKey
+        ? sealPrivateValue(privMetaKey, input.metadata, aadOf('cm_gen_views', scopeKey, reg!.viewRef, row.view_name))
+        : input.metadata;
       const metadataSealed = privMetaKey ? 1 : 0;
 
       this.engine.db
@@ -1774,7 +1794,13 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
         let droppedMemberships = JSON.parse(e3.droppedMembershipsJson) as string[];
         let droppedProjections = JSON.parse(e3.droppedProjectionsJson) as string[];
         if (e3.sealedReport !== null) {
-          const report = JSON.parse(unsealPrivateValue(this.#requirePrivateKey(scopeKey, e1.viewRef), e3.sealedReport)) as {
+          const report = JSON.parse(
+            unsealPrivateValue(
+              this.#requirePrivateKey(scopeKey, e1.viewRef),
+              e3.sealedReport,
+              aadOf('cm_gen_e3', scopeKey, handle.generation, e1.viewRef),
+            ),
+          ) as {
             advancedSteps: number;
             droppedRecords: string[];
             droppedMemberships: string[];
@@ -2189,13 +2215,16 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
           privacy,
           digest,
           privKeyForEvidence ? null : pEff,
-          privKeyForEvidence && pEff !== null ? sealPrivateValue(privKeyForEvidence, pEff) : null,
+          privKeyForEvidence && pEff !== null
+            ? sealPrivateValue(privKeyForEvidence, pEff, aadOf('cm_gen_e2', scopeKey, handle.generation, e1.viewRef))
+            : null,
         );
 
       const sealedReport = privKeyForEvidence
         ? sealPrivateValue(
             privKeyForEvidence,
             JSON.stringify({ advancedSteps: hops, droppedRecords, droppedMemberships, droppedProjections }),
+            aadOf('cm_gen_e3', scopeKey, handle.generation, e1.viewRef),
           )
         : null;
       this.engine.db
