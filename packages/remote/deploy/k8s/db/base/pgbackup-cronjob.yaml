@@ -1,0 +1,286 @@
+# Daily logical backup of the tier database to the platform S3 bucket.
+#
+# Model: the live `pgbackup` CronJob of sentropic-apps (same fail-closed
+# shape — dump to a file, prove the file, upload, then prove the object), with
+# this tier's images and one database instead of three.
+#
+# Major version: `pg_dump` and `pg_restore` must be the same major version as the
+# server, because a dump written by a newer client is not guaranteed to restore
+# into an older server. The `dump` initContainer therefore runs the server image
+# itself (`postgres:17-alpine`, same digest as the StatefulSet), and the `backup`
+# container is the hardened toolbox, which holds no database credential and never
+# opens a connection: it only uploads the file and prunes the bucket.
+#
+# The pod label `app.kubernetes.io/component: pgbackup` is REQUIRED: the
+# platform's `postgres-ingress` NetworkPolicy admits TCP 5432 to the postgres
+# pods from exactly that label, and from no other peer. The superuser credential
+# from `remote-postgres-auth` is projected into the `dump` container only, the S3
+# keys from `remote-pgbackup` into the `backup` container only.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: remote-pgbackup
+  labels:
+    app.kubernetes.io/name: remote-pgbackup
+    app.kubernetes.io/component: pgbackup
+    app.kubernetes.io/part-of: remote
+spec:
+  # Daily, in the quiet hour of both tiers. The stamp inside the object name is
+  # UTC, so a shift of this schedule never reorders the dumps.
+  schedule: "30 2 * * *"
+  timeZone: Etc/UTC
+  # A second run never overlaps the first: two dumps of the same database at
+  # once only contend for the connection slot.
+  concurrencyPolicy: Forbid
+  # A missed schedule (controller down, quota exhausted) is retried within the
+  # hour, then skipped rather than fired late against a stale slot.
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/name: remote-pgbackup
+        app.kubernetes.io/component: pgbackup
+        app.kubernetes.io/part-of: remote
+    spec:
+      # One retry, then red. A backup that keeps failing must stay visible in
+      # the Job history instead of retrying until the next window.
+      backoffLimit: 1
+      # The dump of this database takes seconds. The deadline bounds a hung
+      # connection or a stalled upload without leaving the Job pending for a
+      # day.
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: remote-pgbackup
+            app.kubernetes.io/component: pgbackup
+            app.kubernetes.io/part-of: remote
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          # Pod Security Admission `restricted`: non-root, RuntimeDefault
+          # seccomp, no privilege escalation, every capability dropped. 65534 is
+          # the unprivileged `nobody` both images provide; `pg_dump` is a client
+          # tool and needs no `postgres` uid, and one uid writing then reading
+          # the work volume keeps the hand-over free of any chown. Change it
+          # here, and only here, if an image ever ships another non-root uid.
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            fsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          initContainers:
+            - name: dump
+              # The server image, by the digest the StatefulSet pins: client and
+              # server are one major version by construction.
+              image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              # Only the client tools run: `command` bypasses the image's server
+              # entrypoint, so this container never starts a cluster.
+              command: [sh, -c]
+              args:
+                - |
+                  # Fail closed: an unset binding would dump the wrong database,
+                  # or none.
+                  set -eu
+                  : "${PGDATABASE:?PGDATABASE is required}"
+
+                  echo "dumping ${PGDATABASE} from ${PGHOST}:${PGPORT}"
+                  # Custom format: one self-describing archive that pg_restore
+                  # reads selectively. Ownership and ACLs are kept, so a restore
+                  # reproduces the grants the migration Job verified; the roles
+                  # come from bootstrap-roles.sql on a fresh cluster.
+                  pg_dump --format=custom --dbname="${PGDATABASE}" --file="${DUMP_FILE}"
+
+                  # An empty or truncated archive must never reach the bucket:
+                  # prove it has bytes AND a readable custom-format header.
+                  # pg_restore is the same major version here, so the header
+                  # check is the restore path's own check.
+                  test -s "${DUMP_FILE}" \
+                    || { echo "pg_dump produced an empty archive" >&2; exit 1; }
+                  pg_restore --list "${DUMP_FILE}" > /dev/null \
+                    || { echo "the dump is not a readable custom-format archive" >&2; exit 1; }
+                  echo "dump ${DUMP_FILE} complete: $(wc -c < "${DUMP_FILE}") bytes"
+              env:
+                # Dump as the superuser the server itself was created with: the
+                # same Secret the postgres container projects, so a credential
+                # rotation is one Secret edit for both workloads.
+                - name: PGUSER
+                  valueFrom:
+                    secretKeyRef:
+                      name: remote-postgres-auth
+                      key: POSTGRES_USER
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: remote-postgres-auth
+                      key: POSTGRES_PASSWORD
+                # The one database of the tier, over the Service of this
+                # namespace. The pod runs in that namespace, so the short name is
+                # the tier-correct one.
+                - name: PGDATABASE
+                  value: remote
+                - name: PGHOST
+                  value: remote-postgres
+                - name: PGPORT
+                  value: "5432"
+                # The file handed over to the upload container, in the shared
+                # volume. The uploader decides the object name, so the stamp is
+                # the upload time and the retention sort stays chronological.
+                - name: DUMP_FILE
+                  value: /work/remote.dump
+                # Every write of this container lands in /work: the root
+                # filesystem is read-only.
+                - name: HOME
+                  value: /work
+                - name: TMPDIR
+                  value: /work
+              volumeMounts:
+                - name: work
+                  mountPath: /work
+              # Explicit requests and limits: the namespace LimitRange would
+              # otherwise default them, and the ResourceQuota charges what is
+              # declared here.
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  cpu: 500m
+                  memory: 512Mi
+          containers:
+            - name: backup
+              # busybox sh and s5cmd, pinned by the digest base-images currently
+              # rolls (rollout.json `current.toolbox`, 2026-12-14). A digest bump
+              # is a reviewed change.
+              image: ghcr.io/rhanka/base/toolbox:1@sha256:513547c7ac89b681363da6859d6ea2eb04878dbe5e73ad19a28c5e8bee5e3a69
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              command: [sh, -c]
+              args:
+                - |
+                  # Fail closed: an unset binding would write to the wrong
+                  # bucket, or to none.
+                  set -eu
+                  : "${S3_BUCKET:?S3_BUCKET is required}"
+                  : "${S3_ENDPOINT:?S3_ENDPOINT is required}"
+                  # How many dumps stay under the prefix after this run.
+                  keep=14
+
+                  s3() { s5cmd --endpoint-url "${S3_ENDPOINT}" "$@"; }
+
+                  # The initContainer proved the dump; a missing file here means
+                  # the hand-over is broken, not the upload.
+                  test -s "${DUMP_FILE}" \
+                    || { echo "no dump to upload at ${DUMP_FILE}" >&2; exit 1; }
+
+                  ts="$(date -u +%Y%m%dT%H%M%SZ)"
+                  name="remote-${ts}.dump"
+                  object="s3://${S3_BUCKET}/${S3_PREFIX}${name}"
+
+                  s3 cp "${DUMP_FILE}" "${object}"
+                  rm -f "${DUMP_FILE}"
+
+                  # The object proves the upload, never s5cmd's exit status
+                  # alone.
+                  s3 ls "${object}" > /dev/null \
+                    || { echo "the uploaded object ${object} is missing" >&2; exit 1; }
+
+                  # Retention: keep the newest `keep` dumps of this product and
+                  # delete the older ones under the prefix. Object names carry
+                  # an ISO-8601 UTC stamp, so a lexicographic sort is
+                  # chronological, and the glob stays inside the
+                  # `remote-` family under the prefix, so no other product's
+                  # object is ever considered.
+                  s3 ls "s3://${S3_BUCKET}/${S3_PREFIX}remote-*.dump" > /work/listing.txt
+                  # Both `s5cmd ls` shapes are read: one S3 URL per line for a
+                  # wildcard, and `date time size name` for a single object.
+                  sed 's#.*/##' /work/listing.txt \
+                    | awk '{ print $NF }' \
+                    | grep -E '^remote-[0-9]{8}T[0-9]{6}Z\.dump$' \
+                    | sort > /work/dumps.txt
+                  total="$(wc -l < /work/dumps.txt)"
+                  prune=$((total - keep))
+                  if [ "${prune}" -gt 0 ]; then
+                    head -n "${prune}" /work/dumps.txt > /work/prune.txt
+                    while IFS= read -r victim; do
+                      [ -n "${victim}" ] || continue
+                      echo "pruning s3://${S3_BUCKET}/${S3_PREFIX}${victim}"
+                      s3 rm "s3://${S3_BUCKET}/${S3_PREFIX}${victim}"
+                    done < /work/prune.txt
+                  fi
+                  echo "backup ${object} complete; ${total} dump(s) under the prefix"
+              env:
+                # S3 bindings, from the platform Secret `remote-pgbackup`. No
+                # database credential: this container uploads a file.
+                - name: AWS_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: remote-pgbackup
+                      key: S3_ACCESS_KEY
+                - name: AWS_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: remote-pgbackup
+                      key: S3_SECRET_KEY
+                - name: AWS_REGION
+                  valueFrom:
+                    secretKeyRef:
+                      name: remote-pgbackup
+                      key: S3_REGION
+                - name: S3_ENDPOINT
+                  valueFrom:
+                    secretKeyRef:
+                      name: remote-pgbackup
+                      key: S3_ENDPOINT
+                - name: S3_BUCKET
+                  valueFrom:
+                    secretKeyRef:
+                      name: remote-pgbackup
+                      key: S3_BUCKET
+                - name: S3_PREFIX
+                  valueFrom:
+                    secretKeyRef:
+                      name: remote-pgbackup
+                      key: S3_PREFIX
+                # The archive the initContainer left in the shared volume.
+                - name: DUMP_FILE
+                  value: /work/remote.dump
+                # Every write of this container lands in /work: the root
+                # filesystem is read-only.
+                - name: HOME
+                  value: /work
+                - name: TMPDIR
+                  value: /work
+              workingDir: /work
+              volumeMounts:
+                - name: work
+                  mountPath: /work
+              # Explicit requests and limits: the namespace LimitRange would
+              # otherwise default them, and the ResourceQuota charges what is
+              # declared here.
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  cpu: 500m
+                  memory: 512Mi
+          volumes:
+            # The bound is part of the fail-closed design: an archive that
+            # outgrows it fails this pod instead of filling the node's scratch
+            # disk, and the file is released as soon as it is uploaded.
+            - name: work
+              emptyDir:
+                sizeLimit: 2Gi
