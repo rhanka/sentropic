@@ -91,59 +91,70 @@ export class SqliteJournalStore {
   }
 
   #ensureSchema(): void {
-    this.engine.db.exec(`
-      CREATE TABLE IF NOT EXISTS cm_journal_watermarks (
-        scope_key TEXT PRIMARY KEY,
-        incarnation TEXT NOT NULL,
-        stream_incarnation TEXT NOT NULL,
-        watermark INTEGER NOT NULL,
-        retained_after INTEGER NOT NULL DEFAULT 0
-      );
-      CREATE TABLE IF NOT EXISTS cm_journal_events (
-        scope_key TEXT NOT NULL,
-        seq INTEGER NOT NULL,
-        event_id TEXT NOT NULL,
-        commit_id TEXT NOT NULL,
-        operation_key TEXT,
-        segment_from INTEGER,
-        segment_to INTEGER,
-        payload_json TEXT NOT NULL,
-        committed_at TEXT NOT NULL,
-        PRIMARY KEY (scope_key, seq)
-      );
-      CREATE TABLE IF NOT EXISTS cm_journal_consumers (
-        scope_key TEXT NOT NULL,
-        consumer TEXT NOT NULL,
-        cursor INTEGER NOT NULL,
-        scanned INTEGER NOT NULL,
-        status TEXT NOT NULL,
-        failed_event TEXT,
-        failed_reason TEXT,
-        failed_seq INTEGER,
-        retry_authorized INTEGER NOT NULL,
-        delivered_poison INTEGER NOT NULL,
-        resync_required INTEGER NOT NULL DEFAULT 0,
-        actions_json TEXT NOT NULL,
-        PRIMARY KEY (scope_key, consumer)
-      );
-      CREATE TABLE IF NOT EXISTS cm_journal_snapshots (
-        scope_key TEXT NOT NULL,
-        snapshot_root TEXT NOT NULL,
-        consumer TEXT NOT NULL,
-        owner_id TEXT NOT NULL,
-        incarnation TEXT NOT NULL DEFAULT '',
-        journal_seq INTEGER NOT NULL,
-        consumed INTEGER NOT NULL DEFAULT 0,
-        complete INTEGER NOT NULL DEFAULT 0,
-        rows_json TEXT NOT NULL,
-        PRIMARY KEY (scope_key, snapshot_root)
-      );
-    `);
-    this.#ensureColumn('cm_journal_watermarks', 'retained_after', 'INTEGER NOT NULL DEFAULT 0');
-    this.#ensureColumn('cm_journal_consumers', 'resync_required', 'INTEGER NOT NULL DEFAULT 0');
-    this.#ensureColumn('cm_journal_snapshots', 'incarnation', "TEXT NOT NULL DEFAULT ''");
-    this.#ensureColumn('cm_journal_snapshots', 'consumed', 'INTEGER NOT NULL DEFAULT 0');
-    this.#ensureColumn('cm_journal_snapshots', 'complete', 'INTEGER NOT NULL DEFAULT 0');
+    this.engine.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.engine.db.exec(`
+        CREATE TABLE IF NOT EXISTS cm_journal_watermarks (
+          scope_key TEXT PRIMARY KEY,
+          incarnation TEXT NOT NULL,
+          stream_incarnation TEXT NOT NULL,
+          watermark INTEGER NOT NULL,
+          retained_after INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS cm_journal_events (
+          scope_key TEXT NOT NULL,
+          seq INTEGER NOT NULL,
+          event_id TEXT NOT NULL,
+          commit_id TEXT NOT NULL,
+          operation_key TEXT,
+          segment_from INTEGER,
+          segment_to INTEGER,
+          payload_json TEXT NOT NULL,
+          committed_at TEXT NOT NULL,
+          PRIMARY KEY (scope_key, seq)
+        );
+        CREATE TABLE IF NOT EXISTS cm_journal_consumers (
+          scope_key TEXT NOT NULL,
+          consumer TEXT NOT NULL,
+          cursor INTEGER NOT NULL,
+          scanned INTEGER NOT NULL,
+          status TEXT NOT NULL,
+          failed_event TEXT,
+          failed_reason TEXT,
+          failed_seq INTEGER,
+          retry_authorized INTEGER NOT NULL,
+          delivered_poison INTEGER NOT NULL,
+          resync_required INTEGER NOT NULL DEFAULT 0,
+          actions_json TEXT NOT NULL,
+          PRIMARY KEY (scope_key, consumer)
+        );
+        CREATE TABLE IF NOT EXISTS cm_journal_snapshots (
+          scope_key TEXT NOT NULL,
+          snapshot_root TEXT NOT NULL,
+          consumer TEXT NOT NULL,
+          owner_id TEXT NOT NULL,
+          incarnation TEXT NOT NULL DEFAULT '',
+          journal_seq INTEGER NOT NULL,
+          consumed INTEGER NOT NULL DEFAULT 0,
+          complete INTEGER NOT NULL DEFAULT 0,
+          rows_json TEXT NOT NULL,
+          PRIMARY KEY (scope_key, snapshot_root)
+        );
+      `);
+      this.#ensureColumn('cm_journal_watermarks', 'retained_after', 'INTEGER NOT NULL DEFAULT 0');
+      this.#ensureColumn('cm_journal_consumers', 'resync_required', 'INTEGER NOT NULL DEFAULT 0');
+      this.#ensureColumn('cm_journal_snapshots', 'incarnation', "TEXT NOT NULL DEFAULT ''");
+      this.#ensureColumn('cm_journal_snapshots', 'consumed', 'INTEGER NOT NULL DEFAULT 0');
+      this.#ensureColumn('cm_journal_snapshots', 'complete', 'INTEGER NOT NULL DEFAULT 0');
+      this.engine.db.exec('COMMIT');
+    } catch (error) {
+      try {
+        this.engine.db.exec('ROLLBACK');
+      } catch {
+        /* already rolled back */
+      }
+      throw error;
+    }
   }
 
   #withImmediateTx<T>(inTx: boolean, operation: () => T): T {
