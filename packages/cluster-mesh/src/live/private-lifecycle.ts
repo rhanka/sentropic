@@ -150,7 +150,8 @@ interface PendingPurgePayload {
   readonly keyRows: readonly {
     readonly targetKey: string;
     readonly keyRef: string | null;
-    readonly termKeyRefs: readonly string[];
+    /** Absent in GL3-era payloads, which stored only targetKey and keyRef. */
+    readonly termKeyRefs?: readonly string[];
   }[];
 }
 
@@ -530,7 +531,9 @@ export class LivePrivateLifecycle {
         revokedKeys.add(row.keyRef);
         await this.protectedPayloads.revokeKeyRef(row.keyRef);
       }
-      for (const termKeyRef of row.termKeyRefs) {
+      // GL4-FIX2 F3: GL3 stored key rows without termKeyRefs; older pending purge
+      // payloads must still recover instead of throwing on the missing field.
+      for (const termKeyRef of row.termKeyRefs ?? []) {
         if (!revokedKeys.has(termKeyRef)) {
           revokedKeys.add(termKeyRef);
           await this.protectedPayloads.revokeKeyRef(termKeyRef);
