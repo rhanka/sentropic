@@ -586,8 +586,25 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
       }
       // 2. Close L2 without `ready`; begin durable quarantine persistence
       //    immediately, independently of the probe.
-      emit(newcomer, { t: 'err', ch: 0, code: 'node-quarantined', retryable: false });
-      shutdown(newcomer, 'protocol-error', WS_POLICY_VIOLATION);
+      // fix4: a throwing newcomer emit must not skip the prior-link probe
+      // below or strand the newcomer open — capture the failure, always
+      // shut the newcomer down, serve every prior link, then rethrow.
+      let newcomerFailure: unknown;
+      let newcomerFailed = false;
+      try {
+        emit(newcomer, { t: 'err', ch: 0, code: 'node-quarantined', retryable: false });
+      } catch (e) {
+        newcomerFailed = true;
+        newcomerFailure = e;
+      }
+      try {
+        shutdown(newcomer, 'protocol-error', WS_POLICY_VIOLATION);
+      } catch (e) {
+        if (!newcomerFailed) {
+          newcomerFailed = true;
+          newcomerFailure = e;
+        }
+      }
 
       for (const prior of existingLinks) {
         live.delete(prior);
@@ -619,6 +636,7 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
           shutdown(prior, 'protocol-error', WS_POLICY_VIOLATION);
         });
       }
+      if (newcomerFailed) throw newcomerFailure;
     } finally {
       // Broker-side fence (grants, ceremonies, leases, conn.state): every
       // prior link now holds `suppressChannelClose` and the probe ping, so
