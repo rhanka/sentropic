@@ -11,7 +11,7 @@
     "directory": "packages/remote"
   },
   "scripts": {
-    "build": "tsc --noEmit",
+    "build": "tsc --noEmit && node build.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
     "test": "node --disable-warning=ExperimentalWarning --test -- 'tests/**/*.test.ts'"
@@ -34,6 +34,7 @@
     "@types/node": "22.19.17",
     "@types/pg": "8.23.1",
     "@types/ws": "8.18.2",
+    "esbuild": "0.28.1",
     "happy-dom": "21.0.4",
     "typescript": "5.9.3"
   }
