@@ -14,7 +14,9 @@ assert.ok(repository, 'REMOTE_REPOSITORY_ROOT must name the mounted repository c
 
 type Step = { name?: string; run?: string; uses?: string; if?: string; 'continue-on-error'?: unknown };
 type Job = { steps?: Step[]; needs?: string[]; 'continue-on-error'?: unknown };
-const workflow = parse(readFileSync(join(repository, '.github/workflows/ci.yml'), 'utf8')) as { jobs?: Record<string, Job> };
+const workflow = parse(readFileSync(join(repository, '.github/workflows/ci.yml'), 'utf8')) as {
+  on?: { pull_request?: { branches?: string[] } }; jobs?: Record<string, Job>;
+};
 
 test('the repository ci.yml parses and runs the Remote package gates', () => {
   assert.ok(workflow?.jobs && Object.keys(workflow.jobs).length, 'ci.yml must define jobs');
@@ -40,4 +42,11 @@ test('the Remote job runs every gate, the candidate ones on a single build', () 
     'build-remote-image', 'test-remote-image', 'test-remote-browser',
   ]);
   assert.ok(workflow.jobs!['ci-gate'].needs?.includes('validate-remote'), 'the merge gate requires the Remote job');
+});
+
+// This package is stacked on the mesh branch until that one merges. Without its
+// base in the list, the pull request would show no Remote result at all.
+test('a pull request against main or the mesh branch runs the workflow', () => {
+  const branches = workflow.on?.pull_request?.branches ?? [];
+  for (const base of ['main', 'feat/remote-r1-mesh']) assert.ok(branches.includes(base), base);
 });
