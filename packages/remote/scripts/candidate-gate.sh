@@ -76,8 +76,17 @@ stop_app() {
 }
 
 mkdir -p "$run/renders" "$run/sql" "$run/credentials" "$run/gate"
+# Both renders are activations, so the candidate reads what a deployment would: the
+# issued values reach it through the generated ConfigMap and nowhere else.
+cat > "$run/activation.env" <<EOF
+REMOTE_V1_EXPIRES_AT=$(date -u -d "@$(($(date +%s) + 604800))" +%Y-%m-%dT%H:%M:%SZ)
+REMOTE_UTC_ERROR_BOUND_MS=100
+REMOTE_OWNER_USER_ID=gate-owner
+REMOTE_AUTH_ALLOWED_USER_IDS=gate-owner
+REMOTE_PINNED_NODE_ID=gate-node
+EOF
 for tier in preprod prod; do
-  $KUSTOMIZE "$REMOTE_PACKAGE_DIR/deploy/k8s/overlays/$tier" > "$run/renders/$tier.yaml"
+  KUSTOMIZE="$KUSTOMIZE" sh "$REMOTE_PACKAGE_DIR/scripts/render-activation.sh" "$tier" "$run/activation.env" "$run/renders/$tier.yaml"
 done
 
 # The data directory stays in memory: the broker fences itself after 6 s without a
