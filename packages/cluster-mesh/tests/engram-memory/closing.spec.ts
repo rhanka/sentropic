@@ -9,26 +9,20 @@ import { join } from 'node:path';
 import { createEngramSessionJournalPort } from '@sentropic/engram/session-front-contracts';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  MEMORY_PATHS, SESSION_FRONT_OUTBOX_CHAIN, openPostgresSessionDb, openSqliteSessionDb, type MemoryServiceSessionDb,
+  MEMORY_PATHS, SESSION_FRONT_OUTBOX_CHAIN, openSqliteSessionDb, type MemoryServiceSessionDb,
 } from '../../src/compose/memory.js';
 import { createModuleRegistry } from '../../src/modules/registry.js';
 import { StorageUnavailableError } from '../../src/storage/errors.js';
 import { pgEnabled } from '../storage/pg-driver.js';
 import { memoryPgHost } from './pg-host.js';
-import { D } from './mcp-dependencies.js';
 import { compileMemoryMcpHost, memoryMcpDefinition } from './mcp-host.js';
 import {
-  AGENT, ASSIGNED, FOREIGN, OTHER_AGENT, OWNER, TENANT, WORKSPACE, digest, openClosingService, session, sessionEvent,
+  AGENT, ASSIGNED, DECISION, FOREIGN, OTHER_AGENT, OWNER, TENANT, WORKSPACE, decision, digest, openClosingService, pgSessionDb, scope,
+  session, sessionEvent, type PgHost,
 } from './closing-host.js';
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
-
-type PgHost = Awaited<ReturnType<typeof memoryPgHost>>;
-const scope = { tenantId: TENANT, workspaceId: WORKSPACE };
-const pgSessionDb = (pg: PgHost): Promise<MemoryServiceSessionDb> => openPostgresSessionDb({
-  driver: pg.options.driver, layout: pg.layout, history: pg.history, assets: pg.registration.assets,
-  cursorSecret: 'session-db-closing-secret', scope, principalId: 'memory-service' });
 
 /** A reopenable durable session-db per backend: every call is a new kernel on the same storage. */
 const backends: { name: string; enabled: boolean; storage: () => Promise<() => Promise<MemoryServiceSessionDb>> }[] = [
@@ -197,14 +191,6 @@ describe.each(backends.filter((backend) => backend.enabled))('session journal on
     await opened.service.close();
   });
 });
-
-const DECISION = 'Adopt the segmented eviction policy for the demo index cache.';
-const decision = (idempotency_key: string, text = DECISION) => ({ idempotency_key,
-  payload: { schema_version: 2, purpose_ref: 'purpose-memory', valid_time: { t: 1 },
-    components: [{ component_id: 'component-decision', kind: 'decision', text, citation_ids: ['citation-notes'] }],
-    primary_component_id: 'component-decision', primary_event: { at: 1, type_ref: 'event-decision', citation_id: 'citation-notes' },
-    citations: [{ citation_id: 'citation-notes', source_ref: 'fixture:meeting-notes/7', locator: { scheme: 'line', value: '12' }, content_digest: D }] },
-  evidence: { evidence_ref: 'evidence-notes', evidence_digest: D, citation_ids: ['citation-notes'] } });
 
 /** The whole service on one PostgreSQL schema: session-db and the governed store. */
 const openGoverned = async (pg: PgHost, options: Parameters<typeof memoryMcpDefinition>[1] = {}) => {
