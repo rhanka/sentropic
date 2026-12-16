@@ -78,6 +78,6 @@ anything for a workspace that has not opted in to memory.
     - [x] `make typecheck-cluster-mesh API_PORT=9181 UI_PORT=5381 MAILDEV_UI_PORT=1181 ENV=test-mem-ingest`
     - [x] `make lint-cluster-mesh API_PORT=9181 UI_PORT=5381 MAILDEV_UI_PORT=1181 ENV=test-mem-ingest`
 
-- [ ] **Lot 2 — Publication**
-  - [ ] Bump `packages/cluster-mesh/package.json` (patch) for the `src/**` change.
-  - [ ] Push the branch and open the PR against `main`.
+- [x] **Lot 2 — Publication**
+  - [x] Bump `packages/cluster-mesh/package.json` (patch) for the `src/**` change.
+  - [x] Push the branch and open the PR against `main` (`#1235`).
