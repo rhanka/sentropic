@@ -1,12 +1,11 @@
 // Vendored from sentropic-apps `tools/lint-repo.mjs` at origin/main (RC4
 // restore of the pipeline/workflow contract suites). Only the yaml loader
-// line differs: it resolves the package-local node_modules install instead
-// of the sentropic-apps CI environment path.
+// line differs: it imports the locked `yaml` devDependency of this package
+// instead of the sentropic-apps CI environment path.
 import { readFileSync, readdirSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { basename, join, relative } from 'node:path';
+import { parseAllDocuments } from 'yaml';
 
-const { parseAllDocuments } = createRequire(new URL('../../node_modules/yaml/package.json', import.meta.url))('yaml');
 const root = process.argv[2] ?? process.cwd();
 const ignored = new Set([
   '.git', '.tmp', 'tmp', '.h2a', '.claude', '.codex', '.agents', '.aws',

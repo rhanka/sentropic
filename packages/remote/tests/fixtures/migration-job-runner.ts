@@ -1,5 +1,4 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import pg from 'pg';
 
@@ -28,7 +27,7 @@ import pg from 'pg';
  * the script itself and the node witness second layer do that.
  */
 
-const { parseAllDocuments } = createRequire(new URL('../../node_modules/yaml/package.json', import.meta.url))('yaml');
+import { parseAllDocuments } from 'yaml';
 
 const superuserUrl = process.env.DATABASE_URL;
 if (!superuserUrl) {
@@ -38,7 +37,7 @@ if (!superuserUrl) {
 
 // The recipe owns this path (REMOTE_JOB_RUN_DIR) and passes it in; the
 // literal fallback matches the recipe default.
-const runDir = process.env.REMOTE_JOB_RUN_DIR ?? '.tmp/remote-job-run';
+const runDir = process.env.REMOTE_JOB_RUN_DIR ?? 'tmp/remote-job-run';
 const preprodRenderPath = join(runDir, 'renders', 'preprod.yaml');
 const prodRenderPath = join(runDir, 'renders', 'prod.yaml');
 const scriptDb = 'remote_migration_job_run';
