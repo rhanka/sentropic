@@ -94,12 +94,12 @@ export interface UnregisterPrivatePurgeOutcome {
 
 export interface ReplaceLatestSnapshotOptions {
   /** Test seam to simulate crash/interruption after a private replacement transition. */
-  readonly injectFailureAfterStep?: 'publish' | 'swap-index' | 'revoke-key';
+  readonly injectFailureAfterStep?: 'pre-publish' | 'publish' | 'swap-index' | 'revoke-key';
 }
 
 export interface UnregisterPrivatePurgeOptions {
   /** Test seam to simulate crash/interruption after a private purge transition. */
-  readonly injectFailureAfterStep?: 'unregister' | 'revoke-keys' | 'erase-index';
+  readonly injectFailureAfterStep?: 'withdraw-committed' | 'revoke-keys' | 'erase-index';
 }
 
 interface PendingReplacePayload {
@@ -137,6 +137,11 @@ export class LivePrivateLifecycle {
   }
 
   #ensureSchema(): void {
+    // `cm_live_private_ops` is the durable resumption log. A `replace` op advances
+    // 'prepared' (persisted before publish) -> 'published' (publish committed) and is only
+    // completed from 'published', so recovery can never revoke the key of a snapshot whose
+    // successor was never published. A `purge` op is inserted 'pending' inside the same
+    // transaction that withdraws the declaration, so a withdrawal can never outlive its op.
     this.kernel.engine.db.exec(`
       CREATE TABLE IF NOT EXISTS cm_live_private_seq (
         scope_key TEXT NOT NULL PRIMARY KEY,
@@ -223,6 +228,16 @@ export class LivePrivateLifecycle {
 
   #targetKey(worktreeId: string, kind: 'index' | 'working-tree', diffKind: LiveLocalDiffKind): string {
     return `${worktreeId}:${kind}:${diffKind}`;
+  }
+
+  /** Removes a durable private op row; secure_delete keeps payload terms out of the file. */
+  #deletePrivateOp(scopeKey: string, opId: string): void {
+    this.kernel.engine.db.exec('PRAGMA secure_delete = ON');
+    this.#withImmediateTx(() => {
+      this.kernel.engine.db
+        .prepare('DELETE FROM cm_live_private_ops WHERE scope_key = ? AND op_id = ?')
+        .run(scopeKey, opId);
+    });
   }
 
   #buildMaintainCtx(scope: StorageScope, grant: ScopeGrant<unknown>): QualifiedAuthorityCommitContext {
@@ -312,12 +327,7 @@ export class LivePrivateLifecycle {
     }
 
     // Delete completed op row with secure_delete enabled (never retain derived index terms in ops table!)
-    this.kernel.engine.db.exec('PRAGMA secure_delete = ON');
-    this.#withImmediateTx(() => {
-      this.kernel.engine.db
-        .prepare('DELETE FROM cm_live_private_ops WHERE scope_key = ? AND op_id = ?')
-        .run(scopeKey, opId);
-    });
+    this.#deletePrivateOp(scopeKey, opId);
     if (payload.hadPrev) {
       this.kernel.engine.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
       this.kernel.engine.db.exec('VACUUM');
@@ -410,12 +420,7 @@ export class LivePrivateLifecycle {
       ctx: maintainCtx,
     });
 
-    this.kernel.engine.db.exec('PRAGMA secure_delete = ON');
-    this.#withImmediateTx(() => {
-      this.kernel.engine.db
-        .prepare('DELETE FROM cm_live_private_ops WHERE scope_key = ? AND op_id = ?')
-        .run(scopeKey, opId);
-    });
+    this.#deletePrivateOp(scopeKey, opId);
     this.kernel.engine.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
     this.kernel.engine.db.exec('VACUUM');
     this.kernel.engine.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
@@ -440,20 +445,27 @@ export class LivePrivateLifecycle {
     const scopeKey = backendScopeKey(scope);
     const pending = this.kernel.engine.db
       .prepare(
-        `SELECT op_id AS opId, op_kind AS opKind, payload_json AS payloadJson
+        `SELECT op_id AS opId, op_kind AS opKind, state, payload_json AS payloadJson
          FROM cm_live_private_ops
-         WHERE scope_key = ? AND state = 'pending'
+         WHERE scope_key = ?
          ORDER BY rowid ASC`,
       )
       .all(scopeKey) as unknown as readonly {
       opId: string;
       opKind: 'replace' | 'purge';
+      state: 'prepared' | 'published' | 'pending';
       payloadJson: string;
     }[];
 
     let recovered = 0;
     for (const row of pending) {
       if (row.opKind === 'replace') {
+        if (row.state !== 'published') {
+          // Interrupted before the publish transition was recorded: the successor generation never
+          // became current, so its op MUST be discarded without touching keys, index terms or payloads!
+          this.#deletePrivateOp(scopeKey, row.opId);
+          continue;
+        }
         const payload = JSON.parse(row.payloadJson) as PendingReplacePayload;
         await this.#completeReplaceOp(scope, grant, row.opId, payload);
         recovered += 1;
@@ -611,37 +623,45 @@ export class LivePrivateLifecycle {
       derivedIndexTerms: [...input.derivedIndexTerms],
     };
 
-    // Persist durable pending replacement operation BEFORE publish so even an interruption
-    // right after publish commits is deterministically recoverable across restart!
+    // Persist the durable replacement operation BEFORE publish in state 'prepared': an interruption
+    // before the publish transition is recorded means the successor never became current, so
+    // recovery discards it without touching keys, index terms or the current snapshot.
     this.#withImmediateTx(() => {
       this.kernel.engine.db
         .prepare(
           `INSERT INTO cm_live_private_ops(scope_key, op_id, op_kind, clone_id, worktree_id, state, payload_json, updated_at)
-           VALUES(?, ?, 'replace', ?, ?, 'pending', ?, ?)`,
+           VALUES(?, ?, 'replace', ?, ?, 'prepared', ?, ?)`,
         )
         .run(scopeKey, opId, input.cloneId, input.worktreeId, JSON.stringify(opPayload), nowIso);
     });
+
+    if (options?.injectFailureAfterStep === 'pre-publish') {
+      throw new Error('injected private replacement failure before publish');
+    }
 
     let published: Awaited<ReturnType<LiveStorageAdapter['completeGeneration']>>;
     try {
       published = await this.adapter.completeGeneration(scope, grant, completion, fencingToken);
     } catch (error) {
-      // Publish failed before committing — cancel the pending replacement op cleanly
-      this.#withImmediateTx(() => {
-        this.kernel.engine.db
-          .prepare('DELETE FROM cm_live_private_ops WHERE scope_key = ? AND op_id = ?')
-          .run(scopeKey, opId);
-      });
+      // Publish failed before committing — cancel the prepared replacement op cleanly
+      this.#deletePrivateOp(scopeKey, opId);
       throw error;
     }
     if (published.status !== 'published') {
-      this.#withImmediateTx(() => {
-        this.kernel.engine.db
-          .prepare('DELETE FROM cm_live_private_ops WHERE scope_key = ? AND op_id = ?')
-          .run(scopeKey, opId);
-      });
+      this.#deletePrivateOp(scopeKey, opId);
       throw new Error(`private snapshot generation did not publish: ${published.status}`);
     }
+
+    // Record the publish transition durably BEFORE any key/index mutation: only a 'published' op
+    // may revoke the superseded key, swap the active index or dispose private generations.
+    this.#withImmediateTx(() => {
+      this.kernel.engine.db
+        .prepare(
+          `UPDATE cm_live_private_ops SET state = 'published', updated_at = ?
+           WHERE scope_key = ? AND op_id = ?`,
+        )
+        .run(this.clock(), scopeKey, opId);
+    });
 
     if (options?.injectFailureAfterStep === 'publish') {
       throw new Error('injected private replacement failure after publish');
@@ -740,29 +760,35 @@ export class LivePrivateLifecycle {
       keyRef: string | null;
     }[];
 
-    // 2. Atomic declaration withdrawal + delayed-work cancellation + fence revocation + private barrier + durable purge job
-    const unregReceipt = this.declarations.unregister(scope, revocation);
-
-    // 3. Persist durable pending purge op so any interruption across crash/restart converges cleanly
+    // 2. Atomic declaration withdrawal + durable purge op staging in ONE commit: an interruption right
+    //    after the withdrawal MUST NOT lose the obligation to purge the private view already sealed.
     const opId = `priv-purge-${randomUUID()}`;
-    const opPayload: PendingPurgePayload = {
-      cloneId: revocation.cloneId,
-      worktreeId: revocation.worktreeId,
-      privView,
-      purgeIntentId: unregReceipt.purgeIntentId,
-      keyRows: keyRows.map((r) => ({ targetKey: r.targetKey, keyRef: r.keyRef })),
-    };
-    this.#withImmediateTx(() => {
-      this.kernel.engine.db
-        .prepare(
-          `INSERT INTO cm_live_private_ops(scope_key, op_id, op_kind, clone_id, worktree_id, state, payload_json, updated_at)
-           VALUES(?, ?, 'purge', ?, ?, 'pending', ?, ?)`,
-        )
-        .run(scopeKey, opId, revocation.cloneId, revocation.worktreeId, JSON.stringify(opPayload), this.clock());
+    const staged: { payload?: PendingPurgePayload } = {};
+    this.declarations.unregister(scope, revocation, {
+      onWithdrawnInTx: (receipt) => {
+        const payload: PendingPurgePayload = {
+          cloneId: revocation.cloneId,
+          worktreeId: revocation.worktreeId,
+          privView,
+          purgeIntentId: receipt.purgeIntentId,
+          keyRows: keyRows.map((r) => ({ targetKey: r.targetKey, keyRef: r.keyRef })),
+        };
+        this.kernel.engine.db
+          .prepare(
+            `INSERT INTO cm_live_private_ops(scope_key, op_id, op_kind, clone_id, worktree_id, state, payload_json, updated_at)
+             VALUES(?, ?, 'purge', ?, ?, 'pending', ?, ?)`,
+          )
+          .run(scopeKey, opId, revocation.cloneId, revocation.worktreeId, JSON.stringify(payload), this.clock());
+        staged.payload = payload;
+      },
     });
+    const opPayload = staged.payload;
+    if (!opPayload) {
+      throw new Error('private purge op was not staged with the declaration withdrawal');
+    }
 
-    if (options?.injectFailureAfterStep === 'unregister') {
-      throw new Error('injected private purge failure after unregister');
+    if (options?.injectFailureAfterStep === 'withdraw-committed') {
+      throw new Error('injected private purge failure after withdraw-committed');
     }
 
     return this.#completePurgeOp(scope, grant, opId, opPayload, options);
