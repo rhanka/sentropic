@@ -2449,4 +2449,59 @@ describe('K5b-2 Astra #1224 review regressions (Findings 1-8)', () => {
       'fence gate fails closed without a fence registry',
     );
   });
+
+  it('Round-2 finding 2: disposing a private view leaves no private payload and no phantom canonical claim', async () => {
+    const desc: GenerationDescriptorConfig = {
+      recordRules: [
+        { prefix: 'commit:', mutability: 'immutable-canonical', dependentMemberships: ['m:commit:'], dependentProjections: ['p:summary:'] },
+        { prefix: 'k:', mutability: 'mutable-visibility' },
+      ],
+      membershipRules: [{ prefix: 'm:commit:', allowRemoval: false }],
+      projectionRules: [{ prefix: 'p:summary:', allowTombstone: false }],
+      relationshipRules: [{ relationshipType: 'parent', mutability: 'immutable-canonical' }],
+      privateViewPrefixes: ['priv:'],
+      observationDomains: [],
+      allowMutableProjectionTombstones: false,
+    };
+    const ctx = createIndexedFixture({ generation: { descriptor: desc } });
+    const g = ctx.bound.generationsExact(CLAIM_GEN);
+
+    const privView = 'priv:dispose-secret-99';
+    const seed = await g.begin(privView);
+    await g.stage(seed, { records: { 'commit:dispose-canon-99': 'SECRET-DISPOSE-BLOB-99', 'k:1': 'x' } });
+    await sealAllPort(g, seed);
+    await g.publish(seed, { metadata: 'priv-meta-99' });
+    // The private canonical bucket now holds the undisclosable payload.
+    expect(ctx.backend.hasCanonicalRecord('commit:dispose-canon-99')).toBeUndefined();
+
+    // A private rebase with a genuine closure intersection leaves private
+    // E2/E3 rows behind, and E3 embeds the evicted record keys.
+    const hist = await g.begin(privView);
+    await g.stage(hist, {
+      records: { 'commit:X': 'body-X' },
+      memberships: { 'm:commit:X': true },
+      relationships: [{ kind: 'add', relation: 'parent', from: 'commit:X', to: 'commit:dispose-canon-99' }],
+      projections: { 'p:summary:X': 'sum-X-hist' },
+    });
+    const hot = await g.begin(privView);
+    await g.stage(hot, { records: { 'commit:X': 'body-X' }, projections: { 'p:summary:X': 'sum-X-hot' } });
+    await sealAllPort(g, hot);
+    await g.publish(hot, { metadata: 'priv-meta-100' });
+    const rebased = await g.rebase(hist);
+    assert.equal(rebased.outcome, 'rebased');
+    expect(rebased.droppedRecords).toEqual(['commit:X']);
+    expect(ctx.backend.hasPrivateRebaseRows(hist.generation)).toBe(true);
+
+    const disposed = await g.dispose(privView);
+    expect(disposed.length).toBeGreaterThan(0);
+    expect(ctx.backend.hasPrivateRebaseRows(hist.generation)).toBe(false);
+
+    // Functional consequence: a disposed private payload must not keep
+    // claiming its immutable-canonical key against a committed view.
+    const pub = await g.begin('repo:after-dispose');
+    await g.stage(pub, { records: { 'commit:dispose-canon-99': 'COMMITTED-BODY' } });
+    await sealAllPort(g, pub);
+    await g.publish(pub, { metadata: 'pub' });
+    expect(await g.readRecord('repo:after-dispose', 'commit:dispose-canon-99')).toBe('COMMITTED-BODY');
+  });
 });
