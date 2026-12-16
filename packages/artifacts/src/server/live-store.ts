@@ -1,5 +1,6 @@
 import { createKeyMutex } from './ports.js';
 import { ArtifactOperationError } from './failures.js';
+import type { FinalizeTxClient } from './commit/types.js';
 
 export interface LiveIdentity { storageScopeId: string; artifactId: string; bindingGeneration: number }
 /** A-LIVE Amendment 1: idle strictly after 900 s since the last qualifying access; there is no absolute lifetime. */
@@ -65,6 +66,9 @@ export interface LiveInvitationLedger {
 }
 export interface LiveTransaction {
   record: LiveDraftRecord | undefined;
+  /** The adapter's connection of this transaction, when it has one. An authority that reads the same database during the
+   * transaction uses it: a second connection taken under the artifact's lock could exhaust the pool. */
+  readonly client?: FinalizeTxClient;
   getObject(ref: string): Promise<LiveEnvelope | undefined>;
   putObject(ref: string, envelope: LiveEnvelope): Promise<void>;
   collectObjects(): Promise<number>;

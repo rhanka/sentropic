@@ -74,6 +74,10 @@ export function createPostgresLiveStore(pool: Pool): LiveStore {
         WHERE storage_scope_id=$1 AND artifact_id=$2 AND binding_generation=$3 FOR UPDATE`, values);
       const tx: LiveTransaction = {
         record: before.rows[0]?.record,
+        client: { async query(text, params) {
+          const result = await client.query(text, [...params]);
+          return { rows: result.rows, rowCount: result.rowCount ?? 0 };
+        } },
         invitations: postgresInvitations(client, identity),
         async getObject(ref) {
           const result = await client.query(`SELECT envelope FROM artifacts.live_draft_objects
