@@ -1,33 +1,36 @@
-# Fix: memory citation ingest mandate scope and enrollment
+# Fix: memory C1 review follow-ups 2, 3 and 5
 
 ## Objective
-Close Ember's C1 review finding 1 (High): the legacy HTTP citation ingest must
-refuse a mandate whose scope is another workspace, and must refuse to record
-anything for a workspace that has not opted in to memory.
+Close Ember's C1 review follow-ups for `@sentropic/cluster-mesh`: the host
+binding registry must be visible to every installed copy of the package, the
+declared Node range must match the SQLite floor the engine actually refuses
+below, and a non-object `call.meta` must be a coded refusal instead of an
+uncoded `TypeError`.
 
 ## Scope / Guardrails
-- Scope limited to the `/memory` citation ingest seam of `@sentropic/cluster-mesh`.
+- Scope limited to the memory host adapter, the SQLite open guard, the package
+  manifest and the tests that pin them.
 - Make-only workflow, no direct Docker commands, no `npx`, no Python.
-- Branch development happens in this clone on `fix/memory-ingest-mandate-scope`
-  (PR #1226 was still open, so the branch starts at `feat/memory-c1-close`).
-- Automated test campaigns run on `ENV=test-mem-ingest`, never on `ENV=dev`.
+- Branch development happens in this clone on `fix/memory-c1-followups`,
+  stacked on `fix/memory-ingest-mandate-scope` (PR #1235, itself stacked on
+  #1226). The base commit is `34cc0a3b`.
+- Automated test campaigns run on `ENV=test-mem-followups`, never on `ENV=dev`.
 - In every `make` command, `ENV=<env>` is the last argument, with all three
-  ports (`API_PORT`, `UI_PORT`, `MAILDEV_UI_PORT`) passed.
+  ports (`API_PORT=9211`, `UI_PORT=5411`, `MAILDEV_UI_PORT=1211`) passed.
 - All new text in English.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
-  - `packages/cluster-mesh/src/memory/access-port.ts`
-  - `packages/cluster-mesh/src/memory/service.ts`
+  - `packages/cluster-mesh/src/memory/host-adapter.ts`
   - `packages/cluster-mesh/src/memory/host-entry.ts`
-  - `packages/cluster-mesh/src/compose/memory.ts`
-  - `packages/cluster-mesh/tests/engram-memory/closing.spec.ts`
-  - `packages/cluster-mesh/tests/memory/r12-access-and-degraded.spec.ts`
-  - `packages/cluster-mesh/tests/packaging/types-and-bundlers.spec.ts`
+  - `packages/cluster-mesh/src/storage/sqlite/engine.ts`
+  - `packages/cluster-mesh/package.json`
+  - `packages/cluster-mesh/CHANGELOG.md`
+  - `packages/cluster-mesh/tests/engram-memory/h2a-host-adapter.spec.ts`
+  - `packages/cluster-mesh/tests/engram-memory/sqlite-driver-injection.spec.ts`
+  - `packages/cluster-mesh/tests/session-archive/surface.spec.ts`
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
-  - `packages/cluster-mesh/CHANGELOG.md`
-  - `packages/cluster-mesh/package.json`
   - `package-lock.json`
   - `BRANCH.md`
 - **Forbidden Paths (must not change in this branch)**:
@@ -35,17 +38,22 @@ anything for a workspace that has not opted in to memory.
   - `docker-compose*.yml`
   - `.cursor/rules/**`
   - `plan/NN-BRANCH_*.md` (except this branch file)
-  - `packages/cluster-mesh/src/engram-memory/enrollment.ts`
+  - `packages/cluster-mesh/src/memory/session-binding.ts`
+  - `packages/cluster-mesh/src/engram-memory/**`
+  - `api/package-lock.json`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `.github/workflows/**`
   - `api/drizzle/*.sql` (max 1 file)
 - **Exception process**:
-  - Declare exception ID `BRC1IX-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
+  - Declare exception ID `BRC1F-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
   - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
-- `attention`: PR #1226 (`feat/memory-c1-close`) was still open at branch time;
-  this branch is stacked on it and adds only the ingest-scope fix.
+- `attention`: PR #1235 (`fix/memory-ingest-mandate-scope`) is open; this branch
+  is stacked on it and adds only findings 2, 3 and 5 of the C1 review.
+- `attention`: the container lane runs `node:24-bookworm-slim` (v24.24.0, SQLite
+  3.54.1), so the engine floor is satisfied in every gate; the host Node
+  v22.22.1 (SQLite 3.46.1) is refused, as the aligned `engines` range now says.
 
 ## AI Flaky tests
 - Acceptance rule:
@@ -57,27 +65,31 @@ anything for a workspace that has not opted in to memory.
 ## Orchestration Mode (AI-selected)
 - [x] **Mono-branch + cherry-pick** (default for orthogonal tasks; single final test cycle)
 - [ ] **Multi-branch** (only if sub-workstreams require independent CI or long-running validation)
-- Rationale: one finding, one lot, one package surface.
+- Rationale: three review follow-ups in one package surface, one final test cycle.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Baseline & constraints**
-  - [x] Confirm the branch base: PR #1226 open, so branch from `feat/memory-c1-close`.
-  - [x] Read the flagged code: `verifyAuthority`, the citation route, the adapter and journal paths.
-  - [x] Confirm command style: `make ... API_PORT=9181 UI_PORT=5381 MAILDEV_UI_PORT=1181 ENV=test-mem-ingest`.
-  - [x] Validate scope boundaries (`Allowed`/`Forbidden`/`Conditional`).
+- [ ] **Lot 0 — Baseline & constraints**
+  - [x] Confirm the base commit (`34cc0a3b`, head of `fix/memory-ingest-mandate-scope`).
+  - [x] Read the flagged code: `host-adapter.ts`, `engine.ts`, the engines range.
+  - [x] Confirm command style: `make ... API_PORT=9211 UI_PORT=5411 MAILDEV_UI_PORT=1211 ENV=test-mem-followups`.
+  - [x] Read Node 24's own release data: v24.15.0 bundles SQLite 3.51.3, v24.14.1 and v24.14.0 bundle 3.51.2.
 
-- [x] **Lot 1 — Scope and enrollment on the citation ingest**
-  - [x] Red first: a FOREIGN-mandate HTTP citation ingest test, plus an un-enrolled refusal test.
-  - [x] Compare `mandate.scope` against the port workspace in `verifyAuthority`.
-  - [x] Gate the citation ingest on the durable workspace enrollment.
-  - [x] Align the existing mandate fixtures and the packaging snippet with the contract.
-  - [x] Lot gate:
-    - [x] `make test-cluster-mesh SCOPE=tests/engram-memory/closing.spec.ts API_PORT=9181 UI_PORT=5381 MAILDEV_UI_PORT=1181 ENV=test-mem-ingest`
-    - [x] `make test-cluster-mesh SCOPE=tests/memory/r12-access-and-degraded.spec.ts API_PORT=9181 UI_PORT=5381 MAILDEV_UI_PORT=1181 ENV=test-mem-ingest`
-    - [x] `make test-cluster-mesh SCOPE=tests/packaging/prepare-artifacts.spec.ts API_PORT=9181 UI_PORT=5381 MAILDEV_UI_PORT=1181 ENV=test-mem-ingest`
-    - [x] `make typecheck-cluster-mesh API_PORT=9181 UI_PORT=5381 MAILDEV_UI_PORT=1181 ENV=test-mem-ingest`
-    - [x] `make lint-cluster-mesh API_PORT=9181 UI_PORT=5381 MAILDEV_UI_PORT=1181 ENV=test-mem-ingest`
+- [ ] **Lot 1 — Finding 5: a non-object `call.meta` is a coded refusal**
+  - [ ] Red first: `resolveSession`, `callTool` and `ingest` answer `memory_session_carrier_invalid` for a `meta` that is not a record.
+  - [ ] Guard `call.meta` as a record before reading the session key.
+  - [ ] Lot gate: `make test-cluster-mesh SCOPE=tests/engram-memory/h2a-host-adapter.spec.ts ...`
 
-- [x] **Lot 2 — Publication**
-  - [x] Bump `packages/cluster-mesh/package.json` (patch) for the `src/**` change.
-  - [x] Push the branch and open the PR against `main` (`#1235`).
+- [ ] **Lot 2 — Finding 2: one host binding registry per process**
+  - [ ] Red first: two module instances of the package share one binding namespace; a poisoned global slot refuses.
+  - [ ] Move the bindings to a process-global registry under a versioned `Symbol.for(...)`, fail-closed.
+  - [ ] Lot gate: `make test-cluster-mesh SCOPE=tests/engram-memory/h2a-host-adapter.spec.ts ...`
+
+- [ ] **Lot 3 — Finding 3: the engines range matches the real floor**
+  - [ ] Red first: the manifest range, the SQLite floor and the refusal message name the same Node release.
+  - [ ] Declare `engines.node` as `>=24.15.0` and name that release in the open refusal.
+  - [ ] Lot gate: `make test-cluster-mesh SCOPE=tests/engram-memory/sqlite-driver-injection.spec.ts ...`
+  - [ ] Lot gate: `make test-cluster-mesh SCOPE=tests/session-archive ...`
+
+- [ ] **Lot 4 — Release and publication**
+  - [ ] Bump `packages/cluster-mesh` (patch) and the registry entry publisher version.
+  - [ ] Push the branch and open the PR against `main`.
