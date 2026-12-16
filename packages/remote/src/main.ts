@@ -571,6 +571,7 @@ export function createMondayRemoteRuntime(
   let superseded = false;
   let generationLost = false;
   let clockFenced = false;
+  let heartbeatKilled = controlState.snapshot().killed;
   const brokerGeneration = deps.brokerGeneration ?? createBrokerGeneration({
     connectionString: dbConnectionString,
     pool: deps.brokerGenerationPool,
@@ -628,6 +629,15 @@ export function createMondayRemoteRuntime(
         // renewals, releases leases and republishes conn.state.
         controlState.mergeRow?.(row);
         const snap = controlState.snapshot();
+        if (snap.killed && !heartbeatKilled) {
+          heartbeatKilled = true;
+          // m3: another broker killed the node. Run the trunk kill before
+          // refreshConnState below can drop the link: the workstation gets
+          // the `kill` record and its bye wait, not a bare close 1000.
+          void trunk.killAll({ reason: 'killed' }).catch(() => undefined);
+        } else if (!snap.killed) {
+          heartbeatKilled = false;
+        }
         if (snap.killed || snap.quarantined || snap.recoveryRequired) {
           server.invalidateAuthorizations('durable-restriction-discovered');
           server.releaseAllLeases();
