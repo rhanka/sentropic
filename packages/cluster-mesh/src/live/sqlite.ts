@@ -25,6 +25,13 @@ import {
   LIVE_LOCAL_REQUIRED_CLAIMS,
   LIVE_MODULE_ID,
 } from './descriptor.js';
+import { LivePrivateLifecycle } from './private-lifecycle.js';
+import {
+  LiveProtectedPayloadStore,
+  type ContentProtectionKeyPort,
+} from './protected-payload.js';
+import { LivePinnedReader } from './readers.js';
+import { LiveTransferCoordinator } from './transfer.js';
 
 export interface OpenLiveSqliteStoreOptions {
   readonly path: string;
@@ -32,6 +39,7 @@ export interface OpenLiveSqliteStoreOptions {
   readonly cursorSecret?: string;
   readonly now?: () => string;
   readonly scheduler?: SqliteWriterSchedulerOptions;
+  readonly protectionKeyPort?: ContentProtectionKeyPort;
 }
 
 export interface IssueLiveFencingTokenInput {
@@ -55,6 +63,10 @@ export interface LiveSqliteStore {
   readonly descriptorDigest: string;
   readonly declarations: LiveDeclarationRegistry;
   readonly adapter: LiveStorageAdapter;
+  readonly readers: LivePinnedReader;
+  readonly protectedPayloads: LiveProtectedPayloadStore;
+  readonly privateLifecycle: LivePrivateLifecycle;
+  readonly transfer: LiveTransferCoordinator;
   issueFencingToken(input: IssueLiveFencingTokenInput): Promise<LiveFencingTokenRecord>;
   revokeFencingToken(scope: StorageScope, token: ScopeFencingTokenDto): void;
   profiles(): readonly ProfileClaim[];
@@ -141,6 +153,17 @@ export const openLiveSqliteStore = (options: OpenLiveSqliteStoreOptions): LiveSq
 
   const declarations = new LiveDeclarationRegistry(kernel.engine, clock);
   const adapter = new LiveStorageAdapter(kernel, declarations, clock);
+  const readers = new LivePinnedReader(kernel);
+  const protectedPayloads = new LiveProtectedPayloadStore(options.protectionKeyPort);
+  const privateLifecycle = new LivePrivateLifecycle(
+    kernel,
+    declarations,
+    adapter,
+    protectedPayloads,
+    ensureMaintenanceFence,
+    clock,
+  );
+  const transfer = new LiveTransferCoordinator(kernel, declarations, readers, clock);
 
   const issueFencingToken = async (input: IssueLiveFencingTokenInput): Promise<LiveFencingTokenRecord> => {
     if (!Number.isSafeInteger(input.ttlMs) || input.ttlMs <= 0) {
@@ -203,6 +226,10 @@ export const openLiveSqliteStore = (options: OpenLiveSqliteStoreOptions): LiveSq
     descriptorDigest: LIVE_GENERATION_DESCRIPTOR_DIGEST,
     declarations,
     adapter,
+    readers,
+    protectedPayloads,
+    privateLifecycle,
+    transfer,
     issueFencingToken,
     revokeFencingToken,
     profiles: () => kernel.profiles(true),
