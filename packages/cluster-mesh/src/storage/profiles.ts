@@ -17,6 +17,7 @@ export const PROFILE_IDS = [
   'leased-snapshots-v1',
   'fenced-writers-v1',
   'restore-witness-v1',
+  'leased-snapshots-v2',
 ] as const;
 export type ProfileId = (typeof PROFILE_IDS)[number];
 
@@ -72,14 +73,14 @@ export const CONSUMER_REQUIREMENTS = {
     'atomic-units-v1',
     'scope-outbox-v1',
     'generations-v1',
-    'leased-snapshots-v1',
+    'leased-snapshots-v2',
     'fenced-writers-v1',
   ],
   'product-live': [
     'atomic-units-v1',
     'scope-outbox-v1',
     'generations-v1',
-    'leased-snapshots-v1',
+    'leased-snapshots-v2',
     'fenced-writers-v1',
   ],
   'restore-witness': ['restore-witness-v1'],
@@ -156,3 +157,23 @@ export const matchesGenerationClaim = (
   declared.profile === expected.profile &&
   declared.version === expected.version &&
   declared.digest === expected.digest;
+
+// K5b-2 (Rule 7.4): exact generation-family claim requirements for live consumers.
+const RATIFIED_LIVE_CLAIMS: readonly GenerationFamilyClaim[] = Object.freeze([
+  GENERATION_FAMILY_CATALOGUE[0]!,
+  GENERATION_FAMILY_CATALOGUE[2]!,
+]);
+
+export const CONSUMER_CLAIM_REQUIREMENTS: Readonly<Record<'local-live' | 'product-live', readonly GenerationFamilyClaim[]>> =
+  Object.freeze({
+    'local-live': RATIFIED_LIVE_CLAIMS,
+    'product-live': RATIFIED_LIVE_CLAIMS,
+  });
+
+export const satisfiesClaimRequirements = (
+  advertised: readonly GenerationFamilyClaim[],
+  consumer: 'local-live' | 'product-live',
+): boolean =>
+  CONSUMER_CLAIM_REQUIREMENTS[consumer].every((required) =>
+    advertised.some((declared) => matchesGenerationClaim(declared, required)),
+  );

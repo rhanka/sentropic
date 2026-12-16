@@ -418,6 +418,8 @@ export interface QualifiedAuthorityCommitContext {
   readonly fence: WriterFence | null;
   /** Digest of the registered GenerationDescriptorConfig, or null (Rule 9.1). */
   readonly descriptorDigest: string | null;
+  /** Composition-registered frozen GenerationDescriptorConfig, or null (Rule 9.1). */
+  readonly descriptor?: GenerationDescriptorConfig | null;
   /** Kernel clock (KernelOptions.now); v1 expiry uses it, v2 uses the backend clock. */
   readonly kernelClock: () => string;
   assertCommitAuthority(txBarrierSnapshot?: unknown): Promise<void>;
