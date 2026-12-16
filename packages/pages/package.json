@@ -1,12 +1,20 @@
 {
-  "name": "@sentropic-apps/pages",
+  "name": "@sentropic/pages",
   "version": "0.0.0",
   "private": true,
+  "description": "Sentropic Pages product: publication, reader shell and artifacts v1 serving (M1 mechanical relocation from sentropic-apps apps/pages).",
   "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rhanka/sentropic.git",
+    "directory": "packages/pages"
+  },
   "scripts": {
     "build": "node shell/svelte/build.mjs",
     "typecheck": "svelte-check --tsconfig ./tsconfig.json",
     "lint": "npm run typecheck",
+    "test": "node --disable-warning=ExperimentalWarning --test tests/*.test.ts",
     "start": "node shell/svelte/serve.ts"
   },
   "dependencies": {
@@ -16,8 +24,8 @@
     "@sentropic/design-system-review-core": "0.2.2",
     "@sentropic/design-system-svelte": "0.73.0",
     "@sentropic/design-system-themes": "0.22.0",
-    "@sentropic/mcp-auth": "0.2.0",
-    "@sentropic/oauth-verify": "0.1.0",
+    "@sentropic/mcp-auth": ">=0.2.1 <0.3.0",
+    "@sentropic/oauth-verify": "^0.1.0",
     "jose": "6.2.18",
     "parse5": "7.3.0",
     "pg": "8.23.1"
