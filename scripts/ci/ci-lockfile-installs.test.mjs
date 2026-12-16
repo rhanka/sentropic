@@ -376,7 +376,7 @@ test('should refuse CI on the host and forward CI into authoring containers', ()
     for (let i = start + 1; i < lines.length && lines[i].startsWith('\t'); i++) recipe.push(lines[i]);
     return recipe.join('\n');
   };
-  for (const target of ['install-ui', 'install-ui-dev', 'install-api', 'install-api-dev', 'lock-api', 'lock-root', 'lock-e2e', 'chat-migration-lockfiles', 'lock-idp-web', 'memory-l5-toolchain-snapshot']) {
+  for (const target of ['install-ui', 'install-ui-dev', 'install-api', 'install-api-dev', 'lock-api', 'lock-root', 'lock-e2e', 'chat-migration-lockfiles', 'lock-idp-web', 'lock-pages', 'memory-l5-toolchain-snapshot']) {
     const recipe = block(target);
     assert.ok(recipe.includes('test -z'), `${target} refuses CI on the host`);
     assert.ok(recipe.includes('-e CI'), `${target} forwards CI into the container`);
