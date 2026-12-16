@@ -976,6 +976,46 @@ describe('S3 durable SQLite barriers, disposal, compaction and migrations', () =
         'divergent retry on completed disposal plan must conflict',
       );
 
+      // 3b. The plan is sealed at creation from the intent: divergent targets
+      // are rejected BEFORE first execution, not merely after completion
+      await b.appendChain('real-chain-3', { id: 'rc3', bytes: '{"s":"v3"}', hash: 'hrc3' }, { kind: 'absent', allocation: '0' });
+      await b.appendChain('real-chain-4', { id: 'rc4', bytes: '{"s":"v4"}', hash: 'hrc4' }, { kind: 'absent', allocation: '0' });
+      k.purge!.createPurgeJob(scope, 'job-presealed', 'real-chain-3', 'committed');
+      await expectCode(
+        () =>
+          k.purge!.executePhysicalDisposal({
+            scope,
+            intentId: 'job-presealed',
+            moduleId: 'engram-live',
+            storeIncarnation: incarnation,
+            targetViews: [],
+            targetChains: ['real-chain-3', 'real-chain-4'],
+            privacy: 'committed',
+            backend: k.backend,
+            ctx: makeCtx(),
+          }),
+        'idempotency-conflict',
+        'superset disposal targets covering the job target must conflict before first execution',
+      );
+      assert.throws(
+        () => k.purge!.createPurgeJob(scope, 'job-presealed', 'real-chain-3', 'committed', null, false, { targetChains: ['real-chain-4'] }),
+        /conflict/i,
+        'divergent explicit plan retry must conflict at creation',
+      );
+      const presealedDone = await k.purge!.executePhysicalDisposal({
+        scope,
+        intentId: 'job-presealed',
+        moduleId: 'engram-live',
+        storeIncarnation: incarnation,
+        targetViews: [],
+        targetChains: ['real-chain-3'],
+        privacy: 'committed',
+        backend: k.backend,
+        ctx: makeCtx(),
+      });
+      assert.equal(presealedDone.state, 'complete');
+      assert.ok((await b.readHead('real-chain-4')) !== null, 'unrelated chain survives the rejected superset disposal');
+
       // 4. Temp-file cleanup failure must propagate and retain tracking record, never mark complete
       const lockedTemp = join(lockedSubdir, 'secret.tmp');
       writeFileSync(lockedTemp, 'PRIVATE-TEMP-SECRET-123');

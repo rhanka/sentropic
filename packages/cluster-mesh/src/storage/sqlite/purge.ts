@@ -133,6 +133,12 @@ const planDigest = (
     .update(JSON.stringify([privacy, normalizeTargets(targetViews), normalizeTargets(targetChains), mandatoryOnly]), 'utf8')
     .digest('hex');
 
+/** Sealed-at-creation marker for jobs created without an explicit plan: the
+ * plan is derived from the intent alone (its single target, in either
+ * dimension), so no later caller can widen it before first execution. */
+const intentPlanDigest = (row: { readonly privacy: 'committed' | 'private'; readonly target: string; readonly mandatoryOnly: number }): string =>
+  `digest:${planDigest(row.privacy, [row.target], [row.target], Number(row.mandatoryOnly) === 1)}`;
+
 interface PurgeJobDbRow {
   intentId: string;
   target: string;
@@ -282,6 +288,10 @@ export class SqlitePurgeStore {
     if (hasExplicitPlan && targetViews.length === 0 && targetChains.length === 0) {
       throw new StorageInvalidCommandError('disposal plan requires at least one target');
     }
+    // Seal the plan at creation: an explicit plan verbatim, otherwise the
+    // intent-derived single-target plan (see intentPlanDigest).
+    const storedTargetViews = hasExplicitPlan ? JSON.stringify(targetViews) : intentPlanDigest({ privacy, target, mandatoryOnly });
+    const storedTargetChains = hasExplicitPlan ? JSON.stringify(targetChains) : '[]';
     return this.#withImmediateTx(() => {
       const existing = this.#readJobRow(scope, intentId);
       if (existing) {
@@ -293,7 +303,19 @@ export class SqlitePurgeStore {
           throw new StorageIdempotencyConflictError(`purge intent conflict for ${intentId}`);
         }
         if (hasExplicitPlan && Number(existing.planSealed) === 1) {
-          if (
+          if (existing.targetViewsJson === intentPlanDigest(existing)) {
+            const related = [...targetViews, ...targetChains].every((t) => this.#targetRelated(scope, existing.target, t));
+            if (!related || Number(existing.mandatoryOnly) !== mandatoryOnly) {
+              throw new StorageIdempotencyConflictError(`purge disposal plan conflict for ${intentId}`);
+            }
+          } else if (existing.targetViewsJson.startsWith('digest:')) {
+            if (
+              existing.targetViewsJson !== `digest:${planDigest(privacy, targetViews, targetChains, mandatoryOnly === 1)}` ||
+              Number(existing.mandatoryOnly) !== mandatoryOnly
+            ) {
+              throw new StorageIdempotencyConflictError(`purge disposal plan conflict for ${intentId}`);
+            }
+          } else if (
             existing.targetViewsJson !== JSON.stringify(targetViews) ||
             existing.targetChainsJson !== JSON.stringify(targetChains) ||
             Number(existing.mandatoryOnly) !== mandatoryOnly
@@ -328,10 +350,10 @@ export class SqlitePurgeStore {
           target,
           privacy,
           effAuth,
-          JSON.stringify(targetViews),
-          JSON.stringify(targetChains),
+          storedTargetViews,
+          storedTargetChains,
           mandatoryOnly,
-          hasExplicitPlan ? 1 : 0,
+          1,
           nowIso,
         );
       return Object.freeze({
@@ -384,6 +406,18 @@ export class SqlitePurgeStore {
     }
   }
 
+  /** A supplied disposal target belongs to an intent-derived plan only when
+   * it is the job target itself or shares coverage ancestry with it (the
+   * target, an ancestor/descendant, or a sibling under a common covered
+   * parent); unrelated widening targets are divergent. */
+  #targetRelated(scope: StorageScope, jobTarget: string, supplied: string): boolean {
+    if (jobTarget === 'private-purged') return supplied === jobTarget;
+    if (supplied === jobTarget) return true;
+    const suppliedAncestry = this.barriers.ancestryOf(scope, supplied);
+    const jobAncestry = this.barriers.ancestryOf(scope, jobTarget);
+    return suppliedAncestry.some((entry) => jobAncestry.includes(entry));
+  }
+
   #targetMatchesJob(scope: StorageScope, jobTarget: string, views: readonly string[], chains: readonly string[]): boolean {
     if (jobTarget === 'private-purged') return true;
     if (views.includes(jobTarget) || chains.includes(jobTarget)) return true;
@@ -420,7 +454,25 @@ export class SqlitePurgeStore {
         throw new StorageIdempotencyConflictError(`purge disposal privacy mismatch for ${input.intentId}`);
       }
       if (Number(existing.planSealed) === 1) {
-        if (existing.targetViewsJson.startsWith('digest:')) {
+        if (existing.targetViewsJson === intentPlanDigest(existing)) {
+          // Intent-derived plan sealed at creation: the first execution may
+          // only name the job target (or coverage relatives of it); any
+          // divergent or widening target list conflicts before erasure.
+          if (
+            Number(existing.mandatoryOnly) !== (mandatoryOnly ? 1 : 0) ||
+            ![...normViews, ...normChains].every((t) => this.#targetRelated(input.scope, existing.target, t)) ||
+            !this.#targetMatchesJob(input.scope, existing.target, normViews, normChains)
+          ) {
+            throw new StorageIdempotencyConflictError(`purge disposal plan mismatch for ${input.intentId}`);
+          }
+          this.engine.db
+            .prepare(
+              `UPDATE cm_purge_jobs
+               SET target_views_json = ?, target_chains_json = ?, mandatory_only = ?, plan_sealed = 1
+               WHERE scope_key = ? AND intent_id = ?`,
+            )
+            .run(JSON.stringify(normViews), JSON.stringify(normChains), mandatoryOnly ? 1 : 0, scopeKey, input.intentId);
+        } else if (existing.targetViewsJson.startsWith('digest:')) {
           if (existing.targetViewsJson !== `digest:${reqPlanDigest}`) {
             throw new StorageIdempotencyConflictError(`purge disposal plan mismatch for ${input.intentId}`);
           }
