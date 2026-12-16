@@ -2,6 +2,7 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { assertNoInlineStyle, xtermCsp } from './src/ui/terminal/xterm-csp.mjs';
 
 const app = fileURLToPath(new URL('./', import.meta.url));
 const distUi = new URL('./dist/ui/', import.meta.url);
@@ -35,7 +36,9 @@ const result = await build({
   format: 'esm',
   platform: 'browser',
   target: 'es2022',
+  plugins: [xtermCsp],
 });
+for (const file of result.outputFiles) assertNoInlineStyle(file.text);
 await Promise.all([
   ...result.outputFiles.map((file) => writeAtomic(file.path, file.contents)),
   writeAtomic(new URL('./dist/ui/index.html', import.meta.url), await readFile(new URL('./src/ui/shell/index.html', import.meta.url))),

@@ -46,7 +46,9 @@
     "src/ui/step-up/popup.ts",
     "src/ui/step-up/port.ts",
     "src/ui/step-up/prompt.ts",
+    "src/ui/terminal/csp-style.ts",
     "src/ui/terminal/prompt-bar.ts",
+    "src/ui/terminal/xterm-csp.mjs",
     "tests/browser-gate/gate-driver.mjs",
     "tests/browser-gate/gate-server.ts",
     "tests/candidate/image-smoke.ts",
@@ -107,6 +109,7 @@
     "tests/step-up-connection.test.ts",
     "tests/step-up-recovery-ui.test.ts",
     "tests/step-up-ui.test.ts",
+    "tests/terminal-csp.test.ts",
     "tests/test-script-recursion.test.ts",
     "tests/workflow-contract.test.ts"
   ],
