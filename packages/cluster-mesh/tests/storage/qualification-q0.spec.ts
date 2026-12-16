@@ -47,6 +47,7 @@ import {
 import {
   formatQ0RecordMarkdown,
   measureDurationMs,
+  q0CaseTimeoutMs,
   Q0_CORPUS_TIERS,
   resolveQ0TierFromEnv,
   runQ0Measurement,
@@ -465,7 +466,11 @@ describe('Row 23 (Q0) — Indicative SQLite storage qualification harness', () =
     assert.ok(record.corpus.ingestedChangedFiles >= record.corpus.ingestedTotalCommits);
     assert.ok(record.corpus.batchesDelivered >= 2);
     assert.ok(record.corpus.gitLaunches >= 4);
-  }, 60_000);
+    // GL4-FIX1 F4: routine budget unchanged; the opt-in qualification tier carries an explicit long budget.
+    assert.equal(resolveQ0TierFromEnv({}), 'routine', 'qualification tier is explicit opt-in only');
+    assert.equal(q0CaseTimeoutMs('routine'), 60_000);
+    assert.ok(q0CaseTimeoutMs('qualification') >= 3_600_000, 'qualification tier must be able to finish its 101,502-commit corpus');
+  }, q0CaseTimeoutMs(resolveQ0TierFromEnv()));
 
   // Plan/09 Row 23 Q0 named case 2
   it('stage seal publication read and recovery measures are recorded with a process inventory and no threshold verdict', async () => {
@@ -513,5 +518,5 @@ describe('Row 23 (Q0) — Indicative SQLite storage qualification harness', () =
     assert.equal(summary.p50Ms, 30);
     assert.equal(summary.p95Ms, 50);
     assert.equal(summary.maxMs, 50);
-  }, 60_000);
+  }, q0CaseTimeoutMs(resolveQ0TierFromEnv()));
 });
