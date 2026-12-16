@@ -229,6 +229,8 @@ export interface LiveAuthPolicyInput {
   readonly allowedUserIds: readonly string[];
   readonly allowedStepUpReturnPaths: readonly string[];
   readonly stepUpJtiStore: SiteLoginPolicy['stepUpJtiStore'];
+  /** `REMOTE_MAX_STEP_UP_PROOF_AGE`, required: the library default must never stand in for it. */
+  readonly maxStepUpProofAgeSeconds: number;
   readonly now?: () => number;
 }
 
@@ -249,6 +251,7 @@ export function buildSiteLoginPolicy(input: LiveAuthPolicyInput): SiteLoginPolic
     allowedStepUpReturnPaths: input.allowedStepUpReturnPaths,
     stepUpInitiation: 'programmatic',
     stepUpJtiStore: input.stepUpJtiStore,
+    maxStepUpProofAgeSeconds: input.maxStepUpProofAgeSeconds,
     ...(input.now ? { now: input.now } : {}),
   };
 }

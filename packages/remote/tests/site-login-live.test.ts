@@ -32,6 +32,7 @@ function policyInput(overrides: Partial<LiveAuthPolicyInput> = {}): LiveAuthPoli
     allowedUserIds: ['owner-sub'],
     allowedStepUpReturnPaths: ['/auth/step-up/done'],
     stepUpJtiStore: undefined,
+    maxStepUpProofAgeSeconds: 300,
     now: () => nowMs,
     ...overrides,
   };
