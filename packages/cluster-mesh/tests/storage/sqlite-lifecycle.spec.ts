@@ -472,6 +472,66 @@ describe('S3 durable SQLite barriers, disposal, compaction and migrations', () =
     }
   }, 60_000);
 
+  // GL4-FIX1 F2: a legacy (0.30.21) database upgrades forward through 003; 001 stays byte-identical.
+  it('upgrades a legacy database through 003 dropping cm_gen_private_keys and scrubbing key bytes', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-f2-legacy-'));
+    const assets = loadSqliteAssets();
+    assert.ok(assets.length >= 3, 'manifest must declare the forward 003 drop asset');
+    assert.match(assets[2]!.file, /^003-/);
+    const marker = 'abcdef0123456789'.repeat(4);
+
+    const legacyPath = join(dir, 'legacy.db');
+    const e1 = openSqliteEngine({ path: legacyPath, moduleId: 'engram-live' });
+    try {
+      applySqliteMigrations(e1, assets.slice(0, 2));
+      verifySqliteInstallation(e1, assets.slice(0, 2));
+      e1.db
+        .prepare('INSERT INTO cm_gen_private_keys(scope_key, view_ref, key_hex) VALUES(?, ?, ?)')
+        .run('legacy-scope', 'legacy-view-ref', marker);
+    } finally {
+      e1.close();
+    }
+
+    const e2 = openSqliteEngine({ path: legacyPath, moduleId: 'engram-live' });
+    try {
+      const applied = applySqliteMigrations(e2, assets);
+      assert.equal(applied.length, assets.length - 2, 'only the forward drop asset applies to a legacy database');
+      verifySqliteInstallation(e2, assets);
+      const tables = e2.db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'cm_gen_private_keys'")
+        .all() as unknown as readonly { name: string }[];
+      assert.equal(tables.length, 0, 'legacy raw-key table must be dropped by the forward migration');
+      const version = e2.db.prepare("SELECT value FROM cm_meta WHERE key = 'schema_version'").get() as { value: string };
+      assert.equal(version.value, String(assets.at(-1)!.toVersion), 'schema version bumped by the forward migration');
+      e2.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    } finally {
+      e2.close();
+    }
+    assert.deepEqual(directoryContainsBytes(dir, marker), [], 'no legacy key bytes survive in DB or WAL after upgrade');
+    rmSync(dir, { recursive: true, force: true });
+  }, 60_000);
+
+  // GL4-FIX1 F9: temp_store/secure_delete are set by the engine before any migration or bootstrap DDL.
+  it('applies temp_store MEMORY and secure_delete ON at engine open before migrations run', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-f9-'));
+    const engine = openSqliteEngine({ path: join(dir, 'f9.db'), moduleId: 'engram-live' });
+    try {
+      const pragmaValue = (name: string): string => {
+        const row = engine.db.prepare(`PRAGMA ${name}`).get() as Record<string, unknown>;
+        return String(row[name] ?? Object.values(row)[0]);
+      };
+      assert.equal(pragmaValue('temp_store'), '2', 'temp_store must be MEMORY (2) from the first statement');
+      assert.equal(pragmaValue('secure_delete'), '1', 'secure_delete must be ON (1) from the first statement');
+      const migrations = engine.db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('cm_sqlite_migrations', 'cm_gen_views')")
+        .all() as unknown as readonly { name: string }[];
+      assert.equal(migrations.length, 0, 'pragmas are already effective before any migration/bootstrap table exists');
+    } finally {
+      engine.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   // SPEC_L3A §16.1 S3 obligation: v1 reason cases re-run on the hardened backend separately from v2
   it('re-runs v1 leased-snapshot reason cases separately from v2 on the hardened S3 SQLite backend', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cm-s3-v1-hardened-'));
