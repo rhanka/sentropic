@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { signLocalReceipt } from '@sentropic/artifacts/server/publication-live';
 import { createGitLiveWorld, gate, type GitLiveWorld } from '../utils/git-live-local-fixture';
 
@@ -145,4 +145,70 @@ describe('CMF-3R local completion under concurrency', () => {
     await store(receipt);
     expect(await submit(completion, files)).toEqual(outcome);
   });
+});
+
+describe('CMF-3R fair recovery', () => {
+  let w: GitLiveWorld;
+  beforeEach(async () => { w = await createGitLiveWorld(); });
+  afterEach(() => w?.close());
+  /** Every pass is a new process: fairness holds across restarts, not only inside one host. */
+  const pass = async () => { w.restart(); return w.live.recover(); };
+
+  it('cmf3r_recovery_beyond_limits (sessions)', async () => {
+    /** Sessions of other scopes, ordered before every real one: healthy, or reviving for a binding that no longer exists. */
+    const sessions = (first: number, last: number, phase: string, applied: string | null) => w.pool.query(`INSERT INTO artifacts.live_drafts
+      SELECT '00000000-scope-' || lpad(n::text, 4, '0'), gen_random_uuid(), 1, jsonb_build_object('revision', 'r', 'runtime',
+        jsonb_build_object('phase', $3::text, 'appliedRevision', $4::text, 'liveSessionId', gen_random_uuid(), 'leaseEpoch', 1, 'routeEpoch', 1,
+          'ownerId', 'alice', 'lastAccessAt', $5::text)) FROM generate_series($1::int, $2::int) n`,
+    [first, last, phase, applied, new Date(w.controls.now).toISOString()]);
+    const stuck = async () => {
+      const { artifactId } = await w.attach();
+      w.executor.state.projectReady = false;
+      await w.write(artifactId, `<!doctype html><h1>${artifactId}</h1>`);
+      await vi.waitFor(async () => expect(w.executor.project.mock.calls.some(([input]: any) => input.key.artifactId === artifactId)).toBe(true));
+      w.executor.state.projectReady = true;
+      expect(await w.draft(artifactId)).toMatchObject({ runtime: { phase: 'REVIVING' } });
+      return artifactId;
+    };
+    const phase = async (artifactId: string) => (await w.draft(artifactId)).runtime.phase;
+
+    // 65 healthy sessions of other scopes cost nothing: one pass reaches the session that waits.
+    await sessions(1, 65, 'LIVE', 'r');
+    const behindHealthy = await stuck();
+    await pass();
+    expect(await phase(behindHealthy)).toBe('LIVE');
+
+    // 130 sessions that never settle fill two pages; the waiting session is reached within one cycle of three.
+    await sessions(101, 230, 'REVIVING', null);
+    const behindStuck = await stuck();
+    for (let passes = 0; passes < 3 && await phase(behindStuck) !== 'LIVE'; passes++) await pass();
+    expect(await phase(behindStuck)).toBe('LIVE');
+  }, 60_000);
+
+  it('cmf3r_recovery_beyond_limits (jobs)', async () => {
+    // 130 older jobs whose attempts stay open never hide a lost one.
+    await w.pool.query(`INSERT INTO control.artifact_host_kv (storage_scope_id, key, value)
+      SELECT 'artifact-local-build-jobs/v1', lpad(n::text, 64, '0'), jsonb_build_object('storageScopeId', $1::text, 'artifactId', gen_random_uuid(),
+        'jobId', lpad(n::text, 64, '0'), 'kind', 'idle', 'state', 'building', 'requestHash', 'r', 'ownerId', 'alice', 'generation', 1, 'repoId', 'repo-a',
+        'branch', 'artifact/p/x', 'subPath', '', 'commitSha', $2::text, 'treeSha', null, 'expectedReleaseId', null, 'leaseEpoch', 1,
+        'fence', jsonb_build_object('runId', 'run', 'attempt', 1), 'attemptStartedAt', $3::bigint, 'createdAt', 1)::text
+      FROM generate_series(1, 130) n`, [w.storageScopeId, w.forge.initial, w.controls.now + 3_600_000]);
+    const { artifactId } = await w.attach();
+    const { commitSha } = await w.edit(artifactId, '<!doctype html><h1>lost</h1>');
+    w.executor.state.startFails = true;
+    const { jobId } = await w.publish(artifactId, commitSha, null);
+    w.executor.state.startFails = false;
+    const seen = new Map<string, number>();
+    const outcomes: unknown[] = [];
+    for (let passes = 0; passes < 3; passes++) {
+      const items = await pass();
+      expect(items.length).toBeLessThanOrEqual(64);
+      for (const item of items) seen.set(item.jobId, (seen.get(item.jobId) ?? 0) + 1);
+      outcomes.push(...items.filter(item => item.jobId === jobId).map(item => item.outcome));
+    }
+    expect(outcomes[0]).toBe('started');
+    // One cycle visits every open job.
+    expect(seen.size).toBe(131);
+    expect(await w.executor.run(w.executor.last(artifactId))).toMatchObject({ jobId });
+  }, 60_000);
 });

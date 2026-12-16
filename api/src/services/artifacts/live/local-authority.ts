@@ -1,7 +1,7 @@
 import type { Pool } from 'pg';
 import { ArtifactOperationError, createGitPort, createGitToolService, createLiveService, createPostgresLiveStore, LIVE_IDLE_THRESHOLD_MS,
   type GitCodeRightsPort, type GitForge, type GitHumanDirectory, type GitIdentity, type GitInstallationLeasePort, type GitPort,
-  type GitPortTarget, type GitRepositoryRegistry, type GitToolsDeps, type LiveAuthority, type LiveDraftRecord, type LiveInvitationPort,
+  type GitPortTarget, type GitRepositoryRegistry, type GitToolsDeps, type LiveAuthority, type LiveDraftRecord, type LiveIdentity, type LiveInvitationPort,
   type LiveKeyPort, type LiveServiceDeps, type LiveSessionService, type LiveWorkerPort } from '@sentropic/artifacts';
 import { createPostgresGitBindingStore } from '@sentropic/artifacts/adapters/postgres';
 import { liveStoreDrafts, liveStoreFences } from '@sentropic/artifacts/live-host';
@@ -10,7 +10,7 @@ import { localJobId } from './build-jobs';
 import { readLocalBinding } from './forge-binding';
 import { localTarget, type LocalAuthorization, type LocalPublication } from './local-publication';
 import type { LocalExecutor, LocalSource } from './ports';
-import type { LocalBuildStore } from './postgres';
+import { recoveryPage, type LocalBuildStore } from './postgres';
 import type { LiveKey } from './records';
 
 const LIVE_OPERATIONS = ['live_write', 'live_read', 'live_reset', 'live_status', 'live_control', 'git_commit',
@@ -91,8 +91,9 @@ export function createLocalAuthority(deps: LocalAuthorityDeps) {
       } };
   }
 
-  /** The services of one request, or of the authority itself when no request is behind the work. */
-  function session(caller?: LocalCaller) {
+  /** The services of one request, or of the authority itself when no request is behind the work. `pending` names the sessions
+   * that a re-drive settles, instead of the oldest ones of a scope. */
+  function session(caller?: LocalCaller, pending?: LiveIdentity[]) {
     const member = async (storageScopeId: string, principalId: string) => (caller && caller.actorId === principalId
       && caller.storageScopeId === storageScopeId ? caller.authorization : await deps.authority(storageScopeId, principalId)).current();
     const git = createGitPort({ registry: deps.registry, leases: deps.leases, forge: deps.forge, directory: deps.directory,
@@ -102,7 +103,8 @@ export function createLocalAuthority(deps: LocalAuthorityDeps) {
         const current = await member(target.storageScopeId, target.principalId);
         return current.readable && (!write || current.writable) && codeRight(target.storageScopeId, target.repoId, target.principalId);
       } });
-    const live: LiveSessionService = createLiveService({ store, keys: deps.draftKeys, git, worker, now: deps.now,
+    const live: LiveSessionService = createLiveService({ store: pending ? { ...store, pending: async () => pending } : store,
+      keys: deps.draftKeys, git, worker, now: deps.now,
       ...(deps.onWorkerEvent ? { onWorkerEvent: deps.onWorkerEvent } : {}), invitations: { ...deps.people, qualified: true },
       async authorize({ actorId, storageScopeId }, artifactId): Promise<LiveAuthority> {
         const row = await artifact(storageScopeId, artifactId);
@@ -166,7 +168,8 @@ export function createLocalAuthority(deps: LocalAuthorityDeps) {
     return result;
   }
 
-  interface Candidate { storage_scope_id: string; artifact_id: string; binding_generation: string; record: LiveDraftRecord; superseded: boolean }
+  interface SessionRow { cursor_key: string; storage_scope_id: string; artifact_id: string; binding_generation: string }
+  interface Candidate extends SessionRow { record: LiveDraftRecord; superseded: boolean }
   /**
    * Stops one session and, for an idle one, makes its clean build durable in the same transaction. R4: a draft on a moved
    * base, an unresolved commit, or a missing or rewritten branch stops without a build. The draft itself is never touched.
@@ -221,31 +224,46 @@ export function createLocalAuthority(deps: LocalAuthorityDeps) {
     });
   }
 
+  /** Settles exactly these sessions, scope by scope. */
+  async function settle(identities: readonly LiveIdentity[]): Promise<void> {
+    if (!deps.executor()?.live) return;
+    for (const scope of new Set(identities.map(identity => identity.storageScopeId))) {
+      await session(undefined, identities.filter(identity => identity.storageScopeId === scope)).live.redrive(scope);
+    }
+  }
+  const SESSION = `d.storage_scope_id || ':' || d.artifact_id || ':' || d.binding_generation AS cursor_key,
+    d.storage_scope_id, d.artifact_id, d.binding_generation`;
+  const identityOf = (row: SessionRow): LiveIdentity => ({ storageScopeId: row.storage_scope_id,
+    artifactId: row.artifact_id, bindingGeneration: Number(row.binding_generation) });
+
   return {
     execute, git: system.git, source: (target: GitPortTarget, commitSha: string, treeSha: string) => source(system.git, target, commitSha, treeSha),
-    /** Durable re-drive of every session that still waits for the executor, per scope. */
+    /** Durable re-drive of the sessions that still wait for the executor, one fair page per pass over every scope. A session that
+     * runs its current revision waits for nothing, and costs nothing. */
     async redrive(): Promise<void> {
       if (!deps.executor()?.live) return;
-      const { rows } = await deps.pool.query<{ storage_scope_id: string }>(`SELECT DISTINCT storage_scope_id FROM artifacts.live_drafts
-        WHERE record #>> '{runtime,phase}' IN ('REVIVING','LIVE','QUIESCING','SAVING','DECOMMISSIONING') ORDER BY 1 LIMIT 64`);
-      for (const row of rows) await system.live.redrive(row.storage_scope_id);
+      await settle((await recoveryPage<SessionRow>(deps.pool, 'sessions', `SELECT ${SESSION} FROM artifacts.live_drafts d
+        WHERE d.record #>> '{runtime,phase}' IN ('REVIVING','QUIESCING','SAVING','DECOMMISSIONING') OR (d.record #>> '{runtime,phase}' = 'LIVE'
+          AND d.record #>> '{runtime,appliedRevision}' IS DISTINCT FROM d.record ->> 'revision')`)).map(identityOf));
     },
     /** Amendment 1: idle strictly after 900 s without a qualifying access, and no absolute lifetime. A paused, detached or
-     * re-attached binding also ends the sessions of its former generation. */
-    async idle(limit = 64): Promise<IdleSession[]> {
-      const { rows } = await deps.pool.query<Candidate>(`SELECT d.storage_scope_id, d.artifact_id, d.binding_generation, d.record,
+     * re-attached binding also ends the sessions of its former generation. The stopped sessions are settled here; one fair page
+     * per pass, so a session whose forge does not answer never hides the others. */
+    async idle(limit?: number): Promise<IdleSession[]> {
+      const rows = await recoveryPage<Candidate>(deps.pool, 'idle', `SELECT ${SESSION}, d.record,
           (b.artifact_id IS NULL OR b.generation <> d.binding_generation OR b.state IN ('paused','detached')) AS superseded
         FROM artifacts.live_drafts d LEFT JOIN artifacts.git_bindings b ON b.storage_scope_id=d.storage_scope_id AND b.artifact_id=d.artifact_id
-        WHERE (d.record #>> '{runtime,phase}' = 'LIVE' AND d.record #>> '{runtime,lastAccessAt}' < $1)
+        WHERE (d.record #>> '{runtime,phase}' = 'LIVE' AND d.record #>> '{runtime,lastAccessAt}' < $3)
           OR (d.record #>> '{runtime,phase}' IN ('LIVE','REVIVING')
-            AND (b.artifact_id IS NULL OR b.generation <> d.binding_generation OR b.state IN ('paused','detached')))
-        ORDER BY d.record #>> '{runtime,lastAccessAt}', d.artifact_id LIMIT $2`, [new Date(deps.now() - LIVE_IDLE_THRESHOLD_MS).toISOString(), limit]);
-      const stopped: IdleSession[] = [];
+            AND (b.artifact_id IS NULL OR b.generation <> d.binding_generation OR b.state IN ('paused','detached')))`,
+      [new Date(deps.now() - LIVE_IDLE_THRESHOLD_MS).toISOString()], limit);
+      const stopped: Array<{ session: IdleSession; identity: LiveIdentity }> = [];
       for (const row of rows) {
         const session = await stopSession(row).catch(() => undefined);
-        if (session) stopped.push(session);
+        if (session) stopped.push({ session, identity: identityOf(row) });
       }
-      return stopped;
+      await settle(stopped.map(({ identity }) => identity));
+      return stopped.map(({ session }) => session);
     },
   };
 }

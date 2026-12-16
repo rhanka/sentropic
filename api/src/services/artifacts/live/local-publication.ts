@@ -417,8 +417,9 @@ export function createLocalPublication(deps: LocalPublicationDeps) {
   };
   return {
     build, completion, dispatch, available,
-    /** One bounded recovery pass after a restart or on a host timer. A failed item never hides the others. */
-    async recover(limit = 64): Promise<RecoveredBuild[]> {
+    /** One bounded recovery pass after a restart or on a host timer. A failed item never hides the others, and the next pass
+     * continues after this one: jobs that cannot settle never keep the later ones from being reached. */
+    async recover(limit?: number): Promise<RecoveredBuild[]> {
       const done: RecoveredBuild[] = [];
       for (const job of await store.open(limit)) {
         const outcome = await recoverOne(job).catch((): RecoveredBuild['outcome'] => 'failed');
