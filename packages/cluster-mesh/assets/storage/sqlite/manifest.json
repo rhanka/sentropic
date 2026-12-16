@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "assets": [
+    {
+      "id": "cluster-mesh-sqlite/001-generations@1",
+      "file": "001-generations.sql",
+      "order": 1,
+      "dialect": "sqlite",
+      "mode": "transactional",
+      "fromVersion": 0,
+      "toVersion": 1,
+      "requires": [],
+      "checksum": "3fd980cf2c71f225ebc74f4e1aae5d112b048edb720dad8e4ebd9c4eba6cd837"
+    },
+    {
+      "id": "cluster-mesh-sqlite/002-lifecycle@1",
+      "file": "002-lifecycle.sql",
+      "order": 2,
+      "dialect": "sqlite",
+      "mode": "transactional",
+      "fromVersion": 1,
+      "toVersion": 2,
+      "requires": [
+        "cluster-mesh-sqlite/001-generations@1"
+      ],
+      "checksum": "ee46504a67062c0cd1219646cd2acd87e0f3eb76fd55431af0a74747c65c7cb3"
+    }
+  ]
+}

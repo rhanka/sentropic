@@ -35,6 +35,7 @@ import {
 import { indexedGenerationClaims } from '../generations-indexed.js';
 import type { KernelTransaction, ScopedRuntime } from '../scope-runtime.js';
 import { SqliteStateBackend } from './backend.js';
+import { SqliteBarrierStore } from './barriers.js';
 import { openSqliteEngine, type SqliteEngine, type SqliteOpenOptions } from './engine.js';
 import {
   SqliteFenceStore,
@@ -51,7 +52,27 @@ import {
   type DurableJournalEvent,
   type DurableSnapshotPage,
 } from './journal.js';
+import {
+  applySqliteMigrations,
+  computeSqliteSchemaFingerprint,
+  loadSqliteAssets,
+  SqliteSchemaDriftError,
+  verifySqliteInstallation,
+  type SqliteAsset,
+  type SqliteMigrationReceipt,
+} from './migrations.js';
 import { DEFAULT_SQLITE_LEASE_POLICY_V2, SqlitePinStore } from './pins.js';
+import {
+  SqlitePurgeStore,
+  type CompactionResult,
+  type DurableIdempotenceReceipt,
+  type DurableProgressEntry,
+  type ExecutePhysicalDisposalInput,
+  type RecordProgressInput,
+  type SqlitePayloadDisposition,
+  type SqlitePurgeJobRow,
+  type SqlitePurgeJobState,
+} from './purge.js';
 import {
   SqliteWriterScheduler,
   type SqliteSchedulerMetrics,
@@ -83,6 +104,10 @@ const SQLITE_DURABLE_MEANINGS = {
     'sqlite-durable-s1b;one committed segment in sqlite log;restart-durable watermark and contiguous replay;fenced checkpoints;durable snapshot resync;poison retained',
   'fenced-writers-v1':
     'sqlite-durable-s1b;restart-durable owner epoch incarnation lanes;host-clock leases;post-lock-wait and commit-time verification;explicit rotation',
+  'visibility-barriers-v1':
+    'sqlite-durable-s3;persistent coverage hierarchy;immediate getter page and generation denial;covered reparenting refused',
+  'purge-jobs-v1':
+    'sqlite-durable-s3;durable purge jobs and holds;secure_delete WAL truncate VACUUM physical erasure;temp file scrubbing;m12 terminal progress compaction with retained idempotence receipts',
 } as const;
 
 type TransactionalProfile = keyof typeof SQLITE_MEANINGS;
@@ -141,15 +166,20 @@ const SQLITE_CLAIMS: readonly ProfileClaim[] = Object.freeze(
   Object.entries(SQLITE_MEANINGS).map(([profile, meaning]) => makeProfileClaim(profile as ProfileId, meaning)),
 );
 
-const SQLITE_DURABLE_S1B_CLAIMS: Readonly<Record<'scope-outbox-v1' | 'fenced-writers-v1', ProfileClaim>> = Object.freeze({
+const SQLITE_DURABLE_CLAIMS: Readonly<
+  Record<'scope-outbox-v1' | 'fenced-writers-v1' | 'visibility-barriers-v1' | 'purge-jobs-v1', ProfileClaim>
+> = Object.freeze({
   'scope-outbox-v1': makeProfileClaim('scope-outbox-v1', SQLITE_DURABLE_MEANINGS['scope-outbox-v1']),
   'fenced-writers-v1': makeProfileClaim('fenced-writers-v1', SQLITE_DURABLE_MEANINGS['fenced-writers-v1']),
+  'visibility-barriers-v1': makeProfileClaim('visibility-barriers-v1', SQLITE_DURABLE_MEANINGS['visibility-barriers-v1']),
+  'purge-jobs-v1': makeProfileClaim('purge-jobs-v1', SQLITE_DURABLE_MEANINGS['purge-jobs-v1']),
 });
 
 export interface SqliteDurableOptions {
   readonly journal?: boolean;
   readonly fences?: boolean;
   readonly generations?: boolean | SqliteGenerationBackendOptions;
+  readonly lifecycle?: boolean;
   readonly scheduler?: SqliteWriterSchedulerOptions;
 }
 
@@ -157,6 +187,7 @@ interface ResolvedDurableOptions {
   readonly journal: boolean;
   readonly fences: boolean;
   readonly generations: boolean;
+  readonly lifecycle: boolean;
   readonly generationOptions?: SqliteGenerationBackendOptions;
   readonly schedulerOptions?: SqliteWriterSchedulerOptions;
 }
@@ -166,16 +197,17 @@ const resolveDurableOptions = (
   hasGenerationComposition: boolean,
 ): ResolvedDurableOptions => {
   if (durable === true) {
-    return { journal: true, fences: true, generations: true };
+    return { journal: true, fences: true, generations: true, lifecycle: true };
   }
   if (!durable) {
-    return { journal: false, fences: false, generations: hasGenerationComposition };
+    return { journal: false, fences: false, generations: hasGenerationComposition, lifecycle: false };
   }
   const genOpt = typeof durable.generations === 'object' ? durable.generations : undefined;
   return {
     journal: durable.journal === true,
     fences: durable.fences === true,
     generations: durable.generations === true || genOpt !== undefined || hasGenerationComposition,
+    lifecycle: durable.lifecycle === true,
     generationOptions: genOpt,
     schedulerOptions: durable.scheduler,
   };
@@ -196,15 +228,19 @@ export const sqliteProfileClaims = (
       (module === 'comments' || claim.profile !== 'staged-units-v1') &&
       (resync || claim.profile !== 'scope-outbox-v1'),
   );
-  if (!opts.journal && !opts.fences && !generationBackend) {
+  if (!opts.journal && !opts.fences && !opts.lifecycle && !generationBackend) {
     return Object.freeze(base);
   }
   const byProfile = new Map<ProfileId, ProfileClaim>(base.map((claim) => [claim.profile, claim]));
   if (opts.fences) {
-    byProfile.set('fenced-writers-v1', SQLITE_DURABLE_S1B_CLAIMS['fenced-writers-v1']);
+    byProfile.set('fenced-writers-v1', SQLITE_DURABLE_CLAIMS['fenced-writers-v1']);
   }
   if (opts.journal && resync) {
-    byProfile.set('scope-outbox-v1', SQLITE_DURABLE_S1B_CLAIMS['scope-outbox-v1']);
+    byProfile.set('scope-outbox-v1', SQLITE_DURABLE_CLAIMS['scope-outbox-v1']);
+  }
+  if (opts.lifecycle) {
+    byProfile.set('visibility-barriers-v1', SQLITE_DURABLE_CLAIMS['visibility-barriers-v1']);
+    byProfile.set('purge-jobs-v1', SQLITE_DURABLE_CLAIMS['purge-jobs-v1']);
   }
   if (generationBackend) {
     for (const claim of indexedGenerationClaims(generationBackend)) {
@@ -382,8 +418,9 @@ const persistAfter = <T extends object>(
             return Object.freeze({ ...(port ? { port } : {}), ...claim });
           }
           if (
-            aux.generations &&
-            (profile === 'generations-v1' || profile === 'leased-snapshots-v1' || profile === 'leased-snapshots-v2')
+            (aux.generations &&
+              (profile === 'generations-v1' || profile === 'leased-snapshots-v1' || profile === 'leased-snapshots-v2')) ||
+            (aux.durable.lifecycle && (profile === 'visibility-barriers-v1' || profile === 'purge-jobs-v1'))
           ) {
             return Object.freeze({ ...claim });
           }
@@ -469,6 +506,8 @@ export interface SqliteKernel {
   readonly journal?: SqliteJournalStore;
   readonly generations?: SqliteGenerationBackend;
   readonly scheduler?: SqliteWriterScheduler;
+  readonly barriers?: SqliteBarrierStore;
+  readonly purge?: SqlitePurgeStore;
   readonly moduleId: string;
   readonly incarnation: string;
   readonly ownershipContract: typeof CANONICAL_INSTANCE_OWNERSHIP_CONTRACT;
@@ -533,17 +572,26 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
   const engine = openSqliteEngine({ ...(open ?? {}), path, moduleId });
   const staged = moduleId === 'comments';
   const extended = moduleId === 'session-db' || moduleId === 'engram-memory';
-  const durableEnabled = durable.journal || durable.fences || durable.generations;
+  const durableEnabled = durable.journal || durable.fences || durable.generations || durable.lifecycle;
 
   let fences: SqliteFenceStore | undefined;
   let journal: SqliteJournalStore | undefined;
   let scheduler: SqliteWriterScheduler | undefined;
   let generations: SqliteGenerationBackend | undefined;
+  let barriers: SqliteBarrierStore | undefined;
+  let purge: SqlitePurgeStore | undefined;
   let backend!: SqliteStateBackend;
   let inner: StagedKernelRoot | KernelRoot;
   let boundIncarnation = '';
 
   try {
+    if (durable.lifecycle) {
+      const assets = loadSqliteAssets();
+      applySqliteMigrations(engine, assets, clock);
+      verifySqliteInstallation(engine, assets);
+      barriers = new SqliteBarrierStore(engine, clock);
+      purge = new SqlitePurgeStore(engine, barriers, clock);
+    }
     if (durable.generations) {
       scheduler = durable.generationOptions?.scheduler ?? new SqliteWriterScheduler(durable.schedulerOptions);
       generations = new SqliteGenerationBackend(engine, {
@@ -551,6 +599,10 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
         scheduler,
         backendClock: durable.generationOptions?.backendClock ?? clock,
       });
+      if (barriers) {
+        const durableBarriers = barriers;
+        generations.setBarrierChecker((scope, view) => !durableBarriers.isAccessible(scope, view));
+      }
     }
     backend = new SqliteStateBackend(engine, generations);
 
@@ -572,6 +624,11 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
                     committedAt: notice.receipt.committedAt,
                   });
                 },
+              }
+            : {}),
+          ...(barriers
+            ? {
+                accessible: (_root, _kind, key, grant) => barriers!.isAccessible(grant.scope, key),
               }
             : {}),
           ...(durable.fences && fences
@@ -622,6 +679,8 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
     ...(journal ? { journal } : {}),
     ...(generations ? { generations } : {}),
     ...(scheduler ? { scheduler } : {}),
+    ...(barriers ? { barriers } : {}),
+    ...(purge ? { purge } : {}),
     moduleId: inner.moduleId,
     incarnation: inner.incarnation,
     ownershipContract: CANONICAL_INSTANCE_OWNERSHIP_CONTRACT,
@@ -676,19 +735,36 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
 };
 
 export {
+  applySqliteMigrations,
   CanonicalInstanceRegistry,
+  computeSqliteSchemaFingerprint,
   DEFAULT_SQLITE_LEASE_POLICY_V2,
+  loadSqliteAssets,
+  SqliteBarrierStore,
   SqliteFenceStore,
   SqliteGenerationBackend,
   SqliteJournalStore,
   SqlitePinStore,
+  SqlitePurgeStore,
+  SqliteSchemaDriftError,
   SqliteWriterScheduler,
+  verifySqliteInstallation,
+  type CompactionResult,
+  type DurableIdempotenceReceipt,
   type DurableJournalConsumerState,
   type DurableJournalEvent,
   type DurableJournalFence,
+  type DurableProgressEntry,
   type DurableSnapshotPage,
   type DurableWriterFenceRow,
+  type ExecutePhysicalDisposalInput,
+  type RecordProgressInput,
+  type SqliteAsset,
   type SqliteGenerationBackendOptions,
+  type SqliteMigrationReceipt,
+  type SqlitePayloadDisposition,
+  type SqlitePurgeJobRow,
+  type SqlitePurgeJobState,
   type SqliteSchedulerMetrics,
   type SqliteWriterLane,
   type SqliteWriterSchedulerOptions,
