@@ -10,11 +10,12 @@ import { DatabaseSync } from 'node:sqlite';
 
 export class SqliteSchemaDriftError extends Error {
   readonly code = 'schema-drift' as const;
-  constructor(
-    readonly expectedFingerprint: string,
-    readonly actualFingerprint: string,
-  ) {
+  readonly expectedFingerprint: string;
+  readonly actualFingerprint: string;
+  constructor(expectedFingerprint: string, actualFingerprint: string) {
     super(`SQLite schema drift detected: expected ${expectedFingerprint}, actual ${actualFingerprint}`);
+    this.expectedFingerprint = expectedFingerprint;
+    this.actualFingerprint = actualFingerprint;
     this.name = 'SqliteSchemaDriftError';
   }
 }
