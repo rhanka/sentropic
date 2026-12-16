@@ -5,7 +5,7 @@
 // generations and leased pins (S2g) and barriers, disposal and migrations (S3)
 // extend the same coordinated writer. No Python, no addon, no helper binary.
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { AtomicUnit, CommitOptions } from '../atomic.js';
 import { canOperate, type ScopeGrant } from '../authority.js';
 import type { StorageScope, WriterFence } from '../contracts.js';
@@ -630,6 +630,66 @@ const createExtendedStagedRoot = (options: StagedKernelOptions, backend: SqliteS
   });
 };
 
+const SQLITE_INCARNATION_META_KEY = 'sqlite_store_incarnation';
+
+const hasTableRows = (engine: SqliteEngine, table: string): boolean => {
+  const present = engine.db
+    .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(table) as { ok: number } | undefined;
+  if (!present) return false;
+  const count = Number((engine.db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get() as { c: number }).c);
+  return count > 0;
+};
+
+const resolveSqliteStoreIncarnation = (engine: SqliteEngine, requested: string | undefined): string => {
+  if (requested !== undefined && requested.length === 0) {
+    throw new CanonicalOwnershipError('open-refused', 'sqlite kernel requires a non-empty store incarnation');
+  }
+  const row = engine.db
+    .prepare('SELECT value FROM cm_meta WHERE key = ?')
+    .get(SQLITE_INCARNATION_META_KEY) as { value: string } | undefined;
+  if (row !== undefined) {
+    if (requested !== undefined && requested !== row.value) {
+      throw new CanonicalOwnershipError(
+        'open-refused',
+        `SQLite store incarnation ${row.value}: refused incompatible reopening as ${requested}`,
+      );
+    }
+    return row.value;
+  }
+  if (
+    hasTableRows(engine, 'cm_scopes') ||
+    hasTableRows(engine, 'cm_journal_watermarks') ||
+    hasTableRows(engine, 'cm_gen_incarnations') ||
+    hasTableRows(engine, 'cm_gen_views')
+  ) {
+    throw new CanonicalOwnershipError('open-refused', 'SQLite store has durable state without a recorded store incarnation');
+  }
+  const effective = requested ?? `store-${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  engine.db.exec('BEGIN IMMEDIATE');
+  try {
+    engine.assertOwnership();
+    engine.db
+      .prepare('INSERT INTO cm_meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO NOTHING')
+      .run(SQLITE_INCARNATION_META_KEY, effective);
+    engine.db.exec('COMMIT');
+  } catch (error) {
+    try {
+      engine.db.exec('ROLLBACK');
+    } catch {
+      /* already rolled back */
+    }
+    throw error;
+  }
+  const persisted = engine.db
+    .prepare('SELECT value FROM cm_meta WHERE key = ?')
+    .get(SQLITE_INCARNATION_META_KEY) as { value: string } | undefined;
+  if (!persisted || persisted.value !== effective) {
+    throw new CanonicalOwnershipError('open-refused', 'failed to persist SQLite store incarnation');
+  }
+  return effective;
+};
+
 export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel => {
   const { path, moduleId, open, durable: rawDurable, ...neutral } = options;
   if (typeof moduleId !== 'string' || moduleId.length === 0) {
@@ -653,6 +713,7 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
   let boundIncarnation = '';
 
   try {
+    const effectiveIncarnation = resolveSqliteStoreIncarnation(engine, neutral.incarnation);
     if (durableEnabled) {
       scheduler = durable.generationOptions?.scheduler ?? new SqliteWriterScheduler(durable.schedulerOptions);
     }
@@ -886,13 +947,13 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
         });
       }
     } else if (staged) {
-      inner = createRootStagedKernel({ ...neutral, backend, moduleId });
+      inner = createRootStagedKernel({ ...neutral, incarnation: effectiveIncarnation, backend, moduleId });
       boundIncarnation = inner.incarnation;
     } else if (extended) {
-      inner = createExtendedStagedRoot({ ...neutral, moduleId }, backend);
+      inner = createExtendedStagedRoot({ ...neutral, incarnation: effectiveIncarnation, moduleId }, backend);
       boundIncarnation = inner.incarnation;
     } else {
-      inner = createKernel({ ...neutral, backend, moduleId });
+      inner = createKernel({ ...neutral, incarnation: effectiveIncarnation, backend, moduleId });
       boundIncarnation = inner.incarnation;
     }
   } catch (error) {

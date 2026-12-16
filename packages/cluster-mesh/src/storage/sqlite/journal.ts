@@ -254,8 +254,14 @@ export class SqliteJournalStore {
     const scopeKey = backendScopeKey(scope);
     return this.#withImmediateTx(inTx, () => {
       const existing = this.engine.db
-        .prepare('SELECT stream_incarnation AS streamIncarnation, watermark FROM cm_journal_watermarks WHERE scope_key = ?')
-        .get(scopeKey) as { streamIncarnation: string; watermark: number } | undefined;
+        .prepare('SELECT incarnation, stream_incarnation AS streamIncarnation, watermark FROM cm_journal_watermarks WHERE scope_key = ?')
+        .get(scopeKey) as { incarnation: string; streamIncarnation: string; watermark: number } | undefined;
+      if (existing !== undefined && existing.incarnation !== incarnation) {
+        throw new CanonicalOwnershipError(
+          'open-refused',
+          `journal stream belongs to incarnation ${existing.incarnation}, refusing ${incarnation}`,
+        );
+      }
       const streamIncarnation = existing?.streamIncarnation ?? `stream-${randomUUID()}`;
       const startSeq = (existing ? Number(existing.watermark) : 0) + 1;
       const endSeq = startSeq + count - 1;

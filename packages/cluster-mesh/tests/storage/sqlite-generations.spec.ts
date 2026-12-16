@@ -1008,4 +1008,93 @@ describe('S2g durable SQLite generations and leased pins', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  // MAJOR 4: Persist and recover file store incarnation without explicit incarnation + reject incompatible reopenings
+  it('persists and recovers store incarnation when reopened without an explicit incarnation and rejects mismatched reopenings', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s2g-incarnation-'));
+    const path = join(dir, 'incarnation.db');
+    const scope = { tenantId: 'tenant-s2g', workspaceId: 'ws-inc-default' };
+    const grant = liveGrant({ token: 'g-inc-default', scope });
+
+    const openDefault = (incarnation?: string) =>
+      createSqliteKernel({
+        path,
+        moduleId: 'engram-live',
+        ...(incarnation !== undefined ? { incarnation } : {}),
+        cursorSecret: 's2g-inc-secret',
+        durable: { journal: true, fences: true, generations: true, lifecycle: true },
+        generation: {
+          descriptor: LIVE_DESCRIPTOR,
+          fencing: 'none',
+        },
+      });
+
+    let firstIncarnation = '';
+    const k1 = openDefault();
+    try {
+      firstIncarnation = k1.incarnation;
+      assert.ok(firstIncarnation.length > 0);
+      const b1 = k1.bindNew(grant) as unknown as ScopedRuntime & {
+        journalRead(consumer: string, after: number, limit: number): Promise<{ events: readonly { seq: number; eventId: string }[]; watermark: number }>;
+      };
+      const g1 = b1.generationsExact(GEN_V1_CLAIM);
+      const h1 = await g1.begin('v-inc');
+      await g1.stage(h1, { records: { 'commit:inc-1': 'val-inc-1' } });
+      await g1.sealStep(h1, 5);
+      await g1.publish(h1, { metadata: 'M-inc-1' });
+
+      await b1.commitAtomic({
+        guards: [],
+        records: [],
+        appends: [{ chainId: 'inc-chain', record: { id: 'e1', bytes: '{}', hash: 'he1' }, expectation: { kind: 'absent', allocation: '0' } }],
+        updates: [],
+        relationships: [],
+        barriers: [],
+        purgeIntents: [],
+        indexWrites: [],
+      });
+    } finally {
+      k1.close();
+    }
+
+    // Reopen WITHOUT explicit incarnation -> MUST recover exact persisted store incarnation, generations, and journal stream!
+    const k2 = openDefault();
+    try {
+      assert.equal(k2.incarnation, firstIncarnation, 'reopen without explicit incarnation must recover persisted file incarnation');
+      const b2 = k2.bindNew(grant) as unknown as ScopedRuntime & {
+        journalRead(consumer: string, after: number, limit: number): Promise<{ events: readonly { seq: number; eventId: string }[]; watermark: number }>;
+      };
+      const g2 = b2.generationsExact(GEN_V1_CLAIM);
+      assert.equal(await g2.readRecord('v-inc', 'commit:inc-1'), 'val-inc-1');
+      assert.equal((await g2.pointer('v-inc')).version, 1);
+
+      const j2 = await b2.journalRead('c-inc', 0, 10);
+      assert.equal(j2.events.length, 1);
+      assert.equal(j2.events[0]!.seq, 1);
+
+      // Mismatched journal appendSegment must reject rather than reusing the existing scope stream under a foreign incarnation
+      assert.throws(
+        () =>
+          k2.journal!.appendSegment(scope, 'foreign-inc-999', {
+            commitId: 'c-bad',
+            committedAt: new Date().toISOString(),
+            segmentCount: 1,
+          }),
+        CanonicalOwnershipError,
+      );
+    } finally {
+      k2.close();
+    }
+
+    // Reopen WITH mismatched explicit incarnation -> MUST reject loudly!
+    try {
+      assert.throws(
+        () => openDefault('incompatible-incarnation-999'),
+        (error: unknown) => error instanceof CanonicalOwnershipError && error.code === 'open-refused',
+        'mismatched explicit incarnation on reopen must be refused',
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
