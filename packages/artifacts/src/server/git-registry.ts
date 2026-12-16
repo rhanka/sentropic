@@ -49,6 +49,14 @@ export function createGitRepositoryRegistry(entries: readonly GitRepositoryInput
     return record === undefined ? undefined : structuredClone(record);
   } };
 }
+/** OD2 (G0 v3 §1.2): delegated publication is host policy for one branch and principal, never a caller claim. */
+export function automaticPublicationDelegated(repository: GitRepository | undefined,
+  target: { branch: string; channel: string; principalId: string }): boolean {
+  const policy = repository?.publicationPolicy;
+  if (policy?.delegatedPublication === 'personal-only') return target.channel === 'personal';
+  return policy?.delegatedPublication === 'designated-shared' && (target.channel === 'personal'
+    || policy.sharedPublishers.some(entry => entry.branch === target.branch && entry.principalIds.includes(target.principalId)));
+}
 /** Git ref grammar, restricted to the host namespace; accepts branch names, never refs/heads aliases. */
 export function isAllowedGitBranch(branch: string): boolean {
   return branch.startsWith('artifact/') && !/[\x00-\x20\x7f~^:?*\[\\]/.test(branch) &&

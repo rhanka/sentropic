@@ -25,9 +25,10 @@ const encode = (value: Json): string => Array.isArray(value) ? `[${value.map(enc
     ? `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${encode(value[key])}`).join(',')}}`
     : JSON.stringify(value);
 /** Sorted-key JSON of the JSON-normalized value, so the signed bytes survive a JSON round trip. */
-const canonical = (value: unknown) => encode(JSON.parse(JSON.stringify(value)) as Json);
+export const canonical = (value: unknown) => encode(JSON.parse(JSON.stringify(value)) as Json);
 const sha = (data: string) => createHash('sha256').update(data).digest('hex');
-const HANDOFF_TAG = 'sentropic.sg4b.handoff.v1\n'; const RECEIPT_TAG = 'sentropic.sg4b.receipt.v1\n';
+const HANDOFF_TAG = 'sentropic.sg4b.handoff.v1\n';
+export const RECEIPT_TAG = 'sentropic.sg4b.receipt.v1\n';
 export const signed = (tag: string, body: object, key: KeyObject) => sign(null, Buffer.from(tag + canonical(body)), key).toString('base64url');
 export function valid(tag: string, body: object, signature: unknown, key: KeyObject | undefined) {
   try {
