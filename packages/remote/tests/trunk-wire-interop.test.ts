@@ -917,17 +917,15 @@ test('R2 fix2 M1: adapter.sweep() enforces hard expiry when the monotonic timer 
   const { adapter, clock } = composedHarness();
   clock.jumpTo(timeboxEndMs - 5_000);
   const peer = completeH2aHandshake(adapter, new WirePeer()).peer;
-  const sweep = (adapter as StaticTrunkAdapter & { sweep?: () => void }).sweep;
-  assert.ok(sweep, 'the adapter must expose a wall-clock sweep as the second line');
   clock.jumpTo(timeboxEndMs - 1);
-  sweep.call(adapter);
+  adapter.sweep();
   assert.deepEqual(peer.closeCodes, [], 'sweep before expiry is a no-op');
   clock.jumpTo(timeboxEndMs);
   // No fireDue(): the CLOCK_MONOTONIC setTimeout is assumed lagged by a step.
-  sweep.call(adapter);
+  adapter.sweep();
   assert.equal(peer.last('enrol.lifecycle').kind, 'hard-expired');
   assert.deepEqual(peer.closeCodes, [1008]);
-  sweep.call(adapter);
+  adapter.sweep();
   assert.deepEqual(peer.closeCodes, [1008], 'sweep is idempotent: exactly one close');
 });
 
@@ -972,9 +970,8 @@ test('R2 fix2 m5: composed hard expiry closes the browser and sends the trunk no
   broker.sweep();
   assert.equal(browserSocket.closed, 'session-ended', 'the broker sweep ends the browser at expiry');
   assert.deepEqual(peer.closeCodes, [], 'the broker sweep must not close the trunk');
-  const sweep = (adapter as StaticTrunkAdapter & { sweep?: () => void }).sweep;
-  assert.ok(sweep, 'the adapter sweep is the wall-clock second line for the trunk');
-  sweep.call(adapter);
+  // The adapter sweep is the wall-clock second line for the trunk.
+  adapter.sweep();
   assert.equal(peer.last('enrol.lifecycle').kind, 'hard-expired');
   assert.deepEqual(peer.closeCodes, [1008]);
 });
