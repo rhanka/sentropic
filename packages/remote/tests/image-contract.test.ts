@@ -4,7 +4,7 @@ import { test } from 'node:test';
 
 const remote = new URL('../', import.meta.url);
 const read = (path: string) => readFileSync(new URL(path, remote), 'utf8');
-const pinnedBase = 'node:22.22.1-alpine3.23@sha256:8094c002d08262dba12645a3b4a15cd6cd627d30bc782f53229a2ec13ee22a00';
+const pinnedBase = 'ghcr.io/rhanka/base/node:26@sha256:5b1f222ce36091f57c82023e7c0b45ecdd24f28c72d40879e4f61c2f169ef5f5';
 
 test('Remote image uses the pinned base and installs the lockfile as a non-root user', () => {
   const instructions = read('Dockerfile').split(/\r?\n/u)
@@ -14,9 +14,9 @@ test('Remote image uses the pinned base and installs the lockfile as a non-root 
   assert.deepEqual(instructions.filter((line) => /^WORKDIR\b/iu.test(line)), ['WORKDIR /home/node']);
   assert.deepEqual(instructions.filter((line) => /^USER\b/iu.test(line)), ['USER node']);
   assert.deepEqual(instructions.filter((line) => /^(?:COPY|ADD)\b/iu.test(line)), [
-    'COPY --chown=node:node apps/remote/package.json apps/remote/package-lock.json ./',
-    'COPY apps/remote/src ./src',
-    'COPY apps/remote/deploy/sql ./deploy/sql',
+    'COPY --chown=node:node packages/remote/package.json packages/remote/package-lock.json ./',
+    'COPY packages/remote/src ./src',
+    'COPY packages/remote/deploy/sql ./deploy/sql',
   ], 'only the package inputs, app source and deploy SQL may enter the image');
 
   const run = instructions.filter((line) => /^RUN\b/iu.test(line));
@@ -51,9 +51,9 @@ test('Remote image layout contains every repo file read at module load (BLOCKER-
   // entrypoint crash-loops with ENOENT before reading any configuration.
   // Assert the destination mapping, not just the source: a COPY to a wrong
   // destination would otherwise pass.
-  const ddl = 'apps/remote/deploy/sql/step-up-schema.sql';
-  assert.equal(destOf('apps/remote/deploy/sql'), 'deploy/sql', 'deploy SQL must land at ./deploy/sql');
-  assert.equal(destOf('apps/remote/src'), 'src', 'app source must land at ./src');
+  const ddl = 'packages/remote/deploy/sql/step-up-schema.sql';
+  assert.equal(destOf('packages/remote/deploy/sql'), 'deploy/sql', 'deploy SQL must land at ./deploy/sql');
+  assert.equal(destOf('packages/remote/src'), 'src', 'app source must land at ./src');
   const imagePath = 'deploy/sql/' + ddl.split('/').pop();
   assert.equal(imagePath, 'deploy/sql/step-up-schema.sql');
   // From the image loader `src/server/step-up.ts`, `../../deploy/sql/…`

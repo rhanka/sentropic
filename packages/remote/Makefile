@@ -93,3 +93,152 @@ lock-remote: check-remote-env
 	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e CI -e npm_config_cache=/tmp/npm-cache \
 		-v "$(REMOTE_REPO_DIR):/workspace" -w /workspace $(REMOTE_NODE_IMAGE) \
 		node scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace/packages/remote --no-workspaces
+
+# RC4 deployment gates: manifest renders, contract suites, the real
+# migration-Job database witness and the production-equivalent image.
+REPO_ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))../..)
+ENV ?= test-remote-rc4
+KUSTOMIZE ?= kubectl kustomize
+
+REMOTE_PG_IMAGE := postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+REMOTE_PG_PORT ?= 55497
+REMOTE_JOB_RUN_DIR := .tmp/remote-job-run
+REMOTE_RENDER_DIR := .tmp/remote-manifests
+REMOTE_TOOLS_DIR := $(REPO_ROOT)/.tmp/remote-tools
+# Test Node runs in a container: the host Node may lack TypeScript stripping
+# (Ubuntu builds), and the monorepo convention is containerized test runs.
+NODE_IMAGE ?= node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c
+REMOTE_DB_TESTS := packages/remote/tests/audit-pg.test.ts packages/remote/tests/step-up-pg.test.ts packages/remote/tests/control-state-schema-pg.test.ts packages/remote/tests/migration-job-pg.test.ts
+# Exact TAP pass total of the DB leg, pinned so a silently skipped suite
+# cannot read green. Update together with any test change.
+REMOTE_DB_EXPECTED_PASS := 45
+
+.PHONY: check-env deps render-remote-manifests test-remote-manifests test-remote-image
+.PHONY: test-remote-db
+
+check-env:
+	@command -v docker >/dev/null || { echo "docker is required" >&2; exit 1; }
+	@command -v node >/dev/null || { echo "node is required" >&2; exit 1; }
+	@command -v $(KUSTOMIZE) >/dev/null 2>&1 || command -v kubectl >/dev/null || { echo "kustomize (kubectl kustomize) is required" >&2; exit 1; }
+
+# Install the standalone lock into a scratch tools dir (outside the
+# workspace globs, so npm keeps the per-package lock authoritative) and
+# symlink every package into packages/remote/node_modules.
+deps: check-env
+	@set -e; \
+	stamp=$$(sha256sum "$(REPO_ROOT)/packages/remote/package-lock.json" | cut -d' ' -f1); \
+	if [ -f "$(REMOTE_TOOLS_DIR)/.deps-stamp" ] && [ "$$(cat "$(REMOTE_TOOLS_DIR)/.deps-stamp" 2>/dev/null)" = "$$stamp" ] && [ -f "$(REPO_ROOT)/packages/remote/node_modules/yaml/package.json" ]; then \
+		echo "remote deps cached (lock stamp match)"; \
+	else \
+	mkdir -p "$(REMOTE_TOOLS_DIR)" "$(REPO_ROOT)/packages/remote/node_modules"; \
+	cp "$(REPO_ROOT)/packages/remote/package.json" "$(REPO_ROOT)/packages/remote/package-lock.json" "$(REMOTE_TOOLS_DIR)/"; \
+	cd "$(REMOTE_TOOLS_DIR)" && npm ci --ignore-scripts --no-audit --no-fund && \
+	npm install --no-save --ignore-scripts --no-audit --no-fund yaml@2.9.1; \
+	for d in "$(REMOTE_TOOLS_DIR)"/node_modules/*; do \
+		name=$$(basename "$$d"); \
+		case "$$name" in .package-lock.json) continue;; esac; \
+		case "$$name" in @*) continue;; esac; \
+		ln -sfn "../../../.tmp/remote-tools/node_modules/$$name" "$(REPO_ROOT)/packages/remote/node_modules/$$name"; \
+	done; \
+	for d in "$(REMOTE_TOOLS_DIR)"/node_modules/@*/*; do \
+		[ -d "$$d" ] || continue; \
+		scope=$$(basename "$$(dirname "$$d")"); \
+		mkdir -p "$(REPO_ROOT)/packages/remote/node_modules/$$scope"; \
+		ln -sfn "../../../../.tmp/remote-tools/node_modules/$$scope/$$(basename "$$d")" "$(REPO_ROOT)/packages/remote/node_modules/$$scope/$$(basename "$$d")"; \
+	done; \
+	printf '%s' "$$stamp" > "$(REMOTE_TOOLS_DIR)/.deps-stamp"; \
+	fi
+
+render-remote-manifests: check-env
+	@set -e; cd "$(REPO_ROOT)"; mkdir -p "$(REMOTE_RENDER_DIR)"; \
+	for tier in preprod prod; do \
+		$(KUSTOMIZE) "$(REPO_ROOT)/packages/remote/deploy/k8s/overlays/$$tier" > "$(REMOTE_RENDER_DIR)/$$tier.yaml"; \
+	done; echo "rendered preprod/prod to $(REMOTE_RENDER_DIR)"
+
+test-remote-manifests: deps render-remote-manifests
+	@set -e; cd "$(REPO_ROOT)"; \
+	docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp \
+		-e REMOTE_RENDERED_MANIFESTS=/repo/$(REMOTE_RENDER_DIR) \
+		-v "$(REPO_ROOT):/repo" -w /repo "$(NODE_IMAGE)" \
+		node --disable-warning=ExperimentalWarning --test \
+		packages/remote/tests/image-contract.test.ts \
+		packages/remote/tests/overlay-contract.test.ts \
+		packages/remote/tests/manifests.test.ts \
+		packages/remote/tests/role-names.test.ts
+
+# The migration Job's REAL script runs end to end against a disposable
+# database here — never a TypeScript mirror of its probes. The setup runner
+# extracts the script from the rendered manifests, materializes the /sql
+# files from the rendered generated ConfigMap, writes the script plus
+# credential files, and creates the script-phase database with the canonical
+# platform roles; the recipe executes the script twice inside the database
+# container (real sh under the Job's -e flag, real psql, ConfigMap-sourced
+# /sql mount) — first apply plus replay against the already-migrated
+# database in the retry posture — then drops the script-phase objects and
+# runs the node witness second layer (per-role probes on real connections).
+# A failing script fails the target before the node suite runs.
+# Replay proof: the second run executes the same script against the same
+# script-phase database, in the posture the platform request stages for
+# a retried Job (objects already migrated, same roles). Both runs must
+# exit 0 before the script-phase objects are dropped below. Sourcing
+# under `sh -ec` executes the extracted text with the Job's `-e` flag
+# (the Job runs `sh -ec` with the script as its command string).
+test-remote-db: deps check-env
+	@set -e; cd "$(REPO_ROOT)"; c="sentropic-remote-$(ENV)-pg"; \
+	docker rm -f "$$c" >/dev/null 2>&1 || true; \
+	mkdir -p "$(REMOTE_JOB_RUN_DIR)/renders" "$(REMOTE_JOB_RUN_DIR)/sql"; \
+	cid=$$(docker run -d --name "$$c" --hostname remote-pg \
+		-p 127.0.0.1:$(REMOTE_PG_PORT):5432 \
+		-e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=postgres \
+		--mount "type=bind,source=$(REPO_ROOT)/$(REMOTE_JOB_RUN_DIR)/sql,target=/sql,readonly" \
+		--mount "type=bind,source=$(REPO_ROOT)/$(REMOTE_JOB_RUN_DIR),target=/jobrun,readonly" \
+		$(REMOTE_PG_IMAGE)); [ -n "$$cid" ] || { echo "remote-pg did not start" >&2; exit 1; }; \
+	trap 'docker rm -f "$$c" >/dev/null 2>&1' EXIT; \
+	ready=; for i in $$(seq 1 60); do \
+		[ "$$(docker exec -e PGPASSWORD=postgres "$$c" psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -tA -c 'SELECT 1;' 2>/dev/null)" = "1" ] && ready=1 && break; \
+		sleep 2; \
+	done; \
+	[ -n "$$ready" ] || { echo "remote-pg not ready" >&2; exit 1; }; \
+	$(KUSTOMIZE) "$(REPO_ROOT)/packages/remote/deploy/k8s/overlays/preprod" > "$(REMOTE_JOB_RUN_DIR)/renders/preprod.yaml"; \
+	$(KUSTOMIZE) "$(REPO_ROOT)/packages/remote/deploy/k8s/overlays/prod" > "$(REMOTE_JOB_RUN_DIR)/renders/prod.yaml"; \
+	docker run --rm --network "container:$$c" --user "$$(id -u):$$(id -g)" -e HOME=/tmp \
+		--env DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres \
+		--env REMOTE_JOB_RUN_DIR=/repo/$(REMOTE_JOB_RUN_DIR) \
+		-v "$(REPO_ROOT):/repo" -w /repo "$(NODE_IMAGE)" \
+		node --disable-warning=ExperimentalWarning packages/remote/tests/fixtures/migration-job-runner.ts; \
+	docker exec --env MIGRATION_URL_FILE=/jobrun/REMOTE_DB_MIGRATION_URL --env AUDIT_WRITER_URL_FILE=/jobrun/REMOTE_AUDIT_APPEND_URL --env APP_URL_FILE=/jobrun/REMOTE_DB_URL \
+		"$$c" sh -ec '. /jobrun/job.sh'; \
+	docker exec --env MIGRATION_URL_FILE=/jobrun/REMOTE_DB_MIGRATION_URL --env AUDIT_WRITER_URL_FILE=/jobrun/REMOTE_AUDIT_APPEND_URL --env APP_URL_FILE=/jobrun/REMOTE_DB_URL \
+		"$$c" sh -ec '. /jobrun/job.sh'; \
+	docker exec -e PGPASSWORD=postgres "$$c" psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -q \
+		-c 'drop database if exists remote_migration_job_run with (force)' \
+		-c 'drop role if exists remote_migration' -c 'drop role if exists remote_app' \
+		-c 'drop role if exists remote_audit_writer' -c 'drop role if exists remote_owner' \
+		-c 'drop role if exists audit_owner' >/dev/null; \
+	present=""; for f in $(REMOTE_DB_TESTS); do [ -f "$$f" ] && present="$$present $$f"; done; \
+	[ -n "$$present" ] || { echo "test-remote-db selection is empty" >&2; exit 1; }; \
+	status=0; out=$$(docker run --rm --network "container:$$c" --user "$$(id -u):$$(id -g)" -e HOME=/tmp \
+		--env REMOTE_DB_SERVER_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres \
+		--env DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres \
+		-v "$(REPO_ROOT):/repo" -w /repo "$(NODE_IMAGE)" \
+		node --disable-warning=ExperimentalWarning --test --test-reporter=tap --test-concurrency=1 --test-timeout=300000 -- $$present 2>&1) || status=$$?; \
+	printf '%s\n' "$$out"; \
+	[ $$status -eq 0 ] && printf '%s\n' "$$out" | grep -q "^# pass $(REMOTE_DB_EXPECTED_PASS)$$" && \
+	printf '%s\n' "$$out" | grep -q '^# skipped 0$$' && printf '%s\n' "$$out" | grep -q '^# fail 0$$'
+
+# Pipeline + workflow contract suites (vendored linter, fixture-driven).
+.PHONY: test-remote-pipeline
+test-remote-pipeline: deps check-env
+	@set -e; cd "$(REPO_ROOT)"; \
+	docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp \
+		-v "$(REPO_ROOT):/repo" -w /repo "$(NODE_IMAGE)" \
+		node --disable-warning=ExperimentalWarning --test \
+		packages/remote/tests/pipeline.test.ts \
+		packages/remote/tests/workflow-contract.test.ts
+
+# Production-equivalent image: builds the standalone Remote image from the
+# repo-root context (the Dockerfile COPY paths are repo-relative).
+test-remote-image: check-env
+	@set -e; cd "$(REPO_ROOT)"; \
+	docker build -f packages/remote/Dockerfile -t sentropic-remote:rc4-candidate .; \
+	docker image inspect sentropic-remote:rc4-candidate --format '{{.Id}} {{.Config.User}} {{json .Config.Cmd}}'
