@@ -13,6 +13,8 @@
 - Local completions: the nonce also covers `kind` and `expectedReleaseId`, and the first admission
   refuses a completion sealed in the future. `verifyStoredReceipt` also compares the storage scope of
   both origins and, for a local receipt, its ledger id and tree; historical receipts keep verifying.
+- `LiveTransaction.client` (optional): the connection of a Postgres live transaction, so an authority
+  that reads the same database under the artifact's lock takes no second one. No migration.
 
 ## 0.2.33
 
