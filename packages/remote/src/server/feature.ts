@@ -99,7 +99,7 @@ function withAuthorityAdmission(
       const invocation = invocationFrom(request.method, request.route, (name) => {
         const value = request.headers[name] ?? request.headers[name.toLowerCase()];
         return Array.isArray(value) ? value[0] : value;
-      });
+      }, authority.generationId);
       let timer: ReturnType<typeof setTimeout> | undefined;
       let timedOut = false;
       const abort = new AbortController();
@@ -160,7 +160,7 @@ export function createRemoteFeatureModule(options: RemoteFeatureOptions): Remote
   // runtime-generation identifier and retain an immutable snapshot of the
   // bound input (never the caller's object reference). Two generations sharing
   // the same port objects are rejected; create one module per runtime.
-  let boundAuthority: { readonly generationId: string; readonly authority: RemoteSharedAuthority } | undefined;
+  let boundAuthority: RemoteSharedAuthority | undefined;
   const bindAuthority = (input: RemoteFeatureAuthorityInput): RemoteSharedAuthority => {
     const generationId = input.generationId ?? options.generationId;
     if (typeof generationId !== 'string' || generationId.trim() === '') {
@@ -172,22 +172,20 @@ export function createRemoteFeatureModule(options: RemoteFeatureOptions): Remote
     if (!boundAuthority) {
       boundAuthority = Object.freeze({
         generationId,
-        authority: Object.freeze({
-          context: input.context,
-          receipts: input.receipts,
-          ...(options.unverifiedRefusals ? { unverifiedRefusals: options.unverifiedRefusals } : {}),
-        }),
+        context: input.context,
+        receipts: input.receipts,
+        ...(options.unverifiedRefusals ? { unverifiedRefusals: options.unverifiedRefusals } : {}),
       });
-      return boundAuthority.authority;
+      return boundAuthority;
     }
     if (
       boundAuthority.generationId !== generationId
-      || boundAuthority.authority.context !== input.context
-      || boundAuthority.authority.receipts !== input.receipts
+      || boundAuthority.context !== input.context
+      || boundAuthority.receipts !== input.receipts
     ) {
       throw new Error('Remote feature module is bound to a single runtime authority: create one module per Cluster Mesh runtime generation');
     }
-    return boundAuthority.authority;
+    return boundAuthority;
   };
   // Ownership is validated at preparation: an unrestricted or overlapping
   // claim fails before the mesh ever mounts the namespace (B4, round 2).
