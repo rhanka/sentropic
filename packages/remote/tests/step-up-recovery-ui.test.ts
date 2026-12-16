@@ -772,6 +772,37 @@ test('should settle popup-closed when the user closes the popup after the handof
     'a fresh challenge is minted for the retry');
 });
 
+test('should release a recovery whose popup closed after another tab\'s wake-up and no proof', async (t) => {
+  // The recovery twin of the acquire case in `step-up-connection.test.ts`: the
+  // wake-up came from another tab, and the endpoint still holds no proof.
+  const h = harness({ reactivateResponse: { status: 202, body: { code: 'step-up-pending', retryAfterMs: 2_000 } } });
+  const shell = await mountShell(h);
+  t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
+  const socket = h.fixture.sockets[0];
+  const attempts = () => h.calls.filter((call) => call.url === '/api/v1/reactivate').length;
+  const poll = async () => { h.scheduler.advance(2_000); await flush(); await flush(); };
+
+  socket.emit(connState(recoveryRequired));
+  button(h.fixture.root, recoveryButtonLabels['resume-after-unclean']).click();
+  socket.emit(recoverState('resume-after-unclean'));
+  sendReady(h.fixture, h.popups[0]);
+  h.bus.done();
+  await flush();
+  await flush();
+  await poll();
+  h.popups[0].closed = true;
+  await poll();
+  assert.doesNotMatch(h.fixture.root.textContent!, /fermée avant la fin/, 'this answer may predate the close');
+  await poll();
+  assert.match(h.fixture.root.textContent!, /fermée avant la fin/, 'the endpoint holds no proof for a closed popup');
+
+  const settled = attempts();
+  await poll();
+  assert.equal(attempts(), settled, 'the settled recovery polls nothing');
+  button(h.fixture.root, recoveryButtonLabels['resume-after-unclean']).click();
+  assert.equal(h.popups.length, 2, 'the tab can start over');
+});
+
 test('should pace the recovery poll on retryAfterMs instead of the 2 s acquire tick', async (t) => {
   // R2-MINOR-1: the endpoint answers 202 with `retryAfterMs: 30_000`. The 2 s retry tick
   // is acquire-only and must not POST; only the scheduled poll — or a genuine wake-up —

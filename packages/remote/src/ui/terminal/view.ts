@@ -468,6 +468,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       clearStepUpError();
       status.textContent = stepUpMessages.pending;
       refresh();
+      ceremony?.pending();
       return;
     } else if (!waiting || epoch !== undefined) {
       return;

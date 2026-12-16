@@ -195,6 +195,13 @@ export interface StepUpCeremony {
   readonly handedOff: boolean;
   /** Hands the ticket over exactly once, then erases the opener's copy. */
   start(ticket: string, ticketExpiresAtMs?: number, challengeExpiresAtMs?: number): void;
+  /**
+   * Reports a `step-up-pending` answer: the broker holds no proof yet. After a wake-up the
+   * close of our popup reads as the done page's own, but the wake-up may come from another
+   * tab. The second answer after the close settles `popup-closed`: it replies to an attempt
+   * sent once the popup was gone, when a proof would already exist.
+   */
+  pending(): void;
   /** Resolves when the ceremony completes, fails, times out, or is cancelled. */
   done(): Promise<StepUpFlowOutcome>;
   cancel(): void;

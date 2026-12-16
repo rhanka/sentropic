@@ -145,10 +145,13 @@ export function createBrowserStepUpClient(
     let readyReceived = false;
     let wakeRetried = false;
     let pendingTicket: string | undefined;
-    // Suppression of the close settle: a wake-up seen while the ticket is already handed
-    // off proves the done page ran (it broadcasts before closing itself). A wake-up seen
+    // Suppression of the close settle: a wake-up seen while the ticket is already handed off
+    // reads as our done page, which broadcasts before closing itself. It carries no identity:
+    // `pending()` settles the close when it came from another tab instead. A wake-up seen
     // before any handoff is untrusted and never suppresses on its own.
     let wakeAfterHandoff = false;
+    // `step-up-pending` answers received since our popup closed: see `pending()`.
+    let pendingSinceClose = 0;
     let cancelTimeout: (() => void) | undefined;
     let cancelPoll: (() => void) | undefined;
     let cancelGrace: (() => void) | undefined;
@@ -239,7 +242,7 @@ export function createBrowserStepUpClient(
     }
 
     // One wake-up triggers exactly one retry and never settles the ceremony. A wake-up
-    // seen while the ticket is handed off proves the done page ran, so a closed popup
+    // seen while the ticket is handed off reads as our done page, so a closed popup
     // afterwards is its self-close: arm suppression and drop any armed close grace. A
     // wake-up seen before any handoff is untrusted (any same-origin tab can broadcast the
     // single key): it still triggers the one retry but never suppresses and never cancels
@@ -266,17 +269,20 @@ export function createBrowserStepUpClient(
       cancelRetry = schedule(retryMs, tick);
     }
 
+    function popupClosed(): boolean {
+      try { return Boolean(popup?.closed); } catch { return false; }
+    }
+
     function checkClosed() {
       if (settled) return;
-      let isClosed = false;
-      try { isClosed = Boolean(popup?.closed); } catch { isClosed = false; }
-      if (isClosed) {
+      if (popupClosed()) {
         // Only a close after the handoff with a wake-up seen while handed off is the
         // expected done-page self-close: keep watching without settling — only
-        // broker/endpoint outcomes, challenge expiry, connection loss or explicit cancel
-        // settle from here. Any other close (no handoff yet, or a user close after the
-        // handoff with no wake-up) settles `popup-closed` after the grace, so the
-        // surfaces stay reachable instead of dead-ending until challenge expiry.
+        // broker/endpoint outcomes (repeated `pending` answers included), challenge expiry,
+        // connection loss or explicit cancel settle from here. Any other close (no handoff
+        // yet, or a user close after the handoff with no wake-up) settles
+        // `popup-closed` after the grace, so the surfaces stay reachable
+        // instead of dead-ending until challenge expiry.
         if (posted && wakeAfterHandoff) {
           cancelPoll = schedule(pollIntervalMs, checkClosed);
           return;
@@ -354,6 +360,11 @@ export function createBrowserStepUpClient(
         // popup exactly once, only after its checked ready beacon, and never put in a URL.
         pendingTicket = ticket;
         postTicketIfHeld();
+      },
+      pending() {
+        if (settled || !posted || !popupClosed()) return;
+        pendingSinceClose += 1;
+        if (pendingSinceClose > 1) settle({ status: 'popup-closed' }, false);
       },
       done() { return donePromise; },
       cancel() { onAbort(); },
