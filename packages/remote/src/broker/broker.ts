@@ -1311,8 +1311,13 @@ export class RemoteBroker {
       case 'term.closed':
         // §4.3.4 / SAT-19: `h2a remote off` — opt-out closes subscriptions and
         // revokes the lease immediately, on the workstation's authority.
+        // r4 (M7): the browser exit keeps the confirmed cause so the UI renders
+        // the opt-out distinctly; any other closure stays cause-less.
         if (record.reason === 'opt-out') this.revokeShare(record.sid);
-        this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid });
+        this.#sendChannel(channel, {
+          t: 'term.exit', ch: channel.ch, sid: channel.sid,
+          ...(record.reason !== undefined ? { reason: record.reason } : {}),
+        });
         this.#remove(channel);
         return;
     }

@@ -262,6 +262,13 @@ interface Exit extends ChannelAddress {
   t: 'term.exit';
   code?: number;
   signal?: string;
+  /**
+   * r4 (M7): broker-confirmed closure cause. The broker relays the trunk
+   * `term.closed` opt-out as a browser `term.exit` carrying this reason, so the
+   * UI renders it distinctly from a disconnected or unavailable workstation —
+   * never as a failed local revocation.
+   */
+  reason?: 'opt-out';
 }
 /**
  * §4.3.4: the workstation emits `term.closed { reason: 'opt-out' }` when

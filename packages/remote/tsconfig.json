@@ -9,5 +9,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "tests/activation.test.ts", "tests/fixtures/config/**/*.ts"]
+  "include": ["src/**/*.ts", "tests/activation.test.ts", "tests/step-up-auth-hono.test.ts", "tests/fixtures/config/**/*.ts"]
 }

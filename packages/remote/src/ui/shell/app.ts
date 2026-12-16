@@ -1,0 +1,658 @@
+import { mountRemote } from '../catalogue/index.ts';
+import type { ConnectionState, ConnState } from '../catalogue/index.ts';
+import type { ConnectBrowser } from '../catalogue/transport.ts';
+import {
+  hasRestrictiveLatch,
+  latchBannerCopy,
+  readRecoverySuccessBody,
+  recoveryButtonLabels,
+  recoveryDialogCopy,
+  recoveryErrorCopy,
+  recoveryExecutePath,
+} from '../catalogue/conn-state.ts';
+import type { RecoveryOp } from '../catalogue/conn-state.ts';
+import { action, confirmation } from '../session-controls/view.ts';
+import { KILL_PATH, killConfirmCopy, killFactCopy, killStatusCopy, killUnconfirmedCopy, readKillResult, revokeKeyLabel } from '../session-controls/kill.ts';
+import type { StopIfIncarnation } from '../session-controls/view.ts';
+import { createBrowserStepUpClient } from '../step-up/client.ts';
+import type { RecoveryChallenge, StepUpCeremony, StepUpClientPort, StepUpFlowOutcome } from '../step-up/port.ts';
+import { STEP_UP_CONTINUE_LABEL, stepUpMessages } from '../step-up/port.ts';
+import type { MountTerminal } from '../terminal/xterm.ts';
+
+export interface RemoteShellSessionInfo {
+  readonly userId: string;
+  readonly email: string;
+  readonly tenantId: string;
+  readonly expiresAt: number;
+  readonly siteSessionId?: string;
+}
+
+export interface BootstrapRemoteShellOptions {
+  readonly fetchImpl?: typeof fetch;
+  readonly connect?: ConnectBrowser;
+  readonly terminal?: MountTerminal;
+  readonly stopIfIncarnation?: StopIfIncarnation;
+  readonly stepUp?: StepUpClientPort;
+  readonly schedule?: (delayMs: number, callback: () => void) => () => void;
+}
+
+const stateLabels: Record<ConnectionState, string> = {
+  connecting: 'Connecting…', live: '● live', reconnecting: 'Reconnecting…', closed: 'Disconnected',
+};
+
+const defaultSchedule = (delayMs: number, callback: () => void) => {
+  // Clamp like `systemClock`: a far-future `retryAfterMs` must wait, never overflow to an at-once fire.
+  const timer = setTimeout(callback, Math.min(Math.max(0, delayMs), 2_147_483_647));
+  (timer as { unref?: () => void }).unref?.();
+  return () => clearTimeout(timer);
+};
+
+// r4 §2.4 recovery contract: HTTP 202 { code: 'step-up-pending', retryAfterMs } is non-terminal.
+const RECOVERY_RETRY_DEFAULT_MS = 2_000;
+// Floor for the 202 retry delay: a `retryAfterMs: 0` (or any sub-floor value) must not turn the
+// poll into an immediate re-POST hammering an endpoint whose every call is a consumption attempt.
+const RECOVERY_RETRY_FLOOR_MS = 1_000;
+
+function isSessionInfo(value: unknown): value is RemoteShellSessionInfo {
+  if (!value || typeof value !== 'object') return false;
+  const item = value as Record<string, unknown>;
+  return typeof item.userId === 'string' && typeof item.email === 'string' &&
+    typeof item.tenantId === 'string' && typeof item.expiresAt === 'number' &&
+    (item.siteSessionId === undefined || typeof item.siteSessionId === 'string');
+}
+
+function renderSignIn(root: HTMLElement) {
+  const doc = root.ownerDocument;
+  const card = Object.assign(doc.createElement('section'), { className: 'remote-signin' });
+  card.append(
+    Object.assign(doc.createElement('h1'), { textContent: 'Sentropic Remote' }),
+    Object.assign(doc.createElement('p'), { textContent: 'Sign in with Passkey (auth.sent-tech.ca) to view and operate your live workstation sessions.' }),
+    Object.assign(doc.createElement('a'), { className: 'remote-cta', href: '/auth/login', textContent: 'Sign in with Passkey' }),
+  );
+  root.replaceChildren(card);
+}
+
+async function probeSession(fetchFn: typeof fetch): Promise<RemoteShellSessionInfo | null> {
+  try {
+    const response = await fetchFn('/auth/session', { credentials: 'same-origin' });
+    if (response.status === 200) {
+      const payload: unknown = await response.json();
+      if (isSessionInfo(payload)) return payload;
+    }
+  } catch { /* fail closed */ }
+  return null;
+}
+
+export async function bootstrapRemoteShell(
+  root: HTMLElement,
+  options: BootstrapRemoteShellOptions = {},
+): Promise<{ dispose(): void }> {
+  const fetchFn = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+  const session = await probeSession(fetchFn);
+  if (!session) {
+    renderSignIn(root);
+    return { dispose() { root.replaceChildren(); } };
+  }
+
+  const doc = root.ownerDocument;
+  const container = Object.assign(doc.createElement('div'), { className: 'remote-shell' });
+  const header = Object.assign(doc.createElement('header'), { className: 'remote-shell-header' });
+  const meta = Object.assign(doc.createElement('div'), { className: 'remote-actions' });
+  const pulse = Object.assign(doc.createElement('span'), { className: 'remote-badge remote-badge-live', textContent: stateLabels.connecting });
+  meta.append(
+    Object.assign(doc.createElement('strong'), { textContent: 'Sentropic Remote' }),
+    Object.assign(doc.createElement('span'), { className: 'remote-badge', textContent: session.tenantId }),
+    pulse,
+  );
+  const actions = Object.assign(doc.createElement('div'), { className: 'remote-actions' });
+  const status = doc.createElement('p');
+  status.setAttribute('role', 'status');
+  // Latch banners (killed / quarantined / recovery-required) and the recovery dialog live here.
+  const latchBanner = Object.assign(doc.createElement('section'), { className: 'remote-latch-banner' });
+  latchBanner.hidden = true;
+  // The three kill facts (fenced / persisted / workstationAcked) render separately.
+  const killFacts = Object.assign(doc.createElement('div'), { className: 'remote-kill-facts' });
+  killFacts.hidden = true;
+  const workspace = doc.createElement('div');
+  header.append(meta, actions);
+  container.append(header);
+  root.replaceChildren(container);
+
+  let disposed = false;
+  let signedOut = false;
+  let killInFlight = false;
+  let killed = false;
+  let probeSeq = 0;
+  let remote: ReturnType<typeof mountRemote> | undefined;
+  let connHint: ConnState | undefined;
+  // Recovery ceremony state: one pending recovery per connection, cleared by any restrictive latch.
+  let recoveryRequest: AbortController | undefined;
+  let recoveryCeremony: StepUpCeremony | undefined;
+  let recoveryChallenge: RecoveryChallenge | undefined;
+  let currentRecoveryOp: RecoveryOp | undefined;
+  let recoveryPollStarted = false;
+  // r4 (M2): one scheduled recovery poll per pending challenge; cancelled on any terminal
+  // answer, connection loss or restrictive transition.
+  let recoveryPollCancel: (() => void) | undefined;
+  // Single-flight guard for the frozen execution POST: a wake-up arriving while a poll
+  // is in flight is dropped (like the acquire `waiting` guard), never doubled.
+  let recoveryFetchInFlight = false;
+  const schedule = options.schedule ?? defaultSchedule;
+
+  function failClosedToSignIn() {
+    if (disposed || signedOut) return;
+    signedOut = true;
+    killConfirm.hide();
+    cancelRecovery();
+    remote?.dispose();
+    remote = undefined;
+    renderSignIn(root);
+  }
+  const stopAll = action(actions, 'Stop all remote control', () => {
+    killConfirm.show(killConfirmCopy);
+  });
+  const signOut = action(actions, 'Sign out', () => {
+    signOut.disabled = true;
+    status.textContent = '';
+    void fetchFn('/auth/logout', { method: 'POST', credentials: 'same-origin' }).then((res) => {
+      if (disposed || signedOut) return;
+      if (!res.ok) {
+        signOut.disabled = false;
+        status.textContent = 'Échec de la déconnexion. Réessaie.';
+        return;
+      }
+      failClosedToSignIn();
+    }, () => {
+      if (disposed || signedOut) return;
+      signOut.disabled = false;
+      status.textContent = 'Échec de la déconnexion. Réessaie.';
+    });
+  });
+  const killConfirm = confirmation(container, 'Confirm stop all', 'Cancel', () => {
+    const revokeKey = killConfirm.dangerChecked();
+    killInFlight = true;
+    stopAll.disabled = true;
+    void fetchFn(KILL_PATH, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ revokeKey }),
+    }).then(async (res) => {
+      killInFlight = false;
+      if (disposed || signedOut) return;
+      if (!res.ok) { stopAll.disabled = false; status.textContent = 'Stop all request failed'; return; }
+      // fenced / persisted / workstationAcked are three distinct facts: render them separately.
+      const result = readKillResult(await res.json().catch(() => null));
+      if (!result) {
+        // An unparseable 200 body is a failed, unconfirmed stop: the one control that
+        // can retry it stays usable, exactly like the `!res.ok` path.
+        stopAll.disabled = false;
+        status.textContent = killUnconfirmedCopy;
+        return;
+      }
+      killed = true;
+      renderKillFacts(result, revokeKey);
+      pulse.textContent = 'Stopped';
+      // r4 three stop facts: the status line is derived from the facts only.
+      status.textContent = killStatusCopy(result);
+    }, () => {
+      killInFlight = false;
+      if (!disposed && !signedOut) { stopAll.disabled = false; status.textContent = 'Stop all request failed'; }
+    });
+  }, undefined, { dangerLabel: revokeKeyLabel });
+
+  function renderKillFacts(result: ReturnType<typeof readKillResult>, revokeKey: boolean) {
+    killFacts.replaceChildren();
+    if (!result) { killFacts.hidden = true; return; }
+    const lines: string[] = [
+      killFactCopy.fenced,
+      result.persisted ? killFactCopy.persistedYes : killFactCopy.persistedNo,
+      result.workstationAcked ? killFactCopy.ackedYes : killFactCopy.ackedNo,
+    ];
+    if (revokeKey) lines.push('Clé du poste révoquée.');
+    if (result.stateGeneration !== null) {
+      // Decimal string rendered as-is: never converted to a JS number.
+      lines.push(`Génération d'état : ${result.stateGeneration}`);
+    }
+    for (const line of lines) {
+      const p = doc.createElement('p');
+      p.textContent = line;
+      killFacts.append(p);
+    }
+    if (!result.persisted) {
+      const danger = doc.createElement('p');
+      danger.className = 'remote-banner-danger';
+      danger.textContent = latchBannerCopy.persistedPending;
+      killFacts.append(danger);
+    }
+    killFacts.hidden = false;
+  }
+
+  // Renders the latch set of `conn.state` (display hint only, zero trust). r4: every effective
+  // latch is listed separately, and the predecessor-barrier hint gets its own distinct state.
+  function renderConnState(hint: ConnState) {
+    connHint = hint;
+    latchBanner.replaceChildren();
+    const latches = hint.latches;
+    const anyLatch = hasRestrictiveLatch(latches);
+    if (!anyLatch && hint.persisted && !hint.brokerFencePending) {
+      latchBanner.hidden = true;
+      return;
+    }
+    latchBanner.hidden = false;
+    if (latches.killed) latchBanner.append(latchLine(latchBannerCopy.killed), recoveryButton('reactivate'));
+    if (latches.quarantined) latchBanner.append(latchLine(latchBannerCopy.quarantined), recoveryButton('unquarantine'));
+    if (latches.recoveryRequired) {
+      latchBanner.append(latchLine(latchBannerCopy.recoveryRequired));
+      latchBanner.append(recoveryButton('resume-after-unclean'));
+      latchBanner.append(action(latchBanner, recoveryDialogCopy.keepStopped, () => { void postKill(false); }));
+      latchBanner.append(action(latchBanner, recoveryDialogCopy.revokeKey, () => { void postKill(true); }));
+    }
+    // r4 §4.3.9: distinct « waiting for the previous broker authority to expire » state while the
+    // predecessor-fencing barrier has not completed. Display hint, not client-side authorization.
+    if (hint.brokerFencePending) {
+      latchBanner.append(latchLine(latchBannerCopy.brokerFencePending));
+      if (!hint.recoveryAvailable) latchBanner.append(latchLine(latchBannerCopy.recoveryUnavailable));
+    }
+    if (!hint.persisted) {
+      const danger = doc.createElement('p');
+      danger.className = 'remote-banner-danger';
+      danger.textContent = latchBannerCopy.persistedPending;
+      latchBanner.append(danger);
+    }
+    if (hint.mode === 'restricted') latchBanner.append(latchLine(latchBannerCopy.restrictedMode));
+    if (hint.stateGeneration !== undefined) {
+      // Decimal string, displayed verbatim — never a JS number.
+      latchBanner.append(latchLine(`Génération d'état : ${hint.stateGeneration}`));
+    }
+  }
+
+  function latchLine(copy: string): HTMLElement {
+    const p = doc.createElement('p');
+    p.textContent = copy;
+    return p;
+  }
+
+  function recoveryButton(op: RecoveryOp): HTMLButtonElement {
+    const buttonEl = action(latchBanner, recoveryButtonLabels[op], () => { startRecovery(op); });
+    // r4: recovery controls stay disabled while recoveryAvailable is false (e.g. during the
+    // predecessor barrier). The hint never authorizes anything; the server re-checks anyway.
+    buttonEl.disabled = !(connHint?.recoveryAvailable ?? true);
+    return buttonEl;
+  }
+
+  function postKill(revokeKey: boolean): Promise<void> {
+    return fetchFn(KILL_PATH, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ revokeKey }),
+    }).then(async (res) => {
+      if (disposed || signedOut) return;
+      if (!res.ok) { status.textContent = 'Stop all request failed'; return; }
+      const result = readKillResult(await res.json().catch(() => null));
+      if (!result) {
+        // Same fail-closed rule as the banner path: an unparseable 200 never latches
+        // `killed`, so a reconnect still re-enables the stop control for a retry.
+        status.textContent = killUnconfirmedCopy;
+        return;
+      }
+      killed = true;
+      renderKillFacts(result, revokeKey);
+      pulse.textContent = 'Stopped';
+      status.textContent = killStatusCopy(result);
+    }, () => {
+      if (!disposed && !signedOut) status.textContent = 'Stop all request failed';
+    });
+  }
+
+  // One place resetting the poll chain for every recovery ending: a stale flag, timer
+  // or in-flight mark must never leak into the next attempt (R2-MINOR-2). Only the
+  // current (or no) request owns the chain: a late answer for a superseded request must
+  // not touch the new attempt's state.
+  function resetRecoveryPoll(request: AbortController) {
+    if (recoveryRequest !== undefined && recoveryRequest !== request) return;
+    recoveryPollCancel?.();
+    recoveryPollCancel = undefined;
+    recoveryPollStarted = false;
+    recoveryFetchInFlight = false;
+  }
+
+  function cancelRecovery() {
+    const request = recoveryRequest;
+    recoveryRequest = undefined;
+    recoveryCeremony = undefined;
+    recoveryChallenge = undefined;
+    recoveryFallback.hidden = true;
+    if (request) resetRecoveryPoll(request);
+    else {
+      recoveryPollCancel?.();
+      recoveryPollCancel = undefined;
+      recoveryPollStarted = false;
+      recoveryFetchInFlight = false;
+    }
+    request?.abort();
+  }
+
+  function finishRecovery(request: AbortController) {
+    // A late answer for a superseded request must not touch the new attempt's poll
+    // chain or fallback: only aborting the old signal below is always safe.
+    if (recoveryRequest === undefined || recoveryRequest === request) {
+      resetRecoveryPoll(request);
+      recoveryFallback.hidden = true;
+      if (recoveryRequest === request) {
+        recoveryRequest = undefined;
+        recoveryChallenge = undefined;
+        recoveryCeremony = undefined;
+      }
+    }
+    // Release the ceremony timers now that the endpoint has answered terminally: the
+    // abort settles the client ceremony as cancelled, which `onRecoveryCeremonyDone`
+    // ignores once the request is cleared above.
+    if (!request.signal.aborted) request.abort();
+  }
+
+  // The recovery path is explicit 2FA: same blank popup + start ticket + /auth/step-up/start,
+  // then the frozen endpoint. A recovery never retries an acquire and never restores a grant.
+  function startRecovery(op: RecoveryOp) {
+    if (disposed || signedOut || recoveryRequest) return;
+    // r4 display hint: while recoveryAvailable is false (predecessor barrier pending) no
+    // recovery ceremony starts. The server independently refuses with recovery-unavailable.
+    if (connHint && !connHint.recoveryAvailable) {
+      status.textContent = latchBannerCopy.recoveryUnavailable;
+      return;
+    }
+    // A previous ceremony ending may have left a stale poll flag behind: reset the
+    // chain so this attempt's own poll starts (R2-MINOR-2). No attempt is running here —
+    // `recoveryRequest` is unset per the guard above — so the reset cannot clobber one.
+    recoveryPollCancel?.();
+    recoveryPollCancel = undefined;
+    recoveryPollStarted = false;
+    recoveryFetchInFlight = false;
+    const request = new AbortController();
+    recoveryRequest = request;
+    currentRecoveryOp = op;
+    recoveryChallenge = undefined;
+    recoveryFallback.hidden = true;
+    status.textContent = stepUpMessages.inProgress;
+    // The blank popup opens synchronously inside this click, before any await and before
+    // ctl.recover leaves the tab. The wake-up is an execution accelerator: an immediate
+    // execution POST once the challenge is held. The 2 s acquire tick never drives
+    // recovery, so the endpoint's `retryAfterMs` paces the poll (R2-MINOR-1).
+    recoveryCeremony = stepUp.openCeremony(request.signal, {
+      onWake: () => accelerateRecoveryPoll(request),
+    });
+    const ceremony = recoveryCeremony;
+    void ceremony.done().then((outcome) => onRecoveryCeremonyDone(request, ceremony, op, outcome));
+    if (recoveryCeremony.popup === null) {
+      status.textContent = stepUpMessages.popupBlocked;
+      offerRecoveryFallback(op);
+    }
+    remote?.requestRecovery(op);
+  }
+
+  // One persistent second-gesture button, rendered outside the replaced banner children so a
+  // conn.state re-render never wipes it. The gesture reopens a fresh popup with the held
+  // ticket — it never mints a second challenge.
+  const recoveryFallback = action(container, STEP_UP_CONTINUE_LABEL, () => { reopenRecovery(); });
+  recoveryFallback.hidden = true;
+
+  function offerRecoveryFallback(_op: RecoveryOp) {
+    if (disposed || signedOut) return;
+    recoveryFallback.hidden = false;
+  }
+
+  function reopenRecovery() {
+    const request = recoveryRequest;
+    const challenge = recoveryChallenge;
+    if (disposed || signedOut || !request || !challenge || request.signal.aborted) return;
+    recoveryFallback.hidden = true;
+    status.textContent = stepUpMessages.inProgress;
+    // A fresh blank popup, opened synchronously inside this second click gesture.
+    const ceremony = stepUp.openCeremony(request.signal, {
+      onWake: () => accelerateRecoveryPoll(request),
+    });
+    recoveryCeremony = ceremony;
+    void ceremony.done().then((outcome) => onRecoveryCeremonyDone(request, ceremony, currentRecoveryOp ?? 'reactivate', outcome));
+    if (ceremony.popup === null) {
+      status.textContent = stepUpMessages.popupBlocked;
+      offerRecoveryFallback(currentRecoveryOp ?? 'reactivate');
+      return;
+    }
+    if (!ceremony.started) ceremony.start(challenge.startTicket, challenge.ticketExpiresAtMs, challenge.expiresAtMs);
+  }
+
+  function onRecoverChallenge(challenge: RecoveryChallenge) {
+    if (disposed || signedOut || !recoveryRequest) return;
+    recoveryChallenge = challenge;
+    if (recoveryCeremony && recoveryCeremony.popup && !recoveryCeremony.started) {
+      recoveryCeremony.start(challenge.startTicket, challenge.ticketExpiresAtMs, challenge.expiresAtMs);
+      status.textContent = stepUpMessages.inProgress;
+    } else if (recoveryCeremony && recoveryCeremony.popup === null) {
+      offerRecoveryFallback(currentRecoveryOp ?? 'reactivate');
+    }
+    // r4 (M1/M2): the frozen execution endpoint is polled as soon as the challenge is held —
+    // independent of the untrusted BroadcastChannel wake-up, which stays an accelerator only.
+    // The first POST may already answer 202 step-up-pending.
+    startRecoveryPoll(recoveryRequest, currentRecoveryOp ?? 'reactivate');
+  }
+
+  function startRecoveryPoll(request: AbortController, op: RecoveryOp) {
+    if (disposed || signedOut || recoveryRequest !== request || recoveryPollStarted) return;
+    recoveryPollStarted = true;
+    void executeRecovery(op, request);
+  }
+
+  // Wake-up accelerator: once the challenge is held, a done-page wake-up fires an
+  // immediate execution POST instead of waiting for the `retryAfterMs` timer. A wake-up
+  // before the challenge, during an in-flight POST, or after the poll chain stopped is
+  // dropped — the poll loop is the only POST path.
+  function accelerateRecoveryPoll(request: AbortController) {
+    if (disposed || signedOut || recoveryRequest !== request || !recoveryPollStarted) return;
+    if (recoveryFetchInFlight) return;
+    recoveryPollCancel?.();
+    recoveryPollCancel = undefined;
+    void executeRecovery(currentRecoveryOp ?? 'reactivate', request);
+  }
+
+  function onRecoveryCeremonyDone(request: AbortController, ceremony: StepUpCeremony, op: RecoveryOp, outcome: StepUpFlowOutcome) {
+    if (recoveryRequest !== request) return;
+    if (outcome.status === 'completed') {
+      // The wake-up never settles a ceremony; the poll started when the challenge was held.
+      startRecoveryPoll(request, op);
+      return;
+    }
+    if (outcome.status === 'failed' && outcome.reason === 'popup-blocked') {
+      // Blocked popup: hold the request and the challenge so the late ctl.recover.state is
+      // kept; the persistent second-gesture button reopens a popup with the held ticket.
+      status.textContent = stepUpMessages.popupBlocked;
+      offerRecoveryFallback(op);
+      return;
+    }
+    // MAJOR-1: a handed-off single-use ticket may already be spent by the popup's POST.
+    // Never re-hand it: drop the held challenge and keep the fallback hidden until a
+    // fresh `ctl.recover` mints a new ticket. The never-posted cases (blocked popup,
+    // beacon never arrived) keep the current fallback above.
+    if (ceremony.handedOff) {
+      recoveryChallenge = undefined;
+      recoveryFallback.hidden = true;
+    }
+    if (recoveryRequest === request) recoveryRequest = undefined;
+    // Every ceremony ending (timeout, close, handoff failure, terminal refusal) resets
+    // the poll chain in the same place the request is cleared — otherwise a stuck
+    // `recoveryPollStarted` or a leaked `retryAfterMs` timer breaks the next attempt's
+    // own poll (R2-MINOR-2). A scheduled poll firing into the new attempt can no longer
+    // erase its cancel handle either.
+    resetRecoveryPoll(request);
+    if (disposed || signedOut || request.signal.aborted) return;
+    if (outcome.status === 'cancelled') {
+      recoveryChallenge = undefined;
+      status.textContent = 'Viewing only';
+      return;
+    }
+    const message = outcome.status === 'failed'
+      ? (outcome.reason === 'ticket-expired' ? stepUpMessages.ticketExpired
+        : outcome.reason === 'unavailable' ? stepUpMessages.unavailable
+        : stepUpMessages.channelError)
+      : outcome.status === 'timeout' ? stepUpMessages.timeout
+      : stepUpMessages.popupClosed;
+    status.textContent = message;
+  }
+
+  // Executes on the frozen endpoint with the challenge id only; the op comes from the stored
+  // challenge, never from the request. No acquire is ever sent afterwards.
+  // r4 (M1/M2): the endpoint is polled only while the same challenge remains pending; HTTP 202
+  // step-up-pending is non-terminal and retains the challenge; a terminal refusal, expiry or
+  // connection loss stops the polling.
+  async function executeRecovery(op: RecoveryOp, request: AbortController) {
+    const challenge = recoveryChallenge;
+    if (!challenge) return;
+    const path = recoveryExecutePath(op);
+    const stillPending = () =>
+      !disposed && !signedOut && !request.signal.aborted &&
+      recoveryRequest === request && recoveryChallenge === challenge;
+    const poll = async (): Promise<void> => {
+      recoveryPollCancel = undefined;
+      if (!stillPending()) return;
+      // Single-flight with the wake-up accelerator: a wake-up racing an in-flight POST
+      // is dropped here. The flag stays held through the body read and the scheduling
+      // decision below — releasing it as soon as the POST answers lets a racing call
+      // start a second POST whose chain overwrites this one's cancel handle.
+      if (recoveryFetchInFlight) return;
+      recoveryFetchInFlight = true;
+      let res: Response;
+      try {
+        res = await fetchFn(path, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ recoveryChallengeId: challenge.recoveryChallengeId }),
+          signal: request.signal,
+        });
+      } catch {
+        // A superseded request already had its chain reset by whoever cleared it: only
+        // state that is still ours may be touched here.
+        if (recoveryRequest !== request) return;
+        recoveryFetchInFlight = false;
+        // r4: a network failure is reported independently of finishing the request — the
+        // status must not stay on the pending text forever.
+        status.textContent = recoveryErrorCopy.generic;
+        finishRecovery(request);
+        return;
+      }
+      if (!stillPending()) return;
+      if (res.status === 202) {
+        // Non-terminal only as `202 { code: 'step-up-pending', retryAfterMs }`: any other body
+        // is not a pending reply. The delay is clamped to a sane floor and the loop stops at
+        // the challenge expiry — every call is a consumption attempt.
+        const payload: unknown = await res.json().catch(() => null);
+        // The request may have been superseded while the body was read: only the
+        // current attempt may schedule the next poll.
+        if (recoveryRequest !== request) return;
+        const code = payload && typeof payload === 'object' ? (payload as { code?: unknown }).code : undefined;
+        if (code !== 'step-up-pending') {
+          status.textContent = recoveryErrorCopy.generic;
+          finishRecovery(request);
+          return;
+        }
+        if (challenge.expiresAtMs !== undefined && Date.now() >= challenge.expiresAtMs) {
+          status.textContent = stepUpMessages['acquire-challenge-expired'];
+          finishRecovery(request);
+          return;
+        }
+        const retryAfterMs = payload && typeof payload === 'object' &&
+          Number.isSafeInteger((payload as { retryAfterMs?: unknown }).retryAfterMs)
+          ? (payload as { retryAfterMs: number }).retryAfterMs
+          : RECOVERY_RETRY_DEFAULT_MS;
+        status.textContent = stepUpMessages.pending;
+        recoveryPollCancel = schedule(Math.max(RECOVERY_RETRY_FLOOR_MS, retryAfterMs), () => { void poll(); });
+        // Released only once the next poll is scheduled: the wake-up accelerator stays
+        // dropped until then instead of doubling the POST.
+        recoveryFetchInFlight = false;
+        return;
+      }
+      // Terminal answers: the body is read and validated BEFORE `finishRecovery` aborts
+      // the fetch signal (R2-MAJOR-1). A response body stays bound to its signal, so
+      // aborting first rejects the read and turns every success into generic failure —
+      // including every distinct terminal copy below.
+      if (res.status === 200) {
+        // 200 { control, latches, stateGeneration }: exactly one latch cleared; conn.state will follow.
+        // The previous control grant is never restored: taking control needs its own ceremony.
+        // The body uses the r4 latch array; an unparseable body is not a confirmed success.
+        const success = readRecoverySuccessBody(await res.json().catch(() => null));
+        // A superseded request must neither report nor reset the new attempt's state.
+        if (recoveryRequest !== request) return;
+        // `finishRecovery` releases the single-flight flag and aborts the signal only now.
+        finishRecovery(request);
+        if (!success) {
+          status.textContent = recoveryErrorCopy.generic;
+          return;
+        }
+        status.textContent = 'Verrou levé. Un seul verrou est levé par confirmation ; la prise de contrôle demande sa propre confirmation passkey.';
+        return;
+      }
+      const payload: unknown = await res.json().catch(() => null);
+      if (recoveryRequest !== request) return;
+      // `finishRecovery` aborts the signal only after the error body was read above.
+      finishRecovery(request);
+      const code = payload && typeof payload === 'object' ? (payload as { code?: unknown }).code : undefined;
+      status.textContent = recoveryErrorCopy[code as keyof typeof recoveryErrorCopy] ?? recoveryErrorCopy.generic;
+    };
+    await poll();
+  }
+
+  container.append(status, latchBanner, killFacts, workspace);
+
+  const stepUp = options.stepUp ?? createBrowserStepUpClient({
+    schedule: options.schedule,
+    window: doc.defaultView ?? undefined,
+  });
+  remote = mountRemote(workspace, {
+    connect: options.connect, terminal: options.terminal, stopIfIncarnation: options.stopIfIncarnation,
+    stepUp, autoReconnect: true, schedule: options.schedule,
+    onRecoverChallenge,
+    onRestrictiveTransition() {
+      // A restrictive transition clears any pending recovery ceremony on this connection.
+      cancelRecovery();
+      status.textContent = stepUpMessages.restricted;
+    },
+    onConnectionState(next, detail) {
+      pulse.textContent = stateLabels[next];
+      if (detail?.connState) renderConnState(detail.connState);
+      if (next === 'reconnecting' || next === 'closed') {
+        killConfirm.hide();
+        if (!killInFlight && !killed) stopAll.disabled = false;
+      }
+      if (next === 'reconnecting' || detail?.authClose) {
+        const seq = ++probeSeq;
+        void probeSession(fetchFn).then((nextSession) => {
+          if (disposed || signedOut) return;
+          if (!nextSession) {
+            failClosedToSignIn();
+            return;
+          }
+          if (detail?.authClose && seq === probeSeq) {
+            remote?.resumeReconnect();
+          }
+        });
+      }
+    },
+  });
+  return {
+    dispose() {
+      disposed = true;
+      killConfirm.hide();
+      cancelRecovery();
+      remote?.dispose();
+      remote = undefined;
+      if (signedOut) root.replaceChildren();
+      else container.remove();
+    },
+  };
+}
+
+
+if (typeof document !== 'undefined') {
+  const mountPoint = document.getElementById('remote-root');
+  if (mountPoint) void bootstrapRemoteShell(mountPoint);
+}
