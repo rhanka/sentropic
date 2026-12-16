@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash, createPrivateKey, generateKeyPairSync, sign } from 'node:crypto';
 import { test } from 'node:test';
-import type { BrokerAudit } from '../src/audit/broker.ts';
-import type { BrokerSocket, TrunkFrame } from '../src/broker/protocol.ts';
+import { BrokerAudit } from '../src/audit/broker.ts';
+import { RemoteBroker } from '../src/broker/broker.ts';
+import type { BrokerClock, BrokerSocket, TrunkFrame } from '../src/broker/protocol.ts';
 import { withKillDeadline } from '../src/main.ts';
 import { computeKeyFingerprint, InMemoryControlStateStore } from '../src/server/control-state-store.ts';
 import { canonicalBytes, encodeRecord, FrameDecoder } from '../src/server/jcs-wire.ts';
@@ -703,4 +704,119 @@ test('MAJOR-3: killAckSnapshot stays truthful while persistence is slow, with th
     'the reported generation is current (kill advances it by one)',
   );
   clock.advance(1_500);
+});
+
+/**
+ * A clock whose timers fire only when the test says so. At the hard expiry
+ * the broker sweep and the trunk timebox timer are due at the same instant;
+ * `jumpTo` + `broker.sweep()` + `fireDue()` fire them in a chosen order, so
+ * the losing order of the production race is reproduced without any timing.
+ */
+class ManualClock implements BrokerClock {
+  #time: number;
+  readonly #timers = new Map<object, { at: number; run: () => void }>();
+
+  constructor(startMs: number) { this.#time = startMs; }
+
+  now = () => this.#time;
+  schedule = (delayMs: number, run: () => void) => {
+    const key = {};
+    this.#timers.set(key, { at: this.#time + delayMs, run });
+    return () => { this.#timers.delete(key); };
+  };
+
+  jumpTo(ms: number) { this.#time = ms; }
+
+  fireDue() {
+    for (;;) {
+      const due = [...this.#timers].filter(([, timer]) => timer.at <= this.#time)
+        .sort((a, b) => a[1].at - b[1].at)[0];
+      if (!due) return;
+      this.#timers.delete(due[0]);
+      due[1].run();
+    }
+  }
+}
+
+/** The composed wiring of `main.ts`: real broker behind the real trunk adapter. */
+function composedHarness() {
+  const clock = new ManualClock(startTimeMs);
+  const controlState = new InMemoryControlStateStore({ now: () => clock.now() });
+  const audit = new BrokerAudit({
+    log: () => {},
+    metric: () => {},
+    audit: { isReady: () => true, append: async () => {} },
+  });
+  const broker = new RemoteBroker(clock, audit, {
+    v1ExpiresAtMs: timeboxEndMs,
+    controlState,
+    barrierComplete: () => true,
+  });
+  const adapter = createStaticTrunkAdapter({
+    meshId: 'remote-preprod',
+    endpoint: 'wss://preprod.remote.sent-tech.ca/trunk/v1',
+    tenantId: 'sentropic',
+    userId: 'owner',
+    nodeId: 'workstation-1',
+    enrolmentRef: 'remote-pinned-node',
+    publicKey: keys.publicKey,
+    v1ExpiresAtMs: timeboxEndMs,
+    clock,
+    audit,
+    controlState,
+    generationConfirmed: () => true,
+    barrierComplete: () => true,
+    authority: () => ({
+      brokerGeneration: 1,
+      bootId: 'boot-test',
+      stateGeneration: 1,
+      trunkId: '',
+      authorityExpiresAtMs: Math.min(timeboxEndMs, clock.now() + 60_000),
+    }),
+    // main.ts `onFenceLocal`, verbatim in effect.
+    onFenceLocal: (reason) => {
+      broker.invalidateAuthorizations(reason);
+      broker.releaseAllLeases();
+      broker.refreshConnState();
+    },
+  });
+  adapter.install({
+    onAdmitted: (attachment, socket, mayOperate) => broker.connectTrunk(attachment, socket, mayOperate),
+  }, '/trunk/v1');
+  return { adapter, broker, clock, controlState };
+}
+
+test('R2 defect: composed kill sends `kill` before the trunk closes and reports the ack', async () => {
+  const { adapter, clock } = composedHarness();
+  const peer = completeH2aHandshake(adapter, new WirePeer()).peer;
+
+  const killDone = adapter.killAll({ reason: 'owner-kill' });
+  // Synchronously after the fence: the workstation holds `kill`, the socket is still open.
+  const kill = peer.last('kill');
+  assert.deepEqual(peer.closeCodes, [], 'the trunk must not close before `kill`');
+  peer.send({ v: 1, t: 'bye', ch: 0, s: 3, reason: 'killed', killId: kill.killId });
+  assert.equal((await killDone).ackedByWorkstation, true);
+  assert.deepEqual(peer.closeCodes, [1000], 'exactly one close, after the ack');
+  clock.jumpTo(clock.now() + 1_500);
+  clock.fireDue();
+});
+
+test('R2 defect: at hard expiry the broker sweep sends no close; the trunk notice closes once with 1008', () => {
+  const { adapter, broker, clock } = composedHarness();
+  clock.jumpTo(timeboxEndMs - 5_000);
+  const peer = completeH2aHandshake(adapter, new WirePeer()).peer;
+  assert.equal(adapter.activeLinkCount(), 1);
+
+  // The broker side fires first at the expiry instant (the losing race order).
+  clock.jumpTo(timeboxEndMs);
+  broker.sweep();
+  assert.deepEqual(peer.closeCodes, [], 'the broker sweep must not close the trunk');
+  assert.equal(peer.records().some((f) => f.t === 'enrol.lifecycle'), false);
+
+  // Then the trunk timebox timer: notice first, then exactly one close, 1008.
+  clock.fireDue();
+  assert.equal(peer.last('enrol.lifecycle').kind, 'hard-expired');
+  assert.equal(peer.records().at(-1)?.t, 'enrol.lifecycle', 'the notice is the last record before the close');
+  assert.deepEqual(peer.closeCodes, [1008]);
+  assert.equal(adapter.activeLinkCount(), 0);
 });
