@@ -1,0 +1,66 @@
+// The shipped composition with the live auth stack, for one browser: every tab
+// shares its cookie jar. `peers.ts` holds the workstation and the tabs.
+import assert from 'node:assert/strict';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
+import type { TestContext } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+import type { BrokerReceipt } from '../../../src/audit/broker.ts';
+import { createMondayRemoteRuntime, readMondayServerConfig } from '../../../src/main.ts';
+import { InMemoryControlStateStore } from '../../../src/server/control-state-store.ts';
+import { fakeClaimedBrokerGeneration } from '../broker/claimed-generation.ts';
+import { Clock } from '../broker/scenario.ts';
+import { preprodConfig } from '../config/activation.ts';
+import { identityProvider } from './identity.ts';
+
+const origin = preprodConfig.REMOTE_PUBLIC_ORIGIN;
+
+export async function liveRuntime(t: TestContext, env: Record<string, string> = {}) {
+  const clock = new Clock();
+  clock.advance(Date.now());
+  const keys = generateKeyPairSync('ed25519');
+  const credentials: Record<string, string> = {
+    REMOTE_PINNED_NODE_PUBLIC_KEY: keys.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+    REMOTE_SESSION_KEY: randomBytes(32).toString('base64'),
+    REMOTE_OIDC_CLIENT_SECRET: randomBytes(24).toString('hex'),
+  };
+  const readCredential = (path: string) => credentials[path.slice(path.lastIndexOf('/') + 1)] ?? 'postgres://stub@127.0.0.1:1/stub';
+  const config = readMondayServerConfig({
+    ...preprodConfig, REMOTE_AUDIT_BACKEND: 'postgres', REMOTE_PUBLIC_PORT: '0', REMOTE_HEALTH_PORT: '0',
+    REMOTE_UTC_ERROR_BOUND_MS: '100', ...env,
+  }, { readCredential, now: clock.now });
+  const provider = identityProvider({
+    issuer: config.base.oidcIssuer, clientId: config.base.oidcClientId, subject: config.ownerUserId, tenantId: config.tenantId,
+  });
+  const consumed = new Set<string>();
+  const consumeOnce = async (jti: string) => !consumed.has(jti) && Boolean(consumed.add(jti));
+  const runtime = provider.serving(() => createMondayRemoteRuntime(config, {
+    useLiveAuth: true, readCredential, clock, host: '127.0.0.1', log: () => {}, termInBatchMs: 0,
+    auditSink: { isReady: () => true, append: async (_receipt: BrokerReceipt) => {} },
+    stepUpJtiStore: { consumeOnce, markConsumed: consumeOnce, isReady: () => true },
+    controlStateStore: new InMemoryControlStateStore({ now: clock.now }),
+    brokerGeneration: fakeClaimedBrokerGeneration(clock),
+    qualifiedClock: { sample: () => ({ bootTimeMs: 1_000, utcMs: clock.now(), utcErrorBoundMs: 10 }) },
+  }));
+  const { publicPort } = await runtime.start();
+  t.after(async () => { const stopping = runtime.stop(); clock.advance(5_000); await stopping; });
+
+  const jar = new Map<string, string>();
+  const headers = () => ({ origin, cookie: [...jar].map(([name, value]) => `${name}=${value}`).join('; ') });
+  async function request(path: string, init: RequestInit = {}): Promise<Response> {
+    const response = await fetch(`http://127.0.0.1:${publicPort}${path}`, { redirect: 'manual', ...init, headers: { ...headers(), ...init.headers } });
+    for (const cookie of response.headers.getSetCookie()) {
+      const [, name, value] = /^([^=]+)=([^;]*)/u.exec(cookie)!;
+      if (value === '' || /max-age=0/iu.test(cookie)) jar.delete(name); else jar.set(name, value);
+    }
+    return response;
+  }
+  const signIn = await request('/auth/login');
+  assert.equal((await request(provider.approve(signIn.headers.get('location')!, clock.now()))).status, 303, 'the owner signs in');
+
+  /** Moves the clock in steps the workstation can answer its pings in. */
+  async function pass(ms: number): Promise<void> {
+    for (let left = ms; left > 0; left -= 10_000) { clock.advance(Math.min(left, 10_000)); await sleep(20); }
+  }
+  return { clock, config, provider, request, pass, headers, publicPort, privateKey: keys.privateKey };
+}
+export type LiveRuntime = Awaited<ReturnType<typeof liveRuntime>>;
