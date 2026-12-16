@@ -10,9 +10,11 @@ import { compileArtifactsProfile, createArtifactsToolExecutor, createRadarKeyDer
 import { ArtifactOperationError, classifyArtifactFailure, projectArtifactHttpOutcome } from '@sentropic/artifacts/server/outcome-contract';
 import { createLifecycleService } from '@sentropic/artifacts/server/lifecycle';
 import { createPostgresClaimGuardedRefs } from '@sentropic/artifacts/server/gc';
-import { createPostgresPublicationUnitWriter, type PublicationBlobStore } from '@sentropic/artifacts/server/publication';
+import { createGuardedPublicationService, createPostgresPublicationUnitWriter, type GuardedPublicationDeps,
+  type PublicationBlobStore } from '@sentropic/artifacts/server/publication';
 import { createArtifactHostKv } from './host-storage';
 import { createArtifactAuthorization, type ArtifactHostIdentity, type CurrentArtifactIdentity } from './authorization';
+import { createLocalGitLive, type LocalGitLiveOptions } from './live/local-composition';
 
 export interface ArtifactHostOptions {
   pool: Pool;
@@ -22,6 +24,8 @@ export interface ArtifactHostOptions {
   currentIdentity: CurrentArtifactIdentity;
   /** CMF-S2: DB placement promotion for finalized blobs; absent = object (current behavior). */
   placementForSize?: (sizeBytes: number) => 'db' | 'object';
+  /** CMF-3R: local git.live authority on this database; absent = the host has no git.live operation. */
+  gitLive?: LocalGitLiveOptions;
 }
 
 /** No listeners, migrations, memory defaults, maintenance jobs or activation here. */
@@ -34,6 +38,30 @@ export function createArtifactHost(options: ArtifactHostOptions) {
   const { pool, blobs } = options;
   const store = createPostgresArtifactStore(pool);
   const scopes = createArtifactHostKv(pool, 'app-artifact-scopes/v1');
+  /** The one publication wiring of this host, shared by its HTTP application and its local git.live publisher. */
+  const publicationDeps = (storageScopeId: string, artifactId?: string) => ({ blobs, intents: store,
+    refs: createPostgresClaimGuardedRefs(store, createPostgresCommitExecutor(pool)),
+    placementForSize: options.placementForSize,
+    createUnitWriter: createPostgresPublicationUnitWriter,
+    locks: { 'artifact-lifecycle': [async (client) => {
+      await client.query('SELECT id FROM artifacts.artifacts WHERE id = $1 AND storage_scope_id = $2 FOR UPDATE',
+        [artifactId, storageScopeId]);
+    }] },
+  }) satisfies Omit<GuardedPublicationDeps, 'coordinator'>;
+  const live = options.gitLive && createLocalGitLive(options.gitLive, { pool, blobs,
+    /** Current authority of a principal without a live request. Only a workspace that this host already mapped has one. */
+    async authority(storageScopeId, principalId) {
+      const { rows } = await pool.query<{ key: string }>(
+        `SELECT key FROM control.artifact_host_kv WHERE storage_scope_id = 'app-artifact-scopes/v1' AND value = $1`, [storageScopeId]);
+      if (rows.length !== 1) throw new ArtifactOperationError('access_denied');
+      const [tenantId, workspaceId] = JSON.parse(rows[0]!.key) as [string, string];
+      return createArtifactAuthorization({ pool, workspaceId, storageScopeId, currentIdentity: options.gitLive!.ownerCredential,
+        identity: { subject: principalId, tenantId, clientId: 'artifact-git-live', credentialId: 'artifact-git-live' } });
+    },
+    publisher: (authorization, { storageScopeId, artifactId }) => createGuardedPublicationService({
+      ...publicationDeps(storageScopeId, artifactId),
+      coordinator: createArtifactCommitCoordinator({ executor: createPostgresCommitExecutor(pool), policy: authorization.policy }) }),
+  });
   async function bind(verified: ArtifactHostIdentity, workspaceId: string) {
     if (!verified || Object.values(verified).some((value) => typeof value !== 'string' || !value) ||
       !verified.subject || !verified.tenantId || !verified.clientId || !verified.credentialId ||
@@ -71,13 +99,7 @@ export function createArtifactHost(options: ArtifactHostOptions) {
         async abandonAttempt() {},
         readPolicyRevision: async () => (await authorization.current()).revision,
       },
-      publication: { blobs, intents: store, refs: createPostgresClaimGuardedRefs(store, createPostgresCommitExecutor(pool)),
-        placementForSize: options.placementForSize,
-        createUnitWriter: createPostgresPublicationUnitWriter,
-        locks: { 'artifact-lifecycle': [async (client) => {
-          await client.query('SELECT id FROM artifacts.artifacts WHERE id = $1 AND storage_scope_id = $2 FOR UPDATE',
-            [artifactId, storageScopeId]);
-        }] },
+      publication: { ...publicationDeps(storageScopeId, artifactId),
         async getCurrent(artifactId) {
           const id = await store.getCurrentReleaseId(artifactId);
           return id === undefined ? undefined : store.getRelease(id);
@@ -121,7 +143,8 @@ export function createArtifactHost(options: ArtifactHostOptions) {
       http: (request: Omit<HttpRequest, 'actorId' | 'storageScopeId'>) => app.handle({ ...request,
         actorId: invocation.actorId, storageScopeId }, invocation),
       mcp: (input: Omit<Parameters<typeof executor.invoke>[0], 'invocation'>) => executor.invoke({ ...input, invocation }),
+      ...(live ? { gitLive: live.bind({ actorId: identity.subject, storageScopeId, authorization }) } : {}),
     };
   }
-  return { bind, profile, store, blobs };
+  return { bind, profile, store, blobs, ...(live ? { gitLive: live } : {}) };
 }
