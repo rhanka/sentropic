@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict';
+import { request, type IncomingHttpHeaders, type OutgoingHttpHeaders } from 'node:http';
+
+export const site = 'https://preprod.pages.sent-tech.ca';
+export const rawBase = 'preprod.pages.sent-tech.ca';
+export const nonceName = '__Host-artifacts_nonce';
+export const grantName = '__Host-artifacts_grant';
+
+type Options = {
+  host?: string;
+  method?: string;
+  headers?: OutgoingHttpHeaders;
+  body?: string | Uint8Array | Iterable<Uint8Array>;
+};
+
+export function client(port: number) {
+  return (path: string, { host = new URL(site).host, method = 'GET', headers, body }: Options = {}) =>
+    new Promise<{ status: number; headers: IncomingHttpHeaders; body: string }>((resolve, reject) => {
+      const req = request({ hostname: '127.0.0.1', port, path, method, agent: false, headers: { Host: host, ...headers } }, (res) => {
+        res.setEncoding('utf8');
+        let data = '';
+        res.on('data', (chunk) => { data += chunk; });
+        res.on('error', reject);
+        res.on('end', () => resolve({ status: res.statusCode!, headers: res.headers, body: data }));
+      });
+      req.setTimeout(5000, () => req.destroy(new Error(`Pages HTTP fixture timed out: ${method} ${path.split('?', 1)[0]}`)));
+      req.on('error', reject);
+      if (typeof body === 'string' || body instanceof Uint8Array) req.end(body);
+      else if (body) {
+        // Respect backpressure so an oversized upload need not be buffered in the client either.
+        const chunks = body[Symbol.iterator]();
+        function write() {
+          if (req.destroyed) return;
+          for (let next = chunks.next(); !next.done; next = chunks.next()) {
+            if (!req.write(next.value)) return void req.once('drain', write);
+          }
+          req.end();
+        }
+        write();
+      } else req.end();
+    });
+}
+
+export type Client = ReturnType<typeof client>;
+export const sameOrigin = (origin: string) => ({ Origin: origin, 'Sec-Fetch-Site': 'same-origin' });
+
+export function cookie(headers: IncomingHttpHeaders, name: string) {
+  const value = headers['set-cookie']?.find((entry) => entry.startsWith(`${name}=`));
+  assert.ok(value, `Missing cookie ${name}`);
+  assert.doesNotMatch(value, /;\s*Domain=/i);
+  return value.split(';', 1)[0];
+}
+
+export async function signIn(call: Client, authorize: (url: URL) => Promise<URL>, returnTo = '/') {
+  const login = await call(`/auth/login?${new URLSearchParams({ return_to: returnTo })}`);
+  assert.equal(login.status, 302);
+  const callback = await authorize(new URL(login.headers.location!));
+  const signed = await call(callback.pathname + callback.search, {
+    headers: { Cookie: cookie(login.headers, '__Host-pages_preauth') },
+  });
+  assert.equal(signed.status, 302);
+  assert.equal(signed.headers.location, returnTo);
+  assert.match(signed.headers['set-cookie']![0], /__Host-pages_preauth=;.*Max-Age=0/);
+  return cookie(signed.headers, '__Host-pages_session');
+}
+
+export const testHtml = '<!doctype html><title>Pages smoke</title><h1>Release served by the raw host</h1>';
+
+export async function publishAndRead(call: Client, session: string, html = testHtml, expectedHtml = html) {
+  const published = await call('/upload/publish?title=Pages+smoke', {
+    method: 'POST', headers: { ...sameOrigin(site), Cookie: session, 'Content-Type': 'text/html' }, body: html,
+  });
+  assert.equal(published.status, 201, published.body);
+  const { artifactId, url } = JSON.parse(published.body);
+  assert.equal(url, site + '/p/' + artifactId);
+  return readPublishedPage(call, session, artifactId, { expectedHtml, grantConsent: true });
+}
+
+export async function readPublishedPage(call: Client, session: string, artifactId: string, {
+  selector = artifactId, channel = 'stable', expectedHtml = testHtml, grantConsent = false, documentStatus = 302,
+} = {}) {
+  const siteHeaders = { ...sameOrigin(site), Cookie: session };
+  const post = (path: string, body: object) => call(path, {
+    method: 'POST', headers: { ...siteHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const host = `${selector}.${rawBase}`;
+  const targetOrigin = `https://${host}`;
+  const page = await call(`/p/${selector}`, { headers: { Cookie: session } });
+  assert.equal(page.status, 200);
+  assert.ok(page.body.includes(`data-artifact-id="${selector}"`));
+  assert.ok(String(page.headers['content-security-policy']).includes(`frame-src ${targetOrigin};`));
+  assert.match(String(page.headers['content-security-policy']), /frame-ancestors 'none';/);
+  const gatePath = `/reader-gate?pageId=${selector}`;
+  const gate = await call(gatePath, { headers: { Cookie: session } });
+  const { consentRequired, releaseId } = JSON.parse(gate.body);
+  assert.equal(consentRequired, grantConsent);
+  const activate = (nonce: string) => post('/reader-activation', {
+    artifactId, releaseId, targetOrigin, channel, nonce,
+  });
+  if (grantConsent) {
+    assert.equal((await activate('a'.repeat(43))).status, 403);
+    assert.equal((await post('/reader-consents/grant', { pageId: selector, releaseId })).status, 204);
+  }
+  assert.equal(JSON.parse((await call(gatePath, { headers: { Cookie: session } })).body).consentRequired, false);
+  assert.equal((await call('/index.html', { host })).status, 404);
+  const bridge = await call('/_reader/bridge', { host, headers: { 'Sec-Fetch-Dest': 'iframe' } });
+  assert.equal(bridge.status, 200);
+  assert.match(bridge.body, /\/_reader\/bridge\.js/);
+  const nonceResponse = await call('/_reader/nonce', { host });
+  const nonceCookie = cookie(nonceResponse.headers, nonceName);
+  assert.match(nonceResponse.headers['set-cookie']![0], /Secure; HttpOnly; Path=\/; SameSite=None; Partitioned; Max-Age=55/);
+  const ticket = await activate(JSON.parse(nonceResponse.body).nonce);
+  assert.equal(ticket.status, 200);
+  const { flowId, ticketId } = JSON.parse(ticket.body);
+  const redeem = (cookieHeader: string) => call('/_reader/activate', {
+    host, method: 'POST', headers: {
+      ...sameOrigin(targetOrigin), Cookie: cookieHeader, 'Content-Type': 'application/json', 'X-Artifact-Activation': '1',
+    }, body: JSON.stringify({ flowId, ticketId }),
+  });
+  assert.equal((await redeem('')).status, 403);
+  const active = await redeem(nonceCookie);
+  assert.equal(active.status, 204);
+  assert.match(active.headers['set-cookie']![0], /__Host-artifacts_nonce=;.*Max-Age=0/);
+  assert.match(active.headers['set-cookie']![1], /Secure; HttpOnly; Path=\/; SameSite=None; Partitioned; Max-Age=55/);
+  const grant = cookie(active.headers, grantName);
+  const raw = await call('/index.html', { host, headers: { Cookie: grant, 'Sec-Fetch-Dest': 'iframe' } });
+  assert.equal(raw.status, 200);
+  assert.equal(raw.body, expectedHtml);
+  const csp = String(raw.headers['content-security-policy']);
+  assert.match(csp, /^sandbox allow-scripts allow-same-origin;/);
+  assert.ok(csp.endsWith(`frame-ancestors ${site}`));
+  assert.equal(raw.headers['permissions-policy'], 'publickey-credentials-get=(), publickey-credentials-create=()');
+  assert.equal((await call('/index.html', { host, headers: { Cookie: grant, 'Sec-Fetch-Dest': 'document' } })).status, documentStatus);
+  return { artifactId, releaseId, host, grant, post };
+}
