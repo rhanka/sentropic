@@ -71,3 +71,13 @@ it.each(['synchronous throw', 'rejected promise'])('repository %s invalidates au
   expect(binding!.instanceKeyOf(instance.instanceId)).toBeNull();
   expect(await bind(findEnrolment.mockImplementationOnce(fail))).toBeNull();
 });
+it('concurrent standalone mismatch permanently invalidates the snapshot', async () => {
+  const defer = () => { let resolve!: (v: EnrolmentRecord | null) => void; return [new Promise<EnrolmentRecord | null>((r) => { resolve = r; }), resolve] as const; };
+  for (const failFirst of [false, true]) {
+    const [p1, r1] = defer(), [p2, r2] = defer(), reads = [Promise.resolve(record), p1, p2, Promise.resolve(record)];
+    const binding = await bind(() => reads.shift()!), c1 = binding!.isCurrent(), c2 = binding!.isCurrent();
+    if (failFirst) { r1({ ...record, revokedAt: issuedAt }); expect([await c1, binding!.instanceKeyOf(instance.instanceId)]).toEqual([false, null]); r2(record); expect(await c2).toBe(false); }
+    else { r2(record); expect(await c2).toBe(true); r1({ ...record, revokedAt: issuedAt }); expect(await c1).toBe(false); }
+    expect([binding!.instanceKeyOf(instance.instanceId), await binding!.isCurrent()]).toEqual([null, false]);
+  }
+});
