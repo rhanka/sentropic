@@ -27,7 +27,8 @@ export interface RemoteFeatureOptions {
   readonly generationId?: string;
   // Public path prefixes this namespace owns on the shared instance, on top of
   // the ones the relocated root always declares (site login and both upgrade
-  // paths). Anything else belongs to the neighbouring namespaces.
+  // paths). `/` is the one exception: it owns the exact root only. Anything
+  // else belongs to the neighbouring namespaces.
   readonly claims?: readonly string[];
   // Builds the native remote handler on first plugin routing only: disabled
   // preparation and disabled routing never invoke it. The mesh hands it the
@@ -48,6 +49,14 @@ const defaultUpgradeAdmissionTimeoutMs = 5_000;
 // The paths the relocated Remote root answers by itself, taken from the same
 // mount map the rest of the composition uses.
 const rootClaims = [remoteMounts.siteLogin.path, '/ws/v1', remoteMounts.trunk] as const;
+
+/**
+ * What the dedicated Remote origin serves on top of the root-declared paths:
+ * the UI at the exact root, its assets and the control routes. A host that
+ * mounts Remote on its own origin passes it as `claims`. The exact root is one
+ * path, not a prefix: `/index.html` or any other path stays unclaimed.
+ */
+export const dedicatedOriginClaims = ['/', '/assets', '/api/v1'] as const;
 
 function refuseUpgrade(socket: RemoteMeshUpgradeSocket, status: 403 | 503): void {
   const raw = socket.socket;
