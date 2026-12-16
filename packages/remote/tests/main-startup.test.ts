@@ -780,14 +780,18 @@ interface RuntimeGenRow {
   state_generation: number; fenced_through_generation: number; run_state: 'running' | 'clean';
 }
 
-function fakeGenerationPool() {
+function fakeGenerationPool(initial: Partial<RuntimeGenRow> = {}) {
   const row: RuntimeGenRow = {
     broker_generation: 0, boot_id: null, killed: false, quarantined: false,
     recovery_required: false, overlap_observed: false, revoked_node_fingerprints: [],
     state_generation: 0, fenced_through_generation: 0, run_state: 'clean',
+    ...initial,
   };
+  /** Set `fail = true` to simulate a PostgreSQL outage on the heartbeat leg. */
+  const heartbeatFailure = { fail: false };
   const pool: BrokerGenerationPool = {
     query: (async (sql: string, values: unknown[] = []) => {
+      if (heartbeatFailure.fail && sql === brokerHeartbeatSql) throw new Error('pg down');
       if (sql === brokerClaimSql) {
         row.broker_generation += 1;
         row.boot_id = values[0] as string;
@@ -805,7 +809,7 @@ function fakeGenerationPool() {
       return { rows: [{ ...row }], rowCount: 1 };
     }) as BrokerGenerationPool['query'],
   };
-  return { pool, row };
+  return { pool, row, heartbeatFailure };
 }
 
 class RuntimePeer {
@@ -852,15 +856,22 @@ function runtimeHandshake(runtime: ReturnType<typeof createMondayRemoteRuntime>,
   return 3;
 }
 
-async function runtimeWithFakeGeneration(t: { after: (fn: () => unknown) => void }, v1ExpiresAtMs: number) {
+async function runtimeWithFakeGeneration(
+  t: { after: (fn: () => unknown) => void },
+  v1ExpiresAtMs: number,
+  initialRow: Partial<RuntimeGenRow> = {},
+) {
   const clock = new Clock();
   clock.advance(nowMs);
-  const { pool, row } = fakeGenerationPool();
+  const { pool, row, heartbeatFailure } = fakeGenerationPool(initialRow);
+  const auditEvents: string[] = [];
   const okPool = {
-    query: (async (sql: string) =>
-      sql === auditReadinessProbeSql ? { rows: [{ has_table_privilege: true }], rowCount: 1 } :
-      sql === stepUpJtiSchemaCheckSql ? { rows: [{ exists: true }], rowCount: 1 } :
-      { rows: [{ '?column?': 1 }], rowCount: 1 }) as never,
+    query: (async (sql: string, values: unknown[] = []) => {
+      if (sql.includes('insert into audit.events')) auditEvents.push(String(values[0]));
+      return sql === auditReadinessProbeSql ? { rows: [{ has_table_privilege: true }], rowCount: 1 } :
+        sql === stepUpJtiSchemaCheckSql ? { rows: [{ exists: true }], rowCount: 1 } :
+        { rows: [{ '?column?': 1 }], rowCount: 1 };
+    }) as never,
   };
   const qualifiedClock = {
     sample: () => ({ bootTimeMs: 1_000 + (clock.now() - nowMs), utcMs: clock.now(), utcErrorBoundMs: 100 }),
@@ -880,7 +891,7 @@ async function runtimeWithFakeGeneration(t: { after: (fn: () => unknown) => void
   await runtime.start();
   t.after(async () => { const stopping = runtime.stop(); clock.advance(5_000); await stopping; });
   const flush = () => new Promise((r) => setTimeout(r, 0));
-  return { runtime, clock, row, controlStateStore, flush };
+  return { runtime, clock, row, controlStateStore, heartbeatFailure, auditEvents, flush };
 }
 
 test('R2 fix2 B1: watchdog in the bound window sends the hard-expiry notice, no recovery latch', async (t) => {
@@ -909,20 +920,82 @@ test('R2 fix2 B1: watchdog in the bound window sends the hard-expiry notice, no 
 });
 
 test('R2 fix2 m3: a kill written by another broker reaches this trunk as `kill`', async (t) => {
-  const { runtime, clock, row, flush } = await runtimeWithFakeGeneration(t, Date.parse(validExpiresAt));
+  const { runtime, clock, row, controlStateStore, auditEvents, flush } =
+    await runtimeWithFakeGeneration(t, Date.parse(validExpiresAt));
   for (let i = 0; i < 8; i++) { clock.advance(1_500); await flush(); }
   const peer = new RuntimePeer();
   const seq = runtimeHandshake(runtime, peer);
+  auditEvents.length = 0;
   // Another broker kills the node; the next heartbeat merges the full row.
   row.killed = true;
   row.state_generation += 1;
   clock.advance(2_000);
   await flush();
   await flush();
+  // M1-r2: the kill is already durable in PostgreSQL, so this broker must
+  // not write a second restrictive transition or a second audit receipt.
+  assert.equal(
+    controlStateStore.snapshot().stateGeneration, row.state_generation,
+    'cross-broker kill discovery must not bump state_generation a second time',
+  );
+  assert.equal(
+    auditEvents.filter((e) => e === 'site-kill-all').length, 0,
+    'cross-broker kill discovery must not record a second site-kill-all',
+  );
   assert.deepEqual(peer.closeCodes, [], 'cross-broker kill must send `kill` before any close');
   const kill = peer.last('kill');
   assert.match(String(kill.killId), /^[A-Za-z0-9_-]{22}$/u);
   peer.send({ v: 1, t: 'bye', ch: 0, s: seq, reason: 'killed', killId: kill.killId });
   await flush();
   assert.deepEqual(peer.closeCodes, [1000], 'the acked kill closes draining 1000 exactly once');
+});
+
+test('R2 fix3 M1-r2: a local kill is not re-fired by the next heartbeat', async (t) => {
+  const { runtime, clock, row, controlStateStore, auditEvents, flush } =
+    await runtimeWithFakeGeneration(t, Date.parse(validExpiresAt));
+  for (let i = 0; i < 8; i++) { clock.advance(1_500); await flush(); }
+  // The local owner kill, exactly as siteLogin.kill drives the trunk: one
+  // restrictive transition, one site-kill-all receipt.
+  await runtime.trunk.killAll({ reason: 'owner-kill' });
+  await flush();
+  assert.equal(controlStateStore.snapshot().killed, true);
+  const genAfterLocalKill = controlStateStore.snapshot().stateGeneration;
+  assert.equal(auditEvents.filter((e) => e === 'site-kill-all').length, 1);
+  // PostgreSQL now holds the same durable row; the next heartbeat merges it.
+  row.killed = true;
+  row.state_generation = genAfterLocalKill;
+  auditEvents.length = 0;
+  clock.advance(2_000);
+  await flush();
+  await flush();
+  assert.equal(
+    controlStateStore.snapshot().stateGeneration, genAfterLocalKill,
+    'the heartbeat after a local kill must not bump state_generation again',
+  );
+  assert.equal(
+    auditEvents.filter((e) => e === 'site-kill-all').length, 0,
+    'the heartbeat after a local kill must not record a second site-kill-all',
+  );
+});
+
+test('R2 fix3 M1-r2: booting against a killed row writes no restrict and no site-kill-all', async (t) => {
+  const { clock, row, controlStateStore, auditEvents, flush } =
+    await runtimeWithFakeGeneration(t, Date.parse(validExpiresAt), { killed: true });
+  await flush();
+  await flush();
+  assert.equal(controlStateStore.snapshot().killed, true, 'the claim row is merged');
+  assert.equal(
+    controlStateStore.snapshot().stateGeneration, row.state_generation,
+    'boot must not bump state_generation behind the durable row',
+  );
+  assert.equal(
+    auditEvents.filter((e) => e === 'site-kill-all').length, 0,
+    'boot must not record a site-kill-all',
+  );
+  clock.advance(2_000);
+  await flush();
+  assert.equal(
+    auditEvents.filter((e) => e === 'site-kill-all').length, 0,
+    'the first heartbeat at boot must not record a site-kill-all either',
+  );
 });
