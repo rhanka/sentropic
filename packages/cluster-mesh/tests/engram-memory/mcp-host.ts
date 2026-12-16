@@ -35,7 +35,10 @@ export function memoryAccessBoundary(): MemoryAccessBoundaryV1 {
 
 /** `pg` reopens an existing host (a service restart); its owner then closes it. */
 export async function memoryMcpDefinition(tenant = 'tenant-a', options: { withAccessBoundary?: boolean;
-  pg?: Awaited<ReturnType<typeof memoryPgHost>>; decide?: 'accept' | 'reject' } = {}) {
+  pg?: Awaited<ReturnType<typeof memoryPgHost>>; decide?: 'accept' | 'reject';
+  /** Derived surfaces of the host, and how it proves that they follow the journal. */
+  surfaces?: EngramMemoryDefinitionOptions['dependencies']['projection_surfaces'];
+  coverage?: McpMemoryProviderOptions['writeHost']['coverage']['verify'] } = {}) {
   if (!process.env.CM_PG_URL) throw new Error('memory MCP qualification requires real PostgreSQL via CM_PG_URL');
   const pg = options.pg ?? await memoryPgHost();
   const scope = { tenantId: tenant, workspaceId: 'workspace-memory' };
@@ -63,7 +66,7 @@ export async function memoryMcpDefinition(tenant = 'tenant-a', options: { withAc
       anchorKindRef: 'memory-lifecycle', provenanceDigest: async () => D,
       nextSourceOrder: async () => ({ source_ref: 'source-memory', sequence: String(++sequence) }) },
     confirm: async bound => approved && bound.elicitation_ref === 'elicitation-memory',
-    keyCustody: { confirmDestroyed: async () => true }, coverage: { verify: async () => ({ complete: false }) } };
+    keyCustody: { confirmDestroyed: async () => true }, coverage: { verify: options.coverage ?? (async () => ({ complete: false })) } };
   await pg.tx.run(false, session => session.execute({ text: `CREATE TABLE IF NOT EXISTS "${pg.name}".mcp_audit(entry jsonb NOT NULL)`, values: [] }));
   const descriptors = structuredClone(MEMORY_PROVIDER_MANIFEST.tools);
   const plan = Object.freeze({ resolveTool: (name: string) => {
@@ -75,7 +78,7 @@ export async function memoryMcpDefinition(tenant = 'tenant-a', options: { withAc
     activation: { hostEnabled: true, tenantEnabled: true, persisted: true },
     storage: { kernel, binding, driver: pg.options.driver, schemaName: pg.name, scope },
     scopeBinding: { scope, store_id: storeId, resolveScope: ref => ref === scopeRef ? scope : null },
-    scopeRef, deadlineAt: DEADLINE, engineId: `engine-${tenant}`, dependencies: mcpDependencies(scopeRef, options.decide),
+    scopeRef, deadlineAt: DEADLINE, engineId: `engine-${tenant}`, dependencies: { ...mcpDependencies(scopeRef, options.decide), ...(options.surfaces ? { projection_surfaces: options.surfaces } : {}) },
     provider: { readHost, writeHost, plan, policyId: 'memory-test-policy', sourceId: 'mcp:engram-memory', generation: '1',
       ...(options.withAccessBoundary === false ? {} : { accessBoundary: memoryAccessBoundary() }) },
     hostBindings: { hostBindingRef: 'host-memory', invocation: { contractVersion: '1.0.0' }, authorization: { contractVersion: '1.0.0' },
