@@ -290,7 +290,7 @@ export interface SqliteDurableBoundRuntime extends ScopedRuntime {
   journalPause(consumer: string, fence: DurableJournalFence): Promise<void>;
   journalRetry(consumer: string, expectedFailure: string | null, fence: DurableJournalFence): Promise<void>;
   journalResync(consumer: string, fence: DurableJournalFence): Promise<{ readonly snapshotRoot: string; readonly journalSeq: number }>;
-  snapshotRead(snapshotRoot: string, after: number, limit: number): Promise<DurableSnapshotPage>;
+  snapshotRead(snapshotRoot: string, after: number, limit: number, consumer: string): Promise<DurableSnapshotPage>;
 }
 
 const buildDurableExtras = (
@@ -369,12 +369,12 @@ const buildDurableExtras = (
         const rows = backend.snapshotRows(scope, isAccessible);
         return journal.resync(scope, ownerId, consumer, fence, aux.incarnation, rows);
       });
-    extras['snapshotRead'] = async (snapshotRoot: string, after: number, limit: number) =>
+    extras['snapshotRead'] = async (snapshotRoot: string, after: number, limit: number, consumer: string) =>
       runScheduled(() => {
         engine.assertOwnership();
         target.requireOperation('read');
         const isAccessible = aux.barriers ? (key: string) => aux.barriers!.isAccessible(scope, key) : undefined;
-        return journal.snapshotRead(scope, snapshotRoot, after, limit, ownerId, aux.incarnation, isAccessible);
+        return journal.snapshotRead(scope, snapshotRoot, after, limit, ownerId, aux.incarnation, consumer, isAccessible);
       });
   }
 
