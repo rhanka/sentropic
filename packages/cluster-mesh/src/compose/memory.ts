@@ -25,6 +25,7 @@ import { Hono, type MiddlewareHandler } from 'hono';
 import type { ClusterMeshHonoNamespaceModule } from '../hono/plugin.js';
 import { disabledNamespaceModule } from './disabled.js';
 import { sqliteProfileClaims } from '../storage/sqlite/index.js';
+import { pgProfileClaims } from '../storage/postgres/profiles.js';
 import { H2A_MANDATE_HEADER, readH2AMandateCarrier } from '../runtime/h2a-mandate-verifier.js';
 import {
   ClusterMeshMemoryDegradedError,
@@ -33,13 +34,23 @@ import {
   MemoryCommitGuardError,
   MemorySessionDbError,
   MemoryStorePermanentError,
+  SessionCallerMismatchError,
   type AtomicNeutralOutboxCapability,
   type ClusterMeshMemoryHealthStatus,
   type MemoryAccessPort,
   type SessionFrontIngestInput,
 } from '../memory/access-port.js';
+import {
+  composeMemoryService, MemoryJournalConflictError, MemoryJournalDisabledError,
+  type MemoryJournalDelivery, type MemoryServiceCore, type MemoryServiceOptions,
+} from '../memory/service.js';
 
 export type { AtomicNeutralOutboxCapability } from '../memory/access-port.js';
+export { MemoryJournalConflictError, MemoryJournalDisabledError } from '../memory/service.js';
+export type { MemoryJournalDelivery, MemoryServiceOptions, ResolvedMemorySession } from '../memory/service.js';
+export {
+  openPostgresSessionDb, openSqliteSessionDb, SESSION_FRONT_OUTBOX_CHAIN, type MemoryServiceSessionDb,
+} from '../session-db/open.js';
 
 /** Canonical route table of the /memory namespace (row 21). The enabled and the
  * degraded compositions mount exactly these paths, so a projection checks its
@@ -136,17 +147,23 @@ export interface MemoryNamespaceOptions {
   readonly enabled: boolean;
   readonly port: MemoryAccessPort;
   readonly outbox: AtomicNeutralOutboxCapability;
+  /** The enrolled session journal. Absent: the ingest route takes the citation
+   * body only, and a session-event envelope is an invalid body. */
+  readonly journal?: MemoryJournalDelivery;
 }
+
+/** The scope-outbox-v1 claims a durable kernel of this package advertises for
+ * the module that holds the access-port store. */
+const outboxClaims = () => [
+  ...sqliteProfileClaims('engram-memory', true), ...sqliteProfileClaims('session-db', true), ...pgProfileClaims('session-db', true),
+].filter((entry) => entry.profile === 'scope-outbox-v1');
 
 /** Fail-closed check that the presented capability is the storage kernel's own
  * scope-outbox-v1 claim with its bound profile ports. */
 const requireAtomicOutboxCapability = (outbox: AtomicNeutralOutboxCapability): void => {
-  const claim = sqliteProfileClaims('engram-memory', true).find((entry) => entry.profile === 'scope-outbox-v1');
-  const isKernelCapability = claim !== undefined
-    && outbox !== null && typeof outbox === 'object'
+  const isKernelCapability = outbox !== null && typeof outbox === 'object'
     && outbox.profile === 'scope-outbox-v1'
-    && outbox.version === claim.version
-    && outbox.digest === claim.digest
+    && outboxClaims().some((claim) => outbox.version === claim.version && outbox.digest === claim.digest)
     && outbox.port !== null && typeof outbox.port === 'object'
     && Object.values(outbox.port).length > 0
     && Object.values(outbox.port).every((entry) => typeof entry === 'function');
@@ -156,6 +173,10 @@ const requireAtomicOutboxCapability = (outbox: AtomicNeutralOutboxCapability): v
     );
   }
 };
+
+/** The published session event names itself; every other body is the citation ingest. */
+const isSessionEventEnvelope = (value: unknown): boolean =>
+  isPlainObjectBody(value) && (value as Record<string, unknown>).schemaVersion === 'engram.session-event/v1';
 
 export const createMemoryNamespaceModule = (
   options: MemoryNamespaceOptions,
@@ -195,6 +216,9 @@ export const createMemoryNamespaceModule = (
           }, 401);
         }
         try {
+          if (options.journal !== undefined && isSessionEventEnvelope(input)) {
+            return c.json({ ok: true, ...await options.journal.deliver(input, { carrier: carrier.carrier }) }, 200);
+          }
           const receipt = await port.ingestSessionTurn(input as SessionFrontIngestInput, { carrier: carrier.carrier });
           return c.json({ ok: true, ...receipt }, 200);
         } catch (error) {
@@ -209,10 +233,13 @@ export const createMemoryNamespaceModule = (
           if (error instanceof MemoryAccessUnauthorizedError) {
             return c.json({ error: { code: error.code, message: error.message, retriable: false } }, 401);
           }
+          if (error instanceof SessionCallerMismatchError || error instanceof MemoryJournalDisabledError) {
+            return c.json({ error: { code: error.code, message: error.message, retriable: false } }, 403);
+          }
           if (error instanceof ClusterMeshMemoryDegradedError) {
             return c.json({ error: { code: error.code, message: error.message, retriable: true } }, 503);
           }
-          if (error instanceof MemoryCommitGuardError) {
+          if (error instanceof MemoryCommitGuardError || error instanceof MemoryJournalConflictError) {
             return c.json({ error: { code: error.code, message: error.message, retriable: false } }, 409);
           }
           if (error instanceof MemorySessionDbError) {
@@ -227,4 +254,23 @@ export const createMemoryNamespaceModule = (
       return router;
     },
   };
+};
+
+export interface MemoryService extends MemoryServiceCore {
+  /** The enabled /memory namespace over this service, on the canonical route table. */
+  readonly module: ClusterMeshHonoNamespaceModule;
+}
+
+/**
+ * The complete memory service of one workspace (MEM-C1): the durable
+ * session-db, the access port, the published session front, the workspace
+ * opt-in, the caller directory and, when the host supplies its governed
+ * definition, the memory tools on the same storage substrate.
+ */
+export const createMemoryService = async (options: MemoryServiceOptions): Promise<MemoryService> => {
+  const core = await composeMemoryService(options);
+  return Object.freeze({
+    ...core,
+    module: createMemoryNamespaceModule({ enabled: true, port: core.port, outbox: options.sessionDb.outbox, journal: core.journal }),
+  });
 };
