@@ -28,6 +28,8 @@ finish() {
   if [ "$status" -ne 0 ]; then
     echo "--- candidate log (last 40 lines)" >&2
     docker logs --tail 40 "$app" >&2 2>&1 || true
+    echo "--- candidate audit (last 20 events)" >&2
+    docker exec "$pg" psql -U postgres -d remote -c 'select * from (select * from audit.events order by 1 desc limit 20) t order by 1' >&2 2>&1 || true
   fi
   remove_stack
   exit "$status"
@@ -78,7 +80,9 @@ for tier in preprod prod; do
   $KUSTOMIZE "$REMOTE_PACKAGE_DIR/deploy/k8s/overlays/$tier" > "$run/renders/$tier.yaml"
 done
 
-docker run -d --name "$pg" --hostname remote-candidate \
+# The data directory stays in memory: the broker fences itself after 6 s without a
+# committed heartbeat, and a busy build host can hold an fsync for longer.
+docker run -d --name "$pg" --hostname remote-candidate --tmpfs /var/lib/postgresql/data \
   --add-host preprod.remote.sent-tech.ca:127.0.0.1 --add-host preprod.auth.sent-tech.ca:127.0.0.1 \
   -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres \
   --mount "type=bind,source=$run/sql,target=/sql,readonly" \
