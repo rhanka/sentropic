@@ -8,6 +8,7 @@ import { parse, parseAllDocuments } from 'yaml';
 import { credentialDirectory } from '../src/config/startup.ts';
 import { createMondayRemoteRuntime, readMondayServerConfig } from '../src/main.ts';
 import { Clock } from './fixtures/broker/scenario.ts';
+import { appConfig, issuedExpiry, overlayConfig } from './fixtures/manifests/overlay.ts';
 
 // The pod sees exactly the files the manifests project, named by the projected
 // item `path`. The `*_REF` value is the Secret name and never a file name, so
@@ -33,16 +34,16 @@ type Item = { key: string; path: string };
 function staged(tier: string) {
   const documents = renderDirectory
     ? parseAllDocuments(readFileSync(join(renderDirectory, tier + '.yaml'), 'utf8')).map((document) => document.toJS())
-    : ['base/deployment.yaml', 'overlays/' + tier + '/config.yaml']
-      .map((path) => parse(readFileSync(new URL(path, k8s), 'utf8')));
+    : [parse(readFileSync(new URL('base/deployment.yaml', k8s), 'utf8')), overlayConfig(tier)];
   const pod = documents.find(({ kind }) => kind === 'Deployment').spec.template.spec;
-  const config = documents.find(({ kind, metadata }) => kind === 'ConfigMap' && metadata.name === 'remote-config-v1');
+  const config = appConfig(documents);
   const items: Item[] = pod.volumes.find(({ name }) => name === 'remote-credentials')
     .projected.sources.flatMap(({ secret }) => secret.items);
   const env: Record<string, string> = {
     ...config.data,
     ...Object.fromEntries(pod.containers[0].env.map(({ name, value }) => [name, value])),
-    // The one value the overlays leave to the platform receipt.
+    // The two values the overlays leave to the platform receipt.
+    ...issuedExpiry(),
     REMOTE_UTC_ERROR_BOUND_MS: '100',
   };
   return { env, items };

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { readRemoteConfig } from '../src/config/startup.ts';
 import { negativeFixtures } from './fixtures/manifests/negative.ts';
+import { appConfig, issuedExpiry, overlayConfig } from './fixtures/manifests/overlay.ts';
 
 import { parse, parseAllDocuments } from 'yaml';
 const k8s = new URL('../deploy/k8s/', import.meta.url);
@@ -30,13 +31,13 @@ function stagedResources(tier: string, namespace: string) {
     resources: ['deployment.yaml', 'service.yaml',
       'networkpolicy.yaml', 'networkpolicy-job.yaml', 'migration-job.yaml', '../../sql'],
   });
-  assert.deepEqual(overlay, {
-    ...kustomization, namespace, resources: ['../../base', 'config.yaml'],
-  });
+  const { configMapGenerator, ...source } = overlay;
+  assert.deepEqual(source, { ...kustomization, namespace, resources: ['../../base'] });
+  assert.equal(configMapGenerator.length, 1);
 
   const resources = [
     ...base.resources.filter((path: string) => !path.startsWith('../')).map((path: string) => read('base/' + path)),
-    read('overlays/' + tier + '/config.yaml'),
+    overlayConfig(tier),
   ];
   for (const resource of resources) {
     assert.ok(!Object.hasOwn(resource.metadata, 'namespace'), 'namespace belongs on the overlay');
@@ -58,7 +59,7 @@ function workload(resources) {
     deployment: resources.find(({ kind }) => kind === 'Deployment'),
     service: resources.find(({ kind }) => kind === 'Service'),
     job: resources.find(({ kind }) => kind === 'Job'),
-    config: resources.find(({ kind, metadata }) => kind === 'ConfigMap' && metadata.name === 'remote-config-v1'),
+    config: appConfig(resources),
   };
 }
 
@@ -284,9 +285,12 @@ function checkOverlay(resources, tier: string, namespace: string, origin: string
   // and has no fallback) instead of passing on synthetic HTTP wiring.
   assert.equal(merged.REMOTE_AUDIT_BACKEND, 'postgres',
     'REMOTE_AUDIT_BACKEND must stage the postgres audit backend');
-  const startup = readRemoteConfig(merged);
+  // The staged overlay starts nothing: the expiry is issued with each activation.
+  assert.throws(() => readRemoteConfig(merged), /REMOTE_V1_EXPIRES_AT/u);
+  const activated = { ...merged, ...issuedExpiry() };
+  const startup = readRemoteConfig(activated);
   const serviceLink = service.metadata.name.toUpperCase() + '_SERVICE_HOST';
-  assert.throws(() => readRemoteConfig({ ...merged, [serviceLink]: '10.3.0.1' }),
+  assert.throws(() => readRemoteConfig({ ...activated, [serviceLink]: '10.3.0.1' }),
     /REMOTE_SERVICE_HOST is unsupported/u, 'one injected service link is enough to refuse startup');
   assert.equal(startup.meshId, 'remote-' + tier);
   assert.equal(startup.publicOrigin, origin);
@@ -360,7 +364,7 @@ test('the platform request stages the server-lot configuration and the open cloc
   const request = readFileSync(new URL(names[0], requestDir), 'utf8');
   for (const key of ['REMOTE_AUTH_ALLOWED_USER_IDS', 'REMOTE_AUTH_ALLOWED_STEP_UP_RETURN_PATHS',
     'REMOTE_OIDC_REDIRECT_URI', 'REMOTE_OIDC_CLIENT_SECRET_REF', 'REMOTE_SESSION_KEY_REF',
-    'REMOTE_PREVIOUS_SESSION_KEY_REF', 'REMOTE_UTC_ERROR_BOUND_MS']) {
+    'REMOTE_PREVIOUS_SESSION_KEY_REF', 'REMOTE_UTC_ERROR_BOUND_MS', 'REMOTE_V1_EXPIRES_AT']) {
     assert.ok(request.includes('`' + key + '`'), 'the request must stage ' + key);
   }
   // The bound is the open item: unset in the overlays, documented here with
