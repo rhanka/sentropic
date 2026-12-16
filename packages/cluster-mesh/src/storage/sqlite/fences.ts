@@ -34,7 +34,7 @@ const isBusyError = (error: unknown): boolean =>
 
 export class SqliteFenceStore {
   private readonly scopeQueues = new Map<string, Promise<void>>();
-  private readonly txContext = new AsyncLocalStorage<{ savepointSeq: number }>();
+  private readonly txContext = new AsyncLocalStorage<object>();
 
   constructor(
     private readonly engine: SqliteEngine,
@@ -56,13 +56,11 @@ export class SqliteFenceStore {
       this.engine.assertOwnership();
       return result;
     }
-    const activeTx = this.txContext.getStore();
-    if (activeTx !== undefined) {
+    if (this.txContext.getStore() !== undefined) {
       // No silent SAVEPOINT join: a synchronous fence lane issued inside (or
       // during) another fence transaction is busy-refused. The transaction
       // owner may compose explicitly with inTx=true; independent callers use
       // the scheduled variants, which serialize behind the active writer.
-      void activeTx;
       throw new CanonicalOwnershipError(
         'instance-busy',
         'SQLite fence lane cannot join an active fence transaction; use the scheduled variant outside it',
@@ -75,7 +73,7 @@ export class SqliteFenceStore {
       if (!isBusyError(error)) throw error;
       throw new CanonicalOwnershipError('instance-busy', `SQLite fence tx could not start: ${(error as Error).message}`);
     }
-    return this.txContext.run({ savepointSeq: 0 }, () => {
+    return this.txContext.run({}, () => {
       try {
         this.engine.assertOwnership();
         const result = operation();
@@ -393,7 +391,7 @@ export class SqliteFenceStore {
         if (!isBusyError(error)) throw error;
         throw new CanonicalOwnershipError('instance-busy', `SQLite fenced write could not start: ${(error as Error).message}`);
       }
-      return this.txContext.run({ savepointSeq: 0 }, async () => {
+      return this.txContext.run({}, async () => {
         try {
           this.verifyFence(scope, ownerId, fence, incarnation);
           const result = await work();

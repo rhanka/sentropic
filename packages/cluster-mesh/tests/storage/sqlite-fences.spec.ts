@@ -474,7 +474,7 @@ describe('S1b durable SQLite writer fences', () => {
     }
   }, 60_000);
 
-  it('uses transaction-local nesting so independent fence rotations cannot join another transaction and disappear on rollback', async () => {
+  it('busy-refuses synchronous fence lanes inside a fence transaction instead of savepoint-joining them', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cm-s1b-txlocal-'));
     const path = join(dir, 'txlocal.db');
     const incarnation = 's1b-txlocal-inc-1';
