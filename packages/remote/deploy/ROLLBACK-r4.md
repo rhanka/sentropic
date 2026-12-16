@@ -1,11 +1,13 @@
-# ROLLBACK-R4 — stp-apps-side rollback, detachment and qualification wiring (MONDAY r4 §3.6, §4.4)
+# ROLLBACK-R4 — Remote rollback, detachment and qualification wiring (MONDAY r4 §3.6, §4.4)
 
-Draft for conductor review. Nothing here is applied to any cluster; this lot
-only stages the runbook next to the manifests it operates on.
+Operational runbook of the Remote workload staged in `packages/remote/deploy`.
+Nothing here is applied to a cluster without the owner's GO. The deploy contract
+it reverses is [`README.md`](README.md).
 
 Trigger: any Pages regression after a shared Remote apply, or failure of the
 candidate's rollback-safety checks. A missed planning date never authorizes
-bypassing a gate; the absolute v1 expiry stays `2026-12-21T00:00:00Z`.
+bypassing a gate, and the expiry issued for the tier (`REMOTE_V1_EXPIRES_AT`) is
+never extended in place.
 
 ## Preconditions (M9 — before Wave 3, hard gate)
 
@@ -46,9 +48,9 @@ same digest.
 
 ## Rollback sequence (r4 §3.6, seven units, in order)
 
-| # | Unit | stp-apps-side actions and evidence |
+| # | Unit | Remote-side actions and evidence |
 |---|---|---|
-| 1 | Remote access and sessions | Fence Remote control, disconnect the workstation, revoke application sessions, clear pending ceremonies/proofs; remove the `packages/remote` workload and DNS record from `deploy/k8s/**` renders. This lot stages no route objects (the edge rules are platform-authored from the request), so there is no repo-owned IngressRoute or Middleware to remove; verify none renders before detachment. Prove old Remote cookies cannot authorize a redeployed workload. |
+| 1 | Remote access and sessions | Fence Remote control, disconnect the workstation, clear pending ceremonies/proofs and invalidate every application session as described under "Session invalidation"; remove the `packages/remote` workload and DNS record from the applied renders. This repository stages no route objects (the edge rules are platform-authored from the request), so there is no repo-owned IngressRoute or Middleware to remove; verify none renders before detachment. Prove old Remote cookies cannot authorize a redeployed workload. |
 | 2 | Remote OAuth client | Governed disablement + URI neutralization, or governed deletion of the exact client; revoke applicable grants. Verify old client credentials/codes cannot obtain tokens and authorization requests for old Remote redirects fail. |
 | 3 | Registration artifacts | Remove the `make oauth-register-client-job` Job, its Secret and the local temporary secret file; verify absence. |
 | 4 | Identity synchronization | Only after client neutralization is verified: restore the captured host-map row and identity-sync ConfigMap, restore the captured `suspend` state, run the sync once if previously enabled. Require success and unchanged unrelated OAuth client hashes. The Remote host-map row is not reverted until the retained OAuth row is proven policy-valid and safe under the restored map, or has been removed through the governed path. |
@@ -56,23 +58,47 @@ same digest.
 | 6 | NetworkPolicies | Remove only the two Monday Remote-specific policies and their additive kustomization entry; verify the Pages policies are unchanged. |
 | 7 | Final verification | Repeat the three Pages canaries (HTTP 200, OIDC discovery + authorize smoke, PG-AUTH-1 full login as the canary identity plus unauthenticated 401/redirect) and compare every pre-apply capture. Verify Remote endpoints remain disabled and old Remote sessions remain invalid. |
 
-Session invalidation uses the actual application session mechanism. That
-mechanism is an unverified source gap (MONDAY r4 §3.6): the session-key
-reference (`REMOTE_SESSION_KEY_REF`) is only named, never consumed, because
-session verification is delegated to the still-unpinned auth library (see the
-TODO(pin) marker in `src/ports/remote.ts`). **Pre-rehearsal verification gate:**
-before the Wave 3 rehearsal, resolve the session storage of the pinned library
-from its actual code and record the answer in the platform receipt. Until then
-this runbook states no mechanism as fact: if the pinned library keeps stateless
-cookies, rotate or retire the Remote-only, tier-specific verification material
-(`remote-session` Secret, `REMOTE_SESSION_KEY_REF`); if it keeps server-side or
-otherwise differently keyed sessions, use the server-side revocation path
-instead. Either way the gate evidence is the same and is mandatory: an
-old-cookie-must-fail test proving a cookie issued before the rollback cannot
-authorize the redeployed workload after restart and reapplication, attached to
-the rehearsal transcript. Shared Pages session/signing material is never
-rotated. Reapplication uses newly valid Remote session material and cannot
-revive previously invalidated sessions.
+## Session invalidation
+
+The session mechanism is the one of the pinned `@sentropic/auth-hono` 0.19.2
+site-login router (exact version in `package.json`, integrity in
+`package-lock.json`):
+
+- The session is a stateless cookie sealed with AES-256-GCM under the 32-byte
+  `REMOTE_SESSION_KEY`. It carries an absolute expiry of 8 hours. The pre-login
+  and step-up ceremony cookies use the same key and live for 10 minutes.
+- No server-side session store exists. Logout tombstones, pending ceremonies and
+  step-up proofs are held in process memory only: a restart forgets them, and an
+  unexpired cookie opens again under the same key. Consumed step-up proof ids are
+  durable in `remote.step_up_jti`.
+- `REMOTE_PREVIOUS_SESSION_KEY_REF` names an optional second key that also opens
+  cookies. It serves a planned rotation and keeps old sessions valid.
+
+Replacing the session key is therefore the only action that invalidates every
+existing session. A logout, a restart or a redeployment is not a substitute.
+
+Procedure, per tier, in step 1 of the sequence:
+
+1. Scale the `remote` Deployment to zero, so no process holds the retired key.
+2. Have the platform write a new random 32-byte `REMOTE_SESSION_KEY` in the tier's
+   `remote-session` Secret, as canonical base64, and return the new
+   immutable version. Destroy the retired value.
+3. Verify that the rendered Deployment does not set
+   `REMOTE_PREVIOUS_SESSION_KEY_REF`. The retired key never goes there.
+4. Start the workload only for the rehearsal's controlled reapplication. The key is
+   read at startup, so a running pod keeps the key it started with.
+5. Gate, old-cookie-must-fail: replay a cookie issued before the rollback.
+   `GET /auth/session` answers 401 and the `/ws/v1` upgrade is refused, after the
+   restart and again after the reapplication. Attach the result to the rehearsal
+   transcript, without the cookie value.
+
+`tests/session-rollback.test.ts` runs the same proof against the pinned library,
+including the two actions that do not invalidate a session. An `auth-hono` upgrade
+must come back through this section: `tests/manifests.test.ts` compares the version
+stated here with the pinned one.
+
+The key is Remote-only and tier-specific. Shared Pages session and signing material
+is never rotated. Reapplication uses the new key and cannot revive old sessions.
 
 Additive Remote database objects may remain after rollback; they must not
 retain any authority to activate Remote.

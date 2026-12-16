@@ -305,17 +305,19 @@ test('the platform request stages the complete required edge rule list for the k
   assert.ok(/confirm the candidate serves them/u.test(request), 'the receipt must confirm the shell asset mount');
 });
 
-test('the rollback runbook gates session invalidation on a verified mechanism', () => {
-  // The session mechanism is an unverified source gap: the runbook must not
-  // state it as fact and must require the old-cookie-must-fail gate evidence.
+test('the rollback runbook states the pinned session mechanism and its invalidation procedure', () => {
+  // The runbook describes the pinned `@sentropic/auth-hono` release the lock
+  // installs, so a version change has to come back through this file.
   const runbook = readFileSync(new URL('../deploy/ROLLBACK-r4.md', import.meta.url), 'utf8');
-  assert.match(runbook, /unverified source gap/u);
-  assert.match(runbook, /Pre-rehearsal verification gate/u);
-  assert.match(runbook, /from its actual code/u);
-  assert.match(runbook, /server-side revocation path/u);
-  assert.match(runbook, /old-cookie-must-fail/u);
-  assert.ok(!/stateless-cookie based, so rollback rotates/u.test(runbook),
-    'the runbook must not declare the stateless-cookie mechanism as fact');
+  const { dependencies } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as
+    { dependencies: Record<string, string> };
+  assert.ok(runbook.includes('`@sentropic/auth-hono` ' + dependencies['@sentropic/auth-hono']),
+    'the runbook names the pinned auth library release');
+  for (const fact of ['AES-256-GCM', '`remote-session`', '`REMOTE_SESSION_KEY`', '`REMOTE_PREVIOUS_SESSION_KEY_REF`',
+    'process memory', 'old-cookie-must-fail', 'tests/session-rollback.test.ts']) {
+    assert.ok(runbook.includes(fact), 'the runbook states ' + fact);
+  }
+  assert.doesNotMatch(runbook, /unpinned|source gap|TODO\(pin\)|never consumed/u, 'no obsolete session claim remains');
   // The pre-apply capture set is the comparison baseline step 7 depends on:
   // workload, identity-provider and API digests, the client policy dump and
   // list, the sync configuration with suspension state and last successful
@@ -354,6 +356,21 @@ test('the platform request requires one isolated same-namespace database and bot
         [{ podSelector: { matchLabels: { 'app.kubernetes.io/component': 'postgres' } } }], name);
     }
   }
+});
+
+test('the maintained deploy contract carries the operational requirements', () => {
+  const contract = readFileSync(new URL('../deploy/README.md', import.meta.url), 'utf8');
+  const dockerfile = readFileSync(new URL('../Dockerfile', import.meta.url), 'utf8');
+  for (const [, image] of dockerfile.matchAll(/^FROM (ghcr\.io\/rhanka\/base\/\S+)/gmu)) {
+    assert.ok(contract.includes(image), 'the contract names the pinned base ' + image);
+  }
+  for (const requirement of ['https://preprod.remote.sent-tech.ca', 'https://remote.sent-tech.ca',
+    'ghcr.io/rhanka/sentropic-apps-remote', 'sentropic-apps-remote-preprod', 'sentropic-apps-remote-prod',
+    'requests/sentropic-remote.md', 'ROLLBACK-r4.md', '`REMOTE_UTC_ERROR_BOUND_MS`', '`REMOTE_V1_EXPIRES_AT`',
+    'the identical digest']) {
+    assert.ok(contract.includes(requirement), 'the contract carries ' + requirement);
+  }
+  assert.doesNotMatch(contract, /UNDECIDED|tmp\/design/u);
 });
 
 test('the migration Job probes are executed end to end by a real-database witness', () => {
