@@ -8,7 +8,7 @@ import type { ScopeGrant } from '../storage/authority.js';
 import type { MemoryHostBinding } from './binding.js';
 import {
   createMemoryNeutralTransaction, memoryNeutralFailure, neutralQueryResult,
-  requireMemoryUtf8, translateMemoryAggregateRead, type MemoryKernelTransactionPort,
+  requireMemoryUtf8, settleWithdrawnControlRead, translateMemoryAggregateRead, type MemoryKernelTransactionPort,
 } from './wire-adaptation.js';
 import { assertMemoryTrackOverwrite } from './postgres.js';
 import type {
@@ -171,7 +171,8 @@ export const createMemoryNeutralHandle = (input: CreateMemoryNeutralHandleInput)
       const bound = await kernel.bind(castGrant(grant));
       const row = await bound.readAggregate(key);
       if (!row) return null;
-      const value = translateMemoryAggregateRead(key, row.value);
+      const value = await settleWithdrawnControlRead(key, translateMemoryAggregateRead(key, row.value),
+        async (stateKey) => (await bound.readAggregate(stateKey))?.value ?? null);
       return { kind, key, version: String(row.version), value };
     }),
     readCommitResult: (identity, grant) => guarded(async () => {
