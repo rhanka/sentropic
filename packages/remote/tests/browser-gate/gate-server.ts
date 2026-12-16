@@ -6,12 +6,10 @@
 import { createPrivateKey } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer as createControl } from 'node:http';
-import { createServer } from 'node:https';
 import { join } from 'node:path';
 import { json } from 'node:stream/consumers';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { createEdge } from './edge.ts';
-import { createIssuer } from './issuer.ts';
+import { listenTierHosts } from './tier-hosts.ts';
 import type { Tier } from './tier.ts';
 import { dialWorkstation } from './workstation.ts';
 
@@ -19,7 +17,6 @@ const directory = join(process.env.REMOTE_JOB_RUN_DIR!, 'gate');
 const read = (name: string) => readFileSync(join(directory, name), 'utf8');
 const tier = JSON.parse(read('tier.json')) as Tier;
 const hosts = { remote: new URL(tier.origin).host, issuer: new URL(tier.issuer).host };
-if (hosts.remote === hosts.issuer) throw new Error('the identity provider must not share the Remote origin');
 
 const events: Record<string, unknown>[] = [];
 const record = (t: string, fields: Record<string, unknown> = {}) => {
@@ -29,21 +26,7 @@ const record = (t: string, fields: Record<string, unknown> = {}) => {
 let refusesAcquire = false;
 let workstationLive = false;
 
-const edge = createEdge();
-const issuer = createIssuer(tier, record);
-const tls = createServer({ key: read('tls.key'), cert: read('tls.crt') }, (request, response) => {
-  if (request.headers.host === hosts.remote) return edge.handle(request, response);
-  if (request.headers.host === hosts.issuer) {
-    void issuer(request, response).catch((error: unknown) => { record('issuer-error', { message: String(error) }); response.destroy(); });
-    return;
-  }
-  response.writeHead(421).end();
-});
-tls.on('upgrade', (request, socket, head) => {
-  if (request.headers.host === hosts.remote) edge.upgrade(request, socket, head);
-  else socket.destroy();
-});
-tls.listen(443, '127.0.0.1');
+listenTierHosts(tier, directory, record);
 
 createControl((request, response) => {
   void (async () => {

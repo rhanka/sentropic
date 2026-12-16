@@ -55,6 +55,7 @@
     "tests/browser-gate/gate-driver.mjs",
     "tests/browser-gate/gate-server.ts",
     "tests/browser-gate/issuer.ts",
+    "tests/browser-gate/tier-hosts.ts",
     "tests/browser-gate/tier.ts",
     "tests/browser-gate/workstation.ts",
     "tests/candidate/image-smoke.ts",
