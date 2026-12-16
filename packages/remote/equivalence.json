@@ -63,6 +63,7 @@
     "tests/fixtures/broker/claimed-generation.ts",
     "tests/fixtures/lint-repo.mjs",
     "tests/fixtures/live/identity.ts",
+    "tests/fixtures/live/peers.ts",
     "tests/fixtures/live/runtime.ts",
     "tests/fixtures/migration-job-runner.ts",
     "tests/fixtures/pipeline/attribution.txt",
