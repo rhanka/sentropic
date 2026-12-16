@@ -35,8 +35,13 @@ spec:
   # A missed schedule (controller down, quota exhausted) is retried within the
   # hour, then skipped rather than fired late against a stale slot.
   startingDeadlineSeconds: 3600
-  successfulJobsHistoryLimit: 3
-  failedJobsHistoryLimit: 3
+  # The namespace quota counts pods in every phase, terminal ones included, and
+  # in the worst case it is exactly full (README.md, Quota fit). So one finished
+  # success and one finished failure are all this CronJob may leave behind. The
+  # TTL in the job template is the real bound on that footprint; these two keep
+  # it bounded even with the TTL controller unavailable.
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
   jobTemplate:
     metadata:
       labels:
@@ -44,9 +49,16 @@ spec:
         app.kubernetes.io/component: pgbackup
         app.kubernetes.io/part-of: remote
     spec:
-      # One retry, then red. A backup that keeps failing must stay visible in
-      # the Job history instead of retrying until the next window.
-      backoffLimit: 1
+      # No retry pod. A backup that fails has to be seen, and a second pod
+      # spends quota the namespace does not have to spare while hiding the
+      # failure behind one more attempt. One failed run, one red Job, one
+      # operator: the alert is the Job failing on its first pod.
+      backoffLimit: 0
+      # The finished Job and its pod go away an hour after they end, so a run's
+      # footprint on `count/pods` never outlives it by more than that hour. The
+      # failure stays inspectable inside the hour, and the history limits above
+      # cap what a burst of runs can pile up.
+      ttlSecondsAfterFinished: 3600
       # The dump of this database takes seconds. The deadline bounds a hung
       # connection or a stalled upload without leaving the Job pending for a
       # day.
@@ -95,11 +107,108 @@ spec:
                   : "${WORK:?WORK is required}"
 
                   echo "dumping ${PGDATABASE} from ${PGHOST}:${PGPORT}"
+
+                  # One exported snapshot for the dump AND for the manifest.
+                  # The counts have to describe the archive, not a database that
+                  # moved after it: `audit.events` is append-only and busy, so a
+                  # count taken a second later would disagree with the rows the
+                  # dump holds and the restore test of README.md step f would
+                  # fail on a perfectly good backup. A psql session opens a
+                  # REPEATABLE READ transaction, exports its snapshot and stays
+                  # parked while pg_dump imports that same snapshot; the count
+                  # query then runs in that session and that transaction, and
+                  # only then does the session commit.
+                  #
+                  # BusyBox sh has no `coproc`, so the session is held open by a
+                  # fifo it reads and one write end this script keeps. Its
+                  # results come back through psql's own `\o` files rather than
+                  # through a pipe this shell reads, so nothing here depends on
+                  # how a client flushes a pipe. The transaction is short-lived
+                  # on purpose: it holds back vacuum while it is open.
+                  session_in="${WORK}/snapshot.session"
+                  snapshot_file="${WORK}/remote.snapshot"
+                  counts_sql="${WORK}/remote.counts.sql"
+                  session_log="${WORK}/snapshot.session.log"
+                  rm -f "${session_in}" "${snapshot_file}" "${WORK}/remote.manifest.body"
+                  mkfifo "${session_in}"
+                  session_pid=''
+                  session_stop() {
+                    if [ -n "${session_pid}" ]; then
+                      kill "${session_pid}" 2>/dev/null || true
+                      wait "${session_pid}" 2>/dev/null || true
+                    fi
+                  }
+                  trap session_stop EXIT HUP INT TERM
+
+                  # The query the restore test runs against the restored
+                  # database: exact counts, one line per table, in the format
+                  # both sides compare.
+                  cat > "${counts_sql}" <<'SQL'
+                  select format('%I.%I|%s', n.nspname, c.relname,
+                                ((xpath('/row/c/text()', query_to_xml(
+                                    format('select count(*) as c from %I.%I', n.nspname, c.relname),
+                                    false, false, '')))[1])::text)
+                    from pg_class c
+                    join pg_namespace n on n.oid = c.relnamespace
+                   where c.relkind = 'r'
+                     and n.nspname in ('remote', 'audit')
+                   order by n.nspname, c.relname;
+                  SQL
+
+                  psql -X -q -t -A -v ON_ERROR_STOP=1 -d "${PGDATABASE}" \
+                    < "${session_in}" > "${session_log}" 2>&1 &
+                  session_pid=$!
+                  # A fifo opened read-write never blocks, so a session that died
+                  # before reading cannot hang this script.
+                  exec 3<> "${session_in}"
+                  printf '%s\n' \
+                    'BEGIN ISOLATION LEVEL REPEATABLE READ;' \
+                    "\\o ${snapshot_file}" \
+                    'SELECT pg_export_snapshot();' \
+                    '\o' >&3
+
+                  # The bare `\o` closes that file, so a non-empty one means the
+                  # snapshot is exported and its transaction is still open.
+                  tries=0
+                  while [ ! -s "${snapshot_file}" ]; do
+                    tries=$((tries + 1))
+                    if [ "${tries}" -gt 60 ]; then
+                      cat "${session_log}" >&2 || true
+                      echo "the session exported no snapshot within 60s" >&2
+                      exit 1
+                    fi
+                    sleep 1
+                  done
+                  snapshot="$(tr -d ' \n\r' < "${snapshot_file}")"
+                  [ -n "${snapshot}" ] \
+                    || { echo "the exported snapshot has an empty id" >&2; exit 1; }
+                  echo "dumping ${PGDATABASE} as of exported snapshot ${snapshot}"
+
                   # Custom format: one self-describing archive that pg_restore
                   # reads selectively. Ownership and ACLs are kept, so a restore
                   # reproduces the grants the migration Job verified; the roles
                   # come from bootstrap-roles.sql on a fresh cluster.
-                  pg_dump --format=custom --dbname="${PGDATABASE}" --file="${DUMP_FILE}"
+                  pg_dump --format=custom --dbname="${PGDATABASE}" \
+                    --snapshot="${snapshot}" --file="${DUMP_FILE}"
+
+                  # The counts run in the exporting session, inside the same
+                  # transaction, so they see exactly the rows the archive holds.
+                  # `\q` ends the session and the wait is what turns an error in
+                  # it — a failed count, a broken include — into this container
+                  # failing before anything reaches the bucket.
+                  printf '%s\n' \
+                    "\\o ${WORK}/remote.manifest.body" \
+                    "\\i ${counts_sql}" \
+                    '\o' \
+                    'COMMIT;' \
+                    '\q' >&3
+                  exec 3>&-
+                  if ! wait "${session_pid}"; then
+                    cat "${session_log}" >&2 || true
+                    echo "the snapshot session failed, no manifest was written" >&2
+                    exit 1
+                  fi
+                  session_pid=''
 
                   # An empty archive must never reach the bucket.
                   test -s "${DUMP_FILE}" \
@@ -121,28 +230,17 @@ spec:
                   sha256sum "${DUMP_FILE}" > "${WORK}/remote.dump.sha256.sum"
                   awk '{ print $1 }' "${WORK}/remote.dump.sha256.sum" > "${WORK}/remote.dump.sha256"
 
-                  # Per-table exact counts at backup time, uploaded next to the
-                  # dump as <key>.manifest and compared by the restore test
-                  # (README.md, step f) against the restored scratch database.
-                  # Equal counts are proved against what the dump held, never
-                  # against a live database that moves under the test.
-                  psql -X -q -t -A -v ON_ERROR_STOP=1 -d "${PGDATABASE}" > "${WORK}/remote.manifest.body" <<'SQL'
-                  select format('%I.%I|%s', n.nspname, c.relname,
-                                ((xpath('/row/c/text()', query_to_xml(
-                                    format('select count(*) as c from %I.%I', n.nspname, c.relname),
-                                    false, false, '')))[1])::text)
-                    from pg_class c
-                    join pg_namespace n on n.oid = c.relnamespace
-                   where c.relkind = 'r'
-                     and n.nspname in ('remote', 'audit')
-                   order by n.nspname, c.relname;
-                  SQL
+                  # The manifest the restore test compares against: the identity
+                  # of the archive, the snapshot the counts were taken on, and
+                  # those counts. Comment lines start with `#`, so the restore
+                  # side strips them and compares table lines only.
                   test -s "${WORK}/remote.manifest.body" \
                     || { echo "the manifest lists no table in schemas remote and audit" >&2; exit 1; }
 
                   {
                     printf '# bytes=%s\n' "$(cat "${WORK}/remote.dump.size")"
                     printf '# sha256=%s\n' "$(cat "${WORK}/remote.dump.sha256")"
+                    printf '# snapshot=%s\n' "${snapshot}"
                     cat "${WORK}/remote.manifest.body"
                   } > "${WORK}/remote.manifest"
 
@@ -352,13 +450,29 @@ spec:
                     # window stays quiet.
                     head -n "${prune}" "${work}/dumps.txt" > "${work}/prune.txt" \
                       || die "cannot compute the prune set"
+                    # Two runs may also pick the same oldest victim. The one that
+                    # loses the race finds the key already gone, which is the
+                    # state it wanted: not-found is not a failure, and anything
+                    # else still is. A store that reports both the same way
+                    # cannot corrupt anything — the count and presence
+                    # assertions below still gate the run.
+                    prune_one() {
+                      prune_target="$1"
+                      s3 rm "${prune_target}" 2> "${work}/rm.err" && return 0
+                      if grep -Eqi 'nosuch|not[ _-]?found|does not exist|no such|404|410' "${work}/rm.err"; then
+                        echo "already pruned: ${prune_target}"
+                        return 0
+                      fi
+                      cat "${work}/rm.err" >&2 || true
+                      return 1
+                    }
                     while IFS= read -r victim; do
                       [ -n "${victim}" ] || continue
                       [ "${victim}" != "${key}" ] || die "refusing to prune the object this run uploaded"
                       echo "pruning s3://${S3_BUCKET}/${S3_PREFIX}${victim} (and its .manifest)"
-                      s3 rm "s3://${S3_BUCKET}/${S3_PREFIX}${victim}" \
+                      prune_one "s3://${S3_BUCKET}/${S3_PREFIX}${victim}" \
                         || die "pruning ${victim} failed"
-                      s3 rm "s3://${S3_BUCKET}/${S3_PREFIX}${victim}.manifest" \
+                      prune_one "s3://${S3_BUCKET}/${S3_PREFIX}${victim}.manifest" \
                         || die "pruning ${victim}.manifest failed"
                     done < "${work}/prune.txt"
                   fi
