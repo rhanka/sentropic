@@ -1043,17 +1043,29 @@ export class LiveStorageAdapter {
              FROM cm_idempotence_receipts WHERE scope_key = ? AND operation_key = ?`,
           )
           .get(scopeKey, `batch:${batch.batchId}`) as { inputDigest: string; resultReceipt: string } | undefined;
-        if (dup) {
-          if (dup.inputDigest !== encoded.batchDigest) {
-            throw new StorageIdempotencyConflictError(`batch ${batch.batchId} conflict inside commit`);
-          }
-          return {
-            receipt: Object.freeze(JSON.parse(dup.resultReceipt) as LiveBatchDeliveryReceipt),
-            replayed: true,
-          };
+        if (dup && dup.inputDigest !== encoded.batchDigest) {
+          throw new StorageIdempotencyConflictError(`batch ${batch.batchId} conflict inside commit`);
         }
+        const persistedReceipt = dup
+          ? Object.freeze(JSON.parse(dup.resultReceipt) as LiveBatchDeliveryReceipt)
+          : null;
 
         const latestSession = this.#loadSession(scope, batch.generationId) ?? session;
+        if (persistedReceipt && manifestsBatch(latestSession, persistedReceipt)) {
+          return { receipt: persistedReceipt, replayed: true };
+        }
+
+        // A receipt that already committed elsewhere still has to enter THIS lineage's manifest: the
+        // batch was staged above, so the manifest records the durable identity it was staged under.
+        const committedReceipt = persistedReceipt ?? candidateReceipt;
+        const committedEntry: BatchManifestEntryDto = persistedReceipt
+          ? Object.freeze({
+              batchId: persistedReceipt.batchId,
+              batchDigest: persistedReceipt.batchDigest,
+              receiptId: persistedReceipt.receiptId,
+              byteLength: persistedReceipt.byteLength,
+            })
+          : manifestEntry;
         const mergedStaged = new Set<string>(latestSession.stagedKeys);
         const mergedTombstoned = new Set<string>(latestSession.tombstonedKeys);
         for (const key of batchStagedKeys) {
@@ -1069,7 +1081,7 @@ export class LiveStorageAdapter {
         for (const existingEntry of latestSession.batches) {
           batchMap.set(existingEntry.batchId, existingEntry);
         }
-        batchMap.set(manifestEntry.batchId, manifestEntry);
+        batchMap.set(committedEntry.batchId, committedEntry);
         const sortedBatches = [...batchMap.values()].sort((a, b) =>
           a.batchId < b.batchId ? -1 : a.batchId > b.batchId ? 1 : 0,
         );
@@ -1079,15 +1091,17 @@ export class LiveStorageAdapter {
           batches: sortedBatches,
           stagedKeys: sortUnique(mergedStaged),
           tombstonedKeys: sortUnique(mergedTombstoned),
-          receiptIds: sortUnique([...latestSession.receiptIds, candidateReceipt.receiptId]),
+          receiptIds: sortUnique([...latestSession.receiptIds, committedReceipt.receiptId]),
         };
 
-        this.kernel.engine.db
-          .prepare(
-            `INSERT INTO cm_idempotence_receipts(scope_key, operation_key, input_digest, result_receipt, recorded_at)
-             VALUES(?, ?, ?, ?, ?)`,
-          )
-          .run(scopeKey, `batch:${batch.batchId}`, encoded.batchDigest, JSON.stringify(candidateReceipt), nowIso);
+        if (!persistedReceipt) {
+          this.kernel.engine.db
+            .prepare(
+              `INSERT INTO cm_idempotence_receipts(scope_key, operation_key, input_digest, result_receipt, recorded_at)
+               VALUES(?, ?, ?, ?, ?)`,
+            )
+            .run(scopeKey, `batch:${batch.batchId}`, encoded.batchDigest, JSON.stringify(candidateReceipt), nowIso);
+        }
 
         this.kernel.engine.db
           .prepare(
@@ -1098,10 +1112,10 @@ export class LiveStorageAdapter {
           .run(nowIso, scopeKey, batch.batchId);
 
         this.#saveSession(scope, batch.generationId, updatedSession, true);
-        if (inCommitTx) {
+        if (!persistedReceipt && inCommitTx) {
           inCommitTx(candidateReceipt, nowIso);
         }
-        return { receipt: candidateReceipt, replayed: false };
+        return { receipt: committedReceipt, replayed: persistedReceipt !== null };
       });
     });
   }
