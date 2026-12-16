@@ -257,4 +257,120 @@ describe('S1b durable SQLite journal lanes', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it('persists retention boundary, detects pruning and sequence gaps, requires resync, and blocks checkpoint until snapshot consumption completes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s1b-journal-gap-'));
+    const path = join(dir, 'live-journal-gap.db');
+    const incarnation = 's1b-gap-inc-1';
+    const scope = { tenantId: 't-gap', workspaceId: 'w-gap' };
+    const grant = liveGrant({ token: 's1b-gap-1', scope, principalId: 'writer-gap' });
+
+    let fence!: Awaited<ReturnType<SqliteDurableBoundRuntime['journalFence']>>;
+    const k1 = createSqliteKernel({
+      path,
+      moduleId: 'engram-live',
+      incarnation,
+      cursorSecret: 's1b-gap-secret',
+      durable: { journal: true, fences: true },
+    });
+    try {
+      const bound = k1.bindNew(grant) as unknown as SqliteDurableBoundRuntime;
+      fence = await bound.journalFence();
+      for (let i = 1; i <= 4; i++) {
+        await bound.appendChain(
+          `gap-chain-${i}`,
+          { id: `r${i}`, bytes: `{"i":${i}}`, hash: `h-gap-${i}` },
+          { kind: 'absent', allocation: '0' },
+        );
+      }
+      // Consumer reads 1..3 (scanned = 3) without acknowledging (cursor = 0)
+      const pre = await bound.journalRead('c-gap', 0, 3);
+      assert.deepEqual(pre.events.map((e) => e.seq), [1, 2, 3]);
+
+      // Prune 1..2 while unacknowledged -> retention boundary becomes 2
+      assert.equal(k1.journal!.pruneDelivered(scope, 2), 2);
+    } finally {
+      k1.close();
+    }
+
+    // Reopen: retention boundary survives restart
+    const k2 = createSqliteKernel({
+      path,
+      moduleId: 'engram-live',
+      incarnation,
+      cursorSecret: 's1b-gap-secret',
+      durable: { journal: true, fences: true },
+    });
+    try {
+      const bound2 = k2.bindNew(grant) as unknown as SqliteDurableBoundRuntime;
+
+      // Reading from 0 across pruned interval MUST fail (never jump to [3, 4])
+      await expectCode(
+        () => bound2.journalRead('c-gap', 0, 10),
+        'invalid-command',
+        'replay across pruned interval must require resync',
+      );
+      await expectCode(
+        () => bound2.journalRead('c-fresh', 0, 10),
+        'invalid-command',
+        'fresh consumer reading below persisted retention boundary must require resync',
+      );
+
+      // Cannot checkpoint across the missing interval before resync snapshot consumption completes
+      await expectCode(
+        () => bound2.journalCheckpoint('c-gap', 0, 4, fence),
+        'invalid-command',
+        'checkpoint must fail before resync snapshot consumption completes',
+      );
+
+      const snap = await bound2.journalResync('c-gap', fence);
+      assert.equal(snap.journalSeq, 4);
+
+      // Still cannot checkpoint after resync before consuming all snapshot pages!
+      await expectCode(
+        () => bound2.journalCheckpoint('c-gap', 0, 4, fence),
+        'invalid-command',
+        'checkpoint must fail when snapshot has not been consumed yet',
+      );
+
+      const page1 = await bound2.snapshotRead(snap.snapshotRoot, 0, 1);
+      assert.equal(page1.rows.length, 1);
+      assert.notEqual(page1.next, null);
+      await expectCode(
+        () => bound2.journalCheckpoint('c-gap', 0, 4, fence),
+        'invalid-command',
+        'checkpoint must fail while snapshot consumption is incomplete',
+      );
+
+      // Consume remaining pages until next === null
+      let cursor: number | null = page1.next;
+      while (cursor !== null) {
+        const nextPage = await bound2.snapshotRead(snap.snapshotRoot, cursor, 2);
+        cursor = nextPage.next;
+      }
+
+      // Now checkpoint succeeds and replay continues contiguously from 4!
+      await bound2.journalCheckpoint('c-gap', 0, 4, fence);
+      assert.equal((await bound2.journalInspect('c-gap')).cursor, 4);
+
+      await bound2.appendChain(
+        'gap-chain-5',
+        { id: 'r5', bytes: '{"i":5}', hash: 'h-gap-5' },
+        { kind: 'absent', allocation: '0' },
+      );
+      const after5 = await bound2.journalRead('c-gap', 4, 10);
+      assert.deepEqual(after5.events.map((e) => e.seq), [5]);
+
+      // Inject a mid-log sequence gap (delete seq 4) -> contiguous check detects missing seq
+      k2.engine.db.prepare('DELETE FROM cm_journal_events WHERE seq = 4').run();
+      await expectCode(
+        () => bound2.journalRead('c-audit-gap', 2, 10),
+        'invalid-command',
+        'sequence gap in returned rows must be detected',
+      );
+    } finally {
+      k2.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

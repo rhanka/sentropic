@@ -15,6 +15,7 @@ import {
   type GenerationBackendPort,
 } from '../backend.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { AuthorizedPurgeIntent, BarrierWrite, RelationshipChange } from '../atomic.js';
 import type { StorageScope } from '../contracts.js';
 import { IndexedHistory } from '../indexed-history.js';
 import { IndexedMap } from '../indexed-map.js';
@@ -90,12 +91,27 @@ export interface SqliteScopeSnapshot {
   /** Pre-operation staged attachment reference. Attachments are frozen at
    * publication, so holding the reference across the persist is safe. */
   readonly attachment: unknown;
+  /** Exact object reference in `this.scopes` prior to the operation, when present. */
+  readonly ref?: BackendScopeState;
+}
+
+export interface PendingModuleEffects {
+  readonly relationships: readonly RelationshipChange[];
+  readonly barriers: readonly BarrierWrite[];
+  readonly purgeIntents: readonly AuthorizedPurgeIntent[];
+  readonly authorizedBy: string;
 }
 
 export class SqliteStateBackend extends MemoryBackend {
   private readonly knownScopes = new Map<string, StorageScope>();
   private readonly pendingJournal = new Map<string, AppendJournalSegmentInput>();
-  private onFlushInTx?: (scope: StorageScope, pending: AppendJournalSegmentInput | null) => void;
+  private readonly pendingEffects = new Map<string, PendingModuleEffects>();
+  private readonly pendingCommitChecks = new Map<string, (() => void)[]>();
+  private onFlushInTx?: (
+    scope: StorageScope,
+    pendingJournal: AppendJournalSegmentInput | null,
+    pendingEffects: PendingModuleEffects | null,
+  ) => void;
   private admitted = false;
   private readonly transactions = new AsyncLocalStorage<{ key: string; active: boolean }>();
 
@@ -127,7 +143,15 @@ export class SqliteStateBackend extends MemoryBackend {
     engine.db.exec('CREATE TABLE IF NOT EXISTS cm_scopes(key TEXT PRIMARY KEY, state TEXT NOT NULL)');
   }
 
-  setFlushHook(hook: ((scope: StorageScope, pending: AppendJournalSegmentInput | null) => void) | undefined): void {
+  setFlushHook(
+    hook:
+      | ((
+          scope: StorageScope,
+          pendingJournal: AppendJournalSegmentInput | null,
+          pendingEffects: PendingModuleEffects | null,
+        ) => void)
+      | undefined,
+  ): void {
     this.onFlushInTx = hook;
   }
 
@@ -135,22 +159,39 @@ export class SqliteStateBackend extends MemoryBackend {
     this.pendingJournal.set(backendScopeKey(scope), event);
   }
 
-  snapshotRows(scope: StorageScope): readonly DurableSnapshotRow[] {
+  stagePendingModuleEffects(scope: StorageScope, effects: PendingModuleEffects): void {
+    this.pendingEffects.set(backendScopeKey(scope), effects);
+  }
+
+  stagePendingCommitCheck(scope: StorageScope, check: () => void): void {
+    const key = backendScopeKey(scope);
+    const list = this.pendingCommitChecks.get(key) ?? [];
+    list.push(check);
+    this.pendingCommitChecks.set(key, list);
+  }
+
+  snapshotRows(scope: StorageScope, isAccessible?: (key: string) => boolean): readonly DurableSnapshotRow[] {
     const state = this.scopeState(scope);
     const rows: DurableSnapshotRow[] = [];
     for (const [key, chain] of state.chains) {
+      if (chain.disposed) continue;
+      if (isAccessible && !isAccessible(key)) continue;
       rows.push({ kind: 'chain', key, value: { allocation: chain.allocation, head: chain.head, disposed: chain.disposed } });
     }
     for (const [key, entry] of state.index) {
+      if (isAccessible && !isAccessible(key)) continue;
       rows.push({ kind: 'index', key, value: { ...entry, resultIds: [...entry.resultIds] } });
     }
     for (const [key, record] of state.records) {
+      if (isAccessible && !isAccessible(key)) continue;
       rows.push({ kind: 'record', key, value: { ...record } });
     }
     for (const [key, agg] of state.aggregates) {
+      if (isAccessible && !isAccessible(key)) continue;
       rows.push({ kind: 'aggregate', key, value: { ...agg } });
     }
     for (const [key, gen] of state.genesis) {
+      if (isAccessible && !isAccessible(key)) continue;
       rows.push({ kind: 'genesis', key, value: { ...gen } });
     }
     return rows;
@@ -169,6 +210,26 @@ export class SqliteStateBackend extends MemoryBackend {
     return state;
   }
 
+  override bindIdentity(moduleId: string, incarnation: string | undefined, create: () => string): string {
+    const row = this.engine.db
+      .prepare("SELECT value FROM cm_meta WHERE key = 'sqlite_store_incarnation'")
+      .get() as { value: string } | undefined;
+    if (row !== undefined) {
+      if (incarnation !== undefined && incarnation !== row.value) {
+        throw new CanonicalOwnershipError(
+          'open-refused',
+          `SQLite store incarnation ${row.value}: refused incompatible reopening as ${incarnation}`,
+        );
+      }
+      return super.bindIdentity(moduleId, row.value, create);
+    }
+    const bound = super.bindIdentity(moduleId, incarnation, create);
+    this.engine.db
+      .prepare("INSERT INTO cm_meta(key, value) VALUES('sqlite_store_incarnation', ?) ON CONFLICT(key) DO NOTHING")
+      .run(bound);
+    return bound;
+  }
+
   /** Pre-mutation snapshot for atomic rollback: a rejected persist must
    * not leave the in-memory root, receipts or related state published.
    * The snapshot carries the pre-operation staged attachment, so restoring
@@ -177,15 +238,39 @@ export class SqliteStateBackend extends MemoryBackend {
   snapshotScope(scope: StorageScope): SqliteScopeSnapshot {
     const state = this.scopes.get(backendScopeKey(scope));
     if (!state) return { state: null, attachment: undefined };
-    return { state: encodeScopeState(state), attachment: state.attachment };
+    return { state: encodeScopeState(state), attachment: state.attachment, ref: state };
   }
 
   restoreScope(scope: StorageScope, snapshot: SqliteScopeSnapshot): void {
     const key = backendScopeKey(scope);
     this.pendingJournal.delete(key);
+    this.pendingEffects.delete(key);
+    this.pendingCommitChecks.delete(key);
     if (snapshot.state === null) {
       this.scopes.delete(key);
       this.knownScopes.delete(key);
+      return;
+    }
+    if (snapshot.ref) {
+      if (Object.isFrozen(snapshot.ref)) {
+        this.scopes.set(key, snapshot.ref);
+        return;
+      }
+      const restored = decodeScopeState(snapshot.state);
+      Object.assign(snapshot.ref, {
+        chains: restored.chains,
+        genesis: restored.genesis,
+        index: restored.index,
+        records: restored.records,
+        aggregates: restored.aggregates,
+        commits: restored.commits,
+      });
+      if (snapshot.attachment !== undefined) {
+        Object.assign(snapshot.ref, { attachment: snapshot.attachment });
+      } else {
+        delete (snapshot.ref as { attachment?: unknown }).attachment;
+      }
+      this.scopes.set(key, snapshot.ref);
       return;
     }
     const restored = decodeScopeState(snapshot.state);
@@ -193,11 +278,18 @@ export class SqliteStateBackend extends MemoryBackend {
     this.scopes.set(key, restored);
   }
 
-  flushScope(scope: StorageScope): void {
+  flushScope(scope: StorageScope, preCommitCheck?: () => void): void {
     const key = backendScopeKey(scope);
     const state = this.scopes.get(key);
-    const pending = this.pendingJournal.get(key) ?? null;
-    if (!state && !pending) return;
+    const pendingJournal = this.pendingJournal.get(key) ?? null;
+    const pendingEffects = this.pendingEffects.get(key) ?? null;
+    const checks = this.pendingCommitChecks.get(key) ?? [];
+    if (!state && !pendingJournal && !pendingEffects) {
+      preCommitCheck?.();
+      for (const check of checks) check();
+      this.pendingCommitChecks.delete(key);
+      return;
+    }
     const snapshot = state ? encodeScopeState(state) : null;
     const db = this.engine.db;
     try {
@@ -215,13 +307,19 @@ export class SqliteStateBackend extends MemoryBackend {
         );
       }
       if (this.onFlushInTx) {
-        this.onFlushInTx(scope, pending);
+        this.onFlushInTx(scope, pendingJournal, pendingEffects);
       }
+      for (const check of checks) check();
+      preCommitCheck?.();
       this.engine.assertOwnership();
       db.exec('COMMIT');
       this.pendingJournal.delete(key);
+      this.pendingEffects.delete(key);
+      this.pendingCommitChecks.delete(key);
     } catch (error) {
       this.pendingJournal.delete(key);
+      this.pendingEffects.delete(key);
+      this.pendingCommitChecks.delete(key);
       try { db.exec('ROLLBACK'); } catch { /* already rolled back */ }
       throw error;
     }
