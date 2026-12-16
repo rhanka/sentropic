@@ -10,20 +10,28 @@ import {
   satisfiesRequirements,
   type GenerationFamilyClaim,
 } from '../storage/profiles.js';
+import { CanonicalOwnershipError } from '../storage/instance-ownership.js';
 import {
   createSqliteKernel,
   type SqliteKernel,
   type SqliteWriterSchedulerOptions,
 } from '../storage/sqlite/index.js';
 import type { WorkspaceDeclarationDto } from '../live-storage/registration.js';
-import { LiveStorageAdapter, writerFenceFromToken } from './adapter.js';
-import type { LiveViewKind, ScopeFencingTokenDto } from './codecs.js';
-import { LiveDeclarationRegistry } from './declarations.js';
 import {
+  LiveStorageAdapter,
+  writerFenceFromToken,
+  type VerifyLiveFenceExpected,
+  type VerifyLiveFenceInTxFn,
+} from './adapter.js';
+import type { LiveViewKind, ScopeFencingTokenDto } from './codecs.js';
+import { LiveDeclarationRegistry, type LiveFenceBindingRow } from './declarations.js';
+import {
+  committedViewName,
   LIVE_GENERATION_DESCRIPTOR,
   LIVE_GENERATION_DESCRIPTOR_DIGEST,
   LIVE_LOCAL_REQUIRED_CLAIMS,
   LIVE_MODULE_ID,
+  privateViewName,
 } from './descriptor.js';
 import { LivePrivateLifecycle } from './private-lifecycle.js';
 import {
@@ -75,6 +83,8 @@ export interface LiveSqliteStore {
 
 const MAINTENANCE_FENCE_ID = 'live-maintenance-lane';
 const MAINTENANCE_OWNER_ID = 'live-maintenance-root';
+
+const isBusyError = (error: unknown): boolean => /busy|locked/i.test((error as Error)?.message ?? '');
 
 export const openLiveSqliteStore = (options: OpenLiveSqliteStoreOptions): LiveSqliteStore => {
   const clock = options.now ?? (() => new Date().toISOString());
@@ -133,8 +143,38 @@ export const openLiveSqliteStore = (options: OpenLiveSqliteStoreOptions): LiveSq
     throw new StorageInvalidCommandError('SQLite backend does not satisfy exact local-live generation claims');
   }
 
-  // Wire durable fence checking INSIDE SqliteGenerationBackend's linearizing BEGIN IMMEDIATE tx (m8)
-  kernel.generations!.setFenceChecker((scope, fence, op) => {
+  const withImmediateTx = <T>(operation: () => T): T => {
+    const db = kernel.engine.db;
+    try {
+      db.exec('BEGIN IMMEDIATE');
+    } catch (error) {
+      if (!isBusyError(error)) throw error;
+      throw new CanonicalOwnershipError('instance-busy', `SQLite live fence tx could not start: ${(error as Error).message}`);
+    }
+    try {
+      kernel.engine.assertOwnership();
+      const result = operation();
+      kernel.engine.assertOwnership();
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        /* already rolled back */
+      }
+      throw error;
+    }
+  };
+
+  const declarations = new LiveDeclarationRegistry(kernel.engine, clock, kernel.fences);
+
+  const verifyLiveFenceInTx: VerifyLiveFenceInTxFn = (
+    scope: StorageScope,
+    fence: WriterFence | null | undefined,
+    op: 'write' | 'publish' | 'maintain',
+    expected?: VerifyLiveFenceExpected,
+  ): LiveFenceBindingRow | null => {
     if (!fence) {
       throw new StorageDeniedError('generation operation requires a valid writer fence');
     }
@@ -142,14 +182,84 @@ export const openLiveSqliteStore = (options: OpenLiveSqliteStoreOptions): LiveSq
     if (!row) {
       throw new StorageDeniedError('unknown writer fence lane');
     }
-    if (op === 'maintain' && row.ownerId !== MAINTENANCE_OWNER_ID) {
-      throw new StorageDeniedError('maintenance operation requires composition maintenance fence');
+    if (op === 'maintain') {
+      if (row.ownerId !== MAINTENANCE_OWNER_ID) {
+        throw new StorageDeniedError('maintenance operation requires composition maintenance fence');
+      }
+      kernel.fences!.verifyFence(scope, row.ownerId, fence, kernel.incarnation);
+      return null;
     }
-    kernel.fences!.verifyFence(scope, row.ownerId, fence, kernel.incarnation);
+    if (row.ownerId === MAINTENANCE_OWNER_ID) {
+      throw new StorageDeniedError('maintenance fence cannot authorize writer or publish operations');
+    }
+
+    const binding = declarations.findFenceBinding(scope, fence.fenceId);
+    if (!binding) {
+      throw new StorageDeniedError('writer fence lacks durable declaration binding');
+    }
+    if (binding.revoked) {
+      throw new StorageDeniedError('writer fence binding has been revoked');
+    }
+    if (binding.epoch !== fence.epoch) {
+      throw new StorageDeniedError('writer fence epoch does not match bound epoch');
+    }
+    if (binding.expiresAtMs <= Date.parse(clock())) {
+      throw new StorageDeniedError('writer fence binding has expired');
+    }
+    if (expected?.principalId !== undefined && binding.principalId !== expected.principalId) {
+      throw new StorageDeniedError('writer fence principal does not match caller grant');
+    }
+    if (expected?.view !== undefined && binding.viewKind !== expected.view) {
+      throw new StorageDeniedError('writer fence view kind does not match requested view');
+    }
+    if (expected?.viewName !== undefined && binding.viewName !== expected.viewName) {
+      throw new StorageDeniedError('writer fence view name does not match requested view');
+    }
+    if (expected?.cloneId !== undefined && binding.cloneId !== expected.cloneId) {
+      throw new StorageDeniedError('writer fence clone does not match requested scope');
+    }
+    if (
+      expected?.worktreeId !== undefined &&
+      binding.viewKind === 'private' &&
+      binding.worktreeId !== expected.worktreeId
+    ) {
+      throw new StorageDeniedError('writer fence worktree does not match requested private scope');
+    }
+    if (expected?.declarationId !== undefined && binding.declarationId !== expected.declarationId) {
+      throw new StorageDeniedError('writer fence declaration does not match authorizing declaration');
+    }
+    if (
+      expected?.declarationRevision !== undefined &&
+      binding.declarationRevision !== expected.declarationRevision
+    ) {
+      throw new StorageDeniedError('writer fence declaration revision does not match authorizing declaration');
+    }
+
+    kernel.fences!.verifyFence(scope, binding.principalId, fence, kernel.incarnation);
+
+    // Confirm the exact authorizing declaration (no sibling substitution) remains active at this exact revision
+    const activeDecl = declarations.find(scope, {
+      declarationId: binding.declarationId,
+      cloneId: binding.cloneId,
+      worktreeId: binding.worktreeId,
+    });
+    if (!activeDecl || activeDecl.status !== 'declared') {
+      throw new StorageDeniedError('authorizing live declaration is unknown or withdrawn');
+    }
+    if (activeDecl.declaration.declarationRevision !== binding.declarationRevision) {
+      throw new StorageDeniedError(
+        `writer fence bound to stale declaration revision ${binding.declarationRevision} (current is ${activeDecl.declaration.declarationRevision})`,
+      );
+    }
+    return binding;
+  };
+
+  // Wire durable bound-fence + active-declaration checking INSIDE SqliteGenerationBackend's linearizing BEGIN IMMEDIATE tx (m8)
+  kernel.generations!.setFenceChecker((scope, fence, op) => {
+    verifyLiveFenceInTx(scope, fence, op);
   });
 
-  const declarations = new LiveDeclarationRegistry(kernel.engine, clock);
-  const adapter = new LiveStorageAdapter(kernel, declarations, clock);
+  const adapter = new LiveStorageAdapter(kernel, declarations, clock, verifyLiveFenceInTx);
   const readers = new LivePinnedReader(kernel);
   const protectedPayloads = new LiveProtectedPayloadStore(options.protectionKeyPort);
   const privateLifecycle = new LivePrivateLifecycle(
@@ -166,19 +276,10 @@ export const openLiveSqliteStore = (options: OpenLiveSqliteStoreOptions): LiveSq
     if (!Number.isSafeInteger(input.ttlMs) || input.ttlMs <= 0) {
       throw new StorageInvalidCommandError('fencing token ttlMs must be a positive safe integer');
     }
-    if (!input.skipDeclarationCheck) {
-      const reg = declarations.find(input.scope, {
-        declarationId: input.declaration.declarationId,
-        cloneId: input.declaration.cloneId,
-        worktreeId: input.declaration.worktreeId,
-      });
-      if (!reg || reg.status !== 'declared') {
-        throw new StorageDeniedError('cannot issue fencing token for an unregistered or withdrawn declaration');
-      }
-      if (reg.declaration.declarationRevision !== input.declaration.declarationRevision) {
-        throw new StorageDeniedError('cannot issue fencing token for a stale declaration revision');
-      }
-    }
+    const viewName =
+      input.view === 'private'
+        ? privateViewName(input.declaration.cloneId, input.declaration.worktreeId)
+        : committedViewName(input.declaration.cloneId);
 
     const issuedAt = Date.parse(clock());
     const expiresAt = issuedAt + input.ttlMs;
@@ -199,22 +300,58 @@ export const openLiveSqliteStore = (options: OpenLiveSqliteStoreOptions): LiveSq
       expiresAt,
     });
     const writerFence = writerFenceFromToken(token);
-    kernel.fences!.provisionFence(
-      input.scope,
-      input.ownerId,
-      writerFence,
-      kernel.incarnation,
-      new Date(expiresAt).toISOString(),
-    );
+
+    withImmediateTx(() => {
+      if (!input.skipDeclarationCheck) {
+        const reg = declarations.find(input.scope, {
+          declarationId: input.declaration.declarationId,
+          cloneId: input.declaration.cloneId,
+          worktreeId: input.declaration.worktreeId,
+        });
+        if (!reg || reg.status !== 'declared') {
+          throw new StorageDeniedError('cannot issue fencing token for an unregistered or withdrawn declaration');
+        }
+        if (reg.declaration.declarationRevision !== input.declaration.declarationRevision) {
+          throw new StorageDeniedError('cannot issue fencing token for a stale declaration revision');
+        }
+      }
+
+      kernel.fences!.provisionFence(
+        input.scope,
+        input.ownerId,
+        writerFence,
+        kernel.incarnation,
+        new Date(expiresAt).toISOString(),
+        true,
+      );
+      declarations.recordFenceBindingInTx(input.scope, {
+        fenceId: tokenId,
+        epoch: writerFence.epoch,
+        principalId: input.ownerId,
+        declarationId: input.declaration.declarationId,
+        cloneId: input.declaration.cloneId,
+        worktreeId: input.declaration.worktreeId,
+        declarationRevision: input.declaration.declarationRevision,
+        viewKind: input.view,
+        viewName,
+        expiresAtMs: expiresAt,
+      });
+    });
+
     return Object.freeze({ token, writerFence });
   };
 
   const revokeFencingToken = (scope: StorageScope, token: ScopeFencingTokenDto): void => {
-    const revokedFence: WriterFence = Object.freeze({
-      fenceId: token.tokenId,
-      epoch: String(token.epoch + 1),
+    withImmediateTx(() => {
+      const existing = kernel.fences!.inspectFence(scope, token.tokenId);
+      const nextEpoch = existing ? String(BigInt(existing.epoch) + 1n) : String(token.epoch + 1);
+      const revokedFence: WriterFence = Object.freeze({
+        fenceId: token.tokenId,
+        epoch: nextEpoch,
+      });
+      kernel.fences!.rotateFence(scope, revokedFence, kernel.incarnation, 'revoked-fence', null, true);
+      declarations.markFenceBindingRevokedInTx(scope, token.tokenId);
     });
-    kernel.fences!.rotateFence(scope, revokedFence, kernel.incarnation, 'revoked-fence', null);
   };
 
   return Object.freeze({

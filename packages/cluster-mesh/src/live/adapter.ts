@@ -39,6 +39,8 @@ import {
   storageKeyForLiveFact,
   validateLiveFactBatch,
   validateLiveFencingToken,
+  verifyGenerationCompletionMessage,
+  type BatchManifestEntryDto,
   type LiveBatchDeliveryReceipt,
   type LiveFactBatchDto,
   type LiveGenerationCompletionMessage,
@@ -52,7 +54,7 @@ import {
   type LiveViewKind,
   type ScopeFencingTokenDto,
 } from './codecs.js';
-import type { LiveDeclarationRegistry } from './declarations.js';
+import type { LiveDeclarationRegistry, LiveFenceBindingRow } from './declarations.js';
 import {
   committedViewName,
   LIVE_GENERATIONS_V1_CLAIM,
@@ -60,12 +62,36 @@ import {
   privateViewName,
 } from './descriptor.js';
 
-export interface DeliverLiveBatchOptions {
-  readonly finalBatch?: boolean;
-  readonly observationFrontier?: GenerationObservationFrontier;
+export interface VerifyLiveFenceExpected {
+  readonly principalId?: string;
+  readonly view?: LiveViewKind;
+  readonly viewName?: string;
+  readonly cloneId?: string;
+  readonly worktreeId?: string;
+  readonly declarationId?: string;
+  readonly declarationRevision?: number;
 }
 
-export interface CompleteLiveGenerationOptions {
+export type VerifyLiveFenceInTxFn = (
+  scope: StorageScope,
+  fence: WriterFence | null | undefined,
+  op: 'write' | 'publish' | 'maintain',
+  expected?: VerifyLiveFenceExpected,
+) => LiveFenceBindingRow | null;
+
+export interface LiveWriteHookOptions {
+  /** Test seam invoked after admission and before the linearizing SQLite commit. */
+  readonly beforeCommitHook?: () => void | Promise<void>;
+}
+
+export interface DeliverLiveBatchOptions extends LiveWriteHookOptions {
+  readonly finalBatch?: boolean;
+  readonly observationFrontier?: GenerationObservationFrontier;
+  /** Test seam to simulate crash/interruption after staging before receipt/session commit. */
+  readonly injectFailureAfterStage?: boolean;
+}
+
+export interface CompleteLiveGenerationOptions extends LiveWriteHookOptions {
   readonly allowRebase?: boolean;
   readonly sealBudget?: number;
   readonly rebaseOptions?: GenerationRebaseOptions;
@@ -185,8 +211,18 @@ export interface DurablePrObjectJobRecord extends LivePrObjectJobDto {
 }
 
 interface StoredGenerationSession {
+  readonly viewKind: LiveViewKind;
   readonly viewName: string;
+  readonly scope: {
+    readonly tenant: string;
+    readonly clone: string;
+    readonly worktree?: string;
+  };
+  readonly declarationId: string;
+  readonly cloneId: string;
+  readonly worktreeId: string;
   readonly handle: GenerationHandle;
+  readonly batches: readonly BatchManifestEntryDto[];
   readonly stagedKeys: readonly string[];
   readonly tombstonedKeys: readonly string[];
   readonly receiptIds: readonly string[];
@@ -219,12 +255,93 @@ const sortUnique = (values: Iterable<string>): string[] =>
   [...new Set(values)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
 export class LiveStorageAdapter {
+  private readonly scopeWriteQueues = new Map<string, Promise<void>>();
+  private readonly verifyFenceInTx: VerifyLiveFenceInTxFn;
+
   constructor(
     private readonly kernel: SqliteKernel,
     private readonly declarations: LiveDeclarationRegistry,
     private readonly clock: () => string = () => new Date().toISOString(),
+    verifyFenceInTx?: VerifyLiveFenceInTxFn,
   ) {
+    this.verifyFenceInTx = verifyFenceInTx ?? ((scope, fence, op, expected) => this.#defaultVerifyFenceInTx(scope, fence, op, expected));
     this.#ensureSchema();
+  }
+
+  async #withScopeWriteLock<T>(scopeKey: string, work: () => Promise<T>): Promise<T> {
+    const previous = this.scopeWriteQueues.get(scopeKey) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = previous.then(
+      () => next,
+      () => next,
+    );
+    this.scopeWriteQueues.set(scopeKey, tail);
+    await previous.catch(() => undefined);
+    try {
+      return await work();
+    } finally {
+      release();
+      if (this.scopeWriteQueues.get(scopeKey) === tail) {
+        this.scopeWriteQueues.delete(scopeKey);
+      }
+    }
+  }
+
+  #defaultVerifyFenceInTx(
+    scope: StorageScope,
+    fence: WriterFence | null | undefined,
+    op: 'write' | 'publish' | 'maintain',
+    expected?: VerifyLiveFenceExpected,
+  ): LiveFenceBindingRow | null {
+    if (!fence || !this.kernel.fences) {
+      throw new StorageDeniedError('durable writer fence is required');
+    }
+    const row = this.kernel.fences.inspectFence(scope, fence.fenceId);
+    if (!row) {
+      throw new StorageDeniedError('unknown writer fence lane');
+    }
+    if (op === 'maintain') {
+      this.kernel.fences.verifyFence(scope, row.ownerId, fence, this.kernel.incarnation);
+      return null;
+    }
+    const binding = this.declarations.findFenceBinding(scope, fence.fenceId);
+    if (!binding || binding.revoked || binding.epoch !== fence.epoch || binding.expiresAtMs <= this.#nowMs()) {
+      throw new StorageDeniedError('writer fence binding is missing, revoked, or expired');
+    }
+    if (expected?.principalId !== undefined && binding.principalId !== expected.principalId) {
+      throw new StorageDeniedError('writer fence principal mismatch');
+    }
+    if (expected?.view !== undefined && binding.viewKind !== expected.view) {
+      throw new StorageDeniedError('writer fence view mismatch');
+    }
+    if (expected?.viewName !== undefined && binding.viewName !== expected.viewName) {
+      throw new StorageDeniedError('writer fence view name mismatch');
+    }
+    if (expected?.cloneId !== undefined && binding.cloneId !== expected.cloneId) {
+      throw new StorageDeniedError('writer fence clone mismatch');
+    }
+    if (expected?.worktreeId !== undefined && binding.viewKind === 'private' && binding.worktreeId !== expected.worktreeId) {
+      throw new StorageDeniedError('writer fence worktree mismatch');
+    }
+    if (expected?.declarationId !== undefined && binding.declarationId !== expected.declarationId) {
+      throw new StorageDeniedError('writer fence declaration mismatch');
+    }
+    if (expected?.declarationRevision !== undefined && binding.declarationRevision !== expected.declarationRevision) {
+      throw new StorageDeniedError('writer fence declaration revision mismatch');
+    }
+    this.kernel.fences.verifyFence(scope, binding.principalId, fence, this.kernel.incarnation);
+    const active = this.declarations.find(scope, {
+      declarationId: binding.declarationId,
+      cloneId: binding.cloneId,
+      worktreeId: binding.worktreeId,
+    });
+    if (!active || active.status !== 'declared' || active.declaration.declarationRevision !== binding.declarationRevision) {
+      throw new StorageDeniedError('authorizing declaration is inactive or stale');
+    }
+    return binding;
   }
 
   #ensureSchema(): void {
@@ -237,6 +354,22 @@ export class LiveStorageAdapter {
         updated_at TEXT NOT NULL,
         PRIMARY KEY (scope_key, producer_generation_id)
       );
+      CREATE TABLE IF NOT EXISTS cm_live_batch_intents (
+        scope_key TEXT NOT NULL,
+        batch_id TEXT NOT NULL,
+        producer_generation_id TEXT NOT NULL,
+        view_name TEXT NOT NULL,
+        batch_digest TEXT NOT NULL,
+        byte_length INTEGER NOT NULL,
+        receipt_id TEXT NOT NULL,
+        received_at INTEGER NOT NULL,
+        final_batch INTEGER,
+        status TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (scope_key, batch_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_cm_live_batch_intents_gen
+        ON cm_live_batch_intents(scope_key, producer_generation_id, status);
       CREATE TABLE IF NOT EXISTS cm_live_cursors (
         scope_key TEXT NOT NULL,
         cursor_key TEXT NOT NULL,
@@ -327,20 +460,31 @@ export class LiveStorageAdapter {
       readonly view: LiveViewKind;
       readonly cloneId: string;
       readonly worktreeId?: string;
+      readonly declarationId?: string;
+      readonly declarationRevision?: number;
       readonly operation: 'write' | 'publish' | 'maintain';
     },
-  ): WriterFence {
+  ): { readonly writerFence: WriterFence; readonly binding: LiveFenceBindingRow; readonly viewName: string } {
     const bound = this.#bind(grant);
     bound.requireOperation(expected.operation);
 
-    const activeDecls = this.declarations.findActiveByClone(
-      scope,
-      expected.cloneId,
-      expected.view === 'private' ? expected.worktreeId : token.scope.worktree,
-    );
-    const matchingDecl = activeDecls.find((d) => d.declaration.declarationRevision === token.declarationRevision);
-    if (!matchingDecl) {
-      throw new StorageDeniedError('no active live declaration matches fencing token scope and revision');
+    const viewName =
+      expected.view === 'private'
+        ? privateViewName(expected.cloneId, expected.worktreeId!)
+        : committedViewName(expected.cloneId);
+
+    const writerFence = writerFenceFromToken(token);
+    const binding = this.verifyFenceInTx(scope, writerFence, expected.operation, {
+      principalId: grant.principalId,
+      view: expected.view,
+      viewName,
+      cloneId: expected.cloneId,
+      worktreeId: expected.worktreeId,
+      declarationId: expected.declarationId,
+      declarationRevision: expected.declarationRevision,
+    });
+    if (!binding) {
+      throw new StorageDeniedError('writer operation requires a declaration-bound live fencing token');
     }
 
     const tokenCheck = validateLiveFencingToken(token, {
@@ -349,19 +493,14 @@ export class LiveStorageAdapter {
       worktree: expected.worktreeId,
       view: expected.view,
       incarnation: this.kernel.incarnation,
-      declarationRevision: matchingDecl.declaration.declarationRevision,
+      declarationRevision: binding.declarationRevision,
       nowMs: this.#nowMs(),
     });
     if (!tokenCheck.ok) {
       throw new StorageDeniedError(`fencing token rejected: ${tokenCheck.errors.join('; ')}`);
     }
 
-    const writerFence = writerFenceFromToken(token);
-    if (!this.kernel.fences) {
-      throw new StorageDeniedError('durable writer fence store is unavailable');
-    }
-    this.kernel.fences.verifyFence(scope, grant.principalId, writerFence, this.kernel.incarnation);
-    return writerFence;
+    return { writerFence, binding, viewName };
   }
 
   #loadSession(scope: StorageScope, producerGenerationId: string): StoredGenerationSession | null {
@@ -446,133 +585,292 @@ export class LiveStorageAdapter {
       throw new StorageDeniedError('private fact batch requires an explicit worktree scope');
     }
 
-    const writerFence = this.#assertScopeFenceAndDeclaration(scope, grant, fencingToken, {
-      view: viewKind,
-      cloneId: batch.scope.clone,
-      worktreeId: batch.scope.worktree,
-      operation: 'write',
-    });
+    const scopeKey = backendScopeKey(scope);
+    return this.#withScopeWriteLock(scopeKey, async () => {
+      const { writerFence, binding, viewName } = this.#assertScopeFenceAndDeclaration(scope, grant, fencingToken, {
+        view: viewKind,
+        cloneId: batch.scope.clone,
+        worktreeId: batch.scope.worktree,
+        operation: 'write',
+      });
 
-    const viewName =
-      viewKind === 'private'
-        ? privateViewName(batch.scope.clone, batch.scope.worktree!)
-        : committedViewName(batch.scope.clone);
+      const expectedFence: VerifyLiveFenceExpected = {
+        principalId: grant.principalId,
+        view: viewKind,
+        viewName,
+        cloneId: batch.scope.clone,
+        worktreeId: batch.scope.worktree,
+        declarationId: binding.declarationId,
+        declarationRevision: binding.declarationRevision,
+      };
 
-    // Check durable idempotence receipt BEFORE staging any prefix
-    const existingRow = this.kernel.purge!.findIdempotenceReceipt(scope, `batch:${batch.batchId}`);
-    if (existingRow) {
-      if (existingRow.inputDigest !== encoded.batchDigest) {
-        throw new StorageIdempotencyConflictError(
-          `batch ${batch.batchId} already received with different bytes/digest`,
+      if (options.beforeCommitHook) {
+        await options.beforeCommitHook();
+      }
+
+      // Step A: Atomically verify bound fence, check duplicate receipt, and prepare/recover durable batch intent
+      const prepared = this.#withImmediateTx(():
+        | { readonly kind: 'committed'; readonly receipt: LiveBatchDeliveryReceipt }
+        | {
+            readonly kind: 'stage';
+            readonly receiptId: string;
+            readonly receivedAt: number;
+            readonly existingSession: StoredGenerationSession | null;
+          } => {
+        this.verifyFenceInTx(scope, writerFence, 'write', expectedFence);
+
+        const existingRow = this.kernel.engine.db
+          .prepare(
+            `SELECT input_digest AS inputDigest, result_receipt AS resultReceipt
+             FROM cm_idempotence_receipts WHERE scope_key = ? AND operation_key = ?`,
+          )
+          .get(scopeKey, `batch:${batch.batchId}`) as { inputDigest: string; resultReceipt: string } | undefined;
+        if (existingRow) {
+          if (existingRow.inputDigest !== encoded.batchDigest) {
+            throw new StorageIdempotencyConflictError(
+              `batch ${batch.batchId} already received with different bytes/digest`,
+            );
+          }
+          return {
+            kind: 'committed',
+            receipt: Object.freeze(JSON.parse(existingRow.resultReceipt) as LiveBatchDeliveryReceipt),
+          };
+        }
+
+        const existingSession = this.#loadSession(scope, batch.generationId);
+        if (existingSession) {
+          if (existingSession.viewName !== viewName || existingSession.viewKind !== viewKind) {
+            throw new StorageDeniedError('producer generation view mismatch');
+          }
+          if (existingSession.declarationId !== binding.declarationId) {
+            throw new StorageDeniedError('producer generation declaration mismatch');
+          }
+          if (existingSession.publishedOutcome !== null) {
+            throw new StorageInvalidCommandError(
+              `cannot deliver batch ${batch.batchId} to already published generation ${batch.generationId}`,
+            );
+          }
+        }
+
+        const existingIntent = this.kernel.engine.db
+          .prepare(
+            `SELECT producer_generation_id AS producerGenerationId, view_name AS viewName,
+                    batch_digest AS batchDigest, receipt_id AS receiptId, received_at AS receivedAt, status
+             FROM cm_live_batch_intents WHERE scope_key = ? AND batch_id = ?`,
+          )
+          .get(scopeKey, batch.batchId) as
+          | {
+              producerGenerationId: string;
+              viewName: string;
+              batchDigest: string;
+              receiptId: string;
+              receivedAt: number;
+              status: string;
+            }
+          | undefined;
+
+        if (existingIntent) {
+          if (
+            existingIntent.batchDigest !== encoded.batchDigest ||
+            existingIntent.producerGenerationId !== batch.generationId ||
+            existingIntent.viewName !== viewName
+          ) {
+            throw new StorageIdempotencyConflictError(
+              `interrupted batch ${batch.batchId} already staged with different bytes or generation`,
+            );
+          }
+          return {
+            kind: 'stage',
+            receiptId: existingIntent.receiptId,
+            receivedAt: Number(existingIntent.receivedAt),
+            existingSession,
+          };
+        }
+
+        const receiptId = `rcpt-${randomUUID()}`;
+        const receivedAt = this.#nowMs();
+        const nowIso = this.clock();
+        this.kernel.engine.db
+          .prepare(
+            `INSERT INTO cm_live_batch_intents(
+               scope_key, batch_id, producer_generation_id, view_name,
+               batch_digest, byte_length, receipt_id, received_at, final_batch, status, updated_at
+             ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 'staging', ?)`,
+          )
+          .run(
+            scopeKey,
+            batch.batchId,
+            batch.generationId,
+            viewName,
+            encoded.batchDigest,
+            encoded.byteLength,
+            receiptId,
+            receivedAt,
+            options.finalBatch === undefined ? null : options.finalBatch ? 1 : 0,
+            nowIso,
+          );
+        return { kind: 'stage', receiptId, receivedAt, existingSession };
+      });
+
+      if (prepared.kind === 'committed') {
+        return prepared.receipt;
+      }
+
+      const bound = this.#bind(grant);
+      const genPort = bound.generationsExact(LIVE_GENERATIONS_V1_CLAIM);
+
+      let session = prepared.existingSession;
+      if (!session) {
+        const handle = await genPort.begin(
+          viewName,
+          { producerGenerationId: batch.generationId },
+          { fence: writerFence },
+        );
+        session = {
+          viewKind,
+          viewName,
+          scope: Object.freeze({
+            tenant: batch.scope.tenant,
+            clone: batch.scope.clone,
+            ...(batch.scope.worktree !== undefined ? { worktree: batch.scope.worktree } : {}),
+          }),
+          declarationId: binding.declarationId,
+          cloneId: binding.cloneId,
+          worktreeId: binding.worktreeId,
+          handle,
+          batches: [],
+          stagedKeys: [],
+          tombstonedKeys: [],
+          receiptIds: [],
+          publishedOutcome: null,
+          lastDroppedRecords: [],
+          lastDroppedMemberships: [],
+          lastDroppedProjections: [],
+          rebasedFrom: null,
+        };
+        // Persist initial handle immediately so a crash after stage() recovers the same lineage handle
+        this.#saveSession(scope, batch.generationId, session);
+      }
+
+      // Build records map for stage()
+      const records: Record<string, string | null> = {};
+      const batchStagedKeys: string[] = [];
+      const batchTombstonedKeys: string[] = [];
+
+      for (const fact of batch.facts) {
+        const key = storageKeyForLiveFact(fact, { worktreeId: batch.scope.worktree });
+        if (isLiveFactTombstone(fact)) {
+          records[key] = null;
+          batchTombstonedKeys.push(key);
+        } else {
+          records[key] = encodeStoredLiveFact(batch.scope, fact);
+          batchStagedKeys.push(key);
+        }
+      }
+
+      if (Object.keys(records).length > 0) {
+        await genPort.stage(
+          session.handle,
+          {
+            records,
+            ...(options.observationFrontier ? { observationFrontier: options.observationFrontier } : {}),
+          },
+          { fence: writerFence },
         );
       }
-      return Object.freeze(JSON.parse(existingRow.resultReceipt) as LiveBatchDeliveryReceipt);
-    }
 
-    const bound = this.#bind(grant);
-    const genPort = bound.generationsExact(LIVE_GENERATIONS_V1_CLAIM);
-
-    let session = this.#loadSession(scope, batch.generationId);
-    if (!session) {
-      const handle = await genPort.begin(
-        viewName,
-        { producerGenerationId: batch.generationId },
-        { fence: writerFence },
-      );
-      session = {
-        viewName,
-        handle,
-        stagedKeys: [],
-        tombstonedKeys: [],
-        receiptIds: [],
-        publishedOutcome: null,
-        lastDroppedRecords: [],
-        lastDroppedMemberships: [],
-        lastDroppedProjections: [],
-        rebasedFrom: null,
-      };
-    } else if (session.viewName !== viewName) {
-      throw new StorageDeniedError('producer generation view mismatch');
-    }
-
-    // Build records map for stage()
-    const records: Record<string, string | null> = {};
-    const newStagedKeys = new Set<string>(session.stagedKeys);
-    const newTombstonedKeys = new Set<string>(session.tombstonedKeys);
-
-    for (const fact of batch.facts) {
-      const key = storageKeyForLiveFact(fact, { worktreeId: batch.scope.worktree });
-      if (isLiveFactTombstone(fact)) {
-        records[key] = null;
-        newStagedKeys.delete(key);
-        newTombstonedKeys.add(key);
-      } else {
-        records[key] = encodeStoredLiveFact(batch.scope, fact);
-        newStagedKeys.add(key);
-        newTombstonedKeys.delete(key);
+      if (options.injectFailureAfterStage) {
+        throw new Error('injected failure after staging batch before receipt commit');
       }
-    }
 
-    if (Object.keys(records).length > 0) {
-      await genPort.stage(
-        session.handle,
-        {
-          records,
-          ...(options.observationFrontier ? { observationFrontier: options.observationFrontier } : {}),
-        },
-        { fence: writerFence },
-      );
-    }
+      const candidateReceipt: LiveBatchDeliveryReceipt = Object.freeze({
+        controlVersion: LIVE_GENERATION_CONTROL_VERSION,
+        kind: 'batch-receipt',
+        received: true,
+        published: false,
+        completeBatch: true,
+        producerGenerationId: batch.generationId,
+        batchId: batch.batchId,
+        batchDigest: encoded.batchDigest,
+        receiptId: prepared.receiptId,
+        byteLength: encoded.byteLength,
+        ...(options.finalBatch !== undefined ? { finalBatch: options.finalBatch } : {}),
+        receivedAt: prepared.receivedAt,
+      });
 
-    const receipt: LiveBatchDeliveryReceipt = Object.freeze({
-      controlVersion: LIVE_GENERATION_CONTROL_VERSION,
-      kind: 'batch-receipt',
-      received: true,
-      published: false,
-      completeBatch: true,
-      producerGenerationId: batch.generationId,
-      batchId: batch.batchId,
-      batchDigest: encoded.batchDigest,
-      receiptId: `rcpt-${randomUUID()}`,
-      byteLength: encoded.byteLength,
-      ...(options.finalBatch !== undefined ? { finalBatch: options.finalBatch } : {}),
-      receivedAt: this.#nowMs(),
-    });
+      const manifestEntry: BatchManifestEntryDto = Object.freeze({
+        batchId: batch.batchId,
+        batchDigest: encoded.batchDigest,
+        receiptId: candidateReceipt.receiptId,
+        byteLength: encoded.byteLength,
+      });
 
-    // Atomically persist durable idempotence receipt + session metadata under verified fence
-    const scopeKey = backendScopeKey(scope);
-    const nowIso = this.clock();
-    const updatedSession: StoredGenerationSession = {
-      ...session,
-      stagedKeys: sortUnique(newStagedKeys),
-      tombstonedKeys: sortUnique(newTombstonedKeys),
-      receiptIds: sortUnique([...session.receiptIds, receipt.receiptId]),
-    };
+      // Step C: Atomically persist durable idempotence receipt + intent completion + merged session metadata under verified fence
+      const nowIso = this.clock();
+      return this.#withImmediateTx(() => {
+        this.verifyFenceInTx(scope, writerFence, 'write', expectedFence);
 
-    this.#withImmediateTx(() => {
-      this.kernel.fences!.verifyFence(scope, grant.principalId, writerFence, this.kernel.incarnation);
-      const dup = this.kernel.engine.db
-        .prepare(
-          `SELECT input_digest AS inputDigest, result_receipt AS resultReceipt
-           FROM cm_idempotence_receipts WHERE scope_key = ? AND operation_key = ?`,
-        )
-        .get(scopeKey, `batch:${batch.batchId}`) as { inputDigest: string; resultReceipt: string } | undefined;
-      if (dup) {
-        if (dup.inputDigest !== encoded.batchDigest) {
-          throw new StorageIdempotencyConflictError(`batch ${batch.batchId} conflict inside commit`);
+        const dup = this.kernel.engine.db
+          .prepare(
+            `SELECT input_digest AS inputDigest, result_receipt AS resultReceipt
+             FROM cm_idempotence_receipts WHERE scope_key = ? AND operation_key = ?`,
+          )
+          .get(scopeKey, `batch:${batch.batchId}`) as { inputDigest: string; resultReceipt: string } | undefined;
+        if (dup) {
+          if (dup.inputDigest !== encoded.batchDigest) {
+            throw new StorageIdempotencyConflictError(`batch ${batch.batchId} conflict inside commit`);
+          }
+          return Object.freeze(JSON.parse(dup.resultReceipt) as LiveBatchDeliveryReceipt);
         }
-        return;
-      }
-      this.kernel.engine.db
-        .prepare(
-          `INSERT INTO cm_idempotence_receipts(scope_key, operation_key, input_digest, result_receipt, recorded_at)
-           VALUES(?, ?, ?, ?, ?)`,
-        )
-        .run(scopeKey, `batch:${batch.batchId}`, encoded.batchDigest, JSON.stringify(receipt), nowIso);
-      this.#saveSession(scope, batch.generationId, updatedSession, true);
-    });
 
-    return receipt;
+        const latestSession = this.#loadSession(scope, batch.generationId) ?? session;
+        const mergedStaged = new Set<string>(latestSession.stagedKeys);
+        const mergedTombstoned = new Set<string>(latestSession.tombstonedKeys);
+        for (const key of batchStagedKeys) {
+          mergedStaged.add(key);
+          mergedTombstoned.delete(key);
+        }
+        for (const key of batchTombstonedKeys) {
+          mergedStaged.delete(key);
+          mergedTombstoned.add(key);
+        }
+
+        const batchMap = new Map<string, BatchManifestEntryDto>();
+        for (const existingEntry of latestSession.batches) {
+          batchMap.set(existingEntry.batchId, existingEntry);
+        }
+        batchMap.set(manifestEntry.batchId, manifestEntry);
+        const sortedBatches = [...batchMap.values()].sort((a, b) =>
+          a.batchId < b.batchId ? -1 : a.batchId > b.batchId ? 1 : 0,
+        );
+
+        const updatedSession: StoredGenerationSession = {
+          ...latestSession,
+          batches: sortedBatches,
+          stagedKeys: sortUnique(mergedStaged),
+          tombstonedKeys: sortUnique(mergedTombstoned),
+          receiptIds: sortUnique([...latestSession.receiptIds, candidateReceipt.receiptId]),
+        };
+
+        this.kernel.engine.db
+          .prepare(
+            `INSERT INTO cm_idempotence_receipts(scope_key, operation_key, input_digest, result_receipt, recorded_at)
+             VALUES(?, ?, ?, ?, ?)`,
+          )
+          .run(scopeKey, `batch:${batch.batchId}`, encoded.batchDigest, JSON.stringify(candidateReceipt), nowIso);
+
+        this.kernel.engine.db
+          .prepare(
+            `UPDATE cm_live_batch_intents
+             SET status = 'committed', updated_at = ?
+             WHERE scope_key = ? AND batch_id = ?`,
+          )
+          .run(nowIso, scopeKey, batch.batchId);
+
+        this.#saveSession(scope, batch.generationId, updatedSession, true);
+        return candidateReceipt;
+      });
+    });
   }
 
   /** Write class 2: `cursor` — durable fenced cursor update. */
@@ -581,21 +879,33 @@ export class LiveStorageAdapter {
     grant: ScopeGrant<unknown>,
     input: WriteLiveCursorInput,
     fencingToken: ScopeFencingTokenDto,
+    options: LiveWriteHookOptions = {},
   ): Promise<LiveCursorRow> {
     if (!input.cursorKey || typeof input.value !== 'string') {
       throw new StorageInvalidCommandError('cursor write requires cursorKey and value');
     }
     const viewKind: LiveViewKind = fencingToken.scope.worktree ? 'private' : 'committed';
-    const writerFence = this.#assertScopeFenceAndDeclaration(scope, grant, fencingToken, {
+    const { writerFence, binding, viewName } = this.#assertScopeFenceAndDeclaration(scope, grant, fencingToken, {
       view: viewKind,
       cloneId: fencingToken.scope.clone,
       worktreeId: fencingToken.scope.worktree,
       operation: 'write',
     });
+    if (options.beforeCommitHook) {
+      await options.beforeCommitHook();
+    }
     const scopeKey = backendScopeKey(scope);
     const nowIso = this.clock();
     return this.#withImmediateTx(() => {
-      this.kernel.fences!.verifyFence(scope, grant.principalId, writerFence, this.kernel.incarnation);
+      this.verifyFenceInTx(scope, writerFence, 'write', {
+        principalId: grant.principalId,
+        view: viewKind,
+        viewName,
+        cloneId: fencingToken.scope.clone,
+        worktreeId: fencingToken.scope.worktree,
+        declarationId: binding.declarationId,
+        declarationRevision: binding.declarationRevision,
+      });
       this.kernel.engine.db
         .prepare(
           `INSERT INTO cm_live_cursors(scope_key, cursor_key, value, updated_at)
@@ -625,24 +935,54 @@ export class LiveStorageAdapter {
     grant: ScopeGrant<unknown>,
     input: RecordLiveProgressInput,
     fencingToken: ScopeFencingTokenDto,
+    options: LiveWriteHookOptions = {},
   ): Promise<RecordLiveProgressResult> {
+    if (typeof input.operationKey !== 'string' || input.operationKey.length === 0 || input.operationKey.length > 4096) {
+      throw new StorageInvalidCommandError('invalid operationKey');
+    }
     const viewKind: LiveViewKind = fencingToken.scope.worktree ? 'private' : 'committed';
-    const writerFence = this.#assertScopeFenceAndDeclaration(scope, grant, fencingToken, {
+    const { writerFence, binding, viewName } = this.#assertScopeFenceAndDeclaration(scope, grant, fencingToken, {
       view: viewKind,
       cloneId: fencingToken.scope.clone,
       worktreeId: fencingToken.scope.worktree,
       operation: 'write',
     });
-    this.kernel.fences!.verifyFence(scope, grant.principalId, writerFence, this.kernel.incarnation);
-    const res = this.kernel.purge!.recordProgress(scope, {
-      operationKey: input.operationKey,
-      status: input.status,
-      cursor: input.cursor,
-    });
-    return Object.freeze({
-      replayed: res.replayed,
-      operationKey: input.operationKey,
-      status: input.status,
+    if (options.beforeCommitHook) {
+      await options.beforeCommitHook();
+    }
+    const scopeKey = backendScopeKey(scope);
+    const nowIso = this.clock();
+    // Verify bound fence AND upsert cm_progress_entries inside ONE linearizing BEGIN IMMEDIATE tx
+    return this.#withImmediateTx(() => {
+      this.verifyFenceInTx(scope, writerFence, 'write', {
+        principalId: grant.principalId,
+        view: viewKind,
+        viewName,
+        cloneId: fencingToken.scope.clone,
+        worktreeId: fencingToken.scope.worktree,
+        declarationId: binding.declarationId,
+        declarationRevision: binding.declarationRevision,
+      });
+      const maxRow = this.kernel.engine.db
+        .prepare('SELECT COALESCE(MAX(seq), 0) AS maxSeq FROM cm_progress_entries WHERE scope_key = ?')
+        .get(scopeKey) as { maxSeq: number };
+      const nextSeq = Number(maxRow.maxSeq) + 1;
+      this.kernel.engine.db
+        .prepare(
+          `INSERT INTO cm_progress_entries(scope_key, operation_key, seq, status, cursor, updated_at)
+           VALUES(?, ?, ?, ?, ?, ?)
+           ON CONFLICT(scope_key, operation_key) DO UPDATE SET
+             seq = excluded.seq,
+             status = excluded.status,
+             cursor = excluded.cursor,
+             updated_at = excluded.updated_at`,
+        )
+        .run(scopeKey, input.operationKey, nextSeq, input.status, input.cursor, nowIso);
+      return Object.freeze({
+        replayed: false,
+        operationKey: input.operationKey,
+        status: input.status,
+      });
     });
   }
 
@@ -666,21 +1006,33 @@ export class LiveStorageAdapter {
     grant: ScopeGrant<unknown>,
     input: ParkLiveWorkInput,
     fencingToken: ScopeFencingTokenDto,
+    options: LiveWriteHookOptions = {},
   ): Promise<ParkedLiveWorkRow> {
     if (!input.parkKey || !input.reason || !Number.isFinite(input.resumeAfterMs)) {
       throw new StorageInvalidCommandError('parkWork requires parkKey, reason, and finite resumeAfterMs');
     }
     const viewKind: LiveViewKind = fencingToken.scope.worktree ? 'private' : 'committed';
-    const writerFence = this.#assertScopeFenceAndDeclaration(scope, grant, fencingToken, {
+    const { writerFence, binding, viewName } = this.#assertScopeFenceAndDeclaration(scope, grant, fencingToken, {
       view: viewKind,
       cloneId: fencingToken.scope.clone,
       worktreeId: fencingToken.scope.worktree,
       operation: 'write',
     });
+    if (options.beforeCommitHook) {
+      await options.beforeCommitHook();
+    }
     const scopeKey = backendScopeKey(scope);
     const nowIso = this.clock();
     return this.#withImmediateTx(() => {
-      this.kernel.fences!.verifyFence(scope, grant.principalId, writerFence, this.kernel.incarnation);
+      this.verifyFenceInTx(scope, writerFence, 'write', {
+        principalId: grant.principalId,
+        view: viewKind,
+        viewName,
+        cloneId: fencingToken.scope.clone,
+        worktreeId: fencingToken.scope.worktree,
+        declarationId: binding.declarationId,
+        declarationRevision: binding.declarationRevision,
+      });
       this.kernel.engine.db
         .prepare(
           `INSERT INTO cm_live_parked_work(scope_key, park_key, reason, resume_after_ms, updated_at)
@@ -711,21 +1063,33 @@ export class LiveStorageAdapter {
     grant: ScopeGrant<unknown>,
     input: RepairLiveRelationsInput,
     fencingToken: ScopeFencingTokenDto,
+    options: LiveWriteHookOptions = {},
   ): Promise<RelationRepairReceipt> {
     if (!input.repairId || !input.view || !Array.isArray(input.changes)) {
       throw new StorageInvalidCommandError('repairRelations requires repairId, view, and changes');
     }
     const viewKind: LiveViewKind = fencingToken.scope.worktree ? 'private' : 'committed';
-    const writerFence = this.#assertScopeFenceAndDeclaration(scope, grant, fencingToken, {
+    const { writerFence, binding, viewName } = this.#assertScopeFenceAndDeclaration(scope, grant, fencingToken, {
       view: viewKind,
       cloneId: fencingToken.scope.clone,
       worktreeId: fencingToken.scope.worktree,
       operation: 'write',
     });
+    if (options.beforeCommitHook) {
+      await options.beforeCommitHook();
+    }
     const scopeKey = backendScopeKey(scope);
     const nowIso = this.clock();
     return this.#withImmediateTx(() => {
-      this.kernel.fences!.verifyFence(scope, grant.principalId, writerFence, this.kernel.incarnation);
+      this.verifyFenceInTx(scope, writerFence, 'write', {
+        principalId: grant.principalId,
+        view: viewKind,
+        viewName,
+        cloneId: fencingToken.scope.clone,
+        worktreeId: fencingToken.scope.worktree,
+        declarationId: binding.declarationId,
+        declarationRevision: binding.declarationRevision,
+      });
       this.kernel.engine.db
         .prepare(
           `INSERT INTO cm_live_relation_repairs(scope_key, repair_id, view_name, changes_json, updated_at)
@@ -770,21 +1134,33 @@ export class LiveStorageAdapter {
     grant: ScopeGrant<unknown>,
     input: DeleteLiveMarkerInput,
     fencingToken: ScopeFencingTokenDto,
+    options: LiveWriteHookOptions = {},
   ): Promise<MarkerDeleteReceipt> {
     if (!input.markerId) {
       throw new StorageInvalidCommandError('deleteMarker requires markerId');
     }
     const viewKind: LiveViewKind = fencingToken.scope.worktree ? 'private' : 'committed';
-    const writerFence = this.#assertScopeFenceAndDeclaration(scope, grant, fencingToken, {
+    const { writerFence, binding, viewName } = this.#assertScopeFenceAndDeclaration(scope, grant, fencingToken, {
       view: viewKind,
       cloneId: fencingToken.scope.clone,
       worktreeId: fencingToken.scope.worktree,
       operation: 'write',
     });
+    if (options.beforeCommitHook) {
+      await options.beforeCommitHook();
+    }
     const scopeKey = backendScopeKey(scope);
     const nowIso = this.clock();
     return this.#withImmediateTx(() => {
-      this.kernel.fences!.verifyFence(scope, grant.principalId, writerFence, this.kernel.incarnation);
+      this.verifyFenceInTx(scope, writerFence, 'write', {
+        principalId: grant.principalId,
+        view: viewKind,
+        viewName,
+        cloneId: fencingToken.scope.clone,
+        worktreeId: fencingToken.scope.worktree,
+        declarationId: binding.declarationId,
+        declarationRevision: binding.declarationRevision,
+      });
       this.kernel.engine.db
         .prepare(
           `INSERT INTO cm_live_deleted_markers(scope_key, marker_id, deleted_at)
@@ -859,23 +1235,42 @@ export class LiveStorageAdapter {
   #verifyCompletionMessage(
     scope: StorageScope,
     message: LiveGenerationCompletionMessage,
+    session: StoredGenerationSession,
   ): void {
-    if (message.kind !== 'generation-completion') {
-      throw new StorageInvalidCommandError('expected generation-completion control message');
+    try {
+      verifyGenerationCompletionMessage(message);
+    } catch (error) {
+      throw new StorageInvalidCommandError(
+        `invalid generation completion message: ${(error as Error).message}`,
+      );
     }
     if (message.scope.tenant !== scope.tenantId) {
       throw new StorageDeniedError('completion message tenant does not match storage scope');
     }
-    const recomputedRoot = computeLogicalBatchSetRoot(message.batches);
-    if (recomputedRoot !== message.logicalBatchSetRoot || message.expectedBatchCount !== message.batches.length) {
-      throw new StorageInvalidCommandError('completion message logicalBatchSetRoot or batch count mismatch');
+
+    // Bind session strictly to requested view, scope, and authorizing declaration
+    const expectedViewName =
+      message.view === 'private'
+        ? privateViewName(message.scope.clone, message.scope.worktree!)
+        : committedViewName(message.scope.clone);
+    if (session.viewKind !== message.view || session.viewName !== expectedViewName) {
+      throw new StorageDeniedError('completion message view does not match producer generation session');
     }
-    for (const entry of message.batches) {
-      const stored = this.kernel.purge!.findIdempotenceReceipt(scope, `batch:${entry.batchId}`);
-      if (!stored || stored.inputDigest !== entry.batchDigest) {
-        throw new StorageInvalidCommandError(`completion message references unknown or mismatched batch ${entry.batchId}`);
-      }
+    if (
+      session.scope.tenant !== message.scope.tenant ||
+      session.scope.clone !== message.scope.clone ||
+      session.scope.worktree !== message.scope.worktree
+    ) {
+      throw new StorageDeniedError('completion message scope does not match producer generation session');
     }
+    if (
+      session.declarationId !== message.authorizingDeclaration.declarationId ||
+      session.cloneId !== message.authorizingDeclaration.cloneId ||
+      session.worktreeId !== message.authorizingDeclaration.worktreeId
+    ) {
+      throw new StorageDeniedError('completion message declaration does not match producer generation session');
+    }
+
     // Verify authorizing declaration exact triangle and current revision
     const active = this.declarations.find(scope, {
       declarationId: message.authorizingDeclaration.declarationId,
@@ -890,6 +1285,80 @@ export class LiveStorageAdapter {
         `stale declaration revision ${message.authorizingDeclaration.declarationRevision} (current is ${active.declaration.declarationRevision})`,
       );
     }
+
+    // For non-aborted completions, enforce exact equality with durable generation manifest
+    if (message.completionState !== 'aborted') {
+      const scopeKey = backendScopeKey(scope);
+      const pendingStaging = this.kernel.engine.db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM cm_live_batch_intents
+           WHERE scope_key = ? AND producer_generation_id = ? AND status = 'staging'`,
+        )
+        .get(scopeKey, message.producerGenerationId) as { cnt: number };
+      if (Number(pendingStaging.cnt) > 0) {
+        throw new StorageInvalidCommandError(
+          `producer generation ${message.producerGenerationId} has uncommitted staged batches`,
+        );
+      }
+
+      if (
+        message.expectedBatchCount !== session.batches.length ||
+        message.batches.length !== session.batches.length
+      ) {
+        throw new StorageInvalidCommandError(
+          `completion manifest count (${message.batches.length} / expected ${message.expectedBatchCount}) does not match durable generation batches (${session.batches.length})`,
+        );
+      }
+
+      const durableByBatchId = new Map<string, BatchManifestEntryDto>();
+      for (const durable of session.batches) {
+        durableByBatchId.set(durable.batchId, durable);
+      }
+
+      const seenBatchIds = new Set<string>();
+      for (const entry of message.batches) {
+        if (seenBatchIds.has(entry.batchId)) {
+          throw new StorageInvalidCommandError(`completion message duplicates batch ${entry.batchId}`);
+        }
+        seenBatchIds.add(entry.batchId);
+
+        const durable = durableByBatchId.get(entry.batchId);
+        if (!durable) {
+          throw new StorageInvalidCommandError(
+            `completion message references batch ${entry.batchId} not belonging to generation ${message.producerGenerationId}`,
+          );
+        }
+        if (
+          durable.batchDigest !== entry.batchDigest ||
+          durable.receiptId !== entry.receiptId ||
+          durable.byteLength !== entry.byteLength
+        ) {
+          throw new StorageInvalidCommandError(
+            `completion message manifest mismatch for batch ${entry.batchId}`,
+          );
+        }
+
+        const stored = this.kernel.purge!.findIdempotenceReceipt(scope, `batch:${entry.batchId}`);
+        if (!stored || stored.inputDigest !== entry.batchDigest) {
+          throw new StorageInvalidCommandError(`completion message references unknown or mismatched batch ${entry.batchId}`);
+        }
+        const storedReceipt = JSON.parse(stored.resultReceipt) as LiveBatchDeliveryReceipt;
+        if (
+          storedReceipt.producerGenerationId !== message.producerGenerationId ||
+          storedReceipt.receiptId !== entry.receiptId ||
+          storedReceipt.byteLength !== entry.byteLength
+        ) {
+          throw new StorageInvalidCommandError(
+            `stored receipt for batch ${entry.batchId} does not match completion manifest`,
+          );
+        }
+      }
+
+      const durableRoot = computeLogicalBatchSetRoot(session.batches);
+      if (durableRoot !== message.logicalBatchSetRoot) {
+        throw new StorageInvalidCommandError('completion logicalBatchSetRoot does not match durable generation manifest');
+      }
+    }
   }
 
   /** Write class 7: `generation-publish` — separate neutral completion & publication. */
@@ -900,98 +1369,113 @@ export class LiveStorageAdapter {
     fencingToken: ScopeFencingTokenDto,
     options: CompleteLiveGenerationOptions = {},
   ): Promise<LiveGenerationCompletionOutcome> {
-    this.#verifyCompletionMessage(scope, message);
-
-    const writerFence = this.#assertScopeFenceAndDeclaration(scope, grant, fencingToken, {
-      view: message.view,
-      cloneId: message.scope.clone,
-      worktreeId: message.scope.worktree,
-      operation: 'publish',
-    });
-
-    const session = this.#loadSession(scope, message.producerGenerationId);
-    if (!session) {
-      throw new StorageInvalidCommandError(`unknown producer generation ${message.producerGenerationId}`);
-    }
-    if (session.publishedOutcome) {
-      return Object.freeze({ ...session.publishedOutcome });
-    }
-
-    const bound = this.#bind(grant);
-    const sealBudget = options.sealBudget ?? 1000;
-
-    if (message.completionState === 'aborted') {
-      const genPort = bound.generationsExact(LIVE_GENERATIONS_V1_CLAIM);
-      await genPort.abort(session.handle, { fence: writerFence });
-      return Object.freeze({
-        controlVersion: LIVE_GENERATION_CONTROL_VERSION,
-        kind: 'generation-completion-outcome',
-        authority: STORAGE_KERNEL_AUTHORITY,
-        status: 'aborted',
-        published: false,
-        producerGenerationId: message.producerGenerationId,
-        completionMessageDigest: message.messageDigest,
-        view: message.view,
-        scope: message.scope,
-        reason: message.abortReason ?? 'producer-aborted',
-        abortedAt: this.#nowMs(),
-        storageGenerationId: session.handle.generation,
-        storeIncarnation: this.kernel.incarnation,
-      });
-    }
-
-    try {
-      const pubReceipt = await this.#stageManifestAndPublish(
-        bound,
-        session.handle,
-        session.viewName,
-        session.stagedKeys,
-        session.tombstonedKeys,
-        message,
-        writerFence,
-        sealBudget,
-      );
-      const outcome: LiveGenerationCompletionOutcome = Object.freeze({
-        controlVersion: LIVE_GENERATION_CONTROL_VERSION,
-        kind: 'generation-completion-outcome',
-        authority: STORAGE_KERNEL_AUTHORITY,
-        status: 'published',
-        published: true,
-        producerGenerationId: message.producerGenerationId,
-        completionMessageDigest: message.messageDigest,
-        view: message.view,
-        scope: message.scope,
-        storageGenerationId: pubReceipt.generation,
-        storeIncarnation: this.kernel.incarnation,
-        pointerVersion: pubReceipt.pointerVersion,
-        publicationReceiptId: pubReceipt.receipt,
-        publishedAt: this.#nowMs(),
-      });
-      this.#saveSession(scope, message.producerGenerationId, {
-        ...session,
-        publishedOutcome: outcome,
-      });
-      return outcome;
-    } catch (error) {
-      if (options.allowRebase && error instanceof StorageCasConflictError) {
-        return this.rebaseGeneration(
-          scope,
-          grant,
-          {
-            producerGenerationId: message.producerGenerationId,
-            view: message.view,
-            cloneId: message.scope.clone,
-            worktreeId: message.scope.worktree,
-            completionMessage: message,
-            rebaseOptions: options.rebaseOptions,
-            workBudget: options.workBudget,
-            sealBudget,
-          },
-          fencingToken,
-        );
+    const scopeKey = backendScopeKey(scope);
+    return this.#withScopeWriteLock(scopeKey, async () => {
+      const session = this.#loadSession(scope, message.producerGenerationId);
+      if (!session) {
+        throw new StorageInvalidCommandError(`unknown producer generation ${message.producerGenerationId}`);
       }
-      throw error;
-    }
+
+      this.#verifyCompletionMessage(scope, message, session);
+
+      const { writerFence } = this.#assertScopeFenceAndDeclaration(scope, grant, fencingToken, {
+        view: message.view,
+        cloneId: message.scope.clone,
+        worktreeId: message.scope.worktree,
+        declarationId: message.authorizingDeclaration.declarationId,
+        declarationRevision: message.authorizingDeclaration.declarationRevision,
+        operation: 'publish',
+      });
+
+      if (session.publishedOutcome) {
+        if (session.publishedOutcome.completionMessageDigest !== message.messageDigest) {
+          throw new StorageIdempotencyConflictError(
+            `completion replay for ${message.producerGenerationId} has conflicting messageDigest`,
+          );
+        }
+        return Object.freeze({ ...session.publishedOutcome });
+      }
+
+      if (options.beforeCommitHook) {
+        await options.beforeCommitHook();
+      }
+
+      const bound = this.#bind(grant);
+      const sealBudget = options.sealBudget ?? 1000;
+
+      if (message.completionState === 'aborted') {
+        const genPort = bound.generationsExact(LIVE_GENERATIONS_V1_CLAIM);
+        await genPort.abort(session.handle, { fence: writerFence });
+        return Object.freeze({
+          controlVersion: LIVE_GENERATION_CONTROL_VERSION,
+          kind: 'generation-completion-outcome',
+          authority: STORAGE_KERNEL_AUTHORITY,
+          status: 'aborted',
+          published: false,
+          producerGenerationId: message.producerGenerationId,
+          completionMessageDigest: message.messageDigest,
+          view: message.view,
+          scope: message.scope,
+          reason: message.abortReason ?? 'producer-aborted',
+          abortedAt: this.#nowMs(),
+          storageGenerationId: session.handle.generation,
+          storeIncarnation: this.kernel.incarnation,
+        });
+      }
+
+      try {
+        const pubReceipt = await this.#stageManifestAndPublish(
+          bound,
+          session.handle,
+          session.viewName,
+          session.stagedKeys,
+          session.tombstonedKeys,
+          message,
+          writerFence,
+          sealBudget,
+        );
+        const outcome: LiveGenerationCompletionOutcome = Object.freeze({
+          controlVersion: LIVE_GENERATION_CONTROL_VERSION,
+          kind: 'generation-completion-outcome',
+          authority: STORAGE_KERNEL_AUTHORITY,
+          status: 'published',
+          published: true,
+          producerGenerationId: message.producerGenerationId,
+          completionMessageDigest: message.messageDigest,
+          view: message.view,
+          scope: message.scope,
+          storageGenerationId: pubReceipt.generation,
+          storeIncarnation: this.kernel.incarnation,
+          pointerVersion: pubReceipt.pointerVersion,
+          publicationReceiptId: pubReceipt.receipt,
+          publishedAt: this.#nowMs(),
+        });
+        this.#saveSession(scope, message.producerGenerationId, {
+          ...session,
+          publishedOutcome: outcome,
+        });
+        return outcome;
+      } catch (error) {
+        if (options.allowRebase && error instanceof StorageCasConflictError) {
+          return this.#rebaseGenerationLocked(
+            scope,
+            grant,
+            {
+              producerGenerationId: message.producerGenerationId,
+              view: message.view,
+              cloneId: message.scope.clone,
+              worktreeId: message.scope.worktree,
+              completionMessage: message,
+              rebaseOptions: options.rebaseOptions,
+              workBudget: options.workBudget,
+              sealBudget,
+            },
+            fencingToken,
+          );
+        }
+        throw error;
+      }
+    });
   }
 
   /**
@@ -1005,19 +1489,38 @@ export class LiveStorageAdapter {
     input: LiveRebaseInput,
     fencingToken: ScopeFencingTokenDto,
   ): Promise<LiveRebaseOutcome> {
-    this.#verifyCompletionMessage(scope, input.completionMessage);
-    const writerFence = this.#assertScopeFenceAndDeclaration(scope, grant, fencingToken, {
-      view: input.view,
-      cloneId: input.cloneId,
-      worktreeId: input.worktreeId,
-      operation: 'publish',
-    });
+    const scopeKey = backendScopeKey(scope);
+    return this.#withScopeWriteLock(scopeKey, () =>
+      this.#rebaseGenerationLocked(scope, grant, input, fencingToken),
+    );
+  }
 
+  async #rebaseGenerationLocked(
+    scope: StorageScope,
+    grant: ScopeGrant<unknown>,
+    input: LiveRebaseInput,
+    fencingToken: ScopeFencingTokenDto,
+  ): Promise<LiveRebaseOutcome> {
     const session = this.#loadSession(scope, input.producerGenerationId);
     if (!session) {
       throw new StorageInvalidCommandError(`unknown producer generation ${input.producerGenerationId} for rebase`);
     }
+    this.#verifyCompletionMessage(scope, input.completionMessage, session);
+    const { writerFence } = this.#assertScopeFenceAndDeclaration(scope, grant, fencingToken, {
+      view: input.view,
+      cloneId: input.cloneId,
+      worktreeId: input.worktreeId,
+      declarationId: input.completionMessage.authorizingDeclaration.declarationId,
+      declarationRevision: input.completionMessage.authorizingDeclaration.declarationRevision,
+      operation: 'publish',
+    });
+
     if (session.publishedOutcome) {
+      if (session.publishedOutcome.completionMessageDigest !== input.completionMessage.messageDigest) {
+        throw new StorageIdempotencyConflictError(
+          `rebase completion replay for ${input.producerGenerationId} has conflicting messageDigest`,
+        );
+      }
       return Object.freeze({
         ...session.publishedOutcome,
         rebasedFrom: session.rebasedFrom,
