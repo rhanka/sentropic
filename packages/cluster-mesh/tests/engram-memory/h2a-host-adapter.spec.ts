@@ -89,10 +89,12 @@ describe('the published h2a memory host adapter', { timeout: 60_000 }, () => {
     await expect(port.ingest(turn('b'), callOf('a', AGENT)), 'a turn of another session').rejects.toEqual(refusedWith('invalid_schema'));
     expect(service.port.status()).toMatchObject({ pendingOutboxUnits: 0 });
     const receipt = await port.ingest(turn('a'), callOf('a', AGENT)) as Record<string, unknown>;
+    // Degraded until the deployment has proven its remote once with refreshHealth.
     expect(receipt).toEqual({ commitId: expect.any(String), journalCursor: '1', citation: turn('a').citation,
-      degraded: false, pendingOutboxUnits: 1 });
+      degraded: true, pendingOutboxUnits: 1 });
     expect(await port.ingest(turn('a'), callOf('a', AGENT))).toEqual(receipt);
-    expect(await port.ingest(turn('a', 2), callOf('a', AGENT))).toMatchObject({ journalCursor: '2', pendingOutboxUnits: 2 });
+    await service.port.refreshHealth();
+    expect(await port.ingest(turn('a', 2), callOf('a', AGENT))).toMatchObject({ journalCursor: '2', degraded: false, pendingOutboxUnits: 1 });
   });
 
   it('ingestJournalsAPublishedSessionEventUnderTheVerifiedPrincipal', async () => {
