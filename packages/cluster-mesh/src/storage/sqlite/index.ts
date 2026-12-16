@@ -580,6 +580,8 @@ export interface SqliteKernel {
   revoke(token: string): void | Promise<void>;
   provisionFence(...args: Parameters<StagedKernelRoot['provisionFence']>): unknown;
   rotateFence(...args: Parameters<StagedKernelRoot['rotateFence']>): void;
+  provisionFenceScheduled(...args: Parameters<StagedKernelRoot['provisionFence']>): Promise<unknown>;
+  rotateFenceScheduled(...args: Parameters<StagedKernelRoot['rotateFence']>): Promise<unknown>;
   recoverOperation(...args: Parameters<StagedKernelRoot['recoverOperation']>): ReturnType<StagedKernelRoot['recoverOperation']>;
   recoveryEvidence(...args: Parameters<StagedKernelRoot['recoveryEvidence']>): readonly RecoveryEvidence[];
   profiles(resync: boolean): readonly ProfileClaim[];
@@ -1008,6 +1010,32 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
       if (!('rotateFence' in inner)) throw new UnsupportedProfileError('fenced-writers-v1');
       engine.assertOwnership();
       (inner as StagedKernelRoot).rotateFence(...args);
+    },
+    // Scheduled fence lanes serialize on the one writer scheduler instead of
+    // colliding with a parked transaction; the synchronous lanes above keep
+    // their busy-refusal contract inside/concurrent with a fence transaction.
+    provisionFenceScheduled: async (...args: Parameters<StagedKernelRoot['provisionFence']>): Promise<unknown> => {
+      if (durable.fences && fences) {
+        engine.assertOwnership();
+        const [scope, ownerId, fence, expiresAt] = args;
+        return fences.provisionFenceScheduled(scope, ownerId, fence, boundIncarnation, expiresAt ?? null);
+      }
+      if (!('provisionFence' in inner)) throw new UnsupportedProfileError('fenced-writers-v1');
+      engine.assertOwnership();
+      const run = () => (inner as StagedKernelRoot).provisionFence(...args);
+      return scheduler ? scheduler.schedule('hot', async () => run()) : run();
+    },
+    rotateFenceScheduled: async (...args: Parameters<StagedKernelRoot['rotateFence']>): Promise<unknown> => {
+      if (durable.fences && fences) {
+        engine.assertOwnership();
+        const [scope, fence, ownerId, expiresAt] = args;
+        return fences.rotateFenceScheduled(scope, fence, boundIncarnation, ownerId, expiresAt ?? null);
+      }
+      if (!('rotateFence' in inner)) throw new UnsupportedProfileError('fenced-writers-v1');
+      engine.assertOwnership();
+      const run = () => (inner as StagedKernelRoot).rotateFence(...args);
+      if (scheduler) await scheduler.schedule('hot', async () => run());
+      else run();
     },
     recoverOperation: (...args: Parameters<StagedKernelRoot['recoverOperation']>): ReturnType<StagedKernelRoot['recoverOperation']> => {
       if (!('recoverOperation' in inner)) throw new UnsupportedProfileError('fenced-writers-v1');

@@ -58,23 +58,15 @@ export class SqliteFenceStore {
     }
     const activeTx = this.txContext.getStore();
     if (activeTx !== undefined) {
-      this.engine.assertOwnership();
-      const sp = `cm_fence_sp_${++activeTx.savepointSeq}`;
-      this.engine.db.exec(`SAVEPOINT ${sp}`);
-      try {
-        const result = operation();
-        this.engine.assertOwnership();
-        this.engine.db.exec(`RELEASE SAVEPOINT ${sp}`);
-        return result;
-      } catch (error) {
-        try {
-          this.engine.db.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
-          this.engine.db.exec(`RELEASE SAVEPOINT ${sp}`);
-        } catch {
-          /* savepoint already released */
-        }
-        throw error;
-      }
+      // No silent SAVEPOINT join: a synchronous fence lane issued inside (or
+      // during) another fence transaction is busy-refused. The transaction
+      // owner may compose explicitly with inTx=true; independent callers use
+      // the scheduled variants, which serialize behind the active writer.
+      void activeTx;
+      throw new CanonicalOwnershipError(
+        'instance-busy',
+        'SQLite fence lane cannot join an active fence transaction; use the scheduled variant outside it',
+      );
     }
     const db = this.engine.db;
     try {
@@ -342,6 +334,23 @@ export class SqliteFenceStore {
       incarnation: row.incarnation,
       expiresAt: row.expiresAt,
     });
+  }
+
+  async provisionFenceScheduled(
+    scope: StorageScope,
+    ownerId: string,
+    fence: WriterFence,
+    incarnation: string,
+    expiresAt: string | null = null,
+  ): Promise<DurableWriterFenceRow> {
+    if (this.scheduler) {
+      return this.scheduler.schedule('hot', async () =>
+        this.provisionFence(scope, ownerId, fence, incarnation, expiresAt, false),
+      );
+    }
+    return this.#serializeScope(backendScopeKey(scope), async () =>
+      this.provisionFence(scope, ownerId, fence, incarnation, expiresAt, false),
+    );
   }
 
   async rotateFenceScheduled(
