@@ -16,12 +16,18 @@ import { join } from 'node:path';
 import { describe, it } from 'vitest';
 import {
   GENERATION_FAMILY_CATALOGUE,
+  satisfiesClaimRequirements,
+  satisfiesRequirements,
   type GenerationFamilyClaim,
 } from '../../src/storage/profiles.js';
 import type { GenerationDescriptorConfig } from '../../src/storage/descriptor.js';
 import type { ScopedRuntime } from '../../src/storage/scope-runtime.js';
 import {
+  ADVERTISED_SQLITE_NODE_LINES,
   createSqliteKernel,
+  evaluateSqliteEnginePredicate,
+  probeCurrentNodeSqliteLine,
+  SQLITE_QUALIFIED_BACKPORT_VERSIONS,
   type SqliteKernel,
 } from '../../src/storage/sqlite/index.js';
 import { openSqliteEngine, SQLITE_MIN_ENGINE } from '../../src/storage/sqlite/engine.js';
@@ -655,6 +661,99 @@ describe('S2g durable SQLite generations and leased pins', () => {
         assert.throws(() => bound.leasedSnapshotsV2(LEASE_V2_CLAIM), UnsupportedProfileError);
       } finally {
         plain.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  // Plan/09 Row 24 (L3b-S gate) named RED: engine predicate & advertised Node lines
+  it('node:sqlite passes the engine predicate on each advertised Node line or that line is not advertised', () => {
+    // 1. Live node:sqlite runtime probe against D-9 A predicate (>= 3.51.3 or documented 3.44.6 / 3.50.7 backports)
+    const probe = probeCurrentNodeSqliteLine();
+    assert.equal(probe.driver, 'node:sqlite');
+    assert.ok(probe.nodeVersion.startsWith('v'));
+    assert.ok(/^\d+\.\d+\.\d+/.test(probe.engineVersion));
+
+    const advertisedMajors = ADVERTISED_SQLITE_NODE_LINES
+      .filter((line) => line.status === 'advertised')
+      .map((line) => line.major);
+    const notAdvertisedMajors = ADVERTISED_SQLITE_NODE_LINES
+      .filter((line) => line.status === 'not-advertised')
+      .map((line) => line.major);
+
+    // Node 24 is advertised and its embedded node:sqlite MUST pass the predicate;
+    // Node 22 (measured SQLite 3.46.1) MUST NOT be advertised for local SQLite.
+    assert.ok(advertisedMajors.includes(24), 'Node 24 line is advertised for local SQLite');
+    assert.ok(!advertisedMajors.includes(22), 'Node 22 line must NOT be advertised (embeds SQLite 3.46.1)');
+    assert.ok(notAdvertisedMajors.includes(22), 'Node 22 must be explicitly recorded as not-advertised');
+
+    if (advertisedMajors.includes(probe.nodeMajor)) {
+      assert.equal(
+        probe.predicate.qualified,
+        true,
+        `advertised Node ${probe.nodeMajor} (${probe.nodeVersion}) MUST pass SQLite predicate, got ${probe.engineVersion}`,
+      );
+    } else {
+      assert.equal(probe.advertised, false, 'non-advertised Node line reports advertised=false');
+    }
+
+    // 2. Exact D-9 A predicate truth table
+    assert.deepEqual([...SQLITE_QUALIFIED_BACKPORT_VERSIONS], ['3.44.6', '3.50.7']);
+    assert.equal(evaluateSqliteEnginePredicate('3.51.3').qualified, true);
+    assert.equal(evaluateSqliteEnginePredicate('3.53.1').qualified, true);
+    assert.equal(evaluateSqliteEnginePredicate('3.51.2').qualified, false);
+    assert.equal(evaluateSqliteEnginePredicate('3.46.1').qualified, false);
+    assert.equal(evaluateSqliteEnginePredicate('3.44.6').qualified, false, '3.44.6 requires explicit backport qualification');
+    assert.equal(evaluateSqliteEnginePredicate('3.50.7').qualified, false, '3.50.7 requires explicit backport qualification');
+
+    const validBackport3446 = {
+      version: '3.44.6',
+      imageDigest: 'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      note: 'Debian corrected backport CVE-verified',
+    };
+    assert.equal(evaluateSqliteEnginePredicate('3.44.6', { qualifiedBackport: validBackport3446 }).qualified, true);
+    assert.equal(
+      evaluateSqliteEnginePredicate('3.50.7', {
+        qualifiedBackport: { ...validBackport3446, version: '3.50.7' },
+      }).qualified,
+      true,
+    );
+    // Undocumented backport version (e.g. Node 22's 3.46.1) MUST be refused even with backport metadata!
+    assert.equal(
+      evaluateSqliteEnginePredicate('3.46.1', {
+        qualifiedBackport: { ...validBackport3446, version: '3.46.1' },
+      }).qualified,
+      false,
+      'unlisted backport version 3.46.1 must never pass the D-9 A predicate',
+    );
+    // Unreadable engine version string is refused
+    assert.equal(evaluateSqliteEnginePredicate('not-a-version').qualified, false);
+
+    // 3. Full durable SQLite kernel durably advertises ALL five local-live profiles & ratified claims
+    const dir = mkdtempSync(join(tmpdir(), 'cm-l3bs-gate-profiles-'));
+    const dbPath = join(dir, 'local-live-profiles.db');
+    try {
+      const k = createSqliteKernel({
+        path: dbPath,
+        moduleId: 'engram-live',
+        incarnation: 'l3bs-profiles-inc',
+        cursorSecret: 's-l3bs-profiles',
+        durable: { journal: true, fences: true, generations: true, lifecycle: true },
+      });
+      try {
+        const claims = k.profiles(true);
+        const ids = claims.map((c) => c.profile);
+        assert.equal(satisfiesRequirements(ids, 'local-live'), true, 'all five local-live profiles must be durably advertised');
+        const genClaims = claims.filter(
+          (c): c is GenerationFamilyClaim =>
+            c.profile === 'generations-v1' ||
+            c.profile === 'leased-snapshots-v1' ||
+            c.profile === 'leased-snapshots-v2',
+        );
+        assert.equal(satisfiesClaimRequirements(genClaims, 'local-live'), true, 'ratified local-live generation claims must match');
+      } finally {
+        k.close();
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });

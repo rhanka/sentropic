@@ -36,7 +36,22 @@ import { indexedGenerationClaims } from '../generations-indexed.js';
 import type { KernelTransaction, ScopedRuntime } from '../scope-runtime.js';
 import { SqliteStateBackend } from './backend.js';
 import { SqliteBarrierStore } from './barriers.js';
-import { openSqliteEngine, type SqliteEngine, type SqliteOpenOptions } from './engine.js';
+import {
+  ADVERTISED_SQLITE_NODE_LINES,
+  evaluateSqliteEnginePredicate,
+  inspectSqliteWriterExclusivity,
+  openSqliteEngine,
+  probeCurrentNodeSqliteLine,
+  SQLITE_MIN_ENGINE,
+  SQLITE_QUALIFIED_BACKPORT_VERSIONS,
+  type SqliteEngine,
+  type SqliteEnginePredicateResult,
+  type SqliteNodeLineAdvertisement,
+  type SqliteNodeLineProbe,
+  type SqliteOpenOptions,
+  type SqliteQualifiedBackportVersion,
+  type SqliteWriterExclusivityProbe,
+} from './engine.js';
 import {
   SqliteFenceStore,
   type DurableJournalFence,
@@ -735,11 +750,17 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
 };
 
 export {
+  ADVERTISED_SQLITE_NODE_LINES,
   applySqliteMigrations,
   CanonicalInstanceRegistry,
   computeSqliteSchemaFingerprint,
   DEFAULT_SQLITE_LEASE_POLICY_V2,
+  evaluateSqliteEnginePredicate,
+  inspectSqliteWriterExclusivity,
   loadSqliteAssets,
+  probeCurrentNodeSqliteLine,
+  SQLITE_MIN_ENGINE,
+  SQLITE_QUALIFIED_BACKPORT_VERSIONS,
   SqliteBarrierStore,
   SqliteFenceStore,
   SqliteGenerationBackend,
@@ -760,12 +781,17 @@ export {
   type ExecutePhysicalDisposalInput,
   type RecordProgressInput,
   type SqliteAsset,
+  type SqliteEnginePredicateResult,
   type SqliteGenerationBackendOptions,
   type SqliteMigrationReceipt,
+  type SqliteNodeLineAdvertisement,
+  type SqliteNodeLineProbe,
   type SqlitePayloadDisposition,
   type SqlitePurgeJobRow,
   type SqlitePurgeJobState,
+  type SqliteQualifiedBackportVersion,
   type SqliteSchedulerMetrics,
+  type SqliteWriterExclusivityProbe,
   type SqliteWriterLane,
   type SqliteWriterSchedulerOptions,
 };
