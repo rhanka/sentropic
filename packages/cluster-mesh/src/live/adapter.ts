@@ -2426,15 +2426,28 @@ export class LiveStorageAdapter {
     const genPort = bound.generationsExact(LIVE_GENERATIONS_V1_CLAIM);
     const ptr = await genPort.pointer(view);
     if (!ptr.generation) return Object.freeze({});
-    const genScopeKey = JSON.stringify([LIVE_MODULE_ID, this.kernel.incarnation, scope.tenantId, scope.workspaceId]);
-    const row = this.kernel.engine.db
+    // Publication NULLs the generation content maps, so the effective membership map is the set of
+    // membership entries that are valid at the current pointer version of this view.
+    const rows = this.kernel.engine.db
       .prepare(
-        `SELECT content_memberships_json AS json
-         FROM cm_gen_generations WHERE scope_key = ? AND generation = ?`,
+        `SELECT e.entry_key AS entryKey, e.value_text AS valueText
+         FROM cm_gen_published_entries e
+         JOIN cm_gen_view_registry vr ON vr.scope_key = e.scope_key AND vr.view_ref = e.view_ref
+         WHERE e.scope_key = ? AND vr.view_name = ? AND e.kind = 'm'
+           AND e.valid_from <= ? AND (e.valid_to IS NULL OR e.valid_to > ?)
+         ORDER BY e.entry_key ASC`,
       )
-      .get(genScopeKey, ptr.generation) as { json: string | null } | undefined;
-    if (!row?.json) return Object.freeze({});
-    return Object.freeze(JSON.parse(row.json) as Record<string, boolean>);
+      .all(
+        JSON.stringify([LIVE_MODULE_ID, this.kernel.incarnation, scope.tenantId, scope.workspaceId]),
+        view,
+        ptr.version,
+        ptr.version,
+      ) as unknown as readonly { entryKey: string; valueText: string | null }[];
+    const memberships: Record<string, boolean> = {};
+    for (const row of rows) {
+      memberships[row.entryKey] = row.valueText === '1';
+    }
+    return Object.freeze(memberships);
   }
 
   async readCurrentRelationships(
@@ -2447,18 +2460,25 @@ export class LiveStorageAdapter {
     const genPort = bound.generationsExact(LIVE_GENERATIONS_V1_CLAIM);
     const ptr = await genPort.pointer(view);
     if (!ptr.generation) return Object.freeze([]);
-    const genScopeKey = JSON.stringify([LIVE_MODULE_ID, this.kernel.incarnation, scope.tenantId, scope.workspaceId]);
-    const row = this.kernel.engine.db
+    const rows = this.kernel.engine.db
       .prepare(
-        `SELECT content_relationships_json AS json
-         FROM cm_gen_generations WHERE scope_key = ? AND generation = ?`,
+        `SELECT e.value_text AS valueText
+         FROM cm_gen_published_entries e
+         JOIN cm_gen_view_registry vr ON vr.scope_key = e.scope_key AND vr.view_ref = e.view_ref
+         WHERE e.scope_key = ? AND vr.view_name = ? AND e.kind = 'l'
+           AND e.valid_from <= ? AND (e.valid_to IS NULL OR e.valid_to > ?)`,
       )
-      .get(genScopeKey, ptr.generation) as { json: string | null } | undefined;
-    if (!row?.json) return Object.freeze([]);
-    const parsed = JSON.parse(row.json) as Record<string, RelationshipChange>;
+      .all(
+        JSON.stringify([LIVE_MODULE_ID, this.kernel.incarnation, scope.tenantId, scope.workspaceId]),
+        view,
+        ptr.version,
+        ptr.version,
+      ) as unknown as readonly { valueText: string | null }[];
     return Object.freeze(
-      Object.values(parsed)
-        .map((r) => Object.freeze({ ...r }))
+      rows
+        .flatMap((row) => (row.valueText ? [JSON.parse(row.valueText) as RelationshipChange] : []))
+        .filter((change) => change.kind !== 'remove')
+        .map((change) => Object.freeze({ ...change }))
         .sort((a, b) =>
           `${a.relation}\0${a.from}\0${a.to}`.localeCompare(`${b.relation}\0${b.from}\0${b.to}`),
         ),
