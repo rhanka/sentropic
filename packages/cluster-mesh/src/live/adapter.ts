@@ -611,9 +611,21 @@ export class LiveStorageAdapter {
     }
   }
 
-  #clearSession(scope: StorageScope, producerGenerationId: string): void {
+  #clearSession(
+    scope: StorageScope,
+    producerGenerationId: string,
+    abortedOutcome?: {
+      readonly message: LiveGenerationCompletionMessage;
+      readonly outcome: LiveGenerationCompletionOutcome;
+    },
+  ): void {
     const scopeKey = backendScopeKey(scope);
     this.#withImmediateTx(() => {
+      // Record the durable aborted outcome inside the clear transaction so a crash can never
+      // leave a released lineage without its replayable aborted receipt.
+      if (abortedOutcome) {
+        this.#recordAbortedOutcome(scope, abortedOutcome.message, abortedOutcome.outcome);
+      }
       this.kernel.engine.db
         .prepare(
           `DELETE FROM cm_live_generation_sessions
@@ -1844,7 +1856,6 @@ export class LiveStorageAdapter {
           throw error;
         }
         // Confirmed abort -> release stored session so fresh observation + begin under same producer ID succeeds!
-        this.#clearSession(scope, message.producerGenerationId);
         const abortedOutcome: LiveGenerationCompletionOutcome = Object.freeze({
           controlVersion: LIVE_GENERATION_CONTROL_VERSION,
           kind: 'generation-completion-outcome',
@@ -1860,7 +1871,7 @@ export class LiveStorageAdapter {
           storageGenerationId: session.handle.generation,
           storeIncarnation: this.kernel.incarnation,
         });
-        this.#recordAbortedOutcome(scope, message, abortedOutcome);
+        this.#clearSession(scope, message.producerGenerationId, { message, outcome: abortedOutcome });
         return abortedOutcome;
       }
 
@@ -1892,7 +1903,6 @@ export class LiveStorageAdapter {
           );
         }
         if (currentKernelState === 'aborted') {
-          this.#clearSession(scope, message.producerGenerationId);
           const releasedOutcome: LiveGenerationCompletionOutcome = Object.freeze({
             controlVersion: LIVE_GENERATION_CONTROL_VERSION,
             kind: 'generation-completion-outcome',
@@ -1908,7 +1918,7 @@ export class LiveStorageAdapter {
             storageGenerationId: session.handle.generation,
             storeIncarnation: this.kernel.incarnation,
           });
-          this.#recordAbortedOutcome(scope, message, releasedOutcome);
+          this.#clearSession(scope, message.producerGenerationId, { message, outcome: releasedOutcome });
           return releasedOutcome;
         }
       }
@@ -2125,10 +2135,7 @@ export class LiveStorageAdapter {
         if (rebaseRes.state === 'aborted') {
           const retKind = (rebaseRes.retirement as { readonly kind?: string } | null | undefined)?.kind;
           const isPurged = retKind === 'purged';
-          if (!isPurged) {
-            this.#clearSession(scope, input.producerGenerationId);
-          }
-          return Object.freeze({
+          const abortedOutcome: LiveRebaseOutcome = Object.freeze({
             controlVersion: LIVE_GENERATION_CONTROL_VERSION,
             kind: 'generation-completion-outcome',
             authority: STORAGE_KERNEL_AUTHORITY,
@@ -2147,6 +2154,15 @@ export class LiveStorageAdapter {
             droppedMemberships,
             droppedProjections,
           });
+          if (!isPurged) {
+            this.#clearSession(scope, input.producerGenerationId, {
+              message: input.completionMessage,
+              outcome: abortedOutcome,
+            });
+          } else {
+            this.#recordAbortedOutcome(scope, input.completionMessage, abortedOutcome);
+          }
+          return abortedOutcome;
         }
         activeHandle = Object.freeze({ view: rebaseRes.view, generation: rebaseRes.generation, base: rebaseRes.base });
       } else {
@@ -2187,10 +2203,7 @@ export class LiveStorageAdapter {
           const isReleased =
             rebaseRes.retiredReason !== 'private-disposed' &&
             tip.retirement?.kind === 'aborted';
-          if (isReleased) {
-            this.#clearSession(scope, input.producerGenerationId);
-          }
-          return Object.freeze({
+          const abortedOutcome: LiveRebaseOutcome = Object.freeze({
             controlVersion: LIVE_GENERATION_CONTROL_VERSION,
             kind: 'generation-completion-outcome',
             authority: STORAGE_KERNEL_AUTHORITY,
@@ -2209,6 +2222,15 @@ export class LiveStorageAdapter {
             droppedMemberships: [],
             droppedProjections: [],
           });
+          if (isReleased) {
+            this.#clearSession(scope, input.producerGenerationId, {
+              message: input.completionMessage,
+              outcome: abortedOutcome,
+            });
+          } else {
+            this.#recordAbortedOutcome(scope, input.completionMessage, abortedOutcome);
+          }
+          return abortedOutcome;
         }
         if (!tip.handle) {
           throw new StorageInvalidCommandError(
@@ -2244,8 +2266,7 @@ export class LiveStorageAdapter {
         // Rule 4.5 default: without a rebuild decision an evicted closure MUST never be dropped and
         // published silently, so abort and release the lineage instead.
         await genPort.abort(activeHandle, { fence: writerFence });
-        this.#clearSession(scope, input.producerGenerationId);
-        return Object.freeze({
+        const abortedOutcome: LiveRebaseOutcome = Object.freeze({
           controlVersion: LIVE_GENERATION_CONTROL_VERSION,
           kind: 'generation-completion-outcome',
           authority: STORAGE_KERNEL_AUTHORITY,
@@ -2264,6 +2285,11 @@ export class LiveStorageAdapter {
           droppedMemberships,
           droppedProjections,
         });
+        this.#clearSession(scope, input.producerGenerationId, {
+          message: input.completionMessage,
+          outcome: abortedOutcome,
+        });
+        return abortedOutcome;
       }
       if (hasEvictions && tipState === 'staging' && input.rebuildEvicted) {
         const plan = await input.rebuildEvicted({
@@ -2278,8 +2304,7 @@ export class LiveStorageAdapter {
         });
         if (plan === null) {
           await genPort.abort(activeHandle, { fence: writerFence });
-          this.#clearSession(scope, input.producerGenerationId);
-          return Object.freeze({
+          const abortedOutcome: LiveRebaseOutcome = Object.freeze({
             controlVersion: LIVE_GENERATION_CONTROL_VERSION,
             kind: 'generation-completion-outcome',
             authority: STORAGE_KERNEL_AUTHORITY,
@@ -2298,6 +2323,11 @@ export class LiveStorageAdapter {
             droppedMemberships,
             droppedProjections,
           });
+          this.#clearSession(scope, input.producerGenerationId, {
+            message: input.completionMessage,
+            outcome: abortedOutcome,
+          });
+          return abortedOutcome;
         }
         const hasPlanEntries =
           (plan.records && Object.keys(plan.records).length > 0) ||
