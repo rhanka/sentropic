@@ -1069,51 +1069,65 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
               shutdown(link, 'draining', WS_POLICY_VIOLATION);
             } catch (e) { captureEmitFailure(e); }
           }
-        byeWaits.push(...liveLinks.map((link) => new Promise<void>((resolve) => {
-          live.delete(link);
-          link.live = false;
-          link.killAcked = false;
-          link.authoritySuppressed = true;
-          clearLinkTimers(link);
-          // Immediately detach broker connection so all leases release now,
-          // without letting broker.#dropLink close the WS before `kill` -> `bye` completes.
-          link.suppressChannelClose = true;
-          const conn = link.connection;
-          link.connection = undefined;
-          conn?.disconnect();
+          byeWaits.push(...liveLinks.map((link) => new Promise<void>((resolve) => {
+            live.delete(link);
+            link.live = false;
+            link.killAcked = false;
+            link.authoritySuppressed = true;
 
-          let done = false;
-          let cancelWait: (() => void) | undefined;
-          const finish = () => {
-            if (done) return;
-            done = true;
-            cancelWait?.();
-            cancelWait = undefined;
-            link.awaitingKillBye = undefined;
-            link.pendingKillId = undefined;
-            if (!link.closed) shutdown(link, 'draining', 1000);
-            resolve();
-          };
-          link.awaitingKillBye = finish;
-          link.pendingKillId = killId;
-          try {
-            emit(link, {
-              t: 'kill', ch: 0, killId,
-              ...(options.reason ? { reason: options.reason } : {}),
-            });
-          } catch (e) {
-            // m2-r2: a throwing transport must not strand this link open
-            // (no bye timer is armed after the throw) — finish it now.
-            captureEmitFailure(e);
-            finish();
-            return;
-          }
-          if (link.closed) {
-            finish();
-            return;
-          }
-          cancelWait = clock.schedule(KILL_BYE_WAIT_MS, finish);
-        })));
+            let done = false;
+            let cancelWait: (() => void) | undefined;
+            const finish = () => {
+              if (done) return;
+              done = true;
+              cancelWait?.();
+              cancelWait = undefined;
+              link.awaitingKillBye = undefined;
+              link.pendingKillId = undefined;
+              if (!link.closed) shutdown(link, 'draining', 1000);
+              resolve();
+            };
+            // fix4: a throwing timer clear, broker disconnect or bye-timer
+            // schedule must not abort the kill to the remaining links —
+            // capture the failure, finish this link, and keep serving.
+            try {
+              clearLinkTimers(link);
+              // Immediately detach broker connection so all leases release now,
+              // without letting broker.#dropLink close the WS before `kill` -> `bye` completes.
+              link.suppressChannelClose = true;
+              const conn = link.connection;
+              link.connection = undefined;
+              conn?.disconnect();
+            } catch (e) {
+              captureEmitFailure(e);
+              finish();
+              return;
+            }
+            link.awaitingKillBye = finish;
+            link.pendingKillId = killId;
+            try {
+              emit(link, {
+                t: 'kill', ch: 0, killId,
+                ...(options.reason ? { reason: options.reason } : {}),
+              });
+            } catch (e) {
+              // m2-r2: a throwing transport must not strand this link open
+              // (no bye timer is armed after the throw) — finish it now.
+              captureEmitFailure(e);
+              finish();
+              return;
+            }
+            if (link.closed) {
+              finish();
+              return;
+            }
+            try {
+              cancelWait = clock.schedule(KILL_BYE_WAIT_MS, finish);
+            } catch (e) {
+              captureEmitFailure(e);
+              finish();
+            }
+          })));
         } finally {
           config.onFenceLocal?.('killed');
         }
