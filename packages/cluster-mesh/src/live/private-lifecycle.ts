@@ -113,6 +113,8 @@ interface PendingReplacePayload {
   readonly targetKey: string;
   readonly privView: string;
   readonly snapshotId: string;
+  /** Producer lineage of the attempt that sealed this op; absent on pre-witness op rows. */
+  readonly producerGenerationId?: string;
   readonly newKeyRef: string | null;
   readonly prevKeyRef: string | null;
   readonly hadPrev: boolean;
@@ -151,9 +153,10 @@ export class LivePrivateLifecycle {
     // 'prepared' (persisted before publish) -> 'published' (publish committed, promotion
     // recorded). A crash between the publish commit and the promotion leaves the op 'prepared'
     // even though the successor is current, so recovery reconciles 'prepared' ops against the
-    // currently published snapshot instead of trusting op state alone. A `purge` op is inserted
-    // 'pending' inside the same transaction that withdraws the declaration, so a withdrawal can
-    // never outlive its op.
+    // publish witness of the attempt that wrote them (its durable published generation being the
+    // view's current generation) instead of trusting op state or snapshot content alone. A `purge`
+    // op is inserted 'pending' inside the same transaction that withdraws the declaration, so a
+    // withdrawal can never outlive its op.
     this.kernel.engine.db.exec(`
       CREATE TABLE IF NOT EXISTS cm_live_private_seq (
         scope_key TEXT NOT NULL PRIMARY KEY,
@@ -476,24 +479,23 @@ export class LivePrivateLifecycle {
         if (row.state === 'prepared') {
           // The publish may have committed before the crash (or before an uncertain-publish error
           // was returned) without the 'published' promotion being recorded. Reconcile against the
-          // currently published snapshot: complete only iff this op's successor is the current
-          // snapshot, otherwise discard without touching keys, index terms or payloads.
+          // PUBLISH, never against snapshot content: the snapshot id is content-and-capture derived,
+          // so a re-delivery of the same staged capture carries the same id while its own payload was
+          // never stored. Only this attempt's durable published generation being the generation
+          // currently published on the view proves the successor came from this attempt; anything
+          // unproven is discarded without touching keys, index terms or payloads, because completing
+          // it would track a keyRef that was never published and revoke the key of the snapshot that
+          // IS current.
           const normalizedSnapshotId = normalizeSnapshotId(payload.snapshotId);
-          const rawCurrent = await this.adapter.readCurrentRecord(
-            scope,
-            grant,
-            payload.privView,
-            `priv-snap:${payload.targetKey}`,
-          );
-          let currentSnapshotId: string | null = null;
-          if (rawCurrent !== null) {
-            try {
-              currentSnapshotId = decodeStoredLiveFact<LiveLocalSnapshotFactDto>(rawCurrent).snapshotId;
-            } catch {
-              currentSnapshotId = null;
-            }
-          }
-          if (currentSnapshotId === null || currentSnapshotId !== normalizedSnapshotId) {
+          const publishedGeneration =
+            payload.producerGenerationId === undefined
+              ? null
+              : this.adapter.publishedGenerationForProducer(scope, payload.producerGenerationId);
+          const currentGeneration =
+            publishedGeneration === null
+              ? null
+              : (await this.adapter.viewPointer(scope, grant, payload.privView)).generation;
+          if (publishedGeneration === null || currentGeneration !== publishedGeneration) {
             this.#deletePrivateOp(scopeKey, row.opId);
             continue;
           }
@@ -649,6 +651,7 @@ export class LivePrivateLifecycle {
       targetKey,
       privView,
       snapshotId,
+      producerGenerationId,
       newKeyRef,
       prevKeyRef: prevRow?.keyRef ?? null,
       hadPrev: prevRow !== undefined,
@@ -656,8 +659,9 @@ export class LivePrivateLifecycle {
     };
 
     // Persist the durable replacement operation BEFORE publish in state 'prepared': if the process
-    // dies before the publish transition is recorded, recovery reconciles the op against the
-    // currently published snapshot and only completes it when this successor actually became current.
+    // dies before the publish transition is recorded, recovery reconciles the op against this
+    // attempt's durable published generation and only completes it when that generation is the one
+    // currently published.
     this.#withImmediateTx(() => {
       this.kernel.engine.db
         .prepare(

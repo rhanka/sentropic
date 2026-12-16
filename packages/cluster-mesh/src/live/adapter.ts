@@ -700,6 +700,17 @@ export class LiveStorageAdapter {
     return session ? Object.freeze({ ...session.handle }) : null;
   }
 
+  /**
+   * Publish witness of a producer lineage: the storage generation THIS attempt durably published,
+   * or null while it has no published outcome. Recovery compares it with the generation currently
+   * published on the view, so a prepared operation is only completed by the attempt that actually
+   * published the successor — a snapshot id alone is content-and-capture derived and cannot tell
+   * two attempts at the same capture apart.
+   */
+  publishedGenerationForProducer(scope: StorageScope, producerGenerationId: string): string | null {
+    return this.#loadSession(scope, producerGenerationId)?.publishedOutcome?.storageGenerationId ?? null;
+  }
+
   /** Write class 1: `fact` — durable batch reception (distinct from publication). */
   async deliverBatch(
     scope: StorageScope,
