@@ -32,6 +32,7 @@ import {
   type OperationRecovery,
   type RecoveryEvidence,
 } from '../staged-recovery.js';
+import { indexedGenerationClaims } from '../generations-indexed.js';
 import type { KernelTransaction, ScopedRuntime } from '../scope-runtime.js';
 import { SqliteStateBackend } from './backend.js';
 import { openSqliteEngine, type SqliteEngine, type SqliteOpenOptions } from './engine.js';
@@ -41,11 +42,22 @@ import {
   type DurableWriterFenceRow,
 } from './fences.js';
 import {
+  SqliteGenerationBackend,
+  type SqliteGenerationBackendOptions,
+} from './generations.js';
+import {
   SqliteJournalStore,
   type DurableJournalConsumerState,
   type DurableJournalEvent,
   type DurableSnapshotPage,
 } from './journal.js';
+import { DEFAULT_SQLITE_LEASE_POLICY_V2, SqlitePinStore } from './pins.js';
+import {
+  SqliteWriterScheduler,
+  type SqliteSchedulerMetrics,
+  type SqliteWriterLane,
+  type SqliteWriterSchedulerOptions,
+} from './scheduler.js';
 import { withSqliteTransaction } from './transaction-port.js';
 
 const SQLITE_MEANINGS = {
@@ -137,18 +149,35 @@ const SQLITE_DURABLE_S1B_CLAIMS: Readonly<Record<'scope-outbox-v1' | 'fenced-wri
 export interface SqliteDurableOptions {
   readonly journal?: boolean;
   readonly fences?: boolean;
+  readonly generations?: boolean | SqliteGenerationBackendOptions;
+  readonly scheduler?: SqliteWriterSchedulerOptions;
 }
 
-const resolveDurableOptions = (durable: boolean | SqliteDurableOptions | undefined): Required<SqliteDurableOptions> => {
+interface ResolvedDurableOptions {
+  readonly journal: boolean;
+  readonly fences: boolean;
+  readonly generations: boolean;
+  readonly generationOptions?: SqliteGenerationBackendOptions;
+  readonly schedulerOptions?: SqliteWriterSchedulerOptions;
+}
+
+const resolveDurableOptions = (
+  durable: boolean | SqliteDurableOptions | undefined,
+  hasGenerationComposition: boolean,
+): ResolvedDurableOptions => {
   if (durable === true) {
-    return { journal: true, fences: true };
+    return { journal: true, fences: true, generations: true };
   }
   if (!durable) {
-    return { journal: false, fences: false };
+    return { journal: false, fences: false, generations: hasGenerationComposition };
   }
+  const genOpt = typeof durable.generations === 'object' ? durable.generations : undefined;
   return {
     journal: durable.journal === true,
     fences: durable.fences === true,
+    generations: durable.generations === true || genOpt !== undefined || hasGenerationComposition,
+    generationOptions: genOpt,
+    schedulerOptions: durable.scheduler,
   };
 };
 
@@ -156,8 +185,9 @@ export const sqliteProfileClaims = (
   module: string,
   resync: boolean,
   durable?: boolean | SqliteDurableOptions,
+  generationBackend?: SqliteGenerationBackend,
 ): readonly ProfileClaim[] => {
-  const opts = resolveDurableOptions(durable);
+  const opts = resolveDurableOptions(durable, generationBackend !== undefined);
   const base = SQLITE_CLAIMS.filter(
     (claim) =>
       (EXTENDED_PROFILE_MODULES.has(module) ? EXTENDED_SESSION_PROFILES : LOT1_DURABLE_PROFILES).has(
@@ -166,7 +196,7 @@ export const sqliteProfileClaims = (
       (module === 'comments' || claim.profile !== 'staged-units-v1') &&
       (resync || claim.profile !== 'scope-outbox-v1'),
   );
-  if (!opts.journal && !opts.fences) {
+  if (!opts.journal && !opts.fences && !generationBackend) {
     return Object.freeze(base);
   }
   const byProfile = new Map<ProfileId, ProfileClaim>(base.map((claim) => [claim.profile, claim]));
@@ -175,6 +205,11 @@ export const sqliteProfileClaims = (
   }
   if (opts.journal && resync) {
     byProfile.set('scope-outbox-v1', SQLITE_DURABLE_S1B_CLAIMS['scope-outbox-v1']);
+  }
+  if (generationBackend) {
+    for (const claim of indexedGenerationClaims(generationBackend)) {
+      byProfile.set(claim.profile, claim);
+    }
   }
   return Object.freeze([...byProfile.values()]);
 };
@@ -191,10 +226,11 @@ const SYNC_METHODS = new Set([
 ]);
 
 interface DurableAuxServices {
-  readonly durable: Required<SqliteDurableOptions>;
+  readonly durable: ResolvedDurableOptions;
   readonly incarnation: string;
   readonly fences?: SqliteFenceStore;
   readonly journal?: SqliteJournalStore;
+  readonly generations?: SqliteGenerationBackend;
 }
 
 export interface SqliteDurableBoundRuntime extends ScopedRuntime {
@@ -304,6 +340,20 @@ const durableCapabilityPort = (receiver: Record<string, unknown>, profile: Profi
   return undefined;
 };
 
+const guardPortOwnership = <T extends object>(port: T, engine: SqliteEngine): T =>
+  new Proxy(port, {
+    get(target, property) {
+      const val = Reflect.get(target, property, target) as unknown;
+      if (typeof val !== 'function') return val;
+      return async (...args: unknown[]) => {
+        engine.assertOwnership();
+        return (val as (...args: unknown[]) => unknown).apply(target, args);
+      };
+    },
+  }) as T;
+
+const GENERATION_PORT_METHODS = new Set(['generationsExact', 'leasedSnapshotsV1', 'leasedSnapshotsV2']);
+
 const persistAfter = <T extends object>(
   bound: T,
   backend: SqliteStateBackend,
@@ -317,7 +367,7 @@ const persistAfter = <T extends object>(
   return new Proxy(bound, {
     get(target, property, receiver) {
       const moduleId = (target as RootScopedRuntime).moduleId;
-      const claims = sqliteProfileClaims(moduleId, true, aux.durable);
+      const claims = sqliteProfileClaims(moduleId, true, aux.durable, aux.generations);
       if (property === 'profiles') return claims;
       if (property === 'capability') {
         return (profile: ProfileId) => {
@@ -330,6 +380,12 @@ const persistAfter = <T extends object>(
           ) {
             const port = durableCapabilityPort(receiver as Record<string, unknown>, profile);
             return Object.freeze({ ...(port ? { port } : {}), ...claim });
+          }
+          if (
+            aux.generations &&
+            (profile === 'generations-v1' || profile === 'leased-snapshots-v1' || profile === 'leased-snapshots-v2')
+          ) {
+            return Object.freeze({ ...claim });
           }
           const original = (target as RootScopedRuntime).capability(profile);
           // Bind ports to the guarded facade, including previously issued
@@ -356,7 +412,11 @@ const persistAfter = <T extends object>(
       if (SYNC_METHODS.has(String(property))) {
         return (...args: never[]) => {
           engine.assertOwnership();
-          return (value as (...args: never[]) => unknown).apply(target, args);
+          const result = (value as (...args: never[]) => unknown).apply(target, args);
+          if (GENERATION_PORT_METHODS.has(String(property)) && typeof result === 'object' && result !== null) {
+            return guardPortOwnership(result as object, engine);
+          }
+          return result;
         };
       }
       return async (...args: unknown[]) => {
@@ -407,6 +467,8 @@ export interface SqliteKernel {
   readonly backend: SqliteStateBackend;
   readonly fences?: SqliteFenceStore;
   readonly journal?: SqliteJournalStore;
+  readonly generations?: SqliteGenerationBackend;
+  readonly scheduler?: SqliteWriterScheduler;
   readonly moduleId: string;
   readonly incarnation: string;
   readonly ownershipContract: typeof CANONICAL_INSTANCE_OWNERSHIP_CONTRACT;
@@ -466,23 +528,37 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
   if (typeof moduleId !== 'string' || moduleId.length === 0) {
     throw new StorageInvalidCommandError('sqlite kernel requires a moduleId');
   }
-  const durable = resolveDurableOptions(rawDurable);
+  const durable = resolveDurableOptions(rawDurable, neutral.generation !== undefined);
   const clock = neutral.now ?? (() => new Date().toISOString());
   const engine = openSqliteEngine({ ...(open ?? {}), path, moduleId });
-  const backend = new SqliteStateBackend(engine);
   const staged = moduleId === 'comments';
   const extended = moduleId === 'session-db' || moduleId === 'engram-memory';
-  const durableEnabled = durable.journal || durable.fences;
+  const durableEnabled = durable.journal || durable.fences || durable.generations;
 
   let fences: SqliteFenceStore | undefined;
   let journal: SqliteJournalStore | undefined;
+  let scheduler: SqliteWriterScheduler | undefined;
+  let generations: SqliteGenerationBackend | undefined;
+  let backend!: SqliteStateBackend;
   let inner: StagedKernelRoot | KernelRoot;
   let boundIncarnation = '';
 
   try {
+    if (durable.generations) {
+      scheduler = durable.generationOptions?.scheduler ?? new SqliteWriterScheduler(durable.schedulerOptions);
+      generations = new SqliteGenerationBackend(engine, {
+        ...(durable.generationOptions ?? {}),
+        scheduler,
+        backendClock: durable.generationOptions?.backendClock ?? clock,
+      });
+    }
+    backend = new SqliteStateBackend(engine, generations);
+
     if (durableEnabled) {
-      fences = new SqliteFenceStore(engine, clock);
-      if (durable.journal) {
+      if (durable.fences || durable.journal) {
+        fences = new SqliteFenceStore(engine, clock);
+      }
+      if (durable.journal && fences) {
         journal = new SqliteJournalStore(engine, fences, moduleId, clock);
       }
       const coordinator = new RootMutationCoordinator(
@@ -498,7 +574,7 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
                 },
               }
             : {}),
-          ...(durable.fences
+          ...(durable.fences && fences
             ? {
                 fence: (grant, fence) => {
                   fences!.verifyFence(grant.scope, grant.principalId, fence, boundIncarnation);
@@ -535,7 +611,7 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
     throw error;
   }
 
-  const aux: DurableAuxServices = { durable, incarnation: boundIncarnation, fences, journal };
+  const aux: DurableAuxServices = { durable, incarnation: boundIncarnation, fences, journal, generations };
   const wrapScope = <T extends object>(bound: T, grant: ScopeGrant<unknown>): T =>
     persistAfter(bound, backend, engine, { tenantId: grant.scope.tenantId, workspaceId: grant.scope.workspaceId }, aux);
 
@@ -544,6 +620,8 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
     backend,
     ...(fences ? { fences } : {}),
     ...(journal ? { journal } : {}),
+    ...(generations ? { generations } : {}),
+    ...(scheduler ? { scheduler } : {}),
     moduleId: inner.moduleId,
     incarnation: inner.incarnation,
     ownershipContract: CANONICAL_INSTANCE_OWNERSHIP_CONTRACT,
@@ -583,7 +661,7 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
       engine.assertOwnership();
       return (inner as StagedKernelRoot).recoveryEvidence(...args);
     },
-    profiles: (resync) => sqliteProfileClaims(moduleId, resync, durable),
+    profiles: (resync) => sqliteProfileClaims(moduleId, resync, durable, generations),
     close: (): void => {
       backend.assertIdle();
       try {
@@ -599,11 +677,19 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
 
 export {
   CanonicalInstanceRegistry,
+  DEFAULT_SQLITE_LEASE_POLICY_V2,
   SqliteFenceStore,
+  SqliteGenerationBackend,
   SqliteJournalStore,
+  SqlitePinStore,
+  SqliteWriterScheduler,
   type DurableJournalConsumerState,
   type DurableJournalEvent,
   type DurableJournalFence,
   type DurableSnapshotPage,
   type DurableWriterFenceRow,
+  type SqliteGenerationBackendOptions,
+  type SqliteSchedulerMetrics,
+  type SqliteWriterLane,
+  type SqliteWriterSchedulerOptions,
 };
