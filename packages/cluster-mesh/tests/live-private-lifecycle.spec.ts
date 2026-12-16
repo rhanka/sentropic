@@ -142,6 +142,97 @@ const directoryContainsBytes = (dir: string, needle: string): string[] => {
   return hits;
 };
 
+/**
+ * Shared harness for same-capture re-delivery negatives: one private replacement target with its
+ * durable op log, active keyRef row and derived index terms exposed for assertions.
+ */
+const privateReplaceHarness = (label: string) => {
+  const dir = mkdtempSync(join(tmpdir(), `cm-live-${label}-`));
+  const path = join(dir, `live-${label}.db`);
+  const scope = { tenantId: `tenant-${label}`, workspaceId: `ws-${label}` };
+  const grant = grantFor({
+    token: `g-${label}`,
+    moduleId: 'engram-live',
+    scope,
+    operations: ['read', 'write', 'publish', 'maintain'],
+  });
+  const clock = () => new Date(Date.parse('2026-12-16T09:50:00.000Z')).toISOString();
+  const { declaration, clone, worktree } = makeDeclarationFixture(scope.tenantId, `repo-${label}`);
+  const keyPort = createInMemoryKeyProtectionPort();
+  const query = {
+    cloneId: clone.cloneId,
+    worktreeId: worktree.worktreeId,
+    kind: 'working-tree' as const,
+    diffKind: 'unstaged' as const,
+  };
+  const targetKey = `${worktree.worktreeId}:working-tree:unstaged`;
+  const open = () =>
+    openLiveSqliteStore({ path, incarnation: `live-${label}-inc-1`, cursorSecret: `s-${label}`, now: clock, protectionKeyPort: keyPort });
+  type Store = ReturnType<typeof open>;
+  type Token = Awaited<ReturnType<Store['issueFencingToken']>>['token'];
+  return {
+    scope,
+    grant,
+    declaration,
+    clone,
+    worktree,
+    query,
+    open,
+    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+    issueToken: async (store: Store): Promise<Token> =>
+      (
+        await store.issueFencingToken({
+          scope,
+          declaration,
+          view: 'private',
+          ownerId: grant.principalId,
+          ttlMs: 120_000,
+        })
+      ).token,
+    replace: (
+      store: Store,
+      token: Token,
+      snapshotId: string,
+      payload: string,
+      terms: readonly string[],
+      frontierVersion: string,
+      injectFailureAfterStep?: 'pre-publish' | 'after-publish-before-promotion',
+    ) =>
+      store.privateLifecycle.replaceLatestSnapshot(
+        scope,
+        grant,
+        {
+          declaration,
+          cloneId: clone.cloneId,
+          worktreeId: worktree.worktreeId,
+          snapshotId,
+          kind: 'working-tree',
+          diffKind: 'unstaged',
+          plaintextPayload: Buffer.from(payload, 'utf8'),
+          derivedIndexTerms: terms,
+          frontierVersion,
+        },
+        token,
+        injectFailureAfterStep ? { injectFailureAfterStep } : undefined,
+      ),
+    opStates: (store: Store): readonly string[] =>
+      (
+        store.kernel.engine.db
+          .prepare(`SELECT state FROM cm_live_private_ops WHERE op_kind = 'replace' ORDER BY rowid ASC`)
+          .all() as unknown as readonly { state: string }[]
+      ).map((row) => row.state),
+    activeKeyRef: (store: Store): string | null => {
+      const row = store.kernel.engine.db
+        .prepare(
+          `SELECT key_ref AS keyRef FROM cm_live_private_active_keys
+           WHERE clone_id = ? AND worktree_id = ? AND target_key = ?`,
+        )
+        .get(clone.cloneId, worktree.worktreeId, targetKey) as { keyRef: string | null } | undefined;
+      return row?.keyRef ?? null;
+    },
+  };
+};
+
 describe('L3a-L2 private lifecycle and protected payloads', () => {
   // Plan/09 L3a-L2 named RED 1
   it('unregister purges private snapshots derived indexes and decryptability and keeps committed history', async () => {
@@ -1022,4 +1113,53 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it('Finding 12 residual MAJOR: a re-delivered capture whose own publish never happened is discarded without revoking the published key', async () => {
+    const h = privateReplaceHarness('f12rd-abandoned');
+    const V1 = 'FINDING12RD-ABANDONED-REDELIVERY-KEEP-111';
+    const S1 = snapId('f12c11');
+    let publishedKeyRef: string | null = null;
+    const store1 = h.open();
+    try {
+      store1.declarations.register(h.scope, h.declaration);
+      const tok = await h.issueToken(store1);
+      const v1 = await h.replace(store1, tok, S1, V1, ['f12rd_v1_term'], '1');
+      publishedKeyRef = v1.keyRef;
+      assert.equal(h.activeKeyRef(store1), publishedKeyRef);
+
+      // The SAME staged capture is re-delivered (same snapshot id, fresh seal) and this attempt's
+      // publish never happens: its op carries a keyRef no record will ever hold.
+      await assert.rejects(
+        () => h.replace(store1, tok, S1, V1, ['f12rd_stale_term'], '1', 'pre-publish'),
+        /injected/i,
+      );
+      assert.deepEqual(h.opStates(store1), ['prepared'], 'the abandoned attempt must leave a prepared op');
+    } finally {
+      store1.close();
+    }
+
+    const store2 = h.open();
+    try {
+      const recovered = await store2.privateLifecycle.recoverPendingOperations(h.scope, h.grant);
+      const latest = await store2.privateLifecycle.readLatestSnapshot(h.scope, h.grant, h.query);
+      assert.equal(latest.status, 'available', 'recovery MUST NOT revoke the key of the currently published snapshot');
+      assert.equal(latest.snapshotId, S1);
+      assert.equal(Buffer.from(latest.plaintext!).toString('utf8'), V1);
+      assert.equal(recovered, 0, 'a prepared op whose own publish never happened MUST be discarded, not completed');
+      assert.deepEqual(h.opStates(store2), [], 'the discarded prepared op row must be gone');
+      assert.equal(
+        h.activeKeyRef(store2),
+        publishedKeyRef,
+        'discarding must not point the active keyRef at a keyRef that was never published',
+      );
+      assert.deepEqual(store2.privateLifecycle.listDerivedIndexTerms(h.scope, h.clone.cloneId, h.worktree.worktreeId), [
+        'f12rd_v1_term',
+      ]);
+    } finally {
+      store2.close();
+      h.cleanup();
+    }
+  }, 60_000);
+
+
 });
