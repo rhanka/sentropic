@@ -290,14 +290,18 @@ test('R2 fix2 B1: authority clamped to the timebox reports hardExpiry in the bou
   });
   await gen.claim();
   assert.equal(gen.state().authorityExpiresAtMs, v1, 'the window is clamped to the timebox ceiling');
-  gen.start();
+  // Offset the watchdog phase by 400 ms so a tick lands exactly at v1-100,
+  // strictly inside [v1-utcErrorBoundMs, v1) (m3-r2).
+  clock.advance(400);
   qc.set(() => sample(1_000 + (clock.now() - startMs), clock.now(), 100));
-  clock.advance(4_500);
+  gen.start();
+  clock.advance(4_100);
   await new Promise((r) => setTimeout(r, 10));
   assert.deepEqual(infos, [], 'utcUpper is still before v1 at +4.5 s');
-  // Watchdog tick at +6 s: utcUpper (+6.1 s) >= v1 while the boot cap holds.
-  clock.advance(1_500);
+  // Watchdog tick at v1-100: utcUpper reaches v1 while the boot cap holds.
+  clock.advance(400);
   await new Promise((r) => setTimeout(r, 10));
+  assert.equal(clock.now(), v1 - 100, 'the tick fires inside [v1-100, v1), not past v1');
   assert.deepEqual(infos, [{ hardExpiry: true }]);
   clock.advance(3_000);
   await new Promise((r) => setTimeout(r, 10));

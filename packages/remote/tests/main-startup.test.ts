@@ -999,3 +999,69 @@ test('R2 fix3 M1-r2: booting against a killed row writes no restrict and no site
     'the first heartbeat at boot must not record a site-kill-all either',
   );
 });
+
+test('R2 fix3 m3-r2: PG outage well before v1 latches recovery-required (hardExpiry false)', async (t) => {
+  const { runtime, clock, controlStateStore, heartbeatFailure, flush } =
+    await runtimeWithFakeGeneration(t, Date.parse(validExpiresAt));
+  for (let i = 0; i < 7; i++) { clock.advance(1_500); await flush(); }
+  clock.advance(1_600);
+  await flush();
+  const peer = new RuntimePeer();
+  let nextSeq = runtimeHandshake(runtime, peer);
+  let ponged = 0;
+  const step = async () => {
+    clock.advance(1_500);
+    await flush();
+    const pings = peer.records().filter((f) => f.t === 'ping' && typeof f.probeId !== 'string');
+    while (ponged < pings.length) { const p = pings[ponged++]; peer.send({ v: 1, t: 'pong', ch: 0, s: nextSeq++, at: p.at }); }
+  };
+  // PostgreSQL goes down on the heartbeat leg, far from the timebox ceiling:
+  // the authority watchdog must classify this as a non-hard loss.
+  heartbeatFailure.fail = true;
+  for (let i = 0; i < 12 && peer.closeCodes.length === 0; i++) await step();
+  assert.equal(
+    peer.records().some((f) => f.t === 'err' && f.code === 'broker-generation-unconfirmed'), true,
+    'a non-hard authority loss closes with broker-generation-unconfirmed',
+  );
+  assert.equal(
+    peer.records().some((f) => f.t === 'enrol.lifecycle'), false,
+    'a non-hard authority loss sends no hard-expired notice',
+  );
+  assert.deepEqual(peer.closeCodes, [1008]);
+  assert.equal(controlStateStore.snapshot().recoveryRequired, true, 'recovery-required is latched');
+});
+
+test('R2 fix3 m3-r2: explicit hardExpiry:false wins over the clock fallback in the final window', async (t) => {
+  const v1 = nowMs + 60_100;
+  const { runtime, clock, controlStateStore, heartbeatFailure, flush } =
+    await runtimeWithFakeGeneration(t, v1);
+  for (let i = 0; i < 7; i++) { clock.advance(1_500); await flush(); }
+  clock.advance(1_600);
+  await flush();
+  const peer = new RuntimePeer();
+  let nextSeq = runtimeHandshake(runtime, peer);
+  let ponged = 0;
+  const step = async () => {
+    clock.advance(1_500);
+    await flush();
+    const pings = peer.records().filter((f) => f.t === 'ping' && typeof f.probeId !== 'string');
+    while (ponged < pings.length) { const p = pings[ponged++]; peer.send({ v: 1, t: 'pong', ch: 0, s: nextSeq++, at: p.at }); }
+  };
+  // Keep heartbeats succeeding until the last pre-outage sample is anchored
+  // at rel 53_100 (window rel 58_800 < v1, never clamped): the watchdog then
+  // fires inside [v1-100, v1) with hardExpiry:false. The clock fallback must
+  // not override the explicit false into the hard-expiry path.
+  while (clock.now() < nowMs + 54_100) await step();
+  heartbeatFailure.fail = true;
+  while (peer.closeCodes.length === 0 && clock.now() < v1 + 5_000) await step();
+  assert.equal(
+    peer.records().some((f) => f.t === 'err' && f.code === 'broker-generation-unconfirmed'), true,
+    'the explicit hardExpiry:false path closes with broker-generation-unconfirmed',
+  );
+  assert.equal(
+    peer.records().some((f) => f.t === 'enrol.lifecycle'), false,
+    'the clock fallback must not turn a non-hard loss into hard expiry',
+  );
+  assert.deepEqual(peer.closeCodes, [1008]);
+  assert.equal(controlStateStore.snapshot().recoveryRequired, true, 'recovery-required is latched');
+});
