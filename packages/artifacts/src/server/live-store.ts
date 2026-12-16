@@ -93,6 +93,9 @@ export function liveWorkerPending(record: Pick<LiveDraftRecord, 'revision' | 'ru
 }
 export const liveIdentityKey = (identity: LiveIdentity): string => JSON.stringify([
   identity.storageScopeId, identity.artifactId, identity.bindingGeneration]);
+/** Advisory key every Postgres live transition of one artifact takes first, whatever its generation. */
+export const liveLockKey = (identity: Pick<LiveIdentity, 'storageScopeId' | 'artifactId'>): string => JSON.stringify([
+  'live', identity.storageScopeId, identity.artifactId]);
 
 const openInvitation = (row: LiveInvitationRecord) => row.status === 'pending' || row.status === 'active';
 function memoryInvitations(identity: LiveIdentity, rows: Map<string, LiveInvitationRecord>, epochs: Map<string, number>) {
