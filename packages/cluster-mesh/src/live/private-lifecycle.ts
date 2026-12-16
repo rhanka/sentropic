@@ -1,7 +1,10 @@
-// Row 20 (L3a-L2) — Private local snapshot lifecycle:
+// Row 20 (L3a-L2) & Row 21 (L4b-S) — Private local snapshot lifecycle:
 // latest-only atomic replacement (Q2 B; distinct staged/unstaged/conflict targets),
-// superseded payload physical erasure & decryptability revocation, and full
-// unregister private purge preserving committed history (SPEC_L3A §§10, 12.1; SPEC_LIVE §§4, 10).
+// pre-persistence secret/path exclusion, blind-indexed encrypted derived search
+// (zero plaintext in SQLite DB/WAL/search/temp/logs/backups), visible capture
+// instability, superseded payload physical erasure & decryptability revocation,
+// and full unregister private purge preserving committed history
+// (SPEC_L3A §§10, 12.1; SPEC_LIVE §§4, 8, 10).
 
 import { createHash, randomUUID } from 'node:crypto';
 import type { ScopeGrant } from '../storage/authority.js';
@@ -23,6 +26,7 @@ import {
   buildLiveFactBatch,
   buildLiveGenerationCompletionMessage,
   canonicalDecodeLiveValue,
+  canonicalEncodeLiveValue,
   LIVE_CONTENT_POLICY_VERSION,
   LIVE_CONTRACT_VERSION,
   LIVE_POLICY_VERSION,
@@ -38,9 +42,13 @@ import {
   LIVE_MODULE_ID,
   privateViewName,
 } from './descriptor.js';
-import type {
-  LiveProtectedPayloadStore,
-  LiveSealedPayloadEnvelope,
+import {
+  evaluatePrePersistencePolicy,
+  sanitizeLiveDiagnostic,
+  type LiveProtectedPayloadResult,
+  type LiveProtectedPayloadStore,
+  type LiveSealedPayloadEnvelope,
+  type LiveStorageDiagnosticEvent,
 } from './protected-payload.js';
 
 export interface ReplaceLatestSnapshotInput {
@@ -50,9 +58,13 @@ export interface ReplaceLatestSnapshotInput {
   readonly snapshotId: string;
   readonly kind: 'index' | 'working-tree';
   readonly diffKind: LiveLocalDiffKind;
+  readonly path?: string;
+  readonly previousPath?: string;
   readonly plaintextPayload: Uint8Array;
   readonly derivedIndexTerms: readonly string[];
   readonly frontierVersion: string;
+  readonly captureStable?: boolean;
+  readonly unstableReason?: string;
 }
 
 export interface ReplaceLatestSnapshotResult {
@@ -64,6 +76,9 @@ export interface ReplaceLatestSnapshotResult {
   readonly sealedPayload: LiveSealedPayloadEnvelope | null;
   readonly retiredSuperseded: boolean;
   readonly revokedDecryptability: boolean;
+  readonly coverageState: 'current' | 'unstable' | 'unavailable';
+  readonly coverageReason?: string;
+  readonly policyRule: string | null;
 }
 
 export interface ReadLatestSnapshotQuery {
@@ -78,6 +93,12 @@ export interface ReadLatestSnapshotResult {
   readonly snapshotId: string | null;
   readonly plaintext: Uint8Array | null;
   readonly reason?: string;
+}
+
+export interface DerivedSearchMatch {
+  readonly targetKey: string;
+  readonly snapshotId: string;
+  readonly termToken: string;
 }
 
 export interface UnregisterPrivatePurgeOutcome {
@@ -102,8 +123,14 @@ export class LivePrivateLifecycle {
     private readonly protectedPayloads: LiveProtectedPayloadStore,
     private readonly ensureMaintenanceFence: (scope: StorageScope) => WriterFence,
     private readonly clock: () => string = () => new Date().toISOString(),
+    private readonly onDiagnostic?: (event: LiveStorageDiagnosticEvent) => void,
   ) {
     this.#ensureSchema();
+  }
+
+  #emitDiagnostic(event: Omit<LiveStorageDiagnosticEvent, 'timestamp'>): void {
+    if (!this.onDiagnostic) return;
+    this.onDiagnostic(sanitizeLiveDiagnostic({ ...event, timestamp: this.clock() }));
   }
 
   #ensureSchema(): void {
@@ -115,6 +142,7 @@ export class LivePrivateLifecycle {
         target_key TEXT NOT NULL,
         snapshot_id TEXT NOT NULL,
         key_ref TEXT,
+        term_key_refs TEXT NOT NULL DEFAULT '[]',
         updated_at TEXT NOT NULL,
         PRIMARY KEY (scope_key, clone_id, worktree_id, target_key)
       );
@@ -123,9 +151,11 @@ export class LivePrivateLifecycle {
         clone_id TEXT NOT NULL,
         worktree_id TEXT NOT NULL,
         target_key TEXT NOT NULL,
-        term TEXT NOT NULL,
+        snapshot_id TEXT NOT NULL,
+        term_token TEXT NOT NULL,
+        sealed_term TEXT NOT NULL,
         updated_at TEXT NOT NULL,
-        PRIMARY KEY (scope_key, clone_id, worktree_id, target_key, term)
+        PRIMARY KEY (scope_key, clone_id, worktree_id, target_key, term_token)
       );
     `);
   }
@@ -178,9 +208,11 @@ export class LivePrivateLifecycle {
 
   /**
    * Atomically stores the latest authorized local snapshot (encrypted or metadata-only
-   * with zero plaintext fallback), retires any superseded snapshot for the same
-   * (worktreeId, kind, diffKind) target, revokes superseded decryptability, and
-   * physically erases superseded payloads from SQLite and WAL.
+   * with zero plaintext fallback and pre-persistence secret/path exclusion), stores
+   * derived search terms exclusively as keyed blind-index tokens + sealed envelopes
+   * (zero plaintext in DB/WAL/search/temp/logs/backups), retires any superseded snapshot
+   * for the same (worktreeId, kind, diffKind) target, revokes superseded decryptability,
+   * and physically erases superseded payloads from SQLite and WAL.
    */
   async replaceLatestSnapshot(
     scope: StorageScope,
@@ -194,25 +226,118 @@ export class LivePrivateLifecycle {
     const nowIso = this.clock();
     const nowMs = Date.parse(nowIso);
 
-    // Check previous active keyRef for this target before replacement
+    // Check previous active keyRef & term keyRefs for this target before replacement
     const prevRow = this.kernel.engine.db
       .prepare(
-        `SELECT snapshot_id AS snapshotId, key_ref AS keyRef
+        `SELECT snapshot_id AS snapshotId, key_ref AS keyRef, term_key_refs AS termKeyRefs
          FROM cm_live_private_active_keys
          WHERE scope_key = ? AND clone_id = ? AND worktree_id = ? AND target_key = ?`,
       )
       .get(scopeKey, input.cloneId, input.worktreeId, targetKey) as
-      | { snapshotId: string; keyRef: string | null }
+      | { snapshotId: string; keyRef: string | null; termKeyRefs: string }
       | undefined;
 
-    // Seal payload via external key port (no plaintext fallback if unavailable!)
-    const sealed = await this.protectedPayloads.sealForTarget(
-      `${scopeKey}:${privView}:${targetKey}`,
-      input.plaintextPayload,
-    );
+    let sealed: LiveProtectedPayloadResult;
+    let coverageState: 'current' | 'unstable' | 'unavailable';
+    let coverageReason: string | undefined;
+    let policyRule: string | null = null;
+
+    // 1. Capture instability is explicitly visible and never seals or persists unstable plaintext
+    if (input.captureStable === false) {
+      sealed = Object.freeze({ state: 'metadata-only', reason: 'metadata:policy-withheld' });
+      coverageState = 'unstable';
+      coverageReason = input.unstableReason ?? 'unstable-capture';
+      this.#emitDiagnostic({
+        event: 'private-snapshot-unstable',
+        scopeKey,
+        cloneId: input.cloneId,
+        worktreeId: input.worktreeId,
+        state: 'unstable',
+        reason: coverageReason,
+      });
+    } else {
+      // 2. Deterministic pre-persistence secret/path exclusion BEFORE calling keyPort.seal
+      const policyMatch = evaluatePrePersistencePolicy({
+        path: input.path,
+        previousPath: input.previousPath,
+        plaintext: input.plaintextPayload,
+        terms: input.derivedIndexTerms,
+      });
+      if (policyMatch.excluded) {
+        sealed = Object.freeze({ state: 'metadata-only', reason: 'metadata:policy-withheld' });
+        coverageState = 'unavailable';
+        coverageReason = 'policy-withheld';
+        policyRule = policyMatch.rule;
+        this.#emitDiagnostic({
+          event: 'private-snapshot-policy-withheld',
+          scopeKey,
+          cloneId: input.cloneId,
+          worktreeId: input.worktreeId,
+          state: 'metadata-only',
+          reason: 'policy-withheld',
+          ...(policyRule ? { rule: policyRule } : {}),
+        });
+      } else {
+        // 3. Seal payload via external key port (no plaintext fallback if unavailable!)
+        sealed = await this.protectedPayloads.sealForTarget(
+          `${scopeKey}:${privView}:${targetKey}`,
+          input.plaintextPayload,
+        );
+        if (sealed.state === 'sealed') {
+          coverageState = 'current';
+          this.#emitDiagnostic({
+            event: 'private-snapshot-sealed',
+            scopeKey,
+            cloneId: input.cloneId,
+            worktreeId: input.worktreeId,
+            state: 'sealed',
+          });
+        } else {
+          coverageState = 'unavailable';
+          coverageReason = 'key-unavailable';
+          this.#emitDiagnostic({
+            event: 'private-snapshot-key-unavailable',
+            scopeKey,
+            cloneId: input.cloneId,
+            worktreeId: input.worktreeId,
+            state: 'metadata-only',
+            reason: 'key-unavailable',
+          });
+        }
+      }
+    }
+
     const disposableFp =
-      (await this.protectedPayloads.disposableFingerprint(privView, input.plaintextPayload)) ??
-      createHash('sha256').update(`meta-only:${input.snapshotId}:${nowMs}`).digest('hex');
+      sealed.state === 'sealed'
+        ? (await this.protectedPayloads.disposableFingerprint(privView, input.plaintextPayload)) ??
+          createHash('sha256').update(`meta-only:${input.snapshotId}:${nowMs}`).digest('hex')
+        : createHash('sha256').update(`meta-only:${input.snapshotId}:${nowMs}`).digest('hex');
+
+    // Encrypt & blind-index derived terms ONLY when the payload itself was authorized & sealed
+    const protectedTerms: { readonly termToken: string; readonly sealedTermJson: string; readonly keyRef: string }[] = [];
+    if (sealed.state === 'sealed' && input.derivedIndexTerms.length > 0) {
+      const seenTokens = new Set<string>();
+      for (const term of input.derivedIndexTerms) {
+        if (typeof term !== 'string' || term.length === 0) continue;
+        const normalized = term.toLowerCase();
+        const termToken = await this.protectedPayloads.disposableFingerprint(
+          privView,
+          Buffer.from(normalized, 'utf8'),
+        );
+        if (!termToken || seenTokens.has(termToken)) continue;
+        const sealedTerm = await this.protectedPayloads.sealForTarget(
+          `${scopeKey}:${privView}:${targetKey}:term`,
+          Buffer.from(term, 'utf8'),
+        );
+        if (sealedTerm.state !== 'sealed') continue;
+        seenTokens.add(termToken);
+        protectedTerms.push({
+          termToken,
+          sealedTermJson: canonicalEncodeLiveValue(sealedTerm),
+          keyRef: sealedTerm.keyRef,
+        });
+      }
+    }
 
     const fact: LiveLocalSnapshotFactDto = {
       scope: { tenant: scope.tenantId, clone: input.cloneId, worktree: input.worktreeId },
@@ -262,17 +387,21 @@ export class LivePrivateLifecycle {
 
     const published = await this.adapter.completeGeneration(scope, grant, completion, fencingToken);
 
-    // Atomically replace derived index terms & active keyRef for this target
+    // Atomically replace blind-indexed encrypted derived terms & active keyRefs for this target
     const newKeyRef = sealed.state === 'sealed' ? sealed.keyRef : null;
+    const newTermKeyRefs = JSON.stringify(protectedTerms.map((t) => t.keyRef));
     this.#withImmediateTx(() => {
       this.kernel.engine.db
         .prepare(
-          `INSERT INTO cm_live_private_active_keys(scope_key, clone_id, worktree_id, target_key, snapshot_id, key_ref, updated_at)
-           VALUES(?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO cm_live_private_active_keys(scope_key, clone_id, worktree_id, target_key, snapshot_id, key_ref, term_key_refs, updated_at)
+           VALUES(?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(scope_key, clone_id, worktree_id, target_key) DO UPDATE SET
-             snapshot_id = excluded.snapshot_id, key_ref = excluded.key_ref, updated_at = excluded.updated_at`,
+             snapshot_id = excluded.snapshot_id,
+             key_ref = excluded.key_ref,
+             term_key_refs = excluded.term_key_refs,
+             updated_at = excluded.updated_at`,
         )
-        .run(scopeKey, input.cloneId, input.worktreeId, targetKey, input.snapshotId, newKeyRef, nowIso);
+        .run(scopeKey, input.cloneId, input.worktreeId, targetKey, input.snapshotId, newKeyRef, newTermKeyRefs, nowIso);
 
       this.kernel.engine.db
         .prepare(
@@ -283,11 +412,20 @@ export class LivePrivateLifecycle {
 
       const insTerm = this.kernel.engine.db.prepare(
         `INSERT OR IGNORE INTO cm_live_private_derived_index(
-           scope_key, clone_id, worktree_id, target_key, term, updated_at
-         ) VALUES(?, ?, ?, ?, ?, ?)`,
+           scope_key, clone_id, worktree_id, target_key, snapshot_id, term_token, sealed_term, updated_at
+         ) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
       );
-      for (const term of input.derivedIndexTerms) {
-        insTerm.run(scopeKey, input.cloneId, input.worktreeId, targetKey, term, nowIso);
+      for (const entry of protectedTerms) {
+        insTerm.run(
+          scopeKey,
+          input.cloneId,
+          input.worktreeId,
+          targetKey,
+          input.snapshotId,
+          entry.termToken,
+          entry.sealedTermJson,
+          nowIso,
+        );
       }
     });
 
@@ -299,6 +437,18 @@ export class LivePrivateLifecycle {
       if (prevRow.keyRef) {
         await this.protectedPayloads.revokeKeyRef(prevRow.keyRef);
         revokedDecryptability = true;
+      }
+      try {
+        const prevTermRefs = JSON.parse(prevRow.termKeyRefs) as unknown;
+        if (Array.isArray(prevTermRefs)) {
+          for (const ref of prevTermRefs) {
+            if (typeof ref === 'string') {
+              await this.protectedPayloads.revokeKeyRef(ref);
+            }
+          }
+        }
+      } catch {
+        /* ignore malformed historical tracking */
       }
       // Physically dispose superseded generations on the private view so no prior payload bytes survive!
       const maintainCtx = this.#buildMaintainCtx(scope, grant);
@@ -318,6 +468,9 @@ export class LivePrivateLifecycle {
       sealedPayload: sealed.state === 'sealed' ? sealed : null,
       retiredSuperseded,
       revokedDecryptability,
+      coverageState,
+      ...(coverageReason !== undefined ? { coverageReason } : {}),
+      policyRule,
     });
   }
 
@@ -354,17 +507,85 @@ export class LivePrivateLifecycle {
     });
   }
 
+  /** Searches encrypted private derived index using a keyed HMAC blind-index token
+   * (zero plaintext stored in SQLite). Returns empty when key is unavailable/revoked. */
+  async searchDerivedIndex(
+    scope: StorageScope,
+    cloneId: string,
+    worktreeId: string,
+    queryTerm: string,
+  ): Promise<readonly DerivedSearchMatch[]> {
+    this.kernel.engine.assertOwnership();
+    if (typeof queryTerm !== 'string' || queryTerm.length === 0) return Object.freeze([]);
+    const scopeKey = backendScopeKey(scope);
+    const privView = privateViewName(cloneId, worktreeId);
+    const token = await this.protectedPayloads.disposableFingerprint(
+      privView,
+      Buffer.from(queryTerm.toLowerCase(), 'utf8'),
+    );
+    if (!token) return Object.freeze([]);
+    const rows = this.kernel.engine.db
+      .prepare(
+        `SELECT target_key AS targetKey, snapshot_id AS snapshotId, term_token AS termToken
+         FROM cm_live_private_derived_index
+         WHERE scope_key = ? AND clone_id = ? AND worktree_id = ? AND term_token = ?
+         ORDER BY target_key ASC`,
+      )
+      .all(scopeKey, cloneId, worktreeId, token) as unknown as readonly DerivedSearchMatch[];
+    return Object.freeze(rows.map((r) => Object.freeze({ ...r })));
+  }
+
+  /** Synchronously decrypts authorized derived index terms from SQLite sealed envelopes.
+   * Returns empty if the external key is unavailable or revoked. */
   listDerivedIndexTerms(scope: StorageScope, cloneId: string, worktreeId: string): readonly string[] {
     this.kernel.engine.assertOwnership();
     const scopeKey = backendScopeKey(scope);
     const rows = this.kernel.engine.db
       .prepare(
-        `SELECT DISTINCT term FROM cm_live_private_derived_index
-         WHERE scope_key = ? AND clone_id = ? AND worktree_id = ?
-         ORDER BY term ASC`,
+        `SELECT sealed_term AS sealedTerm FROM cm_live_private_derived_index
+         WHERE scope_key = ? AND clone_id = ? AND worktree_id = ?`,
       )
-      .all(scopeKey, cloneId, worktreeId) as unknown as readonly { term: string }[];
-    return Object.freeze(rows.map((r) => r.term));
+      .all(scopeKey, cloneId, worktreeId) as unknown as readonly { sealedTerm: string }[];
+    const terms = new Set<string>();
+    for (const row of rows) {
+      try {
+        const envelope = canonicalDecodeLiveValue<LiveSealedPayloadEnvelope>(row.sealedTerm);
+        const plain = this.protectedPayloads.openSealedSync(envelope);
+        if (plain !== null) {
+          terms.add(Buffer.from(plain).toString('utf8'));
+        }
+      } catch {
+        /* revoked or unopenable term envelope stays inaccessible */
+      }
+    }
+    return Object.freeze([...terms].sort());
+  }
+
+  /** Async equivalent of listDerivedIndexTerms for external async-only key providers. */
+  async listDerivedIndexTermsAsync(
+    scope: StorageScope,
+    cloneId: string,
+    worktreeId: string,
+  ): Promise<readonly string[]> {
+    this.kernel.engine.assertOwnership();
+    const scopeKey = backendScopeKey(scope);
+    const rows = this.kernel.engine.db
+      .prepare(
+        `SELECT sealed_term AS sealedTerm FROM cm_live_private_derived_index
+         WHERE scope_key = ? AND clone_id = ? AND worktree_id = ?`,
+      )
+      .all(scopeKey, cloneId, worktreeId) as unknown as readonly { sealedTerm: string }[];
+    const terms = new Set<string>();
+    for (const row of rows) {
+      try {
+        const envelope = canonicalDecodeLiveValue<LiveSealedPayloadEnvelope>(row.sealedTerm);
+        const plain = await this.protectedPayloads.openSealed(envelope);
+        terms.add(Buffer.from(plain).toString('utf8'));
+      } catch {
+        /* revoked or unopenable term envelope stays inaccessible */
+      }
+    }
+    return Object.freeze([...terms].sort());
   }
 
   /**
@@ -383,21 +604,33 @@ export class LivePrivateLifecycle {
     // 1. Atomic declaration withdrawal + delayed-work cancellation + private barrier + durable purge job
     const unregReceipt = this.declarations.unregister(scope, revocation);
 
-    // 2. Collect and revoke all active keyRefs & view disposable key
+    // 2. Collect and revoke all active keyRefs, term keyRefs & view disposable key
     const keyRows = this.kernel.engine.db
       .prepare(
-        `SELECT target_key AS targetKey, key_ref AS keyRef
+        `SELECT target_key AS targetKey, key_ref AS keyRef, term_key_refs AS termKeyRefs
          FROM cm_live_private_active_keys
          WHERE scope_key = ? AND clone_id = ? AND worktree_id = ?`,
       )
       .all(scopeKey, revocation.cloneId, revocation.worktreeId) as unknown as readonly {
       targetKey: string;
       keyRef: string | null;
+      termKeyRefs: string;
     }[];
 
     for (const row of keyRows) {
       if (row.keyRef) await this.protectedPayloads.revokeKeyRef(row.keyRef);
+      try {
+        const termRefs = JSON.parse(row.termKeyRefs) as unknown;
+        if (Array.isArray(termRefs)) {
+          for (const ref of termRefs) {
+            if (typeof ref === 'string') await this.protectedPayloads.revokeKeyRef(ref);
+          }
+        }
+      } catch {
+        /* ignore malformed tracking */
+      }
       await this.protectedPayloads.revokeTarget(`${scopeKey}:${privView}:${row.targetKey}`);
+      await this.protectedPayloads.revokeTarget(`${scopeKey}:${privView}:${row.targetKey}:term`);
     }
     await this.protectedPayloads.revokeViewKey(privView);
 
@@ -431,6 +664,15 @@ export class LivePrivateLifecycle {
       generations: this.kernel.generations,
       backend: this.kernel.backend,
       ctx: maintainCtx,
+    });
+
+    this.#emitDiagnostic({
+      event: 'private-unregister-purged',
+      scopeKey,
+      cloneId: revocation.cloneId,
+      worktreeId: revocation.worktreeId,
+      state: completedJob.state,
+      reason: completedJob.payloadDisposition,
     });
 
     return Object.freeze({
