@@ -29,8 +29,8 @@ Every SQLite open validates `SELECT sqlite_version()` **before** enabling WAL or
   - `PRAGMA locking_mode = EXCLUSIVE`
   - `PRAGMA journal_mode = WAL`
   - `PRAGMA synchronous = FULL`
-  - `PRAGMA temp_store = MEMORY` (enforced by `openLiveSqliteStore` so temp B-trees/sorts never spill local plaintext)
-  - `PRAGMA secure_delete = ON` (enforced by `openLiveSqliteStore` and `SqlitePurgeStore` so freed pages are zeroed immediately)
+  - `PRAGMA temp_store = MEMORY` (enforced by `openSqliteEngine` before bootstrap/migrations so temp B-trees/sorts never spill local plaintext)
+  - `PRAGMA secure_delete = ON` (enforced by `openSqliteEngine` before bootstrap/migrations, and by `SqlitePurgeStore` at disposal, so freed pages are zeroed immediately)
 - `journal_mode=MEMORY` and `synchronous=OFF` are forbidden at all times, including bootstrap.
 
 ## 4. Inter-Process Single Coordinated Writer (L6b m13)

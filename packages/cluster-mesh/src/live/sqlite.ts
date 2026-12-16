@@ -148,9 +148,8 @@ export const openLiveSqliteStore = (options: OpenLiveSqliteStoreOptions): LiveSq
     },
   });
 
-  // L4b-S hardening: keep SQLite temporary B-trees/sorts strictly in memory and zero freed pages immediately
-  kernel.engine.db.exec('PRAGMA temp_store = MEMORY');
-  kernel.engine.db.exec('PRAGMA secure_delete = ON');
+  // GL4-FIX1 F9: temp_store=MEMORY and secure_delete=ON are applied and verified
+  // by openSqliteEngine before bootstrap/migrations; nothing to re-apply here.
 
   // Verify local-live profile & exact ratified claim qualification at composition
   const advertised = kernel.profiles(true);
