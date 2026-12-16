@@ -48,9 +48,21 @@ make -f packages/remote/Makefile test-remote-packed ENV=test-remote
 | `test-remote-workspace` | root lock, hoisting and root overrides | nested 0.30.18 plus the workspace bridge sources |
 | `test-remote-packed` | package lock with the contracts and cluster-mesh archives packed from the same commit | packed candidate, through its `./hono/upgrade-bridge` export |
 
-Suites that need PostgreSQL skip without `REMOTE_DB_SERVER_URL` (35 tests). Their
-gate, `test-remote-db`, stays in `sentropic-apps` until lot RC4 brings the
-migrations and the Job into this repository.
+Suites that need PostgreSQL skip without `REMOTE_DB_SERVER_URL`. Their gate is
+`test-remote-db`, which refuses any skipped test. The deployment gates need Docker
+and `kubectl kustomize` only; every Node command runs in a pinned container on the
+committed package lock:
+
+| Gate | Scope |
+| --- | --- |
+| `test-remote-manifests` | source graph and both tier renders |
+| `test-remote-pipeline` | vendored policy linter, workflow fixtures and the repository `ci.yml` |
+| `test-remote-db` | the rendered migration Job script, applied twice, then the per-role database witness |
+| `test-remote-image` | the production image |
+| `test-remote-browser` | the RC3 ceremonies in a real browser |
+
+A suite that reads files above this package lives in `tests/repository` under the
+`.repo-test.ts` suffix, so no installation topology selects it.
 
 ## Dependencies
 
@@ -64,18 +76,8 @@ migrations and the Job into this repository.
 
 ## Not relocated
 
-- `deploy/k8s/**`, `deploy/requests/**`, `deploy/ROLLBACK-r4.md`,
-  `deploy/TRACEABILITY-r4.md`: deployment manifests and rollback material stay in
-  `sentropic-apps` until the deployment lots own them in this repository.
-- `tests/manifests.test.ts`, `tests/overlay-contract.test.ts` (render the k8s
-  overlays and read `.github/workflows/ci.yml`), `tests/workflow-contract.test.ts`
-  and `tests/pipeline.test.ts` (assert the `sentropic-apps` workflow set,
-  `tools/lint-repo.mjs` and its root `Makefile`), `tests/role-names.test.ts`
-  (asserts `deploy/k8s/base/migration-job.yaml` and `deploy/requests/`),
-  `tests/migration-job-pg.test.ts` (drives the rendered migration Job).
-  They move with the deployment and migration lots.
-- The `sentropic-apps` `Makefile`, `package.json` and `package-lock.json`: replaced
-  by this package's wiring.
+The `sentropic-apps` `Makefile`, `package.json` and `package-lock.json` are replaced
+by this package's wiring.
 
 ## Lots out of scope
 
