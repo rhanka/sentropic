@@ -43,11 +43,14 @@ export interface ClusterMeshPluginOptions {
 export function createClusterMeshPlugin(options: ClusterMeshPluginOptions): Hono {
   const plugin = new Hono();
   const registry = createNamespaceRegistry(options.namespaces);
+  // The generation is optional in the namespace contract: hosts that predate it
+  // keep mounting, and a namespace that requires it refuses to start without it.
+  const generationId = (options.runtime as Partial<ClusterMeshRuntime>).generation?.generationId;
   for (const module of registry.enabled()) {
     const router = module.createRouter({
       context: options.runtime.context,
       receipts: options.runtime.receiptPort,
-      generationId: options.runtime.generation.generationId,
+      ...(generationId === undefined ? {} : { generationId }),
     });
     const mount = resolveNamespaceMount(options.mounts, module.namespace);
     plugin.route(mount === '' ? '/' : mount, router);
