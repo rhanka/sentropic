@@ -1023,8 +1023,10 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
       }
       // Only a kill that targeted links owns the ack snapshot: a concurrent
       // kill with no live links must not overwrite (or clear) the settled
-      // per-link acks of the kill still in flight.
-      if (liveLinks.length > 0) activeKillLinks = liveLinks;
+      // per-link acks of the kill still in flight. fix4: the local-only
+      // (persist:false) heartbeat-discovered kill does not publish either —
+      // no HTTP kill route is waiting on its snapshot.
+      if (persist && liveLinks.length > 0) activeKillLinks = liveLinks;
       const byeWaits: Promise<void>[] = [];
       // The broker-level fence runs in the finally, after `kill` is emitted
       // and every broker connection detached: in the composed wiring it
