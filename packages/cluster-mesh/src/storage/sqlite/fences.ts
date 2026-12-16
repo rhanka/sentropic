@@ -10,6 +10,7 @@ import { isIsoDateString, validateWriterFence, type StorageScope, type WriterFen
 import { StorageDeniedError, StorageInvalidCommandError } from '../errors.js';
 import { CanonicalOwnershipError } from '../instance-ownership.js';
 import type { SqliteEngine } from './engine.js';
+import { ensureCanonicalOwnedTable } from './schema.js';
 import type { SqliteWriterScheduler } from './scheduler.js';
 
 export interface DurableWriterFenceRow {
@@ -44,24 +45,8 @@ export class SqliteFenceStore {
   }
 
   #ensureSchema(): void {
-    this.engine.db.exec(`
-      CREATE TABLE IF NOT EXISTS cm_writer_fences (
-        scope_key TEXT NOT NULL,
-        fence_id TEXT NOT NULL,
-        owner_id TEXT NOT NULL,
-        epoch TEXT NOT NULL,
-        incarnation TEXT NOT NULL,
-        expires_at TEXT,
-        updated_at TEXT NOT NULL,
-        PRIMARY KEY (scope_key, fence_id)
-      );
-      CREATE TABLE IF NOT EXISTS cm_journal_lanes (
-        scope_key TEXT NOT NULL,
-        owner_id TEXT NOT NULL,
-        fence_id TEXT NOT NULL,
-        PRIMARY KEY (scope_key, owner_id)
-      );
-    `);
+    ensureCanonicalOwnedTable(this.engine.db, 'cm_writer_fences');
+    ensureCanonicalOwnedTable(this.engine.db, 'cm_journal_lanes');
   }
 
   #withImmediateTx<T>(inTx: boolean, operation: () => T): T {
