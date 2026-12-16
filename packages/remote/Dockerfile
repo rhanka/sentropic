@@ -9,6 +9,10 @@ COPY --chown=65532:65532 packages/remote/package.json packages/remote/package-lo
 COPY packages/remote/src ./src
 RUN npm ci --ignore-scripts --no-audit --no-fund && node build.mjs
 
+# Placeholder the `candidates` build context replaces; without it the next stage
+# finds no archive and the build fails.
+FROM scratch AS candidates
+
 # Production dependencies. The entrypoint needs the cluster-mesh upgrade bridge,
 # which no published release exports yet, so npm resolves the archives packed from
 # this commit (`candidates`) with every other package frozen to the committed

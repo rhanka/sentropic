@@ -38,7 +38,9 @@ REMOTE_RUN = $(REMOTE_CONTAINER) \
 	--mount "type=bind,source=$(CLUSTER_MESH_DIR),target=/cluster-mesh,readonly" $(REMOTE_NODE_IMAGE)
 REMOTE_REPO_RUN = $(REMOTE_CONTAINER) \
 	--mount "type=bind,source=$(REMOTE_REPO_DIR),target=/repo,readonly"
-REMOTE_STANDALONE = set -eu; tar -C "$$pkg" --exclude=./node_modules -cf - . | tar -C /work -xf -; cd /work; \
+# GNU tar restores the mode of the archive root, which fails on the root-owned
+# /work tmpfs: the closure extracts into a directory the container user owns.
+REMOTE_STANDALONE = set -eu; mkdir /work/pkg; tar -C "$$pkg" --exclude=./node_modules -cf - . | tar -C /work/pkg -xf -; cd /work/pkg; \
 	npm ci --no-audit --no-fund --loglevel=error >/dev/null; mesh=/cluster-mesh; $(REMOTE_BRIDGE_SOURCES)
 # The bridge closure as TypeScript, `.js` specifiers rewritten for type stripping.
 REMOTE_BRIDGE_SOURCES = mkdir -p .cm/hono .cm/runtime; \
@@ -216,6 +218,19 @@ build-remote-image: pack-remote-candidates
 	@docker buildx build --load --provenance=false -f "$(REMOTE_PACKAGE_DIR)/Dockerfile" \
 		--build-context "candidates=$(REMOTE_CANDIDATES_DIR)" -t "$(REMOTE_IMAGE)" "$(REMOTE_REPO_DIR)"
 	@docker image inspect "$(REMOTE_IMAGE)" --format '{{.Id}} {{.Config.User}} {{json .Config.Cmd}}'
+
+# Both gates below run REMOTE_IMAGE as built or pulled, never a rebuild: the same
+# candidate goes through `build-remote-image` once, then through each gate.
+REMOTE_STACK_RUN_DIR := $(REMOTE_REPO_DIR)/tmp/remote-candidate-run
+REMOTE_CANDIDATE_GATE = REMOTE_STACK=sentropic-remote-$(ENV) REMOTE_STACK_RUN_DIR="$(REMOTE_STACK_RUN_DIR)-$(ENV)" \
+	REMOTE_IMAGE="$(REMOTE_IMAGE)" REMOTE_PG_IMAGE="$(REMOTE_PG_IMAGE)" REMOTE_PACKAGE_DIR="$(REMOTE_PACKAGE_DIR)" \
+	CLUSTER_MESH_DIR="$(CLUSTER_MESH_DIR)" KUSTOMIZE="$(KUSTOMIZE)" REMOTE_STANDALONE='$(REMOTE_STANDALONE)'
+
+# Node 26 candidate smoke: the rendered pod contract (security context, limits,
+# environment, projected credential files) on a database the real Job migrated.
+.PHONY: test-remote-image
+test-remote-image: check-env
+	@$(REMOTE_CANDIDATE_GATE) REMOTE_TOOLS_IMAGE="$(REMOTE_NODE_IMAGE)" sh "$(REMOTE_PACKAGE_DIR)/scripts/candidate-gate.sh" image
 
 # RC3 browser gate: the standalone closure builds the terminal UI and the gate
 # server, then a real Chromium (Playwright image) drives the four RC3
