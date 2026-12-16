@@ -320,7 +320,11 @@ export class LivePrivateLifecycle {
       }
       throw error;
     }
+    // GL4-FIX2 F1: VACUUM alone writes the compacted pages to the WAL, so the legacy
+    // plaintext term pages only leave the database file on checkpoint.
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
     db.exec('VACUUM');
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
   }
 
   #allocateDurableProducerSeq(scope: StorageScope): number {
