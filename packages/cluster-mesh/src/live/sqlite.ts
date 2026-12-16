@@ -78,20 +78,18 @@ const MAINTENANCE_OWNER_ID = 'live-maintenance-root';
 
 export const openLiveSqliteStore = (options: OpenLiveSqliteStoreOptions): LiveSqliteStore => {
   const clock = options.now ?? (() => new Date().toISOString());
-  let kernelRef: SqliteKernel | undefined;
   const maintenanceEpochs = new Map<string, number>();
 
   const ensureMaintenanceFence = (scope: StorageScope): WriterFence => {
-    const k = kernelRef!;
     const key = `${scope.tenantId}\0${scope.workspaceId}`;
-    const existing = k.fences!.inspectFence(scope, MAINTENANCE_FENCE_ID);
+    const existing = kernel.fences!.inspectFence(scope, MAINTENANCE_FENCE_ID);
     if (existing) {
       return Object.freeze({ fenceId: existing.fenceId, epoch: existing.epoch });
     }
     const nextEpoch = (maintenanceEpochs.get(key) ?? 0) + 1;
     maintenanceEpochs.set(key, nextEpoch);
     const fence: WriterFence = Object.freeze({ fenceId: MAINTENANCE_FENCE_ID, epoch: String(nextEpoch) });
-    k.fences!.provisionFence(scope, MAINTENANCE_OWNER_ID, fence, k.incarnation, null);
+    kernel.fences!.provisionFence(scope, MAINTENANCE_OWNER_ID, fence, kernel.incarnation, null);
     return fence;
   };
 
@@ -117,7 +115,6 @@ export const openLiveSqliteStore = (options: OpenLiveSqliteStoreOptions): LiveSq
       },
     },
   });
-  kernelRef = kernel;
 
   // Verify local-live profile & exact ratified claim qualification at composition
   const advertised = kernel.profiles(true);
