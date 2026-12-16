@@ -2042,8 +2042,11 @@ describe('K5b-2 Astra #1224 review regressions (Findings 1-8)', () => {
     expect(await g2.readRecord('v-auth', 'k')).toBe('v0');
     expect((await g2.pointer('v-auth')).metadata).toBe('G0');
 
-    // 2e. Maintenance fence rotated between entry and linearization point denied
-    let maintCalls = 0;
+    // 2e. The maintenance authority is stable: two reads with no rotation in
+    // between return the same fence, as GenerationMaintenanceAuthority requires.
+    // The only difference between the two probes below is therefore the
+    // rotation itself, not a fresh epoch per acquisition.
+    let maintFence: WriterFence = { fenceId: 'maint-rot', epoch: '1' };
     const maintMem = new MemoryBackend(undefined, undefined, new TestIndexedGenerationBackend());
     const mKernel = createKernel({
       moduleId: 'engram-live',
@@ -2052,16 +2055,38 @@ describe('K5b-2 Astra #1224 review regressions (Findings 1-8)', () => {
       coordinator: new RootMutationCoordinator(maintMem, { fence: () => undefined }),
       generation: {
         fencing: 'required',
-        maintenance: {
-          maintenanceFence: () => {
-            maintCalls += 1;
-            return { fenceId: 'maint-rot', epoch: String(maintCalls) };
-          },
-        },
+        maintenance: { maintenanceFence: () => maintFence },
       },
     });
     const mBound = mKernel.bindNew(makeGrant()).generationsExact(CLAIM_GEN);
-    await expectDeniedNoReason(() => mBound.dispose('v-m'), 'maintenance fence rotated before commit linearization denied');
+    const maintWriter: WriterFence = { fenceId: 'w-m', epoch: '1' };
+    const publishMaint = async (view: string, metadata: string): Promise<string> => {
+      const held = await mBound.begin(view, undefined, { fence: maintWriter });
+      await mBound.stage(held, { records: { k: 'm0' } }, { fence: maintWriter });
+      await sealAllPort(mBound, held, maintWriter);
+      await mBound.publish(held, { metadata }, { fence: maintWriter });
+      return held.generation;
+    };
+    const m0 = await publishMaint('v-m', 'M0');
+    const m1 = await publishMaint('v-m', 'M1');
+    const n0 = await publishMaint('v-m2', 'N0');
+    const n1 = await publishMaint('v-m2', 'N1');
+    // Stable fence: entry and gate agree, so the disposal is authorized and reaps
+    // the superseded generation, leaving the published head in place.
+    expect(await mBound.dispose('v-m')).toEqual([m0]);
+    expect((await mBound.pointer('v-m')).generation).toBe(m1);
+    // Rotated fence: dispose captures '1' on entry, then the authority rotates
+    // before the linearization point, so the gate must reject with staleness.
+    const rotatingDispose = mBound.dispose('v-m2');
+    maintFence = { fenceId: 'maint-rot', epoch: '2' };
+    await expectDeniedMessage(
+      () => rotatingDispose,
+      'stale maintenance fence',
+      'maintenance fence rotated between entry and linearization point denied',
+    );
+    expect((await mBound.pointer('v-m2')).generation).toBe(n1);
+    // The denied attempt reclaimed nothing: the same disposal now succeeds.
+    expect(await mBound.dispose('v-m2')).toEqual([n0]);
   });
 
   it('Finding 3: clears stamp on unstamped replacement and enforces Rule 3.5 for both missing-stamp variants', async () => {
