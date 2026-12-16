@@ -58,6 +58,7 @@ export interface SqliteGenerationBackendOptions {
   readonly leasePolicyV2?: Readonly<LeasedSnapshotsV2Policy> | undefined;
   readonly includeLeases?: boolean;
   readonly backendClock?: () => string;
+  readonly nowMs?: () => number;
   readonly tokenSecret?: string;
   readonly scheduler?: SqliteWriterScheduler;
 }
@@ -230,10 +231,12 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
 
   private readonly pinStore: SqlitePinStore;
   private readonly backendClockFn?: () => string;
+  private readonly nowMsFn: () => number;
   private readonly tokenSecretOverride?: string;
   private readonly descriptorConfigs = new Map<string, GenerationDescriptorConfig | null>();
   private barrierChecker?: (scope: StorageScope, view: string) => boolean;
   private fenceChecker?: (scope: StorageScope, fence: WriterFence | null, op: 'write' | 'publish' | 'maintain') => void;
+  private preCommitHook?: () => void;
   private pendingFailures = 0;
   private privilegedDisposalDepth = 0;
 
@@ -247,6 +250,7 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
     this.backendClockFn = options.backendClock;
     this.tokenSecretOverride = options.tokenSecret;
     this.scheduler = options.scheduler ?? new SqliteWriterScheduler();
+    this.nowMsFn = options.nowMs ?? (() => this.scheduler.currentTimeMs());
 
     this.engine.db.exec(loadGenerationsSql());
     this.#ensureColumn('cm_gen_views', 'metadata_sealed', 'INTEGER NOT NULL DEFAULT 0');
@@ -272,6 +276,7 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
       },
       ensureIncarnationTokenSecret: (m, inc) => this.#ensureIncarnationTokenSecret(m, inc),
       resolveDescriptor: (m, inc, exp) => this.#resolveDescriptor(m, inc, exp),
+      readPublishedRecord: (sk, viewRef, pv, key) => this.#readPublishedEntry(sk, viewRef, 'r', pv, key),
     };
     this.pinStore = new SqlitePinStore(pinHost);
     if (options.includeLeases !== false) {
@@ -294,6 +299,10 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
 
   setFenceChecker(fn: ((scope: StorageScope, fence: WriterFence | null, op: 'write' | 'publish' | 'maintain') => void) | undefined): void {
     this.fenceChecker = fn;
+  }
+
+  setPreCommitHook(fn: (() => void) | undefined): void {
+    this.preCommitHook = fn;
   }
 
   failNextCommit(): void {
@@ -475,11 +484,19 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
     targetViews: readonly string[],
     lane: SqliteWriterLane,
     body: (scopeKey: string) => T,
+    deadline?: { readonly startMs: number; readonly maxDurationMs: number; readonly message?: string },
   ): Promise<T> {
     const scopeKey = this.#scopeKey(ctx.moduleId, ctx.storeIncarnation, ctx.scope);
+    const checkDeadline = (): void => {
+      if (deadline && this.nowMsFn() - deadline.startMs > deadline.maxDurationMs) {
+        throw new StorageCapacityExceededError(deadline.message ?? 'transaction exceeded maxTransactionDurationMs');
+      }
+    };
     return this.scheduler.schedule(lane, async () => {
+      checkDeadline();
       this.engine.assertOwnership();
       await ctx.assertCommitAuthority(this.#txBarrierSnapshot(ctx.scope));
+      checkDeadline();
       this.#beginImmediate();
       try {
         this.engine.assertOwnership();
@@ -494,6 +511,8 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
           this.pendingFailures -= 1;
           throw new StorageUnavailableError('injected commit failure');
         }
+        this.preCommitHook?.();
+        checkDeadline();
         if (this.fenceChecker) this.fenceChecker(ctx.scope, ctx.fence, ctx.requiredOperation);
         this.#checkBarriers(ctx.scope, targetViews);
         this.engine.assertOwnership();
@@ -621,6 +640,107 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
       metadata,
       frontier: JSON.parse(row.frontierJson) as Record<string, DecimalCounter>,
     };
+  }
+
+  #readPublishedEntry(
+    scopeKey: string,
+    viewRef: string,
+    kind: 'r' | 'p' | 'm' | 'l',
+    pointerVersion: number,
+    key: string,
+  ): string | null {
+    const row = this.engine.db
+      .prepare(
+        `SELECT value_text AS valueText
+         FROM cm_gen_published_entries
+         WHERE scope_key = ? AND view_ref = ? AND kind = ? AND entry_key = ?
+           AND valid_from <= ? AND (valid_to IS NULL OR valid_to > ?)
+         LIMIT 1`,
+      )
+      .get(scopeKey, viewRef, kind, key, pointerVersion, pointerVersion) as { valueText: string | null } | undefined;
+    return row?.valueText ?? null;
+  }
+
+  #hasPublishedEntry(
+    scopeKey: string,
+    viewRef: string,
+    kind: 'r' | 'p' | 'm' | 'l',
+    pointerVersion: number,
+    key: string,
+  ): boolean {
+    const row = this.engine.db
+      .prepare(
+        `SELECT 1 AS present
+         FROM cm_gen_published_entries
+         WHERE scope_key = ? AND view_ref = ? AND kind = ? AND entry_key = ?
+           AND valid_from <= ? AND (valid_to IS NULL OR valid_to > ?)
+         LIMIT 1`,
+      )
+      .get(scopeKey, viewRef, kind, key, pointerVersion, pointerVersion) as { present: number } | undefined;
+    return row !== undefined;
+  }
+
+  #loadStagedMaps(scopeKey: string, row: GenDbRow): {
+    records: Record<string, string | null>;
+    canonicalRefs: string[];
+    projections: Record<string, string | null>;
+    memberships: Record<string, boolean>;
+    relationships: Record<string, StoredRelationship>;
+    stamps: Record<string, DecimalCounter>;
+  } {
+    const stagedRows = this.engine.db
+      .prepare(
+        `SELECT kind, entry_key AS entryKey, is_canonical_ref AS isCanonicalRef,
+                value_text AS valueText, is_null AS "isNull", stamp
+         FROM cm_gen_staged_entries
+         WHERE scope_key = ? AND generation = ?`,
+      )
+      .all(scopeKey, row.generation) as unknown as readonly {
+      kind: 'r' | 'p' | 'm' | 'l';
+      entryKey: string;
+      isCanonicalRef: number;
+      valueText: string | null;
+      isNull: number;
+      stamp: string | null;
+    }[];
+
+    if (stagedRows.length === 0) {
+      return {
+        records: JSON.parse(row.records_json) as Record<string, string | null>,
+        canonicalRefs: JSON.parse(row.canonical_refs_json) as string[],
+        projections: JSON.parse(row.projections_json) as Record<string, string | null>,
+        memberships: JSON.parse(row.memberships_json) as Record<string, boolean>,
+        relationships: JSON.parse(row.relationships_json) as Record<string, StoredRelationship>,
+        stamps: JSON.parse(row.stamps_json) as Record<string, DecimalCounter>,
+      };
+    }
+
+    const records: Record<string, string | null> = {};
+    const canonicalRefs: string[] = [];
+    const projections: Record<string, string | null> = {};
+    const memberships: Record<string, boolean> = {};
+    const relationships: Record<string, StoredRelationship> = {};
+    const stamps: Record<string, DecimalCounter> = {};
+
+    for (const r of stagedRows) {
+      if (Number(r.isCanonicalRef) === 1) {
+        if (r.kind === 'r') canonicalRefs.push(r.entryKey);
+        continue;
+      }
+      if (r.kind === 'r') {
+        records[r.entryKey] = Number(r.isNull) === 1 ? null : (r.valueText ?? '');
+      } else if (r.kind === 'p') {
+        projections[r.entryKey] = Number(r.isNull) === 1 ? null : (r.valueText ?? '');
+      } else if (r.kind === 'm') {
+        memberships[r.entryKey] = r.valueText === '1';
+      } else if (r.kind === 'l' && r.valueText !== null) {
+        relationships[r.entryKey] = JSON.parse(r.valueText) as StoredRelationship;
+      }
+      if (r.stamp !== null) {
+        stamps[`${r.kind}:${r.entryKey}`] = r.stamp as DecimalCounter;
+      }
+    }
+    return { records, canonicalRefs, projections, memberships, relationships, stamps };
   }
 
   #readGenRow(scopeKey: string, generation: string): GenDbRow | undefined {
@@ -806,60 +926,51 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
       const row = this.#liveRow(scopeKey, handle);
       if (row.state !== 'staging') throw new StorageInvalidCommandError('generation input is frozen');
 
-      const records = JSON.parse(row.records_json) as Record<string, string | null>;
-      const projections = JSON.parse(row.projections_json) as Record<string, string | null>;
-      const memberships = JSON.parse(row.memberships_json) as Record<string, boolean>;
-      const relationships = JSON.parse(row.relationships_json) as Record<string, StoredRelationship>;
-      const stamps = JSON.parse(row.stamps_json) as Record<string, DecimalCounter>;
       const frontierDomains = input.observationFrontier?.domains ?? {};
+      const selectExisting = this.engine.db.prepare(
+        `SELECT stamp FROM cm_gen_staged_entries
+         WHERE scope_key = ? AND generation = ? AND kind = ? AND entry_key = ?`,
+      );
+      const upsertEntry = this.engine.db.prepare(
+        `INSERT INTO cm_gen_staged_entries(
+           scope_key, generation, kind, entry_key, is_canonical_ref, value_text, is_null, stamp
+         ) VALUES(?, ?, ?, ?, 0, ?, ?, ?)
+         ON CONFLICT(scope_key, generation, kind, entry_key) DO UPDATE SET
+           is_canonical_ref = 0,
+           value_text = excluded.value_text,
+           is_null = excluded.is_null,
+           stamp = excluded.stamp`,
+      );
 
-      const applyStamp = (entryKey: string, domain: string | undefined): void => {
-        if (domain === undefined) return;
+      const resolveStamp = (kind: 'r' | 'p' | 'm' | 'l', entryKey: string, domain: string | undefined): string | null => {
+        if (domain === undefined) return null;
         const incoming = own(frontierDomains, domain);
-        const existing = own(stamps, entryKey);
-        if (incoming === undefined) {
-          delete stamps[entryKey];
-          return;
-        }
-        if (existing !== undefined && BigInt(incoming) < BigInt(existing)) {
+        if (incoming === undefined) return null;
+        const existing = selectExisting.get(scopeKey, handle.generation, kind, entryKey) as { stamp: string | null } | undefined;
+        if (existing?.stamp !== null && existing?.stamp !== undefined && BigInt(incoming) < BigInt(existing.stamp)) {
           throw new StorageInvalidCommandError('observation frontier stamp cannot decrease');
         }
-        stamps[entryKey] = incoming;
+        return incoming;
       };
 
       for (const [k, v] of Object.entries(input.records ?? {})) {
-        records[k] = v;
-        applyStamp(`r:${k}`, domainForRecord(descriptor, k));
+        const stamp = resolveStamp('r', k, domainForRecord(descriptor, k));
+        upsertEntry.run(scopeKey, handle.generation, 'r', k, v === null ? null : v, v === null ? 1 : 0, stamp);
       }
       for (const [k, v] of Object.entries(input.projections ?? {})) {
-        projections[k] = v;
-        applyStamp(`p:${k}`, domainForProjection(descriptor, k));
+        const stamp = resolveStamp('p', k, domainForProjection(descriptor, k));
+        upsertEntry.run(scopeKey, handle.generation, 'p', k, v === null ? null : v, v === null ? 1 : 0, stamp);
       }
       for (const [k, v] of Object.entries(input.memberships ?? {})) {
-        memberships[k] = v;
-        applyStamp(`m:${k}`, domainForMembership(descriptor, k));
+        const stamp = resolveStamp('m', k, domainForMembership(descriptor, k));
+        upsertEntry.run(scopeKey, handle.generation, 'm', k, v ? '1' : '0', 0, stamp);
       }
       for (const rel of input.relationships ?? []) {
         const key = relIdentity(rel);
-        relationships[key] = { kind: rel.kind, relation: rel.relation, from: rel.from, to: rel.to };
-        applyStamp(`l:${key}`, domainForRelationship(descriptor, rel.relation));
+        const stamp = resolveStamp('l', key, domainForRelationship(descriptor, rel.relation));
+        const encoded = JSON.stringify({ kind: rel.kind, relation: rel.relation, from: rel.from, to: rel.to });
+        upsertEntry.run(scopeKey, handle.generation, 'l', key, encoded, 0, stamp);
       }
-
-      this.engine.db
-        .prepare(
-          `UPDATE cm_gen_generations
-           SET records_json = ?, projections_json = ?, memberships_json = ?, relationships_json = ?, stamps_json = ?
-           WHERE scope_key = ? AND generation = ?`,
-        )
-        .run(
-          JSON.stringify(records),
-          JSON.stringify(projections),
-          JSON.stringify(memberships),
-          JSON.stringify(relationships),
-          JSON.stringify(stamps),
-          scopeKey,
-          handle.generation,
-        );
     });
   }
 
@@ -873,119 +984,150 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
       const descriptor = descriptorOf(ctx);
       const row = this.#liveRow(scopeKey, handle);
       const current = this.#readView(scopeKey, row.view_name);
-
-      const records = JSON.parse(row.records_json) as Record<string, string | null>;
-      const canonicalRefs = JSON.parse(row.canonical_refs_json) as string[];
-      const projections = JSON.parse(row.projections_json) as Record<string, string | null>;
-      const memberships = JSON.parse(row.memberships_json) as Record<string, boolean>;
-      const relationships = JSON.parse(row.relationships_json) as Record<string, StoredRelationship>;
-      const stamps = JSON.parse(row.stamps_json) as Record<string, DecimalCounter>;
       const minStamp = JSON.parse(row.min_stamp_json) as Record<string, DecimalCounter>;
 
       let state: GenerationState = row.state;
-      let frozen: string[] = row.frozen_json !== null ? (JSON.parse(row.frozen_json) as string[]) : [];
-      let frozenValues: Record<string, string | boolean | null> = JSON.parse(row.frozen_values_json) as Record<
-        string,
-        string | boolean | null
-      >;
       let sealed = Number(row.sealed);
 
       if (state === 'staging') {
         state = 'sealing';
-        frozen = [
-          ...Object.keys(records).map((k) => `r:${k}`),
-          ...Object.keys(projections).map((k) => `p:${k}`),
-          ...Object.keys(memberships).map((k) => `m:${k}`),
-          ...Object.keys(relationships).map((k) => `l:${k}`),
-        ].sort();
-        frozenValues = {};
-        for (const entry of frozen) {
-          const kind = entry.slice(0, 2);
-          const key = entry.slice(2);
-          if (kind === 'r:') frozenValues[entry] = records[key] ?? null;
-          else if (kind === 'p:') frozenValues[entry] = projections[key] ?? null;
-          else if (kind === 'm:') frozenValues[entry] = memberships[key]!;
-          else frozenValues[entry] = relationships[key]!.kind;
+        const stagedRows = this.engine.db
+          .prepare(
+            `SELECT kind, entry_key AS entryKey, value_text AS valueText, is_null AS "isNull"
+             FROM cm_gen_staged_entries
+             WHERE scope_key = ? AND generation = ? AND is_canonical_ref = 0`,
+          )
+          .all(scopeKey, handle.generation) as unknown as readonly {
+          kind: 'r' | 'p' | 'm' | 'l';
+          entryKey: string;
+          valueText: string | null;
+          isNull: number;
+        }[];
+        const sorted = [...stagedRows].sort((a, b) => cmp(`${a.kind}:${a.entryKey}`, `${b.kind}:${b.entryKey}`));
+        this.engine.db
+          .prepare('DELETE FROM cm_gen_seal_items WHERE scope_key = ? AND generation = ?')
+          .run(scopeKey, handle.generation);
+        const insertItem = this.engine.db.prepare(
+          `INSERT INTO cm_gen_seal_items(
+             scope_key, generation, ordinal, kind, entry_key, expected_value_text, expected_is_null
+           ) VALUES(?, ?, ?, ?, ?, ?, ?)`,
+        );
+        for (let i = 0; i < sorted.length; i += 1) {
+          const item = sorted[i]!;
+          let expectedValueText = item.valueText;
+          let expectedIsNull = Number(item.isNull);
+          if (item.kind === 'l' && item.valueText !== null) {
+            const rel = JSON.parse(item.valueText) as StoredRelationship;
+            expectedValueText = rel.kind;
+            expectedIsNull = 0;
+          }
+          insertItem.run(scopeKey, handle.generation, i, item.kind, item.entryKey, expectedValueText, expectedIsNull);
         }
       }
       if (state !== 'sealing' && state !== 'sealed') {
         throw new StorageInvalidCommandError(`cannot seal a ${state} generation`);
       }
 
-      const baseRow = row.base_generation !== null ? this.#readGenRow(scopeKey, row.base_generation) : undefined;
-      const baseContent: Record<string, string> =
-        baseRow?.content_json !== null && baseRow?.content_json !== undefined
-          ? (JSON.parse(baseRow.content_json) as Record<string, string>)
-          : {};
+      const totalItems = Number(
+        (
+          this.engine.db
+            .prepare('SELECT COUNT(*) AS c FROM cm_gen_seal_items WHERE scope_key = ? AND generation = ?')
+            .get(scopeKey, handle.generation) as { c: number }
+        ).c,
+      );
+
+      const selectStagedOne = this.engine.db.prepare(
+        `SELECT is_canonical_ref AS isCanonicalRef, value_text AS valueText, is_null AS "isNull", stamp
+         FROM cm_gen_staged_entries
+         WHERE scope_key = ? AND generation = ? AND kind = ? AND entry_key = ?`,
+      );
       const hasEffectiveRecord = (key: string): boolean => {
-        if (Object.hasOwn(records, key)) return records[key] !== null;
-        if (canonicalRefs.includes(key)) return true;
-        return Object.hasOwn(baseContent, key);
+        const stagedRec = selectStagedOne.get(scopeKey, handle.generation, 'r', key) as
+          | { isCanonicalRef: number; valueText: string | null; isNull: number }
+          | undefined;
+        if (stagedRec) {
+          return Number(stagedRec.isCanonicalRef) === 1 || Number(stagedRec.isNull) === 0;
+        }
+        return this.#hasPublishedEntry(scopeKey, row.view_ref, 'r', Number(row.base_pointer_version), key);
       };
 
-      const slice = frozen.slice(sealed, sealed + budget);
-      for (const entry of slice) {
-        const kind = entry.slice(0, 2);
-        const key = entry.slice(2);
-        const expectedFrozen = frozenValues[entry];
+      const slice = this.engine.db
+        .prepare(
+          `SELECT ordinal, kind, entry_key AS entryKey, expected_value_text AS expectedValueText, expected_is_null AS expectedIsNull
+           FROM cm_gen_seal_items
+           WHERE scope_key = ? AND generation = ? AND ordinal >= ? AND ordinal < ?
+           ORDER BY ordinal ASC`,
+        )
+        .all(scopeKey, handle.generation, sealed, sealed + budget) as unknown as readonly {
+        ordinal: number;
+        kind: 'r' | 'p' | 'm' | 'l';
+        entryKey: string;
+        expectedValueText: string | null;
+        expectedIsNull: number;
+      }[];
+
+      for (const item of slice) {
+        const liveEntry = selectStagedOne.get(scopeKey, handle.generation, item.kind, item.entryKey) as
+          | { isCanonicalRef: number; valueText: string | null; isNull: number; stamp: string | null }
+          | undefined;
+        if (!liveEntry || Number(liveEntry.isCanonicalRef) === 1) {
+          throw new StorageInvalidCommandError('sealed input changed');
+        }
 
         let domain: string | undefined;
-        if (kind === 'r:') {
-          if (!Object.hasOwn(records, key)) throw new StorageInvalidCommandError('sealed input changed');
-          const val = records[key];
-          if (val !== expectedFrozen) throw new StorageInvalidCommandError('sealed input changed');
-          if (val === null) {
-            const rule = matchRecordRule(descriptor, key);
+        if (item.kind === 'r') {
+          if (liveEntry.valueText !== item.expectedValueText || Number(liveEntry.isNull) !== Number(item.expectedIsNull)) {
+            throw new StorageInvalidCommandError('sealed input changed');
+          }
+          if (Number(liveEntry.isNull) === 1) {
+            const rule = matchRecordRule(descriptor, item.entryKey);
             if (!descriptor || rule?.mutability !== 'mutable-visibility') {
               throw new StorageInvalidCommandError('sealed input changed');
             }
-          } else if (typeof val !== 'string') {
+          } else if (typeof liveEntry.valueText !== 'string') {
             throw new StorageInvalidCommandError('sealed input changed');
           }
-          domain = domainForRecord(descriptor, key);
-        } else if (kind === 'p:') {
-          if (!Object.hasOwn(projections, key)) throw new StorageInvalidCommandError('sealed input changed');
-          const val = projections[key];
-          if (val !== expectedFrozen) throw new StorageInvalidCommandError('sealed input changed');
-          if (val === null) {
-            const rule = matchProjectionRule(descriptor, key);
+          domain = domainForRecord(descriptor, item.entryKey);
+        } else if (item.kind === 'p') {
+          if (liveEntry.valueText !== item.expectedValueText || Number(liveEntry.isNull) !== Number(item.expectedIsNull)) {
+            throw new StorageInvalidCommandError('sealed input changed');
+          }
+          if (Number(liveEntry.isNull) === 1) {
+            const rule = matchProjectionRule(descriptor, item.entryKey);
             if (!descriptor || !descriptor.allowMutableProjectionTombstones || !rule?.allowTombstone) {
               throw new StorageInvalidCommandError('sealed input changed');
             }
-          } else if (typeof val !== 'string') {
+          } else if (typeof liveEntry.valueText !== 'string') {
             throw new StorageInvalidCommandError('sealed input changed');
           }
-          domain = domainForProjection(descriptor, key);
-          if (descriptor && val !== null) {
+          domain = domainForProjection(descriptor, item.entryKey);
+          if (descriptor && Number(liveEntry.isNull) === 0) {
             for (const recRule of descriptor.recordRules) {
               for (const depProj of recRule.dependentProjections ?? []) {
-                if (key.startsWith(depProj)) {
-                  const suffix = key.slice(depProj.length);
+                if (item.entryKey.startsWith(depProj)) {
+                  const suffix = item.entryKey.slice(depProj.length);
                   const expectedRecordKey = `${recRule.prefix}${suffix}`;
                   if (!hasEffectiveRecord(expectedRecordKey)) {
-                    throw new StorageInvalidCommandError(`inconsistent dependent projection: ${key}`);
+                    throw new StorageInvalidCommandError(`inconsistent dependent projection: ${item.entryKey}`);
                   }
                 }
               }
             }
           }
-        } else if (kind === 'm:') {
-          if (!Object.hasOwn(memberships, key)) throw new StorageInvalidCommandError('sealed input changed');
-          const val = memberships[key];
-          if (typeof val !== 'boolean' || val !== expectedFrozen) {
+        } else if (item.kind === 'm') {
+          if (liveEntry.valueText !== item.expectedValueText || (liveEntry.valueText !== '1' && liveEntry.valueText !== '0')) {
             throw new StorageInvalidCommandError('sealed input changed');
           }
-          if (val === false) {
-            const mRule = matchMembershipRule(descriptor, key);
-            const rRule = matchRecordRule(descriptor, key);
+          if (liveEntry.valueText === '0') {
+            const mRule = matchMembershipRule(descriptor, item.entryKey);
+            const rRule = matchRecordRule(descriptor, item.entryKey);
             const allowed = mRule ? mRule.allowRemoval : rRule?.mutability === 'mutable-visibility';
             if (!descriptor || !allowed) throw new StorageInvalidCommandError('sealed input changed');
           }
-          domain = domainForMembership(descriptor, key);
-        } else if (kind === 'l:') {
-          if (!Object.hasOwn(relationships, key)) throw new StorageInvalidCommandError('sealed input changed');
-          const rel = relationships[key]!;
-          if (rel.kind !== expectedFrozen || (rel.kind !== 'add' && rel.kind !== 'remove')) {
+          domain = domainForMembership(descriptor, item.entryKey);
+        } else if (item.kind === 'l') {
+          const rel = liveEntry.valueText !== null ? (JSON.parse(liveEntry.valueText) as StoredRelationship) : null;
+          if (!rel || rel.kind !== item.expectedValueText || (rel.kind !== 'add' && rel.kind !== 'remove')) {
             throw new StorageInvalidCommandError('sealed input changed');
           }
           const relRule = matchRelationshipRule(descriptor, rel.relation);
@@ -995,10 +1137,16 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
           }
           domain = domainForRelationship(descriptor, rel.relation);
           if (rel.kind === 'add') {
-            if (Object.hasOwn(records, rel.from) && records[rel.from] === null) {
+            const fromRec = selectStagedOne.get(scopeKey, handle.generation, 'r', rel.from) as
+              | { isNull: number; isCanonicalRef: number }
+              | undefined;
+            if (fromRec && Number(fromRec.isCanonicalRef) === 0 && Number(fromRec.isNull) === 1) {
               throw new StorageInvalidCommandError(`inconsistent relationship endpoint: ${rel.from}`);
             }
-            if (Object.hasOwn(records, rel.to) && records[rel.to] === null) {
+            const toRec = selectStagedOne.get(scopeKey, handle.generation, 'r', rel.to) as
+              | { isNull: number; isCanonicalRef: number }
+              | undefined;
+            if (toRec && Number(toRec.isCanonicalRef) === 0 && Number(toRec.isNull) === 1) {
               throw new StorageInvalidCommandError(`inconsistent relationship endpoint: ${rel.to}`);
             }
           }
@@ -1007,9 +1155,9 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
         }
 
         if (domain !== undefined) {
-          const w = own(stamps, entry);
+          const w = liveEntry.stamp;
           const publishedFrontier = own(current.frontier, domain);
-          if (w === undefined) {
+          if (w === null || w === undefined) {
             if (publishedFrontier !== undefined) {
               throw new StorageCasConflictError('stale observation frontier');
             }
@@ -1020,28 +1168,28 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
           }
           const prevMin = own(minStamp, domain);
           if (prevMin === undefined || BigInt(w) < BigInt(prevMin)) {
-            minStamp[domain] = w;
+            minStamp[domain] = w as DecimalCounter;
           }
         }
       }
 
       sealed += slice.length;
-      if (sealed === frozen.length) {
+      if (sealed === totalItems) {
         state = 'sealed';
       }
 
       this.engine.db
         .prepare(
           `UPDATE cm_gen_generations
-           SET state = ?, frozen_json = ?, frozen_values_json = ?, sealed = ?, min_stamp_json = ?
+           SET state = ?, frozen_json = NULL, frozen_values_json = '{}', sealed = ?, min_stamp_json = ?
            WHERE scope_key = ? AND generation = ?`,
         )
-        .run(state, JSON.stringify(frozen), JSON.stringify(frozenValues), sealed, JSON.stringify(minStamp), scopeKey, handle.generation);
+        .run(state, sealed, JSON.stringify(minStamp), scopeKey, handle.generation);
       this.engine.db
         .prepare('UPDATE cm_gen_e1 SET state = ? WHERE scope_key = ? AND generation = ?')
         .run(state, scopeKey, handle.generation);
 
-      return { state, remaining: frozen.length - sealed };
+      return { state, remaining: totalItems - sealed };
     });
   }
 
@@ -1074,12 +1222,7 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
         throw new StorageCasConflictError('stale generation base');
       }
 
-      const records = JSON.parse(row.records_json) as Record<string, string | null>;
-      const canonicalRefs = JSON.parse(row.canonical_refs_json) as string[];
-      const projections = JSON.parse(row.projections_json) as Record<string, string | null>;
-      const memberships = JSON.parse(row.memberships_json) as Record<string, boolean>;
-      const relationships = JSON.parse(row.relationships_json) as Record<string, StoredRelationship>;
-      const stamps = JSON.parse(row.stamps_json) as Record<string, DecimalCounter>;
+      const { records, canonicalRefs, projections, memberships, relationships, stamps } = this.#loadStagedMaps(scopeKey, row);
 
       if (descriptor) {
         for (const [k, v] of Object.entries(records)) {
@@ -1092,8 +1235,7 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
         }
       }
 
-      const previous = current.generation !== null ? this.#readGenRow(scopeKey, current.generation) : undefined;
-      if (previous && current.generation !== null) {
+      if (current.generation !== null) {
         this.engine.db
           .prepare("UPDATE cm_gen_generations SET state = 'superseded' WHERE scope_key = ? AND generation = ?")
           .run(scopeKey, current.generation);
@@ -1102,10 +1244,7 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
           .run(scopeKey, current.generation);
       }
 
-      const content: Record<string, string> =
-        previous?.content_json !== null && previous?.content_json !== undefined
-          ? (JSON.parse(previous.content_json) as Record<string, string>)
-          : {};
+      const nextVersion = current.version + 1;
       const deltaRecords: Record<string, string | null> = { ...records };
 
       const upsertCommittedCanonical = this.engine.db.prepare(
@@ -1118,6 +1257,16 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
          VALUES(?, ?, ?, ?)
          ON CONFLICT(scope_key, view_ref, record_key) DO UPDATE SET value_text = excluded.value_text`,
       );
+      const closePubEntry = this.engine.db.prepare(
+        `UPDATE cm_gen_published_entries
+         SET valid_to = ?
+         WHERE scope_key = ? AND view_ref = ? AND kind = ? AND entry_key = ? AND valid_to IS NULL`,
+      );
+      const insertPubEntry = this.engine.db.prepare(
+        `INSERT INTO cm_gen_published_entries(
+           scope_key, view_ref, kind, entry_key, valid_from, valid_to, generation, value_text
+         ) VALUES(?, ?, ?, ?, ?, NULL, ?, ?)`,
+      );
 
       for (const k of canonicalRefs) {
         const committedVal = this.engine.db
@@ -1129,7 +1278,10 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
             .prepare('SELECT value_text AS v FROM cm_gen_private_canonical_records WHERE scope_key = ? AND view_ref = ? AND record_key = ?')
             .get(scopeKey, row.view_ref, k) as { v: string } | undefined);
         if (privVal !== undefined) {
-          content[k] = privVal.v;
+          if (!this.#hasPublishedEntry(scopeKey, row.view_ref, 'r', current.version, k)) {
+            closePubEntry.run(nextVersion, scopeKey, row.view_ref, 'r', k);
+            insertPubEntry.run(scopeKey, row.view_ref, 'r', k, nextVersion, handle.generation, privVal.v);
+          }
           if (!Object.hasOwn(deltaRecords, k)) deltaRecords[k] = privVal.v;
           if (reg?.privacy === 'private') {
             if (!committedVal) upsertPrivateCanonical.run(scopeKey, row.view_ref, k, privVal.v);
@@ -1140,10 +1292,9 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
       }
 
       for (const [k, v] of Object.entries(records)) {
-        if (v === null) {
-          delete content[k];
-        } else {
-          content[k] = v;
+        closePubEntry.run(nextVersion, scopeKey, row.view_ref, 'r', k);
+        if (v !== null) {
+          insertPubEntry.run(scopeKey, row.view_ref, 'r', k, nextVersion, handle.generation, v);
           if (matchRecordRule(descriptor, k)?.mutability === 'immutable-canonical') {
             if (reg?.privacy === 'private') {
               if (!this.#hasCommittedCanonical(scopeKey, k)) {
@@ -1156,29 +1307,23 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
         }
       }
 
-      const contentProjections: Record<string, string> =
-        previous?.content_projections_json !== null && previous?.content_projections_json !== undefined
-          ? (JSON.parse(previous.content_projections_json) as Record<string, string>)
-          : {};
       for (const [k, v] of Object.entries(projections)) {
-        if (v === null) delete contentProjections[k];
-        else contentProjections[k] = v;
+        closePubEntry.run(nextVersion, scopeKey, row.view_ref, 'p', k);
+        if (v !== null) {
+          insertPubEntry.run(scopeKey, row.view_ref, 'p', k, nextVersion, handle.generation, v);
+        }
       }
 
-      const contentMemberships: Record<string, boolean> = {
-        ...(previous?.content_memberships_json !== null && previous?.content_memberships_json !== undefined
-          ? (JSON.parse(previous.content_memberships_json) as Record<string, boolean>)
-          : {}),
-        ...memberships,
-      };
+      for (const [k, v] of Object.entries(memberships)) {
+        closePubEntry.run(nextVersion, scopeKey, row.view_ref, 'm', k);
+        insertPubEntry.run(scopeKey, row.view_ref, 'm', k, nextVersion, handle.generation, v ? '1' : '0');
+      }
 
-      const contentRelationships: Record<string, StoredRelationship> =
-        previous?.content_relationships_json !== null && previous?.content_relationships_json !== undefined
-          ? (JSON.parse(previous.content_relationships_json) as Record<string, StoredRelationship>)
-          : {};
       for (const [k, rel] of Object.entries(relationships)) {
-        if (rel.kind === 'add') contentRelationships[k] = rel;
-        else delete contentRelationships[k];
+        closePubEntry.run(nextVersion, scopeKey, row.view_ref, 'l', k);
+        if (rel.kind === 'add') {
+          insertPubEntry.run(scopeKey, row.view_ref, 'l', k, nextVersion, handle.generation, JSON.stringify(rel));
+        }
       }
 
       // Rule 3.6: untouched-domain preservation
@@ -1205,7 +1350,6 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
         if (cur === undefined || BigInt(stamp) > BigInt(cur)) nextFrontier[domain] = stamp;
       }
 
-      const nextVersion = current.version + 1;
       const receiptId = issue('receipt');
       const receipt: GenerationReceipt = {
         receipt: receiptId,
@@ -1218,19 +1362,11 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
         .prepare(
           `UPDATE cm_gen_generations
            SET state = 'published', pointer_version = ?,
-               content_json = ?, content_projections_json = ?,
-               content_memberships_json = ?, content_relationships_json = ?
+               content_json = NULL, content_projections_json = NULL,
+               content_memberships_json = NULL, content_relationships_json = NULL
            WHERE scope_key = ? AND generation = ?`,
         )
-        .run(
-          nextVersion,
-          JSON.stringify(content),
-          JSON.stringify(contentProjections),
-          JSON.stringify(contentMemberships),
-          JSON.stringify(contentRelationships),
-          scopeKey,
-          handle.generation,
-        );
+        .run(nextVersion, scopeKey, handle.generation);
 
       this.engine.db
         .prepare(
@@ -1335,10 +1471,14 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
     options: GenerationRebaseOptions,
     effectiveLimits: Readonly<RebaseBackendMaxima>,
   ): Promise<GenerationRebaseResult> {
+    const startMs = this.nowMsFn();
     const targetViews = typeof handle?.view === 'string' && handle.view.length > 0 ? [handle.view] : [];
     const lane: SqliteWriterLane = (options.guardedRecords?.length ?? 0) > 0 ? 'hot' : 'historical';
-    return this.#commit(ctx, targetViews, lane, (scopeKey) => {
-      const startMs = Date.now();
+    return this.#commit(
+      ctx,
+      targetViews,
+      lane,
+      (scopeKey) => {
       const descriptor = descriptorOf(ctx);
       const id = checkName(handle?.generation, 'generation');
       const liveRow = this.#readGenRow(scopeKey, id);
@@ -1525,7 +1665,7 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
       let comparisonBytes = 0;
 
       const checkTime = (): void => {
-        if (Date.now() - startMs > effectiveLimits.maxTransactionDurationMs) {
+        if (this.nowMsFn() - startMs > effectiveLimits.maxTransactionDurationMs) {
           throw new StorageCapacityExceededError('rebase exceeded maxTransactionDurationMs');
         }
       };
@@ -1593,20 +1733,17 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
         }
       }
 
-      const rowRecords = JSON.parse(row.records_json) as Record<string, string | null>;
-      const rowCanonicalRefs = JSON.parse(row.canonical_refs_json) as string[];
-      const rowProjections = JSON.parse(row.projections_json) as Record<string, string | null>;
-      const rowMemberships = JSON.parse(row.memberships_json) as Record<string, boolean>;
-      const rowRelationships = JSON.parse(row.relationships_json) as Record<string, StoredRelationship>;
-      const rowStamps = JSON.parse(row.stamps_json) as Record<string, DecimalCounter>;
+      const {
+        records: rowRecords,
+        canonicalRefs: rowCanonicalRefs,
+        projections: rowProjections,
+        memberships: rowMemberships,
+        relationships: rowRelationships,
+        stamps: rowStamps,
+      } = this.#loadStagedMaps(scopeKey, row);
 
       // Rule 3.7: immutable-canonical dedup (only with descriptor)
       const payloadRedundant = new Set<string>();
-      const targetBaseRow = current.generation !== null ? this.#readGenRow(scopeKey, current.generation) : undefined;
-      const targetBaseContent: Record<string, string> | undefined =
-        targetBaseRow?.content_json !== null && targetBaseRow?.content_json !== undefined
-          ? (JSON.parse(targetBaseRow.content_json) as Record<string, string>)
-          : undefined;
 
       if (descriptor) {
         for (const [k, val] of Object.entries(rowRecords)) {
@@ -1752,7 +1889,7 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
         if (evictedNodes.has(nodeId('record', k))) {
           droppedRecords.push(k);
         } else if (payloadRedundant.has(k)) {
-          if (!targetBaseContent || !Object.hasOwn(targetBaseContent, k)) {
+          if (!this.#hasPublishedEntry(scopeKey, row.view_ref, 'r', current.version, k)) {
             nextCanonicalRefs.push(k);
           }
         } else {
@@ -1765,7 +1902,7 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
         if (evictedNodes.has(nodeId('record', k))) {
           if (!droppedRecords.includes(k)) droppedRecords.push(k);
         } else if (!Object.hasOwn(nextRecords, k) && !nextCanonicalRefs.includes(k)) {
-          if (!targetBaseContent || !Object.hasOwn(targetBaseContent, k)) {
+          if (!this.#hasPublishedEntry(scopeKey, row.view_ref, 'r', current.version, k)) {
             nextCanonicalRefs.push(k);
           }
         }
@@ -1846,22 +1983,30 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
              base_generation, base_pointer_version,
              records_json, canonical_refs_json, projections_json, memberships_json, relationships_json, stamps_json,
              sealed, corrupted
-           ) VALUES(?, ?, ?, ?, 'staging', ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)`,
+           ) VALUES(?, ?, ?, ?, 'staging', ?, ?, '{}', '[]', '{}', '{}', '{}', '{}', 0, 0)`,
         )
-        .run(
-          scopeKey,
-          nextId,
-          row.view_name,
-          row.view_ref,
-          nextBase.generation,
-          nextBase.pointerVersion,
-          JSON.stringify(nextRecords),
-          JSON.stringify(nextCanonicalRefs),
-          JSON.stringify(nextProjections),
-          JSON.stringify(nextMemberships),
-          JSON.stringify(nextRelationships),
-          JSON.stringify(nextStamps),
-        );
+        .run(scopeKey, nextId, row.view_name, row.view_ref, nextBase.generation, nextBase.pointerVersion);
+
+      const insertNextStaged = this.engine.db.prepare(
+        `INSERT INTO cm_gen_staged_entries(
+           scope_key, generation, kind, entry_key, is_canonical_ref, value_text, is_null, stamp
+         ) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (const [k, v] of Object.entries(nextRecords)) {
+        insertNextStaged.run(scopeKey, nextId, 'r', k, 0, v === null ? null : v, v === null ? 1 : 0, own(nextStamps, `r:${k}`) ?? null);
+      }
+      for (const k of nextCanonicalRefs) {
+        insertNextStaged.run(scopeKey, nextId, 'r', k, 1, null, 0, null);
+      }
+      for (const [k, v] of Object.entries(nextProjections)) {
+        insertNextStaged.run(scopeKey, nextId, 'p', k, 0, v === null ? null : v, v === null ? 1 : 0, own(nextStamps, `p:${k}`) ?? null);
+      }
+      for (const [k, v] of Object.entries(nextMemberships)) {
+        insertNextStaged.run(scopeKey, nextId, 'm', k, 0, v ? '1' : '0', 0, own(nextStamps, `m:${k}`) ?? null);
+      }
+      for (const [k, rel] of Object.entries(nextRelationships)) {
+        insertNextStaged.run(scopeKey, nextId, 'l', k, 0, JSON.stringify(rel), 0, own(nextStamps, `l:${k}`) ?? null);
+      }
 
       this.engine.db
         .prepare(
@@ -1930,8 +2075,11 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
         droppedMemberships: Object.freeze([...droppedMemberships]),
         droppedProjections: Object.freeze([...droppedProjections]),
       };
+      checkTime();
       return Object.freeze(result);
-    });
+    },
+    { startMs, maxDurationMs: effectiveLimits.maxTransactionDurationMs, message: 'rebase exceeded maxTransactionDurationMs' },
+    );
   }
 
   readGenerationState(ctx: QualifiedAuthorityReadContext, view: string, generation: string): Promise<GenerationState | null> {
@@ -1962,11 +2110,18 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
       const v = this.#readView(scopeKey, validView);
       if (v.generation === null) return null;
       const row = this.engine.db
-        .prepare('SELECT content_json AS contentJson, corrupted FROM cm_gen_generations WHERE scope_key = ? AND generation = ?')
-        .get(scopeKey, v.generation) as { contentJson: string | null; corrupted: number } | undefined;
-      if (!row || Number(row.corrupted) === 1 || row.contentJson === null) return null;
-      const content = JSON.parse(row.contentJson) as Record<string, string>;
-      return own(content, key) ?? null;
+        .prepare(
+          'SELECT view_ref AS viewRef, pointer_version AS pointerVersion, content_json AS contentJson, corrupted FROM cm_gen_generations WHERE scope_key = ? AND generation = ?',
+        )
+        .get(scopeKey, v.generation) as
+        | { viewRef: string; pointerVersion: number | null; contentJson: string | null; corrupted: number }
+        | undefined;
+      if (!row || Number(row.corrupted) === 1 || row.pointerVersion === null) return null;
+      if (row.contentJson !== null) {
+        const content = JSON.parse(row.contentJson) as Record<string, string>;
+        return own(content, key) ?? null;
+      }
+      return this.#readPublishedEntry(scopeKey, row.viewRef, 'r', Number(row.pointerVersion), key);
     });
   }
 
@@ -1976,11 +2131,18 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
       const v = this.#readView(scopeKey, validView);
       if (v.generation === null) return null;
       const row = this.engine.db
-        .prepare('SELECT content_projections_json AS contentJson, corrupted FROM cm_gen_generations WHERE scope_key = ? AND generation = ?')
-        .get(scopeKey, v.generation) as { contentJson: string | null; corrupted: number } | undefined;
-      if (!row || Number(row.corrupted) === 1 || row.contentJson === null) return null;
-      const content = JSON.parse(row.contentJson) as Record<string, string>;
-      return own(content, key) ?? null;
+        .prepare(
+          'SELECT view_ref AS viewRef, pointer_version AS pointerVersion, content_projections_json AS contentJson, corrupted FROM cm_gen_generations WHERE scope_key = ? AND generation = ?',
+        )
+        .get(scopeKey, v.generation) as
+        | { viewRef: string; pointerVersion: number | null; contentJson: string | null; corrupted: number }
+        | undefined;
+      if (!row || Number(row.corrupted) === 1 || row.pointerVersion === null) return null;
+      if (row.contentJson !== null) {
+        const content = JSON.parse(row.contentJson) as Record<string, string>;
+        return own(content, key) ?? null;
+      }
+      return this.#readPublishedEntry(scopeKey, row.viewRef, 'p', Number(row.pointerVersion), key);
     });
   }
 
@@ -2035,11 +2197,33 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
         .sort();
       const delGen = this.engine.db.prepare('DELETE FROM cm_gen_generations WHERE scope_key = ? AND generation = ?');
       const delDelta = this.engine.db.prepare('DELETE FROM cm_gen_deltas WHERE scope_key = ? AND generation = ?');
+      const delStaged = this.engine.db.prepare('DELETE FROM cm_gen_staged_entries WHERE scope_key = ? AND generation = ?');
+      const delSeal = this.engine.db.prepare('DELETE FROM cm_gen_seal_items WHERE scope_key = ? AND generation = ?');
       const updE1 = this.engine.db.prepare("UPDATE cm_gen_e1 SET retention = 'reclaimed' WHERE scope_key = ? AND generation = ?");
       for (const id of disposed) {
         delGen.run(scopeKey, id);
         delDelta.run(scopeKey, id);
+        delStaged.run(scopeKey, id);
+        delSeal.run(scopeKey, id);
         updE1.run(scopeKey, id);
+      }
+      const reg = this.#lookupViewRegistry(scopeKey, validView);
+      if (reg && disposed.length > 0) {
+        this.engine.db
+          .prepare(
+            `DELETE FROM cm_gen_published_entries
+             WHERE scope_key = ? AND view_ref = ? AND valid_to IS NOT NULL
+               AND NOT EXISTS (
+                 SELECT 1 FROM cm_gen_generations g
+                 WHERE g.scope_key = cm_gen_published_entries.scope_key
+                   AND g.view_ref = cm_gen_published_entries.view_ref
+                   AND g.pointer_version IS NOT NULL
+                   AND g.corrupted = 0
+                   AND g.pointer_version >= cm_gen_published_entries.valid_from
+                   AND g.pointer_version < cm_gen_published_entries.valid_to
+               )`,
+          )
+          .run(scopeKey, reg.viewRef);
       }
       return Object.freeze(disposed);
     });
@@ -2057,11 +2241,33 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
       const disposed = candidates.map((c) => c.generation).sort();
       const delGen = this.engine.db.prepare('DELETE FROM cm_gen_generations WHERE scope_key = ? AND generation = ?');
       const delDelta = this.engine.db.prepare('DELETE FROM cm_gen_deltas WHERE scope_key = ? AND generation = ?');
+      const delStaged = this.engine.db.prepare('DELETE FROM cm_gen_staged_entries WHERE scope_key = ? AND generation = ?');
+      const delSeal = this.engine.db.prepare('DELETE FROM cm_gen_seal_items WHERE scope_key = ? AND generation = ?');
       const updE1 = this.engine.db.prepare("UPDATE cm_gen_e1 SET retention = 'disposed' WHERE scope_key = ? AND generation = ?");
       for (const id of disposed) {
         delGen.run(scopeKey, id);
         delDelta.run(scopeKey, id);
+        delStaged.run(scopeKey, id);
+        delSeal.run(scopeKey, id);
         updE1.run(scopeKey, id);
+      }
+      const reg = this.#lookupViewRegistry(scopeKey, validView);
+      if (reg && disposed.length > 0) {
+        this.engine.db
+          .prepare(
+            `DELETE FROM cm_gen_published_entries
+             WHERE scope_key = ? AND view_ref = ? AND valid_to IS NOT NULL
+               AND NOT EXISTS (
+                 SELECT 1 FROM cm_gen_generations g
+                 WHERE g.scope_key = cm_gen_published_entries.scope_key
+                   AND g.view_ref = cm_gen_published_entries.view_ref
+                   AND g.pointer_version IS NOT NULL
+                   AND g.corrupted = 0
+                   AND g.pointer_version >= cm_gen_published_entries.valid_from
+                   AND g.pointer_version < cm_gen_published_entries.valid_to
+               )`,
+          )
+          .run(scopeKey, reg.viewRef);
       }
       return Object.freeze(disposed);
     });
@@ -2083,8 +2289,12 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
       const updDisposedE1 = this.engine.db.prepare(
         "UPDATE cm_gen_e1 SET retention = 'disposed' WHERE scope_key = ? AND generation = ?",
       );
+      const delStagedByGen = this.engine.db.prepare('DELETE FROM cm_gen_staged_entries WHERE scope_key = ? AND generation = ?');
+      const delSealByGen = this.engine.db.prepare('DELETE FROM cm_gen_seal_items WHERE scope_key = ? AND generation = ?');
       for (const row of rows) {
         purgedIds.push(row.generation);
+        delStagedByGen.run(scopeKey, row.generation);
+        delSealByGen.run(scopeKey, row.generation);
         if (row.state === 'staging' || row.state === 'sealing' || row.state === 'sealed') {
           updInFlightE1.run(JSON.stringify({ kind: 'purged' }), scopeKey, row.generation);
         } else {
@@ -2095,6 +2305,9 @@ export class SqliteGenerationBackend implements GenerationBackendPort {
       this.engine.db.prepare('DELETE FROM cm_gen_deltas WHERE scope_key = ? AND view_name = ?').run(scopeKey, validView);
 
       if (viewRef) {
+        this.engine.db
+          .prepare('DELETE FROM cm_gen_published_entries WHERE scope_key = ? AND view_ref = ?')
+          .run(scopeKey, viewRef);
         this.engine.db
           .prepare("UPDATE cm_gen_e1 SET retention = 'disposed' WHERE scope_key = ? AND view_ref = ?")
           .run(scopeKey, viewRef);
