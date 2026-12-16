@@ -1,4 +1,4 @@
-import { exportJWK, generateKeyPair, type JWK, type KeyLike } from 'jose';
+import { exportJWK, generateKeyPair, type JWK } from 'jose';
 
 import type { JwksProviderKey, JwksProviderLike } from '../../src/index.js';
 
@@ -6,7 +6,7 @@ export interface TestSigningKey {
   kid: string;
   alg: string;
   publicJwk: JWK;
-  privateKey: KeyLike;
+  privateKey: Awaited<ReturnType<typeof generateKeyPair>>['privateKey'];
 }
 
 export const createSigningKey = async (kid = 'kid-1'): Promise<TestSigningKey> => {
