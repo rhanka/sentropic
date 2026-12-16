@@ -646,6 +646,35 @@ export class LiveStorageAdapter {
   }
 
   /**
+   * A released lineage cannot be resumed or published: drop the session and record the durable
+   * aborted outcome so the completion replay stays idempotent instead of degrading into a lineage
+   * error.
+   */
+  #releasedAbortOutcome(
+    scope: StorageScope,
+    message: LiveGenerationCompletionMessage,
+    session: StoredGenerationSession,
+  ): LiveGenerationCompletionOutcome {
+    const releasedOutcome: LiveGenerationCompletionOutcome = Object.freeze({
+      controlVersion: LIVE_GENERATION_CONTROL_VERSION,
+      kind: 'generation-completion-outcome',
+      authority: STORAGE_KERNEL_AUTHORITY,
+      status: 'aborted',
+      published: false,
+      producerGenerationId: message.producerGenerationId,
+      completionMessageDigest: message.messageDigest,
+      view: message.view,
+      scope: message.scope,
+      reason: 'aborted-released',
+      abortedAt: this.#nowMs(),
+      storageGenerationId: session.handle.generation,
+      storeIncarnation: this.kernel.incarnation,
+    });
+    this.#clearSession(scope, message.producerGenerationId, { message, outcome: releasedOutcome });
+    return releasedOutcome;
+  }
+
+  /**
    * A confirmed abort discards the session, so the durable aborted outcome is what keeps a completion
    * replay idempotent instead of degrading into `unknown producer generation`.
    */
@@ -1893,44 +1922,42 @@ export class LiveStorageAdapter {
       }
       if (currentKernelState === null || currentKernelState === 'aborted') {
         if (session.lastRebaseRequest) {
-          return this.#rebaseGenerationLocked(
-            scope,
-            grant,
-            {
-              producerGenerationId: message.producerGenerationId,
-              view: message.view,
-              cloneId: message.scope.clone,
-              worktreeId: message.scope.worktree,
-              completionMessage: message,
-              rebaseOptions: session.lastRebaseRequest.options,
-              workBudget: options.workBudget,
-              sealBudget,
-              rebuildEvicted: options.rebuildEvicted,
-              maxRebaseAttempts: options.maxRebaseAttempts,
-              onRebasedBeforePublish: options.onRebasedBeforePublish,
-              injectUncertainPublishAfterCommit: options.injectUncertainPublishAfterCommit,
-            },
-            fencingToken,
-          );
+          try {
+            return await this.#rebaseGenerationLocked(
+              scope,
+              grant,
+              {
+                producerGenerationId: message.producerGenerationId,
+                view: message.view,
+                cloneId: message.scope.clone,
+                worktreeId: message.scope.worktree,
+                completionMessage: message,
+                rebaseOptions: session.lastRebaseRequest.options,
+                workBudget: options.workBudget,
+                sealBudget,
+                rebuildEvicted: options.rebuildEvicted,
+                maxRebaseAttempts: options.maxRebaseAttempts,
+                onRebasedBeforePublish: options.onRebasedBeforePublish,
+                injectUncertainPublishAfterCommit: options.injectUncertainPublishAfterCommit,
+              },
+              fencingToken,
+            );
+          } catch (error) {
+            // Retiring the lineage tip also releases its producer binding, which makes the lineage
+            // unresumable: the storage refuses the reconciliation write. That is a released abort,
+            // so record the durable aborted outcome instead of surfacing a corrupt-command error on
+            // every replay.
+            if (
+              error instanceof StorageInvalidCommandError &&
+              /producer binding is fixed at begin/i.test(error.message)
+            ) {
+              return this.#releasedAbortOutcome(scope, message, session);
+            }
+            throw error;
+          }
         }
         if (currentKernelState === 'aborted') {
-          const releasedOutcome: LiveGenerationCompletionOutcome = Object.freeze({
-            controlVersion: LIVE_GENERATION_CONTROL_VERSION,
-            kind: 'generation-completion-outcome',
-            authority: STORAGE_KERNEL_AUTHORITY,
-            status: 'aborted',
-            published: false,
-            producerGenerationId: message.producerGenerationId,
-            completionMessageDigest: message.messageDigest,
-            view: message.view,
-            scope: message.scope,
-            reason: 'aborted-released',
-            abortedAt: this.#nowMs(),
-            storageGenerationId: session.handle.generation,
-            storeIncarnation: this.kernel.incarnation,
-          });
-          this.#clearSession(scope, message.producerGenerationId, { message, outcome: releasedOutcome });
-          return releasedOutcome;
+          return this.#releasedAbortOutcome(scope, message, session);
         }
       }
 
