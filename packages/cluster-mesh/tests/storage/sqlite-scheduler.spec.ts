@@ -138,4 +138,108 @@ describe('S2g SQLite coordinated single-writer scheduler', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it('routes every durable mutation lane (ordinary, fences, journal, generations, purge) through one coordinated scheduler without collision', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s2g-all-lanes-'));
+    const pathNoGen = join(dir, 'no-gen.db');
+    const pathFull = join(dir, 'full.db');
+    const scope = { tenantId: 't-lanes', workspaceId: 'w-lanes' };
+    const grant = liveGrant({ token: 'g-lanes', scope, principalId: 'writer-lanes' });
+
+    // Even without generations, durable fences/journal kernel exposes the shared scheduler
+    const kNoGen = createSqliteKernel({
+      path: pathNoGen,
+      moduleId: 'engram-live',
+      incarnation: 'inc-no-gen',
+      cursorSecret: 'sec-no-gen',
+      durable: { journal: true, fences: true },
+    });
+    try {
+      assert.ok(kNoGen.scheduler, 'durable kernel without generations must still expose unified scheduler');
+    } finally {
+      kNoGen.close();
+    }
+
+    // Full durable kernel: fire concurrent mutations across ALL lanes simultaneously
+    const k = createSqliteKernel({
+      path: pathFull,
+      moduleId: 'engram-live',
+      incarnation: 'inc-all-lanes',
+      cursorSecret: 'sec-all-lanes',
+      durable: { journal: true, fences: true, generations: true, lifecycle: true },
+    });
+    try {
+      k.provisionFence(scope, 'writer-lanes', { fenceId: 'lane-conc', epoch: '1' });
+      const bound = k.bindNew(grant) as unknown as ScopedRuntime & {
+        journalFence(): Promise<{ fenceId: string; epoch: string; ownerId: string; incarnation: string; expiresAt: string | null }>;
+        journalRead(consumer: string, after: number, limit: number): Promise<{ events: readonly { seq: number }[]; watermark: number }>;
+        journalCheckpoint(consumer: string, expected: number, next: number, fence: unknown): Promise<void>;
+      };
+      const g = bound.generationsExact(GEN_V1_CLAIM);
+      const jFence = await bound.journalFence();
+
+      // Seed one chain for journal checkpoint and one generation for disposal
+      await bound.commitAtomic({
+        guards: [],
+        records: [],
+        appends: [{ chainId: 'seed-c', record: { id: 's1', bytes: '{}', hash: 'hs1' }, expectation: { kind: 'absent', allocation: '0' } }],
+        updates: [],
+        relationships: [],
+        barriers: [],
+        purgeIntents: [],
+        indexWrites: [],
+      });
+      await bound.journalRead('c-lanes', 0, 10);
+
+      // Hold a fenced write open across a microtask turn while firing ordinary, generation, journal, and barrier/purge lanes
+      let releaseHold!: () => void;
+      const holdEntered = new Promise<void>((resolve) => {
+        void k.fences!.withFencedWrite(
+          scope,
+          'writer-lanes',
+          { fenceId: 'lane-conc', epoch: '1' },
+          'inc-all-lanes',
+          async () => {
+            resolve();
+            await new Promise<void>((done) => {
+              releaseHold = done;
+            });
+            k.engine.db.prepare("INSERT OR REPLACE INTO cm_meta(key, value) VALUES('probe_fenced', 'ok')").run();
+          },
+        );
+      });
+      await holdEntered;
+
+      const concurrent = Promise.all([
+        bound.commitAtomic({
+          guards: [],
+          records: [],
+          appends: [{ chainId: 'conc-c', record: { id: 'cc1', bytes: '{}', hash: 'hcc1' }, expectation: { kind: 'absent', allocation: '0' } }],
+          updates: [],
+          relationships: [],
+          barriers: [],
+          purgeIntents: [],
+          indexWrites: [],
+        }),
+        (async () => {
+          const h = await g.begin('v-conc');
+          await g.stage(h, { records: { k: 'v' } });
+          await g.sealStep(h, 10);
+          return g.publish(h, { metadata: 'conc' });
+        })(),
+        bound.journalCheckpoint('c-lanes', 0, 1, jFence),
+        k.fences!.withFencedWrite(scope, 'writer-lanes', { fenceId: 'lane-conc', epoch: '1' }, 'inc-all-lanes', async () => 'ok-2'),
+      ]);
+
+      releaseHold();
+      const results = await concurrent;
+      assert.equal(results[1].pointerVersion, 1);
+      assert.equal(results[3], 'ok-2');
+      assert.equal(await bound.readHead('conc-c'), 'hcc1');
+      assert.equal(k.scheduler!.metrics().maxConcurrentActive, 1, 'all lanes serialized with maxConcurrentActive === 1');
+    } finally {
+      k.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

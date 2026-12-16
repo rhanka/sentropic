@@ -472,4 +472,116 @@ describe('S1b durable SQLite writer fences', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it('uses transaction-local nesting so independent fence rotations cannot join another transaction and disappear on rollback', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s1b-txlocal-'));
+    const path = join(dir, 'txlocal.db');
+    const incarnation = 's1b-txlocal-inc-1';
+    const scope = { tenantId: 't-txl', workspaceId: 'w-txl' };
+    const grant = liveGrant({ token: 'g-txl', scope, principalId: 'owner-txl' });
+
+    const k = createSqliteKernel({
+      path,
+      moduleId: 'engram-live',
+      incarnation,
+      cursorSecret: 's1b-txl-secret',
+      durable: { journal: true, fences: true, generations: true },
+    });
+    try {
+      assert.ok(k.scheduler, 'durable kernel exposes unified writer scheduler');
+      k.provisionFence(scope, 'owner-txl', { fenceId: 'lane-a', epoch: '1' });
+      k.provisionFence(scope, 'owner-txl', { fenceId: 'lane-b', epoch: '1' });
+
+      let enteredWork!: () => void;
+      const workEntered = new Promise<void>((r) => {
+        enteredWork = r;
+      });
+      let releaseWork!: () => void;
+      const workGate = new Promise<void>((r) => {
+        releaseWork = r;
+      });
+
+      const failingWrite = k.fences!.withFencedWrite(
+        scope,
+        'owner-txl',
+        { fenceId: 'lane-a', epoch: '1' },
+        incarnation,
+        async () => {
+          enteredWork();
+          await workGate;
+          throw new Error('injected-fenced-write-failure');
+        },
+      );
+
+      await workEntered;
+
+      // An independent synchronous rotation from OUTSIDE withFencedWrite's AsyncLocalStorage
+      // context MUST NOT silently join lane-a's transaction via SAVEPOINT and return success!
+      let syncJoinedAndReturned = false;
+      try {
+        k.rotateFence(scope, { fenceId: 'lane-b', epoch: '2' });
+        syncJoinedAndReturned = true;
+      } catch {
+        // Refusing with instance-busy instead of silently joining is expected when db tx is open
+      }
+
+      releaseWork();
+      await assert.rejects(() => failingWrite, /injected-fenced-write-failure/);
+
+      // If sync rotateFence returned normally, epoch MUST NOT have vanished on lane-a's rollback!
+      if (syncJoinedAndReturned) {
+        assert.equal(
+          k.fences!.inspectFence(scope, 'lane-b')?.epoch,
+          '2',
+          'rotation that returned success must never disappear on another write rollback',
+        );
+      }
+
+      // Now test independent rotation during generation commit authority await (no SQLite tx held across await):
+      const b = k.bindNew(grant) as unknown as ScopedRuntime;
+      const g = b.generationsExact(
+        (await import('../../src/storage/profiles.js')).GENERATION_FAMILY_CATALOGUE.find(
+          (c) => c.profile === 'generations-v1',
+        )!,
+      );
+      let enteredAuth!: () => void;
+      const authEntered = new Promise<void>((r) => {
+        enteredAuth = r;
+      });
+      let releaseAuth!: () => void;
+      const authGate = new Promise<void>((r) => {
+        releaseAuth = r;
+      });
+
+      const failedGenBegin = k.generations!.beginGeneration(
+        {
+          moduleId: 'engram-live',
+          scope,
+          storeIncarnation: incarnation,
+          requiredOperation: 'write',
+          fence: null,
+          descriptorDigest: null,
+          kernelClock: () => new Date().toISOString(),
+          assertCommitAuthority: async () => {
+            enteredAuth();
+            await authGate;
+            throw new Error('injected-authority-failure');
+          },
+        },
+        'v-txl',
+        {},
+      );
+      await authEntered;
+      // Independent rotation while generation commit is awaiting authority must succeed without tx collision!
+      k.rotateFence(scope, { fenceId: 'lane-b', epoch: '2' });
+      releaseAuth();
+      await assert.rejects(() => failedGenBegin, /injected-authority-failure/);
+      assert.equal(k.fences!.inspectFence(scope, 'lane-b')?.epoch, '2', 'independent rotation survives failed generation write');
+      // Suppress unused warning on g
+      assert.ok(g);
+    } finally {
+      k.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
