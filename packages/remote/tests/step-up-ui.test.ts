@@ -363,6 +363,9 @@ test('should open the blank popup synchronously on the take-control click, hand 
 });
 
 test('should retry on the 2 s timer while the challenge is pending, then stop at the timeout', async (t) => {
+  // The 60 s mark is asserted to the millisecond: the challenge expiry and the client must
+  // read the same instant, whatever time the machine takes between the two.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const fixture = browserFixture();
   const { stepUp, scheduler, bus, popups } = stepUpHarness(fixture);
   const app = mountRemote(fixture.root, { ...fixture, stepUp });
