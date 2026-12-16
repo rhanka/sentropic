@@ -20,7 +20,7 @@ function fixture() {
   };
   return { artifacts, execute, createInvocation, selection: ['sentropic.artifacts'],
     configurations: { 'sentropic.artifacts': {} }, bindings: {}, compatibility: {
-      'sentropic.artifacts': { manifestDigest: '64c3ee7a9b9319ab66c926cdba57814677489e7fde4e1a3a5b14798ee7fbc0b0' },
+      'sentropic.artifacts': { manifestDigest: 'd846ceb9a5649650cfd747408d5663573da524153276d3533d65af7d96e9bb22' },
     } };
 }
 
@@ -85,6 +85,8 @@ describe('app MCP registry compilation', () => {
       .toBe('83dd0a2c6381363e87e53e556a462dd3e65256dd488fca277d313d9843259ef7');
     expect(computeManifestDigest({ ...manifest, version: '0.2.30' }))
       .toBe('9ce4558f6c9755d84bc3321ae3d1d7eac8819819f1aec58bec8a62f711d6e2b7');
+    expect(computeManifestDigest({ ...manifest, version: '0.2.31' }))
+      .toBe('64c3ee7a9b9319ab66c926cdba57814677489e7fde4e1a3a5b14798ee7fbc0b0');
     const result = await compileAppMcpRegistry(input);
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
@@ -103,16 +105,18 @@ describe('app MCP registry compilation', () => {
     expect(input.createInvocation).not.toHaveBeenCalled();
   });
 
-  it('should pin the artifacts 0.2.31 APP-P1 digest on the production construction path', () => {
+  it('should pin the artifacts 0.2.32 APP-P1 digest on the production construction path', () => {
     const input = fixture();
     // Exactly what compileAppMcpRegistry hashes: the provider manifest built from the
     // frozen profile plus the product invocation scope.
     const manifest = createArtifactsManifest({ ...input.artifacts, invocationScope: 'mcp:tools:invoke' });
-    expect(manifest.version).toBe('0.2.31');
+    expect(manifest.version).toBe('0.2.32');
     expect(computeManifestDigest(manifest)).toBe(APP_P1_MANIFEST_DIGEST);
-    expect(APP_P1_MANIFEST_DIGEST).toBe('64c3ee7a9b9319ab66c926cdba57814677489e7fde4e1a3a5b14798ee7fbc0b0');
+    expect(APP_P1_MANIFEST_DIGEST).toBe('d846ceb9a5649650cfd747408d5663573da524153276d3533d65af7d96e9bb22');
     // Provider identity belongs to the canonical manifest, so restoring the superseded
     // version must reproduce the digest it replaced: every other field is unchanged.
+    expect(computeManifestDigest({ ...manifest, version: '0.2.31' }))
+      .toBe('64c3ee7a9b9319ab66c926cdba57814677489e7fde4e1a3a5b14798ee7fbc0b0');
     expect(computeManifestDigest({ ...manifest, version: '0.2.30' }))
       .toBe('9ce4558f6c9755d84bc3321ae3d1d7eac8819819f1aec58bec8a62f711d6e2b7');
   });
