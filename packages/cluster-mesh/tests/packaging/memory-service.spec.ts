@@ -27,12 +27,14 @@ const trustRoot = {
   authority: async () => undefined,
 };
 const scope = { tenantId: 'tenant-x', workspaceId: 'workspace-x' };
-// Sorted-key JSON.stringify is the JCS form of this ASCII-only literal.
+// Sorted-key JSON is the JCS form of these ASCII-only literals.
+const jcs = (value) => JSON.stringify(value, (_key, item) => item !== null && typeof item === 'object' && !Array.isArray(item)
+  ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : 1))) : item);
 const carrier = (id, rights) => {
   const actor = { instance: 'pkg:principal', role: 'PRINCIPAL', scope: 'workspace-x' };
   const body = { expiresAt: '2099-01-01T00:00:00.000Z', id: 'mandate:' + id, instance: 'pkg:worker', kind: 'MANDATE', rights, role: 'AGENTS', scope: 'workspace-x' };
   const unsigned = { actor, artifactKind: 'MANDATE', body, createdAt: '2026-11-01T00:00:00.000Z', id: 'envelope:' + id, protocol: 'sentropic.h2a', type: 'event', version: '0.1' };
-  const bytes = JSON.stringify(unsigned);
+  const bytes = jcs(unsigned);
   const signatures = [{ alg: 'ed25519', by: 'pkg:principal', value: sign(null, Buffer.from(bytes, 'utf8'), privateKey).toString('base64') }];
   return { envelopeDigest: 'sha256:' + sha256(bytes), wireEnvelope: { ...unsigned, signatures } };
 };
@@ -56,7 +58,7 @@ const open = async () => {
     mode: 'embedded-local', remote: { probe: async () => {} }, drainUnit: async () => {}, audit: () => {}, clock: () => NOW,
   });
   const router = service.module.createRouter({ context: {}, receipts: {} });
-  const header = Buffer.from(JSON.stringify(carrier('agent', ['memory:capture'])), 'utf8').toString('base64url');
+  const header = Buffer.from(jcs(carrier('agent', ['memory:capture'])), 'utf8').toString('base64url');
   return { service, post: async () => {
     const response = await router.request('/v1/session-front/ingest', { method: 'POST',
       headers: { 'content-type': 'application/json', 'x-sentropic-h2a-mandate': header }, body: JSON.stringify(event) });
@@ -108,7 +110,7 @@ const dir = mkdtempSync(join(tmpdir(), 'cm-pkg-memory-bare-'));
 const sessionDb = openSqliteSessionDb({ path: join(dir, 'session.db'), scope, principalId: 'memory-service' });
 const outcome = await createMemoryService({ modules: createClusterMeshModules(), sessionDb, ...scope, scopeRef: 'scope-x',
   storeId: 'store-x', fenceId: 'fence-x', mode: 'embedded-local', remote: { probe: async () => {} }, drainUnit: async () => {},
-  audit: () => {}, trustRoot: {} }).then(() => 'opened', (error) => error.reason ?? error.message);
+  audit: () => {}, trustRoot: { trustDomain: 'example.test', keys: async () => [], authority: async () => undefined } }).then(() => 'opened', (error) => error.reason ?? error.message);
 await sessionDb.close();
 rmSync(dir, { recursive: true, force: true });
 console.log(JSON.stringify({ outcome, degraded: typeof createDegradedMemoryNamespaceModule }));
