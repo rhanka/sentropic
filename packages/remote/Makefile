@@ -74,6 +74,17 @@ test-remote-workspace: check-remote-env
 		for sibling in contracts events oauth-verify auth-hono; do node_modules/.bin/tsc -p packages/$$sibling/tsconfig.json; done; \
 		mesh=/repo/packages/cluster-mesh; cd packages/remote; npm run typecheck; $(REMOTE_BRIDGE_SOURCES); $(REMOTE_SUITE)'
 
+# The archives this commit would publish, shared by the packed topology and the
+# production image: both must run the same candidates.
+REMOTE_CANDIDATES_DIR := $(REMOTE_REPO_DIR)/tmp/remote-candidates
+.PHONY: pack-remote-candidates
+pack-remote-candidates: check-remote-env
+	@$(MAKE) --no-print-directory -C "$(REMOTE_REPO_DIR)" -f Makefile build-contracts build-cluster-mesh ENV=$(ENV)
+	@mkdir -p "$(REMOTE_CANDIDATES_DIR)"
+	@$(REMOTE_REPO_RUN) --mount "type=bind,source=$(REMOTE_CANDIDATES_DIR),target=/candidates" $(REMOTE_NODE_IMAGE) sh -ec 'rm -f /candidates/*.tgz; \
+		for sibling in contracts cluster-mesh; do (cd /repo/packages/$$sibling && npm pack --silent --pack-destination /candidates >/dev/null); done; \
+		sha256sum /candidates/*.tgz'
+
 # Packed-consumer topology: npm resolves the exact archives this commit would
 # publish, together, into an isolated copy of Remote; every other package comes
 # from the committed locks (scripts/ci/locked-consumer.mjs). The verifier proves
@@ -81,14 +92,11 @@ test-remote-workspace: check-remote-env
 # (exact registry pins) over the resolved tree, and the mesh host runs on the
 # packaged `./hono/upgrade-bridge` export, whose types are checked first.
 .PHONY: test-remote-packed
-test-remote-packed: check-remote-env
-	@$(MAKE) --no-print-directory -C "$(REMOTE_REPO_DIR)" -f Makefile build-contracts build-cluster-mesh ENV=$(ENV)
-	@$(REMOTE_REPO_RUN) $(REMOTE_NODE_IMAGE) sh -ec 'mkdir -p /tmp/packed; \
-		for sibling in contracts cluster-mesh; do (cd /repo/packages/$$sibling && npm pack --silent --pack-destination /tmp/packed >/dev/null); done; \
-		sha256sum /tmp/packed/*.tgz; \
+test-remote-packed: pack-remote-candidates
+	@$(REMOTE_REPO_RUN) --mount "type=bind,source=$(REMOTE_CANDIDATES_DIR),target=/candidates,readonly" $(REMOTE_NODE_IMAGE) sh -ec ' \
 		pkg=/repo/packages/remote; tar -C "$$pkg" --exclude=./node_modules -cf - . | tar -C /work -xf -; \
-		node /repo/scripts/ci/locked-consumer.mjs --loglevel=error /tmp/packed/*.tgz; \
-		node scripts/verify-packed-consumer.mjs /work /tmp/packed/*.tgz; \
+		node /repo/scripts/ci/locked-consumer.mjs --loglevel=error /candidates/*.tgz; \
+		node scripts/verify-packed-consumer.mjs /work /candidates/*.tgz; \
 		npm run build; node_modules/.bin/tsc -p tsconfig.packed.json; \
 		cp "$$pkg/package.json" "$$pkg/package-lock.json" .; $(REMOTE_SUITE)'
 
@@ -122,7 +130,7 @@ REMOTE_GATE_RUN = $(REMOTE_CONTAINER) --mount "type=bind,source=$(REMOTE_PACKAGE
 	--mount "type=bind,source=$(CLUSTER_MESH_DIR),target=/cluster-mesh,readonly"
 REMOTE_NODE_TEST = node --disable-warning=ExperimentalWarning --test
 
-.PHONY: check-env render-remote-manifests test-remote-manifests test-remote-image
+.PHONY: check-env render-remote-manifests test-remote-manifests
 .PHONY: test-remote-db
 
 check-env: check-remote-env
@@ -201,12 +209,13 @@ test-remote-pipeline: check-env
 		-e REMOTE_REPOSITORY_ROOT=/repo $(REMOTE_NODE_IMAGE) \
 		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); $(REMOTE_NODE_TEST) $(REMOTE_PIPELINE_TESTS) $(REMOTE_REPOSITORY_TESTS)'
 
-# Production-equivalent image: builds the standalone Remote image from the
-# repo-root context (the Dockerfile COPY paths are repo-relative).
+# The production image, from the repository root context and the packed candidates.
 REMOTE_IMAGE ?= sentropic-remote:$(ENV)
-test-remote-image: check-env
-	@set -e; docker build -f "$(REMOTE_PACKAGE_DIR)/Dockerfile" -t "$(REMOTE_IMAGE)" "$(REMOTE_REPO_DIR)"; \
-	docker image inspect "$(REMOTE_IMAGE)" --format '{{.Id}} {{.Config.User}} {{json .Config.Cmd}}'
+.PHONY: build-remote-image
+build-remote-image: pack-remote-candidates
+	@docker buildx build --load --provenance=false -f "$(REMOTE_PACKAGE_DIR)/Dockerfile" \
+		--build-context "candidates=$(REMOTE_CANDIDATES_DIR)" -t "$(REMOTE_IMAGE)" "$(REMOTE_REPO_DIR)"
+	@docker image inspect "$(REMOTE_IMAGE)" --format '{{.Id}} {{.Config.User}} {{json .Config.Cmd}}'
 
 # RC3 browser gate: the standalone closure builds the terminal UI and the gate
 # server, then a real Chromium (Playwright image) drives the four RC3

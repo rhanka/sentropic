@@ -109,7 +109,7 @@
     "tests/workflow-contract.test.ts"
   ],
   "files": {
-    "Dockerfile": "55ddfbe156f58750a3e457bb8a38f09f740b780d2ef03c22d1c528e2519dc6fe",
+    "Dockerfile": "8d242bc1a69a588ce7264648fc8e164cca5e9398600cf5db7663af863df7f225",
     "deploy/sql/audit-schema.sql": "e68322e3b6ba80f9b0432a4028647a3fab7ec8995f2e1d0767f96e4fc03ca295",
     "deploy/sql/kustomization.yaml": "11b1a740c9dc2eb77b451a6bd43ba115f436c014b4d1bf8e3b9fc1dd73d4e903",
     "deploy/sql/step-up-schema.sql": "b124a36761e03ef35d9e2bc8a1fa4d2a27f8e6d77aeacdbbd5bd786ea2c4dba0",
@@ -168,7 +168,7 @@
     "tests/fixtures/pg-database.ts": "5306556d03bfe5f25537f9d7e330fc362391f8f29eca6d3ef382a38bb2b3d2c0",
     "tests/fixtures/sat/harness.ts": "4009cf5a77a98c0fba6994c38b91723bf7fa5dd5749ee8e99a44730fae230449",
     "tests/fixtures/ui/browser.ts": "ba48f30935f4084c8e5de81fb4cf40b8d0e853a458dd0bfaf6f56d8e0bd60201",
-    "tests/image-contract.test.ts": "e2008976e4408518e5f04de9e485f690fc1964e15076e88b8b3d9c542c9b7d92",
+    "tests/image-contract.test.ts": "de7b47b7bdad42a7055486a68fb41e935706303c13eeb2e689e24ac8667e70e7",
     "tests/jcs-wire.test.ts": "80f43eabdb8965adc42df5d78aaa094f1cc48e1e94812026ae79fea804071569",
     "tests/main-startup.test.ts": "8ac1a80c51510743312626626470c6eb6f25cbd498d521791993b1f6c2849b7e",
     "tests/monday-smoke.test.ts": "013b4b80e99c452bfb0833c268780f6bf3bc2b215c5ebdad13becb65d373528f",
