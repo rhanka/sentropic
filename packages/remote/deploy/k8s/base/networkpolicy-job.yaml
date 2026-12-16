@@ -6,11 +6,10 @@
 # Ingress denied, egress bounded: policyTypes lists both types and the spec
 # carries no ingress rules, so nothing may open a connection TO the Job pod,
 # not even the edge. Egress is name resolution plus the tier database on
-# 5432 — the same same-namespace postgres selector the application policy
-# uses. If the platform receipt places the database outside the tier
-# namespace or under different labels, the receipt must give the matching
-# selectors and this policy is amended to them before any apply (see
-# deploy/requests/sentropic-remote.md).
+# 5432: the same same-namespace postgres selector the application policy
+# uses. The platform request requires a database that matches it; a different
+# placement is a reviewed contract amendment, never an edit on the platform
+# side (see deploy/requests/sentropic-remote.md).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

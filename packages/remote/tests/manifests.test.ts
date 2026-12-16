@@ -169,8 +169,8 @@ function assertJobNetworkPolicy(docs: Manifest[]) {
   // The migration Job pod holds the only copy of the schema-owning
   // credential, so it gets its own deny-ingress policy: nothing may open a
   // connection to it, and it may resolve names and reach the tier database
-  // only. The selectors must match the placement answer the platform receipt
-  // gives (see the platform request).
+  // only. The selectors match the database label the platform request
+  // requires; a different placement is a reviewed contract amendment.
   const [policy] = docs.filter((doc) => doc.kind === 'NetworkPolicy' && doc.metadata.name === 'remote-migration');
   assert.ok(policy, 'the migration Job perimeter policy exists');
   assert.deepEqual(policy.spec?.podSelector, { matchLabels: { 'app.kubernetes.io/name': 'remote-migration' } });
@@ -325,6 +325,34 @@ test('the rollback runbook gates session invalidation on a verified mechanism', 
     'NetworkPolicy baseline', 'neighboring Pages policy list', 'SHA-256', 'Canonical form',
     'never secret values']) {
     assert.ok(runbook.includes(row), 'the runbook capture set must pin ' + row);
+  }
+});
+
+test('the platform request requires one isolated same-namespace database and both workload identities', () => {
+  const requestDir = new URL('../deploy/requests/', import.meta.url);
+  const request = readFileSync(new URL(readdirSync(requestDir)[0], requestDir), 'utf8').replace(/\s+/gu, ' ');
+  for (const requirement of [
+    'one isolated, private, backed-up PostgreSQL database per tier, in the tier namespace',
+    'The database name is `remote`',
+    '`app.kubernetes.io/component: postgres`',
+    'accept TCP 5432 from the pods labelled `app.kubernetes.io/name: remote` and `app.kubernetes.io/name: remote-migration` in the same namespace, and from no other peer',
+    'ServiceAccounts `remote` and `remote-migration`',
+    'no Role, ClusterRole or binding',
+    'no API token',
+    'requires a reviewed contract amendment',
+  ]) {
+    assert.ok(request.includes(requirement), 'the request must require: ' + requirement);
+  }
+  assert.doesNotMatch(request, /or external|align the selectors|must state the database placement/u,
+    'the request offers no alternative placement and no selector change');
+  // The requirement matches what both perimeter policies select.
+  for (const tier of Object.keys(tiers) as (keyof typeof tiers)[]) {
+    const docs = resources(tier, 'sentropic-apps-remote-' + tier);
+    for (const name of ['remote', 'remote-migration']) {
+      const egress = find(docs, 'NetworkPolicy', name).spec?.egress as { to?: unknown; ports: { port: number }[] }[];
+      assert.deepEqual(egress.find(({ ports }) => ports.some(({ port }) => port === 5432))?.to,
+        [{ podSelector: { matchLabels: { 'app.kubernetes.io/component': 'postgres' } } }], name);
+    }
   }
 });
 

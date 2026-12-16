@@ -1,7 +1,8 @@
-# DRAFT — Remote platform request (RM-K8s)
+# Remote platform request (RM-K8s)
 
-Destination for conductor review `poc-k8s:requests/`. This draft is staged in
-`stp-apps`. Provisioning and live changes are deferred.
+Destination for conductor review `poc-k8s:requests/`. Staged in `rhanka/sentropic`
+under `packages/remote/deploy`; the deploy contract it belongs to is
+[`../README.md`](../README.md). Provisioning and live changes need the owner's GO.
 
 | Tier | Namespace | Mesh | Exact host |
 | --- | --- | --- | --- |
@@ -9,12 +10,30 @@ Destination for conductor review `poc-k8s:requests/`. This draft is staged in
 | Prod | `sentropic-apps-remote-prod` | `remote-prod` | `remote.sent-tech.ca` |
 
 - Verify the OVHcloud MKS BHS context. Prepare separate namespace quotas, CI
-  identities, application service accounts named `remote`, audit identities and
-  network policies. Keep CI tier-scoped. Allow the platform ingress to reach only
-  the `remote` ClusterIP Service on 8080. Reserve 9090 for pod health probes.
-- Allocate one private PostgreSQL database with backups per tier and separate
-  application and migration roles. Supply an append-only audit writer identity
-  and endpoint per tier. No persistent volume claim is requested.
+  identities and network policies. Keep CI tier-scoped. Allow the platform
+  ingress to reach only the `remote` ClusterIP Service on 8080. Reserve 9090 for
+  pod health probes.
+- Provide one isolated, private, backed-up PostgreSQL database per tier, in the
+  tier namespace. The database name is `remote`. Its pods carry the label
+  `app.kubernetes.io/component: postgres` and listen on 5432: both staged egress
+  policies (application and migration Job) select exactly that label in the same
+  namespace, and both selectors stay as staged. The database ingress policy must
+  accept TCP 5432 from the pods labelled `app.kubernetes.io/name: remote` and
+  `app.kubernetes.io/name: remote-migration` in the same namespace, and from no
+  other peer. No database, role or credential is shared between tiers or with
+  another product. A placement or a peer that does not fit this, including a
+  network backup client, requires a reviewed contract amendment before any apply.
+- The receipt must confirm, per tier, the database name, the pod label, the two
+  admitted ingress peers and one verified backup restore. Supply separate
+  application and migration roles and an append-only audit writer identity. No
+  persistent volume claim is requested for the Remote workload.
+- Provision ServiceAccounts `remote` and `remote-migration` in each tier
+  namespace, with `automountServiceAccountToken: false` and no Role, ClusterRole
+  or binding. The Deployment runs as `remote` and the migration Job as
+  `remote-migration`; neither calls the Kubernetes API and both pods mount no API
+  token. This lot stages no ServiceAccount object, so a pod whose account is
+  absent is never created. Admit the migration Job pod as rendered, without a
+  policy exemption.
 - Migration precondition (the Job applies the reviewed SQL as this identity,
   never as a superuser). Before the first Job run the platform pre-creates,
   per tier: the `NOLOGIN` owner roles `remote_owner` and `audit_owner`; the
@@ -77,12 +96,6 @@ host, both issued by cert-manager with `letsencrypt-prod` DNS-01.
   (`automountServiceAccountToken: false`) and authenticates to PostgreSQL as
   the migration identity named by `remote-db-migration`. The receipt must
   confirm database admission for that identity and for the Job pod.
-- Before the rehearsal wave, the receipt must state the database placement
-  (same-namespace pod or external), the database pod labels, and the admission
-  rules for the migration Job pod identity. The application and Job pod egress
-  policies target the same-namespace postgres component label; align the
-  selectors of both policies with this answer before any apply, and the
-  receipt must confirm the Job egress selectors match placement.
 - A SQL change rewrites the generated ConfigMap name, and Job pod templates
   are immutable: rerunning the migration after a SQL change requires deleting
   the finished `remote-migration` Job first, then re-applying. Never apply a
@@ -132,12 +145,12 @@ host, both issued by cert-manager with `letsencrypt-prod` DNS-01.
   and the drain deadline before qualification.
 - RM-A supplies the exact issuer and client registration for each tier. The
   deploy workflow substitutes the approved candidate digest for the staged
-  placeholder. The workload remains staged pending the HTTP bootstrap, durable
-  adapters, migration Job and platform receipt. The k8s conductor owns applying
-  the qualified RM-Q workload after the required approvals. stp-apps produces
-  the render and review receipt.
-- The stp-apps-side rollback runbook (r4 §3.6 governed client neutralization,
-  session invalidation, seven-unit sequence, Wave 3 rehearsal), the mandatory
-  workstation detachment (§4.4) and the clock-qualification wiring live in
+  placeholder; prod receives the identical digest preprod qualified. The workload
+  stays staged until the platform receipt is complete and the owner gives the GO.
+  The k8s conductor owns applying the qualified RM-Q workload after the required
+  approvals; the sentropic repository produces the render and the review receipt.
+- The rollback runbook (r4 §3.6 governed client neutralization, session
+  invalidation, seven-unit sequence, Wave 3 rehearsal), the mandatory workstation
+  detachment (§4.4) and the clock-qualification wiring live in
   `packages/remote/deploy/ROLLBACK-r4.md` and must be reviewed with the manifests
   before any shared apply.
