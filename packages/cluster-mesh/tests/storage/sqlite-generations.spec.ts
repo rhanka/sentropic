@@ -456,7 +456,7 @@ describe('S2g durable SQLite generations and leased pins', () => {
     const clock = () => new Date(nowMs).toISOString();
 
     let predHandle!: Awaited<ReturnType<ReturnType<ScopedRuntime['generationsExact']>['begin']>>;
-    let firstRebaseGen = '';
+    let committedBeforeDropGen = '';
     let activeGenForCorrupt = '';
     let v1PinForCorrupt!: Awaited<ReturnType<ReturnType<ScopedRuntime['leasedSnapshotsV1']>['pin']>>;
     let v2PinForCorrupt!: Awaited<ReturnType<ReturnType<ScopedRuntime['leasedSnapshotsV2']>['pin']>>;
@@ -524,11 +524,21 @@ describe('S2g durable SQLite generations and leased pins', () => {
       await g.publish(g1, { metadata: 'G1' }, creds1);
       activeGenForCorrupt = g1.generation;
 
-      // Commit-before-response rebase: rebase commits to SQLite, then process restarts before caller receives response
-      const rebased = await g.rebase(predHandle, { producerGenerationId: 'prod-1' }, creds1);
-      assert.equal(rebased.outcome, 'rebased');
-      firstRebaseGen = rebased.generation;
-      assert.deepEqual([...rebased.droppedRecords], ['ref:main']);
+      // Actual commit-before-response loss: SQLite COMMIT succeeds, then post-commit hook drops response before caller sees it
+      k1.generations!.setPostCommitHook(() => {
+        k1.generations!.setPostCommitHook(undefined);
+        const e1l = k1.engine.db
+          .prepare('SELECT tip FROM cm_gen_e1l WHERE lineage = ?')
+          .get(predHandle.generation) as { tip: string } | undefined;
+        committedBeforeDropGen = e1l?.tip ?? '';
+        throw new Error('connection dropped before rebase response');
+      });
+      await assert.rejects(
+        () => g.rebase(predHandle, { producerGenerationId: 'prod-1' }, creds1),
+        /connection dropped before rebase response/,
+        'caller must see error when response is lost after SQLite COMMIT',
+      );
+      assert.ok(committedBeforeDropGen.startsWith('gen-'), 'rebase successor committed durably before response loss');
 
       // Acquire v1 & v2 pins on G1
       v1PinForCorrupt = await v1.pin(['repo:adv'], 60_000);
@@ -540,7 +550,7 @@ describe('S2g durable SQLite generations and leased pins', () => {
       k1.close();
     }
 
-    // Reopen and retry rebase with renewed fence (epoch 2): MUST recover exact same successor without minting another
+    // Reopen and retry rebase with renewed fence (epoch 2): MUST recover exact committed successor without minting another
     const k2 = createSqliteKernel({
       path,
       moduleId: 'engram-live',
@@ -565,7 +575,12 @@ describe('S2g durable SQLite generations and leased pins', () => {
 
       const recovered = await g2.rebase(predHandle, { producerGenerationId: 'prod-1' }, creds2);
       assert.equal(recovered.outcome, 'rebased');
-      assert.equal(recovered.generation, firstRebaseGen, 'commit-before-response retry recovers exact same successor across restart');
+      assert.equal(recovered.generation, committedBeforeDropGen, 'commit-before-response retry recovers exact committed successor across restart');
+      assert.deepEqual([...recovered.droppedRecords], ['ref:main']);
+      const e2Count = Number(
+        (k2.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_gen_e2 WHERE predecessor = ?').get(predHandle.generation) as { c: number }).c,
+      );
+      assert.equal(e2Count, 1, 'recovery must not re-execute or duplicate E2');
 
       // Inject corruption on retained G1 -> v1 reports 'not-retained', v2 throws operational integrity error!
       k2.generations!.corruptGeneration(activeGenForCorrupt);
