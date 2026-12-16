@@ -1,0 +1,43 @@
+# D5: the pre-deploy migration Job perimeter. The Job pod holds the only
+# copy of the schema-owning migration credential (plus the application and
+# writer DSNs, read-only for its latch probes), so it gets its own policy
+# instead of sharing the application one: the two selectors never overlap.
+#
+# Ingress denied, egress bounded: policyTypes lists both types and the spec
+# carries no ingress rules, so nothing may open a connection TO the Job pod,
+# not even the edge. Egress is name resolution plus the tier database on
+# 5432 — the same same-namespace postgres selector the application policy
+# uses. If the platform receipt places the database outside the tier
+# namespace or under different labels, the receipt must give the matching
+# selectors and this policy is amended to them before any apply (see
+# deploy/requests/sentropic-remote.md).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: remote-migration
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: remote-migration
+  policyTypes: [Ingress, Egress]
+  egress:
+    # CoreDNS: the database hostname and nothing else is resolved here; the
+    # Job opens no other connection.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # The tier PostgreSQL: the migration, application and writer DSNs all
+    # target it. Same selector as the application policy.
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: postgres
+      ports:
+        - protocol: TCP
+          port: 5432
