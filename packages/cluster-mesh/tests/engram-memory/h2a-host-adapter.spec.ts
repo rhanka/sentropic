@@ -58,6 +58,19 @@ describe('the published h2a memory host adapter', { timeout: 60_000 }, () => {
       .map((code, index) => ({ operation: 'resolveSession', principalRef: ['claude:unknown', OUTSIDER, OTHER][index] ?? CONDUCTOR, code })));
   });
 
+  it('aCallMetaThatIsNotARecordIsACodedCarrierRefusal', async () => {
+    const { port, refusals } = await open();
+    // A carrier travels in `_meta`; anything else there is refused by code, never a TypeError.
+    for (const meta of [null, undefined, 'carrier', 42, true, []]) {
+      const call = { ...callOf('a', ASSIGNED), meta } as never;
+      expect(await port.resolveSession(call), 'no binding for a call whose _meta is not a record').toBeNull();
+      await expect(port.callTool('engram_memory_search', {}, call)).rejects.toEqual(refusedWith('memory_session_carrier_invalid'));
+      await expect(port.ingest(turn('a', 3), call)).rejects.toEqual(refusedWith('memory_session_carrier_invalid'));
+    }
+    expect(refusals).toHaveLength(18);
+    expect(refusals.every((event) => event.code === 'memory_session_carrier_invalid')).toBe(true);
+  });
+
   it('everyOperationRevalidatesMembershipEnrollmentAndAuthority', async () => {
     const { port, members, enroll, requests, revokeIssuer, service } = await open(false);
     const operations = [() => port.ingest(turn('a', 2), callOf('a', ASSIGNED)), () => port.callTool('engram_memory_search', {}, callOf('a', ASSIGNED))];

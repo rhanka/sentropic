@@ -147,8 +147,14 @@ const refuse = (code: H2AMemoryHostRefusalCode, message: string): never => { thr
 const BINDING_REF = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 const CAPTURE_TOOL = 'engram_memory_capture';
 const isText = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
+const isRecord = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 type OpenBinding = () => Awaitable<H2AMemoryHostBindingV1>;
+
+/** `_meta` of one call: a record or a coded refusal, never a crash on a foreign payload. */
+const readCallMeta = (call: H2AMemoryCallV1): Json => isRecord(call.meta)
+  ? call.meta : refuse('memory_session_carrier_invalid', 'the call must carry the closed session carrier and nothing else');
+
 const bindings = new Map<string, OpenBinding>();
 
 /** Bind a memory host under the reference the central is configured with. Returns its removal. */
@@ -167,7 +173,8 @@ const verifyCaller = async (host: H2AMemoryHostBindingV1, carrier: unknown, call
   const { service } = host;
   const session = readSessionCallerFromMcpMeta({ [H2A_SESSION_META_KEY]: carrier });
   // The closed `_meta`: a mandate or anything else beside the session is refused, never ignored.
-  if (session === undefined || Object.keys(call.meta).some((key) => key !== H2A_SESSION_META_KEY)) {
+  const meta = readCallMeta(call);
+  if (session === undefined || Object.keys(meta).some((key) => key !== H2A_SESSION_META_KEY)) {
     return refuse('memory_session_carrier_invalid', 'the call must carry the closed session carrier and nothing else');
   }
   const { principalRef } = call;
@@ -213,7 +220,7 @@ const createAdapter = (host: H2AMemoryHostBindingV1, builtin: H2AMemoryBuiltinV1
       if (!builtin.capabilities.includes(name)) refuse('memory_tool_unknown', 'the memory provider has no such tool');
       const header = readSessionMandateHeader(call.headers);
       if (name === CAPTURE_TOOL && !header.present) refuse('memory_authority_absent', 'a capture requires a signed memory:capture mandate');
-      const { resolved } = await verifyCaller(host, call.meta[H2A_SESSION_META_KEY], call, header);
+      const { resolved } = await verifyCaller(host, readCallMeta(call)[H2A_SESSION_META_KEY], call, header);
       requireEnrolled(resolved);
       const mandate = header.present
         ? await service.authorize(readAuthority(header), name === CAPTURE_TOOL ? MEMORY_CAPTURE_RIGHT : MEMORY_CONTEXT_ASSEMBLE_RIGHT) : undefined;
@@ -223,7 +230,7 @@ const createAdapter = (host: H2AMemoryHostBindingV1, builtin: H2AMemoryBuiltinV1
     }),
     ingest: (input: Json, call: H2AMemoryHostCallV1) => audited('ingest', call, async () => {
       // The session is resolved without the mandate: capture does not need memory:context:assemble.
-      const { session, resolved } = await verifyCaller(host, call.meta[H2A_SESSION_META_KEY], call);
+      const { session, resolved } = await verifyCaller(host, readCallMeta(call)[H2A_SESSION_META_KEY], call);
       requireEnrolled(resolved);
       const header = readSessionMandateHeader(call.headers);
       if (!header.present) refuse('memory_authority_absent', 'an ingest requires a signed memory:capture mandate');
@@ -246,6 +253,11 @@ export const createH2AMemoryHostAdapterV1 = async (options: { readonly hostBindi
   return createAdapter(host, builtin);
 };
 
+/** The carrier a port wrapper forwards. A `_meta` that is not a record carries none,
+ * and the adapter then refuses that call by code instead of reading through it. */
+const carrierOf = (call: H2AMemoryCallV1): H2AMemorySessionCarrierV1 | undefined =>
+  isRecord(call.meta) ? call.meta[H2A_SESSION_META_KEY] as H2AMemorySessionCarrierV1 : undefined;
+
 /** What the central registers: `service` hands each verified principal its own frozen port. */
 export const composeH2AMemoryRegistrationV1 = (adapter: H2AMemoryHostAdapterV1, policy: H2AMemoryHostPolicyV1): H2AMemoryRegistrationV1 => {
   const { hostScope, purposeRef, timeoutMs } = policy;
@@ -258,7 +270,7 @@ export const composeH2AMemoryRegistrationV1 = (adapter: H2AMemoryHostAdapterV1, 
     service: (principalRef: string): H2AMemoryServicePortV1 => Object.freeze({
       ...approved,
       resolveSession: (call: H2AMemoryCallV1) =>
-        adapter.resolveSession(call.meta[H2A_SESSION_META_KEY] as H2AMemorySessionCarrierV1, { ...call, principalRef }),
+        adapter.resolveSession(carrierOf(call) as H2AMemorySessionCarrierV1, { ...call, principalRef }),
       callTool: (name: string, args: Json, call: H2AMemoryCallV1) => adapter.callTool(name, args, { ...call, principalRef }),
       ingest: (input: Json, call: H2AMemoryCallV1) => adapter.ingest(input, { ...call, principalRef }),
     }),
