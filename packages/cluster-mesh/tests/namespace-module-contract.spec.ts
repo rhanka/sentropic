@@ -179,6 +179,7 @@ describe('cluster mesh namespace module contract', () => {
         clientVersion: CLUSTER_MESH_NAMESPACE_CONTRACT_VERSION,
         supportedNamespaces: CLUSTER_MESH_NAMESPACES,
         requiredCapabilities: [...CODE_GIT_CORE_CAPABILITIES],
+        advertisedCapabilities: [...CODE_GIT_CORE_CAPABILITIES],
       }),
     ).toEqual({
       ok: true,
@@ -260,6 +261,33 @@ describe('cluster mesh namespace module contract', () => {
       reason: 'unsupported_capability',
       namespace: '/code-git',
       unsupportedCapabilities: ['code-git.unknown'],
+    });
+
+    // No advertisement means no delivered capabilities: absence is explicit, never silently full.
+    expect(
+      negotiateNamespaceCapabilities({
+        namespace: '/code-git',
+        requiredCapabilities: ['code-git.reasons'],
+      }),
+    ).toMatchObject({
+      ok: false,
+      status: 'incompatible',
+      reason: 'unsupported_capability',
+      namespace: '/code-git',
+      unsupportedCapabilities: ['code-git.reasons'],
+    });
+
+    expect(
+      negotiateNamespaceCapabilities({
+        namespace: '/code-git',
+        requiredCapabilities: [...CODE_GIT_CORE_CAPABILITIES],
+      }),
+    ).toMatchObject({
+      ok: false,
+      status: 'incompatible',
+      reason: 'unsupported_capability',
+      namespace: '/code-git',
+      unsupportedCapabilities: [...CODE_GIT_CORE_CAPABILITIES],
     });
 
     // Memory capabilities cannot be piggybacked on /code-git either.

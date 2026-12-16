@@ -228,13 +228,9 @@ export function negotiateNamespaceCapabilities(
       : CLUSTER_MESH_NAMESPACE_CONTRACT_VERSION;
 
   const rawAdvertised =
-    request.advertisedCapabilities !== undefined
-      ? Array.isArray(request.advertisedCapabilities)
-        ? request.advertisedCapabilities
-        : []
-      : namespace === CODE_GIT_NAMESPACE
-        ? CODE_GIT_CAPABILITIES
-        : [];
+    request.advertisedCapabilities !== undefined && Array.isArray(request.advertisedCapabilities)
+      ? request.advertisedCapabilities
+      : [];
   const advertisedStrings = dedupeStrings(
     rawAdvertised.filter((entry): entry is string => isValidCapabilityToken(entry)),
   );
@@ -381,6 +377,7 @@ export const CODE_GIT_N_N1_NEGOTIATION_FIXTURES: readonly CodeGitNegotiationFixt
         clientVersion: CLUSTER_MESH_NAMESPACE_CONTRACT_VERSION,
         supportedNamespaces: CLUSTER_MESH_NAMESPACES,
         requiredCapabilities: CODE_GIT_CORE_CAPABILITIES,
+        advertisedCapabilities: CODE_GIT_CORE_CAPABILITIES,
       }),
       expected: Object.freeze({
         ok: true,
@@ -471,6 +468,22 @@ export const CODE_GIT_N_N1_NEGOTIATION_FIXTURES: readonly CodeGitNegotiationFixt
         reason: 'unsupported_capability',
         namespace: CODE_GIT_NAMESPACE,
         unsupportedCapabilities: Object.freeze(['code-git.unknown']),
+      }),
+    }),
+    Object.freeze({
+      id: 'code-git-capability-without-advertisement-rejected',
+      description: 'Required read-side capability with no advertisement is explicitly unsupported',
+      request: Object.freeze({
+        namespace: CODE_GIT_NAMESPACE,
+        clientVersion: CODE_GIT_CONTRACT_VERSION,
+        requiredCapabilities: Object.freeze(['code-git.reasons']),
+      }),
+      expected: Object.freeze({
+        ok: false,
+        status: 'incompatible',
+        reason: 'unsupported_capability',
+        namespace: CODE_GIT_NAMESPACE,
+        unsupportedCapabilities: Object.freeze(['code-git.reasons']),
       }),
     }),
     Object.freeze({
@@ -598,7 +611,7 @@ export function serializeCodeGitNegotiationFixtures(): string {
 
 /** Pinned SHA-256 hex digest of `serializeCodeGitNegotiationFixtures()` for R-C evidence. */
 export const CODE_GIT_N_N1_FIXTURE_DIGEST =
-  '5099f013b22dab34ca6d34c0311c9159b177bce6e27be7f36aa166adde689ea0' as const;
+  'eaa6d5c53b7cb85d906cd117e720931fed199b66135041b579f7f520cee32f80' as const;
 
 export interface CodeGitNamespaceContractManifest {
   readonly packageName: '@sentropic/contracts';
