@@ -191,12 +191,12 @@ begin
                  ('remote_audit_writer', array[]::text[],                       array[]::text[]))
          as wanted (rolname, parents, members)
    cross join lateral (
-     select coalesce((select array_agg(parent.rolname order by parent.rolname)
+     select coalesce((select array_agg(parent.rolname::text order by parent.rolname)
                         from pg_auth_members edge
                         join pg_roles parent on parent.oid = edge.roleid
                         join pg_roles member on member.oid = edge.member
                        where member.rolname = wanted.rolname), array[]::text[]) as parents,
-            coalesce((select array_agg(child.rolname order by child.rolname)
+            coalesce((select array_agg(child.rolname::text order by child.rolname)
                         from pg_auth_members edge
                         join pg_roles child on child.oid = edge.member
                         join pg_roles parent on parent.oid = edge.roleid
