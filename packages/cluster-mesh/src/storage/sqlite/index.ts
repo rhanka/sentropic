@@ -1051,11 +1051,16 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
     close: (): void => {
       backend.assertIdle();
       try {
-        backend.flushAll();
-      } catch (error) {
-        if (!(error instanceof CanonicalOwnershipError)) throw error;
+        try {
+          backend.flushAll();
+        } catch (error) {
+          if (!(error instanceof CanonicalOwnershipError)) throw error;
+        }
+      } finally {
+        // The engine (and its in-process registry slot) must be released even
+        // when the final flush fails, e.g. after the owner was SIGKILLed.
+        engine.close();
       }
-      engine.close();
     },
   };
   return Object.freeze(kernel);
