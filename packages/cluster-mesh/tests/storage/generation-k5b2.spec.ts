@@ -5,7 +5,8 @@
 import assert from 'node:assert/strict';
 import { describe, expect, it } from 'vitest';
 import { createKernel, type ScopedRuntime } from '../../src/storage/index.js';
-import { MemoryBackend } from '../../src/storage/backend.js';
+import { MemoryBackend, type GenerationBackendPort } from '../../src/storage/backend.js';
+import { RootMutationCoordinator } from '../../src/storage/mutation-coordinator.js';
 import {
   DEFAULT_REBASE_BACKEND_MAXIMA,
   type GenerationCompositionOptions,
@@ -565,9 +566,14 @@ describe('K5b-2 composition, negotiation, applied descriptor and input validatio
       'unmet requiredClaims refused at createKernel',
     );
 
-    // bind re-checks requiredClaims
-    const mutableClaims = [CLAIM_GEN, CLAIM_V2];
-    const dynBackend = new TestIndexedGenerationBackend({ claims: mutableClaims });
+    // bind & bindNew re-check requiredClaims — withdrawing a claim after createKernel must refuse both
+    let activeClaims: readonly GenerationFamilyClaim[] = [CLAIM_GEN, CLAIM_V2];
+    const dynBase = new TestIndexedGenerationBackend({ claims: activeClaims });
+    const dynBackend = Object.create(dynBase) as GenerationBackendPort;
+    Object.defineProperty(dynBackend, 'claims', {
+      enumerable: true,
+      get: () => activeClaims,
+    });
     const k = createKernel({
       moduleId: 'engram-live',
       backend: new MemoryBackend(undefined, undefined, dynBackend),
@@ -576,6 +582,9 @@ describe('K5b-2 composition, negotiation, applied descriptor and input validatio
     const g = makeGrant();
     k.bindNew(g);
     expect(k.bind(g).capability('leased-snapshots-v2')).toEqual(CLAIM_V2);
+    activeClaims = [CLAIM_GEN];
+    expectSyncCode(() => k.bind(g), 'unsupported-profile', 'bind refuses after required claim is withdrawn');
+    expectSyncCode(() => k.bindNew(makeGrant()), 'unsupported-profile', 'bindNew refuses after required claim is withdrawn');
 
     // Applied registration: same input accepted descriptor-less, rejected with descriptor; changing descriptor on same incarnation fails
     const desc1: GenerationDescriptorConfig = {
@@ -1059,8 +1068,65 @@ describe('K5b-2 B9 rebase recovery, lineage tip, producer binding and view purge
     await sealAllPort(fresh, reb1, f2);
     await checkRetry('sealed');
     await fresh.publish(reb1, { metadata: 'G2' }, { fence: f2 });
-    // (j) already-published recovery
-    await checkRetry('published');
+    // (j) already-published recovery: verify Rule 2.5 caller procedure performs ZERO sealStep/publish/abort/begin calls
+    const makeSpyPort = (target: GenerationsPort) => {
+      const calls = { begin: 0, stage: 0, sealStep: 0, publish: 0, rebase: 0, abort: 0, receipt: 0 };
+      const spy: GenerationsPort = {
+        begin: (...a) => { calls.begin += 1; return target.begin(...a); },
+        stage: (...a) => { calls.stage += 1; return target.stage(...a); },
+        sealStep: (...a) => { calls.sealStep += 1; return target.sealStep(...a); },
+        publish: (...a) => { calls.publish += 1; return target.publish(...a); },
+        rebase: (...a) => { calls.rebase += 1; return target.rebase(...a); },
+        abort: (...a) => { calls.abort += 1; return target.abort(...a); },
+        state: (...a) => target.state(...a),
+        pointer: (...a) => target.pointer(...a),
+        readRecord: (...a) => target.readRecord(...a),
+        readProjection: (...a) => target.readProjection(...a),
+        receipt: (...a) => { calls.receipt += 1; return target.receipt(...a); },
+        journal: (...a) => target.journal(...a),
+        dispose: (...a) => target.dispose(...a),
+      };
+      return { spy, calls };
+    };
+    const runRule25Recovery = async (
+      port: GenerationsPort,
+      predecessor: GenerationHandleShape,
+      options: Parameters<GenerationsPort['rebase']>[1],
+      fence: WriterFence,
+      mode: 'continue' | 'abandon',
+    ) => {
+      const res = await port.rebase(predecessor, options, { fence });
+      const tipState = res.outcome === 'rebased' ? res.state : res.tip.state;
+      const tipGen = res.outcome === 'rebased' ? res.generation : res.tip.generation;
+      const tipHandle = res.outcome === 'rebased' ? res : res.tip.handle;
+      if (tipState === 'published' || tipState === 'superseded') {
+        const rec = await port.receipt(predecessor.view, tipGen);
+        return { action: 'committed' as const, res, receipt: rec };
+      }
+      if (mode === 'abandon' && tipHandle && (tipState === 'staging' || tipState === 'sealing' || tipState === 'sealed')) {
+        try {
+          await port.abort(tipHandle, { fence });
+          return { action: 'aborted' as const, res };
+        } catch (err) {
+          if (isStorageError(err) && (err.code === 'invalid-command' || err.code === 'denied')) {
+            return { action: 'recover-again' as const, res, error: err };
+          }
+          throw err;
+        }
+      }
+      return { action: 'other' as const, res };
+    };
+
+    const jSpy = makeSpyPort(fresh);
+    const jOutcome = await runRule25Recovery(jSpy.spy, predA, { producerGenerationId: 'prod-A' }, f2, 'continue');
+    expect(jOutcome.action).toBe('committed');
+    assert.equal(jOutcome.res.outcome, 'rebased');
+    expect(jOutcome.res.state).toBe('published');
+    expect(jOutcome.receipt?.generation).toBe(reb1.generation);
+    expect(jSpy.calls.sealStep).toBe(0);
+    expect(jSpy.calls.publish).toBe(0);
+    expect(jSpy.calls.abort).toBe(0);
+    expect(jSpy.calls.begin).toBe(0);
     await publish(fresh, 'v-a', { 'k:next': 'n' }, 'G3', f2);
     await checkRetry('superseded');
 
@@ -1135,18 +1201,42 @@ describe('K5b-2 B9 rebase recovery, lineage tip, producer binding and view purge
     expect(ctx.backend.serializedStateContains('secret-payload-xyz')).toBe(false);
     expect(ctx.backend.serializedStateContains('priv-prod-xyz')).toBe(false);
 
-    // (h) race: successor published between recovery and abort -> abort invalid-command; recovery reports tip published
+    // (h) race: successor published between recovery and abort -> abort invalid-command; recovery reports tip published; no begin;
+    //     and denied/fenced abort leads to recovery with zero begin calls
     await publish(g, 'v-h', { 'k:0': '0' }, 'G0', f1);
-    const predH = await g.begin('v-h', undefined, { fence: f1 });
+    const predH = await g.begin('v-h', { producerGenerationId: 'prod-H' }, { fence: f1 });
     await publish(g, 'v-h', { 'k:1': '1' }, 'G1', f1);
     const rebH = await g.rebase(predH, {}, { fence: f1 });
     assert.equal(rebH.outcome, 'rebased');
+    // Subcase 1: concurrent publish before caller's abort
     await sealAllPort(g, rebH, f1);
     await g.publish(rebH, { metadata: 'G2' }, { fence: f1 });
-    await expectCode(() => g.abort(rebH, { fence: f1 }), 'invalid-command', 'B9 (h): abort of published successor fails');
-    const recH = await g.rebase(predH, {}, { fence: f2 });
-    assert.equal(recH.outcome, 'rebased');
-    expect(recH.state).toBe('published');
+    const hSpy = makeSpyPort(g);
+    await expectCode(() => hSpy.spy.abort(rebH, { fence: f1 }), 'invalid-command', 'B9 (h): abort of published successor fails');
+    const hRec = await runRule25Recovery(hSpy.spy, predH, {}, f2, 'continue');
+    expect(hRec.action).toBe('committed');
+    assert.equal(hRec.res.outcome, 'rebased');
+    expect(hRec.res.state).toBe('published');
+    expect(hSpy.calls.begin).toBe(0);
+    expect(hSpy.calls.sealStep).toBe(0);
+    expect(hSpy.calls.publish).toBe(0);
+
+    // Subcase 2: denied/fenced abort leads to renewed recovery with ZERO begin calls
+    await publish(g, 'v-h2', { 'k:0': '0' }, 'G0', f1);
+    const predH2 = await g.begin('v-h2', { producerGenerationId: 'prod-H2' }, { fence: f1 });
+    await publish(g, 'v-h2', { 'k:1': '1' }, 'G1', f1);
+    await g.rebase(predH2, {}, { fence: f1 });
+    ctx.backend.setFenceValidator((_s, fence, op) => {
+      if (op !== 'maintain' && fence?.epoch === '1') throw new StorageDeniedError('stale caller fence');
+    });
+    const h2Spy = makeSpyPort(g);
+    const fencedAbandon = await runRule25Recovery(h2Spy.spy, predH2, {}, f1, 'abandon').catch((err) => err);
+    assert.ok(isStorageError(fencedAbandon) && fencedAbandon.code === 'denied', 'B9 (h): fenced abort/rebase denied');
+    // Caller renews fence to f2 and recovers — never calls begin
+    const recoveredH2 = await runRule25Recovery(h2Spy.spy, predH2, {}, f2, 'abandon');
+    expect(recoveredH2.action).toBe('aborted');
+    expect(h2Spy.calls.begin).toBe(0);
+    ctx.backend.setFenceValidator(undefined);
 
     // (k) subsequent rebase: P -> S -> S2; retry on P -> successor-rebased with tip = S2, steps = 2, usable tip.handle
     await publish(g, 'v-k', { 'k:0': '0' }, 'G0', f1);
@@ -1503,48 +1593,763 @@ describe('K5b-2 B11 (v2), R6-N11, R6-N06, M8 and CTD-1', () => {
       'R6-N06: legacy pin row denied with undefined reason on v2',
     );
 
-    // M8: maxima enforced, caller workBudget may only lower bounds, clean rollback on capacity-exceeded
-    const m8Ctx = createIndexedFixture({
-      backendOptions: { rebaseMaxima: { ...DEFAULT_REBASE_BACKEND_MAXIMA, maxDependencyEdges: 3, maxOutputBytes: 256 } },
+    // M8: independent discriminators for ALL 8 maxima (no cross-limit masking), caller workBudget lowering & clean rollback
+    // 1. maxDependencyEdges (records small so maxOutputBytes is never hit)
+    const m8EdgeCtx = createIndexedFixture({
+      backendOptions: { rebaseMaxima: { ...DEFAULT_REBASE_BACKEND_MAXIMA, maxDependencyEdges: 3 } },
     });
-    const gM8 = m8Ctx.bound.generationsExact(CLAIM_GEN);
-    const predM8 = await gM8.begin('v-m8');
-    await gM8.stage(predM8, { records: { a: 'x'.repeat(200), b: 'y'.repeat(200) } });
-    const hotM8 = await gM8.begin('v-m8');
-    await gM8.stage(hotM8, { records: { h: '1' } });
-    await sealAllPort(gM8, hotM8);
-    await gM8.publish(hotM8, { metadata: 'H' });
-
-    // Caller attempting to raise workBudget above backend maxima -> invalid-command
+    const gEdge = m8EdgeCtx.bound.generationsExact(CLAIM_GEN);
+    const predEdge = await gEdge.begin('v-m8-edge');
+    await gEdge.stage(predEdge, { records: { a: '1', b: '2' } });
+    const hotEdge = await gEdge.begin('v-m8-edge');
+    await gEdge.stage(hotEdge, { records: { h: '1' } });
+    await sealAllPort(gEdge, hotEdge);
+    await gEdge.publish(hotEdge, { metadata: 'H' });
+    // Attempting to raise workBudget above backend maxima -> invalid-command
     await expectCode(
-      () => gM8.rebase(predM8, {}, { workBudget: { maxDependencyEdges: 4 } }),
+      () => gEdge.rebase(predEdge, {}, { workBudget: { maxDependencyEdges: 4 } }),
       'invalid-command',
       'M8: workBudget cannot exceed backend maxima',
     );
-    // Exceeding maxOutputBytes -> capacity-exceeded with clean rollback (predecessor stays staging)
-    await expectCode(() => gM8.rebase(predM8), 'capacity-exceeded', 'M8: maxOutputBytes enforced');
-    expect(await gM8.state('v-m8', predM8.generation)).toBe('staging');
-    // Lowering workBudget to 1 edge on a 2-edge coupled group -> capacity-exceeded
-    await expectCode(
-      () =>
-        gM8.rebase(
-          predM8,
-          {
-            coupledGroups: [[
-              { kind: 'record', key: 'a' },
-              { kind: 'record', key: 'b' },
-              { kind: 'record', key: 'c' },
-            ]],
-          },
-          { workBudget: { maxDependencyEdges: 1 } },
-        ),
-      'capacity-exceeded',
-      'M8: lowered workBudget enforced',
-    );
-    expect(await gM8.state('v-m8', predM8.generation)).toBe('staging');
+    // 2-edge coupledGroup fails when lowered to 1, succeeds at 2 (proves failure is ONLY maxDependencyEdges)
+    const twoEdgeOpts = {
+      coupledGroups: [[
+        { kind: 'record' as const, key: 'a' },
+        { kind: 'record' as const, key: 'b' },
+        { kind: 'record' as const, key: 'c' },
+      ]],
+    };
+    try {
+      await gEdge.rebase(predEdge, twoEdgeOpts, { workBudget: { maxDependencyEdges: 1 } });
+      assert.fail('M8: expected maxDependencyEdges capacity-exceeded');
+    } catch (err) {
+      assert.ok(isStorageError(err) && err.code === 'capacity-exceeded');
+      expect(err.message).toMatch(/maxDependencyEdges/);
+    }
+    expect(await gEdge.state('v-m8-edge', predEdge.generation)).toBe('staging');
+    const okEdge = await gEdge.rebase(predEdge, twoEdgeOpts, { workBudget: { maxDependencyEdges: 2 } });
+    expect(okEdge.outcome).toBe('rebased');
+
+    // 2. maxInputBytes
+    const m8InputCtx = createIndexedFixture();
+    const gInput = m8InputCtx.bound.generationsExact(CLAIM_GEN);
+    const predInput = await gInput.begin('v-m8-in');
+    await gInput.stage(predInput, { records: { a: '1' } });
+    const hotInput = await gInput.begin('v-m8-in');
+    await gInput.stage(hotInput, { records: { h: '1' } });
+    await sealAllPort(gInput, hotInput);
+    await gInput.publish(hotInput, { metadata: 'H' });
+    const bigOpts = { guardedRecords: ['g1', 'g2', 'g3', 'g4', 'g5', 'g6', 'g7', 'g8'] };
+    try {
+      await gInput.rebase(predInput, bigOpts, { workBudget: { maxInputBytes: 20 } });
+      assert.fail('M8: expected maxInputBytes capacity-exceeded');
+    } catch (err) {
+      assert.ok(isStorageError(err) && err.code === 'capacity-exceeded');
+      expect(err.message).toMatch(/maxInputBytes/);
+    }
+    expect(await gInput.state('v-m8-in', predInput.generation)).toBe('staging');
+    expect((await gInput.rebase(predInput, bigOpts, { workBudget: { maxInputBytes: 1024 } })).outcome).toBe('rebased');
+
+    // 3. maxKeyBytes
+    const m8KeyCtx = createIndexedFixture();
+    const gKey = m8KeyCtx.bound.generationsExact(CLAIM_GEN);
+    const predKey = await gKey.begin('v-m8-key');
+    await gKey.stage(predKey, { records: { a: '1' } });
+    const hotKey = await gKey.begin('v-m8-key');
+    await gKey.stage(hotKey, { records: { h: '1' } });
+    await sealAllPort(gKey, hotKey);
+    await gKey.publish(hotKey, { metadata: 'H' });
+    try {
+      await gKey.rebase(predKey, { guardedRecords: ['k'.repeat(40)] }, { workBudget: { maxKeyBytes: 16 } });
+      assert.fail('M8: expected maxKeyBytes capacity-exceeded');
+    } catch (err) {
+      assert.ok(isStorageError(err) && err.code === 'capacity-exceeded');
+      expect(err.message).toMatch(/maxKeyBytes/);
+    }
+    expect(await gKey.state('v-m8-key', predKey.generation)).toBe('staging');
+    expect((await gKey.rebase(predKey, { guardedRecords: ['k'.repeat(16)] }, { workBudget: { maxKeyBytes: 16 } })).outcome).toBe('rebased');
+
+    // 4. maxExaminedRows
+    const m8RowsCtx = createIndexedFixture();
+    const gRows = m8RowsCtx.bound.generationsExact(CLAIM_GEN);
+    const predRows = await gRows.begin('v-m8-rows');
+    await gRows.stage(predRows, { records: { a: '1' } });
+    const hotRows = await gRows.begin('v-m8-rows');
+    await gRows.stage(hotRows, { records: { h1: '1', h2: '2', h3: '3' } });
+    await sealAllPort(gRows, hotRows);
+    await gRows.publish(hotRows, { metadata: 'H' });
+    try {
+      await gRows.rebase(predRows, {}, { workBudget: { maxExaminedRows: 2 } });
+      assert.fail('M8: expected maxExaminedRows capacity-exceeded');
+    } catch (err) {
+      assert.ok(isStorageError(err) && err.code === 'capacity-exceeded');
+      expect(err.message).toMatch(/maxExaminedRows/);
+    }
+    expect(await gRows.state('v-m8-rows', predRows.generation)).toBe('staging');
+    expect((await gRows.rebase(predRows, {}, { workBudget: { maxExaminedRows: 3 } })).outcome).toBe('rebased');
+
+    // 5. maxExaminedBytes
+    const m8ExBytesCtx = createIndexedFixture();
+    const gExBytes = m8ExBytesCtx.bound.generationsExact(CLAIM_GEN);
+    const predExBytes = await gExBytes.begin('v-m8-exb');
+    await gExBytes.stage(predExBytes, { records: { a: '1' } });
+    const hotExBytes = await gExBytes.begin('v-m8-exb');
+    await gExBytes.stage(hotExBytes, { records: { h: 'z'.repeat(300) } });
+    await sealAllPort(gExBytes, hotExBytes);
+    await gExBytes.publish(hotExBytes, { metadata: 'H' });
+    try {
+      await gExBytes.rebase(predExBytes, {}, { workBudget: { maxExaminedBytes: 100 } });
+      assert.fail('M8: expected maxExaminedBytes capacity-exceeded');
+    } catch (err) {
+      assert.ok(isStorageError(err) && err.code === 'capacity-exceeded');
+      expect(err.message).toMatch(/maxExaminedBytes/);
+    }
+    expect(await gExBytes.state('v-m8-exb', predExBytes.generation)).toBe('staging');
+    expect((await gExBytes.rebase(predExBytes, {}, { workBudget: { maxExaminedBytes: 1024 } })).outcome).toBe('rebased');
+
+    // 6. maxComparisonBytes
+    const m8CmpCtx = createIndexedFixture({
+      generation: {
+        descriptor: {
+          recordRules: [{ prefix: 'commit:', mutability: 'immutable-canonical' }],
+          privateViewPrefixes: [],
+          observationDomains: [],
+          allowMutableProjectionTombstones: false,
+        },
+      },
+    });
+    const gCmp = m8CmpCtx.bound.generationsExact(CLAIM_GEN);
+    const predCmp = await gCmp.begin('v-m8-cmp');
+    await gCmp.stage(predCmp, { records: { 'commit:big': 'c'.repeat(200) } });
+    const hotCmp = await gCmp.begin('v-m8-cmp');
+    await gCmp.stage(hotCmp, { records: { 'commit:big': 'c'.repeat(200) } });
+    await sealAllPort(gCmp, hotCmp);
+    await gCmp.publish(hotCmp, { metadata: 'H' });
+    try {
+      await gCmp.rebase(predCmp, {}, { workBudget: { maxComparisonBytes: 100 } });
+      assert.fail('M8: expected maxComparisonBytes capacity-exceeded');
+    } catch (err) {
+      assert.ok(isStorageError(err) && err.code === 'capacity-exceeded');
+      expect(err.message).toMatch(/maxComparisonBytes/);
+    }
+    expect(await gCmp.state('v-m8-cmp', predCmp.generation)).toBe('staging');
+    expect((await gCmp.rebase(predCmp, {}, { workBudget: { maxComparisonBytes: 1024 } })).outcome).toBe('rebased');
+
+    // 7. maxOutputBytes
+    const m8OutCtx = createIndexedFixture({
+      backendOptions: { rebaseMaxima: { ...DEFAULT_REBASE_BACKEND_MAXIMA, maxOutputBytes: 256 } },
+    });
+    const gOut = m8OutCtx.bound.generationsExact(CLAIM_GEN);
+    const predOut = await gOut.begin('v-m8-out');
+    await gOut.stage(predOut, { records: { a: 'x'.repeat(200), b: 'y'.repeat(200) } });
+    const hotOut = await gOut.begin('v-m8-out');
+    await gOut.stage(hotOut, { records: { h: '1' } });
+    await sealAllPort(gOut, hotOut);
+    await gOut.publish(hotOut, { metadata: 'H' });
+    try {
+      await gOut.rebase(predOut);
+      assert.fail('M8: expected maxOutputBytes capacity-exceeded');
+    } catch (err) {
+      assert.ok(isStorageError(err) && err.code === 'capacity-exceeded');
+      expect(err.message).toMatch(/maxOutputBytes/);
+    }
+    expect(await gOut.state('v-m8-out', predOut.generation)).toBe('staging');
+
+    // 8. maxTransactionDurationMs
+    const m8DurCtx = createIndexedFixture();
+    const gDur = m8DurCtx.bound.generationsExact(CLAIM_GEN);
+    const predDur = await gDur.begin('v-m8-dur');
+    await gDur.stage(predDur, { records: { a: '1' } });
+    const hotDur = await gDur.begin('v-m8-dur');
+    await gDur.stage(hotDur, { records: { h: '1' } });
+    await sealAllPort(gDur, hotDur);
+    await gDur.publish(hotDur, { metadata: 'H' });
+    m8DurCtx.backend.setCommitDelayHook(() => {
+      const until = Date.now() + 20;
+      while (Date.now() < until) { /* spin past 5ms workBudget */ }
+    });
+    try {
+      await gDur.rebase(predDur, {}, { workBudget: { maxTransactionDurationMs: 5 } });
+      assert.fail('M8: expected maxTransactionDurationMs capacity-exceeded');
+    } catch (err) {
+      assert.ok(isStorageError(err) && err.code === 'capacity-exceeded');
+      expect(err.message).toMatch(/maxTransactionDurationMs/);
+    }
+    expect(await gDur.state('v-m8-dur', predDur.generation)).toBe('staging');
+    m8DurCtx.backend.setCommitDelayHook(undefined);
+    expect((await gDur.rebase(predDur, {}, { workBudget: { maxTransactionDurationMs: 500 } })).outcome).toBe('rebased');
 
     // Sanity check isStorageDeniedReason helper
     expect(isStorageDeniedReason('expired')).toBe(true);
     expect(isStorageDeniedReason(undefined)).toBe(false);
+  });
+});
+
+// ============================================================================
+// Astra #1224 Review Regression Discriminators (Findings 1–8)
+// ============================================================================
+
+describe('K5b-2 Astra #1224 review regressions (Findings 1-8)', () => {
+  it('Finding 1: serializes concurrent CAS publications, pin/disposal races, and release/publish races', async () => {
+    // 1a. Concurrent CAS publications against the same base G0
+    const ctx = createIndexedFixture();
+    const g = ctx.bound.generationsExact(CLAIM_GEN);
+    const v2 = ctx.bound.leasedSnapshotsV2(CLAIM_V2);
+
+    const g0 = await g.begin('v-conc');
+    await g.stage(g0, { records: { base: '0' } });
+    await sealAllPort(g, g0);
+    await g.publish(g0, { metadata: 'G0' });
+
+    const h1 = await g.begin('v-conc');
+    const h2 = await g.begin('v-conc');
+    await g.stage(h1, { records: { winner: 'h1' } });
+    await g.stage(h2, { records: { winner: 'h2' } });
+    await sealAllPort(g, h1);
+    await sealAllPort(g, h2);
+
+    const casResults = await Promise.allSettled([
+      g.publish(h1, { metadata: 'G1-a' }),
+      g.publish(h2, { metadata: 'G1-b' }),
+    ]);
+    const fulfilled = casResults.filter((r) => r.status === 'fulfilled');
+    const rejected = casResults.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    assert.ok(isStorageError(rejected[0]!.reason) && rejected[0]!.reason.code === 'cas-conflict', 'concurrent loser gets cas-conflict');
+    expect((await g.pointer('v-conc')).version).toBe(2);
+    expect((await g.journal('v-conc')).length).toBe(2);
+
+    // 1b. Concurrent reopenBoundary pin vs dispose race on superseded G0
+    const g1 = await g.begin('v-pin-race');
+    await g.stage(g1, { records: { k: 'v0' } });
+    await sealAllPort(g, g1);
+    await g.publish(g1, { metadata: 'R0' });
+    const pin0 = await v2.pin(['v-pin-race'], 60_000);
+    const g2 = await g.begin('v-pin-race');
+    await g.stage(g2, { records: { k: 'v1' } });
+    await sealAllPort(g, g2);
+    await g.publish(g2, { metadata: 'R1' });
+    await v2.release(pin0);
+
+    const [reopenRes, disposeRes] = await Promise.allSettled([
+      v2.pin(['v-pin-race'], 60_000, { reopenBoundary: pin0.boundaryToken }),
+      g.dispose('v-pin-race'),
+    ]);
+    assert.equal(disposeRes.status, 'fulfilled');
+    const disposedIds = disposeRes.value;
+    if (reopenRes.status === 'fulfilled') {
+      expect(disposedIds).not.toContain(g1.generation);
+      expect(await v2.readPinned(reopenRes.value, 'v-pin-race', 'k')).toBe('v0');
+    } else {
+      assert.ok(isStorageError(reopenRes.reason) && reopenRes.reason.code === 'denied');
+      expect((reopenRes.reason as StorageDeniedError).reason).toBe('not-retained');
+      expect(disposedIds).toContain(g1.generation);
+    }
+
+    // 1c. Concurrent releasePinV2 vs publish must never clobber the published generation
+    const pubBase = await g.begin('v-rel-pub');
+    await g.stage(pubBase, { records: { k: 'old' } });
+    await sealAllPort(g, pubBase);
+    await g.publish(pubBase, { metadata: 'P0' });
+    const livePin = await v2.pin(['v-rel-pub'], 60_000);
+    const nextGen = await g.begin('v-rel-pub');
+    await g.stage(nextGen, { records: { k: 'new' } });
+    await sealAllPort(g, nextGen);
+
+    await Promise.all([v2.release(livePin), g.publish(nextGen, { metadata: 'P1' })]);
+    expect((await g.pointer('v-rel-pub')).generation).toBe(nextGen.generation);
+    expect(await g.readRecord('v-rel-pub', 'k')).toBe('new');
+    await expectReason(() => v2.readPinned(livePin, 'v-rel-pub', 'k'), 'released', 'pin release persisted alongside publish');
+  });
+
+  it('Finding 2: enforces Rule 1.1 and §8.3 authorization at the linearization point (barriers, requiredViews, authorityBinding, stale fences, binding revisions)', async () => {
+    let expectedBindingRevision = 1;
+    let currentFenceEpoch = '1';
+    let coordBlockedView: string | null = null;
+    const activeMaintFence: WriterFence = { fenceId: 'maint-1', epoch: '1' };
+
+    const backend = new TestIndexedGenerationBackend();
+    const mem = new MemoryBackend(undefined, undefined, backend);
+    const coordinator = new RootMutationCoordinator(mem, {
+      accessible: (_state, _kind, key) => key !== coordBlockedView,
+      fence: (_grant, fence) => {
+        if (fence.epoch !== currentFenceEpoch) {
+          throw new StorageDeniedError('stale coordinator fence');
+        }
+      },
+    });
+    const kernel = createKernel({
+      moduleId: 'engram-live',
+      incarnation: 'inc-f2',
+      backend: mem,
+      coordinator,
+      authority: {
+        attest: (grant) => {
+          const ma = grant.moduleAuthority as { readonly bindingRevision?: number } | null;
+          if (ma?.bindingRevision !== undefined && ma.bindingRevision !== expectedBindingRevision) {
+            throw new StorageDeniedError('stale L6a binding revision');
+          }
+        },
+      },
+      generation: {
+        fencing: 'required',
+        maintenance: { maintenanceFence: () => activeMaintFence },
+      },
+    });
+
+    const triangleRev1 = {
+      declarationId: 'decl:live-1',
+      cloneId: 'clone:1',
+      worktreeId: 'wt:1',
+      declarationRevision: 1,
+      bindingRevision: 1,
+      serverWorkspaceId: 'sw-1',
+      serverIssuer: 'si-1',
+    };
+    const triangleRev2 = { ...triangleRev1, bindingRevision: 2 };
+    const grantRev1 = makeGrant({ moduleAuthority: triangleRev1 });
+    const grantRev1Renewed = makeGrant({ moduleAuthority: triangleRev1 });
+    const grantRev2 = makeGrant({ moduleAuthority: triangleRev2 });
+
+    const b1 = kernel.bindNew(grantRev1);
+    const b1Renewed = kernel.bindNew(grantRev1Renewed);
+    const g1 = b1.generationsExact(CLAIM_GEN);
+    const v1Port = b1.leasedSnapshotsV1();
+    const v2Port = b1.leasedSnapshotsV2(CLAIM_V2);
+    const v2Renewed = b1Renewed.leasedSnapshotsV2(CLAIM_V2);
+    const f1: WriterFence = { fenceId: 'w-1', epoch: '1' };
+
+    // Publish G0 cleanly
+    const h0 = await g1.begin('v-auth', undefined, { fence: f1 });
+    await g1.stage(h0, { records: { k: 'v0' } }, { fence: f1 });
+    await sealAllPort(g1, h0, f1);
+    await g1.publish(h0, { metadata: 'G0' }, { fence: f1 });
+    const pinV2 = await v2Port.pin(['v-auth'], 60_000);
+
+    // 2a. Backend view barrier (txBarrierSnapshot) blocks BOTH mutations and reads/pins
+    backend.setViewBarrier('v-auth', true);
+    await expectDeniedNoReason(() => g1.begin('v-auth', undefined, { fence: f1 }), 'barrier denies begin');
+    await expectDeniedNoReason(() => g1.readRecord('v-auth', 'k'), 'barrier denies readRecord');
+    await expectDeniedNoReason(() => g1.pointer('v-auth'), 'barrier denies pointer');
+    await expectDeniedNoReason(() => v1Port.pin(['v-auth'], 10_000), 'barrier denies v1 pin');
+    await expectDeniedNoReason(() => g1.dispose('v-auth'), 'barrier denies dispose');
+    backend.setViewBarrier('v-auth', false);
+
+    // 2b. Coordinator barrier enforces requiredViews & commit view
+    coordBlockedView = 'v-auth';
+    await expectDeniedNoReason(() => g1.begin('v-auth', undefined, { fence: f1 }), 'coordinator barrier denies begin');
+    await expectDeniedNoReason(() => g1.readRecord('v-auth', 'k'), 'coordinator barrier denies readRecord');
+    await expectDeniedNoReason(() => v2Port.pin(['v-auth'], 10_000), 'coordinator barrier denies v2 pin');
+    coordBlockedView = null;
+
+    // 2c. Authority binding: renewed grant with same binding succeeds; divergent binding revision denied
+    expect(await v2Renewed.readPinned(pinV2, 'v-auth', 'k')).toBe('v0');
+    const reopenedSame = await v2Renewed.pin(['v-auth'], 60_000, { reopenBoundary: pinV2.boundaryToken });
+    expect(await v2Renewed.readPinned(reopenedSame, 'v-auth', 'k')).toBe('v0');
+
+    expectedBindingRevision = 2;
+    const b2 = kernel.bindNew(grantRev2);
+    const v2Rev2 = b2.leasedSnapshotsV2(CLAIM_V2);
+    // Old grant rev1 now fails L6a attestation at linearization point
+    await expectDeniedNoReason(() => g1.begin('v-auth', undefined, { fence: f1 }), 'stale L6a binding revision denies begin');
+    await expectDeniedNoReason(() => g1.readRecord('v-auth', 'k'), 'stale L6a binding revision denies readRecord');
+    // New grant rev2 fails authorityBinding check against pinV2 bound to rev1
+    await expectDeniedNoReason(() => v2Rev2.readPinned(pinV2, 'v-auth', 'k'), 'mismatched authorityBinding denies readPinnedV2');
+    await expectDeniedNoReason(
+      () => v2Rev2.pin(['v-auth'], 60_000, { reopenBoundary: pinV2.boundaryToken }),
+      'mismatched authorityBinding denies reopenBoundary',
+    );
+    await expectDeniedNoReason(() => v2Rev2.release(pinV2), 'mismatched authorityBinding denies releasePinV2');
+
+    // 2d. Stale caller fence caught by coordinator at linearization point
+    const g2 = b2.generationsExact(CLAIM_GEN);
+    currentFenceEpoch = '2';
+    await expectDeniedNoReason(() => g2.begin('v-auth', undefined, { fence: f1 }), 'stale caller fence denied by coordinator');
+    const f2: WriterFence = { fenceId: 'w-1', epoch: '2' };
+    const hGood = await g2.begin('v-auth', undefined, { fence: f2 });
+    expect(hGood.view).toBe('v-auth');
+    await g2.stage(hGood, { records: { k: 'v-race' } }, { fence: f2 });
+    await sealAllPort(g2, hGood, f2);
+
+    // 2d-lin. Queued linearization-point race: barrier & stale fence activated while op2 waits behind op1's lock
+    let flipOnFirstCommit = true;
+    backend.setFenceValidator(() => {
+      if (flipOnFirstCommit) {
+        flipOnFirstCommit = false;
+        backend.setViewBarrier('v-auth', true);
+      }
+    });
+    const [op1Res, op2Res] = await Promise.allSettled([
+      g2.begin('v-other', undefined, { fence: f2 }),
+      g2.publish(hGood, { metadata: 'should-be-blocked-at-linearization' }, { fence: f2 }),
+    ]);
+    backend.setFenceValidator(undefined);
+    backend.setViewBarrier('v-auth', false);
+    expect(op1Res.status).toBe('fulfilled');
+    expect(op2Res.status).toBe('rejected');
+    if (op2Res.status === 'rejected') {
+      assert.ok(isStorageError(op2Res.reason) && op2Res.reason.code === 'denied');
+      expect((op2Res.reason as StorageDeniedError).reason).toBeUndefined();
+    }
+    expect(await g2.readRecord('v-auth', 'k')).toBe('v0');
+
+    // 2e. Maintenance fence rotated between entry and linearization point denied
+    let maintCalls = 0;
+    const mKernel = createKernel({
+      moduleId: 'engram-live',
+      incarnation: 'inc-f2-maint',
+      backend: new MemoryBackend(undefined, undefined, new TestIndexedGenerationBackend()),
+      generation: {
+        fencing: 'required',
+        maintenance: {
+          maintenanceFence: () => {
+            maintCalls += 1;
+            return { fenceId: 'maint-rot', epoch: String(maintCalls) };
+          },
+        },
+      },
+    });
+    const mBound = mKernel.bindNew(makeGrant()).generationsExact(CLAIM_GEN);
+    await expectDeniedNoReason(() => mBound.dispose('v-m'), 'maintenance fence rotated before commit linearization denied');
+  });
+
+  it('Finding 3: clears stamp on unstamped replacement and enforces Rule 3.5 for both missing-stamp variants', async () => {
+    const desc: GenerationDescriptorConfig = {
+      recordRules: [{ prefix: 'ref:', mutability: 'mutable-visibility', observationDomain: 'refs' }],
+      privateViewPrefixes: [],
+      observationDomains: ['refs'],
+      allowMutableProjectionTombstones: false,
+    };
+    const ctx = createIndexedFixture({ generation: { descriptor: desc } });
+    const g = ctx.bound.generationsExact(CLAIM_GEN);
+
+    // Variant 1: initial domain (no published frontier for 'refs') -> invalid-command at sealStep
+    const hInit = await g.begin('v-f3-init');
+    await g.stage(hInit, { records: { 'ref:a': 'v1' }, observationFrontier: { domains: { refs: '5' } } });
+    await g.stage(hInit, { records: { 'ref:a': 'v2' } }); // unstamped replacement clears previous stamp
+    await expectCode(() => g.sealStep(hInit, 5), 'invalid-command', 'Finding 3 (initial domain): unstamped replacement fails sealStep with invalid-command');
+
+    // Variant 2: published frontier exists for 'refs' -> cas-conflict 'stale observation frontier' at sealStep
+    const seed = await g.begin('v-f3-pub');
+    await g.stage(seed, { records: { 'ref:seed': 's' }, observationFrontier: { domains: { refs: '5' } } });
+    await sealAllPort(g, seed);
+    await g.publish(seed, { metadata: 'G0' });
+
+    const hPub = await g.begin('v-f3-pub');
+    await g.stage(hPub, { records: { 'ref:a': 'v1' }, observationFrontier: { domains: { refs: '6' } } });
+    await g.stage(hPub, { records: { 'ref:a': 'v2' } }); // unstamped replacement clears previous stamp
+    try {
+      await g.sealStep(hPub, 5);
+      assert.fail('Finding 3 (published frontier): expected cas-conflict');
+    } catch (err) {
+      assert.ok(isStorageError(err) && err.code === 'cas-conflict');
+      expect(err.message).toBe('stale observation frontier');
+    }
+  });
+
+  it('Finding 4: enforces immutable canonical identity on ordinary publish and preserves cross-view logical visibility on rebase', async () => {
+    const desc: GenerationDescriptorConfig = {
+      recordRules: [
+        { prefix: 'commit:', mutability: 'immutable-canonical', dependentProjections: ['p:summary:'] },
+        { prefix: 'ref:', mutability: 'mutable-visibility', observationDomain: 'refs' },
+      ],
+      projectionRules: [{ prefix: 'p:summary:', allowTombstone: false }],
+      privateViewPrefixes: [],
+      observationDomains: ['refs'],
+      allowMutableProjectionTombstones: false,
+    };
+    const ctx = createIndexedFixture({ generation: { descriptor: desc } });
+    const g = ctx.bound.generationsExact(CLAIM_GEN);
+
+    // 4a. Ordinary publication byte conflict (same-view and cross-view)
+    const gA0 = await g.begin('v-a');
+    await g.stage(gA0, { records: { 'commit:c1': 'canonical-v1' } });
+    await sealAllPort(g, gA0);
+    await g.publish(gA0, { metadata: 'A0' });
+
+    const gA1Bad = await g.begin('v-a');
+    await g.stage(gA1Bad, { records: { 'commit:c1': 'tampered-same-view' } });
+    await sealAllPort(g, gA1Bad);
+    await expectCode(() => g.publish(gA1Bad, { metadata: 'A1-bad' }), 'idempotency-conflict', 'same-view immutable overwrite refused on publish');
+    expect(await g.readRecord('v-a', 'commit:c1')).toBe('canonical-v1');
+    expect(ctx.backend.hasCanonicalRecord('commit:c1')).toBe('canonical-v1');
+
+    const gB0Bad = await g.begin('v-b');
+    await g.stage(gB0Bad, { records: { 'commit:c1': 'tampered-cross-view' } });
+    await sealAllPort(g, gB0Bad);
+    await expectCode(() => g.publish(gB0Bad, { metadata: 'B0-bad' }), 'idempotency-conflict', 'cross-view immutable overwrite refused on publish');
+    expect(await g.readRecord('v-b', 'commit:c1')).toBeNull();
+    expect(ctx.backend.hasCanonicalRecord('commit:c1')).toBe('canonical-v1');
+
+    // 4b. Cross-view canonical dedup during rebase preserves logical visibility in target view
+    const gMain0 = await g.begin('v-main');
+    await g.stage(gMain0, { records: { 'ref:main': 'r0' }, observationFrontier: { domains: { refs: '1' } } });
+    await sealAllPort(g, gMain0);
+    await g.publish(gMain0, { metadata: 'M0' });
+
+    const hist = await g.begin('v-main');
+    await g.stage(hist, {
+      records: { 'commit:c1': 'canonical-v1' },
+      projections: { 'p:summary:c1': 'sum-c1' },
+    });
+
+    const hot = await g.begin('v-main');
+    await g.stage(hot, { records: { 'ref:main': 'r1' }, observationFrontier: { domains: { refs: '2' } } });
+    await sealAllPort(g, hot);
+    await g.publish(hot, { metadata: 'M1' });
+
+    const reb = await g.rebase(hist);
+    assert.equal(reb.outcome, 'rebased');
+    expect(reb.droppedRecords).toEqual([]);
+    expect(reb.droppedProjections).toEqual([]);
+    // Physical payload skipped in successor staged records, yet logical visibility preserved on seal & publish!
+    expect(ctx.backend.stagedRecordKeys(reb.generation)).not.toContain('commit:c1');
+    await sealAllPort(g, reb);
+    await g.publish(reb, { metadata: 'M2' });
+    expect(await g.readRecord('v-main', 'commit:c1')).toBe('canonical-v1');
+    expect(await g.readProjection('v-main', 'p:summary:c1')).toBe('sum-c1');
+  });
+
+  it('Finding 5: links relationship membership endpoints in Rule 4.1 closure graph so genuine membership intersection evicts entire closure', async () => {
+    const desc: GenerationDescriptorConfig = {
+      recordRules: [
+        { prefix: 'commit:', mutability: 'immutable-canonical', dependentProjections: ['p:summary:'] },
+      ],
+      membershipRules: [
+        { prefix: 'commit:', allowRemoval: true, observationDomain: 'refs' },
+      ],
+      projectionRules: [
+        { prefix: 'p:summary:', allowTombstone: false },
+      ],
+      relationshipRules: [
+        { relationshipType: 'parent', mutability: 'mutable-visibility', observationDomain: 'refs' },
+      ],
+      privateViewPrefixes: [],
+      observationDomains: ['refs'],
+      allowMutableProjectionTombstones: false,
+    };
+    const ctx = createIndexedFixture({ generation: { descriptor: desc } });
+    const g = ctx.bound.generationsExact(CLAIM_GEN);
+
+    // Seed G0 with commit:B and membership commit:B = true
+    const g0 = await g.begin('v-rel-mem');
+    await g.stage(g0, {
+      records: { 'commit:B': 'body-B' },
+      memberships: { 'commit:B': true },
+      observationFrontier: { domains: { refs: '1' } },
+    });
+    await sealAllPort(g, g0);
+    await g.publish(g0, { metadata: 'G0' });
+
+    // Historical writer stages commit:A, memberships for A & B, projection p:summary:A, and relationship parent(commit:A -> commit:B)
+    const hist = await g.begin('v-rel-mem');
+    await g.stage(hist, {
+      records: { 'commit:A': 'body-A' },
+      memberships: { 'commit:A': true, 'commit:B': true },
+      projections: { 'p:summary:A': 'sum-A' },
+      relationships: [{ kind: 'add', relation: 'parent', from: 'commit:A', to: 'commit:B' }],
+      observationFrontier: { domains: { refs: '2' } },
+    });
+
+    // Hot writer publishes ONLY a genuine membership intersection on commit:B (false != true)
+    const hot = await g.begin('v-rel-mem');
+    await g.stage(hot, {
+      memberships: { 'commit:B': false },
+      observationFrontier: { domains: { refs: '2' } },
+    });
+    await sealAllPort(g, hot);
+    await g.publish(hot, { metadata: 'G1' });
+
+    const reb = await g.rebase(hist);
+    assert.equal(reb.outcome, 'rebased');
+    expect(reb.droppedRecords).toEqual(['commit:A']);
+    expect(reb.droppedMemberships).toEqual(['commit:A', 'commit:B']);
+    expect(reb.droppedProjections).toEqual(['p:summary:A']);
+    // Confirm the relationship was evicted too (0 remaining items to seal)
+    expect(await g.sealStep(reb, 10)).toEqual({ state: 'sealed', remaining: 0 });
+  });
+
+  it('Finding 6: applies descriptor privacy on pin-first registration and scrubs private view names & canonical payloads on private purge with live leases', async () => {
+    const desc: GenerationDescriptorConfig = {
+      recordRules: [
+        { prefix: 'commit:', mutability: 'immutable-canonical' },
+        { prefix: 'k:', mutability: 'mutable-visibility' },
+      ],
+      privateViewPrefixes: ['priv:'],
+      observationDomains: [],
+      allowMutableProjectionTombstones: false,
+    };
+    const ctx = createIndexedFixture({ generation: { descriptor: desc } });
+    const g = ctx.bound.generationsExact(CLAIM_GEN);
+    const v1 = ctx.bound.leasedSnapshotsV1();
+    const v2 = ctx.bound.leasedSnapshotsV2(CLAIM_V2);
+
+    // Also seed a committed view with a committed canonical payload to ensure it survives private purge
+    const cPub = await g.begin('repo:committed');
+    await g.stage(cPub, { records: { 'commit:committed-1': 'COMMITTED-BODY-SAFE' } });
+    await sealAllPort(g, cPub);
+    await g.publish(cPub, { metadata: 'C0' });
+
+    const privView = 'priv:pin-first-secret-99';
+    // Pin-first BEFORE any begin on privView
+    const pinFirstV2 = await v2.pin([privView], 60_000);
+    const pinFirstV1 = await v1.pin([privView], 60_000);
+    expect(pinFirstV2.generations[privView]).toBeNull();
+    expect(pinFirstV1.generations[privView]).toBeNull();
+
+    // Publish immutable-canonical + mutable records on privView
+    const g0 = await g.begin(privView);
+    await g.stage(g0, { records: { 'commit:priv-only-99': 'SECRET-CANONICAL-BLOB-99', 'k:1': 'secret-val-99' } });
+    await sealAllPort(g, g0);
+    await g.publish(g0, { metadata: 'priv-meta-99' });
+
+    // Live v1 & v2 pins on G0
+    const pinLiveV2 = await v2.pin([privView], 60_000);
+    const pinLiveV1 = await v1.pin([privView], 60_000);
+
+    // Rebase with producerGenerationId on privView
+    const pred = await g.begin(privView, { producerGenerationId: 'priv-prod-99' });
+    const g1 = await g.begin(privView);
+    await g.stage(g1, { records: { 'k:1': 'secret-val-100' } });
+    await sealAllPort(g, g1);
+    await g.publish(g1, { metadata: 'priv-meta-100' });
+    await g.rebase(pred);
+
+    // Private purge while pins are live
+    await ctx.backend.purgeViewGenerations(ctx.commitCtx('maintain'), privView, 'private');
+
+    // Zero private view names, private keys, private canonical payloads, or private producer ids remain
+    expect(ctx.backend.serializedStateContains('pin-first-secret-99')).toBe(false);
+    expect(ctx.backend.serializedStateContains('SECRET-CANONICAL-BLOB-99')).toBe(false);
+    expect(ctx.backend.serializedStateContains('priv-only-99')).toBe(false);
+    expect(ctx.backend.serializedStateContains('priv-prod-99')).toBe(false);
+
+    // Committed canonical payload survived intact
+    expect(await g.readRecord('repo:committed', 'commit:committed-1')).toBe('COMMITTED-BODY-SAFE');
+
+    // Live leases report not-retained; reopening private token denied without disclosure
+    await expectReason(() => v2.readPinned(pinLiveV2, privView, 'k:1'), 'not-retained', 'live v2 pin reads not-retained after private purge');
+    await expectReason(() => v1.readPinned(pinLiveV1, privView, 'k:1'), 'not-retained', 'live v1 pin reads not-retained after private purge');
+    await expectDeniedNoReason(
+      () => v2.pin([privView], 60_000, { reopenBoundary: pinLiveV2.boundaryToken }),
+      'reopening privately purged boundary token denied with undefined reason',
+    );
+
+    // Required lifecycle evidence (E1/E1L) preserved & recovery yields private-disposed without digest comparison
+    const ev = await ctx.backend.lifecycleEvidence(ctx.commitCtx('maintain'), g0.generation);
+    assert.ok(ev !== null);
+    expect(ev.e1.retention).toBe('disposed');
+    expect(ev.lineage.purged).toBe('private');
+    const privRec = await g.rebase(pred, { guardedRecords: ['k:totally-different'] });
+    assert.equal(privRec.outcome, 'retired-unavailable');
+    expect(privRec.retiredReason).toBe('private-disposed');
+  });
+
+  it('Finding 7: binds each simultaneous v2 acquisition to a unique token and independent lifetime/horizon', async () => {
+    const ctx = createIndexedFixture({
+      backendOptions: { leasePolicyV2: { maxPinTtlMs: 60_000, pinMetadataRetentionMs: 60_000 } },
+    });
+    const g = ctx.bound.generationsExact(CLAIM_GEN);
+    const v2 = ctx.bound.leasedSnapshotsV2(CLAIM_V2);
+
+    const g0 = await g.begin('v-ttl');
+    await g.stage(g0, { records: { k: 'v0' } });
+    await sealAllPort(g, g0);
+    await g.publish(g0, { metadata: 'G0' });
+
+    // Simultaneous acquisitions in the exact same millisecond: long TTL (60s) and short TTL (1s)
+    const [longPin, shortPin] = await Promise.all([
+      v2.pin(['v-ttl'], 60_000),
+      v2.pin(['v-ttl'], 1_000),
+    ]);
+    expect(longPin.boundaryToken.token).not.toBe(shortPin.boundaryToken.token);
+
+    // Also reverse order (short then long) at the exact same millisecond
+    const [shortPin2, longPin2] = await Promise.all([
+      v2.pin(['v-ttl'], 1_000),
+      v2.pin(['v-ttl'], 60_000),
+    ]);
+    expect(shortPin2.boundaryToken.token).not.toBe(longPin2.boundaryToken.token);
+
+    // Advance to T0 + 1_000 + 60_000 = 61_000ms (past short horizon, still well inside long horizon of 120_000ms)
+    ctx.advanceBoth(61_000);
+    await expectDeniedNoReason(
+      () => v2.pin(['v-ttl'], 10_000, { reopenBoundary: shortPin.boundaryToken }),
+      'short-TTL token expired at its own horizon',
+    );
+    await expectDeniedNoReason(
+      () => v2.pin(['v-ttl'], 10_000, { reopenBoundary: shortPin2.boundaryToken }),
+      'short-TTL token not extended by simultaneous long-TTL token',
+    );
+    const reopenedLong = await v2.pin(['v-ttl'], 10_000, { reopenBoundary: longPin.boundaryToken });
+    expect(await v2.readPinned(reopenedLong, 'v-ttl', 'k')).toBe('v0');
+    const reopenedLong2 = await v2.pin(['v-ttl'], 10_000, { reopenBoundary: longPin2.boundaryToken });
+    expect(await v2.readPinned(reopenedLong2, 'v-ttl', 'k')).toBe('v0');
+  });
+
+  it('Finding 8: sorts dropped keys in canonical UTF-8 byte order (supplementary-plane discriminator) and counts carried stamps in maxOutputBytes', async () => {
+    const desc: GenerationDescriptorConfig = {
+      recordRules: [{ prefix: 'ref:', mutability: 'mutable-visibility', observationDomain: 'refs' }],
+      membershipRules: [{ prefix: 'm:', allowRemoval: true, observationDomain: 'refs' }],
+      projectionRules: [{ prefix: 'p:', allowTombstone: false, observationDomain: 'refs' }],
+      privateViewPrefixes: [],
+      observationDomains: ['refs'],
+      allowMutableProjectionTombstones: false,
+    };
+    const ctx = createIndexedFixture({ generation: { descriptor: desc } });
+    const g = ctx.bound.generationsExact(CLAIM_GEN);
+
+    // 8a. UTF-8 byte order: U+E000 (0xEE 0x80 0x80) < U+1F600 (0xF0 0x9F 0x98 0x80), whereas UTF-16 has 0xD83D < 0xE000
+    const bmpHigh = '\uE000';
+    const supp = '\u{1F600}';
+    const histUtf8 = await g.begin('v-utf8');
+    await g.stage(histUtf8, {
+      records: { [`ref:${supp}`]: 'a', [`ref:${bmpHigh}`]: 'b' },
+      memberships: { [`m:${supp}`]: true, [`m:${bmpHigh}`]: true },
+      projections: { [`p:${supp}`]: 'a', [`p:${bmpHigh}`]: 'b' },
+      observationFrontier: { domains: { refs: '1' } },
+    });
+    const hotUtf8 = await g.begin('v-utf8');
+    await g.stage(hotUtf8, {
+      records: { [`ref:${supp}`]: 'x', [`ref:${bmpHigh}`]: 'y' },
+      memberships: { [`m:${supp}`]: false, [`m:${bmpHigh}`]: false },
+      projections: { [`p:${supp}`]: 'x', [`p:${bmpHigh}`]: 'y' },
+      observationFrontier: { domains: { refs: '2' } },
+    });
+    await sealAllPort(g, hotUtf8);
+    await g.publish(hotUtf8, { metadata: 'G1' });
+
+    const rebUtf8 = await g.rebase(histUtf8);
+    assert.equal(rebUtf8.outcome, 'rebased');
+    expect(rebUtf8.droppedRecords).toEqual([`ref:${bmpHigh}`, `ref:${supp}`]);
+    expect(rebUtf8.droppedMemberships).toEqual([`m:${bmpHigh}`, `m:${supp}`]);
+    expect(rebUtf8.droppedProjections).toEqual([`p:${bmpHigh}`, `p:${supp}`]);
+
+    // 8b. Carried stamps counted in maxOutputBytes
+    const histStamp = await g.begin('v-stamp-budget');
+    const hugeStamp = '9'.repeat(300);
+    await g.stage(histStamp, {
+      records: { 'ref:a': '1' },
+      observationFrontier: { domains: { refs: hugeStamp } },
+    });
+    const hotStamp = await g.begin('v-stamp-budget');
+    await g.stage(hotStamp, {
+      records: { 'ref:other': '2' },
+      observationFrontier: { domains: { refs: '1' } },
+    });
+    await sealAllPort(g, hotStamp);
+    await g.publish(hotStamp, { metadata: 'G1' });
+
+    // Without stamps, payload is ~140 bytes; WITH the 300-digit carried stamp it exceeds 250 bytes
+    try {
+      await g.rebase(histStamp, {}, { workBudget: { maxOutputBytes: 250 } });
+      assert.fail('Finding 8: expected maxOutputBytes capacity-exceeded due to carried stamps');
+    } catch (err) {
+      assert.ok(isStorageError(err) && err.code === 'capacity-exceeded');
+      expect(err.message).toMatch(/maxOutputBytes/);
+    }
+    expect(await g.state('v-stamp-budget', histStamp.generation)).toBe('staging');
+    expect((await g.rebase(histStamp, {}, { workBudget: { maxOutputBytes: 1024 } })).outcome).toBe('rebased');
   });
 });

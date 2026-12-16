@@ -89,6 +89,7 @@ interface GenerationPayloadRow {
   base: GenerationBase;
   pointerVersion?: number;
   records: Record<string, string | null>;
+  canonicalRefs: string[];
   projections: Record<string, string | null>;
   memberships: Record<string, boolean>;
   relationships: Record<string, StoredRelationship>;
@@ -135,7 +136,9 @@ interface StoredPinRow {
   readonly scope?: StorageScope;
   readonly storeIncarnation?: string;
   readonly authorityBinding?: unknown;
-  readonly generations: Record<string, string | null>;
+  /** Legacy imported rows only (R6-N06). Newly acquired pins use generationsByRef (no view names). */
+  readonly generations?: Record<string, string | null>;
+  readonly generationsByRef?: Record<string, string | null>;
   readonly token?: string;
   readonly issuedAt?: string | null;
   readonly expiresAt: string;
@@ -146,13 +149,14 @@ interface StoredPinRow {
 
 interface BoundaryTokenRecord {
   readonly token: string;
+  readonly tokenId: string;
   readonly moduleId: string;
   readonly scope: StorageScope;
   readonly storeIncarnation: string;
-  readonly views: string[];
+  readonly viewRefs: string[];
   readonly authorityBinding?: unknown;
-  readonly generations: Record<string, string | null>;
-  readonly nullAtZero: Record<string, boolean>;
+  readonly generationsByRef: Record<string, string | null>;
+  readonly nullAtZeroByRef: Record<string, boolean>;
   readonly issuedAt: string;
   readonly expiresAtMs: number;
   readonly horizonMs: number;
@@ -164,6 +168,7 @@ interface ScopeStoreState {
   privateViewRegistry: Record<string, ViewRegistryRow>;
   generations: Record<string, GenerationPayloadRow>;
   canonicalRecords: Record<string, string>;
+  privateCanonicalRecords: Record<string, Record<string, string>>;
   e1: Record<string, GenerationLifecycleEvidence>;
   e1l: Record<string, GenerationLineageEvidence>;
   e2: Record<string, RebaseIdempotencyRow>;
@@ -179,6 +184,7 @@ interface ScopeStoreState {
 }
 
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+const cmpUtf8 = (a: string, b: string): number => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 
 const canonicalJcs = (value: unknown): string => {
   if (value === null || typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') {
@@ -213,6 +219,7 @@ const emptyScopeState = (): ScopeStoreState => ({
   privateViewRegistry: {},
   generations: {},
   canonicalRecords: {},
+  privateCanonicalRecords: {},
   e1: {},
   e1l: {},
   e2: {},
@@ -273,7 +280,9 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
   readonly leases?: LeasedSnapshotBackendPort;
 
   private readonly scopes = new Map<string, ScopeStoreState>();
+  private readonly scopeLocks = new Map<string, Promise<void>>();
   private readonly incarnationDescriptors = new Map<string, string | null>();
+  private readonly incarnationDescriptorConfigs = new Map<string, GenerationDescriptorConfig | null>();
   private readonly barriers = new Set<string>();
   private readonly tokenSecret: string;
   private readonly backendClockFn?: () => string;
@@ -445,25 +454,42 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
     const nowMs = Date.parse(nowIso);
     const expiresAtMs = nowMs + (this.leasePolicyV2?.maxPinTtlMs ?? 60_000);
     const horizonMs = expiresAtMs + (this.leasePolicyV2?.pinMetadataRetentionMs ?? 60_000);
+    const incKey = this.#incarnationKey(moduleId, storeIncarnation);
+    const descriptor = this.incarnationDescriptorConfigs.get(incKey) ?? null;
+    const viewRefs: string[] = [];
+    const generationsByRef: Record<string, string | null> = {};
+    const nullAtZeroByRef: Record<string, boolean> = {};
+    for (const v of normalizedViews) {
+      const reg = this.#ensureViewRegistry(state, v, descriptor);
+      viewRefs.push(reg.viewRef);
+      generationsByRef[reg.viewRef] = generations[v] ?? null;
+      nullAtZeroByRef[reg.viewRef] = nullAtZero[v] === true;
+    }
+    const tokenId = issue('tok');
     const tokenValue = this.#signToken(
       canonicalJcs({
+        authorityBinding: undefined,
+        expiresAtMs,
         generations,
+        horizonMs,
         issuedAt: nowIso,
         moduleId,
         nullAtZero,
         scope,
         storeIncarnation,
+        tokenId,
         views: normalizedViews,
       }),
     );
     state.tokens[tokenValue] = {
       token: tokenValue,
+      tokenId,
       moduleId,
       scope: { ...scope },
       storeIncarnation,
-      views: normalizedViews,
-      generations: { ...generations },
-      nullAtZero: { ...nullAtZero },
+      viewRefs,
+      generationsByRef,
+      nullAtZeroByRef,
       issuedAt: nowIso,
       expiresAtMs,
       horizonMs,
@@ -554,36 +580,156 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
     return row;
   }
 
-  async #commit<T>(ctx: QualifiedAuthorityCommitContext, body: (state: ScopeStoreState) => T): Promise<T> {
-    const incKey = this.#incarnationKey(ctx.moduleId, ctx.storeIncarnation);
-    const scopeKey = this.#scopeKey(ctx.moduleId, ctx.storeIncarnation, ctx.scope);
-    const working = structuredClone(this.scopes.get(scopeKey) ?? emptyScopeState());
-    // Re-check commit authority & fence INSIDE the critical section before commit (§4.3)
-    await ctx.assertCommitAuthority();
-    if (this.fenceValidator) this.fenceValidator(ctx.scope, ctx.fence, ctx.requiredOperation);
-    if (this.incarnationDescriptors.has(incKey)) {
-      if (this.incarnationDescriptors.get(incKey) !== ctx.descriptorDigest) {
-        throw new StorageInvalidCommandError('generation descriptor changed for this store incarnation');
+  async #serializeScope<T>(scopeKey: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.scopeLocks.get(scopeKey) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = prev.then(
+      () => next,
+      () => next,
+    );
+    this.scopeLocks.set(scopeKey, tail);
+    await prev.catch(() => undefined);
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.scopeLocks.get(scopeKey) === tail) {
+        this.scopeLocks.delete(scopeKey);
       }
     }
-    const result = body(working);
-    if (this.pendingFailures > 0) {
-      this.pendingFailures -= 1;
-      throw new StorageUnavailableError('injected commit failure');
-    }
-    if (!this.incarnationDescriptors.has(incKey)) {
-      this.incarnationDescriptors.set(incKey, ctx.descriptorDigest);
-    }
-    this.scopes.set(scopeKey, working);
-    return result;
   }
 
-  async #read<T>(ctx: QualifiedAuthorityReadContext, requiredViews: readonly string[], body: (state: ScopeStoreState) => T): Promise<T> {
-    await ctx.assertReadAuthority(requiredViews);
-    if (this.readAuthorityHook) this.readAuthorityHook(requiredViews);
+  #resolveDescriptor(
+    incKey: string,
+    explicit?: GenerationDescriptorConfig | null,
+  ): GenerationDescriptorConfig | null {
+    if (explicit !== undefined) {
+      if (!this.incarnationDescriptorConfigs.has(incKey) || (explicit !== null && this.incarnationDescriptorConfigs.get(incKey) === null)) {
+        this.incarnationDescriptorConfigs.set(incKey, explicit);
+      }
+      return explicit;
+    }
+    return this.incarnationDescriptorConfigs.get(incKey) ?? null;
+  }
+
+  #findCanonicalRecord(state: ScopeStoreState, key: string): string | undefined {
+    const committed = own(state.canonicalRecords, key);
+    if (committed !== undefined) return committed;
+    for (const bucket of Object.values(state.privateCanonicalRecords)) {
+      const val = own(bucket, key);
+      if (val !== undefined) return val;
+    }
+    return undefined;
+  }
+
+  #viewNameForRef(state: ScopeStoreState, viewRef: string): string | undefined {
+    for (const r of Object.values(state.viewRegistry)) {
+      if (r.viewRef === viewRef) return r.view;
+    }
+    for (const r of Object.values(state.privateViewRegistry)) {
+      if (r.viewRef === viewRef) return r.view;
+    }
+    return undefined;
+  }
+
+  #pinnedViewsForRow(state: ScopeStoreState, row: StoredPinRow): string[] {
+    if (row.generationsByRef) {
+      const views: string[] = [];
+      for (const vRef of Object.keys(row.generationsByRef)) {
+        const name = this.#viewNameForRef(state, vRef);
+        if (name !== undefined) views.push(name);
+      }
+      return views;
+    }
+    return Object.keys(row.generations ?? {});
+  }
+
+  #resolvePinnedGeneration(
+    state: ScopeStoreState,
+    row: StoredPinRow,
+    pin: { readonly generations?: Readonly<Record<string, string | null>> },
+    view: string,
+  ): string | null {
+    if (row.generationsByRef) {
+      const reg = this.#registryOf(state, view);
+      if (reg) {
+        if (!Object.hasOwn(row.generationsByRef, reg.viewRef)) {
+          throw new StorageInvalidCommandError('view is not pinned');
+        }
+        return row.generationsByRef[reg.viewRef] ?? null;
+      }
+      // View registry entry was purged (committed or private purge). Match via opaque viewRef / E1 without retained view names.
+      if (pin.generations && Object.hasOwn(pin.generations, view)) {
+        const callerGen = pin.generations[view];
+        if (typeof callerGen === 'string') {
+          for (const [vRef, gId] of Object.entries(row.generationsByRef)) {
+            if (gId === callerGen && this.#viewNameForRef(state, vRef) === undefined && own(state.e1, callerGen)?.viewRef === vRef) {
+              return callerGen;
+            }
+          }
+        } else if (callerGen === null) {
+          for (const [vRef, gId] of Object.entries(row.generationsByRef)) {
+            if (gId === null && this.#viewNameForRef(state, vRef) === undefined) {
+              return null;
+            }
+          }
+        }
+      }
+      throw new StorageInvalidCommandError('view is not pinned');
+    }
+    if (!row.generations || !Object.hasOwn(row.generations, view)) {
+      throw new StorageInvalidCommandError('view is not pinned');
+    }
+    return row.generations[view] ?? null;
+  }
+
+  #commit<T>(
+    ctx: QualifiedAuthorityCommitContext,
+    targetViews: readonly string[],
+    body: (state: ScopeStoreState) => T,
+  ): Promise<T> {
+    const incKey = this.#incarnationKey(ctx.moduleId, ctx.storeIncarnation);
     const scopeKey = this.#scopeKey(ctx.moduleId, ctx.storeIncarnation, ctx.scope);
-    const state = this.scopes.get(scopeKey) ?? emptyScopeState();
-    return body(state);
+    return this.#serializeScope(scopeKey, async () => {
+      // Re-check commit authority, barriers & fence INSIDE the serialized critical section (§4.3, Rule 1.1)
+      const txBarrierSnapshot = new Set(this.barriers);
+      await ctx.assertCommitAuthority(txBarrierSnapshot);
+      if (this.fenceValidator) this.fenceValidator(ctx.scope, ctx.fence, ctx.requiredOperation);
+      this.#checkBarriers(targetViews);
+      if (this.incarnationDescriptors.has(incKey)) {
+        if (this.incarnationDescriptors.get(incKey) !== ctx.descriptorDigest) {
+          throw new StorageInvalidCommandError('generation descriptor changed for this store incarnation');
+        }
+      }
+      this.#resolveDescriptor(incKey, descriptorOf(ctx));
+      const working = structuredClone(this.scopes.get(scopeKey) ?? emptyScopeState());
+      const result = body(working);
+      if (this.pendingFailures > 0) {
+        this.pendingFailures -= 1;
+        throw new StorageUnavailableError('injected commit failure');
+      }
+      if (!this.incarnationDescriptors.has(incKey)) {
+        this.incarnationDescriptors.set(incKey, ctx.descriptorDigest);
+      }
+      this.scopes.set(scopeKey, working);
+      return result;
+    });
+  }
+
+  #read<T>(ctx: QualifiedAuthorityReadContext, requiredViews: readonly string[], body: (state: ScopeStoreState) => T): Promise<T> {
+    const scopeKey = this.#scopeKey(ctx.moduleId, ctx.storeIncarnation, ctx.scope);
+    const incKey = this.#incarnationKey(ctx.moduleId, ctx.storeIncarnation);
+    return this.#serializeScope(scopeKey, async () => {
+      await ctx.assertReadAuthority(requiredViews);
+      if (this.readAuthorityHook) this.readAuthorityHook(requiredViews);
+      this.#checkBarriers(requiredViews);
+      this.#resolveDescriptor(incKey, ctx.descriptor);
+      const state = this.scopes.get(scopeKey) ?? emptyScopeState();
+      return body(state);
+    });
   }
 
   #checkBarriers(views: readonly string[]): void {
@@ -595,7 +741,8 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
   // ---- GenerationBackendPort methods ----
 
   beginGeneration(ctx: QualifiedAuthorityCommitContext, view: string, options: GenerationBeginOptions): Promise<GenerationHandle> {
-    return this.#commit(ctx, (state) => {
+    const targetViews = typeof view === 'string' && view.length > 0 ? [view] : [];
+    return this.#commit(ctx, targetViews, (state) => {
       const descriptor = descriptorOf(ctx);
       const validView = checkName(view, 'view');
       const reg = this.#ensureViewRegistry(state, validView, descriptor);
@@ -624,6 +771,7 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
         state: 'staging',
         base,
         records: {},
+        canonicalRefs: [],
         projections: {},
         memberships: {},
         relationships: {},
@@ -664,7 +812,8 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
   }
 
   stageGeneration(ctx: QualifiedAuthorityCommitContext, handle: GenerationHandle, input: GenerationStageInput): Promise<void> {
-    return this.#commit(ctx, (state) => {
+    const targetViews = typeof handle?.view === 'string' && handle.view.length > 0 ? [handle.view] : [];
+    return this.#commit(ctx, targetViews, (state) => {
       const descriptor = descriptorOf(ctx);
       const row = this.#liveRow(state, handle);
       if (row.state !== 'staging') throw new StorageInvalidCommandError('generation input is frozen');
@@ -674,10 +823,14 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
         if (domain === undefined) return;
         const incoming = own(frontierDomains, domain);
         const existing = own(row.stamps, entryKey);
-        if (incoming !== undefined && existing !== undefined && BigInt(incoming) < BigInt(existing)) {
+        if (incoming === undefined) {
+          delete row.stamps[entryKey];
+          return;
+        }
+        if (existing !== undefined && BigInt(incoming) < BigInt(existing)) {
           throw new StorageInvalidCommandError('observation frontier stamp cannot decrease');
         }
-        if (incoming !== undefined) row.stamps[entryKey] = incoming;
+        row.stamps[entryKey] = incoming;
       };
 
       for (const [k, v] of Object.entries(input.records ?? {})) {
@@ -705,7 +858,8 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
     handle: GenerationHandle,
     budget: number,
   ): Promise<{ readonly state: GenerationState; readonly remaining: number }> {
-    return this.#commit(ctx, (state) => {
+    const targetViews = typeof handle?.view === 'string' && handle.view.length > 0 ? [handle.view] : [];
+    return this.#commit(ctx, targetViews, (state) => {
       const descriptor = descriptorOf(ctx);
       const row = this.#liveRow(state, handle);
       const e1 = state.e1[handle.generation]!;
@@ -740,6 +894,7 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
       const baseContent = baseRow?.content ?? {};
       const hasEffectiveRecord = (key: string): boolean => {
         if (Object.hasOwn(row.records, key)) return row.records[key] !== null;
+        if (row.canonicalRefs.includes(key)) return true;
         return Object.hasOwn(baseContent, key);
       };
 
@@ -863,11 +1018,13 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
     handle: GenerationHandle,
     input: { readonly metadata: string },
   ): Promise<GenerationReceipt> {
-    return this.#commit(ctx, (state) => {
+    const targetViews = typeof handle?.view === 'string' && handle.view.length > 0 ? [handle.view] : [];
+    return this.#commit(ctx, targetViews, (state) => {
       const descriptor = descriptorOf(ctx);
       const row = this.#liveRow(state, handle);
       const e1 = state.e1[handle.generation]!;
       const e1l = state.e1l[e1.lineage]!;
+      const reg = this.#registryOf(state, row.view);
       // Order (Rule 3.5 & 8.2): state -> metadata -> frontier -> base CAS
       if (row.state !== 'sealed') throw new StorageInvalidCommandError('only a sealed generation publishes');
       if (typeof input?.metadata !== 'string') throw new StorageInvalidCommandError('publication requires metadata');
@@ -882,6 +1039,18 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
         throw new StorageCasConflictError('stale generation base');
       }
 
+      // Enforce immutable-canonical byte identity before any state mutation
+      if (descriptor) {
+        for (const [k, v] of Object.entries(row.records)) {
+          if (v !== null && matchRecordRule(descriptor, k)?.mutability === 'immutable-canonical') {
+            const existingCanonical = this.#findCanonicalRecord(state, k);
+            if (existingCanonical !== undefined && existingCanonical !== v) {
+              throw new StorageIdempotencyConflictError(`immutable-canonical byte conflict: ${k}`);
+            }
+          }
+        }
+      }
+
       const previous = current.generation === null ? undefined : own(state.generations, current.generation);
       if (previous) {
         previous.state = 'superseded';
@@ -890,13 +1059,37 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
       }
 
       const content: Record<string, string> = { ...(previous?.content ?? {}) };
+      const deltaRecords: Record<string, string | null> = { ...row.records };
+      for (const k of row.canonicalRefs) {
+        const canonicalVal =
+          own(state.canonicalRecords, k) ?? own(state.privateCanonicalRecords[row.viewRef] ?? {}, k);
+        if (canonicalVal !== undefined) {
+          content[k] = canonicalVal;
+          if (!Object.hasOwn(deltaRecords, k)) deltaRecords[k] = canonicalVal;
+          if (reg?.privacy === 'private') {
+            if (!Object.hasOwn(state.canonicalRecords, k)) {
+              const bucket = (state.privateCanonicalRecords[row.viewRef] ??= {});
+              bucket[k] = canonicalVal;
+            }
+          } else {
+            state.canonicalRecords[k] = canonicalVal;
+          }
+        }
+      }
       for (const [k, v] of Object.entries(row.records)) {
         if (v === null) {
           delete content[k];
         } else {
           content[k] = v;
           if (matchRecordRule(descriptor, k)?.mutability === 'immutable-canonical') {
-            state.canonicalRecords[k] = v;
+            if (reg?.privacy === 'private') {
+              if (!Object.hasOwn(state.canonicalRecords, k)) {
+                const bucket = (state.privateCanonicalRecords[row.viewRef] ??= {});
+                bucket[k] = v;
+              }
+            } else {
+              state.canonicalRecords[k] = v;
+            }
           }
         }
       }
@@ -917,7 +1110,7 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
       row.contentMemberships = contentMemberships;
       row.contentRelationships = contentRelationships;
       row.delta = {
-        records: { ...row.records },
+        records: deltaRecords,
         memberships: { ...row.memberships },
         projections: Object.keys(row.projections),
         relationships: { ...row.relationships },
@@ -970,7 +1163,8 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
   }
 
   abortGeneration(ctx: QualifiedAuthorityCommitContext, handle: GenerationHandle): Promise<void> {
-    return this.#commit(ctx, (state) => {
+    const targetViews = typeof handle?.view === 'string' && handle.view.length > 0 ? [handle.view] : [];
+    return this.#commit(ctx, targetViews, (state) => {
       const row = this.#liveRow(state, handle);
       if (!['staging', 'sealing', 'sealed'].includes(row.state)) {
         throw new StorageInvalidCommandError(`cannot abort a ${row.state} generation`);
@@ -997,7 +1191,8 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
     options: GenerationRebaseOptions,
     effectiveLimits: Readonly<RebaseBackendMaxima>,
   ): Promise<GenerationRebaseResult> {
-    return this.#commit(ctx, (state) => {
+    const targetViews = typeof handle?.view === 'string' && handle.view.length > 0 ? [handle.view] : [];
+    return this.#commit(ctx, targetViews, (state) => {
       const startMs = Date.now();
       const descriptor = descriptorOf(ctx);
       const id = checkName(handle?.generation, 'generation');
@@ -1205,12 +1400,13 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
 
       // Rule 3.7 (Pipeline stage i): immutable-canonical dedup (only with descriptor)
       const payloadRedundant = new Set<string>();
+      const ownPrivateCanonical = state.privateCanonicalRecords[row.viewRef] ?? {};
+      const targetBaseContent = current.generation ? own(state.generations, current.generation)?.content : undefined;
       if (descriptor) {
         for (const [k, val] of Object.entries(row.records)) {
           if (matchRecordRule(descriptor, k)?.mutability === 'immutable-canonical') {
-            const hasExisting = deltaRec.has(k) || Object.hasOwn(state.canonicalRecords, k);
-            if (hasExisting) {
-              const existing = deltaRec.has(k) ? deltaRec.get(k) : state.canonicalRecords[k];
+            const existing = deltaRec.has(k) ? deltaRec.get(k) : this.#findCanonicalRecord(state, k);
+            if (existing !== undefined) {
               comparisonBytes += Buffer.byteLength(val ?? '', 'utf8') + Buffer.byteLength(existing ?? '', 'utf8');
               if (comparisonBytes > effectiveLimits.maxComparisonBytes) {
                 throw new StorageCapacityExceededError('rebase exceeded maxComparisonBytes');
@@ -1218,8 +1414,24 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
               if (val !== existing) {
                 throw new StorageIdempotencyConflictError(`immutable-canonical byte conflict: ${k}`);
               }
-              payloadRedundant.add(k);
+              const physicallyDurableForView =
+                deltaRec.has(k) ||
+                Object.hasOwn(state.canonicalRecords, k) ||
+                Object.hasOwn(ownPrivateCanonical, k);
+              if (physicallyDurableForView) {
+                payloadRedundant.add(k);
+              }
             }
+          }
+        }
+        for (const k of row.canonicalRefs) {
+          if (matchRecordRule(descriptor, k)?.mutability === 'immutable-canonical' && deltaRec.has(k)) {
+            const existing = deltaRec.get(k);
+            const ownVal = this.#findCanonicalRecord(state, k);
+            if (ownVal !== undefined && existing !== ownVal) {
+              throw new StorageIdempotencyConflictError(`immutable-canonical byte conflict: ${k}`);
+            }
+            payloadRedundant.add(k);
           }
         }
       }
@@ -1261,7 +1473,13 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
       if (descriptor) {
         const allMemKeys = new Set([...Object.keys(row.memberships), ...deltaMem.keys()]);
         const allProjKeys = new Set([...Object.keys(row.projections), ...deltaProj]);
-        const allRecKeys = new Set([...Object.keys(row.records), ...deltaRec.keys()]);
+        const allRecKeys = new Set([
+          ...Object.keys(row.records),
+          ...row.canonicalRefs,
+          ...deltaRec.keys(),
+          ...Object.values(row.relationships).flatMap((r) => [r.from, r.to]),
+          ...[...deltaRel.values()].flatMap((r) => [r.from, r.to]),
+        ]);
         for (const recRule of descriptor.recordRules) {
           for (const rKey of allRecKeys) {
             if (!rKey.startsWith(recRule.prefix)) continue;
@@ -1282,8 +1500,11 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
         }
       }
 
+      // Rule 4.1: staged relationships link from/to record nodes AND their membership endpoints
       for (const rel of Object.values(row.relationships)) {
         link(nodeId('record', rel.from), nodeId('record', rel.to));
+        link(nodeId('record', rel.from), nodeId('membership', rel.from));
+        link(nodeId('record', rel.to), nodeId('membership', rel.to));
       }
 
       // Δ' = (Δ_rec \ payloadRedundant) U (Δ_mem \ alreadyPublishedMem) U Δ_proj U Δ_rel
@@ -1298,6 +1519,8 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
       for (const rel of deltaRel.values()) {
         conflictSeeds.add(nodeId('record', rel.from));
         conflictSeeds.add(nodeId('record', rel.to));
+        conflictSeeds.add(nodeId('membership', rel.from));
+        conflictSeeds.add(nodeId('membership', rel.to));
       }
 
       const evictedNodes = new Set<string>();
@@ -1312,6 +1535,7 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
       }
 
       const nextRecords: Record<string, string | null> = {};
+      const nextCanonicalRefs: string[] = [];
       const nextProjections: Record<string, string | null> = {};
       const nextMemberships: Record<string, boolean> = {};
       const nextRelationships: Record<string, StoredRelationship> = {};
@@ -1323,10 +1547,24 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
       for (const [k, v] of Object.entries(row.records)) {
         if (evictedNodes.has(nodeId('record', k))) {
           droppedRecords.push(k);
-        } else if (!payloadRedundant.has(k)) {
+        } else if (payloadRedundant.has(k)) {
+          // Physical payload already stored canonically; preserve logical visibility if target base lacks k
+          if (!targetBaseContent || !Object.hasOwn(targetBaseContent, k)) {
+            nextCanonicalRefs.push(k);
+          }
+        } else {
           nextRecords[k] = v;
           const st = own(row.stamps, `r:${k}`);
           if (st !== undefined) nextStamps[`r:${k}`] = st;
+        }
+      }
+      for (const k of row.canonicalRefs) {
+        if (evictedNodes.has(nodeId('record', k))) {
+          if (!droppedRecords.includes(k)) droppedRecords.push(k);
+        } else if (!Object.hasOwn(nextRecords, k) && !nextCanonicalRefs.includes(k)) {
+          if (!targetBaseContent || !Object.hasOwn(targetBaseContent, k)) {
+            nextCanonicalRefs.push(k);
+          }
         }
       }
       for (const [k, v] of Object.entries(row.memberships)) {
@@ -1349,7 +1587,13 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
         }
       }
       for (const [k, rel] of Object.entries(row.relationships)) {
-        if (deltaRel.has(k) || evictedNodes.has(nodeId('record', rel.from)) || evictedNodes.has(nodeId('record', rel.to))) {
+        if (
+          deltaRel.has(k) ||
+          evictedNodes.has(nodeId('record', rel.from)) ||
+          evictedNodes.has(nodeId('record', rel.to)) ||
+          evictedNodes.has(nodeId('membership', rel.from)) ||
+          evictedNodes.has(nodeId('membership', rel.to))
+        ) {
           continue;
         }
         nextRelationships[k] = rel;
@@ -1357,12 +1601,23 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
         if (st !== undefined) nextStamps[`l:${k}`] = st;
       }
 
-      droppedRecords.sort(cmp);
-      droppedMemberships.sort(cmp);
-      droppedProjections.sort(cmp);
+      nextCanonicalRefs.sort(cmpUtf8);
+      droppedRecords.sort(cmpUtf8);
+      droppedMemberships.sort(cmpUtf8);
+      droppedProjections.sort(cmpUtf8);
 
       const outputBytes = Buffer.byteLength(
-        JSON.stringify({ nextRecords, nextProjections, nextMemberships, nextRelationships, droppedRecords, droppedMemberships, droppedProjections }),
+        JSON.stringify({
+          nextRecords,
+          nextCanonicalRefs,
+          nextProjections,
+          nextMemberships,
+          nextRelationships,
+          nextStamps,
+          droppedRecords,
+          droppedMemberships,
+          droppedProjections,
+        }),
         'utf8',
       );
       if (outputBytes > effectiveLimits.maxOutputBytes) {
@@ -1383,6 +1638,7 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
         state: 'staging',
         base: nextBase,
         records: nextRecords,
+        canonicalRefs: nextCanonicalRefs,
         projections: nextProjections,
         memberships: nextMemberships,
         relationships: nextRelationships,
@@ -1505,14 +1761,15 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
     const retained = new Set<string | null>();
     for (const pin of Object.values(state.pins)) {
       const profile = pin.profile ?? 'leased-snapshots-v1';
+      const vals = Object.values(pin.generationsByRef ?? pin.generations ?? {});
       if (profile === 'leased-snapshots-v1') {
         if (!pin.released && kernelNow < Date.parse(pin.expiresAt)) {
-          for (const g of Object.values(pin.generations)) retained.add(g);
+          for (const g of vals) retained.add(g);
         }
       } else {
         const expMs = pin.expiresAtMs ?? Date.parse(pin.expiresAt);
         if ((pin.releasedAt === null || pin.releasedAt === undefined) && backendNow < expMs) {
-          for (const g of Object.values(pin.generations)) retained.add(g);
+          for (const g of vals) retained.add(g);
         }
       }
     }
@@ -1521,7 +1778,7 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
 
   reclaimGenerations(ctx: QualifiedAuthorityCommitContext, view: string): Promise<readonly string[]> {
     const validView = checkName(view, 'view');
-    return this.#commit(ctx, (state) => {
+    return this.#commit(ctx, [validView], (state) => {
       const retained = this.#livePinnedGenerations(state, ctx);
       const disposed = Object.entries(state.generations)
         .filter(([id, row]) => row.view === validView && (row.state === 'superseded' || row.state === 'aborted') && !retained.has(id))
@@ -1538,7 +1795,7 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
 
   disposeGenerationsMandatory(ctx: QualifiedAuthorityCommitContext, view: string): Promise<readonly string[]> {
     const validView = checkName(view, 'view');
-    return this.#commit(ctx, (state) => {
+    return this.#commit(ctx, [validView], (state) => {
       const disposed = Object.entries(state.generations)
         .filter(([, row]) => row.view === validView && (row.state === 'superseded' || row.state === 'aborted'))
         .map(([id]) => id)
@@ -1554,7 +1811,7 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
 
   purgeViewGenerations(ctx: QualifiedAuthorityCommitContext, view: string, privacy: 'committed' | 'private'): Promise<readonly string[]> {
     const validView = checkName(view, 'view');
-    return this.#commit(ctx, (state) => {
+    return this.#commit(ctx, [validView], (state) => {
       const reg = this.#registryOf(state, validView);
       const viewRef = reg?.viewRef;
       const purgedIds: string[] = [];
@@ -1588,10 +1845,15 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
             (e1l as { binding: 'unbound' | 'active' | 'consumed' | 'released' }).binding = 'released';
           }
           if (privacy === 'private') {
-            const prod = own(state.privateProducerByLineage, e1l.lineage);
-            if (prod !== undefined) {
+            const privProd = own(state.privateProducerByLineage, e1l.lineage);
+            if (privProd !== undefined) {
               delete state.privateProducerByLineage[e1l.lineage];
-              delete state.privateLineageByProducer[prod];
+              delete state.privateLineageByProducer[privProd];
+            }
+            const pubProd = own(state.producerByLineage, e1l.lineage);
+            if (pubProd !== undefined) {
+              delete state.producerByLineage[e1l.lineage];
+              delete state.lineageByProducer[pubProd];
             }
           }
         }
@@ -1600,6 +1862,14 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
       if (privacy === 'private') {
         delete state.privateViewRegistry[validView];
         delete state.viewRegistry[validView];
+        if (viewRef) {
+          delete state.privateCanonicalRecords[viewRef];
+          for (const [tok, rec] of Object.entries(state.tokens)) {
+            if (rec.viewRefs.includes(viewRef)) {
+              delete state.tokens[tok];
+            }
+          }
+        }
         for (const [genId, e1] of Object.entries(state.e1)) {
           if (viewRef && e1.viewRef === viewRef) {
             delete state.privateE2[genId];
@@ -1628,7 +1898,7 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
     generation: string,
   ): Promise<{ readonly e1: GenerationLifecycleEvidence; readonly lineage: GenerationLineageEvidence } | null> {
     const validGen = checkName(generation, 'generation');
-    return this.#commit(ctx, (state) => {
+    return this.#commit(ctx, [], (state) => {
       const e1 = own(state.e1, validGen);
       if (!e1) return null;
       const lineage = own(state.e1l, e1.lineage);
@@ -1639,236 +1909,289 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
 
   // ---- LeasedSnapshotBackendPort (v1 & v2) ----
 
-  async #acquirePinV1(ctx: QualifiedAuthorityReadContext, views: readonly string[], ttlMs: number): Promise<GenerationPin> {
-    await ctx.assertReadAuthority(views);
-    if (this.readAuthorityHook) this.readAuthorityHook(views);
+  #acquirePinV1(ctx: QualifiedAuthorityReadContext, views: readonly string[], ttlMs: number): Promise<GenerationPin> {
     const scopeKey = this.#scopeKey(ctx.moduleId, ctx.storeIncarnation, ctx.scope);
-    const state = this.scopes.get(scopeKey) ?? emptyScopeState();
-    const generations: Record<string, string | null> = {};
-    for (const v of views) {
-      const valid = checkName(v, 'view');
-      generations[valid] = this.#viewOf(state, valid).generation;
-    }
-    const id = issue('pin');
-    const expiresAt = new Date(this.#kernelNowMs(ctx) + ttlMs).toISOString();
-    state.pins[id] = {
-      pin: id,
-      profile: 'leased-snapshots-v1',
-      moduleId: ctx.moduleId,
-      scope: ctx.scope,
-      storeIncarnation: ctx.storeIncarnation,
-      generations,
-      issuedAt: ctx.kernelClock(),
-      expiresAt,
-      released: false,
-    };
-    this.scopes.set(scopeKey, state);
-    return Object.freeze({ pin: id, generations: Object.freeze({ ...generations }), expiresAt });
+    const incKey = this.#incarnationKey(ctx.moduleId, ctx.storeIncarnation);
+    return this.#serializeScope(scopeKey, async () => {
+      const validViews = views.map((v) => checkName(v, 'view'));
+      await ctx.assertReadAuthority(validViews);
+      if (this.readAuthorityHook) this.readAuthorityHook(validViews);
+      this.#checkBarriers(validViews);
+      const descriptor = this.#resolveDescriptor(incKey, ctx.descriptor);
+      const working = structuredClone(this.scopes.get(scopeKey) ?? emptyScopeState());
+      const generations: Record<string, string | null> = {};
+      const generationsByRef: Record<string, string | null> = {};
+      for (const valid of validViews) {
+        const reg = this.#ensureViewRegistry(working, valid, descriptor);
+        const gen = this.#viewOf(working, valid).generation;
+        generations[valid] = gen;
+        generationsByRef[reg.viewRef] = gen;
+      }
+      const id = issue('pin');
+      const expiresAt = new Date(this.#kernelNowMs(ctx) + ttlMs).toISOString();
+      working.pins[id] = {
+        pin: id,
+        profile: 'leased-snapshots-v1',
+        moduleId: ctx.moduleId,
+        scope: { ...ctx.scope },
+        storeIncarnation: ctx.storeIncarnation,
+        generationsByRef,
+        issuedAt: ctx.kernelClock(),
+        expiresAt,
+        released: false,
+      };
+      this.scopes.set(scopeKey, working);
+      return Object.freeze({ pin: id, generations: Object.freeze({ ...generations }), expiresAt });
+    });
   }
 
-  async #readPinnedV1(ctx: QualifiedAuthorityReadContext, pin: GenerationPin, view: string, key: string): Promise<string | null> {
-    await ctx.assertReadAuthority([view]);
-    if (this.readAuthorityHook) this.readAuthorityHook([view]);
+  #readPinnedV1(ctx: QualifiedAuthorityReadContext, pin: GenerationPin, view: string, key: string): Promise<string | null> {
     const scopeKey = this.#scopeKey(ctx.moduleId, ctx.storeIncarnation, ctx.scope);
-    const state = this.scopes.get(scopeKey) ?? emptyScopeState();
-    const pinId = checkName(pin?.pin, 'pin');
-    const row = own(state.pins, pinId);
-    // v1 resolves only v1 rows (including legacy rows without `profile`, R6-N06)
-    if (!row || (row.profile !== undefined && row.profile !== 'leased-snapshots-v1')) {
-      throw new StorageNotFoundError('unknown pin');
-    }
-    const released = row.released === true;
-    const expired = this.#kernelNowMs(ctx) >= Date.parse(row.expiresAt);
-    if (released || expired) {
-      throw new StorageDeniedError(released ? 'pin released' : 'pin expired', released ? 'released' : 'expired');
-    }
-    if (!Object.hasOwn(row.generations, view)) throw new StorageInvalidCommandError('view is not pinned');
-    const genId = row.generations[view];
-    if (genId === null || genId === undefined) return null;
-    const content = own(state.generations, genId)?.content;
-    if (!content) throw new StorageDeniedError('pinned generation is not retained', 'not-retained');
-    return own(content, key) ?? null;
+    return this.#serializeScope(scopeKey, async () => {
+      await ctx.assertReadAuthority([view]);
+      if (this.readAuthorityHook) this.readAuthorityHook([view]);
+      this.#checkBarriers([view]);
+      const state = this.scopes.get(scopeKey) ?? emptyScopeState();
+      const pinId = checkName(pin?.pin, 'pin');
+      const row = own(state.pins, pinId);
+      // v1 resolves only v1 rows (including legacy rows without `profile`, R6-N06)
+      if (!row || (row.profile !== undefined && row.profile !== 'leased-snapshots-v1')) {
+        throw new StorageNotFoundError('unknown pin');
+      }
+      const released = row.released === true;
+      const expired = this.#kernelNowMs(ctx) >= Date.parse(row.expiresAt);
+      if (released || expired) {
+        throw new StorageDeniedError(released ? 'pin released' : 'pin expired', released ? 'released' : 'expired');
+      }
+      const genId = this.#resolvePinnedGeneration(state, row, pin, view);
+      if (genId === null) return null;
+      const content = own(state.generations, genId)?.content;
+      if (!content) throw new StorageDeniedError('pinned generation is not retained', 'not-retained');
+      return own(content, key) ?? null;
+    });
   }
 
-  async #releasePinV1(ctx: QualifiedAuthorityReadContext, pin: GenerationPin): Promise<void> {
-    await ctx.assertReadAuthority([]);
-    if (this.readAuthorityHook) this.readAuthorityHook([]);
+  #releasePinV1(ctx: QualifiedAuthorityReadContext, pin: GenerationPin): Promise<void> {
     const scopeKey = this.#scopeKey(ctx.moduleId, ctx.storeIncarnation, ctx.scope);
-    const state = this.scopes.get(scopeKey) ?? emptyScopeState();
-    const pinId = checkName(pin?.pin, 'pin');
-    const row = own(state.pins, pinId);
-    if (!row || (row.profile !== undefined && row.profile !== 'leased-snapshots-v1')) {
-      throw new StorageNotFoundError('unknown pin');
-    }
-    row.released = true;
-    this.scopes.set(scopeKey, state);
+    return this.#serializeScope(scopeKey, async () => {
+      await ctx.assertReadAuthority([]);
+      if (this.readAuthorityHook) this.readAuthorityHook([]);
+      const working = structuredClone(this.scopes.get(scopeKey) ?? emptyScopeState());
+      const pinId = checkName(pin?.pin, 'pin');
+      const row = own(working.pins, pinId);
+      if (!row || (row.profile !== undefined && row.profile !== 'leased-snapshots-v1')) {
+        throw new StorageNotFoundError('unknown pin');
+      }
+      row.released = true;
+      this.scopes.set(scopeKey, working);
+    });
   }
 
-  async #acquirePinV2(
+  #acquirePinV2(
     ctx: QualifiedAuthorityReadContext,
     views: readonly string[],
     ttlMs: number,
     options: PinAcquisitionOptionsV2,
   ): Promise<GenerationPinV2> {
     const normalizedViews = [...new Set(views.map((v) => checkName(v, 'view')))].sort(cmp);
-    await ctx.assertReadAuthority(normalizedViews);
-    if (this.readAuthorityHook) this.readAuthorityHook(normalizedViews);
-    this.#checkBarriers(normalizedViews);
-
-    const policy = this.leasePolicyV2!;
-    const nowMs = this.#backendNowMs(ctx);
-    const nowIso = new Date(nowMs).toISOString();
     const scopeKey = this.#scopeKey(ctx.moduleId, ctx.storeIncarnation, ctx.scope);
-    const working = structuredClone(this.scopes.get(scopeKey) ?? emptyScopeState());
-
-    let generations: Record<string, string | null>;
-    let nullAtZero: Record<string, boolean>;
-    let authorityBinding: unknown = undefined;
-
-    if (options.reopenBoundary !== undefined) {
-      const tokStr = options.reopenBoundary?.token;
-      if (typeof tokStr !== 'string' || tokStr.length === 0) throw new StorageDeniedError('Denied');
-      const rec = own(working.tokens, tokStr);
-      if (!rec) throw new StorageDeniedError('Denied');
-      if (
-        rec.moduleId !== ctx.moduleId ||
-        rec.storeIncarnation !== ctx.storeIncarnation ||
-        rec.scope.tenantId !== ctx.scope.tenantId ||
-        rec.scope.workspaceId !== ctx.scope.workspaceId
-      ) {
-        throw new StorageDeniedError('Denied');
-      }
-      if (nowMs >= rec.horizonMs) throw new StorageDeniedError('Denied');
-      if (rec.views.length !== normalizedViews.length || rec.views.some((v, i) => v !== normalizedViews[i])) {
-        throw new StorageDeniedError('Denied');
-      }
-      // Verify HMAC integrity
-      const expectedSig = this.#signToken(
-        canonicalJcs({
-          generations: rec.generations,
-          issuedAt: rec.issuedAt,
-          moduleId: rec.moduleId,
-          nullAtZero: rec.nullAtZero,
-          scope: rec.scope,
-          storeIncarnation: rec.storeIncarnation,
-          views: rec.views,
-        }),
-      );
-      if (expectedSig !== rec.token) throw new StorageDeniedError('Denied');
-      await ctx.assertReadAuthority(normalizedViews, rec.authorityBinding);
-      if (this.readAuthorityHook) this.readAuthorityHook(normalizedViews, rec.authorityBinding);
+    const incKey = this.#incarnationKey(ctx.moduleId, ctx.storeIncarnation);
+    return this.#serializeScope(scopeKey, async () => {
+      await ctx.assertReadAuthority(normalizedViews);
+      if (this.readAuthorityHook) this.readAuthorityHook(normalizedViews);
       this.#checkBarriers(normalizedViews);
 
-      // Verify every vector entry was originally published in that view (or authenticated historical null at pointerVersion === 0)
-      for (const v of normalizedViews) {
-        const genId = rec.generations[v];
-        if (genId === null) {
-          if (!rec.nullAtZero[v]) throw new StorageDeniedError('Denied');
-        } else if (typeof genId === 'string') {
-          const e1 = own(working.e1, genId);
-          const reg = this.#registryOf(working, v);
-          if (!e1 || (e1.state !== 'published' && e1.state !== 'superseded')) {
-            throw new StorageDeniedError('Denied');
-          }
-          if (reg && e1.viewRef !== reg.viewRef) {
-            throw new StorageDeniedError('Denied');
-          }
-        } else {
+      const policy = this.leasePolicyV2!;
+      const descriptor = this.#resolveDescriptor(incKey, ctx.descriptor);
+      const nowMs = this.#backendNowMs(ctx);
+      const nowIso = new Date(nowMs).toISOString();
+      const working = structuredClone(this.scopes.get(scopeKey) ?? emptyScopeState());
+
+      let generations: Record<string, string | null>;
+      let generationsByRef: Record<string, string | null>;
+      let nullAtZero: Record<string, boolean>;
+      let nullAtZeroByRef: Record<string, boolean>;
+      let viewRefs: string[];
+      let authorityBinding: unknown = undefined;
+
+      if (options.reopenBoundary !== undefined) {
+        const tokStr = options.reopenBoundary?.token;
+        if (typeof tokStr !== 'string' || tokStr.length === 0) throw new StorageDeniedError('Denied');
+        const rec = own(working.tokens, tokStr);
+        if (!rec) throw new StorageDeniedError('Denied');
+        if (
+          rec.moduleId !== ctx.moduleId ||
+          rec.storeIncarnation !== ctx.storeIncarnation ||
+          rec.scope.tenantId !== ctx.scope.tenantId ||
+          rec.scope.workspaceId !== ctx.scope.workspaceId
+        ) {
           throw new StorageDeniedError('Denied');
         }
-      }
-
-      // Now check retention atomically (after all authorization & authenticity checks!)
-      for (const v of normalizedViews) {
-        const genId = rec.generations[v];
-        if (genId === null || genId === undefined) continue;
-        const e1 = own(working.e1, genId);
-        if (e1?.retention === 'reclaimed' || e1?.retention === 'disposed') {
-          throw new StorageDeniedError('pinned generation is not retained', 'not-retained');
+        if (nowMs >= rec.horizonMs) throw new StorageDeniedError('Denied');
+        if (rec.viewRefs.length !== normalizedViews.length) {
+          throw new StorageDeniedError('Denied');
         }
-        const payload = own(working.generations, genId);
-        if (!payload || payload.corrupted || !payload.content) {
-          throw new Error(`storage integrity error: retained generation ${genId} payload missing`);
-        }
-      }
 
-      generations = { ...rec.generations };
-      nullAtZero = { ...rec.nullAtZero };
-      authorityBinding = rec.authorityBinding;
-    } else {
-      generations = {};
-      nullAtZero = {};
-      for (const v of normalizedViews) {
-        const viewRow = this.#viewOf(working, v);
-        this.#ensureViewRegistry(working, v, null);
-        generations[v] = viewRow.generation;
-        if (viewRow.generation === null) {
-          nullAtZero[v] = viewRow.version === 0;
-        } else {
-          const e1 = own(working.e1, viewRow.generation);
+        const reconstructedGenerations: Record<string, string | null> = {};
+        const reconstructedNullAtZero: Record<string, boolean> = {};
+        for (let i = 0; i < normalizedViews.length; i++) {
+          const v = normalizedViews[i]!;
+          const vRef = rec.viewRefs[i]!;
+          const reg = this.#registryOf(working, v);
+          if (reg && reg.viewRef !== vRef) throw new StorageDeniedError('Denied');
+          reconstructedGenerations[v] = rec.generationsByRef[vRef] ?? null;
+          reconstructedNullAtZero[v] = rec.nullAtZeroByRef[vRef] === true;
+        }
+
+        // Verify HMAC integrity (binds unique tokenId, lifetime, authorityBinding, and exact normalized view set)
+        const expectedSig = this.#signToken(
+          canonicalJcs({
+            authorityBinding: rec.authorityBinding,
+            expiresAtMs: rec.expiresAtMs,
+            generations: reconstructedGenerations,
+            horizonMs: rec.horizonMs,
+            issuedAt: rec.issuedAt,
+            moduleId: rec.moduleId,
+            nullAtZero: reconstructedNullAtZero,
+            scope: rec.scope,
+            storeIncarnation: rec.storeIncarnation,
+            tokenId: rec.tokenId,
+            views: normalizedViews,
+          }),
+        );
+        if (expectedSig !== rec.token) throw new StorageDeniedError('Denied');
+        await ctx.assertReadAuthority(normalizedViews, rec.authorityBinding);
+        if (this.readAuthorityHook) this.readAuthorityHook(normalizedViews, rec.authorityBinding);
+        this.#checkBarriers(normalizedViews);
+
+        // Verify every vector entry was originally published in that view (or authenticated historical null at pointerVersion === 0)
+        for (let i = 0; i < normalizedViews.length; i++) {
+          const v = normalizedViews[i]!;
+          const vRef = rec.viewRefs[i]!;
+          const genId = reconstructedGenerations[v];
+          if (genId === null) {
+            if (!reconstructedNullAtZero[v]) throw new StorageDeniedError('Denied');
+          } else if (typeof genId === 'string') {
+            const e1 = own(working.e1, genId);
+            if (!e1 || (e1.state !== 'published' && e1.state !== 'superseded') || e1.viewRef !== vRef) {
+              throw new StorageDeniedError('Denied');
+            }
+          } else {
+            throw new StorageDeniedError('Denied');
+          }
+        }
+
+        // Now check retention atomically (after all authorization & authenticity checks!)
+        for (const v of normalizedViews) {
+          const genId = reconstructedGenerations[v];
+          if (genId === null || genId === undefined) continue;
+          const e1 = own(working.e1, genId);
           if (e1?.retention === 'reclaimed' || e1?.retention === 'disposed') {
             throw new StorageDeniedError('pinned generation is not retained', 'not-retained');
           }
-          const payload = own(working.generations, viewRow.generation);
+          const payload = own(working.generations, genId);
           if (!payload || payload.corrupted || !payload.content) {
-            throw new Error(`storage integrity error: retained generation ${viewRow.generation} payload missing`);
+            throw new Error(`storage integrity error: retained generation ${genId} payload missing`);
+          }
+        }
+
+        generations = reconstructedGenerations;
+        generationsByRef = { ...rec.generationsByRef };
+        nullAtZero = reconstructedNullAtZero;
+        nullAtZeroByRef = { ...rec.nullAtZeroByRef };
+        viewRefs = [...rec.viewRefs];
+        authorityBinding = rec.authorityBinding !== undefined ? structuredClone(rec.authorityBinding) : undefined;
+      } else {
+        generations = {};
+        generationsByRef = {};
+        nullAtZero = {};
+        nullAtZeroByRef = {};
+        viewRefs = [];
+        authorityBinding = ctx.authorityBinding !== undefined ? structuredClone(ctx.authorityBinding) : undefined;
+        for (const v of normalizedViews) {
+          const viewRow = this.#viewOf(working, v);
+          const reg = this.#ensureViewRegistry(working, v, descriptor);
+          viewRefs.push(reg.viewRef);
+          generations[v] = viewRow.generation;
+          generationsByRef[reg.viewRef] = viewRow.generation;
+          if (viewRow.generation === null) {
+            const atZero = viewRow.version === 0;
+            nullAtZero[v] = atZero;
+            nullAtZeroByRef[reg.viewRef] = atZero;
+          } else {
+            nullAtZero[v] = false;
+            nullAtZeroByRef[reg.viewRef] = false;
+            const e1 = own(working.e1, viewRow.generation);
+            if (e1?.retention === 'reclaimed' || e1?.retention === 'disposed') {
+              throw new StorageDeniedError('pinned generation is not retained', 'not-retained');
+            }
+            const payload = own(working.generations, viewRow.generation);
+            if (!payload || payload.corrupted || !payload.content) {
+              throw new Error(`storage integrity error: retained generation ${viewRow.generation} payload missing`);
+            }
           }
         }
       }
-    }
 
-    const expiresAtMs = nowMs + ttlMs;
-    const expiresAt = new Date(expiresAtMs).toISOString();
-    const horizonMs = expiresAtMs + policy.pinMetadataRetentionMs;
-    const tokenValue = this.#signToken(
-      canonicalJcs({
-        generations,
-        issuedAt: nowIso,
+      const expiresAtMs = nowMs + ttlMs;
+      const expiresAt = new Date(expiresAtMs).toISOString();
+      const horizonMs = expiresAtMs + policy.pinMetadataRetentionMs;
+      const tokenId = issue('tok');
+      const tokenValue = this.#signToken(
+        canonicalJcs({
+          authorityBinding,
+          expiresAtMs,
+          generations,
+          horizonMs,
+          issuedAt: nowIso,
+          moduleId: ctx.moduleId,
+          nullAtZero,
+          scope: ctx.scope,
+          storeIncarnation: ctx.storeIncarnation,
+          tokenId,
+          views: normalizedViews,
+        }),
+      );
+      const pinId = issue('pin');
+
+      working.tokens[tokenValue] = {
+        token: tokenValue,
+        tokenId,
         moduleId: ctx.moduleId,
-        nullAtZero,
-        scope: ctx.scope,
+        scope: { ...ctx.scope },
         storeIncarnation: ctx.storeIncarnation,
-        views: normalizedViews,
-      }),
-    );
-    const pinId = issue('pin');
+        viewRefs,
+        authorityBinding,
+        generationsByRef,
+        nullAtZeroByRef,
+        issuedAt: nowIso,
+        expiresAtMs,
+        horizonMs,
+      };
+      working.pins[pinId] = {
+        pin: pinId,
+        profile: 'leased-snapshots-v2',
+        moduleId: ctx.moduleId,
+        scope: { ...ctx.scope },
+        storeIncarnation: ctx.storeIncarnation,
+        authorityBinding,
+        generationsByRef: { ...generationsByRef },
+        token: tokenValue,
+        issuedAt: nowIso,
+        expiresAt,
+        expiresAtMs,
+        releasedAt: null,
+      };
+      this.scopes.set(scopeKey, working);
 
-    working.tokens[tokenValue] = {
-      token: tokenValue,
-      moduleId: ctx.moduleId,
-      scope: { ...ctx.scope },
-      storeIncarnation: ctx.storeIncarnation,
-      views: normalizedViews,
-      authorityBinding,
-      generations: { ...generations },
-      nullAtZero,
-      issuedAt: nowIso,
-      expiresAtMs,
-      horizonMs,
-    };
-    working.pins[pinId] = {
-      pin: pinId,
-      profile: 'leased-snapshots-v2',
-      moduleId: ctx.moduleId,
-      scope: { ...ctx.scope },
-      storeIncarnation: ctx.storeIncarnation,
-      authorityBinding,
-      generations: { ...generations },
-      token: tokenValue,
-      issuedAt: nowIso,
-      expiresAt,
-      expiresAtMs,
-      releasedAt: null,
-    };
-    this.scopes.set(scopeKey, working);
-
-    return Object.freeze({
-      profile: 'leased-snapshots-v2' as const,
-      pin: pinId,
-      storeIncarnation: ctx.storeIncarnation,
-      generations: Object.freeze({ ...generations }),
-      expiresAt,
-      boundaryToken: Object.freeze({ token: tokenValue }),
+      return Object.freeze({
+        profile: 'leased-snapshots-v2' as const,
+        pin: pinId,
+        storeIncarnation: ctx.storeIncarnation,
+        generations: Object.freeze({ ...generations }),
+        expiresAt,
+        boundaryToken: Object.freeze({ token: tokenValue }),
+      });
     });
   }
 
@@ -1893,59 +2216,60 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
     return row;
   }
 
-  async #readPinnedV2(ctx: QualifiedAuthorityReadContext, pin: GenerationPinV2, view: string, key: string): Promise<string | null> {
-    // §8.3 (d)-(e) & Table 15-B exact order:
-    await ctx.assertReadAuthority([view]);
-    if (this.readAuthorityHook) this.readAuthorityHook([view]);
-    this.#checkBarriers([view]);
-
+  #readPinnedV2(ctx: QualifiedAuthorityReadContext, pin: GenerationPinV2, view: string, key: string): Promise<string | null> {
     const scopeKey = this.#scopeKey(ctx.moduleId, ctx.storeIncarnation, ctx.scope);
-    const state = this.scopes.get(scopeKey) ?? emptyScopeState();
-    const row = this.#authenticV2Pin(state, ctx, pin);
-    if (!row) throw new StorageDeniedError('Denied');
+    return this.#serializeScope(scopeKey, async () => {
+      // §8.3 (d)-(e) & Table 15-B exact order:
+      await ctx.assertReadAuthority([view]);
+      if (this.readAuthorityHook) this.readAuthorityHook([view]);
+      this.#checkBarriers([view]);
 
-    const pinnedViews = Object.keys(row.generations);
-    await ctx.assertReadAuthority(pinnedViews, row.authorityBinding);
-    if (this.readAuthorityHook) this.readAuthorityHook(pinnedViews, row.authorityBinding);
-    this.#checkBarriers(pinnedViews);
+      const state = this.scopes.get(scopeKey) ?? emptyScopeState();
+      const row = this.#authenticV2Pin(state, ctx, pin);
+      if (!row) throw new StorageDeniedError('Denied');
 
-    if (row.releasedAt !== null && row.releasedAt !== undefined) {
-      throw new StorageDeniedError('pin released', 'released');
-    }
-    const nowMs = this.#backendNowMs(ctx);
-    if (nowMs >= row.expiresAtMs!) {
-      throw new StorageDeniedError('pin expired', 'expired');
-    }
-    if (!Object.hasOwn(row.generations, view)) {
-      throw new StorageInvalidCommandError('view is not pinned');
-    }
-    const genId = row.generations[view];
-    if (genId === null || genId === undefined) return null;
-    const evidence = own(state.e1, genId);
-    if (evidence?.retention === 'reclaimed' || evidence?.retention === 'disposed') {
-      throw new StorageDeniedError('pinned generation is not retained', 'not-retained');
-    }
-    const payload = own(state.generations, genId);
-    if (!payload || payload.corrupted || !payload.content) {
-      throw new Error(`storage integrity error: retained generation ${genId} payload missing`);
-    }
-    return own(payload.content, key) ?? null;
+      const pinnedViews = [...new Set([...this.#pinnedViewsForRow(state, row), view])];
+      await ctx.assertReadAuthority(pinnedViews, row.authorityBinding);
+      if (this.readAuthorityHook) this.readAuthorityHook(pinnedViews, row.authorityBinding);
+      this.#checkBarriers(pinnedViews);
+
+      if (row.releasedAt !== null && row.releasedAt !== undefined) {
+        throw new StorageDeniedError('pin released', 'released');
+      }
+      const nowMs = this.#backendNowMs(ctx);
+      if (nowMs >= row.expiresAtMs!) {
+        throw new StorageDeniedError('pin expired', 'expired');
+      }
+      const genId = this.#resolvePinnedGeneration(state, row, pin, view);
+      if (genId === null) return null;
+      const evidence = own(state.e1, genId);
+      if (evidence?.retention === 'reclaimed' || evidence?.retention === 'disposed') {
+        throw new StorageDeniedError('pinned generation is not retained', 'not-retained');
+      }
+      const payload = own(state.generations, genId);
+      if (!payload || payload.corrupted || !payload.content) {
+        throw new Error(`storage integrity error: retained generation ${genId} payload missing`);
+      }
+      return own(payload.content, key) ?? null;
+    });
   }
 
-  async #releasePinV2(ctx: QualifiedAuthorityReadContext, pin: GenerationPinV2): Promise<void> {
-    await ctx.assertReadAuthority([]);
-    if (this.readAuthorityHook) this.readAuthorityHook([]);
+  #releasePinV2(ctx: QualifiedAuthorityReadContext, pin: GenerationPinV2): Promise<void> {
     const scopeKey = this.#scopeKey(ctx.moduleId, ctx.storeIncarnation, ctx.scope);
-    const state = this.scopes.get(scopeKey) ?? emptyScopeState();
-    const row = this.#authenticV2Pin(state, ctx, pin);
-    if (!row) throw new StorageDeniedError('Denied');
-    const pinnedViews = Object.keys(row.generations);
-    await ctx.assertReadAuthority(pinnedViews, row.authorityBinding);
-    if (this.readAuthorityHook) this.readAuthorityHook(pinnedViews, row.authorityBinding);
-    this.#checkBarriers(pinnedViews);
-    if (row.releasedAt === null || row.releasedAt === undefined) {
-      row.releasedAt = new Date(this.#backendNowMs(ctx)).toISOString();
-    }
-    this.scopes.set(scopeKey, state);
+    return this.#serializeScope(scopeKey, async () => {
+      await ctx.assertReadAuthority([]);
+      if (this.readAuthorityHook) this.readAuthorityHook([]);
+      const working = structuredClone(this.scopes.get(scopeKey) ?? emptyScopeState());
+      const row = this.#authenticV2Pin(working, ctx, pin);
+      if (!row) throw new StorageDeniedError('Denied');
+      const pinnedViews = this.#pinnedViewsForRow(working, row);
+      await ctx.assertReadAuthority(pinnedViews, row.authorityBinding);
+      if (this.readAuthorityHook) this.readAuthorityHook(pinnedViews, row.authorityBinding);
+      this.#checkBarriers(pinnedViews);
+      if (row.releasedAt === null || row.releasedAt === undefined) {
+        row.releasedAt = new Date(this.#backendNowMs(ctx)).toISOString();
+      }
+      this.scopes.set(scopeKey, working);
+    });
   }
 }
