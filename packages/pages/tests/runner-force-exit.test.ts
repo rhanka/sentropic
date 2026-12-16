@@ -30,7 +30,7 @@ test('runner exits non-zero on a delayed uncaught exception, like standard node 
     // The fixture needs no browser; a truthy PAGES_TEST_CHROMIUM keeps the
     // nested runner from extracting Chromium on Alpine hosts. The gate sets
     // the real path, which is preserved here.
-    const env = { ...process.env, PAGES_TEST_CHROMIUM: process.env.PAGES_TEST_CHROMIUM ?? '/bin/true' };
+    const env: NodeJS.ProcessEnv = { ...process.env, PAGES_TEST_CHROMIUM: process.env.PAGES_TEST_CHROMIUM ?? '/bin/true' };
     // The outer `node --test` marks this file process with NODE_TEST_CONTEXT;
     // a nested `node --test` inheriting it treats the run as recursive, skips
     // the fixture files and exits 0 ("run() is being called recursively").
