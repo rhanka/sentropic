@@ -509,12 +509,59 @@ describe('S3 durable SQLite barriers, disposal, compaction and migrations', () =
       assert.equal(tables.length, 0, 'legacy raw-key table must be dropped by the forward migration');
       const version = e2.db.prepare("SELECT value FROM cm_meta WHERE key = 'schema_version'").get() as { value: string };
       assert.equal(version.value, String(assets.at(-1)!.toVersion), 'schema version bumped by the forward migration');
-      e2.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+      // GL4-FIX2 F1: the migration itself scrubs the WAL and the database file; the
+      // bytes are checked with the upgraded store still open and no manual checkpoint.
+      assert.deepEqual(
+        directoryContainsBytes(dir, marker),
+        [],
+        'forward migration must remove legacy key bytes from DB and WAL while the store stays open',
+      );
     } finally {
       e2.close();
     }
     assert.deepEqual(directoryContainsBytes(dir, marker), [], 'no legacy key bytes survive in DB or WAL after upgrade');
     rmSync(dir, { recursive: true, force: true });
+  }, 60_000);
+
+  // GL4-FIX2 F1: opening a GL2-seeded database through the kernel scrubs the legacy key
+  // bytes from the database and WAL while the upgraded store keeps running.
+  it('scrubs legacy key bytes while a kernel-open GL2 database stays open', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-f1-kernel-'));
+    const path = join(dir, 'kernel-upgrade.db');
+    const assets = loadSqliteAssets();
+    const marker = 'feedfacecafebeef'.repeat(4);
+
+    const seed = openSqliteEngine({ path, moduleId: 'engram-live' });
+    try {
+      applySqliteMigrations(seed, assets.slice(0, 2));
+      seed.db
+        .prepare('INSERT INTO cm_gen_private_keys(scope_key, view_ref, key_hex) VALUES(?, ?, ?)')
+        .run('gl2-scope', 'gl2-view-ref', marker);
+    } finally {
+      seed.close();
+    }
+
+    const kernel = createSqliteKernel({
+      path,
+      moduleId: 'engram-live',
+      incarnation: 's3-f1-kernel',
+      cursorSecret: 's3-f1-secret',
+      durable: { lifecycle: true },
+    });
+    try {
+      const tables = kernel.engine.db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'cm_gen_private_keys'")
+        .all() as unknown as readonly { name: string }[];
+      assert.equal(tables.length, 0, 'kernel open must apply the forward 003 drop');
+      assert.deepEqual(
+        directoryContainsBytes(dir, marker),
+        [],
+        'kernel open must remove legacy key bytes from DB and WAL while the store stays open',
+      );
+    } finally {
+      kernel.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   }, 60_000);
 
   // GL4-FIX1 F9: temp_store/secure_delete are set by the engine before any migration or bootstrap DDL.
