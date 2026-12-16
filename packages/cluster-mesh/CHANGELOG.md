@@ -18,6 +18,8 @@
   instance. The bridge also owns the socket errors Node stops handling once
   `'upgrade'` fires: a client reset during admission no longer raises an
   uncaught exception.
+- The HTTP plugin hands the runtime generation to a namespace only when the host
+  exposes one: a host that predates it keeps mounting its namespaces.
 - Remote-control composition (`./compose/remote`): prepare the `/apps`
   remote-control feature as a first-party in-process module on the mutualized
   instance. A disabled feature mounts neither routes nor upgrades and never
