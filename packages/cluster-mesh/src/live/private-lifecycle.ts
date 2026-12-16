@@ -219,6 +219,7 @@ export class LivePrivateLifecycle {
   }
 
   #ensureSchema(): void {
+    this.#migrateLegacyPrivateSchema();
     this.kernel.engine.db.exec(`
       CREATE TABLE IF NOT EXISTS cm_live_private_seq (
         scope_key TEXT NOT NULL PRIMARY KEY,
@@ -262,6 +263,63 @@ export class LivePrivateLifecycle {
         PRIMARY KEY (scope_key, clone_id, worktree_id, target_key, term_token)
       );
     `);
+  }
+
+  // GL4-FIX1 F3: forward-upgrade the GL3 private schema in place. The legacy
+  // derived index stored raw search terms (`term`) and lacked the blind-index
+  // columns; CREATE TABLE IF NOT EXISTS alone left upgraded databases broken
+  // ("no column named snapshot_id") with plaintext terms retained. Rebuild the
+  // table (derived terms are re-sealed on the next snapshot replacement),
+  // add term_key_refs to active keys, drop legacy plaintext-bearing pending
+  // replace ops, then VACUUM so freed plaintext pages leave the file.
+  #migrateLegacyPrivateSchema(): void {
+    const db = this.kernel.engine.db;
+    const columnsOf = (table: string): string[] =>
+      (db.prepare(`PRAGMA table_info(${table})`).all() as unknown as readonly { name: string }[]).map((c) => c.name);
+    const derivedCols = columnsOf('cm_live_private_derived_index');
+    const legacyDerived =
+      derivedCols.length > 0 &&
+      !(derivedCols.includes('snapshot_id') && derivedCols.includes('term_token') && derivedCols.includes('sealed_term'));
+    const activeCols = columnsOf('cm_live_private_active_keys');
+    const legacyActive = activeCols.length > 0 && !activeCols.includes('term_key_refs');
+    if (!legacyDerived && !legacyActive) return;
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      this.kernel.engine.assertOwnership();
+      if (legacyActive) {
+        db.exec("ALTER TABLE cm_live_private_active_keys ADD COLUMN term_key_refs TEXT NOT NULL DEFAULT '[]'");
+      }
+      if (legacyDerived) {
+        db.exec(`
+          CREATE TABLE cm_live_private_derived_index_v2 (
+            scope_key TEXT NOT NULL,
+            clone_id TEXT NOT NULL,
+            worktree_id TEXT NOT NULL,
+            target_key TEXT NOT NULL,
+            snapshot_id TEXT NOT NULL,
+            term_token TEXT NOT NULL,
+            sealed_term TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (scope_key, clone_id, worktree_id, target_key, term_token)
+          );
+          DROP TABLE cm_live_private_derived_index;
+          ALTER TABLE cm_live_private_derived_index_v2 RENAME TO cm_live_private_derived_index;
+        `);
+        if (columnsOf('cm_live_private_ops').length > 0) {
+          db.exec("DELETE FROM cm_live_private_ops WHERE op_kind = 'replace' AND payload_json LIKE '%derivedIndexTerms%'");
+        }
+      }
+      db.exec('COMMIT');
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        /* already rolled back */
+      }
+      throw error;
+    }
+    db.exec('VACUUM');
   }
 
   #allocateDurableProducerSeq(scope: StorageScope): number {
