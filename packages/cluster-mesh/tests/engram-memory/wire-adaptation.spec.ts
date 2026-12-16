@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { memoryJcs } from '../../src/engram-memory/codec.js';
-import { captureProofToKernel, captureProofToWire, createMemoryNeutralTransaction, journalBytesWithIntentHash, memoryCommitIndexKey, neutralQueryResult, neutralUnitToPg, settleWithdrawnControlRead, stripJournalIntentHash, translateMemoryAggregateRead, translateMemoryUpdateWrite, type MemoryKernelTransactionPort } from '../../src/engram-memory/wire-adaptation.js';
+import { assertAdmissionOfPending, captureProofToKernel, captureProofToWire, createMemoryNeutralTransaction, journalBytesWithIntentHash, memoryCommitIndexKey, neutralQueryResult, neutralUnitToPg, settleWithdrawnControlRead, stripJournalIntentHash, translateMemoryAggregateRead, translateMemoryUpdateWrite, type MemoryKernelTransactionPort } from '../../src/engram-memory/wire-adaptation.js';
 import type { NeutralAtomicUnit } from '../../src/engram-memory/neutral-contract.js';
 import { validateAdmissionTransition, validateCaptureTransition } from '../../src/engram-memory/validation.js';
 
@@ -265,6 +265,17 @@ describe('memory neutral transaction', () => {
     expect(await settleWithdrawnControlRead(JSON.stringify(['memory-sealed-envelope-v1', 'cand-1']), envelope,
       async () => { throw new Error('only a control is settled'); })).toBe(envelope);
   });
+  it.each([['pending', true], ['withdrawn', false], ['rejected', false], [undefined, true]])(
+    'should refuse an admission outcome once the stored candidate is closed (%s)', async (folded, allowed) => {
+      const read: string[] = [];
+      const admit = (updates: { key: string }[]) => assertAdmissionOfPending(updates, async (key) => {
+        read.push(key); return folded === undefined ? null : memoryJcs({ candidate_id: 'cand-1', state: folded }); });
+      if (allowed) await admit([{ key: captureKey }, { key: outcomeKey }]);
+      else await expect(admit([{ key: captureKey }, { key: outcomeKey }])).rejects.toMatchObject({ code: 'not-found' });
+      expect(read).toEqual([JSON.stringify(['memory-state-v1', 'candidate', 'cand-1'])]);
+      await admit([{ key: captureKey }]);
+      expect(read, 'a unit without an outcome reads nothing').toHaveLength(1);
+    });
   it.each(['not-numeric', '01', '-1', '18446744073709551616', null])(
     'should refuse malformed stored chain cursor %j', async (cursor) => {
       const { tx } = fakeTx();

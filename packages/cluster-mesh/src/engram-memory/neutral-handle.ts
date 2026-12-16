@@ -7,7 +7,7 @@ import type { EncodedValue, StorageScope, WriterFence } from '../storage/contrac
 import type { ScopeGrant } from '../storage/authority.js';
 import type { MemoryHostBinding } from './binding.js';
 import {
-  createMemoryNeutralTransaction, memoryNeutralFailure, neutralQueryResult,
+  assertAdmissionOfPending, createMemoryNeutralTransaction, memoryNeutralFailure, neutralQueryResult,
   requireMemoryUtf8, settleWithdrawnControlRead, translateMemoryAggregateRead, type MemoryKernelTransactionPort,
 } from './wire-adaptation.js';
 import { assertMemoryTrackOverwrite } from './postgres.js';
@@ -159,6 +159,7 @@ export const createMemoryNeutralHandle = (input: CreateMemoryNeutralHandleInput)
               const found = rows.find((row) => row.key === key);
               return found ? { bytes: found.value, contentHash: found.contentHash } : null;
             });
+            await assertAdmissionOfPending(unit.updates, async (key) => (await tx.readAggregate(key))?.value ?? null);
             await moduleTx.apply(unit);
           },
         };

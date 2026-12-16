@@ -129,6 +129,22 @@ export const settleWithdrawnControlRead = async (
   return state !== null && parseStored(state.data)['state'] === 'withdrawn' ? memoryJcs({ ...control, state: 'withdrawn' }) : value;
 };
 
+/** Write direction of the same defect: until its next open, the engine still holds
+ * a withdrawn candidate as pending and would admit it. An admission outcome is
+ * refused once the stored fold state of its candidate is closed, with the answer
+ * a reopened engine gives: no such candidate. A missing state stays the kernel's to refuse. */
+export const assertAdmissionOfPending = async (
+  updates: readonly { readonly key: string }[], readStored: (key: string) => Promise<EncodedValue | null>,
+): Promise<void> => {
+  for (const { key } of updates) {
+    if (!isMemoryOutcomeKey(key)) continue;
+    const state = await readStored(memoryStateKey('candidate', (JSON.parse(key) as string[])[1]!));
+    if (state !== null && parseStored(state.data)['state'] !== 'pending') {
+      throw Object.assign(new Error('the candidate is no longer pending'), { code: 'not-found' });
+    }
+  }
+};
+
 /** Journal append bytes: carry the intent hash in stored bytes only. */
 export const journalBytesWithIntentHash = (valueData: string, fallbackHash: string): string => {
   const event = parseStored(valueData);
