@@ -6,10 +6,11 @@ import { db } from '../../src/db/client';
 import { liveGitDeclarations } from '../../src/db/control-schema';
 import { workspaces } from '../../src/db/schema';
 import { createJwksAdapter } from '../../src/services/auth/jwks-adapter';
-import { putCmWorkspaceMember } from '../../src/services/identity/cm-tenancy';
+import { createCmTenant, putCmWorkspaceMember, setCmMembershipState } from '../../src/services/identity/cm-tenancy';
 import { PLATFORM_TENANT_ID } from '../../src/services/workspace-service';
 import { cleanupAuthData, createTestUser } from '../utils/auth-helper';
 import { ensureSigningKey } from '../utils/oauth-consent-flow';
+import { cmDeleteTenants } from '../utils/cm-identity-test-store';
 
 const origin = 'https://product.example.org';
 const issuer = 'https://identity.example.org';
@@ -30,12 +31,12 @@ describe('hosted-git-declare-and-status-freshness', () => {
     policyVersion: 'live-git-indexing/1', declarationRevision: 1, identityUncertainty: ['missing_history'],
     serverWorkspaceId: workspaceId, bindingRevision: 1 });
   const request = async (url: string, method = 'GET', body?: unknown,
-    scope = method === 'GET' ? 'git:live:read' : 'git:live:write', audience = resource) => {
+    scope = method === 'GET' ? 'git:live:read' : 'git:live:write', audience = resource, tid = PLATFORM_TENANT_ID) => {
     const service = createJwksService({
       clock: { now: () => new Date(), addSeconds: (date, seconds) => new Date(date.getTime() + seconds * 1000) },
       jwksPort: createJwksAdapter(),
     });
-    const jwt = await service.signJwt({ client_id: 'h2a-cli', scope, tid: PLATFORM_TENANT_ID },
+    const jwt = await service.signJwt({ client_id: 'h2a-cli', scope, tid },
       { issuer, audience, expiresAt: new Date(Date.now() + 60_000), jti: crypto.randomUUID(),
         subject: sub, type: 'JWT' });
     return app.request(resource + '/git/v1' + url, { method, body: JSON.stringify(body),
@@ -242,5 +243,61 @@ describe('hosted-git-declare-and-status-freshness', () => {
     expect((await request(item, 'PATCH', { ...tuple, expectedDeclarationRevision: 1,
       patch: { authorizedRoots: ['/new'] } })).status).toBe(403);
     expect((await request(item + '/withdraw', 'POST', withdrawal)).status).toBe(403);
+  });
+
+  it('hides an existing tuple from the same principal using a different approved tenant', async () => {
+    const tid = 'team-' + crypto.randomUUID();
+    await createCmTenant({ tenantId: tid });
+    try {
+      await setCmMembershipState(sub, tid, { status: 'approved', decidedBy: sub });
+      expect((await request(path, 'POST', declaration())).status).toBe(201);
+      const url = path + '/' + declarationId;
+      for (const response of [
+        await request(url, 'PATCH', { ...tuple, expectedDeclarationRevision: 1, patch: { authorizedRoots: ['/x'] } },
+          'git:live:write', resource, tid),
+        await request(url + '/withdraw', 'POST', withdrawal, 'git:live:write', resource, tid),
+      ]) {
+        expect(response.status).toBe(404);
+        expect(await response.json()).toMatchObject({ error: { code: 'DECLARATION_NOT_FOUND' } });
+      }
+    } finally {
+      await cmDeleteTenants([tid]);
+    }
+  });
+
+  it('round-trips all five tools using a generic MCP bearer without Git HTTP scopes', async () => {
+    vi.stubEnv('MCP_RESOURCE_SERVER_ENABLED', '1');
+    const metadata = await app.request('/api/v1/mcp/.well-known/oauth-protected-resource');
+    const mcp = await metadata.json();
+    const jwt = await createJwksService({
+      clock: { now: () => new Date(), addSeconds: (date, seconds) => new Date(date.getTime() + seconds * 1000) },
+      jwksPort: createJwksAdapter(),
+    }).signJwt({ client_id: 'h2a-cli', scope: 'mcp:tools:invoke', tid: PLATFORM_TENANT_ID },
+      { issuer: mcp.authorization_servers[0], audience: mcp.resource, expiresAt: new Date(Date.now() + 60_000),
+        jti: crypto.randomUUID(), subject: sub, type: 'JWT' });
+    const call = async (name: string, args: unknown, isError = false) => {
+      const response = await app.request('/api/v1/mcp', { method: 'POST',
+        headers: { authorization: 'Bearer ' + jwt, 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+          params: { name, workspaceRef: workspaceId, arguments: args } }) });
+      expect(response.status).toBe(200);
+      const { result } = await response.json();
+      expect(result.isError).toBe(isError);
+      const payload = JSON.parse(result.content[0].text);
+      expect(payload.apiVersion).toBe('sentropic.product/v1');
+      return payload;
+    };
+    expect((await call('git_live_declare', declaration())).declaration.declarationRevision).toBe(1);
+    expect((await call('git_live_revise', { declarationId, ...tuple, expectedDeclarationRevision: 1,
+      patch: { authorizedRoots: ['/other'] } })).declaration.declarationRevision).toBe(2);
+    expect((await call('git_live_declarations_list', {})).items).toMatchObject([{ declarationId }]);
+    const status = await call('git_live_status', {});
+    expect(status.freshness).toMatchObject(pending);
+    expect(status.repository).toMatchObject({ declarationId, ...tuple, receipt: null, headRef: null,
+      dirtySummary: { available: false, stagedCount: null }, indexedCommitCount: null });
+    expect(JSON.stringify(status)).not.toContain('/other');
+    const removed = await call('git_live_withdraw', { ...withdrawal, declarationId, declarationRevision: 2 });
+    expect(removed.withdrawal.committedHistoryPreserved).toBe(true);
+    expect((await call('git_live_status', {}, true)).error.code).toBe('WORKSPACE_NOT_DECLARED');
   });
 });
