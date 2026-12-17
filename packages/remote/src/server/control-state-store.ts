@@ -458,6 +458,7 @@ export class PgControlStateStore implements ControlStateStore {
     killed: false, quarantined: false, recovery_required: false,
   };
   /** Restrictive transitions issued here and not yet committed, as a bitmap. */
+  #recoveryEpoch = 0;
   #pending: Binding = { kill: false, quarantine: false, recovery: false, overlap: false, revoked: [] };
   readonly #revoked = new Set<string>();
   #overlapObserved = false;
@@ -584,7 +585,10 @@ export class PgControlStateStore implements ControlStateStore {
     const binding = this.#pending;
     if (latch === 'killed') binding.kill = true;
     if (latch === 'quarantined') binding.quarantine = true;
-    if (latch === 'recovery_required') binding.recovery = true;
+    if (latch === 'recovery_required') {
+      this.#recoveryEpoch++;
+      binding.recovery = true;
+    }
     if (latch === 'quarantined' && options.overlapObserved) binding.overlap = true;
     if (fingerprint && !binding.revoked.includes(fingerprint)) binding.revoked.push(fingerprint);
 
@@ -608,6 +612,7 @@ export class PgControlStateStore implements ControlStateStore {
     if (this.#revoked.has(currentKeyFingerprint)) {
       return { ok: false, reason: op === 'unquarantine' ? 'key-rotation-required' : 'public-key-revoked' };
     }
+    const recoveryEpoch = this.#recoveryEpoch;
     try {
       const result = await this.#pool.query<{ state_generation: number | string }>(
         controlStatePermitSql(target),
@@ -631,6 +636,11 @@ export class PgControlStateStore implements ControlStateStore {
       // BLOCKER-3: the single clearing path. The latch is cleared locally only
       // on a committed CAS; a later stale row can never resurrect it because
       // merges refuse latch flags older than the adopted generation.
+      // A concurrent clock fence may have landed after the CAS committed
+      // but before its reply. Never clear the newer latch, even temporarily.
+      if (target === 'recovery_required' && this.#recoveryEpoch !== recoveryEpoch) {
+        return { ok: false, reason: 'refused-state-changed' };
+      }
       this.#latches[target] = false;
       // Reload so the cleared latch and the new generation are both durable facts.
       const refreshed = await this.#read();
