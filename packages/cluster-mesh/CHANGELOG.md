@@ -1,5 +1,74 @@
 # Changelog
 
+## 0.30.22
+
+- GL4 SQLite hardening, content protection and Q0 indicative harness (plan/09 rows 21, 24, 23):
+  - L4b-S (Row 21): Enforce content protection on real SQLite (`protected-payload.ts`,
+    `private-lifecycle.ts`, `sqlite.ts`): pre-persistence secret/path exclusion before sealing,
+    blind-indexed encrypted derived search, visible capture instability, sanitized diagnostics,
+    `PRAGMA temp_store = MEMORY` + `PRAGMA secure_delete = ON`, `VACUUM INTO` backups with keys
+    strictly outside SQLite, and double-layer cryptographic erasure on purge preserving committed
+    history. Replaced GL2's in-DB `cm_gen_private_keys` table with the external
+    `SqlitePrivateKeyProvider` seam (Row 22 L4b-H dependency in `rhanka/h2a`; no
+    content-decryption key is stored in SQLite or its backups — the leased-pin HMAC
+    secret in `cm_gen_incarnations.token_secret` (Row 16) remains in SQLite, so backups
+    of that table stay sensitive; moving it behind the provider seam is a Row 16 follow-up).
+  - L3b-S (Row 24): Add D-9 A SQLite engine predicate (`evaluateSqliteEnginePredicate`,
+    `SQLITE_QUALIFIED_BACKPORT_VERSIONS`, `ADVERTISED_SQLITE_NODE_LINES`,
+    `probeCurrentNodeSqliteLine`), procfs inter-process writer exclusivity probe
+    (`inspectSqliteWriterExclusivity`), atomic single-transaction SQLite bootstrap, and
+    qualification record (`docs/operations/live-storage-sqlite.md`).
+  - Q0 (Row 23): Build backend-neutral indicative measurement harness (`storage/qualification.ts`),
+    L0-aligned deterministic fixture (`qualification-fixture.ts`), routine-tier SQLite tests
+    (`qualification-q0.spec.ts`), and protocol record (`spec/QUALIFICATION_MODULE_STORAGE_Q0.md`)
+    with process inventory, literal RSS baseline, and explicit `verdict: none` (class D full
+    100,001 + 1,501 run reserved for conductor).
+  - GL4-FIX1 review corrections (DeepSeek GL4 review): the private-key provider is now
+    fail-closed (no fabricated ephemeral default; minting over sealed rows refused);
+    shipped asset `001` is restored byte-identically and forward asset `003` drops the
+    legacy `cm_gen_private_keys` table on upgraded databases (backups refuse while that
+    table is present); the GL3 private derived-index shape is rebuilt forward with
+    plaintext terms purged; sealed private values are AAD-bound to their row;
+    diagnostics accept closed codes only; `temp_store`/`secure_delete` apply at engine
+    open before bootstrap and migrations; Q0 case budgets scale by tier (routine 60 s
+    unchanged, opt-in qualification tier 1 h).
+
+## 0.30.21
+
+- GL3 engram live adapter (`./engram-live`, plan/09 rows 18–20: L3a-L1, P1-S, L3a-L2):
+  - L3a-L1: Add live generation descriptor (`descriptor.ts`), canonical binary-safe batch codecs
+    and 4 MiB guard (`codecs.ts`), S-L6a hardened declaration registry with exact identity
+    triangle, predecessor-revision predicates and atomic unregister (`declarations.ts`),
+    fenced live storage adapter covering all 7 write classes, m12 terminal progress compaction
+    and Rule 2.5 bounded rebase preserving leased pins (`adapter.ts`), and SQLite live
+    composition binding (`sqlite.ts`, `index.ts`).
+  - P1-S: Add typed PR mapping receipts (`deliverPrSyncBatch`, `getPrMetadataCursor`,
+    `listPrObjectJobs`) strictly separating metadata cursors from private object-acquisition
+    jobs, rejecting mismatched acquired OIDs and fabricated complete attribution on null bases.
+  - L3a-L2: Add bounded pinned readers over `leased-snapshots-v2` (200 facts / 1 MiB,
+    multi-repository vector continuation, Q2-A authenticated reopening, deterministic
+    stale-boundary restart; `readers.ts`), AES-256-GCM host-key protected payloads with zero
+    plaintext fallback (`protected-payload.ts`), latest-only private lifecycle and unregister
+    physical purge preserving committed history (`private-lifecycle.ts`), and committed-only
+    remote transfer with Q6-A email handling and rebind invalidation without redirection
+    (`transfer.ts`).
+
+## 0.30.20
+
+- GL2 durable SQLite (`./storage/sqlite`, plan/09 rows 15–17: S1b, S2g, S3):
+  - S1b: Add durable SQLite journal lanes (`journal.ts`) and writer fences (`fences.ts`) with
+    restart-durable watermarks, contiguous replay, fenced checkpoints, poison/retry/resync,
+    post-lock-wait and commit-time fence verification, and durable profile advertisement.
+  - S2g: Add durable SQLite indexed generation backend (`generations.ts`, `001-generations.sql`),
+    leased pins v1/v2 with authenticated boundary reopening (`pins.ts`), and coordinated
+    single-writer aged/weighted hot-vs-historical scheduler (`scheduler.ts`).
+  - S3: Add durable SQLite visibility barriers and coverage hierarchy (`barriers.ts`), physical
+    disposal (`purge.ts`, `PRAGMA secure_delete = ON`, WAL truncate, `VACUUM`, temp-file
+    scrubbing), L6b m12 terminal progress compaction retaining idempotence receipts, and
+    manifest-driven SQLite schema migrations (`migrations.ts`, `002-lifecycle.sql`,
+    `manifest.json`) with bootstrap, upgrade, drift detection, and interrupted-migration
+    reconciliation.
+
 ## 0.30.19
 
 - K5b-1 & K5b-2 (`./storage`, rows 14b-1 and 14b-2, L3a v4.2 AMEND-L3A-1..5):
