@@ -53,7 +53,7 @@
 - [x] Lot 2 — Enforce withdrawal CAS and return persisted timestamps.
   - [x] Filter eligible declarations before keyset pagination.
 - [x] Lot 3 — Enforce strict declaration and status schemas.
-  - [ ] Reuse workspace authority and enforce current viewer access.
+  - [x] Reuse workspace authority and enforce current viewer access.
   - [ ] Validate owner, previous and next bindings and mutation outcomes.
   - [ ] Project safe listing and status with authenticated cursors.
   - [ ] Mount authenticated HTTP routes.
