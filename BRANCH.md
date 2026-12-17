@@ -53,7 +53,7 @@
   - [x] Implement shared version and deterministic status helpers.
   - [x] Implement the complete LiveFreshnessV1 projection.
   - [x] Authenticate and validate CursorPageV1 positions.
-- [ ] Lot 2 — Expose cluster v0.4 and product OAuth metadata.
+- [x] Lot 2 — Expose cluster v0.4 and product OAuth metadata.
   - [x] Cover the public documents in `product-discovery.test.ts`.
   - [x] Validate deployment origins and build the service descriptors.
   - [ ] Update the preset and tier-specific registrations with `oauth-register-client.test.ts`.
