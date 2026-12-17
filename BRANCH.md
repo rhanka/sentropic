@@ -23,6 +23,9 @@
   - `packages/artifacts/package.json`
   - `packages/artifacts/CHANGELOG.md`
   - `package-lock.json`
+  - `packages/cluster-mesh/tests/packaging/artifacts-tuple.spec.ts`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
   - `apps/artifact-content/src/host.ts`
   - `apps/artifact-content/tests/application-mode.test.ts`
 - **Forbidden Paths (must not change in this branch)**:
@@ -49,6 +52,7 @@
   - [x] Exercise GET, HEAD, both headers, arbitrary and nested names, query strings, range and ordinary script controls in `content-application-handler.test.ts`.
   - [x] Lock the safe policy and retain application worker support in `content-application-csp.test.ts`.
 - [x] Align the provider version, API lock and APP-P1 digest with the 0.2.32 manifest.
+- [x] Pin the packed 0.2.32 archive and verify its SHA-512 in the selected consumer fixture.
 - [ ] Lot 2 — Enforce both headers at the HTTP edge before live and release dispatch.
   - [ ] Verify the host contract in `apps/artifact-content/tests/application-mode.test.ts`.
   - [ ] Run package tests, type checks, lint and PR checks.
