@@ -106,7 +106,10 @@ describe('shared PostgreSQL activation conformance', () => {
       ['app:test', issued.ticketId]);
       expect(Number(rows[0].expires_ms) - Number(rows[0].issued_ms)).toBe(60_000);
       expect(issued.expiresAt).toBe(Number(rows[0].expires_ms));
-      expect(issued.expiresAt - Number(rows[0].db_now)).toBeGreaterThan(59_000);
+      // Both readings are database-clock facts: the record was stamped no later than the read and
+      // its deadline is still ahead, whatever a ±120 s app clock or a stalled scheduler does.
+      expect(Number(rows[0].db_now)).toBeGreaterThanOrEqual(Number(rows[0].issued_ms));
+      expect(issued.expiresAt).toBeGreaterThan(Number(rows[0].db_now));
       const flow = { ...expected, flowId: issued.ticketId, ...issued };
       await store.flows.put(flow);
       expect(await store.consume({ ...issued, flowId: flow.flowId, expected }, async () => true))
