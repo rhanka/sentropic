@@ -11,3 +11,8 @@ configMapGenerator:
     envs: [config.env]
     options:
       immutable: true
+patches:
+  - target: { kind: Deployment, name: remote }
+    path: clock-pod.yaml
+  - target: { kind: NetworkPolicy, name: remote }
+    path: clock-egress.yaml

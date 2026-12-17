@@ -87,8 +87,9 @@ export function samplesContinuous(
   if (next.bootTimeMs < previous.bootTimeMs) return false;
   const bootDelta = next.bootTimeMs - previous.bootTimeMs;
   const utcDelta = next.utcMs - previous.utcMs;
-  const tolerance = previous.utcErrorBoundMs + next.utcErrorBoundMs +
-    bootDelta * clockRateGuard + clockReadGuardMs;
+  // UTC accuracy is not a movement allowance. Only paired-read skew and
+  // rate error can explain a change in realtime relative to boot time.
+  const tolerance = bootDelta * clockRateGuard + clockReadGuardMs;
   return Math.abs(utcDelta - bootDelta) <= tolerance;
 }
 

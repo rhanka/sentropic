@@ -1,3 +1,4 @@
+import { applyClockPatches } from './fixtures/manifests/overlay.ts';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -44,6 +45,7 @@ function resources(tier: string, namespace: string): Manifest[] {
     .filter((path) => !path.startsWith('../'))
     .map((path) => read('base/' + path));
   docs.push(overlayConfig(tier));
+  applyClockPatches(tier, docs);
   for (const doc of docs) doc.metadata.namespace = namespace;
   return docs;
 }
@@ -144,7 +146,13 @@ function assertNetworkPolicy(docs: Manifest[]) {
   assert.deepEqual(ingress[0].from, [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'traefik' } } }]);
   assert.deepEqual(ingress[0].ports, [{ protocol: 'TCP', port: 8080 }]);
   const egress = policy.spec?.egress ?? [];
-  assert.equal(egress.length, 3, 'three egress rules: DNS, database, OIDC 443');
+  const prod = policy.metadata.namespace === 'sentropic-apps-remote-prod';
+  assert.equal(egress.length, prod ? 4 : 3);
+  if (prod) assert.deepEqual(egress[3], {
+    to: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'sentropic-apps-remote-prod' } },
+      podSelector: { matchLabels: { 'app.kubernetes.io/name': 'clock-watch' } } }],
+    ports: [{ protocol: 'TCP', port: 8443 }],
+  });
   assert.deepEqual(egress[0].to, [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'kube-system' } } }]);
   assert.deepEqual(egress[0].ports, [{ protocol: 'UDP', port: 53 }, { protocol: 'TCP', port: 53 }]);
   assert.deepEqual(egress[1].to, [{ podSelector: { matchLabels: { 'app.kubernetes.io/component': 'postgres' } } }]);
@@ -203,7 +211,7 @@ test('base stages workload sources only: the edge rules live in the platform req
   for (const tier of Object.keys(tiers) as (keyof typeof tiers)[]) {
     // No overlay patch may reintroduce a route object: the platform team
     // authors the IngressRoute and its middleware from the request rule list.
-    const { configMapGenerator: _generated, ...overlay } = read('overlays/' + tier + '/kustomization.yaml') as any;
+    const { configMapGenerator: _generated, patches, ...overlay } = read('overlays/' + tier + '/kustomization.yaml') as any;
     assert.deepEqual(overlay,
       { apiVersion: 'kustomize.config.k8s.io/v1beta1', kind: 'Kustomization',
         namespace: 'sentropic-apps-remote-' + tier,
