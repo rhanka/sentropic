@@ -42,6 +42,7 @@
 - [x] Lot 9c — Reject a stale owner recovery reply and suppress repeat loss during requalification.
 - [x] Lot 9d — Match the platform team’s Remote PROD namespace and validate probe identity.
 - [x] Lot 9e — Bind the HTTPS test certificate and listener to one loopback address.
+- [x] Lot 9f — Clear the injected clock fault before each interop run.
 - [x] Lot 10 — Run the Remote build and suite, publish and check CI and reviews.
 
 ## Feedback Loop
