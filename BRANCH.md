@@ -76,5 +76,5 @@
 - [x] Lot 5 — Run API typecheck, lint, focused tests and naming checks.
   - [x] Guard CLI5 code and fixtures in `product-naming.test.ts`.
   - [x] Record operator settings in `spec/CLI5_PRODUCT.md` and verify the initial 246 API checks.
-  - [ ] Exercise public pairing and authenticated diagnostics. No UI or extension changes.
+  - [x] Exercise public pairing and authenticated diagnostics in `product-mounted.test.ts`. No UI or extension changes.
   - [ ] Document deployment settings, open the PR against main and monitor checks.
