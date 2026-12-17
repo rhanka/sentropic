@@ -1316,3 +1316,44 @@ export const opsSeenEvents = controlSchema.table(
 
 export type OpsSeenEventRow = typeof opsSeenEvents.$inferSelect;
 export type OpsSeenEventInsert = typeof opsSeenEvents.$inferInsert;
+
+/**
+ * control.cluster_mesh_execution_sessions — versioned execution sessions (E2a).
+ * Carries DESIGN §5.1 identities with explicit cluster-mesh and execution generation bindings.
+ */
+export const clusterMeshExecutionSessions = controlSchema.table(
+  'cluster_mesh_execution_sessions',
+  {
+    sessionId: text('session_id').primaryKey(),
+    schemaVersion: integer('schema_version').notNull().default(1),
+    tenantId: text('tenant_id').notNull(),
+    repositoryId: text('repository_id').notNull(),
+    workspaceId: text('workspace_id').notNull(),
+    laneId: text('lane_id').notNull(),
+    principalId: text('principal_id').notNull(),
+    agentInstanceId: text('agent_instance_id').notNull(),
+    generationId: text('generation_id').notNull(),
+    executionGeneration: integer('execution_generation').notNull(),
+    podUid: text('pod_uid'),
+    registrationId: text('registration_id'),
+    ptyIncarnation: text('pty_incarnation'),
+    providerAccountId: text('provider_account_id'),
+    providerConversationId: text('provider_conversation_id'),
+    status: text('status').notNull().default('pending'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().default(sql`now()`),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().default(sql`now()`),
+  },
+  (table) => ({
+    scopeIdx: index('cluster_mesh_execution_sessions_scope_idx').on(table.tenantId, table.workspaceId, table.laneId),
+    principalIdx: index('cluster_mesh_execution_sessions_principal_idx').on(table.tenantId, table.workspaceId, table.principalId),
+    generationIdx: index('cluster_mesh_execution_sessions_generation_idx').on(table.generationId, table.executionGeneration),
+    schemaVersionCheck: check('cluster_mesh_execution_sessions_schema_version_check', sql`${table.schemaVersion} = 1`),
+    principalIdCheck: check('cluster_mesh_execution_sessions_principal_id_check', sql`char_length(btrim(${table.principalId})) > 0`),
+    generationIdCheck: check('cluster_mesh_execution_sessions_generation_id_check', sql`char_length(btrim(${table.generationId})) > 0`),
+    executionGenerationCheck: check('cluster_mesh_execution_sessions_execution_generation_check', sql`${table.executionGeneration} >= 1`),
+    statusCheck: check('cluster_mesh_execution_sessions_status_check', sql`${table.status} IN ('pending', 'active', 'quiescing', 'checkpointed', 'transferring', 'suspended', 'closed')`),
+  }),
+);
+
+export type ClusterMeshExecutionSessionRow = typeof clusterMeshExecutionSessions.$inferSelect;
+export type ClusterMeshExecutionSessionInsert = typeof clusterMeshExecutionSessions.$inferInsert;

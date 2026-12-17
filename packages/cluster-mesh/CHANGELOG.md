@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.30.22
+
+- Execution session persistence (lot E2a): export the versioned session record
+  and store port from `persistence/ports`, with a write guard that validates the
+  schema version, principal ID, generation ID, and execution generation.
+
 ## 0.30.18
 
 - S5a workspace-store probe (`./workspace-store`, lot E0p): add `runS5aProbeV1`

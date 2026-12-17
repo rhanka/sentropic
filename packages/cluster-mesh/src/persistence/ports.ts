@@ -98,11 +98,84 @@ export interface ClusterMeshRollbackVerificationPort {
   }>;
 }
 
+export type ExecutionSessionStatus =
+  | 'pending' | 'active' | 'quiescing' | 'checkpointed' | 'transferring' | 'suspended' | 'closed';
+
+/** Versioned stored execution session carrying DESIGN §5.1 identities and explicit generation bindings. */
+export interface StoredExecutionSessionV1 {
+  readonly schemaVersion: 1;
+  readonly sessionId: string;
+  readonly tenantId: string;
+  readonly repositoryId: string;
+  readonly workspaceId: string;
+  readonly laneId: string;
+  readonly principalId: string;
+  readonly agentInstanceId: string;
+  readonly generationId: string;
+  readonly executionGeneration: number;
+  readonly podUid?: string;
+  readonly registrationId?: string;
+  readonly ptyIncarnation?: string;
+  readonly providerAccountId?: string;
+  readonly providerConversationId?: string;
+  readonly status: ExecutionSessionStatus;
+  readonly createdAt?: string;
+  readonly updatedAt?: string;
+}
+
+const MAX_EXECUTION_GENERATION = 2_147_483_647;
+const isBlank = (v: unknown): boolean => typeof v !== 'string' || v.trim().length === 0;
+
+export type ExecutionSessionGenerationReason =
+  | 'invalid_schema_version' | 'missing_generation_id' | 'missing_principal_id' | 'invalid_execution_generation';
+
+/** Refusal raised when an execution session record lacks a valid schema, principal or generation binding. */
+export class ExecutionSessionGenerationError extends Error {
+  readonly code = 'execution_session_generation_required';
+  constructor(public readonly reason: ExecutionSessionGenerationReason) {
+    super(`Execution session generation binding invalid: ${reason}`);
+    this.name = 'ExecutionSessionGenerationError';
+  }
+}
+
+export const isExecutionSessionGenerationError = (e: unknown): e is ExecutionSessionGenerationError =>
+  e instanceof ExecutionSessionGenerationError;
+
+/** Validates schema version, principal and dual generation bindings before persisting an execution session. */
+export function assertStoredExecutionSessionV1(session: StoredExecutionSessionV1): StoredExecutionSessionV1 {
+  if (session.schemaVersion !== 1) throw new ExecutionSessionGenerationError('invalid_schema_version');
+  if (isBlank(session.principalId)) throw new ExecutionSessionGenerationError('missing_principal_id');
+  if (isBlank(session.generationId)) throw new ExecutionSessionGenerationError('missing_generation_id');
+  if (
+    !Number.isSafeInteger(session.executionGeneration)
+    || session.executionGeneration < 1
+    || session.executionGeneration > MAX_EXECUTION_GENERATION
+  ) {
+    throw new ExecutionSessionGenerationError('invalid_execution_generation');
+  }
+  return session;
+}
+
+/** Persistence port for versioned execution sessions (lot E2a). */
+export interface ExecutionSessionStore {
+  createSession(session: StoredExecutionSessionV1): Promise<StoredExecutionSessionV1>;
+  findSession(sessionId: string): Promise<StoredExecutionSessionV1 | null>;
+}
+
+/** Wraps an execution session store to refuse records missing a valid generation binding. */
+export function withExecutionSessionGenerationGuard(store: ExecutionSessionStore): ExecutionSessionStore {
+  return {
+    createSession: async (session) => store.createSession(assertStoredExecutionSessionV1(session)),
+    findSession: (sessionId) => store.findSession(sessionId),
+  };
+}
+
 export interface ClusterMeshPersistencePorts {
   readonly runtime: ClusterMeshRuntimeStore;
   readonly cutovers: ClusterMeshCutoverStore;
   readonly backfill: ClusterMeshBackfillPort;
   readonly rollback: ClusterMeshRollbackVerificationPort;
+  readonly executionSessions?: ExecutionSessionStore;
 }
 
 export type ClusterMeshPersistenceBinding =
