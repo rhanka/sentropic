@@ -48,6 +48,7 @@
   - [x] Pin disabled gates, malformed requests, binding touches and purge acknowledgements.
   - [x] Exercise delegated changes across two code workspaces and protect unbound identities.
   - [x] Test PostgreSQL withdrawal races in hosted-git-store.test.ts.
+  - [x] Check the typed conflict on the losing PostgreSQL writer.
   - [x] Prove pre-pagination filters and deterministic timestamp ties.
   - [x] Verify authenticated cursor round trips, replay rejection and status selectors.
   - [x] Test tool registration, policy and dispatch in product-mcp-provider.test.ts and product-dispatch.test.ts.
