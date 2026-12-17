@@ -221,6 +221,7 @@ describe('@sentropic/auth-hono contracts', () => {
       },
       oauthStateStore: {
         consumeAuthCode: async () => null,
+        invalidateAuthCode: async () => undefined,
         findClient: async () => null,
         findTokenMeta: async () => null,
         isTokenRevoked: async () => false,

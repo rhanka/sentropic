@@ -11,6 +11,8 @@ immutable issuer/audience/tenant/consent epoch and original authentication claim
 Its self references retain every spent generation until the 15-day family and access
 metadata retention boundary. A partial unique index permits only one active leaf.
 `oauth_tokens.refresh_family_id` links access metadata for atomic family revocation.
+`authorization_codes.invalidated_at` records terminal invalidation independently of consumption.
+Authorization-code lookup and consumption both require this timestamp to be NULL.
 `oauth_consents` adds local `offline_grant_id`, `offline_issuer`, `offline_scopes`,
 `approved_resources`, `default_audience_approved` and `offline_consented_at` evidence.
 Generic scope unions and tier-imported consents confer no offline authority.

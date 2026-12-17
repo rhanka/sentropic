@@ -7,17 +7,17 @@
   },
   "dependencies": {
     "@aws-sdk/client-s3": "3.1152.0",
-    "@sentropic/cluster-mesh": "file:../sentropic-cluster-mesh-0.30.18.tgz",
+    "@sentropic/cluster-mesh": "file:../sentropic-cluster-mesh-0.30.23.tgz",
     "@sentropic/comments": "0.4.0",
-    "@sentropic/llm-gateway": "0.26.4",
+    "@sentropic/llm-gateway": "0.26.5",
     "@sentropic/llm-mesh": "0.38.18",
     "@sentropic/mcp-auth": "0.2.3",
     "@sentropic/artifacts": "0.2.30",
-    "@sentropic/auth-hono": "0.19.2",
+    "@sentropic/auth-hono": "0.20.0",
     "@sentropic/mcp-platform": "0.4.4",
     "hono": "4.13.17",
     "jose": "5.10.0",
     "pg": "8.23.1",
-    "@sentropic/auth-ui": "0.9.3"
+    "@sentropic/auth-ui": "0.9.4"
   }
 }

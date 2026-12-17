@@ -298,6 +298,7 @@ export const authorizationCodes = pgTable('authorization_codes', {
   payload: jsonb('payload').notNull().default(sql`'{}'::jsonb`),
   expiresAt: timestamp('expires_at', { withTimezone: false }).notNull(),
   usedAt: timestamp('used_at', { withTimezone: false }),
+  invalidatedAt: timestamp('invalidated_at', { withTimezone: false }),
   createdAt: timestamp('created_at', { withTimezone: false }).notNull().defaultNow(),
 }, (table) => ({
   clientIdIdx: index('authorization_codes_client_id_idx').on(table.clientId),
