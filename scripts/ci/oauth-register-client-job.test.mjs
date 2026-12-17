@@ -27,7 +27,9 @@ const render = (image) => {
 
 const recipe = () => {
   const makefile = read('Makefile');
-  const start = makefile.indexOf(`\n${JOB}-job:`);
+  // Anchor on the rule, not on the first `oauth-register-client-job:` line: the target
+  // also carries target-specific `export` assignments, which precede the rule.
+  const start = makefile.indexOf(`\n${JOB}-job: require-kubeconfig`);
   assert.ok(start > 0, 'Make target exists');
   const end = makefile.indexOf('\n\n', start + 1);
   return makefile.slice(start, end);
@@ -188,4 +190,45 @@ test('the runbook passes KUBECONFIG and the exception states its full impact', (
   assert.match(exception, /Impact:/);
   assert.ok(exception.includes('scripts/ci/oauth-register-client-job.test.mjs'), 'the impact names the added test file');
   assert.ok(exception.includes('test-publishable-manifests'), 'the impact names the shared test scope list');
+});
+
+// Review round 3, finding 1 (Medium): ef0b4c5 dropped `export KUBECONFIG` from the recipe.
+// A KUBECONFIG set in `.env` is a plain Make variable, which make never exports, so kubectl
+// silently fell back to ~/.kube/config (the retired cluster) and a .env SECRET_FILE arrived
+// empty. Both are exported on the target itself, and `$(value ...)` keeps the raw text so a
+// `$` in a path is never expanded a second time.
+const exporterOf = (makefile, name) =>
+  makefile.split('\n').find((row) => new RegExp(`^(?:${JOB}-job: )?export ${name}(?:[ \\t]*[=?:+]|$)`).test(row));
+
+test('the Make wrapper exports KUBECONFIG and SECRET_FILE for the recipe', () => {
+  const makefile = read('Makefile');
+  for (const name of ['KUBECONFIG', 'SECRET_FILE']) {
+    const line = `${JOB}-job: export ${name} := $(value ${name})`;
+    assert.equal(makefile.split('\n').filter((row) => row === line).length, 1, `exactly one "${line}"`);
+  }
+  const body = recipe();
+  assert.ok(!body.includes('KUBECONFIG'), 'kubectl inherits KUBECONFIG from the target export: the recipe never names it');
+  assert.ok(!/export (KUBECONFIG|SECRET_FILE)=/.test(body), 'the recipe adds no inline export of its own');
+  assert.ok(body.includes('FILE="$${SECRET_FILE:-}"'), 'the secret path is still read from the environment, never a Make word');
+});
+
+// The guard image ships no GNU Make, so this case models the one rule that decides the
+// outcome instead of spawning make: `-include .env` defines plain variables that make does
+// NOT export, and a `export` assignment is the only thing that puts them in the recipe shell.
+test('a KUBECONFIG and SECRET_FILE defined in .env reach the recipe environment', () => {
+  const makefile = read('Makefile');
+  const dotenv = {
+    KUBECONFIG: '/home/op/.kube/ovh-$tier.yaml',
+    SECRET_FILE: '/home/op/secrets/oauth client.env',
+  };
+  assert.ok(makefile.indexOf('-include .env') > 0, '.env is included');
+  assert.ok(makefile.indexOf('-include .env') < makefile.indexOf(`${JOB}-job: export`), 'a .env value exists by the time the export is read');
+  const shell = {};
+  for (const [name, value] of Object.entries(dotenv)) {
+    const exporter = exporterOf(makefile, name);
+    assert.ok(exporter, `${name} set in .env must be exported to the recipe: nothing else puts it in the shell`);
+    // `$(KUBECONFIG)` expands `$t` of `$tier` to nothing; `$(value ...)` takes the raw text.
+    shell[name] = exporter.includes(`$(value ${name})`) ? value : value.replace(/\$\w/g, '');
+  }
+  assert.deepEqual(shell, dotenv, 'the shell sees the .env values verbatim');
 });
