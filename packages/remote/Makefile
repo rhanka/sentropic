@@ -267,3 +267,19 @@ INTEROP_STRICT ?=
 test-remote-interop: check-env
 	@$(REMOTE_CANDIDATE_GATE) REMOTE_TOOLS_IMAGE="$(REMOTE_NODE_IMAGE)" REMOTE_CERTIFICATE_IMAGE="$(REMOTE_BROWSER_IMAGE)" \
 		INTEROP_STRICT="$(INTEROP_STRICT)" sh "$(REMOTE_PACKAGE_DIR)/scripts/candidate-gate.sh" interop
+
+# A fresh directory for each issue. No Secret values or cluster access.
+.PHONY: render-remote-preprod
+render-remote-preprod: check-env
+	@set -eu; umask 077; \
+	: "$${REMOTE_OWNER_USER_ID:?IdP subject required}" "$${REMOTE_PINNED_NODE_ID:?workstation required}" "$${REMOTE_DIGEST:?registry digest required}"; \
+	mkdir -p "$(REMOTE_REPO_DIR)/tmp"; \
+	dir=$$(mktemp -d "$(REMOTE_REPO_DIR)/tmp/remote-preprod.XXXXXXXX"); \
+	trap 'rm -f "$$dir/render.yaml"' EXIT; \
+	printf '%s\n' "REMOTE_OWNER_USER_ID=$$REMOTE_OWNER_USER_ID" "REMOTE_AUTH_ALLOWED_USER_IDS=$$REMOTE_OWNER_USER_ID" \
+		"REMOTE_PINNED_NODE_ID=$$REMOTE_PINNED_NODE_ID" 'REMOTE_UTC_ERROR_BOUND_MS=100' \
+		"REMOTE_V1_EXPIRES_AT=$${REMOTE_V1_EXPIRES_AT:-$$(date -u -d '+7 days' +%FT%TZ)}" > "$$dir/activation.env"; \
+	KUSTOMIZE="$(KUSTOMIZE)" sh "$(REMOTE_PACKAGE_DIR)/scripts/render-activation.sh" preprod "$$dir/activation.env" "$$dir/render.yaml"; \
+	$(REMOTE_GATE_RUN) -e REMOTE_DIGEST --mount "type=bind,source=$$dir,target=/release" $(REMOTE_NODE_IMAGE) \
+		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); node --disable-warning=ExperimentalWarning scripts/preprod-release.ts'; \
+	echo "Preprod bundle: $$dir (migration.yaml before rollout.yaml)"
