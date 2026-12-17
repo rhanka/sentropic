@@ -24,7 +24,7 @@
   - [x] Record reason, impact and rollback before exceptions.
 
 ## Feedback Loop
-- [ ] Verify CI and address review findings before conductor integration.
+- [x] Address Hydrogen review findings. Track CI at the pushed head.
 
 ## AI Flaky tests
 - [x] Offline fixtures only.
@@ -43,7 +43,8 @@
 - [x] RED — 11 failing fixtures including ignored 401 and 403 responses.
 - [x] Compared live old and new API helper paths for 36 snapshots and 11 thresholds. Round traces match for parked and executed calls.
 - [x] GREEN — strict TypeScript, 756 chat-core tests and packed JSON turn without UI peers. Verified 400, 404, timeout, invalid or absent count, fatal auth, UTF-8 framing and projected deferral. Repeated the hosted differential after moving measurement before dispatch.
-- [x] Production additions against feat/stp-score-b2 — 119.
-- [x] Preview `/home/antoinefa/src/sentropic/tmp/clones/stp-score/tmp/preview-b3/sentropic-chat-core-0.3.4.tgz`
-- [x] SHA-256 `784198b8883e10e1608f9c5dfd0f9fbf93ed512a551d864430ce402585e57451`
+- [x] Production additions against feat/stp-score-b2 — 120.
+- [x] Preview `/home/antoinefa/src/sentropic/tmp/clones/stp-score/tmp/preview-b3-review/sentropic-chat-core-0.3.4.tgz`
+- [x] SHA-256 `42c6f2276cf8a22ab64410f127238e494156006dcafc4c0ec4c970002a7b6f8e`
 - [x] Merged B2 safeguards. Hydrogen M3 RED — shell lost stderr beyond 1 KiB and executed despite an oversized default projection.
+- [x] Hydrogen M3 GREEN — 768 package cases plus two late rejection probes passed. L6 did not reproduce. Promise.race handles both input rejections.
