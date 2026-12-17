@@ -1,10 +1,11 @@
+import type { Generation } from '../../broker/protocol.ts';
 import { STEP_UP_PROMPT_COPY } from '../step-up/port.ts';
 
 export interface StoppableTerminal {
   ch: number;
   sid: string;
   nodeId: string;
-  generation: number;
+  generation: Generation;
   incarnation: string;
 }
 
@@ -16,6 +17,9 @@ export const controlMessages = {
   'taken-back': 'Control taken back on the workstation',
   'lost-link': 'Control lost with the workstation connection',
   'idle-released': 'Control released after inactivity',
+  // Cond5 row 16: the workstation's own lease clock jumped and it released
+  // the lease; the page must not show a bare or stale control indicator.
+  'clock-jump': 'Control released: the workstation clock jumped',
   'refused-held': 'Another connection holds control',
   'refused-recent-human': 'Someone recently used this terminal locally',
   'refused-step-up-required': STEP_UP_PROMPT_COPY,

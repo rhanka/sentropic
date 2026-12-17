@@ -12,7 +12,7 @@ export const origin = 'https://remote.example.test';
 export const attachment = {
   meshId: 'remote', tenantId: 'owner', userId: 'user', nodeId: 'node', enrolmentRef: 'enrolled',
 };
-export const terminal = { sid: 'sid', generation: 1, incarnation: 'host-1' };
+export const terminal = { sid: 'sid', generation: 'gen-host-1', incarnation: 'host-1' };
 export const typed = 'typed-private-marker';
 export const output = 'terminal-private-marker';
 export const address = '198.51.100.44';
@@ -169,14 +169,14 @@ export function scenario(t: TestContext, clock = new Clock()) {
           sendLimitSeq: throughSeq + 8, sendLimitBytes: throughBytes + 131_072,
         });
       },
-      open(ch = 2) {
+      open(ch = 2, target = terminal) {
         send({
-          t: 'term.open', ch, nodeId: attachment.nodeId, sid: terminal.sid, mode: 'observe',
+          t: 'term.open', ch, nodeId: attachment.nodeId, sid: target.sid, mode: 'observe',
           afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24,
         });
       },
-      resume(epoch: number | null, lastAckedInSeq = 0, afterSeq: number | null = null, receivedSegBytes = 0) {
-        send({ t: 'resume', ch: 2, nodeId: attachment.nodeId, ...terminal, epoch, lastAckedInSeq, afterSeq, receivedSegBytes });
+      resume(epoch: number | null, lastAckedInSeq = 0, afterSeq: number | null = null, receivedSegBytes = 0, identity = terminal) {
+        send({ t: 'resume', ch: 2, nodeId: attachment.nodeId, ...identity, epoch, lastAckedInSeq, afterSeq, receivedSegBytes });
       },
       acquire(ch = 2) { send({ t: 'term.ctl', ch, ...terminal, action: 'acquire' }); },
       type(epoch: number, inSeq: number, ackThrough = 0, text = typed) {
