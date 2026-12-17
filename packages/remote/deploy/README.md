@@ -78,7 +78,7 @@ and per deployment:
 
 | Setting | Requirement |
 | --- | --- |
-| `REMOTE_UTC_ERROR_BOUND_MS` | Verified bound, whole milliseconds in 1..250, with its synchronization source. Unset in the overlays: the server refuses to start without it. |
+| `REMOTE_UTC_ERROR_BOUND_MS` | Verified bound, whole milliseconds in 1..250, with its synchronization source. Preprod requires 100 ms. Production has no approved value yet. |
 | `REMOTE_V1_EXPIRES_AT` | Issued for each deployment, never staged in the overlays. Startup refuses a past value or one more than 14 days ahead. |
 | `REMOTE_OWNER_USER_ID`, `REMOTE_AUTH_ALLOWED_USER_IDS` | Real owner subject of the tier identity provider; both name the same owner. |
 | `REMOTE_PINNED_NODE_ID`, Secret `remote-pinned-node` | Real workstation id and its Ed25519 public key in PEM. |

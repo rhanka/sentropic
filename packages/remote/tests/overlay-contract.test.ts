@@ -254,11 +254,7 @@ function checkOverlay(resources, tier: string, namespace: string, origin: string
     }
   }
   const env = Object.fromEntries(container.env.map(({ name, value }) => [name, value]));
-  // Server-lot site-login wiring and the verified clock bound. The overlays
-  // stage the allowlists explicitly; the bound stays unset until the
-  // platform documents its synchronization source, and the server refuses
-  // to boot without it — so the deploy fails closed by construction. No
-  // rotation is staged either.
+  // Only the preprod tier has an approved clock bound.
   const merged: Record<string, string | undefined> = { ...config.data, ...env };
   assert.deepEqual(merged.REMOTE_AUTH_ALLOWED_USER_IDS?.split(','), [merged.REMOTE_OWNER_USER_ID],
     'the login allowlist stages the tier owner');
@@ -266,8 +262,7 @@ function checkOverlay(resources, tier: string, namespace: string, origin: string
     'the step-up return paths stage the done page');
   assert.equal(merged.REMOTE_OIDC_REDIRECT_URI, origin + '/auth/callback',
     'the redirect stays the tier origin callback the site-login wiring requires');
-  assert.ok(!('REMOTE_UTC_ERROR_BOUND_MS' in merged),
-    'the clock bound stays unset until the platform documents its sync source');
+  assert.equal(merged.REMOTE_UTC_ERROR_BOUND_MS, tier === 'preprod' ? '100' : undefined);
   assert.ok(!('REMOTE_PREVIOUS_SESSION_KEY_REF' in merged),
     'no rotation is staged');
   // The pre-deploy Job keeps the schema-owning credential: only the app pod is
@@ -297,7 +292,7 @@ function checkOverlay(resources, tier: string, namespace: string, origin: string
   assert.equal(startup.oidcRedirectUri, origin + '/auth/callback');
   assert.deepEqual(startup.authAllowedUserIds, [startup.ownerUserId]);
   assert.deepEqual(startup.authAllowedStepUpReturnPaths, ['/auth/step-up/done']);
-  assert.equal(startup.utcErrorBoundMs, undefined);
+  assert.equal(startup.utcErrorBoundMs, tier === 'preprod' ? 100 : undefined);
   // Every audit *Path must name a projected item `path`: the manifests
   // project files by key, not by Secret name.
   const credentials = pod.volumes.find(({ name }) => name === 'remote-credentials');
@@ -357,7 +352,7 @@ for (const backend of ['http', undefined]) {
   });
 }
 
-test('the platform request stages the server-lot configuration and the open clock-bound item', () => {
+test('the platform request stages the server-lot configuration and the clock qualification', () => {
   const requestDir = new URL('../deploy/requests/', import.meta.url);
   const names = readdirSync(requestDir);
   assert.equal(names.length, 1, 'exactly one platform request is staged');
@@ -367,9 +362,7 @@ test('the platform request stages the server-lot configuration and the open cloc
     'REMOTE_PREVIOUS_SESSION_KEY_REF', 'REMOTE_UTC_ERROR_BOUND_MS', 'REMOTE_V1_EXPIRES_AT']) {
     assert.ok(request.includes('`' + key + '`'), 'the request must stage ' + key);
   }
-  // The bound is the open item: unset in the overlays, documented here with
-  // the evidence the receipt must confirm before the workload can boot.
-  for (const marker of ['synchronization source', 'fails closed', 'receipt must confirm',
+  for (const marker of ['100 ms', 'synchronization source', 'fails closed', 'receipt must confirm',
     '1..250', 'never values']) {
     assert.ok(request.includes(marker), 'the request must carry the open bound item: ' + marker);
   }

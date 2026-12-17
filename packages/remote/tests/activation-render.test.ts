@@ -59,6 +59,8 @@ test('the overlays generate an immutable configuration and leave the expiry to t
     const { configMapGenerator } = parse(readFileSync(new URL('kustomization.yaml', overlay), 'utf8'));
     assert.deepEqual(configMapGenerator, [{ name: 'remote-config', envs: ['config.env'], options: { immutable: true } }]);
     // A date staged in the repository goes stale there; without one the server refuses to start.
-    assert.doesNotMatch(readFileSync(new URL('config.env', overlay), 'utf8'), /^REMOTE_(?:V1_EXPIRES_AT|UTC_ERROR_BOUND_MS)=/mu);
+    const config = readEnv(new URL('config.env', overlay));
+    assert.equal(config.REMOTE_V1_EXPIRES_AT, undefined);
+    assert.equal(config.REMOTE_UTC_ERROR_BOUND_MS, tier === 'preprod' ? '100' : undefined);
   }
 });
