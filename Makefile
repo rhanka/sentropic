@@ -573,6 +573,25 @@ lock-vite-737-824: ## Bump vite 7.3.6->7.3.7 and 8.2.2->8.2.4 in root + api lock
 	@! grep -q 'vite-7.3.6.tgz' package-lock.json || (echo "❌ stale vite 7.3.6 reference remains" && exit 1)
 	@! grep -q 'vite-8.2.2.tgz' package-lock.json api/package-lock.json || (echo "❌ stale vite 8.2.2 reference remains" && exit 1)
 	@echo "✅ vite 7.3.7 / 8.2.4 in root + api locks"
+# GHSA-p4f5-76q4-ffq7 (network-exposed dev server permits remote code execution)
+# affects >=7.0.0 <7.3.8 and is patched in 7.3.8, so npm audit reports it as
+# CRITICAL on every vite 7.3.7 site: the root, ui and dossier locks plus the
+# vite@7 tool catalog profile. 7.3.8 carries byte-identical metadata (deps,
+# peers, engines, bin), so each lock delta is exactly version/resolved/integrity.
+# The vite 8 copies (api lock, vite 8 catalog profiles) sit outside the range.
+VITE_738_INTEGRITY := sha512-3tTi78MAKhVk9h+YZVXMQ8POmneJuE97QUPAWtJghHzhH7BAyiqQOC2KZh1DWOsu/USB2cRXhznPByaabvYXfw==
+.PHONY: lock-vite-7-3-8
+lock-vite-7-3-8: ## Bump vite 7.3.7 -> 7.3.8 (GHSA-p4f5-76q4-ffq7) in root, ui, dossier and tool-catalog locks (pinned, no stack)
+	@echo "🔒 Bumping vite to 7.3.8 in package-lock.json + ui/package-lock.json + the dossier lock + scripts/ci/tool-locks.json..."
+	sed -i '/"node_modules\/vite": {/,/^    },/ { s/"version": "7\.3\.7"/"version": "7.3.8"/; s|vite-7\.3\.7\.tgz|vite-7.3.8.tgz|; s|$(VITE_737_INTEGRITY)|$(VITE_738_INTEGRITY)|; }' package-lock.json ui/package-lock.json
+	sed -i 's|"node_modules/vite":{"version":"7.3.7","resolved":"https://registry.npmjs.org/vite/-/vite-7.3.7.tgz"|"node_modules/vite":{"version":"7.3.8","resolved":"https://registry.npmjs.org/vite/-/vite-7.3.8.tgz"|; s|$(VITE_737_INTEGRITY)|$(VITE_738_INTEGRITY)|; s|"vite":"7\.3\.7"|"vite":"7.3.8"|' spec/ci-cd-ten-minutes/dossier/package-lock.json
+	sed -i 's|"version":"7\.3\.7","resolved":"https://registry\.npmjs\.org/vite/-/vite-7\.3\.7\.tgz","integrity":"$(VITE_737_INTEGRITY)"|"version":"7.3.8","resolved":"https://registry.npmjs.org/vite/-/vite-7.3.8.tgz","integrity":"$(VITE_738_INTEGRITY)"|g; s|"vite":"7\.3\.7"|"vite":"7.3.8"|g; s|vite@7\.3\.7 vitest@4\.1\.12|vite@7.3.8 vitest@4.1.12|g' scripts/ci/tool-locks.json
+	@for f in package-lock.json ui/package-lock.json; do test $$(sed -n '/"node_modules\/vite": {/,/^    },/p' $$f | grep -c '"version": "7.3.8"') -eq 1 || (echo "❌ vite 7.3.8 missing in $$f" && exit 1); done
+	@test $$(grep -c '"node_modules/vite":{"version":"7.3.8"' spec/ci-cd-ten-minutes/dossier/package-lock.json) -eq 1 || (echo "❌ vite 7.3.8 missing in the dossier lock" && exit 1)
+	@test $$(grep -o '"node_modules/vite":{"version":"7.3.8"' scripts/ci/tool-locks.json | wc -l) -eq 1 || (echo "❌ vite 7.3.8 missing in tool-locks.json" && exit 1)
+	@test $$(grep -o 'vite@7\.3\.8 vitest@4\.1\.12' scripts/ci/tool-locks.json | wc -l) -eq 1 || (echo "❌ the vite@7 tool profile key was not renamed" && exit 1)
+	@! grep -q 'vite-7\.3\.7\.tgz' package-lock.json ui/package-lock.json spec/ci-cd-ten-minutes/dossier/package-lock.json scripts/ci/tool-locks.json || (echo "❌ stale vite 7.3.7 reference remains" && exit 1)
+	@echo "✅ vite 7.3.8 in root, ui, dossier and tool-catalog locks"
 HONO_4_13_17_INTEGRITY := sha512-vZIcbkvjOR5hHRWERbGkr8fGfF0GGM1ooYkuH448iO3b2AdVEr3AXZSw4Z3Kn+1L5z0CVoVeyV29VGYmFh05kQ==
 HONO_4_13_0_INTEGRITY := sha512-jhunvfHWxd7J5EFfSgH4xsYJzSe/lfqbUCxiyyeaQasUsXeEHXtzVid+7EOGByc5JnFa23SSFL3Y2RV/z1T+eQ==
 HONO_4_13_9_INTEGRITY := sha512-7dMkQmZoC4E6F7AtaQSPhlWAdnBti+j7rreMZl8QB4jFiEhP9TWbGWUMi8WYzBCgmgulxuvLQupKqo+Co6Omyg==
@@ -3135,7 +3154,7 @@ test-auth-client: build-auth-hono ## Run @sentropic/auth-client tests (needs aut
 
 .PHONY: test-auth-ui
 # Reuse the committed renderer graph; the browser-transport graph stays independently locked.
-AUTH_UI_RENDER_LINKS = render_dir="$$(mktemp -d)"; node /workspace/scripts/ci/locked-tools.mjs --prefix "$$render_dir" --ignore-scripts --no-audit --no-fund @sentropic/design-system-svelte@^0.34.33 @sveltejs/vite-plugin-svelte@6.2.4 @types/node jsdom@29.1.1 svelte@5.56.4 typescript@5.4.5 vite@7.3.7 vitest@4.1.12 >/dev/null; ln -sfn "$$render_dir/node_modules/svelte" node_modules/svelte; ln -sfn "$$render_dir/node_modules/esbuild" node_modules/esbuild; mkdir -p node_modules/@sentropic; ln -sfn "$$render_dir/node_modules/@sentropic/design-system-svelte" node_modules/@sentropic/design-system-svelte;
+AUTH_UI_RENDER_LINKS = render_dir="$$(mktemp -d)"; node /workspace/scripts/ci/locked-tools.mjs --prefix "$$render_dir" --ignore-scripts --no-audit --no-fund @sentropic/design-system-svelte@^0.34.33 @sveltejs/vite-plugin-svelte@6.2.4 @types/node jsdom@29.1.1 svelte@5.56.4 typescript@5.4.5 vite@7.3.8 vitest@4.1.12 >/dev/null; ln -sfn "$$render_dir/node_modules/svelte" node_modules/svelte; ln -sfn "$$render_dir/node_modules/esbuild" node_modules/esbuild; mkdir -p node_modules/@sentropic; ln -sfn "$$render_dir/node_modules/@sentropic/design-system-svelte" node_modules/@sentropic/design-system-svelte;
 test-auth-ui: ## Run @sentropic/auth-ui tests
 	@docker run --rm -v "$(CURDIR):/workspace" -w /workspace/packages/auth-ui $(LLM_MESH_NODE_IMAGE) sh -lc 'rm -rf node_modules'
 	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/auth-ui $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; scope="$(SCOPE)"; scope="$${scope#packages/auth-ui/}"; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund vitest@4.1.12 typescript@5.4.5 @types/node @simplewebauthn/browser@13.2.2 >/dev/null; mkdir -p node_modules; ln -sfn "$$tool_dir/node_modules/@simplewebauthn" node_modules/@simplewebauthn; ln -sfn "$$tool_dir/node_modules/vitest" node_modules/vitest; $(AUTH_UI_RENDER_LINKS) trap "rm -rf node_modules" EXIT; if [ -n "$$scope" ]; then "$$tool_dir/node_modules/.bin/vitest" run "$$scope" --environment node; else "$$tool_dir/node_modules/.bin/vitest" run tests --environment node; fi'
@@ -4863,12 +4882,12 @@ test-cited-source-viewer: ## Run @sentropic/cited-source-viewer pure tests (node
 #     markers (`foo?`) from lang="ts" components, so the DS dist .svelte files compile into
 #     invalid JS under vite/vitest (CJS build unaffected). Fixed upstream by 5.56.x; still
 #     within the workspace override range ^5.55.7.
-#   - vite@7.3.7 + @sveltejs/vite-plugin-svelte@6.2.4: vitest 4.1.12 peers vite ^6||^7||^8 (a
+#   - vite@7.3.8 + @sveltejs/vite-plugin-svelte@6.2.4: vitest 4.1.12 peers vite ^6||^7||^8 (a
 #     top-level vite@8 gets shadowed by a nested vite@7 copy anyway), so pin ONE vite 7 and
 #     the plugin major that peers with it (plugin 7.x peers vite ^8 only).
 test-cited-source-viewer-dom: ## Run @sentropic/cited-source-viewer frame tests (jsdom, Svelte 5 + real DS components)
 	@docker run --rm -v "$(CURDIR):/workspace" -w /workspace/packages/cited-source-viewer $(LLM_MESH_NODE_IMAGE) sh -lc 'rm -rf node_modules'
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/cited-source-viewer $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund vitest@4.1.12 typescript@5.4.5 @types/node svelte@5.56.4 vite@7.3.7 @sveltejs/vite-plugin-svelte@6.2.4 jsdom@29.1.1 "@sentropic/design-system-svelte@^0.34.33" >/dev/null; mkdir -p node_modules/@sveltejs node_modules/@sentropic node_modules/@lucide; ln -sfn "$$tool_dir/node_modules/vitest" node_modules/vitest; ln -sfn "$$tool_dir/node_modules/svelte" node_modules/svelte; ln -sfn "$$tool_dir/node_modules/vite" node_modules/vite; ln -sfn "$$tool_dir/node_modules/jsdom" node_modules/jsdom; ln -sfn "$$tool_dir/node_modules/@sveltejs/vite-plugin-svelte" node_modules/@sveltejs/vite-plugin-svelte; ln -sfn "$$tool_dir/node_modules/@sentropic/design-system-svelte" node_modules/@sentropic/design-system-svelte; ln -sfn "$$tool_dir/node_modules/@sentropic/design-system-themes" node_modules/@sentropic/design-system-themes; ln -sfn "$$tool_dir/node_modules/@lucide/svelte" node_modules/@lucide/svelte; trap "rm -rf node_modules" EXIT; "$$tool_dir/node_modules/.bin/vitest" run --config vitest.dom.config.ts'
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/cited-source-viewer $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund vitest@4.1.12 typescript@5.4.5 @types/node svelte@5.56.4 vite@7.3.8 @sveltejs/vite-plugin-svelte@6.2.4 jsdom@29.1.1 "@sentropic/design-system-svelte@^0.34.33" >/dev/null; mkdir -p node_modules/@sveltejs node_modules/@sentropic node_modules/@lucide; ln -sfn "$$tool_dir/node_modules/vitest" node_modules/vitest; ln -sfn "$$tool_dir/node_modules/svelte" node_modules/svelte; ln -sfn "$$tool_dir/node_modules/vite" node_modules/vite; ln -sfn "$$tool_dir/node_modules/jsdom" node_modules/jsdom; ln -sfn "$$tool_dir/node_modules/@sveltejs/vite-plugin-svelte" node_modules/@sveltejs/vite-plugin-svelte; ln -sfn "$$tool_dir/node_modules/@sentropic/design-system-svelte" node_modules/@sentropic/design-system-svelte; ln -sfn "$$tool_dir/node_modules/@sentropic/design-system-themes" node_modules/@sentropic/design-system-themes; ln -sfn "$$tool_dir/node_modules/@lucide/svelte" node_modules/@lucide/svelte; trap "rm -rf node_modules" EXIT; "$$tool_dir/node_modules/.bin/vitest" run --config vitest.dom.config.ts'
 
 # BR-CSVP-EX1: build-cited-source-viewer produces the PUBLISHABLE dist via svelte-package
 # (transpiled .ts -> .js + .d.ts, copied plain-JS .svelte, copied hand-written .svelte.d.ts).
