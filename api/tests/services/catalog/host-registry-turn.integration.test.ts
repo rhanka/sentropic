@@ -32,7 +32,8 @@ describe('compiled host registry in real chat model discovery', () => {
   });
 
   it('should offer exact permitted compiled tools to real generation and omit them after revocation', async () => {
-    const names = [...(await productArtifactTransport.ready).tools.keys()];
+    const { tools: compiled } = await productArtifactTransport.ready;
+    const names = [...compiled].filter(([, tool]) => tool.providerId === 'sentropic.artifacts').map(([name]) => name);
     const other = await createAuthenticatedUser('guest');
     await setCmMembershipState(other.id, PLATFORM_TENANT_ID, { status: 'approved', role: 'member', decidedBy: 'test' });
     const seen = new Map<string, string[]>();
@@ -53,13 +54,14 @@ describe('compiled host registry in real chat model discovery', () => {
       await chatService.runAssistantGeneration({ userId: actor.id, ...turn });
     };
     await Promise.all([run(user), run(other)]);
-    expect(seen.get(user.id)).toEqual(expect.arrayContaining(names));
-    expect(seen.get(other.id)?.filter(name => names.includes(name))).toEqual(['artifacts_get', 'artifacts_list']);
+    const offered = (actor: TestUser) => seen.get(actor.id)?.filter(name => compiled.has(name));
+    expect(offered(user)?.sort()).toEqual(names.sort());
+    expect(offered(other)).toEqual(['artifacts_get', 'artifacts_list']);
     await cmDeleteTenantMembershipsForUser(other.id);
     await run(other, false);
     expect(seen.get(other.id)).toEqual([]);
     vi.stubEnv('APP_ARTIFACT_HOST_ENABLED', '0');
     await run(user);
-    expect(seen.get(user.id)?.filter(name => names.includes(name))).toEqual([]);
+    expect(offered(user)).toEqual([]);
   });
 });

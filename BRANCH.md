@@ -13,6 +13,7 @@
   - `api/src/app.ts`
   - `api/src/services/catalog/sources/host-registry-source.ts`
   - `api/tests/api/cluster-mesh-catalog.test.ts`
+  - `api/tests/services/catalog/host-registry-turn.integration.test.ts`
   - `api/src/routes/namespaces/product*.ts`
   - `api/src/routes/namespaces/code-git-ports.ts`
   - `api/src/routes/namespaces/mcp.ts`
@@ -40,6 +41,7 @@
 - [x] BRCLI52-EX1 applied only to the requested upstream merge of #1224. Revert that merge to remove its storage and lockfile changes.
 - [x] Verify GL4 and CLI5-1 on the branch and restore the feature scope.
 - [x] Keep Git Live operations outside artifact catalog discovery and model selection.
+- [x] Extend BRCLI52-EX3 to verify the same provider boundary in actual chat turns. Revert that test with the catalog filter.
 - [x] Restrict the mounted artifact projection to the provider served by its transport.
 - [ ] Verify GL4, #1224 and #1241 ancestry on main before final qualification.
 
