@@ -7,6 +7,8 @@ import type { MeshDispatchPort } from './mesh-port.js';
 import type { StoredStreamEvent } from './stream-port.js';
 import type { SessionTurnPorts } from './session-turn.js';
 import type { ChatState } from './types.js';
+import { createSessionTurnMeter } from './session-turn-meter.js';
+import { executeSessionTurnShell } from './session-turn-shell.js';
 export { mapMessages };
 
 type Message = { role: 'user' | 'assistant'; content: string };
@@ -16,14 +18,17 @@ export interface AgentOptions {
   scope: Scope;
   model: Model;
   transport(path: '/v1/messages', body: { model: string; messages: readonly Message[];
-    max_tokens: number; stream: boolean }, signal: AbortSignal): Promise<Response>;
+    max_tokens: number; stream: boolean; tools?: readonly { name: string; input_schema: object; description?: string }[] }, signal: AbortSignal): Promise<Response>;
   stream?: LoadGateway;
   history?: readonly Message[];
-  tools?: readonly { name: string; inputSchema: object }[];
+  tools?: readonly { name: string; inputSchema: object; description?: string;
+    validate(args: object): boolean; execute?(args: object, signal: AbortSignal): Promise<unknown> }[];
+  effect?: (entry: { phase: 'intent' | 'outcome'; id: string; name: string; args: object; result?: unknown }) => Promise<void>;
+  usage?: (report: ReturnType<ReturnType<typeof createSessionTurnMeter>['reported']>) => void;
   shell?: SessionTurnPorts['shell'];
   authorize?: (name: string, args: object, signal: AbortSignal) => Promise<boolean>;
   journal?: (turn: { scope: Scope; model: Model; prompt: string; content: string }) => Promise<void>;
-  limits?: { timeoutMs?: number };
+  limits?: { timeoutMs?: number; shellTimeoutMs?: number; maxOutputBytes?: number };
 }
 
 export function createAgentSession(options: AgentOptions) {
@@ -32,8 +37,14 @@ export function createAgentSession(options: AgentOptions) {
   const { providerId, modelId } = model;
   const timeout = options.limits?.timeoutMs ?? 60_000;
   if (![sessionId, workspaceId, userId, providerId, modelId].every(s => s?.trim())
-    || !Number.isSafeInteger(timeout) || timeout < 1 || timeout > 2_147_483_647 || options.tools?.length)
+    || !Number.isSafeInteger(timeout) || timeout < 1 || timeout > 2_147_483_647)
     throw new Error('Invalid text session configuration');
+  const registry = new Map(options.tools?.map(tool => [tool.name, tool]));
+  if (registry.size !== (options.tools?.length ?? 0) || (registry.size && !options.effect))
+    throw new Error('Tools require unique names and an effect journal');
+  const tools = [...registry.values()].map(({ name, inputSchema, description }) =>
+    ({ name, input_schema: inputSchema, ...(description && { description }) }));
+  let ambiguous = false;
   const history = structuredClone([...(options.history ?? [])]);
   const events: StoredStreamEvent[] = [];
   let active: AbortController | undefined;
@@ -50,11 +61,14 @@ export function createAgentSession(options: AgentOptions) {
       ({ id: String(i), sessionId, role, content, createdAt, sequence: i + 1 }));
     await messageStore.insertMany([...rows, { id: streamId, sessionId, role: 'assistant',
       content: null, sequence: rows.length + 1, createdAt }]);
+    const seen = new Set<string>();
+    const sequencer = new InMemoryStreamSequencer(), meter = createSessionTurnMeter(Number.MAX_SAFE_INTEGER);
+    const shellTimeoutMs = options.limits?.shellTimeoutMs ?? timeout, deadlineAt = Date.now() + timeout;
     const mesh: MeshDispatchPort = {
       async invoke({ messages }) {
         signal.throwIfAborted();
         const pending = options.transport('/v1/messages', { model: modelId, stream: !!options.stream,
-          max_tokens: 1024, messages: messages as Message[] }, signal);
+          max_tokens: 1024, ...(tools.length && { tools }), messages: messages as Message[] }, signal);
         const aborted = new Promise<never>((_, reject) => {
           signal.addEventListener('abort', () => reject(signal.reason), { once: true });
           signal.throwIfAborted();
@@ -64,11 +78,46 @@ export function createAgentSession(options: AgentOptions) {
       },
       async *invokeStream(request) {
         const { raw } = await mesh.invoke(request);
-        yield* mapMessages(raw as Response, signal, options.stream);
+        yield* mapMessages(raw as Response, signal, options.stream, (inputTokens, outputTokens, spend) => {
+          meter.record({ inputTokens, outputTokens, contextTokens: inputTokens + outputTokens,
+            ...(spend == null ? {} : { estimatedSpendMicros: spend }) });
+          options.usage?.(meter.reported());
+        });
       },
     };
     const runtime = new ChatRuntime({
-      sessionStore, messageStore, streamBuffer, mesh, streamSequencer: new InMemoryStreamSequencer(),
+      sessionStore, messageStore, streamBuffer, mesh, streamSequencer: sequencer,
+      async executeServerTool({ toolCall: { id, name, args: raw } }) {
+        signal.throwIfAborted();
+        try {
+          const tool = registry.get(name), args = JSON.parse(raw);
+          const record = (phase: 'intent' | 'outcome', result?: unknown) =>
+            options.effect!(structuredClone({ phase, id, name, args, result }));
+          let result: unknown = { status: 'denied' };
+          if (tool?.validate(structuredClone(args)) === true &&
+              (name === 'bash' ? options.shell && typeof args.command === 'string' : tool.execute) &&
+              await options.authorize?.(name, structuredClone(args), signal) === true) {
+            signal.throwIfAborted();
+            await record('intent');
+            signal.throwIfAborted();
+            result = name === 'bash' ? await executeSessionTurnShell(
+              { id, command: args.command, timeoutMs: args.timeoutMs ?? shellTimeoutMs }, options.shell!,
+              { deadlineAt, shellTimeoutMs, maxOutputBytes: options.limits?.maxOutputBytes ?? 16384 }, signal)
+              : await tool.execute!(structuredClone(args), signal);
+          }
+          const outputForModel = JSON.stringify(result);
+          if (!outputForModel) throw new Error('Missing tool outcome');
+          result = JSON.parse(outputForModel);
+          await record('outcome', result);
+          const seq = await sequencer.allocate(streamId);
+          await streamBuffer.append(streamId, 'tool_call_result', { tool_call_id: id, result }, seq, streamId);
+          return { result, output: result, outputForModel, success: true, streamSeq: seq + 1 };
+        } catch (error) {
+          ambiguous = true;
+          active!.abort(error);
+          throw error;
+        }
+      },
       checkpointStore: new InMemoryCheckpointStore<ChatState>(),
       resolveWorkspaceAccess: async () => scope, resolveSessionWorkspaceId: async () => workspaceId,
       resolveModelSelection: async () => ({ provider_id: providerId, model_id: modelId }),
@@ -77,15 +126,40 @@ export function createAgentSession(options: AgentOptions) {
     });
     const { conversation } = await runtime.prepareAssistantRun(ids);
     const loopState = await runtime.beginAssistantRunLoop({ ...ids, conversation, systemPrompt: '',
-      enforceTodoUpdateMode: false, todoProgressionFocusMode: false, hasActiveSessionTodo: false, baseMaxIterations: 1 });
+      enforceTodoUpdateMode: false, todoProgressionFocusMode: false, hasActiveSessionTodo: false, baseMaxIterations: tools.length ? 10 : 1 });
     await runtime.initToolLoopState({ ...ids, conversation, providerId, assistantRowModel: modelId,
       sessionWorkspaceId: workspaceId, loopState, signal });
-    await runAssistantRounds(loopState, async () => {
+    let messages: readonly unknown[] = conversation;
+    const config = { ...ids, streamId, providerId, modelId, workspaceId, signal, tools, readOnly: scope.readOnly,
+      enforceTodoUpdateMode: false, todoAutonomousExtensionEnabled: false };
+    await runAssistantRounds(loopState, async (iteration, max) => {
       const result = await runtime.consumeAssistantStream({ streamId, loopState, request: {
-        messages: conversation, providerId, model: modelId, userId, sessionId, workspaceId, signal } });
+        messages, providerId, model: modelId, userId, sessionId, workspaceId, signal } });
       signal.throwIfAborted();
-      if (result.doneReason !== 'normal' || loopState.toolCalls.length) throw new Error('Incomplete text turn');
-      return 'stop';
+      if (result.doneReason !== 'normal') throw new Error('Incomplete turn');
+      if (!loopState.toolCalls.length) return 'stop';
+      if (iteration >= max) throw new Error('Tool iteration limit');
+      for (const call of loopState.toolCalls) {
+        if (seen.has(call.id)) throw new Error('Repeated tool call ID');
+        seen.add(call.id);
+      }
+      const batch = await runtime.consumeToolCalls({ ...config, loopState, currentMessages: messages,
+        localToolNames: new Set(), contextBudgetReplanAttempts: 0, maxReplanAttempts: 1,
+        softZoneCode: 'context_budget_risk', hardZoneCode: 'context_budget_blocked',
+        estimateContextBudget: () => ({ estimatedTokens: JSON.stringify(messages).length + 1024,
+          maxTokens: 8192, occupancyPct: 0, zone: 'normal' }),
+        estimateToolResultProjectionChars: () => 1024, estimateTokenCountFromChars: n => n,
+        resolveBudgetZone: pct => pct >= 90 ? 'hard' : pct >= 75 ? 'soft' : 'normal',
+        compactContextIfNeeded: async (_, snapshot) => snapshot, writeContextBudgetStatus: async () => {},
+        markTodoIterationState: () => {}, buildExecuteServerToolInput: ctx =>
+          ({ ...ctx, ...config, contextBudgetReplanAttempts: 0 }) });
+      signal.throwIfAborted();
+      if (batch.shouldBreakLoop) throw new Error('Tool loop stopped');
+      messages = [...conversation, { role: 'assistant', content: loopState.toolCalls.map(({ id, name, args }) =>
+        ({ type: 'tool_use', id, name, input: JSON.parse(args) })) },
+        { role: 'user', content: batch.responseToolOutputs.map(({ call_id, output }) =>
+          ({ type: 'tool_result', tool_use_id: call_id, content: output })) }];
+      return 'continue';
     });
     const content = loopState.contentParts.join('');
     await runtime.emitFinalAssistantTurn({ ...ids, streamId, streamSeq: loopState.streamSeq,
@@ -98,6 +172,7 @@ export function createAgentSession(options: AgentOptions) {
   }
   return {
     async turn(prompt: string) {
+      if (ambiguous) throw new Error('Ambiguous tool effect');
       if (active) throw new Error('Session busy');
       if (!prompt.trim()) throw new Error('Empty prompt');
       active = new AbortController();

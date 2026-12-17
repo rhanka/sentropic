@@ -60,8 +60,9 @@ async function* frames(response: Response, signal: AbortSignal, load?: LoadGatew
     cancel();
   }
 }
-export async function* mapMessages(response: Response, signal: AbortSignal, load?: LoadGateway):
-  AsyncGenerator<MeshStreamEvent> {
+export async function* mapMessages(response: Response, signal: AbortSignal, load?: LoadGateway,
+  record?: (input: number, output: number, spend?: number) => void): AsyncGenerator<MeshStreamEvent> {
+  let usage;
   const blocks = new Map<number, Block>(), ids = new Set<string>();
   let started = false, stopped = false, reason = '', hasText = false;
   for await (const event of frames(response, signal, load)) {
@@ -72,6 +73,7 @@ export async function* mapMessages(response: Response, signal: AbortSignal, load
     if (type === 'message_start') {
       requireValid(!started && message?.type === 'message' && message.role === 'assistant'
         && Array.isArray(message.content) && !message.content.length && message.stop_reason === null);
+      usage = message.usage;
       started = true;
       continue;
     }
@@ -84,6 +86,7 @@ export async function* mapMessages(response: Response, signal: AbortSignal, load
     requireValid(!reason);
     if (type === 'message_delta') {
       requireValid([...blocks.values()].every(block => block.closed));
+      if (event.usage) usage = { ...usage, ...event.usage };
       reason = ids.size ? 'tool_use' : 'end_turn';
       requireValid(delta?.stop_reason === reason && (ids.size || hasText));
       continue;
@@ -133,6 +136,7 @@ export async function* mapMessages(response: Response, signal: AbortSignal, load
     requireValid(isObject(JSON.parse(args)));
     calls.push({ type: 'tool_call_start', data: { tool_call_id: tool.id, name: tool.name, args } });
   }
+  if (usage) record?.(usage.input_tokens, usage.output_tokens, usage.estimated_spend_micros);
   for (const call of calls) { signal.throwIfAborted(); yield call; }
   yield { type: 'done', data: {} };
 }

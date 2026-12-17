@@ -37,6 +37,10 @@
 ## Plan / Todo (lot-based)
 - [x] Check branch and scope.
 - [x] Reproduce RED in packages/chat-core/tests/integration/denied-call-never-runs.test.ts.
-- [ ] Verify denial, validation, shell bounds and ambiguous effects.
-- [ ] Run package regressions, measure additions and verify the packed preview.
+- [x] Verify denial, validation, shell bounds and ambiguous effects.
+- [x] Run package regressions, measure additions and verify the packed preview.
 - [x] RED — All four dispatch fixtures failed with Invalid text session configuration.
+- [x] GREEN — strict TypeScript, 740 chat-core tests and packed JSON turn without UI peers. Repeated wire IDs stop before execution. Full replay and budget policy follow in B2 and B3.
+- [x] Production additions against feat/stp-score-a3 — 98.
+- [x] Preview `/home/antoinefa/src/sentropic/tmp/clones/stp-score/tmp/preview-b1/sentropic-chat-core-0.3.4.tgz`
+- [x] SHA-256 `6792e62d06c09911c6de508cd4d877f88b06a40aac1a9609378d9769bb72a6f7`
