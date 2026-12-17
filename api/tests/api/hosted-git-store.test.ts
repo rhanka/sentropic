@@ -47,4 +47,25 @@ describe('PostgreSQL hosted Git declaration concurrency', () => {
     expect(row).toMatchObject({ status: withdrawn ? 'withdrawn' : 'declared',
       payload: { declarationRevision: withdrawn ? 1 : 2 } });
   });
+
+  it('applies tenant, owner, status and request filters before the two-column seek', async () => {
+    const declaration = (id: string) => ({ ...first, declarationId: 'decl:' + id });
+    for (const row of [declaration('a'), declaration('b'), declaration('z'),
+      { ...declaration('0'), principal: 'other' }, { ...declaration('1'), cloneId: 'clone:other' }]) {
+      await store.save(row);
+    }
+    await store.recordWithdrawal(revokeLiveDeclaration(declaration('a'), 'workspace-remove'), new Date().toISOString());
+    await db.update(liveGitDeclarations).set({ updatedAt: new Date('2026-12-01T00:00:00Z') })
+      .where(eq(liveGitDeclarations.tenantId, tenant));
+    const args = { tenant, principal: first.principal, workspaceIds: [], cloneId: first.cloneId, limit: 1 };
+    const page = await store.listPage(args);
+    expect(page.items.map(row => row.payload.declarationId)).toEqual(['decl:b']);
+    expect(page.next).not.toBeNull();
+    const last = await store.listPage({ ...args, after: page.next! });
+    expect(last.items.map(row => row.payload.declarationId)).toEqual(['decl:z']);
+    expect(last.next).toBeNull();
+    const all = await store.listPage({ ...args, includeWithdrawn: true, limit: 3 });
+    expect(all.items.map(row => row.payload.declarationId)).toEqual(['decl:a', 'decl:b', 'decl:z']);
+    expect((await store.listPage({ ...args, tenant: 'other' })).items).toEqual([]);
+  });
 });
