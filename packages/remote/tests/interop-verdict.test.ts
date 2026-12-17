@@ -1,6 +1,16 @@
 import { strict as assert } from 'node:assert';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { cases } from './interop-gate/cases.ts';
 import { judge } from './interop-gate/verdict.ts';
+
+test('the published workstation must pass all 20 distinct cases without exemptions', () => {
+  const ids = cases.map(({ id }) => id);
+  assert.equal(ids.length, 20);
+  assert.equal(new Set(ids).size, ids.length);
+  const file = new URL('./interop-gate/expected-failures.json', import.meta.url);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { reasons: {}, cases: {} });
+});
 
 const expected = { reasons: { ruling: 'an open question' }, cases: { b: { reason: 'ruling', error: 'exact error' } } };
 const green = [{ id: 'a' }, { id: 'b', error: 'exact error' }];

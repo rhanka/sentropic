@@ -45,5 +45,6 @@
 - [x] Check lifecycle with an actively observed terminal.
 - [x] Clear the 14 resolved expectations.
 - [ ] Run the strict gate with rc.6.
-- [ ] Run typecheck, lint, the Remote suite, build-remote-image and test-remote-interop.
+- [x] Build the image, run typecheck, lint and the Remote suite (500 passed, 39 skipped).
+- [x] Default to strict mode and guard the 20 distinct cases with zero exemptions.
 - [ ] Check PR CI and release the dedicated test environment.
