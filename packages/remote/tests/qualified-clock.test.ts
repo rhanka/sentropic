@@ -108,3 +108,103 @@ test('SAT-04: the fake clock drives scripted samples and then reports unqualifie
   clock.push(at(3, 4, 10));
   assert.deepEqual(clock.sample(), at(3, 4, 10));
 });
+
+import { createClockMonitor } from '../src/server/clock-monitor.ts';
+
+const watcher = { nodeName: 'broker-node', inventory: 'a'.repeat(64), revision: 'b'.repeat(64), url: '' };
+function monitored() {
+  const state = {
+    now: at(500_000, 1_000_000), tick: 0, losses: 0, polls: 0,
+    wait: async (_signal: AbortSignal) => {},
+    reply: {} as Record<string, unknown>,
+  };
+  const monitor = createClockMonitor(watcher, 'boot', { sample: () => state.now }, async (nonce, signal) => {
+    state.polls++;
+    await state.wait(signal);
+    return {
+      ...watcher, nonce, nodeUid: 'uid', bootId: 'boot', sequence: 2, redEvents: 0,
+      hostGreen: true, fleetGreen: true, sources: 2, windowMaxMs: 50,
+      bootTimeMs: 500_000, utcMs: 1_000_000, errorMs: 10, rhoPpm: 15, allowanceMs: 0,
+      ...state.reply,
+    };
+  }, () => { state.losses++; }, () => state.tick);
+  return { monitor, state };
+}
+
+test('should reject unbound, partial, stale and malformed verdicts even when host is green', async () => {
+  for (const reply of [
+    { nonce: 'replayed' }, { bootId: 'wrong' }, { nodeName: 'ws-1' }, { inventory: 'old' },
+    { revision: 'other' }, { nodeUid: '' }, { sources: 1 }, { sources: 2.5 }, { hostGreen: false },
+    { fleetGreen: false }, { redEvents: -1 }, { windowMaxMs: 50.000001 }, { errorMs: 50.000001 },
+    { allowanceMs: -1 }, { rhoPpm: null }, { bootTimeMs: 500_001 }, { utcMs: 1_000_120 },
+    { bootTimeMs: 50_000, utcMs: 550_000 },
+  ]) {
+    const { state, monitor } = monitored();
+    state.reply = reply;
+    await monitor.poll();
+    assert.equal(monitor.sample(), null, JSON.stringify(reply));
+    assert.equal(state.losses, 1);
+  }
+});
+
+test('should trip above 50 and at projected 100 inclusive, including original age and a lost close', async () => {
+  for (const [reply, green] of [
+    [{ errorMs: 50 }, true],
+    [{ bootTimeMs: 400_000, utcMs: 900_000, rhoPpm: 100, errorMs: 40.0001 }, false],
+    // 42.6 s + 1.5 s local validity + 5.9 s residual = 50 s at 1,000 ppm.
+    [{ bootTimeMs: 457_400, utcMs: 957_400, rhoPpm: 1000, errorMs: 1 }, false],
+    [{ bootTimeMs: 457_401, utcMs: 957_401, rhoPpm: 1000, errorMs: 1 }, true],
+    [{ bootTimeMs: 457_401, utcMs: 957_401, rhoPpm: 1000, errorMs: 1, allowanceMs: 0.01 }, false],
+  ] as const) {
+    const { state, monitor } = monitored();
+    state.reply = reply;
+    await monitor.poll();
+    assert.equal(monitor.sample()?.utcErrorBoundMs, green ? 100 : undefined);
+  }
+});
+
+test('should preserve round age across probes and catch red transitions and rollback', async () => {
+  for (const change of [{ sequence: 1 }, { utcMs: 999_999 }, { nodeUid: 'other' }, { redEvents: 1 }]) {
+    const { state, monitor } = monitored();
+    await monitor.poll();
+    assert.ok(monitor.sample());
+    state.reply = change;
+    await monitor.poll();
+    assert.equal(monitor.sample(), null);
+  }
+  const { state, monitor } = monitored();
+  state.reply = { bootTimeMs: 51_200, utcMs: 551_200 };
+  await monitor.poll();
+  state.now = at(501_000, 1_001_000);
+  await monitor.poll();
+  assert.ok(monitor.sample());
+  state.now = at(501_200, 1_001_200);
+  assert.equal(monitor.sample(), null);
+});
+
+test('should synchronously lose qualification once on pause, step, frozen or regressing boot', async () => {
+  for (const now of [at(501_500, 1_001_500), at(501_000, 1_001_120), at(500_000, 1_000_000), at(499_999, 999_999)]) {
+    const { state, monitor } = monitored();
+    await monitor.poll();
+    state.now = now;
+    state.tick = 1_000;
+    assert.equal(monitor.sample(), null);
+    assert.equal(monitor.sample(), null);
+    assert.equal(state.losses, 1);
+  }
+});
+
+test('should abort a single flight at timeout and discard late green after loss', async () => {
+  const { state, monitor } = monitored();
+  await monitor.poll();
+  state.wait = signal => new Promise(resolve => signal.addEventListener('abort', () => resolve()));
+  const pending = monitor.poll();
+  await monitor.poll();
+  assert.equal(state.polls, 2);
+  await pending;
+  assert.equal(monitor.sample(), null);
+  assert.equal(state.losses, 1);
+  state.wait = async () => { throw new Error('unreachable'); };
+  await monitor.poll();
+  assert.equal(state.losses, 1);
+});
