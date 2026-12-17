@@ -23,7 +23,7 @@
   - [x] Record reason, impact and rollback before exceptions.
 
 ## Feedback Loop
-- [ ] Verify CI and address review findings before conductor integration.
+- [x] Address Hydrogen review findings. Track CI at the pushed head.
 
 ## AI Flaky tests
 - [x] Offline fixtures only.
@@ -41,7 +41,8 @@
 - [x] Run package regressions, measure additions and verify the packed preview.
 - [x] RED — All four dispatch fixtures failed with Invalid text session configuration.
 - [x] GREEN — strict TypeScript, 740 chat-core tests and packed JSON turn without UI peers. Repeated wire IDs stop before execution. Full replay and budget policy follow in B2 and B3.
-- [x] Production additions against feat/stp-score-a3 — 98.
-- [x] Preview `/home/antoinefa/src/sentropic/tmp/clones/stp-score/tmp/preview-b1/sentropic-chat-core-0.3.4.tgz`
-- [x] SHA-256 `6792e62d06c09911c6de508cd4d877f88b06a40aac1a9609378d9769bb72a6f7`
+- [x] Production additions against feat/stp-score-a3 — 103.
+- [x] Preview `/home/antoinefa/src/sentropic/tmp/clones/stp-score/tmp/preview-b1-review/sentropic-chat-core-0.3.4.tgz`
+- [x] SHA-256 `3917abd19a699b32028385119ff38ec4b148040aa30ee738a9b90d612f55aedb`
 - [x] Hydrogen H1/H2 RED — nine failures covering effect replay, pre-intent exceptions and malformed shell timeouts.
+- [x] Hydrogen H1/H2 GREEN — 750 tests, strict types and isolated archive. Keep IDs across turns and latch only after intent starts.
