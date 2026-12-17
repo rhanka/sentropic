@@ -17,7 +17,7 @@ function fixture(extra: Partial<AgentOptions> = {}, calls = [call]) {
     model: { modelId: 'm', providerId: 'p' }, transport, shell: { execute },
     tools: [{ name: 'bash', inputSchema: { type: 'object' }, validate: () => true }],
     authorize: async () => true, effect: async e => { trace.push(e.phase); },
-    ...extra,
+    limits: { contextWindow: 131072 }, ...extra,
   });
   return { trace, execute, transport, agent };
 }
@@ -105,4 +105,23 @@ it('blocks further turns if recording intent itself fails', async () => {
   await expect(agent.turn('check')).rejects.toThrow('disk');
   await expect(agent.turn('again')).rejects.toThrow(/ambiguous/i);
   expect(execute).not.toHaveBeenCalled();
+});
+
+it('defaults to 64 KiB of combined shell output with a verified large window', async () => {
+  const { agent, execute } = fixture({ limits: { contextWindow: 131072 } });
+  const stdout = 'a'.repeat(65532);
+  execute.mockResolvedValueOnce({ stdout, stderr: 'ééé', truncated: false, exitCode: 0 });
+  expect(await agent.turn('check')).toBe('end');
+  const event = agent.events().find(e => e.eventType === 'tool_call_result');
+  expect(event?.data).toMatchObject({ result: { stderr: 'éé', truncated: true } });
+  expect(event?.data).toMatchObject({ result: { stdout } });
+});
+
+it('defers the default shell projection in the unknown model window', async () => {
+  const { agent, execute, trace } = fixture({ limits: {} });
+  await agent.turn('check');
+  expect(execute).not.toHaveBeenCalled();
+  expect(trace).toEqual([]);
+  expect(agent.events().find(e => e.eventType === 'tool_call_result')?.data)
+    .toMatchObject({ result: { status: 'deferred' } });
 });
