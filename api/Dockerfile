@@ -426,12 +426,12 @@ COPY --from=ci-tool-base /opt/ast-grep /opt/ast-grep
 
 # Thin source layer: workspace sources and their builds on top of the dependency image.
 FROM ${TOOL_DEPS_IMAGE} AS ci-tools
-# Security: pin busybox 1.37.0-r31 — fixes HIGH CVE-2026-140044
+# Security: pin busybox 1.37.0-r33 — includes the fix for HIGH CVE-2026-140044
 # (httpd service without explicit document root/user; backported to Alpine
 # 3.23-stable on 2026-12-01). Pin libcrypto3/libssl3 3.5.10-r0 — fixes HIGH
 # CVE-2026-107494 and CVE-2026-124709 (OpenSSL QUIC). Applied here so the scanned toolbox image is
 # fixed without perturbing the published dependency image key.
-RUN apk add --no-cache busybox=1.37.0-r31 busybox-binsh=1.37.0-r31 ssl_client=1.37.0-r31 \
+RUN apk add --no-cache busybox=1.37.0-r33 busybox-binsh=1.37.0-r33 ssl_client=1.37.0-r33 \
       libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 && rm -rf /var/cache/apk/*
 COPY apps/sandbox-node ./apps/sandbox-node
 COPY --from=base /workspace/api /workspace/api
@@ -494,11 +494,11 @@ RUN node .security/audit-gate.mjs --omit=dev --workspaces --include-workspace-ro
 
 # A fresh runtime omits deleted devDependencies and npm download-cache layers.
 FROM node:24-alpine3.23@sha256:0468540aa58203ff9e40c2aab3907c52644ab818af6176b1c70a026137dc92a2 AS production
-# Security: pin busybox 1.37.0-r31 — fixes HIGH CVE-2026-140044
+# Security: pin busybox 1.37.0-r33 — includes the fix for HIGH CVE-2026-140044
 # (httpd service without explicit document root/user; backported to Alpine
 # 3.23-stable on 2026-12-01). Pin libcrypto3/libssl3 3.5.10-r0 — fixes HIGH
 # CVE-2026-107494 and CVE-2026-124709 (OpenSSL QUIC). Pinned for reproducibility, not apk upgrade.
-RUN apk add --no-cache busybox=1.37.0-r31 busybox-binsh=1.37.0-r31 ssl_client=1.37.0-r31 \
+RUN apk add --no-cache busybox=1.37.0-r33 busybox-binsh=1.37.0-r33 ssl_client=1.37.0-r33 \
       libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 && rm -rf /var/cache/apk/*
 WORKDIR /workspace
 ENV NODE_ENV=production
