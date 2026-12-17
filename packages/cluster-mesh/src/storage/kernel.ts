@@ -123,6 +123,12 @@ export const createKernel = (options: KernelOptions): KernelRoot => {
   if (fencing === 'required' && !options.generation?.maintenance) {
     throw new StorageInvalidCommandError('fenced generations require a maintenance authority');
   }
+  // A fenced writer lane is only decidable against a fence registry. Without
+  // one, the linearization-point gate can only check the fence shape and would
+  // accept a fence that went stale while queued, so refuse the composition.
+  if (fencing === 'required' && !options.coordinator?.hooks.fence) {
+    throw new StorageInvalidCommandError('fenced generations require a fence authority');
+  }
   const requiredClaims: readonly GenerationFamilyClaim[] | undefined = options.generation?.requiredClaims
     ? Object.freeze(options.generation.requiredClaims.map((c) => Object.freeze({ ...c })))
     : undefined;

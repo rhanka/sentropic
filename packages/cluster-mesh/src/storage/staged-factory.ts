@@ -32,6 +32,7 @@ export const createRootStagedKernel = (options: StagedKernelOptions): StagedKern
   const coordinator = new RootMutationCoordinator(backend, {
     prepare: (...args) => prepareStagedRootNotice(core, ...args),
     accessible: (root, _kind, key) => core.accessible(root, key),
+    viewAccessible: (root, view) => core.viewAccessible(root, view),
     fence: (grant, fence) => core.assertFence(grant, fence),
   }, options.limits);
   const inner = createKernel({ ...options, backend, coordinator });
