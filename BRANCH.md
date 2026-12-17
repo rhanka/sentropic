@@ -20,6 +20,7 @@
   - `api/src/services/artifacts/transport.ts`
   - `api/src/services/mcp/*.ts`
   - `api/tests/api/product-*.test.ts`
+  - `api/tests/api/cluster-mesh-catalog.test.ts`
   - `api/tests/unit/oauth-register-client.test.ts`
   - `api/drizzle/control/0025_product_cli_resources.sql`
   - `api/drizzle/control/meta/_journal.json`
@@ -37,6 +38,7 @@
 
 ## Feedback Loop
 - [x] CLI5-1 retains the pinned artifact provider and leaves memory unbound.
+- [x] BRCLI5-1-EX1 — The shared host now compiles two providers. Check each search independently in the mounted catalog test. Test-only impact. Revert with the product registration.
 
 ## AI Flaky tests
 - [x] No live AI calls or exceptions required.
@@ -77,4 +79,5 @@
   - [x] Guard CLI5 code and fixtures in `product-naming.test.ts`.
   - [x] Record operator settings in `spec/CLI5_PRODUCT.md` and verify the initial 246 API checks.
   - [x] Exercise public pairing and authenticated diagnostics in `product-mounted.test.ts`. No UI or extension changes.
-  - [ ] Document deployment settings, open the PR against main and monitor checks.
+  - [x] Document deployment settings, open PR #1241 against main and monitor checks.
+  - [x] Check discovery and model selection against the full registry and search against each provider in `cluster-mesh-catalog.test.ts`.
