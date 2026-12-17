@@ -46,6 +46,7 @@
 - [x] Lot 0 — Verify the assigned clone and branch with harness and integrate the assigned heads.
 - [x] Lot 1 — Capture failing mounted routes in hosted-git-declare-and-status-freshness.test.ts.
   - [x] Pin disabled gates, malformed requests, binding touches and purge acknowledgements.
+  - [x] Exercise delegated changes across two code workspaces and protect unbound identities.
   - [x] Test PostgreSQL withdrawal races in hosted-git-store.test.ts.
   - [x] Test tool registration, policy and dispatch in product-mcp-provider.test.ts and product-dispatch.test.ts.
 - [ ] Lot 2 — Enforce withdrawal CAS and return persisted timestamps.
