@@ -7,9 +7,9 @@ const store = createPostgresActivationStore({ pool, namespace: process.env.ACTIV
 process.on('message', async ({ id, operation, payload }) => {
   try {
     if (operation === 'issue') {
-      await store.tickets.put(payload.ticket);
-      await store.flows.put(payload.flow);
-      process.send({ id, result: true });
+      const ticket = await store.tickets.issue(payload.ticket, payload.ttlMs);
+      await store.flows.put({ ...payload.flow, expiresAt: ticket.expiresAt });
+      process.send({ id, result: ticket });
     } else {
       const result = await store.consume(payload, async () => {
         if (operation === 'crash-before-commit') process.exit(92);

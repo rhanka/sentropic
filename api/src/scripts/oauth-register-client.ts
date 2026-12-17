@@ -45,6 +45,11 @@
 //                                port-less loopback redirect http://127.0.0.1/callback, MCP + artifact scopes +
 //                                offline_access). Requires OAUTH_CLIENT_RESOURCE_INDICATORS and
 //                                OAUTH_CLIENT_ALLOWED_USER_IDS (the owner sub: no service principal).
+//                                The CLI5 row carries three indicators (product API, generic MCP, per-app
+//                                pages MCP): preprod
+//                                `https://preprod.sentropic.sent-tech.ca/api/v1,https://preprod.sentropic.sent-tech.ca/api/v1/mcp,https://preprod.pages.sent-tech.ca/api/v1/mcp/apps/pages`;
+//                                prod the same triple on the prod origins. `allowed_user_ids` stays the
+//                                owner allowlist — the CLI5 scopes widen the surface, never the subjects.
 //                                'remote': the Remote Control browser site (SPEC_EVOL_REMOTE_FASTLANE §5.5
 //                                IdP registration matrix). Confidential, authorization code only, exact tier
 //                                callback https://[preprod.]remote.sent-tech.ca/auth/callback, passkey-fresh
@@ -164,8 +169,9 @@ export const H2A_CLI_PRESET: Readonly<Record<string, string>> = Object.freeze({
   OAUTH_CLIENT_REDIRECT_URIS: 'http://127.0.0.1/callback',
   OAUTH_CLIENT_TOKEN_AUTH: 'none',
   OAUTH_CLIENT_GRANT_TYPES: 'authorization_code,refresh_token',
-  OAUTH_CLIENT_SCOPES: 'mcp:discover,mcp:resources:read,mcp:tools:invoke,' +
-    'immo:artifacts:read,immo:artifacts:write,offline_access',
+  OAUTH_CLIENT_SCOPES: 'openid,offline_access,mcp:discover,mcp:resources:read,mcp:tools:invoke,' +
+    'immo:artifacts:read,immo:artifacts:write,pages:artifacts:read,pages:artifacts:write,' +
+    'product:read,git:live:read,git:live:write,memory:read,remote:read,pages:read',
 });
 
 /**
