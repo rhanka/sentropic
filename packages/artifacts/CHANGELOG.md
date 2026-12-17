@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.32
+
+- Deny service worker script requests for every release file. Hosts must map the
+  `Service-Worker` and `Sec-Fetch-Dest` headers to `ContentRequest.serviceWorker` and
+  `ContentRequest.secFetchDest` and preserve the worker policy when overriding CSP.
+  Safe HTML blocks workers. Application mode retains same-origin module workers.
+
 ## 0.2.31
 
 - Add verified blob references (`content/versioned-ref`): a reference names the digest-addressed
