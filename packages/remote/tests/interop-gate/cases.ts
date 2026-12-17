@@ -11,7 +11,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { Tier } from '../browser-gate/tier.ts';
 import { SiteBrowser } from './browser.ts';
 import type { Terminal, Workstation } from './h2a-workstation.ts';
-import { ownerKill } from './site.ts';
+import { ownerKill, ownerSignIn } from './site.ts';
 import { rowLifts } from './wire-tap.ts';
 import type { LiftName, WireRecord } from './wire-tap.ts';
 
@@ -209,6 +209,50 @@ async function errBeforeOpened(context: Context): Promise<void> {
   }
 }
 
+// The page reconnects with its original site cookie and resumes the observed
+// terminal. The broker must open a new mapping with the old opaque identity.
+async function resumeGeneration(context: Context): Promise<void> {
+  const workstation = await serve(context, rowLifts, 'available');
+  const { tap } = workstation;
+  const cookie = await ownerSignIn(context.tier);
+  const first = await SiteBrowser.attach(context.tier, cookie);
+  const observe = async (page: SiteBrowser, identity: Awaited<ReturnType<typeof catalogue>>) => {
+    const answer = await page.wait((record) => record.t === 'term.opened' || record.t === 'err');
+    const ch = checkForward(workstation, identity);
+    assert.equal(answer.t, 'term.opened', `page open failed: ${answer.code}`);
+    const opened = tap.last('h2a', 'term.opened');
+    assert.equal(opened?.ch, ch);
+    for (const field of ['sid', 'generation', 'incarnation'] as const) {
+      assert.equal(opened?.[field], identity[field]);
+      assert.equal(answer[field], identity[field]);
+    }
+    return { ch, answer };
+  };
+  let page = first;
+  try {
+    const identity = await catalogue(first);
+    open(first, identity);
+    const { ch, answer } = await observe(first, identity);
+    first.close();
+    assert.ok(await until(2_000, () => tap.count('broker', 'watch.stop') === 1), 'the first page did not disconnect');
+    assert.equal(tap.last('broker', 'term.close')?.ch, ch);
+    page = await SiteBrowser.attach(context.tier, cookie);
+    assert.deepEqual(await catalogue(page), identity);
+    page.send({
+      t: 'resume', ch: 2, nodeId: identity.nodeId, sid: answer.sid, generation: answer.generation,
+      incarnation: answer.incarnation, afterSeq: answer.latestSeq, receivedSegBytes: 0, epoch: null, lastAckedInSeq: 0,
+    });
+    const resumed = await observe(page, identity);
+    assert.notEqual(resumed.ch, ch);
+    assert.equal(tap.last('broker', 'term.open')?.afterSeq, answer.latestSeq);
+    assert.equal(tap.count('broker', 'term.open'), 2);
+    assert.equal(tap.count('h2a', 'term.opened'), 2);
+    assert.equal(tap.count('broker', 'hello'), 1);
+  } finally {
+    page.close();
+  }
+}
+
 // cond5 row 15 (amendment 14): the broker's M4 overlap probe only works if the
 // answer names the probe. h2a 0.98.12 answers the ping without the id, so this is
 // an expected failure until the workstation release that carries row 15 lands;
@@ -243,8 +287,8 @@ export const cases: readonly InteropCase[] = [
   { id: 'scenario-hard-expiry-notice', phase: 'expiry', run: (context) => expires(context, []) },
   { id: 'scenario-broker-drain', phase: 'drain', run: (context) => drains(context, []) },
   { id: 'lifted-broker-drain', phase: 'drain-lifted', run: (context) => drains(context, rowLifts) },
-  // cond5 B1 (amendment 14): the two broker-side rows a browser-less link can
-  // still prove on the wire.
+  // Cond5 B1 (amendment 14).
   { id: 'b1-err-before-term-opened', phase: 'link', run: errBeforeOpened },
   { id: 'b1-probe-pong-echoes-probe-id', phase: 'link', run: echoesProbeId },
+  { id: 'b1-string-generation-resume', phase: 'link', run: resumeGeneration },
 ];

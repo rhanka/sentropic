@@ -34,6 +34,6 @@
 - [x] Close Hydrogen 3–5 in broker.test.ts and the step-up intent, and verify relocation-equivalence.test.ts.
 - [x] Wire the published h2a projector and terminal bridge to a deterministic native inventory.
 - [x] Assert refusal on the broker-allocated channel and a subsequent renewal on the original trunk.
-- [ ] Exercise Hydrogen 1–2 in interop-gate/cases.ts with a real browser connection and workstation catalogue.
+- [x] Exercise Hydrogen 1–2 in interop-gate/cases.ts with a real browser connection and workstation catalogue.
 - [ ] Run typecheck, lint, the Remote suite, build-remote-image and test-remote-interop.
 - [ ] Check PR CI and release the dedicated test environment.
