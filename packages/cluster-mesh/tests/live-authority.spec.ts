@@ -40,6 +40,7 @@ import {
   type DeclarationRevocationDto,
   type WorkspaceDeclarationDto,
 } from '../src/live-storage/registration.js';
+import { createInMemoryPrivateKeyProvider } from '../src/storage/sqlite/index.js';
 import { grantFor } from './storage/authority-corpus.js';
 import { expectCode } from './storage/atomic-corpus.js';
 
@@ -328,7 +329,13 @@ describe('L3a-L1 live authority, m8 fencing, identity triangle and atomic unregi
     assert.equal(wtA.clone.cloneId, wtB.clone.cloneId);
     assert.notEqual(wtA.worktree.worktreeId, wtB.worktree.worktreeId);
 
-    const store = openLiveSqliteStore({ path, incarnation: 'live-sf-inc-1', cursorSecret: 's-sf', now: clock });
+    const store = openLiveSqliteStore({
+      path,
+      incarnation: 'live-sf-inc-1',
+      cursorSecret: 's-sf',
+      now: clock,
+      privateKeyProvider: createInMemoryPrivateKeyProvider(),
+    });
     try {
       store.declarations.register(scope, wtA.declaration);
       store.declarations.register(scope, wtB.declaration);
