@@ -16,6 +16,7 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./agent": {"types":"./dist/agent.d.ts","import":"./dist/agent.js"},
     "./runtime": {"types":"./dist/runtime/index.d.ts","import":"./dist/runtime/index.js"},
     "./runtime/checkpoints": {"types":"./dist/runtime/checkpoints/index.d.ts","import":"./dist/runtime/checkpoints/index.js"},
     "./runtime/checkpoints/checkpointState": {"types":"./dist/runtime/checkpoints/checkpointState.d.ts","import":"./dist/runtime/checkpoints/checkpointState.js"},

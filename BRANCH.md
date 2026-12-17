@@ -37,6 +37,6 @@
 ## Plan / Todo (lot-based)
 - [x] Verify branch and scope against the ruling.
 - [x] Reproduce RED in packages/chat-core/tests/integration/core-text-one-turn.test.ts.
-- [ ] Export ./agent and extend tests/node-imports.mjs.
+- [x] Export ./agent and extend tests/node-imports.mjs.
 - [ ] Pack the preview for h2a and record its SHA-256.
 - [ ] Verify GREEN, package regression tests and production line count.
