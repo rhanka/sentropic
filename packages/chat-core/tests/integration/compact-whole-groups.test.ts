@@ -1,0 +1,81 @@
+import { expect, it, vi } from 'vitest';
+import { createAgentSession, type AgentOptions, type Message } from '../../src/agent.js';
+
+const older: Message[] = [
+  { role: 'user', content: 'old goal' },
+  { role: 'assistant', content: [{ type: 'tool_use', id: 'wire', name: 'search', input: {} }] },
+  { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'wire', is_error: false,
+    content: 'evidence' + 'x'.repeat(12000) }] },
+  { role: 'assistant', content: 'established' },
+];
+const recent: Message[] = [{ role: 'user', content: 'recent' }, { role: 'assistant', content: 'answer' }];
+const history = [...older, ...recent];
+const reply = (text: string) => Response.json({ type: 'message', role: 'assistant', stop_reason: 'end_turn',
+  content: [{ type: 'text', text }] });
+
+function fixture(extra: Partial<AgentOptions> = {}) {
+  const calls: Parameters<AgentOptions['transport']>[1][] = [];
+  const save = vi.fn(async () => ({ version: 1, success: true }));
+  const agent = createAgentSession({
+    model: { modelId: 'm', providerId: 'gateway' }, history, checkpoints: { save },
+    scope: { workspaceId: 'w', userId: 'u', sessionId: 's', canWrite: false, readOnly: true, currentUserRole: null },
+    tools: [{ name: 'search', inputSchema: {}, validate: () => true }], effect: async () => {},
+    transport: async (_, body) => { calls.push(body); return reply(body.max_tokens === 700 ? 'key points' : 'done'); },
+    ...extra,
+  });
+  return { agent, calls, save };
+}
+
+it('compact-whole-groups', async () => {
+  const { agent, calls, save } = fixture();
+  await agent.turn('/compact pending work');
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toMatchObject({ model: 'm', stream: false, max_tokens: 700 });
+  expect(calls[0]).not.toHaveProperty('tools');
+  const prompt = calls[0].messages[0].content;
+  for (const text of ['pending work', 'old goal', 'tool_use', 'wire', 'tool_result', 'evidence', 'established'])
+    expect(prompt).toContain(text);
+  expect(prompt).not.toContain('recent');
+  expect(prompt).not.toContain('x'.repeat(3000));
+  expect(save).toHaveBeenCalledOnce();
+  expect(save.mock.calls[0]).toMatchObject([expect.any(String), {
+    coveredSequence: 4, digest: expect.stringMatching(/^[a-f0-9]{64}$/), messages: recent, summary: 'key points',
+  }]);
+  await agent.turn('next');
+  expect(calls[1].messages).toEqual([...recent, { role: 'user', content: 'next' }]);
+  expect(calls[1].system).toContain('key points');
+  expect(history[2]).toEqual(older[2]);
+});
+
+it('automatically compacts at 75 percent, recounts the complete candidate then commits', async () => {
+  const trace: string[] = [];
+  const { agent, calls } = fixture({
+    countTokens: async (_, body) => {
+      trace.push(body.system?.includes('key points') ? 'after' : body.messages.length === 1 ? 'summary' : 'before');
+      return Response.json({ input_tokens: body.messages.length > 5 ? 5120 : 400 });
+    },
+    checkpoints: { save: async () => { trace.push('save'); return { success: true, version: 1 }; } },
+  });
+  expect(await agent.turn('next')).toBe('done');
+  expect(trace).toEqual(['before', 'summary', 'after', 'save']);
+  expect(calls[1].messages).toHaveLength(3);
+});
+
+it.each(['save', 'recount', 'summary'])('retains originals after failed %s', async phase => {
+  let fail = true;
+  const { agent, calls } = fixture({
+    countTokens: async (_, body) => Response.json({ input_tokens:
+      fail && phase === 'recount' && body.system ? 8000 : 200 }),
+    checkpoints: { save: async () => ({ version: 1, success: phase !== 'save' }) },
+    ...(phase === 'summary' && { transport: async (_, body) => {
+      calls.push(body);
+      return fail ? new Response(null, { status: 503 }) : reply('done');
+    } } as Partial<AgentOptions>),
+  });
+  await expect(agent.compact()).rejects.toThrow(phase === 'summary' ? /503/ : phase === 'recount' ? /budget/i : /checkpoint/i);
+  expect(calls[0].max_tokens).toBe(700);
+  fail = false;
+  expect(await agent.turn('next')).toBe('done');
+  expect(calls.at(-1)?.messages).toEqual([...history, { role: 'user', content: 'next' }]);
+  expect(calls.at(-1)?.system).toBeUndefined();
+});
