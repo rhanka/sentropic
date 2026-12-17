@@ -64,7 +64,7 @@
   - [x] Test doctor and pagination in `product-doctor-apps.test.ts`.
   - [x] Project the six backend checks and runtime generation.
   - [x] Filter the catalog by tenant and current workspace membership.
-  - [ ] Validate shared input and enforce workspace roles.
+  - [x] Validate shared input and enforce workspace roles.
   - [ ] Mount the HTTP routes and discovery in the application.
 - [ ] Lot 4 — Compile and dispatch the additive product provider.
   - [ ] Check manifest and policy in `product-mcp-provider.test.ts`.
