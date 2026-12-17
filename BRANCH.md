@@ -10,8 +10,6 @@
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/cluster-mesh/tests/packaging/**`
-  - `packages/cluster-mesh/tests/storage/installed-siblings.mjs`
   - `api/src/app.ts`
   - `api/tests/api/cluster-mesh-catalog.test.ts`
   - `api/src/routes/namespaces/product*.ts`
@@ -28,6 +26,7 @@
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
+  - `packages/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `.github/workflows/**`
   - `api/drizzle/*.sql`
@@ -45,7 +44,7 @@
 - [x] Verify the same provider boundary in actual chat turns with the upstream CLI5-1 test.
 - [x] Restrict the mounted artifact projection to the provider served by its transport.
 - [x] Requalify against CLI5-1 5ddd8e6f1 and restore feature scope. All 218 tests across 26 files passed.
-- [ ] Restore scope after integrating #1224 packaging qualification.
+- [x] Restore scope after integrating #1224 packaging qualification.
 - [ ] Verify GL4, #1224 and #1241 ancestry on main before final qualification.
 
 ## AI Flaky tests
