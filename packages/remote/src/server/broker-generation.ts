@@ -271,6 +271,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
       if (!clockUnqualified) {
         clockUnqualified = true;
         qualificationEpoch++;
+        lostAnnounced = true; // Do not repeat this fence as a missed heartbeat while requalifying.
         confirmed = false;
         authorityExpiresAtMs = authorityBootDeadline = barrierBootDeadline = null;
         barrierDone = false;
@@ -337,6 +338,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
   }
 
   function installAuthority(requestSample: QualifiedClockSample, epoch: number): boolean {
+    if (closeBegun) return false;
     const receipt = qualifiedSample();
     if (!receipt || epoch !== qualificationEpoch || superseded || closed || brokerGeneration === null) return false;
     const expires = windowExpiresAt(requestSample);
@@ -494,7 +496,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
         cancelHeartbeat = clock.schedule(heartbeatMs, () => {
           cancelHeartbeat = undefined;
           void beat().finally(() => {
-            if (!closed) arm();
+            if (!closeBegun) arm();
           });
         });
       };
@@ -550,6 +552,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
     },
 
     stop() {
+      closeBegun = true;
       cancelHeartbeat?.();
       cancelHeartbeat = undefined;
       cancelWatchdog?.();

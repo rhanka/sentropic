@@ -39,6 +39,8 @@
 - [x] Lot 9 — Exercise queued control and the strict interop gate.
 - [x] Lot 9a — Wire the broker-only prod overlay and assert projected identity and egress.
 - [x] Lot 9b — Exercise projected credentials and refresh relocation hashes.
+- [x] Lot 9c — Reject a stale owner recovery reply and suppress repeat loss during requalification.
+- [ ] Lot 9d — Match the platform team’s Remote PROD namespace and validate probe identity.
 - [ ] Lot 10 — Run the Remote build and suite, publish and check CI and reviews.
 
 ## Feedback Loop

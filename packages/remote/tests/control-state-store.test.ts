@@ -376,3 +376,30 @@ test('should carry a clock fence across a database outage and restart until the 
   assert.equal((await next.permit('resume-after-unclean', generation, 'key', caller)).ok, true);
   assert.ok(next.isOperational());
 });
+
+test('should keep a new clock fence when the prior resume CAS reply arrives late', async t => {
+  const fake = createFakeControlPool();
+  fake.setTableExists(true);
+  const committed = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  const store = new PgControlStateStore({ pool: {
+    query: (async (sql, args) => {
+      const result = await fake.pool.query(sql, args);
+      if (sql.includes('set recovery_required = false')) {
+        committed.resolve();
+        await reply.promise;
+      }
+      return result;
+    }) as ControlStatePool['query'],
+  } });
+  t.after(() => store.close());
+  await store.load();
+  await store.restrict('recovery_required');
+  const resume = store.permit('resume-after-unclean', store.snapshot().stateGeneration, 'key',
+    { brokerGeneration: 1, bootId: 'boot-1' });
+  await committed.promise;
+  await store.restrict('recovery_required', { reason: 'clock-unqualified' });
+  reply.resolve();
+  assert.deepEqual(await resume, { ok: false, reason: 'refused-state-changed' });
+  assert.equal(store.snapshot().recoveryRequired, true);
+});
