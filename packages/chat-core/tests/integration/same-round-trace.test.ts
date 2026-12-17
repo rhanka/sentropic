@@ -53,7 +53,17 @@ async function trace(driver: typeof original, park: boolean) {
     const tools = await runtime.consumeToolCalls({ streamId, loopState, localToolNames: new Set(['lookup']),
       contextBudgetReplanAttempts: 0 } as ConsumeToolCallsInput);
     calls.push(...tools.pendingLocalToolCalls);
-    return park ? 'return' : 'continue';
+    const finalized = await runtime.finalizeAssistantIteration({
+      streamId, sessionId: 's', userId: 'u', workspaceId: 'ws', assistantMessageId: streamId,
+      traceEnabled: false, iteration, modelId: 'm', providerId: 'anthropic', toolChoice: 'auto',
+      tools: null, localTools: [], vscodeCodeAgentPayload: null, currentUserRole: null,
+      currentMessages: loopState.currentMessages, previousResponseId: loopState.previousResponseId,
+      toolCalls: loopState.toolCalls, executedTools: tools.executedTools, streamSeq: tools.streamSeq,
+      pendingLocalToolCalls: park ? tools.pendingLocalToolCalls : [], responseToolOutputs: [],
+      todoAutonomousExtensionEnabled: false, todoAwaitingUserInput: false, useCodexTransport: false,
+      contentParts: loopState.contentParts,
+    });
+    return finalized.shouldExitGeneration ? 'return' : 'continue';
   }, n => n + 1);
   return { result, rounds, calls, steer: loopState.steerHistoryMessages,
     checkpoint: await checkpoints.load(streamId),
@@ -77,4 +87,15 @@ it('preserves exceptions and never invokes another round after exhausting a limi
   let count = 0;
   await expect(runAssistantRounds(state, async () => { count++; return 'continue'; })).resolves.toBe('stop');
   expect(count).toBe(1);
+});
+
+it('honors a stop from tool dispatch before attempting the next extension', async () => {
+  const state = { iteration: 2, maxIterations: 3, continueGenerationLoop: true,
+    contentParts: ['old'], toolCalls: [], reasoningParts: ['reason'] };
+  await expect(runAssistantRounds(state, async iteration => {
+    expect(iteration).toBe(3);
+    expect([state.contentParts, state.reasoningParts]).toEqual([[], []]);
+    state.continueGenerationLoop = false;
+    return 'continue';
+  }, () => { throw new Error('unexpected extension'); })).resolves.toBe('stop');
 });

@@ -8,6 +8,7 @@ import { postgresStreamBuffer } from './chat/postgres-stream-buffer';
 import { postgresStreamSequencer } from './chat/postgres-stream-sequencer-adapter';
 import { meshDispatchAdapter } from './chat/mesh-dispatch-adapter';
 import type { SessionTurnWeb } from './chat/session-turn-host';
+import { runAssistantRounds } from '../../../packages/chat-core/src/assistant-rounds';
 import {
   ChatRuntime,
   type ChatCheckpointSummary,
@@ -3413,19 +3414,16 @@ When generating JavaScript \`code\` for DOCX or PPTX, use double-quoted string l
       allowedDocContexts,
     });
     loopState.currentMessages = currentMessages;
-    let maxIterations = loopState.maxIterations;
     const todoAutonomousExtensionEnabled =
       loopState.todoAutonomousExtensionEnabled;
     let todoContinuationActive = loopState.todoContinuationActive;
     let todoAwaitingUserInput = loopState.todoAwaitingUserInput;
-    let iteration = loopState.iteration;
     let previousResponseId = loopState.previousResponseId;
     let pendingResponsesRawInput = loopState.pendingResponsesRawInput;
     const steerHistoryMessages = loopState.steerHistoryMessages;
     let steerReasoningReplay = loopState.steerReasoningReplay;
     let lastBudgetAnnouncedPct = loopState.lastBudgetAnnouncedPct;
     let contextBudgetReplanAttempts = loopState.contextBudgetReplanAttempts;
-    let continueGenerationLoop = loopState.continueGenerationLoop;
 
     // BR14b Lot 22a-1 — pre-loop init slice (74 lines pre-Lot 22a-1)
     // migrated into `ChatRuntime.initToolLoopState`. The runtime bundles:
@@ -3479,11 +3477,6 @@ When generating JavaScript \`code\` for DOCX or PPTX, use double-quoted string l
     const reasoningEffortForThisMessage = initResult.reasoningEffortForThisMessage;
     streamSeq = initResult.streamSeq;
 
-    // BR14b Lot 21a — `continueGenerationLoop` initialization moved into
-    // `ChatRuntime.beginAssistantRunLoop` (above) alongside the other
-    // loop-local state fields. The destructure assigned `loopState.
-    // continueGenerationLoop` to the local `let` so the loop body still
-    // uses the same identifier.
     // BR14b Lot 21b — `consumePendingSteerMessages` is now consumed by
     // `ChatRuntime.consumeAssistantStream` inside the mesh stream
     // consumer (Lot 19 helper kept as a chat-core public export). The
@@ -3594,26 +3587,7 @@ When generating JavaScript \`code\` for DOCX or PPTX, use double-quoted string l
       }
     };
 
-    while (continueGenerationLoop) {
-      if (iteration >= maxIterations) {
-        const canExtendTodoAutonomousLoop =
-          todoAutonomousExtensionEnabled &&
-          todoContinuationActive &&
-          !todoAwaitingUserInput &&
-          maxIterations < TODO_AUTONOMOUS_MAX_ITERATIONS;
-        if (!canExtendTodoAutonomousLoop) {
-          continueGenerationLoop = false;
-          break;
-        }
-        maxIterations = Math.min(
-          maxIterations + TODO_AUTONOMOUS_EXTENSION_STEP,
-          TODO_AUTONOMOUS_MAX_ITERATIONS,
-        );
-      }
-      iteration++;
-      toolCalls.length = 0; // Réinitialiser pour chaque round
-      contentParts.length = 0; // Réinitialiser le contenu pour chaque round
-      reasoningParts.length = 0; // Réinitialiser le reasoning pour chaque round
+    const disposition = await runAssistantRounds(loopState, async (iteration, maxIterations) => {
       const pass1ToolChoice: 'auto' | 'required' =
         todoAutonomousExtensionEnabled &&
         todoContinuationActive &&
@@ -3714,10 +3688,10 @@ When generating JavaScript \`code\` for DOCX or PPTX, use double-quoted string l
       streamSeq =
         (await this.runtime.peekStreamSequence(options.assistantMessageId)) + 1;
       if (streamResult.doneReason === 'retry_without_previous_response') {
-        continue;
+        return 'continue';
       }
       if (streamResult.doneReason === 'steer_interrupted') {
-        continue;
+        return 'continue';
       }
 
       // Debug (requested): if we asked for reasoningSummary=detailed but saw none, log it.
@@ -3741,10 +3715,7 @@ When generating JavaScript \`code\` for DOCX or PPTX, use double-quoted string l
       pendingResponsesRawInput = null;
 
       // Si aucun tool call, on termine
-      if (toolCalls.length === 0) {
-        continueGenerationLoop = false;
-        break;
-      }
+      if (toolCalls.length === 0) return 'stop';
 
       // Exécuter les tool calls et ajouter les résultats à la conversation
       const toolResults: Array<{ role: 'tool'; content: string; tool_call_id: string }> = [];
@@ -3942,7 +3913,6 @@ When generating JavaScript \`code\` for DOCX or PPTX, use double-quoted string l
       executedTools.push(...consumed.executedTools);
       streamSeq = consumed.streamSeq;
       contextBudgetReplanAttempts = consumed.contextBudgetReplanAttempts;
-      continueGenerationLoop = loopState.continueGenerationLoop;
 
       // BR14b Lot 21e-3 — post-`consumeToolCalls` per-iteration finalization
       // (Block A trace + todo refresh, Block B `pendingLocalToolCalls`
@@ -4043,10 +4013,14 @@ When generating JavaScript \`code\` for DOCX or PPTX, use double-quoted string l
         | null;
       todoContinuationActive = finalized.todoContinuationActive;
       todoAwaitingUserInput = finalized.todoAwaitingUserInput;
-      if (finalized.shouldExitGeneration) {
-        return;
+      return finalized.shouldExitGeneration ? 'return' : 'continue';
+    }, (limit) => {
+      if (todoAutonomousExtensionEnabled && todoContinuationActive && !todoAwaitingUserInput
+        && limit < TODO_AUTONOMOUS_MAX_ITERATIONS) {
+        return Math.min(limit + TODO_AUTONOMOUS_EXTENSION_STEP, TODO_AUTONOMOUS_MAX_ITERATIONS);
       }
-    }
+    });
+    if (disposition === 'return') return;
 
     // BR14b Lot 22a-2 — pass2 fallback slice (no-content second pass
     // with tools disabled) now lives behind `ChatRuntime.runPass2Fallback`.

@@ -1,3 +1,4 @@
+import { runAssistantRounds } from './assistant-rounds.js';
 import { ChatRuntime, type WorkspaceAccessFlags } from './runtime.js';
 import { InMemoryMessageStore, InMemorySessionStore, InMemoryCheckpointStore,
   InMemoryStreamBuffer, InMemoryStreamSequencer } from './in-memory/index.js';
@@ -105,10 +106,13 @@ export function createAgentSession(options: AgentOptions) {
       enforceTodoUpdateMode: false, todoProgressionFocusMode: false, hasActiveSessionTodo: false, baseMaxIterations: 1 });
     await runtime.initToolLoopState({ ...ids, conversation, providerId, assistantRowModel: modelId,
       sessionWorkspaceId: workspaceId, loopState, signal });
-    const result = await runtime.consumeAssistantStream({ streamId, loopState, request: {
-      messages: conversation, providerId, model: modelId, userId, sessionId, workspaceId, signal } });
-    signal.throwIfAborted();
-    if (result.doneReason !== 'normal' || loopState.toolCalls.length) throw new Error('Incomplete text turn');
+    await runAssistantRounds(loopState, async () => {
+      const result = await runtime.consumeAssistantStream({ streamId, loopState, request: {
+        messages: conversation, providerId, model: modelId, userId, sessionId, workspaceId, signal } });
+      signal.throwIfAborted();
+      if (result.doneReason !== 'normal' || loopState.toolCalls.length) throw new Error('Incomplete text turn');
+      return 'stop';
+    });
     const content = loopState.contentParts.join('');
     await runtime.emitFinalAssistantTurn({ ...ids, streamId, streamSeq: loopState.streamSeq,
       content, reasoning: null, model: modelId });
