@@ -356,6 +356,14 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
     }
   }
 
+  /** Test seam (round-2 finding 2): private rebase idempotency/report rows held for a generation. */
+  hasPrivateRebaseRows(generation: string): boolean {
+    for (const state of this.scopes.values()) {
+      if (own(state.privateE2, generation) !== undefined || own(state.privateE3, generation) !== undefined) return true;
+    }
+    return false;
+  }
+
   /** Test seam (B9 b): prunes E3 report for a rebase step without touching E1/E1L/E2. */
   pruneReport(predecessorGeneration: string): void {
     for (const state of this.scopes.values()) {
@@ -564,6 +572,18 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
 
   #isPrivateLineage(state: ScopeStoreState, viewRef: string): boolean {
     return Object.values(state.privateViewRegistry).some((r) => r.viewRef === viewRef);
+  }
+
+  /** Rule 2.6 for the disposal lane: a private view's canonical payload and
+   * private rebase rows are undisclosable material, so disposal carries the
+   * same privacy duty as purge. Leaving them behind both leaks the payload and
+   * keeps the disposed lineage claiming its immutable-canonical keys. */
+  #dropPrivateDisposed(state: ScopeStoreState, view: string, disposed: readonly string[]): void {
+    const reg = this.#registryOf(state, view);
+    if (reg?.privacy !== 'private') return;
+    delete state.privateCanonicalRecords[reg.viewRef];
+    for (const generation of disposed) delete state.privateE2[generation];
+    for (const generation of disposed) delete state.privateE3[generation];
   }
 
   #producerOfLineage(state: ScopeStoreState, lineage: string): string | null {
@@ -1789,6 +1809,7 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
         const e1 = own(state.e1, id);
         if (e1) (e1 as { retention: GenerationRetention }).retention = 'reclaimed';
       }
+      this.#dropPrivateDisposed(state, validView, disposed);
       return Object.freeze(disposed);
     });
   }
@@ -1805,6 +1826,7 @@ export class TestIndexedGenerationBackend implements GenerationBackendPort {
         const e1 = own(state.e1, id);
         if (e1) (e1 as { retention: GenerationRetention }).retention = 'disposed';
       }
+      this.#dropPrivateDisposed(state, validView, disposed);
       return Object.freeze(disposed);
     });
   }

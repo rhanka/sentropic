@@ -5,10 +5,16 @@
 // generations and leased pins (S2g) and barriers, disposal and migrations (S3)
 // extend the same coordinated writer. No Python, no addon, no helper binary.
 
-import { createHash } from 'node:crypto';
-import type { ScopeGrant } from '../authority.js';
+import { createHash, randomUUID } from 'node:crypto';
+import type { AtomicUnit, CommitOptions } from '../atomic.js';
+import { canOperate, type ScopeGrant } from '../authority.js';
 import type { StorageScope, WriterFence } from '../contracts.js';
-import { StorageInvalidCommandError, UnsupportedProfileError } from '../errors.js';
+import {
+  StorageDeniedError,
+  StorageIdempotencyConflictError,
+  StorageInvalidCommandError,
+  UnsupportedProfileError,
+} from '../errors.js';
 import {
   CANONICAL_INSTANCE_OWNERSHIP_CONTRACT,
   CanonicalInstanceRegistry,
@@ -32,6 +38,7 @@ import {
   type OperationRecovery,
   type RecoveryEvidence,
 } from '../staged-recovery.js';
+import { mergeAtomicUnits } from '../record-runtime.js';
 import { indexedGenerationClaims } from '../generations-indexed.js';
 import type { KernelTransaction, ScopedRuntime } from '../scope-runtime.js';
 import { SqliteStateBackend } from './backend.js';
@@ -72,6 +79,8 @@ import {
   type SqlitePayloadDisposition,
   type SqlitePurgeJobRow,
   type SqlitePurgeJobState,
+  type SqlitePurgePhase,
+  type SqlitePurgePlan,
 } from './purge.js';
 import {
   SqliteWriterScheduler,
@@ -264,8 +273,10 @@ const SYNC_METHODS = new Set([
 interface DurableAuxServices {
   readonly durable: ResolvedDurableOptions;
   readonly incarnation: string;
+  readonly scheduler?: SqliteWriterScheduler;
   readonly fences?: SqliteFenceStore;
   readonly journal?: SqliteJournalStore;
+  readonly barriers?: SqliteBarrierStore;
   readonly generations?: SqliteGenerationBackend;
 }
 
@@ -279,7 +290,10 @@ export interface SqliteDurableBoundRuntime extends ScopedRuntime {
   journalPause(consumer: string, fence: DurableJournalFence): Promise<void>;
   journalRetry(consumer: string, expectedFailure: string | null, fence: DurableJournalFence): Promise<void>;
   journalResync(consumer: string, fence: DurableJournalFence): Promise<{ readonly snapshotRoot: string; readonly journalSeq: number }>;
-  snapshotRead(snapshotRoot: string, after: number, limit: number): Promise<DurableSnapshotPage>;
+  /** Consumer is optional on the bound façade: when omitted, the consumer
+   * bound to the snapshot at resync is injected internally. An explicit
+   * consumer is still enforced by the journal store. */
+  snapshotRead(snapshotRoot: string, after: number, limit: number, consumer?: string): Promise<DurableSnapshotPage>;
 }
 
 const buildDurableExtras = (
@@ -293,63 +307,79 @@ const buildDurableExtras = (
   const leaseExpiresAt = target.grant.lifetime.kind === 'lease' ? target.grant.lifetime.expiresAt : null;
   const extras: Record<string, (...args: never[]) => unknown> = {};
 
+  const runScheduled = <T>(work: () => T): Promise<T> =>
+    aux.scheduler ? aux.scheduler.schedule('hot', async () => work()) : Promise.resolve().then(work);
+
   if (aux.fences) {
     const fences = aux.fences;
-    extras['journalFence'] = async (): Promise<DurableJournalFence> => {
-      engine.assertOwnership();
-      target.requireOperation('maintain');
-      return fences.acquireJournalFence(scope, ownerId, aux.incarnation, leaseExpiresAt);
-    };
+    extras['journalFence'] = async (): Promise<DurableJournalFence> =>
+      runScheduled(() => {
+        engine.assertOwnership();
+        target.requireOperation('maintain');
+        return fences.acquireJournalFence(scope, ownerId, aux.incarnation, leaseExpiresAt);
+      });
   }
 
   if (aux.journal) {
     const journal = aux.journal;
-    extras['journalRead'] = async (consumer: string, after: number, limit: number) => {
-      engine.assertOwnership();
-      target.requireOperation('read');
-      return journal.read(scope, after, limit, consumer);
-    };
-    extras['externalRead'] = async (after: number, limit: number) => {
-      engine.assertOwnership();
-      target.requireOperation('read');
-      return journal.read(scope, after, limit);
-    };
-    extras['journalCheckpoint'] = async (consumer: string, expected: number, next: number, fence: DurableJournalFence) => {
-      engine.assertOwnership();
-      target.requireOperation('maintain');
-      journal.checkpoint(scope, ownerId, consumer, expected, next, fence, aux.incarnation);
-    };
-    extras['journalInspect'] = async (consumer: string) => {
-      engine.assertOwnership();
-      target.requireOperation('read');
-      return journal.inspect(scope, consumer);
-    };
-    extras['journalMarkPoison'] = async (consumer: string, eventId: string, reason: string) => {
-      engine.assertOwnership();
-      target.requireOperation('maintain');
-      journal.markPoison(scope, consumer, eventId, reason);
-    };
-    extras['journalPause'] = async (consumer: string, fence: DurableJournalFence) => {
-      engine.assertOwnership();
-      target.requireOperation('maintain');
-      journal.pause(scope, ownerId, consumer, fence, aux.incarnation);
-    };
-    extras['journalRetry'] = async (consumer: string, expectedFailure: string | null, fence: DurableJournalFence) => {
-      engine.assertOwnership();
-      target.requireOperation('maintain');
-      journal.retry(scope, ownerId, consumer, expectedFailure, fence, aux.incarnation);
-    };
-    extras['journalResync'] = async (consumer: string, fence: DurableJournalFence) => {
-      engine.assertOwnership();
-      target.requireOperation('maintain');
-      const rows = backend.snapshotRows(scope);
-      return journal.resync(scope, ownerId, consumer, fence, aux.incarnation, rows);
-    };
-    extras['snapshotRead'] = async (snapshotRoot: string, after: number, limit: number) => {
-      engine.assertOwnership();
-      target.requireOperation('read');
-      return journal.snapshotRead(scope, snapshotRoot, after, limit);
-    };
+    extras['journalRead'] = async (consumer: string, after: number, limit: number) =>
+      runScheduled(() => {
+        engine.assertOwnership();
+        target.requireOperation('read');
+        return journal.read(scope, after, limit, consumer);
+      });
+    extras['externalRead'] = async (after: number, limit: number) =>
+      runScheduled(() => {
+        engine.assertOwnership();
+        target.requireOperation('read');
+        return journal.read(scope, after, limit);
+      });
+    extras['journalCheckpoint'] = async (consumer: string, expected: number, next: number, fence: DurableJournalFence) =>
+      runScheduled(() => {
+        engine.assertOwnership();
+        target.requireOperation('maintain');
+        journal.checkpoint(scope, ownerId, consumer, expected, next, fence, aux.incarnation);
+      });
+    extras['journalInspect'] = async (consumer: string) =>
+      runScheduled(() => {
+        engine.assertOwnership();
+        target.requireOperation('read');
+        return journal.inspect(scope, consumer);
+      });
+    extras['journalMarkPoison'] = async (consumer: string, eventId: string, reason: string) =>
+      runScheduled(() => {
+        engine.assertOwnership();
+        target.requireOperation('maintain');
+        journal.markPoison(scope, consumer, eventId, reason);
+      });
+    extras['journalPause'] = async (consumer: string, fence: DurableJournalFence) =>
+      runScheduled(() => {
+        engine.assertOwnership();
+        target.requireOperation('maintain');
+        journal.pause(scope, ownerId, consumer, fence, aux.incarnation);
+      });
+    extras['journalRetry'] = async (consumer: string, expectedFailure: string | null, fence: DurableJournalFence) =>
+      runScheduled(() => {
+        engine.assertOwnership();
+        target.requireOperation('maintain');
+        journal.retry(scope, ownerId, consumer, expectedFailure, fence, aux.incarnation);
+      });
+    extras['journalResync'] = async (consumer: string, fence: DurableJournalFence) =>
+      runScheduled(() => {
+        engine.assertOwnership();
+        target.requireOperation('maintain');
+        const isAccessible = aux.barriers ? (key: string) => aux.barriers!.isAccessible(scope, key) : undefined;
+        const rows = backend.snapshotRows(scope, isAccessible);
+        return journal.resync(scope, ownerId, consumer, fence, aux.incarnation, rows);
+      });
+    extras['snapshotRead'] = async (snapshotRoot: string, after: number, limit: number, consumer?: string) =>
+      runScheduled(() => {
+        engine.assertOwnership();
+        target.requireOperation('read');
+        const isAccessible = aux.barriers ? (key: string) => aux.barriers!.isAccessible(scope, key) : undefined;
+        const boundConsumer = consumer ?? journal.snapshotConsumerOf(scope, snapshotRoot, ownerId, aux.incarnation);
+        return journal.snapshotRead(scope, snapshotRoot, after, limit, ownerId, aux.incarnation, boundConsumer, isAccessible);
+      });
   }
 
   return extras;
@@ -389,6 +419,27 @@ const guardPortOwnership = <T extends object>(port: T, engine: SqliteEngine): T 
   }) as T;
 
 const GENERATION_PORT_METHODS = new Set(['generationsExact', 'leasedSnapshotsV1', 'leasedSnapshotsV2']);
+
+const requiredOperationForMutation = (method: string): 'write' | 'publish' | 'maintain' => {
+  if (
+    method === 'disposeChain' ||
+    method === 'configureLifecycle' ||
+    method === 'declareCoverage' ||
+    method === 'holdTarget' ||
+    method === 'releaseHold' ||
+    method === 'completePurge' ||
+    method === 'shareBlob' ||
+    method === 'releaseBlob' ||
+    method === 'journalCheckpoint' ||
+    method === 'journalPause' ||
+    method === 'journalRetry' ||
+    method === 'journalResync' ||
+    method === 'journalMarkPoison'
+  ) {
+    return 'maintain';
+  }
+  return 'write';
+};
 
 const persistAfter = <T extends object>(
   bound: T,
@@ -458,35 +509,52 @@ const persistAfter = <T extends object>(
       }
       return async (...args: unknown[]) => {
         const joined = property === 'transact' && backend.joinsTransaction(scope);
-        const release = joined ? () => {} : backend.admit();
-        try {
-          engine.assertOwnership();
-          if (property === 'transact' && typeof args[1] === 'function') {
-            const callback = args[1] as (tx: KernelTransaction) => Promise<unknown>;
-            args[1] = (tx: KernelTransaction) => withSqliteTransaction(engine, tx, callback);
-          }
-          if (READONLY_METHODS.has(String(property)) || joined) {
-            const outcome = await (value as (...args: unknown[]) => unknown).apply(target, args);
-            engine.assertOwnership();
-            return outcome;
-          }
-          // Admission excludes readers and other mutations until rollback
-          // or durable publication has completed. Inner-op atomicity stays
-          // with the coordinator and its captured root identity.
-          const snapshot = backend.snapshotScope(scope);
-          const invoke = async () => (value as (...args: unknown[]) => unknown).apply(target, args);
-          const outcome = property === 'transact' ? await backend.withTransaction(scope, invoke) : await invoke();
+        const execute = async () => {
+          const release = joined ? () => {} : backend.admit();
           try {
             engine.assertOwnership();
-            backend.flushScope(scope);
-          } catch (error) {
-            backend.restoreScope(scope, snapshot);
-            throw error;
+            if (property === 'transact' && typeof args[1] === 'function') {
+              const callback = args[1] as (tx: KernelTransaction) => Promise<unknown>;
+              args[1] = (tx: KernelTransaction) => withSqliteTransaction(engine, tx, callback);
+            }
+            if (READONLY_METHODS.has(String(property)) || joined) {
+              const outcome = await (value as (...args: unknown[]) => unknown).apply(target, args);
+              engine.assertOwnership();
+              return outcome;
+            }
+            // Admission excludes readers and other mutations until rollback
+            // or durable publication has completed. Inner-op atomicity stays
+            // with the coordinator and its captured root identity.
+            const snapshot = backend.snapshotScope(scope);
+            const requiredOp = requiredOperationForMutation(String(property));
+            const commitFence =
+              property === 'commitAtomic'
+                ? (args[1] as CommitOptions | undefined)?.fence
+                : property === 'transact'
+                  ? (args[0] as CommitOptions | undefined)?.fence
+                  : undefined;
+            const preCommitCheck = () => {
+              engine.assertOwnership();
+              (target as RootScopedRuntime).requireOperation(requiredOp);
+              if (commitFence && aux.durable.fences && aux.fences) {
+                aux.fences.verifyFence(scope, (target as RootScopedRuntime).grant.principalId, commitFence, aux.incarnation);
+              }
+            };
+            const invoke = async () => (value as (...args: unknown[]) => unknown).apply(target, args);
+            try {
+              const outcome = property === 'transact' ? await backend.withTransaction(scope, invoke) : await invoke();
+              engine.assertOwnership();
+              backend.flushScope(scope, preCommitCheck);
+              return outcome;
+            } catch (error) {
+              backend.restoreScope(scope, snapshot);
+              throw error;
+            }
+          } finally {
+            release();
           }
-          return outcome;
-        } finally {
-          release();
-        }
+        };
+        return aux.scheduler && !joined ? aux.scheduler.schedule('hot', execute) : execute();
       };
     },
   }) as T;
@@ -516,6 +584,8 @@ export interface SqliteKernel {
   revoke(token: string): void | Promise<void>;
   provisionFence(...args: Parameters<StagedKernelRoot['provisionFence']>): unknown;
   rotateFence(...args: Parameters<StagedKernelRoot['rotateFence']>): void;
+  provisionFenceScheduled(...args: Parameters<StagedKernelRoot['provisionFence']>): Promise<unknown>;
+  rotateFenceScheduled(...args: Parameters<StagedKernelRoot['rotateFence']>): Promise<unknown>;
   recoverOperation(...args: Parameters<StagedKernelRoot['recoverOperation']>): ReturnType<StagedKernelRoot['recoverOperation']>;
   recoveryEvidence(...args: Parameters<StagedKernelRoot['recoveryEvidence']>): readonly RecoveryEvidence[];
   profiles(resync: boolean): readonly ProfileClaim[];
@@ -535,6 +605,7 @@ const createExtendedStagedRoot = (options: StagedKernelOptions, backend: SqliteS
     {
       prepare: (...args) => prepareStagedRootNotice(core, ...args),
       accessible: (root, _kind, key) => core.accessible(root, key),
+      viewAccessible: (root, view) => core.viewAccessible(root, view),
       fence: (grant, fence) => core.assertFence(grant, fence),
     },
     options.limits,
@@ -562,6 +633,66 @@ const createExtendedStagedRoot = (options: StagedKernelOptions, backend: SqliteS
   });
 };
 
+const SQLITE_INCARNATION_META_KEY = 'sqlite_store_incarnation';
+
+const hasTableRows = (engine: SqliteEngine, table: string): boolean => {
+  const present = engine.db
+    .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(table) as { ok: number } | undefined;
+  if (!present) return false;
+  const count = Number((engine.db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get() as { c: number }).c);
+  return count > 0;
+};
+
+const resolveSqliteStoreIncarnation = (engine: SqliteEngine, requested: string | undefined): string => {
+  if (requested !== undefined && requested.length === 0) {
+    throw new CanonicalOwnershipError('open-refused', 'sqlite kernel requires a non-empty store incarnation');
+  }
+  const row = engine.db
+    .prepare('SELECT value FROM cm_meta WHERE key = ?')
+    .get(SQLITE_INCARNATION_META_KEY) as { value: string } | undefined;
+  if (row !== undefined) {
+    if (requested !== undefined && requested !== row.value) {
+      throw new CanonicalOwnershipError(
+        'open-refused',
+        `SQLite store incarnation ${row.value}: refused incompatible reopening as ${requested}`,
+      );
+    }
+    return row.value;
+  }
+  if (
+    hasTableRows(engine, 'cm_scopes') ||
+    hasTableRows(engine, 'cm_journal_watermarks') ||
+    hasTableRows(engine, 'cm_gen_incarnations') ||
+    hasTableRows(engine, 'cm_gen_views')
+  ) {
+    throw new CanonicalOwnershipError('open-refused', 'SQLite store has durable state without a recorded store incarnation');
+  }
+  const effective = requested ?? `store-${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  engine.db.exec('BEGIN IMMEDIATE');
+  try {
+    engine.assertOwnership();
+    engine.db
+      .prepare('INSERT INTO cm_meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO NOTHING')
+      .run(SQLITE_INCARNATION_META_KEY, effective);
+    engine.db.exec('COMMIT');
+  } catch (error) {
+    try {
+      engine.db.exec('ROLLBACK');
+    } catch {
+      /* already rolled back */
+    }
+    throw error;
+  }
+  const persisted = engine.db
+    .prepare('SELECT value FROM cm_meta WHERE key = ?')
+    .get(SQLITE_INCARNATION_META_KEY) as { value: string } | undefined;
+  if (!persisted || persisted.value !== effective) {
+    throw new CanonicalOwnershipError('open-refused', 'failed to persist SQLite store incarnation');
+  }
+  return effective;
+};
+
 export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel => {
   const { path, moduleId, open, durable: rawDurable, ...neutral } = options;
   if (typeof moduleId !== 'string' || moduleId.length === 0) {
@@ -585,15 +716,18 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
   let boundIncarnation = '';
 
   try {
+    const effectiveIncarnation = resolveSqliteStoreIncarnation(engine, neutral.incarnation);
+    if (durableEnabled) {
+      scheduler = durable.generationOptions?.scheduler ?? new SqliteWriterScheduler(durable.schedulerOptions);
+    }
     if (durable.lifecycle) {
       const assets = loadSqliteAssets();
       applySqliteMigrations(engine, assets, clock);
       verifySqliteInstallation(engine, assets);
       barriers = new SqliteBarrierStore(engine, clock);
-      purge = new SqlitePurgeStore(engine, barriers, clock);
+      purge = new SqlitePurgeStore(engine, barriers, clock, scheduler);
     }
     if (durable.generations) {
-      scheduler = durable.generationOptions?.scheduler ?? new SqliteWriterScheduler(durable.schedulerOptions);
       generations = new SqliteGenerationBackend(engine, {
         ...(durable.generationOptions ?? {}),
         scheduler,
@@ -608,21 +742,172 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
 
     if (durableEnabled) {
       if (durable.fences || durable.journal) {
-        fences = new SqliteFenceStore(engine, clock);
+        fences = new SqliteFenceStore(engine, clock, scheduler);
       }
       if (durable.journal && fences) {
         journal = new SqliteJournalStore(engine, fences, moduleId, clock);
+        purge?.setJournalStore(journal);
       }
+      const validateDurableEffects = (grant: ScopeGrant<unknown>, merged: AtomicUnit): void => {
+        if (!durable.lifecycle) {
+          if (merged.barriers.length > 0) throw new UnsupportedProfileError('visibility-barriers-v1');
+          if (merged.purgeIntents.length > 0) throw new UnsupportedProfileError('purge-jobs-v1');
+          if (merged.relationships.length > 0) throw new UnsupportedProfileError('registered-module-effects');
+          return;
+        }
+        const durableBarriers = barriers!;
+        const durablePurge = purge!;
+        const subjects = [
+          ...merged.appends.map((entry) => entry.chainId),
+          ...merged.records.map((entry) => entry.key),
+          ...merged.updates.map((entry) => entry.key),
+          ...merged.indexWrites.map((entry) => entry.key),
+        ];
+        for (const subject of subjects) {
+          if (durableBarriers.coveredBy(grant.scope, subject) !== null) {
+            throw new StorageInvalidCommandError('a covered subject cannot escape its boundary');
+          }
+        }
+        for (const barrier of merged.barriers) {
+          if (
+            typeof barrier.boundary !== 'string' ||
+            barrier.boundary.length === 0 ||
+            barrier.boundary.length > 4096 ||
+            typeof barrier.reason !== 'string' ||
+            barrier.reason.length === 0 ||
+            barrier.reason.length > 4096
+          ) {
+            throw new StorageInvalidCommandError('invalid barrier');
+          }
+        }
+        const addedCoverage = new Map<string, string>();
+        const addedRels = new Set<string>();
+        for (const change of merged.relationships) {
+          if (
+            typeof change.relation !== 'string' ||
+            change.relation.length === 0 ||
+            change.relation.length > 4096 ||
+            typeof change.from !== 'string' ||
+            change.from.length === 0 ||
+            change.from.length > 4096 ||
+            typeof change.to !== 'string' ||
+            change.to.length === 0 ||
+            change.to.length > 4096
+          ) {
+            throw new StorageInvalidCommandError('invalid relationship');
+          }
+          const relKey = JSON.stringify([change.relation, change.from, change.to]);
+          if (change.relation === 'coverage-parent-v1') {
+            if (change.kind !== 'add') throw new StorageInvalidCommandError('coverage removal is not supported');
+            const ancestryFrom = durableBarriers.ancestryOf(grant.scope, change.from);
+            const ancestryTo = durableBarriers.ancestryOf(grant.scope, change.to);
+            const existingParent = ancestryTo.length > 1 ? ancestryTo[1] : undefined;
+            const effectiveParent = addedCoverage.get(change.to) ?? existingParent;
+            if (
+              (durableBarriers.coveredBy(grant.scope, change.to) !== null && effectiveParent !== change.from) ||
+              ancestryFrom.includes(change.to)
+            ) {
+              throw new StorageInvalidCommandError('covered relationship refused');
+            }
+            let cur: string | undefined = change.from;
+            const seen = new Set<string>([change.to]);
+            while (cur !== undefined) {
+              if (seen.has(cur)) throw new StorageInvalidCommandError('coverage cycle');
+              seen.add(cur);
+              const nextBatch = addedCoverage.get(cur);
+              if (nextBatch !== undefined) {
+                cur = nextBatch;
+              } else {
+                const chain = durableBarriers.ancestryOf(grant.scope, cur);
+                cur = chain.length > 1 ? chain[1] : undefined;
+              }
+            }
+            addedCoverage.set(change.to, change.from);
+          } else if (change.kind === 'remove') {
+            if (!addedRels.has(relKey) && !durableBarriers.hasRelationship(grant.scope, change.relation, change.from, change.to)) {
+              throw new StorageInvalidCommandError('relationship target missing');
+            }
+            addedRels.delete(relKey);
+          }
+          if (change.kind === 'add') addedRels.add(relKey);
+        }
+        if (merged.purgeIntents.length > 0) {
+          if (!canOperate(grant, 'maintain')) throw new StorageDeniedError('grant lacks maintain');
+          const seenIntents = new Map<string, { target: string; authorizedBy: string }>();
+          for (const intent of merged.purgeIntents) {
+            if (intent.authorizedBy !== grant.principalId) {
+              throw new StorageDeniedError('purge intent does not name its verified authorizer');
+            }
+            if (
+              typeof intent.intentId !== 'string' ||
+              intent.intentId.length === 0 ||
+              intent.intentId.length > 4096 ||
+              typeof intent.target !== 'string' ||
+              intent.target.length === 0 ||
+              intent.target.length > 4096
+            ) {
+              throw new StorageInvalidCommandError('invalid purge intent');
+            }
+            const inBatch = seenIntents.get(intent.intentId);
+            if (inBatch && (inBatch.target !== intent.target || inBatch.authorizedBy !== intent.authorizedBy)) {
+              throw new StorageIdempotencyConflictError(`purge intent conflict for ${intent.intentId}`);
+            }
+            const existing = durablePurge.inspectPurgeJob(grant.scope, intent.intentId);
+            if (
+              existing &&
+              (existing.target !== intent.target ||
+                existing.privacy !== 'committed' ||
+                (existing.authorizedBy !== null && existing.authorizedBy !== undefined && existing.authorizedBy !== intent.authorizedBy))
+            ) {
+              throw new StorageIdempotencyConflictError(`purge intent conflict for ${intent.intentId}`);
+            }
+            seenIntents.set(intent.intentId, { target: intent.target, authorizedBy: intent.authorizedBy });
+          }
+        }
+      };
+
       const coordinator = new RootMutationCoordinator(
         backend,
         {
-          ...(durable.journal
+          ...(durable.journal || durable.lifecycle
             ? {
+                validateEffects: validateDurableEffects,
                 prepare: (_base, _prepared, grant, notice) => {
-                  backend.stagePendingJournalEvent(grant.scope, {
-                    commitId: notice.receipt.commitId,
-                    committedAt: notice.receipt.committedAt,
-                  });
+                  if (barriers && (notice.kind === 'append' || notice.kind === 'index' || notice.kind === 'genesis')) {
+                    for (const key of notice.keys) {
+                      if (!barriers.isAccessible(grant.scope, key)) {
+                        throw new StorageInvalidCommandError('covered mutation refused');
+                      }
+                    }
+                  }
+                  if (notice.units.length > 0) {
+                    const merged = mergeAtomicUnits(notice.units);
+                    validateDurableEffects(grant, merged);
+                    if (
+                      durable.lifecycle &&
+                      (merged.relationships.length > 0 || merged.barriers.length > 0 || merged.purgeIntents.length > 0)
+                    ) {
+                      backend.stagePendingModuleEffects(grant.scope, {
+                        relationships: merged.relationships,
+                        barriers: merged.barriers,
+                        purgeIntents: merged.purgeIntents,
+                        authorizedBy: grant.principalId,
+                      });
+                    }
+                  }
+                  if (durable.journal) {
+                    backend.stagePendingJournalEvent(grant.scope, {
+                      commitId: notice.receipt.commitId,
+                      committedAt: notice.receipt.committedAt,
+                      ...(notice.options.idempotencyKey !== undefined ? { operationKey: notice.options.idempotencyKey } : {}),
+                    });
+                  }
+                  if (durable.fences && fences && notice.options.fence) {
+                    const pendingFence = notice.options.fence;
+                    backend.stagePendingCommitCheck(grant.scope, () => {
+                      fences!.verifyFence(grant.scope, grant.principalId, pendingFence, boundIncarnation);
+                    });
+                  }
                 },
               }
             : {}),
@@ -643,22 +928,35 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
       );
       inner = createKernel({ ...neutral, backend, coordinator, moduleId });
       boundIncarnation = inner.incarnation;
-      if (durable.journal && journal) {
+      if ((durable.journal && journal) || (durable.lifecycle && barriers && purge)) {
         const durableJournal = journal;
-        backend.setFlushHook((scope, pending) => {
-          if (pending) {
-            durableJournal.appendSegment(scope, boundIncarnation, pending, true);
+        const durableBarriers = barriers;
+        const durablePurge = purge;
+        backend.setFlushHook((scope, pendingJournal, pendingEffects) => {
+          if (pendingEffects && durableBarriers && durablePurge) {
+            for (const change of pendingEffects.relationships) {
+              durableBarriers.applyRelationship(scope, change, true);
+            }
+            for (const barrier of pendingEffects.barriers) {
+              durableBarriers.activateBarrier(scope, barrier.boundary, barrier.reason, true);
+            }
+            for (const intent of pendingEffects.purgeIntents) {
+              durablePurge.createPurgeJob(scope, intent.intentId, intent.target, 'committed', intent.authorizedBy, true);
+            }
+          }
+          if (pendingJournal && durableJournal) {
+            durableJournal.appendSegment(scope, boundIncarnation, pendingJournal, true);
           }
         });
       }
     } else if (staged) {
-      inner = createRootStagedKernel({ ...neutral, backend, moduleId });
+      inner = createRootStagedKernel({ ...neutral, incarnation: effectiveIncarnation, backend, moduleId });
       boundIncarnation = inner.incarnation;
     } else if (extended) {
-      inner = createExtendedStagedRoot({ ...neutral, moduleId }, backend);
+      inner = createExtendedStagedRoot({ ...neutral, incarnation: effectiveIncarnation, moduleId }, backend);
       boundIncarnation = inner.incarnation;
     } else {
-      inner = createKernel({ ...neutral, backend, moduleId });
+      inner = createKernel({ ...neutral, incarnation: effectiveIncarnation, backend, moduleId });
       boundIncarnation = inner.incarnation;
     }
   } catch (error) {
@@ -668,7 +966,15 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
     throw error;
   }
 
-  const aux: DurableAuxServices = { durable, incarnation: boundIncarnation, fences, journal, generations };
+  const aux: DurableAuxServices = {
+    durable,
+    incarnation: boundIncarnation,
+    scheduler,
+    fences,
+    journal,
+    barriers,
+    generations,
+  };
   const wrapScope = <T extends object>(bound: T, grant: ScopeGrant<unknown>): T =>
     persistAfter(bound, backend, engine, { tenantId: grant.scope.tenantId, workspaceId: grant.scope.workspaceId }, aux);
 
@@ -710,6 +1016,32 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
       engine.assertOwnership();
       (inner as StagedKernelRoot).rotateFence(...args);
     },
+    // Scheduled fence lanes serialize on the one writer scheduler instead of
+    // colliding with a parked transaction; the synchronous lanes above keep
+    // their busy-refusal contract inside/concurrent with a fence transaction.
+    provisionFenceScheduled: async (...args: Parameters<StagedKernelRoot['provisionFence']>): Promise<unknown> => {
+      if (durable.fences && fences) {
+        engine.assertOwnership();
+        const [scope, ownerId, fence, expiresAt] = args;
+        return fences.provisionFenceScheduled(scope, ownerId, fence, boundIncarnation, expiresAt ?? null);
+      }
+      if (!('provisionFence' in inner)) throw new UnsupportedProfileError('fenced-writers-v1');
+      engine.assertOwnership();
+      const run = () => (inner as StagedKernelRoot).provisionFence(...args);
+      return scheduler ? scheduler.schedule('hot', async () => run()) : run();
+    },
+    rotateFenceScheduled: async (...args: Parameters<StagedKernelRoot['rotateFence']>): Promise<unknown> => {
+      if (durable.fences && fences) {
+        engine.assertOwnership();
+        const [scope, fence, ownerId, expiresAt] = args;
+        return fences.rotateFenceScheduled(scope, fence, boundIncarnation, ownerId, expiresAt ?? null);
+      }
+      if (!('rotateFence' in inner)) throw new UnsupportedProfileError('fenced-writers-v1');
+      engine.assertOwnership();
+      const run = () => (inner as StagedKernelRoot).rotateFence(...args);
+      if (scheduler) await scheduler.schedule('hot', async () => run());
+      else run();
+    },
     recoverOperation: (...args: Parameters<StagedKernelRoot['recoverOperation']>): ReturnType<StagedKernelRoot['recoverOperation']> => {
       if (!('recoverOperation' in inner)) throw new UnsupportedProfileError('fenced-writers-v1');
       engine.assertOwnership();
@@ -722,13 +1054,19 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
     },
     profiles: (resync) => sqliteProfileClaims(moduleId, resync, durable, generations),
     close: (): void => {
-      backend.assertIdle();
       try {
-        backend.flushAll();
-      } catch (error) {
-        if (!(error instanceof CanonicalOwnershipError)) throw error;
+        backend.assertIdle();
+        try {
+          backend.flushAll();
+        } catch (error) {
+          if (!(error instanceof CanonicalOwnershipError)) throw error;
+        }
+      } finally {
+        // The engine (and its in-process registry slot) must be released even
+        // when close is refused by a pending operation or the final flush
+        // fails, e.g. after the owner was SIGKILLed.
+        engine.close();
       }
-      engine.close();
     },
   };
   return Object.freeze(kernel);

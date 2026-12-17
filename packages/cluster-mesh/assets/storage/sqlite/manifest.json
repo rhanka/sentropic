@@ -10,7 +10,7 @@
       "fromVersion": 0,
       "toVersion": 1,
       "requires": [],
-      "checksum": "3fd980cf2c71f225ebc74f4e1aae5d112b048edb720dad8e4ebd9c4eba6cd837"
+      "checksum": "cbb9dbe6bd0670398be093d1db8ddb25def5d593b1447bf25692cdce7721a24b"
     },
     {
       "id": "cluster-mesh-sqlite/002-lifecycle@1",
@@ -23,7 +23,7 @@
       "requires": [
         "cluster-mesh-sqlite/001-generations@1"
       ],
-      "checksum": "ee46504a67062c0cd1219646cd2acd87e0f3eb76fd55431af0a74747c65c7cb3"
+      "checksum": "1c7d27cdfe9df3ded61b292cdd9267f3a983e2d4abbce6e3b455944929973acf"
     }
   ]
 }

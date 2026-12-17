@@ -4,10 +4,11 @@
 import { randomUUID } from 'node:crypto';
 import { backendScopeKey } from '../backend.js';
 import type { StorageScope } from '../contracts.js';
-import { StorageCasConflictError, StorageInvalidCommandError } from '../errors.js';
+import { StorageCasConflictError, StorageDeniedError, StorageInvalidCommandError } from '../errors.js';
 import { CanonicalOwnershipError } from '../instance-ownership.js';
 import type { SqliteEngine } from './engine.js';
 import type { DurableJournalFence, SqliteFenceStore } from './fences.js';
+import { assertCanonicalOwnedTable, createOwnedTableIfAbsent } from './schema.js';
 
 export interface DurableJournalSegment {
   readonly operationKey: string;
@@ -65,6 +66,7 @@ interface ConsumerDbRow {
   failed_seq: number | null;
   retry_authorized: number;
   delivered_poison: number;
+  resync_required: number;
   actions_json: string;
 }
 
@@ -82,50 +84,28 @@ export class SqliteJournalStore {
     this.#ensureSchema();
   }
 
+  #ensureColumn(table: string, column: string, definition: string): void {
+    const cols = this.engine.db.prepare(`PRAGMA table_info(${table})`).all() as unknown as readonly { name: string }[];
+    if (!cols.some((c) => c.name === column)) {
+      this.engine.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+  }
+
   #ensureSchema(): void {
-    this.engine.db.exec(`
-      CREATE TABLE IF NOT EXISTS cm_journal_watermarks (
-        scope_key TEXT PRIMARY KEY,
-        incarnation TEXT NOT NULL,
-        stream_incarnation TEXT NOT NULL,
-        watermark INTEGER NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS cm_journal_events (
-        scope_key TEXT NOT NULL,
-        seq INTEGER NOT NULL,
-        event_id TEXT NOT NULL,
-        commit_id TEXT NOT NULL,
-        operation_key TEXT,
-        segment_from INTEGER,
-        segment_to INTEGER,
-        payload_json TEXT NOT NULL,
-        committed_at TEXT NOT NULL,
-        PRIMARY KEY (scope_key, seq)
-      );
-      CREATE TABLE IF NOT EXISTS cm_journal_consumers (
-        scope_key TEXT NOT NULL,
-        consumer TEXT NOT NULL,
-        cursor INTEGER NOT NULL,
-        scanned INTEGER NOT NULL,
-        status TEXT NOT NULL,
-        failed_event TEXT,
-        failed_reason TEXT,
-        failed_seq INTEGER,
-        retry_authorized INTEGER NOT NULL,
-        delivered_poison INTEGER NOT NULL,
-        actions_json TEXT NOT NULL,
-        PRIMARY KEY (scope_key, consumer)
-      );
-      CREATE TABLE IF NOT EXISTS cm_journal_snapshots (
-        scope_key TEXT NOT NULL,
-        snapshot_root TEXT NOT NULL,
-        consumer TEXT NOT NULL,
-        owner_id TEXT NOT NULL,
-        journal_seq INTEGER NOT NULL,
-        rows_json TEXT NOT NULL,
-        PRIMARY KEY (scope_key, snapshot_root)
-      );
-    `);
+    for (const table of ['cm_journal_watermarks', 'cm_journal_events', 'cm_journal_consumers', 'cm_journal_snapshots']) {
+      createOwnedTableIfAbsent(this.engine.db, table);
+    }
+    // Legacy tables predating later columns gain them in place first; only
+    // then is the full canonical column set asserted, so a malformed
+    // pre-existing table is refused instead of trusted.
+    this.#ensureColumn('cm_journal_watermarks', 'retained_after', 'INTEGER NOT NULL DEFAULT 0');
+    this.#ensureColumn('cm_journal_consumers', 'resync_required', 'INTEGER NOT NULL DEFAULT 0');
+    this.#ensureColumn('cm_journal_snapshots', 'incarnation', "TEXT NOT NULL DEFAULT ''");
+    this.#ensureColumn('cm_journal_snapshots', 'consumed', 'INTEGER NOT NULL DEFAULT 0');
+    this.#ensureColumn('cm_journal_snapshots', 'complete', 'INTEGER NOT NULL DEFAULT 0');
+    for (const table of ['cm_journal_watermarks', 'cm_journal_events', 'cm_journal_consumers', 'cm_journal_snapshots']) {
+      assertCanonicalOwnedTable(this.engine.db, table);
+    }
   }
 
   #withImmediateTx<T>(inTx: boolean, operation: () => T): T {
@@ -176,11 +156,15 @@ export class SqliteJournalStore {
     }
   }
 
-  #watermarkOf(scopeKey: string): number {
+  #watermarkInfoOf(scopeKey: string): { watermark: number; retainedAfter: number } {
     const row = this.engine.db
-      .prepare('SELECT watermark FROM cm_journal_watermarks WHERE scope_key = ?')
-      .get(scopeKey) as { watermark: number } | undefined;
-    return row ? Number(row.watermark) : 0;
+      .prepare('SELECT watermark, retained_after AS retainedAfter FROM cm_journal_watermarks WHERE scope_key = ?')
+      .get(scopeKey) as { watermark: number; retainedAfter: number } | undefined;
+    return row ? { watermark: Number(row.watermark), retainedAfter: Number(row.retainedAfter) } : { watermark: 0, retainedAfter: 0 };
+  }
+
+  #watermarkOf(scopeKey: string): number {
+    return this.#watermarkInfoOf(scopeKey).watermark;
   }
 
   #ensureConsumer(scopeKey: string, consumer: string): ConsumerDbRow {
@@ -188,7 +172,7 @@ export class SqliteJournalStore {
     const existing = this.engine.db
       .prepare(
         `SELECT cursor, scanned, status, failed_event, failed_reason, failed_seq,
-                retry_authorized, delivered_poison, actions_json
+                retry_authorized, delivered_poison, resync_required, actions_json
          FROM cm_journal_consumers
          WHERE scope_key = ? AND consumer = ?`,
       )
@@ -203,14 +187,15 @@ export class SqliteJournalStore {
       failed_seq: null,
       retry_authorized: 0,
       delivered_poison: 0,
+      resync_required: 0,
       actions_json: '[]',
     };
     this.engine.db
       .prepare(
         `INSERT INTO cm_journal_consumers(
            scope_key, consumer, cursor, scanned, status, failed_event, failed_reason,
-           failed_seq, retry_authorized, delivered_poison, actions_json
-         ) VALUES(?, ?, 0, 0, 'running', NULL, NULL, NULL, 0, 0, '[]')`,
+           failed_seq, retry_authorized, delivered_poison, resync_required, actions_json
+         ) VALUES(?, ?, 0, 0, 'running', NULL, NULL, NULL, 0, 0, 0, '[]')`,
       )
       .run(scopeKey, consumer);
     return initial;
@@ -231,8 +216,14 @@ export class SqliteJournalStore {
     const scopeKey = backendScopeKey(scope);
     return this.#withImmediateTx(inTx, () => {
       const existing = this.engine.db
-        .prepare('SELECT stream_incarnation AS streamIncarnation, watermark FROM cm_journal_watermarks WHERE scope_key = ?')
-        .get(scopeKey) as { streamIncarnation: string; watermark: number } | undefined;
+        .prepare('SELECT incarnation, stream_incarnation AS streamIncarnation, watermark FROM cm_journal_watermarks WHERE scope_key = ?')
+        .get(scopeKey) as { incarnation: string; streamIncarnation: string; watermark: number } | undefined;
+      if (existing !== undefined && existing.incarnation !== incarnation) {
+        throw new CanonicalOwnershipError(
+          'open-refused',
+          `journal stream belongs to incarnation ${existing.incarnation}, refusing ${incarnation}`,
+        );
+      }
       const streamIncarnation = existing?.streamIncarnation ?? `stream-${randomUUID()}`;
       const startSeq = (existing ? Number(existing.watermark) : 0) + 1;
       const endSeq = startSeq + count - 1;
@@ -292,9 +283,12 @@ export class SqliteJournalStore {
     this.#validateWindow(after, limit);
     const scopeKey = backendScopeKey(scope);
     return this.#withImmediateTx(false, () => {
-      const watermark = this.#watermarkOf(scopeKey);
+      const { watermark, retainedAfter } = this.#watermarkInfoOf(scopeKey);
       if (after > watermark) {
         throw new StorageInvalidCommandError('journal position exceeds watermark');
+      }
+      if (after < retainedAfter) {
+        throw new StorageInvalidCommandError('journal retention gap requires resync');
       }
       const state = consumer === undefined ? undefined : this.#ensureConsumer(scopeKey, consumer);
       const contiguous = state !== undefined && after <= Number(state.scanned);
@@ -313,7 +307,12 @@ export class SqliteJournalStore {
              LIMIT ?`,
           )
           .all(scopeKey, after, limit) as unknown as readonly { seq: number; payloadJson: string }[];
+        let expectedSeq = after + 1;
         for (const row of rows) {
+          if (Number(row.seq) !== expectedSeq) {
+            throw new StorageInvalidCommandError('journal sequence gap requires resync');
+          }
+          expectedSeq += 1;
           const event = JSON.parse(row.payloadJson) as DurableJournalEvent;
           const size = Buffer.byteLength(row.payloadJson, 'utf8');
           if (bytes + size > this.limits.maxEncodedBytes) break;
@@ -325,6 +324,13 @@ export class SqliteJournalStore {
               deliveredPoison = 1;
             }
           }
+        }
+        const expectedTail = Math.min(watermark, after + events.length);
+        if (rows.length === 0 && after < watermark) {
+          throw new StorageInvalidCommandError('journal sequence gap requires resync');
+        }
+        if (expectedTail > after && events.length === 0 && rows.length > 0) {
+          // Single event exceeded maxEncodedBytes without progressing
         }
         if (state && (nextScanned !== Number(state.scanned) || deliveredPoison !== Number(state.delivered_poison))) {
           this.engine.db
@@ -353,7 +359,7 @@ export class SqliteJournalStore {
     this.#withImmediateTx(false, () => {
       this.fences.assertJournalFence(scope, ownerId, fence, incarnation);
       const state = this.#ensureConsumer(scopeKey, consumer);
-      const watermark = this.#watermarkOf(scopeKey);
+      const { watermark, retainedAfter } = this.#watermarkInfoOf(scopeKey);
       if (Number(state.cursor) !== expected) {
         throw new StorageCasConflictError('checkpoint expectation changed');
       }
@@ -365,6 +371,16 @@ export class SqliteJournalStore {
         state.status !== 'running'
       ) {
         throw new StorageInvalidCommandError('checkpoint exceeds delivered running progress');
+      }
+      if (
+        next > Number(state.cursor) &&
+        (Number(state.resync_required) === 1 || Number(state.cursor) < retainedAfter) &&
+        Number(state.scanned) < next
+      ) {
+        throw new StorageInvalidCommandError('resync snapshot consumption required before checkpoint');
+      }
+      if (Number(state.resync_required) === 1 && next > Number(state.cursor)) {
+        throw new StorageInvalidCommandError('resync snapshot consumption required before checkpoint');
       }
       if (
         state.failed_seq !== null &&
@@ -502,59 +518,182 @@ export class SqliteJournalStore {
       const snapshotRoot = `snapshot-${randomUUID()}`;
       this.engine.db
         .prepare(
-          `INSERT INTO cm_journal_snapshots(scope_key, snapshot_root, consumer, owner_id, journal_seq, rows_json)
-           VALUES(?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO cm_journal_snapshots(scope_key, snapshot_root, consumer, owner_id, incarnation, journal_seq, consumed, complete, rows_json)
+           VALUES(?, ?, ?, ?, ?, ?, 0, 0, ?)`,
         )
-        .run(scopeKey, snapshotRoot, consumer, ownerId, journalSeq, JSON.stringify(snapshotRows));
+        .run(scopeKey, snapshotRoot, consumer, ownerId, incarnation, journalSeq, JSON.stringify(snapshotRows));
       return { snapshotRoot, journalSeq };
     });
   }
 
-  snapshotRead(scope: StorageScope, snapshotRoot: string, after: number, limit: number): DurableSnapshotPage {
+  /** Resolves the consumer bound to a snapshot at resync, for the bound
+   * façade's optional-consumer snapshotRead. Owner and incarnation are
+   * enforced exactly as in snapshotRead; an explicit consumer supplied to
+   * snapshotRead is still matched against this value there. */
+  snapshotConsumerOf(scope: StorageScope, snapshotRoot: string, ownerId: string, incarnation: string): string {
+    if (
+      typeof snapshotRoot !== 'string' ||
+      snapshotRoot.length === 0 ||
+      typeof ownerId !== 'string' ||
+      ownerId.length === 0 ||
+      typeof incarnation !== 'string' ||
+      incarnation.length === 0
+    ) {
+      throw new StorageInvalidCommandError('snapshot consumer lookup requires owner and incarnation binding');
+    }
+    const scopeKey = backendScopeKey(scope);
+    const row = this.engine.db
+      .prepare(
+        'SELECT consumer, owner_id AS ownerId, incarnation FROM cm_journal_snapshots WHERE scope_key = ? AND snapshot_root = ?',
+      )
+      .get(scopeKey, snapshotRoot) as { consumer: string; ownerId: string; incarnation: string } | undefined;
+    if (!row) throw new StorageInvalidCommandError('unknown snapshot root');
+    if (row.incarnation !== incarnation) throw new StorageInvalidCommandError('snapshot incarnation differs');
+    if (row.ownerId !== ownerId) throw new StorageDeniedError('snapshot belongs to another principal');
+    return row.consumer;
+  }
+
+  snapshotRead(
+    scope: StorageScope,
+    snapshotRoot: string,
+    after: number,
+    limit: number,
+    ownerId: string,
+    incarnation: string,
+    consumer: string,
+    isAccessible?: (key: string) => boolean,
+  ): DurableSnapshotPage {
     this.#validateWindow(after, limit);
     if (typeof snapshotRoot !== 'string' || snapshotRoot.length === 0) {
       throw new StorageInvalidCommandError('unknown snapshot root');
     }
+    // Owner, incarnation and consumer binding are mandatory on the store:
+    // direct callers must not bypass the facade's binding by omitting them.
+    if (
+      typeof ownerId !== 'string' ||
+      ownerId.length === 0 ||
+      typeof incarnation !== 'string' ||
+      incarnation.length === 0 ||
+      typeof consumer !== 'string' ||
+      consumer.length === 0
+    ) {
+      throw new StorageInvalidCommandError('snapshot read requires owner, incarnation and consumer binding');
+    }
     const scopeKey = backendScopeKey(scope);
-    this.engine.assertOwnership();
-    const row = this.engine.db
-      .prepare(
-        `SELECT journal_seq AS journalSeq, rows_json AS rowsJson
-         FROM cm_journal_snapshots
-         WHERE scope_key = ? AND snapshot_root = ?`,
-      )
-      .get(scopeKey, snapshotRoot) as { journalSeq: number; rowsJson: string } | undefined;
-    if (!row) {
-      throw new StorageInvalidCommandError('unknown snapshot root');
-    }
-    const allRows = JSON.parse(row.rowsJson) as DurableSnapshotRow[];
-    const pageRows: DurableSnapshotRow[] = [];
-    let bytes = 0;
-    let index = after;
-    for (; index < Math.min(allRows.length, after + limit); index++) {
-      const item = allRows[index]!;
-      const size = Buffer.byteLength(JSON.stringify(item), 'utf8');
-      if (pageRows.length > 0 && bytes + size > this.limits.maxEncodedBytes) break;
-      pageRows.push(item);
-      bytes += size;
-    }
-    return {
-      rows: pageRows,
-      watermark: Number(row.journalSeq),
-      next: index < allRows.length ? index : null,
-    };
+    return this.#withImmediateTx(false, () => {
+      const row = this.engine.db
+        .prepare(
+          `SELECT consumer, owner_id AS ownerId, incarnation, journal_seq AS journalSeq, consumed, complete, rows_json AS rowsJson
+           FROM cm_journal_snapshots
+           WHERE scope_key = ? AND snapshot_root = ?`,
+        )
+        .get(scopeKey, snapshotRoot) as
+        | {
+            consumer: string;
+            ownerId: string;
+            incarnation: string;
+            journalSeq: number;
+            consumed: number;
+            complete: number;
+            rowsJson: string;
+          }
+        | undefined;
+      if (!row) {
+        throw new StorageInvalidCommandError('unknown snapshot root');
+      }
+      if (row.incarnation !== incarnation) {
+        throw new StorageInvalidCommandError('snapshot incarnation differs');
+      }
+      if (row.ownerId !== ownerId) {
+        throw new StorageDeniedError('snapshot belongs to another principal');
+      }
+      if (row.consumer !== consumer) {
+        throw new StorageDeniedError('snapshot belongs to another consumer');
+      }
+      const allRows = JSON.parse(row.rowsJson) as DurableSnapshotRow[];
+      if (after > Number(row.consumed) || after > allRows.length) {
+        throw new StorageInvalidCommandError('snapshot consumption must be contiguous');
+      }
+      const pageRows: DurableSnapshotRow[] = [];
+      let bytes = 0;
+      let index = after;
+      for (let count = 0; index < allRows.length && count < limit; count += 1) {
+        const item = allRows[index]!;
+        if (!isAccessible || isAccessible(item.key)) {
+          const size = Buffer.byteLength(JSON.stringify(item), 'utf8');
+          if (pageRows.length > 0 && bytes + size > this.limits.maxEncodedBytes) break;
+          pageRows.push(item);
+          bytes += size;
+        }
+        index += 1;
+      }
+      const nextConsumed = Math.max(Number(row.consumed), index);
+      const finished = index >= allRows.length;
+      this.engine.db
+        .prepare('UPDATE cm_journal_snapshots SET consumed = ?, complete = CASE WHEN ? = 1 THEN 1 ELSE complete END WHERE scope_key = ? AND snapshot_root = ?')
+        .run(nextConsumed, finished ? 1 : 0, scopeKey, snapshotRoot);
+      if (finished) {
+        this.engine.db
+          .prepare(
+            `UPDATE cm_journal_consumers
+             SET scanned = MAX(scanned, ?), resync_required = 0
+             WHERE scope_key = ? AND consumer = ?`,
+          )
+          .run(Number(row.journalSeq), scopeKey, row.consumer);
+      }
+      return {
+        rows: pageRows,
+        watermark: Number(row.journalSeq),
+        next: finished ? null : index,
+      };
+    });
   }
 
-  /** Prunes delivered journal rows up to upToSeq without resetting watermark (§13.1). */
+  /** Scrubs or removes snapshot payloads for physically disposed targets (§10.3-10.4). */
+  purgeSnapshotPayloads(scope: StorageScope, disposedKeys: ReadonlySet<string>, inTx = false): void {
+    if (disposedKeys.size === 0) return;
+    const scopeKey = backendScopeKey(scope);
+    this.#withImmediateTx(inTx, () => {
+      const snapshots = this.engine.db
+        .prepare('SELECT snapshot_root AS snapshotRoot, consumed, rows_json AS rowsJson FROM cm_journal_snapshots WHERE scope_key = ?')
+        .all(scopeKey) as unknown as readonly { snapshotRoot: string; consumed: number; rowsJson: string }[];
+      const update = this.engine.db.prepare(
+        'UPDATE cm_journal_snapshots SET rows_json = ?, consumed = ? WHERE scope_key = ? AND snapshot_root = ?',
+      );
+      for (const snap of snapshots) {
+        const rows = JSON.parse(snap.rowsJson) as DurableSnapshotRow[];
+        const filtered = rows.filter((r) => !disposedKeys.has(r.key));
+        if (filtered.length !== rows.length) {
+          update.run(JSON.stringify(filtered), Math.min(Number(snap.consumed), filtered.length), scopeKey, snap.snapshotRoot);
+        }
+      }
+    });
+  }
+
+  /** Prunes delivered journal rows up to upToSeq while persisting the retention boundary (§13.1). */
   pruneDelivered(scope: StorageScope, upToSeq: number): number {
     if (!Number.isSafeInteger(upToSeq) || upToSeq < 0) {
       throw new StorageInvalidCommandError('invalid prune sequence');
     }
     const scopeKey = backendScopeKey(scope);
     return this.#withImmediateTx(false, () => {
+      const info = this.#watermarkInfoOf(scopeKey);
+      const newRetainedAfter = Math.max(info.retainedAfter, Math.min(upToSeq, info.watermark));
       const result = this.engine.db
         .prepare('DELETE FROM cm_journal_events WHERE scope_key = ? AND seq <= ?')
         .run(scopeKey, upToSeq) as { changes?: number };
+      this.engine.db
+        .prepare('UPDATE cm_journal_watermarks SET retained_after = ? WHERE scope_key = ?')
+        .run(newRetainedAfter, scopeKey);
+      if (newRetainedAfter > 0) {
+        this.engine.db
+          .prepare(
+            `UPDATE cm_journal_consumers
+             SET scanned = cursor, resync_required = 1
+             WHERE scope_key = ? AND cursor < ?`,
+          )
+          .run(scopeKey, newRetainedAfter);
+      }
       return Number(result.changes ?? 0);
     });
   }

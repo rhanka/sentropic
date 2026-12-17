@@ -8,7 +8,8 @@
 // Plus SPEC_L3A §16.1 S3 obligation: v1 reason cases re-run separately from v2 on hardened backend.
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'vitest';
@@ -178,8 +179,13 @@ describe('S3 durable SQLite barriers, disposal, compaction and migrations', () =
         'barrier denial beats v1 pin lifecycle with reason undefined',
       );
 
-      // Now execute physical private disposal (removes ordinary payload + private generations + scrubs WAL & temp files)
-      const job = k1.purge!.createPurgeJob(scope, 'private-unregister-1', PRIVATE_VIEW, 'private');
+      // Now execute physical private disposal (removes ordinary payload + private generations + scrubs WAL & temp files).
+      // The ancestor/sibling chains are not in the intent-derived seal, so the
+      // widened plan is recorded explicitly at creation.
+      const job = k1.purge!.createPurgeJob(scope, 'private-unregister-1', PRIVATE_VIEW, 'private', null, false, {
+        targetViews: [PRIVATE_VIEW],
+        targetChains: ['parent-thread', 'child-msg-1'],
+      });
       assert.equal(job.state, 'pending');
 
       // Temporarily clear barrier check for purge execution (or execute via privileged purge)
@@ -422,6 +428,52 @@ describe('S3 durable SQLite barriers, disposal, compaction and migrations', () =
       verifySqliteInstallation(e4, assets);
     } finally {
       e4.close();
+    }
+
+    // 5. MAJOR 3: Malformed pre-existing object accepted by CREATE IF NOT EXISTS must fail bootstrap & interrupted upgrade
+    const malformedBootPath = join(dir, 'malformed-boot.db');
+    const e5 = openSqliteEngine({ path: malformedBootPath, moduleId: 'engram-live' });
+    try {
+      e5.db.exec('CREATE TABLE cm_gen_views (scope_key TEXT NOT NULL, view_name TEXT NOT NULL, PRIMARY KEY (scope_key, view_name));');
+      assert.throws(
+        () => applySqliteMigrations(e5, assets),
+        SqliteSchemaDriftError,
+        'malformed pre-existing table during bootstrap must fail against canonical schema',
+      );
+      const completeRows = e5.db
+        .prepare("SELECT id FROM cm_sqlite_migrations WHERE status = 'complete'")
+        .all() as unknown as readonly { id: string }[];
+      assert.equal(completeRows.length, 0, 'failed bootstrap must not record completion');
+    } finally {
+      e5.close();
+    }
+
+    const malformedPendingPath = join(dir, 'malformed-pending.db');
+    const e6 = openSqliteEngine({ path: malformedPendingPath, moduleId: 'engram-live' });
+    try {
+      applySqliteMigrations(e6, assets.slice(0, 1));
+      const v2 = assets[1]!;
+      e6.db.exec('CREATE TABLE cm_purge_jobs (scope_key TEXT NOT NULL, intent_id TEXT NOT NULL PRIMARY KEY);');
+      e6.db
+        .prepare(
+          `INSERT INTO cm_sqlite_migrations(
+             id, asset_order, from_version, to_version, checksum, applied_checksum,
+             schema_fingerprint, status, applied_at
+           ) VALUES(?, ?, ?, ?, ?, ?, '', 'pending', '2026-12-16T00:00:00.000Z')`,
+        )
+        .run(v2.id, v2.order, v2.fromVersion, v2.toVersion, v2.checksum, v2.checksum);
+
+      assert.throws(
+        () => applySqliteMigrations(e6, assets),
+        SqliteSchemaDriftError,
+        'malformed pre-existing table during interrupted upgrade must fail against canonical schema',
+      );
+      const v2Row = e6.db
+        .prepare('SELECT status FROM cm_sqlite_migrations WHERE id = ?')
+        .get(v2.id) as { status: string } | undefined;
+      assert.notEqual(v2Row?.status, 'complete', 'failed interrupted upgrade must not record complete');
+    } finally {
+      e6.close();
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
@@ -498,5 +550,925 @@ describe('S3 durable SQLite barriers, disposal, compaction and migrations', () =
       kernel.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  }, 60_000);
+
+  it('rejects unsupported atomic-unit effects before mutation and persists supported relationships barriers and purgeIntents atomically across rollback and reopen', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-atomic-effects-'));
+    const noLifecyclePath = join(dir, 'no-lifecycle.db');
+    const fullPath = join(dir, 'with-lifecycle.db');
+    const incarnation = 's3-atomic-inc-1';
+    const scope = { tenantId: 't-ae', workspaceId: 'w-ae' };
+    const grant = liveGrant({ token: 'g-ae', scope, principalId: 'writer-ae' });
+
+    // 1. Without lifecycle enabled, journal prepare hook must NOT allow relationships/barriers/purgeIntents
+    const kNoLife = createSqliteKernel({
+      path: noLifecyclePath,
+      moduleId: 'engram-live',
+      incarnation,
+      cursorSecret: 's3-ae-secret',
+      durable: { journal: true, fences: true },
+    });
+    try {
+      const bound = kNoLife.bindNew(grant) as unknown as ScopedRuntime & {
+        journalRead(consumer: string, after: number, limit: number): Promise<{ watermark: number }>;
+      };
+      for (const [label, patch] of [
+        ['barriers', { barriers: [{ boundary: 'b-unsup', reason: 'r' }] }],
+        ['relationships', { relationships: [{ kind: 'add' as const, relation: 'coverage-parent-v1', from: 'p', to: 'c' }] }],
+        ['purgeIntents', { purgeIntents: [{ intentId: 'pi-unsup', target: 'p', authorizedBy: grant.principalId }] }],
+      ] as const) {
+        await expectCode(
+          () =>
+            bound.commitAtomic({
+              guards: [],
+              records: [],
+              appends: [
+                {
+                  chainId: `unsup-${label}`,
+                  record: { id: 'u1', bytes: '{}', hash: `h-${label}` },
+                  expectation: { kind: 'absent', allocation: '0' },
+                },
+              ],
+              updates: [],
+              relationships: [],
+              barriers: [],
+              purgeIntents: [],
+              indexWrites: [],
+              ...patch,
+            }),
+          'unsupported-profile',
+          `unsupported ${label} must be rejected before mutation`,
+        );
+        assert.equal(await bound.readHead(`unsup-${label}`), null, `${label} rejection must not publish chain`);
+        assert.equal((await bound.journalRead('c-ae', 0, 10)).watermark, 0, `${label} rejection must not emit journal event`);
+      }
+    } finally {
+      kNoLife.close();
+    }
+
+    // 2. With lifecycle enabled, commitAtomic persists relationships, barriers and purgeIntents atomically with scope & journal
+    const k1 = createSqliteKernel({
+      path: fullPath,
+      moduleId: 'engram-live',
+      incarnation,
+      cursorSecret: 's3-ae-secret',
+      durable: { journal: true, fences: true, lifecycle: true },
+    });
+    try {
+      const bound = k1.bindNew(grant) as unknown as ScopedRuntime & {
+        journalRead(consumer: string, after: number, limit: number): Promise<{ watermark: number }>;
+      };
+
+      // Unsupported coverage removal must be rejected before any scope/journal mutation
+      await expectCode(
+        () =>
+          bound.commitAtomic({
+            guards: [],
+            records: [],
+            appends: [
+              {
+                chainId: 'bad-rel-chain',
+                record: { id: 'br1', bytes: '{}', hash: 'h-br1' },
+                expectation: { kind: 'absent', allocation: '0' },
+              },
+            ],
+            updates: [],
+            relationships: [{ kind: 'remove', relation: 'coverage-parent-v1', from: 'p', to: 'c' }],
+            barriers: [],
+            purgeIntents: [],
+            indexWrites: [],
+          }),
+        'invalid-command',
+        'coverage removal must be rejected before mutation',
+      );
+      assert.equal(await bound.readHead('bad-rel-chain'), null);
+      assert.equal((await bound.journalRead('c-ae', 0, 10)).watermark, 0);
+
+      // Atomic commit containing appends + coverage relationship + barrier + purgeIntent
+      await bound.commitAtomic({
+        guards: [],
+        records: [{ key: 'rec-ae', bytes: { format: 'utf8', data: 'val' }, contentHash: 'h-rec-ae' }],
+        appends: [
+          {
+            chainId: 'ae-parent',
+            record: { id: 'p1', bytes: '{"p":1}', hash: 'h-p1' },
+            expectation: { kind: 'absent', allocation: '0' },
+          },
+          {
+            chainId: 'ae-child',
+            record: { id: 'c1', bytes: '{"c":1}', hash: 'h-c1' },
+            expectation: { kind: 'absent', allocation: '0' },
+          },
+        ],
+        updates: [],
+        relationships: [{ kind: 'add', relation: 'coverage-parent-v1', from: 'ae-parent', to: 'ae-child' }],
+        barriers: [{ boundary: 'ae-parent', reason: 'atomic-tombstone' }],
+        purgeIntents: [{ intentId: 'ae-intent-1', target: 'ae-parent', authorizedBy: grant.principalId }],
+        indexWrites: [],
+      });
+
+      await expectCode(() => bound.readHead('ae-child'), 'denied', 'covered child denied immediately after atomic commit');
+      const job = k1.purge!.inspectPurgeJob(scope, 'ae-intent-1');
+      assert.ok(job, 'purge intent persisted atomically');
+      assert.equal(job.state, 'pending');
+      assert.equal(job.target, 'ae-parent');
+      assert.equal((await bound.journalRead('c-ae', 0, 10)).watermark, 1);
+
+      // Rollback test: trigger SQLite abort on cm_journal_events -> scope content, barrier, coverage, and purge job MUST ALL roll back
+      k1.engine.db.exec(
+        "CREATE TRIGGER s3_ae_abort_journal BEFORE INSERT ON cm_journal_events BEGIN SELECT RAISE(ABORT, 'ae injected rollback'); END",
+      );
+      try {
+        await assert.rejects(
+          () =>
+            bound.commitAtomic({
+              guards: [],
+              records: [{ key: 'rec-rb', bytes: { format: 'utf8', data: 'rb' }, contentHash: 'h-rb' }],
+              appends: [
+                {
+                  chainId: 'ae-rb-parent',
+                  record: { id: 'rbp1', bytes: '{}', hash: 'h-rbp1' },
+                  expectation: { kind: 'absent', allocation: '0' },
+                },
+                {
+                  chainId: 'ae-rb-child',
+                  record: { id: 'rbc1', bytes: '{}', hash: 'h-rbc1' },
+                  expectation: { kind: 'absent', allocation: '0' },
+                },
+              ],
+              updates: [],
+              relationships: [{ kind: 'add', relation: 'coverage-parent-v1', from: 'ae-rb-parent', to: 'ae-rb-child' }],
+              barriers: [{ boundary: 'ae-rb-parent', reason: 'rb-barrier' }],
+              purgeIntents: [{ intentId: 'ae-intent-rb', target: 'ae-rb-parent', authorizedBy: grant.principalId }],
+              indexWrites: [],
+            }),
+          /ae injected rollback/,
+        );
+      } finally {
+        k1.engine.db.exec('DROP TRIGGER s3_ae_abort_journal');
+      }
+
+      assert.equal(await bound.readHead('ae-rb-parent'), null, 'rolled-back chain stays absent');
+      assert.equal(await bound.readRecord('rec-rb'), null, 'rolled-back record stays absent');
+      assert.equal(k1.barriers!.isAccessible(scope, 'ae-rb-parent'), true, 'rolled-back barrier stays absent');
+      assert.equal(k1.barriers!.isAccessible(scope, 'ae-rb-child'), true, 'rolled-back coverage stays absent');
+      assert.equal(k1.purge!.inspectPurgeJob(scope, 'ae-intent-rb'), null, 'rolled-back purge intent stays absent');
+      assert.equal((await bound.journalRead('c-ae', 0, 10)).watermark, 1, 'rolled-back journal stays at 1');
+    } finally {
+      k1.close();
+    }
+
+    // Reopen: committed effects survive, rolled-back effects stay absent
+    const k2 = createSqliteKernel({
+      path: fullPath,
+      moduleId: 'engram-live',
+      incarnation,
+      cursorSecret: 's3-ae-secret',
+      durable: { journal: true, fences: true, lifecycle: true },
+    });
+    try {
+      const bound2 = k2.bindNew(grant) as unknown as ScopedRuntime & {
+        journalRead(consumer: string, after: number, limit: number): Promise<{ watermark: number }>;
+      };
+      await expectCode(() => bound2.readHead('ae-child'), 'denied', 'barrier + coverage survive reopen');
+      assert.equal(k2.purge!.inspectPurgeJob(scope, 'ae-intent-1')?.state, 'pending', 'purge job survives reopen');
+      assert.equal(await bound2.readHead('ae-rb-parent'), null, 'rolled-back chain absent after reopen');
+      assert.equal(k2.purge!.inspectPurgeJob(scope, 'ae-intent-rb'), null, 'rolled-back purge job absent after reopen');
+      assert.equal((await bound2.journalRead('c-ae', 0, 10)).watermark, 1);
+    } finally {
+      k2.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('filters resync snapshots by current coverage on every page, binds snapshots to consumer/owner/incarnation, and erases snapshot payloads on physical disposal', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-snap-filter-'));
+    const path = join(dir, 'snap-filter.db');
+    const incarnation = 's3-snap-inc-1';
+    const scope = { tenantId: 't-snap', workspaceId: 'w-snap' };
+    const grantOwner = liveGrant({ token: 'g-snap-owner', scope, principalId: 'snap-owner' });
+    const grantOther = liveGrant({ token: 'g-snap-other', scope, principalId: 'snap-other' });
+    const clock = () => '2026-12-16T09:00:00.000Z';
+    const SECRET_SNAP = 'SECRET-SNAPSHOT-PAYLOAD-SHOULD-BE-DISPOSED-999111';
+
+    const k1 = createSqliteKernel({
+      path,
+      moduleId: 'engram-live',
+      incarnation,
+      cursorSecret: 's3-snap-secret',
+      now: clock,
+      durable: { journal: true, fences: true, lifecycle: true },
+    });
+    try {
+      const bOwner = k1.bindNew(grantOwner) as unknown as ScopedRuntime & {
+        journalFence(): Promise<unknown>;
+        journalResync(consumer: string, fence: unknown): Promise<{ snapshotRoot: string; journalSeq: number }>;
+        snapshotRead(root: string, after: number, limit: number, consumer: string): Promise<{ rows: { kind: string; key: string }[]; next: number | null }>;
+      };
+      const bOther = k1.bindNew(grantOther) as unknown as typeof bOwner;
+      const fence = await bOwner.journalFence();
+
+      await bOwner.appendChain('snap-covered-before', { id: '1', bytes: '{"a":1}', hash: 'h1' }, { kind: 'absent', allocation: '0' });
+      await bOwner.appendChain('snap-covered-after', { id: '2', bytes: '{"a":2}', hash: 'h2' }, { kind: 'absent', allocation: '0' });
+      await bOwner.appendChain('snap-visible', { id: '3', bytes: '{"a":3}', hash: 'h3' }, { kind: 'absent', allocation: '0' });
+      await bOwner.appendChain('snap-secret-purge', { id: '4', bytes: SECRET_SNAP, hash: 'h4' }, { kind: 'absent', allocation: '0' });
+
+      // Barrier active BEFORE resync excludes snap-covered-before from snapshot capture
+      k1.barriers!.activateBarrier(scope, 'snap-covered-before', 'pre-resync');
+      const snap = await bOwner.journalResync('c-snap-auth', fence);
+
+      // Activate barrier AFTER resync -> page 2+ must NOT return snap-covered-after!
+      k1.barriers!.activateBarrier(scope, 'snap-covered-after', 'post-resync');
+
+      const seenKeys: string[] = [];
+      let after: number | null = 0;
+      while (after !== null) {
+        const page = await bOwner.snapshotRead(snap.snapshotRoot, after, 1, 'c-snap-auth');
+        for (const row of page.rows) seenKeys.push(row.key);
+        after = page.next;
+      }
+      assert.ok(!seenKeys.includes('snap-covered-before'), 'pre-resync covered chain excluded from snapshot');
+      assert.ok(!seenKeys.includes('snap-covered-after'), 'post-resync barrier-covered chain excluded from snapshot pages');
+      assert.ok(seenKeys.includes('snap-visible'), 'accessible chain returned');
+
+      // Foreign principal cannot read owner snapshot
+      await expectCode(
+        () => bOther.snapshotRead(snap.snapshotRoot, 0, 10, 'c-snap-auth'),
+        'denied',
+        'foreign principal cannot read another owner snapshot',
+      );
+      // Wrong incarnation cannot read snapshot
+      await expectCode(
+        () => Promise.resolve().then(() => k1.journal!.snapshotRead(scope, snap.snapshotRoot, 0, 10, 'snap-owner', 'wrong-incarnation', 'c-snap-auth')),
+        'invalid-command',
+        'snapshot read must reject mismatched incarnation',
+      );
+
+      // Direct store access must not bypass the facade binding: owner, incarnation and consumer are mandatory
+      const directRead = k1.journal!.snapshotRead.bind(k1.journal!) as (...args: unknown[]) => unknown;
+      await expectCode(
+        () => directRead(scope, snap.snapshotRoot, 0, 10),
+        'invalid-command',
+        'direct snapshotRead without binding must be refused',
+      );
+      await expectCode(
+        () => directRead(scope, snap.snapshotRoot, 0, 10, 'snap-owner', incarnation),
+        'invalid-command',
+        'direct snapshotRead without consumer must be refused',
+      );
+      await expectCode(
+        () => directRead(scope, snap.snapshotRoot, 0, 10, 'snap-owner', incarnation, 'other-consumer'),
+        'denied',
+        'direct snapshotRead with foreign consumer must be refused',
+      );
+      await expectCode(
+        () => directRead(scope, snap.snapshotRoot, 0, 10, 'snap-other', incarnation, 'c-snap-auth'),
+        'denied',
+        'direct snapshotRead with foreign owner must be refused',
+      );
+      const directPage = k1.journal!.snapshotRead(scope, snap.snapshotRoot, 0, 10, 'snap-owner', incarnation, 'c-snap-auth');
+      assert.ok(directPage.rows.length > 0, 'fully bound direct snapshotRead succeeds');
+
+      // Physical disposal erases SECRET_SNAP from both cm_scopes and cm_journal_snapshots!
+      k1.purge!.createPurgeJob(scope, 'purge-snap-secret', 'snap-secret-purge', 'private');
+      const outcome = await k1.purge!.executePhysicalDisposal({
+        scope,
+        intentId: 'purge-snap-secret',
+        moduleId: 'engram-live',
+        storeIncarnation: incarnation,
+        targetViews: [],
+        targetChains: ['snap-secret-purge'],
+        privacy: 'private',
+        backend: k1.backend,
+        ctx: {
+          moduleId: 'engram-live',
+          scope,
+          storeIncarnation: incarnation,
+          requiredOperation: 'maintain',
+          fence: null,
+          descriptorDigest: null,
+          kernelClock: clock,
+          assertCommitAuthority: async () => undefined,
+        },
+      });
+      assert.equal(outcome.state, 'complete');
+    } finally {
+      k1.close();
+    }
+
+    const hits = directoryContainsBytes(dir, SECRET_SNAP);
+    assert.deepEqual(hits, [], `disposed payload must not survive in snapshot rows or WAL: ${hits.join(', ')}`);
+    rmSync(dir, { recursive: true, force: true });
+  }, 60_000);
+
+  it('enforces immutable disposal plans, verifies authority and holds at execution/completion, requires evidence, and propagates temp-file failures', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-purge-plan-'));
+    const path = join(dir, 'purge-plan.db');
+    const incarnation = 's3-purge-plan-inc-1';
+    const scope = { tenantId: 't-pp', workspaceId: 'w-pp' };
+    const grant = liveGrant({ token: 'g-pp', scope });
+    const clock = () => '2026-12-16T09:30:00.000Z';
+
+    const k = createSqliteKernel({
+      path,
+      moduleId: 'engram-live',
+      incarnation,
+      cursorSecret: 's3-pp-secret',
+      now: clock,
+      durable: { journal: true, fences: true, generations: true, lifecycle: true },
+    });
+    const lockedSubdir = join(dir, 'locked-temp');
+    mkdirSync(lockedSubdir);
+    try {
+      const b = k.bindNew(grant) as unknown as ScopedRuntime;
+      await b.appendChain('real-chain-1', { id: 'rc1', bytes: '{"s":"v1"}', hash: 'hrc1' }, { kind: 'absent', allocation: '0' });
+      await b.appendChain('real-chain-2', { id: 'rc2', bytes: 'PRIVATE-TEMP-SECRET-123', hash: 'hrc2' }, { kind: 'absent', allocation: '0' });
+
+      const makeCtx = (assertAuth: () => Promise<void> = async () => undefined) => ({
+        moduleId: 'engram-live' as const,
+        scope,
+        storeIncarnation: incarnation,
+        requiredOperation: 'maintain' as const,
+        fence: null,
+        descriptorDigest: null,
+        kernelClock: clock,
+        assertCommitAuthority: assertAuth,
+      });
+
+      // 1. Empty target lists must NOT produce an erased outcome
+      k.purge!.createPurgeJob(scope, 'job-empty', 'real-chain-1', 'committed');
+      await expectCode(
+        () =>
+          k.purge!.executePhysicalDisposal({
+            scope,
+            intentId: 'job-empty',
+            moduleId: 'engram-live',
+            storeIncarnation: incarnation,
+            targetViews: [],
+            targetChains: [],
+            privacy: 'committed',
+            backend: k.backend,
+            ctx: makeCtx(),
+          }),
+        'invalid-command',
+        'empty target lists must be refused, never marked erased',
+      );
+      assert.notEqual(k.purge!.inspectPurgeJob(scope, 'job-empty')?.payloadDisposition, 'erased');
+
+      // 2. Nonexistent target produces failed disposition (not erased) when zero payloads existed
+      k.purge!.createPurgeJob(scope, 'job-ghost', 'ghost-chain', 'committed');
+      const ghostOutcome = await k.purge!.executePhysicalDisposal({
+        scope,
+        intentId: 'job-ghost',
+        moduleId: 'engram-live',
+        storeIncarnation: incarnation,
+        targetViews: [],
+        targetChains: ['ghost-chain'],
+        privacy: 'committed',
+        backend: k.backend,
+        ctx: makeCtx(),
+      });
+      assert.equal(ghostOutcome.state, 'failed');
+      assert.equal(ghostOutcome.payloadDisposition, 'failed');
+      assert.equal(ghostOutcome.outcomeId, null);
+
+      // 3. Immutable disposal plan rejects divergent retries (privacy or target mismatch)
+      k.purge!.createPurgeJob(scope, 'job-sealed', 'real-chain-1', 'committed');
+      await expectCode(
+        () =>
+          k.purge!.executePhysicalDisposal({
+            scope,
+            intentId: 'job-sealed',
+            moduleId: 'engram-live',
+            storeIncarnation: incarnation,
+            targetViews: [],
+            targetChains: ['real-chain-1'],
+            privacy: 'private',
+            backend: k.backend,
+            ctx: makeCtx(),
+          }),
+        'idempotency-conflict',
+        'divergent privacy must be rejected',
+      );
+
+      // Execute once cleanly -> locks plan, then retry with divergent targetChains must fail
+      const done1 = await k.purge!.executePhysicalDisposal({
+        scope,
+        intentId: 'job-sealed',
+        moduleId: 'engram-live',
+        storeIncarnation: incarnation,
+        targetViews: [],
+        targetChains: ['real-chain-1'],
+        privacy: 'committed',
+        backend: k.backend,
+        ctx: makeCtx(),
+      });
+      assert.equal(done1.state, 'complete');
+      await expectCode(
+        () =>
+          k.purge!.executePhysicalDisposal({
+            scope,
+            intentId: 'job-sealed',
+            moduleId: 'engram-live',
+            storeIncarnation: incarnation,
+            targetViews: [],
+            targetChains: ['real-chain-2'],
+            privacy: 'committed',
+            backend: k.backend,
+            ctx: makeCtx(),
+          }),
+        'idempotency-conflict',
+        'divergent retry on completed disposal plan must conflict',
+      );
+
+      // 3b. The plan is sealed at creation from the intent: divergent targets
+      // are rejected BEFORE first execution, not merely after completion
+      await b.appendChain('real-chain-3', { id: 'rc3', bytes: '{"s":"v3"}', hash: 'hrc3' }, { kind: 'absent', allocation: '0' });
+      await b.appendChain('real-chain-4', { id: 'rc4', bytes: '{"s":"v4"}', hash: 'hrc4' }, { kind: 'absent', allocation: '0' });
+      k.purge!.createPurgeJob(scope, 'job-presealed', 'real-chain-3', 'committed');
+      await expectCode(
+        () =>
+          k.purge!.executePhysicalDisposal({
+            scope,
+            intentId: 'job-presealed',
+            moduleId: 'engram-live',
+            storeIncarnation: incarnation,
+            targetViews: [],
+            targetChains: ['real-chain-3', 'real-chain-4'],
+            privacy: 'committed',
+            backend: k.backend,
+            ctx: makeCtx(),
+          }),
+        'idempotency-conflict',
+        'superset disposal targets covering the job target must conflict before first execution',
+      );
+      assert.throws(
+        () => k.purge!.createPurgeJob(scope, 'job-presealed', 'real-chain-3', 'committed', null, false, { targetChains: ['real-chain-4'] }),
+        /conflict/i,
+        'divergent explicit plan retry must conflict at creation',
+      );
+      const presealedDone = await k.purge!.executePhysicalDisposal({
+        scope,
+        intentId: 'job-presealed',
+        moduleId: 'engram-live',
+        storeIncarnation: incarnation,
+        targetViews: [],
+        targetChains: ['real-chain-3'],
+        privacy: 'committed',
+        backend: k.backend,
+        ctx: makeCtx(),
+      });
+      assert.equal(presealedDone.state, 'complete');
+      assert.ok((await b.readHead('real-chain-4')) !== null, 'unrelated chain survives the rejected superset disposal');
+
+      // 3c. A covered sibling is not in the creation-time intent: an
+      // intent-derived sealed plan must refuse it at first execution
+      // instead of widening the plan and erasing the sibling.
+      await b.appendChain('sib-a', { id: 'sa1', bytes: '{"s":"a"}', hash: 'hsa1' }, { kind: 'absent', allocation: '0' });
+      await b.appendChain('sib-b', { id: 'sb1', bytes: '{"s":"b"}', hash: 'hsb1' }, { kind: 'absent', allocation: '0' });
+      k.barriers!.declareCoverage(scope, 'parent-root', 'sib-a');
+      k.barriers!.declareCoverage(scope, 'parent-root', 'sib-b');
+      k.purge!.createPurgeJob(scope, 'job-sibling', 'sib-a', 'committed');
+      await expectCode(
+        () =>
+          k.purge!.executePhysicalDisposal({
+            scope,
+            intentId: 'job-sibling',
+            moduleId: 'engram-live',
+            storeIncarnation: incarnation,
+            targetViews: [],
+            targetChains: ['sib-a', 'sib-b'],
+            privacy: 'committed',
+            backend: k.backend,
+            ctx: makeCtx(),
+          }),
+        'idempotency-conflict',
+        'covered sibling target must conflict before first execution',
+      );
+      assert.notEqual(k.purge!.inspectPurgeJob(scope, 'job-sibling')?.state, 'complete');
+      const sibHead = await b.readHead('sib-b').catch(() => 'threw');
+      assert.notEqual(sibHead, null, 'covered sibling record must survive the rejected disposal');
+      const sealedRow = k.engine.db
+        .prepare('SELECT target_views_json AS v FROM cm_purge_jobs WHERE intent_id = ?')
+        .get('job-sibling') as { v: string };
+      assert.ok(sealedRow.v.startsWith('digest:'), 'intent digest remains the sealed evidence after refusal');
+      assert.ok(!sealedRow.v.includes('sib-b'), 'sealed plan must not record the sibling target');
+
+      // 3d. A related explicit plan supplied for an intent-sealed job must
+      // be rejected, not silently discarded while the job stays intent-derived.
+      await b.appendChain('real-chain-5', { id: 'rc5', bytes: '{"s":"v5"}', hash: 'hrc5' }, { kind: 'absent', allocation: '0' });
+      k.purge!.createPurgeJob(scope, 'job-explicit-retry', 'real-chain-5', 'committed');
+      k.purge!.createPurgeJob(scope, 'job-explicit-retry', 'real-chain-5', 'committed', null, false, {
+        targetViews: ['real-chain-5'],
+        targetChains: ['real-chain-5'],
+      });
+      assert.throws(
+        () => k.purge!.createPurgeJob(scope, 'job-explicit-retry', 'real-chain-5', 'committed', null, false, { targetChains: ['real-chain-5'] }),
+        /conflict/i,
+        'related explicit plan on an intent-sealed job must conflict instead of being discarded',
+      );
+
+      // 4. Temp-file cleanup failure must propagate and retain tracking record, never mark complete
+      const lockedTemp = join(lockedSubdir, 'secret.tmp');
+      writeFileSync(lockedTemp, 'PRIVATE-TEMP-SECRET-123');
+      k.purge!.registerTempFile(scope, lockedTemp);
+      chmodSync(lockedTemp, 0o444);
+      chmodSync(lockedSubdir, 0o555);
+      k.purge!.createPurgeJob(scope, 'job-temp-fail', 'real-chain-2', 'private');
+      await assert.rejects(
+        () =>
+          k.purge!.executePhysicalDisposal({
+            scope,
+            intentId: 'job-temp-fail',
+            moduleId: 'engram-live',
+            storeIncarnation: incarnation,
+            targetViews: [],
+            targetChains: ['real-chain-2'],
+            privacy: 'private',
+            backend: k.backend,
+            ctx: makeCtx(),
+          }),
+        /EACCES|EPERM|permission/i,
+        'temp file cleanup failure must not be suppressed',
+      );
+      assert.notEqual(k.purge!.inspectPurgeJob(scope, 'job-temp-fail')?.state, 'complete');
+      assert.ok(existsSync(lockedTemp), 'temp file remains on disk after unlink error');
+      const tracked = k.engine.db
+        .prepare('SELECT COUNT(*) AS c FROM cm_purge_temp_files WHERE file_path = ?')
+        .get(lockedTemp) as { c: number };
+      assert.equal(tracked.c, 1, 'tracking row retained until verified unlink');
+
+      // Restore permissions and retry -> completes cleanly with single outcome
+      chmodSync(lockedSubdir, 0o755);
+      chmodSync(lockedTemp, 0o644);
+      const recoveredTemp = await k.purge!.executePhysicalDisposal({
+        scope,
+        intentId: 'job-temp-fail',
+        moduleId: 'engram-live',
+        storeIncarnation: incarnation,
+        targetViews: [],
+        targetChains: ['real-chain-2'],
+        privacy: 'private',
+        backend: k.backend,
+        ctx: makeCtx(),
+      });
+      assert.equal(recoveredTemp.state, 'complete');
+      assert.equal(existsSync(lockedTemp), false);
+      const redactedRow = k.engine.db
+        .prepare('SELECT erased_evidence_json AS e FROM cm_purge_jobs WHERE intent_id = ?')
+        .get('job-temp-fail') as { e: string };
+      assert.equal(
+        redactedRow.e,
+        JSON.stringify(['redacted:1']),
+        'redacted count must count erased entries only, not present: probes',
+      );
+
+      // 5. Hold injected mid-disposal (during authority re-check / generation phase) stops completion
+      const g = b.generationsExact(GEN_V1_CLAIM);
+      const h1 = await g.begin('held-late-view');
+      await g.stage(h1, { records: { k: 'v' } });
+      await g.sealStep(h1, 10);
+      await g.publish(h1, { metadata: 'G1' });
+      k.purge!.createPurgeJob(scope, 'job-late-hold', 'held-late-view', 'committed');
+      let authCalls = 0;
+      const heldRes = await k.purge!.executePhysicalDisposal({
+        scope,
+        intentId: 'job-late-hold',
+        moduleId: 'engram-live',
+        storeIncarnation: incarnation,
+        targetViews: ['held-late-view'],
+        targetChains: [],
+        privacy: 'committed',
+        generations: k.generations!,
+        backend: k.backend,
+        ctx: makeCtx(async () => {
+          authCalls += 1;
+          if (authCalls === 2) {
+            k.purge!.setHold(scope, 'held-late-view', 'late-legal-hold');
+          }
+        }),
+      });
+      assert.equal(heldRes.state, 'held');
+      assert.equal(heldRes.outcomeId, null);
+
+      // 6. Authority revoked before completion must fail with denied and never complete
+      k.purge!.setHold(scope, 'held-late-view', null);
+      let revokeCalls = 0;
+      await expectCode(
+        () =>
+          k.purge!.executePhysicalDisposal({
+            scope,
+            intentId: 'job-late-hold',
+            moduleId: 'engram-live',
+            storeIncarnation: incarnation,
+            targetViews: ['held-late-view'],
+            targetChains: [],
+            privacy: 'committed',
+            generations: k.generations!,
+            backend: k.backend,
+            ctx: makeCtx(async () => {
+              revokeCalls += 1;
+              if (revokeCalls >= 2) throw new StorageDeniedError('revoked before completion');
+            }),
+          }),
+        'denied',
+        'authority loss before completion must prevent completion',
+      );
+      assert.notEqual(k.purge!.inspectPurgeJob(scope, 'job-late-hold')?.state, 'complete');
+    } finally {
+      try {
+        chmodSync(lockedSubdir, 0o755);
+      } catch {
+        /* ignore */
+      }
+      k.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('verifies WAL truncation before issuing the purge outcome', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-wal-gate-'));
+    const path = join(dir, 'wal-gate.db');
+    const incarnation = 's3-wal-gate-inc';
+    const scope = { tenantId: 't-wal', workspaceId: 'w-wal' };
+    const grant = liveGrant({ token: 'g-wal', scope });
+    const clock = () => '2026-12-16T12:00:00.000Z';
+    const k = createSqliteKernel({
+      path,
+      moduleId: 'engram-live',
+      incarnation,
+      cursorSecret: 's3-wal-secret',
+      now: clock,
+      durable: { lifecycle: true },
+    });
+    try {
+      const b = k.bindNew(grant) as unknown as ScopedRuntime;
+      await b.appendChain('wal-chain', { id: 'w1', bytes: '{"secret":"wal"}', hash: 'hw1' }, { kind: 'absent', allocation: '0' });
+      k.purge!.createPurgeJob(scope, 'job-wal', 'wal-chain', 'committed');
+      const disposal = () =>
+        k.purge!.executePhysicalDisposal({
+          scope,
+          intentId: 'job-wal',
+          moduleId: 'engram-live',
+          storeIncarnation: incarnation,
+          targetViews: [],
+          targetChains: ['wal-chain'],
+          privacy: 'committed',
+          backend: k.backend,
+          ctx: {
+            moduleId: 'engram-live',
+            scope,
+            storeIncarnation: incarnation,
+            requiredOperation: 'maintain',
+            fence: null,
+            descriptorDigest: null,
+            kernelClock: clock,
+            assertCommitAuthority: async () => undefined,
+          },
+        });
+      // A live read snapshot on the engine connection makes TRUNCATE
+      // checkpoint report busy at completion time.
+      k.purge!.setPhaseHook((phase) => {
+        if (phase === 'compacting_wal') {
+          k.engine.db.exec('BEGIN');
+          k.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_purge_jobs').get();
+        }
+      });
+      await assert.rejects(() => disposal(), /WAL|checkpoint|locked/i);
+      const blocked = k.purge!.inspectPurgeJob(scope, 'job-wal');
+      assert.notEqual(blocked?.state, 'complete', 'outcome must not be issued before WAL truncation verifies');
+      assert.equal(blocked?.outcomeId, null, 'no outcome may stand behind a failed WAL verification');
+      try {
+        k.engine.db.exec('ROLLBACK');
+      } catch {
+        /* snapshot transaction already gone */
+      }
+      k.purge!.setPhaseHook(undefined);
+      const done = await disposal();
+      assert.equal(done.state, 'complete');
+      assert.ok(done.outcomeId);
+    } finally {
+      try {
+        k.engine.db.exec('ROLLBACK');
+      } catch {
+        /* snapshot transaction already gone */
+      }
+      k.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('resumes a mid-erasing_data SIGKILL with incremental evidence and completes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-mid-erase-'));
+    const path = join(dir, 'mid-erase.db');
+    const incarnation = 's3-mid-erase-inc';
+    const scope = { tenantId: 't-mid', workspaceId: 'w-mid' };
+    const grant = liveGrant({ token: 'g-mid', scope });
+    const clock = () => '2026-12-16T11:00:00.000Z';
+    const SECRET_A = 'MID-ERASURE-SECRET-A-111';
+    const SECRET_B = 'MID-ERASURE-SECRET-B-222';
+    const openKernel = () =>
+      createSqliteKernel({
+        path,
+        moduleId: 'engram-live',
+        incarnation,
+        cursorSecret: 's3-mid-secret',
+        now: clock,
+        durable: { journal: true, fences: true, generations: true, lifecycle: true },
+        generation: { descriptor: PRIVATE_DESCRIPTOR },
+      });
+    const makeCtx = (assertAuth: () => Promise<void> = async () => undefined) => ({
+      moduleId: 'engram-live' as const,
+      scope,
+      storeIncarnation: incarnation,
+      requiredOperation: 'maintain' as const,
+      fence: null,
+      descriptorDigest: generationDescriptorDigest(PRIVATE_DESCRIPTOR),
+      descriptor: PRIVATE_DESCRIPTOR,
+      kernelClock: clock,
+      assertCommitAuthority: assertAuth,
+    });
+    const disposalInput = (k: ReturnType<typeof openKernel>, assertAuth?: () => Promise<void>) => ({
+      scope,
+      intentId: 'job-mid-erase',
+      moduleId: 'engram-live',
+      storeIncarnation: incarnation,
+      targetViews: ['priv:mid-a', 'priv:mid-b'],
+      targetChains: [],
+      privacy: 'private' as const,
+      generations: k.generations!,
+      backend: k.backend,
+      ctx: makeCtx(assertAuth),
+    });
+
+    const k1 = openKernel();
+    try {
+      const g = (k1.bindNew(grant) as unknown as ScopedRuntime).generationsExact(GEN_V1_CLAIM);
+      for (const [view, secret] of [
+        ['priv:mid-a', SECRET_A],
+        ['priv:mid-b', SECRET_B],
+      ] as const) {
+        const h = await g.begin(view);
+        await g.stage(h, { records: { 'hunk:file.ts': secret }, observationFrontier: { domains: { wt: '1' } } });
+        await g.sealStep(h, 10);
+        await g.publish(h, { metadata: `meta-${view}` });
+      }
+      k1.purge!.createPurgeJob(scope, 'job-mid-erase', 'priv:mid-a', 'private', null, false, {
+        targetViews: ['priv:mid-a', 'priv:mid-b'],
+      });
+      let authCalls = 0;
+      await assert.rejects(() =>
+        k1.purge!.executePhysicalDisposal(
+          disposalInput(k1, async () => {
+            authCalls += 1;
+            if (authCalls === 3) {
+              // SIGKILL mid-erasure: the erasing_data phase is in flight,
+              // neither complete nor merely acknowledged.
+              process.kill(k1.engine.receipt.ownerPid, 'SIGKILL');
+              throw new Error('killed-mid-erasure');
+            }
+          }),
+        ),
+      );
+    } catch {
+      /* owner SIGKILLed mid-erasure */
+    } finally {
+      try {
+        k1.close();
+      } catch {
+        /* terminal loss after SIGKILL */
+      }
+    }
+
+    const k2 = openKernel();
+    try {
+      const resumed = k2.purge!.inspectPurgeJob(scope, 'job-mid-erase');
+      assert.equal(
+        resumed?.phase,
+        'erasing_data',
+        'phase must be persisted before erasure so a mid-erasure crash resumes instead of restarting blind',
+      );
+      const raw = k2.engine.db
+        .prepare('SELECT erased_evidence_json AS e FROM cm_purge_jobs WHERE intent_id = ?')
+        .get('job-mid-erase') as { e: string };
+      assert.ok(raw.e.includes('priv:mid-a'), 'incremental evidence for the first target survives the kill');
+      const outcome = await k2.purge!.executePhysicalDisposal(disposalInput(k2));
+      assert.equal(outcome.state, 'complete', 'resumed disposal completes instead of failing forever on empty evidence');
+      assert.equal(outcome.payloadDisposition, 'erased');
+      assert.ok(outcome.outcomeId);
+    } finally {
+      k2.close();
+    }
+    assert.deepEqual(directoryContainsBytes(dir, SECRET_A), [], 'first view payload erased');
+    assert.deepEqual(directoryContainsBytes(dir, SECRET_B), [], 'second view payload erased on resume');
+    rmSync(dir, { recursive: true, force: true });
+  }, 60_000);
+
+  it('refuses malformed pre-existing ad-hoc owned tables (journal events, writer fences, scopes)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-adhoc-'));
+    try {
+      const openMalformed = (name: string, ddl: string, incarnation: string, durable: Parameters<typeof createSqliteKernel>[0]['durable']) => {
+        const path = join(dir, name);
+        const raw = new DatabaseSync(path);
+        raw.exec(ddl);
+        raw.close();
+        assert.throws(
+          () => createSqliteKernel({ path, moduleId: 'engram-live', incarnation, cursorSecret: 'adhoc-secret', durable }),
+          SqliteSchemaDriftError,
+          `malformed pre-existing ${name} must fail canonical validation`,
+        );
+      };
+      openMalformed(
+        'bad-journal.db',
+        'CREATE TABLE cm_journal_events (scope_key TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (scope_key, seq))',
+        'adhoc-journal-inc',
+        { journal: true, fences: true },
+      );
+      openMalformed(
+        'bad-fences.db',
+        'CREATE TABLE cm_writer_fences (scope_key TEXT NOT NULL, fence_id TEXT NOT NULL, PRIMARY KEY (scope_key, fence_id))',
+        'adhoc-fences-inc',
+        { journal: true, fences: true },
+      );
+      openMalformed('bad-scopes.db', 'CREATE TABLE cm_scopes (key TEXT PRIMARY KEY)', 'adhoc-scopes-inc', { lifecycle: true });
+      // Column-identical but CHECK-less: the canonical schema assertion must
+      // compare constraints, not columns only.
+      openMalformed(
+        'bad-ownership.db',
+        'CREATE TABLE cm_ownership(id INTEGER PRIMARY KEY, instance_id TEXT NOT NULL, epoch TEXT NOT NULL)',
+        'adhoc-ownership-inc',
+        { lifecycle: true },
+      );
+      openMalformed(
+        'bad-migrations.db',
+        "CREATE TABLE cm_sqlite_migrations(id TEXT PRIMARY KEY, asset_order INTEGER NOT NULL, from_version INTEGER NOT NULL, to_version INTEGER NOT NULL, checksum TEXT NOT NULL, applied_checksum TEXT NOT NULL, schema_fingerprint TEXT NOT NULL, status TEXT NOT NULL, applied_at TEXT NOT NULL)",
+        'adhoc-migrations-inc',
+        { lifecycle: true },
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('clears staged commit checks on the no-state flush path even when a check throws', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-flush-nostate-'));
+    const path = join(dir, 'flush-nostate.db');
+    const k = createSqliteKernel({
+      path,
+      moduleId: 'engram-live',
+      incarnation: 's3-flush-nostate-inc',
+      cursorSecret: 's3-flush-secret',
+      durable: { lifecycle: true },
+    });
+    try {
+      const scope = { tenantId: 't-flush', workspaceId: 'w-flush' };
+      let stagedRuns = 0;
+      k.backend.stagePendingCommitCheck(scope, () => {
+        stagedRuns += 1;
+      });
+      assert.throws(
+        () =>
+          k.backend.flushScope(scope, () => {
+            throw new Error('pre-commit-refused');
+          }),
+        /pre-commit-refused/,
+      );
+      assert.equal(stagedRuns, 1, 'staged checks run before the pre-commit check throws');
+      k.backend.flushScope(scope);
+      assert.equal(stagedRuns, 1, 'staged check list must be cleared when the no-state flush path throws');
+      k.backend.stagePendingCommitCheck(scope, () => {
+        throw new Error('staged-refused');
+      });
+      assert.throws(() => k.backend.flushScope(scope), /staged-refused/);
+      k.backend.flushScope(scope);
+    } finally {
+      k.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('releases the engine on close even when close is refused or the final flush fails', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-close-'));
+    const path = join(dir, 'close.db');
+    const incarnation = 's3-close-inc';
+    const scope = { tenantId: 't-close', workspaceId: 'w-close' };
+    const open = () =>
+      createSqliteKernel({ path, moduleId: 'engram-live', incarnation, cursorSecret: 's3-close-secret', durable: { lifecycle: true } });
+    const k = open();
+    const release = k.backend.admit();
+    try {
+      assert.throws(() => k.close(), /still active/, 'close with a pending operation must be refused');
+    } finally {
+      release();
+    }
+    assert.throws(() => k.engine.assertOwnership(), /closed/, 'refused close must still release the engine');
+    const k2 = open();
+    k2.backend.scopeState(scope);
+    k2.backend.stagePendingCommitCheck(scope, () => {
+      throw new Error('flush-boom');
+    });
+    assert.throws(() => k2.close(), /flush-boom/, 'final flush failure must propagate');
+    assert.throws(() => k2.engine.assertOwnership(), /closed/, 'failed final flush must still release the engine');
+    rmSync(dir, { recursive: true, force: true });
   }, 60_000);
 });
