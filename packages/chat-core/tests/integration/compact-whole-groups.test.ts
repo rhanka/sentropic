@@ -117,3 +117,42 @@ it('keeps only one writer while summary persistence is pending', async () => {
   expect(await first).toBe('key points');
   expect(await compact()).toMatch(/no older/i);
 });
+
+it('trims old results in the retained view without changing the transcript or latest group', async () => {
+  const history = [...recent, ...older.slice(0, 3),
+    { role: 'assistant' as const, content: [{ type: 'tool_use' as const, id: 'last', name: 'search', input: {} }] },
+    { role: 'user' as const, content: [{ type: 'tool_result' as const, tool_use_id: 'last',
+      content: 'z'.repeat(2500), is_error: false }] }, older[3]];
+  const original = structuredClone(history);
+  const { agent, calls, save } = fixture({ history });
+  await agent.turn('next');
+  const view = calls.at(-1)!.messages;
+  expect(view[2]).toMatchObject({ content: [{ tool_use_id: 'wire', content: expect.stringMatching(/^evidence.*…$/) }] });
+  expect(view[4]).toEqual(history[6]);
+  expect(save.mock.calls[0]).toMatchObject([expect.any(String), { coveredSequence: 2, messages: view.slice(0, -1) }]);
+  expect(history).toEqual(original);
+  await agent.turn('again');
+  expect(calls.at(-1)!.messages.slice(0, 5)).toEqual(view.slice(0, 5));
+});
+
+it('summarizes complete rounds inside one turn, retaining the prompt, newest group and full journal', async () => {
+  const journal = vi.fn();
+  const use = (id: string) => Response.json({ type: 'message', role: 'assistant', stop_reason: 'tool_use',
+    content: [{ type: 'tool_use', name: 'search', id, input: { id } }] });
+  const transport = vi.fn().mockResolvedValueOnce(use('first')).mockResolvedValueOnce(use('second'))
+    .mockResolvedValueOnce(reply('first evidence')).mockResolvedValueOnce(reply('done'));
+  const { agent } = fixture({ history: [], transport, journal, authorize: async () => true,
+    tools: [{ name: 'search', validate: () => true, inputSchema: {}, projectedResultBytes: 100,
+      execute: async () => ({ data: 'q'.repeat(3150) }) }] });
+  await expect(agent.turn('goal')).resolves.toBe('done');
+  const summary = transport.mock.calls[2][1], final = transport.mock.calls[3][1];
+  expect(summary.max_tokens).toBe(700);
+  expect(summary.tools).toBeUndefined();
+  expect(summary.messages[0].content).toContain('first');
+  expect(summary.messages[0].content).not.toContain('second');
+  expect(final.system).toContain('first evidence');
+  expect(final.messages).toMatchObject([{ content: 'goal' }, { content: [{ id: 'second' }] },
+    { content: [{ tool_use_id: 'second', content: expect.stringContaining('q'.repeat(3150)) }] }]);
+  expect(journal.mock.calls[0][0].messages).toHaveLength(6);
+  expect(journal.mock.calls[0][0].messages[2].content[0].content).toContain('q'.repeat(3150));
+});
