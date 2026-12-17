@@ -34,11 +34,41 @@ Secret names only appear here, never values.
   dependencies and the browser shell built into `/app/dist/ui`.
 - One immutable candidate is qualified in preprod, then prod receives
   the identical digest. A rebuild is a new candidate and is qualified again.
-- The zero digest in the Deployment is a placeholder the deploy workflow replaces.
+- The unissued base uses a zero digest. Only the release render replaces it.
   `remote-image-pull` is needed only if the registry requires authentication.
 - The pod runs as UID/GID 1000 with a read-only root filesystem, while the image
   user is 65532. Credential files are group-readable (0440) through `fsGroup` 1000.
   `test-remote-image` runs the candidate under that exact security context.
+
+## Preprod release
+
+1. On the green merged commit, dispatch **Remote release candidate** on `main`.
+   It runs the PostgreSQL witness and qualifies one build through startup,
+   browser and strict h2a interop. A failure stops publication. The workflow
+   pushes to GHCR and checks the registry manifest against the local image ID.
+   Download `remote-candidate.json` and keep it with the activation record.
+2. Check out its exact `source`. Export `REMOTE_DIGEST` from the receipt's
+   `digest` field, `REMOTE_OWNER_USER_ID` from the IdP and `REMOTE_PINNED_NODE_ID`
+   from the enrolled workstation. Check its Ed25519 key against the Secret.
+   Verify the 100 ms bound on all eligible nodes. The default expiry is seven
+   days from issue. Set `REMOTE_V1_EXPIRES_AT` to override it within 14 days.
+3. Render a new bundle with the following command.
+
+```sh
+make -f packages/remote/Makefile render-remote-preprod API_PORT=9221 UI_PORT=5421 MAILDEV_UI_PORT=1221 ENV=test-remote-cond5
+```
+
+4. Inspect `activation.env` in the printed directory. Check the owner and sole
+   allowlisted subject match. Confirm the image in `rollout.yaml` equals the
+   receipt's `image`. Keep the receipt and the three output files together.
+5. With the private PostgreSQL 17 tenant, roles, backups and three DSNs ready,
+   the platform applies only `migration.yaml` first. Wait for a new
+   `remote-migration` Job to reach Complete and retain its log. Require
+   `grants verified`, `control-state grants verified` and
+   `r4 privilege matrix and reconciliation barrier verified`. Stop on failure.
+6. After platform approval apply `rollout.yaml` and verify the running digest,
+   startup and readiness. Rehearse rollback and check the Pages canaries.
+   Never apply the directory as a unit.
 
 ## Workloads
 
@@ -84,16 +114,16 @@ and per deployment:
 | `REMOTE_PINNED_NODE_ID`, Secret `remote-pinned-node` | Real workstation id and its Ed25519 public key in PEM. |
 | Secret `remote-session` | Canonical base64 of 32 random bytes. |
 
-The five `REMOTE_*` settings above go into one values file, which is the record of the
-activation, and the render comes from it:
+For a configuration-only dry run, provide all five settings in one values file.
+The following combined render still carries the zero digest.
 
 ```sh
-make -f packages/remote/Makefile render-remote-activation TIER=preprod ACTIVATION=<values file> ENV=test-remote-activation
+make -f packages/remote/Makefile render-remote-activation TIER=preprod ACTIVATION=activation.env API_PORT=9221 UI_PORT=5421 MAILDEV_UI_PORT=1221 ENV=test-remote-cond5
 ```
 
 - The configuration is an immutable ConfigMap named `remote-config-<content hash>`, and
   the Deployment reference carries the same name. New values are a new object and a new
-  pod template, so applying the whole render starts one `Recreate` rollout. Never patch
+  pod template, so applying the rollout file starts one `Recreate` rollout. Never patch
   the expiry of an applied object: the API refuses it, and a running pod keeps the
   values it started with.
 - Keep the previous ConfigMap until the new pod is ready, then delete it. Do not use

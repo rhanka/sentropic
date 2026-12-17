@@ -160,7 +160,7 @@ render-remote-activation: check-env
 test-remote-manifests: render-remote-manifests
 	@$(REMOTE_GATE_RUN) -e REMOTE_RENDERED_MANIFESTS=/render \
 		--mount "type=bind,source=$(REMOTE_RENDER_DIR),target=/render,readonly" $(REMOTE_NODE_IMAGE) \
-		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); $(REMOTE_NODE_TEST) $(REMOTE_MANIFEST_TESTS)'
+		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); $(REMOTE_NODE_TEST) --test-concurrency=2 $(REMOTE_MANIFEST_TESTS)'
 
 # The migration Job's REAL script runs end to end against a disposable
 # database here — never a TypeScript mirror of its probes. The setup runner
@@ -224,7 +224,7 @@ test-remote-db: check-env
 test-remote-pipeline: check-env
 	@$(REMOTE_GATE_RUN) --mount "type=bind,source=$(REMOTE_REPO_DIR),target=/repo,readonly" \
 		-e REMOTE_REPOSITORY_ROOT=/repo $(REMOTE_NODE_IMAGE) \
-		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); $(REMOTE_NODE_TEST) $(REMOTE_PIPELINE_TESTS) $(REMOTE_REPOSITORY_TESTS)'
+		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); $(REMOTE_NODE_TEST) --test-concurrency=2 $(REMOTE_PIPELINE_TESTS) $(REMOTE_REPOSITORY_TESTS)'
 
 # The production image, from the repository root context and the packed candidates.
 REMOTE_IMAGE ?= sentropic-remote:$(ENV)
@@ -283,3 +283,10 @@ render-remote-preprod: check-env
 	$(REMOTE_GATE_RUN) -e REMOTE_DIGEST --mount "type=bind,source=$$dir,target=/release" $(REMOTE_NODE_IMAGE) \
 		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); node --disable-warning=ExperimentalWarning scripts/preprod-release.ts'; \
 	echo "Preprod bundle: $$dir (migration.yaml before rollout.yaml)"
+
+.PHONY: publish-remote-candidate
+publish-remote-candidate: check-remote-env
+	@set -eu; test "$$GITHUB_REF" = refs/heads/main; test "$$GITHUB_EVENT_NAME" = workflow_dispatch; \
+	test "$$GITHUB_REPOSITORY" = rhanka/sentropic; test "$$GITHUB_SHA" = "$$(git rev-parse HEAD)"; \
+	printf '%s' "$${DOCKER_PASSWORD:?}" | docker login ghcr.io -u "$${DOCKER_USERNAME:?}" --password-stdin; \
+	sh "$(REMOTE_PACKAGE_DIR)/scripts/publish-candidate.sh" "$(REMOTE_IMAGE)"
