@@ -55,7 +55,7 @@
   - [x] Authenticate and validate CursorPageV1 positions.
 - [ ] Lot 2 — Expose cluster v0.4 and product OAuth metadata.
   - [x] Cover the public documents in `product-discovery.test.ts`.
-  - [ ] Validate deployment origins and build the service descriptors.
+  - [x] Validate deployment origins and build the service descriptors.
   - [ ] Update the preset and tier-specific registrations with `oauth-register-client.test.ts`.
   - [ ] Check product bearer verification and refusals in `product-auth.test.ts`.
 - [ ] Lot 3 — Serve shared member reads over HTTP and MCP.
