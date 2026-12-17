@@ -363,7 +363,8 @@ export class LivePrivateLifecycle {
     const scopeKey = backendScopeKey(scope);
     const maintainCtx = this.#buildMaintainCtx(scope, grant);
 
-    // Step 1: Revoke all recorded + any still-tracked active keyRefs & view disposable key
+    // Step 1: Revoke all recorded + any still-tracked active keyRefs, the keyRefs minted by the
+    // replace ops discarded below, & view disposable key
     const currentKeyRows = this.kernel.engine.db
       .prepare(
         `SELECT target_key AS targetKey, key_ref AS keyRef
@@ -375,7 +376,34 @@ export class LivePrivateLifecycle {
       keyRef: string | null;
     }[];
 
-    const allKeyRows = [...payload.keyRows, ...currentKeyRows];
+    // The replace ops erased by Step 2 never reach #completeReplaceOp, so the keyRefs they minted
+    // are still live in the key custody. `cm_live_private_active_keys` may hold no row naming them
+    // (a first replacement of the target never promoted one), so the op payloads are the
+    // authoritative record of those keys: read them BEFORE their rows are deleted and revoke them
+    // with the rest, otherwise a committed sealed payload keeps opening after the purge claims
+    // `decryptabilityRevoked: true`.
+    const discardedReplaceOps = this.kernel.engine.db
+      .prepare(
+        `SELECT payload_json AS payloadJson
+         FROM cm_live_private_ops
+         WHERE scope_key = ? AND clone_id = ? AND worktree_id = ? AND op_kind = 'replace'
+         ORDER BY rowid ASC`,
+      )
+      .all(scopeKey, payload.cloneId, payload.worktreeId) as unknown as readonly {
+      payloadJson: string;
+    }[];
+
+    const allKeyRows = [
+      ...payload.keyRows,
+      ...currentKeyRows,
+      ...discardedReplaceOps.flatMap((row) => {
+        const discarded = JSON.parse(row.payloadJson) as PendingReplacePayload;
+        const promoted = [{ targetKey: discarded.targetKey, keyRef: discarded.newKeyRef }];
+        return discarded.prevKeyRef === null
+          ? promoted
+          : [...promoted, { targetKey: discarded.targetKey, keyRef: discarded.prevKeyRef }];
+      }),
+    ];
     const revokedKeys = new Set<string>();
     const revokedTargets = new Set<string>();
     for (const row of allKeyRows) {
