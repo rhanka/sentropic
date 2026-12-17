@@ -96,7 +96,7 @@ rows, identifiers or deadlines. Separate probes inject a kill, an expiry notice
 and a ping on live links to check the workstation's response.
 
 The expected failure list in `tests/interop-gate/expected-failures.json` is empty.
-Use `INTEROP_STRICT=1` for qualification. Every case must pass exactly once.
+Strict mode (`INTEROP_STRICT=1`) is the default. Every case must pass exactly once.
 One expiry case delays client timers by one second so the broker notice arrives
 first. The other uses the workstation's normal timers.
 
