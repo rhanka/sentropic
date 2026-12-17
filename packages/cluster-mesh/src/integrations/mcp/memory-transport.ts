@@ -2,7 +2,7 @@ import '../../modules/topology-guard-mcp.js';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import {
-  MEMORY_WIRE_PROFILE_ID_V2, requireTrustedInvocationContext, type StpConnectorContext,
+  MEMORY_WIRE_PROFILE_ID_V2, requireTrustedInvocationContext, type SessionContextBindingV1, type StpConnectorContext,
 } from '@sentropic/mcp-platform/memory';
 import type { McpWireBridgeOptions } from '@sentropic/mcp-platform/transport/bridge';
 import type { CompiledMcpRegistry } from '@sentropic/mcp-platform/registry';
@@ -184,6 +184,41 @@ const attachMcpSessionBinding = async (
     return refused();
   }
 };
+
+/** One tool call a host makes in its own process, below any MCP transport. */
+export interface EngramMemoryToolCall {
+  readonly tool: string;
+  readonly args: unknown;
+  readonly signal: AbortSignal;
+  /** The workspace the trusted context must name. */
+  readonly scope: { readonly tenantId: string; readonly workspaceId: string };
+  /** The binding the service built from the verified session of this very call. */
+  readonly session: SessionContextBindingV1;
+  /** Trusted host attachment resolver; model arguments confer no authority. */
+  resolveContext(): unknown;
+}
+
+/** The in-process road to the governed tools: the host's trusted context, the
+ * session binding of the call and the producer server, answered with the
+ * published envelope. The call owns `session_binding` as the hop does: one that
+ * arrives pre-attached never survives, and only the v2 profile carries it. */
+export async function callEngramMemoryTool(builtin: EngramMemoryBuiltin, call: EngramMemoryToolCall): Promise<Record<string, unknown>> {
+  const runtime = builtin.runtime();
+  if (!runtime) throw new Error('memory MCP builtin has not been selected and compiled');
+  const ctx = requireTrustedInvocationContext(await call.resolveContext() as StpConnectorContext | undefined);
+  const host = ctx.memory;
+  if (host === undefined || host.binding.tenant_id !== call.scope.tenantId || host.binding.workspace_id !== call.scope.workspaceId) {
+    throw new Error('the trusted context names another scope than the memory service');
+  }
+  const { session_binding: _preAttached, ...own } = host.binding;
+  const binding = ctx.memoryWireProfileId === MEMORY_WIRE_PROFILE_ID_V2 ? { ...own, session_binding: call.session } : own;
+  const { structuredContent } = await runtime.server.callTool(call.tool, call.args, { ...ctx, memory: { ...host, binding } },
+    { idempotencyKey: binding.idempotency_key, elicitationRef: binding.elicitation_ref }, call.signal);
+  if (structuredContent === null || typeof structuredContent !== 'object' || typeof (structuredContent as { ok?: unknown }).ok !== 'boolean') {
+    throw new Error('the memory tool answered without its published envelope');
+  }
+  return structuredContent as Record<string, unknown>;
+}
 
 /** Same native registration for host-owned stdio and HTTP transports. */
 export async function registerEngramMemoryTools(server: Server, options: {

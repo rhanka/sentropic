@@ -28,7 +28,11 @@ const resolve = createCatalogContextResolver(async input => {
   // Resolve filesystem assets before the replayable database callback. Every public
   // identifier, including artifact tools, passes through the F15 catalog mapping.
   const registry = process.env.APP_ARTIFACT_HOST_ENABLED === '1' ? await prepareHostRegistryCatalog() : null;
-  const toolNames = Object.freeze([...new Set([...baseToolNames(), ...(registry?.tools.keys() ?? [])])]);
+  // The first-party catalog invokes the artifact transport directly. Only the OAuth
+  // MCP dispatcher has a product runner, even though both share the compiled plan.
+  const hostTools = registry ? [...registry.tools].flatMap(([name, tool]) =>
+    tool.providerId === 'sentropic.artifacts' ? [name] : []) : [];
+  const toolNames = Object.freeze([...new Set([...baseToolNames(), ...hostTools])]);
   return runCmIdentityRead(async tx => {
   const producer = createFreshDecisionProducer({ accounts: tx.stores.accounts, sessions: tx.stores.sessions,
     tenants: tx.stores.tenants, memberships: tx.stores.memberships, workspaces: tx.stores.workspaces,

@@ -21,11 +21,18 @@ export interface ArtifactTransportCompileOptions {
   readonly configurations?: Record<string, Record<string, unknown>>;
   readonly compatibility?: AppMcpRegistryOptions['compatibility'];
   readonly bindings?: AppMcpRegistryOptions['bindings'];
+  /**
+   * Availability of the artifacts provider inside this plan. `sentropic.artifacts` is gated on
+   * `artifactHostEnabled()`; the other providers in the same plan (product, memory) stay
+   * discoverable and invokable when the artifact host is off.
+   */
+  readonly enabled?: () => boolean;
 }
 
 /** One startup plan; both transports delegate effects to the same W1 service. */
 export function createArtifactTransport(host: Host, options: ArtifactTransportCompileOptions = {}) {
   const { profile } = host;
+  const isArtifactsEnabled = options.enabled ?? (() => true);
   const ready = compileAppMcpRegistry({
     artifacts: { profile, app: { profileDigest: profile.profileDigest, selectedCapabilities: profile.selectedCapabilities,
       execute: async () => { throw new Error('Registry compilation cannot execute an artifact'); } },
@@ -47,6 +54,9 @@ export function createArtifactTransport(host: Host, options: ArtifactTransportCo
     ready,
     async discover(identity: ArtifactHostIdentity, workspaceId: string, scopes: readonly string[]) {
       if (!scopes.includes('mcp:discover')) return [];
+      // A disabled artifact host publishes no artifact tool, but the same plan keeps serving its
+      // other providers: only this provider's names are withheld.
+      if (!isArtifactsEnabled()) return [];
       const registry = await ready;
       try {
         await host.bind(identity, workspaceId);
@@ -71,6 +81,8 @@ export function createArtifactTransport(host: Host, options: ArtifactTransportCo
         principal: { sub: identity.subject, clientId: identity.clientId, scopes: [...scopes],
           claims: ['sub', 'tid'] } });
       if (!decision.allowed) return refused(decision.code === 'unknown_tool' ? 404 : 403);
+      // Fail-closed 403/404 stay ahead of this 501 so a disabled host never leaks authority.
+      if (!isArtifactsEnabled()) return { status: 501, body: { error: 'artifact_host_disabled' } };
       try {
         profile.validate(tool, args);
         return await (await host.bind(identity, workspaceId)).mcp({ tool, args });
@@ -80,6 +92,7 @@ export function createArtifactTransport(host: Host, options: ArtifactTransportCo
       await ready;
       const capability = profile.capabilityForRoute(request.method, request.path);
       if (!capability) return refused(404);
+      if (!isArtifactsEnabled()) return { status: 501, body: { error: 'artifact_host_disabled' } };
       try {
         if (request.method === 'POST') profile.validate(capability, request.body ?? {}, request.idempotencyKey);
         return await (await host.bind(identity, workspaceId)).http(request);
@@ -165,8 +178,19 @@ export function createMcpHostTransportDispatcher(ports: {
     ready: ports.registry,
     async discover(identity, workspaceId, scopes, optIn) {
       const published = await ports.artifacts.discover(identity, workspaceId, scopes, optIn);
-      if (!scopes.includes('mcp:discover') || !memoryOptedIn(optIn) || !await memoryAvailable()) return published;
+      if (!scopes.includes('mcp:discover')) return published;
       const registry = await ports.registry;
+      // Every hosted provider in the plan is listed here, before the memory branch: a discovery-only
+      // caller sees the product tools while `invoke` still enforces `mcp:tools:invoke`.
+      const providerTools = [...registry.tools].flatMap(([name, resolution]) => {
+        if (resolution.providerId === 'sentropic.artifacts') return [];
+        if (!ports.providers?.[resolution.providerId]) return [];
+        // Discovery parity with the artifacts transport: the per-client allowlist decides visibility,
+        // and `invoke` still enforces `mcp:tools:invoke` through `authorizeDispatch`.
+        if (!isToolPermitted(identity.clientId, name)) return [];
+        return [{ name, inputSchema: resolution.inputSchema }];
+      });
+      if (!memoryOptedIn(optIn) || !await memoryAvailable()) return [...published, ...providerTools];
       const memory = [...registry.tools].flatMap(([name, resolution]) => {
         if (resolution.providerId !== MEMORY_PROVIDER_ID) return [];
         if (!isToolPermitted(identity.clientId, name)) return [];
@@ -174,7 +198,7 @@ export function createMcpHostTransportDispatcher(ports: {
           sub: identity.subject, clientId: identity.clientId, scopes: [...scopes], claims: [...claimsFor()] } });
         return decision.allowed ? [{ name, inputSchema: resolution.inputSchema }] : [];
       });
-      return [...published, ...memory];
+      return [...published, ...providerTools, ...memory];
     },
     async invoke(identity, workspaceId, scopes, tool, args, optIn) {
       if (!isToolPermitted(identity.clientId, tool)) return refused(403);
