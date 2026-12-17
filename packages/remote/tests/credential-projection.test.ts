@@ -33,9 +33,12 @@ function loopbackIdentity() {
   const name = der(48, der(49, der(48, Buffer.from('0603550403', 'hex'), der(12, Buffer.from('localhost')))));
   const validity = der(48, der(23, Buffer.from('200101000000Z')), der(23, Buffer.from('490101000000Z')));
   const version = der(0xa0, Buffer.from([2, 1, 2]));
-  const ca = Buffer.from('a3133011300f0603551d130101ff040530030101ff', 'hex');
+  // A fixed IP SAN keeps client and listener on the same loopback family
+  // across the Alpine and Debian Node images.
+  const ca = Buffer.from('300f0603551d130101ff040530030101ff', 'hex');
+  const ip = Buffer.from('300f0603551d110408300687047f000001', 'hex');
   const body = der(48, version, Buffer.from([2, 1, 1]), algorithm, name, validity, name,
-    pair.publicKey.export({ type: 'spki', format: 'der' }), ca);
+    pair.publicKey.export({ type: 'spki', format: 'der' }), der(0xa3, der(48, ca, ip)));
   const cert = der(48, body, algorithm, der(3, Buffer.from([0]), sign(null, body, pair.privateKey)));
   return {
     cert: '-----BEGIN CERTIFICATE-----\n' + cert.toString('base64') + '\n-----END CERTIFICATE-----\n',
@@ -142,11 +145,11 @@ test('should authenticate both ends of the probe and bind the challenge to the b
       for await (const chunk of request) body += chunk;
       response.end(body);
     });
-  await new Promise<void>(resolve => server.listen(0, 'localhost', resolve));
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
-  const url = 'https://localhost:' + address.port + '/v1/qualification';
+  const url = 'https://127.0.0.1:' + address.port + '/v1/qualification';
   const policy = { nodeName: 'node', inventory: 'inventory', revision: 'revision' };
   const probe = createClockProbe({ ...policy, url }, 'boot', path => contents[path.split('/').at(-1)!]);
   assert.deepEqual(await probe('nonce', AbortSignal.timeout(2_000)), { ...policy, bootId: 'boot', nonce: 'nonce' });
