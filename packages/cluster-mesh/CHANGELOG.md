@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.30.25
+
+- h2a memory host adapter (MEM-C1, package root): `createH2AMemoryHostAdapterV1`
+  returns `{ contract, entry, builtin, resolveSession, callTool, ingest }` for a
+  host bound with `registerH2AMemoryHostBindingV1`, and
+  `composeH2AMemoryRegistrationV1` the `{ entry, builtin, service }` a central
+  registers, with `service(principalRef)` fixed to one verified principal. Every
+  operation resolves membership, the closed session carrier, the durable
+  enrollment and the signed mandate again. No endpoint is added.
+- `H2A_MEMORY_REGISTRY_ENTRY`: the registry descriptor of the memory provider,
+  with `contracts/memory-mcp.manifest.json` as its pinned asset.
+- `MemoryService`: `scope`, `authorize`, `ingest` and `callTool`. A citation body
+  given to `ingest` needs a mandate of this workspace and cites the caller's own
+  session.
+- Governed runtime: `invalidateProjections` lets the host's `coverage.verify` run
+  the engine's invalidation cascade, so a forget can report `complete`.
+- Governed store: a withdrawn candidate can no longer be admitted. Engram 0.29.2
+  kept it pending in memory until the next open, and an admission in between made
+  it a record again; the neutral handle now refuses that commit.
+- The `journalCursor` of a journaled commit is its decimal position in the causal
+  journal instead of an opaque `cursor-…` string.
+
+## 0.30.24
+
+- Memory service (MEM-C1, `./compose/memory`): `createMemoryService` composes the
+  complete `/memory` service of one workspace on a durable session-db
+  (`openPostgresSessionDb`, `openSqliteSessionDb`): the access port with its
+  production store and sealed session turns, the published Engram session front,
+  the caller directory, the workspace opt-in and, when the host supplies its
+  governed definition on the same PostgreSQL schema, the memory tools.
+- Session journal: `/v1/session-front/ingest` also takes a published
+  `engram.session-event/v1` envelope and delivers it once through
+  `createEngramSessionJournalPort`. The session entry and the cited turn commit
+  first; a workspace that has not opted in answers `403 memory_journal_disabled`,
+  a storage fault the existing degraded response. The citation body, the
+  namespace paths and the receiver route table are unchanged.
+- Workspace enrollment: a durable, audited and idempotent opt-in that requires
+  `memory:lifecycle` on that workspace; no decision means not enrolled.
+- Session-db session entries (row 27b, B1-min): `createSessionDbEntries` with
+  `noteSessionEntry`, `getSessionEntry` and `listSessionEntries`, one fenced
+  kernel transaction per note, first caller wins, identical notes replay.
+- Module catalogue: `engram-memory/session-front`
+  (`@sentropic/engram/session-front-contracts`).
+- Access port: a transient session-db fault is the retriable degraded response
+  instead of a permanent session-db refusal.
+- Governed store: a store holding a withdrawn candidate opens again. Engram 0.29.2
+  leaves the stored control pending after a withdrawal and then refused the whole
+  store with `JOURNAL_CORRUPT`; the neutral handle now reads that control as
+  withdrawn when, and only when, its fold state says so.
+
 ## 0.30.18
 
 - S5a workspace-store probe (`./workspace-store`, lot E0p): add `runS5aProbeV1`
