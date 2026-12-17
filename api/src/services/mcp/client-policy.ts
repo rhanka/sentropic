@@ -1,5 +1,6 @@
 import { ARTIFACTS_TOOL_SPECS } from '@sentropic/artifacts/mcp-core';
-import { MEMORY_PROVIDER_ID, MEMORY_TOOL_NAMES, MUTATING_MEMORY_TOOL_NAMES } from './cluster-registry';
+import { MEMORY_PROVIDER_ID, MEMORY_TOOL_NAMES, MUTATING_MEMORY_TOOL_NAMES,
+  PRODUCT_PROVIDER_ID } from './cluster-registry';
 
 /**
  * Static claude.ai MCP connector client (public, PKCE, refresh). It replaces the retired
@@ -20,6 +21,18 @@ export const H2A_CLI_CLIENT_ID = 'h2a-cli';
 export const READ_ONLY_CLIENT_IDS: ReadonlySet<string> = new Set([SENTROPIC_MCP_CLIENT_ID]);
 
 /**
+ * The ten read-only `sentropic.product` tools (CLI5 r3 §2.4). Allowed here ahead of their own lot
+ * because the policy is a static fact of the tool, not of its implementation: a name that is not
+ * compiled into the plan simply never appears. The three mutating `git_live_{declare,revise,
+ * withdraw}` tools are deliberately absent.
+ */
+export const PRODUCT_READ_ONLY_TOOL_NAMES: readonly string[] = Object.freeze([
+  'product_doctor_status', 'product_apps_list', 'git_live_declarations_list', 'git_live_status',
+  'git_live_log', 'git_live_query', 'git_live_watch_status', 'remote_status', 'pages_list',
+  'pages_open',
+]);
+
+/**
  * Explicit allowlist (a new read-only tool is NOT exposed until added here). The test suite pins
  * every entry to a `read-only` tool definition. The two memory reads enter it (spec 6A §3.3.3);
  * the four mutating memory tools never do.
@@ -30,6 +43,7 @@ export const READ_ONLY_TOOL_ALLOWLIST: readonly string[] = Object.freeze([
   'artifacts_get_source', 'artifacts_list_versions', 'artifacts_lookup_people', 'artifacts_list_access',
   'artifacts_list_assets',
   ...MEMORY_TOOL_NAMES.filter(name => !(MUTATING_MEMORY_TOOL_NAMES as readonly string[]).includes(name)),
+  ...PRODUCT_READ_ONLY_TOOL_NAMES,
 ]);
 
 /** Connector capabilities (gmail/drive) a read-only client may call: the P1 get/list set. */
@@ -53,6 +67,7 @@ export const isConnectorCapabilityPermitted = (clientId: string, capability: str
  */
 export const isCodeModeReadPermitted = (clientId: string, providerId: string, name: string): boolean =>
   providerId === 'sentropic.artifacts' || providerId === MEMORY_PROVIDER_ID
+    || providerId === PRODUCT_PROVIDER_ID
     ? isToolPermitted(clientId, name)
     : isConnectorCapabilityPermitted(clientId, name);
 
@@ -68,6 +83,11 @@ const MEMORY_TOOL_SPECS: readonly ToolMutabilitySpec[] = MEMORY_TOOL_NAMES.map(n
     ? 'state-transition' : 'read-only',
 }));
 
+/** Static mutability facts of the ten read-only product tools: every one of them reads. */
+const PRODUCT_TOOL_SPECS: readonly ToolMutabilitySpec[] = PRODUCT_READ_ONLY_TOOL_NAMES.map(name => ({
+  name, mutability: 'read-only',
+}));
+
 /**
  * Allowlist members whose definition is not read-only (must be empty; used by the tests).
  * Mutability resolves from the union of the artifacts specs, the memory contract and the compiled
@@ -76,7 +96,7 @@ const MEMORY_TOOL_SPECS: readonly ToolMutabilitySpec[] = MEMORY_TOOL_NAMES.map(n
  */
 export const nonReadOnlyAllowlistEntries = (compiled: readonly ToolMutabilitySpec[] = []): string[] => {
   const readOnly = new Map<string, boolean>();
-  for (const spec of [...ARTIFACTS_TOOL_SPECS, ...MEMORY_TOOL_SPECS, ...compiled]) {
+  for (const spec of [...ARTIFACTS_TOOL_SPECS, ...MEMORY_TOOL_SPECS, ...PRODUCT_TOOL_SPECS, ...compiled]) {
     readOnly.set(spec.name, spec.mutability === 'read-only');
   }
   return READ_ONLY_TOOL_ALLOWLIST.filter(tool => readOnly.get(tool) !== true);

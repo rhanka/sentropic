@@ -41,11 +41,17 @@ locations convention. The IdP stores only the sha256 (`printf '%s'`, never `echo
    `OAUTH_CLIENT_SCOPES`, `OAUTH_CLIENT_TOKEN_AUTH=client_secret_basic`,
    `OAUTH_CLIENT_SECRET`, plus `OAUTH_CLIENT_REQUIRED_ACR` /
    `OAUTH_CLIENT_ALLOWED_USER_IDS` when the client carries a policy).
-2. Run `make oauth-register-client-job SECRET_FILE=<0600 env file> ENV=<env>`
-   (BR45-EX1) against the tier cluster. It creates the temporary
+2. Run `make oauth-register-client-job SECRET_FILE=<0600 env file>
+   OAUTH_REGISTER_JOB_NAMESPACE=<tier namespace> KUBECONFIG=<0600 kubeconfig> ENV=<env>`
+   (BR45-EX1, BROJIMG-EX1) against the tier cluster. `require-kubeconfig` fails
+   closed without `KUBECONFIG`, and the namespace has no default, so production is
+   never targeted by accident. The Job runs the image of that
+   namespace's own `api` Deployment (`OAUTH_REGISTER_JOB_IMAGE=<image>` overrides
+   it), so the script matches the tier's schema. It creates the temporary
    `oauth-client-registration` Secret from the file, applies the versioned Job
-   (`deploy/k8s/base/36-oauth-register-client-job.yaml`), waits for completion,
-   prints the Job logs, then deletes the Job and the temporary Secret.
+   (`deploy/k8s/base/36-oauth-register-client-job.yaml`, rendered with that image
+   and never edited), waits for completion, prints the Job logs, then deletes the
+   Job and the temporary Secret.
    Omitting `OAUTH_CLIENT_REQUIRED_ACR` / `OAUTH_CLIENT_ALLOWED_USER_IDS`
    preserves the stored policy (rotation never wipes it); providing them
    replaces it. The Job output prints the effective `required ACR` and

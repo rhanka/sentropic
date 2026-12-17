@@ -1,0 +1,134 @@
+import type { AppConnectorProviderAdapter, AppMcpProviderManifest, CapabilityTool } from '@sentropic/mcp-platform';
+import { MCP_SCOPES } from '@sentropic/mcp-auth';
+import { computeManifestDigest, type RegistryDefinition } from '@sentropic/cluster-mesh/mcp/registry';
+import type { HostProviderRunner } from '../artifacts/transport';
+import { createProductRead, type ProductReadPorts } from '../product/read';
+import { PRODUCT_DOCTOR_INPUT, PRODUCT_DOCTOR_OUTPUT, PRODUCT_APPS_INPUT, PRODUCT_APPS_OUTPUT } from './product-schemas';
+import { PRODUCT_PROVIDER_ID } from './cluster-registry';
+
+export { PRODUCT_PROVIDER_ID } from './cluster-registry';
+export const PRODUCT_CONNECTOR_ID = 'sentropic-product' as const;
+export const PRODUCT_PROVIDER_VERSION = '1.0.0' as const;
+export const PRODUCT_PROVIDER_DISPLAY_NAME = 'Sentropic Product' as const;
+export const PRODUCT_DOCTOR_TOOL = 'product_doctor_status' as const;
+export const PRODUCT_APPS_TOOL = 'product_apps_list' as const;
+export const PRODUCT_TOOL_NAMES = [PRODUCT_DOCTOR_TOOL, PRODUCT_APPS_TOOL] as const;
+export type ProductToolName = (typeof PRODUCT_TOOL_NAMES)[number];
+
+const REQUIRED_SCOPES = [MCP_SCOPES.TOOLS_INVOKE];
+const REQUIRED_CLAIMS = ['sub', 'tid'];
+const GATES = { requiresElicitation: false, requiresHumanConfirmation: false,
+  requiresPrincipalGate: false } as const;
+const IDEMPOTENCY = { required: false } as const;
+
+const tool = (name: ProductToolName, description: string, inputSchema: unknown,
+  outputSchema: unknown): CapabilityTool => ({
+    kind: 'tool',
+    egress: 'internal',
+    writeClass: 'read',
+    name,
+    description,
+    requiredScopes: REQUIRED_SCOPES,
+    requiredClaims: REQUIRED_CLAIMS,
+    inputSchema,
+    outputSchema,
+    redactionClass: 'low',
+    mutability: 'read-only',
+    mutatesExternalSystem: false,
+    idempotency: IDEMPOTENCY,
+    gates: GATES,
+  });
+
+export const createProductMcpManifest = (): AppMcpProviderManifest => ({
+  appId: PRODUCT_CONNECTOR_ID,
+  providerId: PRODUCT_PROVIDER_ID,
+  version: PRODUCT_PROVIDER_VERSION,
+  displayName: PRODUCT_PROVIDER_DISPLAY_NAME,
+  resources: [],
+  tools: [
+    tool(PRODUCT_DOCTOR_TOOL,
+      'Report the deployment doctor: identity, server generation, per-app checks and freshness.',
+      PRODUCT_DOCTOR_INPUT, PRODUCT_DOCTOR_OUTPUT),
+    tool(PRODUCT_APPS_TOOL,
+      'List the member app catalog with availability, MCP resource and capabilities.',
+      PRODUCT_APPS_INPUT, PRODUCT_APPS_OUTPUT),
+  ],
+  prompts: [],
+  authz: { requiredClaims: [...REQUIRED_CLAIMS], scopes: [...REQUIRED_SCOPES],
+    tenantResolution: 'sentropic-account' },
+  audit: { eventKinds: ['invoke'], piiClass: 'low' },
+  durability: {},
+});
+
+const EMPTY_TOOL_CONFIG = { type: 'object', properties: {}, additionalProperties: false } as const;
+
+/**
+ * Local, compile-only adapter: `sentropic.product` effects go through the host provider runner, so
+ * an adapter invocation is a programming error, never a silent success.
+ */
+const createProductAdapter = (manifest: AppMcpProviderManifest): AppConnectorProviderAdapter => ({
+  appId: manifest.appId,
+  connectorId: PRODUCT_PROVIDER_ID,
+  manifest,
+  resolveTenant: async (input) => ({
+    principalRef: input.principalSub,
+    tenantRef: input.tenantRef,
+    connectorInstanceId: input.connectorInstanceId,
+    ...(input.workspaceRef === undefined ? {} : { workspaceRef: input.workspaceRef }),
+  }),
+  listCapabilities: async () => [...manifest.tools],
+  invokeTool: async () => {
+    throw new Error('sentropic.product executes via HostProviderRunner');
+  },
+  readResource: async (request) => ({
+    ok: false,
+    auditId: request.ctx.auditId,
+    redactionClass: 'low',
+    error: { code: 'not_found', message: 'not_found', retriable: false },
+  }),
+  validateSecrets: async () => [],
+});
+
+export const createProductMcpRegistryDefinition = (
+  manifest: AppMcpProviderManifest = createProductMcpManifest(),
+): RegistryDefinition => {
+  const handlers: Record<string, { handlerId: string; capabilityRef: string; configSchema: unknown }> = {};
+  const toolValues: Record<string, { handlerId: string; values: Record<string, unknown> }> = {};
+  for (const entry of manifest.tools) {
+    const handlerId = `${entry.name}-handler`;
+    handlers[handlerId] = { handlerId, capabilityRef: entry.name, configSchema: EMPTY_TOOL_CONFIG };
+    toolValues[entry.name] = { handlerId, values: {} };
+  }
+  return {
+    manifest,
+    adapter: createProductAdapter(manifest),
+    parameterSchema: { properties: {}, required: [] },
+    handlers,
+    requiredPorts: [],
+    provenance: {
+      approvalRef: 'sentropic-product-local-1',
+      revision: 'rev-1',
+      manifestDigest: computeManifestDigest(manifest),
+      reviewedBy: ['host-owner'],
+    },
+    toolValues,
+  };
+};
+
+export const productMcpRegistration = createProductMcpRegistryDefinition();
+export const PRODUCT_MCP_MANIFEST_DIGEST = computeManifestDigest(productMcpRegistration.manifest);
+
+export const createProductMcpRunner = (ports: ProductReadPorts): HostProviderRunner => {
+  const read = createProductRead(ports);
+  return {
+    async invoke(tool, args, { identity, scopes, workspaceId }) {
+      if (tool !== PRODUCT_DOCTOR_TOOL && tool !== PRODUCT_APPS_TOOL) {
+        return { status: 404, body: { error: 'unknown_tool' } };
+      }
+      const { status, body } = await read(tool === PRODUCT_DOCTOR_TOOL ? 'doctor' : 'apps', {
+        sub: identity.subject, tid: identity.tenantId, clientId: identity.clientId, scopes,
+      }, args, workspaceId);
+      return { status, body };
+    },
+  };
+};
