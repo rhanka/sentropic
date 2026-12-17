@@ -296,6 +296,22 @@ function normalizeGeneration(value: unknown): Generation | undefined {
 }
 
 /**
+ * Amendment 4: the browser records whose address is the terminal identity. They
+ * must name the generation at ingress — the broker never guesses it from a
+ * channel, because a channel number is not an identity.
+ */
+function requiresGeneration(t: BrowserRecord['t']): boolean {
+  switch (t) {
+    case 'resume': case 'term.in': case 'term.ctl': case 'term.stop':
+      return true;
+    // `term.open` captures the identity from the catalogue; `term.close`,
+    // `term.resize` and the connection-level records name no identity of their own.
+    case 'term.open': case 'term.close': case 'term.resize': case 'credit': case 'ctl.recover':
+      return false;
+  }
+}
+
+/**
  * The generation of a record the ingress has already normalized. Total by
  * construction — `#fromBrowser` refuses anything `normalizeGeneration` rejects
  * — so the empty fallback is unreachable and never names a terminal.
@@ -947,11 +963,17 @@ export class RemoteBroker {
     if (!ordinal(record.ch, 1)) return this.#dropBrowser(browser, 'protocol-error');
     // Amendment 4: every terminal-addressed record names the opaque generation.
     // Normalize (or refuse) it once, before any channel lookup, so nothing
-    // downstream ever compares a number against the string identity.
-    if ('generation' in record && record.generation !== undefined) {
-      const generation = normalizeGeneration(record.generation);
+    // downstream ever compares a number against the string identity. A record
+    // that addresses a terminal without one is refused here, not answered
+    // `stale-incarnation` against a channel the page never named; the normalized
+    // value replaces the decoded record instead of rewriting it in place.
+    const named = 'generation' in record ? record.generation : undefined;
+    if (named === undefined) {
+      if (requiresGeneration(record.t)) return this.#dropBrowser(browser, 'protocol-error');
+    } else {
+      const generation = normalizeGeneration(named);
       if (generation === undefined) return this.#dropBrowser(browser, 'protocol-error');
-      record.generation = generation;
+      record = { ...record, generation } as BrowserRecord;
     }
     // §4.3.9 restricted mode: only `conn.state` and the recovery challenge are
     // served — no catalogue, no `term.*`. Emergency `release` still works.
@@ -1330,6 +1352,21 @@ export class RemoteBroker {
       if (!ordinal(record.ch, 2) || record.ch >= link.nextCh) this.#dropLink(link, 'protocol-error');
       return;
     }
+    // Rows 12–13 during a resume: the parked mapping is the channel the resume
+    // superseded, so a record that arrives on it names the incarnation that is
+    // gone. It ends that mapping alone — never the channel and the lease the
+    // resume installed. `err` carries no identity, so its channel is its whole
+    // address; `term.close` also names the sid, which must match.
+    if (channel.parked?.ch === record.ch) {
+      if (record.t === 'err' || (record.t === 'term.close' && record.sid === channel.sid)) {
+        link.channels.delete(record.ch);
+        channel.parked = undefined;
+        return;
+      }
+      if (record.t === 'term.ctl.state' && record.epoch !== undefined && record.state !== 'granted' &&
+          sameTerminal(channel, record)) this.#controlState(channel, record);
+      return;
+    }
     // Rows 12–13: a terminal `err` is the workstation refusing or failing one
     // channel. It is answered on the browser channel and frees it, before and
     // after `term.opened`; it never drops the trunk.
@@ -1338,14 +1375,12 @@ export class RemoteBroker {
       return;
     }
     // Row 13: `term.close` from the workstation closes the browser subscription.
+    // The sid scopes it to this terminal: a close naming another one is a corrupt
+    // record, not a free channel.
     if (record.t === 'term.close') {
+      if (record.sid !== channel.sid) return this.#dropLink(link, 'protocol-error');
       this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid });
       this.#remove(channel);
-      return;
-    }
-    if (channel.parked?.ch === record.ch) {
-      if (record.t === 'term.ctl.state' && record.epoch !== undefined && record.state !== 'granted' &&
-          sameTerminal(channel, record)) this.#controlState(channel, record);
       return;
     }
     const mapping = channel.mapping!;
@@ -2230,7 +2265,10 @@ export class RemoteBroker {
         });
       }
     }
-    this.#sendChannel(channel, { ...record, ch: channel.ch });
+    // Amendment 4: the page compares this state against the identity
+    // `term.opened` gave it, so the relay names the channel's canonical string
+    // whatever the producer stamped on the record.
+    this.#sendChannel(channel, { ...record, generation: channel.identity!.generation, ch: channel.ch });
     this.#pruneBrowser(channel.browser);
   }
 
