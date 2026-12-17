@@ -42,9 +42,7 @@ import type { StreamSequencer } from './stream-sequencer-port.js';
 /**
  * Context-budget occupancy zone. Mirrors the union previously declared
  * in `chat-service.ts` (`type ContextBudgetZone = 'normal' | 'soft' |
- * 'hard'`). Resolution policy stays caller-side (`resolveBudgetZone`
- * lives in `chat-service.ts`) because it depends on the api-side
- * threshold constants; chat-core only consumes the resolved label.
+ * 'hard'`). Defaults match the hosted API.
  */
 export type ContextBudgetZone = 'normal' | 'soft' | 'hard';
 
@@ -158,3 +156,22 @@ export const writeContextBudgetStatus = async (
     lastBudgetAnnouncedPct: snapshot.occupancyPct,
   };
 };
+
+export const estimateTokenCountFromChars = (chars: number) => Math.max(1, Math.ceil(chars / 4));
+export const resolveBudgetZone = (pct: number, soft = 85, hard = 92): ContextBudgetZone =>
+  pct >= hard ? 'hard' : pct >= soft ? 'soft' : 'normal';
+
+export function budgetSnapshot(estimatedTokens: number, maxTokens: number, soft = 85, hard = 92) {
+  const occupancyPct = Math.min(100, Math.max(0, Math.round(estimatedTokens / maxTokens * 100)));
+  return { estimatedTokens, maxTokens, occupancyPct, zone: resolveBudgetZone(occupancyPct, soft, hard) };
+}
+
+export function estimateHostedBudget(input: {
+  messages: readonly { role: string; content: unknown }[]; tools?: unknown; rawInput?: unknown[] | null;
+}, maxTokens: number, serialize: (value: unknown) => string): ContextBudgetSnapshot {
+  const messages = input.messages.reduce((n, m) => n + `${m.role}:${serialize(m.content)}`.length, 0);
+  const tools = input.tools ? serialize(input.tools).length : 0;
+  const raw = Array.isArray(input.rawInput)
+    ? input.rawInput.reduce<number>((n, item) => n + serialize(item).length, 0) : 0;
+  return budgetSnapshot(estimateTokenCountFromChars(messages + tools + raw), maxTokens);
+}

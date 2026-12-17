@@ -26,7 +26,9 @@ import type { ChatMessageAttachment, ChatMessageWithFeedback } from '../../../pa
 import {
   writeContextBudgetStatus as writeContextBudgetStatusPure,
   type ContextBudgetSnapshot as ChatCoreContextBudgetSnapshot,
-  type ContextBudgetZone as ChatCoreContextBudgetZone,
+  estimateHostedBudget,
+  estimateTokenCountFromChars,
+  resolveBudgetZone,
 } from '../../../packages/chat-core/src/context-budget';
 import { createId } from '../utils/id';
 import { callLLM, callLLMStream } from './llm-runtime';
@@ -348,8 +350,6 @@ const TODO_BLOCKING_STATUSES = new Set(['blocked']);
 const BASE_MAX_ITERATIONS = 10;
 const TODO_AUTONOMOUS_MAX_ITERATIONS = 60;
 const TODO_AUTONOMOUS_EXTENSION_STEP = 10;
-const CONTEXT_BUDGET_SOFT_THRESHOLD = 85;
-const CONTEXT_BUDGET_HARD_THRESHOLD = 92;
 const CONTEXT_BUDGET_DEFAULT_TOKENS = 128_000;
 const CONTEXT_SUMMARY_RECENT_MESSAGES = 8;
 const CONTEXT_SUMMARY_MAX_CHARS = 32_000;
@@ -402,11 +402,6 @@ const isSupportedChatImageMimeType = (value: unknown): boolean => {
   return Boolean(mimeType && CHAT_ATTACHMENT_IMAGE_MIME_TYPES.has(mimeType));
 };
 
-// BR14b Lot 21a — `ContextBudgetZone` + `ContextBudgetSnapshot` moved to
-// `packages/chat-core/src/context-budget.ts` (consumed by the pure helper
-// `writeContextBudgetStatus`). Local aliases keep the existing chat-service
-// references intact so the migration stays surgical.
-type ContextBudgetZone = ChatCoreContextBudgetZone;
 type ContextBudgetSnapshot = ChatCoreContextBudgetSnapshot;
 type ChatBootstrapStreamEvent = {
   eventType: string;
@@ -696,15 +691,6 @@ const inferContextBudgetMaxTokens = (
   return MODEL_CONTEXT_BUDGETS[model] ?? CONTEXT_BUDGET_DEFAULT_TOKENS;
 };
 
-const estimateTokenCountFromChars = (charCount: number): number =>
-  Math.max(1, Math.ceil(charCount / 4));
-
-const resolveBudgetZone = (occupancyPct: number): ContextBudgetZone => {
-  if (occupancyPct >= CONTEXT_BUDGET_HARD_THRESHOLD) return 'hard';
-  if (occupancyPct >= CONTEXT_BUDGET_SOFT_THRESHOLD) return 'soft';
-  return 'normal';
-};
-
 const estimateContextBudget = (input: {
   messages: ChatRuntimeMessage[];
   tools?: unknown;
@@ -713,31 +699,7 @@ const estimateContextBudget = (input: {
   modelId: string | null | undefined;
 }): ContextBudgetSnapshot => {
   const maxTokens = inferContextBudgetMaxTokens(input.providerId, input.modelId);
-  const messageChars = input.messages.reduce<number>((acc, message) => {
-    const base = `${message.role}:${toBudgetString(message.content)}`;
-    return acc + base.length;
-  }, 0);
-  const toolsChars = input.tools ? toBudgetString(input.tools).length : 0;
-  const rawInputChars = Array.isArray(input.rawInput)
-    ? input.rawInput.reduce<number>(
-        (acc, entry) => acc + toBudgetString(entry).length,
-        0,
-      )
-    : 0;
-  const estimatedTokens = estimateTokenCountFromChars(
-    messageChars + toolsChars + rawInputChars,
-  );
-  const occupancyPct = Math.min(
-    100,
-    Math.max(0, Math.round((estimatedTokens / maxTokens) * 100)),
-  );
-  const zone: ContextBudgetZone = resolveBudgetZone(occupancyPct);
-  return {
-    estimatedTokens,
-    maxTokens,
-    occupancyPct,
-    zone,
-  };
+  return estimateHostedBudget(input, maxTokens, toBudgetString);
 };
 
 const estimateToolResultProjectionChars = (
