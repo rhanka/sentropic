@@ -52,3 +52,4 @@
 - [x] GREEN — 796 tests, strict types, isolated Node archive, four router cases, 36 budget traces and 40 hosted summaries passed.
 - [x] Merge main at ee565d200 into the assembled A1 through B5 stack at 731cc00aa without conflicts.
 - [x] Check npm latest (0.3.4), document 0.3.5 and refresh both workspace locks through chat-migration-lockfiles.
+- [x] Update the release assertion in tests/runtime/chat-core-host.spec.ts after it rejected the new manifest version. Keep exact version matching.
