@@ -52,4 +52,16 @@ assert.equal(typeof core.runSessionTurn, 'function');
 assert.equal(typeof core.ChatRuntime.prototype.consumeToolCalls, 'function');
 assert.equal(typeof core.ChatRuntime.prototype.applyContextBudgetGate, 'function');
 assert.equal(typeof core.consumePendingSteerMessages, 'function');
+
+// A CLI can install its own adapter before the first store read.
+const tools = await import(pkg.name + '/runtime/stores/localTools');
+tools.setLocalToolsAdapter({ id: 'cli', sendMessage: async () => ({ ok: true, result: 42 }) });
+const statuses = [];
+const stop = tools.localToolsStore.subscribe(({ available, executions }) => {
+  assert.equal(available, true);
+  statuses.push(executions.example?.status);
+});
+assert.equal(await tools.executeLocalTool('example', 'ls', {}), 42);
+stop();
+assert.deepEqual(statuses, [undefined, 'executing', 'completed']);
 assert.deepEqual(violations, [], 'Even caught UI access is forbidden');

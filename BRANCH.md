@@ -45,7 +45,7 @@
 ## Plan / Todo (lot-based)
 - [x] **Lot 0** — Verify branch, classify exports and check registry version (0.3.3).
 - [x] **Lot 1** — Reproduce the dependency in tests/node-imports.mjs under plain Node and wire it into tests/node-imports.test.ts.
-- [ ] **Lot 2** — Replace the writable and test the Svelte contract in tests/runtime/local-tools-store.test.ts.
+- [x] **Lot 2** — Replace the writable and test the Svelte contract in tests/runtime/local-tools-store.test.ts.
 - [ ] **Lot 3** — Document the entry points, bump the patch version and refresh workspace lock metadata.
 - [ ] **Lot 4** — Typecheck and test chat-core, chat-ui and ui. Check the packaged Node consumer and run chat E2E if consumer code changes.
 - [ ] **Lot 5** — Check CI and reviews, then hand off to the conductor for merge.
