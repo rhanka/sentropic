@@ -40,6 +40,7 @@ Every SQLite open validates `SELECT sqlite_version()` **before** enabling WAL or
   1. Store inode/device/link-count identity (`statSync`)
   2. Kernel POSIX write lock liveness via `/proc/locks` (read-only procfs check without touching the DB fd)
   3. Monotonic `storageEpoch` and `instanceId` in `cm_ownership`
+- When a database file is empty, a short-lived Linux abstract Unix socket keyed by device and inode elects one process to enable WAL. This prevents simultaneous shared-lock upgrades from refusing both initializers in the same network namespace. The socket leaves no filesystem entry. SQLite retains responsibility for writer exclusion across namespaces and after initialization.
 - Two processes racing or contending on the same module database cannot both hold the writer: the loser fails explicitly with `CanonicalOwnershipError('instance-busy')`, leaving zero partial writes or corruption. Handover after clean close or `SIGKILL` advances `storageEpoch` monotonically.
 
 ## 5. Durably Advertised `local-live` Profiles

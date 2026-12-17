@@ -4,6 +4,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { basename, dirname, resolve } from 'node:path';
 import { openIsolatedConnection, type SqliteConnection } from './connection.js';
 import { ensureCanonicalOwnedTable } from './schema.js';
@@ -342,6 +343,31 @@ const gateModuleIdentity = (db: SqliteConnection, moduleId: string | undefined):
   db.prepare('INSERT INTO cm_meta(key, value) VALUES(?, ?)').run(SQLITE_MODULE_KEY, moduleId);
 };
 
+// On a new file two concurrent journal_mode changes can both take SHARED
+// and then both fail to upgrade. Elect one initializer without waiting or
+// leaving a lock file after SIGKILL. SQLite still owns all writer exclusion
+// once WAL is established, including across Linux network namespaces.
+const enableWal = (db: SqliteConnection, path: string): void => {
+  const { dev, ino, size } = statSync(path, { bigint: true });
+  if (size !== 0n) {
+    db.exec('PRAGMA journal_mode = WAL');
+    return;
+  }
+  const guard = createServer();
+  // Local pipe binding is synchronous with exclusive: true. Node also emits
+  // the bind error on the next tick, after the synchronous refusal below.
+  guard.on('error', () => {});
+  guard.listen({ path: `\0cm-sqlite-wal-${dev}-${ino}`, exclusive: true });
+  if (!guard.listening) {
+    throw new CanonicalOwnershipError('instance-busy', 'SQLite WAL initialization already in progress');
+  }
+  try {
+    db.exec('PRAGMA journal_mode = WAL');
+  } finally {
+    guard.close();
+  }
+};
+
 export const openSqliteEngine = (options: SqliteOpenOptions): SqliteEngine => {
   if (process.platform !== 'linux') {
     throw new CanonicalOwnershipError('open-refused', 'SQLite ownership requires the qualified Linux process-isolation tuple');
@@ -379,7 +405,7 @@ export const openSqliteEngine = (options: SqliteOpenOptions): SqliteEngine => {
         throw new CanonicalOwnershipError('open-refused', predicate.reason ?? `refused engine ${engineVersion}`);
       }
       db.exec('PRAGMA locking_mode = EXCLUSIVE');
-      db.exec('PRAGMA journal_mode = WAL');
+      enableWal(db, canonicalPath);
       db.exec('PRAGMA synchronous = FULL');
       // GL4-FIX1 F9: temp/secure-delete guarantees apply here, before the kernel
       // bootstrap and any migration DDL, so every durable open has them from
