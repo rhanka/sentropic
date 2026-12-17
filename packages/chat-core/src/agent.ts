@@ -58,6 +58,7 @@ export function createAgentSession(options: AgentOptions) {
     || !Number.isSafeInteger(countTimeoutMs) || countTimeoutMs < 1 || countTimeoutMs > 2_147_483_647
     || options.tools?.some(t => t.projectedResultBytes != null &&
       (!Number.isSafeInteger(t.projectedResultBytes) || t.projectedResultBytes < 0))) throw new Error('Invalid budget');
+  const maxOutputBytes = options.limits?.maxOutputBytes ?? 65_536;
   const registry = new Map(options.tools?.map(tool => [tool.name, tool]));
   if (registry.size !== (options.tools?.length ?? 0) || (registry.size && !options.effect))
     throw new Error('Tools require unique names and an effect journal');
@@ -108,7 +109,7 @@ export function createAgentSession(options: AgentOptions) {
           ids = content.flatMap(b => b.type === 'tool_use' ? [b.id] : []);
           if (!ids.length || new Set(ids).size !== ids.length) throw new Error('Invalid tool group');
         } else {
-          if (ids.length !== content.length || content.some((b, i) => b.type !== 'tool_result' || b.tool_use_id !== ids[i]))
+          if (ids.length !== content.length || content.some((b, j) => b.type !== 'tool_result' || b.tool_use_id !== ids[j]))
             throw new Error('Unmatched tool result');
           ids = [];
         }
@@ -172,20 +173,24 @@ export function createAgentSession(options: AgentOptions) {
       sessionStore, messageStore, streamBuffer, mesh, streamSequencer: sequencer,
       async executeServerTool({ toolCall: { id, name, args: raw } }) {
         signal.throwIfAborted();
+        let intentStarted = false;
         try {
           const tool = registry.get(name), args = JSON.parse(raw);
           const record = (phase: 'intent' | 'outcome', result?: unknown) =>
             options.effect!(structuredClone({ phase, id, name, args, result }));
           let result: unknown = { status: 'denied' };
           if (tool?.validate(structuredClone(args)) === true &&
-              (name === 'bash' ? options.shell && typeof args.command === 'string' : tool.execute) &&
+              (name === 'bash' ? options.shell && typeof args.command === 'string' &&
+                (args.timeoutMs === undefined || (Number.isSafeInteger(args.timeoutMs) && args.timeoutMs > 0))
+                : tool.execute) &&
               await options.authorize?.(name, structuredClone(args), signal, id) === true) {
             signal.throwIfAborted();
+            intentStarted = true;
             await record('intent');
             signal.throwIfAborted();
             result = name === 'bash' ? await executeSessionTurnShell(
               { id, command: args.command, timeoutMs: args.timeoutMs ?? shellTimeoutMs }, options.shell!,
-              { deadlineAt, shellTimeoutMs, maxOutputBytes: options.limits?.maxOutputBytes ?? 1024 }, signal)
+              { deadlineAt, shellTimeoutMs, maxOutputBytes }, signal)
               : await tool.execute!(structuredClone(args), signal);
           }
           const outputForModel = JSON.stringify(result);
@@ -196,7 +201,7 @@ export function createAgentSession(options: AgentOptions) {
           await streamBuffer.append(streamId, 'tool_call_result', { tool_call_id: id, result }, seq, streamId);
           return { result, output: result, outputForModel, success: true, streamSeq: seq + 1 };
         } catch (error) {
-          ambiguous = true;
+          if (intentStarted) ambiguous = true;
           active!.abort(error);
           throw error;
         }
@@ -238,7 +243,7 @@ export function createAgentSession(options: AgentOptions) {
         estimateContextBudget: ({ rawInput }) => budgetSnapshot(snapshot.estimatedTokens +
           bytes([loopState.contentParts, loopState.toolCalls, rawInput]), snapshot.maxTokens, soft, hard),
         estimateToolResultProjectionChars: name => registry.get(name)?.projectedResultBytes ??
-          (name === 'bash' ? options.limits?.maxOutputBytes ?? 1024 : 1024),
+          (name === 'bash' ? maxOutputBytes : 1024),
         estimateTokenCountFromChars: n => n + 64,
         resolveBudgetZone: pct => resolveBudgetZone(pct, soft, hard),
         compactContextIfNeeded: async (_, before) => {
