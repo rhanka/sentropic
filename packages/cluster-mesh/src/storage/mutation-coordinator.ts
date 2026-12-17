@@ -16,6 +16,7 @@ export interface RootMutationNotice {
   readonly receipt: CommitReceipt;
 }
 export interface RootMutationHooks {
+  validateEffects?(grant: ScopeGrant<unknown>, merged: AtomicUnit): void;
   prepare?(base: BackendScopeState, prepared: BackendScopeState, grant: ScopeGrant<unknown>, notice: RootMutationNotice): void;
   accessible?(state: BackendScopeState, kind: RootReadKind, key: string, grant: ScopeGrant<unknown>): boolean;
   /** View-subject channel (Rule 1.1). Distinct from `accessible`, which answers
@@ -108,6 +109,7 @@ export class RootMutationCoordinator {
     if (!this.hooks.prepare && (merged.relationships.length + merged.barriers.length + merged.purgeIntents.length > 0)) {
       throw new UnsupportedProfileError('registered-module-effects');
     }
+    this.hooks.validateEffects?.(grant, merged);
     const verifyFence = () => {
       if (options.fence) {
         if (!this.hooks.fence) throw new UnsupportedProfileError('fenced-writers-v1');
