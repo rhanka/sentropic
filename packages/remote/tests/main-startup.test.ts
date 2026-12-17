@@ -395,12 +395,19 @@ test('should fail closed on real /trunk/v1 and /ws/v1 dials past REMOTE_V1_EXPIR
   assert.equal(runtime.trunk.activeLinkCount(), 0);
 });
 
-test('should flip /readyz to 503 immediately on write-ahead audit outage and recover when AuditPgSink probes healthy again', async (t) => {
+for (const failure of ['audit', 'clock']) test(
+  failure === 'clock' ? 'should fence active control, queued input and pending auth once while preserving kill'
+    : 'should report write-ahead audit outage and recover when AuditPgSink probes healthy again',
+  async (t) => {
   const clock = new Clock();
   clock.advance(nowMs);
   const origin = 'https://preprod.remote.sent-tech.ca';
   const cookie = '__Host-remote_session=owner-tok';
   let auditMode: 'ok' | 'hang' | 'down' = 'ok';
+  let qualified = true;
+  const events: string[] = [];
+  const inputStarted = Promise.withResolvers<void>();
+  const inputRelease = Promise.withResolvers<void>();
   const consumed = new Set<string>();
   // r4 §2.4: the targetId is server-derived (`${meshId}:${connectionId}:${acquireChallengeId}`)
   // and never travels on the wire, so the fake IdP mints the proof for whatever
@@ -410,7 +417,14 @@ test('should flip /readyz to 503 immediately on write-ahead audit outage and rec
   const auditSink = new AuditPgSink<BrokerReceipt>({
     now: () => clock.now(),
     pool: {
-      query: (async (sql: string) => {
+      query: (async (sql: string, params: unknown[] = []) => {
+        if (sql.includes('insert into audit.events')) {
+          events.push(String(params[0]));
+          if (failure === 'clock' && params[0] === 'term-in-intent') {
+            inputStarted.resolve();
+            await inputRelease.promise;
+          }
+        }
         // PR 46 readiness proves append capability: the privilege probe must
         // answer a real boolean column. In hang/down mode the probe reads
         // not-ready, exactly like a stalled or revoked backend.
@@ -471,12 +485,13 @@ test('should flip /readyz to 503 immediately on write-ahead audit outage and rec
     auditSink,
     stepUpJtiStore: jtiStore,
     controlStateStore: new InMemoryControlStateStore({ now: () => clock.now() }),
-    brokerGeneration: fakeClaimedBrokerGeneration(clock),
+    ...failure === 'clock' ? { brokerGenerationPool: fakeGenerationPool().pool }
+      : { brokerGeneration: fakeClaimedBrokerGeneration(clock) },
     // r4 §4.3.2 M5: the host clocksource (often `tsc`) is deliberately not a
     // qualified source, so the Linux adapter refuses to sample and the data
     // plane would fail closed. Inject an explicitly verified qualified clock.
     qualifiedClock: {
-      sample: () => ({ bootTimeMs: 1_000, utcMs: clock.now(), utcErrorBoundMs: 10 }),
+      sample: () => qualified ? { bootTimeMs: clock.now() - nowMs, utcMs: clock.now(), utcErrorBoundMs: 100 } : null,
     },
     termInBatchMs: 0,
     auditTimeoutMs: 30,
@@ -489,6 +504,9 @@ test('should flip /readyz to 503 immediately on write-ahead audit outage and rec
     await stopping;
   });
 
+  if (failure === 'clock') {
+    for (let i = 0; i < 8; i++) { clock.advance(1_000); await new Promise(r => setImmediate(r)); }
+  }
   // Populate AuditPgSink's 10 s readiness cache with `true`.
   assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/readyz`)).status, 200);
 
@@ -635,11 +653,51 @@ test('should flip /readyz to 503 immediately on write-ahead audit outage and rec
   await waitBrowser((r) => r.t === "term.ctl.state" && r.state === "granted");
 
   // Trigger a write-ahead audit hang (> 30 ms) while AuditPgSink's readiness cache is still warm!
-  auditMode = 'hang';
+  if (failure === 'audit') auditMode = 'hang';
   sendBrowser({
     t: 'term.in', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
     epoch: 1, inSeq: 1, ackThrough: 0, origin: 'user', dataB64: Buffer.from('a').toString('base64'),
   });
+  if (failure === 'clock') {
+    await withDeadline(inputStarted.promise, 'queued term.in');
+    const pending = new RuntimePeer();
+    assert.ok(runtime.trunk.dial(new Request(origin + '/trunk/v1', { headers: upgradeHeaders }), pending));
+    const closed = new Promise<number>(resolve => trunk.ws.once('close', resolve));
+    const before = trunk.received.length;
+    clock.advance(500);
+    qualified = false;
+    // Trip while the input is still waiting for its durable audit intent.
+    clock.advance(1_000);
+    assert.ok(runtime.controlState.snapshot().recoveryRequired);
+    assert.deepEqual(pending.closeCodes, [1008]);
+    assert.equal(pending.last('err').retryable, false);
+    assert.deepEqual(pending.records().map(r => r.t), ['hello', 'err']);
+    inputRelease.resolve();
+    assert.equal(await withDeadline(closed, 'policy close'), 1008);
+    const restricted = await waitBrowser(r => r.t === 'conn.state' && r.control === 'recovery-required');
+    assert.equal(restricted.controlGrant, false);
+    assert.equal(restricted.mode, 'restricted');
+    const tail = trunk.received.slice(before);
+    assert.equal(tail.at(-1)?.code, 'broker-generation-unconfirmed');
+    assert.ok(!tail.some(r => ['term.in', 'state.active', 'ready', 'authority.renew'].includes(String(r.t))));
+    const health = 'http://127.0.0.1:' + ports.healthPort;
+    assert.equal((await fetch(health + '/readyz')).status, 200);
+    const response = await fetch(health + '/healthz/control');
+    assert.equal(response.status, 200);
+    const status = await response.json();
+    assert.equal(status.clockQualified, false);
+    assert.equal(status.brokerFencePending, true);
+    assert.deepEqual(status.latches, ['recovery_required']);
+    assert.equal(events.filter(e => e === 'clock-unqualified').length, 1);
+    assert.ok(events.includes('term-in-outcome'));
+    const kill = await fetch('http://127.0.0.1:' + ports.publicPort + '/api/v1/kill', {
+      method: 'POST', headers: { origin, cookie },
+    });
+    assert.equal(kill.status, 200);
+    assert.equal((await kill.json()).fenced, true);
+    assert.ok(runtime.controlState.snapshot().killed);
+    return;
+  }
   const refusal = await waitBrowser((r) => r.t === "term.in.ack" && r.reason === "audit-unavailable");
   assert.equal(refusal.result, 'refused');
   // r4 §3.5 D6: an audit failure never removes the emergency plane from the
@@ -1064,4 +1122,43 @@ test('R2 fix3 m3-r2: explicit hardExpiry:false wins over the clock fallback in t
   );
   assert.deepEqual(peer.closeCodes, [1008]);
   assert.equal(controlStateStore.snapshot().recoveryRequired, true, 'recovery-required is latched');
+});
+
+test('should require pinned PROD configuration and serve emergency-only without watcher evidence', async t => {
+  const config = {
+    REMOTE_MESH_ID: 'remote-prod',
+    REMOTE_PUBLIC_ORIGIN: 'https://remote.sent-tech.ca',
+    REMOTE_OIDC_REDIRECT_URI: 'https://remote.sent-tech.ca/auth/callback',
+    REMOTE_CLOCK_URL: 'https://clock-watch.platform.svc.cluster.local/v1/qualification',
+    REMOTE_CLOCK_NODE_NAME: 'node-1',
+    REMOTE_CLOCK_REVISION: 'b'.repeat(64),
+    REMOTE_CLOCK_INVENTORY: 'a'.repeat(64),
+  };
+  const parse = (overrides = {}) => readMondayServerConfig(mondayEnv({ ...config, ...overrides }), {
+    readCredential: readFakeCredential, now: () => nowMs,
+  });
+  for (const key of Object.keys(config).filter(k => k.startsWith('REMOTE_CLOCK_'))) {
+    assert.throws(() => parse({ [key]: undefined }), new RegExp(key));
+  }
+  assert.throws(() => parse({ REMOTE_CLOCK_URL: config.REMOTE_CLOCK_URL + '?other' }), /REMOTE_CLOCK_URL/);
+  assert.throws(() => parse({ REMOTE_CLOCK_NODE_NAME: 'not/a/node' }), /REMOTE_CLOCK_NODE_NAME/);
+  const clock = new Clock();
+  clock.advance(nowMs);
+  const gen = fakeGenerationPool();
+  const runtime = createMondayRemoteRuntime(parse(), {
+    clock, readCredential: readFakeCredential, clockProbe: async () => { throw new Error('offline'); },
+    brokerGenerationPool: gen.pool, controlStateStore: new InMemoryControlStateStore(),
+    auditSink: new AuditPgSink({ pool: { query: async () => ({ rows: [], rowCount: 0 }) } }),
+    stepUpJtiStore: new PgStepUpJtiStore({ pool: { query: async () => ({ rows: [] }) } }),
+    siteLoginBackend: readySiteLoginBackend, stepUpProofSource: readyProofSource, host: '127.0.0.1',
+  });
+  t.after(async () => { const stopping = runtime.stop(); clock.advance(5_000); await stopping; });
+  const ports = await runtime.start();
+  const health = 'http://127.0.0.1:' + ports.healthPort;
+  assert.equal((await fetch(health + '/readyz')).status, 200);
+  const status = await (await fetch(health + '/healthz/control')).json();
+  assert.equal(status.clockQualified, false);
+  assert.equal(status.brokerGeneration, null);
+  assert.equal(gen.row.broker_generation, 0);
+  assert.deepEqual(status.latches, ['recovery_required']);
 });
