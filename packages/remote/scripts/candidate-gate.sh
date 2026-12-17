@@ -165,6 +165,7 @@ interop)
     case "$phase" in expiry*) set -- "$@" -e "REMOTE_V1_EXPIRES_AT=$(utc_in 45)" ;; esac
     if [ "$phase" = clock ]; then
       mkdir -p "$run/clock"
+      rm -f "$run/clock/lost" # The run directory survives repeat invocations.
       set -- "$@" -e NODE_OPTIONS=--import=/gate/clock.mjs \
         --mount "type=bind,source=$REMOTE_PACKAGE_DIR/tests/interop-gate/clock.mjs,target=/gate/clock.mjs,readonly" \
         --mount "type=bind,source=$run/clock,target=/gate/clock,readonly"
