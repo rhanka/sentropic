@@ -1,5 +1,5 @@
 /**
- * BR14a Lot 5 — @sentropic/chat-ui local tools store.
+ * @sentropic/chat-core local tools store.
  *
  * UI-generic core for local-tool availability, definitions, executions,
  * permission prompts, and policy operations. Host-specific transport is
@@ -36,8 +36,6 @@
  *   it, without editing this package's enum. The executor stays host-injected
  *   through `attachLocalToolMachine` / `setLocalToolsAdapter`.
  */
-import { writable } from 'svelte/store';
-
 import type { LocalToolsAdapter } from '../hosts/types.js';
 
 /**
@@ -477,11 +475,51 @@ export const getLocalToolDefinitions = (): LocalToolDefinition[] => {
 
 const now = () => Date.now();
 
-export const localToolsStore = writable<LocalToolsState>({
-  available: hasExtensionRuntimeMessaging(),
-  tools: getLocalToolDefinitions(),
-  executions: {},
-});
+function createLocalToolsStore() {
+  type Subscriber = { run: (value: LocalToolsState) => void; invalidate?: () => void };
+  const subscribers = new Set<Subscriber>();
+  const pending: Array<() => void> = [];
+  let state: LocalToolsState | undefined;
+
+  // Discover the host on first use, so importing this module never probes Chrome.
+  const read = () => state ??= {
+    available: hasExtensionRuntimeMessaging(),
+    tools: getLocalToolDefinitions(),
+    executions: {},
+  };
+
+  function subscribe(run: Subscriber['run'], invalidate?: () => void) {
+    const subscriber = { run, invalidate };
+    subscribers.add(subscriber);
+    run(read());
+    return () => { subscribers.delete(subscriber); };
+  }
+
+  function set(value: LocalToolsState) {
+    state = value;
+    // Invalidate before delivery. Nested writes append behind this snapshot.
+    const flush = pending.length === 0;
+    for (const { run, invalidate } of subscribers) {
+      invalidate?.();
+      pending.push(() => run(value));
+    }
+    if (flush) {
+      try {
+        for (const notify of pending) notify();
+      } finally {
+        pending.length = 0;
+      }
+    }
+  }
+
+  function update(fn: (current: LocalToolsState) => LocalToolsState) {
+    set(fn(read()));
+  }
+
+  return { subscribe, set, update };
+}
+
+export const localToolsStore = createLocalToolsStore();
 
 const upsertExecution = (
   toolCallId: string,
