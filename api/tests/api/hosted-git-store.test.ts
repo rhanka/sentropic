@@ -37,7 +37,7 @@ describe('PostgreSQL hosted Git declaration concurrency', () => {
     await store.save(first);
     const [changed, withdrawn] = await Promise.all([
       store.save(next).then(() => true, error => {
-        expect(error).toThrow(/revision conflict/);
+        expect(error).toMatchObject({ code: 'DECLARATION_REVISION_CONFLICT' });
         return false;
       }),
       withdraw(),
