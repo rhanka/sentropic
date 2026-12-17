@@ -137,7 +137,8 @@
     "tests/step-up-ui.test.ts",
     "tests/terminal-csp.test.ts",
     "tests/test-script-recursion.test.ts",
-    "tests/workflow-contract.test.ts"
+    "tests/workflow-contract.test.ts",
+    "tests/interop-gate/browser.ts"
   ],
   "files": {
     "Dockerfile": "6a1fc3ee97bc5dd861f9df5a9286242334eb019620a82725bc01a2d31f78ec02",
