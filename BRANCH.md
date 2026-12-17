@@ -41,7 +41,8 @@
 - [x] Exercise Hydrogen 1–2 in interop-gate/cases.ts with a real browser connection and workstation catalogue.
 - [x] Remove the catalogue patch, re-signing and wire translations for the v2 client.
 - [x] Remove the resolved channel-refusal expectation after observing a renewal on the original trunk.
-- [ ] Check v2 fields and terminal lifecycle on the unmodified wire.
+- [x] Assert negotiation, opaque identities and ISO deadlines on the unmodified wire.
+- [ ] Check lifecycle with an actively observed terminal.
 - [ ] Clear the 14 known failures and run the strict gate with rc.6.
 - [ ] Run typecheck, lint, the Remote suite, build-remote-image and test-remote-interop.
 - [ ] Check PR CI and release the dedicated test environment.

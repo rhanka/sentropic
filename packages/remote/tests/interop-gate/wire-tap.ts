@@ -5,8 +5,6 @@ import { encodeRecord, FrameDecoder, TRUNK_RECORD_MAX_BYTES } from '../../src/se
 
 export type WireRecord = Record<string, unknown>;
 export interface WireEvent { readonly at: number; readonly from: 'broker' | 'h2a'; readonly record: WireRecord }
-export const rowLifts = ['protocol-revision', 'boot-id', 'trunk-id', 'hard-expires-at', 'bye-kill-id'] as const;
-export type LiftName = typeof rowLifts[number] | 'deadline-slack';
 
 export class WireTap {
   readonly events: WireEvent[] = [];

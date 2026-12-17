@@ -7,7 +7,6 @@ import { cpSync, existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Tier } from '../browser-gate/tier.ts';
-import type { LiftName } from './wire-tap.ts';
 import { WireTap } from './wire-tap.ts';
 
 const installation = process.env.REMOTE_H2A_CLIENT_DIR!;
@@ -17,7 +16,10 @@ const clientVersion = () => JSON.parse(readFileSync(join(packageDirectory, 'pack
 const load = async (name: string) => await import(join(packageDirectory, 'dist/runtime/remote-agent', `${name}.js`));
 
 export interface LinkStatus { readonly state: string; readonly reason?: string }
-export type Terminal = 'available' | 'unavailable';
+export interface WorkstationOptions {
+  readonly terminal?: 'available' | 'unavailable';
+  readonly noticeFirst?: boolean;
+}
 
 /** Creates the node key with h2a's own keyring; returns the half a broker is given. */
 export async function createIdentity(): Promise<{ readonly nodeId: string; readonly publicKeyPem: string; readonly version: string }> {
@@ -39,7 +41,7 @@ export class Workstation {
   }
 
   /** A fresh store per link: a kill is durable on the workstation. */
-  static async start(tier: Tier, lifts: readonly LiftName[], terminal?: Terminal): Promise<Workstation> {
+  static async start(tier: Tier, { terminal, noticeFirst }: WorkstationOptions = {}): Promise<Workstation> {
     const [cli, websocket] = [await load('cli-up-runner'), await load('trunk-websocket')];
     const home = mkdtempSync(join(tmpdir(), 'h2a-workstation-'));
     const [root, configDir] = [join(home, 'root'), join(home, 'config')];
@@ -88,7 +90,7 @@ export class Workstation {
       root, configDir, env, ...wiring,
       // Exercise the broker's expiry notice before the local expiry timer in one
       // run. Both deadlines on the wire stay unchanged.
-      ...(lifts.includes('deadline-slack') ? { clock: {
+      ...(noticeFirst ? { clock: {
         now: Date.now,
         setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms + 1_000),
         clearTimeout,
