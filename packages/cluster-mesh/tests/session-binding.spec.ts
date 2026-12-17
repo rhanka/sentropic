@@ -27,7 +27,7 @@ import {
   type SessionBindingInputV1, type SessionCallerRefV1, type SessionMandateHeaderV1,
 } from '../src/memory/session-binding.js';
 import {
-  createEngramMemorySessionBindingActivation, registerEngramMemoryTools, ENGRAM_MEMORY_SESSION_BINDING_ACTIVATION_BRAND,
+  callEngramMemoryTool, createEngramMemorySessionBindingActivation, registerEngramMemoryTools, ENGRAM_MEMORY_SESSION_BINDING_ACTIVATION_BRAND,
   type EngramMemoryBuiltin, type EngramMemorySessionBindingActivation,
   type EngramMemorySessionEntriesReaderV1, type EngramMemorySessionOwnershipCheckV1,
   type EngramMemoryTransportDefinition,
@@ -952,5 +952,41 @@ describe('session binding at the transport: the hop wires the builder into the m
     const admitted = await hopTransport(hopDefinition(branded), { meta: { [H2A_SESSION_META_KEY]: vector } });
     expect(admitted.result.isError).not.toBe(true);
     expect(admitted.captured[0]!.memory!.binding.session_binding?.session_pseudo_id).toBe(vector.sessionPseudoId);
+  });
+});
+
+describe('session binding on the in-process call of a host', () => {
+  const session: SessionContextBindingV1 = { tenant_id: IDENTITY.tenantId, workspace_id: IDENTITY.workspaceId,
+    derived_worktree_id: `wt:${'1'.repeat(64)}`, session_pseudo_id: 'session:resolved', reader_is_local: false, reader_content_authorized: false };
+  const call = async (context: unknown, answer: unknown = { ok: true, output: {} }, scope = IDENTITY as { tenantId: string; workspaceId: string }) => {
+    const captured: { readonly ctx: StpConnectorContext; readonly options: unknown; readonly signal: unknown }[] = [];
+    const { signal } = new AbortController();
+    const builtin = { runtime: () => ({ server: {
+      callTool: async (_tool: string, _args: unknown, ctx: StpConnectorContext, options: unknown, given: unknown) => {
+        captured.push({ ctx, options, signal: given });
+        return { isError: false, content: [], structuredContent: answer };
+      } } }) } as unknown as EngramMemoryBuiltin;
+    const result = await callEngramMemoryTool(builtin, { tool: 'engram_memory_search', args: {}, scope, session, signal, resolveContext: async () => context });
+    expect(captured.map((item) => item.signal)).toEqual([signal]);
+    return { result, binding: captured[0]!.ctx.memory!.binding, options: captured[0]!.options };
+  };
+
+  it('should attach the resolved session on the v2 profile only, and never keep one that arrived pre-attached', async () => {
+    const preAttached = { ...session, session_pseudo_id: 'session:pre-attached', reader_is_local: true };
+    const v2 = await call(hopContext(MEMORY_WIRE_PROFILE_ID_V2, preAttached));
+    expect(v2).toMatchObject({ result: { ok: true, output: {} }, options: { idempotencyKey: undefined, elicitationRef: undefined } });
+    expect(v2.binding.session_binding).toEqual(session);
+    for (const profile of [MEMORY_WIRE_PROFILE_ID, undefined]) {
+      expect('session_binding' in (await call(hopContext(profile, preAttached))).binding).toBe(false);
+    }
+  });
+
+  it('should refuse a context that is missing or names another scope, and an answer that is not the published envelope', async () => {
+    const ctx = hopContext(MEMORY_WIRE_PROFILE_ID_V2);
+    await expect(call(undefined)).rejects.toThrow();
+    await expect(call({ ...ctx, memory: undefined })).rejects.toThrow(/another scope/);
+    await expect(call(ctx, undefined, { ...IDENTITY, tenantId: 'tenant:elsewhere' })).rejects.toThrow(/another scope/);
+    await expect(call(ctx, undefined, { ...IDENTITY, workspaceId: 'workspace:elsewhere' })).rejects.toThrow(/another scope/);
+    for (const answer of [null, 'text', {}]) await expect(call(ctx, answer)).rejects.toThrow(/published envelope/);
   });
 });
