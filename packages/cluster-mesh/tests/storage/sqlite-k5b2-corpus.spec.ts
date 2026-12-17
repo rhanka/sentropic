@@ -172,6 +172,7 @@ const createSqliteIndexedFixture = (opts: {
               nowMs: () => kernelNow,
             }),
       },
+      ...(opts.generation?.fencing === 'required' ? { fences: true } : {}),
       ...(opts.durableLifecycle ? { journal: true, fences: true, lifecycle: true } : {}),
     },
     generation: opts.generation,
@@ -942,6 +943,7 @@ describe('S2g complete K5b-2 corpus on durable SQLite', () => {
     const v2 = ctx.bound.leasedSnapshotsV2(CLAIM_V2);
     const goodFence: WriterFence = { fenceId: 'w-1', epoch: '1' };
     const staleFence: WriterFence = { fenceId: 'w-1', epoch: '0' };
+    ctx.kernel.provisionFence(ctx.bound.scope, ctx.grant.principalId, goodFence);
 
     await expectDeniedNoReason(() => g.begin('v-f'), 'missing caller fence');
     await expectDeniedNoReason(() => g.begin('v-f', undefined, { fence: staleFence }), 'stale caller fence');
@@ -1152,6 +1154,8 @@ describe('S2g complete K5b-2 corpus on durable SQLite', () => {
     });
     const f1: WriterFence = { fenceId: 'w1', epoch: '1' };
     const f2: WriterFence = { fenceId: 'w2', epoch: '2' };
+    ctx.kernel.provisionFence(ctx.bound.scope, ctx.grant.principalId, f1);
+    ctx.kernel.provisionFence(ctx.bound.scope, ctx.grant.principalId, f2);
     const g = ctx.bound.generationsExact(CLAIM_GEN);
 
     const publish = async (port: GenerationsPort, view: string, rec: Record<string, string>, meta: string, fence?: WriterFence) => {
@@ -2016,7 +2020,7 @@ describe('S2g complete K5b-2 corpus on durable SQLite', () => {
     const mKernel = createSqliteKernel({
       path: join(mDir, 'maint.db'),
       moduleId: 'engram-live',
-      durable: { generations: true },
+      durable: { generations: true, fences: true },
       generation: {
         fencing: 'required',
         maintenance: {
