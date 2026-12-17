@@ -155,6 +155,56 @@ async function drains(context: Context, lifts: readonly LiftName[]): Promise<voi
 
 const field = (name: string) => ({ tap }: Workstation) => `ready.${name} is ${formatOf(tap.last('broker', 'ready')?.[name])}`;
 
+// cond5 row 12 (amendment 14): h2a's own `err` before `term.opened` is how a
+// locally refused open comes back, and the broker must answer that channel and
+// keep the trunk. A well-formed open for a session this workstation never shared
+// is refused by its terminal bridge, so the tap reads the real `err` and then
+// checks the link survived it. The trunk is the socket: a broker hello is the
+// first record of every connection, so a second one is a reconnect and the fixed
+// messages below keep this case's expected failure exactly matchable.
+async function errBeforeOpened(context: Context): Promise<void> {
+  const workstation = await serve(context, rowLifts);
+  const { tap } = workstation;
+  const trunks = tap.count('broker', 'hello');
+  tap.inject({
+    t: 'term.open', ch: 2, sid: 'gate-unshared-session', mode: 'observe',
+    afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24,
+  });
+  await until(5_000, () => tap.count('h2a', 'err') > 0 || workstation.status().state !== 'ready');
+  const err = tap.last('h2a', 'err');
+  const status = workstation.status();
+  if (err === undefined || err.ch !== 2) {
+    throw new Error(`h2a answered the refused open with ${err === undefined ? 'nothing' : `${String(err.t)} ch ${String(err.ch)}`}; ${ending({ tap, status })}`);
+  }
+  if (tap.count('h2a', 'term.opened') !== 0) throw new Error('h2a opened a terminal its bridge refused');
+  await sleep(2_000);
+  if (tap.count('broker', 'hello') > trunks) {
+    throw new Error('the trunk did not survive the channel error: h2a opened a new one');
+  }
+  if (workstation.status().state !== 'ready') throw new Error('the trunk was not ready after the channel error');
+  if (tap.closeCode !== undefined) throw new Error('the trunk closed after the channel error');
+  // The link is still serving: the broker's next ping is answered on it.
+  const before = tap.count('h2a', 'pong');
+  tap.inject({ t: 'ping', at: Date.now() });
+  await until(3_000, () => tap.count('h2a', 'pong') > before);
+  if (tap.count('h2a', 'pong') === before) throw new Error('h2a stopped answering pings after the channel error');
+}
+
+// cond5 row 15 (amendment 14): the broker's M4 overlap probe only works if the
+// answer names the probe. h2a 0.98.12 answers the ping without the id, so this is
+// an expected failure until the workstation release that carries row 15 lands;
+// the `pong` it sends is the record under test, never a shape the broker invented.
+async function echoesProbeId(context: Context): Promise<void> {
+  const { tap } = await serve(context, rowLifts);
+  const probeId = randomBytes(8).toString('base64url');
+  const before = tap.count('h2a', 'pong');
+  tap.inject({ t: 'ping', at: Date.now(), probeId });
+  await until(3_000, () => tap.count('h2a', 'pong') > before);
+  const pong = tap.last('h2a', 'pong');
+  const answer = pong === undefined || tap.count('h2a', 'pong') === before ? 'nothing' : pong.probeId === undefined ? 'pong, probeId absent' : pong.probeId === probeId ? 'pong, probeId echoed' : 'pong, probeId different';
+  if (answer !== 'pong, probeId echoed') throw new Error(`h2a answered the probe with ${answer}`);
+}
+
 export const cases: readonly InteropCase[] = [
   { id: 'row-1-protocol-revision', phase: 'link', run: (context) => row(context, 'protocol-revision', ({ tap }) =>
     `h2a offered ${protocolVersionsOf(tap.last('h2a', 'auth'))}, the broker ${protocolVersionsOf(tap.last('broker', 'hello'))}`) },
@@ -174,4 +224,8 @@ export const cases: readonly InteropCase[] = [
   { id: 'scenario-hard-expiry-notice', phase: 'expiry', run: (context) => expires(context, []) },
   { id: 'scenario-broker-drain', phase: 'drain', run: (context) => drains(context, []) },
   { id: 'lifted-broker-drain', phase: 'drain-lifted', run: (context) => drains(context, rowLifts) },
+  // cond5 B1 (amendment 14): the two broker-side rows a browser-less link can
+  // still prove on the wire.
+  { id: 'b1-err-before-term-opened', phase: 'link', run: errBeforeOpened },
+  { id: 'b1-probe-pong-echoes-probe-id', phase: 'link', run: echoesProbeId },
 ];
