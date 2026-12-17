@@ -32,7 +32,7 @@
 
 ## Plan / Todo (lot-based)
 - [x] Require the approved preprod bound and keep expiry deployment-specific.
-- [ ] Separate migration from rollout and pin the qualified registry image.
+- [x] Separate migration from rollout and pin the qualified registry image.
 - [ ] Supply a guarded candidate publication path.
 - [x] Verify the inherited commits and push them intact.
 - [x] Close Hydrogen 3–5 in broker.test.ts and the step-up intent, and verify relocation-equivalence.test.ts.
