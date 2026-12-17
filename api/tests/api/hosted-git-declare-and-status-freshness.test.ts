@@ -6,6 +6,7 @@ import { db } from '../../src/db/client';
 import { liveGitDeclarations } from '../../src/db/control-schema';
 import { workspaces } from '../../src/db/schema';
 import { createJwksAdapter } from '../../src/services/auth/jwks-adapter';
+import { putCmWorkspaceMember } from '../../src/services/identity/cm-tenancy';
 import { PLATFORM_TENANT_ID } from '../../src/services/workspace-service';
 import { cleanupAuthData, createTestUser } from '../utils/auth-helper';
 import { ensureSigningKey } from '../utils/oauth-consent-flow';
@@ -198,5 +199,48 @@ describe('hosted-git-declare-and-status-freshness', () => {
       expect(result.status).toBe(400);
       expect(await result.json()).toMatchObject({ error: { code: 'INVALID_CURSOR' } });
     }
+  });
+
+  it('requires an editor on both bindings for another principal and keeps the owner', async () => {
+    expect((await request(path, 'POST', declaration())).status).toBe(201);
+    const owner = sub;
+    const other = await createTestUser({ withWorkspace: true, withSession: false, role: 'guest' });
+    sub = other.id;
+    const target = other.workspaceId!;
+    await db.update(workspaces).set({ type: 'code' }).where(eq(workspaces.id, target));
+    await putCmWorkspaceMember(target, owner, 'editor');
+    const revise = () => request(path + '/' + declarationId, 'PATCH', { ...tuple,
+      expectedDeclarationRevision: 1, patch: { serverWorkspaceId: target, bindingRevision: 2 } });
+    const withdraw = () => request(path + '/' + declarationId + '/withdraw', 'POST', withdrawal);
+    expect((await request('/status?workspaceId=' + workspaceId)).status).toBe(403);
+    expect((await (await request(path)).json()).items).toEqual([]);
+    await putCmWorkspaceMember(workspaceId, sub, 'viewer');
+    expect((await request('/status?workspaceId=' + workspaceId)).status).toBe(200);
+    expect((await (await request(path)).json()).items).toMatchObject([{ declarationId }]);
+    vi.stubEnv('LIVE_GIT_ENABLED', '0');
+    for (const response of [await revise(), await withdraw()]) {
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ error: { code: 'DECLARATION_FORBIDDEN' } });
+    }
+    await putCmWorkspaceMember(workspaceId, sub, 'editor');
+    expect(await (await revise()).json()).toMatchObject({ error: { code: 'INSUFFICIENT_WORKSPACE_ROLE' } });
+    vi.stubEnv('LIVE_GIT_ENABLED', '1');
+    await putCmWorkspaceMember(target, sub, 'admin');
+    expect((await revise()).status).toBe(200);
+    const [row] = await db.select().from(liveGitDeclarations).where(eq(liveGitDeclarations.declarationKey,
+      JSON.stringify(['declaration', PLATFORM_TENANT_ID, declarationId, tuple.cloneId, tuple.worktreeId])));
+    expect(row.payload).toMatchObject({ principal: owner, tenant: PLATFORM_TENANT_ID, serverWorkspaceId: target });
+    expect((await request(path + '/' + declarationId + '/withdraw', 'POST',
+      { ...withdrawal, declarationRevision: 2 })).status).toBe(200);
+  });
+
+  it('prevents another principal from revising or withdrawing an unbound declaration', async () => {
+    const unbound = { ...declaration(), serverWorkspaceId: undefined, bindingRevision: undefined };
+    expect((await request(path, 'POST', unbound)).status).toBe(201);
+    sub = (await createTestUser({ withWorkspace: true, withSession: false, role: 'editor' })).id;
+    const item = path + '/' + declarationId;
+    expect((await request(item, 'PATCH', { ...tuple, expectedDeclarationRevision: 1,
+      patch: { authorizedRoots: ['/new'] } })).status).toBe(403);
+    expect((await request(item + '/withdraw', 'POST', withdrawal)).status).toBe(403);
   });
 });
