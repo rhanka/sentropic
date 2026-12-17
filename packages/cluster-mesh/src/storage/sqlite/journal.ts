@@ -92,20 +92,22 @@ export class SqliteJournalStore {
   }
 
   #ensureSchema(): void {
-    for (const table of ['cm_journal_watermarks', 'cm_journal_events', 'cm_journal_consumers', 'cm_journal_snapshots']) {
-      createOwnedTableIfAbsent(this.engine.db, table);
-    }
-    // Legacy tables predating later columns gain them in place first; only
-    // then is the full canonical column set asserted, so a malformed
-    // pre-existing table is refused instead of trusted.
-    this.#ensureColumn('cm_journal_watermarks', 'retained_after', 'INTEGER NOT NULL DEFAULT 0');
-    this.#ensureColumn('cm_journal_consumers', 'resync_required', 'INTEGER NOT NULL DEFAULT 0');
-    this.#ensureColumn('cm_journal_snapshots', 'incarnation', "TEXT NOT NULL DEFAULT ''");
-    this.#ensureColumn('cm_journal_snapshots', 'consumed', 'INTEGER NOT NULL DEFAULT 0');
-    this.#ensureColumn('cm_journal_snapshots', 'complete', 'INTEGER NOT NULL DEFAULT 0');
-    for (const table of ['cm_journal_watermarks', 'cm_journal_events', 'cm_journal_consumers', 'cm_journal_snapshots']) {
-      assertCanonicalOwnedTable(this.engine.db, table);
-    }
+    this.#withImmediateTx(false, () => {
+      for (const table of ['cm_journal_watermarks', 'cm_journal_events', 'cm_journal_consumers', 'cm_journal_snapshots']) {
+        createOwnedTableIfAbsent(this.engine.db, table);
+      }
+      // Legacy tables predating later columns gain them in place first; only
+      // then is the full canonical column set asserted, so a malformed
+      // pre-existing table is refused instead of trusted.
+      this.#ensureColumn('cm_journal_watermarks', 'retained_after', 'INTEGER NOT NULL DEFAULT 0');
+      this.#ensureColumn('cm_journal_consumers', 'resync_required', 'INTEGER NOT NULL DEFAULT 0');
+      this.#ensureColumn('cm_journal_snapshots', 'incarnation', "TEXT NOT NULL DEFAULT ''");
+      this.#ensureColumn('cm_journal_snapshots', 'consumed', 'INTEGER NOT NULL DEFAULT 0');
+      this.#ensureColumn('cm_journal_snapshots', 'complete', 'INTEGER NOT NULL DEFAULT 0');
+      for (const table of ['cm_journal_watermarks', 'cm_journal_events', 'cm_journal_consumers', 'cm_journal_snapshots']) {
+        assertCanonicalOwnedTable(this.engine.db, table);
+      }
+    });
   }
 
   #withImmediateTx<T>(inTx: boolean, operation: () => T): T {

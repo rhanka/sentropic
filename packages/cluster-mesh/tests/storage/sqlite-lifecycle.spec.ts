@@ -16,7 +16,7 @@ import { describe, it } from 'vitest';
 import { GENERATION_FAMILY_CATALOGUE, type GenerationFamilyClaim } from '../../src/storage/profiles.js';
 import { generationDescriptorDigest, type GenerationDescriptorConfig } from '../../src/storage/descriptor.js';
 import type { ScopedRuntime } from '../../src/storage/scope-runtime.js';
-import { createSqliteKernel } from '../../src/storage/sqlite/index.js';
+import { createInMemoryPrivateKeyProvider, createSqliteKernel } from '../../src/storage/sqlite/index.js';
 import { openSqliteEngine } from '../../src/storage/sqlite/engine.js';
 import {
   applySqliteMigrations,
@@ -85,7 +85,13 @@ describe('S3 durable SQLite barriers, disposal, compaction and migrations', () =
       incarnation,
       cursorSecret: 's3-disp-secret',
       now: clock,
-      durable: { journal: true, fences: true, generations: true, lifecycle: true },
+      durable: {
+        journal: true,
+        fences: true,
+        generations: true,
+        lifecycle: true,
+        privateKeyProvider: createInMemoryPrivateKeyProvider(),
+      },
       generation: { descriptor: PRIVATE_DESCRIPTOR },
     });
 
@@ -423,7 +429,7 @@ describe('S3 durable SQLite barriers, disposal, compaction and migrations', () =
 
       // Reconcile and complete migration cleanly
       const reconciled = applySqliteMigrations(e4, assets);
-      assert.equal(reconciled.length, 1);
+      assert.equal(reconciled.length, assets.length - 1);
       assert.equal(reconciled[0]!.id, v2.id);
       verifySqliteInstallation(e4, assets);
     } finally {
@@ -474,6 +480,113 @@ describe('S3 durable SQLite barriers, disposal, compaction and migrations', () =
       assert.notEqual(v2Row?.status, 'complete', 'failed interrupted upgrade must not record complete');
     } finally {
       e6.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  // GL4-FIX1 F2: a legacy (0.30.21) database upgrades forward through 003; 001 stays byte-identical.
+  it('upgrades a legacy database through 003 dropping cm_gen_private_keys and scrubbing key bytes', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-f2-legacy-'));
+    const assets = loadSqliteAssets();
+    assert.ok(assets.length >= 3, 'manifest must declare the forward 003 drop asset');
+    assert.match(assets[2]!.file, /^003-/);
+    const marker = 'abcdef0123456789'.repeat(4);
+
+    const legacyPath = join(dir, 'legacy.db');
+    const e1 = openSqliteEngine({ path: legacyPath, moduleId: 'engram-live' });
+    try {
+      applySqliteMigrations(e1, assets.slice(0, 2));
+      verifySqliteInstallation(e1, assets.slice(0, 2));
+      e1.db
+        .prepare('INSERT INTO cm_gen_private_keys(scope_key, view_ref, key_hex) VALUES(?, ?, ?)')
+        .run('legacy-scope', 'legacy-view-ref', marker);
+    } finally {
+      e1.close();
+    }
+
+    const e2 = openSqliteEngine({ path: legacyPath, moduleId: 'engram-live' });
+    try {
+      const applied = applySqliteMigrations(e2, assets);
+      assert.equal(applied.length, assets.length - 2, 'only the forward drop asset applies to a legacy database');
+      verifySqliteInstallation(e2, assets);
+      const tables = e2.db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'cm_gen_private_keys'")
+        .all() as unknown as readonly { name: string }[];
+      assert.equal(tables.length, 0, 'legacy raw-key table must be dropped by the forward migration');
+      const version = e2.db.prepare("SELECT value FROM cm_meta WHERE key = 'schema_version'").get() as { value: string };
+      assert.equal(version.value, String(assets.at(-1)!.toVersion), 'schema version bumped by the forward migration');
+      // GL4-FIX2 F1: the migration itself scrubs the WAL and the database file; the
+      // bytes are checked with the upgraded store still open and no manual checkpoint.
+      assert.deepEqual(
+        directoryContainsBytes(dir, marker),
+        [],
+        'forward migration must remove legacy key bytes from DB and WAL while the store stays open',
+      );
+    } finally {
+      e2.close();
+    }
+    assert.deepEqual(directoryContainsBytes(dir, marker), [], 'no legacy key bytes survive in DB or WAL after upgrade');
+    rmSync(dir, { recursive: true, force: true });
+  }, 60_000);
+
+  // GL4-FIX2 F1: opening a GL2-seeded database through the kernel scrubs the legacy key
+  // bytes from the database and WAL while the upgraded store keeps running.
+  it('scrubs legacy key bytes while a kernel-open GL2 database stays open', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-f1-kernel-'));
+    const path = join(dir, 'kernel-upgrade.db');
+    const assets = loadSqliteAssets();
+    const marker = 'feedfacecafebeef'.repeat(4);
+
+    const seed = openSqliteEngine({ path, moduleId: 'engram-live' });
+    try {
+      applySqliteMigrations(seed, assets.slice(0, 2));
+      seed.db
+        .prepare('INSERT INTO cm_gen_private_keys(scope_key, view_ref, key_hex) VALUES(?, ?, ?)')
+        .run('gl2-scope', 'gl2-view-ref', marker);
+    } finally {
+      seed.close();
+    }
+
+    const kernel = createSqliteKernel({
+      path,
+      moduleId: 'engram-live',
+      incarnation: 's3-f1-kernel',
+      cursorSecret: 's3-f1-secret',
+      durable: { lifecycle: true },
+    });
+    try {
+      const tables = kernel.engine.db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'cm_gen_private_keys'")
+        .all() as unknown as readonly { name: string }[];
+      assert.equal(tables.length, 0, 'kernel open must apply the forward 003 drop');
+      assert.deepEqual(
+        directoryContainsBytes(dir, marker),
+        [],
+        'kernel open must remove legacy key bytes from DB and WAL while the store stays open',
+      );
+    } finally {
+      kernel.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  // GL4-FIX1 F9: temp_store/secure_delete are set by the engine before any migration or bootstrap DDL.
+  it('applies temp_store MEMORY and secure_delete ON at engine open before migrations run', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-f9-'));
+    const engine = openSqliteEngine({ path: join(dir, 'f9.db'), moduleId: 'engram-live' });
+    try {
+      const pragmaValue = (name: string): string => {
+        const row = engine.db.prepare(`PRAGMA ${name}`).get() as Record<string, unknown>;
+        return String(row[name] ?? Object.values(row)[0]);
+      };
+      assert.equal(pragmaValue('temp_store'), '2', 'temp_store must be MEMORY (2) from the first statement');
+      assert.equal(pragmaValue('secure_delete'), '1', 'secure_delete must be ON (1) from the first statement');
+      const migrations = engine.db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('cm_sqlite_migrations', 'cm_gen_views')")
+        .all() as unknown as readonly { name: string }[];
+      assert.equal(migrations.length, 0, 'pragmas are already effective before any migration/bootstrap table exists');
+    } finally {
+      engine.close();
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
@@ -1267,6 +1380,7 @@ describe('S3 durable SQLite barriers, disposal, compaction and migrations', () =
     const clock = () => '2026-12-16T11:00:00.000Z';
     const SECRET_A = 'MID-ERASURE-SECRET-A-111';
     const SECRET_B = 'MID-ERASURE-SECRET-B-222';
+    const privateKeyProvider = createInMemoryPrivateKeyProvider();
     const openKernel = () =>
       createSqliteKernel({
         path,
@@ -1274,7 +1388,7 @@ describe('S3 durable SQLite barriers, disposal, compaction and migrations', () =
         incarnation,
         cursorSecret: 's3-mid-secret',
         now: clock,
-        durable: { journal: true, fences: true, generations: true, lifecycle: true },
+        durable: { journal: true, fences: true, generations: true, lifecycle: true, privateKeyProvider },
         generation: { descriptor: PRIVATE_DESCRIPTOR },
       });
     const makeCtx = (assertAuth: () => Promise<void> = async () => undefined) => ({

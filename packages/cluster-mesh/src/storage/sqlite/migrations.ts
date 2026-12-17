@@ -336,5 +336,15 @@ export const applySqliteMigrations = (
     }
   }
 
+  // GL4-FIX2 F1: pages freed by an upgrade (for example the raw-key table dropped by
+  // 003) only reach the main database file on checkpoint, so checkpoint, compact and
+  // truncate the WAL before returning while the upgraded store stays open.
+  if (appliedReceipts.length > 0) {
+    const db = engine.db;
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    db.exec('VACUUM');
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  }
+
   return Object.freeze(appliedReceipts);
 };
