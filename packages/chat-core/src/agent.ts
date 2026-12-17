@@ -9,6 +9,8 @@ import type { SessionTurnPorts } from './session-turn.js';
 import type { ChatState } from './types.js';
 import { createSessionTurnMeter } from './session-turn-meter.js';
 import { executeSessionTurnShell } from './session-turn-shell.js';
+import { bytes, measure, type CountInput, type RequestBody } from './agent-budget.js';
+import { budgetSnapshot, resolveBudgetZone, type ContextBudgetSnapshot } from './context-budget.js';
 export { mapMessages };
 
 type Block = { type: 'text'; text: string } | { type: 'tool_use'; id: string; name: string; input: object }
@@ -20,17 +22,23 @@ export interface AgentOptions {
   scope: Scope;
   model: Model;
   transport(path: '/v1/messages', body: { model: string; messages: readonly Message[];
-    max_tokens: number; stream: boolean; tools?: readonly { name: string; input_schema: object; description?: string }[] }, signal: AbortSignal): Promise<Response>;
+    system?: string; max_tokens: number; stream: boolean; tools?: readonly { name: string; input_schema: object; description?: string }[] }, signal: AbortSignal): Promise<Response>;
+  countTokens?(path: '/v1/messages/count_tokens', body: CountInput, signal: AbortSignal): Promise<Response>;
+  budget?(snapshot: ContextBudgetSnapshot & { source: 'utf8-estimate' | 'count_tokens' }): void;
+  recall?: string;
+  skills?: readonly string[];
   stream?: LoadGateway;
   history?: readonly Message[];
   tools?: readonly { name: string; inputSchema: object; description?: string;
+    projectedResultBytes?: number;
     validate(args: object): boolean; execute?(args: object, signal: AbortSignal): Promise<unknown> }[];
   effect?: (entry: { phase: 'intent' | 'outcome'; id: string; name: string; args: object; result?: unknown }) => Promise<void>;
   usage?: (report: ReturnType<ReturnType<typeof createSessionTurnMeter>['reported']>) => void;
   shell?: SessionTurnPorts['shell'];
   authorize?: (name: string, args: object, signal: AbortSignal) => Promise<boolean>;
   journal?: (turn: { scope: Scope; model: Model; prompt: string; content: string; messages?: Message[] }) => Promise<void>;
-  limits?: { timeoutMs?: number; shellTimeoutMs?: number; maxOutputBytes?: number };
+  limits?: { contextWindow?: number; countTimeoutMs?: number; soft?: number; hard?: number;
+    timeoutMs?: number; shellTimeoutMs?: number; maxOutputBytes?: number };
 }
 
 export function createAgentSession(options: AgentOptions) {
@@ -41,11 +49,29 @@ export function createAgentSession(options: AgentOptions) {
   if (![sessionId, workspaceId, userId, providerId, modelId].every(s => s?.trim())
     || !Number.isSafeInteger(timeout) || timeout < 1 || timeout > 2_147_483_647)
     throw new Error('Invalid text session configuration');
+  const { soft = 75, hard = 90, contextWindow = 8192, countTimeoutMs = 2000 } = options.limits ?? {};
+  if (!(0 < soft && soft < hard && hard <= 100) || !Number.isSafeInteger(contextWindow) || contextWindow < 1
+    || !Number.isSafeInteger(countTimeoutMs) || countTimeoutMs < 1 || countTimeoutMs > 2_147_483_647
+    || options.tools?.some(t => t.projectedResultBytes != null &&
+      (!Number.isSafeInteger(t.projectedResultBytes) || t.projectedResultBytes < 0))) throw new Error('Invalid budget');
   const registry = new Map(options.tools?.map(tool => [tool.name, tool]));
   if (registry.size !== (options.tools?.length ?? 0) || (registry.size && !options.effect))
     throw new Error('Tools require unique names and an effect journal');
   const tools = [...registry.values()].map(({ name, inputSchema, description }) =>
     ({ name, input_schema: inputSchema, ...(description && { description }) }));
+  const system = [options.recall, ...options.skills ?? []].filter(Boolean).join('\n\n');
+  const request = (messages: readonly Message[]) => ({ model: modelId, stream: !!options.stream,
+    max_tokens: 1024, ...(system && { system }), ...(tools.length && { tools }), messages });
+  async function send(body: RequestBody, signal: AbortSignal) {
+    signal.throwIfAborted();
+    let abort!: () => void;
+    const cancelled = new Promise<never>((_, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener('abort', abort, { once: true });
+    });
+    try { return await Promise.race([options.transport('/v1/messages', structuredClone(body), signal), cancelled]); }
+    finally { signal.removeEventListener('abort', abort); }
+  }
   let ambiguous = false;
   const history = structuredClone([...(options.history ?? [])]);
   const events: StoredStreamEvent[] = [];
@@ -67,17 +93,11 @@ export function createAgentSession(options: AgentOptions) {
     const seen = new Set<string>();
     const sequencer = new InMemoryStreamSequencer(), meter = createSessionTurnMeter(Number.MAX_SAFE_INTEGER);
     const shellTimeoutMs = options.limits?.shellTimeoutMs ?? timeout, deadlineAt = Date.now() + timeout;
+    let snapshot: ContextBudgetSnapshot;
+    let attempts = 0;
     const mesh: MeshDispatchPort = {
       async invoke({ messages }) {
-        signal.throwIfAborted();
-        const pending = options.transport('/v1/messages', { model: modelId, stream: !!options.stream,
-          max_tokens: 1024, ...(tools.length && { tools }), messages: structuredClone(messages as Message[]) }, signal);
-        const aborted = new Promise<never>((_, reject) => {
-          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-          signal.throwIfAborted();
-        });
-        const response = await Promise.race([pending, aborted]);
-        return { raw: response };
+        return { raw: await send(request(messages as Message[]), signal) };
       },
       async *invokeStream(request) {
         const { raw } = await mesh.invoke(request);
@@ -105,7 +125,7 @@ export function createAgentSession(options: AgentOptions) {
             signal.throwIfAborted();
             result = name === 'bash' ? await executeSessionTurnShell(
               { id, command: args.command, timeoutMs: args.timeoutMs ?? shellTimeoutMs }, options.shell!,
-              { deadlineAt, shellTimeoutMs, maxOutputBytes: options.limits?.maxOutputBytes ?? 16384 }, signal)
+              { deadlineAt, shellTimeoutMs, maxOutputBytes: options.limits?.maxOutputBytes ?? 1024 }, signal)
               : await tool.execute!(structuredClone(args), signal);
           }
           const outputForModel = JSON.stringify(result);
@@ -139,6 +159,8 @@ export function createAgentSession(options: AgentOptions) {
     const config = { ...ids, streamId, providerId, modelId, workspaceId, signal, tools, readOnly: scope.readOnly,
       enforceTodoUpdateMode: false, todoAutonomousExtensionEnabled: false };
     await runAssistantRounds(loopState, async (iteration, max) => {
+      snapshot = await measure(options, request(messages), signal);
+      if (snapshot.zone === 'hard') throw new Error('Context budget exceeded');
       const result = await runtime.consumeAssistantStream({ streamId, loopState, request: {
         messages, providerId, model: modelId, userId, sessionId, workspaceId, signal } });
       signal.throwIfAborted();
@@ -150,15 +172,18 @@ export function createAgentSession(options: AgentOptions) {
         seen.add(call.id);
       }
       const batch = await runtime.consumeToolCalls({ ...config, loopState, currentMessages: messages,
-        localToolNames: new Set(), contextBudgetReplanAttempts: 0, maxReplanAttempts: 1,
+        localToolNames: new Set(), contextBudgetReplanAttempts: attempts, maxReplanAttempts: 1,
         softZoneCode: 'context_budget_risk', hardZoneCode: 'context_budget_blocked',
-        estimateContextBudget: () => ({ estimatedTokens: JSON.stringify(messages).length + 1024,
-          maxTokens: 8192, occupancyPct: 0, zone: 'normal' }),
-        estimateToolResultProjectionChars: () => 1024, estimateTokenCountFromChars: n => n,
-        resolveBudgetZone: pct => pct >= 90 ? 'hard' : pct >= 75 ? 'soft' : 'normal',
+        estimateContextBudget: ({ rawInput }) => budgetSnapshot(snapshot.estimatedTokens +
+          bytes([loopState.contentParts, loopState.toolCalls, rawInput]), snapshot.maxTokens, soft, hard),
+        estimateToolResultProjectionChars: name => registry.get(name)?.projectedResultBytes ??
+          (name === 'bash' ? options.limits?.maxOutputBytes ?? 1024 : 1024),
+        estimateTokenCountFromChars: n => n + 64,
+        resolveBudgetZone: pct => resolveBudgetZone(pct, soft, hard),
         compactContextIfNeeded: async (_, snapshot) => snapshot, writeContextBudgetStatus: async () => {},
         markTodoIterationState: () => {}, buildExecuteServerToolInput: ctx =>
-          ({ ...ctx, ...config, contextBudgetReplanAttempts: 0 }) });
+          ({ ...ctx, ...config, contextBudgetReplanAttempts: attempts }) });
+      attempts = batch.contextBudgetReplanAttempts;
       signal.throwIfAborted();
       if (batch.shouldBreakLoop) throw new Error('Tool loop stopped');
       const next = await runtime.finalizeAssistantIteration({
