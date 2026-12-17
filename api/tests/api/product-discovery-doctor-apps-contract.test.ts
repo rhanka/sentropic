@@ -11,6 +11,7 @@ const discovery = createProductDiscoveryRouter({ resolve: () => config });
 const member = { sub: 'alice', tid: 'team', clientId: 'h2a-cli', jti: 'id', jkt: null, scopes: ['product:read'] };
 const product = createProductRouter({
   authenticate: async () => ({ ok: true, principal: member }),
+  tenant: async (_, tid) => tid,
   role: async (_, id) => id === 'member' ? 'viewer' : null,
   server: () => ({ clusterId: config.clusterId, apiVersion: 'sentropic.product/v1',
     runtimeGenerationId: 'runtime', modules: [] }),

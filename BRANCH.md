@@ -61,7 +61,7 @@
   - [x] Retain verified credential identifiers and enforce a single product audience.
   - [x] Check product bearer verification and refusals in `product-auth.test.ts`.
 - [ ] Lot 3 — Serve shared member reads over HTTP and MCP.
-  - [ ] Test doctor and pagination in `product-doctor-apps.test.ts`.
+  - [x] Test doctor and pagination in `product-doctor-apps.test.ts`.
   - [ ] Project the six backend checks and runtime generation.
   - [ ] Filter the catalog by tenant and current workspace membership.
   - [ ] Validate shared input and enforce workspace roles.
