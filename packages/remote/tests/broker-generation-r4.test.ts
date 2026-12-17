@@ -133,13 +133,11 @@ test('r4 §4.3.9 M3: a delayed heartbeat response cannot renew authority from it
   clock.advance(2_000); // second heartbeat request submitted now, response held
   await new Promise((r) => setTimeout(r, 10));
   clock.advance(10_000);
-  qc.set(sample(11_000, startMs + 16_000, 100));
+  qc.set(sample(17_000, startMs + 16_000, 100));
   fake.releaseHeartbeat();
   await new Promise((r) => setTimeout(r, 10));
-  // The late response cannot extend authority to its receipt time: the window
-  // stays anchored at the request sample and is already expired.
-  assert.equal(gen.state().authorityExpiresAtMs, requestAnchored, 'never re-anchored at receipt time');
-  assert.ok(gen.state().authorityExpiresAtMs! < startMs + 16_000);
+  assert.equal(gen.isConfirmed(), false);
+  assert.equal(gen.state().authorityExpiresAtMs, null, 'expired window cleared');
   assert.equal(gen.authorityValid(), false, 'the expired window is not valid');
   await gen.close();
 });
@@ -196,7 +194,7 @@ test('r4 §4.3.9 M3: the predecessor barrier waits 7 s on the boot clock, then a
   qc.set(() => sample(1_000 + (clock.now() - startMs), clock.now(), 100));
   // The barrier deadline was anchored at claim receipt: boot 1_000 + 7_000.
   // 6.9 s of boot time: not yet.
-  await tick(6_900);
+  for (const ms of [2_000, 2_000, 2_000, 900]) await tick(ms);
   assert.equal(gen.barrierComplete(), false);
   assert.equal(fake.queries.some((q) => q.sql === brokerAdvanceWatermarkSql), false, 'no watermark before the barrier');
   // Past 7 s of boot time: the watermark advance commits fenced_through = mine - 1.
@@ -231,11 +229,10 @@ test('r4 §4.3.9 M5: losing clock qualification during the barrier restarts the 
   assert.equal(gen.state().clockUnqualified, true);
   assert.equal(fake.queries.some((q) => q.sql === brokerAdvanceWatermarkSql), false);
   // A fresh qualified sample restarts the conservative wait from that sample.
-  qc.set(sample(20_000, startMs + 8_500, 100));
+  qc.set(() => sample(20_000 + clock.now() - startMs - 8_500, clock.now()));
   await tick(1_600);
   assert.equal(gen.barrierComplete(), false, 'wait restarted from the new sample, not certified from the old one');
-  qc.set(sample(20_000 + predecessorBarrierMs + 100, startMs + 10_200 + predecessorBarrierMs, 100));
-  await tick(predecessorBarrierMs + 1_600);
+  for (let i = 0; i < 7; i++) await tick(1_500);
   assert.equal(gen.barrierComplete(), true);
   await gen.close();
 });
@@ -443,7 +440,7 @@ test('MAJOR-8: a held claim anchors the predecessor barrier at receipt, not at t
   qc.set(() => sample(1_000 + (clock.now() - startMs), clock.now(), 100));
   // 6.9 s after receipt: not yet, even though 11.9 s elapsed since the request
   // (the old request-anchored deadline would already have fired at boot 8_000).
-  await tick(6_900);
+  for (const ms of [2_000, 2_000, 2_000, 900]) await tick(ms);
   assert.equal(gen.barrierComplete(), false);
   assert.equal(fake.queries.some((q) => q.sql === brokerAdvanceWatermarkSql), false);
   await tick(1_600);
@@ -451,3 +448,62 @@ test('MAJOR-8: a held claim anchors the predecessor barrier at receipt, not at t
   assert.equal(gen.barrierComplete(), true);
   await gen.close();
 });
+
+for (const [name, held] of [['claim', brokerClaimSql], ['heartbeat', brokerHeartbeatSql], ['watermark', brokerAdvanceWatermarkSql]]) {
+  test('should discard a late ' + name + ' even after fresh green and restart the entire barrier', async () => {
+    const clock = new Clock();
+    clock.advance(startMs);
+    const fake = createPool();
+    const current = () => sample(clock.now() - startMs, clock.now());
+    const qc = controllableClock(current);
+    let release: (() => void) | undefined;
+    let losses = 0;
+    let restricted = false;
+    let holding = true;
+    const gen = createBrokerGeneration({
+      clock, qualifiedClock: qc, v1ExpiresAtMs,
+      hooks: {
+        onSuperseded() {}, onGenerationLost() {}, onClockLoss() { losses++; },
+        onHeartbeatRow(row) { if (row.killed) restricted = true; },
+      },
+      pool: { query: (async (sql: string, values: unknown[]) => {
+        const result = await fake.pool.query(sql, values);
+        if (holding && sql === held) {
+          holding = false;
+          await new Promise<void>(resolve => { release = resolve; });
+          result.rows[0].killed = true;
+        }
+        return result;
+      }) as BrokerGenerationPool['query'] },
+    });
+    const tick = async () => { clock.advance(500); await new Promise(r => setImmediate(r)); };
+    qc.set(null);
+    assert.equal((await gen.claim()).kind, 'unavailable');
+    assert.equal(fake.queries.length, 0);
+    qc.set(current);
+    const claim = gen.claim();
+    if (held !== brokerClaimSql) { await claim; gen.start(); }
+    for (let i = 0; !release && i < 16; i++) await tick();
+    assert.ok(release);
+    qc.set(sample(current().bootTimeMs, clock.now() + 120));
+    assert.equal(gen.checkClockContinuity(), false);
+    qc.set(null);
+    assert.equal(gen.checkClockContinuity(), false);
+    assert.equal(losses, 2, 'one startup loss and one step');
+    qc.set(current);
+    assert.ok(gen.checkClockContinuity());
+    release();
+    await claim;
+    await new Promise(r => setImmediate(r));
+    assert.ok(restricted, 'restrictive row still merged');
+    assert.equal(gen.state().authorityBootDeadline, null);
+    assert.equal(gen.state().authorityExpiresAtMs, null);
+    assert.equal(gen.isConfirmed(), false);
+    gen.start();
+    for (let i = 0; i < 14; i++) await tick();
+    assert.equal(gen.barrierComplete(), false);
+    for (let i = 0; i < 8; i++) await tick();
+    assert.ok(gen.barrierComplete());
+    await gen.close();
+  });
+}
