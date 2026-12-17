@@ -53,6 +53,7 @@
   - [x] Lock the safe policy and retain application worker support in `content-application-csp.test.ts`.
 - [x] Align the provider version, API lock and APP-P1 digest with the 0.2.32 manifest.
 - [x] Pin the packed 0.2.32 archive and verify its SHA-512 in the selected consumer fixture.
-- [ ] Lot 2 — Enforce both headers at the HTTP edge before live and release dispatch.
-  - [ ] Verify the host contract in `apps/artifact-content/tests/application-mode.test.ts`.
-  - [ ] Run package tests, type checks, lint and PR checks.
+- [x] Lot 2 — Enforce both headers at the HTTP edge before live and release dispatch.
+  - [x] Verify the host contract in `apps/artifact-content/tests/application-mode.test.ts`.
+  - [x] Run package type checks and lint.
+  - [ ] Complete the package and API suites and PR checks.
