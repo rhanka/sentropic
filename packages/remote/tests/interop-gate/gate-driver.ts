@@ -39,8 +39,8 @@ async function run(): Promise<void> {
     try {
       await exercise({
         tier,
-        dial: async (lifts, terminal) => {
-          const workstation = await Workstation.start(tier, lifts, terminal);
+        dial: async (options) => {
+          const workstation = await Workstation.start(tier, options);
           dialled.push(workstation);
           return workstation;
         },

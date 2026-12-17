@@ -259,10 +259,9 @@ test-remote-browser: check-env
 
 # Interoperability gate: the published h2a workstation client, pinned with its
 # integrity in tests/interop-gate/h2a-client/package-lock.json, holds the trunk of
-# the same candidate pod. Known mismatches are expected failures, each with its
-# exact error (tests/interop-gate/expected-failures.json); INTEROP_STRICT=1 fails
-# on every one of them. The browser image only lends openssl.
-INTEROP_STRICT ?=
+# the same candidate pod. Require all 20 cases for release with INTEROP_STRICT=1.
+# The browser image only lends openssl.
+INTEROP_STRICT ?= 1
 .PHONY: test-remote-interop
 test-remote-interop: check-env
 	@$(REMOTE_CANDIDATE_GATE) REMOTE_TOOLS_IMAGE="$(REMOTE_NODE_IMAGE)" REMOTE_CERTIFICATE_IMAGE="$(REMOTE_BROWSER_IMAGE)" \
