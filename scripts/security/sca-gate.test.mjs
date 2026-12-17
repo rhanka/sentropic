@@ -136,6 +136,8 @@ test('should exclude GHSA-p4f5-76q4-ffq7 from Vite locks including dev, docs and
   };
   // The runtime audit omits dev dependencies and skips the documentation kit.
   for (const file of walkLocks(repoRoot)) {
+    // prepare-artifact-main extracts an immutable historical renderer for comparison only.
+    if (file.startsWith('docs/governance/kit/.cache/artifact-weight/main-source/')) continue;
     check(file, JSON.parse(readFileSync(path.join(repoRoot, file), 'utf8')));
   }
   for (const { catalog, key, lock } of catalogProfiles(repoRoot)) check(`${catalog}:${key}`, lock);

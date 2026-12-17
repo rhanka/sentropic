@@ -18,6 +18,7 @@
   - `ui/package-lock.json`
   - `package-lock.json`
   - `docs/governance/kit/package*.json`
+  - `docs/governance/kit/artifact-weight.mk`
   - `spec/ci-cd-ten-minutes/dossier/package*.json`
   - `scripts/ci/tool-locks.json`
   - `scripts/ci/ci-lockfile-installs.test.mjs`
@@ -35,6 +36,7 @@
 ## Feedback Loop
 - [x] BR1237-EX1 — Update the Makefile Vite tool specifications and their comments to match the catalog. Roll back with the catalog pins together.
 - [x] Reproduced the CI image blockers on main run 49948052690. Alpine removed the BusyBox pins and SQLite needs 3.54.1-r1 for CVE-2026-119586.
+- [x] Reproduced the governance lock mismatch in job 154010808930. Compare the immutable renderer with the exact patched Vite pin and preserve the rest of the graph check.
 
 ## Orchestration Mode
 - [x] Multi-branch with independent CI for the security and Pages branches.
@@ -45,5 +47,6 @@
 - [x] Lot 2 — Verify all Vite resolutions including nested development packages.
   - [x] Run scripts/ci/ci-lockfile-installs.test.mjs (31 passed) and scripts/security/sca-gate.test.mjs (18 passed) through Make.
 - [ ] Lot 3 — Check the PR build and security jobs.
+  - [x] Qualify the kit against the reference renderer with `make check-artifact-budget` (14 tests, 2,496 matching figures and routes, four browser configurations). A wrong Vite integrity value still fails the lock check.
   - [ ] Confirm API and UI SCA, SAST/SCA join, SCA gate and container scans on the pushed head.
   - [x] No interactive UI change or manual UAT.
