@@ -303,15 +303,25 @@ describe('shared PostgreSQL activation conformance', () => {
     expect(await store.consume(input, async () => true)).toBeUndefined();
   });
 
-  it('should bound cleanup work and leave other namespaces untouched', async () => {
+  it('should bound cleanup work over expired and invalidated records', async () => {
     const adapter = createPostgresActivationStore({ pool, namespace: 'cleanup:test' });
-    for (let i = 0; i < 3; i++) await issue(`cleanup-${i}`, 55_000, adapter);
+    for (let i = 0; i < 3; i++) await seed(`cleanup-expired-${i}`, { namespace: 'cleanup:test', issuedAgoMs: 60_000, liveMs: 30_000 });
+    for (let i = 0; i < 3; i++) await issue(`cleanup-live-${i}`, 55_000, adapter);
     const other = await issue('foreign-cleanup', 55_000, foreign);
-    // Due-ness comes from the generation step below, never from a seeding deadline: a record
-    // stays untouched while it is live, whatever the scheduler does (CI run 49932892773).
-    expect(await adapter.cleanup(2)).toEqual({ flows: 0, tickets: 0 });
-    await adapter.invalidate();
+    // Time-expiry branch: these six rows are due because the database clock has passed their
+    // deadline, so nothing here waits (CI run 49932892773 needed no deadline to seed them).
     let count = 0;
+    for (let i = 0; i < 4; i++) {
+      const removed = await adapter.cleanup(2);
+      expect(removed.flows + removed.tickets).toBeLessThanOrEqual(2);
+      count += removed.flows + removed.tickets;
+    }
+    expect(count).toBe(6);
+    expect(await adapter.cleanup(2)).toEqual({ flows: 0, tickets: 0 });
+    // Generation branch: the live records only become due with the closed-serving step, and the
+    // deletion stays bounded to the same budget per call.
+    await adapter.invalidate();
+    count = 0;
     for (let i = 0; i < 4; i++) {
       const removed = await adapter.cleanup(2);
       expect(removed.flows + removed.tickets).toBeLessThanOrEqual(2);
