@@ -74,5 +74,6 @@
   - [x] Keep artifact availability independent of discovery and invocation.
   - [x] Enforce workspace agreement and apply read-only policy.
 - [ ] Lot 5 — Run API typecheck, lint, focused tests and naming checks.
+  - [x] Guard CLI5 code and fixtures in `product-naming.test.ts`.
   - [ ] Exercise public pairing and authenticated diagnostics. No UI or extension changes.
   - [ ] Document deployment settings, open the PR against main and monitor checks.
