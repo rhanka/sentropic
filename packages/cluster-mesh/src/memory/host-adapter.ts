@@ -164,13 +164,22 @@ const BINDING_REGISTRY = Symbol.for('sentropic.h2a-memory-host.host-bindings/v1'
 const bindingRegistry = (): HostBindingRegistry => {
   const slots = globalThis as unknown as Record<symbol, unknown>;
   const slot = slots[BINDING_REGISTRY];
-  if (isRecord(slot) && slot.version === 1 && slot.bindings instanceof Map) return slot as unknown as HostBindingRegistry;
+  if (isRecord(slot) && Object.getOwnPropertyDescriptor(slot, 'version')?.value === 1
+    && Object.getOwnPropertyDescriptor(slot, 'bindings')?.value instanceof Map) {
+    return slot as unknown as HostBindingRegistry;
+  }
   if (slot !== undefined) {
     return refuse('memory_host_binding_invalid', 'the process-global memory host registry is not the versioned one this package writes');
   }
-  const created: HostBindingRegistry = { version: 1, bindings: new Map() };
+  const created: HostBindingRegistry = Object.freeze({ version: 1, bindings: new Map<string, OpenBinding>() });
   slots[BINDING_REGISTRY] = created;
   return created;
+};
+
+const registeredOpener = (bindings: HostBindingRegistry['bindings'], ref: string): OpenBinding | undefined => {
+  if (!bindings.has(ref)) return undefined;
+  const open = bindings.get(ref);
+  return typeof open === 'function' ? open : refuse('memory_host_binding_invalid', 'the registered memory host opener is invalid');
 };
 
 /** Bind a memory host under the reference the central is configured with. Returns its removal. */
@@ -179,7 +188,7 @@ export const registerH2AMemoryHostBindingV1 = (hostBindingRef: string, open: Ope
     refuse('memory_host_binding_invalid', 'a memory host binding needs a reference and an opener');
   }
   const { bindings } = bindingRegistry();
-  if (bindings.has(hostBindingRef)) refuse('memory_host_binding_conflict', 'a memory host is already bound under this reference');
+  if (registeredOpener(bindings, hostBindingRef)) refuse('memory_host_binding_conflict', 'a memory host is already bound under this reference');
   bindings.set(hostBindingRef, open);
   return () => { if (bindings.get(hostBindingRef) === open) bindings.delete(hostBindingRef); };
 };
@@ -259,7 +268,8 @@ const createAdapter = (host: H2AMemoryHostBindingV1, builtin: H2AMemoryBuiltinV1
 
 /** The adapter of the memory host bound under this reference. Nothing stands in for a host that is not bound. */
 export const createH2AMemoryHostAdapterV1 = async (options: { readonly hostBindingRef: string }): Promise<H2AMemoryHostAdapterV1> => {
-  const open = bindingRegistry().bindings.get(options.hostBindingRef) ?? refuse('memory_host_unbound', 'no memory host is bound under this reference');
+  const open = registeredOpener(bindingRegistry().bindings, options.hostBindingRef)
+    ?? refuse('memory_host_unbound', 'no memory host is bound under this reference');
   const host = await open();
   const builtin = host.service.governed;
   const accepted = (builtin?.parameterSchema.properties.hostBindingRef as { readonly enum?: unknown } | undefined)?.enum;
