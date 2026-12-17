@@ -16,9 +16,10 @@ const expected = {
   profileDigest: 'cd'.repeat(32), policyRevision: 'p1', targetOrigin: 'https://a.example.test',
 };
 async function issue(id: string, ttl = 55_000, adapter = store) {
-  const ticket = { ...binding, ticketId: id, expiresAt: Date.now() + ttl };
+  const tickets = adapter.tickets;
+  if (!tickets.issue) throw new Error('activation fixtures require database-clock issuance');
+  const ticket = await tickets.issue({ ...binding, ticketId: id }, ttl);
   const flow = { ...expected, ticketId: id, flowId: id, expiresAt: ticket.expiresAt };
-  await adapter.tickets.put(ticket);
   await adapter.flows.put(flow);
   return { ticket, flow, input: { ticketId: id, flowId: id, expected } };
 }
@@ -89,6 +90,16 @@ describe('shared PostgreSQL activation conformance', () => {
       const expired = await short.issue(binding);
       await pool.query('SELECT pg_sleep(0.08)');
       await expect(short.redeem(expired.ticketId, binding)).rejects.toThrow('invalid ticket');
+    } finally { clock.mockRestore(); }
+  });
+
+  it('should seed fixtures at the database clock so app clock skew cannot shorten them', async () => {
+    const realNow = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(realNow - 120_000);
+    try {
+      const { ticket, flow } = await issue('db-clock-seed');
+      expect(await store.tickets.peek(ticket.ticketId)).toEqual(ticket);
+      expect(await store.flows.peek(flow.flowId)).toEqual(flow);
     } finally { clock.mockRestore(); }
   });
 
@@ -251,9 +262,12 @@ describe('shared PostgreSQL activation conformance', () => {
 
   it('should bound cleanup work and leave other namespaces untouched', async () => {
     const adapter = createPostgresActivationStore({ pool, namespace: 'cleanup:test' });
-    for (let i = 0; i < 3; i++) await issue(`cleanup-${i}`, 150, adapter);
+    for (let i = 0; i < 3; i++) await issue(`cleanup-${i}`, 55_000, adapter);
     const other = await issue('foreign-cleanup', 55_000, foreign);
-    await pool.query('SELECT pg_sleep(0.18)');
+    // Due-ness comes from the generation step below, never from a seeding deadline: a record
+    // stays untouched while it is live, whatever the scheduler does (CI run 49932892773).
+    expect(await adapter.cleanup(2)).toEqual({ flows: 0, tickets: 0 });
+    await adapter.invalidate();
     let count = 0;
     for (let i = 0; i < 4; i++) {
       const removed = await adapter.cleanup(2);
