@@ -56,7 +56,8 @@
 - [x] Lot 2 — Expose cluster v0.4 and product OAuth metadata.
   - [x] Cover the public documents in `product-discovery.test.ts`.
   - [x] Validate deployment origins and build the service descriptors.
-  - [ ] Update the preset and tier-specific registrations with `oauth-register-client.test.ts`.
+  - [x] Update the preset and tier-specific registrations with `oauth-register-client.test.ts`.
+  - [ ] Verify upgrades in `product-registration.test.ts` for each tier.
   - [ ] Check product bearer verification and refusals in `product-auth.test.ts`.
 - [ ] Lot 3 — Serve shared member reads over HTTP and MCP.
   - [ ] Test doctor and pagination in `product-doctor-apps.test.ts`.

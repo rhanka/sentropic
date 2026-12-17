@@ -244,7 +244,7 @@ describe('h2a-cli preset (owner-delegated public CLI)', () => {
     OAUTH_CLIENT_ALLOWED_USER_IDS: 'owner-sub',
   };
 
-  it('registers a public PKCE loopback client with refresh, five scopes + offline_access, owner only', () => {
+  it('registers a public PKCE loopback client with product scopes and owner-only access', () => {
     const values = buildOAuthClientRegistration(cliEnv);
     expect(values).toMatchObject({
       clientId: 'h2a-cli', clientSecretHash: null, requirePkce: true, requiredAcr: null,
@@ -252,8 +252,10 @@ describe('h2a-cli preset (owner-delegated public CLI)', () => {
       redirectUris: ['http://127.0.0.1/callback'], allowedUserIds: ['owner-sub'],
       resourceIndicators: ['https://preprod.sentropic.sent-tech.ca/api/v1/mcp'],
     });
-    expect(values.allowedScopes).toEqual(['mcp:discover', 'mcp:resources:read', 'mcp:tools:invoke',
-      'immo:artifacts:read', 'immo:artifacts:write', 'offline_access']);
+    expect(values.allowedScopes).toEqual(['openid', 'offline_access', 'mcp:discover', 'mcp:resources:read',
+      'mcp:tools:invoke', 'immo:artifacts:read', 'immo:artifacts:write', 'pages:artifacts:read',
+      'pages:artifacts:write', 'product:read', 'git:live:read', 'git:live:write', 'memory:read',
+      'remote:read', 'pages:read']);
   });
 
   it('requires the owner subject and the resource (no service principal, no audience-less token)', () => {
