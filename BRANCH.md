@@ -1,84 +1,63 @@
-# Feature: CLI5-1 product discovery, doctor and member apps
+# Feature: CLI5-2 hosted Git Live declarations and status
 
 ## Objective
-- [x] Deliver interfaces 1–3 of the CLI5 specification with the round 4 dispatcher amendment.
+- [x] Use CLI5-1 and the existing registration and code workspace authorities for interfaces 4 and 5.
 
 ## Scope / Guardrails
-- [x] Use the isolated cli5-1 clone and Make with API_PORT=9251 UI_PORT=5451 MAILDEV_UI_PORT=1251 ENV=test-cli5-1.
-- [x] Preserve artifact and memory contracts, the client subject allowlist and separate audiences. Leave integration to the conductor.
+- [x] Use tmp/clones/cli5-2 with API_PORT=9301 UI_PORT=5501 MAILDEV_UI_PORT=1301 ENV=test-cli5-2.
+- [x] Keep Engram indexing, artifact and memory contracts and all other product commands outside this change.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
-  - `packages/cluster-mesh/**`
-  - `package-lock.json`
   - `BRANCH.md`
   - `api/src/app.ts`
   - `api/src/routes/namespaces/product*.ts`
+  - `api/src/routes/namespaces/code-git-ports.ts`
   - `api/src/routes/namespaces/mcp.ts`
-  - `api/src/routes/namespaces/oauth-ingress.ts`
-  - `api/src/scripts/oauth-register-client.ts`
   - `api/src/services/product/**`
-  - `api/src/services/artifacts/instance.ts`
-  - `api/src/services/artifacts/transport.ts`
-  - `api/src/services/mcp/*.ts`
+  - `api/src/services/cluster-mesh/live-declarations.ts`
+  - `api/src/services/mcp/product*.ts`
+  - `api/src/services/mcp/registry-dispatch.ts`
   - `api/tests/api/product-*.test.ts`
-  - `api/tests/unit/oauth-register-client.test.ts`
-  - `api/drizzle/control/0025_product_cli_resources.sql`
-  - `api/drizzle/control/meta/_journal.json`
+  - `api/tests/api/hosted-git-*.test.ts`
   - `spec/CLI5_PRODUCT.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
+  - `packages/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `packages/cluster-mesh/**`
-  - `package-lock.json`
   - `.github/workflows/**`
   - `api/drizzle/*.sql`
 - **Exception process**:
   - [x] Record reason, impact and rollback before expanding scope.
 
 ## Feedback Loop
-- [x] BRCLI52-EX1 — Merge #1224 verbatim as required for GL4. Only upstream storage and locks change. Revert the merge to roll back.
-- [x] CLI5-1 retains the pinned artifact provider and leaves memory unbound.
+- [x] BRCLI52-EX1 applied only to the requested upstream merge of #1224. Revert that merge to remove its storage and lockfile changes.
+- [ ] Verify GL4, #1224 and #1241 ancestry on main before final qualification.
 
 ## AI Flaky tests
-- [x] No live AI calls or exceptions required.
+- [x] No AI integrations required.
 
 ## Orchestration Mode (AI-selected)
-- [x] Mono-branch in the CLI5 delivery plan.
+- [x] Mono-branch with upstream merges only.
 
 ## Plan / Todo (lot-based)
-- [x] Lot 0 — Confirm the existing lane, previous work, port allocation and revised contract.
-- [x] Lot 1 — Reproduce unmet discovery, metadata, doctor, apps and tool contracts.
-  - [x] Pin one failing case per route in `product-discovery-doctor-apps-contract.test.ts`.
-  - [x] Test envelopes and freshness in `product-envelope.test.ts`.
-  - [x] Test bounded pagination and pins in `product-cursor.test.ts`.
-  - [x] Implement shared version and deterministic status helpers.
-  - [x] Implement the complete LiveFreshnessV1 projection.
-  - [x] Authenticate and validate CursorPageV1 positions.
-- [x] Lot 2 — Expose cluster v0.4 and product OAuth metadata.
-  - [x] Cover the public documents in `product-discovery.test.ts`.
-  - [x] Validate deployment origins and build the service descriptors.
-  - [x] Update the preset and tier-specific registrations with `oauth-register-client.test.ts`.
-  - [x] Verify upgrades in `product-registration.test.ts` for each tier.
-  - [x] Retain verified credential identifiers and enforce a single product audience.
-  - [x] Check product bearer verification and refusals in `product-auth.test.ts`.
-- [x] Lot 3 — Serve shared member reads over HTTP and MCP.
-  - [x] Test doctor and pagination in `product-doctor-apps.test.ts`.
-  - [x] Project the six backend checks and runtime generation.
-  - [x] Filter the catalog by tenant and current workspace membership.
-  - [x] Validate shared input and enforce workspace roles.
-  - [x] Mount the HTTP routes and discovery in the application.
-- [x] Lot 4 — Compile and dispatch the additive product provider.
-  - [x] Check manifest and policy in `product-mcp-provider.test.ts`.
-  - [x] Verify real registry calls in `product-dispatch.test.ts`.
-  - [x] Implement the closed schemas and provider registration.
-  - [x] Wire the runner to the shared reads.
-  - [x] Keep artifact availability independent of discovery and invocation.
-  - [x] Enforce workspace agreement and apply read-only policy.
-- [x] Lot 5 — Run API typecheck, lint, focused tests and naming checks.
-  - [x] Guard CLI5 code and fixtures in `product-naming.test.ts`.
-  - [x] Record operator settings in `spec/CLI5_PRODUCT.md` and verify the initial 246 API checks.
-  - [x] Exercise public pairing and authenticated diagnostics in `product-mounted.test.ts`. No UI or extension changes.
-  - [ ] Document deployment settings, open the PR against main and monitor checks.
+- [x] Lot 0 — Verify the assigned clone and branch with harness and integrate the assigned heads.
+- [ ] Lot 1 — Capture failing mounted routes in hosted-git-declare-and-status-freshness.test.ts.
+  - [ ] Test PostgreSQL withdrawal races in hosted-git-store.test.ts.
+  - [ ] Test tool registration, policy and dispatch in product-mcp-provider.test.ts and product-dispatch.test.ts.
+- [ ] Lot 2 — Enforce withdrawal CAS and return persisted timestamps.
+  - [ ] Filter eligible declarations before keyset pagination.
+- [ ] Lot 3 — Enforce strict declaration and status schemas.
+  - [ ] Reuse workspace authority and enforce current viewer access.
+  - [ ] Validate owner, previous and next bindings and mutation outcomes.
+  - [ ] Project safe listing and status with authenticated cursors.
+  - [ ] Mount authenticated HTTP routes.
+- [ ] Lot 4 — Publish closed MCP schemas.
+  - [ ] Route all five tools through the product provider.
+  - [ ] Verify cross-principal and tenant restrictions and full lifecycle.
+- [ ] Lot 5 — Document operator settings and status limits in spec/CLI5_PRODUCT.md.
+  - [ ] Run product-naming.test.ts, product suites, typecheck and lint.
+  - [ ] Verify API and MCP behavior on the integrated branch. No UI or extension changes.
+  - [ ] Push, open PR, follow CI and address review findings. Leave merge to the conductor.
