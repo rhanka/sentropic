@@ -48,7 +48,7 @@
 - [x] Lot 0 — Confirm the existing lane, previous work, port allocation and revised contract.
 - [x] Lot 1 — Reproduce unmet discovery, metadata, doctor, apps and tool contracts.
   - [x] Pin one failing case per route in `product-discovery-doctor-apps-contract.test.ts`.
-  - [ ] Test envelopes and freshness in `product-envelope.test.ts`.
+  - [x] Test envelopes and freshness in `product-envelope.test.ts`.
   - [ ] Test bounded pagination and pins in `product-cursor.test.ts`.
   - [ ] Implement shared version and deterministic status helpers.
   - [ ] Implement the complete LiveFreshnessV1 projection.
