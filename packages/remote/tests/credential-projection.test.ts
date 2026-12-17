@@ -47,9 +47,9 @@ function loopbackIdentity() {
 }
 const identity = loopbackIdentity();
 const contents: Record<string, string> = {
-  REMOTE_CLOCK_CA: identity.cert,
-  REMOTE_CLOCK_CERT: identity.cert,
-  REMOTE_CLOCK_KEY: identity.key,
+  'ca.crt': identity.cert,
+  'tls.crt': identity.cert,
+  'tls.key': identity.key,
   REMOTE_OIDC_CLIENT_SECRET: randomBytes(24).toString('hex'),
   REMOTE_SESSION_KEY: randomBytes(32).toString('base64'),
   REMOTE_PREVIOUS_SESSION_KEY: randomBytes(32).toString('base64'),
@@ -151,9 +151,10 @@ test('should authenticate both ends of the probe and bind the challenge to the b
   assert.ok(address && typeof address !== 'string');
   const url = 'https://127.0.0.1:' + address.port + '/v1/qualification';
   const policy = { nodeName: 'node', inventory: 'inventory', revision: 'revision' };
-  const probe = createClockProbe({ ...policy, url }, 'boot', path => contents[path.split('/').at(-1)!]);
+  const { readCredential } = projectedReader(staged('prod').items);
+  const probe = createClockProbe({ ...policy, url }, 'boot', readCredential);
   assert.deepEqual(await probe('nonce', AbortSignal.timeout(2_000)), { ...policy, bootId: 'boot', nonce: 'nonce' });
   const untrusted = createClockProbe({ ...policy, url }, 'boot', path =>
-    path.endsWith('_CA') ? loopbackIdentity().cert : contents[path.split('/').at(-1)!]);
+    path.endsWith('_CA') ? loopbackIdentity().cert : readCredential(path));
   await assert.rejects(untrusted('nonce', AbortSignal.timeout(2_000)), /self.signed|certificate/i);
 });

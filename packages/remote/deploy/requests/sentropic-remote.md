@@ -66,7 +66,7 @@ under `packages/remote/deploy`; the deploy contract it belongs to is
 | `remote-oidc` | `REMOTE_OIDC_CLIENT_SECRET` |
 | `remote-session` | `REMOTE_SESSION_KEY` |
 | `remote-refresh` | `REMOTE_REFRESH_NONCE_KEY` |
-| `remote-clock-mtls` | `REMOTE_CLOCK_CA`, `REMOTE_CLOCK_CERT`, `REMOTE_CLOCK_KEY` (PROD broker only) |
+| `remote-clock-mtls` | `ca.crt`, `tls.crt`, `tls.key` (PROD broker only) |
 | `remote-db-app` | `REMOTE_DB_URL` |
 | `remote-db-migration` | `REMOTE_DB_MIGRATION_URL` — projected only by the pre-install migration Job, never by the app pod |
 | `remote-audit` | `REMOTE_AUDIT_APPEND_URL`, `REMOTE_AUDIT_APPEND_CREDENTIAL`, `REMOTE_AUDIT_DB_URL` |
@@ -76,7 +76,13 @@ under `packages/remote/deploy`; the deploy contract it belongs to is
 For PROD only, supply the immutable `remote-clock-policy` ConfigMap with
 `inventory` and `revision` SHA-256 digests (lowercase hex) approved for
 the activation. Reissue the receipt and restart the broker on any change.
-The broker uses its dedicated client certificate to reach
+
+cert-manager issues the broker client certificate with CN `remote-broker`.
+Project `ca.crt`, `tls.crt` and `tls.key` from `remote-clock-mtls` as
+`REMOTE_CLOCK_CA`, `REMOTE_CLOCK_CERT` and `REMOTE_CLOCK_KEY`, respectively,
+under `/run/remote/credentials`. Keep the projected volume mounted as a
+directory so renewed files reach the broker without a restart.
+The broker uses this identity to reach
 `https://clock-watch.sentropic-apps-remote-prod.svc.cluster.local:8443/v1/qualification`.
 The Service and its `app.kubernetes.io/name=clock-watch` pods in
 `sentropic-apps-remote-prod` must both use TCP 8443.
