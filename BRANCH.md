@@ -68,7 +68,7 @@
   - [x] Mount the HTTP routes and discovery in the application.
 - [ ] Lot 4 — Compile and dispatch the additive product provider.
   - [x] Check manifest and policy in `product-mcp-provider.test.ts`.
-  - [ ] Verify real registry calls in `product-dispatch.test.ts`.
+  - [x] Verify real registry calls in `product-dispatch.test.ts`.
   - [x] Implement the closed schemas and provider registration.
   - [x] Wire the runner to the shared reads.
   - [ ] Keep artifact availability independent of discovery and invocation.
