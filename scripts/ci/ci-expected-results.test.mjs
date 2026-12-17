@@ -45,11 +45,13 @@ test('should compare the queued commits and retain PR and push identities', () =
 });
 
 test('should require queue checks without granting write access or running delivery jobs', () => {
-  assert.deepEqual(workflow.on.merge_group.types, ['checks_requested']);
+  assert.deepEqual(workflow.on.merge_group, { types: ['checks_requested'] });
   const changes = Object.fromEntries(Object.keys(workflow.jobs.changes.outputs)
     .map(key => [key, key === 'tested_tree' ? 'false' : 'true']));
   const expected = workflowExpected(workflow, { changes, event: 'merge_group',
     ref: 'refs/heads/gh-readonly-queue/main/pr-77-abc' });
+  // Exercise the event guard independently from the queue's temporary ref.
+  const main = workflowExpected(workflow, { changes, event: 'merge_group', ref: 'refs/heads/main' });
   const selected = new Set(expected.filter(row => row.selected).map(row => row.job.split(' ')[0]));
   for (const name of ['changes', 'enforce-package-bump', 'validate-publishable-manifests',
     'consumer-contracts', 'test-api-unit-integration', 'test-e2e']) {
@@ -59,6 +61,7 @@ test('should require queue checks without granting write access or running deliv
     if (Object.values(job.permissions ?? {}).includes('write') || /^(publish-|release-|deploy-)/.test(name)
       || ['bootstrap-publish', 'test-smoke-restore', 'verify-train-lock-integrity'].includes(name)) {
       assert.ok(!selected.has(name), name);
+      assert.ok(!main.some(row => row.job === name && row.selected), name);
     }
   }
   const executed = expected.map(row => ran(row.job, row.selected ? 'success' : 'skipped'));
@@ -344,7 +347,7 @@ test('should capture every capacity receipt using bounded job pages', async () =
 test('should delete only current-run transport artifacts after success and retain them after any failure or cancellation', async () => {
   const names = ['api-tool-image', 'api-image', 'ui-image', 'e2e-image', 'desktop-download', 'package-candidates'];
   const job = workflow.jobs['delete-transport-artifacts'];
-  assert.equal(job.if, "always() && !cancelled() && inputs.decision_fixtures_only != true && needs.ci-gate.result == 'success'");
+  assert.equal(job.if, "always() && !cancelled() && github.event_name != 'merge_group' && inputs.decision_fixtures_only != true && needs.ci-gate.result == 'success'");
   assert.deepEqual(job.permissions, { actions: 'write' });
   assert.deepEqual(job.needs, ['ci-gate', 'ci-capacity-receipts', 'validate-publishable-manifests',
     'qualify-engram-e2', 'memory-l5-qualification', 'verify-train-lock-integrity']);
