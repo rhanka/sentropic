@@ -44,3 +44,4 @@
 - [x] Production additions against feat/stp-score-a3 — 98.
 - [x] Preview `/home/antoinefa/src/sentropic/tmp/clones/stp-score/tmp/preview-b1/sentropic-chat-core-0.3.4.tgz`
 - [x] SHA-256 `6792e62d06c09911c6de508cd4d877f88b06a40aac1a9609378d9769bb72a6f7`
+- [x] Hydrogen H1/H2 RED — nine failures covering effect replay, pre-intent exceptions and malformed shell timeouts.
