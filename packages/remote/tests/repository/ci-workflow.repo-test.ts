@@ -50,3 +50,23 @@ test('a pull request against main or the mesh branch runs the workflow', () => {
   const branches = workflow.on?.pull_request?.branches ?? [];
   for (const base of ['main', 'feat/remote-r1-mesh']) assert.ok(branches.includes(base), base);
 });
+
+test('Remote publication runs only on request from main after strict single-image qualification', () => {
+  const release = parse(readFileSync(join(repository!, '.github/workflows/remote-candidate.yml'), 'utf8'));
+  assert.deepEqual(Object.keys(release.on), ['workflow_dispatch']);
+  const { qualify } = release.jobs;
+  assert.equal(qualify.if, "github.repository == 'rhanka/sentropic' && github.ref == 'refs/heads/main'");
+  assert.deepEqual(qualify.permissions, { contents: 'read', packages: 'write' });
+  const commands = [];
+  for (const step of qualify.steps) {
+    assert.equal(step.if, undefined);
+    assert.equal(step['continue-on-error'], undefined);
+    if (step.uses) assert.match(step.uses, /@[a-f0-9]{40}$/);
+    if (step.run) commands.push(step.run);
+  }
+  assert.equal(commands.length, 3);
+  assert.match(commands[0], /test-remote-manifests test-remote-pipeline test-remote-db /);
+  assert.match(commands[1], /build-remote-image test-remote-image test-remote-browser test-remote-interop INTEROP_STRICT=1 /);
+  assert.match(commands[2], / publish-remote-candidate /);
+  for (const command of commands) assert.match(command, / ENV=test-remote-cond5$/);
+});

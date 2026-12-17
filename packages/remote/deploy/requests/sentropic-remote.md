@@ -87,14 +87,15 @@ host, both issued by cert-manager with `letsencrypt-prod` DNS-01.
   `remote-session` Secrets (names only, never values). No rotation is
   staged: `REMOTE_PREVIOUS_SESSION_KEY_REF` is unset and no previous-key
   Secret exists; a rotation adds both together and the receipt names them.
-- `REMOTE_UTC_ERROR_BOUND_MS` is intentionally unset: no synchronization
-  source is verified for either tier yet, and the server refuses to boot
-  without a whole-millisecond bound in 1..250. The deploy therefore fails closed until the platform confirms, per tier, the bound value and the synchronization source it was verified against. The receipt must confirm
-  both before the workload is treated as bootable.
-- `REMOTE_V1_EXPIRES_AT` is intentionally unset too. The receipt issues it for each
+- Preprod has an approved `REMOTE_UTC_ERROR_BOUND_MS` of 100 ms. Production
+  remains unset. Startup requires a whole-millisecond bound in 1..250.
+  Activation fails closed without clock evidence. The platform receipt must confirm
+  the synchronization source on every eligible node, root distance at or below
+  the approved bound and continuous monitoring.
+- `REMOTE_V1_EXPIRES_AT` is intentionally unset. The receipt issues it for each
   deployment, at most 14 days ahead, together with the owner, the workstation id and
   the clock bound. Each issue renders a new immutable ConfigMap and a new Deployment
-  reference (`../README.md`, "Configuration issued at activation"); apply that whole
+  reference (`../README.md`, "Configuration issued at activation"); apply the migration before the rollout in that
   render and never edit an applied ConfigMap.
 
 - The pre-install migration Job runs with no service-account token
