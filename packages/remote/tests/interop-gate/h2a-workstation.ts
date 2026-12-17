@@ -15,6 +15,7 @@ const identityDirectory = join(installation, 'identity');
 const clientVersion = () => JSON.parse(readFileSync(join(packageDirectory, 'package.json'), 'utf8')).version as string;
 const load = async (name: string) => await import(join(packageDirectory, 'dist/runtime/remote-agent', `${name}.js`));
 
+type Drain = (reason: string) => Promise<{ drained: boolean; byeFlushed: boolean } | null>;
 export interface LinkStatus { readonly state: string; readonly reason?: string }
 export interface WorkstationOptions {
   readonly terminal?: 'available' | 'unavailable';
@@ -32,12 +33,14 @@ export async function createIdentity(): Promise<{ readonly nodeId: string; reado
 export class Workstation {
   readonly tap: WireTap;
   readonly #root: string;
+  readonly #drain: Drain;
   readonly #stop: (reason: string) => boolean;
 
-  private constructor(tap: WireTap, root: string, stop: (reason: string) => boolean) {
+  private constructor(tap: WireTap, root: string, stop: (reason: string) => boolean, drain: Drain) {
     this.tap = tap;
     this.#root = root;
     this.#stop = stop;
+    this.#drain = drain;
   }
 
   /** A fresh store per link: a kill is durable on the workstation. */
@@ -99,7 +102,7 @@ export class Workstation {
     });
     if (!started.ok) throw new Error(`h2a remote up refused to start: ${started.reason}`);
     try { share?.(); } catch (error) { cli.stopRemoteUpRunnerForCli('down'); throw error; }
-    return new Workstation(tap, root, cli.stopRemoteUpRunnerForCli);
+    return new Workstation(tap, root, cli.stopRemoteUpRunnerForCli, cli.drainRemoteUpRunnerForCli);
   }
 
   /** The link status `h2a remote status` prints; the client writes none before its first transition. */
@@ -108,6 +111,9 @@ export class Workstation {
     return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) as LinkStatus : { state: 'idle' };
   }
 
-  /** What `h2a remote down` does to the runner. */
+  /** Ordered shutdown through the worker's control path. */
+  drain() { return this.#drain('down'); }
+
+  /** Synchronous cleanup after each case. */
   stop(): void { this.#stop('down'); }
 }

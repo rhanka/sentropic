@@ -42,7 +42,7 @@
 - [x] Remove the catalogue patch, re-signing and wire translations for the v2 client.
 - [x] Remove the resolved channel-refusal expectation after observing a renewal on the original trunk.
 - [x] Assert negotiation, opaque identities and ISO deadlines on the unmodified wire.
-- [ ] Check lifecycle with an actively observed terminal.
+- [x] Check lifecycle with an actively observed terminal.
 - [x] Clear the 14 resolved expectations.
 - [ ] Run the strict gate with rc.6.
 - [ ] Run typecheck, lint, the Remote suite, build-remote-image and test-remote-interop.
