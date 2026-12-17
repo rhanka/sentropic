@@ -44,3 +44,4 @@
 - [x] RED missing assistant-rounds.js → GREEN 715 tests in 52 files. API typecheck passed and scoped lint returned four existing no-console warnings.
 - [x] Compared the original and extracted ChatService loop blocks in isolation with identical ChatRuntime adapters, a steer and a wire tool call. Events, checkpoints, tool inputs, model traces and exit agreed for both parked and continued runs.
 - [x] Production additions vs 45149515d total 50 (12 API, 38 core).
+- [x] Replaced partial fixture casts with typed runtime ports. Strict fixture compilation and all 715 tests passed with both tool routes.
