@@ -66,13 +66,13 @@
   - [x] Filter the catalog by tenant and current workspace membership.
   - [x] Validate shared input and enforce workspace roles.
   - [x] Mount the HTTP routes and discovery in the application.
-- [ ] Lot 4 — Compile and dispatch the additive product provider.
+- [x] Lot 4 — Compile and dispatch the additive product provider.
   - [x] Check manifest and policy in `product-mcp-provider.test.ts`.
   - [x] Verify real registry calls in `product-dispatch.test.ts`.
   - [x] Implement the closed schemas and provider registration.
   - [x] Wire the runner to the shared reads.
   - [x] Keep artifact availability independent of discovery and invocation.
-  - [ ] Enforce workspace agreement and apply read-only policy.
+  - [x] Enforce workspace agreement and apply read-only policy.
 - [ ] Lot 5 — Run API typecheck, lint, focused tests and naming checks.
   - [ ] Exercise public pairing and authenticated diagnostics. No UI or extension changes.
   - [ ] Document deployment settings, open the PR against main and monitor checks.
