@@ -95,7 +95,7 @@ host, both issued by cert-manager with `letsencrypt-prod` DNS-01.
 - `REMOTE_V1_EXPIRES_AT` is intentionally unset. The receipt issues it for each
   deployment, at most 14 days ahead, together with the owner, the workstation id and
   the clock bound. Each issue renders a new immutable ConfigMap and a new Deployment
-  reference (`../README.md`, "Configuration issued at activation"); apply that whole
+  reference (`../README.md`, "Configuration issued at activation"); apply the migration before the rollout in that
   render and never edit an applied ConfigMap.
 
 - The pre-install migration Job runs with no service-account token
