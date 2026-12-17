@@ -157,8 +157,13 @@ describe('cluster mesh catalog product authority', () => {
       '/api/v1/catalog/entries?sourceId=host-registry', user.sessionToken!);
     expect(response.status).toBe(200);
     expect((await response.json()).items.map((item: { metadata: { name: string } }) => item.metadata.name)).toEqual(names);
-    expect(executeFoundationSearchCatalog({ payload: { query: 'artifacts', limit: 10 }, context }).hits
-      .map(hit => hit.name)).toEqual(expect.arrayContaining(names));
+    const artifacts = ['artifacts_ensure', 'artifacts_get', 'artifacts_list', 'artifacts_publish'];
+    const product = ['product_apps_list', 'product_doctor_status'];
+    expect(names).toEqual([...artifacts, ...product]);
+    const searchHost = (query: string) => executeFoundationSearchCatalog({ payload: { query, limit: 10 }, context })
+      .hits.map(hit => hit.name).filter(name => names.includes(name)).sort();
+    expect(searchHost('artifacts')).toEqual(artifacts);
+    expect(searchHost('product')).toEqual(product);
     const tools = resolveFoundationChatTools({ userId: user.id, workspaceId: user.workspaceId!,
       tenantId: context.tenantId, allowedTools: [], context });
     expect(tools.filter(tool => tool.type === 'function').map(tool => tool.function.name)).toEqual(expect.arrayContaining(names));
