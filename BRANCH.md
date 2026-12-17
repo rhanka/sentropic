@@ -44,6 +44,7 @@
 - [x] Assert negotiation, opaque identities and ISO deadlines on the unmodified wire.
 - [x] Check lifecycle with an actively observed terminal.
 - [x] Clear the 14 resolved expectations.
+- [x] Pin @sentropic/h2a 0.98.13-rc.6 and check the registry tarball URL and SHA-512.
 - [ ] Run the strict gate with rc.6.
 - [x] Build the image, run typecheck, lint and the Remote suite (500 passed, 39 skipped).
 - [x] Default to strict mode and guard the 20 distinct cases with zero exemptions.
