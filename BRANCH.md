@@ -12,6 +12,7 @@
   - `BRANCH.md`
   - `packages/remote/src/**`
   - `packages/remote/tests/**`
+  - `packages/remote/scripts/candidate-gate.sh`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -33,7 +34,7 @@
 - [x] Lot 6 — Gate trunk admission, renewal and link closure in trunk-v1-static.test.ts.
 - [x] Lot 7 — Connect monitoring, emergency startup, durable recovery and diagnostics.
 - [x] Lot 8 — Verify runtime loss, kill and explicit recovery in main-startup.test.ts.
-- [ ] Lot 9 — Exercise queued control and the strict interop gate.
+- [x] Lot 9 — Exercise queued control and the strict interop gate.
 - [ ] Lot 10 — Run the Remote build and suite, publish and check CI and reviews.
 
 ## Feedback Loop
