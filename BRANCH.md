@@ -40,7 +40,7 @@
 - [x] BRCLI52-EX1 applied only to the requested upstream merge of #1224. Revert that merge to remove its storage and lockfile changes.
 - [x] Verify GL4 and CLI5-1 on the branch and restore the feature scope.
 - [x] Keep Git Live operations outside artifact catalog discovery and model selection.
-- [ ] Restrict the mounted artifact projection to the provider served by its transport.
+- [x] Restrict the mounted artifact projection to the provider served by its transport.
 - [ ] Verify GL4, #1224 and #1241 ancestry on main before final qualification.
 
 ## AI Flaky tests
