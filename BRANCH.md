@@ -37,6 +37,10 @@
 ## Plan / Todo (lot-based)
 - [x] Check branch and scope.
 - [x] Reproduce RED in packages/chat-core/tests/integration/two-groups-same-ids.test.ts.
-- [ ] Check replay, error IDs, text and journal failure across turns.
-- [ ] Run package regressions, measure additions and verify the packed preview.
+- [x] Check replay, error IDs, text and journal failure across turns.
+- [x] Run package regressions, measure additions and verify the packed preview.
 - [x] RED — Dropped assistant text, missing error flags and success after cancellation.
+- [x] GREEN — strict TypeScript, 744 chat-core tests and packed JSON turn without UI peers. Closed A review 1–4 in this slice. Checked cursors, cancellation during commit, local counter extension parity, persisted reasoning, block order and the Node mapper export.
+- [x] Production additions against feat/stp-score-b1 — 49.
+- [x] Preview `/home/antoinefa/src/sentropic/tmp/clones/stp-score/tmp/preview-b2/sentropic-chat-core-0.3.4.tgz`
+- [x] SHA-256 `d80837495fb768d2dc8f258653af6a55252db3b9ae9bb62f8c6057eaec9f0371`

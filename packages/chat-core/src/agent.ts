@@ -11,7 +11,9 @@ import { createSessionTurnMeter } from './session-turn-meter.js';
 import { executeSessionTurnShell } from './session-turn-shell.js';
 export { mapMessages };
 
-type Message = { role: 'user' | 'assistant'; content: string };
+type Block = { type: 'text'; text: string } | { type: 'tool_use'; id: string; name: string; input: object }
+  | { type: 'tool_result'; tool_use_id: string; content: string; is_error: boolean };
+export type Message = { role: 'user' | 'assistant'; content: string | readonly Block[] };
 type Scope = WorkspaceAccessFlags & { workspaceId: string; sessionId: string; userId: string };
 type Model = { providerId: string; modelId: string };
 export interface AgentOptions {
@@ -27,7 +29,7 @@ export interface AgentOptions {
   usage?: (report: ReturnType<ReturnType<typeof createSessionTurnMeter>['reported']>) => void;
   shell?: SessionTurnPorts['shell'];
   authorize?: (name: string, args: object, signal: AbortSignal) => Promise<boolean>;
-  journal?: (turn: { scope: Scope; model: Model; prompt: string; content: string }) => Promise<void>;
+  journal?: (turn: { scope: Scope; model: Model; prompt: string; content: string; messages?: Message[] }) => Promise<void>;
   limits?: { timeoutMs?: number; shellTimeoutMs?: number; maxOutputBytes?: number };
 }
 
@@ -58,7 +60,8 @@ export function createAgentSession(options: AgentOptions) {
     messageStore.seedSession(sessionId, userId);
     const user = { role: 'user' as const, content: prompt };
     const rows = [...history, user].map(({ role, content }, i) =>
-      ({ id: String(i), sessionId, role, content, createdAt, sequence: i + 1 }));
+      ({ id: String(i), sessionId, role, content: typeof content === 'string' ? content : JSON.stringify(content),
+        createdAt, sequence: i + 1 }));
     await messageStore.insertMany([...rows, { id: streamId, sessionId, role: 'assistant',
       content: null, sequence: rows.length + 1, createdAt }]);
     const seen = new Set<string>();
@@ -68,7 +71,7 @@ export function createAgentSession(options: AgentOptions) {
       async invoke({ messages }) {
         signal.throwIfAborted();
         const pending = options.transport('/v1/messages', { model: modelId, stream: !!options.stream,
-          max_tokens: 1024, ...(tools.length && { tools }), messages: messages as Message[] }, signal);
+          max_tokens: 1024, ...(tools.length && { tools }), messages: structuredClone(messages as Message[]) }, signal);
         const aborted = new Promise<never>((_, reject) => {
           signal.addEventListener('abort', () => reject(signal.reason), { once: true });
           signal.throwIfAborted();
@@ -129,7 +132,10 @@ export function createAgentSession(options: AgentOptions) {
       enforceTodoUpdateMode: false, todoProgressionFocusMode: false, hasActiveSessionTodo: false, baseMaxIterations: tools.length ? 10 : 1 });
     await runtime.initToolLoopState({ ...ids, conversation, providerId, assistantRowModel: modelId,
       sessionWorkspaceId: workspaceId, loopState, signal });
-    let messages: readonly unknown[] = conversation;
+    let messages: readonly Message[] = [...history, user];
+    for (const { content } of history) {
+      if (typeof content !== 'string') for (const block of content) if (block.type === 'tool_use') seen.add(block.id);
+    }
     const config = { ...ids, streamId, providerId, modelId, workspaceId, signal, tools, readOnly: scope.readOnly,
       enforceTodoUpdateMode: false, todoAutonomousExtensionEnabled: false };
     await runAssistantRounds(loopState, async (iteration, max) => {
@@ -155,18 +161,25 @@ export function createAgentSession(options: AgentOptions) {
           ({ ...ctx, ...config, contextBudgetReplanAttempts: 0 }) });
       signal.throwIfAborted();
       if (batch.shouldBreakLoop) throw new Error('Tool loop stopped');
-      messages = [...conversation, { role: 'assistant', content: loopState.toolCalls.map(({ id, name, args }) =>
-        ({ type: 'tool_use', id, name, input: JSON.parse(args) })) },
-        { role: 'user', content: batch.responseToolOutputs.map(({ call_id, output }) =>
-          ({ type: 'tool_result', tool_use_id: call_id, content: output })) }];
+      const next = await runtime.finalizeAssistantIteration({
+        ...config, ...batch, replay: 'messages', iteration, currentMessages: messages,
+        traceEnabled: false, previousResponseId: null, useCodexTransport: false,
+        toolCalls: loopState.toolCalls, contentParts: loopState.contentParts,
+        toolChoice: 'auto', localTools: [], vscodeCodeAgentPayload: null,
+        currentUserRole: scope.currentUserRole, todoAwaitingUserInput: false,
+      });
+      messages = next.currentMessages as readonly Message[];
       return 'continue';
     });
     const content = loopState.contentParts.join('');
     await runtime.emitFinalAssistantTurn({ ...ids, streamId, streamSeq: loopState.streamSeq,
-      content, reasoning: null, model: modelId });
+      content, reasoning: loopState.reasoningParts.join('') || null, model: modelId });
     signal.throwIfAborted();
-    await options.journal?.({ scope: { ...scope }, model: { ...model }, prompt, content });
-    history.push(user, { role: 'assistant', content });
+    const committed = [...messages.slice(history.length), { role: 'assistant' as const, content }];
+    await options.journal?.({ scope: { ...scope }, model: { ...model }, prompt, content,
+      ...(committed.length > 2 && { messages: structuredClone(committed) }) });
+    signal.throwIfAborted();
+    history.push(...committed);
     for (const event of streamBuffer.snapshot(streamId)) events.push({ ...event, sequence: events.length + 1 });
     return content;
   }
@@ -181,7 +194,10 @@ export function createAgentSession(options: AgentOptions) {
       try { return await generate(prompt, controller.signal); }
       finally { clearTimeout(timer); active = undefined; }
     },
-    events: (afterSequence = 0) => structuredClone(events.slice(afterSequence)),
+    events(afterSequence = 0) {
+      if (!Number.isSafeInteger(afterSequence) || afterSequence < 0) throw new RangeError('Invalid afterSequence');
+      return structuredClone(events.slice(afterSequence));
+    },
     abort: () => active?.abort(),
     async compact(_focus?: string) { throw new Error('Compaction unavailable for text preview'); },
   };
