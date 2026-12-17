@@ -45,6 +45,7 @@
 - [x] Lot 9f — Clear the injected clock fault before each interop run.
 - [x] Lot 9g — Verify cert-manager Secret keys against the PROD credential projection.
 - [x] Lot 9h — Reload mTLS files per probe and fence control on failed reads or renewal.
+- [x] Lot 9i — Enforce the rev 3 request size, anchor sequence and zero allowance.
 - [x] Lot 10 — Run the Remote build and suite, publish and check CI and reviews.
 
 ## Feedback Loop

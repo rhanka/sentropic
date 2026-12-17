@@ -210,7 +210,7 @@
     "tests/main-startup.test.ts": "a86c202c06836709dc18ddc8a31f92fad4d3e8008aa32d62a7189ce5d7d39777",
     "tests/monday-smoke.test.ts": "013b4b80e99c452bfb0833c268780f6bf3bc2b215c5ebdad13becb65d373528f",
     "tests/observe-gate.test.ts": "ac8670bf7c1c9519dbae17dcdcc406fb58fa035b54cc45957951e2c16c4c8103",
-    "tests/qualified-clock.test.ts": "5d10d7d4d5f874d86b9a2857a3551c68ec6347e011b73dd9bb9844773c7cd933",
+    "tests/qualified-clock.test.ts": "21ad1ff1e0c12a5ff48286f5d2267e7ade216de119af8156ecd7f2fecd0b9d53",
     "tests/r3-acceptance.test.ts": "af5b5d5cd92c4ad216d7b6e10fb8f30bedde80ae66b9e2c844e519802fabf7de",
     "tests/sat-fault-harness.test.ts": "1716d90efc925adec6aca28286a5bcb88967513aa2cfc30b038bb2d225e12dea",
     "tests/server-composition.test.ts": "545eec6a186e79b61e7f8daef27f2444fc116fae4b7747b06c0e26b32ce01ee2",
