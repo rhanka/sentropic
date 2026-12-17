@@ -23,7 +23,7 @@
   - [x] Record reason, impact and rollback before exceptions.
 
 ## Feedback Loop
-- [ ] Verify CI and address review findings before conductor integration.
+- [x] Address Hydrogen review findings. Track CI at the pushed head.
 
 ## AI Flaky tests
 - [x] Offline fixtures only.
@@ -42,5 +42,6 @@
 - [x] RED — Dropped assistant text, missing error flags and success after cancellation.
 - [x] GREEN — strict TypeScript, 744 chat-core tests and packed JSON turn without UI peers. Closed A review 1–4 in this slice. Checked cursors, cancellation during commit, local counter extension parity, persisted reasoning, block order and the Node mapper export.
 - [x] Production additions against feat/stp-score-b1 — 49.
-- [x] Preview `/home/antoinefa/src/sentropic/tmp/clones/stp-score/tmp/preview-b2/sentropic-chat-core-0.3.4.tgz`
-- [x] SHA-256 `d80837495fb768d2dc8f258653af6a55252db3b9ae9bb62f8c6057eaec9f0371`
+- [x] Preview `/home/antoinefa/src/sentropic/tmp/clones/stp-score/tmp/preview-b2-review/sentropic-chat-core-0.3.4.tgz`
+- [x] SHA-256 `27cee847e8210c0b310b06ae0ad29b2ef38da40b48eeeb2d7e11dc54ad3cb952`
+- [x] Merged B1 effect fixes. Strict types, 754 tests and isolated archive passed.
