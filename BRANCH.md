@@ -51,7 +51,7 @@
   - [x] Test envelopes and freshness in `product-envelope.test.ts`.
   - [x] Test bounded pagination and pins in `product-cursor.test.ts`.
   - [x] Implement shared version and deterministic status helpers.
-  - [ ] Implement the complete LiveFreshnessV1 projection.
+  - [x] Implement the complete LiveFreshnessV1 projection.
   - [ ] Authenticate and validate CursorPageV1 positions.
 - [ ] Lot 2 — Expose cluster v0.4 and product OAuth metadata.
   - [ ] Cover the public documents in `product-discovery.test.ts`.
