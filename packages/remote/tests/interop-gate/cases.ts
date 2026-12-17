@@ -42,14 +42,20 @@ const ready = async (context: Context) => (await serve(context)).tap.last('broke
 
 // The authority window is 6 s and the broker renews it every 2 s, so a link that
 // serves for 20 s lives on renewals; 15 s is the ping interval of both sides.
-async function renews(context: Context, options?: WorkstationOptions): Promise<void> {
-  const workstation = await serve(context, options);
+async function renews(_context: Context, workstation: Workstation): Promise<void> {
   const { tap } = workstation;
-  const first = tap.last('broker', 'ready')!.authorityExpiresAtMs as number;
+  const initial = tap.last('broker', 'ready')!;
+  const first = initial.authorityExpiresAtMs as number;
   await until(20_000, () => workstation.status().state !== 'ready');
   const status = workstation.status();
   if (status.state !== 'ready') throw new Error(`the link ended before 20 s: ${ending({ tap, status })}`);
-  const renewals = tap.events.filter(({ record }) => record.t === 'authority.renew').map(({ record }) => record.authorityExpiresAtMs as number);
+  assert.equal(tap.count('broker', 'hello'), 1, 'the trunk reconnected');
+  const renewals = tap.events.filter(({ record }) => record.t === 'authority.renew').map(({ record }) => {
+    for (const field of ['bootId', 'trunkId', 'brokerGeneration', 'stateGeneration']) {
+      assert.equal(record[field], initial[field], field);
+    }
+    return record.authorityExpiresAtMs as number;
+  });
   if (!renewals.every((value, index) => value > (renewals[index - 1] ?? first))) throw new Error('a renewal did not advance the deadline');
   if (renewals.length < 5 || Date.now() <= first) throw new Error(`only ${renewals.length} renewals in 20 s`);
   for (const [from, t] of [['broker', 'ping'], ['h2a', 'pong'], ['h2a', 'ping'], ['broker', 'pong']] as const) {
@@ -57,8 +63,7 @@ async function renews(context: Context, options?: WorkstationOptions): Promise<v
   }
 }
 
-async function kills(context: Context, options?: WorkstationOptions): Promise<void> {
-  const workstation = await serve(context, options);
+async function kills(context: Context, workstation: Workstation): Promise<void> {
   const answer = await ownerKill(context.tier);
   await until(3_000, () => workstation.status().state !== 'ready');
   const status = workstation.status();
@@ -88,20 +93,21 @@ async function readsExpiryNotice(context: Context): Promise<void> {
   workstation.tap.inject({ t: 'enrol.lifecycle', kind: 'hard-expired', hardExpiresAt: new Date().toISOString() });
   await until(2_000, () => workstation.status().state !== 'ready');
   const status = workstation.status();
-  if (status.reason === 'invalid-record') throw new Error(ending({ tap: workstation.tap, status }));
+  assert.equal(status.state, 'hard-expired', ending({ tap: workstation.tap, status }));
 }
 
 // The local timer can win the race. Also exercise the broker notice first.
 async function expires(context: Context, options?: WorkstationOptions): Promise<void> {
   const workstation = await serve(context, options);
   const { tap } = workstation;
-  const hard = new Date(tap.last('broker', 'ready')!.hardExpiresAt as string | number).getTime();
+  const hard = new Date(tap.last('broker', 'ready')!.hardExpiresAt as string).getTime();
   await until(hard - Date.now() + 5_000, () => workstation.status().state !== 'ready' && tap.closeCode !== undefined);
   const status = workstation.status();
   const notice = tap.last('broker', 'enrol.lifecycle');
   if (status.state === 'ready') throw new Error('h2a still serves 5 s after the hard expiry');
   console.log(`hard expiry: notice ${notice === undefined ? 'absent from' : 'on'} the wire, close ${tap.closeCode}, ${ending({ tap, status })}`);
   if (options?.noticeFirst) {
+    assert.equal(status.state, 'hard-expired', ending({ tap, status }));
     assert.equal(notice?.kind, 'hard-expired');
     assert.equal(notice?.hardExpiresAt, tap.last('broker', 'ready')!.hardExpiresAt);
     assert.equal(tap.closeCode, 1008);
@@ -109,19 +115,19 @@ async function expires(context: Context, options?: WorkstationOptions): Promise<
   if (status.reason === 'invalid-record') throw new Error(ending({ tap, status }));
 }
 
-async function stops(context: Context, options?: WorkstationOptions): Promise<void> {
-  const workstation = await serve(context, options);
-  workstation.stop();
+async function stops(context: Context, workstation: Workstation): Promise<void> {
+  const report = await workstation.drain();
+  assert.ok(report?.drained, JSON.stringify(report));
+  assert.equal(report.byeFlushed, true);
   await until(5_000, () => workstation.tap.closeCode !== undefined);
   if (workstation.tap.count('h2a', 'bye') !== 1) throw new Error('h2a left without bye');
   if (workstation.tap.closeCode !== 1000) throw new Error(`the link closed with ${workstation.tap.closeCode}, not 1000`);
   if (workstation.status().state !== 'stopped') throw new Error(`h2a ${workstation.status().state} after stop`);
   // No duplicate custody is latched: the same workstation comes straight back.
-  await serve(context, options);
+  await serve(context);
 }
 
-async function drains(context: Context, options?: WorkstationOptions): Promise<void> {
-  const workstation = await serve(context, options);
+async function drains(context: Context, workstation: Workstation): Promise<void> {
   context.stopCandidate();
   await until(30_000, () => workstation.tap.closeCode !== undefined);
   const status = workstation.status();
@@ -156,6 +162,31 @@ function checkForward(workstation: Workstation, identity: Awaited<ReturnType<typ
   const { sid, generation, incarnation, shareRevision } = forwarded;
   assert.deepEqual({ nodeId: workstation.tap.last('h2a', 'auth')!.nodeId, sid, generation, incarnation, shareRevision }, identity);
   return forwarded.ch;
+}
+
+// Repeat lifecycle cases with a real page observing a shared terminal, so the
+// workstation has a live channel to maintain or tear down during the transition.
+function lifecycle(exercise: (context: Context, workstation: Workstation) => Promise<void>, shared = false) {
+  return async (context: Context) => {
+    if (!shared) return exercise(context, await serve(context));
+    const workstation = await serve(context, { terminal: 'available' });
+    const page = await SiteBrowser.attach(context.tier);
+    try {
+      const identity = await catalogue(page);
+      open(page, identity);
+      const answer = await page.wait((record) => record.t === 'term.opened' || record.t === 'err');
+      assert.equal(answer.t, 'term.opened', String(answer.code));
+      assert.equal(answer.generation, identity.generation);
+      assert.equal(workstation.tap.last('h2a', 'term.opened')?.ch, checkForward(workstation, identity));
+      await exercise(context, workstation);
+      if (workstation.status().state === 'ready') {
+        assert.equal(page.closeCode, undefined);
+        assert.equal(workstation.tap.count('broker', 'term.close'), 0);
+      }
+    } finally {
+      page.close();
+    }
+  };
 }
 
 async function errBeforeOpened(context: Context): Promise<void> {
@@ -253,18 +284,18 @@ export const cases: readonly InteropCase[] = [
     assert.equal(hardExpiresAt, new Date(hardExpiresAt as string).toISOString());
   } },
   { id: 'scenario-handshake-ready', phase: 'link', run: async (context) => { await serve(context); } },
-  { id: 'scenario-heartbeat-renewal', phase: 'link', run: renews },
-  { id: 'scenario-workstation-stop', phase: 'link', run: stops },
-  { id: 'shared-heartbeat-renewal', phase: 'link', run: (context) => renews(context, { terminal: 'available' }) },
-  { id: 'shared-workstation-stop', phase: 'link', run: (context) => stops(context, { terminal: 'available' }) },
+  { id: 'scenario-heartbeat-renewal', phase: 'link', run: lifecycle(renews) },
+  { id: 'scenario-workstation-stop', phase: 'link', run: lifecycle(stops) },
+  { id: 'shared-heartbeat-renewal', phase: 'link', run: lifecycle(renews, true) },
+  { id: 'shared-workstation-stop', phase: 'link', run: lifecycle(stops, true) },
   { id: 'row-5-bye-kill-id', phase: 'link', run: acknowledges },
   { id: 'row-6-hard-expiry-record', phase: 'link', run: readsExpiryNotice },
-  { id: 'scenario-kill-acknowledged', phase: 'kill', run: kills },
-  { id: 'shared-kill-acknowledged', phase: 'kill-shared', run: (context) => kills(context, { terminal: 'available' }) },
+  { id: 'scenario-kill-acknowledged', phase: 'kill', run: lifecycle(kills) },
+  { id: 'shared-kill-acknowledged', phase: 'kill-shared', run: lifecycle(kills, true) },
   { id: 'broker-hard-expiry-notice', phase: 'expiry-notice', run: (context) => expires(context, { noticeFirst: true }) },
   { id: 'scenario-hard-expiry-notice', phase: 'expiry', run: expires },
-  { id: 'scenario-broker-drain', phase: 'drain', run: drains },
-  { id: 'shared-broker-drain', phase: 'drain-shared', run: (context) => drains(context, { terminal: 'available' }) },
+  { id: 'scenario-broker-drain', phase: 'drain', run: lifecycle(drains) },
+  { id: 'shared-broker-drain', phase: 'drain-shared', run: lifecycle(drains, true) },
   // Cond5 B1 (amendment 14).
   { id: 'b1-err-before-term-opened', phase: 'link', run: errBeforeOpened },
   { id: 'b1-probe-pong-echoes-probe-id', phase: 'link', run: echoesProbeId },
