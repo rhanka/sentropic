@@ -38,6 +38,7 @@
 ## Plan / Todo (lot-based)
 - [x] Check branch and scope.
 - [x] Reproduce RED in packages/chat-core/tests/integration/counter-optional-auth-fatal.test.ts.
-- [ ] Compare pre-extraction API estimates and round traces. Verify count fallback, authorization and tool deferral.
+- [x] Compare pre-extraction API estimates and round traces. Verify count fallback, authorization and tool deferral.
 - [ ] Run package regressions, measure additions and verify the packed preview.
 - [x] RED — 11 failing fixtures including ignored 401 and 403 responses.
+- [x] Compared live old and new API helper paths for 36 snapshots and 11 thresholds. Round traces match for parked and executed calls.

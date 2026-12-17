@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { createAgentSession, type AgentOptions } from '../../src/agent.js';
-import { resolveBudgetZone } from '../../src/context-budget.js';
+import { estimateHostedBudget, resolveBudgetZone } from '../../src/context-budget.js';
 
 const options = {
   model: { modelId: 'm', providerId: 'gateway' },
@@ -60,4 +60,19 @@ it('defers a projected result before invoking any executor', async () => {
 it('retains hosted thresholds and supports local policy', () => {
   expect([84, 85, 91, 92].map(p => resolveBudgetZone(p))).toEqual(['normal', 'soft', 'soft', 'hard']);
   expect([74, 75, 89, 90].map(p => resolveBudgetZone(p, 75, 90))).toEqual(['normal', 'soft', 'soft', 'hard']);
+});
+
+it('matches the original server trace including role, raw input, schemas and rounded boundaries', () => {
+  const serialize = (v: unknown) => typeof v === 'string' ? v : JSON.stringify(v);
+  const tools = [{ name: 'read' }], rawInput = ['abc', { output: 'xyz' }];
+  for (const size of [0, 3300, 3350, 3600, 3650, 6000]) {
+    const messages = [{ role: 'user', content: 'x'.repeat(size) }];
+    const chars = 'user:'.length + size + serialize(tools).length + rawInput.map(serialize).join('').length;
+    const estimatedTokens = Math.max(1, Math.ceil(chars / 4));
+    const occupancyPct = Math.min(100, Math.round(estimatedTokens / 1000 * 100));
+    expect(estimateHostedBudget({ messages, tools, rawInput }, 1000, serialize)).toEqual({
+      estimatedTokens, maxTokens: 1000, occupancyPct,
+      zone: occupancyPct >= 92 ? 'hard' : occupancyPct >= 85 ? 'soft' : 'normal',
+    });
+  }
 });
