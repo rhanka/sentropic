@@ -29,7 +29,10 @@ import { createGoogleConnectorHost } from '../../services/connector-host/google-
 import { getWorkspaceRole, resolveDefaultWorkspaceId } from '../../services/workspace-access';
 import { clusterMeshAdapter } from '../../services/cluster-mesh-adapter';
 import { resolveOAuthIssuer } from '../auth/oauth';
-import { artifactHostEnabled, productArtifactTransport, productWorkspaceDirectory } from '../../services/artifacts/instance';
+import { productArtifactTransport, productWorkspaceDirectory } from '../../services/artifacts/instance';
+import { createMcpHostTransportDispatcher } from '../../services/artifacts/transport';
+import { PRODUCT_PROVIDER_ID, createProductMcpRunner } from '../../services/mcp/product-provider';
+import { productRouterPorts } from './product-ports';
 import { artifactCredential } from '../../services/artifacts/credentials';
 import { createConnectorAdmission, resolveMemberWorkspace, type WorkspaceMembershipPorts } from '../../services/mcp/client-policy';
 import { createRegistryDispatchRouter } from '../../services/mcp/registry-dispatch';
@@ -146,6 +149,20 @@ export const authorizeConnectorInvocation = createConnectorAdmission(
 
 export const productMcpPorts = { createAuthPort, connector, isEnabled };
 
+/**
+ * One dispatcher above the compiled plan (CLI5 §2.4 C4): `sentropic.artifacts` keeps its own
+ * transport, every other provider routes through its host runner. The memory port stays absent
+ * until CLI5-4 attaches it, and the artifact host is gated inside the artifacts transport only —
+ * so a product tool stays reachable while `APP_ARTIFACT_HOST_ENABLED` is off.
+ */
+const productMcpDispatcher = createMcpHostTransportDispatcher({
+  registry: productArtifactTransport.ready,
+  artifacts: productArtifactTransport,
+  providers: {
+    [PRODUCT_PROVIDER_ID]: createProductMcpRunner(productRouterPorts()),
+  },
+});
+
 const AUTHOR = 'cluster-mesh-mcp-module';
 const control = clusterMeshAdapter.mcpControl;
 if (!control) throw new Error('cluster mesh MCP control is not configured');
@@ -223,11 +240,11 @@ export const productMcpModule: ClusterMeshHonoNamespaceModule = {
   createRouter() {
     const router = new Hono();
     router.route('/', createRegistryDispatchRouter({
-      transport: async () => productArtifactTransport,
-      enabled: () => isEnabled() && artifactHostEnabled(),
+      transport: async () => productMcpDispatcher,
+      enabled: isEnabled,
       authorize: authorizeProductMcpInvocation,
       workspaces: productWorkspaceDirectory,
-      async authenticate(context, scopes, requestedWorkspace) {
+      async authenticate(context, scopes, requestedWorkspace, options) {
         const auth = getMcpAuth();
         try {
           const verified = await auth.verify(context.req.raw, { requiredScopes: scopes });
@@ -236,8 +253,17 @@ export const productMcpModule: ClusterMeshHonoNamespaceModule = {
           if (typeof jti !== 'string' || !jti) {
             return auth.challenge(new McpAuthError(403, 'invalid_token', 'Token identifier (jti) is required.'));
           }
+          const requested = requestedWorkspace ?? context.req.query('workspace_id');
+          if (options?.allowNoWorkspace && !requested) {
+            // A workspace-optional tool runs tenant-wide: no default workspace is substituted and a
+            // member with zero workspaces is not refused.
+            return { workspaceId: '', scopes: verified.scopes, identity: {
+              subject: verified.sub, tenantId: verified.tid, clientId: verified.clientId,
+              credentialId: artifactCredential('oauth', jti, verified.jkt, scopes),
+            } };
+          }
           const member = await resolveMemberWorkspace(
-            verified.sub, requestedWorkspace ?? context.req.query('workspace_id'), membershipPorts);
+            verified.sub, requested, membershipPorts);
           if (!member.ok) return context.json({ error: 'access_denied' }, 403);
           return { workspaceId: member.workspaceId, scopes: verified.scopes, identity: {
             subject: verified.sub, tenantId: verified.tid, clientId: verified.clientId,

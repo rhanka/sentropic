@@ -12,6 +12,8 @@ import { createLazyArtifactBlobs, createPrivateArtifactStorage } from './lifecyc
 import { createPlacementBlobStore, parseBlobInlineMaxBytes, parseBlobPlacementMode } from './blob-placement';
 import { artifactCredential, ARTIFACT_SESSION_CLIENT, createCurrentArtifactIdentity } from './credentials';
 import { createArtifactTransport } from './transport';
+import { APP_P1_MANIFEST_DIGEST } from '../mcp/cluster-registry';
+import { PRODUCT_MCP_MANIFEST_DIGEST, PRODUCT_PROVIDER_ID, productMcpRegistration } from '../mcp/product-provider';
 import { createWorkspaceDirectory } from './workspace-directory';
 import { createArtifactReaderActivation } from './reader-activation';
 import { createPostgresReaderConsentStore } from '@sentropic/artifacts/adapters/postgres-reader-consent';
@@ -74,7 +76,21 @@ export const productArtifactHost = createArtifactHost({ pool, blobs, quotaBytes,
   placementForSize: (size) => placementForPut(placementMode, size, placementInlineMaxBytes) });
 /** Same credential reader as the host, so a listed workspace matches its bind() authority. */
 export const productWorkspaceDirectory = createWorkspaceDirectory({ pool, currentIdentity });
-export const productArtifactTransport = createArtifactTransport(productArtifactHost);
+/**
+ * One plan, three retentions (CLI5 §2.4 C4 / MINOR 4): `createArtifactTransport` REPLACES
+ * `selection`, `configurations` and `compatibility`, so the `sentropic.artifacts` baseline entries
+ * are restated here with their pinned APP-P1 manifest digest next to the additive product provider.
+ */
+export const productArtifactTransport = createArtifactTransport(productArtifactHost, {
+  registrations: [productMcpRegistration],
+  selection: ['sentropic.artifacts', PRODUCT_PROVIDER_ID],
+  configurations: { 'sentropic.artifacts': {}, [PRODUCT_PROVIDER_ID]: {} },
+  compatibility: {
+    'sentropic.artifacts': { manifestDigest: APP_P1_MANIFEST_DIGEST },
+    [PRODUCT_PROVIDER_ID]: { manifestDigest: PRODUCT_MCP_MANIFEST_DIGEST },
+  },
+  enabled: artifactHostEnabled,
+});
 
 export const artifactReaderEnabled = () => artifactHostEnabled() && process.env.APP_ARTIFACT_READER_ENABLED === '1';
 let reader: ReturnType<typeof createArtifactReaderActivation> | undefined;
