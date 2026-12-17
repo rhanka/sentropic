@@ -1,10 +1,10 @@
-# feat(chat-core): gate in-process tools and shell effects
+# feat(chat-core): replay complete Messages groups across rounds and turns
 
 ## Objective
-- [x] Dispatch through ChatRuntime, require approval and durable effect records, meter reported usage.
+- [x] Replay complete ordered call/result groups and expose success only after commit.
 
 ## Scope / Guardrails
-- [x] Make only in tmp/stp-score-b1 with ports 9281/5481/1281 and ENV=test-stp-score last.
+- [x] Make only in tmp/stp-score-b2 with ports 9281/5481/1281 and ENV=test-stp-score last.
 - [x] Keep 0.3.4 for the preview. The conductor owns release 0.3.5.
 
 ## Branch Scope Boundaries (MANDATORY)
@@ -36,11 +36,7 @@
 
 ## Plan / Todo (lot-based)
 - [x] Check branch and scope.
-- [x] Reproduce RED in packages/chat-core/tests/integration/denied-call-never-runs.test.ts.
-- [x] Verify denial, validation, shell bounds and ambiguous effects.
-- [x] Run package regressions, measure additions and verify the packed preview.
-- [x] RED — All four dispatch fixtures failed with Invalid text session configuration.
-- [x] GREEN — strict TypeScript, 740 chat-core tests and packed JSON turn without UI peers. Repeated wire IDs stop before execution. Full replay and budget policy follow in B2 and B3.
-- [x] Production additions against feat/stp-score-a3 — 98.
-- [x] Preview `/home/antoinefa/src/sentropic/tmp/clones/stp-score/tmp/preview-b1/sentropic-chat-core-0.3.4.tgz`
-- [x] SHA-256 `6792e62d06c09911c6de508cd4d877f88b06a40aac1a9609378d9769bb72a6f7`
+- [x] Reproduce RED in packages/chat-core/tests/integration/two-groups-same-ids.test.ts.
+- [ ] Check replay, error IDs, text and journal failure across turns.
+- [ ] Run package regressions, measure additions and verify the packed preview.
+- [x] RED — Dropped assistant text, missing error flags and success after cancellation.
