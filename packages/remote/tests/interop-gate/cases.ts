@@ -5,19 +5,20 @@
 //   scenario-*  the real exchange, no lift: what must pass once the rows are ruled;
 //   lifted-*    the same exchange with the rows lifted: no other mismatch hides
 //               behind them.
+import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Tier } from '../browser-gate/tier.ts';
 import { SiteBrowser } from './browser.ts';
-import { Workstation } from './h2a-workstation.ts';
-import { ownerKill } from './site.ts';
+import type { Terminal, Workstation } from './h2a-workstation.ts';
+import { ownerKill, ownerSignIn } from './site.ts';
 import { rowLifts } from './wire-tap.ts';
 import type { LiftName, WireRecord } from './wire-tap.ts';
 
 export interface Context {
   readonly tier: Tier;
   /** Dials with these lifts; the gate stops the workstation after the case. */
-  dial(lifts: readonly LiftName[]): Promise<Workstation>;
+  dial(lifts: readonly LiftName[], terminal?: Terminal): Promise<Workstation>;
   /** Asks the gate script to stop the candidate with SIGTERM. */
   stopCandidate(): void;
 }
@@ -49,8 +50,8 @@ function ending({ tap, status }: { tap: Workstation['tap']; status: { state: str
 }
 
 /** Dials and waits until h2a itself reports the link `ready`. */
-async function serve(context: Context, lifts: readonly LiftName[]): Promise<Workstation> {
-  const workstation = await context.dial(lifts);
+async function serve(context: Context, lifts: readonly LiftName[], terminal?: Terminal): Promise<Workstation> {
+  const workstation = await context.dial(lifts, terminal);
   await until(15_000, () => { const { state } = workstation.status(); return state === 'ready' || !pending.has(state); });
   const status = workstation.status();
   if (status.state !== 'ready') throw new Error(`no link: ${ending({ tap: workstation.tap, status })}`);
@@ -156,83 +157,99 @@ async function drains(context: Context, lifts: readonly LiftName[]): Promise<voi
 
 const field = (name: string) => ({ tap }: Workstation) => `ready.${name} is ${formatOf(tap.last('broker', 'ready')?.[name])}`;
 
-// cond5 row 12 (amendment 14): h2a's own `err` before `term.opened` is how a
-// locally refused open comes back, and the broker must answer that channel and
-// keep the trunk. The open therefore comes from a real page socket through the
-// site's browser upgrade: the broker captures the identity, opens the trunk
-// channel itself, and only then reads the workstation's `err` on that channel —
-// a `term.open` injected toward h2a would name a channel the broker never
-// allocated, and the dropped link would be the broker's, not h2a's.
-//
-// h2a publishes no catalogue in a container that shares no session (no
-// `cat.snapshot.part` appears on any trace of this gate), and the broker refuses
-// an open it cannot bind to a catalogue row. The workstation's own catalogue is
-// therefore handed to the broker from the socket under h2a's connector; every
-// broker step under test — ingress, admission, channel allocation, forward, relay,
-// teardown — is the production one, and that scaffolding goes away with h2a's
-// catalogue-identity release. The trunk is the socket: a broker hello is the first
-// record of every connection, so a second one is a reconnect, and the fixed
-// messages below keep this case's expected failure exactly matchable.
+// B1 uses a signed-in page, so the broker allocates every trunk channel and
+// captures its identity from h2a's catalogue. Wait for that exact snapshot,
+// since an empty or offline snapshot may precede it on a new socket.
+async function catalogue(browser: SiteBrowser) {
+  browser.send({ t: 'credit', ch: 1, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
+  const part = await browser.wait((record) => record.t === 'cat.snapshot.part');
+  await browser.wait((record) => record.t === 'cat.snapshot.end' && record.snapId === part.snapId);
+  const [row] = part.rows as WireRecord[];
+  const { sid, generation, incarnation, shareRevision } = row;
+  assert.equal(row.operable, true);
+  assert.equal(typeof generation, 'string');
+  assert.match(generation as string, /^[0-9a-f-]{36}$/u);
+  assert.ok(sid && incarnation && shareRevision, 'incomplete shared terminal identity');
+  return { nodeId: part.nodeId, sid, generation, incarnation, shareRevision };
+}
+
+function open(browser: SiteBrowser, { nodeId, sid }: Awaited<ReturnType<typeof catalogue>>) {
+  browser.send({ t: 'term.open', ch: 2, nodeId, sid, mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
+}
+
+function checkForward(workstation: Workstation, identity: Awaited<ReturnType<typeof catalogue>>) {
+  const forwarded = workstation.tap.last('broker', 'term.open');
+  assert.ok(forwarded, 'the broker did not forward the page open');
+  const { sid, generation, incarnation, shareRevision } = forwarded;
+  assert.deepEqual({ nodeId: workstation.tap.last('h2a', 'auth')!.nodeId, sid, generation, incarnation, shareRevision }, identity);
+  return forwarded.ch;
+}
+
 async function errBeforeOpened(context: Context): Promise<void> {
-  const workstation = await serve(context, rowLifts);
+  const workstation = await serve(context, rowLifts, 'unavailable');
   const { tap } = workstation;
-  const nodeId = tap.last('h2a', 'auth')!.nodeId as string;
-  const sid = 'gate-unshared-session';
-  const generation = 'gate-generation';
   const browser = await SiteBrowser.attach(context.tier);
   try {
-    browser.send({ t: 'credit', ch: 1, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
-    await until(10_000, () => tap.count('broker', 'credit') > 0);
-    tap.emit({
-      t: 'cat.snapshot.part', ch: 1, catSeq: 1, nodeId, snapId: 'gate', part: 0, rows: [{
-        sid, name: 'gate', workspaceLabel: 'gate', cliHost: 'sh', terminalHost: 'h2a',
-        workStatus: 'idle', updatedAt: new Date().toISOString(), operable: true, generation, incarnation: 'gate-incarnation',
-      }],
-    });
-    tap.emit({ t: 'cat.snapshot.end', ch: 1, catSeq: 2, nodeId, snapId: 'gate', partCount: 1, totalRows: 1, truncatedRows: 0 });
-    await browser.wait((record) => record.t === 'cat.snapshot.end');
-    // Counted here: a link replaced before the open is h2a's own churn, not the
-    // channel error under test.
-    const trunks = tap.count('broker', 'hello');
-    browser.send({ t: 'term.open', ch: 2, nodeId, sid, mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
-    if (!await until(5_000, () => tap.count('broker', 'term.open') > 0)) {
-      const seen = browser.received.map((record) => String(record.t)).join(' ');
-      throw new Error(`the broker never forwarded the page open: the page saw ${seen === '' ? 'nothing' : seen}`);
-    }
-    const forwarded = tap.last('broker', 'term.open')!;
-    const trunkCh = forwarded.ch as number;
-    // Amendment 14's third case, first half: the opaque generation the catalogue
-    // published is the value the workstation is asked to serve, verbatim. The
-    // resume half needs a `term.opened` this h2a never sends — see the report.
-    if (forwarded.generation !== generation) {
-      throw new Error(`the broker asked h2a for generation ${formatOf(forwarded.generation)}, not the catalogue's ${formatOf(generation)}`);
-    }
-    await until(5_000, () => tap.count('h2a', 'err') > 0 || workstation.status().state !== 'ready');
-    const err = tap.last('h2a', 'err');
-    if (err === undefined || err.ch !== trunkCh) {
-      throw new Error(`h2a answered the refused open with ${err === undefined ? 'nothing' : `${String(err.t)} ch ${String(err.ch)}`}`
-        + ` for broker channel ${trunkCh}; ${ending({ tap, status: workstation.status() })}`);
-    }
-    // The relay is the proof that the broker held the channel: h2a's own code
-    // reaches the page on the channel it opened, mapped to the browser vocabulary.
-    const relayed = await browser.wait((record) => record.t === 'err', 5_000);
-    if (relayed.ch !== 2 || relayed.code !== 'not-available') {
-      throw new Error(`the page read err ch ${String(relayed.ch)} ${String(relayed.code)}, not its own channel refused`);
-    }
-    if (tap.count('h2a', 'term.opened') !== 0) throw new Error('h2a opened a terminal its bridge refused');
-    await sleep(2_000);
-    if (tap.count('broker', 'hello') > trunks) {
-      throw new Error('the trunk did not survive the channel error: h2a opened a new one');
-    }
-    if (workstation.status().state !== 'ready') throw new Error('the trunk was not ready after the channel error');
-    if (tap.closeCode !== undefined) throw new Error('the trunk closed after the channel error');
-    // The link is still serving: the broker's next ping is answered on it.
-    const before = tap.count('h2a', 'pong');
-    tap.inject({ t: 'ping', at: Date.now() });
-    await until(3_000, () => tap.count('h2a', 'pong') > before);
-    if (tap.count('h2a', 'pong') === before) throw new Error('h2a stopped answering pings after the channel error');
+    const identity = await catalogue(browser);
+    open(browser, identity);
+    const relayed = await browser.wait((record) => record.t === 'err' || record.t === 'term.opened');
+    const trunkCh = checkForward(workstation, identity);
+    assert.equal(tap.last('h2a', 'err')?.ch, trunkCh, 'the workstation refused the broker-allocated channel');
+    assert.equal(tap.count('h2a', 'term.opened'), 0);
+    assert.deepEqual([relayed.t, relayed.ch, relayed.code], ['err', 2, 'not-available']);
+    // A fresh authority renewal on this same trunk proves the broker still serves it.
+    const before = tap.count('broker', 'authority.renew');
+    assert.ok(await until(5_000, () => tap.count('broker', 'authority.renew') > before), 'no renewal after channel refusal');
+    assert.equal(tap.count('broker', 'term.close'), 0, 'no close echoed to a retired channel');
+    assert.equal(tap.count('broker', 'hello'), 1, 'the trunk reconnected');
+    assert.equal(workstation.status().state, 'ready');
+    assert.equal(tap.closeCode, undefined);
   } finally {
     browser.close();
+  }
+}
+
+// The page reconnects with its original site cookie and resumes the observed
+// terminal. The broker must open a new mapping with the old opaque identity.
+async function resumeGeneration(context: Context): Promise<void> {
+  const workstation = await serve(context, rowLifts, 'available');
+  const { tap } = workstation;
+  const cookie = await ownerSignIn(context.tier);
+  const first = await SiteBrowser.attach(context.tier, cookie);
+  const observe = async (page: SiteBrowser, identity: Awaited<ReturnType<typeof catalogue>>) => {
+    const answer = await page.wait((record) => record.t === 'term.opened' || record.t === 'err');
+    const ch = checkForward(workstation, identity);
+    assert.equal(answer.t, 'term.opened', `page open failed: ${answer.code}`);
+    const opened = tap.last('h2a', 'term.opened');
+    assert.equal(opened?.ch, ch);
+    for (const field of ['sid', 'generation', 'incarnation'] as const) {
+      assert.equal(opened?.[field], identity[field]);
+      assert.equal(answer[field], identity[field]);
+    }
+    return { ch, answer };
+  };
+  let page = first;
+  try {
+    const identity = await catalogue(first);
+    open(first, identity);
+    const { ch, answer } = await observe(first, identity);
+    first.close();
+    assert.ok(await until(2_000, () => tap.count('broker', 'watch.stop') === 1), 'the first page did not disconnect');
+    assert.equal(tap.last('broker', 'term.close')?.ch, ch);
+    page = await SiteBrowser.attach(context.tier, cookie);
+    assert.deepEqual(await catalogue(page), identity);
+    page.send({
+      t: 'resume', ch: 2, nodeId: identity.nodeId, sid: answer.sid, generation: answer.generation,
+      incarnation: answer.incarnation, afterSeq: answer.latestSeq, receivedSegBytes: 0, epoch: null, lastAckedInSeq: 0,
+    });
+    const resumed = await observe(page, identity);
+    assert.notEqual(resumed.ch, ch);
+    assert.equal(tap.last('broker', 'term.open')?.afterSeq, answer.latestSeq);
+    assert.equal(tap.count('broker', 'term.open'), 2);
+    assert.equal(tap.count('h2a', 'term.opened'), 2);
+    assert.equal(tap.count('broker', 'hello'), 1);
+  } finally {
+    page.close();
   }
 }
 
@@ -270,8 +287,8 @@ export const cases: readonly InteropCase[] = [
   { id: 'scenario-hard-expiry-notice', phase: 'expiry', run: (context) => expires(context, []) },
   { id: 'scenario-broker-drain', phase: 'drain', run: (context) => drains(context, []) },
   { id: 'lifted-broker-drain', phase: 'drain-lifted', run: (context) => drains(context, rowLifts) },
-  // cond5 B1 (amendment 14): the two broker-side rows a browser-less link can
-  // still prove on the wire.
+  // Cond5 B1 (amendment 14).
   { id: 'b1-err-before-term-opened', phase: 'link', run: errBeforeOpened },
   { id: 'b1-probe-pong-echoes-probe-id', phase: 'link', run: echoesProbeId },
+  { id: 'b1-string-generation-resume', phase: 'link', run: resumeGeneration },
 ];

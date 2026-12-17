@@ -563,6 +563,7 @@ test('should relay a workstation terminal error on the same browser channel and 
   browser.open(3);
   const refused = node.socket.last('term.open').ch;
   node.receive({ t: 'err', ch: refused, code: 'not-available', retryable: true });
+  assert.deepEqual(node.socket.all('term.close'), [], 'the workstation has already freed the refused channel');
   assert.equal(browser.socket.last('err').ch, 3, 'the refusal is answered on the browser channel');
   assert.equal(browser.socket.last('err').code, 'not-available');
   assert.equal(node.socket.closed, undefined);
@@ -576,6 +577,7 @@ test('should relay a workstation terminal error on the same browser channel and 
   const failed = node.socket.last('term.open').ch;
   node.opened(failed);
   node.receive({ t: 'err', ch: failed, code: 'audit-unavailable', retryable: false });
+  assert.deepEqual(node.socket.all('term.close'), []);
   assert.equal(browser.socket.last('err').code, 'audit-unavailable');
   assert.equal(node.socket.closed, undefined);
 });
@@ -590,6 +592,7 @@ test('should close the browser channel when the workstation sends term.close', {
   node.opened(closed);
   // `term.close` names the terminal it closes: the sid scopes it to that channel.
   node.receive({ t: 'term.close', ch: closed, sid: terminal.sid });
+  assert.deepEqual(node.socket.all('term.close'), [], 'never echo a close to a retired channel');
   assert.equal(browser.socket.last('term.exit').ch, 3);
   assert.equal(node.socket.closed, undefined);
   // Only that channel is gone: the controller keeps its own.
@@ -614,12 +617,9 @@ test('should release the leased epoch when the workstation reports a clock jump'
   assert.equal((controlMessages as unknown as Record<string, string | undefined>)['clock-jump'], 'Control released: the workstation clock jumped');
 });
 
-// Rows 12–13 with a resume in flight: the resume parks the trunk mapping the
-// workstation still holds and opens a second one for the resumed subscription, so
-// the two channels carry two incarnations of one sid. A record that arrives on the
-// parked channel names the superseded incarnation: it ends that mapping only, never
-// the channel and the lease the resume just installed.
-test('should keep the resumed channel when the workstation ends a parked one', { timeout }, async (t) => {
+// Each end must be the first record on a still-parked mapping. Both channels
+// address the same terminal, but only the new channel may end the subscription.
+for (const end of ['err', 'term.close'] as const) test(`should keep the resumed lease on parked ${end}`, { timeout }, async (t) => {
   const s = scenario(t);
   const { browser, node, ch } = await controlled(s);
   browser.drop();
@@ -630,15 +630,14 @@ test('should keep the resumed channel when the workstation ends a parked one', {
   node.opened(live, 7);
   node.receive({ t: 'term.in.synced', ch: live, sid: terminal.sid, epoch: 7, syncedThroughInSeq: 0, evicted: false });
 
-  node.receive({ t: 'err', ch, code: 'not-available', retryable: true });
+  if (end === 'err') node.receive({ t: 'err', ch, code: 'not-available', retryable: true });
+  else node.receive({ t: 'term.close', ch, sid: terminal.sid });
   assert.deepEqual(restored.socket.all('err'), [], 'the parked failure is not answered on the resumed channel');
+  assert.deepEqual(restored.socket.all('term.exit'), [], 'a parked close is not the resumed terminal exit');
   restored.type(7, 1);
   assert.equal(node.socket.last('term.in').ch, live, 'the resumed channel still carries input');
-
-  node.receive({ t: 'term.close', ch, sid: terminal.sid });
-  assert.deepEqual(restored.socket.all('term.exit'), [], 'a parked close is not the resumed terminal exit');
-  restored.type(7, 2);
-  assert.equal(node.socket.last('term.in').ch, live);
+  restored.send({ t: 'term.ctl', action: 'release', ch: 2, ...terminal, epoch: 7 });
+  assert.equal(node.socket.last('term.ctl').ch, live, 'release no longer addresses the retired mapping');
   assert.equal(node.socket.closed, undefined, 'the parked channel never costs the trunk');
 
   // The live channel is closed by its own sid alone: a close naming another
