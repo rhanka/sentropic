@@ -37,11 +37,15 @@ describe('sentropic.product manifest', () => {
       durability: {},
     });
     expect(manifest.tools.map((tool) => tool.name)).toEqual([...PRODUCT_TOOL_NAMES]);
+    const writes = ['git_live_declare', 'git_live_revise', 'git_live_withdraw'];
+    expect(PRODUCT_TOOL_NAMES).toEqual(expect.arrayContaining([...writes, 'git_live_status', 'git_live_declarations_list']));
+    expect(nonReadOnlyAllowlistEntries(manifest.tools)).toEqual([]);
     for (const tool of manifest.tools) {
+      const mutates = writes.includes(tool.name);
       expect(tool).toMatchObject({
-        kind: 'tool', egress: 'internal', writeClass: 'read',
+        kind: 'tool', egress: 'internal', writeClass: mutates ? 'content-write' : 'read',
         requiredScopes: ['mcp:tools:invoke'], requiredClaims: ['sub', 'tid'],
-        redactionClass: 'low', mutability: 'read-only', mutatesExternalSystem: false,
+        redactionClass: 'low', mutability: mutates ? 'state-transition' : 'read-only', mutatesExternalSystem: mutates,
         idempotency: { required: false },
         gates: { requiresElicitation: false, requiresHumanConfirmation: false,
           requiresPrincipalGate: false },
@@ -98,7 +102,7 @@ describe('sentropic.product runner', () => {
   });
 
   it('refuses unknown tools and unknown arguments without a 5xx', async () => {
-    expect((await runner.invoke('git_live_declare', {}, invocation)).status).toBe(404);
+    expect((await runner.invoke('unknown_product_tool', {}, invocation)).status).toBe(404);
     const unknown = await runner.invoke(PRODUCT_DOCTOR_TOOL, { workspace_id: 'x' }, invocation);
     expect(unknown.status).toBe(400);
     expect(unknown.body).toMatchObject({ error: { code: 'INVALID_INPUT' } });
