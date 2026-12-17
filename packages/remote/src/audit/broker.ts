@@ -18,7 +18,7 @@ export type BrokerEvent =
   | 'broker-generation-unconfirmed' | 'clean-stop' | 'recovery-required'
   | 'control-state-persist-failed' | 'control-recover-challenged'
   // r4 §4.3.9/§4.3.2: authority window expiry, barrier completion, clock uncertainty.
-  | 'broker-authority-expired' | 'predecessor-barrier-complete' | 'clock-uncertain'
+  | 'broker-authority-expired' | 'predecessor-barrier-complete' | 'clock-unqualified'
   // §4.3.2: the per-lease deadline fired, which is its own loss, not a release.
   | 'lease-expired'
   // cond5 rows 12-13: the workstation failed or refused one channel.
