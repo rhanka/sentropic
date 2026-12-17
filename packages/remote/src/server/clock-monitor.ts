@@ -76,7 +76,7 @@ export function createClockMonitor(
     if (v.nonce !== nonce || v.inventory !== watcher.inventory || v.revision !== watcher.revision ||
         v.nodeName !== watcher.nodeName || v.bootId !== bootId ||
         typeof v.nodeUid !== 'string' || !v.nodeUid.trim() || (round && v.nodeUid !== round.nodeUid) ||
-        typeof v.redEvents !== 'number' || !Number.isSafeInteger(v.redEvents) || v.redEvents < counter) return false;
+        typeof v.redEvents !== 'number' || !Number.isSafeInteger(v.redEvents) || v.redEvents < 0 || v.redEvents < counter) return false;
     const missed = counter >= 0 && counter !== v.redEvents;
     counter = v.redEvents;
     if (missed || v.fleetGreen !== true || v.hostGreen !== true ||
