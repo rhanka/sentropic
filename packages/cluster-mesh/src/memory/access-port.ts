@@ -65,6 +65,12 @@ export type {
   TrackTemplateHead,
 } from './track-guard.js';
 
+// The production bindings of this port on the durable session-db kernel.
+export {
+  createKernelMemoryStore, createKernelSessionDb, createSessionCallerDirectory, SessionCallerMismatchError,
+  type KernelMemoryStoreOptions, type SessionCallerDirectory,
+} from './kernel-bindings.js';
+
 export const MEMORY_ACCESS_NAMESPACE = '/memory' as const;
 export const MEMORY_PROJECTION_OUTBOX_KIND = 'memory-projection-outbox' as const;
 /** D17: the remote probe budget bounds the degraded transition. */
@@ -406,6 +412,17 @@ export class MemorySessionDbError extends Error {
   }
 }
 
+/** The workspace has not opted in to memory: the citation ingest recorded
+ * nothing (HTTP 403). Permanent — the opt-in is a governance act. */
+export class MemoryWorkspaceNotEnrolledError extends Error {
+  readonly code = 'memory_workspace_not_enrolled' as const;
+  readonly retriable = false;
+  constructor() {
+    super('the workspace has not opted in to memory');
+    this.name = 'MemoryWorkspaceNotEnrolledError';
+  }
+}
+
 /** A guard expectation failed inside the commit transaction: the transaction
  * rolled back entirely, so nothing was committed. */
 export class MemoryCommitGuardError extends Error {
@@ -446,6 +463,10 @@ export interface MemoryAccessPortOptions {
   readonly fenceId: string;
   readonly tenantId: string;
   readonly workspaceId: string;
+  /** The durable workspace opt-in of this deployment (MEM-C1). Required: the
+   * citation ingest records nothing for a workspace that has not opted in,
+   * exactly as the session journal and the host adapter already refuse it. */
+  readonly isEnrolled: () => Promise<boolean>;
   readonly clock?: () => string;
   readonly probeBudgetMs?: number;
   /** Durable drain-lease duration (one drain owner per scope); default 30 s. */
@@ -624,7 +645,8 @@ const validateEnvelope = (envelope: DomainBlindRecordEnvelope): void => {
   }
 };
 
-const entryMatchesCitation = (
+/** Whether a sealed session turn is the one a citation names. */
+export const entryMatchesCitation = (
   entry: SessionDbEntry | null,
   citation: SessionDbCitation,
   transcript: string | undefined,
@@ -683,6 +705,11 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
     // Without a valid drain handoff the port could acknowledge undelivered
     // units; refuse construction instead (never drop an outbox unit).
     throw new MemoryAccessInputError('memory access port requires the drainUnit handoff');
+  }
+  if (typeof options.isEnrolled !== 'function') {
+    // Without the opt-in the ingest seam could record for a workspace that
+    // never enrolled; refuse construction instead (never assume enrollment).
+    throw new MemoryAccessInputError('memory access port requires the workspace enrollment check');
   }
   const clock = options.clock ?? (() => new Date().toISOString());
   const budget = resolveProbeBudgetMs(options.probeBudgetMs);
@@ -870,6 +897,9 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
       return await operation();
     } catch (error) {
       if (error instanceof MemoryAccessInputError) throw error;
+      // The session-db is durable storage too: a fault it names transient is
+      // the same retriable degraded response as a transient store fault.
+      if (error instanceof MemoryStoreTransientError) throw new ClusterMeshMemoryDegradedError(error.message);
       throw new MemorySessionDbError('the neutral session-db refused the operation');
     }
   };
@@ -954,8 +984,10 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
     if (events.length > 0) await deliverNotifications(events);
   };
 
-  /** Verify the request's mandate carrier with the row-20 verifier and require
-   * the rights (all, or any of) — the only path to a verified authority. */
+  /** Verify the request's mandate carrier with the row-20 verifier, require the
+   * rights (all, or any of) AND the port workspace — the only path to a
+   * verified authority. A mandate of another workspace never authorizes a
+   * write here, however validly it is signed. */
   const verifyAuthority = async (
     authority: MemoryAccessAuthorityRequest,
     requiredRights: readonly string[],
@@ -966,6 +998,9 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
       throw new MemoryAccessUnauthorizedError(
         `mandate verification refused: ${verification.code} (${verification.reason})`,
       );
+    }
+    if (verification.mandate.scope !== options.workspaceId) {
+      throw new MemoryAccessUnauthorizedError('the verified mandate is scoped to another workspace');
     }
     const has = (right: string): boolean => verification.mandate.rights.includes(right);
     const satisfied = mode === 'all' ? requiredRights.every(has) : requiredRights.some(has);
@@ -1264,6 +1299,9 @@ export const createMemoryAccessPort = (options: MemoryAccessPortOptions): Memory
     authority: MemoryAccessAuthorityRequest,
   ): Promise<SessionFrontIngestReceipt> => {
     const verifiedAuthority = await verifyAuthority(authority, ['memory:capture'], 'all');
+    // The durable workspace opt-in gates the citation ingest before any effect,
+    // exactly as it gates the session journal and the host adapter.
+    if (!(await options.isEnrolled())) throw new MemoryWorkspaceNotEnrolledError();
     return serialized(async (): Promise<SessionFrontIngestReceipt> => {
       if (typeof input !== 'object' || input === null) throw new MemoryAccessInputError('ingest body must be an object');
       validateCitation(input.citation);

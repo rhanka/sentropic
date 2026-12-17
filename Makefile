@@ -1172,7 +1172,7 @@ publishable-manifests-inventory: ## Internal step of check-publishable-manifests
 
 test-publishable-manifests: ## Run publishable manifest guard fixture tests in Docker
 	@$(if $(filter test-e2-int test-mem-batch1 test-mem-e11 test-llm-judge,$(ENV)),$(CM_RUN),docker run --rm) -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR):/workspace:ro" -w /workspace $(if $(filter test-e2-int test-mem-batch1 test-mem-e11 test-llm-judge,$(ENV)),$(CM_RUN_IMAGE),$(MANIFEST_GUARD_IMAGE)) \
-		sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund semver@7.7.2 yaml@2.8.1 >/dev/null; export MANIFEST_GUARD_TOOL_DIR="$$tool_dir" CI_EXPECTED_TOOL_DIR="$$tool_dir"; node --test $(or $(SCOPE),scripts/ci/publishable-manifests.test.mjs scripts/ci/publishable-classification.test.mjs scripts/ci/publishable-pack.test.mjs scripts/ci/publishable-ci-wiring.test.mjs scripts/ci/cluster-mesh-publish-decision.test.mjs scripts/ci/eradicated-packages.test.mjs scripts/ci/oauth-service-client-job.test.mjs scripts/ci/cm-account-approve-job.test.mjs scripts/ci/cors-deploy-config.test.mjs)'
+		sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund semver@7.7.2 yaml@2.8.1 >/dev/null; export MANIFEST_GUARD_TOOL_DIR="$$tool_dir" CI_EXPECTED_TOOL_DIR="$$tool_dir"; node --test $(or $(SCOPE),scripts/ci/publishable-manifests.test.mjs scripts/ci/publishable-classification.test.mjs scripts/ci/publishable-pack.test.mjs scripts/ci/publishable-ci-wiring.test.mjs scripts/ci/cluster-mesh-publish-decision.test.mjs scripts/ci/eradicated-packages.test.mjs scripts/ci/oauth-service-client-job.test.mjs scripts/ci/oauth-register-client-job.test.mjs scripts/ci/cm-account-approve-job.test.mjs scripts/ci/cors-deploy-config.test.mjs)'
 
 .PHONY: check-eradicated-packages
 check-eradicated-packages: ## Fail if cli, build-cli or focus return as sentropic workspace packages (owned by h2a)
@@ -1739,17 +1739,47 @@ verify-llm-mesh-cloud-code-oauth: build-llm-mesh ## Verify source and dist again
 # secret-safe path (envFrom temp Secret, never CLI literals). Impact: one
 # additive target; no existing target touched. Rollback: delete this target;
 # the versioned Job yaml stays valid for direct kubectl apply.
-# Usage: make oauth-register-client-job SECRET_FILE=<0600 OAUTH_CLIENT_* env file> [NAMESPACE=sentropic] ENV=<env>
-OAUTH_REGISTER_JOB_NAMESPACE ?= sentropic
+# BROJIMG-EX1 (fix/oauth-register-job-image): the target no longer applies the
+# `:main` image pinned in the yaml — that image expected an oauth_clients column
+# the prod DB did not have yet, and the Job failed in prod. Reason: register with
+# the image the namespace actually runs, so the script matches that tier's schema.
+# Impact: this one target (the tracked yaml, the Job name and the temporary Secret
+# name are unchanged), plus one entry for `scripts/ci/oauth-register-client-job.test.mjs`
+# in the `test-publishable-manifests` scope list; the namespace loses its `sentropic`
+# default so production is never implied. Rollback: restore `kubectl -n "$$NS" apply -f
+# deploy/k8s/base/36-oauth-register-client-job.yaml` and the namespace default.
+# Usage: make oauth-register-client-job SECRET_FILE=<0600 OAUTH_CLIENT_* env file> OAUTH_REGISTER_JOB_NAMESPACE=<ns> [OAUTH_REGISTER_JOB_IMAGE=<image>] [KUBECONFIG=<file>] ENV=<env>
+OAUTH_REGISTER_JOB_NAMESPACE ?=
+OAUTH_REGISTER_JOB_IMAGE ?=
+# The two values reach the recipe through the environment: the recipe never
+# interpolates them, so a quote or a `$` in either cannot break out of the shell
+# word. It then validates both shapes before its first kubectl write.
+export OAUTH_REGISTER_JOB_NAMESPACE
+export OAUTH_REGISTER_JOB_IMAGE
+# KUBECONFIG and SECRET_FILE arrive from `-include .env` as plain Make variables, which
+# make never exports: kubectl would then fall back to ~/.kube/config (the retired cluster)
+# and SECRET_FILE would arrive empty. Export both on the target itself; `$(value ...)`
+# keeps the raw text, so a `$` in a path is never expanded a second time.
+oauth-register-client-job: export KUBECONFIG := $(value KUBECONFIG)
+oauth-register-client-job: export SECRET_FILE := $(value SECRET_FILE)
 .PHONY: oauth-register-client-job
 oauth-register-client-job: require-kubeconfig ## Register one oauth_clients row via the versioned Job (SECRET_FILE required)
-	@set -eu; NS="$(OAUTH_REGISTER_JOB_NAMESPACE)"; \
+	@set -euo pipefail; NS="$${OAUTH_REGISTER_JOB_NAMESPACE:-}"; IMG="$${OAUTH_REGISTER_JOB_IMAGE:-}"; FILE="$${SECRET_FILE:-}"; \
+	test -n "$$NS" || { echo "ERROR: OAUTH_REGISTER_JOB_NAMESPACE is required (there is no default: production is never implied)"; exit 1; }; \
+	[[ "$$NS" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$$ ]] || { echo "ERROR: OAUTH_REGISTER_JOB_NAMESPACE must be one lowercase DNS label (a-z, 0-9, '-' not at the edges)"; exit 1; }; \
+	test -s "$$FILE" || { echo "ERROR: SECRET_FILE is missing or empty (0600 file with OAUTH_CLIENT_* vars)"; exit 1; }; \
+	if test -n "$$IMG"; then [[ "$$IMG" =~ ^[A-Za-z0-9][A-Za-z0-9._/@:-]*$$ ]] || { echo "ERROR: OAUTH_REGISTER_JOB_IMAGE must be one image reference (no space, no shell metacharacter)"; exit 1; }; fi; \
+	test -n "$$IMG" || IMG="$$(kubectl -n "$$NS" get deployment/api -o jsonpath='{.spec.template.spec.containers[?(@.name=="api")].image}')"; \
+	test -n "$$IMG" || { echo "ERROR: cannot resolve the api image in $$NS; set OAUTH_REGISTER_JOB_IMAGE"; exit 1; }; \
+	[[ "$$IMG" =~ ^[A-Za-z0-9][A-Za-z0-9._/@:-]*$$ ]] || { echo "ERROR: the api image of $$NS is not one image reference; set OAUTH_REGISTER_JOB_IMAGE"; exit 1; }; \
+	echo "Registering in namespace $$NS with image $$IMG"; \
 	trap 'kubectl -n "$$NS" delete job/oauth-register-client >/dev/null 2>&1 || true; kubectl -n "$$NS" delete secret/oauth-client-registration >/dev/null 2>&1 || true' EXIT; \
-	test -s "$(SECRET_FILE)" || { echo "ERROR: SECRET_FILE is missing or empty (0600 file with OAUTH_CLIENT_* vars)"; exit 1; }; \
 	kubectl -n "$$NS" delete job/oauth-register-client >/dev/null 2>&1 || true; \
-	kubectl -n "$$NS" create secret generic oauth-client-registration --from-env-file="$(SECRET_FILE)" --dry-run=client -o yaml | kubectl -n "$$NS" apply -f -; \
-	kubectl -n "$$NS" apply -f deploy/k8s/base/36-oauth-register-client-job.yaml; \
-	kubectl -n "$$NS" wait --for=condition=complete job/oauth-register-client --timeout=120s; \
+	kubectl -n "$$NS" create secret generic oauth-client-registration --from-env-file="$$FILE" --dry-run=client -o yaml | kubectl -n "$$NS" apply -f -; \
+	kubectl set image --local -f deploy/k8s/base/36-oauth-register-client-job.yaml register="$$IMG" -o yaml | kubectl -n "$$NS" apply -f -; \
+	if ! kubectl -n "$$NS" wait --for=condition=complete job/oauth-register-client --timeout=120s; then \
+		kubectl -n "$$NS" logs job/oauth-register-client || true; echo "ERROR: oauth client registration failed"; exit 1; \
+	fi; \
 	kubectl -n "$$NS" logs job/oauth-register-client
 
 # BRSVC-EX1 (feat/oauth-service-client-provisioner): governed one-off client_credentials

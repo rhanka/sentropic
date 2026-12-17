@@ -52,3 +52,27 @@ describe('installed Engram producer intent carriage', () => {
     } finally { valueOf(await store.close()); }
   });
 });
+
+describe('PIN-E1 session-front-contracts consumer guard', () => {
+  it('should resolve and dynamically import @sentropic/engram/session-front-contracts at 0.29.2 with R-E2 journal wrapper', async () => {
+    const resolved = import.meta.resolve('@sentropic/engram/session-front-contracts');
+    expect(resolved).toContain('node_modules/@sentropic/engram/');
+    const installed = JSON.parse(readFileSync(new URL('../package.json', resolved), 'utf8'));
+    expect(installed.version).toBe('0.29.2');
+
+    const contracts = await import('@sentropic/engram/session-front-contracts');
+    expect(typeof contracts.createEngramSessionIngestFront).toBe('function');
+    expect(typeof contracts.createEngramSessionJournalPort).toBe('function');
+    expect(typeof contracts.decideSessionDisclosure).toBe('function');
+
+    const ingest = contracts.createEngramSessionIngestFront({
+      store: { transact: async () => ({ ok: false, error: { code: 'UNAVAILABLE', message: 'guard only', retryable: false } }) },
+      authorize: () => ({ ok: true, value: { hasMemoryIdentity: false } }),
+      getReadySlices: () => ({ readySlices: [] }),
+      screenCandidate: () => ({ ok: true, value: 'withheld' }),
+    });
+    const journal = contracts.createEngramSessionJournalPort({ ingest });
+    expect(journal.ingest).toBe(ingest);
+    expect(typeof journal.noteSessionEvent).toBe('function');
+  });
+});

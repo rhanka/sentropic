@@ -120,6 +120,11 @@ export const PROVIDER_CATALOG: Readonly<Record<ClusterMeshProviderModuleId, Prov
     subpath: './memory-substrate', range: ENGRAM_MEMORY_RANGE, meshCoherence: false, authPeers: [],
     requiredMembers: ['openModuleStorageCanonicalMemoryStoreV1', 'createMemoryPortV2'],
   },
+  'engram-memory/session-front': {
+    id: 'engram-memory/session-front', owner: 'engram', packageName: ENGRAM_MEMORY_PACKAGE,
+    subpath: './session-front-contracts', range: ENGRAM_MEMORY_RANGE, meshCoherence: false, authPeers: [],
+    requiredMembers: ['createEngramSessionIngestFront', 'createEngramSessionJournalPort', 'validateRawSessionEventEnvelope'],
+  },
   // Graduated from GATED_OWNERS in 6A-S1c: the R12 /memory access port and its
   // Point 6A write gate ship as the ./memory leaf of this package.
   memory: {
@@ -127,7 +132,7 @@ export const PROVIDER_CATALOG: Readonly<Record<ClusterMeshProviderModuleId, Prov
     range: MEMORY_MODULE_RANGE, meshCoherence: false, authPeers: [],
     requiredMembers: ['createMemoryAccessPort', 'guardTrackControlledWrite'], namespace: '/memory',
   },
-  comments: { id: 'comments', owner: 'comments', packageName: '@sentropic/cluster-mesh', subpath: './comments', range: '>=0.21.0 <0.31.0',
+  comments: { id: 'comments', owner: 'comments', packageName: '@sentropic/cluster-mesh', subpath: './comments', range: '>=0.21.0 <0.32.0',
     requiredMembers: ['createCommentsModule', 'createCommentsPostgresStorage'], namespace: '/comments', meshCoherence: false,
     authPeers: [{ packageName: '@sentropic/comments', subpath: '.', range: COMMENTS_RANGE, requiredMembers: ['createAnnotationRevision', 'validateCapacityDescriptor', 'hashRecord'] }] },
   notifications: { id: 'notifications', owner: 'notifications', packageName: '@sentropic/cluster-mesh', subpath: './notifications',
