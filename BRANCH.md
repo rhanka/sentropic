@@ -100,3 +100,9 @@ uncoded `TypeError`.
 - [x] **Lot 4 — Release and publication**
   - [x] Bump `packages/cluster-mesh` (patch) and the registry entry publisher version.
   - [x] Push the branch and open the PR against `main`.
+
+- [ ] **Lot 5 — Hydrogen review on #1238**
+  - [x] Freeze the registry, require own data fields and refuse non-callable entries at registration and lookup.
+  - [x] Reproduce both defects in `tests/engram-memory/h2a-host-adapter.spec.ts` before the fix.
+  - [ ] Move the runtime change to 0.31.0 and align the publisher and tarball fixtures.
+  - [ ] Verify the adapter, SQLite ownership, packaging, types and lint with one worker on `test-mem-final`.

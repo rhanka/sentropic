@@ -104,6 +104,43 @@ describe('the published h2a memory host adapter', { timeout: 60_000 }, () => {
     expect(slots[slot], 'the alien slot is never overwritten').toBe(alien);
   });
 
+  it('should freeze the registry while allowing registration and removal', async () => {
+    const { service } = await open();
+    const unregister = mesh.registerH2AMemoryHostBindingV1(HOST_BINDING_REF,
+      () => ({ service, resolveMembership: () => null, resolveContext: () => ({}) }));
+    cleanups.push(unregister);
+    const slot = Symbol.for('sentropic.h2a-memory-host.host-bindings/v1');
+    const registry = (globalThis as unknown as Record<symbol, object>)[slot]!;
+    expect(Object.isFrozen(registry)).toBe(true);
+    expect(Reflect.set(registry, 'bindings', new Map())).toBe(false);
+    expect(Reflect.set(registry, 'version', 2)).toBe(false);
+    unregister();
+    await expect(mesh.createH2AMemoryHostAdapterV1({ hostBindingRef: HOST_BINDING_REF })).rejects.toEqual(refusedWith('memory_host_unbound'));
+  });
+
+  it('should refuse inherited registry fields and non-callable bindings by code', async () => {
+    const slot = Symbol.for('sentropic.h2a-memory-host.host-bindings/v1');
+    const slots = globalThis as unknown as Record<symbol, unknown>;
+    const previous = slots[slot];
+    cleanups.push(() => { if (previous === undefined) delete slots[slot]; else slots[slot] = previous; });
+    const bindings = new Map<string, unknown>();
+    const invalid = refusedWith('memory_host_binding_invalid');
+    const check = async (registry: object) => {
+      slots[slot] = registry;
+      await expect(mesh.createH2AMemoryHostAdapterV1({ hostBindingRef: HOST_BINDING_REF })).rejects.toEqual(invalid);
+      expect(() => mesh.registerH2AMemoryHostBindingV1(HOST_BINDING_REF, () => { throw new Error('unexpected opener'); })).toThrow(invalid);
+      expect(slots[slot]).toBe(registry);
+    };
+    await check(Object.assign(Object.create({ version: 1 }), { bindings }));
+    await check(Object.assign(Object.create({ bindings }), { version: 1 }));
+    for (const value of [null, undefined, 'invalid', 42, {}]) {
+      bindings.set(HOST_BINDING_REF, value);
+      await check(Object.freeze({ version: 1, bindings }));
+      expect(bindings.has(HOST_BINDING_REF)).toBe(true);
+      expect(bindings.get(HOST_BINDING_REF)).toBe(value);
+    }
+  });
+
   it('everyOperationRevalidatesMembershipEnrollmentAndAuthority', async () => {
     const { port, members, enroll, requests, revokeIssuer, service } = await open(false);
     const operations = [() => port.ingest(turn('a', 2), callOf('a', ASSIGNED)), () => port.callTool('engram_memory_search', {}, callOf('a', ASSIGNED))];
