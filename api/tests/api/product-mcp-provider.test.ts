@@ -1,3 +1,4 @@
+import { createProductGit } from '../../src/routes/namespaces/product-git';
 import { describe, expect, it } from 'vitest';
 
 import { computeManifestDigest } from '@sentropic/cluster-mesh/mcp/registry';
@@ -82,7 +83,7 @@ describe('sentropic.product runner', () => {
     role: async () => 'editor',
     cursorSecret: 'cursor-secret-for-tests',
     now: () => now,
-  });
+  }, createProductGit);
   const invocation = { identity, workspaceId: '', scopes: ['mcp:tools:invoke'], tenantId: 'tenant-1',
     providerId: PRODUCT_PROVIDER_ID, connectorId: PRODUCT_PROVIDER_ID, sourceId: PRODUCT_PROVIDER_ID,
     claims: ['sub', 'tid'] };

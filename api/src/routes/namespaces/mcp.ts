@@ -32,6 +32,7 @@ import { resolveOAuthIssuer } from '../auth/oauth';
 import { productArtifactTransport, productWorkspaceDirectory } from '../../services/artifacts/instance';
 import { createMcpHostTransportDispatcher } from '../../services/artifacts/transport';
 import { PRODUCT_PROVIDER_ID, createProductMcpRunner } from '../../services/mcp/product-provider';
+import { createProductGit } from './product-git';
 import { productRouterPorts } from './product-ports';
 import { artifactCredential } from '../../services/artifacts/credentials';
 import { createConnectorAdmission, resolveMemberWorkspace, type WorkspaceMembershipPorts } from '../../services/mcp/client-policy';
@@ -159,7 +160,7 @@ const productMcpDispatcher = createMcpHostTransportDispatcher({
   registry: productArtifactTransport.ready,
   artifacts: productArtifactTransport,
   providers: {
-    [PRODUCT_PROVIDER_ID]: createProductMcpRunner(productRouterPorts()),
+    [PRODUCT_PROVIDER_ID]: createProductMcpRunner(productRouterPorts(), createProductGit),
   },
 });
 
