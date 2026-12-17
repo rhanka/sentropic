@@ -79,3 +79,41 @@ it.each(['save', 'recount', 'summary'])('retains originals after failed %s', asy
   expect(calls.at(-1)?.messages).toEqual([...history, { role: 'user', content: 'next' }]);
   expect(calls.at(-1)?.system).toBeUndefined();
 });
+
+it('rejects a torn group before spending on a summary', async () => {
+  const { agent, calls, save } = fixture({ history: [...older.slice(0, 2), ...recent] });
+  await expect(agent.compact()).rejects.toThrow(/incomplete/i);
+  expect(calls).toEqual([]);
+  expect(save).not.toHaveBeenCalled();
+});
+
+it('recounts a hard projection, then defers if the projected tool still cannot fit', async () => {
+  const execute = vi.fn(), transport = vi.fn()
+    .mockResolvedValueOnce(Response.json({ type: 'message', role: 'assistant', stop_reason: 'tool_use',
+      content: [{ type: 'tool_use', id: 'second', name: 'search', input: {} }] }))
+    .mockResolvedValueOnce(reply('reduced')).mockResolvedValueOnce(reply('narrowed'));
+  const { agent, save } = fixture({ transport, countTokens: async () => Response.json({ input_tokens: 300 }),
+    tools: [{ name: 'search', inputSchema: {}, validate: () => true, execute, projectedResultBytes: 8000 }],
+    authorize: async () => true });
+  expect(await agent.turn('check')).toBe('narrowed');
+  expect(save).toHaveBeenCalledOnce();
+  expect(execute).not.toHaveBeenCalled();
+  expect(transport.mock.calls[2][1].system).toContain('reduced');
+  expect(agent.events().find(e => e.eventType === 'tool_call_result')?.data)
+    .toMatchObject({ result: { status: 'deferred' } });
+});
+
+it('keeps only one writer while summary persistence is pending', async () => {
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const { agent } = fixture({ checkpoints: { async save() {
+    await pending;
+    return { version: 1, success: true };
+  } } });
+  const { compact } = agent;
+  const first = compact('goals');
+  await expect(agent.turn('busy')).rejects.toThrow(/busy/i);
+  release();
+  expect(await first).toBe('key points');
+  expect(await compact()).toMatch(/no older/i);
+});
