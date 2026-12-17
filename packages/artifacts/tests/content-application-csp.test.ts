@@ -2,8 +2,7 @@
  * J1.1a — application CSP constant (owner decision 05/11, binding J1.0 CSP).
  *
  * The generic host offers two modes chosen by host configuration, never per
- * release: `safe` (the historic strict regime, default, bit-for-bit
- * unchanged) and `application` (the binding J1.0 policy below, kept in
+ * release: `safe` (default, no workers) and `application` (the binding J1.0 policy below, kept in
  * `APPLICATION_HTML_CSP` so the conductor can relay adjustments).
  */
 import { describe, expect, it } from 'vitest';
@@ -82,16 +81,22 @@ describe('application CSP constant', () => {
   });
 });
 
-describe('safe mode stays bit-for-bit', () => {
-  it('keeps the historic strict policy as the default', () => {
+describe('safe mode', () => {
+  it('blocks workers by default', () => {
     const headers = contentHeaders({ mimeType: 'text/html', size: 12 });
     expect(headers['content-security-policy']).toBe(
       "default-src 'self'; script-src 'self' 'unsafe-inline'; " +
       "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; " +
       "font-src 'self'; media-src 'self'; base-uri 'none'; form-action 'none'; " +
-      "frame-ancestors 'none'",
+      "frame-ancestors 'none'; worker-src 'none'",
     );
     expect(headers['content-security-policy']).toMatchSnapshot();
+  });
+
+  it('separates cacheable assets by worker request headers without extending worker scope', () => {
+    const headers = contentHeaders({ mimeType: 'text/javascript', size: 12, assetCacheSeconds: 300 });
+    expect(headers.vary).toBe('Service-Worker, Sec-Fetch-Dest');
+    expect(headers).not.toHaveProperty('service-worker-allowed');
   });
 
   it('treats the explicit safe mode exactly like the default', () => {

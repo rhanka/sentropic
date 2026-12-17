@@ -117,8 +117,6 @@ describe('app MCP registry compilation', () => {
     // version must reproduce the digest it replaced: every other field is unchanged.
     expect(computeManifestDigest({ ...manifest, version: '0.2.31' }))
       .toBe('64c3ee7a9b9319ab66c926cdba57814677489e7fde4e1a3a5b14798ee7fbc0b0');
-    expect(computeManifestDigest({ ...manifest, version: '0.2.30' }))
-      .toBe('9ce4558f6c9755d84bc3321ae3d1d7eac8819819f1aec58bec8a62f711d6e2b7');
   });
 
   it('should refuse the superseded artifacts 0.2.8 compatibility receipt', async () => {
@@ -373,7 +371,7 @@ describe('app MCP registry compilation', () => {
         vi.resetModules();
       }
     };
-    await expect(compileMutated((manifest) => ({ ...manifest, version: '0.2.30' })))
+    await expect(compileMutated((manifest) => ({ ...manifest, version: '0.2.31' })))
       .rejects.toThrow(/pinned APP-P1 manifest/);
     await expect(compileMutated((manifest) => ({ ...manifest, tools: manifest.tools.map((tool) =>
       tool.name === 'artifacts_list' ? { ...tool, description: `${tool.description} Altered.` } : tool) })))

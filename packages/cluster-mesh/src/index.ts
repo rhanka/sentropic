@@ -3,6 +3,8 @@ export * from './boundaries.js';
 export * from './device.js';
 export * from './membership.js';
 export * from './memory.js';
+export * from './memory/host-adapter.js';
+export * from './memory/host-entry.js';
 export * from './mesh.js';
 export * from './nhi.js';
 export * from './projection.js';

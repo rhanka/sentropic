@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { MEMORY_PROVIDER_MANIFEST, type McpMemoryProviderOptions, type MemoryAccessBoundaryV1 } from '@sentropic/engram/mcp-memory';
 import { computeManifestDigest } from '@sentropic/mcp-platform/tool-configuration';
-import { createEngramMemoryBuiltin, createEngramMemoryWireManifest, type EngramMemoryDefinitionOptions } from '../../src/integrations/mcp/memory.js';
+import { createEngramMemoryBuiltin, createEngramMemoryWireManifest, type EngramMemoryBuiltin, type EngramMemoryDefinitionOptions } from '../../src/integrations/mcp/memory.js';
 import { createModuleRegistry } from '../../src/modules/registry.js';
 import { createMcpRegistry } from '../../src/mcp/registry.js';
 import { createPostgresKernel } from '../../src/storage/postgres/index.js';
@@ -33,9 +33,14 @@ export function memoryAccessBoundary(): MemoryAccessBoundaryV1 {
   };
 }
 
-export async function memoryMcpDefinition(tenant = 'tenant-a', options: { withAccessBoundary?: boolean } = {}) {
+/** `pg` reopens an existing host (a service restart); its owner then closes it. */
+export async function memoryMcpDefinition(tenant = 'tenant-a', options: { withAccessBoundary?: boolean;
+  pg?: Awaited<ReturnType<typeof memoryPgHost>>; decide?: 'accept' | 'reject';
+  /** Derived surfaces of the host, and how it proves that they follow the journal. */
+  surfaces?: EngramMemoryDefinitionOptions['dependencies']['projection_surfaces'];
+  coverage?: McpMemoryProviderOptions['writeHost']['coverage']['verify'] } = {}) {
   if (!process.env.CM_PG_URL) throw new Error('memory MCP qualification requires real PostgreSQL via CM_PG_URL');
-  const pg = await memoryPgHost();
+  const pg = options.pg ?? await memoryPgHost();
   const scope = { tenantId: tenant, workspaceId: 'workspace-memory' };
   const scopeRef = `scope-${tenant}`, storeId = `store-${tenant}`;
   const binding = assembleMemoryHostBinding({ driver: memoryHostProvider(pg.options.driver),
@@ -61,8 +66,8 @@ export async function memoryMcpDefinition(tenant = 'tenant-a', options: { withAc
       anchorKindRef: 'memory-lifecycle', provenanceDigest: async () => D,
       nextSourceOrder: async () => ({ source_ref: 'source-memory', sequence: String(++sequence) }) },
     confirm: async bound => approved && bound.elicitation_ref === 'elicitation-memory',
-    keyCustody: { confirmDestroyed: async () => true }, coverage: { verify: async () => ({ complete: false }) } };
-  await pg.tx.run(false, session => session.execute({ text: `CREATE TABLE "${pg.name}".mcp_audit(entry jsonb NOT NULL)`, values: [] }));
+    keyCustody: { confirmDestroyed: async () => true }, coverage: { verify: options.coverage ?? (async () => ({ complete: false })) } };
+  await pg.tx.run(false, session => session.execute({ text: `CREATE TABLE IF NOT EXISTS "${pg.name}".mcp_audit(entry jsonb NOT NULL)`, values: [] }));
   const descriptors = structuredClone(MEMORY_PROVIDER_MANIFEST.tools);
   const plan = Object.freeze({ resolveTool: (name: string) => {
     const tool = descriptors.find(t => t.name === name);
@@ -73,7 +78,7 @@ export async function memoryMcpDefinition(tenant = 'tenant-a', options: { withAc
     activation: { hostEnabled: true, tenantEnabled: true, persisted: true },
     storage: { kernel, binding, driver: pg.options.driver, schemaName: pg.name, scope },
     scopeBinding: { scope, store_id: storeId, resolveScope: ref => ref === scopeRef ? scope : null },
-    scopeRef, deadlineAt: DEADLINE, engineId: `engine-${tenant}`, dependencies: mcpDependencies(scopeRef),
+    scopeRef, deadlineAt: DEADLINE, engineId: `engine-${tenant}`, dependencies: { ...mcpDependencies(scopeRef, options.decide), ...(options.surfaces ? { projection_surfaces: options.surfaces } : {}) },
     provider: { readHost, writeHost, plan, policyId: 'memory-test-policy', sourceId: 'mcp:engram-memory', generation: '1',
       ...(options.withAccessBoundary === false ? {} : { accessBoundary: memoryAccessBoundary() }) },
     hostBindings: { hostBindingRef: 'host-memory', invocation: { contractVersion: '1.0.0' }, authorization: { contractVersion: '1.0.0' },
@@ -83,14 +88,18 @@ export async function memoryMcpDefinition(tenant = 'tenant-a', options: { withAc
     provenance: { approvalRef: 'memory-test-approval', revision: '1', reviewedBy: ['memory-test-owner'] },
   };
   return { definition, context: (args = {}) => mcpContext(tenant, scopeRef, storeId, args),
-    confirm: (value: boolean) => { approved = value; }, close: () => pg.close() };
+    confirm: (value: boolean) => { approved = value; }, close: async () => { if (options.pg === undefined) await pg.close(); } };
 }
 
 export async function memoryMcpHost(tenant = 'tenant-a', options: { withAccessBoundary?: boolean } = {}) {
-  const host = await memoryMcpDefinition(tenant, options);
+  return compileMemoryMcpHost(await memoryMcpDefinition(tenant, options));
+}
+
+/** Compile a definition through its own builtin, or through the one a composed service owns. */
+export async function compileMemoryMcpHost(host: Awaited<ReturnType<typeof memoryMcpDefinition>>, owned?: EngramMemoryBuiltin) {
   const { definition } = host;
   const modules = createModuleRegistry();
-  const builtin = createEngramMemoryBuiltin({ modules, definition });
+  const builtin = owned ?? createEngramMemoryBuiltin({ modules, definition });
   const registry = createMcpRegistry({ modules, builtins: [builtin] });
   registry.select(['sentropic.engram.memory']);
   registry.configure('sentropic.engram.memory', { mode: 'embedded-local', hostBindingRef: 'host-memory' });

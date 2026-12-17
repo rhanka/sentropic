@@ -26,6 +26,7 @@ const htmlBytes = new TextEncoder().encode(HTML);
 const jsBytes = new TextEncoder().encode(JS);
 const manifest = JSON.stringify({ artifactId: ARTIFACT, files: [
   { path: 'index.html', digest: `sha256:${'a'.repeat(64)}`, size: htmlBytes.length, mimeType: 'text/html' },
+  { path: 'strange.42.mjs', digest: `sha256:${'b'.repeat(64)}`, size: jsBytes.length, mimeType: 'text/javascript' },
   { path: 'assets/app.js', digest: `sha256:${'b'.repeat(64)}`, size: jsBytes.length, mimeType: 'text/javascript' },
 ] });
 
@@ -51,7 +52,7 @@ function handlerFor(mode: 'safe' | 'application') {
   const cookie = grantCookie(token, 55);
   const get = (path: string, accept?: string) => handler.handle({ method: 'GET', host: HOST, path, cookie,
     ...(accept === undefined ? {} : { accept }) });
-  return { get };
+  return { get, handler, cookie };
 }
 
 describe('content handler modes', () => {
@@ -88,6 +89,30 @@ describe('content handler modes', () => {
       expect(response.status).toBe(404);
       expect(response.bytes).toBeUndefined();
     }
+  });
+
+  it.each(['safe', 'application'] as const)('denies service worker fetches before serving %s files', async (mode) => {
+    const { handler, cookie } = handlerFor(mode);
+    for (const path of ['/strange.42.mjs', '/assets/app.js']) {
+      const request = { method: 'GET', host: HOST, path, cookie };
+      const script = await handler.handle({ ...request, secFetchDest: 'script' });
+      expect(script.status).toBe(200);
+      expect(script.bytes).toEqual(jsBytes);
+      expect(script.headers).not.toHaveProperty('service-worker-allowed');
+      for (const headers of [{ serviceWorker: 'script' }, { secFetchDest: 'serviceworker' },
+        { serviceWorker: ' SCRIPT ', secFetchDest: 'script' }, { secFetchDest: 'script, ServiceWorker' }]) {
+        for (const options of [{ method: 'GET' }, { method: 'HEAD' }, { method: 'GET', range: 'bytes=0-3' }]) {
+          const denied = await handler.handle({ ...request, ...headers, ...options });
+          expect(denied.status).toBe(404);
+          expect(denied.bytes).toBeUndefined();
+          expect(denied.headers).not.toHaveProperty('content-range');
+          expect(denied.body).toEqual(options.method === 'HEAD' ? undefined : { error: 'not_found' });
+        }
+      }
+    }
+    const pinned = { method: 'GET', host: RELEASE + '.' + BASE, cookie, secFetchDest: 'serviceworker' };
+    expect((await handler.handle({ ...pinned, path: '/assets/app.js?v=1' })).status).toBe(404);
+    expect((await handler.handle({ ...pinned, path: '/geo/paris' })).status).toBe(404);
   });
 
   it('refuses service worker registration in both modes', async () => {
