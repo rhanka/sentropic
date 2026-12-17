@@ -10,6 +10,8 @@
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
+  - `AGENTS.md`
+  - `api/src/services/catalog/request-authority.ts`
   - `api/src/app.ts`
   - `api/src/services/catalog/sources/host-registry-source.ts`
   - `api/tests/api/cluster-mesh-catalog.test.ts`
@@ -36,13 +38,15 @@
   - [x] Record reason, impact and rollback before expanding scope.
 
 ## Feedback Loop
-- [x] BRCLI52-EX3 covers the mounted catalog regression. Its artifact transport cannot invoke Git or other product tools. Limit that projection to its provider and leave memory and generic MCP intact. Revert the catalog test and filter together to roll back.
+- [x] BRCLI52-EX4 integrates updated #1241 authority and publishing instructions. Retain its catalog access check and remove the duplicate projection filter. Revert the merge to restore the earlier baseline.
+- [x] BRCLI52-EX3 covers the mounted catalog regression. CLI5-1 now enforces the artifact-only catalog. Extend its compiled plan assertion and invocation denials to the five Git tools. Revert those expectations if the tools are removed.
 - [x] BRCLI52-EX2 accepts only the inherited GL4 rollup in #1224. Reverting that merge removes the storage dependency changes.
 - [x] BRCLI52-EX1 applied only to the requested upstream merge of #1224. Revert that merge to remove its storage and lockfile changes.
 - [x] Verify GL4 and CLI5-1 on the branch and restore the feature scope.
 - [x] Keep Git Live operations outside artifact catalog discovery and model selection.
-- [x] Extend BRCLI52-EX3 to verify the same provider boundary in actual chat turns. Revert that test with the catalog filter.
+- [x] Verify the same provider boundary in actual chat turns with the upstream CLI5-1 test.
 - [x] Restrict the mounted artifact projection to the provider served by its transport.
+- [ ] Requalify against CLI5-1 5ddd8e6f1 and restore feature scope.
 - [ ] Verify GL4, #1224 and #1241 ancestry on main before final qualification.
 
 ## AI Flaky tests

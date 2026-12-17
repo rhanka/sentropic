@@ -145,28 +145,33 @@ describe('cluster mesh catalog product authority', () => {
     await cleanupAuthData();
   });
 
-  it('should expose only compiled artifact tools through mounted discovery, search and model selection', async () => {
+  it('should expose compiled host tools through mounted discovery, search and model selection', async () => {
     vi.stubEnv('APP_ARTIFACT_HOST_ENABLED', '1');
     const [session] = await listCmSessionsForUser(user.id);
     const context = await resolveHttpCatalogContext({ userId: user.id, sessionId: session.id,
       workspaceId: user.workspaceId!, role: 'editor' });
     expect(compositeCatalogRegistry.getSources(context).filter(source => source.kind === 'mcp')
       .map(source => source.id)).toEqual(['host-registry']);
-    const { tools: compiled } = await productArtifactTransport.ready;
-    const names = [...compiled].filter(([, tool]) => tool.providerId === 'sentropic.artifacts').map(([name]) => name);
-    const product = [...compiled].filter(([, tool]) => tool.providerId === 'sentropic.product').map(([name]) => name);
-    expect(product).toContain('git_live_declare');
+    const names = [...(await productArtifactTransport.ready).tools.keys()];
     const response = await authenticatedRequest(productApp, 'GET',
       '/api/v1/catalog/entries?sourceId=host-registry', user.sessionToken!);
     expect(response.status).toBe(200);
-    expect((await response.json()).items.map((item: { metadata: { name: string } }) => item.metadata.name)).toEqual(names);
-    expect(executeFoundationSearchCatalog({ payload: { query: 'artifacts', limit: 10 }, context }).hits
-      .map(hit => hit.name)).toEqual(expect.arrayContaining(names));
+    const artifacts = ['artifacts_ensure', 'artifacts_get', 'artifacts_list', 'artifacts_publish'];
+    const product = ['git_live_declarations_list', 'git_live_declare', 'git_live_revise', 'git_live_status',
+      'git_live_withdraw', 'product_apps_list', 'product_doctor_status'];
+    expect(names).toEqual([...artifacts, ...product]);
+    expect((await response.json()).items.map((item: { metadata: { name: string } }) => item.metadata.name)).toEqual(artifacts);
+    const searchHost = (query: string) => executeFoundationSearchCatalog({ payload: { query, limit: 10 }, context })
+      .hits.map(hit => hit.name).filter(name => names.includes(name)).sort();
+    expect(searchHost('artifacts')).toEqual(artifacts);
+    expect(searchHost('product')).toEqual([]);
+    for (const name of product) {
+      await expect(revalidateCatalogInvocation(context, name, {})).rejects.toThrow('catalog_access_denied');
+    }
     const tools = resolveFoundationChatTools({ userId: user.id, workspaceId: user.workspaceId!,
       tenantId: context.tenantId, allowedTools: [], context });
-    const selected = tools.filter(tool => tool.type === 'function').map(tool => tool.function.name);
-    expect(selected).toEqual(expect.arrayContaining(names));
-    expect(selected.filter(name => product.includes(name))).toEqual([]);
+    expect(tools.filter(tool => tool.type === 'function').map(tool => tool.function.name)
+      .filter(name => names.includes(name))).toEqual(artifacts);
     const other = await createAuthenticatedUser('guest');
     await setCmMembershipState(other.id, PLATFORM_TENANT_ID, { status: 'approved', role: 'member', decidedBy: 'test' });
     const denied = await authenticatedRequest(productApp, 'GET',
