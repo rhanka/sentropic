@@ -22,7 +22,14 @@ import {
   UnsupportedProfileError,
 } from './errors.js';
 import type { AtomicUnit, CommitOptions, CommitReceipt, IdempotencyEntry, IdempotencySelector } from './atomic.js';
-import { requireProfile, type ProfileClaim, type ProfileId } from './profiles.js';
+import {
+  GENERATION_FAMILY_CATALOGUE,
+  matchesGenerationClaim,
+  requireProfile,
+  type GenerationFamilyClaim,
+  type ProfileClaim,
+  type ProfileId,
+} from './profiles.js';
 import { incrementBackendAllocation, type BackendScopeState, type MemoryBackend } from './backend.js';
 import {
   appendChainToScope,
@@ -41,9 +48,26 @@ import {
 import type { RootMutationCoordinator, RootMutationKind, RootReadKind } from './mutation-coordinator.js';
 import { forkIndexedMap } from './indexed-map.js';
 import { GenerationRuntime, generationClaims } from './generations.js';
+import {
+  IndexedGenerationRuntime,
+  IndexedLeasedSnapshotsV1Runtime,
+  IndexedLeasedSnapshotsV2Runtime,
+  indexedGenerationClaims,
+  isValidLeasePolicyV2,
+  type IndexedGenerationAccess,
+} from './generations-indexed.js';
 import { forkIndexedHistory } from './indexed-history.js';
 import type { ChainBoundaryProvider } from './tokens.js';
-import { validatePageLimits, type PageLimits, type StorageScope } from './contracts.js';
+import type { GenerationDescriptorConfig } from './descriptor.js';
+import {
+  validatePageLimits,
+  type GenerationMaintenanceAuthority,
+  type GenerationsPort,
+  type LeasedSnapshotsV1Port,
+  type LeasedSnapshotsV2Port,
+  type PageLimits,
+  type StorageScope,
+} from './contracts.js';
 
 // Semantic profile definitions: each digest is the SHA-256 of the K3
 // ordinary meaning of the profile, not of its bare label (m8). A mutant
@@ -63,6 +87,7 @@ const PROFILE_DEFINITIONS: Readonly<Record<ProfileId, string>> = {
   'leased-snapshots-v1': 'leased-snapshots-v1:not-advertised-by-k3-ordinary',
   'fenced-writers-v1': 'fenced-writers-v1:refused-verify-in-s1-p1',
   'restore-witness-v1': 'restore-witness-v1:not-advertised-by-k3-ordinary',
+  'leased-snapshots-v2': 'leased-snapshots-v2:not-advertised-by-k3-ordinary',
 };
 
 const profileDigest = (profile: ProfileId): string =>
@@ -144,6 +169,13 @@ export interface KernelTransaction {
   readRecords(keys: readonly string[], limits: PageLimits): Promise<readonly RecordRead[]>;
 }
 
+export interface ScopedGenerationConfig {
+  readonly descriptor: GenerationDescriptorConfig | null;
+  readonly descriptorDigest: string | null;
+  readonly fencing: 'required' | 'none';
+  readonly maintenance?: GenerationMaintenanceAuthority;
+}
+
 /** Internal kernel wiring. Not part of the public surface (R-MAJ-5): the
  * adapter entry point re-exports neither this interface nor the runtime
  * constructor, and the runtime keeps its reference in a true private field,
@@ -162,6 +194,7 @@ export interface ScopedRuntimeDeps {
   readonly nextCommitId: () => string;
   readonly authority: { attest(grant: ScopeGrant<unknown>): void };
   readonly predicates?: Readonly<Record<string, PredicateEvaluator>>;
+  readonly generation?: ScopedGenerationConfig;
 }
 
 // Request-local transaction contexts (§5.5 isolation between concurrent
@@ -214,9 +247,11 @@ export class ScopedRuntime {
   }
 
   get profiles(): readonly ProfileClaim[] {
-    // K5: generation claims come only from a store that declares them; a
-    // backend without one keeps the frozen ordinary advertisement.
-    const generations = generationClaims(this.#deps.backend.generationStore);
+    // K5/K5b: generation claims come only from a legacy store or an indexed
+    // backend that declares them; a backend without one keeps ORDINARY_PROFILES.
+    const generations = this.#deps.backend.generationBackend
+      ? indexedGenerationClaims(this.#deps.backend.generationBackend)
+      : generationClaims(this.#deps.backend.generationStore);
     return generations.length === 0 ? ORDINARY_PROFILES : Object.freeze([...ORDINARY_PROFILES, ...generations]);
   }
 
@@ -231,16 +266,106 @@ export class ScopedRuntime {
     return { profile: claim.profile, version: claim.version, digest: claim.digest };
   }
 
-  /** K5 generation protocol over the backend's qualified generation store;
-   * refused explicitly when generations-v1 is not advertised. */
+  /** K5 legacy generation protocol over a legacy GenerationStore; refused
+   * synchronously on indexed backends or when generations-v1 is not advertised. */
   generations(): GenerationRuntime {
+    if (!this.#deps.backend.generationStore) throw new UnsupportedProfileError('generations-v1');
     this.capability('generations-v1');
-    return new GenerationRuntime(this.#deps.backend.generationStore!, {
+    return new GenerationRuntime(this.#deps.backend.generationStore, {
       scope: this.boundScope,
       clock: this.#deps.clock,
       leases: this.profiles.some((claim) => claim.profile === 'leased-snapshots-v1'),
       require: (operation) => this.requireOperation(operation),
     });
+  }
+
+  /** K5b-2 exact-claim acquisition of the indexed generations-v1 runtime (Rule 9.2). */
+  generationsExact(expected: GenerationFamilyClaim): GenerationsPort {
+    const backend = this.#deps.backend.generationBackend;
+    if (!backend || !expected || expected.profile !== 'generations-v1') {
+      throw new UnsupportedProfileError('generations-v1');
+    }
+    const inCatalogue = GENERATION_FAMILY_CATALOGUE.some((cat) => matchesGenerationClaim(cat, expected));
+    const advertised = indexedGenerationClaims(backend);
+    if (!inCatalogue || !advertised.some((claim) => matchesGenerationClaim(claim as GenerationFamilyClaim, expected))) {
+      throw new UnsupportedProfileError('generations-v1');
+    }
+    return new IndexedGenerationRuntime(backend, this.#indexedGenerationAccess());
+  }
+
+  /** K5b-2 leased-snapshots-v1 acquisition on either legacy or indexed composition (§8.3 (a.1)). */
+  leasedSnapshotsV1(expected?: GenerationFamilyClaim): LeasedSnapshotsV1Port {
+    const v1Catalogue = GENERATION_FAMILY_CATALOGUE.find((cat) => cat.profile === 'leased-snapshots-v1')!;
+    const target = expected ?? v1Catalogue;
+    if (!target || target.profile !== 'leased-snapshots-v1' || !matchesGenerationClaim(target, v1Catalogue)) {
+      throw new UnsupportedProfileError('leased-snapshots-v1');
+    }
+    if (this.#deps.backend.generationStore) {
+      const legacyClaims = generationClaims(this.#deps.backend.generationStore);
+      if (!legacyClaims.some((claim) => matchesGenerationClaim(claim as GenerationFamilyClaim, target))) {
+        throw new UnsupportedProfileError('leased-snapshots-v1');
+      }
+      const runtime = new GenerationRuntime(this.#deps.backend.generationStore, {
+        scope: this.boundScope,
+        clock: this.#deps.clock,
+        leases: true,
+        require: (operation) => this.requireOperation(operation),
+      });
+      const port: LeasedSnapshotsV1Port = {
+        pin: (views, ttlMs) => runtime.pin(views, ttlMs),
+        readPinned: (pin, view, key) => runtime.readPinned(pin, view, key),
+        release: (pin) => runtime.release(pin),
+      };
+      return Object.freeze(port);
+    }
+    const backend = this.#deps.backend.generationBackend;
+    if (
+      !backend?.leases ||
+      !indexedGenerationClaims(backend).some((claim) => matchesGenerationClaim(claim as GenerationFamilyClaim, target))
+    ) {
+      throw new UnsupportedProfileError('leased-snapshots-v1');
+    }
+    return new IndexedLeasedSnapshotsV1Runtime(backend, this.#indexedGenerationAccess());
+  }
+
+  /** K5b-2 exact-claim acquisition of leased-snapshots-v2 (§8.3 (b), Rule 9.2). */
+  leasedSnapshotsV2(expected: GenerationFamilyClaim): LeasedSnapshotsV2Port {
+    const backend = this.#deps.backend.generationBackend;
+    const v2Catalogue = GENERATION_FAMILY_CATALOGUE.find((cat) => cat.profile === 'leased-snapshots-v2')!;
+    if (
+      !backend?.leases ||
+      !isValidLeasePolicyV2(backend.leasePolicyV2) ||
+      !expected ||
+      expected.profile !== 'leased-snapshots-v2' ||
+      !matchesGenerationClaim(expected, v2Catalogue) ||
+      !indexedGenerationClaims(backend).some((claim) => matchesGenerationClaim(claim as GenerationFamilyClaim, expected))
+    ) {
+      throw new UnsupportedProfileError('leased-snapshots-v2');
+    }
+    return new IndexedLeasedSnapshotsV2Runtime(backend, this.#indexedGenerationAccess(), backend.leasePolicyV2);
+  }
+
+  #indexedGenerationAccess(): IndexedGenerationAccess {
+    const gen = this.#deps.generation;
+    const coordinator = this.#deps.coordinator;
+    return {
+      moduleId: this.moduleId,
+      scope: this.boundScope,
+      storeIncarnation: this.#deps.incarnation,
+      grant: this.grant,
+      clock: this.#deps.clock,
+      descriptor: gen?.descriptor ?? null,
+      descriptorDigest: gen?.descriptorDigest ?? null,
+      fencing: gen?.fencing ?? 'none',
+      maintenance: gen?.maintenance,
+      require: (operation) => this.requireOperation(operation),
+      isViewAccessible: coordinator ? (view) => coordinator.viewAccessible(this.grant, view) : undefined,
+      assertFence: coordinator?.hooks.fence
+        ? (fence) => {
+            coordinator.hooks.fence!(this.grant, fence);
+          }
+        : undefined,
+    };
   }
 
   requireOperation(op: 'read' | 'write' | 'publish' | 'maintain'): void {

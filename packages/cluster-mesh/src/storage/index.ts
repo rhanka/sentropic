@@ -12,8 +12,52 @@ export { HmacExactHeadBoundaryProvider, createOpaqueIssuer, isUnknownCursorBound
 // K5 generation protocol: the runtime is reached through ScopedRuntime.generations() only;
 // a backend supplies a GenerationStore and advertises only the profiles it qualified.
 export type { GenerationAccess, GenerationBase, GenerationHandle, GenerationInput, GenerationPin, GenerationProfile, GenerationReceipt, GenerationRuntime, GenerationState, GenerationStore } from './generations.js';
+// K5b-1 generation-family catalogue, contracts, descriptor config and indexed backend SPI.
+export { DEFAULT_REBASE_BACKEND_MAXIMA, MAX_REBASE_LINEAGE_STEPS } from './contracts.js';
+export type {
+  AuthenticatedBoundaryToken,
+  GenerationBeginOptions,
+  GenerationCompositionOptions,
+  GenerationDependencyTarget,
+  GenerationLineageTip,
+  GenerationMaintenanceAuthority,
+  GenerationObservationFrontier,
+  GenerationPinV2,
+  GenerationRebaseExecution,
+  GenerationRebaseOptions,
+  GenerationRebaseResult,
+  GenerationRetention,
+  GenerationRetirement,
+  GenerationsPort,
+  GenerationStageInput,
+  GenerationValues,
+  GenerationWriteCredentials,
+  LeasedSnapshotsV1Port,
+  LeasedSnapshotsV2Port,
+  LeasedSnapshotsV2Profile,
+  PinAcquisitionOptionsV2,
+  QualifiedAuthorityCommitContext,
+  QualifiedAuthorityReadContext,
+  RebaseBackendMaxima,
+  RebasedGenerationHandle,
+  RebaseWorkBudget,
+  RetiredGenerationRebaseResult,
+  RetiredRebaseReason,
+} from './contracts.js';
+export { generationDescriptorDigest, validateGenerationDescriptorConfig } from './descriptor.js';
+export type {
+  GenerationDescriptorConfig,
+  GenerationKeySpaceRule,
+  GenerationMembershipRule,
+  GenerationProjectionRule,
+  GenerationRecordMutability,
+  GenerationRelationshipRule,
+} from './descriptor.js';
+export { CONSUMER_CLAIM_REQUIREMENTS, GENERATION_FAMILY_CATALOGUE, matchesGenerationClaim, satisfiesClaimRequirements } from './profiles.js';
+export type { GenerationFamilyClaim, GenerationFamilyProfile } from './profiles.js';
+export { STORAGE_DENIED_REASONS, isStorageDeniedReason, type StorageDeniedReason } from './errors.js';
 export { MemoryBackend, backendScopeKey, createBackendScopeState, incrementBackendAllocation } from './backend.js';
-export type { BackendAggregate, BackendAtomicRecord, BackendChainRecord, BackendChainState, BackendGenesisState, BackendIdempotencyEntry, BackendIndexEntry, BackendScopeState } from './backend.js';
+export type { BackendAggregate, BackendAtomicRecord, BackendChainRecord, BackendChainState, BackendGenesisState, BackendIdempotencyEntry, BackendIndexEntry, BackendScopeState, GenerationBackendPort, GenerationLifecycleEvidence, GenerationLineageEvidence, LeasedSnapshotBackendPort, LeasedSnapshotsV2Policy } from './backend.js';
 export { appendChainToScope, commitAtomicToScope, commitUnitsToScope, disposeChainInScope, genesisToScope, mergeAtomicUnits, readPageFromScope } from './record-runtime.js';
 export type { ChainRecordInput, CommitContext, PredicateContext, PredicateEvaluator, PredicateView, ReadPageResult } from './record-runtime.js';
 export { createRootStagedKernel as createStagedKernel, type StagedKernelHandle, type StagedKernelOptions, type StagedKernelRoot } from './staged-factory.js';

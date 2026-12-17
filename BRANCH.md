@@ -9,6 +9,8 @@
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
+  - `packages/cluster-mesh/**`
+  - `package-lock.json`
   - `BRANCH.md`
   - `api/src/app.ts`
   - `api/src/routes/namespaces/product*.ts`
@@ -28,14 +30,16 @@
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
-  - `packages/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `packages/cluster-mesh/**`
+  - `package-lock.json`
   - `.github/workflows/**`
   - `api/drizzle/*.sql`
 - **Exception process**:
   - [x] Record reason, impact and rollback before expanding scope.
 
 ## Feedback Loop
+- [x] BRCLI52-EX1 — Merge #1224 verbatim as required for GL4. Only upstream storage and locks change. Revert the merge to roll back.
 - [x] CLI5-1 retains the pinned artifact provider and leaves memory unbound.
 
 ## AI Flaky tests

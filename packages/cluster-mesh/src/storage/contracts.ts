@@ -13,6 +13,10 @@ import {
   parseU64Counter,
   type U64Counter,
 } from './u64.js';
+import type { RelationshipChange } from './atomic.js';
+import type { GenerationDescriptorConfig } from './descriptor.js';
+import type { GenerationBase, GenerationHandle, GenerationPin, GenerationReceipt, GenerationState } from './generations.js';
+import type { GenerationFamilyClaim } from './profiles.js';
 
 export interface ValidationResult {
   readonly ok: boolean;
@@ -219,3 +223,238 @@ export const validateWriterFence = (fence: unknown): ValidationResult => {
   if (!isDecimalCounter(candidate['epoch'])) return errResult('fence requires a decimal epoch');
   return okResult();
 };
+
+// K5b-1 (AMEND-L3A-2 §12.2 B, AMEND-L3A-3 §8.3 (b)): generation-family contracts
+// under owner-ratified Q1-A (descriptor-authorized mutable visibility tombstones)
+// and Q2-A (authenticated boundary reopening under leased-snapshots-v2).
+export const MAX_REBASE_LINEAGE_STEPS = 64 as const;
+
+/** Non-overridable backend maxima for one rebase attempt (M8). */
+export interface RebaseBackendMaxima {
+  readonly maxInputBytes: number;
+  readonly maxKeyBytes: number;
+  readonly maxDependencyEdges: number;
+  readonly maxExaminedRows: number;
+  readonly maxExaminedBytes: number;
+  readonly maxComparisonBytes: number;
+  readonly maxOutputBytes: number;
+  readonly maxTransactionDurationMs: number;
+}
+
+export const DEFAULT_REBASE_BACKEND_MAXIMA: Readonly<RebaseBackendMaxima> = Object.freeze({
+  maxInputBytes: 262_144,
+  maxKeyBytes: 4_096,
+  maxDependencyEdges: 32_768,
+  maxExaminedRows: 65_536,
+  maxExaminedBytes: 8_388_608,
+  maxComparisonBytes: 16_777_216,
+  maxOutputBytes: 1_048_576,
+  maxTransactionDurationMs: 1_500,
+});
+
+/** Caller per-attempt budget: may only lower bounds; never part of the semantic digest. */
+export type RebaseWorkBudget = Readonly<Partial<RebaseBackendMaxima>>;
+
+/** Renewable caller execution authority for begin/stage/sealStep/publish/rebase/abort; never hashed. */
+export interface GenerationWriteCredentials { readonly fence?: WriterFence }
+export interface GenerationRebaseExecution extends GenerationWriteCredentials { readonly workBudget?: RebaseWorkBudget }
+
+/** Q1-A (ratified): null only on descriptor-authorized keys (Rule 6). */
+export type GenerationValues = Readonly<Record<string, string | null>>;
+
+export interface GenerationObservationFrontier {
+  /** Canonical unsigned base-10 counter per declared observation domain, compared via BigInt. */
+  readonly domains: Readonly<Record<string, DecimalCounter>>;
+}
+
+/** Input of the indexed stage(); legacy GenerationInput (generations.ts:27) is unchanged and separate. */
+export interface GenerationStageInput {
+  readonly records?: GenerationValues;
+  readonly projections?: GenerationValues;
+  /** View-membership additions (true) or removals (false); removals only where Rule 3.3 allows them. */
+  readonly memberships?: Readonly<Record<string, boolean>>;
+  /** Registered relationship changes, staged atomically with records and memberships (§6.2). */
+  readonly relationships?: readonly RelationshipChange[];
+  /** Homogeneous capture frontier of THIS stage() call; bound per entry; never upgrades earlier stamps. */
+  readonly observationFrontier?: GenerationObservationFrontier;
+}
+
+export interface GenerationBeginOptions {
+  /** Durable producer correlation id (SPEC_L3A §12.3), bound once at begin (Rule 2.3). */
+  readonly producerGenerationId?: string;
+}
+
+export type GenerationDependencyTarget =
+  | { readonly kind: 'record'; readonly key: string }
+  | { readonly kind: 'membership'; readonly key: string }
+  | { readonly kind: 'projection'; readonly key: string };
+
+/** Pure semantic rebase options, hashed into semanticOptionsDigest (no credentials, no budgets). */
+export interface GenerationRebaseOptions {
+  readonly guardedRecords?: readonly string[];
+  readonly coupledGroups?: readonly (readonly GenerationDependencyTarget[])[];
+  /** Safe integer 1..MAX_REBASE_LINEAGE_STEPS; default 64. */
+  readonly maxLineageSteps?: number;
+  /** Optional assertion of the producer bound at begin; never creates a binding. */
+  readonly producerGenerationId?: string;
+}
+
+export type GenerationRetention = 'retained' | 'reclaimed' | 'disposed';
+
+/** How a generation left the live lineage. 'purged' = removed by view purge or private disposal (Rule 8.4). */
+export type GenerationRetirement =
+  | null
+  | { readonly kind: 'rebased'; readonly successor: string }
+  | { readonly kind: 'aborted' }
+  | { readonly kind: 'purged' };
+
+/** The unique generation of a lineage that is not retired by 'rebased' (Rule 2.2 E1L). Frozen. */
+export interface GenerationLineageTip {
+  readonly generation: string;
+  readonly state: GenerationState;
+  readonly retention: GenerationRetention;
+  readonly retirement: null | { readonly kind: 'aborted' } | { readonly kind: 'purged' };
+  /** Non-null iff retention === 'retained'; complete and frozen; usable with write authority only. */
+  readonly handle: GenerationHandle | null;
+  /** Committed rebase steps of the lineage (E1L.steps). */
+  readonly steps: number;
+  /** Producer binding state of the lineage (Rule 2.3). */
+  readonly binding: 'unbound' | 'active' | 'consumed' | 'released';
+}
+
+/** First execution, or a matching retry whose successor IS the lineage tip, is retained and still has its report. Frozen. */
+export interface RebasedGenerationHandle extends GenerationHandle {
+  readonly outcome: 'rebased';
+  readonly state: GenerationState;
+  readonly retirement: null | { readonly kind: 'aborted' };
+  readonly rebasedFrom: string;
+  readonly advancedSteps: number;
+  readonly droppedRecords: readonly string[];
+  readonly droppedMemberships: readonly string[];
+  readonly droppedProjections: readonly string[];
+}
+
+export type RetiredRebaseReason =
+  | 'report-pruned'
+  | 'successor-rebased'
+  | 'successor-reclaimed'
+  | 'successor-disposed'
+  | 'private-disposed';
+
+/** Matching retry whose immediate successor is no longer the usable continuation. Frozen. */
+export interface RetiredGenerationRebaseResult {
+  readonly outcome: 'retired-unavailable';
+  readonly rebasedFrom: string;
+  /** Echo of handle.view as supplied by the caller; storage discloses no view name (Rule 2.6). */
+  readonly view: string;
+  readonly successor: string;
+  readonly successorState: GenerationState;
+  readonly successorRetention: GenerationRetention;
+  readonly successorRetirement: GenerationRetirement;
+  readonly retiredReason: RetiredRebaseReason;
+  /** Where the work of the lineage now stands; the caller procedure (Rule 2.5) keys on it. */
+  readonly tip: GenerationLineageTip;
+}
+
+export type GenerationRebaseResult = RebasedGenerationHandle | RetiredGenerationRebaseResult;
+
+/** Indexed generations-v1 port: the GenerationRuntime method set of table A minus pin/readPinned/release. */
+export interface GenerationsPort {
+  begin(view: string, options?: GenerationBeginOptions, credentials?: GenerationWriteCredentials): Promise<GenerationHandle>;
+  stage(handle: GenerationHandle, input: GenerationStageInput, credentials?: GenerationWriteCredentials): Promise<void>;
+  sealStep(handle: GenerationHandle, budget: number, credentials?: GenerationWriteCredentials): Promise<{ readonly state: GenerationState; readonly remaining: number }>;
+  publish(handle: GenerationHandle, input: { readonly metadata: string }, credentials?: GenerationWriteCredentials): Promise<GenerationReceipt>;
+  rebase(handle: GenerationHandle, options?: GenerationRebaseOptions, execution?: GenerationRebaseExecution): Promise<GenerationRebaseResult>;
+  abort(handle: GenerationHandle, credentials?: GenerationWriteCredentials): Promise<void>;
+  state(view: string, generation: string): Promise<GenerationState | null>;
+  pointer(view: string): Promise<{ readonly generation: string | null; readonly version: number; readonly metadata: string | null }>;
+  readRecord(view: string, key: string): Promise<string | null>;
+  readProjection(view: string, key: string): Promise<string | null>;
+  receipt(view: string, generation: string): Promise<GenerationReceipt | null>;
+  journal(view: string): Promise<readonly { readonly generation: string; readonly pointerVersion: number; readonly receipt: string }[]>;
+  dispose(view: string): Promise<readonly string[]>;
+}
+
+/** v1 leased snapshots on either runtime kind: exactly the GenerationRuntime signatures (generations.ts:241, :256, :270). */
+export interface LeasedSnapshotsV1Port {
+  pin(views: readonly string[], ttlMs: number): Promise<GenerationPin>;
+  readPinned(pin: GenerationPin, view: string, key: string): Promise<string | null>;
+  release(pin: GenerationPin): Promise<void>;
+}
+
+/** leased-snapshots-v2 (Q2-A ratified): authenticated boundary reopening capability. */
+export type LeasedSnapshotsV2Profile = 'leased-snapshots-v2';
+
+export interface AuthenticatedBoundaryToken {
+  readonly token: string;
+}
+
+export interface GenerationPinV2 {
+  readonly profile: 'leased-snapshots-v2';
+  readonly pin: string;
+  readonly storeIncarnation: string;
+  readonly generations: Readonly<Record<string, string | null>>;
+  readonly expiresAt: string;
+  readonly boundaryToken: AuthenticatedBoundaryToken;
+}
+
+export interface PinAcquisitionOptionsV2 {
+  readonly reopenBoundary?: AuthenticatedBoundaryToken;
+}
+
+export interface LeasedSnapshotsV2Port {
+  pin(views: readonly string[], ttlMs: number, options?: PinAcquisitionOptionsV2): Promise<GenerationPinV2>;
+  readPinned(pin: GenerationPinV2, view: string, key: string): Promise<string | null>;
+  release(pin: GenerationPinV2): Promise<void>;
+}
+
+/** §4.3 commit hook; assertCommitAuthority runs INSIDE the linearizing critical section, before commit. */
+export interface QualifiedAuthorityCommitContext {
+  readonly moduleId: string;
+  readonly scope: StorageScope;
+  readonly storeIncarnation: string;
+  readonly requiredOperation: 'write' | 'publish' | 'maintain';
+  /** Caller fence (write/publish) or composition maintenance fence (maintain, Rule 9.3). */
+  readonly fence: WriterFence | null;
+  /** Digest of the registered GenerationDescriptorConfig, or null (Rule 9.1). */
+  readonly descriptorDigest: string | null;
+  /** Composition-registered frozen GenerationDescriptorConfig, or null (Rule 9.1). */
+  readonly descriptor?: GenerationDescriptorConfig | null;
+  /** Kernel clock (KernelOptions.now); v1 expiry uses it, v2 uses the backend clock. */
+  readonly kernelClock: () => string;
+  assertCommitAuthority(txBarrierSnapshot?: unknown): Promise<void>;
+}
+
+/** Pre-disclosure read gate (reads, inspections, pins). */
+export interface QualifiedAuthorityReadContext {
+  readonly moduleId: string;
+  readonly scope: StorageScope;
+  readonly storeIncarnation: string;
+  readonly kernelClock: () => string;
+  /** Composition-registered frozen GenerationDescriptorConfig, or null (Rule 9.1 / Rule 2.6). */
+  readonly descriptor?: GenerationDescriptorConfig | null;
+  /** Canonical authority binding snapshot captured at leased-snapshots-v2 acquisition (§8.3 (d)/(f)). */
+  readonly authorityBinding?: unknown;
+  assertReadAuthority(requiredViews: readonly string[], authorityBinding?: unknown): Promise<void>;
+}
+
+/**
+ * Composition-root maintenance lane (Rule 9.3). The kernel calls it; callers never supply it.
+ *
+ * `maintenanceFence` answers for the authority's *current* maintenance fence and is
+ * re-read at the linearization point to reject a rotation that happened while the
+ * operation was queued. It must therefore be stable: two calls with no rotation in
+ * between must return the same `fenceId` and `epoch`. An authority that mints a fresh
+ * epoch per acquisition can never authorize a maintenance operation.
+ */
+export interface GenerationMaintenanceAuthority {
+  maintenanceFence(scope: StorageScope): WriterFence | null | Promise<WriterFence | null>;
+}
+
+/** Trusted composition-root generation configuration (Rule 9.1). */
+export interface GenerationCompositionOptions {
+  readonly descriptor?: GenerationDescriptorConfig;
+  readonly requiredClaims?: readonly GenerationFamilyClaim[];
+  readonly fencing?: 'required' | 'none';
+  readonly maintenance?: GenerationMaintenanceAuthority;
+}
