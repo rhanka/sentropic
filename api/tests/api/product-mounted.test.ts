@@ -19,6 +19,17 @@ describe('mounted product routes', () => {
   });
   afterEach(() => vi.unstubAllEnvs());
 
+  it('challenges unauthenticated callers even when cluster metadata is unconfigured', async () => {
+    vi.stubEnv('SENTROPIC_CLUSTER_ID', undefined);
+    const metadata = origin + '/.well-known/oauth-protected-resource/api/v1';
+    const response = await app.request(resource + '/product/doctor');
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toContain(`resource_metadata="${metadata}"`);
+    const prm = await app.request(metadata);
+    expect(prm.status).toBe(503);
+    expect(await prm.json()).toEqual({ error: 'cluster_discovery_unconfigured' });
+  });
+
   it('serves both public documents and challenges callers on the advertised resource', async () => {
     const cluster = await app.request(origin + '/.well-known/sentropic-cluster');
     expect(cluster.status).toBe(200);

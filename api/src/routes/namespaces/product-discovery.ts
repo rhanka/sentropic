@@ -1,7 +1,8 @@
 import { Hono } from 'hono';
 import { buildProtectedResourceMetadata } from '@sentropic/mcp-auth';
+import { productClusterId } from '../../services/product/cluster-id';
 import {
-  UUID_V4, DISCOVERY_CACHE_CONTROL, PRODUCT_API_SCOPES, buildClusterDiscoveryDocument,
+  DISCOVERY_CACHE_CONTROL, PRODUCT_API_SCOPES, buildClusterDiscoveryDocument,
   type ClusterDiscoveryConfig,
 } from './product-cluster';
 
@@ -23,8 +24,8 @@ export const resolveClusterDiscoveryConfig = (
   request: ClusterDiscoveryResolveRequest,
 ): ClusterDiscoveryConfig | null => {
   const { env } = request;
-  const clusterId = env.SENTROPIC_CLUSTER_ID?.trim();
-  if (!clusterId || !UUID_V4.test(clusterId)) return null;
+  const clusterId = productClusterId(env.SENTROPIC_CLUSTER_ID);
+  if (!clusterId) return null;
   const revision = env.SENTROPIC_CLUSTER_REVISION?.trim();
   const ttlSeconds = env.SENTROPIC_CLUSTER_TTL_SECONDS?.trim();
   const authorizedOrigins = env.SENTROPIC_CLUSTER_AUTHORIZED_ORIGINS
