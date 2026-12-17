@@ -28,6 +28,11 @@ import { GW_PATHS, productGwModule } from './routes/namespaces/gw';
 import { productChatModule } from './routes/namespaces/chat';
 import { productTrackModule, TRACK_READ_PATHS } from './routes/namespaces/track';
 import { productPaneModule } from './routes/pane';
+import { PRODUCT_BASE_PATH, createProductRouter } from './routes/namespaces/product';
+import { productRouterPorts } from './routes/namespaces/product-ports';
+import { createProductDiscoveryRouter, resolveClusterDiscoveryConfig } from './routes/namespaces/product-discovery';
+import { registerProductHealth } from './services/product/server-snapshot';
+import { productOrigins } from './routes/namespaces/product-auth';
 import { MEMORY_FENCE_PATHS, productMemoryModule } from './routes/namespaces/memory';
 import {
   LLM_MESH_ADMIN_PATHS,
@@ -351,6 +356,8 @@ export const MOUNTED_NAMESPACE_REGISTRY = [
   ...ROOT_MOUNTED_NAMESPACE_REGISTRY,
 ] as const;
 
+registerProductHealth(() => buildProductHealthSnapshot(clusterMeshAdapter.sessionControl?.runtime.generation));
+
 // Internally consistent health snapshot (D7): without a live generation no
 // namespace is routed, so every module reports disabled instead of an
 // enabled-but-unrouted entry a consumer could mistake for reachable.
@@ -507,6 +514,11 @@ app.route('/.well-known', createOAuthWellKnownProjection({
   compositionRoot: 'product',
   publicPath: '/api/v1/oauth',
 }));
+// CLI5 Interface 1: the public cluster discovery document and Audience #1's RFC 9728 metadata.
+// Both stay unauthenticated by contract and answer 503 when the deployment is not a cluster.
+app.route('/.well-known', createProductDiscoveryRouter({
+  resolve: () => resolveClusterDiscoveryConfig({ ...productOrigins(), env: process.env }),
+}));
 // One mounts map is handed to both cluster-mesh plugin instances, so it is
 // frozen at declaration: neither registration can mutate it to remap one
 // mount (row 22 r3, D3).
@@ -517,6 +529,8 @@ export const PRODUCT_CLUSTER_MESH_MOUNTS = Object.freeze({
 app.route('/api/v1/cluster-mesh/qualification', clusterMeshLiveQualificationRouter);
 // Notify L1: service-authenticated OpsJobFailureV1 ingestion (`POST /api/v1/ops/ingest`).
 app.route('/api/v1/ops', createOpsJobFailuresRouter());
+// CLI5 Interfaces 2 & 3: member doctor and app catalog on Audience #1 (`product:read`).
+app.route(PRODUCT_BASE_PATH, createProductRouter(productRouterPorts()));
 // Platform invitation route (r5 N11): dispatch rule plus service guard and
 // default-deny product binding, mounted directly like the builder route.
 app.route(INVITATIONS_BASE_PATH, createProductInvitationsRouter());
