@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.31.0
+
+- h2a memory host adapter: the host binding registry is process-global, in a
+  versioned `Symbol.for('sentropic.h2a-memory-host.host-bindings/v1')` slot, so
+  two installed copies of the package see each other's registration. The
+  registry fields are frozen. Inherited fields and non-callable openers cause
+  `memory_host_binding_invalid` and leave the registration unchanged.
+- h2a memory host adapter: a call whose `_meta` is not a record is refused with
+  `memory_session_carrier_invalid` by `resolveSession`, `callTool` and `ingest`,
+  instead of throwing an uncoded `TypeError`.
+- `engines.node` is `>=24.15.0 <25.0.0 || >=25.9.0`: the Node releases whose
+  bundled SQLite reaches the `3.51.3` floor the ownership engine refuses below
+  (first available in Node 24.15.0 and Node 25.9.0). The open refusal now names
+  those releases. Upgrade older runtimes before adopting 0.31.0. Consumers
+  pinned to `^0.30.x` retain their previous Node compatibility range.
+
 ## 0.30.26
 
 - Access port: `verifyAuthority` also requires the verified mandate's `scope` to

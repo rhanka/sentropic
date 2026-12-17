@@ -147,16 +147,48 @@ const refuse = (code: H2AMemoryHostRefusalCode, message: string): never => { thr
 const BINDING_REF = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 const CAPTURE_TOOL = 'engram_memory_capture';
 const isText = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
+const isRecord = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 type OpenBinding = () => Awaitable<H2AMemoryHostBindingV1>;
-const bindings = new Map<string, OpenBinding>();
+
+/** `_meta` of one call: a record or a coded refusal, never a crash on a foreign payload. */
+const readCallMeta = (call: H2AMemoryCallV1): Json => isRecord(call.meta)
+  ? call.meta : refuse('memory_session_carrier_invalid', 'the call must carry the closed session carrier and nothing else');
+
+/** One registry per process, not one per module instance: two installed copies of
+ * this package are two module instances, and a module-state Map made each blind
+ * to the other's registration. The slot is versioned; a slot that is not the
+ * registry this package writes is refused, never overwritten and never trusted. */
+interface HostBindingRegistry { readonly version: 1; readonly bindings: Map<string, OpenBinding>; }
+const BINDING_REGISTRY = Symbol.for('sentropic.h2a-memory-host.host-bindings/v1');
+const bindingRegistry = (): HostBindingRegistry => {
+  const slots = globalThis as unknown as Record<symbol, unknown>;
+  const slot = slots[BINDING_REGISTRY];
+  if (isRecord(slot) && Object.getOwnPropertyDescriptor(slot, 'version')?.value === 1
+    && Object.getOwnPropertyDescriptor(slot, 'bindings')?.value instanceof Map) {
+    return slot as unknown as HostBindingRegistry;
+  }
+  if (slot !== undefined) {
+    return refuse('memory_host_binding_invalid', 'the process-global memory host registry is not the versioned one this package writes');
+  }
+  const created: HostBindingRegistry = Object.freeze({ version: 1, bindings: new Map<string, OpenBinding>() });
+  slots[BINDING_REGISTRY] = created;
+  return created;
+};
+
+const registeredOpener = (bindings: HostBindingRegistry['bindings'], ref: string): OpenBinding | undefined => {
+  if (!bindings.has(ref)) return undefined;
+  const open = bindings.get(ref);
+  return typeof open === 'function' ? open : refuse('memory_host_binding_invalid', 'the registered memory host opener is invalid');
+};
 
 /** Bind a memory host under the reference the central is configured with. Returns its removal. */
 export const registerH2AMemoryHostBindingV1 = (hostBindingRef: string, open: OpenBinding): (() => void) => {
   if (typeof hostBindingRef !== 'string' || !BINDING_REF.test(hostBindingRef) || typeof open !== 'function') {
     refuse('memory_host_binding_invalid', 'a memory host binding needs a reference and an opener');
   }
-  if (bindings.has(hostBindingRef)) refuse('memory_host_binding_conflict', 'a memory host is already bound under this reference');
+  const { bindings } = bindingRegistry();
+  if (registeredOpener(bindings, hostBindingRef)) refuse('memory_host_binding_conflict', 'a memory host is already bound under this reference');
   bindings.set(hostBindingRef, open);
   return () => { if (bindings.get(hostBindingRef) === open) bindings.delete(hostBindingRef); };
 };
@@ -167,7 +199,8 @@ const verifyCaller = async (host: H2AMemoryHostBindingV1, carrier: unknown, call
   const { service } = host;
   const session = readSessionCallerFromMcpMeta({ [H2A_SESSION_META_KEY]: carrier });
   // The closed `_meta`: a mandate or anything else beside the session is refused, never ignored.
-  if (session === undefined || Object.keys(call.meta).some((key) => key !== H2A_SESSION_META_KEY)) {
+  const meta = readCallMeta(call);
+  if (session === undefined || Object.keys(meta).some((key) => key !== H2A_SESSION_META_KEY)) {
     return refuse('memory_session_carrier_invalid', 'the call must carry the closed session carrier and nothing else');
   }
   const { principalRef } = call;
@@ -213,7 +246,7 @@ const createAdapter = (host: H2AMemoryHostBindingV1, builtin: H2AMemoryBuiltinV1
       if (!builtin.capabilities.includes(name)) refuse('memory_tool_unknown', 'the memory provider has no such tool');
       const header = readSessionMandateHeader(call.headers);
       if (name === CAPTURE_TOOL && !header.present) refuse('memory_authority_absent', 'a capture requires a signed memory:capture mandate');
-      const { resolved } = await verifyCaller(host, call.meta[H2A_SESSION_META_KEY], call, header);
+      const { resolved } = await verifyCaller(host, readCallMeta(call)[H2A_SESSION_META_KEY], call, header);
       requireEnrolled(resolved);
       const mandate = header.present
         ? await service.authorize(readAuthority(header), name === CAPTURE_TOOL ? MEMORY_CAPTURE_RIGHT : MEMORY_CONTEXT_ASSEMBLE_RIGHT) : undefined;
@@ -223,7 +256,7 @@ const createAdapter = (host: H2AMemoryHostBindingV1, builtin: H2AMemoryBuiltinV1
     }),
     ingest: (input: Json, call: H2AMemoryHostCallV1) => audited('ingest', call, async () => {
       // The session is resolved without the mandate: capture does not need memory:context:assemble.
-      const { session, resolved } = await verifyCaller(host, call.meta[H2A_SESSION_META_KEY], call);
+      const { session, resolved } = await verifyCaller(host, readCallMeta(call)[H2A_SESSION_META_KEY], call);
       requireEnrolled(resolved);
       const header = readSessionMandateHeader(call.headers);
       if (!header.present) refuse('memory_authority_absent', 'an ingest requires a signed memory:capture mandate');
@@ -235,7 +268,8 @@ const createAdapter = (host: H2AMemoryHostBindingV1, builtin: H2AMemoryBuiltinV1
 
 /** The adapter of the memory host bound under this reference. Nothing stands in for a host that is not bound. */
 export const createH2AMemoryHostAdapterV1 = async (options: { readonly hostBindingRef: string }): Promise<H2AMemoryHostAdapterV1> => {
-  const open = bindings.get(options.hostBindingRef) ?? refuse('memory_host_unbound', 'no memory host is bound under this reference');
+  const open = registeredOpener(bindingRegistry().bindings, options.hostBindingRef)
+    ?? refuse('memory_host_unbound', 'no memory host is bound under this reference');
   const host = await open();
   const builtin = host.service.governed;
   const accepted = (builtin?.parameterSchema.properties.hostBindingRef as { readonly enum?: unknown } | undefined)?.enum;
@@ -245,6 +279,11 @@ export const createH2AMemoryHostAdapterV1 = async (options: { readonly hostBindi
   }
   return createAdapter(host, builtin);
 };
+
+/** The carrier a port wrapper forwards. A `_meta` that is not a record carries none,
+ * and the adapter then refuses that call by code instead of reading through it. */
+const carrierOf = (call: H2AMemoryCallV1): H2AMemorySessionCarrierV1 | undefined =>
+  isRecord(call.meta) ? call.meta[H2A_SESSION_META_KEY] as H2AMemorySessionCarrierV1 : undefined;
 
 /** What the central registers: `service` hands each verified principal its own frozen port. */
 export const composeH2AMemoryRegistrationV1 = (adapter: H2AMemoryHostAdapterV1, policy: H2AMemoryHostPolicyV1): H2AMemoryRegistrationV1 => {
@@ -258,7 +297,7 @@ export const composeH2AMemoryRegistrationV1 = (adapter: H2AMemoryHostAdapterV1, 
     service: (principalRef: string): H2AMemoryServicePortV1 => Object.freeze({
       ...approved,
       resolveSession: (call: H2AMemoryCallV1) =>
-        adapter.resolveSession(call.meta[H2A_SESSION_META_KEY] as H2AMemorySessionCarrierV1, { ...call, principalRef }),
+        adapter.resolveSession(carrierOf(call) as H2AMemorySessionCarrierV1, { ...call, principalRef }),
       callTool: (name: string, args: Json, call: H2AMemoryCallV1) => adapter.callTool(name, args, { ...call, principalRef }),
       ingest: (input: Json, call: H2AMemoryCallV1) => adapter.ingest(input, { ...call, principalRef }),
     }),

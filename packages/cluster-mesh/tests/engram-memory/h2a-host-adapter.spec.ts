@@ -4,7 +4,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as mesh from '../../src/index.js';
 import { openSqliteSessionDb } from '../../src/compose/memory.js';
 import {
@@ -28,7 +28,8 @@ const open = async (enrolled = true) => {
   if (enrolled) await enroll(true);
   const probe = withToolProbe(opened.service);
   const central = await openCentral(probe.service, async () => { throw new Error('the probe asks for no context'); });
-  return { ...central, ...trust, enroll, requests: probe.requests, service: opened.service, port: central.registration.service(CONDUCTOR) };
+  return { ...central, ...trust, enroll, requests: probe.requests, service: opened.service, governedService: probe.service,
+    port: central.registration.service(CONDUCTOR) };
 };
 const turn = (name: string, ordinal = 1, text = `work event ${ordinal}`) => ({
   citation: { sessionId: session(name).sessionPseudoId, entryId: `entry-${ordinal}`, ordinal, contentDigest: digest(text) },
@@ -56,6 +57,88 @@ describe('the published h2a memory host adapter', { timeout: 60_000 }, () => {
     for (const mandate of [AGENT, FOREIGN, { header: 'not-a-mandate' }]) expect(await resolve(session('a'), CONDUCTOR, mandate)).toBeNull();
     expect(refusals).toEqual([...Array(2).fill('memory_caller_unverified'), ...Array(4).fill('memory_session_unverified')]
       .map((code, index) => ({ operation: 'resolveSession', principalRef: ['claude:unknown', OUTSIDER, OTHER][index] ?? CONDUCTOR, code })));
+  });
+
+  it('aCallMetaThatIsNotARecordIsACodedCarrierRefusal', async () => {
+    const { port, refusals } = await open();
+    // A carrier travels in `_meta`; anything else there is refused by code, never a TypeError.
+    for (const meta of [null, undefined, 'carrier', 42, true, []]) {
+      const call = { ...callOf('a', ASSIGNED), meta } as never;
+      expect(await port.resolveSession(call), 'no binding for a call whose _meta is not a record').toBeNull();
+      await expect(port.callTool('engram_memory_search', {}, call)).rejects.toEqual(refusedWith('memory_session_carrier_invalid'));
+      await expect(port.ingest(turn('a', 3), call)).rejects.toEqual(refusedWith('memory_session_carrier_invalid'));
+    }
+    expect(refusals).toHaveLength(18);
+    expect(refusals.every((event) => event.code === 'memory_session_carrier_invalid')).toBe(true);
+  });
+
+  it('twoInstalledCopiesOfThePackageShareOneHostBindingNamespace', async () => {
+    const { governedService, members, requests } = await open();
+    vi.resetModules();
+    const copy = await import('../../src/index.js');
+    expect(copy, 'a second module instance, as two installed copies are').not.toBe(mesh);
+    const binding = { service: governedService, resolveMembership: (ref: string) => members.get(ref) ?? null,
+      resolveContext: () => ({ hostScope: 'host-demo' }) };
+    const unregister = mesh.registerH2AMemoryHostBindingV1(HOST_BINDING_REF, () => binding);
+    cleanups.push(unregister);
+    const adapter = await copy.createH2AMemoryHostAdapterV1({ hostBindingRef: HOST_BINDING_REF });
+    expect(adapter.contract).toBe('sentropic.h2a-memory-host/v1');
+    expect(await adapter.callTool('engram_memory_search', { query: 'q' }, { ...callOf('a'), principalRef: CONDUCTOR }))
+      .toEqual({ ok: true, probe: 'engram_memory_search' });
+    expect(requests, 'the other copy drove the bound host').toHaveLength(1);
+    expect(() => copy.registerH2AMemoryHostBindingV1(HOST_BINDING_REF, () => binding)).toThrow(refusedWith('memory_host_binding_conflict'));
+    unregister();
+    await expect(copy.createH2AMemoryHostAdapterV1({ hostBindingRef: HOST_BINDING_REF })).rejects.toEqual(refusedWith('memory_host_unbound'));
+  });
+
+  it('anAlienProcessGlobalHostRegistryIsRefusedNotAdopted', async () => {
+    const { service } = await open();
+    const slot = Symbol.for('sentropic.h2a-memory-host.host-bindings/v1');
+    const slots = globalThis as unknown as Record<symbol, unknown>;
+    const alien = { version: 2, bindings: new Map() };
+    slots[slot] = alien;
+    cleanups.push(() => { delete slots[slot]; });
+    const binding = { service, resolveMembership: () => null, resolveContext: () => ({}) };
+    expect(() => mesh.registerH2AMemoryHostBindingV1(HOST_BINDING_REF, () => binding)).toThrow(refusedWith('memory_host_binding_invalid'));
+    await expect(mesh.createH2AMemoryHostAdapterV1({ hostBindingRef: HOST_BINDING_REF })).rejects.toEqual(refusedWith('memory_host_binding_invalid'));
+    expect(slots[slot], 'the alien slot is never overwritten').toBe(alien);
+  });
+
+  it('should freeze the registry while allowing registration and removal', async () => {
+    const { service } = await open();
+    const unregister = mesh.registerH2AMemoryHostBindingV1(HOST_BINDING_REF,
+      () => ({ service, resolveMembership: () => null, resolveContext: () => ({}) }));
+    cleanups.push(unregister);
+    const slot = Symbol.for('sentropic.h2a-memory-host.host-bindings/v1');
+    const registry = (globalThis as unknown as Record<symbol, object>)[slot]!;
+    expect(Object.isFrozen(registry)).toBe(true);
+    expect(Reflect.set(registry, 'bindings', new Map())).toBe(false);
+    expect(Reflect.set(registry, 'version', 2)).toBe(false);
+    unregister();
+    await expect(mesh.createH2AMemoryHostAdapterV1({ hostBindingRef: HOST_BINDING_REF })).rejects.toEqual(refusedWith('memory_host_unbound'));
+  });
+
+  it('should refuse inherited registry fields and non-callable bindings by code', async () => {
+    const slot = Symbol.for('sentropic.h2a-memory-host.host-bindings/v1');
+    const slots = globalThis as unknown as Record<symbol, unknown>;
+    const previous = slots[slot];
+    cleanups.push(() => { if (previous === undefined) delete slots[slot]; else slots[slot] = previous; });
+    const bindings = new Map<string, unknown>();
+    const invalid = refusedWith('memory_host_binding_invalid');
+    const check = async (registry: object) => {
+      slots[slot] = registry;
+      await expect(mesh.createH2AMemoryHostAdapterV1({ hostBindingRef: HOST_BINDING_REF })).rejects.toEqual(invalid);
+      expect(() => mesh.registerH2AMemoryHostBindingV1(HOST_BINDING_REF, () => { throw new Error('unexpected opener'); })).toThrow(invalid);
+      expect(slots[slot]).toBe(registry);
+    };
+    await check(Object.assign(Object.create({ version: 1 }), { bindings }));
+    await check(Object.assign(Object.create({ bindings }), { version: 1 }));
+    for (const value of [null, undefined, 'invalid', 42, {}]) {
+      bindings.set(HOST_BINDING_REF, value);
+      await check(Object.freeze({ version: 1, bindings }));
+      expect(bindings.has(HOST_BINDING_REF)).toBe(true);
+      expect(bindings.get(HOST_BINDING_REF)).toBe(value);
+    }
   });
 
   it('everyOperationRevalidatesMembershipEnrollmentAndAuthority', async () => {
