@@ -38,7 +38,7 @@
 - [x] Lot 8 — Verify runtime loss, kill and explicit recovery in main-startup.test.ts.
 - [x] Lot 9 — Exercise queued control and the strict interop gate.
 - [x] Lot 9a — Wire the broker-only prod overlay and assert projected identity and egress.
-- [ ] Lot 9b — Exercise projected credentials and refresh relocation hashes.
+- [x] Lot 9b — Exercise projected credentials and refresh relocation hashes.
 - [ ] Lot 10 — Run the Remote build and suite, publish and check CI and reviews.
 
 ## Feedback Loop
