@@ -22,6 +22,7 @@
   - `scripts/ci/tool-locks.json`
   - `scripts/ci/ci-lockfile-installs.test.mjs`
   - `scripts/ci/qualify-chat-pair.mjs`
+  - `scripts/security/sca-gate.test.mjs`
   - `.security/vulnerability-register.yaml`
   - `Makefile`
 - **Forbidden Paths (must not change in this branch)**:
@@ -41,7 +42,8 @@
 ## Plan / Todo
 - [x] Lot 0 — Review the three follow-up commits and check all 12 package locks and 35 Vite catalog resolutions.
 - [x] Lot 1 — Align Alpine 3.23 and 3.24 image pins with the stable indexes.
-- [ ] Lot 2 — Verify all Vite resolutions including nested development packages.
-  - [ ] Run scripts/ci/ci-lockfile-installs.test.mjs and scripts/security/sca-gate.test.mjs through Make.
+- [x] Lot 2 — Verify all Vite resolutions including nested development packages.
+  - [x] Run scripts/ci/ci-lockfile-installs.test.mjs (31 passed) and scripts/security/sca-gate.test.mjs (18 passed) through Make.
+- [ ] Lot 3 — Check the PR build and security jobs.
   - [ ] Confirm API and UI SCA, SAST/SCA join, SCA gate and container scans on the pushed head.
   - [x] No interactive UI change or manual UAT.

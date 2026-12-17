@@ -578,7 +578,7 @@ lock-vite-737-824: ## Bump vite 7.3.6->7.3.7 and 8.2.2->8.2.4 in root + api lock
 # CRITICAL on every vite 7.3.7 site: the root, ui and dossier locks plus the
 # vite@7 tool catalog profile. 7.3.8 carries byte-identical metadata (deps,
 # peers, engines, bin), so each lock delta is exactly version/resolved/integrity.
-# The vite 8 copies (api lock, vite 8 catalog profiles) sit outside the range.
+# The nested API and catalog Vite 8 copies require their own update to 8.4.4.
 VITE_738_INTEGRITY := sha512-3tTi78MAKhVk9h+YZVXMQ8POmneJuE97QUPAWtJghHzhH7BAyiqQOC2KZh1DWOsu/USB2cRXhznPByaabvYXfw==
 .PHONY: lock-vite-7-3-8
 lock-vite-7-3-8: ## Bump vite 7.3.7 -> 7.3.8 (GHSA-p4f5-76q4-ffq7) in root, ui, dossier and tool-catalog locks (pinned, no stack)
@@ -609,7 +609,7 @@ lock-vite-kit-7-3-8: ## Bump vite 7.3.7 -> 7.3.8 (GHSA-p4f5-76q4-ffq7) in the go
 # GHSA-p4f5-76q4-ffq7 also covers the vite 8 line (>=8.0.0 <8.1.7, >=8.2.0
 # <8.2.5, >=8.3.0 <8.3.7, patched 8.4.4). Three catalog profiles exact-pin
 # vite@8.0.16 and five resolve vite 8.3.5 through vitest@4.1.0/4.1.5. Those
-# bumps are not a 3-field delta (8.4.x pulls rolldown ~1.3 + its native
+# bumps are not a 3-field delta (8.4.4 pulls rolldown ~1.5.0 + its native
 # bindings), so the pin moves here and the eight profiles are re-solved by
 # `make lock-ci-tools LOCK_PROFILES="vite@8.4.4 vitest@4.1.0 vitest@4.1.5"`.
 .PHONY: lock-vite-8-catalog
