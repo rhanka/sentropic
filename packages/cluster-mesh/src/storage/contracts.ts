@@ -438,7 +438,15 @@ export interface QualifiedAuthorityReadContext {
   assertReadAuthority(requiredViews: readonly string[], authorityBinding?: unknown): Promise<void>;
 }
 
-/** Composition-root maintenance lane (Rule 9.3). The kernel calls it; callers never supply it. */
+/**
+ * Composition-root maintenance lane (Rule 9.3). The kernel calls it; callers never supply it.
+ *
+ * `maintenanceFence` answers for the authority's *current* maintenance fence and is
+ * re-read at the linearization point to reject a rotation that happened while the
+ * operation was queued. It must therefore be stable: two calls with no rotation in
+ * between must return the same `fenceId` and `epoch`. An authority that mints a fresh
+ * epoch per acquisition can never authorize a maintenance operation.
+ */
 export interface GenerationMaintenanceAuthority {
   maintenanceFence(scope: StorageScope): WriterFence | null | Promise<WriterFence | null>;
 }

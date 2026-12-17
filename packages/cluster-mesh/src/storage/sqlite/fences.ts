@@ -10,6 +10,7 @@ import { isIsoDateString, validateWriterFence, type StorageScope, type WriterFen
 import { StorageDeniedError, StorageInvalidCommandError } from '../errors.js';
 import { CanonicalOwnershipError } from '../instance-ownership.js';
 import type { SqliteEngine } from './engine.js';
+import { ensureCanonicalOwnedTable } from './schema.js';
 import type { SqliteWriterScheduler } from './scheduler.js';
 
 export interface DurableWriterFenceRow {
@@ -33,7 +34,7 @@ const isBusyError = (error: unknown): boolean =>
 
 export class SqliteFenceStore {
   private readonly scopeQueues = new Map<string, Promise<void>>();
-  private readonly txContext = new AsyncLocalStorage<{ savepointSeq: number }>();
+  private readonly txContext = new AsyncLocalStorage<object>();
 
   constructor(
     private readonly engine: SqliteEngine,
@@ -44,24 +45,8 @@ export class SqliteFenceStore {
   }
 
   #ensureSchema(): void {
-    this.engine.db.exec(`
-      CREATE TABLE IF NOT EXISTS cm_writer_fences (
-        scope_key TEXT NOT NULL,
-        fence_id TEXT NOT NULL,
-        owner_id TEXT NOT NULL,
-        epoch TEXT NOT NULL,
-        incarnation TEXT NOT NULL,
-        expires_at TEXT,
-        updated_at TEXT NOT NULL,
-        PRIMARY KEY (scope_key, fence_id)
-      );
-      CREATE TABLE IF NOT EXISTS cm_journal_lanes (
-        scope_key TEXT NOT NULL,
-        owner_id TEXT NOT NULL,
-        fence_id TEXT NOT NULL,
-        PRIMARY KEY (scope_key, owner_id)
-      );
-    `);
+    ensureCanonicalOwnedTable(this.engine.db, 'cm_writer_fences');
+    ensureCanonicalOwnedTable(this.engine.db, 'cm_journal_lanes');
   }
 
   #withImmediateTx<T>(inTx: boolean, operation: () => T): T {
@@ -71,25 +56,15 @@ export class SqliteFenceStore {
       this.engine.assertOwnership();
       return result;
     }
-    const activeTx = this.txContext.getStore();
-    if (activeTx !== undefined) {
-      this.engine.assertOwnership();
-      const sp = `cm_fence_sp_${++activeTx.savepointSeq}`;
-      this.engine.db.exec(`SAVEPOINT ${sp}`);
-      try {
-        const result = operation();
-        this.engine.assertOwnership();
-        this.engine.db.exec(`RELEASE SAVEPOINT ${sp}`);
-        return result;
-      } catch (error) {
-        try {
-          this.engine.db.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
-          this.engine.db.exec(`RELEASE SAVEPOINT ${sp}`);
-        } catch {
-          /* savepoint already released */
-        }
-        throw error;
-      }
+    if (this.txContext.getStore() !== undefined) {
+      // No silent SAVEPOINT join: a synchronous fence lane issued inside (or
+      // during) another fence transaction is busy-refused. The transaction
+      // owner may compose explicitly with inTx=true; independent callers use
+      // the scheduled variants, which serialize behind the active writer.
+      throw new CanonicalOwnershipError(
+        'instance-busy',
+        'SQLite fence lane cannot join an active fence transaction; use the scheduled variant outside it',
+      );
     }
     const db = this.engine.db;
     try {
@@ -98,7 +73,7 @@ export class SqliteFenceStore {
       if (!isBusyError(error)) throw error;
       throw new CanonicalOwnershipError('instance-busy', `SQLite fence tx could not start: ${(error as Error).message}`);
     }
-    return this.txContext.run({ savepointSeq: 0 }, () => {
+    return this.txContext.run({}, () => {
       try {
         this.engine.assertOwnership();
         const result = operation();
@@ -359,6 +334,23 @@ export class SqliteFenceStore {
     });
   }
 
+  async provisionFenceScheduled(
+    scope: StorageScope,
+    ownerId: string,
+    fence: WriterFence,
+    incarnation: string,
+    expiresAt: string | null = null,
+  ): Promise<DurableWriterFenceRow> {
+    if (this.scheduler) {
+      return this.scheduler.schedule('hot', async () =>
+        this.provisionFence(scope, ownerId, fence, incarnation, expiresAt, false),
+      );
+    }
+    return this.#serializeScope(backendScopeKey(scope), async () =>
+      this.provisionFence(scope, ownerId, fence, incarnation, expiresAt, false),
+    );
+  }
+
   async rotateFenceScheduled(
     scope: StorageScope,
     fence: WriterFence,
@@ -399,7 +391,7 @@ export class SqliteFenceStore {
         if (!isBusyError(error)) throw error;
         throw new CanonicalOwnershipError('instance-busy', `SQLite fenced write could not start: ${(error as Error).message}`);
       }
-      return this.txContext.run({ savepointSeq: 0 }, async () => {
+      return this.txContext.run({}, async () => {
         try {
           this.verifyFence(scope, ownerId, fence, incarnation);
           const result = await work();

@@ -5,8 +5,9 @@
 import assert from 'node:assert/strict';
 import { describe, expect, it } from 'vitest';
 import { createKernel, type ScopedRuntime } from '../../src/storage/index.js';
-import { MemoryBackend, type GenerationBackendPort } from '../../src/storage/backend.js';
+import { MemoryBackend, createIndexedBackendScopeState, type GenerationBackendPort } from '../../src/storage/backend.js';
 import { RootMutationCoordinator } from '../../src/storage/mutation-coordinator.js';
+import { createRootStagedKernel } from '../../src/storage/staged-factory.js';
 import {
   DEFAULT_REBASE_BACKEND_MAXIMA,
   type GenerationCompositionOptions,
@@ -15,11 +16,13 @@ import {
   type LeasedSnapshotsV1Port,
   type LeasedSnapshotsV2Port,
   type QualifiedAuthorityCommitContext,
+  type QualifiedAuthorityReadContext,
   type RebasedGenerationHandle,
   type RetiredGenerationRebaseResult,
   type WriterFence,
 } from '../../src/storage/contracts.js';
 import { generationDescriptorDigest, type GenerationDescriptorConfig } from '../../src/storage/descriptor.js';
+import { IndexedGenerationRuntime, type IndexedGenerationAccess } from '../../src/storage/generations-indexed.js';
 import {
   isStorageDeniedReason,
   isStorageError,
@@ -69,6 +72,20 @@ const expectDeniedNoReason = async (operation: () => unknown, message: string): 
   assert.fail(`${message}: expected denied with undefined reason, but succeeded`);
 };
 
+/** Rule 1.1 denials must name the barrier that denied: an unasserted message
+ * lets "unavailable", "invalid" and "stale" all pass the same test. */
+const expectDeniedMessage = async (operation: () => unknown, expected: string, message: string): Promise<void> => {
+  try {
+    await operation();
+  } catch (error) {
+    assert.ok(isStorageError(error), `${message}: expected storage error, got ${String(error)}`);
+    assert.equal(error.code, 'denied', message);
+    assert.equal(error.message, expected, `${message}: denial message`);
+    return;
+  }
+  assert.fail(`${message}: expected denied, but succeeded`);
+};
+
 const expectSyncCode = (operation: () => unknown, code: string, message: string): void => {
   try {
     operation();
@@ -103,6 +120,8 @@ const createIndexedFixture = (opts: {
   incarnation?: string;
   startIso?: string;
   separateBackendClock?: boolean;
+  /** Composition fence registry: fenced generations require one (kernel.ts). */
+  fence?: (fence: WriterFence) => void;
 } = {}) => {
   let kernelNow = Date.parse(opts.startIso ?? '2026-12-10T00:00:00.000Z');
   let backendNow = kernelNow;
@@ -117,6 +136,7 @@ const createIndexedFixture = (opts: {
     backend: mem,
     now: () => new Date(kernelNow).toISOString(),
     generation: opts.generation,
+    ...(opts.fence ? { coordinator: new RootMutationCoordinator(mem, { fence: (_grant, fence) => opts.fence!(fence) }) } : {}),
   });
   const grant = makeGrant({ moduleId: opts.moduleId ?? 'engram-live' });
   const bound = kernel.bindNew(grant);
@@ -554,6 +574,19 @@ describe('K5b-2 composition, negotiation, applied descriptor and input validatio
       'fencing without maintenance refused',
     );
 
+    // fencing: 'required' without a fence registry: the linearization-point
+    // gate could only check the fence shape, so the composition is refused.
+    expectSyncCode(
+      () =>
+        createKernel({
+          moduleId: 'engram-live',
+          backend: new MemoryBackend(undefined, undefined, new TestIndexedGenerationBackend()),
+          generation: { fencing: 'required', maintenance: { maintenanceFence: () => null } },
+        }),
+      'invalid-command',
+      'fencing without a fence authority refused',
+    );
+
     // Unmet requiredClaims at createKernel
     expectSyncCode(
       () =>
@@ -780,11 +813,9 @@ describe('K5b-2 B13, typed seal (R6-N02), maintenance fence (R6-N04) and precede
         fencing: 'required',
         maintenance: { maintenanceFence: () => activeMaintFence },
       },
-    });
-    ctx.backend.setFenceValidator((_scope, fence, op) => {
-      if (!fence) throw new StorageDeniedError('missing fence');
-      if (op === 'maintain' && fence.epoch === '0') throw new StorageDeniedError('stale maintenance fence');
-      if (op !== 'maintain' && fence.epoch === '0') throw new StorageDeniedError('stale caller fence');
+      fence: (fence) => {
+        if (fence.epoch === '0') throw new StorageDeniedError('stale caller fence');
+      },
     });
 
     const g = ctx.bound.generationsExact(CLAIM_GEN);
@@ -817,11 +848,19 @@ describe('K5b-2 B13, typed seal (R6-N02), maintenance fence (R6-N04) and precede
     // Both v1 and v2 live pins protect g0 and g1
     expect(await g.dispose('v-f')).toEqual([]);
 
-    // Null or stale maintenance fence -> denied with reason undefined
+    // Null maintenance fence -> denied with reason undefined
     activeMaintFence = null;
     await expectDeniedNoReason(() => g.dispose('v-f'), 'null maintenance fence denied');
-    activeMaintFence = { fenceId: 'maint-1', epoch: '0' };
-    await expectDeniedNoReason(() => g.dispose('v-f'), 'stale maintenance fence denied');
+
+    // A maintenance fence that rotates between the entry read and the
+    // linearization point is denied as stale. The blocker op holds the scope
+    // lane so the rotation lands strictly between the two reads.
+    activeMaintFence = { fenceId: 'maint-1', epoch: '1' };
+    const blocker = g.begin('v-f', undefined, { fence: goodFence });
+    const rotated = expectDeniedMessage(() => g.dispose('v-f'), 'stale maintenance fence', 'rotated maintenance fence denied');
+    activeMaintFence = { fenceId: 'maint-1', epoch: '3' };
+    await blocker;
+    await rotated;
 
     // Release both pins and restore valid maintenance fence -> disposed sorted & frozen; state() null; receipt & journal survive
     await v1.release(pinV1);
@@ -1040,6 +1079,9 @@ describe('K5b-2 B9 rebase recovery, lineage tip, producer binding and view purge
         descriptor: desc,
         fencing: 'required',
         maintenance: { maintenanceFence: () => ({ fenceId: 'm', epoch: '1' }) },
+      },
+      fence: (fence) => {
+        if (fence.fenceId !== 'w1' && fence.fenceId !== 'w2') throw new StorageDeniedError('unknown fence lane');
       },
     });
     const f1: WriterFence = { fenceId: 'w1', epoch: '1' };
@@ -1872,7 +1914,7 @@ describe('K5b-2 Astra #1224 review regressions (Findings 1-8)', () => {
     const backend = new TestIndexedGenerationBackend();
     const mem = new MemoryBackend(undefined, undefined, backend);
     const coordinator = new RootMutationCoordinator(mem, {
-      accessible: (_state, _kind, key) => key !== coordBlockedView,
+      viewAccessible: (_state, view) => view !== coordBlockedView,
       fence: (_grant, fence) => {
         if (fence.epoch !== currentFenceEpoch) {
           throw new StorageDeniedError('stale coordinator fence');
@@ -1972,12 +2014,15 @@ describe('K5b-2 Astra #1224 review regressions (Findings 1-8)', () => {
     await g2.stage(hGood, { records: { k: 'v-race' } }, { fence: f2 });
     await sealAllPort(g2, hGood, f2);
 
-    // 2d-lin. Queued linearization-point race: barrier & stale fence activated while op2 waits behind op1's lock
-    let flipOnFirstCommit = true;
+    // 2d-lin. Queued linearization-point race: the fence registry rotates while
+    // op2 waits behind op1's critical section. The rotation is driven by the
+    // backend seam, which only rotates and never denies, so the denial can only
+    // come from the gate's caller-fence re-check.
+    let rotateOnFirstCommit = true;
     backend.setFenceValidator(() => {
-      if (flipOnFirstCommit) {
-        flipOnFirstCommit = false;
-        backend.setViewBarrier('v-auth', true);
+      if (rotateOnFirstCommit) {
+        rotateOnFirstCommit = false;
+        currentFenceEpoch = '3';
       }
     });
     const [op1Res, op2Res] = await Promise.allSettled([
@@ -1985,33 +2030,64 @@ describe('K5b-2 Astra #1224 review regressions (Findings 1-8)', () => {
       g2.publish(hGood, { metadata: 'should-be-blocked-at-linearization' }, { fence: f2 }),
     ]);
     backend.setFenceValidator(undefined);
-    backend.setViewBarrier('v-auth', false);
+    expect(currentFenceEpoch).toBe('3');
     expect(op1Res.status).toBe('fulfilled');
     expect(op2Res.status).toBe('rejected');
     if (op2Res.status === 'rejected') {
       assert.ok(isStorageError(op2Res.reason) && op2Res.reason.code === 'denied');
       expect((op2Res.reason as StorageDeniedError).reason).toBeUndefined();
+      expect((op2Res.reason as Error).message).toBe('stale writer fence');
     }
+    // No barrier was raised, the view stays readable and the queued publish
+    // never linearized.
     expect(await g2.readRecord('v-auth', 'k')).toBe('v0');
+    expect((await g2.pointer('v-auth')).metadata).toBe('G0');
 
-    // 2e. Maintenance fence rotated between entry and linearization point denied
-    let maintCalls = 0;
+    // 2e. The maintenance authority is stable: two reads with no rotation in
+    // between return the same fence, as GenerationMaintenanceAuthority requires.
+    // The only difference between the two probes below is therefore the
+    // rotation itself, not a fresh epoch per acquisition.
+    let maintFence: WriterFence = { fenceId: 'maint-rot', epoch: '1' };
+    const maintMem = new MemoryBackend(undefined, undefined, new TestIndexedGenerationBackend());
     const mKernel = createKernel({
       moduleId: 'engram-live',
       incarnation: 'inc-f2-maint',
-      backend: new MemoryBackend(undefined, undefined, new TestIndexedGenerationBackend()),
+      backend: maintMem,
+      coordinator: new RootMutationCoordinator(maintMem, { fence: () => undefined }),
       generation: {
         fencing: 'required',
-        maintenance: {
-          maintenanceFence: () => {
-            maintCalls += 1;
-            return { fenceId: 'maint-rot', epoch: String(maintCalls) };
-          },
-        },
+        maintenance: { maintenanceFence: () => maintFence },
       },
     });
     const mBound = mKernel.bindNew(makeGrant()).generationsExact(CLAIM_GEN);
-    await expectDeniedNoReason(() => mBound.dispose('v-m'), 'maintenance fence rotated before commit linearization denied');
+    const maintWriter: WriterFence = { fenceId: 'w-m', epoch: '1' };
+    const publishMaint = async (view: string, metadata: string): Promise<string> => {
+      const held = await mBound.begin(view, undefined, { fence: maintWriter });
+      await mBound.stage(held, { records: { k: 'm0' } }, { fence: maintWriter });
+      await sealAllPort(mBound, held, maintWriter);
+      await mBound.publish(held, { metadata }, { fence: maintWriter });
+      return held.generation;
+    };
+    const m0 = await publishMaint('v-m', 'M0');
+    const m1 = await publishMaint('v-m', 'M1');
+    const n0 = await publishMaint('v-m2', 'N0');
+    const n1 = await publishMaint('v-m2', 'N1');
+    // Stable fence: entry and gate agree, so the disposal is authorized and reaps
+    // the superseded generation, leaving the published head in place.
+    expect(await mBound.dispose('v-m')).toEqual([m0]);
+    expect((await mBound.pointer('v-m')).generation).toBe(m1);
+    // Rotated fence: dispose captures '1' on entry, then the authority rotates
+    // before the linearization point, so the gate must reject with staleness.
+    const rotatingDispose = mBound.dispose('v-m2');
+    maintFence = { fenceId: 'maint-rot', epoch: '2' };
+    await expectDeniedMessage(
+      () => rotatingDispose,
+      'stale maintenance fence',
+      'maintenance fence rotated between entry and linearization point denied',
+    );
+    expect((await mBound.pointer('v-m2')).generation).toBe(n1);
+    // The denied attempt reclaimed nothing: the same disposal now succeeds.
+    expect(await mBound.dispose('v-m2')).toEqual([n0]);
   });
 
   it('Finding 3: clears stamp on unstamped replacement and enforces Rule 3.5 for both missing-stamp variants', async () => {
@@ -2351,5 +2427,251 @@ describe('K5b-2 Astra #1224 review regressions (Findings 1-8)', () => {
     }
     expect(await g.state('v-stamp-budget', histStamp.generation)).toBe('staging');
     expect((await g.rebase(histStamp, {}, { workBudget: { maxOutputBytes: 1024 } })).outcome).toBe('rebased');
+  });
+
+  it('Round-2 finding 1: the production staged composition enforces the view-barrier channel on every generation operation', async () => {
+    // createRootStagedKernel is the production composition itself: real
+    // StagedCore, real coordinator hooks. The only test-owned part is the
+    // generation backend, which has no durable implementation yet.
+    const backend = new TestIndexedGenerationBackend();
+    const mem = new MemoryBackend(createIndexedBackendScopeState, undefined, backend);
+    const kernel = createRootStagedKernel({ moduleId: 'comments', backend: mem });
+    const bound = kernel.bindNew(makeGrant({ moduleId: 'comments' }));
+    const g = bound.generationsExact(CLAIM_GEN);
+
+    const h0 = await g.begin('v-held');
+    await g.stage(h0, { records: { k: 'v0' } });
+    await sealAllPort(g, h0);
+    await g.publish(h0, { metadata: 'G0' });
+    expect(await g.readRecord('v-held', 'k')).toBe('v0');
+
+    // The production view barrier is the maintenance hold: administered by
+    // holdTarget, it must deny generation operations on the held view. The
+    // record-key hook (no barrier is registered on 'k' or 'v-held' there)
+    // cannot express this.
+    await bound.holdTarget('v-held', 'retention-hold-1');
+    await expectDeniedNoReason(() => g.begin('v-held'), 'held view denies begin');
+    await expectDeniedNoReason(() => g.readRecord('v-held', 'k'), 'held view denies readRecord');
+    await expectDeniedNoReason(() => g.pointer('v-held'), 'held view denies pointer');
+    await expectDeniedNoReason(() => g.dispose('v-held'), 'held view denies dispose');
+
+    await bound.releaseHold('v-held');
+    expect(await g.readRecord('v-held', 'k')).toBe('v0');
+    expect((await g.begin('v-held')).view).toBe('v-held');
+  });
+
+  it('Round-2 finding 1 (fence channel): fenced generations without a fence registry fail closed', async () => {
+    // The gate can only decide currency against a registry. Without one it
+    // must deny rather than validate the fence shape and accept it.
+    const grant = makeGrant();
+    const runtime = new IndexedGenerationRuntime(new TestIndexedGenerationBackend(), {
+      moduleId: 'engram-live',
+      scope: { ...grant.scope },
+      storeIncarnation: 'inc-fence-channel',
+      grant,
+      clock: () => '2026-12-10T00:00:00.000Z',
+      descriptor: null,
+      descriptorDigest: null,
+      fencing: 'required',
+      maintenance: { maintenanceFence: () => ({ fenceId: 'm', epoch: '1' }) },
+      require: () => undefined,
+    });
+    await expectDeniedMessage(
+      () => runtime.begin('v-gate', undefined, { fence: { fenceId: 'w-1', epoch: '1' } }),
+      'writer fence unavailable',
+      'fence gate fails closed without a fence registry',
+    );
+  });
+
+  it('Round-2 finding 2: disposing a private view leaves no private payload and no phantom canonical claim', async () => {
+    const desc: GenerationDescriptorConfig = {
+      recordRules: [
+        { prefix: 'commit:', mutability: 'immutable-canonical', dependentMemberships: ['m:commit:'], dependentProjections: ['p:summary:'] },
+        { prefix: 'k:', mutability: 'mutable-visibility' },
+      ],
+      membershipRules: [{ prefix: 'm:commit:', allowRemoval: false }],
+      projectionRules: [{ prefix: 'p:summary:', allowTombstone: false }],
+      relationshipRules: [{ relationshipType: 'parent', mutability: 'immutable-canonical' }],
+      privateViewPrefixes: ['priv:'],
+      observationDomains: [],
+      allowMutableProjectionTombstones: false,
+    };
+    const ctx = createIndexedFixture({ generation: { descriptor: desc } });
+    const g = ctx.bound.generationsExact(CLAIM_GEN);
+
+    const privView = 'priv:dispose-secret-99';
+    const seed = await g.begin(privView);
+    await g.stage(seed, { records: { 'commit:dispose-canon-99': 'SECRET-DISPOSE-BLOB-99', 'k:1': 'x' } });
+    await sealAllPort(g, seed);
+    await g.publish(seed, { metadata: 'priv-meta-99' });
+    // The private canonical bucket now holds the undisclosable payload.
+    expect(ctx.backend.hasCanonicalRecord('commit:dispose-canon-99')).toBeUndefined();
+
+    // A private rebase with a genuine closure intersection leaves private
+    // E2/E3 rows behind, and E3 embeds the evicted record keys.
+    const hist = await g.begin(privView);
+    await g.stage(hist, {
+      records: { 'commit:X': 'body-X' },
+      memberships: { 'm:commit:X': true },
+      relationships: [{ kind: 'add', relation: 'parent', from: 'commit:X', to: 'commit:dispose-canon-99' }],
+      projections: { 'p:summary:X': 'sum-X-hist' },
+    });
+    const hot = await g.begin(privView);
+    await g.stage(hot, { records: { 'commit:X': 'body-X' }, projections: { 'p:summary:X': 'sum-X-hot' } });
+    await sealAllPort(g, hot);
+    await g.publish(hot, { metadata: 'priv-meta-100' });
+    const rebased = await g.rebase(hist);
+    assert.equal(rebased.outcome, 'rebased');
+    expect(rebased.droppedRecords).toEqual(['commit:X']);
+    expect(ctx.backend.hasPrivateRebaseRows(hist.generation)).toBe(true);
+
+    const disposed = await g.dispose(privView);
+    expect(disposed.length).toBeGreaterThan(0);
+    expect(ctx.backend.hasPrivateRebaseRows(hist.generation)).toBe(false);
+
+    // Functional consequence: a disposed private payload must not keep
+    // claiming its immutable-canonical key against a committed view.
+    const pub = await g.begin('repo:after-dispose');
+    await g.stage(pub, { records: { 'commit:dispose-canon-99': 'COMMITTED-BODY' } });
+    await sealAllPort(g, pub);
+    await g.publish(pub, { metadata: 'pub' });
+    expect(await g.readRecord('repo:after-dispose', 'commit:dispose-canon-99')).toBe('COMMITTED-BODY');
+  });
+
+  it('Round-2 finding 5: one authority snapshot per port, and non-JSON authorities rejected instead of comparing equal', async () => {
+    // The only reader of `probe` is the snapshot clone, so it counts snapshot
+    // rebuilds exactly: the access path never touches it.
+    let probes = 0;
+    const counted: Record<string, unknown> = {};
+    Object.defineProperty(counted, 'probe', {
+      enumerable: true,
+      get: () => {
+        probes += 1;
+        return 1;
+      },
+    });
+    const directAccess = (moduleAuthority: unknown): IndexedGenerationAccess => ({
+      moduleId: 'engram-live',
+      scope: { tenantId: 'tenant-a', workspaceId: 'workspace-a' },
+      storeIncarnation: 'inc-f5',
+      grant: makeGrant({ moduleAuthority }),
+      clock: () => '2026-12-10T00:00:00.000Z',
+      descriptor: null,
+      descriptorDigest: null,
+      fencing: 'none',
+      require: () => undefined,
+    });
+
+    // (a) The binding snapshot is rebuilt on every read, so its cost is per read
+    // and its equality never depends on which call produced it.
+    const countedRuntime = new IndexedGenerationRuntime(new TestIndexedGenerationBackend(), directAccess(counted));
+    const seed = await countedRuntime.begin('v-f5');
+    await countedRuntime.stage(seed, { records: { k: 'v0' } });
+    await sealAllPort(countedRuntime, seed);
+    await countedRuntime.publish(seed, { metadata: 'F5' });
+    await countedRuntime.pointer('v-f5');
+    // The first read pays the snapshot once; every later read must pay nothing.
+    probes = 0;
+    await countedRuntime.readRecord('v-f5', 'k');
+    await countedRuntime.state('v-f5', seed.generation);
+    expect(probes).toBe(0);
+
+    // (b) Two different Dates used to canonicalise to '{}', so genuine drift in a
+    // non-JSON authority compared equal. Such an authority is now unrepresentable.
+    const datedRuntime = new IndexedGenerationRuntime(
+      new TestIndexedGenerationBackend(),
+      directAccess({ when: new Date(0) }),
+    );
+    await expectDeniedMessage(
+      () => datedRuntime.pointer('v-f5'),
+      'module authority moduleAuthority.when is not JSON-serializable',
+      'non-JSON module authority rejected',
+    );
+
+    // (c) A cyclic authority made deepFreeze recurse until the stack blew.
+    const cyclic: Record<string, unknown> = { name: 'cyc' };
+    cyclic['self'] = cyclic;
+    const cyclicRuntime = new IndexedGenerationRuntime(new TestIndexedGenerationBackend(), directAccess(cyclic));
+    await expectDeniedMessage(
+      () => cyclicRuntime.pointer('v-f5'),
+      'module authority moduleAuthority.self is cyclic',
+      'cyclic module authority rejected',
+    );
+  });
+
+  it('Round-2 finding 6: a bare moduleAuthority is no authority binding, and fence faults are not masked', async () => {
+    // (a) A backend that stores only grant.moduleAuthority must not satisfy the
+    // snapshot comparison: issuer, authorityRevision and policyRevision are part
+    // of the binding, so accepting the bare authority skips them.
+    const bare = {
+      declarationId: 'decl:bare-1',
+      cloneId: 'clone:1',
+      worktreeId: 'wt:1',
+      declarationRevision: 1,
+      bindingRevision: 1,
+      serverWorkspaceId: 'sw-1',
+      serverIssuer: 'si-1',
+    };
+    class BareAuthorityBackend extends TestIndexedGenerationBackend {
+      async readCurrentRecord(ctx: QualifiedAuthorityReadContext, view: string, key: string): Promise<string | null> {
+        await ctx.assertReadAuthority([view], bare);
+        return super.readCurrentRecord(ctx, view, key);
+      }
+    }
+    const bareKernel = createKernel({
+      moduleId: 'engram-live',
+      incarnation: 'inc-f6',
+      backend: new MemoryBackend(undefined, undefined, new BareAuthorityBackend()),
+    });
+    const bareGen = bareKernel.bindNew(makeGrant({ moduleAuthority: bare })).generationsExact(CLAIM_GEN);
+    const bareHeld = await bareGen.begin('v-f6');
+    await bareGen.stage(bareHeld, { records: { k: 'v0' } });
+    await sealAllPort(bareGen, bareHeld);
+    await bareGen.publish(bareHeld, { metadata: 'F6' });
+    await expectDeniedMessage(
+      () => bareGen.readRecord('v-f6', 'k'),
+      'authority binding mismatch',
+      'a bare moduleAuthority is not an authority binding',
+    );
+
+    // (b) Both fence handlers re-wrapped every throw, so a composition fault was
+    // reported as a stale fence and a reason-carrying denial lost its reason.
+    const fenceKernel = (hook: () => never) => {
+      const mem = new MemoryBackend(undefined, undefined, new TestIndexedGenerationBackend());
+      return createKernel({
+        moduleId: 'engram-live',
+        incarnation: 'inc-f6-fence',
+        backend: mem,
+        coordinator: new RootMutationCoordinator(mem, { fence: hook }),
+        generation: {
+          fencing: 'required',
+          maintenance: { maintenanceFence: () => ({ fenceId: 'maint-f6', epoch: '1' }) },
+        },
+      }).bindNew(makeGrant()).generationsExact(CLAIM_GEN);
+    };
+    const faultingGen = fenceKernel(() => {
+      throw new TypeError('fence registry offline');
+    });
+    let fault: unknown;
+    try {
+      await faultingGen.begin('v-fault', undefined, { fence: { fenceId: 'w-f', epoch: '1' } });
+      assert.fail('composition fault: expected a throw');
+    } catch (error) {
+      fault = error;
+    }
+    assert.ok(fault instanceof TypeError, `composition fault surfaces unchanged, got ${String(fault)}`);
+    expect(fault.message).toBe('fence registry offline');
+
+    const reasonedGen = fenceKernel(() => {
+      throw new StorageDeniedError('fence registry revoked', 'released');
+    });
+    try {
+      await reasonedGen.begin('v-reason', undefined, { fence: { fenceId: 'w-r', epoch: '1' } });
+      assert.fail('reasoned denial: expected a throw');
+    } catch (error) {
+      assert.ok(isStorageError(error) && error.code === 'denied', `reasoned denial stays a denial, got ${String(error)}`);
+      expect((error as StorageDeniedError).reason).toBe('released');
+      expect((error as StorageDeniedError).message).toBe('fence registry revoked');
+    }
   });
 });

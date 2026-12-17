@@ -63,6 +63,19 @@ export class StagedCore {
     const data = this.data(root);
     return coveredBy(data, key) === null && !data.disposed.has(key);
   }
+  /** Rule 1.1 view-subject availability: a view, or any coverage ancestor of it,
+   * under a maintenance hold is barriered for generation operations until the
+   * hold is released. Same ancestor walk as completeRootPurge. */
+  viewAccessible(root: BackendScopeState, view: string): boolean {
+    const data = this.data(root);
+    let ancestor: string | undefined = view;
+    const seen = new Set<string>();
+    while (ancestor !== undefined && !seen.has(ancestor)) {
+      if (data.holds.has(ancestor)) return false;
+      seen.add(ancestor); ancestor = data.coverage.get(ancestor);
+    }
+    return true;
+  }
   context(grant: ScopeGrant<unknown>, commitId = opaqueId('commit')): CommitContext {
     return { moduleId: this.kernel.moduleId, scope: grant.scope, commitId, clock: this.clock, predicates: this.options.predicates };
   }

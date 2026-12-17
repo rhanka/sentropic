@@ -117,13 +117,43 @@ const canonicalJcs = (value: unknown): string => {
   return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJcs(obj[k])}`).join(',')}}`;
 };
 
-const deepFreeze = (value: unknown): void => {
+const deepFreeze = (value: unknown, seen: WeakSet<object> = new WeakSet()): void => {
   if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return;
-  for (const entry of Object.values(value)) deepFreeze(entry);
+  if (seen.has(value)) return;
+  seen.add(value);
+  for (const entry of Object.values(value)) deepFreeze(entry, seen);
   Object.freeze(value);
 };
 
+/**
+ * A binding nobody can re-encode faithfully cannot prove drift: Date, Map and
+ * class instances all canonicalise to '{}', so two different values compare
+ * equal. Reject them where the snapshot is taken (§8.3 (d)/(f)) instead.
+ */
+const assertBindableAuthority = (value: unknown, path: string, ancestors: Set<object>): void => {
+  if (value === undefined || value === null || typeof value === 'string' || typeof value === 'boolean') return;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new StorageDeniedError(`module authority ${path} is not JSON-serializable`);
+    return;
+  }
+  if (typeof value !== 'object') throw new StorageDeniedError(`module authority ${path} is not JSON-serializable`);
+  if (ancestors.has(value)) throw new StorageDeniedError(`module authority ${path} is cyclic`);
+  const isArray = Array.isArray(value);
+  const proto = Object.getPrototypeOf(value);
+  if (!isArray && proto !== Object.prototype && proto !== null) {
+    throw new StorageDeniedError(`module authority ${path} is not JSON-serializable`);
+  }
+  ancestors.add(value);
+  if (isArray) {
+    (value as readonly unknown[]).forEach((entry, index) => assertBindableAuthority(entry, `${path}[${index}]`, ancestors));
+  } else {
+    for (const [key, entry] of Object.entries(value)) assertBindableAuthority(entry, `${path}.${key}`, ancestors);
+  }
+  ancestors.delete(value);
+};
+
 const extractAuthorityBinding = (grant: ScopeGrant<unknown>): Readonly<Record<string, unknown>> => {
+  assertBindableAuthority(grant.moduleAuthority, 'moduleAuthority', new Set());
   const binding = {
     issuer: grant.issuer,
     authorityRevision: grant.authorityRevision,
@@ -132,6 +162,18 @@ const extractAuthorityBinding = (grant: ScopeGrant<unknown>): Readonly<Record<st
   };
   deepFreeze(binding);
   return binding;
+};
+
+const authorityBindings = new WeakMap<IndexedGenerationAccess, Readonly<Record<string, unknown>>>();
+
+/** One snapshot per access: the binding is immutable for the life of a bound port,
+ * so rebuilding it on every read only re-paid the clone and re-ran the freeze. */
+const authorityBindingFor = (access: IndexedGenerationAccess): Readonly<Record<string, unknown>> => {
+  const cached = authorityBindings.get(access);
+  if (cached !== undefined) return cached;
+  const snapshot = extractAuthorityBinding(access.grant);
+  authorityBindings.set(access, snapshot);
+  return snapshot;
 };
 
 const assertModuleAuthorityForViews = (grant: ScopeGrant<unknown>, views: readonly string[]): void => {
@@ -198,6 +240,22 @@ const assertViewsAccessible = (
   }
 };
 
+// A fence authority answers "is this fence still current?" by throwing. A bare
+// denial is a staleness claim and is reported with this module's own wording; a
+// denial carrying a reason, and any non-denial fault, are the authority's own
+// verdict and must surface unchanged rather than be masked as staleness.
+const assertCallerFence = (assertFence: (fence: WriterFence) => void, fence: WriterFence): void => {
+  try {
+    assertFence(fence);
+  } catch (error) {
+    if (error instanceof StorageDeniedError) {
+      if (error.reason !== undefined) throw error;
+      throw new StorageDeniedError('stale writer fence');
+    }
+    throw error;
+  }
+};
+
 const assertFenceAtGate = async (
   access: IndexedGenerationAccess,
   fence: WriterFence | null,
@@ -223,14 +281,8 @@ const assertFenceAtGate = async (
     }
     return;
   }
-  if (access.assertFence) {
-    try {
-      access.assertFence(fence);
-    } catch (error) {
-      if (error instanceof StorageDeniedError && error.reason === undefined) throw error;
-      throw new StorageDeniedError('stale writer fence');
-    }
-  }
+  if (!access.assertFence) throw new StorageDeniedError('writer fence unavailable');
+  assertCallerFence(access.assertFence, fence);
 };
 
 const checkName = (value: unknown, what: string): string => {
@@ -421,7 +473,7 @@ const validateRebaseOptions = (
 };
 
 const makeReadContext = (access: IndexedGenerationAccess): QualifiedAuthorityReadContext => {
-  const bindingSnapshot = extractAuthorityBinding(access.grant);
+  const bindingSnapshot = authorityBindingFor(access);
   return {
     moduleId: access.moduleId,
     scope: access.scope,
@@ -433,13 +485,9 @@ const makeReadContext = (access: IndexedGenerationAccess): QualifiedAuthorityRea
       access.require('read');
       assertViewsAccessible(access, requiredViews);
       if (authorityBinding !== undefined) {
-        const expected = canonicalJcs(authorityBinding);
-        const current = canonicalJcs(bindingSnapshot);
-        const currentModuleAuth =
-          access.grant.moduleAuthority !== null && access.grant.moduleAuthority !== undefined
-            ? canonicalJcs(access.grant.moduleAuthority)
-            : null;
-        if (current !== expected && (currentModuleAuth === null || currentModuleAuth !== expected)) {
+        // The binding is the whole snapshot: a bare moduleAuthority would skip
+        // issuer, authorityRevision and policyRevision, so it is never accepted.
+        if (canonicalJcs(bindingSnapshot) !== canonicalJcs(authorityBinding)) {
           throw new StorageDeniedError('authority binding mismatch');
         }
       }
@@ -484,14 +532,8 @@ export class IndexedGenerationRuntime implements GenerationsPort {
     if (this.#access.fencing === 'required') {
       if (fence === null) throw new StorageDeniedError('writer fence required');
       if (!validateWriterFence(fence).ok) throw new StorageDeniedError('invalid writer fence');
-      if (this.#access.assertFence) {
-        try {
-          this.#access.assertFence(fence);
-        } catch (error) {
-          if (error instanceof StorageDeniedError && error.reason === undefined) throw error;
-          throw new StorageDeniedError('stale writer fence');
-        }
-      }
+      if (!this.#access.assertFence) throw new StorageDeniedError('writer fence unavailable');
+      assertCallerFence(this.#access.assertFence, fence);
     } else if (fence !== null && !validateWriterFence(fence).ok) {
       throw new StorageInvalidCommandError('invalid writer fence');
     }
