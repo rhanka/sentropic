@@ -14,7 +14,7 @@ function run(command, args) {
 }
 writeFileSync(join(root, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
 run('node', ['/workspace/scripts/ci/locked-consumer.mjs', '/input/ui.tgz', '/input/core.tgz',
-  'svelte@5.55.7', 'svelte-check@4.7.6', 'typescript@5.9.3', 'vite@7.3.7', '@sveltejs/vite-plugin-svelte@6.2.4',
+  'svelte@5.55.7', 'svelte-check@4.7.6', 'typescript@5.9.3', 'vite@7.3.8', '@sveltejs/vite-plugin-svelte@6.2.4',
   '--no-audit', '--no-fund']);
 writeFileSync(join(root, 'App.svelte'), `<script lang="ts">
   import ChatConversation from '@sentropic/chat-ui/components/ChatConversation.svelte';
