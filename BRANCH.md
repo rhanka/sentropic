@@ -56,7 +56,7 @@
   - [x] Reuse workspace authority and enforce current viewer access.
   - [x] Validate owner, previous and next bindings and mutation outcomes.
   - [x] Project safe listing and status with authenticated cursors.
-  - [ ] Mount authenticated HTTP routes.
+  - [x] Mount authenticated HTTP routes.
 - [ ] Lot 4 — Publish closed MCP schemas.
   - [ ] Route all five tools through the product provider.
   - [ ] Verify cross-principal and tenant restrictions and full lifecycle.
