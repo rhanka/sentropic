@@ -6,6 +6,7 @@
 //   lifted-*    the same exchange with the rows lifted: no other mismatch hides
 //               behind them.
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Tier } from '../browser-gate/tier.ts';
@@ -268,7 +269,31 @@ async function echoesProbeId(context: Context): Promise<void> {
   if (answer !== 'pong, probeId echoed') throw new Error(`h2a answered the probe with ${answer}`);
 }
 
+async function clockLoss(context: Context) {
+  const { tap } = await serve(context, process.env.INTEROP_STRICT === '1' ? [] : rowLifts);
+  assert.ok(await until(5_000, () => tap.count('broker', 'authority.renew') > 0));
+  const before = tap.events.length;
+  writeFileSync(process.env.REMOTE_JOB_RUN_DIR + '/clock/lost', '');
+  assert.ok(await until(3_000, () => tap.closeCode !== undefined));
+  assert.equal(tap.closeCode, 1008);
+  const error = tap.last('broker', 'err');
+  assert.deepEqual([error?.ch, error?.code, error?.retryable], [0, 'broker-generation-unconfirmed', false]);
+  const health = 'http://127.0.0.1:9090';
+  assert.equal((await fetch(health + '/readyz')).status, 200);
+  const diagnostic = await fetch(health + '/healthz/control');
+  assert.equal(diagnostic.status, 200);
+  const status = await diagnostic.json();
+  assert.equal(status.clockQualified, false);
+  assert.equal(status.brokerFencePending, true);
+  assert.deepEqual(status.latches, ['recovery_required']);
+  const kill = await ownerKill(context.tier);
+  assert.ok(kill.fenced && kill.persisted);
+  assert.ok(!tap.events.slice(before).some(({ record }) =>
+    ['ready', 'state.active', 'authority.renew', 'term.in'].includes(String(record.t))));
+}
+
 export const cases: readonly InteropCase[] = [
+  { id: 'scenario-clock-loss', phase: 'clock', run: clockLoss },
   { id: 'row-1-protocol-revision', phase: 'link', run: (context) => row(context, 'protocol-revision', ({ tap }) =>
     `h2a offered ${protocolVersionsOf(tap.last('h2a', 'auth'))}, the broker ${protocolVersionsOf(tap.last('broker', 'hello'))}`) },
   { id: 'row-2-ready-boot-id', phase: 'link', run: (context) => row(context, 'boot-id', field('bootId')) },
