@@ -27,6 +27,10 @@ import {
   writeContextBudgetStatus as writeContextBudgetStatusPure,
   type ContextBudgetSnapshot as ChatCoreContextBudgetSnapshot,
   estimateHostedBudget,
+  summaryTokens,
+  summaryPrompt,
+  retainedTail,
+  injectSummary,
   estimateTokenCountFromChars,
   resolveBudgetZone,
 } from '../../../packages/chat-core/src/context-budget';
@@ -351,11 +355,6 @@ const BASE_MAX_ITERATIONS = 10;
 const TODO_AUTONOMOUS_MAX_ITERATIONS = 60;
 const TODO_AUTONOMOUS_EXTENSION_STEP = 10;
 const CONTEXT_BUDGET_DEFAULT_TOKENS = 128_000;
-const CONTEXT_SUMMARY_RECENT_MESSAGES = 8;
-const CONTEXT_SUMMARY_MAX_CHARS = 32_000;
-const CONTEXT_SUMMARY_MAX_OUTPUT_TOKENS = 700;
-const CONTEXT_SUMMARY_SYSTEM_MARKER_START = '[CONTEXT_COMPACT_SUMMARY_BEGIN]';
-const CONTEXT_SUMMARY_SYSTEM_MARKER_END = '[CONTEXT_COMPACT_SUMMARY_END]';
 const CONTEXT_BUDGET_MAX_REPLAN_ATTEMPTS = 1;
 const CONTEXT_BUDGET_SOFT_ZONE_CODE = 'context_budget_risk';
 const CONTEXT_BUDGET_HARD_ZONE_CODE = 'context_budget_blocked';
@@ -733,45 +732,6 @@ const estimateToolResultProjectionChars = (
   return 6_000;
 };
 
-const stripCompactSummaryFromSystemPrompt = (prompt: string): string => {
-  const startIndex = prompt.indexOf(CONTEXT_SUMMARY_SYSTEM_MARKER_START);
-  const endIndex = prompt.indexOf(CONTEXT_SUMMARY_SYSTEM_MARKER_END);
-  if (startIndex === -1 || endIndex === -1 || endIndex < startIndex) {
-    return prompt.trim();
-  }
-  const before = prompt.slice(0, startIndex).trim();
-  const after = prompt
-    .slice(endIndex + CONTEXT_SUMMARY_SYSTEM_MARKER_END.length)
-    .trim();
-  return `${before}\n\n${after}`.trim();
-};
-
-const injectCompactSummaryInSystemPrompt = (prompt: string, summary: string): string => {
-  const cleanPrompt = stripCompactSummaryFromSystemPrompt(prompt);
-  const cleanSummary = summary.trim();
-  if (!cleanSummary) return cleanPrompt;
-  return [
-    cleanPrompt,
-    '',
-    CONTEXT_SUMMARY_SYSTEM_MARKER_START,
-    'Conversation context summary (auto-generated for context budget compaction):',
-    cleanSummary,
-    CONTEXT_SUMMARY_SYSTEM_MARKER_END,
-  ].join('\n').trim();
-};
-
-const formatConversationForSummary = (messages: ChatRuntimeMessage[]): string =>
-  messages
-    .map((message, index) => {
-      const role = String(message.role || 'unknown').toUpperCase();
-      const content = toBudgetString(message.content).slice(
-        0,
-        CONTEXT_SUMMARY_MAX_CHARS,
-      );
-      return `#${index + 1} ${role}\n${content}`;
-    })
-    .join('\n\n');
-
 const compactConversationContext = async (input: {
   messages: ChatRuntimeMessage[];
   providerId: ProviderId;
@@ -789,10 +749,7 @@ const compactConversationContext = async (input: {
     systemMessage?.role === 'system'
       ? systemMessage
       : ({ role: 'system', content: '' } as const);
-  const keepTailCount =
-    conversation.length > CONTEXT_SUMMARY_RECENT_MESSAGES
-      ? CONTEXT_SUMMARY_RECENT_MESSAGES
-      : Math.min(2, conversation.length);
+  const keepTailCount = retainedTail(conversation.length);
   if (conversation.length <= keepTailCount) {
     return {
       compactedMessages: input.messages,
@@ -806,17 +763,6 @@ const compactConversationContext = async (input: {
     Math.max(0, conversation.length - keepTailCount),
   );
   const keepTail = conversation.slice(-keepTailCount);
-  const summaryInput = formatConversationForSummary(summaryTarget);
-  const summaryPrompt = [
-    'Summarize the conversation history for continuity.',
-    '- Keep key user goals, constraints, and unresolved questions.',
-    '- Keep factual tool outputs/evidence already established.',
-    '- Keep language concise, neutral, and faithful.',
-    '- Return plain markdown bullet points (max 12 bullets).',
-    '',
-    summaryInput,
-  ].join('\n');
-
   const summaryResponse = await callLLM({
     providerId: input.providerId,
     model:
@@ -825,8 +771,8 @@ const compactConversationContext = async (input: {
         : 'gpt-5.4-nano',
     userId: input.userId,
     workspaceId: input.workspaceId,
-    messages: [{ role: 'user', content: summaryPrompt }],
-    maxOutputTokens: CONTEXT_SUMMARY_MAX_OUTPUT_TOKENS,
+    messages: [{ role: 'user', content: summaryPrompt(summaryTarget, toBudgetString) }],
+    maxOutputTokens: summaryTokens,
     signal: input.signal,
   });
   const summary = String(
@@ -836,7 +782,7 @@ const compactConversationContext = async (input: {
     typeof safeSystemMessage.content === 'string'
       ? safeSystemMessage.content
       : toBudgetString(safeSystemMessage.content);
-  const nextSystemContent = injectCompactSummaryInSystemPrompt(
+  const nextSystemContent = injectSummary(
     safeSystemContent,
     summary,
   );
