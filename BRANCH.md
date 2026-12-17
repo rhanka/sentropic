@@ -1,16 +1,17 @@
-# feat(chat-core): open the Node agent text entry
+# refactor(chat-core): share the API generation driver
 
 ## Objective
-- [x] Run bounded text turns through ChatRuntime with host-supplied scope and transport.
+- [x] Keep API policy in ChatService and share iteration, resets, continuations and exits with the Node agent.
 
 ## Scope / Guardrails
-- [x] Make only in tmp/stp-score-a1 with ports 9281/5481/1281 and ENV=test-stp-score last.
+- [x] Make only in tmp/stp-score-a2 with ports 9281/5481/1281 and ENV=test-stp-score last.
 - [x] Keep 0.3.4 for the preview. The conductor owns release 0.3.5.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/chat-core/**`
+  - `api/src/services/chat-service.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -36,10 +37,7 @@
 
 ## Plan / Todo (lot-based)
 - [x] Verify branch and scope against the ruling.
-- [x] Reproduce RED in packages/chat-core/tests/integration/core-text-one-turn.test.ts.
-- [x] Export ./agent and extend tests/node-imports.mjs.
-- [x] Pack the preview for h2a and record its SHA-256.
-- [x] Verify GREEN, package regression tests and production line count.
-- [x] RED missing agent.js → GREEN 711 tests in 51 files, including Node import guard and timeout.
-- [x] Production additions vs f8e3a43f7 total 136, or 140 including README.
-- [x] Preview `sentropic-chat-core-0.3.4.tgz` via make pack-chat-core, SHA-256 `edf1e2dcf740cd61a7cbaa66653be419df59f05465072bedb2a8fe293231842e`.
+- [x] Reproduce RED in packages/chat-core/tests/integration/same-round-trace.test.ts.
+- [ ] Compare runtime events, checkpoints, steer and tools with the original loop.
+- [ ] Route api/src/services/chat-service.ts and src/agent.ts through the typed driver.
+- [ ] Verify GREEN, package regression tests and production line count.
