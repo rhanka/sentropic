@@ -118,11 +118,14 @@ function monitored() {
     wait: async (_signal: AbortSignal) => {},
     reply: {} as Record<string, unknown>,
   };
-  const monitor = createClockMonitor(watcher, 'boot', { sample: () => state.now }, async (nonce, signal) => {
+  const bootId = '22222222-2222-4222-8222-222222222222';
+  const monitor = createClockMonitor(watcher, bootId, { sample: () => state.now }, async (nonce, signal) => {
     state.polls++;
     await state.wait(signal);
     return {
-      ...watcher, nonce, nodeUid: '11111111-1111-4111-8111-111111111111', bootId: 'boot', sequence: 2, redEvents: 0,
+      nonce, nodeName: watcher.nodeName, inventory: watcher.inventory, revision: watcher.revision, bootId,
+      nodeUid: '11111111-1111-4111-8111-111111111111', redEvents: 0,
+      sequence: Math.floor(Number(state.reply.bootTimeMs ?? 500_000)),
       hostGreen: true, fleetGreen: true, sources: 2, windowMaxMs: 50,
       bootTimeMs: 500_000, utcMs: 1_000_000, errorMs: 10, rhoPpm: 15, allowanceMs: 0,
       ...state.reply,
@@ -136,7 +139,8 @@ test('should reject unbound, partial, stale and malformed verdicts even when hos
     { nonce: 'replayed' }, { bootId: 'wrong' }, { nodeName: 'ws-1' }, { inventory: 'old' },
     { revision: 'other' }, { nodeUid: '' }, { sources: 1 }, { sources: 2.5 }, { hostGreen: false },
     { fleetGreen: false }, { redEvents: -1 }, { windowMaxMs: 50.000001 }, { errorMs: 50.000001 },
-    { allowanceMs: -1 }, { rhoPpm: null }, { bootTimeMs: 500_001 }, { utcMs: 1_000_120 },
+    { sequence: 499_999 }, { sequence: 500_000.1 }, { allowanceMs: 1 }, { allowanceMs: -1 },
+    { rhoPpm: null }, { bootTimeMs: 500_001 }, { utcMs: 1_000_120 },
     { bootTimeMs: 50_000, utcMs: 550_000 },
   ]) {
     const { state, monitor } = monitored();
@@ -154,7 +158,7 @@ test('should trip above 50 and at projected 100 inclusive, including original ag
     // 42.6 s + 1.5 s local validity + 5.9 s residual = 50 s at 1,000 ppm.
     [{ bootTimeMs: 457_400, utcMs: 957_400, rhoPpm: 1000, errorMs: 1 }, false],
     [{ bootTimeMs: 457_401, utcMs: 957_401, rhoPpm: 1000, errorMs: 1 }, true],
-    [{ bootTimeMs: 457_401, utcMs: 957_401, rhoPpm: 1000, errorMs: 1, allowanceMs: 0.01 }, false],
+    [{ bootTimeMs: 457_400.5, utcMs: 957_400.5, rhoPpm: 1000, errorMs: 1 }, true],
   ] as const) {
     const { state, monitor } = monitored();
     state.reply = reply;
@@ -164,7 +168,10 @@ test('should trip above 50 and at projected 100 inclusive, including original ag
 });
 
 test('should preserve round age across probes and catch red transitions and rollback', async () => {
-  for (const change of [{ sequence: 1 }, { utcMs: 999_999 }, { nodeUid: '21111111-1111-4111-8111-111111111111' }, { redEvents: 1 }]) {
+  for (const change of [
+    { bootTimeMs: 499_999, utcMs: 999_999 }, { utcMs: 999_999 },
+    { nodeUid: '21111111-1111-4111-8111-111111111111' }, { redEvents: 1 },
+  ]) {
     const { state, monitor } = monitored();
     await monitor.poll();
     assert.ok(monitor.sample());

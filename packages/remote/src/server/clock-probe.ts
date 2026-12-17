@@ -30,6 +30,9 @@ export function createClockProbe(
     if (new X509Certificate(credentials.cert).toLegacyObject().subject.CN !== 'remote-broker') {
       throw new Error('Invalid clock client identity');
     }
+    const { inventory, nodeName, revision } = watcher;
+    const body = JSON.stringify({ nonce, nodeName, bootId, inventory, revision });
+    if (Buffer.byteLength(body) > 4096) throw new Error('Clock request too large');
     const req = request(watcher.url, {
       ...credentials, rejectUnauthorized: true, agent: false, signal, method: 'POST',
       headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
@@ -53,7 +56,6 @@ export function createClockProbe(
       });
     });
     req.on('error', reject);
-    const { inventory, nodeName, revision } = watcher;
-    req.end(JSON.stringify({ nonce, inventory, nodeName, revision, bootId }));
+    req.end(body);
   });
 }

@@ -86,7 +86,8 @@ export function createClockMonitor(
         typeof v.windowMaxMs !== 'number' || !(v.windowMaxMs >= 0 && v.windowMaxMs <= tripMs)) return false;
     const { nodeUid, sequence, bootTimeMs, utcMs, errorMs, rhoPpm, allowanceMs } = v as unknown as Round;
     if (![sequence, bootTimeMs, utcMs, errorMs, rhoPpm, allowanceMs].every(n => Number.isFinite(n) && n >= 0) ||
-        !Number.isSafeInteger(sequence) || rhoPpm === 0) return false;
+        !Number.isSafeInteger(sequence) || sequence !== Math.floor(bootTimeMs) ||
+        rhoPpm === 0 || allowanceMs !== 0) return false;
     const next = { nodeUid, sequence, bootTimeMs, utcMs, errorMs, rhoPpm, allowanceMs };
     if (round && (sequence < round.sequence || (sequence === round.sequence
       ? JSON.stringify(round) !== JSON.stringify(next)

@@ -155,13 +155,16 @@ test('should authenticate both ends of the probe and bind the challenge to the b
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   const url = 'https://127.0.0.1:' + address.port + '/v1/qualification';
-  const policy = { nodeName: 'node', inventory: 'inventory', revision: 'revision' };
+  const policy = { nodeName: 'node', inventory: 'a'.repeat(64), revision: 'b'.repeat(64) };
+  const bootId = '22222222-2222-4222-8222-222222222222';
+  const nonce = randomBytes(32).toString('hex');
   const { readCredential } = projectedReader(staged('prod').items);
-  const probe = createClockProbe({ ...policy, url }, 'boot', readCredential);
-  assert.deepEqual(await probe('nonce', AbortSignal.timeout(2_000)), { ...policy, bootId: 'boot', nonce: 'nonce' });
-  const untrusted = createClockProbe({ ...policy, url }, 'boot', path =>
+  const probe = createClockProbe({ ...policy, url }, bootId, readCredential);
+  assert.deepEqual(await probe(nonce, AbortSignal.timeout(2_000)), { ...policy, bootId, nonce });
+  await assert.rejects(probe('a'.repeat(4096), AbortSignal.timeout(2_000)), /Clock request too large/u);
+  const untrusted = createClockProbe({ ...policy, url }, bootId, path =>
     path.endsWith('_CA') ? loopbackIdentity().cert : readCredential(path));
-  await assert.rejects(untrusted('nonce', AbortSignal.timeout(2_000)), /self.signed|certificate/i);
+  await assert.rejects(untrusted(nonce, AbortSignal.timeout(2_000)), /self.signed|certificate/i);
 });
 
 test('should reload the projected clock identity and lose qualification on a failed rotation', async t => {
