@@ -1,7 +1,7 @@
 # Feature: Remote R2 broker review for PR #1228
 
 ## Objective
-- [ ] Verify channel isolation and opaque terminal identity against the candidate and the published h2a client.
+- [x] Verify channel isolation and opaque terminal identity against the candidate and the published h2a client.
 
 ## Scope / Guardrails
 - [x] Use clone `tmp/clones/remote-r2`, `feat/remote-r2`, API 9591, UI 5791, Maildev 1591, `ENV=test-remote-repin`.
@@ -25,7 +25,7 @@
 - [x] BR-R2-EX2 Qualify and publish a Remote candidate on merged main only. Remove the workflow to roll back publication. No deploy credentials.
 
 ## Feedback Loop
-- [ ] Re-pin h2a after h-cond publishes and require zero failures in strict mode before activation.
+- [x] Re-pin h2a after h-cond publishes and require zero failures in strict mode before activation.
 
 ## Orchestration Mode (AI-selected)
 - [x] Mono-branch for the broker review.
@@ -45,7 +45,7 @@
 - [x] Check lifecycle with an actively observed terminal.
 - [x] Clear the 14 resolved expectations.
 - [x] Pin @sentropic/h2a 0.98.13-rc.6 and check the registry tarball URL and SHA-512.
-- [ ] Run the strict gate with rc.6.
+- [x] Keep the workstation home on tmpfs and pass strict rc.6 interop (20 passed, 0 exemptions, 0 failed).
 - [x] Build the image, run typecheck, lint and the Remote suite (500 passed, 39 skipped).
 - [x] Default to strict mode and guard the 20 distinct cases with zero exemptions.
 - [ ] Check PR CI and release the dedicated test environment.
