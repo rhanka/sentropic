@@ -14,9 +14,8 @@ uncoded `TypeError`.
 - Branch development happens in this clone on `fix/memory-c1-followups`,
   stacked on `fix/memory-ingest-mandate-scope` (PR #1235, itself stacked on
   #1226). The base commit is `34cc0a3b`.
-- Automated test campaigns run on `ENV=test-mem-followups`, never on `ENV=dev`.
-- In every `make` command, `ENV=<env>` is the last argument, with all three
-  ports (`API_PORT=9211`, `UI_PORT=5411`, `MAILDEV_UI_PORT=1211`) passed.
+- Initial tests used `API_PORT=9211 UI_PORT=5411 MAILDEV_UI_PORT=1211 ENV=test-mem-followups`.
+- Review fixes use `nice -n 19 make` with `API_PORT=9261 UI_PORT=5461 MAILDEV_UI_PORT=1261 ENV=test-mem-final`.
 - All new text in English.
 
 ## Branch Scope Boundaries (MANDATORY)
@@ -61,13 +60,18 @@ uncoded `TypeError`.
   - Non-systematic means at least one success on the same commit and same command.
   - Never amend tests with additive timeouts.
   - Capture explicit user sign-off before merge.
-- `flaky accepted` (host contention, non-systematic): `refuses SQLite commits after
+- Owner sign-off remains pending for the local timeout in `refuses SQLite commits after
   the ownership row moves, without partial persist` in
   `packages/cluster-mesh/tests/storage/instance-ownership.spec.ts` timed out at 5000 ms
   (`make test-cluster-mesh SCOPE=tests/storage/instance-ownership.spec.ts ... ENV=test-mem-followups`)
   while the host load average was 34-36, and passed on the very same commit and command
   (10 passed, 1.02 s). The base commit shows the same load sensitivity. No test timeout
   was amended.
+- On `test-mem-final` that case passed in 2921 ms. The same run timed out in
+  `isolates the writer lock from foreign caller fd closes` at the unchanged
+  5000 ms limit. On rerun the writer lock passed in 1889 ms while ownership
+  loss, persistence rollback and the prepared read timed out under load.
+  No timeout is an approved exception.
 
 ## Orchestration Mode (AI-selected)
 - [x] **Mono-branch + cherry-pick** (default for orthogonal tasks; single final test cycle)
@@ -98,11 +102,12 @@ uncoded `TypeError`.
   - [x] Lot gate: `make test-cluster-mesh SCOPE=tests/session-archive ...` — 170 passed.
 
 - [x] **Lot 4 — Release and publication**
-  - [x] Bump `packages/cluster-mesh` (patch) and the registry entry publisher version.
+  - [x] Bump `packages/cluster-mesh` and the registry entry publisher version.
   - [x] Push the branch and open the PR against `main`.
 
 - [ ] **Lot 5 — Hydrogen review on #1238**
   - [x] Freeze the registry, require own data fields and refuse non-callable entries at registration and lookup.
   - [x] Reproduce both defects in `tests/engram-memory/h2a-host-adapter.spec.ts` before the fix.
-  - [ ] Move the runtime change to 0.31.0 and align the publisher and tarball fixtures.
-  - [ ] Verify the adapter, SQLite ownership, packaging, types and lint with one worker on `test-mem-final`.
+  - [x] Move the runtime change to 0.31.0 and align the publisher and tarball fixtures. The registry reported 0.30.18 before the bump.
+  - [x] Verify the adapter and registry entry (13 passed), SQLite driver (7 passed) and packaging (20 passed).
+  - [ ] Check the SQLite ownership rerun, PostgreSQL, types and lint with one worker per command.
