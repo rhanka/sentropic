@@ -121,3 +121,19 @@ it('honors a stop from tool dispatch before attempting the next extension', asyn
     return 'continue';
   }, () => { throw new Error('unexpected extension'); })).resolves.toBe('stop');
 });
+
+it('extends local counters exactly as in the original loop', async () => {
+  async function run(driver: typeof original) {
+    const state = { iteration: 0, maxIterations: 1, continueGenerationLoop: true,
+      contentParts: [], toolCalls: [], reasoningParts: [] };
+    const rounds: number[][] = [];
+    await driver(state, async (i, limit) => {
+      rounds.push([i, limit]);
+      return i === 3 ? 'stop' : 'continue';
+    }, n => n + 2);
+    return { rounds, state };
+  }
+  const expected = await run(original);
+  expect(expected.rounds).toEqual([[1, 1], [2, 3], [3, 3]]);
+  expect(await run(runAssistantRounds)).toEqual(expected);
+});
