@@ -1,16 +1,17 @@
-# feat(chat-core): replay complete Messages groups across rounds and turns
+# feat(chat-core): share context estimates and count local requests
 
 ## Objective
-- [x] Replay complete ordered call/result groups and expose success only after commit.
+- [x] Share hosted estimates and zones and count complete local Messages requests.
 
 ## Scope / Guardrails
-- [x] Make only in tmp/stp-score-b2 with ports 9281/5481/1281 and ENV=test-stp-score last.
+- [x] Make only in tmp/stp-score-b3 with ports 9281/5481/1281 and ENV=test-stp-score last.
 - [x] Keep 0.3.4 for the preview. The conductor owns release 0.3.5.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/chat-core/**`
+  - `api/src/services/chat-service.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -36,11 +37,7 @@
 
 ## Plan / Todo (lot-based)
 - [x] Check branch and scope.
-- [x] Reproduce RED in packages/chat-core/tests/integration/two-groups-same-ids.test.ts.
-- [x] Check replay, error IDs, text and journal failure across turns.
-- [x] Run package regressions, measure additions and verify the packed preview.
-- [x] RED — Dropped assistant text, missing error flags and success after cancellation.
-- [x] GREEN — strict TypeScript, 744 chat-core tests and packed JSON turn without UI peers. Closed A review 1–4 in this slice. Checked cursors, cancellation during commit, local counter extension parity, persisted reasoning, block order and the Node mapper export.
-- [x] Production additions against feat/stp-score-b1 — 49.
-- [x] Preview `/home/antoinefa/src/sentropic/tmp/clones/stp-score/tmp/preview-b2/sentropic-chat-core-0.3.4.tgz`
-- [x] SHA-256 `d80837495fb768d2dc8f258653af6a55252db3b9ae9bb62f8c6057eaec9f0371`
+- [x] Reproduce RED in packages/chat-core/tests/integration/counter-optional-auth-fatal.test.ts.
+- [ ] Compare pre-extraction API estimates and round traces. Verify count fallback, authorization and tool deferral.
+- [ ] Run package regressions, measure additions and verify the packed preview.
+- [x] RED — 11 failing fixtures including ignored 401 and 403 responses.
