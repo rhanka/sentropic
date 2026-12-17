@@ -130,7 +130,7 @@ export async function* mapMessages(response: Response, signal: AbortSignal, load
   requireValid(stopped);
   // Validate the entire batch before handing the first call to the runtime.
   const calls: MeshStreamEvent[] = [];
-  for (const { tool } of blocks.values()) {
+  for (const [, { tool }] of [...blocks].sort(([a], [b]) => a - b)) {
     if (!tool) continue;
     const args = tool.partial ?? JSON.stringify(tool.input);
     requireValid(isObject(JSON.parse(args)));
