@@ -22,6 +22,6 @@
     secret:
       name: remote-clock-mtls
       items:
-        - { key: REMOTE_CLOCK_CA, path: REMOTE_CLOCK_CA }
-        - { key: REMOTE_CLOCK_CERT, path: REMOTE_CLOCK_CERT }
-        - { key: REMOTE_CLOCK_KEY, path: REMOTE_CLOCK_KEY }
+        - { key: ca.crt, path: REMOTE_CLOCK_CA }
+        - { key: tls.crt, path: REMOTE_CLOCK_CERT }
+        - { key: tls.key, path: REMOTE_CLOCK_KEY }
