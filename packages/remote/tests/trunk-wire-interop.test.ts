@@ -560,7 +560,10 @@ test('r4 §4.3.9: a legacy workstation on protocolVersions [1] only is refused (
 });
 
 test('r4 §4.3.9: ready carries decimal-string generations, a fresh trunkId and the authority deadline; renew only sends strictly newer windows', () => {
-  const { adapter } = harness();
+  let deadline = startTimeMs + 60_000;
+  const { adapter } = harness({ authority: () => ({
+    brokerGeneration: 1, bootId: 'boot-test', stateGeneration: 1, trunkId: '', authorityExpiresAtMs: deadline,
+  }) });
   const { peer } = completeH2aHandshake(adapter);
   const ready = peer.last('ready');
   assert.equal(ready.brokerGeneration, '1', 'decimal string, never a JSON number');
@@ -573,6 +576,8 @@ test('r4 §4.3.9: ready carries decimal-string generations, a fresh trunkId and 
     brokerGeneration: 1, bootId: 'boot-test', stateGeneration: 1, trunkId: String(ready.trunkId),
     authorityExpiresAtMs: timeboxEndMs - 1_000,
   };
+  assert.equal(adapter.renewAuthority(authority), 0, 'cannot exceed the current confirmed deadline');
+  deadline = authority.authorityExpiresAtMs;
   // A strictly newer deadline is renewed on the live link.
   assert.equal(adapter.renewAuthority(authority), 1);
   const renew = peer.last('authority.renew');

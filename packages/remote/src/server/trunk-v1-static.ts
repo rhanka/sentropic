@@ -321,7 +321,13 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
   // admitted and no admitted link may operate — ever, on this adapter.
   let hardExpired = false;
   const mayOperateBase = mayOperateBefore(clock, config.v1ExpiresAtMs, controlState, keyFingerprint);
-  const mayOperate = () => !hardExpired && mayOperateBase();
+  function liveAuthority() {
+    if (hardExpired || !mayOperateBase() || config.generationConfirmed?.() === false ||
+        config.barrierComplete?.() === false) return undefined;
+    const current = config.authority?.();
+    return current && clock.now() < current.authorityExpiresAtMs ? current : undefined;
+  }
+  const mayOperate = () => liveAuthority() !== undefined;
   const attachment: CatalogueAttachment = Object.freeze({
     meshId: config.meshId, tenantId: config.tenantId, userId: config.userId,
     enrolmentRef: config.enrolmentRef, nodeId: config.nodeId,
@@ -436,9 +442,11 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
     const connection = link.connection;
     link.connection = undefined;
     link.channel.close(reason);
-    link.transport.close(closeCode);
-    connection?.disconnect();
-    killDone?.();
+    try { link.transport.close(closeCode); }
+    finally {
+      try { connection?.disconnect(); }
+      finally { killDone?.(); }
+    }
   }
 
   function refuse(
@@ -773,7 +781,7 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
     link.bindNonce = bindNonce;
     // r4 §4.3.9: `ready` carries the generation authority — decimal-string
     // generations, a fresh per-trunk identity and the absolute epoch-ms deadline.
-    const authority = config.authority?.();
+    const authority = liveAuthority();
     if (!authority || clock.now() >= authority.authorityExpiresAtMs || clock.now() >= config.v1ExpiresAtMs) {
       return refuse(link, 'auth-refused', 'broker-generation-unconfirmed');
     }
@@ -844,6 +852,11 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
       return;
     }
 
+    const current = liveAuthority();
+    if (!current || current.stateGeneration.toString(10) !== link.stateGeneration ||
+        link.authorityExpiresAtMs === undefined || clock.now() >= link.authorityExpiresAtMs) {
+      return refuse(link, 'auth-refused', 'broker-generation-unconfirmed');
+    }
     preAuth.delete(link);
     link.cancelPreAuth?.();
     link.cancelPreAuth = undefined;
@@ -1126,14 +1139,16 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
       if (hardExpired || clock.now() >= config.v1ExpiresAtMs || clock.now() >= authority.authorityExpiresAtMs) return 0;
       // A renewal can never outlive the v1 hard expiry.
       if (authority.authorityExpiresAtMs > config.v1ExpiresAtMs) return 0;
-      const current = config.authority?.();
-      if (!current || current.brokerGeneration !== authority.brokerGeneration ||
+      const current = liveAuthority();
+      if (!current || authority.authorityExpiresAtMs > current.authorityExpiresAtMs ||
+          current.brokerGeneration !== authority.brokerGeneration ||
           current.bootId !== authority.bootId || current.stateGeneration !== authority.stateGeneration) {
         return 0;
       }
       let renewed = 0;
       for (const link of [...live]) {
-        if (link.probing || link.authoritySuppressed) continue;
+        if (link.probing || link.authoritySuppressed || link.closed ||
+            link.authorityExpiresAtMs === undefined || clock.now() >= link.authorityExpiresAtMs) continue;
         if (link.authorityExpiresAtMs !== undefined && authority.authorityExpiresAtMs <= link.authorityExpiresAtMs) {
           continue;
         }
@@ -1174,12 +1189,18 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
     closeTrunk(reason: 'superseded' | 'unconfirmed') {
       // §4.3.9: an unconfirmed or superseded generation closes every trunk link.
       for (const link of [...live, ...preAuth, ...probing]) {
-        emit(link, {
-          t: 'err', ch: 0,
-          code: reason === 'superseded' ? 'broker-superseded' : 'broker-generation-unconfirmed',
-          retryable: false,
-        });
-        shutdown(link, 'protocol-error', WS_POLICY_VIOLATION);
+        try {
+          emit(link, {
+            t: 'err', ch: 0,
+            code: reason === 'superseded' ? 'broker-superseded' : 'broker-generation-unconfirmed',
+            retryable: false,
+          });
+        } catch {
+          // The diagnostic is best effort. Never skip this or any other close.
+        } finally {
+          try { shutdown(link, 'protocol-error', WS_POLICY_VIOLATION); }
+          catch { /* The link has already been detached. */ }
+        }
       }
       config.onGenerationLost?.(reason);
     },

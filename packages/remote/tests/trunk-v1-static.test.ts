@@ -372,3 +372,48 @@ test('should close a trunk link instead of renewing it under a drifted state gen
   assert.ok(peer.closes > 0, 'the link is closed so the workstation re-handshakes');
   assert.equal(h.adapter.activeLinkCount(), 0);
 });
+
+test('should recheck authority at both handshake boundaries and before renewal', () => {
+  for (const stage of ['auth', 'applied', 'live']) {
+    const authority = { brokerGeneration: 1, bootId: 'boot', stateGeneration: 1, trunkId: '', authorityExpiresAtMs: 500 };
+    let valid = true;
+    const { adapter, admissions } = harness(() => valid ? authority : undefined);
+    const { peer } = connected(adapter);
+    if (stage === 'auth') valid = false;
+    peer.send(auth(challenge(peer.last('hello'))));
+    if (stage === 'applied') valid = false;
+    if (stage !== 'auth') peer.send(stateApplied(peer));
+    valid = false;
+    if (stage === 'auth') assert.ok(!peer.records().some(frame => frame.t === 'ready'));
+    if (stage !== 'live') {
+      assert.ok(!peer.records().some(frame => frame.t === 'state.active'));
+      assert.deepEqual(peer.closeCodes, [1008]);
+    } else {
+      assert.equal(admissions[0].mayOperate(), false);
+      assert.equal(adapter.renewAuthority({ ...authority, authorityExpiresAtMs: 600 }), 0);
+    }
+  }
+});
+
+test('should close every live, pending and probing transport even if a write and close throw', () => {
+  for (const probing of [false, true]) {
+    const { adapter } = harness();
+    const live = connected(adapter).peer;
+    live.send(auth(challenge(live.last('hello'))));
+    live.send(stateApplied(live));
+    const pending = connected(adapter).peer;
+    if (probing) {
+      const other = connected(adapter).peer;
+      other.send(auth(challenge(other.last('hello'))));
+      assert.ok(live.last('ping').probeId);
+    }
+    const first = probing ? pending : live;
+    first.write = () => { throw new Error('write failed'); };
+    first.close = code => { first.closeCodes.push(code!); throw new Error('close failed'); };
+    adapter.closeTrunk('unconfirmed');
+    assert.deepEqual(live.closeCodes, [1008]);
+    assert.deepEqual(pending.closeCodes, [1008]);
+    const err = (probing ? live : pending).last('err');
+    assert.deepEqual([err.ch, err.code, err.retryable], [0, 'broker-generation-unconfirmed', false]);
+  }
+});
