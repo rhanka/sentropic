@@ -6,7 +6,8 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'vitest';
@@ -314,6 +315,33 @@ describe('S3 SQLite crash-window hardening and in-transaction §4.3 ordering', (
   }, 60_000);
 
   // Plan/09 Row 24 (L3b-S gate) named RED: inter-process writer exclusivity (L6b m13)
+  it('refuses a concurrent WAL initializer before the first write and permits a fresh retry', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-sqlite-initializer-'));
+    const path = join(dir, 'fresh.db');
+    const guard = createServer();
+    try {
+      writeFileSync(path, '');
+      const { dev, ino } = statSync(path, { bigint: true });
+      guard.listen(`\0cm-sqlite-wal-${dev}-${ino}`);
+      await once(guard, 'listening');
+      const open = () => createSqliteKernel({ path, moduleId: 'engram-live' });
+      assert.throws(open, { code: 'instance-busy' });
+      assert.equal(statSync(path).size, 0);
+      guard.close();
+      await once(guard, 'close');
+      const first = open();
+      try {
+        assert.equal(first.engine.receipt.storageEpoch, '1');
+        first.engine.assertOwnership();
+      } finally {
+        first.close();
+      }
+    } finally {
+      if (guard.listening) guard.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('two processes cannot both hold the writer of one module database and the loser fails explicitly', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cm-l3bs-interproc-'));
     const dbPath = join(dir, 'live-module-writer.db');
