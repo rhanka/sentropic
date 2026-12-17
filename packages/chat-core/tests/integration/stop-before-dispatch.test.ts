@@ -121,3 +121,8 @@ it('reassembles split UTF-8 text and thinking deltas around keepalives', async (
     { type: 'content_delta', data: { delta: 'café' } }, { type: 'done', data: {} },
   ]);
 });
+
+it('orders tool calls by index even when starts arrive in reverse order', async () => {
+  const events = await collect(sse([start, open(1, 'B'), open(0, 'A'), close(1), close(0), end('tool_use'), stop]));
+  expect(events.slice(0, 2)).toMatchObject([{ data: { tool_call_id: 'A' } }, { data: { tool_call_id: 'B' } }]);
+});
