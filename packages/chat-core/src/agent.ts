@@ -54,6 +54,7 @@ export function createAgentSession(options: AgentOptions) {
     || !Number.isSafeInteger(countTimeoutMs) || countTimeoutMs < 1 || countTimeoutMs > 2_147_483_647
     || options.tools?.some(t => t.projectedResultBytes != null &&
       (!Number.isSafeInteger(t.projectedResultBytes) || t.projectedResultBytes < 0))) throw new Error('Invalid budget');
+  const maxOutputBytes = options.limits?.maxOutputBytes ?? 65_536;
   const registry = new Map(options.tools?.map(tool => [tool.name, tool]));
   if (registry.size !== (options.tools?.length ?? 0) || (registry.size && !options.effect))
     throw new Error('Tools require unique names and an effect journal');
@@ -129,7 +130,7 @@ export function createAgentSession(options: AgentOptions) {
             signal.throwIfAborted();
             result = name === 'bash' ? await executeSessionTurnShell(
               { id, command: args.command, timeoutMs: args.timeoutMs ?? shellTimeoutMs }, options.shell!,
-              { deadlineAt, shellTimeoutMs, maxOutputBytes: options.limits?.maxOutputBytes ?? 1024 }, signal)
+              { deadlineAt, shellTimeoutMs, maxOutputBytes }, signal)
               : await tool.execute!(structuredClone(args), signal);
           }
           const outputForModel = JSON.stringify(result);
@@ -181,7 +182,7 @@ export function createAgentSession(options: AgentOptions) {
         estimateContextBudget: ({ rawInput }) => budgetSnapshot(snapshot.estimatedTokens +
           bytes([loopState.contentParts, loopState.toolCalls, rawInput]), snapshot.maxTokens, soft, hard),
         estimateToolResultProjectionChars: name => registry.get(name)?.projectedResultBytes ??
-          (name === 'bash' ? options.limits?.maxOutputBytes ?? 1024 : 1024),
+          (name === 'bash' ? maxOutputBytes : 1024),
         estimateTokenCountFromChars: n => n + 64,
         resolveBudgetZone: pct => resolveBudgetZone(pct, soft, hard),
         compactContextIfNeeded: async (_, snapshot) => snapshot, writeContextBudgetStatus: async () => {},

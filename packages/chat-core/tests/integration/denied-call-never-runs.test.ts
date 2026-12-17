@@ -17,7 +17,7 @@ function fixture(extra: Partial<AgentOptions> = {}, calls = [call]) {
     model: { modelId: 'm', providerId: 'p' }, transport, shell: { execute },
     tools: [{ name: 'bash', inputSchema: { type: 'object' }, validate: () => true }],
     authorize: async () => true, effect: async e => { trace.push(e.phase); },
-    ...extra,
+    limits: { contextWindow: 131072 }, ...extra,
   });
   return { trace, execute, transport, agent };
 }
