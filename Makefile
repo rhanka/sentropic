@@ -1696,26 +1696,36 @@ verify-llm-mesh-cloud-code-oauth: build-llm-mesh ## Verify source and dist again
 # the prod DB did not have yet, and the Job failed in prod. Reason: register with
 # the image the namespace actually runs, so the script matches that tier's schema.
 # Impact: this one target (the tracked yaml, the Job name and the temporary Secret
-# name are unchanged); the namespace loses its `sentropic` default so production is
-# never implied. Rollback: restore `kubectl -n "$$NS" apply -f
+# name are unchanged), plus one entry for `scripts/ci/oauth-register-client-job.test.mjs`
+# in the `test-publishable-manifests` scope list; the namespace loses its `sentropic`
+# default so production is never implied. Rollback: restore `kubectl -n "$$NS" apply -f
 # deploy/k8s/base/36-oauth-register-client-job.yaml` and the namespace default.
 # Usage: make oauth-register-client-job SECRET_FILE=<0600 OAUTH_CLIENT_* env file> OAUTH_REGISTER_JOB_NAMESPACE=<ns> [OAUTH_REGISTER_JOB_IMAGE=<image>] [KUBECONFIG=<file>] ENV=<env>
 OAUTH_REGISTER_JOB_NAMESPACE ?=
 OAUTH_REGISTER_JOB_IMAGE ?=
+# The two values reach the recipe through the environment: the recipe never
+# interpolates them, so a quote or a `$` in either cannot break out of the shell
+# word. It then validates both shapes before its first kubectl write.
+export OAUTH_REGISTER_JOB_NAMESPACE
+export OAUTH_REGISTER_JOB_IMAGE
 .PHONY: oauth-register-client-job
 oauth-register-client-job: require-kubeconfig ## Register one oauth_clients row via the versioned Job (SECRET_FILE required)
-	@set -eu; NS="$(OAUTH_REGISTER_JOB_NAMESPACE)"; export KUBECONFIG="$(KUBECONFIG)"; \
+	@set -euo pipefail; NS="$${OAUTH_REGISTER_JOB_NAMESPACE:-}"; IMG="$${OAUTH_REGISTER_JOB_IMAGE:-}"; FILE="$${SECRET_FILE:-}"; \
 	test -n "$$NS" || { echo "ERROR: OAUTH_REGISTER_JOB_NAMESPACE is required (there is no default: production is never implied)"; exit 1; }; \
-	trap 'kubectl -n "$$NS" delete job/oauth-register-client >/dev/null 2>&1 || true; kubectl -n "$$NS" delete secret/oauth-client-registration >/dev/null 2>&1 || true' EXIT; \
-	test -s "$(SECRET_FILE)" || { echo "ERROR: SECRET_FILE is missing or empty (0600 file with OAUTH_CLIENT_* vars)"; exit 1; }; \
-	IMG="$(OAUTH_REGISTER_JOB_IMAGE)"; \
+	[[ "$$NS" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$$ ]] || { echo "ERROR: OAUTH_REGISTER_JOB_NAMESPACE must be one lowercase DNS label (a-z, 0-9, '-' not at the edges)"; exit 1; }; \
+	test -s "$$FILE" || { echo "ERROR: SECRET_FILE is missing or empty (0600 file with OAUTH_CLIENT_* vars)"; exit 1; }; \
+	if test -n "$$IMG"; then [[ "$$IMG" =~ ^[A-Za-z0-9][A-Za-z0-9._/@:-]*$$ ]] || { echo "ERROR: OAUTH_REGISTER_JOB_IMAGE must be one image reference (no space, no shell metacharacter)"; exit 1; }; fi; \
 	test -n "$$IMG" || IMG="$$(kubectl -n "$$NS" get deployment/api -o jsonpath='{.spec.template.spec.containers[?(@.name=="api")].image}')"; \
 	test -n "$$IMG" || { echo "ERROR: cannot resolve the api image in $$NS; set OAUTH_REGISTER_JOB_IMAGE"; exit 1; }; \
+	[[ "$$IMG" =~ ^[A-Za-z0-9][A-Za-z0-9._/@:-]*$$ ]] || { echo "ERROR: the api image of $$NS is not one image reference; set OAUTH_REGISTER_JOB_IMAGE"; exit 1; }; \
 	echo "Registering in namespace $$NS with image $$IMG"; \
+	trap 'kubectl -n "$$NS" delete job/oauth-register-client >/dev/null 2>&1 || true; kubectl -n "$$NS" delete secret/oauth-client-registration >/dev/null 2>&1 || true' EXIT; \
 	kubectl -n "$$NS" delete job/oauth-register-client >/dev/null 2>&1 || true; \
-	kubectl -n "$$NS" create secret generic oauth-client-registration --from-env-file="$(SECRET_FILE)" --dry-run=client -o yaml | kubectl -n "$$NS" apply -f -; \
+	kubectl -n "$$NS" create secret generic oauth-client-registration --from-env-file="$$FILE" --dry-run=client -o yaml | kubectl -n "$$NS" apply -f -; \
 	kubectl set image --local -f deploy/k8s/base/36-oauth-register-client-job.yaml register="$$IMG" -o yaml | kubectl -n "$$NS" apply -f -; \
-	kubectl -n "$$NS" wait --for=condition=complete job/oauth-register-client --timeout=120s; \
+	if ! kubectl -n "$$NS" wait --for=condition=complete job/oauth-register-client --timeout=120s; then \
+		kubectl -n "$$NS" logs job/oauth-register-client || true; echo "ERROR: oauth client registration failed"; exit 1; \
+	fi; \
 	kubectl -n "$$NS" logs job/oauth-register-client
 
 # BRSVC-EX1 (feat/oauth-service-client-provisioner): governed one-off client_credentials
