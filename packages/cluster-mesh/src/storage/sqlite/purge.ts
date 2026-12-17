@@ -133,6 +133,14 @@ const planDigest = (
     .update(JSON.stringify([privacy, normalizeTargets(targetViews), normalizeTargets(targetChains), mandatoryOnly]), 'utf8')
     .digest('hex');
 
+/** Sealed-at-creation marker for jobs created without an explicit plan: the
+ * plan is derived from the intent alone (its single target, in either
+ * dimension), so no later caller can widen it before first execution. */
+const intentPlanDigest = (row: { readonly privacy: 'committed' | 'private'; readonly target: string; readonly mandatoryOnly: number }): string =>
+  // mandatoryOnly is an execution mode, not part of the intent-derived plan:
+  // first execution may seal either mode, later executions must match it.
+  `digest:${planDigest(row.privacy, [row.target], [row.target], false)}`;
+
 interface PurgeJobDbRow {
   intentId: string;
   target: string;
@@ -282,6 +290,10 @@ export class SqlitePurgeStore {
     if (hasExplicitPlan && targetViews.length === 0 && targetChains.length === 0) {
       throw new StorageInvalidCommandError('disposal plan requires at least one target');
     }
+    // Seal the plan at creation: an explicit plan verbatim, otherwise the
+    // intent-derived single-target plan (see intentPlanDigest).
+    const storedTargetViews = hasExplicitPlan ? JSON.stringify(targetViews) : intentPlanDigest({ privacy, target, mandatoryOnly });
+    const storedTargetChains = hasExplicitPlan ? JSON.stringify(targetChains) : '[]';
     return this.#withImmediateTx(() => {
       const existing = this.#readJobRow(scope, intentId);
       if (existing) {
@@ -293,7 +305,28 @@ export class SqlitePurgeStore {
           throw new StorageIdempotencyConflictError(`purge intent conflict for ${intentId}`);
         }
         if (hasExplicitPlan && Number(existing.planSealed) === 1) {
-          if (
+          if (existing.targetViewsJson === intentPlanDigest(existing)) {
+            // The intent-derived plan is already sealed: an explicit plan is
+            // accepted only as the exact intent plan (the job target in both
+            // dimensions, same execution mode). Anything else — including a
+            // related subset such as a sibling or a single-dimension target —
+            // conflicts instead of being silently discarded; widening must
+            // be recorded as an explicit plan at creation.
+            const exactIntent =
+              JSON.stringify(targetViews) === JSON.stringify([existing.target]) &&
+              JSON.stringify(targetChains) === JSON.stringify([existing.target]) &&
+              mandatoryOnly === Number(existing.mandatoryOnly);
+            if (!exactIntent) {
+              throw new StorageIdempotencyConflictError(`purge disposal plan conflict for ${intentId}`);
+            }
+          } else if (existing.targetViewsJson.startsWith('digest:')) {
+            if (
+              existing.targetViewsJson !== `digest:${planDigest(privacy, targetViews, targetChains, mandatoryOnly === 1)}` ||
+              Number(existing.mandatoryOnly) !== mandatoryOnly
+            ) {
+              throw new StorageIdempotencyConflictError(`purge disposal plan conflict for ${intentId}`);
+            }
+          } else if (
             existing.targetViewsJson !== JSON.stringify(targetViews) ||
             existing.targetChainsJson !== JSON.stringify(targetChains) ||
             Number(existing.mandatoryOnly) !== mandatoryOnly
@@ -328,10 +361,10 @@ export class SqlitePurgeStore {
           target,
           privacy,
           effAuth,
-          JSON.stringify(targetViews),
-          JSON.stringify(targetChains),
+          storedTargetViews,
+          storedTargetChains,
           mandatoryOnly,
-          hasExplicitPlan ? 1 : 0,
+          1,
           nowIso,
         );
       return Object.freeze({
@@ -384,6 +417,14 @@ export class SqlitePurgeStore {
     }
   }
 
+  /** An intent-derived sealed plan covers the job target alone: every
+   * supplied target must be the job target itself. Ancestors, descendants
+   * and covered siblings are not in the creation-time intent and conflict;
+   * covering them requires an explicit plan recorded at creation. */
+  #isIntentTarget(jobTarget: string, supplied: string): boolean {
+    return supplied === jobTarget;
+  }
+
   #targetMatchesJob(scope: StorageScope, jobTarget: string, views: readonly string[], chains: readonly string[]): boolean {
     if (jobTarget === 'private-purged') return true;
     if (views.includes(jobTarget) || chains.includes(jobTarget)) return true;
@@ -420,7 +461,27 @@ export class SqlitePurgeStore {
         throw new StorageIdempotencyConflictError(`purge disposal privacy mismatch for ${input.intentId}`);
       }
       if (Number(existing.planSealed) === 1) {
-        if (existing.targetViewsJson.startsWith('digest:')) {
+        if (existing.targetViewsJson === intentPlanDigest(existing)) {
+          // Intent-derived plan sealed at creation, bound to the creation-time
+          // intent: every supplied target must be the job target itself, at
+          // first execution and on every resume. Any other target (ancestor,
+          // descendant or covered sibling) conflicts before erasure. The
+          // intent digest stays in target_views_json as evidence of what the
+          // intent covered; only the execution mode is sealed here, and once
+          // erasure has started (phase beyond pending) it must match.
+          if (
+            ![...normViews, ...normChains].every((t) => this.#isIntentTarget(existing.target, t)) ||
+            !this.#targetMatchesJob(input.scope, existing.target, normViews, normChains)
+          ) {
+            throw new StorageIdempotencyConflictError(`purge disposal plan mismatch for ${input.intentId}`);
+          }
+          if (existing.phase !== 'pending' && Number(existing.mandatoryOnly) !== (mandatoryOnly ? 1 : 0)) {
+            throw new StorageIdempotencyConflictError(`purge disposal plan mismatch for ${input.intentId}`);
+          }
+          this.engine.db
+            .prepare('UPDATE cm_purge_jobs SET mandatory_only = ?, plan_sealed = 1 WHERE scope_key = ? AND intent_id = ?')
+            .run(mandatoryOnly ? 1 : 0, scopeKey, input.intentId);
+        } else if (existing.targetViewsJson.startsWith('digest:')) {
           if (existing.targetViewsJson !== `digest:${reqPlanDigest}`) {
             throw new StorageIdempotencyConflictError(`purge disposal plan mismatch for ${input.intentId}`);
           }
@@ -475,22 +536,46 @@ export class SqlitePurgeStore {
     // 1. Enable secure_delete so freed pages are zeroed immediately on DELETE
     this.engine.db.exec('PRAGMA secure_delete = ON');
 
-    // Phase 1: erasing_data
-    if (phase === 'pending') {
-      if (input.generations && normViews.length > 0) {
-        const preViewExists = new Map<string, boolean>();
+    // Erasure evidence is persisted incrementally (never only at phase end):
+    // a crash during erasing_data resumes from the durable phase, presence
+    // snapshot and per-target entries instead of discovering that payloads
+    // are gone while the job still looks untouched.
+    const erasedEntriesOf = (entries: readonly string[]): string[] => entries.filter((e) => !e.startsWith('present:'));
+    const persistEvidence = (entries: readonly string[]): void => {
+      this.#withImmediateTx(() => {
+        this.engine.db
+          .prepare("UPDATE cm_purge_jobs SET state = 'pending', phase = 'erasing_data', erased_evidence_json = ? WHERE scope_key = ? AND intent_id = ?")
+          .run(JSON.stringify(entries), scopeKey, input.intentId);
+      });
+    };
+    const pushEvidence = (entry: string): void => {
+      if (!evidence.includes(entry)) evidence.push(entry);
+    };
+    const viewPresent = (view: string): boolean =>
+      this.engine.db
+        .prepare('SELECT 1 FROM cm_gen_views WHERE scope_key = ? AND view_name = ? LIMIT 1')
+        .get(JSON.stringify([input.moduleId, input.storeIncarnation, input.scope.tenantId, input.scope.workspaceId]), view) !== undefined ||
+      this.engine.db
+        .prepare('SELECT 1 FROM cm_gen_view_registry WHERE scope_key = ? AND view_name = ? LIMIT 1')
+        .get(JSON.stringify([input.moduleId, input.storeIncarnation, input.scope.tenantId, input.scope.workspaceId]), view) !== undefined;
+    const chainPresent = (chainId: string): boolean => {
+      const state = input.backend.scopeState(input.scope);
+      return state.chains.has(chainId) || state.records.has(chainId);
+    };
+
+    // Phase 1: erasing_data (runs on first attempt and on resume)
+    if (phase === 'pending' || phase === 'erasing_data') {
+      if (!evidence.some((e) => e.startsWith('present:'))) {
         for (const view of normViews) {
-          const hasView =
-            this.engine.db
-              .prepare('SELECT 1 FROM cm_gen_views WHERE scope_key = ? AND view_name = ? LIMIT 1')
-              .get(JSON.stringify([input.moduleId, input.storeIncarnation, input.scope.tenantId, input.scope.workspaceId]), view) !==
-              undefined ||
-            this.engine.db
-              .prepare('SELECT 1 FROM cm_gen_view_registry WHERE scope_key = ? AND view_name = ? LIMIT 1')
-              .get(JSON.stringify([input.moduleId, input.storeIncarnation, input.scope.tenantId, input.scope.workspaceId]), view) !==
-              undefined;
-          preViewExists.set(view, hasView);
+          if (viewPresent(view)) pushEvidence(`present:view:${view}`);
         }
+        for (const chainId of normChains) {
+          if (chainPresent(chainId)) pushEvidence(`present:chain:${chainId}`);
+        }
+        persistEvidence(evidence);
+      }
+      if (input.generations && normViews.length > 0) {
+        const preViewExists = new Map<string, boolean>(normViews.map((view) => [view, viewPresent(view)]));
 
         let holdTriggeredMidExec = false;
         await input.generations.runPrivilegedDisposal(async () => {
@@ -502,13 +587,14 @@ export class SqlitePurgeStore {
             }
             if (mandatoryOnly) {
               const disposed = await input.generations!.disposeGenerationsMandatory(input.ctx, view);
-              for (const id of disposed) evidence.push(`gen:${view}:${id}`);
+              for (const id of disposed) pushEvidence(`gen:${view}:${id}`);
             } else {
               const purged = await input.generations!.purgeViewGenerations(input.ctx, view, input.privacy);
               if (purged.length > 0 || preViewExists.get(view)) {
-                evidence.push(`view:${view}:${purged.length}`);
+                pushEvidence(`view:${view}:${purged.length}`);
               }
             }
+            persistEvidence(evidence);
           }
         });
 
@@ -532,15 +618,16 @@ export class SqlitePurgeStore {
             existing.disposed = true;
             existing.head = null;
             modifiedScope = true;
-            evidence.push(`chain:${chainId}`);
+            pushEvidence(`chain:${chainId}`);
           } else if (state.records.has(chainId)) {
             state.records.delete(chainId);
             modifiedScope = true;
-            evidence.push(`record:${chainId}`);
+            pushEvidence(`record:${chainId}`);
           }
         }
         if (modifiedScope) {
           input.backend.flushScope(input.scope);
+          persistEvidence(evidence);
         }
       }
 
@@ -549,20 +636,36 @@ export class SqlitePurgeStore {
         this.journal.purgeSnapshotPayloads(input.scope, disposedTargets, false);
       }
 
-      if (evidence.length === 0) {
+      // Targets present when the plan started but yielding no concrete
+      // erasure entry were erased by an attempt that crashed before its
+      // evidence landed: record erased evidence from the presence snapshot.
+      // (Mandatory disposal of a still-present view erased nothing, so it
+      // only counts once the view is actually gone.)
+      for (const view of normViews) {
+        const hasErased = erasedEntriesOf(evidence).some((e) => e.startsWith(`gen:${view}:`) || e.startsWith(`view:${view}:`));
+        if (evidence.includes(`present:view:${view}`) && !hasErased && (!mandatoryOnly || !viewPresent(view))) {
+          pushEvidence(`view:${view}:0`);
+        }
+      }
+      for (const chainId of normChains) {
+        const hasErased = erasedEntriesOf(evidence).some((e) => e === `chain:${chainId}` || e === `record:${chainId}`);
+        if (evidence.includes(`present:chain:${chainId}`) && !hasErased) {
+          pushEvidence(`chain:${chainId}`);
+        }
+      }
+      persistEvidence(evidence);
+
+      if (erasedEntriesOf(evidence).length === 0) {
         this.#withImmediateTx(() => {
           this.engine.db
-            .prepare("UPDATE cm_purge_jobs SET state = 'failed', payload_disposition = 'failed', outcome_id = NULL WHERE scope_key = ? AND intent_id = ?")
+            .prepare(
+              "UPDATE cm_purge_jobs SET state = 'failed', phase = 'pending', payload_disposition = 'failed', outcome_id = NULL, erased_evidence_json = '[]' WHERE scope_key = ? AND intent_id = ?",
+            )
             .run(scopeKey, input.intentId);
         });
         return this.inspectPurgeJob(input.scope, input.intentId)!;
       }
 
-      this.#withImmediateTx(() => {
-        this.engine.db
-          .prepare("UPDATE cm_purge_jobs SET state = 'pending', phase = 'erasing_data', erased_evidence_json = ? WHERE scope_key = ? AND intent_id = ?")
-          .run(JSON.stringify(evidence), scopeKey, input.intentId);
-      });
       phase = 'erasing_data';
       this.phaseHook?.('erasing_data');
     }
@@ -594,7 +697,7 @@ export class SqlitePurgeStore {
                    phase = 'scrubbing_temp'
                WHERE scope_key = ? AND intent_id = ?`,
             )
-            .run(`digest:${reqPlanDigest}`, JSON.stringify([`redacted:${evidence.length}`]), scopeKey, input.intentId);
+            .run(`digest:${reqPlanDigest}`, JSON.stringify([`redacted:${erasedEntriesOf(evidence).length}`]), scopeKey, input.intentId);
         } else {
           this.engine.db
             .prepare("UPDATE cm_purge_jobs SET phase = 'scrubbing_temp' WHERE scope_key = ? AND intent_id = ?")
@@ -622,6 +725,10 @@ export class SqlitePurgeStore {
 
     // Phase 4: verified completion — re-check authority, holds, temp files, evidence, and WAL before issuing outcome
     await input.ctx.assertCommitAuthority();
+    // Verify WAL truncation BEFORE issuing the outcome: once the outcome
+    // transaction commits, a failed checkpoint must not leave a complete
+    // job standing behind a thrown error (retries early-return complete).
+    this.#assertWalTruncated();
     const outcomeId = `purge-outcome-${randomUUID()}`;
     const completedAt = this.clock();
 
@@ -643,7 +750,10 @@ export class SqlitePurgeStore {
         }
       }
       const parsedEvidence = JSON.parse(latest.erasedEvidenceJson) as unknown[];
-      if (!Array.isArray(parsedEvidence) || parsedEvidence.length === 0) {
+      const erasedEvidence = Array.isArray(parsedEvidence)
+        ? parsedEvidence.filter((e) => typeof e === 'string' && !e.startsWith('present:'))
+        : [];
+      if (erasedEvidence.length === 0) {
         throw new StorageInvalidCommandError('cannot complete purge without disposal evidence');
       }
       this.engine.db
@@ -657,7 +767,6 @@ export class SqlitePurgeStore {
     });
 
     if (finalState === 'complete') {
-      this.#assertWalTruncated();
       this.phaseHook?.('complete');
     }
 

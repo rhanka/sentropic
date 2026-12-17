@@ -98,6 +98,11 @@ export interface RecordLiveFenceBindingInput {
 export interface AtomicUnregisterOptions {
   /** Test seam for crash/failure injection between atomic unregister steps. */
   readonly injectFailureAfterStep?: 'withdraw' | 'cancel-work' | 'barrier';
+  /**
+   * Runs inside the same `BEGIN IMMEDIATE` transaction that makes the withdrawal visible, so any
+   * dependent durable state (e.g. the private purge op) commits atomically with it.
+   */
+  readonly onWithdrawnInTx?: (receipt: AtomicUnregisterReceipt) => void;
 }
 
 export interface AtomicUnregisterReceipt {
@@ -834,7 +839,7 @@ export class LiveDeclarationRegistry {
         hook(scope, revocation);
       }
 
-      return Object.freeze({
+      const receipt: AtomicUnregisterReceipt = Object.freeze({
         withdrawn: true,
         declarationId: revocation.declarationId,
         cloneId: revocation.cloneId,
@@ -844,6 +849,11 @@ export class LiveDeclarationRegistry {
         privateView: privView,
         purgeIntentId,
       });
+
+      // Step 6: Persist dependent durable state in the SAME commit that withdraws the declaration
+      options?.onWithdrawnInTx?.(receipt);
+
+      return receipt;
     });
   }
 }

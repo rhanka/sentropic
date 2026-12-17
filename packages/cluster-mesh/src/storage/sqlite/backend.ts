@@ -22,6 +22,7 @@ import { IndexedMap } from '../indexed-map.js';
 import { CanonicalOwnershipError } from '../instance-ownership.js';
 import type { SqliteEngine } from './engine.js';
 import type { AppendJournalSegmentInput, DurableSnapshotRow } from './journal.js';
+import { ensureCanonicalOwnedTable } from './schema.js';
 
 export const SQLITE_SCOPE_SNAPSHOT_VERSION = '1';
 
@@ -140,7 +141,7 @@ export class SqliteStateBackend extends MemoryBackend {
 
   constructor(private readonly engine: SqliteEngine, generationBackend?: GenerationBackendPort) {
     super(createIndexedBackendScopeState, undefined, generationBackend);
-    engine.db.exec('CREATE TABLE IF NOT EXISTS cm_scopes(key TEXT PRIMARY KEY, state TEXT NOT NULL)');
+    ensureCanonicalOwnedTable(engine.db, 'cm_scopes');
   }
 
   setFlushHook(
@@ -285,9 +286,12 @@ export class SqliteStateBackend extends MemoryBackend {
     const pendingEffects = this.pendingEffects.get(key) ?? null;
     const checks = this.pendingCommitChecks.get(key) ?? [];
     if (!state && !pendingJournal && !pendingEffects) {
-      preCommitCheck?.();
-      for (const check of checks) check();
+      // No-state path: run the same checks as the transactional path (staged
+      // checks, then the pre-commit check) but take-and-clear the staged list
+      // first so a throwing check cannot leak it into a later flush.
       this.pendingCommitChecks.delete(key);
+      for (const check of checks) check();
+      preCommitCheck?.();
       return;
     }
     const snapshot = state ? encodeScopeState(state) : null;

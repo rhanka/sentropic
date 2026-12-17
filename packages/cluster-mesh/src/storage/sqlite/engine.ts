@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { openIsolatedConnection, type SqliteConnection } from './connection.js';
+import { ensureCanonicalOwnedTable } from './schema.js';
 import { CanonicalInstanceRegistry, CanonicalOwnershipError, type CanonicalInstanceHandle } from '../instance-ownership.js';
 
 export const SQLITE_MIN_ENGINE = '3.51.3';
@@ -406,8 +407,8 @@ export const openSqliteEngine = (options: SqliteOpenOptions): SqliteEngine => {
       throw error;
     }
     try {
-      db.exec('CREATE TABLE IF NOT EXISTS cm_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)');
-      db.exec('CREATE TABLE IF NOT EXISTS cm_ownership(id INTEGER PRIMARY KEY CHECK(id = 1), instance_id TEXT NOT NULL, epoch TEXT NOT NULL)');
+      ensureCanonicalOwnedTable(db, 'cm_meta');
+      ensureCanonicalOwnedTable(db, 'cm_ownership');
       gateModuleIdentity(db, options.moduleId);
       const row = db.prepare('SELECT instance_id AS instanceId, epoch FROM cm_ownership WHERE id = 1').get() as
         | { instanceId: string; epoch: string } | undefined;

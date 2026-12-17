@@ -137,7 +137,8 @@ describe('S1b durable SQLite writer fences', () => {
             await new Promise<void>((done) => {
               releaseHolder = done;
             });
-            k2.rotateFence(scope, { fenceId: 'lane-main', epoch: '2' }, 'owner-b', leaseExpiry);
+            // Explicit in-transaction composition by the holder (the sync kernel lane would be busy-refused here)
+            k2.fences!.rotateFence(scope, { fenceId: 'lane-main', epoch: '2' }, incarnation, 'owner-b', leaseExpiry, true);
           },
         );
       });
@@ -473,7 +474,7 @@ describe('S1b durable SQLite writer fences', () => {
     }
   }, 60_000);
 
-  it('uses transaction-local nesting so independent fence rotations cannot join another transaction and disappear on rollback', async () => {
+  it('busy-refuses synchronous fence lanes inside a fence transaction instead of savepoint-joining them', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cm-s1b-txlocal-'));
     const path = join(dir, 'txlocal.db');
     const incarnation = 's1b-txlocal-inc-1';
@@ -501,6 +502,7 @@ describe('S1b durable SQLite writer fences', () => {
         releaseWork = r;
       });
 
+      let inContextSyncBusy = false;
       const failingWrite = k.fences!.withFencedWrite(
         scope,
         'owner-txl',
@@ -508,34 +510,53 @@ describe('S1b durable SQLite writer fences', () => {
         incarnation,
         async () => {
           enteredWork();
+          // Contract: a synchronous fence lane issued INSIDE a fenced
+          // transaction is busy-refused; it never silently joins via
+          // SAVEPOINT and vanishes on rollback.
+          try {
+            k.rotateFence(scope, { fenceId: 'lane-b', epoch: '2' });
+          } catch {
+            inContextSyncBusy = true;
+          }
           await workGate;
           throw new Error('injected-fenced-write-failure');
         },
       );
 
       await workEntered;
+      assert.equal(inContextSyncBusy, true, 'in-context sync rotation must be busy-refused, not savepoint-joined');
 
-      // An independent synchronous rotation from OUTSIDE withFencedWrite's AsyncLocalStorage
-      // context MUST NOT silently join lane-a's transaction via SAVEPOINT and return success!
-      let syncJoinedAndReturned = false;
-      try {
-        k.rotateFence(scope, { fenceId: 'lane-b', epoch: '2' });
-        syncJoinedAndReturned = true;
-      } catch {
-        // Refusing with instance-busy instead of silently joining is expected when db tx is open
-      }
+      // Contract: independent synchronous lanes are busy-refused while a
+      // scheduled transaction is parked; they never join it either.
+      assert.throws(
+        () => k.rotateFence(scope, { fenceId: 'lane-b', epoch: '2' }),
+        /busy|cannot start a transaction/i,
+        'sync rotation during a parked fenced write must be busy-refused, not joined',
+      );
+      assert.throws(
+        () => k.provisionFence(scope, 'owner-txl', { fenceId: 'lane-c', epoch: '1' }),
+        /busy|cannot start a transaction/i,
+        'sync provision during a parked fenced write must be busy-refused, not joined',
+      );
+
+      // The scheduled fence lanes serialize behind the parked writer instead of refusing.
+      let scheduledSettled = false;
+      const scheduledRotate = k.rotateFenceScheduled(scope, { fenceId: 'lane-b', epoch: '2' }).then((row) => {
+        scheduledSettled = true;
+        return row;
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.equal(scheduledSettled, false, 'scheduled rotation waits for the parked writer instead of colliding');
 
       releaseWork();
       await assert.rejects(() => failingWrite, /injected-fenced-write-failure/);
-
-      // If sync rotateFence returned normally, epoch MUST NOT have vanished on lane-a's rollback!
-      if (syncJoinedAndReturned) {
-        assert.equal(
-          k.fences!.inspectFence(scope, 'lane-b')?.epoch,
-          '2',
-          'rotation that returned success must never disappear on another write rollback',
-        );
-      }
+      const rotated = await scheduledRotate;
+      assert.equal(
+        k.fences!.inspectFence(scope, 'lane-b')?.epoch,
+        '2',
+        'scheduled rotation must never disappear on the parked write rollback',
+      );
+      assert.ok(rotated);
 
       // Now test independent rotation during generation commit authority await (no SQLite tx held across await):
       const b = k.bindNew(grant) as unknown as ScopedRuntime;
@@ -573,10 +594,10 @@ describe('S1b durable SQLite writer fences', () => {
       );
       await authEntered;
       // Independent rotation while generation commit is awaiting authority must succeed without tx collision!
-      k.rotateFence(scope, { fenceId: 'lane-b', epoch: '2' });
+      k.rotateFence(scope, { fenceId: 'lane-b', epoch: '3' });
       releaseAuth();
       await assert.rejects(() => failedGenBegin, /injected-authority-failure/);
-      assert.equal(k.fences!.inspectFence(scope, 'lane-b')?.epoch, '2', 'independent rotation survives failed generation write');
+      assert.equal(k.fences!.inspectFence(scope, 'lane-b')?.epoch, '3', 'independent rotation survives failed generation write');
       // Suppress unused warning on g
       assert.ok(g);
     } finally {
