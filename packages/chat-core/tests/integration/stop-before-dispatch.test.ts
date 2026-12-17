@@ -86,3 +86,38 @@ it('uses the same runtime finalizer for SSE with a lazy host framer', async () =
   expect(load).toHaveBeenCalledOnce();
   expect(agent.events().map(e => e.eventType)).toEqual(['content_delta', 'done']);
 });
+
+it('validates the last arguments before releasing even the first tool', async () => {
+  for (const json of ['{', '']) {
+    const seen: MeshStreamEvent[] = [];
+    const frames = [start, open(0, 'first'), close(0), open(1, 'second'), part(1, json),
+      close(1), end('tool_use'), stop];
+    await expect(collect(sse(frames), true, seen)).rejects.toThrow();
+    expect(seen).toEqual([]);
+  }
+});
+
+it('rejects malformed frames, unrecognized data, mismatched events and invalid UTF-8', async () => {
+  for (const prefix of ['bogus\n\n', 'event: error\ndata: {"type":"ping"}\n\n']) {
+    await expect(collect(new Response(prefix + encode([...one, stop])))).rejects.toThrow();
+  }
+  const bytes = new TextEncoder().encode(encode([...one, stop]));
+  bytes[bytes.indexOf(119)] = 255;
+  await expect(collect(new Response(bytes))).rejects.toThrow();
+});
+
+it('reassembles split UTF-8 text and thinking deltas around keepalives', async () => {
+  const bytes = new TextEncoder().encode(': keepalive\n\n' + encode([
+    start, { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'plan' } },
+    close(0), { type: 'content_block_start', index: 1, content_block: { type: 'text', text: 'café' } },
+    close(1), end('end_turn'), stop,
+  ]));
+  const response = new Response(new ReadableStream({
+    start(c) { for (const byte of bytes) c.enqueue(Uint8Array.of(byte)); c.close(); },
+  }));
+  expect(await collect(response)).toEqual([
+    { type: 'reasoning_delta', data: { delta: 'plan' } },
+    { type: 'content_delta', data: { delta: 'café' } }, { type: 'done', data: {} },
+  ]);
+});
