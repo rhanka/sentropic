@@ -41,8 +41,11 @@
 - [x] Lot 9b — Exercise projected credentials and refresh relocation hashes.
 - [x] Lot 9c — Reject a stale owner recovery reply and suppress repeat loss during requalification.
 - [x] Lot 9d — Match the platform team’s Remote PROD namespace and validate probe identity.
-- [ ] Lot 10 — Run the Remote build and suite, publish and check CI and reviews.
+- [x] Lot 9e — Bind the HTTPS test certificate and listener to one loopback address.
+- [x] Lot 10 — Run the Remote build and suite, publish and check CI and reviews.
 
 ## Feedback Loop
 - [x] Platform team owns watcher deployment, node inventory and live fleet drills.
 - [x] BR2-EX1 — Q3 requires PROD broker identity, credentials and scoped egress. Revert the prod overlay and request inventory together to undo the wiring.
+- [ ] Strict workstation interop depends on the published v2 client and updated pin from the preprod lane. The current 0.98.12 offers only revision 1.
+- [ ] Independent consensus review requires the h2a_run MCP tool. It is unavailable in this session.
