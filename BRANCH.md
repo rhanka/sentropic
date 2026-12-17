@@ -1,10 +1,10 @@
-# feat(chat-core): validate Messages streams before exposing tool calls
+# feat(chat-core): gate in-process tools and shell effects
 
 ## Objective
-- [x] Map JSON and native SSE through the same Messages validator, retaining block identity.
+- [x] Dispatch through ChatRuntime, require approval and durable effect records, meter reported usage.
 
 ## Scope / Guardrails
-- [x] Make only in tmp/stp-score-a3 with ports 9281/5481/1281 and ENV=test-stp-score last.
+- [x] Make only in tmp/stp-score-b1 with ports 9281/5481/1281 and ENV=test-stp-score last.
 - [x] Keep 0.3.4 for the preview. The conductor owns release 0.3.5.
 
 ## Branch Scope Boundaries (MANDATORY)
@@ -29,18 +29,14 @@
 - [x] Offline fixtures only.
 
 ## Orchestration Mode (AI-selected)
-- [x] Multi-branch stack #1242 → A1 → A2 → A3. Reuse the port allocation serially.
+- [x] Multi-branch stack A3 → B1 → B2 → B3 → B4. Reuse the port allocation serially.
 
 ## UAT Management (in orchestration context)
 - [x] Qualify the Node entry in isolation. No UI changes.
 
 ## Plan / Todo (lot-based)
-- [x] Verify branch and scope against the ruling.
-- [x] Reproduce RED in packages/chat-core/tests/integration/stop-before-dispatch.test.ts.
-- [x] Check tool IDs, JSON objects, stop matching, cancellation, errors and incomplete frames.
-- [x] Verify the lazy gateway framer with the Node entry and rerun prior fixtures.
-- [x] Verify GREEN, package regression tests and production line count.
-- [x] RED missing mapper and false stream flag → GREEN 21 focused cases, 736 tests in 53 files.
-- [x] Reran after fixing empty JSON deltas and unrecognized frames. Compiled gateway 0.26.4 imported lazily by the host produced content_delta and one done.
-- [x] Production additions vs 2654d4012 total 144, or 147 including README. Dispatch remains in the later tool lot.
-- [x] Integrate the A2 typed trace by merge. Recheck all three fixtures under strict TypeScript.
+- [x] Check branch and scope.
+- [x] Reproduce RED in packages/chat-core/tests/integration/denied-call-never-runs.test.ts.
+- [ ] Verify denial, validation, shell bounds and ambiguous effects.
+- [ ] Run package regressions, measure additions and verify the packed preview.
+- [x] RED — All four dispatch fixtures failed with Invalid text session configuration.
