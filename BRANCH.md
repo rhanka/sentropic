@@ -50,7 +50,7 @@
   - [x] Pin one failing case per route in `product-discovery-doctor-apps-contract.test.ts`.
   - [x] Test envelopes and freshness in `product-envelope.test.ts`.
   - [x] Test bounded pagination and pins in `product-cursor.test.ts`.
-  - [ ] Implement shared version and deterministic status helpers.
+  - [x] Implement shared version and deterministic status helpers.
   - [ ] Implement the complete LiveFreshnessV1 projection.
   - [ ] Authenticate and validate CursorPageV1 positions.
 - [ ] Lot 2 — Expose cluster v0.4 and product OAuth metadata.
