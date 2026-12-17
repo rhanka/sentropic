@@ -38,5 +38,8 @@
 - [x] Verify branch and scope against the ruling.
 - [x] Reproduce RED in packages/chat-core/tests/integration/core-text-one-turn.test.ts.
 - [x] Export ./agent and extend tests/node-imports.mjs.
-- [ ] Pack the preview for h2a and record its SHA-256.
-- [ ] Verify GREEN, package regression tests and production line count.
+- [x] Pack the preview for h2a and record its SHA-256.
+- [x] Verify GREEN, package regression tests and production line count.
+- [x] RED missing agent.js → GREEN 711 tests in 51 files, including Node import guard and timeout.
+- [x] Production additions vs f8e3a43f7 total 136, or 140 including README.
+- [x] Preview `sentropic-chat-core-0.3.4.tgz` via make pack-chat-core, SHA-256 `edf1e2dcf740cd61a7cbaa66653be419df59f05465072bedb2a8fe293231842e`.
