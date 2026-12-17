@@ -63,6 +63,7 @@
   - [x] Route all five tools through the product provider.
   - [x] Verify cross-principal and tenant restrictions and full lifecycle.
 - [x] Lot 5 — Document operator settings and status limits in spec/CLI5_PRODUCT.md.
-  - [ ] Run product-naming.test.ts, product suites, typecheck and lint.
-  - [ ] Verify API and MCP behavior on the integrated branch. No UI or extension changes.
-  - [ ] Push, open PR, follow CI and address review findings. Leave merge to the conductor.
+  - [x] Run product-naming.test.ts, product suites, typecheck and lint.
+  - [x] Verify API and MCP behavior on the integrated branch. No UI or extension changes.
+  - [x] Push and open PR #1251 against main.
+  - [ ] Follow CI and address review findings. Leave merge to the conductor.
