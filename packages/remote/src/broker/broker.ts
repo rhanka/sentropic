@@ -1352,12 +1352,9 @@ export class RemoteBroker {
       if (!ordinal(record.ch, 2) || record.ch >= link.nextCh) this.#dropLink(link, 'protocol-error');
       return;
     }
-    // Rows 12–13 during a resume: the parked mapping is the channel the resume
-    // superseded, so a record that arrives on it names the incarnation that is
-    // gone. It ends that mapping alone — never the channel and the lease the
-    // resume installed. `err` carries no identity, so its channel is its whole
-    // address; `term.close` also names the sid, which must match.
-    if (channel.parked?.ch === record.ch) {
+    // A resume can leave two mappings for one terminal on the same link.
+    // Only retire the mapping addressed by this link and channel number.
+    if (channel.parked?.link === link && channel.parked.ch === record.ch) {
       if (record.t === 'err' || (record.t === 'term.close' && record.sid === channel.sid)) {
         link.channels.delete(record.ch);
         channel.parked = undefined;
@@ -1367,23 +1364,18 @@ export class RemoteBroker {
           sameTerminal(channel, record)) this.#controlState(channel, record);
       return;
     }
-    // Rows 12–13: a terminal `err` is the workstation refusing or failing one
-    // channel. It is answered on the browser channel and frees it, before and
-    // after `term.opened`; it never drops the trunk.
-    if (record.t === 'err') {
-      this.#trunkError(channel, record);
-      return;
-    }
-    // Row 13: `term.close` from the workstation closes the browser subscription.
-    // The sid scopes it to this terminal: a close naming another one is a corrupt
-    // record, not a free channel.
-    if (record.t === 'term.close') {
-      if (record.sid !== channel.sid) return this.#dropLink(link, 'protocol-error');
+    const mapping = channel.mapping;
+    if (mapping?.link !== link || mapping.ch !== record.ch) return;
+    if (record.t === 'err' || record.t === 'term.close') {
+      if (record.t === 'term.close' && record.sid !== channel.sid) return this.#dropLink(link, 'protocol-error');
+      // The peer already retired this channel. Detach before cleanup so neither
+      // a release nor a close goes back to an unallocated workstation channel.
+      this.#unmap(channel, false);
+      if (record.t === 'err') return this.#trunkError(channel, record);
       this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid });
       this.#remove(channel);
       return;
     }
-    const mapping = channel.mapping!;
     if (record.t === 'term.opened') return this.#opened(channel, mapping, record);
     if (record.t === 'term.gap') {
       mapping.opened = false;

@@ -23,8 +23,8 @@ export class SiteBrowser {
   }
 
   /** Signs the owner in, then attaches the page socket the site's edge admits. */
-  static async attach(tier: Tier): Promise<SiteBrowser> {
-    const cookie = await ownerSignIn(tier);
+  static async attach(tier: Tier, sessionCookie?: string): Promise<SiteBrowser> {
+    const cookie = sessionCookie ?? await ownerSignIn(tier);
     const socket = new WebSocket(`wss://${new URL(tier.origin).host}/ws/v1`, { headers: { origin: tier.origin, cookie } });
     const browser = new SiteBrowser(socket);
     await new Promise<void>((resolve, reject) => {
