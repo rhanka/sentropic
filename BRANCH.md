@@ -1,0 +1,75 @@
+# Feature: CLI5-1 product discovery, doctor and member apps
+
+## Objective
+- [x] Deliver interfaces 1–3 of the CLI5 specification with the round 4 dispatcher amendment.
+
+## Scope / Guardrails
+- [x] Use the isolated cli5-1 clone and Make with API_PORT=9251 UI_PORT=5451 MAILDEV_UI_PORT=1251 ENV=test-cli5-1.
+- [x] Preserve artifact and memory contracts, the client subject allowlist and separate audiences. Leave integration to the conductor.
+
+## Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths (implementation scope)**:
+  - `BRANCH.md`
+  - `api/src/app.ts`
+  - `api/src/routes/namespaces/product*.ts`
+  - `api/src/routes/namespaces/mcp.ts`
+  - `api/src/routes/namespaces/oauth-ingress.ts`
+  - `api/src/scripts/oauth-register-client.ts`
+  - `api/src/services/product/**`
+  - `api/src/services/artifacts/instance.ts`
+  - `api/src/services/artifacts/transport.ts`
+  - `api/src/services/mcp/*.ts`
+  - `api/tests/api/product-*.test.ts`
+  - `api/tests/unit/oauth-register-client.test.ts`
+  - `api/drizzle/control/0025_product_cli_resources.sql`
+  - `api/drizzle/control/meta/_journal.json`
+  - `spec/CLI5_PRODUCT.md`
+- **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
+  - `docker-compose*.yml`
+  - `.cursor/rules/**`
+  - `packages/**`
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `.github/workflows/**`
+  - `api/drizzle/*.sql`
+- **Exception process**:
+  - [x] Record reason, impact and rollback before expanding scope.
+
+## Feedback Loop
+- [x] CLI5-1 retains the pinned artifact provider and leaves memory unbound.
+
+## AI Flaky tests
+- [x] No live AI calls or exceptions required.
+
+## Orchestration Mode (AI-selected)
+- [x] Mono-branch in the CLI5 delivery plan.
+
+## Plan / Todo (lot-based)
+- [x] Lot 0 — Confirm the existing lane, previous work, port allocation and revised contract.
+- [x] Lot 1 — Reproduce unmet discovery, metadata, doctor, apps and tool contracts.
+  - [ ] Test envelopes and freshness in `product-envelope.test.ts`.
+  - [ ] Test bounded pagination and pins in `product-cursor.test.ts`.
+  - [ ] Implement shared version and deterministic status helpers.
+  - [ ] Implement the complete LiveFreshnessV1 projection.
+  - [ ] Authenticate and validate CursorPageV1 positions.
+- [ ] Lot 2 — Expose cluster v0.4 and product OAuth metadata.
+  - [ ] Cover the public documents in `product-discovery.test.ts`.
+  - [ ] Validate deployment origins and build the service descriptors.
+  - [ ] Update the preset and tier-specific registrations with `oauth-register-client.test.ts`.
+  - [ ] Check product bearer verification and refusals in `product-auth.test.ts`.
+- [ ] Lot 3 — Serve shared member reads over HTTP and MCP.
+  - [ ] Test doctor and pagination in `product-doctor-apps.test.ts`.
+  - [ ] Project the six backend checks and runtime generation.
+  - [ ] Filter the catalog by tenant and current workspace membership.
+  - [ ] Validate shared input and enforce workspace roles.
+  - [ ] Mount the HTTP routes and discovery in the application.
+- [ ] Lot 4 — Compile and dispatch the additive product provider.
+  - [ ] Check manifest and policy in `product-mcp-provider.test.ts`.
+  - [ ] Verify real registry calls in `product-dispatch.test.ts`.
+  - [ ] Implement the closed schemas and provider registration.
+  - [ ] Wire the runner to the shared reads.
+  - [ ] Keep artifact availability independent of discovery and invocation.
+  - [ ] Enforce workspace agreement and apply read-only policy.
+- [ ] Lot 5 — Run API typecheck, lint, focused tests and naming checks.
+  - [ ] Exercise public pairing and authenticated diagnostics. No UI or extension changes.
+  - [ ] Document deployment settings, open the PR against main and monitor checks.
