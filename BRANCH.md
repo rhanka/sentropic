@@ -10,6 +10,8 @@
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
+  - `packages/cluster-mesh/tests/packaging/**`
+  - `packages/cluster-mesh/tests/storage/installed-siblings.mjs`
   - `api/src/app.ts`
   - `api/tests/api/cluster-mesh-catalog.test.ts`
   - `api/src/routes/namespaces/product*.ts`
@@ -26,7 +28,6 @@
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
-  - `packages/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `.github/workflows/**`
   - `api/drizzle/*.sql`
@@ -34,6 +35,7 @@
   - [x] Record reason, impact and rollback before expanding scope.
 
 ## Feedback Loop
+- [x] BRCLI52-EX5 accepts the upstream packaging correction in #1224 after the lazy consumer failed against contracts 0.3.1. Reverting that merge restores the older fixture and checks.
 - [x] BRCLI52-EX4 integrates updated #1241 authority and publishing instructions. Retain its catalog access check and remove the duplicate projection filter. Revert the merge to restore the earlier baseline.
 - [x] BRCLI52-EX3 covers the mounted catalog regression. CLI5-1 now enforces the artifact-only catalog. Extend its compiled plan assertion and invocation denials to the five Git tools. Revert those expectations if the tools are removed.
 - [x] BRCLI52-EX2 accepts only the inherited GL4 rollup in #1224. Reverting that merge removes the storage dependency changes.
@@ -43,6 +45,7 @@
 - [x] Verify the same provider boundary in actual chat turns with the upstream CLI5-1 test.
 - [x] Restrict the mounted artifact projection to the provider served by its transport.
 - [x] Requalify against CLI5-1 5ddd8e6f1 and restore feature scope. All 218 tests across 26 files passed.
+- [ ] Restore scope after integrating #1224 packaging qualification.
 - [ ] Verify GL4, #1224 and #1241 ancestry on main before final qualification.
 
 ## AI Flaky tests
