@@ -1303,7 +1303,7 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
     let store = h.open();
     try {
       store.declarations.register(h.scope, h.declaration);
-      let tok = await h.issueToken(store);
+      const tok = await h.issueToken(store);
       await h.replace(store, tok, snapId('f12c31'), V1, ['mx_v1_term'], '1');
       // Window 1: crash BEFORE publish — the attempt never became current, recovery discards it.
       await assert.rejects(() => h.replace(store, tok, snapId('f12c32'), 'MX-NEVER-999', ['mx_never_term'], '2', 'pre-publish'), /injected/i);
