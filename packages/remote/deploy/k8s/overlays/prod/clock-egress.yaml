@@ -3,7 +3,7 @@
   value:
     to:
       - namespaceSelector:
-          matchLabels: { kubernetes.io/metadata.name: platform }
+          matchLabels: { kubernetes.io/metadata.name: sentropic-apps-remote-prod }
         podSelector:
           matchLabels: { app.kubernetes.io/name: clock-watch }
     ports: [{ protocol: TCP, port: 8443 }]

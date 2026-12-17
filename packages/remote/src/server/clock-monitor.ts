@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { ClockWatcher } from '../config/startup.ts';
 import { brokerAuthBootCapMs } from './broker-generation.ts';
 import type { ClockProbe } from './clock-probe.ts';
-import { samplesContinuous, type QualifiedClockPort, type QualifiedClockSample } from './qualified-clock.ts';
+import { clockReadGuardMs, samplesContinuous, type QualifiedClockPort, type QualifiedClockSample } from './qualified-clock.ts';
 
 const validityMs = 1_500;
 const timeoutMs = 500;
@@ -27,7 +27,7 @@ function safe(round: Round, now: QualifiedClockSample): boolean {
   const projected = tripMs + growth(age + validityMs + brokerAuthBootCapMs) + round.allowanceMs;
   return round.errorMs + growth(age) + round.allowanceMs <= tripMs &&
     projected < 100 && projected <= now.utcErrorBoundMs &&
-    Math.abs(now.utcMs - round.utcMs - age) <= 20 + growth(age);
+    Math.abs(now.utcMs - round.utcMs - age) <= clockReadGuardMs + growth(age);
 }
 
 export function createClockMonitor(
@@ -42,9 +42,11 @@ export function createClockMonitor(
   let flight: AbortController | undefined;
   let stopped = false;
   let failed = false;
+  let expiry: ReturnType<typeof setTimeout> | undefined;
   let interval: ReturnType<typeof setInterval> | undefined;
 
   function lose(): null {
+    clearTimeout(expiry);
     previous = undefined;
     validFrom = undefined;
     flight?.abort();
@@ -59,7 +61,7 @@ export function createClockMonitor(
     const now = raw.sample();
     const tick = monotonic();
     if (!now || (previous && (!samplesContinuous(previous, now) ||
-        now.bootTimeMs - previous.bootTimeMs + 20 < tick - previousTick!))) return lose();
+        now.bootTimeMs - previous.bootTimeMs + clockReadGuardMs < tick - previousTick!))) return lose();
     // Keep an independent progress anchor across rapid reads within one tick.
     if (!previous || previous.bootTimeMs !== now.bootTimeMs) {
       previous = now;
@@ -75,7 +77,7 @@ export function createClockMonitor(
     const v = data as Record<string, unknown>;
     if (v.nonce !== nonce || v.inventory !== watcher.inventory || v.revision !== watcher.revision ||
         v.nodeName !== watcher.nodeName || v.bootId !== bootId ||
-        typeof v.nodeUid !== 'string' || !v.nodeUid.trim() || (round && v.nodeUid !== round.nodeUid) ||
+        typeof v.nodeUid !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u.test(v.nodeUid) || (round && v.nodeUid !== round.nodeUid) ||
         typeof v.redEvents !== 'number' || !Number.isSafeInteger(v.redEvents) || v.redEvents < 0 || v.redEvents < counter) return false;
     const missed = counter >= 0 && counter !== v.redEvents;
     counter = v.redEvents;
@@ -109,6 +111,10 @@ export function createClockMonitor(
         lose();
         return;
       }
+      // An idle broker must also close sockets at expiry even if the next
+      // poll starts late. sample() independently enforces this after suspend.
+      clearTimeout(expiry);
+      expiry = setTimeout(lose, validityMs - (now.bootTimeMs - start.bootTimeMs)).unref();
       validFrom = start.bootTimeMs;
       failed = false;
     } catch { lose(); }
@@ -125,6 +131,7 @@ export function createClockMonitor(
     stop() {
       stopped = true;
       clearInterval(interval);
+      clearTimeout(expiry);
       validFrom = undefined;
       flight?.abort();
     },

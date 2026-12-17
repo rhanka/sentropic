@@ -1,3 +1,4 @@
+import { X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { request } from 'node:https';
 import { createSecureContext } from 'node:tls';
@@ -23,6 +24,7 @@ export function createClockProbe(
     key: read(credentialDirectory + '/REMOTE_CLOCK_KEY'),
   };
   if (Object.values(credentials).some(value => !value.trim())) throw new Error('Missing clock credentials');
+  if (!new X509Certificate(credentials.ca).ca) throw new Error('Invalid clock CA');
   createSecureContext(credentials); // Reject invalid client key pairs before serving.
   return (nonce, signal) => new Promise((resolve, reject) => {
     const req = request(watcher.url, {

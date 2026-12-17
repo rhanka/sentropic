@@ -32,8 +32,10 @@ function loopbackIdentity() {
   const algorithm = Buffer.from('300506032b6570', 'hex');
   const name = der(48, der(49, der(48, Buffer.from('0603550403', 'hex'), der(12, Buffer.from('localhost')))));
   const validity = der(48, der(23, Buffer.from('200101000000Z')), der(23, Buffer.from('490101000000Z')));
-  const body = der(48, Buffer.from([2, 1, 1]), algorithm, name, validity, name,
-    pair.publicKey.export({ type: 'spki', format: 'der' }));
+  const version = der(0xa0, Buffer.from([2, 1, 2]));
+  const ca = Buffer.from('a3133011300f0603551d130101ff040530030101ff', 'hex');
+  const body = der(48, version, Buffer.from([2, 1, 1]), algorithm, name, validity, name,
+    pair.publicKey.export({ type: 'spki', format: 'der' }), ca);
   const cert = der(48, body, algorithm, der(3, Buffer.from([0]), sign(null, body, pair.privateKey)));
   return {
     cert: '-----BEGIN CERTIFICATE-----\n' + cert.toString('base64') + '\n-----END CERTIFICATE-----\n',

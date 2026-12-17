@@ -77,9 +77,9 @@ For PROD only, supply the immutable `remote-clock-policy` ConfigMap with
 `inventory` and `revision` SHA-256 digests (lowercase hex) approved for
 the activation. Reissue the receipt and restart the broker on any change.
 The broker uses its dedicated client certificate to reach
-`https://clock-watch.platform.svc.cluster.local:8443/v1/qualification`.
+`https://clock-watch.sentropic-apps-remote-prod.svc.cluster.local:8443/v1/qualification`.
 The Service and its `app.kubernetes.io/name=clock-watch` pods in
-`platform` must both use TCP 8443.
+`sentropic-apps-remote-prod` must both use TCP 8443.
 
 Edge TLS uses one certificate Secret per tier, referenced by name only:
 `remote-preprod-tls` for the preprod host and `remote-prod-tls` for the prod

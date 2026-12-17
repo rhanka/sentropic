@@ -149,7 +149,7 @@ function assertNetworkPolicy(docs: Manifest[]) {
   const prod = policy.metadata.namespace === 'sentropic-apps-remote-prod';
   assert.equal(egress.length, prod ? 4 : 3);
   if (prod) assert.deepEqual(egress[3], {
-    to: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'platform' } },
+    to: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'sentropic-apps-remote-prod' } },
       podSelector: { matchLabels: { 'app.kubernetes.io/name': 'clock-watch' } } }],
     ports: [{ protocol: 'TCP', port: 8443 }],
   });
