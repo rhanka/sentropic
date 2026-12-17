@@ -81,3 +81,5 @@ anything for a workspace that has not opted in to memory.
 - [x] **Lot 2 — Publication**
   - [x] Bump `packages/cluster-mesh/package.json` (patch) for the `src/**` change.
   - [x] Push the branch and open the PR against `main` (`#1235`).
+
+- [x] Merge the updated #1226 head dc2cd9f84, retaining the scoped ingest and 0.30.26 lock entry.
