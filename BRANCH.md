@@ -39,6 +39,10 @@
 - [x] Check branch and scope.
 - [x] Reproduce RED in packages/chat-core/tests/integration/counter-optional-auth-fatal.test.ts.
 - [x] Compare pre-extraction API estimates and round traces. Verify count fallback, authorization and tool deferral.
-- [ ] Run package regressions, measure additions and verify the packed preview.
+- [x] Run package regressions, measure additions and verify the packed preview.
 - [x] RED — 11 failing fixtures including ignored 401 and 403 responses.
 - [x] Compared live old and new API helper paths for 36 snapshots and 11 thresholds. Round traces match for parked and executed calls.
+- [x] GREEN — strict TypeScript, 756 chat-core tests and packed JSON turn without UI peers. Verified 400, 404, timeout, invalid or absent count, fatal auth, UTF-8 framing and projected deferral. Repeated the hosted differential after moving measurement before dispatch.
+- [x] Production additions against feat/stp-score-b2 — 119.
+- [x] Preview `/home/antoinefa/src/sentropic/tmp/clones/stp-score/tmp/preview-b3/sentropic-chat-core-0.3.4.tgz`
+- [x] SHA-256 `784198b8883e10e1608f9c5dfd0f9fbf93ed512a551d864430ce402585e57451`
