@@ -1708,6 +1708,12 @@ OAUTH_REGISTER_JOB_IMAGE ?=
 # word. It then validates both shapes before its first kubectl write.
 export OAUTH_REGISTER_JOB_NAMESPACE
 export OAUTH_REGISTER_JOB_IMAGE
+# KUBECONFIG and SECRET_FILE arrive from `-include .env` as plain Make variables, which
+# make never exports: kubectl would then fall back to ~/.kube/config (the retired cluster)
+# and SECRET_FILE would arrive empty. Export both on the target itself; `$(value ...)`
+# keeps the raw text, so a `$` in a path is never expanded a second time.
+oauth-register-client-job: export KUBECONFIG := $(value KUBECONFIG)
+oauth-register-client-job: export SECRET_FILE := $(value SECRET_FILE)
 .PHONY: oauth-register-client-job
 oauth-register-client-job: require-kubeconfig ## Register one oauth_clients row via the versioned Job (SECRET_FILE required)
 	@set -euo pipefail; NS="$${OAUTH_REGISTER_JOB_NAMESPACE:-}"; IMG="$${OAUTH_REGISTER_JOB_IMAGE:-}"; FILE="$${SECRET_FILE:-}"; \
