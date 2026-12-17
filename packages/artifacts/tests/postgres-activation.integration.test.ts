@@ -4,7 +4,7 @@ import { fork, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { Pool } from 'pg';
 import { ACTIVATION_MAX_TTL_SECONDS, createPostgresActivationStore } from '../src/adapters/postgres-activation.js';
-import { createTicketService } from '../src/content/grants.js';
+import { createTicketService, type TicketRecord } from '../src/content/grants.js';
 
 if (!process.env['DATABASE_URL']) throw new Error('Use make test-artifacts-integration');
 const pool = new Pool({ connectionString: process.env['DATABASE_URL'] });
@@ -15,6 +15,7 @@ const expected = {
   ...binding, nonceDigest: 'ab'.repeat(32), sessionId: 'session',
   profileDigest: 'cd'.repeat(32), policyRevision: 'p1', targetOrigin: 'https://a.example.test',
 };
+const dbNowSql = 'floor(extract(epoch FROM clock_timestamp()) * 1000)';
 async function issue(id: string, ttl = 55_000, adapter = store) {
   const tickets = adapter.tickets;
   if (!tickets.issue) throw new Error('activation fixtures require database-clock issuance');
@@ -22,6 +23,34 @@ async function issue(id: string, ttl = 55_000, adapter = store) {
   const flow = { ...expected, ticketId: id, flowId: id, expiresAt: ticket.expiresAt };
   await adapter.flows.put(flow);
   return { ticket, flow, input: { ticketId: id, flowId: id, expected } };
+}
+/** Seeds a ticket and its flow in one transaction from one database clock read: `issuedAgoMs`
+ * backdates issuance, `liveMs` is the lifetime the 60s issuance CHECK allows. A record seeded with
+ * `issuedAgoMs >= liveMs` is already due, so expiry needs no wait and no app clock. */
+async function seed(id: string, options: { namespace?: string; issuedAgoMs?: number; liveMs?: number; flow?: boolean } = {}) {
+  const { namespace = 'app:test', issuedAgoMs = 0, liveMs = 55_000, flow = true } = options;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('INSERT INTO artifact_host.activation_namespaces(namespace) VALUES ($1) ON CONFLICT DO NOTHING', [namespace]);
+    const { rows } = await client.query<{ generation: string; now_ms: string }>(
+      `SELECT generation, ${dbNowSql}::bigint AS now_ms FROM artifact_host.activation_namespaces WHERE namespace=$1 FOR SHARE`, [namespace]);
+    const issuedMs = Number(rows[0]!.now_ms) - issuedAgoMs;
+    const expiresAt = issuedMs + liveMs;
+    const ticket = { ...binding, ticketId: id, expiresAt };
+    const flowRecord = { ...expected, ticketId: id, flowId: id, expiresAt };
+    await client.query('INSERT INTO artifact_host.activation_tickets(namespace,generation,payload,issued_ms) VALUES ($1,$2,$3,$4)',
+      [namespace, rows[0]!.generation, JSON.stringify(ticket), issuedMs]);
+    if (flow) {
+      await client.query('INSERT INTO artifact_host.browser_flows(namespace,generation,payload,ticket_expires_ms) VALUES ($1,$2,$3,$4)',
+        [namespace, rows[0]!.generation, JSON.stringify(flowRecord), expiresAt]);
+    }
+    await client.query('COMMIT');
+    return { ticket, flow: flowRecord, input: { ticketId: id, flowId: id, expected } };
+  } catch (cause) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw cause;
+  } finally { client.release(); }
 }
 async function worker() {
   const child = fork(new URL('./fixtures/activation-process.mjs', import.meta.url), [], {
@@ -110,12 +139,13 @@ describe('shared PostgreSQL activation conformance', () => {
   it('should survive two OS-process restarts, race once and deny replay', async () => {
     let a = await worker();
     let b = await worker();
-    const ticket = { ...binding, ticketId: 'process-race', expiresAt: Date.now() + 55_000 };
-    const flow = { ...expected, flowId: 'process-race', ticketId: ticket.ticketId, expiresAt: ticket.expiresAt };
-    const input = { ticketId: ticket.ticketId, flowId: flow.flowId, expected };
+    const seeded = { ...binding, ticketId: 'process-race' };
+    const flow = { ...expected, flowId: 'process-race', ticketId: 'process-race' };
+    const input = { ticketId: 'process-race', flowId: 'process-race', expected };
     try {
       expect(a.pid).not.toBe(b.pid);
-      await call(a, 'issue', { ticket, flow });
+      // The worker issues at the database clock, as the host does, and returns the record it wrote.
+      const ticket = await call(a, 'issue', { ticket: seeded, flow, ttlMs: 55_000 }) as TicketRecord;
       await Promise.all([stop(a), stop(b)]);
       a = await worker(); b = await worker();
       const results = await Promise.all([call(a, 'consume', input), call(b, 'consume', input)]);
@@ -194,8 +224,9 @@ describe('shared PostgreSQL activation conformance', () => {
   });
 
   it('should deny expired records even when cleanup has stopped', async () => {
-    const { input } = await issue('expired', 80);
-    await pool.query('SELECT pg_sleep(0.1)');
+    const { input } = await seed('expired', { issuedAgoMs: 60_000, liveMs: 30_000 });
+    const { rows } = await pool.query('SELECT ticket_id FROM artifact_host.activation_tickets WHERE namespace=$1 AND ticket_id=$2', ['app:test', input.ticketId]);
+    expect(rows).toHaveLength(1);
     expect(await store.tickets.peek(input.ticketId)).toBeUndefined();
     expect(await store.tickets.take(input.ticketId)).toBeUndefined();
     expect(await store.flows.peek(input.flowId)).toBeUndefined();
@@ -203,7 +234,7 @@ describe('shared PostgreSQL activation conformance', () => {
   });
 
   it.each(['consume', 'take'])('should recheck DB-time expiry after the %s row lock wait', async operation => {
-    const { input } = await issue(`delayed-${operation}`, 300);
+    const { input, ticket } = await seed(`delayed-${operation}`, { liveMs: 300 });
     const blocker = await pool.connect();
     const waiting = new Pool({ connectionString: process.env['DATABASE_URL'], application_name: 'upt-delayed', max: 1 });
     const adapter = createPostgresActivationStore({ pool: waiting, namespace: 'app:test' });
@@ -220,7 +251,8 @@ describe('shared PostgreSQL activation conformance', () => {
         if (!locked) await pool.query('SELECT pg_sleep(0.01)');
       }
       expect(locked).toBe(true);
-      await blocker.query('SELECT pg_sleep(0.32)');
+      // The blocker waits for the seeded deadline itself, not for a guessed margin.
+      await blocker.query(`SELECT pg_sleep(GREATEST(0::double precision, ($1::bigint - ${dbNowSql})::double precision / 1000))`, [ticket.expiresAt]);
       await blocker.query('COMMIT');
       expect(await pending).toBeUndefined();
       expect(attempts).toBe(0);
@@ -230,11 +262,16 @@ describe('shared PostgreSQL activation conformance', () => {
   });
 
   it('should recheck expiry after an authority wait and preserve both expired records', async () => {
-    const { input } = await issue('authority-expiry', 150);
+    const { input, ticket } = await seed('authority-expiry', { liveMs: 1_000 });
+    let calls = 0;
     expect(await store.consume(input, async ({ client }) => {
-      await client.query('SELECT pg_sleep(0.18)');
+      calls++;
+      // The authority waits for the seeded deadline on the database clock, so the denial below is
+      // decided after it and never by a guessed margin.
+      await client.query(`SELECT pg_sleep(GREATEST(0::double precision, ($1::bigint - ${dbNowSql})::double precision / 1000))`, [ticket.expiresAt]);
       return true;
     })).toBeUndefined();
+    expect(calls).toBe(1);
     const { rows } = await pool.query('SELECT ticket_id FROM artifact_host.activation_tickets WHERE namespace=$1 AND ticket_id=$2', ['app:test', input.ticketId]);
     expect(rows).toHaveLength(1);
   });
@@ -284,7 +321,7 @@ describe('shared PostgreSQL activation conformance', () => {
     const adapter = createPostgresActivationStore({ pool, namespace });
     const live = await issue('restored-live', 55_000, adapter);
     const used = await issue('restored-used', 55_000, adapter);
-    const expired = await issue('restored-expired', 150, adapter);
+    const expired = await seed('restored-expired', { namespace, issuedAgoMs: 60_000, liveMs: 30_000 });
     const backup = await pool.connect();
     try {
       // Logical PG snapshot retains original namespace, generation, issuance and payload bytes.
@@ -292,7 +329,6 @@ describe('shared PostgreSQL activation conformance', () => {
       await backup.query('CREATE TEMP TABLE flow_backup AS SELECT * FROM artifact_host.browser_flows WHERE namespace=$1', [namespace]);
       await backup.query("CREATE TEMP TABLE publication_witness(id text PRIMARY KEY, denied boolean); INSERT INTO publication_witness VALUES ('accepted-publication',true)");
       expect(await adapter.consume(used.input, async () => true)).toEqual(used.ticket);
-      await backup.query('SELECT pg_sleep(0.18)');
       await backup.query('BEGIN');
       await backup.query('DELETE FROM artifact_host.activation_tickets WHERE namespace=$1', [namespace]);
       await backup.query('INSERT INTO artifact_host.activation_tickets(namespace,generation,payload,issued_ms) SELECT namespace,generation,payload,issued_ms FROM ticket_backup');
