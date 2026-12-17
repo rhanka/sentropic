@@ -175,3 +175,30 @@ export function estimateHostedBudget(input: {
     ? input.rawInput.reduce<number>((n, item) => n + serialize(item).length, 0) : 0;
   return budgetSnapshot(estimateTokenCountFromChars(messages + tools + raw), maxTokens);
 }
+
+export const summaryTokens = 700;
+export const retainedTail = (length: number) => length > 8 ? 8 : Math.min(2, length);
+
+export function injectSummary(prompt: string, summary: string) {
+  const begin = '[CONTEXT_COMPACT_SUMMARY_BEGIN]', end = '[CONTEXT_COMPACT_SUMMARY_END]';
+  const i = prompt.indexOf(begin), j = prompt.indexOf(end);
+  const clean = i < 0 || j < i ? prompt.trim()
+    : [prompt.slice(0, i).trim(), prompt.slice(j + end.length).trim()].join('\n\n').trim();
+  return summary.trim() ? [clean, '', begin,
+    'Conversation context summary (auto-generated for context budget compaction):',
+    summary.trim(), end].join('\n').trim() : clean;
+}
+
+export function summaryPrompt(messages: readonly { role: string; content: unknown }[],
+  serialize: (value: unknown) => string, instructions = '') {
+  const input = messages.map(({ role, content }, i) =>
+    `#${i + 1} ${String(role || 'unknown').toUpperCase()}\n${serialize(content).slice(0, 32000)}`).join('\n\n');
+  return [
+    'Summarize the conversation history for continuity.',
+    '- Keep key user goals, constraints, and unresolved questions.',
+    '- Keep factual tool outputs/evidence already established.',
+    '- Keep language concise, neutral, and faithful.',
+    '- Return plain markdown bullet points (max 12 bullets).',
+    instructions, input,
+  ].join('\n');
+}

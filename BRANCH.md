@@ -41,3 +41,4 @@
 - [ ] Verify whole-group retention, /compact focus, automatic pressure, rollback and hosted summary parity.
 - [ ] Run package regressions, measure additions and verify the packed preview.
 - [x] RED — All five fixtures failed. The command exceeded the budget, automatic compaction was absent and compact() rejected before a summary request.
+- [x] Matched 40 differential API summary traces across five providers, including the exact hosted prompt, model selection, tail and 700-token cap.
