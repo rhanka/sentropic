@@ -1146,7 +1146,10 @@ test('should require pinned PROD configuration and serve emergency-only without 
   clock.advance(nowMs);
   const gen = fakeGenerationPool();
   const runtime = createMondayRemoteRuntime(parse(), {
-    clock, readCredential: readFakeCredential, clockProbe: async () => { throw new Error('offline'); },
+    clock, readCredential(path) {
+      if (path.endsWith('/REMOTE_CLOCK_CA')) throw new Error('missing projected CA');
+      return readFakeCredential(path);
+    },
     brokerGenerationPool: gen.pool, controlStateStore: new InMemoryControlStateStore(),
     auditSink: new AuditPgSink({ pool: { query: async () => ({ rows: [], rowCount: 0 }) } }),
     stepUpJtiStore: new PgStepUpJtiStore({ pool: { query: async () => ({ rows: [] }) } }),

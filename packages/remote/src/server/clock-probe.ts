@@ -1,7 +1,6 @@
 import { X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { request } from 'node:https';
-import { createSecureContext } from 'node:tls';
 import { credentialDirectory, type ClockWatcher } from '../config/startup.ts';
 
 export type ClockProbe = (nonce: string, signal: AbortSignal) => Promise<unknown>;
@@ -18,15 +17,19 @@ export function localBootId(): string {
 export function createClockProbe(
   watcher: ClockWatcher, bootId: string, read: (path: string) => string,
 ): ClockProbe {
-  const credentials = {
-    ca: read(credentialDirectory + '/REMOTE_CLOCK_CA'),
-    cert: read(credentialDirectory + '/REMOTE_CLOCK_CERT'),
-    key: read(credentialDirectory + '/REMOTE_CLOCK_KEY'),
-  };
-  if (Object.values(credentials).some(value => !value.trim())) throw new Error('Missing clock credentials');
-  if (!new X509Certificate(credentials.ca).ca) throw new Error('Invalid clock CA');
-  createSecureContext(credentials); // Reject invalid client key pairs before serving.
   return (nonce, signal) => new Promise((resolve, reject) => {
+    // Kubelet replaces the projected files on renewal. Read inside the probe
+    // so a missing file or mismatched pair rejects even the first poll.
+    const credentials = {
+      ca: read(credentialDirectory + '/REMOTE_CLOCK_CA'),
+      cert: read(credentialDirectory + '/REMOTE_CLOCK_CERT'),
+      key: read(credentialDirectory + '/REMOTE_CLOCK_KEY'),
+    };
+    if (Object.values(credentials).some(value => !value.trim())) throw new Error('Missing clock credentials');
+    if (!new X509Certificate(credentials.ca).ca) throw new Error('Invalid clock CA');
+    if (new X509Certificate(credentials.cert).toLegacyObject().subject.CN !== 'remote-broker') {
+      throw new Error('Invalid clock client identity');
+    }
     const req = request(watcher.url, {
       ...credentials, rejectUnauthorized: true, agent: false, signal, method: 'POST',
       headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
