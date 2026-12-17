@@ -28,7 +28,7 @@
 - [x] Lot 1 — Validate the production identity and authenticated watcher transport.
 - [x] Lot 2 — Enforce evidence freshness, continuity and projected error limits.
 - [x] Lot 3 — Exercise timeout, replay, red events and thresholds in qualified-clock.test.ts.
-- [ ] Lot 4 — Reset generation authority and reject stale claims and heartbeats.
+- [x] Lot 4 — Reset generation authority and reject stale claims and heartbeats.
 - [ ] Lot 5 — Fence watermark completions and test broker-generation-r4.test.ts.
 - [ ] Lot 6 — Gate trunk admission, renewal and link closure in trunk-v1-static.test.ts.
 - [ ] Lot 7 — Connect monitoring, emergency startup, durable recovery and diagnostics.
