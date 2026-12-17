@@ -39,6 +39,15 @@ export interface ContentRequest {
   range?: string;
   /** Raw HTTP Accept header, mapped by the host; absent ⇒ navigation fallback allowed. */
   accept?: string;
+  /** Hosts must forward the Service-Worker and Sec-Fetch-Dest request headers when present. */
+  serviceWorker?: string;
+  secFetchDest?: string;
+}
+
+/** Apply before any host dispatch, including live files. Service-Worker only defines "script". */
+export function isServiceWorkerRequest(request: Pick<ContentRequest, 'serviceWorker' | 'secFetchDest'>): boolean {
+  return request.serviceWorker !== undefined ||
+    request.secFetchDest?.split(',').some(value => value.trim().toLowerCase() === 'serviceworker') === true;
 }
 
 export interface ContentResponse {
@@ -570,6 +579,7 @@ export function createContentHandler(deps: ContentHandlerDeps) {
 
   async function handle(request: ContentRequest): Promise<ContentResponse> {
       if (request.method !== 'GET' && request.method !== 'HEAD') return fail(404);
+      if (isServiceWorkerRequest(request)) return fail(404);
       const origin = parseContentHost(request.host, deps.baseDomain);
       if (origin === undefined) return fail(404);
       // One label, resolved server-side: an artifact id serves its current

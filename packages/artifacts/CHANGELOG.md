@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.32
+## 0.2.33
 
 - Ship the M3 publication and serving consumers of the verified references: the guarded
   (`publishFinalized`) and split publication services pin every blob through the versioned
@@ -18,6 +18,13 @@
   deletion leave at most one orphan sidecar per denied attempt, enumerable under the scope's
   `releases/<id>/` prefix.
 - Stays in `0.2.x` (cluster-mesh peer `>=0.2.0 <0.3.0`).
+
+## 0.2.32
+
+- Deny service worker script requests for every release file. Hosts must map the
+  `Service-Worker` and `Sec-Fetch-Dest` headers to `ContentRequest.serviceWorker` and
+  `ContentRequest.secFetchDest` and preserve the worker policy when overriding CSP.
+  Safe HTML blocks workers. Application mode retains same-origin module workers.
 
 ## 0.2.31
 
