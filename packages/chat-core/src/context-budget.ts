@@ -177,7 +177,7 @@ export function estimateHostedBudget(input: {
 }
 
 export const summaryTokens = 700;
-export const retainedTail = (length: number) => length > 8 ? 8 : Math.min(2, length);
+const retainedTail = (length: number) => length > 8 ? 8 : Math.min(2, length);
 
 export function injectSummary(prompt: string, summary: string) {
   const begin = '[CONTEXT_COMPACT_SUMMARY_BEGIN]', end = '[CONTEXT_COMPACT_SUMMARY_END]';
@@ -189,7 +189,7 @@ export function injectSummary(prompt: string, summary: string) {
     summary.trim(), end].join('\n').trim() : clean;
 }
 
-export function summaryPrompt(messages: readonly { role: string; content: unknown }[],
+function summaryPrompt(messages: readonly { role: string; content: unknown }[],
   serialize: (value: unknown) => string, instructions = '') {
   const input = messages.map(({ role, content }, i) =>
     `#${i + 1} ${String(role || 'unknown').toUpperCase()}\n${serialize(content).slice(0, 32000)}`).join('\n\n');
@@ -201,4 +201,13 @@ export function summaryPrompt(messages: readonly { role: string; content: unknow
     '- Return plain markdown bullet points (max 12 bullets).',
     instructions, input,
   ].join('\n');
+}
+
+export async function compactContext<T extends { role: string; content: unknown }>(
+  messages: readonly T[], serialize: (value: unknown) => string, summarize: (prompt: string) => Promise<string>,
+  cut = messages.length - retainedTail(messages.length), instructions = '',
+) {
+  if (cut <= 0) return;
+  const prompt = summaryPrompt(messages.slice(0, cut), serialize, instructions);
+  return { summary: (await summarize(prompt)).trim(), tail: messages.slice(cut), summarizedCount: cut };
 }
