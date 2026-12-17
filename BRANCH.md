@@ -1,10 +1,10 @@
-# feat(chat-core): gate in-process tools and shell effects
+# fix(chat-core): compact older tool results within active turns
 
 ## Objective
-- [x] Dispatch through ChatRuntime, require approval and durable effect records, meter reported usage.
+- [x] Keep the full transcript while trimming retained results and summarizing complete tool rounds under pressure.
 
 ## Scope / Guardrails
-- [x] Make only in tmp/stp-score-b1 with ports 9281/5481/1281 and ENV=test-stp-score last.
+- [x] Make only in tmp/stp-score-b5 with ports 9281/5481/1281 and ENV=test-stp-score last.
 - [x] Keep 0.3.4 for the preview. The conductor owns release 0.3.5.
 
 ## Branch Scope Boundaries (MANDATORY)
@@ -23,26 +23,25 @@
   - [x] Record reason, impact and rollback before exceptions.
 
 ## Feedback Loop
-- [x] Address Hydrogen review findings. Track CI at the pushed head.
+- [x] Close Hydrogen M4 on top of #1249.
 
 ## AI Flaky tests
 - [x] Offline fixtures only.
 
 ## Orchestration Mode (AI-selected)
-- [x] Multi-branch stack A3 → B1 → B2 → B3 → B4. Reuse the port allocation serially.
+- [x] Multi-branch stack A3 → B1 → B2 → B3 → B4 → B5. Reuse the port allocation serially.
 
 ## UAT Management (in orchestration context)
 - [x] Qualify the Node entry in isolation. No UI changes.
 
 ## Plan / Todo (lot-based)
 - [x] Check branch and scope.
-- [x] Reproduce RED in packages/chat-core/tests/integration/denied-call-never-runs.test.ts.
-- [x] Verify denial, validation, shell bounds and ambiguous effects.
-- [x] Run package regressions, measure additions and verify the packed preview.
-- [x] RED — All four dispatch fixtures failed with Invalid text session configuration.
-- [x] GREEN — strict TypeScript, 740 chat-core tests and packed JSON turn without UI peers. Repeated wire IDs stop before execution. Full replay and budget policy follow in B2 and B3.
-- [x] Production additions against feat/stp-score-a3 — 103.
-- [x] Preview `/home/antoinefa/src/sentropic/tmp/clones/stp-score/tmp/preview-b1-review/sentropic-chat-core-0.3.4.tgz`
-- [x] SHA-256 `3917abd19a699b32028385119ff38ec4b148040aa30ee738a9b90d612f55aedb`
-- [x] Hydrogen H1/H2 RED — nine failures covering effect replay, pre-intent exceptions and malformed shell timeouts.
-- [x] Hydrogen H1/H2 GREEN — 750 tests, strict types and isolated archive. Keep IDs across turns and latch only after intent starts.
+- [x] Reproduce both pressure failures in packages/chat-core/tests/integration/compact-whole-groups.test.ts.
+- [x] Recount and checkpoint the retained view while preserving complete journal entries.
+- [x] Verify strict types, package tests, router and isolated Node preview.
+- [x] RED — recounted retained tail exceeded the budget and a second complete tool round hit the hard stop.
+- [x] Keep in-flight summaries provisional so a failed journal cannot expose a partial turn. Persist the recounted committed view, coverage and digest together.
+- [x] Production additions against feat/stp-score-b4 — 56.
+- [x] Preview `/home/antoinefa/src/sentropic/tmp/clones/stp-score/tmp/preview-b5-review/sentropic-chat-core-0.3.4.tgz`
+- [x] SHA-256 `04f2f103c2971d4abb20863a7728dc74d5c8f939829bb325e7efae30b58f1748`
+- [x] GREEN — 796 tests, strict types, isolated Node archive, four router cases, 36 budget traces and 40 hosted summaries passed.

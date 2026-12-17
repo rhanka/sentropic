@@ -359,6 +359,23 @@ export class ChatRuntimeFinalization {
     // l'assistant que si non vide.
     // Verbatim port of chat-service.ts lines 3746-3781.
     const assistantText = contentParts.join('');
+    if (input.replay === 'messages') {
+      const content: object[] = assistantText ? [{ type: 'text', text: assistantText }] : [];
+      const results = toolCalls.map(({ id, name, args }, index) => {
+        const output = responseToolOutputs[index];
+        if (output?.call_id !== id) throw new Error('Unpaired tool result');
+        content.push({ type: 'tool_use', id, name, input: JSON.parse(args) });
+        const result = JSON.parse(output.output);
+        const is_error = ['error', 'denied', 'deferred'].includes(result?.status)
+          || result?.isError === true || result?.is_error === true || Boolean(result?.exitCode);
+        return { type: 'tool_result', tool_use_id: id, content: output.output, is_error };
+      });
+      return {
+        shouldExitGeneration: false, streamSeq, previousResponseId: null,
+        currentMessages: [...currentMessages, { role: 'assistant', content }, { role: 'user', content: results }],
+        pendingResponsesRawInput: [], todoContinuationActive, todoAwaitingUserInput,
+      };
+    }
     if (assistantText.trim()) {
       currentMessages = [
         ...currentMessages,

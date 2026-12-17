@@ -26,7 +26,12 @@ import type { ChatMessageAttachment, ChatMessageWithFeedback } from '../../../pa
 import {
   writeContextBudgetStatus as writeContextBudgetStatusPure,
   type ContextBudgetSnapshot as ChatCoreContextBudgetSnapshot,
-  type ContextBudgetZone as ChatCoreContextBudgetZone,
+  estimateHostedBudget,
+  summaryTokens,
+  compactContext,
+  injectSummary,
+  estimateTokenCountFromChars,
+  resolveBudgetZone,
 } from '../../../packages/chat-core/src/context-budget';
 import { createId } from '../utils/id';
 import { callLLM, callLLMStream } from './llm-runtime';
@@ -348,14 +353,7 @@ const TODO_BLOCKING_STATUSES = new Set(['blocked']);
 const BASE_MAX_ITERATIONS = 10;
 const TODO_AUTONOMOUS_MAX_ITERATIONS = 60;
 const TODO_AUTONOMOUS_EXTENSION_STEP = 10;
-const CONTEXT_BUDGET_SOFT_THRESHOLD = 85;
-const CONTEXT_BUDGET_HARD_THRESHOLD = 92;
 const CONTEXT_BUDGET_DEFAULT_TOKENS = 128_000;
-const CONTEXT_SUMMARY_RECENT_MESSAGES = 8;
-const CONTEXT_SUMMARY_MAX_CHARS = 32_000;
-const CONTEXT_SUMMARY_MAX_OUTPUT_TOKENS = 700;
-const CONTEXT_SUMMARY_SYSTEM_MARKER_START = '[CONTEXT_COMPACT_SUMMARY_BEGIN]';
-const CONTEXT_SUMMARY_SYSTEM_MARKER_END = '[CONTEXT_COMPACT_SUMMARY_END]';
 const CONTEXT_BUDGET_MAX_REPLAN_ATTEMPTS = 1;
 const CONTEXT_BUDGET_SOFT_ZONE_CODE = 'context_budget_risk';
 const CONTEXT_BUDGET_HARD_ZONE_CODE = 'context_budget_blocked';
@@ -402,11 +400,6 @@ const isSupportedChatImageMimeType = (value: unknown): boolean => {
   return Boolean(mimeType && CHAT_ATTACHMENT_IMAGE_MIME_TYPES.has(mimeType));
 };
 
-// BR14b Lot 21a — `ContextBudgetZone` + `ContextBudgetSnapshot` moved to
-// `packages/chat-core/src/context-budget.ts` (consumed by the pure helper
-// `writeContextBudgetStatus`). Local aliases keep the existing chat-service
-// references intact so the migration stays surgical.
-type ContextBudgetZone = ChatCoreContextBudgetZone;
 type ContextBudgetSnapshot = ChatCoreContextBudgetSnapshot;
 type ChatBootstrapStreamEvent = {
   eventType: string;
@@ -696,15 +689,6 @@ const inferContextBudgetMaxTokens = (
   return MODEL_CONTEXT_BUDGETS[model] ?? CONTEXT_BUDGET_DEFAULT_TOKENS;
 };
 
-const estimateTokenCountFromChars = (charCount: number): number =>
-  Math.max(1, Math.ceil(charCount / 4));
-
-const resolveBudgetZone = (occupancyPct: number): ContextBudgetZone => {
-  if (occupancyPct >= CONTEXT_BUDGET_HARD_THRESHOLD) return 'hard';
-  if (occupancyPct >= CONTEXT_BUDGET_SOFT_THRESHOLD) return 'soft';
-  return 'normal';
-};
-
 const estimateContextBudget = (input: {
   messages: ChatRuntimeMessage[];
   tools?: unknown;
@@ -713,31 +697,7 @@ const estimateContextBudget = (input: {
   modelId: string | null | undefined;
 }): ContextBudgetSnapshot => {
   const maxTokens = inferContextBudgetMaxTokens(input.providerId, input.modelId);
-  const messageChars = input.messages.reduce<number>((acc, message) => {
-    const base = `${message.role}:${toBudgetString(message.content)}`;
-    return acc + base.length;
-  }, 0);
-  const toolsChars = input.tools ? toBudgetString(input.tools).length : 0;
-  const rawInputChars = Array.isArray(input.rawInput)
-    ? input.rawInput.reduce<number>(
-        (acc, entry) => acc + toBudgetString(entry).length,
-        0,
-      )
-    : 0;
-  const estimatedTokens = estimateTokenCountFromChars(
-    messageChars + toolsChars + rawInputChars,
-  );
-  const occupancyPct = Math.min(
-    100,
-    Math.max(0, Math.round((estimatedTokens / maxTokens) * 100)),
-  );
-  const zone: ContextBudgetZone = resolveBudgetZone(occupancyPct);
-  return {
-    estimatedTokens,
-    maxTokens,
-    occupancyPct,
-    zone,
-  };
+  return estimateHostedBudget(input, maxTokens, toBudgetString);
 };
 
 const estimateToolResultProjectionChars = (
@@ -771,45 +731,6 @@ const estimateToolResultProjectionChars = (
   return 6_000;
 };
 
-const stripCompactSummaryFromSystemPrompt = (prompt: string): string => {
-  const startIndex = prompt.indexOf(CONTEXT_SUMMARY_SYSTEM_MARKER_START);
-  const endIndex = prompt.indexOf(CONTEXT_SUMMARY_SYSTEM_MARKER_END);
-  if (startIndex === -1 || endIndex === -1 || endIndex < startIndex) {
-    return prompt.trim();
-  }
-  const before = prompt.slice(0, startIndex).trim();
-  const after = prompt
-    .slice(endIndex + CONTEXT_SUMMARY_SYSTEM_MARKER_END.length)
-    .trim();
-  return `${before}\n\n${after}`.trim();
-};
-
-const injectCompactSummaryInSystemPrompt = (prompt: string, summary: string): string => {
-  const cleanPrompt = stripCompactSummaryFromSystemPrompt(prompt);
-  const cleanSummary = summary.trim();
-  if (!cleanSummary) return cleanPrompt;
-  return [
-    cleanPrompt,
-    '',
-    CONTEXT_SUMMARY_SYSTEM_MARKER_START,
-    'Conversation context summary (auto-generated for context budget compaction):',
-    cleanSummary,
-    CONTEXT_SUMMARY_SYSTEM_MARKER_END,
-  ].join('\n').trim();
-};
-
-const formatConversationForSummary = (messages: ChatRuntimeMessage[]): string =>
-  messages
-    .map((message, index) => {
-      const role = String(message.role || 'unknown').toUpperCase();
-      const content = toBudgetString(message.content).slice(
-        0,
-        CONTEXT_SUMMARY_MAX_CHARS,
-      );
-      return `#${index + 1} ${role}\n${content}`;
-    })
-    .join('\n\n');
-
 const compactConversationContext = async (input: {
   messages: ChatRuntimeMessage[];
   providerId: ProviderId;
@@ -827,54 +748,25 @@ const compactConversationContext = async (input: {
     systemMessage?.role === 'system'
       ? systemMessage
       : ({ role: 'system', content: '' } as const);
-  const keepTailCount =
-    conversation.length > CONTEXT_SUMMARY_RECENT_MESSAGES
-      ? CONTEXT_SUMMARY_RECENT_MESSAGES
-      : Math.min(2, conversation.length);
-  if (conversation.length <= keepTailCount) {
-    return {
-      compactedMessages: input.messages,
-      summary: '',
-      summarizedCount: 0,
-    };
-  }
-
-  const summaryTarget = conversation.slice(
-    0,
-    Math.max(0, conversation.length - keepTailCount),
-  );
-  const keepTail = conversation.slice(-keepTailCount);
-  const summaryInput = formatConversationForSummary(summaryTarget);
-  const summaryPrompt = [
-    'Summarize the conversation history for continuity.',
-    '- Keep key user goals, constraints, and unresolved questions.',
-    '- Keep factual tool outputs/evidence already established.',
-    '- Keep language concise, neutral, and faithful.',
-    '- Return plain markdown bullet points (max 12 bullets).',
-    '',
-    summaryInput,
-  ].join('\n');
-
-  const summaryResponse = await callLLM({
-    providerId: input.providerId,
-    model:
-      input.providerId === 'gemini'
-        ? 'gemini-3.1-flash-lite'
-        : 'gpt-5.4-nano',
-    userId: input.userId,
-    workspaceId: input.workspaceId,
-    messages: [{ role: 'user', content: summaryPrompt }],
-    maxOutputTokens: CONTEXT_SUMMARY_MAX_OUTPUT_TOKENS,
-    signal: input.signal,
+  const compacted = await compactContext(conversation, toBudgetString, async (prompt) => {
+    const response = await callLLM({
+      providerId: input.providerId,
+      model: input.providerId === 'gemini' ? 'gemini-3.1-flash-lite' : 'gpt-5.4-nano',
+      userId: input.userId,
+      workspaceId: input.workspaceId,
+      messages: [{ role: 'user', content: prompt }],
+      maxOutputTokens: summaryTokens,
+      signal: input.signal,
+    });
+    return String(response.choices?.[0]?.message?.content ?? '');
   });
-  const summary = String(
-    summaryResponse.choices?.[0]?.message?.content ?? '',
-  ).trim();
+  if (!compacted) return { compactedMessages: input.messages, summary: '', summarizedCount: 0 };
+  const { summary, tail: keepTail, summarizedCount } = compacted;
   const safeSystemContent =
     typeof safeSystemMessage.content === 'string'
       ? safeSystemMessage.content
       : toBudgetString(safeSystemMessage.content);
-  const nextSystemContent = injectCompactSummaryInSystemPrompt(
+  const nextSystemContent = injectSummary(
     safeSystemContent,
     summary,
   );
@@ -887,7 +779,7 @@ const compactConversationContext = async (input: {
       ...keepTail,
     ],
     summary,
-    summarizedCount: summaryTarget.length,
+    summarizedCount,
   };
 };
 
