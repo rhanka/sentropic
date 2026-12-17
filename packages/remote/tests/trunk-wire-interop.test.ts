@@ -241,6 +241,7 @@ test('should match h2a trunk-client handshake, AuthoritySyncStager SHA-256, ch:0
   assert.equal(adapter.activeLinkCount(), 1);
 
   // String generation & holderKind: 'human' from h2a translate cleanly across the broker boundary.
+  // cond5 rows 10-11: the generation is carried verbatim, never renumbered.
   peer.send({
     v: 1,
     t: 'term.opened',
@@ -256,11 +257,11 @@ test('should match h2a trunk-client handshake, AuthoritySyncStager SHA-256, ch:0
     size: { cols: 80, rows: 24 },
   });
   assert.equal(received.length, 1);
-  assert.equal(typeof received[0].record.generation, 'number');
+  assert.equal(typeof received[0].record.generation, 'string');
   assert.equal(received[0].record.holderKind, 'local');
   assert.equal(received[0].record.gap, false);
 
-  const brokerGen = received[0].record.generation as number;
+  const brokerGen = received[0].record.generation as string;
   admissions[0].socket.write({
     t: 'term.ctl',
     ch: 2,
