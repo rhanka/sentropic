@@ -1,4 +1,5 @@
 import { ALL_MCP_SCOPES } from '@sentropic/mcp-auth';
+import { UUID_V4 } from '../../services/product/cluster-id';
 
 export const CLUSTER_DISCOVERY_VERSION = '0.4' as const;
 export const CLUSTER_DISCOVERY_MAX_BYTES = 65_536 as const;
@@ -53,7 +54,6 @@ export interface ClusterDiscoveryConfig {
   readonly authorizedOrigins?: readonly string[];
   readonly pagesResource?: string;
 }
-export const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const originOf = (value: string, label: string): string => {
   const url = new URL(value);
   if (url.protocol !== 'https:') throw new Error(`${label} must be https`);
