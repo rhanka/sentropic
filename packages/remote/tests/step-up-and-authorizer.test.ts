@@ -347,7 +347,7 @@ test('SAT-02 & SAT-12: stolen-cookie connection isolation and release/kill vs te
   assert.ok(stopFrame && stopFrame.t === 'term.stop');
   assert.deepEqual(
     { sid: stopFrame.sid, generation: stopFrame.generation, incarnation: stopFrame.incarnation },
-    { sid: 'sess-1', generation: 1, incarnation: 'inc-1' },
+    { sid: 'sess-1', generation: '1', incarnation: 'inc-1' },
   );
   const drained = h.broker.drain();
   h.clock.advance(5_000);
