@@ -120,6 +120,25 @@ auth_ui_tgz="$(ls "$work"/src/sentropic-auth-ui-*.tgz)"
 receipt="$(node "$here/siblings.mjs" candidate "$siblings" @sentropic/auth-ui "$AUTH_UI")"
 if [ -n "$receipt" ]; then cp "$receipt" "$auth_ui_tgz"; fi
 
+# The candidate's @sentropic/contracts floor is a same-PR release, so no committed lock carries its
+# metadata yet. Authorize the packed contracts archive for every fixture that installs the candidate,
+# and prove which release the installed mesh resolves (tests/packaging/pages-consumer.spec.ts).
+# Prefer a verified sibling receipt or candidate closure archive before requiring a local build.
+receipt="$(node "$here/siblings.mjs" candidate "$siblings" @sentropic/contracts "$(train_version contracts)")"
+if [ -n "${CLUSTER_MESH_CANDIDATES:-}" ] || [ -z "$receipt" ]; then
+  if [ -z "${CLUSTER_MESH_CANDIDATES:-}" ] && [ -z "$receipt" ] && [ "${CLUSTER_MESH_PREPARE_ONLY:-}" != artifacts ]; then
+    [ -f ../contracts/dist/index.js ] || { echo 'ERROR: pack the contracts release first (make pack-contracts): the candidate requires its same-PR @sentropic/contracts' >&2; exit 1; }
+  fi
+  candidate_archive contracts "$work"
+  contracts_tgz="$(ls "$work"/sentropic-contracts-*.tgz)"
+  if [ -n "$receipt" ]; then cp "$receipt" "$contracts_tgz"; fi
+else
+  contracts_tgz="$work/$(basename "$receipt")"
+  cp "$receipt" "$contracts_tgz"
+fi
+echo "[contracts candidate] sha256 $(sha256sum "$contracts_tgz" | cut -d' ' -f1)"
+contracts_spec="file:$contracts_tgz"
+
 # Release-train specs for workspace packages that may be ahead of the registry
 # (pre-publication gate, e.g. before their publish jobs run): pack each one exactly as
 # published (dist built by the packaging.mk prerequisites), then resolve through the verified
@@ -232,7 +251,7 @@ stage() {
   mkdir -p "$dst"
   cp -R "$fixtures/$1/." "$dst/"
   if [ -f "$dst/package.json.in" ]; then
-    sed -e "s#__CANDIDATE__#$tgz#g" -e "s#__LLM_MESH__#$mesh_spec#g" \
+    sed -e "s#__CANDIDATE__#$tgz#g" -e "s#__CONTRACTS__#$contracts_spec#g" -e "s#__LLM_MESH__#$mesh_spec#g" \
       -e "s#__LLM_GATEWAY__#$gateway_spec#g" "$dst/package.json.in" > "$dst/package.json"
     rm "$dst/package.json.in"
     consumer "$dst"
@@ -244,12 +263,21 @@ stage() {
 # Bare consumer: the candidate only; optional peers stay absent.
 if [ "${CLUSTER_MESH_PREPARE_ONLY:-}" != artifacts ]; then
 fixture bare
-(cd "$work/bare" && node "$source_root/scripts/ci/locked-consumer.mjs" $quiet "$tgz" >/dev/null)
+(cd "$work/bare" && node "$source_root/scripts/ci/locked-consumer.mjs" $quiet "$tgz" "$contracts_tgz" >/dev/null)
+
+# Isolated candidate consumer: the packed candidate plus the packed contracts release, nothing else.
+# Proves the contracts release the installed mesh resolves, the public compose/pages subpath and its
+# runtime export (pages-consumer.spec.ts).
+consumer "$work/pages-consumer" "@sentropic/cluster-mesh=file:$tgz" "@sentropic/contracts=$contracts_spec"
+(cd "$work/pages-consumer" && node "$source_root/scripts/ci/locked-consumer.mjs" $quiet >/dev/null)
+tuple pages-consumer
 fi
 
 # Selected consumer: start from E8's committed lock, substituting the local artifacts candidate.
 # Candidate/sibling installs are provisional (`npm install`); the committed lock is not rewritten.
 # Train siblings retain committed registry URL/sha512 checks; artifacts verifies its installed candidate bytes.
+# The fixture pins the registry version of the candidate's same-PR contracts floor, so the packed
+# archive (a verified sibling receipt when CI exports one) is substituted here, exactly like a sibling.
 mkdir -p "$work/selected"
 cp "$fixtures/selected/package.json" "$work/selected/"
 cp "$fixtures/selected/package-lock.json" "$work/selected/committed-lock.json"
@@ -263,6 +291,7 @@ if [ "${REFRESH_LOCK:-}" = 1 ]; then
 fi
 consumer "$work/selected" "@sentropic/llm-mesh=$mesh_spec" \
   "@sentropic/llm-gateway=$gateway_spec" \
+  "@sentropic/contracts=$contracts_spec" \
   "@sentropic/auth-hono=$(src @sentropic/auth-hono "$AHONO")" \
   "@sentropic/auth-ui=$auth_ui_spec" \
   "@sentropic/comments=$comments_spec" \
@@ -290,16 +319,16 @@ tuple selected
 
 # Session mode: the public auth-hono tarball at llm-gateway's declared peer range.
 if [ "${CLUSTER_MESH_PREPARE_ONLY:-}" != artifacts ]; then
-consumer "$work/selected-session" "@sentropic/cluster-mesh=file:$tgz" "@sentropic/llm-mesh=$mesh_spec" \
-  "@sentropic/llm-gateway=$gateway_spec" "@sentropic/auth-hono=0.15.0" "hono=4.13.17"
+consumer "$work/selected-session" "@sentropic/cluster-mesh=file:$tgz" "@sentropic/contracts=$contracts_spec" \
+  "@sentropic/llm-mesh=$mesh_spec" "@sentropic/llm-gateway=$gateway_spec" "@sentropic/auth-hono=0.15.0" "hono=4.13.17"
 sources "$work/selected-session"
 (cd "$work/selected-session" && node "$source_root/scripts/ci/locked-consumer.mjs" $quiet >/dev/null)
 tuple selected-session
 fi
 
-# MCP consumer: only mesh is declared; platform and SDK resolve transitively.
+# MCP consumer: only mesh and its contracts release are declared; platform and SDK resolve transitively.
 if [ "${CLUSTER_MESH_PREPARE_ONLY:-}" != artifacts ]; then
-consumer "$work/mcp-consumer" "@sentropic/cluster-mesh=file:$tgz"
+consumer "$work/mcp-consumer" "@sentropic/cluster-mesh=file:$tgz" "@sentropic/contracts=$contracts_spec"
 (cd "$work/mcp-consumer" && node "$source_root/scripts/ci/locked-consumer.mjs" $quiet >/dev/null)
 tuple mcp-consumer
 fi
@@ -308,7 +337,8 @@ fi
 # (dist built by the packaging.mk prerequisite). The leaf must
 # load only when selected; the installed artifacts version must satisfy the declared range.
 if [ "$CM_ARTIFACTS_COMPAT" = 1 ]; then
-  consumer "$work/artifacts-consumer" "@sentropic/cluster-mesh=file:$tgz" "@sentropic/artifacts=file:$artifacts_tgz"
+  consumer "$work/artifacts-consumer" "@sentropic/cluster-mesh=file:$tgz" "@sentropic/contracts=$contracts_spec" \
+    "@sentropic/artifacts=file:$artifacts_tgz"
   sources "$work/artifacts-consumer"
   (cd "$work/artifacts-consumer" && node "$source_root/scripts/ci/locked-consumer.mjs" $quiet >/dev/null)
   tuple artifacts-consumer
@@ -347,6 +377,7 @@ for sib in llm-mesh llm-gateway auth-hono comments mcp-platform mcp-auth oauth-v
     llm-mesh) sib_spec="$mesh_spec" ;;
     llm-gateway) sib_spec="$gateway_spec" ;;
     comments) sib_spec="$comments_spec" ;;
+    contracts) sib_spec="$contracts_spec" ;;
     *) sib_spec="$(src @sentropic/"$sib" "$sib_ver")" ;;
   esac
   case "$sib_spec" in file:*) latest_overrides="$latest_overrides @sentropic/$sib=$sib_spec" ;; esac
@@ -371,23 +402,24 @@ fi
 old_installed="@sentropic/llm-mesh@0.21.2 @sentropic/llm-gateway@0.18.0"
 
 if [ "${CLUSTER_MESH_PREPARE_ONLY:-}" != artifacts ]; then
-# Old tuple (llm-mesh 0.21.2, llm-gateway 0.18.0), registry only: npm must refuse the out-of-range optional
-# peers. npm 11 either fails with ERESOLVE or exits 0 after dropping the conflicting root requests
+# Old tuple (llm-mesh 0.21.2, llm-gateway 0.18.0) from the registry, with the candidate's own
+# contracts release beside it: npm must refuse the out-of-range optional peers. npm 11 either fails
+# with ERESOLVE or exits 0 after dropping the conflicting root requests
 # ("ERESOLVE overriding peer dependency"); both leave the old tuple uninstalled and count as refused.
 # The skewed tree for the runtime refusal is built by --force, else by --legacy-peer-deps; which one works
 # depends on npm and on the registry state (--force dropped the old pair before the train was published and
 # builds it since), so the outcome is recorded here and only its invariants are asserted (skew-invariants.ts).
 fixture old-tuple
 : > "$work/old-tuple/npm-install-detail"
-attempt "$work/old-tuple" plain "$tgz" $old_installed
+attempt "$work/old-tuple" plain "$tgz" "$contracts_tgz" $old_installed
 case "$code $(installed "$work/old-tuple")" in
   "0 @sentropic/cluster-mesh@"*" $old_installed") echo accepted > "$work/old-tuple/npm-install-outcome"; skew=none ;;
   *) echo refused > "$work/old-tuple/npm-install-outcome"
     skew=force
-    attempt "$work/old-tuple" force --force "$tgz" $old_installed
+    attempt "$work/old-tuple" force --force "$tgz" "$contracts_tgz" $old_installed
     case "$(installed "$work/old-tuple")" in
       *" $old_installed") ;;
-      *) skew=legacy-peer-deps; attempt "$work/old-tuple" legacy-peer-deps --legacy-peer-deps "$tgz" $old_installed ;;
+      *) skew=legacy-peer-deps; attempt "$work/old-tuple" legacy-peer-deps --legacy-peer-deps "$tgz" "$contracts_tgz" $old_installed ;;
     esac ;;
 esac
 echo "skew-build=$skew" >> "$work/old-tuple/npm-install-detail"
@@ -400,7 +432,8 @@ if [ "${CLUSTER_MESH_PREPARE_ONLY:-}" != artifacts ]; then
 # llm-gateway ^0.18.0 (registry). What npm does is recorded as is; unless the plain install already built the
 # skewed tree (an invariant violation asserted by the spec) it is rebuilt with --legacy-peer-deps so the runtime
 # refusal is asserted on the skewed tree.
-consumer "$work/partial-bump" "@sentropic/cluster-mesh=file:$tgz" "@sentropic/llm-mesh=^0.21.2" "@sentropic/llm-gateway=^0.18.0"
+consumer "$work/partial-bump" "@sentropic/cluster-mesh=file:$tgz" "@sentropic/contracts=$contracts_spec" \
+  "@sentropic/llm-mesh=^0.21.2" "@sentropic/llm-gateway=^0.18.0"
 : > "$work/partial-bump/npm-install-detail"
 attempt "$work/partial-bump" plain
 skew=none

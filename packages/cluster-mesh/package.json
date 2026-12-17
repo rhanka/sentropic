@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/cluster-mesh",
-  "version": "0.30.18",
+  "version": "0.30.21",
   "description": "Injectable Cluster Mesh control-plane contracts, namespace modules, and single-instance runtime.",
   "type": "module",
   "license": "MIT",
@@ -244,6 +244,10 @@
       "types": "./dist/compose/mcp.d.ts",
       "import": "./dist/compose/mcp.js"
     },
+    "./compose/pages": {
+      "types": "./dist/compose/pages.d.ts",
+      "import": "./dist/compose/pages.js"
+    },
     "./mcp/artifacts": {
       "types": "./dist/integrations/mcp/artifacts.d.ts",
       "import": "./dist/integrations/mcp/artifacts.js"
@@ -311,7 +315,7 @@
     "test": "vitest run tests"
   },
   "dependencies": {
-    "@sentropic/contracts": "^0.3.0",
+    "@sentropic/contracts": "^0.3.1",
     "@sentropic/events": "^0.2.0",
     "@sentropic/mcp-platform": ">=0.4.0 <0.5.0",
     "@stablelib/sha256": "2.0.1",
