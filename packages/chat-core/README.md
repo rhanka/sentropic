@@ -7,6 +7,10 @@ subpaths. Importing the root does not initialize the client runtime.
 
 ## Plain Node
 
+Use `createAgentSession` from `@sentropic/chat-core/agent` for bounded text turns. The scoped
+transport posts the supplied JSON body with its abort signal and returns a Fetch Response.
+Read committed events with `events(afterSequence)`. Tool dispatch and compaction are unavailable.
+
 Import the agent loop from the package root. No Svelte installation, browser globals or
 `@sentropic/chat-ui` peer are required.
 
