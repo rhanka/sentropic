@@ -83,9 +83,8 @@ export class HostRegistryCatalogSource implements CatalogSource {
     const authority = this.ports.memoryAuthority?.(context);
     const claims = authority?.h2aContextMandateVerified === true
       ? ['sub', 'tid', 'h2a_context_mandate'] : ['sub', 'tid'];
-    // Product tools share the compiled plan but have a runner only on the generic MCP endpoint.
     const artifacts = this.permitted(this.project(registry, context, claims), context)
-      .filter(entry => registry.resolveTool(entry.tool.name)?.providerId === 'sentropic.artifacts');
+      .filter(entry => registry.resolveTool(entry.tool.name)?.providerId !== MEMORY_PROVIDER_ID);
     // No persisted tenant+agent opt-in means the connector is invisible: not filtered, absent.
     if (authority === undefined || !memoryOptedIn(authority)) return artifacts;
     return [...artifacts, ...this.memoryView(registry, context, authority, claims)];
