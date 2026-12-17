@@ -207,7 +207,7 @@
     "tests/fixtures/ui/browser.ts": "ba48f30935f4084c8e5de81fb4cf40b8d0e853a458dd0bfaf6f56d8e0bd60201",
     "tests/image-contract.test.ts": "dc812c41c45d898ea701db352ef80a239f60840e9fe7969d7cd08874681e1eba",
     "tests/jcs-wire.test.ts": "80f43eabdb8965adc42df5d78aaa094f1cc48e1e94812026ae79fea804071569",
-    "tests/main-startup.test.ts": "2df572461ca22c2c027e09aa0e1915f05e17c3487929697acc64b7defe8e8fc5",
+    "tests/main-startup.test.ts": "a86c202c06836709dc18ddc8a31f92fad4d3e8008aa32d62a7189ce5d7d39777",
     "tests/monday-smoke.test.ts": "013b4b80e99c452bfb0833c268780f6bf3bc2b215c5ebdad13becb65d373528f",
     "tests/observe-gate.test.ts": "ac8670bf7c1c9519dbae17dcdcc406fb58fa035b54cc45957951e2c16c4c8103",
     "tests/qualified-clock.test.ts": "5d10d7d4d5f874d86b9a2857a3551c68ec6347e011b73dd9bb9844773c7cd933",

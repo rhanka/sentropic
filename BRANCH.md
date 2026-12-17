@@ -44,6 +44,7 @@
 - [x] Lot 9e — Bind the HTTPS test certificate and listener to one loopback address.
 - [x] Lot 9f — Clear the injected clock fault before each interop run.
 - [x] Lot 9g — Verify cert-manager Secret keys against the PROD credential projection.
+- [x] Lot 9h — Reload mTLS files per probe and fence control on failed reads or renewal.
 - [x] Lot 10 — Run the Remote build and suite, publish and check CI and reviews.
 
 ## Feedback Loop
