@@ -43,7 +43,9 @@
 - [x] RED — All five fixtures failed. The command exceeded the budget, automatic compaction was absent and compact() rejected before a summary request.
 - [x] Matched 40 differential API summary traces across five providers, including the exact hosted prompt, model selection, tail and 700-token cap.
 - [x] Reran the same differential after injecting the server summarizer into the shared compactor.
-- [x] GREEN — strict TypeScript, 764 chat-core tests and packed JSON turn without UI peers. Reproduced and fixed deferred hard projections and detached compact calls. Rechecked all eight local cases, API estimates, summaries and parked/executed round traces.
-- [x] Production additions against feat/stp-score-b3 — 139.
-- [x] Preview `/home/antoinefa/src/sentropic/tmp/clones/stp-score/tmp/preview-b4/sentropic-chat-core-0.3.4.tgz`
-- [x] SHA-256 `3e0bd0d6b4ca555bc883c971df83c0d9df10094f0b28420ba2b6010b3f2b6aba`
+- [x] GREEN — strict TypeScript, 765 chat-core tests and packed JSON turn without UI peers. Reproduced and fixed deferred hard projections and detached compact calls. Rechecked all eight local cases, API estimates, summaries and parked/executed round traces.
+- [x] Production additions against feat/stp-score-b3 — 142, or 148 including README.
+- [x] Preview `/home/antoinefa/src/sentropic/tmp/clones/stp-score/tmp/preview-b4-final/sentropic-chat-core-0.3.4.tgz`
+- [x] SHA-256 `d759f65102ddc284ee5c0d92e1311b7f83c39d30196358e4f2ea2176eda09d5a`
+- [x] Review fix — reproduced duplicate execution after losing a follow-up model response. Bind approvals to wire IDs and retain used IDs across failed turns. Reran all fixtures.
+- [x] Verified the final archive with four local router cases covering native and canonical JSON and SSE, count_tokens, shell, journal, replay and compaction. API typecheck passed and lint reported four unchanged console warnings.

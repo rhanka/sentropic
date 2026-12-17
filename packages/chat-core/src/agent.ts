@@ -39,7 +39,7 @@ export interface AgentOptions {
   effect?: (entry: { phase: 'intent' | 'outcome'; id: string; name: string; args: object; result?: unknown }) => Promise<void>;
   usage?: (report: ReturnType<ReturnType<typeof createSessionTurnMeter>['reported']>) => void;
   shell?: SessionTurnPorts['shell'];
-  authorize?: (name: string, args: object, signal: AbortSignal) => Promise<boolean>;
+  authorize?: (name: string, args: object, signal: AbortSignal, callId: string) => Promise<boolean>;
   journal?: (turn: { scope: Scope; model: Model; prompt: string; content: string; messages?: Message[] }) => Promise<void>;
   limits?: { contextWindow?: number; countTimeoutMs?: number; soft?: number; hard?: number;
     timeoutMs?: number; shellTimeoutMs?: number; maxOutputBytes?: number };
@@ -81,6 +81,7 @@ export function createAgentSession(options: AgentOptions) {
     finally { signal.removeEventListener('abort', abort); }
   }
   let ambiguous = false;
+  const seen = new Set<string>();
   const history = structuredClone([...(options.history ?? [])]);
   const events: StoredStreamEvent[] = [];
   let active: AbortController | undefined;
@@ -115,7 +116,7 @@ export function createAgentSession(options: AgentOptions) {
       if (ids.length || older.at(-1)?.role !== 'assistant') throw new Error('Incomplete history');
       const limit = Math.min(2048, Math.floor(contextWindow / older.length));
       const serialize = (value: unknown) => JSON.stringify(value, (_, b) =>
-        b?.type === 'tool_result' && b.content.length > limit ? { ...b, content: b.content.slice(0, limit) + '…' } : b);
+        b?.type === 'tool_result' && typeof b.content === 'string' && b.content.length > limit ? { ...b, content: b.content.slice(0, limit) + '…' } : b);
       const result = await compactContext(history.slice(covered), serialize, async content => {
         const body = { model: modelId, max_tokens: summaryTokens, stream: false, messages: [{ role: 'user' as const, content }] };
         if ((await measure(options, body, signal)).zone === 'hard') throw new Error('Summary budget exceeded');
@@ -154,7 +155,6 @@ export function createAgentSession(options: AgentOptions) {
         createdAt, sequence: i + 1 }));
     await messageStore.insertMany([...rows, { id: streamId, sessionId, role: 'assistant',
       content: null, sequence: rows.length + 1, createdAt }]);
-    const seen = new Set<string>();
     const sequencer = new InMemoryStreamSequencer();
     const shellTimeoutMs = options.limits?.shellTimeoutMs ?? timeout, deadlineAt = Date.now() + timeout;
     let snapshot: ContextBudgetSnapshot;
@@ -179,7 +179,7 @@ export function createAgentSession(options: AgentOptions) {
           let result: unknown = { status: 'denied' };
           if (tool?.validate(structuredClone(args)) === true &&
               (name === 'bash' ? options.shell && typeof args.command === 'string' : tool.execute) &&
-              await options.authorize?.(name, structuredClone(args), signal) === true) {
+              await options.authorize?.(name, structuredClone(args), signal, id) === true) {
             signal.throwIfAborted();
             await record('intent');
             signal.throwIfAborted();
