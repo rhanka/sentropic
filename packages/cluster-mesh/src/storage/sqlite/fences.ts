@@ -45,8 +45,10 @@ export class SqliteFenceStore {
   }
 
   #ensureSchema(): void {
-    ensureCanonicalOwnedTable(this.engine.db, 'cm_writer_fences');
-    ensureCanonicalOwnedTable(this.engine.db, 'cm_journal_lanes');
+    this.#withImmediateTx(false, () => {
+      ensureCanonicalOwnedTable(this.engine.db, 'cm_writer_fences');
+      ensureCanonicalOwnedTable(this.engine.db, 'cm_journal_lanes');
+    });
   }
 
   #withImmediateTx<T>(inTx: boolean, operation: () => T): T {
