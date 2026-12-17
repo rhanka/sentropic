@@ -136,6 +136,21 @@ test('should reflect all five host and presence join outcomes carried by the age
   assert.deepEqual(model.read(nodeA)?.rows.map((entry) => entry.sid), ['0001', '0003', '0004']);
 });
 
+test('should carry the row `excluded` flag through snapshots and deltas without touching `operable`', () => {
+  const { model, connect } = setup();
+  const link = connect(nodeA);
+  const published = [row(1, { excluded: true }), row(2, { excluded: false }), row(3)];
+  for (const record of snapshot(published)) link.send(record);
+
+  const slice = model.read(nodeA);
+  assert.deepEqual(slice?.rows.map((entry) => entry.excluded), [true, false, undefined]);
+  // The flag is a presence hint of the row, never a second operand on the gate.
+  assert.deepEqual(slice?.rows.map((entry) => entry.operable), [true, true, true]);
+
+  link.send({ t: 'cat.delta', upserts: [row(2, { excluded: true })], removes: [] });
+  assert.deepEqual(model.read(nodeA)?.rows.map((entry) => entry.excluded), [true, true, undefined]);
+});
+
 test('should isolate the same node and session IDs in different admitted tenants', () => {
   const { model, connect } = setup();
   const owner = connect(nodeA);
