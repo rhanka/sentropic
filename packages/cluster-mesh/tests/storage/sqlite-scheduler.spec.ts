@@ -138,4 +138,282 @@ describe('S2g SQLite coordinated single-writer scheduler', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it('routes every durable mutation lane (ordinary, fences, journal, generations, purge) through one coordinated scheduler without collision', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s2g-all-lanes-'));
+    const pathNoGen = join(dir, 'no-gen.db');
+    const pathFull = join(dir, 'full.db');
+    const scope = { tenantId: 't-lanes', workspaceId: 'w-lanes' };
+    const grant = liveGrant({ token: 'g-lanes', scope, principalId: 'writer-lanes' });
+
+    // Even without generations, durable fences/journal kernel exposes the shared scheduler
+    const kNoGen = createSqliteKernel({
+      path: pathNoGen,
+      moduleId: 'engram-live',
+      incarnation: 'inc-no-gen',
+      cursorSecret: 'sec-no-gen',
+      durable: { journal: true, fences: true },
+    });
+    try {
+      assert.ok(kNoGen.scheduler, 'durable kernel without generations must still expose unified scheduler');
+    } finally {
+      kNoGen.close();
+    }
+
+    // Full durable kernel: fire concurrent mutations across ALL lanes simultaneously
+    const k = createSqliteKernel({
+      path: pathFull,
+      moduleId: 'engram-live',
+      incarnation: 'inc-all-lanes',
+      cursorSecret: 'sec-all-lanes',
+      durable: { journal: true, fences: true, generations: true, lifecycle: true },
+    });
+    try {
+      k.provisionFence(scope, 'writer-lanes', { fenceId: 'lane-conc', epoch: '1' });
+      const bound = k.bindNew(grant) as unknown as ScopedRuntime & {
+        journalFence(): Promise<{ fenceId: string; epoch: string; ownerId: string; incarnation: string; expiresAt: string | null }>;
+        journalRead(consumer: string, after: number, limit: number): Promise<{ events: readonly { seq: number }[]; watermark: number }>;
+        journalCheckpoint(consumer: string, expected: number, next: number, fence: unknown): Promise<void>;
+      };
+      const g = bound.generationsExact(GEN_V1_CLAIM);
+      const jFence = await bound.journalFence();
+
+      // Seed one chain for journal checkpoint and one generation for disposal
+      await bound.commitAtomic({
+        guards: [],
+        records: [],
+        appends: [{ chainId: 'seed-c', record: { id: 's1', bytes: '{}', hash: 'hs1' }, expectation: { kind: 'absent', allocation: '0' } }],
+        updates: [],
+        relationships: [],
+        barriers: [],
+        purgeIntents: [],
+        indexWrites: [],
+      });
+      await bound.journalRead('c-lanes', 0, 10);
+
+      // Hold a fenced write open across a microtask turn while firing ordinary, generation, journal, and barrier/purge lanes
+      let releaseHold!: () => void;
+      const holdEntered = new Promise<void>((resolve) => {
+        void k.fences!.withFencedWrite(
+          scope,
+          'writer-lanes',
+          { fenceId: 'lane-conc', epoch: '1' },
+          'inc-all-lanes',
+          async () => {
+            resolve();
+            await new Promise<void>((done) => {
+              releaseHold = done;
+            });
+            k.engine.db.prepare("INSERT OR REPLACE INTO cm_meta(key, value) VALUES('probe_fenced', 'ok')").run();
+          },
+        );
+      });
+      await holdEntered;
+
+      const concurrent = Promise.all([
+        bound.commitAtomic({
+          guards: [],
+          records: [],
+          appends: [{ chainId: 'conc-c', record: { id: 'cc1', bytes: '{}', hash: 'hcc1' }, expectation: { kind: 'absent', allocation: '0' } }],
+          updates: [],
+          relationships: [],
+          barriers: [],
+          purgeIntents: [],
+          indexWrites: [],
+        }),
+        (async () => {
+          const h = await g.begin('v-conc');
+          await g.stage(h, { records: { k: 'v' } });
+          await g.sealStep(h, 10);
+          return g.publish(h, { metadata: 'conc' });
+        })(),
+        bound.journalCheckpoint('c-lanes', 0, 1, jFence),
+        k.fences!.withFencedWrite(scope, 'writer-lanes', { fenceId: 'lane-conc', epoch: '1' }, 'inc-all-lanes', async () => 'ok-2'),
+      ]);
+
+      releaseHold();
+      const results = await concurrent;
+      assert.equal(results[1].pointerVersion, 1);
+      assert.equal(results[3], 'ok-2');
+      assert.equal(await bound.readHead('conc-c'), 'hcc1');
+      assert.equal(k.scheduler!.metrics().maxConcurrentActive, 1, 'all lanes serialized with maxConcurrentActive === 1');
+    } finally {
+      k.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  // MAJOR 2: Bounded displacement in both directions with already-aged backlog + queue & end-to-end rebase deadlines
+  it('enforces bidirectional bounded displacement on an already-aged historical backlog and end-to-end deadlines with an injected clock', async () => {
+    let clockMs = 1_000;
+    const scheduler = new SqliteWriterScheduler({
+      maxConsecutiveHot: 2,
+      maxConsecutiveHistorical: 1,
+      historicalAgeThresholdMs: 100,
+      nowMs: () => clockMs,
+    });
+
+    const order: string[] = [];
+    let releaseHold!: () => void;
+    const holdStarted = new Promise<void>((resolve) => {
+      void scheduler.schedule('hot', async () => {
+        order.push('hold');
+        resolve();
+        await new Promise<void>((done) => {
+          releaseHold = done;
+        });
+      });
+    });
+    await holdStarted;
+
+    // Seed historical backlog and age it PAST historicalAgeThresholdMs before admitting hot work
+    const work: Promise<void>[] = [];
+    for (let i = 1; i <= 4; i++) {
+      work.push(
+        scheduler.schedule('historical', async () => {
+          order.push(`hist-${i}`);
+        }),
+      );
+    }
+    clockMs += 500; // All 4 historical tasks are now aged (500ms >= 100ms)
+    for (let i = 1; i <= 4; i++) {
+      work.push(
+        scheduler.schedule('hot', async () => {
+          order.push(`hot-${i}`);
+        }),
+      );
+    }
+
+    releaseHold();
+    await Promise.all(work);
+
+    // Must interleave with bounded displacement in BOTH directions: never >1 consecutive aged historical, never >2 consecutive hot
+    assert.deepEqual(order, ['hold', 'hist-1', 'hot-1', 'hist-2', 'hot-2', 'hist-3', 'hot-3', 'hist-4', 'hot-4']);
+
+    // Verify maxConsecutiveHistorical > 1 (e.g. 2) bounds aged historical burst cleanly as well
+    clockMs = 2_000;
+    const scheduler2 = new SqliteWriterScheduler({
+      maxConsecutiveHot: 2,
+      maxConsecutiveHistorical: 2,
+      historicalAgeThresholdMs: 100,
+      nowMs: () => clockMs,
+    });
+    const order2: string[] = [];
+    let releaseHoldB!: () => void;
+    const holdBStarted = new Promise<void>((resolve) => {
+      void scheduler2.schedule('hot', async () => {
+        order2.push('hold');
+        resolve();
+        await new Promise<void>((done) => {
+          releaseHoldB = done;
+        });
+      });
+    });
+    await holdBStarted;
+    const work2: Promise<void>[] = [];
+    for (let i = 1; i <= 3; i++) {
+      work2.push(scheduler2.schedule('historical', async () => { order2.push(`hist-${i}`); }));
+    }
+    clockMs += 500;
+    for (let i = 1; i <= 2; i++) {
+      work2.push(scheduler2.schedule('hot', async () => { order2.push(`hot-${i}`); }));
+    }
+    releaseHoldB();
+    await Promise.all(work2);
+    assert.deepEqual(order2, ['hold', 'hist-1', 'hist-2', 'hot-1', 'hist-3', 'hot-2']);
+
+    // Queue deadline rejection without executing body
+    clockMs = 5_000;
+    let releaseHold2!: () => void;
+    const hold2Started = new Promise<void>((resolve) => {
+      void scheduler.schedule('hot', async () => {
+        resolve();
+        await new Promise<void>((done) => {
+          releaseHold2 = done;
+        });
+      });
+    });
+    await hold2Started;
+
+    let expiredBodyRan = false;
+    const expiredPromise = scheduler.schedule(
+      'historical',
+      async () => {
+        expiredBodyRan = true;
+      },
+      { deadlineMs: 50 },
+    );
+    const validPromise = scheduler.schedule('hot', async () => 'survived', { deadlineMs: 500 });
+    clockMs += 100; // Exceeds expiredPromise's 50ms deadline while waiting in queue, stays within validPromise's 500ms
+    releaseHold2();
+
+    await assert.rejects(
+      () => expiredPromise,
+      (err: unknown) => err instanceof StorageCapacityExceededError && err.code === 'capacity-exceeded',
+    );
+    assert.equal(expiredBodyRan, false, 'expired queued task must be rejected before running body');
+    assert.equal(await validPromise, 'survived');
+
+    // End-to-end rebase deadline starts at submission/enqueue BEFORE admission through SQLite scheduler
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s2g-sched-deadline-'));
+    const path = join(dir, 'sched-deadline.db');
+    let kClock = 10_000;
+    const k = createSqliteKernel({
+      path,
+      moduleId: 'engram-live',
+      incarnation: 'inc-sched-deadline',
+      cursorSecret: 'sec-sched-deadline',
+      now: () => new Date(kClock).toISOString(),
+      durable: {
+        journal: true,
+        fences: true,
+        scheduler: { nowMs: () => kClock },
+        generations: {
+          nowMs: () => kClock,
+          rebaseMaxima: { maxTransactionDurationMs: 50 },
+        },
+      },
+    });
+    try {
+      const bound = k.bindNew(liveGrant({ token: 'g-sched-dl' })) as unknown as ScopedRuntime;
+      const g = bound.generationsExact(GEN_V1_CLAIM);
+
+      const g1 = await g.begin('v-dl');
+      await g.stage(g1, { records: { a: '1' } });
+      await g.sealStep(g1, 5);
+      await g.publish(g1, { metadata: 'G1' });
+
+      const stale = await g.begin('v-dl');
+      await g.stage(stale, { records: { b: '2' } });
+
+      const g2 = await g.begin('v-dl');
+      await g.stage(g2, { records: { c: '3' } });
+      await g.sealStep(g2, 5);
+      await g.publish(g2, { metadata: 'G2' });
+
+      let releaseWriter!: () => void;
+      const writerHeld = new Promise<void>((resolve) => {
+        void k.scheduler!.schedule('hot', async () => {
+          resolve();
+          await new Promise<void>((done) => {
+            releaseWriter = done;
+          });
+        });
+      });
+      await writerHeld;
+
+      const queuedRebase = g.rebase(stale, {});
+      kClock += 100; // Wait duration already exceeds 50ms BEFORE rebase is even admitted to SQLite tx!
+      releaseWriter();
+
+      await assert.rejects(
+        () => queuedRebase,
+        (err: unknown) => err instanceof StorageCapacityExceededError && err.code === 'capacity-exceeded',
+      );
+      assert.equal(await g.state('v-dl', stale.generation), 'staging', 'deadline-expired rebase must never mutate DB');
+    } finally {
+      k.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'vitest';
-import { toCommitAndChangedFileFacts } from '@sentropic/engram-live';
+import { toCommitAndChangedFileFacts, toTrackedRefFact } from '@sentropic/engram-live';
 import {
   buildGenerationCompletionMessage,
   buildLiveFactBatch,
@@ -38,8 +38,9 @@ import {
   INITIAL_DECLARATION_REVISION,
   type WorkspaceDeclarationDto,
 } from '../src/live-storage/registration.js';
-import { StorageDeniedError } from '../src/storage/errors.js';
+import { StorageDeniedError, StorageInvalidCommandError } from '../src/storage/errors.js';
 import { grantFor } from './storage/authority-corpus.js';
+import { expectCode } from './storage/atomic-corpus.js';
 
 const makeDeclarationFixture = (tenant: string, suffix: string) => {
   const clone = deriveCloneIdentity({
@@ -576,6 +577,134 @@ describe('L3a-L2 bounded pinned readers', () => {
       if (pSmall.cursor) await store.readers.closeCursor(scope, grant, pSmall.cursor);
 
       await store.readers.closeCursor(scope, grant, page.cursor);
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('Finding 15 RED: an empty page whose framing exceeds limitBytes is rejected, and every page reports its exact canonical fixed point', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-live-f15-bounds-'));
+    const path = join(dir, 'live-f15.db');
+    const scope = { tenantId: 'tenant-f15', workspaceId: 'ws-f15' };
+    const grant = grantFor({
+      token: 'g-live-f15',
+      moduleId: 'engram-live',
+      scope,
+      operations: ['read', 'write', 'publish', 'maintain'],
+    });
+    const nowMs = Date.parse('2026-12-16T07:45:00.000Z');
+    const clock = () => new Date(nowMs).toISOString();
+    const { declaration, clone } = makeDeclarationFixture(scope.tenantId, 'repo-f15');
+    const view = committedViewName(clone.cloneId);
+    const refNames = ['refs/heads/main', 'refs/heads/next', 'refs/heads/release'];
+
+    const store = openLiveSqliteStore({ path, incarnation: 'live-f15-inc-1', cursorSecret: 's-f15', now: clock });
+    try {
+      store.declarations.register(scope, declaration);
+      const { token } = await store.issueFencingToken({
+        scope,
+        declaration,
+        view: 'committed',
+        ownerId: grant.principalId,
+        ttlMs: 120_000,
+      });
+
+      // 1. Publish three tracked refs so the view has facts to paginate
+      const bRefs = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: 'gen:0000004101',
+        batchId: 'batch:f15-refs',
+        facts: refNames.map((refName, i) =>
+          toTrackedRefFact(clone.cloneId, 'sha1', {
+            refName,
+            kind: 'local-branch',
+            oid: `${i + 1}`.repeat(40),
+            generation: 1,
+            activity: null,
+            deletedAt: null,
+            lastObservedAt: nowMs,
+          }),
+        ),
+      });
+      const rRefs = await store.adapter.deliverBatch(scope, grant, bRefs, token, {
+        observationFrontier: { domains: { refs: '1' } },
+      });
+      const pubRefs = await store.adapter.completeGeneration(
+        scope,
+        grant,
+        makeCommittedCompletion('gen:0000004101', bRefs.scope, declaration, [rRefs], nowMs),
+        token,
+      );
+      assert.equal(pubRefs.status, 'published');
+
+      // 2. Sweep byte bounds that cross the encodedBytes digit boundaries: every page MUST be an exact fixed point
+      for (const limitBytes of [400, 480, 500, 560, 624, 700, 800, 999, 1000, 1001, 1024, 1536, 1999, 2000, 2048, 4096]) {
+        try {
+          const page = await store.readers.readPage(scope, grant, { views: [view], limitBytes, ttlMs: 60_000 });
+          if (page.outcome !== 'page') continue;
+          const measured = canonicalEncodeValue(page).byteLength;
+          assert.equal(
+            page.encodedBytes,
+            measured,
+            `reported encodedBytes must equal the canonical serialized page (limitBytes=${limitBytes})`,
+          );
+          assert.ok(measured <= limitBytes, `page (${measured} bytes) must stay within limitBytes=${limitBytes}`);
+          if (page.cursor) await store.readers.closeCursor(scope, grant, page.cursor);
+        } catch (error) {
+          assert.ok(
+            error instanceof StorageInvalidCommandError,
+            `only invalid-command may reject a byte bound (limitBytes=${limitBytes})`,
+          );
+        }
+      }
+
+      // 3. Tombstone every ref so the current generation frames zero facts
+      const bTombstones = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: 'gen:0000004102',
+        batchId: 'batch:f15-tombstones',
+        facts: refNames.map((refName) =>
+          toTrackedRefFact(clone.cloneId, 'sha1', {
+            refName,
+            kind: 'local-branch',
+            oid: null,
+            generation: 2,
+            activity: null,
+            deletedAt: nowMs + 1,
+            lastObservedAt: nowMs + 1,
+          }),
+        ),
+      });
+      const rTombstones = await store.adapter.deliverBatch(scope, grant, bTombstones, token, {
+        observationFrontier: { domains: { refs: '2' } },
+      });
+      const pubTombstones = await store.adapter.completeGeneration(
+        scope,
+        grant,
+        makeCommittedCompletion('gen:0000004102', bTombstones.scope, declaration, [rTombstones], nowMs + 1),
+        token,
+      );
+      assert.equal(pubTombstones.status, 'published');
+      const metaRaw = await store.adapter.readCurrentRecord(scope, grant, view, LIVE_INDEX_META_KEY);
+      assert.equal(
+        (JSON.parse(metaRaw ?? '{}') as { totalKeys?: number }).totalKeys,
+        0,
+        'the tombstone-only generation must index zero live facts',
+      );
+
+      // 4. An empty page whose framing alone exceeds limitBytes MUST be rejected, never returned over-limit
+      await expectCode(
+        () => store.readers.readPage(scope, grant, { views: [view], limitBytes: 64, ttlMs: 60_000 }),
+        'invalid-command',
+        'empty page framing above limitBytes must be rejected instead of returned over-limit',
+      );
     } finally {
       store.close();
       rmSync(dir, { recursive: true, force: true });

@@ -3,12 +3,15 @@
 // in cm_writer_fences. Coordinated mutations verify the durable fence before
 // waiting, again after lock wait, and inside BEGIN IMMEDIATE before COMMIT.
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { backendScopeKey } from '../backend.js';
 import { isIsoDateString, validateWriterFence, type StorageScope, type WriterFence } from '../contracts.js';
 import { StorageDeniedError, StorageInvalidCommandError } from '../errors.js';
 import { CanonicalOwnershipError } from '../instance-ownership.js';
 import type { SqliteEngine } from './engine.js';
+import { ensureCanonicalOwnedTable } from './schema.js';
+import type { SqliteWriterScheduler } from './scheduler.js';
 
 export interface DurableWriterFenceRow {
   readonly scopeKey: string;
@@ -26,65 +29,42 @@ export interface DurableJournalFence extends WriterFence {
   readonly expiresAt: string | null;
 }
 
-const isBusyError = (error: unknown): boolean => /busy|locked/i.test((error as Error)?.message ?? '');
+const isBusyError = (error: unknown): boolean =>
+  /busy|locked|cannot start a transaction within a transaction/i.test((error as Error)?.message ?? '');
 
 export class SqliteFenceStore {
   private readonly scopeQueues = new Map<string, Promise<void>>();
-  private txDepth = 0;
-  private savepointSeq = 0;
+  private readonly txContext = new AsyncLocalStorage<object>();
 
   constructor(
     private readonly engine: SqliteEngine,
     private readonly clock: () => string = () => new Date().toISOString(),
+    private readonly scheduler?: SqliteWriterScheduler,
   ) {
     this.#ensureSchema();
   }
 
   #ensureSchema(): void {
-    this.engine.db.exec(`
-      CREATE TABLE IF NOT EXISTS cm_writer_fences (
-        scope_key TEXT NOT NULL,
-        fence_id TEXT NOT NULL,
-        owner_id TEXT NOT NULL,
-        epoch TEXT NOT NULL,
-        incarnation TEXT NOT NULL,
-        expires_at TEXT,
-        updated_at TEXT NOT NULL,
-        PRIMARY KEY (scope_key, fence_id)
-      );
-      CREATE TABLE IF NOT EXISTS cm_journal_lanes (
-        scope_key TEXT NOT NULL,
-        owner_id TEXT NOT NULL,
-        fence_id TEXT NOT NULL,
-        PRIMARY KEY (scope_key, owner_id)
-      );
-    `);
+    ensureCanonicalOwnedTable(this.engine.db, 'cm_writer_fences');
+    ensureCanonicalOwnedTable(this.engine.db, 'cm_journal_lanes');
   }
 
   #withImmediateTx<T>(inTx: boolean, operation: () => T): T {
-    if (inTx || this.txDepth > 0) {
+    if (inTx) {
       this.engine.assertOwnership();
-      if (this.txDepth > 0 && !inTx) {
-        const sp = `cm_fence_sp_${++this.savepointSeq}`;
-        this.engine.db.exec(`SAVEPOINT ${sp}`);
-        try {
-          const result = operation();
-          this.engine.assertOwnership();
-          this.engine.db.exec(`RELEASE SAVEPOINT ${sp}`);
-          return result;
-        } catch (error) {
-          try {
-            this.engine.db.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
-            this.engine.db.exec(`RELEASE SAVEPOINT ${sp}`);
-          } catch {
-            /* savepoint already released */
-          }
-          throw error;
-        }
-      }
       const result = operation();
       this.engine.assertOwnership();
       return result;
+    }
+    if (this.txContext.getStore() !== undefined) {
+      // No silent SAVEPOINT join: a synchronous fence lane issued inside (or
+      // during) another fence transaction is busy-refused. The transaction
+      // owner may compose explicitly with inTx=true; independent callers use
+      // the scheduled variants, which serialize behind the active writer.
+      throw new CanonicalOwnershipError(
+        'instance-busy',
+        'SQLite fence lane cannot join an active fence transaction; use the scheduled variant outside it',
+      );
     }
     const db = this.engine.db;
     try {
@@ -93,23 +73,22 @@ export class SqliteFenceStore {
       if (!isBusyError(error)) throw error;
       throw new CanonicalOwnershipError('instance-busy', `SQLite fence tx could not start: ${(error as Error).message}`);
     }
-    this.txDepth += 1;
-    try {
-      this.engine.assertOwnership();
-      const result = operation();
-      this.engine.assertOwnership();
-      db.exec('COMMIT');
-      return result;
-    } catch (error) {
+    return this.txContext.run({}, () => {
       try {
-        db.exec('ROLLBACK');
-      } catch {
-        /* already rolled back */
+        this.engine.assertOwnership();
+        const result = operation();
+        this.engine.assertOwnership();
+        db.exec('COMMIT');
+        return result;
+      } catch (error) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          /* already rolled back */
+        }
+        throw error;
       }
-      throw error;
-    } finally {
-      this.txDepth -= 1;
-    }
+    });
   }
 
   async #serializeScope<T>(scopeKey: string, work: () => Promise<T>): Promise<T> {
@@ -355,6 +334,40 @@ export class SqliteFenceStore {
     });
   }
 
+  async provisionFenceScheduled(
+    scope: StorageScope,
+    ownerId: string,
+    fence: WriterFence,
+    incarnation: string,
+    expiresAt: string | null = null,
+  ): Promise<DurableWriterFenceRow> {
+    if (this.scheduler) {
+      return this.scheduler.schedule('hot', async () =>
+        this.provisionFence(scope, ownerId, fence, incarnation, expiresAt, false),
+      );
+    }
+    return this.#serializeScope(backendScopeKey(scope), async () =>
+      this.provisionFence(scope, ownerId, fence, incarnation, expiresAt, false),
+    );
+  }
+
+  async rotateFenceScheduled(
+    scope: StorageScope,
+    fence: WriterFence,
+    incarnation: string,
+    ownerId?: string,
+    expiresAt: string | null = null,
+  ): Promise<DurableWriterFenceRow> {
+    if (this.scheduler) {
+      return this.scheduler.schedule('hot', async () =>
+        this.rotateFence(scope, fence, incarnation, ownerId, expiresAt, false),
+      );
+    }
+    return this.#serializeScope(backendScopeKey(scope), async () =>
+      this.rotateFence(scope, fence, incarnation, ownerId, expiresAt, false),
+    );
+  }
+
   /** Serialized fenced write (§13.4): verifies the fence before waiting, again
    * immediately after acquiring the scope lock, and again inside BEGIN IMMEDIATE
    * right before COMMIT so a superseded writer can never commit. */
@@ -368,7 +381,7 @@ export class SqliteFenceStore {
     // 1. Pre-wait check
     this.verifyFence(scope, ownerId, fence, incarnation);
     const scopeKey = backendScopeKey(scope);
-    return this.#serializeScope(scopeKey, async () => {
+    const runSerialized = async (): Promise<T> => {
       // 2. Post-lock-wait revalidation before executing work
       this.verifyFence(scope, ownerId, fence, incarnation);
       const db = this.engine.db;
@@ -378,24 +391,24 @@ export class SqliteFenceStore {
         if (!isBusyError(error)) throw error;
         throw new CanonicalOwnershipError('instance-busy', `SQLite fenced write could not start: ${(error as Error).message}`);
       }
-      this.txDepth += 1;
-      try {
-        this.verifyFence(scope, ownerId, fence, incarnation);
-        const result = await work();
-        // 3. Final commit-time revalidation inside the active SQLite transaction
-        this.verifyFence(scope, ownerId, fence, incarnation);
-        db.exec('COMMIT');
-        return result;
-      } catch (error) {
+      return this.txContext.run({}, async () => {
         try {
-          db.exec('ROLLBACK');
-        } catch {
-          /* already rolled back */
+          this.verifyFence(scope, ownerId, fence, incarnation);
+          const result = await work();
+          // 3. Final commit-time revalidation inside the active SQLite transaction
+          this.verifyFence(scope, ownerId, fence, incarnation);
+          db.exec('COMMIT');
+          return result;
+        } catch (error) {
+          try {
+            db.exec('ROLLBACK');
+          } catch {
+            /* already rolled back */
+          }
+          throw error;
         }
-        throw error;
-      } finally {
-        this.txDepth -= 1;
-      }
-    });
+      });
+    };
+    return this.scheduler ? this.scheduler.schedule('hot', runSerialized) : this.#serializeScope(scopeKey, runSerialized);
   }
 }

@@ -56,6 +56,7 @@ export interface SqlitePinHost {
   readViewRow(scopeKey: string, view: string): { generation: string | null; version: number };
   ensureIncarnationTokenSecret(moduleId: string, storeIncarnation: string): string;
   resolveDescriptor(moduleId: string, storeIncarnation: string, explicit?: GenerationDescriptorConfig | null): GenerationDescriptorConfig | null;
+  readPublishedRecord(scopeKey: string, viewRef: string, pointerVersion: number, key: string): string | null;
 }
 
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -194,15 +195,42 @@ export class SqlitePinStore implements LeasedSnapshotBackendPort {
     return legacy[view] ?? null;
   }
 
-  #readGenPayload(scopeKey: string, genId: string): { content: Record<string, string> | null; corrupted: boolean } | null {
+  #readGenMeta(
+    scopeKey: string,
+    genId: string,
+  ): {
+    viewRef: string;
+    pointerVersion: number | null;
+    corrupted: boolean;
+    legacyContentJson: string | null;
+  } | null {
     const row = this.host.engine.db
-      .prepare('SELECT content_json AS contentJson, corrupted FROM cm_gen_generations WHERE scope_key = ? AND generation = ?')
-      .get(scopeKey, genId) as { contentJson: string | null; corrupted: number } | undefined;
+      .prepare(
+        `SELECT view_ref AS viewRef, pointer_version AS pointerVersion, content_json AS contentJson, corrupted
+         FROM cm_gen_generations WHERE scope_key = ? AND generation = ?`,
+      )
+      .get(scopeKey, genId) as
+      | { viewRef: string; pointerVersion: number | null; contentJson: string | null; corrupted: number }
+      | undefined;
     if (!row) return null;
     return {
-      content: row.contentJson !== null ? (JSON.parse(row.contentJson) as Record<string, string>) : null,
+      viewRef: row.viewRef,
+      pointerVersion: row.pointerVersion !== null ? Number(row.pointerVersion) : null,
       corrupted: Number(row.corrupted) === 1,
+      legacyContentJson: row.contentJson,
     };
+  }
+
+  #readGenValue(
+    scopeKey: string,
+    meta: { viewRef: string; pointerVersion: number | null; corrupted: boolean; legacyContentJson: string | null },
+    key: string,
+  ): string | null {
+    if (meta.legacyContentJson !== null) {
+      const content = JSON.parse(meta.legacyContentJson) as Record<string, string>;
+      return Object.hasOwn(content, key) ? content[key]! : null;
+    }
+    return this.host.readPublishedRecord(scopeKey, meta.viewRef, meta.pointerVersion!, key);
   }
 
   #readE1(scopeKey: string, genId: string): { viewRef: string; state: string; retention: string } | undefined {
@@ -326,11 +354,11 @@ export class SqlitePinStore implements LeasedSnapshotBackendPort {
       }
       const genId = this.#resolvePinnedGeneration(scopeKey, row, pin, view);
       if (genId === null) return null;
-      const payload = this.#readGenPayload(scopeKey, genId);
-      if (!payload || payload.corrupted || !payload.content) {
+      const meta = this.#readGenMeta(scopeKey, genId);
+      if (!meta || meta.corrupted || meta.pointerVersion === null) {
         throw new StorageDeniedError('pinned generation is not retained', 'not-retained');
       }
-      return Object.hasOwn(payload.content, key) ? payload.content[key]! : null;
+      return this.#readGenValue(scopeKey, meta, key);
     });
   }
 
@@ -474,8 +502,8 @@ export class SqlitePinStore implements LeasedSnapshotBackendPort {
           if (e1?.retention === 'reclaimed' || e1?.retention === 'disposed') {
             throw new StorageDeniedError('pinned generation is not retained', 'not-retained');
           }
-          const payload = this.#readGenPayload(scopeKey, genId);
-          if (!payload || payload.corrupted || !payload.content) {
+          const meta = this.#readGenMeta(scopeKey, genId);
+          if (!meta || meta.corrupted || meta.pointerVersion === null) {
             throw new Error(`storage integrity error: retained generation ${genId} payload missing`);
           }
         }
@@ -510,8 +538,8 @@ export class SqlitePinStore implements LeasedSnapshotBackendPort {
             if (e1?.retention === 'reclaimed' || e1?.retention === 'disposed') {
               throw new StorageDeniedError('pinned generation is not retained', 'not-retained');
             }
-            const payload = this.#readGenPayload(scopeKey, viewRow.generation);
-            if (!payload || payload.corrupted || !payload.content) {
+            const meta = this.#readGenMeta(scopeKey, viewRow.generation);
+            if (!meta || meta.corrupted || meta.pointerVersion === null) {
               throw new Error(`storage integrity error: retained generation ${viewRow.generation} payload missing`);
             }
           }
@@ -625,11 +653,11 @@ export class SqlitePinStore implements LeasedSnapshotBackendPort {
       if (evidence?.retention === 'reclaimed' || evidence?.retention === 'disposed') {
         throw new StorageDeniedError('pinned generation is not retained', 'not-retained');
       }
-      const payload = this.#readGenPayload(scopeKey, genId);
-      if (!payload || payload.corrupted || !payload.content) {
+      const meta = this.#readGenMeta(scopeKey, genId);
+      if (!meta || meta.corrupted || meta.pointerVersion === null) {
         throw new Error(`storage integrity error: retained generation ${genId} payload missing`);
       }
-      return Object.hasOwn(payload.content, key) ? payload.content[key]! : null;
+      return this.#readGenValue(scopeKey, meta, key);
     });
   }
 

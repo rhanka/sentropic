@@ -28,9 +28,24 @@ CREATE TABLE IF NOT EXISTS cm_purge_jobs (
   state TEXT NOT NULL CHECK (state IN ('pending', 'held', 'complete', 'failed')),
   outcome_id TEXT,
   payload_disposition TEXT NOT NULL DEFAULT 'pending',
+  authorized_by TEXT,
+  target_views_json TEXT NOT NULL DEFAULT '[]',
+  target_chains_json TEXT NOT NULL DEFAULT '[]',
+  mandatory_only INTEGER NOT NULL DEFAULT 0,
+  plan_sealed INTEGER NOT NULL DEFAULT 0,
+  phase TEXT NOT NULL DEFAULT 'pending',
+  erased_evidence_json TEXT NOT NULL DEFAULT '[]',
   created_at TEXT NOT NULL,
   completed_at TEXT,
   PRIMARY KEY (scope_key, intent_id)
+);
+
+CREATE TABLE IF NOT EXISTS cm_scope_relationships (
+  scope_key TEXT NOT NULL,
+  relation TEXT NOT NULL,
+  from_key TEXT NOT NULL,
+  to_key TEXT NOT NULL,
+  PRIMARY KEY (scope_key, relation, from_key, to_key)
 );
 
 CREATE TABLE IF NOT EXISTS cm_purge_holds (

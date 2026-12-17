@@ -19,6 +19,7 @@ import {
   decodeStoredLiveFact,
   encodeStoredLiveFact,
   LIVE_CONTRACT_VERSION,
+  LIVE_GENERATIONS_V1_CLAIM,
   LIVE_LEASED_V2_CLAIM,
   LIVE_POLICY_VERSION,
   LIVE_PRODUCER_NAME,
@@ -249,6 +250,8 @@ describe('L3a-L1 live generation race, bounded rebase and pin preservation', () 
 
       const rebasedOutcome = await store.adapter.completeGeneration(scope, grant, histCompletion, token, {
         allowRebase: true,
+        // Rule 4.5: evicted closures are rebuilt or explicitly dropped, never silently dropped.
+        rebuildEvicted: () => ({}),
       });
       assert.equal(rebasedOutcome.status, 'published');
       assert.equal(rebasedOutcome.pointerVersion, 3);
@@ -385,6 +388,8 @@ describe('L3a-L1 live generation race, bounded rebase and pin preservation', () 
           view: 'committed',
           cloneId: clone.cloneId,
           completionMessage: histCompletion,
+          // Rule 4.5: the stale observation is dropped by an explicit rebuild decision (empty plan).
+          rebuildEvicted: () => ({}),
         },
         token,
       );
@@ -517,6 +522,8 @@ describe('L3a-L1 live generation race, bounded rebase and pin preservation', () 
 
       const rebased = await store.adapter.completeGeneration(scope, grant, histCompletion, token, {
         allowRebase: true,
+        // Rule 4.5: the stale ref observation is dropped by an explicit rebuild decision (empty plan).
+        rebuildEvicted: () => ({}),
       });
       assert.equal(rebased.status, 'published');
       assert.equal(
@@ -755,6 +762,8 @@ describe('L3a-L1 live generation race, bounded rebase and pin preservation', () 
         tok2Renewed,
         {
           allowRebase: true,
+          // Rule 4.5: evicted derived index records are dropped by an explicit rebuild decision.
+          rebuildEvicted: () => ({}),
           onRebasedBeforePublish: async () => {
             if (injectedG2) return;
             injectedG2 = true;
@@ -1035,18 +1044,25 @@ describe('L3a-L1 live generation race, bounded rebase and pin preservation', () 
       );
 
       // Rule 4.5(a): when caller cannot prove a safe rebuild (rebuildEvicted returns null), MUST abort & release lineage!
-      const abortRule45 = await store.adapter.completeGeneration(
-        scope,
-        grant,
-        makeCommittedCompletion(bAbortCase.generationId, bAbortCase.scope, declaration, [rAbortCase], nowMs + 3),
-        token,
-        {
-          allowRebase: true,
-          rebuildEvicted: () => null,
-        } as unknown as Record<string, unknown>,
+      const abortMessage45 = makeCommittedCompletion(
+        bAbortCase.generationId,
+        bAbortCase.scope,
+        declaration,
+        [rAbortCase],
+        nowMs + 3,
       );
+      const abortOptions45 = {
+        allowRebase: true,
+        rebuildEvicted: () => null,
+      } as unknown as Record<string, unknown>;
+      const abortRule45 = await store.adapter.completeGeneration(scope, grant, abortMessage45, token, abortOptions45);
       assert.equal(abortRule45.status, 'aborted', 'Rule 4.5 must abort when safe rebuild cannot be proven');
       assert.equal(store.adapter.generationHandleForProducer(scope, bAbortCase.generationId), null, 'Rule 4.5 abort must release session');
+      // Finding 13 residual: replaying the Rule 4.5 aborted completion returns the durable aborted
+      // outcome instead of degrading into unknown-producer (the session was released by the abort).
+      const abortReplay45 = await store.adapter.completeGeneration(scope, grant, abortMessage45, token, abortOptions45);
+      assert.equal(abortReplay45.status, 'aborted', 'Rule 4.5 abort replay must return the durable aborted outcome');
+      assert.equal(abortReplay45.published, false);
 
       // Rule 4.5(b): rebuild from new base + fresh observations with fresh stamps >= current publishes rebuilt record, membership, projection & relationship!
       const bRebuild = buildLiveFactBatch({
@@ -1138,6 +1154,343 @@ describe('L3a-L1 live generation race, bounded rebase and pin preservation', () 
       assert.equal(pubRebuilt.status, 'published');
       const rebuiltProj = await adapterAny.readCurrentProjection!(scope, grant, view, `p:ref:${featSuffix}`);
       assert.ok(rebuiltProj?.includes('9'.repeat(40)), 'rebuilt projection must reflect fresh observation');
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('Finding 13 RED: an aborted lineage accepts the identical batch again into the fresh generation, and an aborted completion replay stays idempotent', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-live-f13-abort-redeliver-'));
+    const path = join(dir, 'live-f13.db');
+    const scope = { tenantId: 'tenant-f13', workspaceId: 'ws-f13' };
+    const grant = grantFor({
+      token: 'g-live-f13',
+      moduleId: 'engram-live',
+      scope,
+      operations: ['read', 'write', 'publish', 'maintain'],
+    });
+    const nowMs = Date.parse('2026-12-16T10:20:00.000Z');
+    const clock = () => new Date(nowMs).toISOString();
+    const { declaration, clone } = makeDeclarationFixture(scope.tenantId, 'repo-f13');
+    const view = committedViewName(clone.cloneId);
+
+    const store = openLiveSqliteStore({ path, incarnation: 'live-f13-inc-1', cursorSecret: 's-f13', now: clock });
+    try {
+      store.declarations.register(scope, declaration);
+      const { token } = await store.issueFencingToken({
+        scope,
+        declaration,
+        view: 'committed',
+        ownerId: grant.principalId,
+        ttlMs: 120_000,
+      });
+
+      // 1. Abort a lineage that already committed a durable batch receipt
+      const producerId = 'gen:0000000701';
+      const fact = makeCommitFact(clone.cloneId, '7001', 'redelivered after abort');
+      const batch = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: producerId,
+        batchId: 'batch:f13-attempt1',
+        facts: [fact],
+      });
+      const firstDelivery = await store.adapter.deliverBatch(scope, grant, batch, token);
+      const aborted = await store.adapter.completeGeneration(
+        scope,
+        grant,
+        makeCommittedCompletion(producerId, batch.scope, declaration, [firstDelivery], nowMs + 1, 'aborted', 'caller-cancel'),
+        token,
+      );
+      assert.equal(aborted.status, 'aborted');
+      assert.equal(store.adapter.generationHandleForProducer(scope, producerId), null, 'confirmed abort must release the stored session');
+
+      // 2. Rule 2.5 fresh attempt: the EXACT same batch bytes under the same producer generation
+      const redelivered = await store.adapter.deliverBatch(scope, grant, batch, token);
+      assert.equal(redelivered.receiptId, firstDelivery.receiptId, 'durable receipt identity is preserved across the restart');
+      assert.equal(redelivered.batchDigest, firstDelivery.batchDigest);
+
+      const republished = await store.adapter.completeGeneration(
+        scope,
+        grant,
+        makeCommittedCompletion(producerId, batch.scope, declaration, [redelivered], nowMs + 2),
+        token,
+      );
+      assert.equal(republished.status, 'published', 'the redelivered batch must stage and publish into the fresh lineage');
+      const stored = await store.adapter.readCurrentRecord(scope, grant, view, storageKeyForLiveFact(fact));
+      assert.ok(stored !== null, 'the redelivered batch fact must be present in the published generation');
+
+      // 3. Replaying a confirmed aborted completion returns the aborted outcome instead of unknown-producer
+      const producerId2 = 'gen:0000000702';
+      const batch2 = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: producerId2,
+        batchId: 'batch:f13-attempt2',
+        facts: [makeCommitFact(clone.cloneId, '7002', 'aborted replay')],
+      });
+      const delivery2 = await store.adapter.deliverBatch(scope, grant, batch2, token);
+      const abortMessage = makeCommittedCompletion(
+        producerId2,
+        batch2.scope,
+        declaration,
+        [delivery2],
+        nowMs + 3,
+        'aborted',
+        'caller-cancel',
+      );
+      const aborted2 = await store.adapter.completeGeneration(scope, grant, abortMessage, token);
+      assert.equal(aborted2.status, 'aborted');
+      const replay = await store.adapter.completeGeneration(scope, grant, abortMessage, token);
+      assert.equal(replay.status, 'aborted', 'aborted completion replay must return the aborted outcome, not unknown-producer');
+      assert.equal(replay.published, false);
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('Finding 14 RED: Rule 4.5 aborts and releases when a rebase evicts closures and no rebuild callback is supplied', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-live-f14-rule45-default-'));
+    const path = join(dir, 'live-f14.db');
+    const scope = { tenantId: 'tenant-f14', workspaceId: 'ws-f14' };
+    const grant = grantFor({
+      token: 'g-live-f14',
+      moduleId: 'engram-live',
+      scope,
+      operations: ['read', 'write', 'publish', 'maintain'],
+    });
+    const nowMs = Date.parse('2026-12-16T10:40:00.000Z');
+    const clock = () => new Date(nowMs).toISOString();
+    const { declaration, clone } = makeDeclarationFixture(scope.tenantId, 'repo-f14');
+    const view = committedViewName(clone.cloneId);
+
+    const store = openLiveSqliteStore({ path, incarnation: 'live-f14-inc-1', cursorSecret: 's-f14', now: clock });
+    try {
+      store.declarations.register(scope, declaration);
+      const { token } = await store.issueFencingToken({
+        scope,
+        declaration,
+        view: 'committed',
+        ownerId: grant.principalId,
+        ttlMs: 120_000,
+      });
+
+      // G0: base observation of refs/heads/main at frontier refs:1
+      const refBase = makeRefFact(clone.cloneId, 'refs/heads/main', '0000');
+      const bBase = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: 'gen:0000000801',
+        batchId: 'batch:f14-base',
+        facts: [makeCommitFact(clone.cloneId, '0000', 'rule 4.5 base commit'), refBase],
+      });
+      const rBase = await store.adapter.deliverBatch(scope, grant, bBase, token, {
+        observationFrontier: { domains: { refs: '1' } },
+      });
+      await store.adapter.completeGeneration(
+        scope,
+        grant,
+        makeCommittedCompletion('gen:0000000801', bBase.scope, declaration, [rBase], nowMs),
+        token,
+      );
+
+      // Historical batch staged against G0 with the same, now superseded, ref observation
+      const histCommit = makeCommitFact(clone.cloneId, '0099', 'rule 4.5 evicted history');
+      const bHist = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: 'gen:0000000802',
+        batchId: 'batch:f14-historical',
+        facts: [histCommit, makeRefFact(clone.cloneId, 'refs/heads/main', '0000')],
+      });
+      const rHist = await store.adapter.deliverBatch(scope, grant, bHist, token, {
+        observationFrontier: { domains: { refs: '1' } },
+      });
+
+      // Hot G1 advances refs/heads/main at frontier refs:2, so the historical staged ref MUST be evicted
+      const refHot = makeRefFact(clone.cloneId, 'refs/heads/main', '0100');
+      const bHot = buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId: 'gen:0000000803',
+        batchId: 'batch:f14-hot',
+        facts: [makeCommitFact(clone.cloneId, '0100', 'rule 4.5 hot commit'), refHot],
+      });
+      const rHot = await store.adapter.deliverBatch(scope, grant, bHot, token, {
+        observationFrontier: { domains: { refs: '2' } },
+      });
+      const pubHot = await store.adapter.completeGeneration(
+        scope,
+        grant,
+        makeCommittedCompletion('gen:0000000803', bHot.scope, declaration, [rHot], nowMs + 1),
+        token,
+      );
+      assert.equal(pubHot.status, 'published');
+
+      // Rule 4.5 default: evicted closures and no rebuild callback MUST abort and release, never publish a silent drop
+      const histMessage = makeCommittedCompletion('gen:0000000802', bHist.scope, declaration, [rHist], nowMs + 2);
+      const outcome = await store.adapter.completeGeneration(scope, grant, histMessage, token, { allowRebase: true });
+      assert.equal(outcome.status, 'aborted', 'Rule 4.5 must not publish an evicted closure without a rebuild decision');
+      assert.equal(outcome.published, false);
+      assert.equal(
+        outcome.status === 'aborted' ? outcome.reason : null,
+        'rule-4.5-evictions-require-rebuild',
+        'the default Rule 4.5 abort must name the missing rebuild path',
+      );
+      assert.equal(
+        store.adapter.generationHandleForProducer(scope, 'gen:0000000802'),
+        null,
+        'default Rule 4.5 abort must release the lineage',
+      );
+
+      // Finding 13 residual: replaying the default Rule 4.5 aborted completion returns the durable
+      // aborted outcome instead of unknown-producer for the released lineage.
+      const replay = await store.adapter.completeGeneration(scope, grant, histMessage, token, { allowRebase: true });
+      assert.equal(replay.status, 'aborted', 'default Rule 4.5 abort replay must return the durable aborted outcome');
+      assert.equal(replay.published, false);
+      assert.equal(
+        replay.status === 'aborted' ? replay.reason : null,
+        'rule-4.5-evictions-require-rebuild',
+        'the replayed default Rule 4.5 abort must keep its reason',
+      );
+
+      // The lossy generation published nothing: the newer hot observation survives untouched
+      const refAfter = await store.adapter.readCurrentRecord(scope, grant, view, storageKeyForLiveFact(refHot));
+      assert.ok(refAfter !== null);
+      assert.ok(decodeStoredLiveFact<LiveRefStateFactDto>(refAfter).target?.oid.startsWith('0100'));
+      assert.equal(
+        await store.adapter.readCurrentRecord(scope, grant, view, storageKeyForLiveFact(histCommit)),
+        null,
+        'an aborted lossy rebase MUST NOT publish the evicted batch',
+      );
+      assert.equal(
+        (await store.adapter.viewPointer(scope, grant, view)).version,
+        pubHot.status === 'published' ? pubHot.pointerVersion : -1,
+        'the aborted rebase must not advance the view pointer',
+      );
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('Finding 13 RED: a retired successor releases the lineage and its completion replay stays a durable abort', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-live-f13-released-'));
+    const path = join(dir, 'live-f13-rel.db');
+    const scope = { tenantId: 'tenant-f13rel', workspaceId: 'ws-f13rel' };
+    const grant = grantFor({
+      token: 'g-live-f13rel',
+      moduleId: 'engram-live',
+      scope,
+      operations: ['read', 'write', 'publish', 'maintain'],
+    });
+    const nowMs = Date.parse('2026-12-16T11:20:00.000Z');
+    const clock = () => new Date(nowMs).toISOString();
+    const { declaration, clone } = makeDeclarationFixture(scope.tenantId, 'repo-f13rel');
+    const view = committedViewName(clone.cloneId);
+    const producerId = 'gen:0000000901';
+    const batchFor = (fact: LiveCommitFactDto, generationId: string, batchId: string) =>
+      buildLiveFactBatch({
+        scope: { tenant: scope.tenantId, clone: clone.cloneId },
+        producerName: LIVE_PRODUCER_NAME,
+        contractVersion: LIVE_CONTRACT_VERSION,
+        policyVersion: LIVE_POLICY_VERSION,
+        generationId,
+        batchId,
+        facts: [fact],
+      });
+
+    const store = openLiveSqliteStore({ path, incarnation: 'live-f13rel-inc-1', cursorSecret: 's-f13rel', now: clock });
+    try {
+      store.declarations.register(scope, declaration);
+      const { token } = await store.issueFencingToken({
+        scope,
+        declaration,
+        view: 'committed',
+        ownerId: grant.principalId,
+        ttlMs: 120_000,
+      });
+      const fence = { fenceId: token.tokenId, epoch: String(token.epoch) };
+
+      // G0 baseline, then the lineage stages its batch against G0.
+      const cBase = makeCommitFact(clone.cloneId, '9000', 'f13 released base');
+      const bBase = batchFor(cBase, 'gen:0000000900', 'batch:f13rel-base');
+      const rBase = await store.adapter.deliverBatch(scope, grant, bBase, token);
+      await store.adapter.completeGeneration(
+        scope,
+        grant,
+        makeCommittedCompletion('gen:0000000900', bBase.scope, declaration, [rBase], nowMs),
+        token,
+      );
+      const cStaged = makeCommitFact(clone.cloneId, '9001', 'f13 released staged');
+      const bStaged = batchFor(cStaged, producerId, 'batch:f13rel-staged');
+      const rStaged = await store.adapter.deliverBatch(scope, grant, bStaged, token);
+      const message = makeCommittedCompletion(producerId, bStaged.scope, declaration, [rStaged], nowMs + 1);
+
+      // A concurrent publication moves the view, so the staged publish must rebase.
+      const cConcurrent = makeCommitFact(clone.cloneId, '9002', 'f13 released concurrent');
+      const bConcurrent = batchFor(cConcurrent, 'gen:0000000902', 'batch:f13rel-concurrent');
+      const rConcurrent = await store.adapter.deliverBatch(scope, grant, bConcurrent, token);
+      const pubConcurrent = await store.adapter.completeGeneration(
+        scope,
+        grant,
+        makeCommittedCompletion('gen:0000000902', bConcurrent.scope, declaration, [rConcurrent], nowMs + 2),
+        token,
+      );
+      assert.equal(pubConcurrent.status, 'published');
+
+      // The rebase creates a successor and the producer dies before publishing it.
+      await assert.rejects(
+        () =>
+          store.adapter.completeGeneration(scope, grant, message, token, {
+            allowRebase: true,
+            rebuildEvicted: () => ({}),
+            onRebasedBeforePublish: () => {
+              throw new Error('injected crash after rebase before publish');
+            },
+          } as unknown as Record<string, unknown>),
+        /injected/i,
+      );
+      const successor = store.adapter.generationHandleForProducer(scope, producerId);
+      assert.ok(successor !== null, 'the interrupted rebase must leave its successor handle in the session');
+
+      // Retiring the lineage tip also releases its producer binding, so the storage can no longer
+      // resume this lineage: the Rule 2.5 recovery inspection must read that as a released abort.
+      const bound = store.kernel.bindNew(grant) as unknown as ScopedRuntime;
+      await bound.generationsExact(LIVE_GENERATIONS_V1_CLAIM).abort(successor, { fence });
+
+      const released = await store.adapter.completeGeneration(scope, grant, message, token);
+      assert.equal(released.status, 'aborted', 'a released lineage MUST NOT resolve as a publication');
+      assert.equal(released.published, false);
+      assert.equal(released.status === 'aborted' ? released.reason : null, 'aborted-released');
+      assert.equal(
+        store.adapter.generationHandleForProducer(scope, producerId),
+        null,
+        'the released abort must clear the stored session',
+      );
+
+      // Finding 13 residual: the replay of a released completion returns the durable aborted
+      // outcome instead of degrading into a lineage error.
+      const replay = await store.adapter.completeGeneration(scope, grant, message, token);
+      assert.equal(replay.status, 'aborted', 'the released abort replay must return the durable outcome');
+      assert.equal(replay.published, false);
+      assert.equal(replay.status === 'aborted' ? replay.reason : null, 'aborted-released');
+      assert.ok(
+        await store.adapter.readCurrentRecord(scope, grant, view, storageKeyForLiveFact(cConcurrent)),
+        'the concurrent publication must stay current and untouched',
+      );
     } finally {
       store.close();
       rmSync(dir, { recursive: true, force: true });

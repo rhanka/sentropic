@@ -94,12 +94,18 @@ export interface UnregisterPrivatePurgeOutcome {
 
 export interface ReplaceLatestSnapshotOptions {
   /** Test seam to simulate crash/interruption after a private replacement transition. */
-  readonly injectFailureAfterStep?: 'publish' | 'swap-index' | 'revoke-key';
+  readonly injectFailureAfterStep?:
+    | 'pre-publish'
+    | 'uncertain-publish'
+    | 'after-publish-before-promotion'
+    | 'publish'
+    | 'swap-index'
+    | 'revoke-key';
 }
 
 export interface UnregisterPrivatePurgeOptions {
   /** Test seam to simulate crash/interruption after a private purge transition. */
-  readonly injectFailureAfterStep?: 'unregister' | 'revoke-keys' | 'erase-index';
+  readonly injectFailureAfterStep?: 'withdraw-committed' | 'revoke-keys' | 'erase-index';
 }
 
 interface PendingReplacePayload {
@@ -108,6 +114,8 @@ interface PendingReplacePayload {
   readonly targetKey: string;
   readonly privView: string;
   readonly snapshotId: string;
+  /** Producer lineage of the attempt that sealed this op; absent on pre-witness op rows. */
+  readonly producerGenerationId?: string;
   readonly newKeyRef: string | null;
   readonly prevKeyRef: string | null;
   readonly hadPrev: boolean;
@@ -124,6 +132,11 @@ interface PendingPurgePayload {
 
 const isBusyError = (error: unknown): boolean => /busy|locked/i.test((error as Error)?.message ?? '');
 
+const normalizeSnapshotId = (rawSnapshotId: string): string =>
+  isStrictSnapshotId(rawSnapshotId)
+    ? rawSnapshotId
+    : `lsnap:${createHash('sha256').update(rawSnapshotId, 'utf8').digest('hex')}`;
+
 export class LivePrivateLifecycle {
   constructor(
     private readonly kernel: SqliteKernel,
@@ -137,6 +150,14 @@ export class LivePrivateLifecycle {
   }
 
   #ensureSchema(): void {
+    // `cm_live_private_ops` is the durable resumption log. A `replace` op advances
+    // 'prepared' (persisted before publish) -> 'published' (publish committed, promotion
+    // recorded). A crash between the publish commit and the promotion leaves the op 'prepared'
+    // even though the successor is current, so recovery reconciles 'prepared' ops against the
+    // publish witness of the attempt that wrote them (its durable published generation being the
+    // view's current generation) instead of trusting op state or snapshot content alone. A `purge`
+    // op is inserted 'pending' inside the same transaction that withdraws the declaration, so a
+    // withdrawal can never outlive its op.
     this.kernel.engine.db.exec(`
       CREATE TABLE IF NOT EXISTS cm_live_private_seq (
         scope_key TEXT NOT NULL PRIMARY KEY,
@@ -223,6 +244,16 @@ export class LivePrivateLifecycle {
 
   #targetKey(worktreeId: string, kind: 'index' | 'working-tree', diffKind: LiveLocalDiffKind): string {
     return `${worktreeId}:${kind}:${diffKind}`;
+  }
+
+  /** Removes a durable private op row; secure_delete keeps payload terms out of the file. */
+  #deletePrivateOp(scopeKey: string, opId: string): void {
+    this.kernel.engine.db.exec('PRAGMA secure_delete = ON');
+    this.#withImmediateTx(() => {
+      this.kernel.engine.db
+        .prepare('DELETE FROM cm_live_private_ops WHERE scope_key = ? AND op_id = ?')
+        .run(scopeKey, opId);
+    });
   }
 
   #buildMaintainCtx(scope: StorageScope, grant: ScopeGrant<unknown>): QualifiedAuthorityCommitContext {
@@ -312,12 +343,7 @@ export class LivePrivateLifecycle {
     }
 
     // Delete completed op row with secure_delete enabled (never retain derived index terms in ops table!)
-    this.kernel.engine.db.exec('PRAGMA secure_delete = ON');
-    this.#withImmediateTx(() => {
-      this.kernel.engine.db
-        .prepare('DELETE FROM cm_live_private_ops WHERE scope_key = ? AND op_id = ?')
-        .run(scopeKey, opId);
-    });
+    this.#deletePrivateOp(scopeKey, opId);
     if (payload.hadPrev) {
       this.kernel.engine.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
       this.kernel.engine.db.exec('VACUUM');
@@ -337,7 +363,8 @@ export class LivePrivateLifecycle {
     const scopeKey = backendScopeKey(scope);
     const maintainCtx = this.#buildMaintainCtx(scope, grant);
 
-    // Step 1: Revoke all recorded + any still-tracked active keyRefs & view disposable key
+    // Step 1: Revoke all recorded + any still-tracked active keyRefs, the keyRefs minted by the
+    // replace ops discarded below, & view disposable key
     const currentKeyRows = this.kernel.engine.db
       .prepare(
         `SELECT target_key AS targetKey, key_ref AS keyRef
@@ -349,7 +376,34 @@ export class LivePrivateLifecycle {
       keyRef: string | null;
     }[];
 
-    const allKeyRows = [...payload.keyRows, ...currentKeyRows];
+    // The replace ops erased by Step 2 never reach #completeReplaceOp, so the keyRefs they minted
+    // are still live in the key custody. `cm_live_private_active_keys` may hold no row naming them
+    // (a first replacement of the target never promoted one), so the op payloads are the
+    // authoritative record of those keys: read them BEFORE their rows are deleted and revoke them
+    // with the rest, otherwise a committed sealed payload keeps opening after the purge claims
+    // `decryptabilityRevoked: true`.
+    const discardedReplaceOps = this.kernel.engine.db
+      .prepare(
+        `SELECT payload_json AS payloadJson
+         FROM cm_live_private_ops
+         WHERE scope_key = ? AND clone_id = ? AND worktree_id = ? AND op_kind = 'replace'
+         ORDER BY rowid ASC`,
+      )
+      .all(scopeKey, payload.cloneId, payload.worktreeId) as unknown as readonly {
+      payloadJson: string;
+    }[];
+
+    const allKeyRows = [
+      ...payload.keyRows,
+      ...currentKeyRows,
+      ...discardedReplaceOps.flatMap((row) => {
+        const discarded = JSON.parse(row.payloadJson) as PendingReplacePayload;
+        const promoted = [{ targetKey: discarded.targetKey, keyRef: discarded.newKeyRef }];
+        return discarded.prevKeyRef === null
+          ? promoted
+          : [...promoted, { targetKey: discarded.targetKey, keyRef: discarded.prevKeyRef }];
+      }),
+    ];
     const revokedKeys = new Set<string>();
     const revokedTargets = new Set<string>();
     for (const row of allKeyRows) {
@@ -410,12 +464,7 @@ export class LivePrivateLifecycle {
       ctx: maintainCtx,
     });
 
-    this.kernel.engine.db.exec('PRAGMA secure_delete = ON');
-    this.#withImmediateTx(() => {
-      this.kernel.engine.db
-        .prepare('DELETE FROM cm_live_private_ops WHERE scope_key = ? AND op_id = ?')
-        .run(scopeKey, opId);
-    });
+    this.#deletePrivateOp(scopeKey, opId);
     this.kernel.engine.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
     this.kernel.engine.db.exec('VACUUM');
     this.kernel.engine.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
@@ -433,28 +482,86 @@ export class LivePrivateLifecycle {
 
   /**
    * Resumes and completes any durable replacement or purge operations that were
-   * interrupted across crash or restart. Requires 'maintain' authority upfront.
+   * interrupted across crash or restart.
+   *
+   * Requires 'read' AND 'maintain' authority upfront. Reconciliation reads each prepared
+   * replacement's publish witness (its durable published generation plus the view's current
+   * generation), so both requirements are asserted BEFORE any operation is processed: a denial
+   * raised mid-loop would leave later operations — including the purge of an already withdrawn
+   * declaration — unprocessed.
+   *
+   * Purges are processed BEFORE replacements, and a replacement whose worktree already carries a
+   * purge op is dropped untouched. A withdrawal commits the private visibility barrier in the same
+   * transaction that stages its purge op, so every barrier-checked read of that view — the
+   * replacement's publish witness, its view pointer, its superseded-generation disposal — is denied
+   * from then on. Replaying such a replacement first would abort the loop on the withdrawn view and
+   * leave the purge, its keys and its derived index pending forever; dropping it costs nothing
+   * because `#completePurgeOp` deletes the worktree's replace rows anyway.
    */
   async recoverPendingOperations(scope: StorageScope, grant: ScopeGrant<unknown>): Promise<number> {
+    const bound = this.kernel.bindNew(grant) as unknown as ScopedRuntime;
+    bound.requireOperation('read');
     this.#buildMaintainCtx(scope, grant);
     const scopeKey = backendScopeKey(scope);
     const pending = this.kernel.engine.db
       .prepare(
-        `SELECT op_id AS opId, op_kind AS opKind, payload_json AS payloadJson
+        `SELECT op_id AS opId, op_kind AS opKind, state, clone_id AS cloneId, worktree_id AS worktreeId,
+                payload_json AS payloadJson
          FROM cm_live_private_ops
-         WHERE scope_key = ? AND state = 'pending'
+         WHERE scope_key = ?
          ORDER BY rowid ASC`,
       )
       .all(scopeKey) as unknown as readonly {
       opId: string;
       opKind: 'replace' | 'purge';
+      state: 'prepared' | 'published' | 'pending';
+      cloneId: string;
+      worktreeId: string;
       payloadJson: string;
     }[];
 
+    const purgedWorktrees = new Set(
+      pending.filter((row) => row.opKind === 'purge').map((row) => `${row.cloneId}\0${row.worktreeId}`),
+    );
+    const ordered = [
+      ...pending.filter((row) => row.opKind === 'purge'),
+      ...pending.filter(
+        (row) => row.opKind === 'replace' && !purgedWorktrees.has(`${row.cloneId}\0${row.worktreeId}`),
+      ),
+    ];
+
     let recovered = 0;
-    for (const row of pending) {
+    for (const row of ordered) {
       if (row.opKind === 'replace') {
         const payload = JSON.parse(row.payloadJson) as PendingReplacePayload;
+        if (row.state === 'prepared') {
+          // The publish may have committed before the crash (or before an uncertain-publish error
+          // was returned) without the 'published' promotion being recorded. Reconcile against the
+          // PUBLISH, never against snapshot content: the snapshot id is content-and-capture derived,
+          // so a re-delivery of the same staged capture carries the same id while its own payload was
+          // never stored. Only this attempt's durable published generation being the generation
+          // currently published on the view proves the successor came from this attempt; anything
+          // unproven is discarded without touching keys, index terms or payloads, because completing
+          // it would track a keyRef that was never published and revoke the key of the snapshot that
+          // IS current. The witness is the producer tag committed with the publish itself (view
+          // metadata, same transaction), never the session outcome saved afterwards.
+          const normalizedSnapshotId = normalizeSnapshotId(payload.snapshotId);
+          const publishedGeneration =
+            payload.producerGenerationId === undefined
+              ? null
+              : await this.adapter.publishedGenerationForProducer(scope, grant, payload.producerGenerationId);
+          const currentGeneration =
+            publishedGeneration === null
+              ? null
+              : (await this.adapter.viewPointer(scope, grant, payload.privView)).generation;
+          if (publishedGeneration === null || currentGeneration !== publishedGeneration) {
+            this.#deletePrivateOp(scopeKey, row.opId);
+            continue;
+          }
+          await this.#completeReplaceOp(scope, grant, row.opId, { ...payload, snapshotId: normalizedSnapshotId });
+          recovered += 1;
+          continue;
+        }
         await this.#completeReplaceOp(scope, grant, row.opId, payload);
         recovered += 1;
       } else if (row.opKind === 'purge') {
@@ -515,9 +622,7 @@ export class LivePrivateLifecycle {
       (await this.protectedPayloads.disposableFingerprint(privView, input.plaintextPayload)) ??
       createHash('sha256').update(`meta-only:${input.snapshotId}:${nowMs}`).digest('hex');
 
-    const snapshotId = isStrictSnapshotId(input.snapshotId)
-      ? input.snapshotId
-      : `lsnap:${createHash('sha256').update(input.snapshotId, 'utf8').digest('hex')}`;
+    const snapshotId = normalizeSnapshotId(input.snapshotId);
     const fact: LiveLocalSnapshotFactDto = {
       scope: { tenant: scope.tenantId, clone: input.cloneId, worktree: input.worktreeId },
       worktreeId: input.worktreeId,
@@ -604,44 +709,63 @@ export class LivePrivateLifecycle {
       worktreeId: input.worktreeId,
       targetKey,
       privView,
-      snapshotId: input.snapshotId,
+      snapshotId,
+      producerGenerationId,
       newKeyRef,
       prevKeyRef: prevRow?.keyRef ?? null,
       hadPrev: prevRow !== undefined,
       derivedIndexTerms: [...input.derivedIndexTerms],
     };
 
-    // Persist durable pending replacement operation BEFORE publish so even an interruption
-    // right after publish commits is deterministically recoverable across restart!
+    // Persist the durable replacement operation BEFORE publish in state 'prepared': if the process
+    // dies before the publish transition is recorded, recovery reconciles the op against this
+    // attempt's durable published generation and only completes it when that generation is the one
+    // currently published.
     this.#withImmediateTx(() => {
       this.kernel.engine.db
         .prepare(
           `INSERT INTO cm_live_private_ops(scope_key, op_id, op_kind, clone_id, worktree_id, state, payload_json, updated_at)
-           VALUES(?, ?, 'replace', ?, ?, 'pending', ?, ?)`,
+           VALUES(?, ?, 'replace', ?, ?, 'prepared', ?, ?)`,
         )
         .run(scopeKey, opId, input.cloneId, input.worktreeId, JSON.stringify(opPayload), nowIso);
     });
 
+    if (options?.injectFailureAfterStep === 'pre-publish') {
+      throw new Error('injected private replacement failure before publish');
+    }
+
     let published: Awaited<ReturnType<LiveStorageAdapter['completeGeneration']>>;
     try {
-      published = await this.adapter.completeGeneration(scope, grant, completion, fencingToken);
-    } catch (error) {
-      // Publish failed before committing — cancel the pending replacement op cleanly
-      this.#withImmediateTx(() => {
-        this.kernel.engine.db
-          .prepare('DELETE FROM cm_live_private_ops WHERE scope_key = ? AND op_id = ?')
-          .run(scopeKey, opId);
+      published = await this.adapter.completeGeneration(scope, grant, completion, fencingToken, {
+        ...(options?.injectFailureAfterStep === 'uncertain-publish'
+          ? { injectUncertainPublishAfterCommit: true }
+          : {}),
       });
+    } catch (error) {
+      // The publish outcome is UNCERTAIN here: the adapter can throw after the SQLite commit, so
+      // the successor may already be current. Leave the prepared op durable for recovery to
+      // reconcile against the published snapshot instead of assuming the publish never committed.
       throw error;
     }
     if (published.status !== 'published') {
-      this.#withImmediateTx(() => {
-        this.kernel.engine.db
-          .prepare('DELETE FROM cm_live_private_ops WHERE scope_key = ? AND op_id = ?')
-          .run(scopeKey, opId);
-      });
+      this.#deletePrivateOp(scopeKey, opId);
       throw new Error(`private snapshot generation did not publish: ${published.status}`);
     }
+
+    if (options?.injectFailureAfterStep === 'after-publish-before-promotion') {
+      throw new Error('injected private replacement failure after publish before promotion');
+    }
+
+    // Record the publish transition durably BEFORE any key/index mutation. Recovery completes a
+    // 'published' op directly and reconciles a leftover 'prepared' op against the published snapshot.
+    this.#withImmediateTx(() => {
+      this.kernel.engine.db
+        .prepare(
+          `UPDATE cm_live_private_ops SET state = 'published', updated_at = ?
+           WHERE scope_key = ? AND op_id = ?`,
+        )
+        .run(this.clock(), scopeKey, opId);
+    });
 
     if (options?.injectFailureAfterStep === 'publish') {
       throw new Error('injected private replacement failure after publish');
@@ -740,29 +864,35 @@ export class LivePrivateLifecycle {
       keyRef: string | null;
     }[];
 
-    // 2. Atomic declaration withdrawal + delayed-work cancellation + fence revocation + private barrier + durable purge job
-    const unregReceipt = this.declarations.unregister(scope, revocation);
-
-    // 3. Persist durable pending purge op so any interruption across crash/restart converges cleanly
+    // 2. Atomic declaration withdrawal + durable purge op staging in ONE commit: an interruption right
+    //    after the withdrawal MUST NOT lose the obligation to purge the private view already sealed.
     const opId = `priv-purge-${randomUUID()}`;
-    const opPayload: PendingPurgePayload = {
-      cloneId: revocation.cloneId,
-      worktreeId: revocation.worktreeId,
-      privView,
-      purgeIntentId: unregReceipt.purgeIntentId,
-      keyRows: keyRows.map((r) => ({ targetKey: r.targetKey, keyRef: r.keyRef })),
-    };
-    this.#withImmediateTx(() => {
-      this.kernel.engine.db
-        .prepare(
-          `INSERT INTO cm_live_private_ops(scope_key, op_id, op_kind, clone_id, worktree_id, state, payload_json, updated_at)
-           VALUES(?, ?, 'purge', ?, ?, 'pending', ?, ?)`,
-        )
-        .run(scopeKey, opId, revocation.cloneId, revocation.worktreeId, JSON.stringify(opPayload), this.clock());
+    const staged: { payload?: PendingPurgePayload } = {};
+    this.declarations.unregister(scope, revocation, {
+      onWithdrawnInTx: (receipt) => {
+        const payload: PendingPurgePayload = {
+          cloneId: revocation.cloneId,
+          worktreeId: revocation.worktreeId,
+          privView,
+          purgeIntentId: receipt.purgeIntentId,
+          keyRows: keyRows.map((r) => ({ targetKey: r.targetKey, keyRef: r.keyRef })),
+        };
+        this.kernel.engine.db
+          .prepare(
+            `INSERT INTO cm_live_private_ops(scope_key, op_id, op_kind, clone_id, worktree_id, state, payload_json, updated_at)
+             VALUES(?, ?, 'purge', ?, ?, 'pending', ?, ?)`,
+          )
+          .run(scopeKey, opId, revocation.cloneId, revocation.worktreeId, JSON.stringify(payload), this.clock());
+        staged.payload = payload;
+      },
     });
+    const opPayload = staged.payload;
+    if (!opPayload) {
+      throw new Error('private purge op was not staged with the declaration withdrawal');
+    }
 
-    if (options?.injectFailureAfterStep === 'unregister') {
-      throw new Error('injected private purge failure after unregister');
+    if (options?.injectFailureAfterStep === 'withdraw-committed') {
+      throw new Error('injected private purge failure after withdraw-committed');
     }
 
     return this.#completePurgeOp(scope, grant, opId, opPayload, options);
