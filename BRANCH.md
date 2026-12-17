@@ -52,7 +52,7 @@
   - [x] Test tool registration, policy and dispatch in product-mcp-provider.test.ts and product-dispatch.test.ts.
 - [ ] Lot 2 — Enforce withdrawal CAS and return persisted timestamps.
   - [ ] Filter eligible declarations before keyset pagination.
-- [ ] Lot 3 — Enforce strict declaration and status schemas.
+- [x] Lot 3 — Enforce strict declaration and status schemas.
   - [ ] Reuse workspace authority and enforce current viewer access.
   - [ ] Validate owner, previous and next bindings and mutation outcomes.
   - [ ] Project safe listing and status with authenticated cursors.
