@@ -10,12 +10,8 @@
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `AGENTS.md`
-  - `api/src/services/catalog/request-authority.ts`
   - `api/src/app.ts`
-  - `api/src/services/catalog/sources/host-registry-source.ts`
   - `api/tests/api/cluster-mesh-catalog.test.ts`
-  - `api/tests/services/catalog/host-registry-turn.integration.test.ts`
   - `api/src/routes/namespaces/product*.ts`
   - `api/src/routes/namespaces/code-git-ports.ts`
   - `api/src/routes/namespaces/mcp.ts`
@@ -46,7 +42,7 @@
 - [x] Keep Git Live operations outside artifact catalog discovery and model selection.
 - [x] Verify the same provider boundary in actual chat turns with the upstream CLI5-1 test.
 - [x] Restrict the mounted artifact projection to the provider served by its transport.
-- [ ] Requalify against CLI5-1 5ddd8e6f1 and restore feature scope.
+- [x] Requalify against CLI5-1 5ddd8e6f1 and restore feature scope. All 218 tests across 26 files passed.
 - [ ] Verify GL4, #1224 and #1241 ancestry on main before final qualification.
 
 ## AI Flaky tests
