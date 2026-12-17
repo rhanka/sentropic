@@ -69,7 +69,7 @@
 - [ ] Lot 4 — Compile and dispatch the additive product provider.
   - [x] Check manifest and policy in `product-mcp-provider.test.ts`.
   - [ ] Verify real registry calls in `product-dispatch.test.ts`.
-  - [ ] Implement the closed schemas and provider registration.
+  - [x] Implement the closed schemas and provider registration.
   - [ ] Wire the runner to the shared reads.
   - [ ] Keep artifact availability independent of discovery and invocation.
   - [ ] Enforce workspace agreement and apply read-only policy.
