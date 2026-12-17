@@ -43,6 +43,7 @@
 - [x] Remove the resolved channel-refusal expectation after observing a renewal on the original trunk.
 - [x] Assert negotiation, opaque identities and ISO deadlines on the unmodified wire.
 - [ ] Check lifecycle with an actively observed terminal.
-- [ ] Clear the 14 known failures and run the strict gate with rc.6.
+- [x] Clear the 14 resolved expectations.
+- [ ] Run the strict gate with rc.6.
 - [ ] Run typecheck, lint, the Remote suite, build-remote-image and test-remote-interop.
 - [ ] Check PR CI and release the dedicated test environment.

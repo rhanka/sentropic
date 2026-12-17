@@ -88,14 +88,17 @@ puts the edge rules of the platform request in front of it and the identity prov
 on its own origin. It waits for the two real 300-second expiries. Screenshots and
 certificates stay in `tmp/remote-candidate-run-<ENV>/gate`.
 
-The interoperability gate runs `@sentropic/h2a` from its own lock,
-`tests/interop-gate/h2a-client/package-lock.json`: exact version, registry integrity,
-no lifecycle script. The known mismatches of the trunk contract are expected failures
-in `tests/interop-gate/expected-failures.json`, each with its reason and its exact
-error. A case that starts to pass, or fails in another way, turns the gate red.
-`INTEROP_STRICT=1` ignores that file, so every mismatch fails. When a mismatch is
-settled, delete its expected failure and, for a `row-*` case, its lift in
-`wire-tap.ts`.
+The interoperability gate installs the exact published `@sentropic/h2a` package
+with registry integrity from `tests/interop-gate/h2a-client/package-lock.json`
+and disables lifecycle scripts. It checks 20 cases against the candidate.
+The tap records both directions without rewriting authentication, catalogue
+rows, identifiers or deadlines. Separate probes inject a kill, an expiry notice
+and a ping on live links to check the workstation's response.
+
+The expected failure list in `tests/interop-gate/expected-failures.json` is empty.
+Use `INTEROP_STRICT=1` for qualification. Every case must pass exactly once.
+One expiry case delays client timers by one second so the broker notice arrives
+first. The other uses the workstation's normal timers.
 
 A suite that reads files above this package lives in `tests/repository` under the
 `.repo-test.ts` suffix, so no installation topology selects it.
