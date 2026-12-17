@@ -35,5 +35,6 @@
 - [x] Wire the published h2a projector and terminal bridge to a deterministic native inventory.
 - [x] Assert refusal on the broker-allocated channel and a subsequent renewal on the original trunk.
 - [x] Exercise Hydrogen 1–2 in interop-gate/cases.ts with a real browser connection and workstation catalogue.
+- [x] Limit decimal and catalogue translations to the 0.98.12 pin in non-strict runs.
 - [ ] Run typecheck, lint, the Remote suite, build-remote-image and test-remote-interop.
 - [ ] Check PR CI and release the dedicated test environment.

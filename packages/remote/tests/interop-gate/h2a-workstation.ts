@@ -14,6 +14,7 @@ import { WireTap } from './wire-tap.ts';
 const installation = process.env.REMOTE_H2A_CLIENT_DIR!;
 const packageDirectory = join(installation, 'node_modules/@sentropic/h2a');
 const identityDirectory = join(installation, 'identity');
+const clientVersion = () => JSON.parse(readFileSync(join(packageDirectory, 'package.json'), 'utf8')).version as string;
 const load = async (name: string) => await import(join(packageDirectory, 'dist/runtime/remote-agent', `${name}.js`));
 
 export interface LinkStatus { readonly state: string; readonly reason?: string }
@@ -26,8 +27,6 @@ export type Terminal = 'available' | 'unavailable';
 type SnapshotRequest = { rows: Record<string, unknown>[] };
 type Prepared = { record: { t: string; rows?: Record<string, unknown>[] }; encodedBytes: number };
 function catalogueContract(contract: { prepareNextCatalogueRecord(request: SnapshotRequest): Prepared | null }) {
-  const version = JSON.parse(readFileSync(join(packageDirectory, 'package.json'), 'utf8')).version;
-  if (version !== '0.98.12' || process.env.INTEROP_STRICT === '1') return contract;
   return {
     ...contract,
     prepareNextCatalogueRecord(request: SnapshotRequest) {
@@ -51,7 +50,7 @@ export async function createIdentity(): Promise<{ readonly nodeId: string; reado
   const key = generateNodeKey({ configDir: identityDirectory, env: {} });
   if (key.state !== 'present') throw new Error(`h2a created no node key: ${key.state}`);
   writeFileSync(join(installation, 'node.key'), key.privateKeyPem, { mode: 0o600 });
-  return { nodeId: key.nodeId, publicKeyPem: key.publicKeyPem, version: JSON.parse(readFileSync(join(packageDirectory, 'package.json'), 'utf8')).version };
+  return { nodeId: key.nodeId, publicKeyPem: key.publicKeyPem, version: clientVersion() };
 }
 
 export class Workstation {
@@ -71,7 +70,10 @@ export class Workstation {
     const home = mkdtempSync(join(tmpdir(), 'h2a-workstation-'));
     const [root, configDir] = [join(home, 'root'), join(home, 'config')];
     cpSync(identityDirectory, configDir, { recursive: true });
-    const tap = new WireTap(lifts, readFileSync(join(installation, 'node.key'), 'utf8'));
+    // Never translate a conforming release back to decimal ids or epoch-ms expiry.
+    const legacy = clientVersion() === '0.98.12' && process.env.INTEROP_STRICT !== '1';
+    const activeLifts = legacy ? lifts : lifts.filter((lift) => lift === 'deadline-slack');
+    const tap = new WireTap(activeLifts, readFileSync(join(installation, 'node.key'), 'utf8'));
     const env = {
       HOME: home, H2A_REMOTE_CONTROL: '1', H2A_REMOTE_MESH_ID: tier.meshId, H2A_REMOTE_TENANT_ID: tier.tenantId,
       H2A_REMOTE_ENDPOINT: `wss://${new URL(tier.origin).host}/trunk/v1`, H2A_REMOTE_ENROLMENT_REF: 'remote-pinned-node',
@@ -92,7 +94,7 @@ export class Workstation {
         readNativeInventory: async () => ({ complete: true, sessions: [session] }),
       });
       wiring.catalogue = wiring.catalogueSource = catalogue;
-      wiring.contract = catalogueContract(wiring.contract);
+      if (legacy) wiring.contract = catalogueContract(wiring.contract);
       wiring.bridge = {
         async connectNativeClient() {
           if (terminal === 'unavailable') throw new Error('native host went away after discovery');

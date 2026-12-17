@@ -90,6 +90,7 @@ export class WireTap {
     if (this.#lifts.has('deadline-slack')) {
       lifted.authorityExpiresAtMs = (record.authorityExpiresAtMs as number) + 1_000;
       if (typeof lifted.hardExpiresAt === 'number') lifted.hardExpiresAt += 1_000;
+      if (typeof lifted.hardExpiresAt === 'string') lifted.hardExpiresAt = new Date(Date.parse(lifted.hardExpiresAt) + 1_000).toISOString();
     }
     return lifted;
   }
