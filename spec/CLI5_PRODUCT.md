@@ -34,6 +34,9 @@ subjects and the three tier-specific resource indicators.
 
 Use `stp login` for a product token with `product:read`. Generic MCP callers
 use `mcp:discover` for discovery and `mcp:tools:invoke` to call the tools.
+The first-party chat catalog uses the artifact transport directly. Its host
+tools are limited to permitted artifacts. Product tools run through the
+OAuth MCP dispatcher and remain available when the artifact host is off.
 
 | HTTP GET | MCP tool | Parameters |
 | --- | --- | --- |

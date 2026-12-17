@@ -18,9 +18,11 @@
   - `api/src/services/product/**`
   - `api/src/services/artifacts/instance.ts`
   - `api/src/services/artifacts/transport.ts`
+  - `api/src/services/catalog/request-authority.ts`
   - `api/src/services/mcp/*.ts`
   - `api/tests/api/product-*.test.ts`
   - `api/tests/api/cluster-mesh-catalog.test.ts`
+  - `api/tests/services/catalog/host-registry-turn.integration.test.ts`
   - `api/tests/unit/oauth-register-client.test.ts`
   - `api/drizzle/control/0025_product_cli_resources.sql`
   - `api/drizzle/control/meta/_journal.json`
@@ -40,7 +42,8 @@
 - [x] CLI5-1 retains the pinned artifact provider and leaves memory unbound.
 - [x] Hydrogen LOW — Preserve valid registrations, reject unreadable documents and exclude hidden workspaces in the shared member reads. Cover mixed registrations and visibility in `product-mounted.test.ts`.
 - [x] Hydrogen LOW — Share cluster ID validation, require live health in `product-server-snapshot.test.ts` and pin the intentional 401 challenge and unconfigured metadata 503 in `product-mounted.test.ts`.
-- [x] BRCLI5-1-EX1 — The shared host now compiles two providers. Check each search independently in the mounted catalog test. Test-only impact. Revert with the product registration.
+- [x] BRCLI5-1-EX1 — The shared host now compiles two providers. Check both search terms in the mounted catalog test. Test-only impact. Revert with the product registration.
+- [x] BRCLI5-1-EX2 — The first-party catalog invokes the artifact transport. Keep MCP-only tools out of HTTP discovery and model turns. Revisit the provider filter and turn integration test if chat gains a product runner.
 
 ## AI Flaky tests
 - [x] No live AI calls or exceptions required.
@@ -82,4 +85,4 @@
   - [x] Record operator settings in `spec/CLI5_PRODUCT.md` and verify the initial 246 API checks.
   - [x] Exercise public pairing and authenticated diagnostics in `product-mounted.test.ts`. No UI or extension changes.
   - [x] Document deployment settings, open PR #1241 against main and monitor checks.
-  - [x] Check discovery and model selection against the full registry and search against each provider in `cluster-mesh-catalog.test.ts`.
+  - [x] Verify the full registry and exact executable subsets in `cluster-mesh-catalog.test.ts` and `host-registry-turn.integration.test.ts`.
