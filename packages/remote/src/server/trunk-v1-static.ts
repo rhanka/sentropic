@@ -279,10 +279,6 @@ interface Link {
   /** Per-direction link sequences (Spec §7.1): inbound from node, outbound from app. */
   readonly inbound: LinkSequence;
   readonly outbound: LinkSequence;
-  readonly wireGenToNum: Map<string, number>;
-  readonly numToWireGen: Map<number, string>;
-  nextGenNum: number;
-  usesStringGeneration: boolean;
   challenge?: IssuedChallenge;
   expectedImageSha256?: string;
   bindNonce?: string;
@@ -300,6 +296,11 @@ interface Link {
   trunkId?: string;
   /** r4 §4.3.9: the last authority deadline renewed on this link. */
   authorityExpiresAtMs?: number;
+  /**
+   * Row 18: the `stateGeneration` this link was admitted with. It is fixed for
+   * the life of the link, so a drift closes the link instead of renewing it.
+   */
+  stateGeneration?: string;
   /** r4 M4: no authority renewal while the link is being probed after a duplicate. */
   authoritySuppressed?: boolean;
   lastPongAt: number;
@@ -384,42 +385,23 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
 
   function emit(link: Link, record: Record<string, unknown>): boolean {
     if (link.closed) return false;
-    const wireRecord = translateOutbound(link, record);
     return link.transport.write(
-      encodeRecord({ ...wireRecord, v: 1, s: link.outbound.reserve() }, TRUNK_RECORD_MAX_BYTES),
+      encodeRecord({ ...record, v: 1, s: link.outbound.reserve() }, TRUNK_RECORD_MAX_BYTES),
     );
   }
 
-  function mapInboundGeneration(link: Link, value: unknown): number | undefined {
-    if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 1) return value;
-    if (typeof value !== 'string' || value.length === 0) return undefined;
-    link.usesStringGeneration = true;
-    const existing = link.wireGenToNum.get(value);
-    if (existing !== undefined) return existing;
-    const assigned = link.nextGenNum++;
-    link.wireGenToNum.set(value, assigned);
-    link.numToWireGen.set(assigned, value);
-    return assigned;
-  }
-
-  function translateInbound(link: Link, record: Record<string, unknown>): Record<string, unknown> {
+  function translateInbound(record: Record<string, unknown>): Record<string, unknown> {
     const t = record.t;
     if (t === 'term.opened') {
-      const generation = mapInboundGeneration(link, record.generation);
       const holderKind = record.holderKind === 'human' ? 'local' : record.holderKind;
       const gap = typeof record.gap === 'boolean' ? record.gap : Boolean(record.gap);
       return {
         ...record,
-        ...(generation !== undefined ? { generation } : {}),
         holderKind,
         gap,
         modePrefix: typeof record.modePrefix === 'string' ? record.modePrefix : '',
         controllerEpoch: typeof record.controllerEpoch === 'number' ? record.controllerEpoch : 0,
       };
-    }
-    if (t === 'term.ctl.state') {
-      const generation = mapInboundGeneration(link, record.generation);
-      return generation !== undefined ? { ...record, generation } : record;
     }
     if (t === 'term.out') {
       return {
@@ -427,17 +409,6 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
         seg: typeof record.seg === 'number' ? record.seg : 0,
         segLast: typeof record.segLast === 'boolean' ? record.segLast : true,
       };
-    }
-    return record;
-  }
-
-  function translateOutbound(link: Link, record: Record<string, unknown>): Record<string, unknown> {
-    if (!link.usesStringGeneration) return record;
-    const t = record.t;
-    if ((t === 'term.ctl' || t === 'term.in' || t === 'term.in.sync' || t === 'term.stop') &&
-        typeof record.generation === 'number') {
-      const wireGen = link.numToWireGen.get(record.generation) ?? String(record.generation);
-      return { ...record, generation: wireGen };
     }
     return record;
   }
@@ -809,6 +780,7 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
     const trunkId = randomBytes(16).toString('base64url');
     link.trunkId = trunkId;
     link.authorityExpiresAtMs = authority.authorityExpiresAtMs;
+    link.stateGeneration = authority.stateGeneration.toString(10);
     emit(link, {
       t: 'ready',
       ch: 0,
@@ -903,7 +875,7 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
     }
     // Measure raw encoded JCS bytes on the inbound record before local translation.
     const wireBytes = canonicalBytes(record).length;
-    const translated = translateInbound(link, record);
+    const translated = translateInbound(record);
     link.connection.receive(translated as unknown as TrunkRecord, wireBytes);
   }
 
@@ -933,10 +905,6 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
         transport,
         inbound: new LinkSequence(),
         outbound: new LinkSequence(),
-        wireGenToNum: new Map<string, number>(),
-        numToWireGen: new Map<number, string>(),
-        nextGenNum: 1,
-        usesStringGeneration: false,
         lastPongAt: clock.now(),
         live: false,
         probing: false,
@@ -1171,6 +1139,14 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
         }
         const trunkId = link.trunkId;
         if (!trunkId) continue;
+        // Row 18 (amendment 6): `stateGeneration` is fixed for the life of a link.
+        // h2a keeps `===` on it, so a renewal carrying a drifted generation would
+        // fence the whole runner. Close the link and let it re-handshake instead.
+        if (link.stateGeneration !== authority.stateGeneration.toString(10)) {
+          emit(link, { t: 'err', ch: 0, code: 'broker-generation-unconfirmed', retryable: true });
+          shutdown(link, 'protocol-error', WS_POLICY_VIOLATION);
+          continue;
+        }
         // MINOR-4: the recorded deadline advances only when the frame was
         // actually written — a failed emit must not pretend the workstation
         // holds a renewal it never received.
