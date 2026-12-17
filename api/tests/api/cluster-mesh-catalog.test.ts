@@ -145,14 +145,17 @@ describe('cluster mesh catalog product authority', () => {
     await cleanupAuthData();
   });
 
-  it('should expose compiled host tools through mounted discovery, search and model selection', async () => {
+  it('should expose only compiled artifact tools through mounted discovery, search and model selection', async () => {
     vi.stubEnv('APP_ARTIFACT_HOST_ENABLED', '1');
     const [session] = await listCmSessionsForUser(user.id);
     const context = await resolveHttpCatalogContext({ userId: user.id, sessionId: session.id,
       workspaceId: user.workspaceId!, role: 'editor' });
     expect(compositeCatalogRegistry.getSources(context).filter(source => source.kind === 'mcp')
       .map(source => source.id)).toEqual(['host-registry']);
-    const names = [...(await productArtifactTransport.ready).tools.keys()];
+    const { tools: compiled } = await productArtifactTransport.ready;
+    const names = [...compiled].filter(([, tool]) => tool.providerId === 'sentropic.artifacts').map(([name]) => name);
+    const product = [...compiled].filter(([, tool]) => tool.providerId === 'sentropic.product').map(([name]) => name);
+    expect(product).toContain('git_live_declare');
     const response = await authenticatedRequest(productApp, 'GET',
       '/api/v1/catalog/entries?sourceId=host-registry', user.sessionToken!);
     expect(response.status).toBe(200);
@@ -161,7 +164,9 @@ describe('cluster mesh catalog product authority', () => {
       .map(hit => hit.name)).toEqual(expect.arrayContaining(names));
     const tools = resolveFoundationChatTools({ userId: user.id, workspaceId: user.workspaceId!,
       tenantId: context.tenantId, allowedTools: [], context });
-    expect(tools.filter(tool => tool.type === 'function').map(tool => tool.function.name)).toEqual(expect.arrayContaining(names));
+    const selected = tools.filter(tool => tool.type === 'function').map(tool => tool.function.name);
+    expect(selected).toEqual(expect.arrayContaining(names));
+    expect(selected.filter(name => product.includes(name))).toEqual([]);
     const other = await createAuthenticatedUser('guest');
     await setCmMembershipState(other.id, PLATFORM_TENANT_ID, { status: 'approved', role: 'member', decidedBy: 'test' });
     const denied = await authenticatedRequest(productApp, 'GET',
