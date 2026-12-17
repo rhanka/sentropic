@@ -42,3 +42,4 @@
 - [ ] Run package regressions, measure additions and verify the packed preview.
 - [x] RED — All five fixtures failed. The command exceeded the budget, automatic compaction was absent and compact() rejected before a summary request.
 - [x] Matched 40 differential API summary traces across five providers, including the exact hosted prompt, model selection, tail and 700-token cap.
+- [x] Reran the same differential after injecting the server summarizer into the shared compactor.

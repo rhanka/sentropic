@@ -28,8 +28,7 @@ import {
   type ContextBudgetSnapshot as ChatCoreContextBudgetSnapshot,
   estimateHostedBudget,
   summaryTokens,
-  summaryPrompt,
-  retainedTail,
+  compactContext,
   injectSummary,
   estimateTokenCountFromChars,
   resolveBudgetZone,
@@ -749,35 +748,20 @@ const compactConversationContext = async (input: {
     systemMessage?.role === 'system'
       ? systemMessage
       : ({ role: 'system', content: '' } as const);
-  const keepTailCount = retainedTail(conversation.length);
-  if (conversation.length <= keepTailCount) {
-    return {
-      compactedMessages: input.messages,
-      summary: '',
-      summarizedCount: 0,
-    };
-  }
-
-  const summaryTarget = conversation.slice(
-    0,
-    Math.max(0, conversation.length - keepTailCount),
-  );
-  const keepTail = conversation.slice(-keepTailCount);
-  const summaryResponse = await callLLM({
-    providerId: input.providerId,
-    model:
-      input.providerId === 'gemini'
-        ? 'gemini-3.1-flash-lite'
-        : 'gpt-5.4-nano',
-    userId: input.userId,
-    workspaceId: input.workspaceId,
-    messages: [{ role: 'user', content: summaryPrompt(summaryTarget, toBudgetString) }],
-    maxOutputTokens: summaryTokens,
-    signal: input.signal,
+  const compacted = await compactContext(conversation, toBudgetString, async (prompt) => {
+    const response = await callLLM({
+      providerId: input.providerId,
+      model: input.providerId === 'gemini' ? 'gemini-3.1-flash-lite' : 'gpt-5.4-nano',
+      userId: input.userId,
+      workspaceId: input.workspaceId,
+      messages: [{ role: 'user', content: prompt }],
+      maxOutputTokens: summaryTokens,
+      signal: input.signal,
+    });
+    return String(response.choices?.[0]?.message?.content ?? '');
   });
-  const summary = String(
-    summaryResponse.choices?.[0]?.message?.content ?? '',
-  ).trim();
+  if (!compacted) return { compactedMessages: input.messages, summary: '', summarizedCount: 0 };
+  const { summary, tail: keepTail, summarizedCount } = compacted;
   const safeSystemContent =
     typeof safeSystemMessage.content === 'string'
       ? safeSystemMessage.content
@@ -795,7 +779,7 @@ const compactConversationContext = async (input: {
       ...keepTail,
     ],
     summary,
-    summarizedCount: summaryTarget.length,
+    summarizedCount,
   };
 };
 
