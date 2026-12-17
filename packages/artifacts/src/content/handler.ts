@@ -66,6 +66,19 @@ export interface ContentHandlerDeps {
   getScriptHashes?: (filePath: string) => readonly string[] | undefined;
 }
 
+export interface VersionReferencesPort {
+  /** The stored sidecar of one release, or `undefined` when the release has none. */
+  read(releaseId: string): Promise<unknown>;
+  /**
+   * N4 — the recorded cutover marker of the storage scope, `undefined` when
+   * none is recorded. A missing, unanswerable or unparseable marker never
+   * licenses the compatibility path: a scope that predates pinning (or was
+   * pinned before this boundary existed) must record its migration boundary
+   * explicitly before any release in it reads as historical.
+   */
+  readCutover?(): Promise<unknown>;
+}
+
 /**
  * History fallback (application mode only): an extensionless HTML navigation
  * serves the release entry instead of 404. Missing assets (extension
