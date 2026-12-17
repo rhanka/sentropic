@@ -1,9 +1,11 @@
-// Row 18 (L3a-L1) — SQLite live storage composition binding
-// (SPEC_L3A §§3.2, 4, 12.1–12.2, 13.4, 14.1, 17.3–17.4; plan/09 L3a-L1).
+// Row 18 (L3a-L1) & Row 21 (L4b-S) — SQLite live storage composition binding
+// (SPEC_L3A §§3.2, 4, 12.1–12.2, 13.4, 14.1, 17.3–17.4; SPEC_LIVE §10; plan/09 L3a-L1, L4b-S).
 
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import type { StorageScope, WriterFence } from '../storage/contracts.js';
-import { StorageDeniedError, StorageInvalidCommandError } from '../storage/errors.js';
+import { StorageDeniedError, StorageInvalidCommandError, StorageUnavailableError } from '../storage/errors.js';
 import type { ProfileClaim } from '../storage/profiles.js';
 import {
   satisfiesClaimRequirements,
@@ -14,6 +16,7 @@ import { CanonicalOwnershipError } from '../storage/instance-ownership.js';
 import {
   createSqliteKernel,
   type SqliteKernel,
+  type SqlitePrivateKeyProvider,
   type SqliteWriterSchedulerOptions,
 } from '../storage/sqlite/index.js';
 import type { WorkspaceDeclarationDto } from '../live-storage/registration.js';
@@ -36,7 +39,9 @@ import {
 import { LivePrivateLifecycle } from './private-lifecycle.js';
 import {
   LiveProtectedPayloadStore,
+  sanitizeLiveDiagnostic,
   type ContentProtectionKeyPort,
+  type LiveStorageDiagnosticEvent,
 } from './protected-payload.js';
 import { LivePinnedReader } from './readers.js';
 import { LiveTransferCoordinator } from './transfer.js';
@@ -47,7 +52,12 @@ export interface OpenLiveSqliteStoreOptions {
   readonly cursorSecret?: string;
   readonly now?: () => string;
   readonly scheduler?: SqliteWriterSchedulerOptions;
+  /** External L4b-H content protection key port (Row 22 in rhanka/h2a; test provider in cluster-mesh). */
   readonly protectionKeyPort?: ContentProtectionKeyPort;
+  /** External L4b-H disposable key provider seam for private generation E2/E3/metadata (never stored in SQLite).
+   * Required for private views (directly or via protectionKeyPort); without one, private sealing refuses fail-closed. */
+  readonly privateKeyProvider?: SqlitePrivateKeyProvider;
+  readonly onDiagnostic?: (event: LiveStorageDiagnosticEvent) => void;
 }
 
 export interface IssueLiveFencingTokenInput {
@@ -65,6 +75,12 @@ export interface LiveFencingTokenRecord {
   readonly writerFence: WriterFence;
 }
 
+export interface LiveSqliteBackupReceipt {
+  readonly backupPath: string;
+  readonly createdAt: string;
+  readonly keysIncluded: false;
+}
+
 export interface LiveSqliteStore {
   readonly kernel: SqliteKernel;
   readonly incarnation: string;
@@ -77,6 +93,7 @@ export interface LiveSqliteStore {
   readonly transfer: LiveTransferCoordinator;
   issueFencingToken(input: IssueLiveFencingTokenInput): Promise<LiveFencingTokenRecord>;
   revokeFencingToken(scope: StorageScope, token: ScopeFencingTokenDto): void;
+  createBackup(backupPath: string): LiveSqliteBackupReceipt;
   profiles(): readonly ProfileClaim[];
   close(): void;
 }
@@ -89,6 +106,9 @@ const isBusyError = (error: unknown): boolean => /busy|locked/i.test((error as E
 export const openLiveSqliteStore = (options: OpenLiveSqliteStoreOptions): LiveSqliteStore => {
   const clock = options.now ?? (() => new Date().toISOString());
   const maintenanceEpochs = new Map<string, number>();
+  const emitDiagnostic = options.onDiagnostic
+    ? (event: LiveStorageDiagnosticEvent) => options.onDiagnostic!(sanitizeLiveDiagnostic(event))
+    : undefined;
 
   const ensureMaintenanceFence = (scope: StorageScope): WriterFence => {
     const key = `${scope.tenantId}\0${scope.workspaceId}`;
@@ -115,6 +135,9 @@ export const openLiveSqliteStore = (options: OpenLiveSqliteStoreOptions): LiveSq
       generations: true,
       lifecycle: true,
       ...(options.scheduler ? { scheduler: options.scheduler } : {}),
+      ...((options.privateKeyProvider ?? options.protectionKeyPort?.privateKeyProvider)
+        ? { privateKeyProvider: options.privateKeyProvider ?? options.protectionKeyPort?.privateKeyProvider }
+        : {}),
     },
     generation: {
       descriptor: LIVE_GENERATION_DESCRIPTOR,
@@ -125,6 +148,9 @@ export const openLiveSqliteStore = (options: OpenLiveSqliteStoreOptions): LiveSq
       },
     },
   });
+
+  // GL4-FIX1 F9: temp_store=MEMORY and secure_delete=ON are applied and verified
+  // by openSqliteEngine before bootstrap/migrations; nothing to re-apply here.
 
   // Verify local-live profile & exact ratified claim qualification at composition
   const advertised = kernel.profiles(true);
@@ -269,6 +295,7 @@ export const openLiveSqliteStore = (options: OpenLiveSqliteStoreOptions): LiveSq
     protectedPayloads,
     ensureMaintenanceFence,
     clock,
+    emitDiagnostic,
   );
   const transfer = new LiveTransferCoordinator(kernel, declarations, readers, clock);
 
@@ -354,6 +381,43 @@ export const openLiveSqliteStore = (options: OpenLiveSqliteStoreOptions): LiveSq
     });
   };
 
+  /** Creates a consistent SQLite backup via VACUUM INTO while keeping protection keys
+   * strictly outside the database and backup file (L4b-S; SPEC_LIVE §10). */
+  const createBackup = (backupPath: string): LiveSqliteBackupReceipt => {
+    kernel.engine.assertOwnership();
+    if (typeof backupPath !== 'string' || backupPath.length === 0 || backupPath === ':memory:') {
+      throw new StorageInvalidCommandError('backupPath must be a non-empty filesystem path');
+    }
+    const resolvedTarget = resolve(backupPath);
+    if (resolvedTarget === kernel.engine.receipt.realPath) {
+      throw new StorageInvalidCommandError('backupPath must not overwrite the live SQLite database');
+    }
+    if (existsSync(resolvedTarget)) {
+      throw new StorageInvalidCommandError('backupPath already exists; refusing to overwrite');
+    }
+    // GL4-FIX1 F2: keysIncluded:false is asserted from inspection, never assumed.
+    const legacyKeyTable = kernel.engine.db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'cm_gen_private_keys'")
+      .get() as { name: string } | undefined;
+    if (legacyKeyTable) {
+      throw new StorageUnavailableError('refusing backup: legacy cm_gen_private_keys table present (run the 003 migration first)');
+    }
+    kernel.engine.db.exec('PRAGMA wal_checkpoint(PASSIVE)');
+    kernel.engine.db.prepare('VACUUM INTO ?').run(resolvedTarget);
+    const createdAt = clock();
+    emitDiagnostic?.({
+      event: 'sqlite-backup-created',
+      timestamp: createdAt,
+      scopeKey: 'store',
+      state: 'complete',
+    });
+    return Object.freeze({
+      backupPath: resolvedTarget,
+      createdAt,
+      keysIncluded: false,
+    });
+  };
+
   return Object.freeze({
     kernel,
     incarnation: kernel.incarnation,
@@ -366,6 +430,7 @@ export const openLiveSqliteStore = (options: OpenLiveSqliteStoreOptions): LiveSq
     transfer,
     issueFencingToken,
     revokeFencingToken,
+    createBackup,
     profiles: () => kernel.profiles(true),
     close: () => kernel.close(),
   });

@@ -43,15 +43,33 @@ import { indexedGenerationClaims } from '../generations-indexed.js';
 import type { KernelTransaction, ScopedRuntime } from '../scope-runtime.js';
 import { SqliteStateBackend } from './backend.js';
 import { SqliteBarrierStore } from './barriers.js';
-import { openSqliteEngine, type SqliteEngine, type SqliteOpenOptions } from './engine.js';
+import {
+  ADVERTISED_SQLITE_NODE_LINES,
+  evaluateSqliteEnginePredicate,
+  inspectSqliteWriterExclusivity,
+  openSqliteEngine,
+  probeCurrentNodeSqliteLine,
+  SQLITE_MIN_ENGINE,
+  SQLITE_QUALIFIED_BACKPORT_VERSIONS,
+  type SqliteEngine,
+  type SqliteEnginePredicateResult,
+  type SqliteNodeLineAdvertisement,
+  type SqliteNodeLineProbe,
+  type SqliteOpenOptions,
+  type SqliteQualifiedBackportVersion,
+  type SqliteWriterExclusivityProbe,
+} from './engine.js';
 import {
   SqliteFenceStore,
   type DurableJournalFence,
   type DurableWriterFenceRow,
 } from './fences.js';
 import {
+  createInMemoryPrivateKeyProvider,
   SqliteGenerationBackend,
+  type InMemoryPrivateKeyProvider,
   type SqliteGenerationBackendOptions,
+  type SqlitePrivateKeyProvider,
 } from './generations.js';
 import {
   SqliteJournalStore,
@@ -190,6 +208,9 @@ export interface SqliteDurableOptions {
   readonly generations?: boolean | SqliteGenerationBackendOptions;
   readonly lifecycle?: boolean;
   readonly scheduler?: SqliteWriterSchedulerOptions;
+  /** External disposable key-provider seam (Row 22 L4b-H in h2a; test provider in cluster-mesh).
+   * Required for private views: without an injection, private sealing refuses fail-closed. */
+  readonly privateKeyProvider?: SqlitePrivateKeyProvider;
 }
 
 interface ResolvedDurableOptions {
@@ -199,6 +220,7 @@ interface ResolvedDurableOptions {
   readonly lifecycle: boolean;
   readonly generationOptions?: SqliteGenerationBackendOptions;
   readonly schedulerOptions?: SqliteWriterSchedulerOptions;
+  readonly privateKeyProvider?: SqlitePrivateKeyProvider;
 }
 
 const resolveDurableOptions = (
@@ -219,6 +241,7 @@ const resolveDurableOptions = (
     lifecycle: durable.lifecycle === true,
     generationOptions: genOpt,
     schedulerOptions: durable.scheduler,
+    privateKeyProvider: durable.privateKeyProvider,
   };
 };
 
@@ -730,6 +753,9 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
     if (durable.generations) {
       generations = new SqliteGenerationBackend(engine, {
         ...(durable.generationOptions ?? {}),
+        ...(durable.privateKeyProvider && !durable.generationOptions?.privateKeyProvider
+          ? { privateKeyProvider: durable.privateKeyProvider }
+          : {}),
         scheduler,
         backendClock: durable.generationOptions?.backendClock ?? clock,
       });
@@ -1073,11 +1099,18 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
 };
 
 export {
+  ADVERTISED_SQLITE_NODE_LINES,
   applySqliteMigrations,
   CanonicalInstanceRegistry,
   computeSqliteSchemaFingerprint,
+  createInMemoryPrivateKeyProvider,
   DEFAULT_SQLITE_LEASE_POLICY_V2,
+  evaluateSqliteEnginePredicate,
+  inspectSqliteWriterExclusivity,
   loadSqliteAssets,
+  probeCurrentNodeSqliteLine,
+  SQLITE_MIN_ENGINE,
+  SQLITE_QUALIFIED_BACKPORT_VERSIONS,
   SqliteBarrierStore,
   SqliteFenceStore,
   SqliteGenerationBackend,
@@ -1096,14 +1129,21 @@ export {
   type DurableSnapshotPage,
   type DurableWriterFenceRow,
   type ExecutePhysicalDisposalInput,
+  type InMemoryPrivateKeyProvider,
   type RecordProgressInput,
   type SqliteAsset,
+  type SqliteEnginePredicateResult,
   type SqliteGenerationBackendOptions,
   type SqliteMigrationReceipt,
+  type SqliteNodeLineAdvertisement,
+  type SqliteNodeLineProbe,
   type SqlitePayloadDisposition,
+  type SqlitePrivateKeyProvider,
   type SqlitePurgeJobRow,
   type SqlitePurgeJobState,
+  type SqliteQualifiedBackportVersion,
   type SqliteSchedulerMetrics,
+  type SqliteWriterExclusivityProbe,
   type SqliteWriterLane,
   type SqliteWriterSchedulerOptions,
 };

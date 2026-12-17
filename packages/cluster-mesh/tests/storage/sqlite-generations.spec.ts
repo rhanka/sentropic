@@ -17,14 +17,22 @@ import { join } from 'node:path';
 import { describe, it } from 'vitest';
 import {
   GENERATION_FAMILY_CATALOGUE,
+  satisfiesClaimRequirements,
+  satisfiesRequirements,
   type GenerationFamilyClaim,
 } from '../../src/storage/profiles.js';
 import type { GenerationDescriptorConfig } from '../../src/storage/descriptor.js';
 import type { GenerationHandle } from '../../src/storage/generations.js';
 import type { ScopedRuntime } from '../../src/storage/scope-runtime.js';
 import {
+  ADVERTISED_SQLITE_NODE_LINES,
+  createInMemoryPrivateKeyProvider,
   createSqliteKernel,
+  evaluateSqliteEnginePredicate,
+  probeCurrentNodeSqliteLine,
+  SQLITE_QUALIFIED_BACKPORT_VERSIONS,
   type SqliteKernel,
+  type SqlitePrivateKeyProvider,
 } from '../../src/storage/sqlite/index.js';
 import { openSqliteEngine, SQLITE_MIN_ENGINE } from '../../src/storage/sqlite/engine.js';
 import { generationDescriptorDigest } from '../../src/storage/descriptor.js';
@@ -679,8 +687,102 @@ describe('S2g durable SQLite generations and leased pins', () => {
     }
   }, 60_000);
 
-  // BLOCKER 8: Disposable-key protection for private E2, E3, and metadata with verified destruction and restart-safe recovery
-  it('protects private E2 digest, effective producer, E3 report, and metadata under a disposable key and verifies destruction on private purge', async () => {
+  // Plan/09 Row 24 (L3b-S gate) named RED: engine predicate & advertised Node lines
+  it('node:sqlite passes the engine predicate on each advertised Node line or that line is not advertised', () => {
+    // 1. Live node:sqlite runtime probe against D-9 A predicate (>= 3.51.3 or documented 3.44.6 / 3.50.7 backports)
+    const probe = probeCurrentNodeSqliteLine();
+    assert.equal(probe.driver, 'node:sqlite');
+    assert.ok(probe.nodeVersion.startsWith('v'));
+    assert.ok(/^\d+\.\d+\.\d+/.test(probe.engineVersion));
+
+    const advertisedMajors = ADVERTISED_SQLITE_NODE_LINES
+      .filter((line) => line.status === 'advertised')
+      .map((line) => line.major);
+    const notAdvertisedMajors = ADVERTISED_SQLITE_NODE_LINES
+      .filter((line) => line.status === 'not-advertised')
+      .map((line) => line.major);
+
+    // Node 24 is advertised and its embedded node:sqlite MUST pass the predicate;
+    // Node 22 (measured SQLite 3.46.1) MUST NOT be advertised for local SQLite.
+    assert.ok(advertisedMajors.includes(24), 'Node 24 line is advertised for local SQLite');
+    assert.ok(!advertisedMajors.includes(22), 'Node 22 line must NOT be advertised (embeds SQLite 3.46.1)');
+    assert.ok(notAdvertisedMajors.includes(22), 'Node 22 must be explicitly recorded as not-advertised');
+
+    if (advertisedMajors.includes(probe.nodeMajor)) {
+      assert.equal(
+        probe.predicate.qualified,
+        true,
+        `advertised Node ${probe.nodeMajor} (${probe.nodeVersion}) MUST pass SQLite predicate, got ${probe.engineVersion}`,
+      );
+    } else {
+      assert.equal(probe.advertised, false, 'non-advertised Node line reports advertised=false');
+    }
+
+    // 2. Exact D-9 A predicate truth table
+    assert.deepEqual([...SQLITE_QUALIFIED_BACKPORT_VERSIONS], ['3.44.6', '3.50.7']);
+    assert.equal(evaluateSqliteEnginePredicate('3.51.3').qualified, true);
+    assert.equal(evaluateSqliteEnginePredicate('3.53.1').qualified, true);
+    assert.equal(evaluateSqliteEnginePredicate('3.51.2').qualified, false);
+    assert.equal(evaluateSqliteEnginePredicate('3.46.1').qualified, false);
+    assert.equal(evaluateSqliteEnginePredicate('3.44.6').qualified, false, '3.44.6 requires explicit backport qualification');
+    assert.equal(evaluateSqliteEnginePredicate('3.50.7').qualified, false, '3.50.7 requires explicit backport qualification');
+
+    const validBackport3446 = {
+      version: '3.44.6',
+      imageDigest: 'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      note: 'Debian corrected backport CVE-verified',
+    };
+    assert.equal(evaluateSqliteEnginePredicate('3.44.6', { qualifiedBackport: validBackport3446 }).qualified, true);
+    assert.equal(
+      evaluateSqliteEnginePredicate('3.50.7', {
+        qualifiedBackport: { ...validBackport3446, version: '3.50.7' },
+      }).qualified,
+      true,
+    );
+    // Undocumented backport version (e.g. Node 22's 3.46.1) MUST be refused even with backport metadata!
+    assert.equal(
+      evaluateSqliteEnginePredicate('3.46.1', {
+        qualifiedBackport: { ...validBackport3446, version: '3.46.1' },
+      }).qualified,
+      false,
+      'unlisted backport version 3.46.1 must never pass the D-9 A predicate',
+    );
+    // Unreadable engine version string is refused
+    assert.equal(evaluateSqliteEnginePredicate('not-a-version').qualified, false);
+
+    // 3. Full durable SQLite kernel durably advertises ALL five local-live profiles & ratified claims
+    const dir = mkdtempSync(join(tmpdir(), 'cm-l3bs-gate-profiles-'));
+    const dbPath = join(dir, 'local-live-profiles.db');
+    try {
+      const k = createSqliteKernel({
+        path: dbPath,
+        moduleId: 'engram-live',
+        incarnation: 'l3bs-profiles-inc',
+        cursorSecret: 's-l3bs-profiles',
+        durable: { journal: true, fences: true, generations: true, lifecycle: true },
+      });
+      try {
+        const claims = k.profiles(true);
+        const ids = claims.map((c) => c.profile);
+        assert.equal(satisfiesRequirements(ids, 'local-live'), true, 'all five local-live profiles must be durably advertised');
+        const genClaims = claims.filter(
+          (c): c is GenerationFamilyClaim =>
+            c.profile === 'generations-v1' ||
+            c.profile === 'leased-snapshots-v1' ||
+            c.profile === 'leased-snapshots-v2',
+        );
+        assert.equal(satisfiesClaimRequirements(genClaims, 'local-live'), true, 'ratified local-live generation claims must match');
+      } finally {
+        k.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  // BLOCKER 8 & Engram L4b ruling: External disposable-key provider seam for private E2, E3, and metadata
+  // (keys remain strictly outside SQLite; Row 22 L4b-H in h2a supplies the host provider)
+  it('protects private E2 digest, effective producer, E3 report, and metadata under an external disposable key provider and verifies destruction on private purge', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cm-s2g-disposable-key-'));
     const path = join(dir, 'disposable-key.db');
     const incarnation = 's2g-priv-key-1';
@@ -698,13 +800,24 @@ describe('S2g durable SQLite generations and leased pins', () => {
         .join(',')}}`;
     };
 
-    const openKernel = () =>
+    // External test key provider (simulating h2a Row 22 L4b-H outside SQLite)
+    const innerKeyProvider = createInMemoryPrivateKeyProvider();
+    let blockDestroy = false;
+    const externalKeyProvider: SqlitePrivateKeyProvider = {
+      getKey: (sk, vr) => innerKeyProvider.getKey(sk, vr),
+      ensureKey: (sk, vr) => innerKeyProvider.ensureKey(sk, vr),
+      listScopeKeys: (sk) => innerKeyProvider.listScopeKeys(sk),
+      destroyKey: (sk, vr) => (blockDestroy ? false : innerKeyProvider.destroyKey(sk, vr)),
+      hasKey: (sk, vr) => innerKeyProvider.hasKey(sk, vr),
+    };
+
+    const openKernel = (provider: SqlitePrivateKeyProvider = externalKeyProvider) =>
       createSqliteKernel({
         path,
         moduleId: 'engram-live',
         incarnation,
         cursorSecret: 's2g-priv-secret',
-        durable: { journal: true, fences: true, generations: true },
+        durable: { journal: true, fences: true, generations: true, privateKeyProvider: provider },
         generation: {
           descriptor: LIVE_DESCRIPTOR,
           fencing: 'none',
@@ -757,12 +870,12 @@ describe('S2g durable SQLite generations and leased pins', () => {
       assert.deepEqual([...rebased.droppedProjections], ['hot:main']);
 
       // Inspect raw SQLite storage:
-      // 1) Disposable key table must exist and hold a key for priv:v's view_ref
-      const privKeyRows = k1.engine.db
-        .prepare('SELECT view_ref, key_hex FROM cm_gen_private_keys')
-        .all() as unknown as readonly { view_ref: string; key_hex: string }[];
-      assert.equal(privKeyRows.length, 1, 'private view must have a persisted disposable key');
-      assert.ok(/^[0-9a-f]{64}$/i.test(privKeyRows[0]!.key_hex), 'disposable key must be 256-bit hex');
+      // 1) NO key-store table exists inside SQLite; disposable key lives strictly in the external provider
+      const keyTables = k1.engine.db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'cm_gen_private_keys'")
+        .all();
+      assert.equal(keyTables.length, 0, 'cluster-mesh must never persist a key store table inside SQLite');
+      assert.equal(innerKeyProvider.keyCount(), 1, 'external provider must hold the single disposable key for priv:v');
 
       // 2) Private E2 semantic_options_digest must NOT match unkeyed SHA-256 and must not store plaintext effective_producer
       const unkeyedDigest = createHash('sha256')
@@ -802,7 +915,27 @@ describe('S2g durable SQLite generations and leased pins', () => {
       k1.close();
     }
 
-    // Restart BEFORE private purge: restart-safe recovery must unseal E2, E3, and metadata cleanly
+    // Reopen WITHOUT the external key provider -> unsealing private metadata & E2/E3 MUST fail (keys stay outside DB!)
+    const kWithoutKey = openKernel(createInMemoryPrivateKeyProvider());
+    try {
+      const bNoKey = kWithoutKey.bindNew(grant) as unknown as ScopedRuntime;
+      const gNoKey = bNoKey.generationsExact(GEN_V1_CLAIM);
+      assert.equal((await gNoKey.pointer('pub:v')).metadata, 'public-pointer-meta-11');
+      await expectCode(
+        () => gNoKey.pointer('priv:v'),
+        'unavailable',
+        'reopening without external disposable key must refuse to unseal private metadata',
+      );
+      await expectCode(
+        () => gNoKey.rebase(privPredecessor, rebaseOpts),
+        'unavailable',
+        'reopening without external disposable key must refuse to unseal private E2/E3 evidence',
+      );
+    } finally {
+      kWithoutKey.close();
+    }
+
+    // Restart WITH the external key provider BEFORE private purge: restart-safe recovery must unseal E2, E3, and metadata cleanly
     const k2 = openKernel();
     try {
       const b2 = k2.bindNew(grant) as unknown as ScopedRuntime;
@@ -817,13 +950,8 @@ describe('S2g durable SQLite generations and leased pins', () => {
       assert.deepEqual([...recovered.droppedRecords], ['ref:main']);
       assert.deepEqual([...recovered.droppedProjections], ['hot:main']);
 
-      // Private purge must verify disposable key destruction; if deletion is blocked by trigger, purge fails & rolls back
-      k2.engine.db.exec(`
-        CREATE TEMP TRIGGER block_priv_key_del BEFORE DELETE ON cm_gen_private_keys
-        BEGIN
-          SELECT RAISE(ABORT, 'simulated-key-retention-fault');
-        END;
-      `);
+      // Private purge must verify external disposable key destruction; if external destruction fails, purge fails & rolls back SQLite cleanly
+      blockDestroy = true;
       const purgeCtx = {
         moduleId: 'engram-live',
         scope,
@@ -836,16 +964,17 @@ describe('S2g durable SQLite generations and leased pins', () => {
         assertCommitAuthority: async () => undefined,
       };
       await assert.rejects(() => k2.generations!.purgeViewGenerations(purgeCtx, 'priv:v', 'private'));
-      k2.engine.db.exec('DROP TRIGGER IF EXISTS block_priv_key_del;');
+      blockDestroy = false;
+      assert.equal(innerKeyProvider.keyCount(), 1, 'failed private purge must leave external key and roll back SQLite cleanly');
       assert.equal(
-        Number((k2.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_gen_private_keys').get() as { c: number }).c),
+        Number((k2.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_gen_views WHERE view_name = ?').get('priv:v') as { c: number }).c),
         1,
-        'failed private purge must roll back cleanly',
+        'failed private purge must roll back SQLite view deletion cleanly',
       );
 
-      // Now execute real private purge -> verifies key + E2 + E3 + registry + metadata destruction
+      // Now execute real private purge -> verifies external key + E2 + E3 + registry + metadata destruction
       await k2.generations!.purgeViewGenerations(purgeCtx, 'priv:v', 'private');
-      assert.equal(Number((k2.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_gen_private_keys').get() as { c: number }).c), 0);
+      assert.equal(innerKeyProvider.keyCount(), 0, 'private purge must destroy external disposable key');
       assert.equal(Number((k2.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_gen_e2').get() as { c: number }).c), 0);
       assert.equal(Number((k2.engine.db.prepare('SELECT COUNT(*) AS c FROM cm_gen_e3').get() as { c: number }).c), 0);
       assert.equal(
@@ -866,6 +995,123 @@ describe('S2g durable SQLite generations and leased pins', () => {
       assert.equal(afterPurge.retiredReason, 'private-disposed');
     } finally {
       k3.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  // GL4-FIX1 F1: without an injected provider the backend must fail closed, never fabricate an ephemeral key.
+  it('fails closed without an injected private key provider and refuses to mint over sealed rows', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s2g-f1-'));
+    const path = join(dir, 'f1.db');
+    const incarnation = 's2g-f1-inc-1';
+    const scope = { tenantId: 'tenant-f1', workspaceId: 'ws-f1' };
+    const grant = liveGrant({ token: 's2g-f1-grant', scope });
+    const openKernel = (provider?: SqlitePrivateKeyProvider) =>
+      createSqliteKernel({
+        path,
+        moduleId: 'engram-live',
+        incarnation,
+        cursorSecret: 's2g-f1-secret',
+        durable: {
+          journal: true,
+          fences: true,
+          generations: true,
+          ...(provider ? { privateKeyProvider: provider } : {}),
+        },
+        generation: { descriptor: LIVE_DESCRIPTOR, fencing: 'none' },
+      });
+    const genOf = (k: SqliteKernel) =>
+      (k.bindNew(grant) as unknown as ScopedRuntime).generationsExact(GEN_V1_CLAIM);
+
+    const kNo = openKernel();
+    try {
+      const g = genOf(kNo);
+      await expectCode(
+        () => g.begin('priv:v', {}),
+        'unavailable',
+        'private begin without an injected provider must refuse instead of minting an ephemeral key',
+      );
+      const pub = await g.begin('pub:v', {});
+      await g.stage(pub, { records: { 'ref:main': 'r0' }, observationFrontier: { domains: { refs: '1' } } });
+      await g.sealStep(pub, 10);
+      await g.publish(pub, { metadata: 'public-meta-f1' });
+      assert.equal((await g.pointer('pub:v')).metadata, 'public-meta-f1', 'committed views keep working without a provider');
+    } finally {
+      kNo.close();
+    }
+
+    const providerA = createInMemoryPrivateKeyProvider();
+    const kA = openKernel(providerA);
+    try {
+      const g = genOf(kA);
+      const h = await g.begin('priv:v', { producerGenerationId: 'prod-f1-old' });
+      await g.stage(h, { records: { 'commit:k-old': 'v-old' } });
+    } finally {
+      kA.close();
+    }
+
+    const providerB = createInMemoryPrivateKeyProvider();
+    const kB = openKernel(providerB);
+    try {
+      const g = genOf(kB);
+      await expectCode(
+        () => g.begin('priv:v', { producerGenerationId: 'prod-f1-new' }),
+        'unavailable',
+        'must refuse to mint a fresh key for a view_ref that already has sealed rows',
+      );
+      assert.equal(providerB.keyCount(), 0, 'no key may be minted over existing sealed rows');
+    } finally {
+      kB.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  // GL4-FIX1 F8: sealed values are AAD-bound to their row; swapping within one view must be refused.
+  it('binds sealed producer values to their row so an in-view swap fails authentication', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s2g-f8-'));
+    const path = join(dir, 'f8.db');
+    const incarnation = 's2g-f8-inc-1';
+    const scope = { tenantId: 'tenant-f8', workspaceId: 'ws-f8' };
+    const grant = liveGrant({ token: 's2g-f8-grant', scope });
+    const provider = createInMemoryPrivateKeyProvider();
+    const k = createSqliteKernel({
+      path,
+      moduleId: 'engram-live',
+      incarnation,
+      cursorSecret: 's2g-f8-secret',
+      durable: { journal: true, fences: true, generations: true, privateKeyProvider: provider },
+      generation: { descriptor: LIVE_DESCRIPTOR, fencing: 'none' },
+    });
+    try {
+      const g = (k.bindNew(grant) as unknown as ScopedRuntime).generationsExact(GEN_V1_CLAIM);
+      const init = await g.begin('priv:v', {});
+      await g.stage(init, { records: { 'ref:main': 'r0' }, observationFrontier: { domains: { refs: '1' } } });
+      await g.sealStep(init, 10);
+      await g.publish(init, { metadata: 'meta-f8' });
+      const hA = await g.begin('priv:v', { producerGenerationId: 'prod-f8-a' });
+      await g.stage(hA, { records: { 'commit:k-a': 'va' } });
+      const hB = await g.begin('priv:v', { producerGenerationId: 'prod-f8-b' });
+      await g.stage(hB, { records: { 'commit:k-b': 'vb' } });
+      const adv = await g.begin('priv:v', {});
+      await g.stage(adv, { records: { 'ref:main': 'r2' }, observationFrontier: { domains: { refs: '2' } } });
+      await g.sealStep(adv, 10);
+      await g.publish(adv, { metadata: 'meta-f8' });
+
+      const rows = k.engine.db
+        .prepare('SELECT producer_id AS producerId, sealed_producer AS sealedProducer FROM cm_gen_producers WHERE sealed_producer IS NOT NULL')
+        .all() as unknown as readonly { producerId: string; sealedProducer: string }[];
+      assert.equal(rows.length, 2, 'both producer lineages must carry sealed producer values');
+      const upd = k.engine.db.prepare('UPDATE cm_gen_producers SET sealed_producer = ? WHERE producer_id = ?');
+      upd.run(rows[1]!.sealedProducer, rows[0]!.producerId);
+      upd.run(rows[0]!.sealedProducer, rows[1]!.producerId);
+
+      await expectCode(
+        () => g.rebase(hA, { producerGenerationId: 'prod-f8-a' }),
+        'unavailable',
+        'swapped sealed_producer within one view must fail AAD authentication, not silently rebind',
+      );
+    } finally {
+      k.close();
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
