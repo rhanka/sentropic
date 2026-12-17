@@ -102,7 +102,12 @@ wait_for 'the test closure' docker exec "$tools" test -f /tmp/tools-ready
 # The interop gate enrols the identity the h2a client creates for itself.
 node_id=gate-node
 node_key_file=
-interop() { in_tools env REMOTE_H2A_CLIENT_DIR=/tmp/h2a NODE_EXTRA_CA_CERTS=/run-dir/gate/ca.crt INTEROP_STRICT="${INTEROP_STRICT:-}" node --disable-warning=ExperimentalWarning tests/interop-gate/gate-driver.ts "$@"; }
+# Keep each workstation's disposable home on the tools tmpfs. Synchronous
+# state writes on a busy host can otherwise consume the six-second authority.
+interop() {
+  in_tools env TMPDIR=/work REMOTE_H2A_CLIENT_DIR=/tmp/h2a NODE_EXTRA_CA_CERTS=/run-dir/gate/ca.crt \
+    INTEROP_STRICT="${INTEROP_STRICT:-}" node --disable-warning=ExperimentalWarning tests/interop-gate/gate-driver.ts "$@"
+}
 if [ "$mode" = interop ]; then
   docker run --rm --network none -u "$(id -u):$(id -g)" --mount "type=bind,source=$REMOTE_PACKAGE_DIR,target=/pkg,readonly" \
     --mount "type=bind,source=$run,target=/run-dir" "$REMOTE_CERTIFICATE_IMAGE" sh /pkg/tests/browser-gate/certificates.sh /run-dir/gate
