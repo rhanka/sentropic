@@ -86,23 +86,106 @@ test('the Make wrapper requires an explicit namespace and defaults the image to 
   const body = recipe();
   assert.ok(body.includes('test -n "$$NS" || { echo "ERROR: OAUTH_REGISTER_JOB_NAMESPACE is required'), 'an empty namespace refuses before any kubectl call');
   assert.ok(body.indexOf('test -n "$$NS"') < body.indexOf('kubectl '), 'the namespace guard comes first');
-  assert.ok(body.includes('export KUBECONFIG="$(KUBECONFIG)"'));
-  assert.ok(body.includes('IMG="$(OAUTH_REGISTER_JOB_IMAGE)"'), 'the override wins over the lookup');
+  assert.ok(body.includes('IMG="$${OAUTH_REGISTER_JOB_IMAGE:-}"'), 'the override wins over the lookup');
   assert.match(body, /get deployment\/api -o jsonpath=/);
-  assert.ok(body.indexOf('IMG="$(OAUTH_REGISTER_JOB_IMAGE)"') < body.indexOf('get deployment/api'), 'the override is read before the lookup');
+  assert.ok(body.indexOf('IMG="$${OAUTH_REGISTER_JOB_IMAGE:-}"') < body.indexOf('get deployment/api'), 'the override is read before the lookup');
   assert.ok(body.includes('ERROR: cannot resolve the api image in $$NS; set OAUTH_REGISTER_JOB_IMAGE'), 'an unresolved image fails closed');
   assert.ok(body.includes(`kubectl set image --local -f ${JOB_FILE} register="$$IMG" -o yaml`), 'the Job is rendered, not applied as tracked');
+  assert.ok(body.includes('register="$$IMG"'), 'the image lands on the container the tracked yaml declares');
   assert.ok(!/apply -f deploy\/k8s\/base\/36-/.test(body), 'the tracked yaml is never applied with its own image');
   assert.ok(!/sed -i|> ?deploy\/k8s/.test(body), 'the tracked yaml is never edited at runtime');
 });
 
 test('the Make wrapper guards the 0600 file and cleans the Job and Secret on exit', () => {
   const body = recipe();
-  assert.ok(body.includes('test -s "$(SECRET_FILE)"'));
-  assert.ok(body.includes(`create secret generic ${SECRET} --from-env-file="$(SECRET_FILE)"`));
+  assert.ok(body.includes('test -s "$$FILE"'));
+  assert.ok(body.includes(`create secret generic ${SECRET} --from-env-file="$$FILE"`));
   const trap = body.match(/trap '([^']*)' EXIT/);
   assert.ok(trap, 'cleanup trap on EXIT');
   assert.ok(trap[1].includes(`delete job/${JOB}`) && trap[1].includes(`delete secret/${SECRET}`));
   assert.ok(body.indexOf('trap ') < body.indexOf('create secret generic'), 'trap is armed before the Secret exists');
   assert.ok(!/cat |echo "\$\$\(cat/.test(body), 'the env file is never printed');
+});
+
+// Review round 2, finding 1 (High): `NS="$(OAUTH_REGISTER_JOB_NAMESPACE)"` expanded the
+// value inside the shell word, so a `"`, `$` or backtick in either input broke out of the
+// assignment. Both values now travel through the environment and never appear as `$(...)`.
+test('the Make wrapper never interpolates the namespace, image or secret path into the shell', () => {
+  const body = recipe();
+  for (const name of ['OAUTH_REGISTER_JOB_NAMESPACE', 'OAUTH_REGISTER_JOB_IMAGE', 'SECRET_FILE', 'KUBECONFIG']) {
+    assert.ok(!body.includes('$(' + name + ')'), name + ' is not expanded by make inside the recipe');
+  }
+  const makefile = read('Makefile');
+  for (const name of ['OAUTH_REGISTER_JOB_NAMESPACE', 'OAUTH_REGISTER_JOB_IMAGE']) {
+    assert.ok(makefile.includes('\nexport ' + name + '\n'), name + ' reaches the recipe through the environment');
+  }
+  assert.ok(body.includes('NS="$${OAUTH_REGISTER_JOB_NAMESPACE:-}"'), 'the namespace is read from the environment');
+  assert.ok(body.includes('IMG="$${OAUTH_REGISTER_JOB_IMAGE:-}"'), 'the image override is read from the environment');
+  assert.ok(body.includes('FILE="$${SECRET_FILE:-}"'), 'the secret path is read from the environment');
+});
+
+// Review round 2, finding 1 (High): `test -n` accepted a whitespace-only namespace, which
+// rendered `image: ' '`, and neither value was shape-checked. Both are now validated.
+test('the Make wrapper validates the namespace and the image shape before any kubectl write', () => {
+  const body = recipe();
+  const dnsLabel = '[[ "$$NS" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$$ ]]';
+  const image = '[[ "$$IMG" =~ ^[A-Za-z0-9][A-Za-z0-9._/@:-]*$$ ]]';
+  assert.ok(body.includes(dnsLabel), 'the namespace must be one lowercase DNS label');
+  assert.equal(body.split(image).length - 1, 2, 'the override and the resolved image are both shape-checked');
+  assert.ok(body.indexOf(dnsLabel) < body.indexOf('kubectl '), 'the namespace shape is checked before the first kubectl call');
+  assert.ok(body.indexOf(image) < body.indexOf('get deployment/api'), 'the override is checked before the lookup');
+  assert.ok(body.lastIndexOf(image) < body.indexOf('apply -f -'), 'the resolved image is checked before it is applied');
+});
+
+// Review round 2, finding 2 (Medium): the EXIT trap was armed before the SECRET_FILE and
+// image preflights, so a failed preflight still deleted a Job and a Secret in the namespace.
+test('the cleanup trap is armed only after every preflight check', () => {
+  const body = recipe();
+  const trap = body.indexOf('trap ');
+  assert.ok(trap > 0, 'cleanup trap on EXIT');
+  const preflights = [
+    ['the empty-namespace check', 'test -n "$$NS"'],
+    ['the namespace shape check', '[[ "$$NS" =~'],
+    ['the secret-file check', 'test -s "$$FILE"'],
+    ['the image lookup', 'get deployment/api'],
+    ['the resolved image check', '[[ "$$IMG" =~'],
+  ];
+  for (const [label, probe] of preflights) {
+    assert.ok(body.indexOf(probe) > 0, label + ' is present');
+    assert.ok(body.indexOf(probe) < trap, label + ' runs before the trap is armed');
+  }
+  const beforeTrap = body.slice(0, trap);
+  for (const write of ['delete job/', 'delete secret/', 'create secret generic', 'apply -f -', 'set image']) {
+    assert.ok(!beforeTrap.includes(write), 'no kubectl write (' + write.trim() + ') before the trap is armed');
+  }
+});
+
+// Review round 2, finding 3 (Medium): `set -eu` left both `| kubectl apply -f -` pipelines
+// blind to a failure on their left side, and a failed `kubectl wait` aborted before the logs.
+test('the Make wrapper fails on a broken pipeline and prints the logs when the wait fails', () => {
+  const body = recipe();
+  assert.ok(body.includes('\n\t@set -euo pipefail;'), 'the recipe runs with pipefail');
+  const waitAt = body.indexOf('if ! kubectl -n "$$NS" wait --for=condition=complete job/' + JOB);
+  assert.ok(waitAt > 0, 'a failed wait is handled explicitly instead of aborting under set -e');
+  const branch = body.slice(waitAt, body.indexOf('fi;', waitAt));
+  assert.ok(branch.includes('logs job/' + JOB), 'the logs are printed before the EXIT trap deletes the Job');
+  assert.ok(branch.includes('ERROR: oauth client registration failed'), 'the guarded branch still fails the target');
+  assert.ok(body.indexOf('fi;', waitAt) < body.lastIndexOf('logs job/' + JOB), 'the logs are printed again on success');
+  assert.equal(body.split('| kubectl -n "$$NS" apply -f -').length - 1, 2, 'both applies consume a render pipeline');
+  assert.ok(!/;\s*kubectl -n "\$\$NS" wait/.test(body), 'the wait is never left unguarded');
+});
+
+// Review round 2, finding 5 (Low): the runbook step omitted KUBECONFIG while
+// require-kubeconfig fails closed without it, and the exception understated its impact.
+test('the runbook passes KUBECONFIG and the exception states its full impact', () => {
+  const docs = read('docs/oauth-client-rotation.md');
+  const start = docs.indexOf('2. Run `make ' + JOB + '-job');
+  assert.ok(start > 0, 'the runbook documents the governed Job path');
+  const step = docs.slice(start, docs.indexOf('3. IMMEDIATELY', start));
+  assert.ok(step.includes('KUBECONFIG=<0600 kubeconfig>'), 'step 2 passes KUBECONFIG');
+  const makefile = read('Makefile');
+  const exception = makefile.slice(makefile.indexOf('BROJIMG-EX1'), makefile.indexOf('OAUTH_REGISTER_JOB_NAMESPACE ?='));
+  assert.match(exception, /Impact:/);
+  assert.ok(exception.includes('scripts/ci/oauth-register-client-job.test.mjs'), 'the impact names the added test file');
+  assert.ok(exception.includes('test-publishable-manifests'), 'the impact names the shared test scope list');
 });
