@@ -18,6 +18,8 @@ export const APP_P1_MANIFEST_DIGEST = '9ce4558f6c9755d84bc3321ae3d1d7eac8819819f
  * `src/index.ts/<subpath>` (BRANCH.md BR24-N1). The row's test pins the six names literally.
  */
 export const MEMORY_PROVIDER_ID = 'sentropic.engram.memory' as const;
+/** The additive CLI5 product provider, compiled into the same plan as the artifacts provider. */
+export const PRODUCT_PROVIDER_ID = 'sentropic.product' as const;
 /** The Wire connector id of the memory provider (canonical REST alias = the provider id). */
 export const MEMORY_CONNECTOR_ID = 'engram-memory' as const;
 /** The one catalogue source id memory tools project (spec 6A §3.3.4). */
