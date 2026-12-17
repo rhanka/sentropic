@@ -504,3 +504,111 @@ test('should refuse a workstation generation that cannot be a canonical string',
   assert.equal(node.socket.all('term.in').length, 0, 'the released channel forwards nothing');
 });
 
+// Row 12 (R2 B1, amendment 5): the workstation reports a producer-side failure of
+// the whole catalogue on `ch: 1` (`catalogue-too-large`). Dropping the trunk there
+// makes a bounded display defect look like a transport fault; keeping the stale
+// slice authoritative is fail-open for identity capture. The broker keeps the
+// trunk, clears the slice, audits, and refuses opens until a fresh snapshot lands.
+test('should invalidate the catalogue on a channel-1 error instead of dropping the trunk', { timeout }, async (t) => {
+  const s = scenario(t);
+  const { browser, node } = await controlled(s);
+  browser.credit(1);
+  browser.open(3);
+  const bystander = node.socket.last('term.open').ch;
+  browser.send({ t: 'term.close', ch: 3, sid: terminal.sid });
+
+  node.receive({ t: 'err', ch: 1, code: 'catalogue-too-large', retryable: false });
+  assert.equal(node.socket.closed, undefined, 'a channel-level error never drops the trunk');
+  // The durable sink appends on a microtask, so let it settle before reading it.
+  await Promise.resolve();
+  const events = s.audit.map(({ event }) => event);
+  assert.ok(events.includes('catalogue-invalidated'), 'the invalidation is audited');
+  // The installed slice stopped being authoritative: the browser is answered an
+  // empty catalogue, never the rows the failed producer left behind.
+  assert.equal(browser.socket.all('cat.snapshot.end').at(-1)?.totalRows, 0);
+
+  // A fresh open has no capturable identity while the catalogue is invalid.
+  const fresh = await s.browser();
+  fresh.open();
+  assert.equal(fresh.socket.last('err').code, 'not-available');
+  assert.equal(node.socket.all('term.open').at(-1)?.ch, bystander);
+
+  // A fresh snapshot restores service on the same link; `catSeq` keeps counting.
+  node.receive({
+    v: 1, ch: 1, s: 3, catSeq: 3, t: 'cat.snapshot.part', nodeId: attachment.nodeId,
+    snapId: 'after-error', part: 0, rows: [{
+      sid: terminal.sid, operable: true, workStatus: 'working',
+      generation: terminal.generation, incarnation: terminal.incarnation,
+    }],
+  }, 300);
+  node.receive({
+    v: 1, ch: 1, s: 4, catSeq: 4, t: 'cat.snapshot.end', nodeId: attachment.nodeId,
+    snapId: 'after-error', partCount: 1, totalRows: 1, truncatedRows: 0,
+  }, 180);
+  assert.equal(node.socket.closed, undefined, 'a fresh snapshot installs on the same trunk');
+  fresh.credit(1);
+  fresh.open(3);
+  node.opened(node.socket.last('term.open').ch);
+  assert.equal(fresh.socket.all('term.opened').length, 1);
+  assert.equal(node.socket.closed, undefined);
+});
+
+// Rows 12-13 (R2 B1): a workstation `err` on a terminal channel is a refusal of
+// that channel only. Before `term.opened` it is how a locally refused open comes
+// back; after `term.opened` it is a runtime failure. Both relay to the browser and
+// free the channel, and neither may drop the trunk.
+test('should relay a workstation terminal error on the same browser channel and keep the trunk', { timeout }, async (t) => {
+  const s = scenario(t);
+  const { browser, node } = await controlled(s);
+  browser.open(3);
+  const refused = node.socket.last('term.open').ch;
+  node.receive({ t: 'err', ch: refused, code: 'not-available', retryable: true });
+  assert.equal(browser.socket.last('err').ch, 3, 'the refusal is answered on the browser channel');
+  assert.equal(browser.socket.last('err').code, 'not-available');
+  assert.equal(node.socket.closed, undefined);
+
+  // The other channel of the same trunk is untouched.
+  browser.type(7, 1);
+  assert.equal(node.socket.last('term.in').ch, 2);
+
+  // After `term.opened` the same error is a runtime failure of that channel.
+  browser.open(3);
+  const failed = node.socket.last('term.open').ch;
+  node.opened(failed);
+  node.receive({ t: 'err', ch: failed, code: 'audit-unavailable', retryable: false });
+  assert.equal(browser.socket.last('err').code, 'audit-unavailable');
+  assert.equal(node.socket.closed, undefined);
+});
+
+// Row 13 (R2 B1): `term.close` from the workstation after `term.opened` closes the
+// browser subscription with a `term.exit`, instead of vanishing silently.
+test('should close the browser channel when the workstation sends term.close', { timeout }, async (t) => {
+  const s = scenario(t);
+  const { browser, node } = await controlled(s);
+  browser.open(3);
+  const closed = node.socket.last('term.open').ch;
+  node.opened(closed);
+  node.receive({ t: 'term.close', ch: closed });
+  assert.equal(browser.socket.last('term.exit').ch, 3);
+  assert.equal(node.socket.closed, undefined);
+  // Only that channel is gone: the controller keeps its own.
+  browser.type(7, 1);
+  assert.equal(node.socket.last('term.in').ch, 2);
+});
+
+// Row 16 (R2 B1): the workstation releases a live lease when its own clock jumped.
+// `clock-jump` is a wire-only loss value, exactly like `leaseExpiredLoss`, so the
+// broker must not answer it with `protocol-error` and the UI needs its own copy.
+test('should release the leased epoch when the workstation reports a clock jump', { timeout }, async (t) => {
+  const s = scenario(t);
+  const { browser, node, ch } = await controlled(s);
+  assert.equal(browser.socket.last('term.ctl.state').state, 'granted');
+  node.receive({ t: 'term.ctl.state', ch, ...terminal, state: clockJumpLoss, epoch: 7 });
+  assert.equal(browser.socket.last('term.ctl.state').state, 'clock-jump');
+  // The lease is gone: the next write is refused and never reaches the trunk.
+  browser.type(7, 1);
+  assert.equal(browser.socket.last('term.in.ack').result, 'refused');
+  assert.equal(node.socket.all('term.in').length, 0);
+  assert.equal(node.socket.closed, undefined);
+  assert.equal((controlMessages as unknown as Record<string, string | undefined>)['clock-jump'], 'Control released: the workstation clock jumped');
+});
