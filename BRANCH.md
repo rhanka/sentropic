@@ -51,7 +51,7 @@
   - [x] Prove pre-pagination filters and deterministic timestamp ties.
   - [x] Test tool registration, policy and dispatch in product-mcp-provider.test.ts and product-dispatch.test.ts.
 - [x] Lot 2 — Enforce withdrawal CAS and return persisted timestamps.
-  - [ ] Filter eligible declarations before keyset pagination.
+  - [x] Filter eligible declarations before keyset pagination.
 - [x] Lot 3 — Enforce strict declaration and status schemas.
   - [ ] Reuse workspace authority and enforce current viewer access.
   - [ ] Validate owner, previous and next bindings and mutation outcomes.

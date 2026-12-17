@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
 import {
   type LiveDeclarationStorePort,
   type LiveDeclarationWithdrawal,
@@ -10,6 +10,8 @@ import {
 } from '../../../../packages/cluster-mesh/src/live-storage/registration';
 import { db } from '../../db/client';
 import { liveGitDeclarations } from '../../db/control-schema';
+import { workspaces } from '../../db/schema';
+import { assertCursorLimit, CURSOR_DEFAULT_LIMIT } from '../product/cursor';
 
 
 export {
@@ -63,6 +65,25 @@ export class DeclarationConflict extends Error {
   constructor(readonly code: 'DECLARATION_ALREADY_EXISTS' | 'DECLARATION_REVISION_CONFLICT', message: string) {
     super(message);
   }
+}
+
+export interface DeclarationPosition {
+  updatedAt: string;
+  declarationKey: string;
+}
+
+interface DeclarationPageInput {
+  tenant: string;
+  principal: string;
+  /** Current CM memberships in the authenticated tenant. */
+  workspaceIds: readonly string[];
+  workspaceId?: string;
+  cloneId?: string;
+  declarationId?: string;
+  worktreeId?: string;
+  includeWithdrawn?: boolean;
+  limit?: number;
+  after?: DeclarationPosition;
 }
 
 /**
@@ -161,6 +182,38 @@ export class PostgresLiveDeclarationStore implements LiveDeclarationStorePort {
             ),
           );
     return rows.map((row) => row.payload as LiveWorkspaceDeclaration);
+  }
+
+  async listPage(input: DeclarationPageInput) {
+    const limit = assertCursorLimit(input.limit ?? CURSOR_DEFAULT_LIMIT);
+    const d = liveGitDeclarations;
+    const binding = sql<string>`${d.payload}->>'serverWorkspaceId'`;
+    const permitted = db.select({ id: workspaces.id }).from(workspaces).where(and(
+      inArray(workspaces.id, [...input.workspaceIds]),
+      isNull(workspaces.hiddenAt), eq(workspaces.type, 'code'),
+    ));
+    const { after } = input;
+    // Keep PostgreSQL microseconds across page boundaries, including rows written outside JS.
+    const rows = await db.select({
+      declarationKey: d.declarationKey, payload: sql<LiveWorkspaceDeclaration>`${d.payload}`,
+      status: d.status, updatedAt: d.updatedAt,
+      position: sql<string>`to_char(${d.updatedAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+    }).from(d).where(and(
+      eq(d.tenantId, input.tenant),
+      sql`${d.payload}->>'tenant' = ${input.tenant}`,
+      or(sql`${d.payload}->>'principal' = ${input.principal}`, inArray(binding, permitted)),
+      input.includeWithdrawn ? undefined : eq(d.status, 'declared'),
+      input.workspaceId ? eq(binding, input.workspaceId) : undefined,
+      input.cloneId ? sql`${d.payload}->>'cloneId' = ${input.cloneId}` : undefined,
+      input.worktreeId ? sql`${d.payload}->>'worktreeId' = ${input.worktreeId}` : undefined,
+      input.declarationId ? sql`${d.payload}->>'declarationId' = ${input.declarationId}` : undefined,
+      after ? or(sql`${d.updatedAt} < ${after.updatedAt}::timestamptz`,
+        and(sql`${d.updatedAt} = ${after.updatedAt}::timestamptz`, gt(d.declarationKey, after.declarationKey))) : undefined,
+    )).orderBy(desc(d.updatedAt), asc(d.declarationKey)).limit(limit + 1);
+    const items = rows.slice(0, limit);
+    const last = items.at(-1);
+    return { items, next: rows.length > limit && last
+      ? { updatedAt: last.position, declarationKey: last.declarationKey } : null };
   }
 
   async status(tenant: string, declarationId: string, cloneId: string, worktreeId: string): Promise<'declared' | 'withdrawn' | 'unknown'> {
