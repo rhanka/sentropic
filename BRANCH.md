@@ -54,7 +54,7 @@
   - [x] Filter eligible declarations before keyset pagination.
 - [x] Lot 3 — Enforce strict declaration and status schemas.
   - [x] Reuse workspace authority and enforce current viewer access.
-  - [ ] Validate owner, previous and next bindings and mutation outcomes.
+  - [x] Validate owner, previous and next bindings and mutation outcomes.
   - [ ] Project safe listing and status with authenticated cursors.
   - [ ] Mount authenticated HTTP routes.
 - [ ] Lot 4 — Publish closed MCP schemas.

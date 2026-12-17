@@ -1,3 +1,4 @@
+import { CodeWorkspaceDenied } from '../../services/cluster-mesh/live-declarations';
 import { eq } from 'drizzle-orm';
 import { db } from '../../db/client';
 import { workspaces } from '../../db/schema';
@@ -17,13 +18,6 @@ import type {
   LiveProductBindingAuthorizationInput,
   LiveProductBindingAuthorizationPort,
 } from '../../../../packages/cluster-mesh/src/live-storage/registration';
-
-export class CodeWorkspaceDenied extends Error {
-  constructor(readonly code: 'TENANT_FORBIDDEN' | 'WORKSPACE_FORBIDDEN' | 'WORKSPACE_NOT_CODE_TYPE'
-    | 'INSUFFICIENT_WORKSPACE_ROLE', message: string) {
-    super(message);
-  }
-}
 
 export interface CodeWorkspaceBindingAuthorizerOptions {
   readonly database?: typeof db;
