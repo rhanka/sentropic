@@ -372,7 +372,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
 
   function checkUnconfirmed(): void {
     if (closed || brokerGeneration === null) return;
-    if (superseded) return;
+    if (superseded || clockUnqualified) return;
     if (confirmed) {
       lostAnnounced = false;
       authorityExpiredAnnounced = false;
@@ -416,33 +416,32 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
    * sample, remaining fenced throughout.
    */
   function runBarrier(): void {
-    if (barrierDone || !barrierPending || brokerGeneration === null) return;
+    if (closed || superseded || barrierDone || !barrierPending || brokerGeneration === null || !confirmed) return;
     const sample = qualifiedSample();
-    if (sample === null) {
-      clockUnqualified = true;
-      // Remain fenced; the wait restarts from a newly qualified sample.
-      barrierBootDeadline = null;
-      return;
-    }
-    clockUnqualified = false;
-    // Re-arm after a qualification loss: the wait restarts from this sample.
-    barrierBootDeadline ??= sample.bootTimeMs + barrierMs;
-    if (sample.bootTimeMs < barrierBootDeadline) return;
+    if (!sample || barrierBootDeadline === null || sample.bootTimeMs < barrierBootDeadline ||
+        authorityBootDeadline === null || authorityExpiresAtMs === null ||
+        !deadlineHolds(sample, authorityBootDeadline, authorityExpiresAtMs)) return;
+    const epoch = qualificationEpoch;
     // The conservative wait elapsed on the boot clock; commit the watermark.
     barrierPending = false;
     void pool.query<ControlStateFullRow>(brokerAdvanceWatermarkSql, [brokerGeneration, bootId, brokerGeneration])
       .then((result) => {
-        if (result.rows.length === 0) {
-          // Not on the current generation any more: the heartbeat watchdog fences us.
+        if (!result.rows.length) return fenceSelf();
+        mergeRow(result.rows[0]);
+        const receipt = qualifiedSample();
+        if (closed || superseded || qualificationEpoch !== epoch) return;
+        if (!receipt || !confirmed || authorityBootDeadline === null || authorityExpiresAtMs === null ||
+            !deadlineHolds(receipt, authorityBootDeadline, authorityExpiresAtMs)) {
+          barrierPending = true;
           return;
         }
-        mergeRow(result.rows[0]);
         if (!barrierDone) {
           barrierDone = true;
           options.hooks?.onBarrierComplete?.(fencedThroughGeneration);
         }
       })
       .catch(() => {
+        if (epoch !== qualificationEpoch || closed || superseded) return;
         // The watermark commit failed: the barrier is NOT complete. Retry on
         // the next watchdog tick; the data plane stays closed meanwhile.
         barrierPending = true;
