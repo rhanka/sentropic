@@ -14,7 +14,9 @@
 //   X-Sentropic-H2A-Mandate carrier, which the access port itself verifies
 //   cryptographically with the row-20 mandate verifier and its trust root.
 //   Without a verified authority the write is refused (401); this module
-//   never trusts caller-supplied mandate data alone.
+//   never trusts caller-supplied mandate data alone. The verified mandate must
+//   be scoped to the port's workspace, and a citation ingest also needs the
+//   workspace opt-in, exactly as the journal does.
 // - Degraded, unbacked mode: createDegradedMemoryNamespaceModule mounts the
 //   same canonical route table for a host that binds no storage kernel — no
 //   writable port, no capability, no successful write path — and keeps the
@@ -34,6 +36,7 @@ import {
   MemoryCommitGuardError,
   MemorySessionDbError,
   MemoryStorePermanentError,
+  MemoryWorkspaceNotEnrolledError,
   SessionCallerMismatchError,
   type AtomicNeutralOutboxCapability,
   type ClusterMeshMemoryHealthStatus,
@@ -231,7 +234,8 @@ export const createMemoryNamespaceModule = (
           if (error instanceof MemoryAccessUnauthorizedError) {
             return c.json({ error: { code: error.code, message: error.message, retriable: false } }, 401);
           }
-          if (error instanceof SessionCallerMismatchError || error instanceof MemoryJournalDisabledError) {
+          if (error instanceof SessionCallerMismatchError || error instanceof MemoryJournalDisabledError
+            || error instanceof MemoryWorkspaceNotEnrolledError) {
             return c.json({ error: { code: error.code, message: error.message, retriable: false } }, 403);
           }
           if (error instanceof ClusterMeshMemoryDegradedError) {
