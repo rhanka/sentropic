@@ -1,10 +1,10 @@
-# feat(chat-core): share context estimates and count local requests
+# feat(chat-core): compact complete groups with atomic checkpoints
 
 ## Objective
-- [x] Share hosted estimates and zones and count complete local Messages requests.
+- [x] Summarize complete older groups through the selected gateway and commit a recounted checkpoint.
 
 ## Scope / Guardrails
-- [x] Make only in tmp/stp-score-b3 with ports 9281/5481/1281 and ENV=test-stp-score last.
+- [x] Make only in tmp/stp-score-b4 with ports 9281/5481/1281 and ENV=test-stp-score last.
 - [x] Keep 0.3.4 for the preview. The conductor owns release 0.3.5.
 
 ## Branch Scope Boundaries (MANDATORY)
@@ -37,12 +37,7 @@
 
 ## Plan / Todo (lot-based)
 - [x] Check branch and scope.
-- [x] Reproduce RED in packages/chat-core/tests/integration/counter-optional-auth-fatal.test.ts.
-- [x] Compare pre-extraction API estimates and round traces. Verify count fallback, authorization and tool deferral.
-- [x] Run package regressions, measure additions and verify the packed preview.
-- [x] RED — 11 failing fixtures including ignored 401 and 403 responses.
-- [x] Compared live old and new API helper paths for 36 snapshots and 11 thresholds. Round traces match for parked and executed calls.
-- [x] GREEN — strict TypeScript, 756 chat-core tests and packed JSON turn without UI peers. Verified 400, 404, timeout, invalid or absent count, fatal auth, UTF-8 framing and projected deferral. Repeated the hosted differential after moving measurement before dispatch.
-- [x] Production additions against feat/stp-score-b2 — 119.
-- [x] Preview `/home/antoinefa/src/sentropic/tmp/clones/stp-score/tmp/preview-b3/sentropic-chat-core-0.3.4.tgz`
-- [x] SHA-256 `784198b8883e10e1608f9c5dfd0f9fbf93ed512a551d864430ce402585e57451`
+- [x] Reproduce RED in packages/chat-core/tests/integration/compact-whole-groups.test.ts.
+- [ ] Verify whole-group retention, /compact focus, automatic pressure, rollback and hosted summary parity.
+- [ ] Run package regressions, measure additions and verify the packed preview.
+- [x] RED — All five fixtures failed. The command exceeded the budget, automatic compaction was absent and compact() rejected before a summary request.
