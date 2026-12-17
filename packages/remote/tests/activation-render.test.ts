@@ -59,6 +59,32 @@ test('the overlays generate an immutable configuration and leave the expiry to t
     const { configMapGenerator } = parse(readFileSync(new URL('kustomization.yaml', overlay), 'utf8'));
     assert.deepEqual(configMapGenerator, [{ name: 'remote-config', envs: ['config.env'], options: { immutable: true } }]);
     // A date staged in the repository goes stale there; without one the server refuses to start.
-    assert.doesNotMatch(readFileSync(new URL('config.env', overlay), 'utf8'), /^REMOTE_(?:V1_EXPIRES_AT|UTC_ERROR_BOUND_MS)=/mu);
+    const config = readEnv(new URL('config.env', overlay));
+    assert.equal(config.REMOTE_V1_EXPIRES_AT, undefined);
+    assert.equal(config.REMOTE_UTC_ERROR_BOUND_MS, tier === 'preprod' ? '100' : undefined);
   }
+});
+
+if (renders) test('preprod release pins only the app and isolates the migration and its policy', async () => {
+  const { release } = await import('../scripts/preprod-release.ts');
+  const fixture = readFileSync(join(renders, 'activation-1', 'preprod.yaml'), 'utf8');
+  const input = fixture.replaceAll('owner-from-the-receipt', 'one-owner').replaceAll('node-from-the-receipt', 'one-node');
+  const digest = 'sha256:' + 'a'.repeat(64);
+  const expiry = Date.parse(values(1).REMOTE_V1_EXPIRES_AT);
+  const now = expiry - 86_400_000;
+  const { migration, rollout } = release(input, digest, now);
+  assert.deepEqual(migration.map(r => r.kind), ['NetworkPolicy', 'ConfigMap', 'Job']);
+  assert.deepEqual(rollout.map(r => r.kind), ['NetworkPolicy', 'ConfigMap', 'Service', 'Deployment']);
+  assert.equal(rollout[3].spec.template.spec.containers[0].image, 'ghcr.io/rhanka/sentropic-apps-remote@' + digest);
+  const original = parseAllDocuments(input).map(doc => doc.toJS());
+  for (const object of [...migration, ...rollout.slice(0, 3)]) {
+    assert.deepEqual(object, original.find(r => r.kind === object.kind && r.metadata.name === object.metadata.name));
+  }
+  for (const bad of ['latest', 'sha256:' + '0'.repeat(64), digest + '0']) {
+    assert.throws(() => release(input, bad, now), /digest/);
+  }
+  assert.throws(() => release(input, digest, expiry), /EXPIRES_AT/);
+  assert.throws(() => release(fixture, digest, now), /receipt/);
+  assert.throws(() => release(input.replace('one-owner', 'two-owners'), digest, now));
+  assert.throws(() => release(input.replaceAll('remote-preprod', 'remote-prod'), digest, now));
 });
