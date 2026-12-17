@@ -38,6 +38,7 @@
 
 ## Feedback Loop
 - [x] CLI5-1 retains the pinned artifact provider and leaves memory unbound.
+- [x] Hydrogen LOW — Preserve valid registrations, reject unreadable documents and exclude hidden workspaces in the shared member reads. Cover mixed registrations and visibility in `product-mounted.test.ts`.
 - [x] Hydrogen LOW — Share cluster ID validation, require live health in `product-server-snapshot.test.ts` and pin the intentional 401 challenge and unconfigured metadata 503 in `product-mounted.test.ts`.
 - [x] BRCLI5-1-EX1 — The shared host now compiles two providers. Check each search independently in the mounted catalog test. Test-only impact. Revert with the product registration.
 
