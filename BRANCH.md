@@ -1,23 +1,16 @@
-# fix(chat-core): support plain Node agent loops without Svelte
+# feat(chat-core): open the Node agent text entry
 
 ## Objective
-- [x] Keep stp on the existing agent ports and runtime with no UI installation or DOM shim.
-
-## ARCH
-- [x] Keep ChatRuntime, AgentRuntime, session turns, tool dispatch, budget and compaction hooks, and steering at the root.
-- [x] Replace the local tools writable in place. Preserve synchronous subscription, invalidation, ordered updates and unsubscribe. Keep one store and all existing consumer imports.
-- [x] Node-pure paths are the root and these runtime suffixes — checkpoints (including checkpointState, classifier, index), context (including context-entry, module), hosts/types, state/{chat-context,chatProjection,chatSessionHydration,sessionList}, stores/localTools, utils/{chat-run-projection,chat-steer,chat-tool-scope,localToolStreamSync}.
-- [x] Browser-bound paths are the runtime barrel, client/*, comments and documents including their subpaths, conversation, hosts/createWebHost, state/{agentsViewMarkers,chatAttachments,chatDraft,chatLoopController,chatSessionRuntime,conversationRuntime} and utils/model-selection. They expose DOM or chat-ui contracts, sometimes only in types.
+- [x] Run bounded text turns through ChatRuntime with host-supplied scope and transport.
 
 ## Scope / Guardrails
-- [x] Work in the dedicated tmp/clones/chat-core-node clone using Make with ports 9271/5471/1271 and ENV=test-chatcore-node last.
+- [x] Make only in tmp/stp-score-a1 with ports 9281/5481/1281 and ENV=test-stp-score last.
+- [x] Keep 0.3.4 for the preview. The conductor owns release 0.3.5.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/chat-core/**`
-  - `package-lock.json`
-  - `ui/package-lock.json`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -25,28 +18,25 @@
   - `plan/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `.github/workflows/**`
-  - `packages/chat-ui/**`
-  - `ui/src/**`
+  - `api/drizzle/*.sql`
 - **Exception process**:
-  - [x] Record reason, impact and rollback in Feedback Loop before any exception.
+  - [x] Record reason, impact and rollback before exceptions.
 
 ## Feedback Loop
-- [x] Align the release assertion in tests/runtime/chat-core-host.spec.ts with the 0.3.4 patch.
-- [x] No consumer migration or fallback required.
+- [ ] Verify CI and address review findings before conductor integration.
 
 ## AI Flaky tests
-- [x] No live model requests or flaky exemptions.
+- [x] Offline fixtures only.
 
 ## Orchestration Mode (AI-selected)
-- [x] Mono-branch for one package fix.
+- [x] Multi-branch stack #1242 → A1 → A2 → A3. Reuse the port allocation serially.
 
 ## UAT Management (in orchestration context)
-- [x] Validate the compiled package and existing Svelte consumers on the integrated branch.
+- [x] Qualify the Node entry in isolation. No UI changes.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0** — Verify branch, classify exports and check registry version (0.3.3).
-- [x] **Lot 1** — Reproduce the dependency in tests/node-imports.mjs under plain Node and wire it into tests/node-imports.test.ts.
-- [x] **Lot 2** — Replace the writable and test the Svelte contract in tests/runtime/local-tools-store.test.ts.
-- [x] **Lot 3** — Document the entry points, bump the patch version and refresh workspace lock metadata.
-- [ ] **Lot 4** — Typecheck and test chat-core, chat-ui and ui. Check the packaged Node consumer and run chat E2E if consumer code changes.
-- [ ] **Lot 5** — Check CI and reviews, then hand off to the conductor for merge.
+- [x] Verify branch and scope against the ruling.
+- [x] Reproduce RED in packages/chat-core/tests/integration/core-text-one-turn.test.ts.
+- [ ] Export ./agent and extend tests/node-imports.mjs.
+- [ ] Pack the preview for h2a and record its SHA-256.
+- [ ] Verify GREEN, package regression tests and production line count.
