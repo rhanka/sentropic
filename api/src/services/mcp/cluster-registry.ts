@@ -7,11 +7,8 @@ import { MCP_SCOPES } from '@sentropic/mcp-auth';
 
 // W0-close.d #702, published-tuple-2026-10-26.json profile.compiledDigest.
 const APP_P1_PROFILE_DIGEST = '9d21623107192b42e683d4712c69093ed19f1498e406d199c4fe3153394cba11';
-// Qualified artifacts 0.2.31 APP-P1 manifest; byte-stable tool definitions, compatible root projection,
-// four-tool host selection. Provider identity is part of the canonical manifest, so the 0.2.31 patch moves
-// the digest from the qualified 0.2.30 value 9ce4558f6c9755d84bc3321ae3d1d7eac8819819f1aec58bec8a62f711d6e2b7
-// and nothing else (same four tools, scopes, profile digest and canonical payload).
-export const APP_P1_MANIFEST_DIGEST = '64c3ee7a9b9319ab66c926cdba57814677489e7fde4e1a3a5b14798ee7fbc0b0';
+// APP-P1 includes the artifacts provider version (0.2.32) in its digest. The four tool definitions are unchanged.
+export const APP_P1_MANIFEST_DIGEST = 'd846ceb9a5649650cfd747408d5663573da524153276d3533d65af7d96e9bb22';
 
 /**
  * Engram memory provider identity compiled into the same plan as the artifacts provider

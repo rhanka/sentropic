@@ -12,7 +12,12 @@
   - `BRANCH.md`
   - `packages/artifacts/src/content/handler.ts`
   - `packages/artifacts/src/content/headers.ts`
-  - `packages/artifacts/src/content/routing.ts`
+  - `packages/artifacts/src/mcp-core.ts`
+  - `api/package-lock.json`
+  - `api/src/services/mcp/cluster-registry.ts`
+  - `api/tests/api/app-mcp-installed.test.ts`
+  - `api/tests/api/app-mcp-registry.test.ts`
+  - `api/tests/api/mcp-workspaces-list-dispatch.test.ts`
   - `packages/artifacts/tests/content-application-*.test.ts`
   - `packages/artifacts/tests/__snapshots__/content-application-csp.test.ts.snap`
   - `packages/artifacts/package.json`
@@ -43,6 +48,7 @@
 - [x] Lot 1 — Guard the package handler, safe HTML and cache variants. Bump @sentropic/artifacts to 0.2.32.
   - [x] Exercise GET, HEAD, both headers, arbitrary and nested names, query strings, range and ordinary script controls in `content-application-handler.test.ts`.
   - [x] Lock the safe policy and retain application worker support in `content-application-csp.test.ts`.
+- [x] Align the provider version, API lock and APP-P1 digest with the 0.2.32 manifest.
 - [ ] Lot 2 — Enforce both headers at the HTTP edge before live and release dispatch.
   - [ ] Verify the host contract in `apps/artifact-content/tests/application-mode.test.ts`.
   - [ ] Run package tests, type checks, lint and PR checks.
