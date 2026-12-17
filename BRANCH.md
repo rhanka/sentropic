@@ -23,7 +23,7 @@
   - [x] Record reason, impact and rollback before exceptions.
 
 ## Feedback Loop
-- [ ] Close Hydrogen M4 on top of #1249.
+- [x] Close Hydrogen M4 on top of #1249.
 
 ## AI Flaky tests
 - [x] Offline fixtures only.
@@ -37,6 +37,11 @@
 ## Plan / Todo (lot-based)
 - [x] Check branch and scope.
 - [x] Reproduce both pressure failures in packages/chat-core/tests/integration/compact-whole-groups.test.ts.
-- [ ] Recount and checkpoint the retained view while preserving complete journal entries.
-- [ ] Verify strict types, package tests, router and isolated Node preview.
+- [x] Recount and checkpoint the retained view while preserving complete journal entries.
+- [x] Verify strict types, package tests, router and isolated Node preview.
 - [x] RED — recounted retained tail exceeded the budget and a second complete tool round hit the hard stop.
+- [x] Keep in-flight summaries provisional so a failed journal cannot expose a partial turn. Persist the recounted committed view, coverage and digest together.
+- [x] Production additions against feat/stp-score-b4 — 56.
+- [x] Preview `/home/antoinefa/src/sentropic/tmp/clones/stp-score/tmp/preview-b5-review/sentropic-chat-core-0.3.4.tgz`
+- [x] SHA-256 `04f2f103c2971d4abb20863a7728dc74d5c8f939829bb325e7efae30b58f1748`
+- [x] GREEN — 796 tests, strict types, isolated Node archive, four router cases, 36 budget traces and 40 hosted summaries passed.

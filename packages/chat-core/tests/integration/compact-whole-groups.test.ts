@@ -135,16 +135,20 @@ it('trims old results in the retained view without changing the transcript or la
   expect(calls.at(-1)!.messages.slice(0, 5)).toEqual(view.slice(0, 5));
 });
 
-it('summarizes complete rounds inside one turn, retaining the prompt, newest group and full journal', async () => {
+it.each([true, false])('isolates in-turn summaries and preserves full groups (journal succeeds=%s)', async success => {
   const journal = vi.fn();
+  if (!success) journal.mockRejectedValueOnce(new Error('disk'));
   const use = (id: string) => Response.json({ type: 'message', role: 'assistant', stop_reason: 'tool_use',
     content: [{ type: 'tool_use', name: 'search', id, input: { id } }] });
   const transport = vi.fn().mockResolvedValueOnce(use('first')).mockResolvedValueOnce(use('second'))
-    .mockResolvedValueOnce(reply('first evidence')).mockResolvedValueOnce(reply('done'));
-  const { agent } = fixture({ history: [], transport, journal, authorize: async () => true,
+    .mockResolvedValueOnce(reply('first evidence')).mockResolvedValueOnce(reply('done'))
+    .mockResolvedValueOnce(reply('next'));
+  const { agent, save } = fixture({ history: [], transport, journal, authorize: async () => true,
     tools: [{ name: 'search', validate: () => true, inputSchema: {}, projectedResultBytes: 100,
       execute: async () => ({ data: 'q'.repeat(3150) }) }] });
-  await expect(agent.turn('goal')).resolves.toBe('done');
+  if (success) await expect(agent.turn('goal')).resolves.toBe('done');
+  else await expect(agent.turn('goal')).rejects.toThrow('disk');
+  expect(save).not.toHaveBeenCalled();
   const summary = transport.mock.calls[2][1], final = transport.mock.calls[3][1];
   expect(summary.max_tokens).toBe(700);
   expect(summary.tools).toBeUndefined();
@@ -155,4 +159,11 @@ it('summarizes complete rounds inside one turn, retaining the prompt, newest gro
     { content: [{ tool_use_id: 'second', content: expect.stringContaining('q'.repeat(3150)) }] }]);
   expect(journal.mock.calls[0][0].messages).toHaveLength(6);
   expect(journal.mock.calls[0][0].messages[2].content[0].content).toContain('q'.repeat(3150));
+  await agent.turn('retry');
+  const retry = transport.mock.calls[4][1];
+  expect(retry.system).toBeUndefined();
+  if (success) {
+    expect(retry.messages[2].content[0].content).toMatch(/…$/);
+    expect(save.mock.calls[0]).toMatchObject([expect.any(String), { coveredSequence: 0, messages: retry.messages.slice(0, -1) }]);
+  } else expect(retry.messages).toEqual([{ role: 'user', content: 'retry' }]);
 });
