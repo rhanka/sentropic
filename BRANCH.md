@@ -38,5 +38,8 @@
 - [x] Verify branch and scope against the ruling.
 - [x] Reproduce RED in packages/chat-core/tests/integration/stop-before-dispatch.test.ts.
 - [x] Check tool IDs, JSON objects, stop matching, cancellation, errors and incomplete frames.
-- [ ] Verify the lazy gateway framer with the Node entry and rerun prior fixtures.
-- [ ] Verify GREEN, package regression tests and production line count.
+- [x] Verify the lazy gateway framer with the Node entry and rerun prior fixtures.
+- [x] Verify GREEN, package regression tests and production line count.
+- [x] RED missing mapper and false stream flag → GREEN 21 focused cases, 736 tests in 53 files.
+- [x] Reran after fixing empty JSON deltas and unrecognized frames. Compiled gateway 0.26.4 imported lazily by the host produced content_delta and one done.
+- [x] Production additions vs 3ddf10049 total 144, or 147 including README. Dispatch remains in the later tool lot.

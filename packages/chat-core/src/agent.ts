@@ -1,3 +1,4 @@
+import { mapMessages, type LoadGateway } from './messages.js';
 import { runAssistantRounds } from './assistant-rounds.js';
 import { ChatRuntime, type WorkspaceAccessFlags } from './runtime.js';
 import { InMemoryMessageStore, InMemorySessionStore, InMemoryCheckpointStore,
@@ -6,6 +7,7 @@ import type { MeshDispatchPort } from './mesh-port.js';
 import type { StoredStreamEvent } from './stream-port.js';
 import type { SessionTurnPorts } from './session-turn.js';
 import type { ChatState } from './types.js';
+export { mapMessages };
 
 type Message = { role: 'user' | 'assistant'; content: string };
 type Scope = WorkspaceAccessFlags & { workspaceId: string; sessionId: string; userId: string };
@@ -15,41 +17,13 @@ export interface AgentOptions {
   model: Model;
   transport(path: '/v1/messages', body: { model: string; messages: readonly Message[];
     max_tokens: number; stream: boolean }, signal: AbortSignal): Promise<Response>;
+  stream?: LoadGateway;
   history?: readonly Message[];
   tools?: readonly { name: string; inputSchema: object }[];
   shell?: SessionTurnPorts['shell'];
   authorize?: (name: string, args: object, signal: AbortSignal) => Promise<boolean>;
   journal?: (turn: { scope: Scope; model: Model; prompt: string; content: string }) => Promise<void>;
   limits?: { timeoutMs?: number };
-}
-
-async function readAnswer(response: Response, signal: AbortSignal): Promise<string> {
-  if (!response.ok || !response.body) throw new Error(`Messages HTTP ${response.status}`);
-  const reader = response.body.getReader();
-  const cancel = () => { void reader.cancel().catch(() => {}); };
-  signal.addEventListener('abort', cancel, { once: true });
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  let json = '', bytes = 0;
-  try {
-    for (;;) {
-      signal.throwIfAborted();
-      const { value, done } = await reader.read();
-      if (done) break;
-      if ((bytes += value.length) > 1_048_576) throw new Error('Messages response too large');
-      json += decoder.decode(value, { stream: true });
-    }
-  } finally {
-    signal.removeEventListener('abort', cancel);
-    cancel();
-  }
-  signal.throwIfAborted();
-  const answer = JSON.parse(json + decoder.decode());
-  if (answer?.type !== 'message' || answer.role !== 'assistant' || answer.stop_reason !== 'end_turn'
-    || !Array.isArray(answer.content) || !answer.content.every((b: Record<string, unknown>) =>
-      b?.type === 'text' && typeof b.text === 'string')) throw new Error('Invalid Messages answer');
-  const text = answer.content.map((b: { text: string }) => b.text).join('');
-  if (!text.trim()) throw new Error('Empty Messages answer');
-  return text;
 }
 
 export function createAgentSession(options: AgentOptions) {
@@ -79,18 +53,18 @@ export function createAgentSession(options: AgentOptions) {
     const mesh: MeshDispatchPort = {
       async invoke({ messages }) {
         signal.throwIfAborted();
-        const pending = options.transport('/v1/messages', { model: modelId, stream: false,
+        const pending = options.transport('/v1/messages', { model: modelId, stream: !!options.stream,
           max_tokens: 1024, messages: messages as Message[] }, signal);
         const aborted = new Promise<never>((_, reject) => {
           signal.addEventListener('abort', () => reject(signal.reason), { once: true });
           signal.throwIfAborted();
         });
         const response = await Promise.race([pending, aborted]);
-        return { raw: await readAnswer(response, signal) };
+        return { raw: response };
       },
       async *invokeStream(request) {
         const { raw } = await mesh.invoke(request);
-        yield { type: 'content_delta', data: { delta: raw } };
+        yield* mapMessages(raw as Response, signal, options.stream);
       },
     };
     const runtime = new ChatRuntime({

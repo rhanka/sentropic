@@ -10,6 +10,9 @@ subpaths. Importing the root does not initialize the client runtime.
 Use `createAgentSession` from `@sentropic/chat-core/agent` for bounded text turns. The scoped
 transport posts the supplied JSON body with its abort signal and returns a Fetch Response.
 Read committed events with `events(afterSequence)`. Tool dispatch and compaction are unavailable.
+To enable SSE, supply `stream: () => import("@sentropic/llm-gateway")` from the host pinned to
+0.26.4. The entry uses its `parseNativeSseStream` only for streaming requests. `mapMessages`
+validates the complete response before exposing any tool calls.
 
 Import the agent loop from the package root. No Svelte installation, browser globals or
 `@sentropic/chat-ui` peer are required.
