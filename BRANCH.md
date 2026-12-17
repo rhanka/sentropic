@@ -10,6 +10,13 @@
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
+  - `packages/cluster-mesh/**`
+  - `packages/contracts/**`
+  - `Makefile`
+  - `package-lock.json`
+  - `scripts/ci/tool-locks.json`
+  - `docs/operations/live-storage-sqlite.md`
+  - `spec/QUALIFICATION_MODULE_STORAGE_Q0.md`
   - `api/src/app.ts`
   - `api/src/routes/namespaces/product*.ts`
   - `api/src/routes/namespaces/code-git-ports.ts`
@@ -22,10 +29,8 @@
   - `api/tests/api/hosted-git-*.test.ts`
   - `spec/CLI5_PRODUCT.md`
 - **Forbidden Paths (must not change in this branch)**:
-  - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
-  - `packages/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `.github/workflows/**`
   - `api/drizzle/*.sql`
@@ -33,6 +38,7 @@
   - [x] Record reason, impact and rollback before expanding scope.
 
 ## Feedback Loop
+- [x] BRCLI52-EX2 accepts only the inherited GL4 rollup in #1224. Reverting that merge removes the storage dependency changes.
 - [x] BRCLI52-EX1 applied only to the requested upstream merge of #1224. Revert that merge to remove its storage and lockfile changes.
 - [ ] Verify GL4, #1224 and #1241 ancestry on main before final qualification.
 
