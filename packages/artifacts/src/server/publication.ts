@@ -20,6 +20,7 @@ import type { IdempotencyStore } from './idempotency.js';
 import { parseSourceRef, type SourceRef, type SourceStore } from './sources.js';
 import { publicationLimits, validatePublicationFiles, type PublicationLimits } from './publication-limits.js';
 import type { ArtifactAcl, ArtifactMetadata } from './access.js';
+import type { VersionedReferenceDocument } from '../content/versioned-ref.js';
 import { ArtifactOperationError } from './failures.js';
 import type { ArtifactState, ReleaseState } from './lifecycle.js';
 import { createPostgresDeletionClaimStore, type RefcountStore } from './gc.js';
@@ -93,6 +94,23 @@ export interface PublicationBlobStore {
   listKeysPaged?(prefix: string, page: BlobKeyPage): Promise<BlobKeyPageResult>;
   /** Delete a key (strict: unknown keys fail so callers notice). */
   deleteBlob(key: string, transaction?: import('./commit/types.js').FinalizeTxClient): Promise<void>;
+}
+
+/**
+ * Create-only store of the verified references of one release (owner decision
+ * 2026-12-11). Written before a release becomes visible; never overwritten.
+ */
+export interface ReleaseReferencesStore {
+  /** `false` means the release already has stored references: never replaced. */
+  create(document: VersionedReferenceDocument): Promise<boolean>;
+  /**
+   * N4 — get-or-create the pinned-publication cutover of the storage scope
+   * and return the authoritative recorded instant. Create-only: the first
+   * marker wins and is returned to every later caller, so concurrent first
+   * publications and skewed clocks publish at or after the boundary instead
+   * of moving it. An unreadable recorded marker fails closed.
+   */
+  ensureCutover(cutoverAt: string): Promise<string>;
 }
 
 /** Derive the `sha256:<hex>` digest from a digest-addressed blob key. */
