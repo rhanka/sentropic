@@ -7,6 +7,9 @@ export interface OAuthRefreshRecord {
   parentId: string | null;
   replacedById: string | null;
   generation: number;
+  policyClass: 'ordinary' | 'bounded';
+  policyRevisionAtIssue: number | null;
+  policyRevisionApplied: number | null;
   clientId: string;
   userId: string;
   tenantId: string | null;

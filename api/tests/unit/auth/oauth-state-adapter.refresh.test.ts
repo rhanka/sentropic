@@ -17,6 +17,7 @@ const clientId = 'refresh-pg-client';
 const hash = (raw: string) => createHash('sha256').update(raw).digest('hex');
 const row = (id = 'family') => ({
   id, familyId: id, parentId: null, generation: 0, replacedById: null,
+  policyClass: 'ordinary' as const, policyRevisionAtIssue: null, policyRevisionApplied: null,
   tokenHash: hash(id), clientId, userId, tenantId: null, scope: 'immo:search offline_access',
   issuer: 'https://idp.test', audience: 'https://immo.test/mcp', resource: 'https://immo.test/mcp',
   offlineGrantId: 'epoch', dpopJkt: null, acr: 'urn:sentropic:loa:bearer', amr: ['pwd'],

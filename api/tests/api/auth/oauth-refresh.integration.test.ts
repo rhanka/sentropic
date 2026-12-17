@@ -90,6 +90,20 @@ describe('host OAuth refresh HTTP integration', () => {
     }
   });
 
+  it('new_families_are_ordinary_with_null_revisions', async () => {
+    const initial = await issue();
+    const rotated = await post('token', { grant_type: 'refresh_token', refresh_token: initial.refresh_token });
+    expect(rotated.status).toBe(200);
+
+    const { rows } = await pool.query(`SELECT generation, policy_class, policy_revision_at_issue, policy_revision_applied
+      FROM oauth_refresh_tokens
+      WHERE client_id=$1 AND user_id=$2 ORDER BY generation`, [clientId, userId]);
+    expect(rows).toEqual([
+      { generation: 0, policy_class: 'ordinary', policy_revision_at_issue: null, policy_revision_applied: null },
+      { generation: 1, policy_class: 'ordinary', policy_revision_at_issue: null, policy_revision_applied: null },
+    ]);
+  });
+
   it('should authorize, consent, rotate twice and revoke the entire family through a spent token', async () => {
     const initial = await issue();
     expect(initial.expires_in).toBe(3600);
