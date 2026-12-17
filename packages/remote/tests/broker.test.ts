@@ -588,7 +588,8 @@ test('should close the browser channel when the workstation sends term.close', {
   browser.open(3);
   const closed = node.socket.last('term.open').ch;
   node.opened(closed);
-  node.receive({ t: 'term.close', ch: closed });
+  // `term.close` names the terminal it closes: the sid scopes it to that channel.
+  node.receive({ t: 'term.close', ch: closed, sid: terminal.sid });
   assert.equal(browser.socket.last('term.exit').ch, 3);
   assert.equal(node.socket.closed, undefined);
   // Only that channel is gone: the controller keeps its own.
@@ -611,4 +612,97 @@ test('should release the leased epoch when the workstation reports a clock jump'
   assert.equal(node.socket.all('term.in').length, 0);
   assert.equal(node.socket.closed, undefined);
   assert.equal((controlMessages as unknown as Record<string, string | undefined>)['clock-jump'], 'Control released: the workstation clock jumped');
+});
+
+// Rows 12–13 with a resume in flight: the resume parks the trunk mapping the
+// workstation still holds and opens a second one for the resumed subscription, so
+// the two channels carry two incarnations of one sid. A record that arrives on the
+// parked channel names the superseded incarnation: it ends that mapping only, never
+// the channel and the lease the resume just installed.
+test('should keep the resumed channel when the workstation ends a parked one', { timeout }, async (t) => {
+  const s = scenario(t);
+  const { browser, node, ch } = await controlled(s);
+  browser.drop();
+  const restored = await s.browser(browser.id);
+  restored.resume(7);
+  const live = node.socket.last('term.open').ch;
+  assert.notEqual(live, ch, 'the resume opens its own trunk channel');
+  node.opened(live, 7);
+  node.receive({ t: 'term.in.synced', ch: live, sid: terminal.sid, epoch: 7, syncedThroughInSeq: 0, evicted: false });
+
+  node.receive({ t: 'err', ch, code: 'not-available', retryable: true });
+  assert.deepEqual(restored.socket.all('err'), [], 'the parked failure is not answered on the resumed channel');
+  restored.type(7, 1);
+  assert.equal(node.socket.last('term.in').ch, live, 'the resumed channel still carries input');
+
+  node.receive({ t: 'term.close', ch, sid: terminal.sid });
+  assert.deepEqual(restored.socket.all('term.exit'), [], 'a parked close is not the resumed terminal exit');
+  restored.type(7, 2);
+  assert.equal(node.socket.last('term.in').ch, live);
+  assert.equal(node.socket.closed, undefined, 'the parked channel never costs the trunk');
+
+  // The live channel is closed by its own sid alone: a close naming another
+  // terminal on the same channel is a corrupt record, not a free channel.
+  node.receive({ t: 'term.close', ch: live, sid: 'another-sid' });
+  assert.equal(node.socket.closed, 'protocol-error');
+});
+
+// Amendment 4 at the relay: the page compares `term.ctl.state` against the identity
+// `term.opened` gave it, so a workstation state record that stamps a legacy JSON
+// number still leaves the broker as the channel's canonical string.
+test('should relay a workstation state record with the channel canonical generation', { timeout }, async (t) => {
+  const s = scenario(t);
+  const node = s.node();
+  const browser = await s.browser();
+  browser.credit(1);
+  const generation = '1';
+  node.receive({
+    v: 1, ch: 1, s: 1, catSeq: 1, t: 'cat.snapshot.part', nodeId: attachment.nodeId,
+    snapId: 'legacy', part: 0, rows: [{ sid: terminal.sid, operable: true, workStatus: 'working', generation, incarnation: terminal.incarnation }],
+  }, 300);
+  node.receive({
+    v: 1, ch: 1, s: 2, catSeq: 2, t: 'cat.snapshot.end', nodeId: attachment.nodeId,
+    snapId: 'legacy', partCount: 1, totalRows: 1, truncatedRows: 0,
+  }, 180);
+  browser.open();
+  const ch = node.socket.last('term.open').ch;
+  node.receive({
+    t: 'term.opened', ch, ...terminal, generation, status: 'running', latestSeq: 0, gap: false,
+    modePrefix: '', controllerEpoch: 0, holderKind: 'none', size: { cols: 80, rows: 24 },
+  });
+  browser.send({ t: 'term.ctl', ch: 2, sid: terminal.sid, generation, incarnation: terminal.incarnation, action: 'acquire' });
+  node.receive({ t: 'term.ctl.state', ch, sid: terminal.sid, generation: 1, incarnation: terminal.incarnation, state: 'granted', epoch: 7 });
+  const state = browser.socket.last('term.ctl.state');
+  assert.equal(state.generation, generation, 'the relayed state names the canonical string');
+  assert.equal(state.generation, browser.socket.last('term.opened').generation, 'one identity for the channel');
+});
+
+// Amendment 4 at ingress: the generation is part of a terminal address. A
+// terminal-addressed browser record that omits it, or names a value that cannot be
+// a generation, is a protocol error on that connection before any channel lookup —
+// never a downstream `stale-incarnation` against a channel the page never named.
+test('should refuse a terminal-addressed browser record without a usable generation', { timeout }, async (t) => {
+  const s = scenario(t);
+  const addressed = [
+    { t: 'term.ctl', ch: 2, sid: terminal.sid, incarnation: terminal.incarnation, action: 'acquire' },
+    { t: 'term.in', ch: 2, sid: terminal.sid, incarnation: terminal.incarnation, epoch: 7, inSeq: 1, ackThrough: 0, origin: 'user', dataB64: b64(typed) },
+    { t: 'term.stop', ch: 2, sid: terminal.sid, incarnation: terminal.incarnation, confirm: 'terminate-cli' },
+    { t: 'resume', ch: 2, nodeId: attachment.nodeId, sid: terminal.sid, incarnation: terminal.incarnation, epoch: null, lastAckedInSeq: 0, afterSeq: null, receivedSegBytes: 0 },
+  ];
+  for (const record of addressed) {
+    const browser = await s.browser();
+    browser.send(record as never);
+    assert.equal(browser.socket.closed, 'protocol-error', `${record.t} without a generation is an ingress protocol error`);
+  }
+  for (const generation of [0, -1, 1.5, '', null, true, { value: '1' }, ['1']]) {
+    const browser = await s.browser();
+    browser.send({ t: 'term.ctl', ch: 2, sid: terminal.sid, generation, incarnation: terminal.incarnation, action: 'acquire' } as never);
+    assert.equal(browser.socket.closed, 'protocol-error', `generation ${JSON.stringify(generation)} is refused at ingress`);
+  }
+  // The ingress normalizes on a copy: the record the transport decoded is never rewritten.
+  const browser = await s.browser();
+  const legacy = { t: 'term.ctl', ch: 2, sid: terminal.sid, generation: 42, incarnation: terminal.incarnation, action: 'acquire' };
+  browser.send(legacy as never);
+  assert.equal(legacy.generation, 42, 'the decoded record is not mutated');
+  assert.equal(browser.socket.closed, undefined, 'a legacy decimal is still served');
 });
