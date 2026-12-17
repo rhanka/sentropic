@@ -64,3 +64,15 @@ it('latches a failed outcome even when runtime catches it and refuses subsequent
   expect(transport).toHaveBeenCalledOnce();
   expect(agent.events()).toEqual([]);
 });
+
+it('binds authorization to the wire ID and never retries a committed effect after a lost model reply', async () => {
+  const authorize = vi.fn(async () => true);
+  const { agent, transport, execute } = fixture({ authorize });
+  const batch = () => Response.json({ type: 'message', role: 'assistant', stop_reason: 'tool_use', content: [call] });
+  transport.mockReset().mockResolvedValueOnce(batch()).mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce(batch());
+  await expect(agent.turn('check')).rejects.toThrow('offline');
+  await expect(agent.turn('again')).rejects.toThrow(/repeated/i);
+  expect(execute).toHaveBeenCalledOnce();
+  expect(authorize).toHaveBeenCalledWith('bash', call.input, expect.any(AbortSignal), call.id);
+});
