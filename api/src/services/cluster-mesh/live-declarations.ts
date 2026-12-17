@@ -61,6 +61,13 @@ export const canonicalLiveDeclarationIdentity: LiveDeclarationIdentityAdapter = 
 
 export const contractLiveDeclarationIdentity = canonicalLiveDeclarationIdentity;
 
+export class CodeWorkspaceDenied extends Error {
+  constructor(readonly code: 'TENANT_FORBIDDEN' | 'WORKSPACE_FORBIDDEN' | 'WORKSPACE_NOT_CODE_TYPE'
+    | 'INSUFFICIENT_WORKSPACE_ROLE', message: string) {
+    super(message);
+  }
+}
+
 export class DeclarationConflict extends Error {
   constructor(readonly code: 'DECLARATION_ALREADY_EXISTS' | 'DECLARATION_REVISION_CONFLICT', message: string) {
     super(message);
