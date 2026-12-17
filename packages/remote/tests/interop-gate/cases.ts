@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Tier } from '../browser-gate/tier.ts';
 import { SiteBrowser } from './browser.ts';
-import { Workstation } from './h2a-workstation.ts';
+import type { Terminal, Workstation } from './h2a-workstation.ts';
 import { ownerKill } from './site.ts';
 import { rowLifts } from './wire-tap.ts';
 import type { LiftName, WireRecord } from './wire-tap.ts';
@@ -17,7 +17,7 @@ import type { LiftName, WireRecord } from './wire-tap.ts';
 export interface Context {
   readonly tier: Tier;
   /** Dials with these lifts; the gate stops the workstation after the case. */
-  dial(lifts: readonly LiftName[]): Promise<Workstation>;
+  dial(lifts: readonly LiftName[], terminal?: Terminal): Promise<Workstation>;
   /** Asks the gate script to stop the candidate with SIGTERM. */
   stopCandidate(): void;
 }
@@ -49,8 +49,8 @@ function ending({ tap, status }: { tap: Workstation['tap']; status: { state: str
 }
 
 /** Dials and waits until h2a itself reports the link `ready`. */
-async function serve(context: Context, lifts: readonly LiftName[]): Promise<Workstation> {
-  const workstation = await context.dial(lifts);
+async function serve(context: Context, lifts: readonly LiftName[], terminal?: Terminal): Promise<Workstation> {
+  const workstation = await context.dial(lifts, terminal);
   await until(15_000, () => { const { state } = workstation.status(); return state === 'ready' || !pending.has(state); });
   const status = workstation.status();
   if (status.state !== 'ready') throw new Error(`no link: ${ending({ tap: workstation.tap, status })}`);

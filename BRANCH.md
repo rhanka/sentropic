@@ -32,6 +32,7 @@
 ## Plan / Todo (lot-based)
 - [x] Verify the inherited commits and push them intact.
 - [x] Close Hydrogen 3–5 in broker.test.ts and the step-up intent, and verify relocation-equivalence.test.ts.
+- [x] Wire the published h2a projector and terminal bridge to a deterministic native inventory.
 - [ ] Exercise Hydrogen 1–2 in interop-gate/cases.ts with a real browser connection and workstation catalogue.
 - [ ] Run typecheck, lint, the Remote suite, build-remote-image and test-remote-interop.
 - [ ] Check PR CI and release the dedicated test environment.

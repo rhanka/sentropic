@@ -39,7 +39,11 @@ async function run(): Promise<void> {
     try {
       await exercise({
         tier,
-        dial: async (lifts) => { const workstation = await Workstation.start(tier, lifts); dialled.push(workstation); return workstation; },
+        dial: async (lifts, terminal) => {
+          const workstation = await Workstation.start(tier, lifts, terminal);
+          dialled.push(workstation);
+          return workstation;
+        },
         stopCandidate: () => { writeFileSync(join(directory, 'stop-requested'), ''); },
       });
     } catch (error) {
