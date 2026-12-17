@@ -1,3 +1,4 @@
+import { createProductGit } from '../../src/routes/namespaces/product-git';
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 import { compileArtifactsProfile, RADAR_ARTIFACTS_PROFILE } from '@sentropic/artifacts/mcp-core';
@@ -31,7 +32,7 @@ const provider = createProductMcpRunner({
   freshness: () => currentFreshness(),
   apps: () => [],
   cursorSecret: 'cursor-secret-for-tests',
-});
+}, createProductGit);
 const dispatcher = createMcpHostTransportDispatcher({
   registry: artifacts.ready, artifacts, providers: { [PRODUCT_PROVIDER_ID]: provider },
 });

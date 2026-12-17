@@ -1,6 +1,8 @@
 import type { AppConnectorProviderAdapter, AppMcpProviderManifest, CapabilityTool } from '@sentropic/mcp-platform';
 import { MCP_SCOPES } from '@sentropic/mcp-auth';
 import { computeManifestDigest, type RegistryDefinition } from '@sentropic/cluster-mesh/mcp/registry';
+import type { createProductGit } from '../../routes/namespaces/product-git';
+import { gitTools, gitToolSchemas } from './product-git-schemas';
 import type { HostProviderRunner } from '../artifacts/transport';
 import { createProductRead, type ProductReadPorts } from '../product/read';
 import { PRODUCT_DOCTOR_INPUT, PRODUCT_DOCTOR_OUTPUT, PRODUCT_APPS_INPUT, PRODUCT_APPS_OUTPUT } from './product-schemas';
@@ -12,7 +14,7 @@ export const PRODUCT_PROVIDER_VERSION = '1.0.0' as const;
 export const PRODUCT_PROVIDER_DISPLAY_NAME = 'Sentropic Product' as const;
 export const PRODUCT_DOCTOR_TOOL = 'product_doctor_status' as const;
 export const PRODUCT_APPS_TOOL = 'product_apps_list' as const;
-export const PRODUCT_TOOL_NAMES = [PRODUCT_DOCTOR_TOOL, PRODUCT_APPS_TOOL] as const;
+export const PRODUCT_TOOL_NAMES = [PRODUCT_DOCTOR_TOOL, PRODUCT_APPS_TOOL, ...gitTools.map(([name]) => name)] as const;
 export type ProductToolName = (typeof PRODUCT_TOOL_NAMES)[number];
 
 const REQUIRED_SCOPES = [MCP_SCOPES.TOOLS_INVOKE];
@@ -22,10 +24,10 @@ const GATES = { requiresElicitation: false, requiresHumanConfirmation: false,
 const IDEMPOTENCY = { required: false } as const;
 
 const tool = (name: ProductToolName, description: string, inputSchema: unknown,
-  outputSchema: unknown): CapabilityTool => ({
+  outputSchema: unknown, write = false): CapabilityTool => ({
     kind: 'tool',
     egress: 'internal',
-    writeClass: 'read',
+    writeClass: write ? 'content-write' : 'read',
     name,
     description,
     requiredScopes: REQUIRED_SCOPES,
@@ -33,8 +35,8 @@ const tool = (name: ProductToolName, description: string, inputSchema: unknown,
     inputSchema,
     outputSchema,
     redactionClass: 'low',
-    mutability: 'read-only',
-    mutatesExternalSystem: false,
+    mutability: write ? 'state-transition' : 'read-only',
+    mutatesExternalSystem: write,
     idempotency: IDEMPOTENCY,
     gates: GATES,
   });
@@ -52,6 +54,8 @@ export const createProductMcpManifest = (): AppMcpProviderManifest => ({
     tool(PRODUCT_APPS_TOOL,
       'List the member app catalog with availability, MCP resource and capabilities.',
       PRODUCT_APPS_INPUT, PRODUCT_APPS_OUTPUT),
+    ...gitTools.map(([name, operation, description]) =>
+      tool(name, description, ...gitToolSchemas(operation), operation !== 'list' && operation !== 'status')),
   ],
   prompts: [],
   authz: { requiredClaims: [...REQUIRED_CLAIMS], scopes: [...REQUIRED_SCOPES],
@@ -118,10 +122,17 @@ export const createProductMcpRegistryDefinition = (
 export const productMcpRegistration = createProductMcpRegistryDefinition();
 export const PRODUCT_MCP_MANIFEST_DIGEST = computeManifestDigest(productMcpRegistration.manifest);
 
-export const createProductMcpRunner = (ports: ProductReadPorts): HostProviderRunner => {
+export const createProductMcpRunner = (ports: ProductReadPorts,
+  gitFactory: typeof createProductGit): HostProviderRunner => {
+  const git = gitFactory(ports);
   const read = createProductRead(ports);
   return {
     async invoke(tool, args, { identity, scopes, workspaceId }) {
+      const entry = gitTools.find(([name]) => name === tool);
+      if (entry) {
+        const { status, body } = await git(entry[1], { sub: identity.subject, tid: identity.tenantId }, args, workspaceId);
+        return { status, body };
+      }
       if (tool !== PRODUCT_DOCTOR_TOOL && tool !== PRODUCT_APPS_TOOL) {
         return { status: 404, body: { error: 'unknown_tool' } };
       }
