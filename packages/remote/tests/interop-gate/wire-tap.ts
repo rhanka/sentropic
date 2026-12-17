@@ -26,10 +26,6 @@ export class WireTap {
   readonly #lifts: ReadonlySet<LiftName>;
   readonly #privateKeyPem: string;
   #deliver: ((event: { readonly data: Uint8Array }) => void) | undefined;
-  #raw: { send(data: Uint8Array): void } | undefined;
-  /** The last number h2a itself used, and how many records the tap put in front. */
-  #lastReal = 0;
-  #offset = 0;
 
   constructor(lifts: readonly LiftName[], privateKeyPem: string) {
     this.#lifts = new Set(lifts);
@@ -51,25 +47,9 @@ export class WireTap {
     this.#deliver!({ data: Uint8Array.from(encodeRecord(next, TRUNK_RECORD_MAX_BYTES)) });
   }
 
-  /**
-   * Hands the broker a record h2a did not send, next in the link's sequence. The
-   * records h2a sends after it are renumbered by one, so the link stays gapless for
-   * the broker's own sequence check.
-   */
-  emit(record: WireRecord): void {
-    const next = { v: 1, ch: 0, ...record, s: this.#lastReal + this.#offset + 1 };
-    this.#offset += 1;
-    this.events.push({ at: Date.now(), from: 'h2a', record: next });
-    this.#raw!.send(Uint8Array.from(encodeRecord(next, TRUNK_RECORD_MAX_BYTES)));
-  }
-
   /** The `createSocket` of `createWebSocketTrunkConnector`. */
   readonly createSocket = (url: string) => {
     const socket = new WebSocket(url);
-    this.#raw = socket;
-    // A new socket is a new link, with its own numbering on both hops.
-    this.#lastReal = 0;
-    this.#offset = 0;
     const decoders = { broker: new FrameDecoder(), h2a: new FrameDecoder() };
     const listeners = new Map<unknown, (event: never) => void>();
     this.closeCode = undefined;
@@ -79,13 +59,7 @@ export class WireTap {
       const records = decoders[from].push(bytes);
       assert.equal(records.length, 1, 'each frame carries one record');
       this.events.push({ at: Date.now(), from, record: records[0] });
-      if (from === 'h2a') {
-        this.#lastReal = records[0].s as number;
-        const lifted = this.#liftH2a(records[0]);
-        const renumbered = this.#offset === 0 ? lifted : { ...lifted, s: (lifted.s as number) + this.#offset };
-        return renumbered === records[0] ? bytes : encodeRecord(renumbered, TRUNK_RECORD_MAX_BYTES);
-      }
-      const lifted = this.#liftBroker(records[0]);
+      const lifted = from === 'h2a' ? this.#liftH2a(records[0]) : this.#liftBroker(records[0]);
       return lifted === records[0] ? bytes : encodeRecord(lifted, TRUNK_RECORD_MAX_BYTES);
     };
     return {
