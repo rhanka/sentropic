@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest';
 import { runAssistantRounds } from '../../src/assistant-rounds.js';
-import { ChatRuntime, type ChatRuntimeDeps, type ConsumeToolCallsInput } from '../../src/runtime.js';
+import { ChatRuntime } from '../../src/runtime.js';
 import { InMemoryStreamBuffer, InMemoryStreamSequencer, InMemoryMeshDispatch,
-  InMemoryCheckpointStore } from '../../src/in-memory/index.js';
+  InMemoryCheckpointStore, InMemorySessionStore, InMemoryMessageStore } from '../../src/in-memory/index.js';
 
 // Reference boundary from ChatService before extraction, with the same injected round body.
 const original: typeof runAssistantRounds = async (state, round, extend) => {
@@ -31,7 +31,20 @@ async function trace(driver: typeof original, park: boolean) {
   const streamSequencer = new InMemoryStreamSequencer();
   const checkpoints = new InMemoryCheckpointStore<string[]>();
   const streamId = 'assistant';
-  const runtime = new ChatRuntime({ mesh, streamBuffer, streamSequencer } as ChatRuntimeDeps);
+  const calls: unknown[] = [];
+  const runtime = new ChatRuntime({ mesh, streamBuffer, streamSequencer,
+    messageStore: new InMemoryMessageStore(), sessionStore: new InMemorySessionStore(),
+    checkpointStore: new InMemoryCheckpointStore(),
+    normalizeVsCodeCodeAgent: () => null, normalizeMessageContexts: () => [], isChatContextType: () => false,
+    resolveSessionWorkspaceId: async () => 'ws', listSessionDocuments: async () => [],
+    listAssistantDetailsByMessageId: async () => ({}),
+    resolveWorkspaceAccess: async () => ({ readOnly: true, canWrite: false, currentUserRole: null }),
+    resolveModelSelection: async () => ({ provider_id: 'anthropic', model_id: 'm' }),
+    executeServerTool: async ({ toolCall, streamSeq }) => {
+      calls.push({ ...toolCall, args: JSON.parse(toolCall.args) });
+      return { result: 42, streamSeq, output: 42, outputForModel: '42', success: true };
+    },
+  });
   const loopState = await runtime.beginAssistantRunLoop({ assistantMessageId: streamId,
     conversation: [], systemPrompt: '', baseMaxIterations: 2, enforceTodoUpdateMode: false,
     todoProgressionFocusMode: false, hasActiveSessionTodo: false });
@@ -39,7 +52,6 @@ async function trace(driver: typeof original, park: boolean) {
   mesh.enqueueStream([{ type: 'status', data: { response_id: 'response' } },
     { type: 'tool_call_start', data: { tool_call_id: 'wire', name: 'lookup', args: '{}' } }]);
   mesh.enqueueStream([{ type: 'content_delta', data: { delta: 'answer' } }]);
-  const calls: unknown[] = [];
   const rounds: unknown[] = [];
   const result = await driver(loopState, async (iteration, limit) => {
     rounds.push([iteration, limit]);
@@ -50,8 +62,18 @@ async function trace(driver: typeof original, park: boolean) {
     await checkpoints.save(streamId, [...loopState.contentParts]);
     if (consumed.doneReason === 'steer_interrupted') return 'continue';
     if (!loopState.toolCalls.length) return 'stop';
-    const tools = await runtime.consumeToolCalls({ streamId, loopState, localToolNames: new Set(['lookup']),
-      contextBudgetReplanAttempts: 0 } as ConsumeToolCallsInput);
+    const identity = { sessionId: 's', userId: 'u', workspaceId: 'ws', providerId: 'anthropic',
+      modelId: 'm', tools: null, enforceTodoUpdateMode: false, readOnly: true,
+      todoAutonomousExtensionEnabled: false, contextBudgetReplanAttempts: 0 };
+    const tools = await runtime.consumeToolCalls({ ...identity, streamId, loopState,
+      currentMessages: loopState.currentMessages, localToolNames: new Set(park ? ['lookup'] : []),
+      maxReplanAttempts: 0, softZoneCode: 'soft', hardZoneCode: 'hard',
+      estimateContextBudget: () => ({ zone: 'normal', occupancyPct: 1, estimatedTokens: 1, maxTokens: 100 }),
+      estimateToolResultProjectionChars: () => 2, writeContextBudgetStatus: async () => {},
+      resolveBudgetZone: () => 'normal', estimateTokenCountFromChars: () => 1,
+      compactContextIfNeeded: async (_, snapshot) => snapshot, markTodoIterationState: () => {},
+      buildExecuteServerToolInput: context => ({ ...context, ...identity, assistantMessageId: streamId }),
+    });
     calls.push(...tools.pendingLocalToolCalls);
     const finalized = await runtime.finalizeAssistantIteration({
       streamId, sessionId: 's', userId: 'u', workspaceId: 'ws', assistantMessageId: streamId,
@@ -59,7 +81,7 @@ async function trace(driver: typeof original, park: boolean) {
       tools: null, localTools: [], vscodeCodeAgentPayload: null, currentUserRole: null,
       currentMessages: loopState.currentMessages, previousResponseId: loopState.previousResponseId,
       toolCalls: loopState.toolCalls, executedTools: tools.executedTools, streamSeq: tools.streamSeq,
-      pendingLocalToolCalls: park ? tools.pendingLocalToolCalls : [], responseToolOutputs: [],
+      pendingLocalToolCalls: tools.pendingLocalToolCalls, responseToolOutputs: tools.responseToolOutputs,
       todoAutonomousExtensionEnabled: false, todoAwaitingUserInput: false, useCodexTransport: false,
       contentParts: loopState.contentParts,
     });
