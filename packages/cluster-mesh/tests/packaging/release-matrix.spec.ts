@@ -31,6 +31,17 @@ const PREFLIGHT = (mode: 'service' | 'session' | 'both') => `
   console.log(JSON.stringify(out));`;
 
 describe.skipIf(!enabled)('packed release matrix', () => {
+  it('should install the contracts archive pinned by the selected lock', () => {
+    const key = 'node_modules/@sentropic/contracts';
+    const committed = JSON.parse(read(join(fixtureDir('selected'), 'committed-lock.json'))).packages[key];
+    const fixtures = expectedSource(siblingIndex(), '@sentropic/contracts', committed.version) === 'sibling'
+      ? ['bare', 'selected', 'latest', 'mcp-consumer'] : ['selected'];
+    for (const fixture of fixtures) {
+      const installed = JSON.parse(read(join(fixtureDir(fixture), 'package-lock.json'))).packages[key];
+      expect(installed, fixture).toMatchObject({ version: committed.version, integrity: committed.integrity });
+    }
+  });
+
   it('should preserve the selected lockfile tuple except for the packed artifacts candidate', () => {
     const lock = JSON.parse(readFileSync(join(fixtureDir('selected'), 'committed-lock.json'), 'utf8')) as {
       packages: Record<string, { version?: string }>;
