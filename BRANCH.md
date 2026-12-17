@@ -71,7 +71,7 @@
   - [x] Verify real registry calls in `product-dispatch.test.ts`.
   - [x] Implement the closed schemas and provider registration.
   - [x] Wire the runner to the shared reads.
-  - [ ] Keep artifact availability independent of discovery and invocation.
+  - [x] Keep artifact availability independent of discovery and invocation.
   - [ ] Enforce workspace agreement and apply read-only policy.
 - [ ] Lot 5 — Run API typecheck, lint, focused tests and naming checks.
   - [ ] Exercise public pairing and authenticated diagnostics. No UI or extension changes.
