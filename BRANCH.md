@@ -46,3 +46,4 @@
 - [x] Production additions against feat/stp-score-b2 — 119.
 - [x] Preview `/home/antoinefa/src/sentropic/tmp/clones/stp-score/tmp/preview-b3/sentropic-chat-core-0.3.4.tgz`
 - [x] SHA-256 `784198b8883e10e1608f9c5dfd0f9fbf93ed512a551d864430ce402585e57451`
+- [x] Merged B2 safeguards. Hydrogen M3 RED — shell lost stderr beyond 1 KiB and executed despite an oversized default projection.

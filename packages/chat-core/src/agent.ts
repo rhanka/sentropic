@@ -35,7 +35,7 @@ export interface AgentOptions {
   effect?: (entry: { phase: 'intent' | 'outcome'; id: string; name: string; args: object; result?: unknown }) => Promise<void>;
   usage?: (report: ReturnType<ReturnType<typeof createSessionTurnMeter>['reported']>) => void;
   shell?: SessionTurnPorts['shell'];
-  authorize?: (name: string, args: object, signal: AbortSignal) => Promise<boolean>;
+  authorize?: (name: string, args: object, signal: AbortSignal, callId: string) => Promise<boolean>;
   journal?: (turn: { scope: Scope; model: Model; prompt: string; content: string; messages?: Message[] }) => Promise<void>;
   limits?: { contextWindow?: number; countTimeoutMs?: number; soft?: number; hard?: number;
     timeoutMs?: number; shellTimeoutMs?: number; maxOutputBytes?: number };
@@ -73,6 +73,7 @@ export function createAgentSession(options: AgentOptions) {
     finally { signal.removeEventListener('abort', abort); }
   }
   let ambiguous = false;
+  const seen = new Set<string>();
   const history = structuredClone([...(options.history ?? [])]);
   const events: StoredStreamEvent[] = [];
   let active: AbortController | undefined;
@@ -90,7 +91,6 @@ export function createAgentSession(options: AgentOptions) {
         createdAt, sequence: i + 1 }));
     await messageStore.insertMany([...rows, { id: streamId, sessionId, role: 'assistant',
       content: null, sequence: rows.length + 1, createdAt }]);
-    const seen = new Set<string>();
     const sequencer = new InMemoryStreamSequencer(), meter = createSessionTurnMeter(Number.MAX_SAFE_INTEGER);
     const shellTimeoutMs = options.limits?.shellTimeoutMs ?? timeout, deadlineAt = Date.now() + timeout;
     let snapshot: ContextBudgetSnapshot;
@@ -112,15 +112,19 @@ export function createAgentSession(options: AgentOptions) {
       sessionStore, messageStore, streamBuffer, mesh, streamSequencer: sequencer,
       async executeServerTool({ toolCall: { id, name, args: raw } }) {
         signal.throwIfAborted();
+        let intentStarted = false;
         try {
           const tool = registry.get(name), args = JSON.parse(raw);
           const record = (phase: 'intent' | 'outcome', result?: unknown) =>
             options.effect!(structuredClone({ phase, id, name, args, result }));
           let result: unknown = { status: 'denied' };
           if (tool?.validate(structuredClone(args)) === true &&
-              (name === 'bash' ? options.shell && typeof args.command === 'string' : tool.execute) &&
-              await options.authorize?.(name, structuredClone(args), signal) === true) {
+              (name === 'bash' ? options.shell && typeof args.command === 'string' &&
+                (args.timeoutMs === undefined || (Number.isSafeInteger(args.timeoutMs) && args.timeoutMs > 0))
+                : tool.execute) &&
+              await options.authorize?.(name, structuredClone(args), signal, id) === true) {
             signal.throwIfAborted();
+            intentStarted = true;
             await record('intent');
             signal.throwIfAborted();
             result = name === 'bash' ? await executeSessionTurnShell(
@@ -136,7 +140,7 @@ export function createAgentSession(options: AgentOptions) {
           await streamBuffer.append(streamId, 'tool_call_result', { tool_call_id: id, result }, seq, streamId);
           return { result, output: result, outputForModel, success: true, streamSeq: seq + 1 };
         } catch (error) {
-          ambiguous = true;
+          if (intentStarted) ambiguous = true;
           active!.abort(error);
           throw error;
         }
