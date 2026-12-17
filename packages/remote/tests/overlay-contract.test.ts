@@ -1,3 +1,4 @@
+import { applyClockPatches, podEnvironment } from './fixtures/manifests/overlay.ts';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -31,7 +32,7 @@ function stagedResources(tier: string, namespace: string) {
     resources: ['deployment.yaml', 'service.yaml',
       'networkpolicy.yaml', 'networkpolicy-job.yaml', 'migration-job.yaml', '../../sql'],
   });
-  const { configMapGenerator, ...source } = overlay;
+  const { configMapGenerator, patches, ...source } = overlay;
   assert.deepEqual(source, { ...kustomization, namespace, resources: ['../../base'] });
   assert.equal(configMapGenerator.length, 1);
 
@@ -39,6 +40,7 @@ function stagedResources(tier: string, namespace: string) {
     ...base.resources.filter((path: string) => !path.startsWith('../')).map((path: string) => read('base/' + path)),
     overlayConfig(tier),
   ];
+  applyClockPatches(tier, resources);
   for (const resource of resources) {
     assert.ok(!Object.hasOwn(resource.metadata, 'namespace'), 'namespace belongs on the overlay');
     resource.metadata.namespace = namespace;
@@ -253,7 +255,7 @@ function checkOverlay(resources, tier: string, namespace: string, origin: string
       assert.ok(Number.isInteger(container[probe][key]) && container[probe][key] > 0, probe + ' ' + key);
     }
   }
-  const env = Object.fromEntries(container.env.map(({ name, value }) => [name, value]));
+  const env = podEnvironment(container, tier);
   // Only the preprod tier has an approved clock bound.
   const merged: Record<string, string | undefined> = { ...config.data, ...env };
   assert.deepEqual(merged.REMOTE_AUTH_ALLOWED_USER_IDS?.split(','), [merged.REMOTE_OWNER_USER_ID],

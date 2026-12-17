@@ -1129,7 +1129,7 @@ test('should require pinned PROD configuration and serve emergency-only without 
     REMOTE_MESH_ID: 'remote-prod',
     REMOTE_PUBLIC_ORIGIN: 'https://remote.sent-tech.ca',
     REMOTE_OIDC_REDIRECT_URI: 'https://remote.sent-tech.ca/auth/callback',
-    REMOTE_CLOCK_URL: 'https://clock-watch.platform.svc.cluster.local/v1/qualification',
+    REMOTE_CLOCK_ENDPOINT: 'https://clock-watch.platform.svc.cluster.local:8443/v1/qualification',
     REMOTE_CLOCK_NODE_NAME: 'node-1',
     REMOTE_CLOCK_REVISION: 'b'.repeat(64),
     REMOTE_CLOCK_INVENTORY: 'a'.repeat(64),
@@ -1140,7 +1140,7 @@ test('should require pinned PROD configuration and serve emergency-only without 
   for (const key of Object.keys(config).filter(k => k.startsWith('REMOTE_CLOCK_'))) {
     assert.throws(() => parse({ [key]: undefined }), new RegExp(key));
   }
-  assert.throws(() => parse({ REMOTE_CLOCK_URL: config.REMOTE_CLOCK_URL + '?other' }), /REMOTE_CLOCK_URL/);
+  assert.throws(() => parse({ REMOTE_CLOCK_ENDPOINT: config.REMOTE_CLOCK_ENDPOINT + '?other' }), /REMOTE_CLOCK_ENDPOINT/);
   assert.throws(() => parse({ REMOTE_CLOCK_NODE_NAME: 'not/a/node' }), /REMOTE_CLOCK_NODE_NAME/);
   const clock = new Clock();
   clock.advance(nowMs);

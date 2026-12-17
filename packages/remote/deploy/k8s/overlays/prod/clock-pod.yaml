@@ -1,0 +1,27 @@
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value:
+    name: REMOTE_CLOCK_NODE_NAME
+    valueFrom:
+      fieldRef: { fieldPath: spec.nodeName }
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value:
+    name: REMOTE_CLOCK_INVENTORY
+    valueFrom:
+      configMapKeyRef: { name: remote-clock-policy, key: inventory }
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value:
+    name: REMOTE_CLOCK_REVISION
+    valueFrom:
+      configMapKeyRef: { name: remote-clock-policy, key: revision }
+- op: add
+  path: /spec/template/spec/volumes/0/projected/sources/-
+  value:
+    secret:
+      name: remote-clock-mtls
+      items:
+        - { key: REMOTE_CLOCK_CA, path: REMOTE_CLOCK_CA }
+        - { key: REMOTE_CLOCK_CERT, path: REMOTE_CLOCK_CERT }
+        - { key: REMOTE_CLOCK_KEY, path: REMOTE_CLOCK_KEY }
