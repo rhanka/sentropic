@@ -67,7 +67,7 @@
   - [x] Validate shared input and enforce workspace roles.
   - [x] Mount the HTTP routes and discovery in the application.
 - [ ] Lot 4 — Compile and dispatch the additive product provider.
-  - [ ] Check manifest and policy in `product-mcp-provider.test.ts`.
+  - [x] Check manifest and policy in `product-mcp-provider.test.ts`.
   - [ ] Verify real registry calls in `product-dispatch.test.ts`.
   - [ ] Implement the closed schemas and provider registration.
   - [ ] Wire the runner to the shared reads.
