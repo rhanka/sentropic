@@ -197,7 +197,11 @@ const privateReplaceHarness = (label: string) => {
       payload: string,
       terms: readonly string[],
       frontierVersion: string,
-      injectFailureAfterStep?: 'pre-publish' | 'uncertain-publish' | 'after-publish-before-promotion',
+      injectFailureAfterStep?:
+        | 'pre-publish'
+        | 'uncertain-publish'
+        | 'after-publish-before-promotion'
+        | 'publish',
     ) =>
       store.privateLifecycle.replaceLatestSnapshot(
         scope,
@@ -1619,5 +1623,129 @@ describe('L3a-L2 private lifecycle and protected payloads', () => {
 
   it('round-6 MAJOR: an uncertain-publish replacement op precedes the purge of its withdrawn worktree', async () => {
     await replaceThenWithdrawRecovery('f12r6-unc', 'uncertain-publish');
+  }, 60_000);
+
+  /**
+   * Round-7 MAJOR regression matrix: the FIRST replacement of a target (no prior active key row for
+   * it) dies inside its publish window, then the same worktree is withdrawn before that successor is
+   * promoted. `cm_live_private_active_keys` therefore holds no row for the target when the purge
+   * runs, so the discarded replace op is the only remaining record of the keyRefs it minted: unless
+   * the purge revokes them from the op payload, the committed sealed envelope stays decryptable
+   * while the purge reports `decryptabilityRevoked: true`.
+   */
+  const firstReplaceThenWithdrawRecovery = async (
+    label: string,
+    injectFailureAfterStep: 'uncertain-publish' | 'after-publish-before-promotion' | 'publish',
+  ): Promise<void> => {
+    const h = privateReplaceHarness(label);
+    const privView = privateViewName(h.clone.cloneId, h.worktree.worktreeId);
+    const recordKey = `priv-snap:${h.worktree.worktreeId}:working-tree:unstaged`;
+    type Store = ReturnType<typeof h.open>;
+    const opLog = (store: Store): readonly string[] =>
+      (
+        store.kernel.engine.db
+          .prepare('SELECT op_kind AS opKind, state FROM cm_live_private_ops ORDER BY rowid ASC')
+          .all() as unknown as readonly { opKind: string; state: string }[]
+      ).map((row) => `${row.opKind}:${row.state}`);
+    const viewRows = (store: Store): number =>
+      Number(
+        (
+          store.kernel.engine.db
+            .prepare('SELECT COUNT(*) AS c FROM cm_gen_views WHERE view_name = ?')
+            .get(privView) as { c: number }
+        ).c,
+      );
+    const crashedOpState = injectFailureAfterStep === 'publish' ? 'replace:published' : 'replace:prepared';
+    const revocation: DeclarationRevocationDto = {
+      declarationId: h.declaration.declarationId,
+      tenant: h.scope.tenantId,
+      cloneId: h.clone.cloneId,
+      worktreeId: h.worktree.worktreeId,
+      declarationRevision: h.declaration.declarationRevision,
+      reason: 'workspace-remove',
+      requestPrivatePurge: {
+        purgePrivateSnapshots: true,
+        purgeDerivedIndexes: true,
+        revokeDecryptability: true,
+        preserveCommittedHistory: true,
+      },
+    };
+    let firstSealed!: Parameters<Store['protectedPayloads']['openSealed']>[0];
+    const store1 = h.open();
+    try {
+      store1.declarations.register(h.scope, h.declaration);
+      const tok = await h.issueToken(store1);
+      // FIRST replacement of this target: no prior active key row exists for it.
+      await assert.rejects(
+        () => h.replace(store1, tok, snapId('f12r71'), `${label}-FIRST-111`, [`${label}_first_term`], '1', injectFailureAfterStep),
+        /injected|uncertain/i,
+      );
+      assert.deepEqual(opLog(store1), [crashedOpState], 'the crashed first replacement must leave its op durable');
+      assert.equal(h.activeKeyRef(store1), null, 'a first replacement promotes no active key row for its target');
+      // The committed envelope is decryptable right up to the withdrawal: that is the key the purge owes.
+      const committed = await store1.privateLifecycle.readLatestSnapshot(h.scope, h.grant, h.query);
+      assert.equal(committed.status, 'available', 'the committed sealed envelope must be decryptable before the withdrawal');
+      const raw = await store1.adapter.readCurrentRecord(h.scope, h.grant, privView, recordKey);
+      assert.ok(raw, 'the crashed first replacement must have committed its sealed payload');
+      const dto = decodeStoredLiveFact<LiveLocalSnapshotFactDto>(raw);
+      if (dto.sealed.state !== 'sealed') assert.fail('the first replacement must seal its payload');
+      firstSealed = dto.sealed;
+      // The declaration is then withdrawn on the SAME worktree: barrier and purge op commit together,
+      // the purge body never runs.
+      await assert.rejects(
+        () =>
+          store1.privateLifecycle.unregisterAndPurgePrivate(h.scope, h.grant, revocation, {
+            injectFailureAfterStep: 'withdraw-committed',
+          }),
+        /injected/i,
+      );
+      assert.deepEqual(opLog(store1), [crashedOpState, 'purge:pending'], 'the purge op ranks after the replace op');
+    } finally {
+      store1.close();
+    }
+
+    const store2 = h.open();
+    try {
+      assert.equal(
+        await store2.privateLifecycle.recoverPendingOperations(h.scope, h.grant),
+        1,
+        'recovery must purge the withdrawn worktree instead of replaying its first replacement',
+      );
+      assert.deepEqual(opLog(store2), [], 'the purge must discard the replace op of the same worktree');
+      assert.equal(viewRows(store2), 0, 'the withdrawn private view must be physically purged');
+      assert.deepEqual(
+        store2.privateLifecycle.listDerivedIndexTerms(h.scope, h.clone.cloneId, h.worktree.worktreeId),
+        [],
+        'the purge must leave no derived index term',
+      );
+      assert.equal(h.activeKeyRef(store2), null, 'the purge must leave no active key row');
+      // RED before the fix: no active key row ever existed for this target, so only the discarded op
+      // payload named the minted keyRefs and the purge left them live.
+      await expectCode(
+        () => store2.protectedPayloads.openSealed(firstSealed),
+        'denied',
+        'the purge must revoke the key of a discarded first replacement, whatever its op state',
+      );
+      assert.equal(
+        await store2.privateLifecycle.recoverPendingOperations(h.scope, h.grant),
+        0,
+        'a second recovery pass must be a no-op, never a wedge',
+      );
+    } finally {
+      store2.close();
+      h.cleanup();
+    }
+  };
+
+  it('round-7 MAJOR: a discarded first uncertain-publish replacement still loses its key on purge', async () => {
+    await firstReplaceThenWithdrawRecovery('f12r7-unc', 'uncertain-publish');
+  }, 60_000);
+
+  it('round-7 MAJOR: a discarded first after-publish replacement still loses its key on purge', async () => {
+    await firstReplaceThenWithdrawRecovery('f12r7-post', 'after-publish-before-promotion');
+  }, 60_000);
+
+  it('round-7 MAJOR: a discarded first published replacement still loses its key on purge', async () => {
+    await firstReplaceThenWithdrawRecovery('f12r7-pub', 'publish');
   }, 60_000);
 });
