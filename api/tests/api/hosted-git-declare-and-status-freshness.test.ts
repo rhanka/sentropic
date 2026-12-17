@@ -108,4 +108,95 @@ describe('hosted-git-declare-and-status-freshness', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ workspaceId, status: 'unsupported', freshness: pending });
   });
+
+  it('checks credentials, audience, scopes, membership and binding before a disabled capability', async () => {
+    vi.stubEnv('LIVE_GIT_ENABLED', 'true');
+    const challenge = await app.request(resource + '/git/v1' + path);
+    expect(challenge.status).toBe(401);
+    expect(challenge.headers.get('www-authenticate')).toContain('sentropic-product');
+    expect((await request(path, 'GET', undefined, 'git:live:write')).status).toBe(403);
+    expect((await request(path, 'GET', undefined, 'git:live:read', resource + '/mcp')).status).toBe(403);
+    expect((await request(path, 'POST', declaration(), 'git:live:read')).status).toBe(403);
+    expect((await request(path + '?workspaceId=unknown')).status).toBe(403);
+    for (const flag of ['true', '0', undefined]) {
+      vi.stubEnv('LIVE_GIT_ENABLED', flag);
+      for (const response of [await request(path), await request(path, 'POST', declaration())]) {
+        expect(response.status).toBe(501);
+        expect(await response.json()).toMatchObject({ status: 'unsupported',
+          unsupported: { code: 'UNSUPPORTED_CAPABILITY', reason: 'live_git_storage_disabled' } });
+      }
+    }
+    await db.update(workspaces).set({ type: 'neutral' }).where(eq(workspaces.id, workspaceId));
+    expect(await (await request(path, 'POST', declaration())).json()).toMatchObject({
+      error: { code: 'WORKSPACE_NOT_CODE_TYPE' },
+    });
+    sub = (await createTestUser({ withWorkspace: false, withSession: false })).id;
+    expect((await request(path)).status).toBe(403);
+  });
+
+  it('keeps declarations closed and rejects missing or ambiguous identity', async () => {
+    for (const invalid of [{ oidAlgorithm: 'sha1' }, { declarationRevision: 2 }, { principal: sub },
+      { serverIssuer: issuer }, { tenant: PLATFORM_TENANT_ID }, { bindingRevision: undefined },
+      { bindingRevision: 2 }, { authorizedRoots: [] }, { identityUncertainty: ['shallow_history'] },
+      { identityUncertainty: ['missing_history', 'missing_history'] }]) {
+      const response = await request(path, 'POST', { ...declaration(), ...invalid });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: { code: 'INVALID_DECLARATION' } });
+    }
+    const body = { ...declaration(), identityUncertainty: [], hostFingerprint: 'local-fingerprint' };
+    expect((await request(path, 'POST', body)).status).toBe(201);
+    expect(await (await request(path, 'POST', body)).json()).toMatchObject({
+      error: { code: 'DECLARATION_ALREADY_EXISTS' },
+    });
+  });
+
+  it('checks every purge acknowledgement and distinguishes missing, stale and withdrawn', async () => {
+    const withdraw = (body: unknown) => request(path + '/' + declarationId + '/withdraw', 'POST', body);
+    expect((await withdraw(withdrawal)).status).toBe(404);
+    await request(path, 'POST', declaration());
+    for (const key of Object.keys(purge)) {
+      const invalid = await withdraw({ ...withdrawal, requestPrivatePurge: { ...purge, [key]: false } });
+      expect(invalid.status).toBe(400);
+      expect(await invalid.json()).toMatchObject({ error: { code: 'INVALID_WITHDRAWAL' } });
+    }
+    const stale = await withdraw({ ...withdrawal, declarationRevision: 2 });
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ error: { code: 'DECLARATION_REVISION_CONFLICT' } });
+    expect((await withdraw(withdrawal)).status).toBe(200);
+    const repeated = await withdraw(withdrawal);
+    expect(repeated.status).toBe(409);
+    expect(await repeated.json()).toMatchObject({ error: { code: 'DECLARATION_ALREADY_WITHDRAWN' } });
+    const list = path + '?workspaceId=' + workspaceId;
+    expect((await (await request(list)).json()).items).toEqual([]);
+    expect((await (await request(list + '&includeWithdrawn=true')).json()).items)
+      .toMatchObject([{ state: 'withdrawn' }]);
+    expect((await request('/status?workspaceId=' + workspaceId)).status).toBe(404);
+  });
+
+  it('requires a fresh revision on every binding touch including the same workspace', async () => {
+    const initial = { ...declaration(), serverWorkspaceId: undefined, bindingRevision: undefined };
+    expect((await request(path, 'POST', initial)).status).toBe(201);
+    const patch = (expectedDeclarationRevision: number, bindingRevision?: number) =>
+      request(path + '/' + declarationId, 'PATCH', { ...tuple, expectedDeclarationRevision,
+        patch: { serverWorkspaceId: workspaceId, bindingRevision } });
+    expect((await patch(1, 2)).status).toBe(409);
+    expect((await patch(1, 1)).status).toBe(200);
+    for (const revision of [undefined, 1]) {
+      const response = await patch(2, revision);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ error: { code: 'BINDING_REVISION_CONFLICT' } });
+    }
+    expect((await patch(2, 5)).status).toBe(200);
+  });
+
+  it('rejects invalid cursors, unknown filters and non-canonical query types', async () => {
+    for (const query of ['limit=0', 'limit=101', 'limit=1&limit=2', 'includeWithdrawn=0', 'oidAlgorithm=sha1']) {
+      expect((await request(path + '?' + query)).status).toBe(400);
+    }
+    for (const cursor of ['', 'forged', 'x'.repeat(1025)]) {
+      const result = await request(path + '?cursor=' + cursor);
+      expect(result.status).toBe(400);
+      expect(await result.json()).toMatchObject({ error: { code: 'INVALID_CURSOR' } });
+    }
+  });
 });
