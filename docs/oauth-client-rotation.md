@@ -42,9 +42,10 @@ locations convention. The IdP stores only the sha256 (`printf '%s'`, never `echo
    `OAUTH_CLIENT_SECRET`, plus `OAUTH_CLIENT_REQUIRED_ACR` /
    `OAUTH_CLIENT_ALLOWED_USER_IDS` when the client carries a policy).
 2. Run `make oauth-register-client-job SECRET_FILE=<0600 env file>
-   OAUTH_REGISTER_JOB_NAMESPACE=<tier namespace> ENV=<env>` (BR45-EX1,
-   BROJIMG-EX1) against the tier cluster. The namespace has no default, so
-   production is never targeted by accident. The Job runs the image of that
+   OAUTH_REGISTER_JOB_NAMESPACE=<tier namespace> KUBECONFIG=<0600 kubeconfig> ENV=<env>`
+   (BR45-EX1, BROJIMG-EX1) against the tier cluster. `require-kubeconfig` fails
+   closed without `KUBECONFIG`, and the namespace has no default, so production is
+   never targeted by accident. The Job runs the image of that
    namespace's own `api` Deployment (`OAUTH_REGISTER_JOB_IMAGE=<image>` overrides
    it), so the script matches the tier's schema. It creates the temporary
    `oauth-client-registration` Secret from the file, applies the versioned Job
