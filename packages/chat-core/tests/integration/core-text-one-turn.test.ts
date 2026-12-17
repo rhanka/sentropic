@@ -52,3 +52,20 @@ it('withholds success on journal failure', async () => {
   await expect(agent.turn('hi')).rejects.toThrow('disk');
   expect(agent.events().some(e => e.eventType === 'done')).toBe(false);
 });
+
+it('bounds a stalled transport even when it ignores abort', async () => {
+  const agent = session(() => new Promise(() => {}), { limits: { timeoutMs: 10 } });
+  await expect(agent.turn('hi')).rejects.toMatchObject({ name: 'TimeoutError' });
+});
+
+it('keeps only committed messages across turns and sequences events across streams', async () => {
+  const transport = vi.fn(async () => Response.json(answer));
+  const agent = session(transport);
+  await agent.turn('first');
+  await agent.turn('second');
+  expect(transport).toHaveBeenLastCalledWith('/v1/messages', expect.objectContaining({
+    messages: [{ role: 'user', content: 'first' }, { role: 'assistant', content: 'hello' },
+      { role: 'user', content: 'second' }],
+  }), expect.any(AbortSignal));
+  expect(agent.events(2).map(e => e.sequence)).toEqual([3, 4]);
+});
