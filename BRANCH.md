@@ -59,7 +59,7 @@
   - [x] Mount authenticated HTTP routes.
 - [x] Lot 4 — Publish closed MCP schemas.
   - [x] Route all five tools through the product provider.
-  - [ ] Verify cross-principal and tenant restrictions and full lifecycle.
+  - [x] Verify cross-principal and tenant restrictions and full lifecycle.
 - [ ] Lot 5 — Document operator settings and status limits in spec/CLI5_PRODUCT.md.
   - [ ] Run product-naming.test.ts, product suites, typecheck and lint.
   - [ ] Verify API and MCP behavior on the integrated branch. No UI or extension changes.
