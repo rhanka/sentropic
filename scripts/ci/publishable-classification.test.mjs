@@ -98,6 +98,13 @@ const inventoryEnv = (files, filters, event = 'pull_request', bootstrap = 'none'
   CI_MANIFEST_CONTEXT: JSON.stringify({ package_files: JSON.stringify(files), matched_filters: JSON.stringify(filters) }),
   CI_MANIFEST_EVENT: event, CI_MANIFEST_BOOTSTRAP_TARGET: bootstrap, CI_MANIFEST_CHANGES_RESULT: 'success',
 });
+test('should block changed merge-group packages and ignore bootstrap inputs', async () => {
+  const context = readContext({ ...inventoryEnv(['packages/events/src/index.ts'], [], 'merge_group', 'skills'),
+    CI_MANIFEST_BASE_SHA: 'queue-base', GITHUB_SHA: 'queue-head' });
+  assert.equal(context.shas.base, 'queue-base');
+  assert.equal(context.shas.head, 'queue-head');
+  assert.deepEqual((await classify(context)).block, ['events']);
+});
 const snapshotFrom = (versions = {}) => (dir) => {
   const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
   const packed = { ...manifest, version: versions[path.basename(dir)] ?? manifest.version };

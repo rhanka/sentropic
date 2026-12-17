@@ -14,6 +14,58 @@ const ran = (job, conclusion) => ({ job, conclusion });
 const YAML = createRequire(path.join(process.env.CI_EXPECTED_TOOL_DIR, 'package.json'))('yaml');
 const workflow = YAML.parse(fs.readFileSync('.github/workflows/ci.yml', 'utf8'));
 
+test('should compare the queued commits and retain PR and push identities', () => {
+  const { changes, 'enforce-package-bump': bump, 'consumer-contracts': consumers,
+    'validate-publishable-manifests': manifests } = workflow.jobs;
+  const verify = consumers.steps.find(step => step.env?.VERIFY_BASE).env;
+  const selection = changes.steps.find(step => step.id === 'ci_expected').env.CI_SELECTION_CONTEXT;
+  const headSha = selection.match(/"headSha": "([^"]+)"/)[1];
+  const group = { merge_group: { base_sha: 'queue-base', head_sha: 'queue-head' } };
+  const pr = { pull_request: { base: { sha: 'pr-base' }, head: { sha: 'pr-head' } } };
+  for (const [event, base, head] of [[group, 'queue-base', 'queue-head'], [pr, 'pr-base', 'pr-head'],
+    [{ before: 'previous' }, 'previous', 'checkout']]) {
+    // Resolve the workflow's ordered SHA fallbacks against the event payload.
+    const resolve = expression => expression.slice(3, -2).trim().split(/\s*\|\|\s*/)
+      .map(key => key.split('.').reduce((obj, field) => obj?.[field], { github: { event, sha: 'checkout' } }))
+      .find(Boolean);
+    assert.equal(resolve(verify.VERIFY_BASE), base);
+    assert.equal(resolve(verify.VERIFY_HEAD), head);
+    assert.equal(resolve(consumers.steps[0].with.ref), head);
+    assert.equal(resolve(headSha), head);
+    if (event.before) continue;
+    assert.equal(resolve(bump.steps[0].with.ref), head);
+    assert.equal(resolve(bump.env.BASE_SHA), base);
+    assert.equal(resolve(bump.env.HEAD_SHA), head);
+    assert.equal(resolve(manifests.env.CI_MANIFEST_BASE_SHA), base);
+    for (const step of changes.steps.filter(step => step.uses?.startsWith('dorny/paths-filter'))) {
+      assert.equal(resolve(step.with.base), event.merge_group?.base_sha);
+      assert.equal(resolve(step.with.ref), event.merge_group?.head_sha);
+    }
+  }
+});
+
+test('should require queue checks without granting write access or running delivery jobs', () => {
+  assert.deepEqual(workflow.on.merge_group.types, ['checks_requested']);
+  const changes = Object.fromEntries(Object.keys(workflow.jobs.changes.outputs)
+    .map(key => [key, key === 'tested_tree' ? 'false' : 'true']));
+  const expected = workflowExpected(workflow, { changes, event: 'merge_group',
+    ref: 'refs/heads/gh-readonly-queue/main/pr-77-abc' });
+  const selected = new Set(expected.filter(row => row.selected).map(row => row.job.split(' ')[0]));
+  for (const name of ['changes', 'enforce-package-bump', 'validate-publishable-manifests',
+    'consumer-contracts', 'test-api-unit-integration', 'test-e2e']) {
+    assert.ok(selected.has(name) && workflow.jobs['ci-gate'].needs.includes(name), name);
+  }
+  for (const [name, job] of Object.entries(workflow.jobs)) {
+    if (Object.values(job.permissions ?? {}).includes('write') || /^(publish-|release-|deploy-)/.test(name)
+      || ['bootstrap-publish', 'test-smoke-restore', 'verify-train-lock-integrity'].includes(name)) {
+      assert.ok(!selected.has(name), name);
+    }
+  }
+  const executed = expected.map(row => ran(row.job, row.selected ? 'success' : 'skipped'));
+  assert.ok(evaluateExpected({ expected, executed }).ok);
+  assert.ok(!evaluateExpected({ expected, executed: executed.filter(row => row.job !== 'enforce-package-bump') }).ok);
+});
+
 test('should select API and E2E gates for global changes on every pull request', () => {
   assert.doesNotMatch(JSON.stringify(workflow), /decision_fixture_only|feat\/decision-v4-l5/);
   const expected = workflowExpected(workflow, { changes: { global: 'true' }, event: 'pull_request' });
