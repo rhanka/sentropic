@@ -31,6 +31,7 @@
   - [x] Record reason, impact and rollback in Feedback Loop before any exception.
 
 ## Feedback Loop
+- [x] Align the release assertion in tests/runtime/chat-core-host.spec.ts with the 0.3.4 patch.
 - [x] No consumer migration or fallback required.
 
 ## AI Flaky tests
