@@ -122,7 +122,7 @@ function monitored() {
     state.polls++;
     await state.wait(signal);
     return {
-      ...watcher, nonce, nodeUid: 'uid', bootId: 'boot', sequence: 2, redEvents: 0,
+      ...watcher, nonce, nodeUid: '11111111-1111-4111-8111-111111111111', bootId: 'boot', sequence: 2, redEvents: 0,
       hostGreen: true, fleetGreen: true, sources: 2, windowMaxMs: 50,
       bootTimeMs: 500_000, utcMs: 1_000_000, errorMs: 10, rhoPpm: 15, allowanceMs: 0,
       ...state.reply,
@@ -164,7 +164,7 @@ test('should trip above 50 and at projected 100 inclusive, including original ag
 });
 
 test('should preserve round age across probes and catch red transitions and rollback', async () => {
-  for (const change of [{ sequence: 1 }, { utcMs: 999_999 }, { nodeUid: 'other' }, { redEvents: 1 }]) {
+  for (const change of [{ sequence: 1 }, { utcMs: 999_999 }, { nodeUid: '21111111-1111-4111-8111-111111111111' }, { redEvents: 1 }]) {
     const { state, monitor } = monitored();
     await monitor.poll();
     assert.ok(monitor.sample());
@@ -207,4 +207,22 @@ test('should abort a single flight at timeout and discard late green after loss'
   state.wait = async () => { throw new Error('unreachable'); };
   await monitor.poll();
   assert.equal(state.losses, 1);
+});
+
+test('should reject late green after synchronous loss and anchor validity at request start', async () => {
+  const { state, monitor } = monitored();
+  state.wait = async () => { state.now = at(500_400, 1_000_400); };
+  await monitor.poll();
+  assert.ok(monitor.sample());
+  const gate = Promise.withResolvers<void>();
+  state.wait = () => gate.promise;
+  state.now = at(501_100, 1_001_100);
+  const flight = monitor.poll();
+  state.now = at(501_500, 1_001_500);
+  assert.equal(monitor.sample(), null);
+  gate.resolve();
+  await flight;
+  assert.equal(monitor.sample(), null);
+  assert.equal(state.losses, 1);
+  monitor.stop();
 });

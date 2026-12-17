@@ -137,7 +137,7 @@ export interface ClockWatcher {
 
 function readClockWatcher(env: Environment): ClockWatcher {
   const url = required(env, 'REMOTE_CLOCK_ENDPOINT');
-  if (url !== 'https://clock-watch.platform.svc.cluster.local:8443/v1/qualification') {
+  if (url !== 'https://clock-watch.sentropic-apps-remote-prod.svc.cluster.local:8443/v1/qualification') {
     invalid('REMOTE_CLOCK_ENDPOINT', 'must match the internal clock watcher');
   }
   const nodeName = required(env, 'REMOTE_CLOCK_NODE_NAME');
