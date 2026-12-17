@@ -369,7 +369,7 @@ WORKDIR /workspace/api
 CMD ["npm", "run", "dev"]
 
 # Retain legacy esbuild interfaces while rebuilding their embedded Go runtime.
-FROM golang:1.26.10-alpine3.23@sha256:a07f231c19b03e6106cf442f02a5bcf262147e744d15b7b5e4b6d81d420c70a0 AS ci-esbuild
+FROM golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef AS ci-esbuild
 RUN mkdir -p /patched && \
     GOBIN=/patched go install github.com/evanw/esbuild/cmd/esbuild@v0.19.12 && \
     mv /patched/esbuild /patched/esbuild-0.19.12 && \

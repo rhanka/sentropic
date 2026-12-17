@@ -359,7 +359,7 @@ export class ScopedRuntime {
       fencing: gen?.fencing ?? 'none',
       maintenance: gen?.maintenance,
       require: (operation) => this.requireOperation(operation),
-      isViewAccessible: coordinator ? (view) => coordinator.accessible(this.grant, 'record', view) : undefined,
+      isViewAccessible: coordinator ? (view) => coordinator.viewAccessible(this.grant, view) : undefined,
       assertFence: coordinator?.hooks.fence
         ? (fence) => {
             coordinator.hooks.fence!(this.grant, fence);

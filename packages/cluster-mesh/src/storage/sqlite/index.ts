@@ -313,7 +313,10 @@ export interface SqliteDurableBoundRuntime extends ScopedRuntime {
   journalPause(consumer: string, fence: DurableJournalFence): Promise<void>;
   journalRetry(consumer: string, expectedFailure: string | null, fence: DurableJournalFence): Promise<void>;
   journalResync(consumer: string, fence: DurableJournalFence): Promise<{ readonly snapshotRoot: string; readonly journalSeq: number }>;
-  snapshotRead(snapshotRoot: string, after: number, limit: number): Promise<DurableSnapshotPage>;
+  /** Consumer is optional on the bound façade: when omitted, the consumer
+   * bound to the snapshot at resync is injected internally. An explicit
+   * consumer is still enforced by the journal store. */
+  snapshotRead(snapshotRoot: string, after: number, limit: number, consumer?: string): Promise<DurableSnapshotPage>;
 }
 
 const buildDurableExtras = (
@@ -392,12 +395,13 @@ const buildDurableExtras = (
         const rows = backend.snapshotRows(scope, isAccessible);
         return journal.resync(scope, ownerId, consumer, fence, aux.incarnation, rows);
       });
-    extras['snapshotRead'] = async (snapshotRoot: string, after: number, limit: number) =>
+    extras['snapshotRead'] = async (snapshotRoot: string, after: number, limit: number, consumer?: string) =>
       runScheduled(() => {
         engine.assertOwnership();
         target.requireOperation('read');
         const isAccessible = aux.barriers ? (key: string) => aux.barriers!.isAccessible(scope, key) : undefined;
-        return journal.snapshotRead(scope, snapshotRoot, after, limit, ownerId, aux.incarnation, isAccessible);
+        const boundConsumer = consumer ?? journal.snapshotConsumerOf(scope, snapshotRoot, ownerId, aux.incarnation);
+        return journal.snapshotRead(scope, snapshotRoot, after, limit, ownerId, aux.incarnation, boundConsumer, isAccessible);
       });
   }
 
@@ -603,6 +607,8 @@ export interface SqliteKernel {
   revoke(token: string): void | Promise<void>;
   provisionFence(...args: Parameters<StagedKernelRoot['provisionFence']>): unknown;
   rotateFence(...args: Parameters<StagedKernelRoot['rotateFence']>): void;
+  provisionFenceScheduled(...args: Parameters<StagedKernelRoot['provisionFence']>): Promise<unknown>;
+  rotateFenceScheduled(...args: Parameters<StagedKernelRoot['rotateFence']>): Promise<unknown>;
   recoverOperation(...args: Parameters<StagedKernelRoot['recoverOperation']>): ReturnType<StagedKernelRoot['recoverOperation']>;
   recoveryEvidence(...args: Parameters<StagedKernelRoot['recoveryEvidence']>): readonly RecoveryEvidence[];
   profiles(resync: boolean): readonly ProfileClaim[];
@@ -622,6 +628,7 @@ const createExtendedStagedRoot = (options: StagedKernelOptions, backend: SqliteS
     {
       prepare: (...args) => prepareStagedRootNotice(core, ...args),
       accessible: (root, _kind, key) => core.accessible(root, key),
+      viewAccessible: (root, view) => core.viewAccessible(root, view),
       fence: (grant, fence) => core.assertFence(grant, fence),
     },
     options.limits,
@@ -1035,6 +1042,32 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
       engine.assertOwnership();
       (inner as StagedKernelRoot).rotateFence(...args);
     },
+    // Scheduled fence lanes serialize on the one writer scheduler instead of
+    // colliding with a parked transaction; the synchronous lanes above keep
+    // their busy-refusal contract inside/concurrent with a fence transaction.
+    provisionFenceScheduled: async (...args: Parameters<StagedKernelRoot['provisionFence']>): Promise<unknown> => {
+      if (durable.fences && fences) {
+        engine.assertOwnership();
+        const [scope, ownerId, fence, expiresAt] = args;
+        return fences.provisionFenceScheduled(scope, ownerId, fence, boundIncarnation, expiresAt ?? null);
+      }
+      if (!('provisionFence' in inner)) throw new UnsupportedProfileError('fenced-writers-v1');
+      engine.assertOwnership();
+      const run = () => (inner as StagedKernelRoot).provisionFence(...args);
+      return scheduler ? scheduler.schedule('hot', async () => run()) : run();
+    },
+    rotateFenceScheduled: async (...args: Parameters<StagedKernelRoot['rotateFence']>): Promise<unknown> => {
+      if (durable.fences && fences) {
+        engine.assertOwnership();
+        const [scope, fence, ownerId, expiresAt] = args;
+        return fences.rotateFenceScheduled(scope, fence, boundIncarnation, ownerId, expiresAt ?? null);
+      }
+      if (!('rotateFence' in inner)) throw new UnsupportedProfileError('fenced-writers-v1');
+      engine.assertOwnership();
+      const run = () => (inner as StagedKernelRoot).rotateFence(...args);
+      if (scheduler) await scheduler.schedule('hot', async () => run());
+      else run();
+    },
     recoverOperation: (...args: Parameters<StagedKernelRoot['recoverOperation']>): ReturnType<StagedKernelRoot['recoverOperation']> => {
       if (!('recoverOperation' in inner)) throw new UnsupportedProfileError('fenced-writers-v1');
       engine.assertOwnership();
@@ -1047,13 +1080,19 @@ export const createSqliteKernel = (options: SqliteKernelOptions): SqliteKernel =
     },
     profiles: (resync) => sqliteProfileClaims(moduleId, resync, durable, generations),
     close: (): void => {
-      backend.assertIdle();
       try {
-        backend.flushAll();
-      } catch (error) {
-        if (!(error instanceof CanonicalOwnershipError)) throw error;
+        backend.assertIdle();
+        try {
+          backend.flushAll();
+        } catch (error) {
+          if (!(error instanceof CanonicalOwnershipError)) throw error;
+        }
+      } finally {
+        // The engine (and its in-process registry slot) must be released even
+        // when close is refused by a pending operation or the final flush
+        // fails, e.g. after the owner was SIGKILLed.
+        engine.close();
       }
-      engine.close();
     },
   };
   return Object.freeze(kernel);

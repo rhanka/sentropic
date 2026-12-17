@@ -150,8 +150,15 @@ describe('S1b durable SQLite journal lanes', () => {
       assert.equal((await bound2.journalInspect('c-durable')).lag, 0);
 
       // Captured resync snapshot survives reopen and excludes post-snapshot seq 4
-      const snapPage = await bound2.snapshotRead(snapshot.snapshotRoot, 0, 100);
+      const snapPage = await bound2.snapshotRead(snapshot.snapshotRoot, 0, 100, 'c-resync');
       assert.equal(snapPage.watermark, 3);
+      await expectCode(
+        () => bound2.snapshotRead(snapshot.snapshotRoot, 0, 100, 'c-other'),
+        'denied',
+        'bound snapshotRead with a foreign consumer must still be denied',
+      );
+      const snapPageNoConsumer = await bound2.snapshotRead(snapshot.snapshotRoot, 0, 100);
+      assert.equal(snapPageNoConsumer.watermark, 3, 'bound snapshotRead without consumer injects the snapshot consumer');
       assert.ok(snapPage.rows.some((r) => r.kind === 'chain' && r.key === 'seg-1'));
       assert.ok(!snapPage.rows.some((r) => r.key === 'seg-4'), 'snapshot excludes post-boundary writes');
     } finally {
@@ -333,7 +340,7 @@ describe('S1b durable SQLite journal lanes', () => {
         'checkpoint must fail when snapshot has not been consumed yet',
       );
 
-      const page1 = await bound2.snapshotRead(snap.snapshotRoot, 0, 1);
+      const page1 = await bound2.snapshotRead(snap.snapshotRoot, 0, 1, 'c-gap');
       assert.equal(page1.rows.length, 1);
       assert.notEqual(page1.next, null);
       await expectCode(
@@ -345,7 +352,7 @@ describe('S1b durable SQLite journal lanes', () => {
       // Consume remaining pages until next === null
       let cursor: number | null = page1.next;
       while (cursor !== null) {
-        const nextPage = await bound2.snapshotRead(snap.snapshotRoot, cursor, 2);
+        const nextPage = await bound2.snapshotRead(snap.snapshotRoot, cursor, 2, 'c-gap');
         cursor = nextPage.next;
       }
 
