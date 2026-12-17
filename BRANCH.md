@@ -58,6 +58,7 @@
   - [x] Validate deployment origins and build the service descriptors.
   - [x] Update the preset and tier-specific registrations with `oauth-register-client.test.ts`.
   - [x] Verify upgrades in `product-registration.test.ts` for each tier.
+  - [x] Retain verified credential identifiers and enforce a single product audience.
   - [x] Check product bearer verification and refusals in `product-auth.test.ts`.
 - [ ] Lot 3 — Serve shared member reads over HTTP and MCP.
   - [ ] Test doctor and pagination in `product-doctor-apps.test.ts`.
