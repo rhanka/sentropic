@@ -13,11 +13,13 @@
   - `packages/remote/src/**`
   - `packages/remote/tests/**`
   - `packages/remote/scripts/candidate-gate.sh`
+  - `packages/remote/deploy/k8s/overlays/prod/**`
+  - `packages/remote/deploy/requests/sentropic-remote.md`
+  - `packages/remote/equivalence.json`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
-  - `packages/remote/deploy/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `.github/workflows/**`
   - `api/drizzle/*.sql`
@@ -35,7 +37,10 @@
 - [x] Lot 7 — Connect monitoring, emergency startup, durable recovery and diagnostics.
 - [x] Lot 8 — Verify runtime loss, kill and explicit recovery in main-startup.test.ts.
 - [x] Lot 9 — Exercise queued control and the strict interop gate.
+- [x] Lot 9a — Wire the broker-only prod overlay and assert projected identity and egress.
+- [ ] Lot 9b — Exercise projected credentials and refresh relocation hashes.
 - [ ] Lot 10 — Run the Remote build and suite, publish and check CI and reviews.
 
 ## Feedback Loop
 - [x] Platform team owns watcher deployment, node inventory and live fleet drills.
+- [x] BR2-EX1 — Q3 requires PROD broker identity, credentials and scoped egress. Revert the prod overlay and request inventory together to undo the wiring.

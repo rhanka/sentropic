@@ -1,0 +1,9 @@
+- op: add
+  path: /spec/egress/-
+  value:
+    to:
+      - namespaceSelector:
+          matchLabels: { kubernetes.io/metadata.name: platform }
+        podSelector:
+          matchLabels: { app.kubernetes.io/name: clock-watch }
+    ports: [{ protocol: TCP, port: 8443 }]

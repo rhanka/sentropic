@@ -97,7 +97,7 @@ test('should require compatible tier and OIDC bindings and keep the trusted-prox
   assert.equal(readRemoteConfig({
     ...preprodConfig,
     REMOTE_MESH_ID: 'remote-prod',
-    REMOTE_CLOCK_URL: 'https://clock-watch.platform.svc.cluster.local/v1/qualification',
+    REMOTE_CLOCK_ENDPOINT: 'https://clock-watch.platform.svc.cluster.local:8443/v1/qualification',
     REMOTE_CLOCK_NODE_NAME: 'node-1',
     REMOTE_CLOCK_REVISION: '1'.repeat(64),
     REMOTE_CLOCK_INVENTORY: '2'.repeat(64),

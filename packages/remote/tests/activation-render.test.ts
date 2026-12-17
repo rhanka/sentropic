@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { parse, parseAllDocuments } from 'yaml';
 import { readRemoteConfig } from '../src/config/startup.ts';
-import { appConfig, readEnv } from './fixtures/manifests/overlay.ts';
+import { appConfig, podEnvironment, readEnv } from './fixtures/manifests/overlay.ts';
 
 // The expiry is issued again for every deployment while an applied ConfigMap is
 // immutable. `make test-remote-manifests` renders two successive activations of
@@ -44,7 +44,7 @@ for (const tier of renders ? ['preprod', 'prod'] : []) {
       const issued = values(activation);
       const { config, container } = rendered(activation, tier);
       for (const [key, value] of Object.entries(issued)) assert.equal(config.data[key], value, key);
-      const env = { ...config.data, ...Object.fromEntries(container.env.map(({ name, value }) => [name, value])) };
+      const env = { ...config.data, ...podEnvironment(container, tier) };
       const now = Date.parse(issued.REMOTE_V1_EXPIRES_AT) - 7 * 86_400_000;
       const startup = readRemoteConfig(env, { now });
       assert.equal(startup.utcErrorBoundMs, Number(issued.REMOTE_UTC_ERROR_BOUND_MS));
