@@ -1,0 +1,40 @@
+# Feature: Fence Remote broker authority on loss of production clock evidence
+
+## Objective
+- [x] Implement the production broker side of condition 5, rulings Q3 and Q4.
+
+## Scope / Guardrails
+- [x] Stack on feat/remote-r2 (#1228). Preserve preprod's verified static bound.
+- [x] Use test-remote-clock with API 9391, UI 5591, Maildev UI 1391.
+
+## Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths (implementation scope)**:
+  - `BRANCH.md`
+  - `packages/remote/src/**`
+  - `packages/remote/tests/**`
+- **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
+  - `docker-compose*.yml`
+  - `.cursor/rules/**`
+  - `packages/remote/deploy/**`
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `.github/workflows/**`
+  - `api/drizzle/*.sql`
+
+## Orchestration Mode
+- [x] Multi-branch with the preprod lane.
+
+## Plan / Todo
+- [x] Lot 1 — Validate the production identity and authenticated watcher transport.
+- [ ] Lot 2 — Enforce evidence freshness, continuity and projected error limits.
+- [ ] Lot 3 — Exercise timeout, replay, red events and thresholds in qualified-clock.test.ts.
+- [ ] Lot 4 — Reset generation authority and reject stale claims and heartbeats.
+- [ ] Lot 5 — Fence watermark completions and test broker-generation-r4.test.ts.
+- [ ] Lot 6 — Gate trunk admission, renewal and link closure in trunk-v1-static.test.ts.
+- [ ] Lot 7 — Connect monitoring, emergency startup, durable recovery and diagnostics.
+- [ ] Lot 8 — Verify runtime loss, kill and explicit recovery in main-startup.test.ts.
+- [ ] Lot 9 — Exercise queued control and the strict interop gate.
+- [ ] Lot 10 — Run the Remote build and suite, publish and check CI and reviews.
+
+## Feedback Loop
+- [x] Platform team owns watcher deployment, node inventory and live fleet drills.
