@@ -32,6 +32,10 @@ const configKeys = new Set([
   'REMOTE_AUTH_ALLOWED_USER_IDS',
   'REMOTE_AUTH_ALLOWED_STEP_UP_RETURN_PATHS',
   'REMOTE_UTC_ERROR_BOUND_MS',
+  'REMOTE_CLOCK_URL',
+  'REMOTE_CLOCK_NODE_NAME',
+  'REMOTE_CLOCK_INVENTORY',
+  'REMOTE_CLOCK_REVISION',
   ...secretReferenceKeys,
   ...optionalSecretReferenceKeys,
 ]);
@@ -121,6 +125,30 @@ export interface RemoteConfig extends RemoteAuthorityBinding {
    * the deploy fails closed until the platform provides one per tier.
    */
   readonly utcErrorBoundMs: number | undefined;
+  readonly clockWatcher?: ClockWatcher;
+}
+
+export interface ClockWatcher {
+  readonly url: string;
+  readonly nodeName: string;
+  readonly inventory: string;
+  readonly revision: string;
+}
+
+function readClockWatcher(env: Environment): ClockWatcher {
+  const url = required(env, 'REMOTE_CLOCK_URL');
+  if (url !== 'https://clock-watch.platform.svc.cluster.local/v1/qualification') {
+    invalid('REMOTE_CLOCK_URL', 'must match the internal clock watcher');
+  }
+  const nodeName = required(env, 'REMOTE_CLOCK_NODE_NAME');
+  if (nodeName.length > 253 || !nodeName.split('.').every(label => secretReferenceName.test(label))) {
+    invalid('REMOTE_CLOCK_NODE_NAME', 'must be a Kubernetes node name');
+  }
+  const inventory = required(env, 'REMOTE_CLOCK_INVENTORY');
+  const revision = required(env, 'REMOTE_CLOCK_REVISION');
+  if (!/^[a-f0-9]{64}$/u.test(inventory)) invalid('REMOTE_CLOCK_INVENTORY', 'must be a SHA-256 digest');
+  if (!/^[a-f0-9]{64}$/u.test(revision)) invalid('REMOTE_CLOCK_REVISION', 'must be a SHA-256 digest');
+  return Object.freeze({ url, nodeName, inventory, revision });
 }
 
 const secretReferenceName = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
@@ -431,5 +459,6 @@ export function readRemoteConfig(env: Environment, options: StartupOptions = {})
     authAllowedUserIds: allowedUserIds,
     authAllowedStepUpReturnPaths: allowedStepUpReturnPaths,
     utcErrorBoundMs,
+    ...(meshId === 'remote-prod' ? { clockWatcher: readClockWatcher(env) } : {}),
   });
 }
