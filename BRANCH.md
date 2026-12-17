@@ -1,17 +1,16 @@
-# refactor(chat-core): share the API generation driver
+# feat(chat-core): validate Messages streams before exposing tool calls
 
 ## Objective
-- [x] Keep API policy in ChatService and share iteration, resets, continuations and exits with the Node agent.
+- [x] Map JSON and native SSE through the same Messages validator, retaining block identity.
 
 ## Scope / Guardrails
-- [x] Make only in tmp/stp-score-a2 with ports 9281/5481/1281 and ENV=test-stp-score last.
+- [x] Make only in tmp/stp-score-a3 with ports 9281/5481/1281 and ENV=test-stp-score last.
 - [x] Keep 0.3.4 for the preview. The conductor owns release 0.3.5.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/chat-core/**`
-  - `api/src/services/chat-service.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -37,10 +36,7 @@
 
 ## Plan / Todo (lot-based)
 - [x] Verify branch and scope against the ruling.
-- [x] Reproduce RED in packages/chat-core/tests/integration/same-round-trace.test.ts.
-- [x] Compare runtime events, checkpoints, steer and tools with the original loop.
-- [x] Route api/src/services/chat-service.ts and src/agent.ts through the typed driver.
-- [x] Verify GREEN, package regression tests and production line count.
-- [x] RED missing assistant-rounds.js → GREEN 715 tests in 52 files. API typecheck passed and scoped lint returned four existing no-console warnings.
-- [x] Compared the original and extracted ChatService loop blocks in isolation with identical ChatRuntime adapters, a steer and a wire tool call. Events, checkpoints, tool inputs, model traces and exit agreed for both parked and continued runs.
-- [x] Production additions vs 45149515d total 50 (12 API, 38 core).
+- [x] Reproduce RED in packages/chat-core/tests/integration/stop-before-dispatch.test.ts.
+- [ ] Check tool IDs, JSON objects, stop matching, cancellation, errors and incomplete frames.
+- [ ] Verify the lazy gateway framer with the Node entry and rerun prior fixtures.
+- [ ] Verify GREEN, package regression tests and production line count.
