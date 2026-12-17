@@ -20,7 +20,11 @@ export type BrokerEvent =
   // r4 §4.3.9/§4.3.2: authority window expiry, barrier completion, clock uncertainty.
   | 'broker-authority-expired' | 'predecessor-barrier-complete' | 'clock-uncertain'
   // §4.3.2: the per-lease deadline fired, which is its own loss, not a release.
-  | 'lease-expired';
+  | 'lease-expired'
+  // cond5 rows 12-13: the workstation failed or refused one channel.
+  | 'catalogue-invalidated' | 'terminal-error'
+  // cond5 row 16: the workstation released a live lease because its clock jumped.
+  | 'clock-jump';
 
 /**
  * Strictly allowlisted metadata carried on durable audit receipts (S5).

@@ -1,4 +1,4 @@
-import type { BrokerClock } from './protocol.ts';
+import type { BrokerClock, Generation } from './protocol.ts';
 
 /**
  * MONDAY.md r4 §4.3.7 — one authorization predicate per operation class.
@@ -121,7 +121,7 @@ export interface CatalogueRowState {
 
 export interface TerminalTarget {
   readonly sid: string;
-  readonly generation: number | string;
+  readonly generation: Generation;
   readonly incarnation: string;
   /** r4 §4.3.4: the broker-captured share revision; a stale one is `excluded`. */
   readonly shareRevision?: string;

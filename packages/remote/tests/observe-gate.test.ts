@@ -106,7 +106,7 @@ test('MAJOR-1: fresh term.open forwards carry the captured catalogue identity', 
   assert.ok(fwd, 'the open forwards while unfenced');
   // r4 §4.3.4: every forwarded session operation carries the exact captured
   // identity the workstation must match — never a bare open.
-  assert.equal(fwd.generation, 1);
+  assert.equal(fwd.generation, '1');
   assert.equal(fwd.incarnation, 'inc-1');
 });
 
