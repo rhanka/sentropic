@@ -59,6 +59,12 @@ export const canonicalLiveDeclarationIdentity: LiveDeclarationIdentityAdapter = 
 
 export const contractLiveDeclarationIdentity = canonicalLiveDeclarationIdentity;
 
+export class DeclarationConflict extends Error {
+  constructor(readonly code: 'DECLARATION_ALREADY_EXISTS' | 'DECLARATION_REVISION_CONFLICT', message: string) {
+    super(message);
+  }
+}
+
 /**
  * Postgres LiveDeclarationStorePort adapter over control.live_git_declarations.
  *
@@ -78,6 +84,10 @@ export class PostgresLiveDeclarationStore implements LiveDeclarationStorePort {
   ) {}
 
   async save(declaration: LiveWorkspaceDeclaration): Promise<void> {
+    await this.saveWithTimestamp(declaration);
+  }
+
+  async saveWithTimestamp(declaration: LiveWorkspaceDeclaration): Promise<Date> {
     const checked = validateWorkspaceDeclaration(declaration);
     if (!checked.ok) {
       throw new Error(`invalid live workspace declaration: ${checked.errors.join('; ')}`);
@@ -107,7 +117,8 @@ export class PostgresLiveDeclarationStore implements LiveDeclarationStorePort {
       const inserted = await db.insert(liveGitDeclarations).values(row).onConflictDoNothing()
         .returning({ declarationKey: liveGitDeclarations.declarationKey });
       if (inserted.length === 0) {
-        throw new Error(`live declaration already exists for ${declaration.tenant}/${declaration.declarationId}`);
+        throw new DeclarationConflict('DECLARATION_ALREADY_EXISTS',
+          `live declaration already exists for ${declaration.tenant}/${declaration.declarationId}`);
       }
     } else {
       const updated = await db.update(liveGitDeclarations).set({
@@ -118,9 +129,11 @@ export class PostgresLiveDeclarationStore implements LiveDeclarationStorePort {
         sql`(${liveGitDeclarations.payload}->>'declarationRevision')::int = ${rev - 1}`,
       )).returning({ declarationKey: liveGitDeclarations.declarationKey });
       if (updated.length === 0) {
-        throw new Error(`revision conflict: declaration has been modified or does not exist (expected revision ${rev - 1})`);
+        throw new DeclarationConflict('DECLARATION_REVISION_CONFLICT',
+          `revision conflict: declaration has been modified or does not exist (expected revision ${rev - 1})`);
       }
     }
+    return row.updatedAt;
   }
 
   async find(tenant: string, declarationId: string, cloneId: string, worktreeId: string): Promise<LiveWorkspaceDeclaration | null> {
@@ -173,7 +186,9 @@ export class PostgresLiveDeclarationStore implements LiveDeclarationStorePort {
       .where(
         and(
           eq(liveGitDeclarations.declarationKey, this.identity.withdrawalKey(withdrawal)),
+          eq(liveGitDeclarations.tenantId, withdrawal.tenant),
           eq(liveGitDeclarations.status, 'declared'),
+          sql`(${liveGitDeclarations.payload}->>'declarationRevision')::int = ${withdrawal.declarationRevision}`,
         ),
       )
       .returning({ declarationKey: liveGitDeclarations.declarationKey });
