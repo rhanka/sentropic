@@ -592,6 +592,20 @@ lock-vite-7-3-8: ## Bump vite 7.3.7 -> 7.3.8 (GHSA-p4f5-76q4-ffq7) in root, ui, 
 	@test $$(grep -o 'vite@7\.3\.8 vitest@4\.1\.12' scripts/ci/tool-locks.json | wc -l) -eq 1 || (echo "❌ the vite@7 tool profile key was not renamed" && exit 1)
 	@! grep -q 'vite-7\.3\.7\.tgz' package-lock.json ui/package-lock.json spec/ci-cd-ten-minutes/dossier/package-lock.json scripts/ci/tool-locks.json || (echo "❌ stale vite 7.3.7 reference remains" && exit 1)
 	@echo "✅ vite 7.3.8 in root, ui, dossier and tool-catalog locks"
+# docs/governance/kit is a self-contained sub-project (not a root workspace
+# member), so lock-vite-7-3-8 does not reach it. sca-gate.mjs skips it through
+# its docs/ filter, but the pin still sits inside >=7.0.0 <7.3.8. 7.3.8 carries
+# byte-identical metadata, so the lock delta is version/resolved/integrity.
+.PHONY: lock-vite-kit-7-3-8
+lock-vite-kit-7-3-8: ## Bump vite 7.3.7 -> 7.3.8 (GHSA-p4f5-76q4-ffq7) in the governance kit pin + lock (pinned, no stack)
+	@echo "🔒 Bumping vite to 7.3.8 in docs/governance/kit/package.json + its lock..."
+	sed -i 's|"vite": "7\.3\.7"|"vite": "7.3.8"|' docs/governance/kit/package.json
+	sed -i 's|"vite": "7\.3\.7"|"vite": "7.3.8"|; /"node_modules\/vite": {/,/^    },/ { s/"version": "7\.3\.7"/"version": "7.3.8"/; s|vite-7\.3\.7\.tgz|vite-7.3.8.tgz|; s|$(VITE_737_INTEGRITY)|$(VITE_738_INTEGRITY)|; }' docs/governance/kit/package-lock.json
+	@test $$(grep -c '"vite": "7.3.8"' docs/governance/kit/package.json) -eq 1 || (echo "❌ vite 7.3.8 pin missing in docs/governance/kit/package.json" && exit 1)
+	@test $$(grep -c '"vite": "7.3.8"' docs/governance/kit/package-lock.json) -eq 1 || (echo "❌ vite 7.3.8 pin missing in the kit lock root" && exit 1)
+	@test $$(sed -n '/"node_modules\/vite": {/,/^    },/p' docs/governance/kit/package-lock.json | grep -c '"version": "7.3.8"') -eq 1 || (echo "❌ vite 7.3.8 missing in docs/governance/kit/package-lock.json" && exit 1)
+	@! grep -q 'vite-7\.3\.7\.tgz' docs/governance/kit/package-lock.json || (echo "❌ stale vite 7.3.7 reference remains" && exit 1)
+	@echo "✅ vite 7.3.8 in the governance kit pin + lock"
 # GHSA-p4f5-76q4-ffq7 also covers the vite 8 line (>=8.0.0 <8.1.7, >=8.2.0
 # <8.2.5, >=8.3.0 <8.3.7, patched 8.4.4). Three catalog profiles exact-pin
 # vite@8.0.16 and five resolve vite 8.3.5 through vitest@4.1.0/4.1.5. Those
