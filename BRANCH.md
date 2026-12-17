@@ -37,6 +37,6 @@
 ## Plan / Todo (lot-based)
 - [x] Verify branch and scope against the ruling.
 - [x] Reproduce RED in packages/chat-core/tests/integration/stop-before-dispatch.test.ts.
-- [ ] Check tool IDs, JSON objects, stop matching, cancellation, errors and incomplete frames.
+- [x] Check tool IDs, JSON objects, stop matching, cancellation, errors and incomplete frames.
 - [ ] Verify the lazy gateway framer with the Node entry and rerun prior fixtures.
 - [ ] Verify GREEN, package regression tests and production line count.
