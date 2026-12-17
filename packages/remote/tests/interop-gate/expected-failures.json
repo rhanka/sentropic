@@ -1,7 +1,6 @@
 {
   "reasons": {
     "astra-q1": "open question to GPT-6.3 Astra (h2a Q1, queue #31.82): which side changes, line by line",
-    "h2a-channel-err": "cond5 am14/B1: the broker answers a refused channel with err and keeps the trunk alive (am5); h2a 0.98.12 closes 1000 and reconnects instead. The broker half is done, the h2a half is h-cond's",
     "h2a-probe-id": "cond5 am14/B1: the broker echoes probeId in pong; h2a 0.98.12 sends no probeId. The broker half is done, the h2a half is h-cond's"
   },
   "cases": {
@@ -56,10 +55,6 @@
     "lifted-hard-expiry-notice": {
       "reason": "astra-q1",
       "error": "h2a disconnected/invalid-record after broker enrol.lifecycle hard-expired"
-    },
-    "b1-err-before-term-opened": {
-      "reason": "h2a-channel-err",
-      "error": "the trunk did not survive the channel error: h2a opened a new one"
     },
     "b1-probe-pong-echoes-probe-id": {
       "reason": "h2a-probe-id",
