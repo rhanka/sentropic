@@ -350,3 +350,29 @@ test('BLOCKER-4: two restrictive transitions during an outage converge and recov
     'post-recovery CAS succeeds with the snapshot generation',
   );
 });
+
+test('should carry a clock fence across a database outage and restart until the matching resume CAS', async t => {
+  const fake = createFakeControlPool();
+  fake.setTableExists(true);
+  const store = new PgControlStateStore({ pool: fake.pool });
+  await store.load();
+  fake.setDbDown(true);
+  const pending = store.restrict('recovery_required', { reason: 'clock-unqualified' });
+  assert.equal(store.snapshot().recoveryRequired, true);
+  assert.equal((await pending).persisted, false);
+  assert.ok(store.pendingRestrictive());
+  fake.setDbDown(false);
+  assert.ok(await store.flushPending());
+  await store.close();
+  const next = new PgControlStateStore({ pool: fake.pool });
+  t.after(() => next.close());
+  await next.load();
+  assert.equal(next.isOperational(), false);
+  const caller = { brokerGeneration: 1, bootId: 'boot-1' };
+  const generation = next.snapshot().stateGeneration;
+  assert.equal((await next.permit('reactivate', generation, 'key', caller)).ok, false);
+  assert.equal((await next.permit('resume-after-unclean', generation - 1, 'key', caller)).ok, false);
+  assert.equal(next.isOperational(), false);
+  assert.equal((await next.permit('resume-after-unclean', generation, 'key', caller)).ok, true);
+  assert.ok(next.isOperational());
+});
