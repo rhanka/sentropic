@@ -122,7 +122,13 @@ describe('shared PostgreSQL activation conformance', () => {
     } finally { clock.mockRestore(); }
   });
 
-  it('should seed fixtures at the database clock so app clock skew cannot shorten them', async () => {
+  it('should reproduce the flows.put failure mode and keep fixture deadlines on the database clock', async () => {
+    // CI run 49932892773 surfaced as `invalid activation ticket` from flows.put, not at issuance:
+    // the fixture deadline came from the app clock and the flow write ran once it was stale.
+    const stale = await seed('stale-deadline', { issuedAgoMs: 60_000, liveMs: 30_000, flow: false });
+    await expect(store.flows.put({ ...expected, flowId: 'stale-deadline', ticketId: 'stale-deadline',
+      expiresAt: stale.ticket.expiresAt })).rejects.toThrow('invalid activation ticket');
+    // issue() therefore takes its deadline from the clock that enforces it, never from Date.now().
     const realNow = Date.now();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(realNow - 120_000);
     try {
