@@ -30,7 +30,7 @@
 - [x] Lot 3 — Exercise timeout, replay, red events and thresholds in qualified-clock.test.ts.
 - [x] Lot 4 — Reset generation authority and reject stale claims and heartbeats.
 - [x] Lot 5 — Fence watermark completions and test broker-generation-r4.test.ts.
-- [ ] Lot 6 — Gate trunk admission, renewal and link closure in trunk-v1-static.test.ts.
+- [x] Lot 6 — Gate trunk admission, renewal and link closure in trunk-v1-static.test.ts.
 - [ ] Lot 7 — Connect monitoring, emergency startup, durable recovery and diagnostics.
 - [ ] Lot 8 — Verify runtime loss, kill and explicit recovery in main-startup.test.ts.
 - [ ] Lot 9 — Exercise queued control and the strict interop gate.
