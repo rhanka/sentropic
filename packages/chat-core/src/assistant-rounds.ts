@@ -11,6 +11,7 @@ export async function runAssistantRounds(
   round: (iteration: number, maxIterations: number) => Promise<RoundDisposition>,
   extend?: (limit: number) => number | undefined,
 ): Promise<'stop' | 'return'> {
+  // Match ChatService's local counters. The callback receives live values, state keeps its starting limits.
   let { iteration, maxIterations } = state;
   while (state.continueGenerationLoop) {
     if (iteration >= maxIterations) {
