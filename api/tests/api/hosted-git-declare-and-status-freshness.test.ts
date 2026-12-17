@@ -300,4 +300,31 @@ describe('hosted-git-declare-and-status-freshness', () => {
     expect(removed.withdrawal.committedHistoryPreserved).toBe(true);
     expect((await call('git_live_status', {}, true)).error.code).toBe('WORKSPACE_NOT_DECLARED');
   });
+
+  it('paginates newest first and rejects tampering or replay against different filters', async () => {
+    const second = 'decl:' + crypto.randomUUID();
+    const list = path + '?workspaceId=' + workspaceId + '&limit=1';
+    try {
+      expect((await request(path, 'POST', declaration())).status).toBe(201);
+      expect((await request(path, 'POST', { ...declaration(), declarationId: second })).status).toBe(201);
+      const firstPage = await (await request(list)).json();
+      expect(firstPage.items).toMatchObject([{ declarationId: second }]);
+      expect(firstPage.page).toMatchObject({ limit: 1, hasMore: true, pinnedGenerationId: null });
+      const cursor = firstPage.page.nextCursor;
+      expect(cursor.length).toBeLessThanOrEqual(1024);
+      const lastPage = await (await request(list + '&cursor=' + cursor)).json();
+      expect(lastPage.items).toMatchObject([{ declarationId }]);
+      expect(lastPage.page).toMatchObject({ cursor, hasMore: false, nextCursor: null });
+      for (const suffix of ['&cursor=' + cursor + 'x', '&includeWithdrawn=true&cursor=' + cursor]) {
+        expect((await (await request(list + suffix)).json()).error.code).toBe('INVALID_CURSOR');
+      }
+      const status = '/status?workspaceId=' + workspaceId;
+      for (const mismatch of ['worktreeId=wt:other', 'cloneId=clone:other', 'declarationId=decl:other']) {
+        expect((await request(status + '&' + mismatch)).status).toBe(404);
+      }
+    } finally {
+      await db.delete(liveGitDeclarations).where(eq(liveGitDeclarations.declarationKey,
+        JSON.stringify(['declaration', PLATFORM_TENANT_ID, second, tuple.cloneId, tuple.worktreeId])));
+    }
+  });
 });
