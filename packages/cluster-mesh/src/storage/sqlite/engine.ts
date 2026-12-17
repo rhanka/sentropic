@@ -9,6 +9,13 @@ import { openIsolatedConnection, type SqliteConnection } from './connection.js';
 import { CanonicalInstanceRegistry, CanonicalOwnershipError, type CanonicalInstanceHandle } from '../instance-ownership.js';
 
 export const SQLITE_MIN_ENGINE = '3.51.3';
+/** The Node releases whose bundled SQLite is `SQLITE_MIN_ENGINE` or later, read from
+ * Node's own release data (`deps/sqlite/sqlite3.h`): v24.14.1 bundles 3.51.2 and
+ * v24.15.0 the floor, v25.8.0 bundles 3.51.2 and v25.9.0 the floor. */
+export const SQLITE_MIN_NODE_RELEASES = ['24.15.0', '25.9.0'] as const;
+/** The open refusal of a weaker engine. It names the Node releases that carry the floor. */
+export const engineRefusalMessage = (engineVersion: string): string =>
+  `refused engine ${engineVersion}: minimum is ${SQLITE_MIN_ENGINE} (Node.js ${SQLITE_MIN_NODE_RELEASES.join(' or ')})`;
 export const SQLITE_SCHEMA_VERSION = '1';
 
 const parseEngine = (version: string): [number, number, number] => {
@@ -181,7 +188,7 @@ export const openSqliteEngine = (options: SqliteOpenOptions): SqliteEngine => {
           options.qualifiedBackport.version === engineVersion &&
           options.qualifiedBackport.imageDigest.length > 0 &&
           options.qualifiedBackport.note.length > 0);
-      if (!qualified) throw new CanonicalOwnershipError('open-refused', `refused engine ${engineVersion}: minimum is ${SQLITE_MIN_ENGINE}`);
+      if (!qualified) throw new CanonicalOwnershipError('open-refused', engineRefusalMessage(engineVersion));
       db.exec('PRAGMA locking_mode = EXCLUSIVE');
       db.exec('PRAGMA journal_mode = WAL');
       db.exec('PRAGMA synchronous = FULL');

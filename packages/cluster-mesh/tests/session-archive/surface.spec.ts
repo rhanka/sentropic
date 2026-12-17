@@ -22,7 +22,9 @@ describe('session-archive package surface', () => {
 
   it('ships a bin that sets an exit code and declares the node:sqlite floor', () => {
     expect(manifest.bin?.['session-archive']).toBe('./dist/session-archive/bin.js');
-    expect(manifest.engines?.node).toBe('>=22.13.0 <23.0.0 || >=23.4.0');
+    // 24.15.0 is the first Node 24 release whose node:sqlite is 3.51.3, the floor
+    // the ownership engine refuses below; 25.8.0 is still 3.51.2.
+    expect(manifest.engines?.node).toBe('>=24.15.0 <25.0.0 || >=25.9.0');
     const bin = readFileSync(new URL('../../src/session-archive/bin.ts', import.meta.url), 'utf8');
     expect(bin.startsWith('#!/usr/bin/env node')).toBe(true);
     expect(bin).toMatch(/process\.exitCode = await runSessionArchiveCli/u);
