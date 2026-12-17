@@ -29,6 +29,12 @@ export interface CatalogueRow {
   readonly instanceId?: string;
   readonly instanceStatus?: 'live' | 'revoked';
   /**
+   * The agent's own opt-out hint for this session. Carried through the read
+   * model unchanged: authority stays the `(sid, generation, incarnation,
+   * shareRevision)` opt-in, so this flag never rewrites `operable`.
+   */
+  readonly excluded?: boolean;
+  /**
    * MONDAY.md r3 §4.3.4 — the instance identity an opt-in is bound to. A `sid`
    * alone is not enough: `(sid, generation, incarnation)` names one process, so
    * a restarted CLI behind the same `sid` is `stale`, never the opted-in one.
@@ -126,6 +132,7 @@ function copyRow(row: CatalogueRow): CatalogueRow {
     terminalHost: row.terminalHost,
     instanceId: row.instanceId,
     instanceStatus: row.instanceStatus,
+    excluded: row.excluded,
     generation: row.generation,
     incarnation: row.incarnation,
     shareRevision: row.shareRevision,
