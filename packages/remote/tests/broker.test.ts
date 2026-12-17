@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { clockJumpLoss } from '../src/broker/protocol.ts';
+import { controlMessages } from '../src/ui/session-controls/view.ts';
 import {
   address, attachment, b64, controlled, forwarded, origin, output, scenario, terminal, typed,
 } from './fixtures/broker/scenario.ts';
@@ -401,3 +403,104 @@ test('r4 §2.4 step 0 conn.state wire shape and §4.3.4 shareRevision on every f
   assert.equal(node.socket.last('term.in').shareRevision, 'rev-2');
   assert.equal(node.socket.all('term.in').length, 2);
 });
+
+// Rows 10-11 (R2 B1, amendment 4): h2a mints the terminal generation as an opaque
+// string (`randomUUID()`), so the broker carries it verbatim on every terminal
+// record. A legacy browser page that still addresses the terminal with its decimal
+// is normalized at ingress; a single-digit round trip must never reach the trunk.
+test('should carry the workstation opaque string generation verbatim on every terminal record', { timeout }, async (t) => {
+  const s = scenario(t);
+  const node = s.node();
+  const generation = '7a1f4d2e-4b2c-4c66-9e0f-3d5a6b7c8d90';
+  const incarnation = 'host-uuid';
+  const sid = 'uuid-1';
+  const browser = await s.browser();
+  browser.credit(1);
+  node.receive({
+    v: 1, ch: 1, s: 1, catSeq: 1, t: 'cat.snapshot.part', nodeId: attachment.nodeId,
+    snapId: 'uuid', part: 0, rows: [{ sid, operable: true, workStatus: 'working', generation, incarnation }],
+  }, 300);
+  node.receive({
+    v: 1, ch: 1, s: 2, catSeq: 2, t: 'cat.snapshot.end', nodeId: attachment.nodeId,
+    snapId: 'uuid', partCount: 1, totalRows: 1, truncatedRows: 0,
+  }, 180);
+  browser.open(2, { sid, generation, incarnation });
+  const open = node.socket.last('term.open') as unknown as Record<string, unknown>;
+  assert.equal(open.sid, sid);
+  assert.equal(open.generation, generation, 'the captured catalogue generation is forwarded verbatim');
+  node.receive({
+    t: 'term.opened', ch: open.ch as number, sid, generation, incarnation, status: 'running',
+    latestSeq: 0, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none', size: { cols: 80, rows: 24 },
+  });
+  assert.equal(browser.socket.last('term.opened').generation, generation);
+  browser.send({ t: 'term.ctl', ch: 2, sid, generation, incarnation, action: 'acquire' });
+  assert.equal(node.socket.last('term.ctl').generation, generation);
+  node.receive({ t: 'term.ctl.state', ch: open.ch as number, sid, generation, incarnation, state: 'granted', epoch: 7 });
+  // A resume re-captures the same opaque identity from the catalogue row.
+  browser.drop();
+  const restored = await s.browser(browser.id);
+  restored.resume(7, 0, null, 0, { sid, generation, incarnation });
+  assert.equal(node.socket.last('term.open').generation, generation);
+});
+
+test('should normalize a legacy decimal browser generation instead of forwarding it', { timeout }, async (t) => {
+  const s = scenario(t);
+  const node = s.node();
+  const generation = '42';
+  const incarnation = 'host-legacy';
+  const sid = 'legacy-1';
+  const browser = await s.browser();
+  browser.credit(1);
+  node.receive({
+    v: 1, ch: 1, s: 1, catSeq: 1, t: 'cat.snapshot.part', nodeId: attachment.nodeId,
+    snapId: 'legacy', part: 0, rows: [{ sid, operable: true, workStatus: 'idle', generation, incarnation }],
+  }, 300);
+  node.receive({
+    v: 1, ch: 1, s: 2, catSeq: 2, t: 'cat.snapshot.end', nodeId: attachment.nodeId,
+    snapId: 'legacy', partCount: 1, totalRows: 1, truncatedRows: 0,
+  }, 180);
+  browser.send({ t: 'term.open', ch: 2, nodeId: attachment.nodeId, sid, mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
+  const ch = node.socket.last('term.open').ch;
+  node.receive({
+    t: 'term.opened', ch, sid, generation, incarnation, status: 'idle',
+    latestSeq: 0, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none', size: { cols: 80, rows: 24 },
+  });
+  // A page that still sends the old JSON number is answered on the same channel.
+  browser.send({ t: 'term.ctl', ch: 2, sid, generation: 42, incarnation, action: 'acquire' });
+  assert.equal(node.socket.last('term.ctl').generation, '42', 'the trunk never receives the number');
+  assert.deepEqual(browser.socket.all('err'), []);
+});
+
+// Amendment 4, both ends: the channel's identity is the canonical string. The
+// browser may hold a pre-cutover decimal, so it is normalized; the workstation
+// mints the generation, but the broker still normalizes what it stamps rather
+// than publishing a second identity for the channel. Only a value that cannot be
+// a generation at all is refused: the broker answers `stale-incarnation`, frees
+// the channel, keeps the trunk, and never relays that value to the page.
+test('should refuse a workstation generation that cannot be a canonical string', { timeout }, async (t) => {
+  const s = scenario(t);
+  const node = s.node();
+  const sid = 'legacy-host';
+  const browser = await s.browser();
+  browser.credit(1);
+  node.receive({
+    v: 1, ch: 1, s: 1, catSeq: 1, t: 'cat.snapshot.part', nodeId: attachment.nodeId,
+    snapId: 'legacy', part: 0, rows: [{ sid, operable: true, workStatus: 'idle', generation: '1', incarnation: 'host-legacy' }],
+  }, 300);
+  node.receive({
+    v: 1, ch: 1, s: 2, catSeq: 2, t: 'cat.snapshot.end', nodeId: attachment.nodeId,
+    snapId: 'legacy', partCount: 1, totalRows: 1, truncatedRows: 0,
+  }, 180);
+  browser.send({ t: 'term.open', ch: 2, nodeId: attachment.nodeId, sid, mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
+  const ch = node.socket.last('term.open').ch;
+  node.receive({
+    t: 'term.opened', ch, sid, generation: '' as never, incarnation: 'host-legacy', status: 'idle',
+    latestSeq: 0, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none', size: { cols: 80, rows: 24 },
+  });
+  assert.equal(browser.socket.last('err').code, 'stale-incarnation');
+  assert.deepEqual(browser.socket.all('term.opened'), [], 'the page never sees the unusable generation');
+  assert.equal(node.socket.closed, undefined, 'the trunk survives');
+  browser.type(7, 1);
+  assert.equal(node.socket.all('term.in').length, 0, 'the released channel forwards nothing');
+});
+
