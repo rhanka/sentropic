@@ -605,6 +605,7 @@ const createExtendedStagedRoot = (options: StagedKernelOptions, backend: SqliteS
     {
       prepare: (...args) => prepareStagedRootNotice(core, ...args),
       accessible: (root, _kind, key) => core.accessible(root, key),
+      viewAccessible: (root, view) => core.viewAccessible(root, view),
       fence: (grant, fence) => core.assertFence(grant, fence),
     },
     options.limits,
