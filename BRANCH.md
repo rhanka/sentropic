@@ -38,6 +38,9 @@
 ## Plan / Todo (lot-based)
 - [x] Verify branch and scope against the ruling.
 - [x] Reproduce RED in packages/chat-core/tests/integration/same-round-trace.test.ts.
-- [ ] Compare runtime events, checkpoints, steer and tools with the original loop.
-- [ ] Route api/src/services/chat-service.ts and src/agent.ts through the typed driver.
-- [ ] Verify GREEN, package regression tests and production line count.
+- [x] Compare runtime events, checkpoints, steer and tools with the original loop.
+- [x] Route api/src/services/chat-service.ts and src/agent.ts through the typed driver.
+- [x] Verify GREEN, package regression tests and production line count.
+- [x] RED missing assistant-rounds.js → GREEN 715 tests in 52 files. API typecheck passed and scoped lint returned four existing no-console warnings.
+- [x] Compared the original and extracted ChatService loop blocks in isolation with identical ChatRuntime adapters, a steer and a wire tool call. Events, checkpoints, tool inputs, model traces and exit agreed for both parked and continued runs.
+- [x] Production additions vs 45149515d total 50 (12 API, 38 core).
