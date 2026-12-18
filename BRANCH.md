@@ -42,5 +42,7 @@
 ## Plan / Todo (lot-based)
 - [x] Exercise Node SHA-256, byte limits and canonical refusals in tests/graph/bytes.spec.ts.
 - [x] Share the canonical encoder and digest with compile and rerun tests/compile and tests/graph.
-- [ ] Compare the same vectors in sandboxed Chromium via tests/graph/opaque.mk and opaque.mjs.
-- [ ] Verify package tests, type checks, lint and build.
+- [x] Compare the same vectors in sandboxed Chromium via tests/graph/opaque.mk and opaque.mjs.
+- [x] Align the host version and packaging fixtures for 0.31.3. Run package tests, type checks, lint and build.
+- [x] Confirm Chromium 153.0.8010.12 reported null origin and about:srcdoc without Web Crypto. Both byte vectors and all 17 refusals matched Node.
+- [x] Reproduce with `nice -n 19 make -f Makefile -f packages/cluster-mesh/tests/graph/opaque.mk test-graph-opaque API_PORT=9192 UI_PORT=5392 MAILDEV_UI_PORT=1192 ENV=test-graph-m2`.
