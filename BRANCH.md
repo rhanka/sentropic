@@ -48,7 +48,7 @@
 - [x] Normalize effective ACLs in the restore procedure.
 - [x] Record cookie evidence and run session-rollback.test.ts.
 - [x] Implement transactional client removal and verification.
-- [ ] Protect tier-local Remote policy and grants during sync and run clients-test.sh.
+- [x] Protect tier-local Remote policy and grants during sync and run clients-test.sh.
 - [ ] Exercise the governed Job wrapper locally.
 - [ ] Prove HTTP refusals, reapplication and policy isolation in oauth-remote-rollback.test.ts.
 - [ ] Document rehearsal commands and verify PR checks and review threads.
