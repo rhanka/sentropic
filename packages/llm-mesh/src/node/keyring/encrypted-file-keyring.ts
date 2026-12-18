@@ -133,25 +133,27 @@ export class EncryptedFileKeyring implements KeyringAdapter {
         return inspect(operator, input.keyringDir, dir => {
           if (seen.has(dir.identity)) return fail('binding_conflict');
           seen.add(dir.identity);
-          const key = (name: string) => 'sentropic-llm-mesh:' + name;
-          const bytes = (name: string) => dir.read(createHash('sha256').update(key(name)).digest('hex') + '.json');
-          const raw = bytes('accounts:index');
-          if (!raw) return !input.required && dir.empty() ? empty : fail('index_missing');
-          const ref = input.keyringKeyEnv, file = 'keyringKeyEnv' in input ? null : dir.read('.key');
+          const read = (suffix: string, name = 'sentropic-llm-mesh:' + suffix) =>
+            ({ name, data: dir.read(createHash('sha256').update(name).digest('hex') + '.json') });
+          const raw = read('accounts:index');
+          if (!raw.data) return !input.required && dir.empty() ? empty : fail('index_missing');
+          const ref = input.keyringKeyEnv, file = ref === undefined ? dir.read('.key') : null;
           if (!file && ref === undefined) return fail('key_reference_missing');
           let master: Buffer, index;
-          const get = (name: string, data = bytes(name)) =>
-            data && EncryptedFileKeyring.#decode(key(name), data.toString(), master);
+          const decode = ({ name, data }: ReturnType<typeof read>) =>
+            data && EncryptedFileKeyring.#decode(name, data.toString(), master);
           try {
             if (!file && (typeof ref !== 'string' || ref.trim() !== ref)) return fail('key_unavailable');
             master = file ?? resolveKeyringMasterKey(ref!);
-            index = parseInventoryIndex(get('accounts:index', raw));
+            index = parseInventoryIndex(decode(raw));
           } catch { return fail('key_unavailable'); }
           if (!index.ids) return fail(index.code);
-          const rows: InventoryRowV1[] = [];
-          const codes = new Set<Code>(index.code ? [index.code] : []);
-          for (const id of index.ids) try {
-            const args = [id, get(id + ':public'), get(id + ':owner'), get(id + ':removed')] as const;
+          const rows: InventoryRowV1[] = [], codes = new Set<Code>(index.code ? [index.code] : []);
+          for (const id of index.ids) {
+            const pub = read(id + ':public'), owner = read(id + ':owner'), removed = read(id + ':removed');
+            let args;
+            try { args = [id, decode(pub), decode(owner), decode(removed)] as const; }
+            catch { codes.add('record_invalid'); continue; }
             const context = { ...input, ordinal: rows.length + 1 };
             const row = classifyEnrollment(...args, context);
             if (!row) continue;
@@ -160,7 +162,7 @@ export class EncryptedFileKeyring implements KeyringAdapter {
             if (primary && input.source === 1 && nativeId(row.providerId + ':' + id)
               && classifyEnrollment(...args, { ...context, ownerScopes: [primary.owner] }) !== 'unbound_scope_present')
               primary.ids.set(row, id);
-          } catch (e) { if (e === 'revision_changed') throw e; codes.add('record_invalid'); }
+          }
           return { disposition: 'answered' as const, rows, codes: [...codes] };
         }) ?? (input.required ? fail('store_missing') : empty);
       } catch (e) { return fail(e === 'revision_changed' ||
