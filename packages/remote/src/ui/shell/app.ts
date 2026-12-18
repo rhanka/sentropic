@@ -52,6 +52,9 @@ const RECOVERY_RETRY_DEFAULT_MS = 2_000;
 // Floor for the 202 retry delay: a `retryAfterMs: 0` (or any sub-floor value) must not turn the
 // poll into an immediate re-POST hammering an endpoint whose every call is a consumption attempt.
 const RECOVERY_RETRY_FLOOR_MS = 1_000;
+// After a server auth close the catalogue waits for `resumeReconnect()`: a transient probe
+// failure re-probes on this bounded backoff, then only the manual Reconnect control re-probes.
+export const AUTH_REPROBE_DELAYS_MS: readonly number[] = [2_000, 5_000, 15_000];
 
 function isSessionInfo(value: unknown): value is RemoteShellSessionInfo {
   if (!value || typeof value !== 'object') return false;
@@ -111,7 +114,7 @@ export async function bootstrapRemoteShell(
   const doc = root.ownerDocument;
   let disposed = false;
   let mounted: { dispose(): void } | undefined;
-  const settle = (probe: SessionProbe) => {
+  const settle = (probe: SessionProbe, focusRetry = false) => {
     if (disposed) return;
     if (probe.kind === 'ok') {
       mounted = mountRemoteShell(root, probe.session, fetchFn, options);
@@ -131,11 +134,12 @@ export async function bootstrapRemoteShell(
     card.append(message);
     const retry = action(card, labels.retry, () => {
       retry.disabled = true;
-      void probeSession(fetchFn).then(settle);
+      void probeSession(fetchFn).then((next) => settle(next, true));
     });
     panel.append(card);
     container.append(panel);
     root.replaceChildren(container);
+    if (focusRetry) retry.focus();
   };
   settle(await probeSession(fetchFn));
   return {
@@ -182,6 +186,7 @@ function mountRemoteShell(
   let killInFlight = false;
   let killed = false;
   let probeSeq = 0;
+  let authReprobeCancel: (() => void) | undefined;
   let remote: ReturnType<typeof mountRemote> | undefined;
   let connHint: ConnState | undefined;
   // Recovery ceremony state: one pending recovery per connection, cleared by any restrictive latch.
@@ -198,9 +203,41 @@ function mountRemoteShell(
   let recoveryFetchInFlight = false;
   const schedule = options.schedule ?? defaultSchedule;
 
+  function cancelAuthReprobe() {
+    authReprobeCancel?.();
+    authReprobeCancel = undefined;
+  }
+  function reprobeSession(authClose: boolean, attempt: number) {
+    const seq = ++probeSeq;
+    void probeSession(fetchFn).then((probe) => {
+      if (disposed || signedOut) return;
+      if (probe.kind === 'unauthenticated') {
+        endSession();
+        return;
+      }
+      if (probe.kind === 'unavailable') {
+        // Transient: keep the session and never redirect. After an auth close nothing else
+        // reconnects, so re-probe on a bounded backoff; past it, manual Reconnect only.
+        status.textContent = sessionUnavailableLabels(doc).message;
+        if (authClose && seq === probeSeq && attempt < AUTH_REPROBE_DELAYS_MS.length) {
+          authReprobeCancel = schedule(AUTH_REPROBE_DELAYS_MS[attempt], () => {
+            authReprobeCancel = undefined;
+            reprobeSession(true, attempt + 1);
+          });
+        }
+        return;
+      }
+      if (authClose && seq === probeSeq) {
+        if (status.textContent === sessionUnavailableLabels(doc).message) status.textContent = '';
+        remote?.resumeReconnect();
+      }
+    });
+  }
+
   function endSession() {
     if (disposed || signedOut) return;
     signedOut = true;
+    cancelAuthReprobe();
     killConfirm.hide();
     cancelRecovery();
     remote?.dispose();
@@ -683,29 +720,17 @@ function mountRemoteShell(
         killConfirm.hide();
         if (!killInFlight && !killed) stopAll.disabled = false;
       }
+      if (next === 'live') cancelAuthReprobe();
       if (next === 'reconnecting' || detail?.authClose) {
-        const seq = ++probeSeq;
-        void probeSession(fetchFn).then((probe) => {
-          if (disposed || signedOut) return;
-          if (probe.kind === 'unauthenticated') {
-            endSession();
-            return;
-          }
-          if (probe.kind === 'unavailable') {
-            // Transient: keep the session; the next reconnect re-probes. Never redirect here.
-            status.textContent = sessionUnavailableLabels(doc).message;
-            return;
-          }
-          if (detail?.authClose && seq === probeSeq) {
-            remote?.resumeReconnect();
-          }
-        });
+        cancelAuthReprobe();
+        reprobeSession(Boolean(detail?.authClose), 0);
       }
     },
   });
   return {
     dispose() {
       disposed = true;
+      cancelAuthReprobe();
       killConfirm.hide();
       cancelRecovery();
       remote?.dispose();
