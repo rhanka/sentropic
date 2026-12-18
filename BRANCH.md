@@ -21,6 +21,8 @@
   - `packages/chat-server/package.json`
   - `packages/chat-server/src/index.ts`
   - `packages/chat-server/tests/sse.spec.ts`
+  - `packages/cluster-mesh/src/modules/catalog.ts`
+  - `packages/cluster-mesh/tests/modules/registry.spec.ts`
   - `packages/cluster-mesh/src/trunk/**`
   - `packages/cluster-mesh/src/memory/host-entry.ts`
   - `packages/cluster-mesh/tests/remote/**`
@@ -40,6 +42,7 @@
 ## Feedback Loop
 - [x] BR1275-EX1. Registry lacks mesh 0.32.0. Extend the Remote package Makefile source condition and packed verification to use M4 until publication. Remove the condition and candidate check with the registry pin.
 - [x] Record R2 file hashes and additions in equivalence.json after the relocation checks identified drift.
+- [x] Updated origin/feat/rcc-mesh to 5ec7df588 for the comments module version bound and packed permission tests. No local mesh changes.
 - [x] Updated origin/feat/rcc-mesh to 76806d64c for the M4 export inventory and ownership checks. Its T1 commit is inherited unchanged.
 - [x] Merged origin/feat/rcc-mesh through M4 at 3adc090cc (#1277). Mesh paths are inherited only. Integrate #1277 first.
 
@@ -65,4 +68,5 @@
 - [x] Bootstrap once via `watchChat(view, { onEvent, onUnavailable, onClose }, checkpoint?)`. Resolve onEvent after drain. Park only on transport loss.
 - [x] Cover timeout, late discovery, slow readers, PTY and close in tests/chat-watch.test.ts.
 - [x] Test resume credit, reversed drains, invalid subscriptions, byte exhaustion and immediate revocation.
+- [x] Verify 697d4b0fc with 515 passed and 39 skipped per topology, 45 DB, 70 manifest, 32 pipeline and 20 strict interop cases. Typecheck, lint, build and image smoke passed.
 - [ ] Run Remote package gates and inspect CI and review findings before handoff.
