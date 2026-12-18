@@ -41,7 +41,7 @@ export function commands(sid: string, fetcher: typeof fetch, context: () => Cont
     request = undefined;
     outcome = value;
     if (value === 'applied' && current.content === draft) draft = '';
-    if (value === 'applied' && current.approval) delete current.approval.approvalId;
+    if (current.approval && (value === 'applied' || value === 'consumed')) delete current.approval.approvalId;
     if (value !== 'uncertain') current = undefined;
     changed();
   }
@@ -63,7 +63,9 @@ export function commands(sid: string, fetcher: typeof fetch, context: () => Cont
           'X-Remote-Revision': String(model.capabilities!.revision) },
       });
       if (request !== operation) return;
-      if ([400, 401, 403, 409, 413, 503].includes(response.status)) return finish('refused');
+      if (response.status === 413) return finish('oversize');
+      if (approval && [401, 403, 409].includes(response.status)) return finish('consumed');
+      if ([400, 401, 403, 409, 503].includes(response.status)) return finish('refused');
       if (!response.ok) return finish('uncertain');
       const receipt = await response.json();
       if (request === operation) reconcile(receipt);
@@ -76,7 +78,8 @@ export function commands(sid: string, fetcher: typeof fetch, context: () => Cont
       return;
     }
     if (current.approval ? data.approvalId !== current.alias : data.inputId !== current.key) return;
-    if (data.state === 'user_message') finish('applied');
+    if (current.approval && data.disposition === 'refused') finish('consumed');
+    else if (data.state === 'user_message') finish('applied');
     else if (['applied', 'refused', 'uncertain'].includes(String(data.disposition))) finish(String(data.disposition));
   }
   return {

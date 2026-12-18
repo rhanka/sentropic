@@ -41,6 +41,7 @@
 - [x] Merged origin/feat/rcc-mesh #1277 at 726dd5b49, origin/feat/rcc-transport #1275 at 9d453f19e, origin/feat/rcc-projection #1276 at 0c1176edf and origin/feat/rcc-commands #1278 at a941130ba. Retained L1 styles alongside the shared chat-core pin.
 - [x] U5 Drop evicted DOM blocks when the next event belongs to the same turn.
 - [x] U6–U7 Exercised the UI, HTTP routes, step-up broker, trunk vectors, native receipts and audit for literal Unicode and all three decisions.
+- [x] U7 Retire refused native handles and distinguish wire size errors from control loss.
 - [x] BR1279-EX2 Integrate shared contracts, candidate pins, HTTP and broker lots from #1275–#1278 in dependency order. Keep upstream tests and Make targets. Revert the corresponding merge to withdraw an integration.
 - [x] Cancel the SSE response reader explicitly on selection change.
 - [x] BR1279-EX1 Import main #1267 verbatim as the common base for #1275. No lane edits to Pages or Makefile. Revert the merge to withdraw the base update.
