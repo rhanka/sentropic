@@ -72,3 +72,19 @@ it('requires a byte count for a truncated preview and complete actionable detail
     { expiresAt: 0 }, { truncated: true }, { args: {} }]) expect(isSxRecord(required(patch))).toBe(false);
   expect(isSxRecord(status('approval_resolved', { displayId: 'a', outcome: 'allow' }))).toBe(false);
 });
+
+it('round-trips both directions and rejects every negative shared vector', async () => {
+  const { sxWireVectors, isSxWatch, encodeTrunkFrame, decodeTrunkFrame, trunkRecordDirection } =
+    await import('../../src/trunk/index.js');
+  const { appToNode, nodeToApp, invalid } = sxWireVectors();
+  for (const stream of [appToNode, nodeToApp]) {
+    stream.forEach((frame, s) => {
+      const decoded = decodeTrunkFrame(encodeTrunkFrame(frame));
+      expect(decoded).toEqual(frame);
+      expect(decoded.s).toBe(s);
+      expect(trunkRecordDirection(frame.t)).toBe(stream === appToNode ? 'app-to-node' : 'node-to-app');
+      expect(isSxWatch(decoded) || isSxRecord(decoded)).toBe(true);
+    });
+  }
+  for (const bad of invalid) expect(isSxWatch(bad) || isSxRecord(bad)).toBe(false);
+});
