@@ -137,6 +137,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   function closeTerminal() {
     const row = activeRow;
     activeRow = undefined;
+    if (ready) active?.release();
     active?.dispose();
     active = undefined;
     catalogue.setActive(undefined);

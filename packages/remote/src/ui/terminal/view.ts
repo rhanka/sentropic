@@ -13,6 +13,17 @@ import { createStepUpPrompt } from '../step-up/prompt.ts';
 import { mountPromptBar } from './prompt-bar.ts';
 import type { MountTerminal } from './xterm.ts';
 
+export interface TerminalState {
+  readonly mapped: boolean;
+  readonly ended: boolean;
+  readonly view?: string;
+  readonly epoch?: number;
+  readonly writable: boolean;
+  readonly canAcquire: boolean;
+  readonly canRelease: boolean;
+  readonly status: string;
+}
+
 interface Options {
   ch: number;
   nodeId: string;
@@ -66,6 +77,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   parent.append(view);
 
   let opened: Opened | undefined;
+  let viewRef: string | undefined;
+  const listeners = new Set<(state: TerminalState) => void>();
   let mapped = false;
   let resuming = false;
   let epoch: number | undefined;
@@ -114,6 +127,15 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       !disposed && !writeFenced && !grantHintOff();
   }
 
+  function snapshot(): TerminalState {
+    const live = mapped && !disposed && !ended;
+    return Object.freeze({
+      mapped: live, ended: ended || disposed, view: live ? viewRef : undefined,
+      epoch: live ? epoch : undefined, writable: canType(), status: status.textContent ?? '',
+      canAcquire: live && !take.disabled, canRelease: live && !release.disabled,
+    });
+  }
+
   function refresh() {
     // A click that starts a flow keeps the button disabled until the flow releases the popup.
     take.disabled = !mapped || epoch !== undefined || waiting || syncing || ended || !!stepUpRequest;
@@ -123,6 +145,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     surface.setInputEnabled(enabled);
     promptBar.setEnabled(enabled);
     if (!enabled) clearConfirmations();
+    for (const listener of listeners) listener(snapshot());
   }
 
   function clearStepUpError() {
@@ -242,9 +265,10 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     pastePrompt.show('Send ' + bytes.length + ' bytes from the clipboard to this terminal? Line breaks may run commands.');
   }
 
-  const take = action(controls, 'Take control', () => {
+  const take = action(controls, 'Take control', acquire, 'primary');
+  function acquire() {
     const target = address();
-    if (!target || take.disabled) return;
+    if (!target || !snapshot().canAcquire) return;
     cancelStepUp();
     clearStepUpError();
     waiting = true;
@@ -255,7 +279,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (stepUp && options.getConnState?.()?.controlGrant !== true) startCeremony();
     refresh();
     send({ ...target, t: 'term.ctl', action: 'acquire' });
-  }, 'primary');
+  }
   const release = action(controls, 'Release control', releaseControl);
   function releaseControl() {
     const target = address();
@@ -580,7 +604,15 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
 
   return {
-    localize,
+    localize() { localize(); refresh(); },
+    snapshot,
+    subscribe(listener: (state: TerminalState) => void) {
+      listeners.add(listener);
+      listener(snapshot());
+      return () => { listeners.delete(listener); };
+    },
+    acquire,
+    release() { if (snapshot().canRelease) releaseControl(); },
     start() {
       send({ t: 'term.open', ch, nodeId, sid, mode: 'observe', afterSeq: null, receivedSegBytes: 0,
         cols: surface.cols, rows: surface.rows });
@@ -600,6 +632,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
             if (epoch === undefined) waiting = false;
           }
           opened = frame;
+          viewRef = typeof frame.chatViewRef === 'string' && /^[A-Za-z0-9_-]{32}$/.test(frame.chatViewRef)
+            ? frame.chatViewRef : undefined;
           mapped = true;
           if (frame.gap) outputStatus.textContent = 'Some earlier output is unavailable.';
           if (epoch === undefined && !waiting && !stepUpRequest && !stepUpPrompt.isVisible()) {
@@ -754,6 +788,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     disconnected() { finish('Connection closed'); },
     dispose() {
       disposed = true;
+      for (const listener of listeners) listener(snapshot());
+      listeners.clear();
       cancelGrantExpiry();
       challenge = undefined;
       clearConfirmations();
