@@ -6,9 +6,9 @@ export interface PromptBarOptions {
   focusTerminal(): void;
 }
 
-const quickChips: readonly (readonly [string, string])[] = [
-  ['1 (Approve)', '1\r'], ['2 (Deny)', '2\r'], ['Esc', '\x1b'], ['Tab', '\t'],
-  ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['←', '\x1b[D'], ['→', '\x1b[C'], ['Ctrl-C', '\x03'], ['Enter', '\r'],
+const quickChips: readonly (readonly [string, string, string?])[] = [
+  ['1 (Approve)', '1\r', '1 (Accepter)'], ['2 (Deny)', '2\r', '2 (Refuser)'], ['Esc', '\x1b', 'Échap'], ['Tab', '\t'],
+  ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['←', '\x1b[D'], ['→', '\x1b[C'], ['Ctrl-C', '\x03'], ['Enter', '\r', 'Entrée'],
 ];
 
 export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
@@ -48,5 +48,12 @@ export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
     for (const chip of chipButtons) chip.disabled = !next;
   }
   setEnabled(false);
-  return { setEnabled, dispose() { setEnabled(false); input.value = ''; bar.remove(); } };
+  function localize(fr: boolean) {
+    input.placeholder = fr ? 'Écris une consigne ou une réponse…' : 'Type a prompt or reply…';
+    input.setAttribute('aria-label', fr ? 'Envoyer une consigne ou une réponse' : 'Send prompt or reply');
+    sendButton.textContent = fr ? 'Envoyer' : 'Send';
+    chips.setAttribute('aria-label', fr ? 'Touches du terminal' : 'Terminal keys');
+    quickChips.forEach(([label, , french], i) => { chipButtons[i].textContent = fr && french ? french : label; });
+  }
+  return { setEnabled, localize, dispose() { setEnabled(false); input.value = ''; bar.remove(); } };
 }

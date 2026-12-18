@@ -99,6 +99,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const wideQuery = typeof win?.matchMedia === 'function' ? win.matchMedia('(min-width: 48rem)') : undefined;
   const isWide = () => wideQuery ? wideQuery.matches : (win?.innerWidth ?? 0) >= 768;
   const syncPane = () => {
+    reconnect.textContent = doc.documentElement.lang === 'fr' ? 'Reconnecter' : 'Reconnect';
     empty.update(ready && !activeRow, catalogue.linked, catalogue.available);
     if (ready) status.textContent = catalogue.linked ? '' :
       doc.documentElement.lang === 'fr' ? 'Aucun poste connecté' : 'No workstations connected';
@@ -287,7 +288,11 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   switchTenant();
   return {
     switchTenant,
-    localize() { catalogue.localize(); syncPane(); },
+    localize() {
+      catalogue.localize();
+      active?.localize();
+      syncPane();
+    },
     resumeReconnect() {
       if (!disposed && !ready && !connection) scheduleReconnect();
     },

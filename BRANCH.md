@@ -36,6 +36,7 @@
 - [x] Select and close a session from the keyboard and verify the terminal actions.
 
 ## Plan / Todo (lot-based)
+- [x] Switch main controls between French and English without remounting the terminal.
 - [x] Fit all terminal keys at 390 px and retain the state of unavailable sessions.
 - [x] Keep session IDs out of the DOM and use NavShell to keep mobile setup actions visible.
 - [x] Group DS navigation rows by workstation and preserve keyboard focus across catalogue updates.
