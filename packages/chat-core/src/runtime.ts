@@ -1733,6 +1733,7 @@ export interface ApplyContextBudgetGateResult {
  * test fixtures can opt in without wiring the full api-land bundle.
  */
 export interface FinalizeAssistantIterationInput {
+  readonly replay?: 'messages';
   readonly streamId: string;
   // Block A — trace
   readonly traceEnabled: boolean;
