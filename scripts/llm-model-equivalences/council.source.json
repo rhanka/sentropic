@@ -1,5 +1,5 @@
 {
-  "revision": "2026-12-13.1",
+  "revision": "2026-12-18.1",
   "expiresAt": "2027-03-03T00:00:00.000Z",
   "reason": "No pinned benchmark evidence authorizes automatic substitution.",
   "reviewer": "GPT-6.1 Sol catalog owner directive",
@@ -54,6 +54,8 @@
     "mistral:mistral-medium-3.5",
     "mistral:zai-glm-5-3",
     "mistral:zai-glm-5-3-flash",
-    "mistral:deepseek-v4-1-flash-1017"
+    "mistral:deepseek-v4-1-flash-1017",
+    "mistral:mistral-5-flash",
+    "mistral:mistral-5-nano"
   ]
 }
