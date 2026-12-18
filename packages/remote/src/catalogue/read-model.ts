@@ -29,6 +29,12 @@ export interface CatalogueRow {
   readonly instanceId?: string;
   readonly instanceStatus?: 'live' | 'revoked';
   /**
+   * The agent's own opt-out hint for this session. Carried through the read
+   * model unchanged: authority stays the `(sid, generation, incarnation,
+   * shareRevision)` opt-in, so this flag never rewrites `operable`.
+   */
+  readonly excluded?: boolean;
+  /**
    * MONDAY.md r3 §4.3.4 — the instance identity an opt-in is bound to. A `sid`
    * alone is not enough: `(sid, generation, incarnation)` names one process, so
    * a restarted CLI behind the same `sid` is `stale`, never the opted-in one.
@@ -99,6 +105,8 @@ export interface CatalogueTrunkServer {
 interface AttachmentState {
   slice?: CatalogueSlice;
   disconnect?: () => void;
+  /** Am5: drop the staged snapshot and require a fresh one. */
+  invalidate?: () => void;
 }
 
 interface StagedSnapshot {
@@ -126,6 +134,7 @@ function copyRow(row: CatalogueRow): CatalogueRow {
     terminalHost: row.terminalHost,
     instanceId: row.instanceId,
     instanceStatus: row.instanceStatus,
+    excluded: row.excluded,
     generation: row.generation,
     incarnation: row.incarnation,
     shareRevision: row.shareRevision,
@@ -192,6 +201,19 @@ export class CatalogueReadModel {
     return this.#attachments.get(attachmentKey(attachment))?.slice;
   }
 
+  /**
+   * Amendment 5 (cond5 row 12): the producer reported a failure of the whole
+   * catalogue, so its installed slice is no longer authoritative. Clear it and
+   * require a fresh snapshot; the attachment survives so the next part of a new
+   * snapshot is accepted on the same link.
+   */
+  invalidate(attachment: CatalogueAttachment): void {
+    const state = this.#attachments.get(attachmentKey(attachment));
+    if (!state) return;
+    state.slice = undefined;
+    state.invalidate?.();
+  }
+
   removeAttachment(attachment: CatalogueAttachment): void {
     const key = attachmentKey(attachment);
     const state = this.#attachments.get(key);
@@ -212,10 +234,17 @@ export class CatalogueReadModel {
     let staged: StagedSnapshot | undefined;
     let hasSnapshot = false;
 
+    // Amendment 5: the producer errored, so the next snapshot is the first one
+    // this link may install — everything staged before the error is discarded.
+    const invalidate = (): void => {
+      staged = undefined;
+      hasSnapshot = false;
+    };
     const disconnect = (): void => {
       staged = undefined;
       if (state.disconnect !== disconnect) return;
       state.disconnect = undefined;
+      state.invalidate = undefined;
       if (!state.slice) this.#attachments.delete(key);
     };
     function refuse(): ReceiveResult {
@@ -231,6 +260,7 @@ export class CatalogueReadModel {
     }
 
     state.disconnect = disconnect;
+    state.invalidate = invalidate;
     return {
       receive(record, encodedBytes) {
         if (

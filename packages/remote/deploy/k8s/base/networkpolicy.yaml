@@ -1,0 +1,52 @@
+# D5: the pod-side perimeter. The Ingress path is not a security boundary on
+# its own, so the pod also refuses everything it was not granted here.
+#
+# Two listeners with two different audiences:
+#   * 8080 is the application surface, reachable from Traefik only.
+#   * 9090 is the kubelet-local admin listener. It is intentionally absent from
+#     this policy's ingress rules, so no pod may reach /readyz, /livez or
+#     /startupz even though the container listens on that port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: remote
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: remote
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress:
+    # CoreDNS: name resolution for the OIDC issuer.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # The shared sentropic PostgreSQL: app schema and the audit schema. The
+    # credential decides what each connection may touch.
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+    # Back-channel OIDC: discovery, token exchange and JWKS against
+    # https://(preprod.)auth.sent-tech.ca. The issuer is reached by name and
+    # resolved by CoreDNS, then contacted on its public address: the rule pins
+    # the port, not the destination, because a proxy or hop may own that address.
+    - ports:
+        - protocol: TCP
+          port: 443

@@ -1,9 +1,43 @@
-FROM node:22.22.1-alpine3.23@sha256:8094c002d08262dba12645a3b4a15cd6cd627d30bc782f53229a2ec13ee22a00
-WORKDIR /home/node
-COPY --chown=node:node apps/remote/package.json apps/remote/package-lock.json ./
-USER node
-RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
-COPY apps/remote/src ./src
-COPY apps/remote/deploy/sql ./deploy/sql
-EXPOSE 8080
-CMD ["node", "--disable-warning=ExperimentalWarning", "src/main.ts"]
+# Remote's own image. Build it with `make -f packages/remote/Makefile
+# build-remote-image`: the context is the repository root, restricted by
+# `Dockerfile.dockerignore`, plus the `candidates` context described below.
+
+# Browser shell: the committed package lock, development tools included.
+FROM ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd AS build
+ENV npm_config_cache=/tmp/npm-cache
+COPY --chown=65532:65532 packages/remote/package.json packages/remote/package-lock.json packages/remote/build.mjs ./
+COPY packages/remote/src ./src
+RUN npm ci --ignore-scripts --no-audit --no-fund && node build.mjs
+
+# Placeholder the `candidates` build context replaces; without it the next stage
+# finds no archive and the build fails.
+FROM scratch AS candidates
+
+# Production dependencies. The entrypoint needs the cluster-mesh upgrade bridge,
+# which no published release exports yet, so npm resolves the archives packed from
+# this commit (`candidates`) with every other package frozen to the committed
+# locks (fetched from the URL and integrity each lock records), and the verifier
+# proves that resolution. With cluster-mesh 0.31.1 pinned
+# in the package lock, this stage becomes `npm ci`.
+FROM ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd AS dependencies
+ENV npm_config_omit=dev npm_config_ignore_scripts=true npm_config_replace_registry_host=never
+COPY package-lock.json /repo/
+COPY scripts/ci /repo/scripts/ci
+COPY packages/remote/scripts /repo/packages/remote/scripts
+COPY --chown=65532:65532 packages/remote/package.json packages/remote/package-lock.json ./
+COPY --from=candidates / /candidates
+RUN node /repo/scripts/ci/locked-consumer.mjs --loglevel=error /candidates/*.tgz \
+  && node /repo/packages/remote/scripts/verify-packed-consumer.mjs /app /candidates/*.tgz
+
+# Runtime: only /usr/bin/node (the entrypoint), no shell and no npm. Files stay
+# owned by root and world-readable: the pod runs as 1000 on a read-only root.
+FROM ghcr.io/rhanka/base/node:26@sha256:5b1f222ce36091f57c82023e7c0b45ecdd24f28c72d40879e4f61c2f169ef5f5
+WORKDIR /app
+COPY --from=dependencies /app/node_modules ./node_modules
+COPY --from=build /app/dist/ui ./dist/ui
+COPY packages/remote/package.json ./package.json
+COPY packages/remote/src ./src
+COPY packages/remote/deploy/sql ./deploy/sql
+EXPOSE 8080 9090
+USER 65532
+CMD ["--disable-warning=ExperimentalWarning", "src/main.ts"]

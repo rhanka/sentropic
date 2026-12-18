@@ -39,7 +39,8 @@ import {
 } from './predicates.ts';
 import type {
   BrowserErrorCode, BrowserFrame, BrowserMessage, BrowserRecord, BrowserSession, BrokerClock, BrokerSocket,
-  ConnLatch, ConnState, Control, ControlRefusalReason, ControlState, Input, InputAck, InputSync, Loss, LossOrLeaseExpired, Open, Opened, Output,
+  ConnLatch, ConnState, Control, ControlRefusalReason, ControlState, Err, Generation, Input, InputAck, InputSync,
+  Loss, LossOrLeaseExpired, Open, Opened, Output,
   RecoverRequest, RecoveryOpWire, Resize, Resume, Stop, TrunkFrame, TrunkRecord,
 } from './protocol.ts';
 import { leaseExpiredLoss, stepUpPendingState } from './protocol.ts';
@@ -137,7 +138,7 @@ const maxSegmentBytes = 4 * 1024 * 1024;
 const offlineCatalogue = { rows: [], truncatedRows: 0 };
 
 interface Identity {
-  generation: number;
+  generation: Generation;
   incarnation: string;
   /** r4 §4.3.4: the share revision captured from the live catalogue row at open time. */
   shareRevision?: string;
@@ -160,7 +161,7 @@ interface CeremonyRecord {
   readonly startTicket: string;
   readonly ticketExpiresAtMs: number;
   readonly sid: string;
-  readonly generation: number | string;
+  readonly generation: Generation;
   readonly incarnation: string;
   /** r4 §2.4: for acquire, the exact current share revision at issuance. */
   readonly shareRevision?: string;
@@ -276,9 +277,63 @@ function sameScope(left: BrowserSession | CatalogueAttachment, right: BrowserSes
   return left.meshId === right.meshId && left.tenantId === right.tenantId && left.userId === right.userId;
 }
 
-function sameTerminal(channel: Channel, record: Identity & { sid: string }): boolean {
-  return channel.sid === record.sid && channel.identity?.generation === record.generation &&
+function sameTerminal(channel: Channel, record: { sid: string; generation?: Generation | number; incarnation: string }): boolean {
+  return channel.sid === record.sid && channel.identity?.generation === recordGeneration(record) &&
     channel.identity.incarnation === record.incarnation;
+}
+
+/**
+ * Amendment 4 (cond5 B1): the terminal generation is canonically the opaque
+ * non-empty string the workstation mints (`randomUUID()`). The broker never
+ * renumbers it and never forwards a number h2a would reject; a page still
+ * holding a pre-cutover decimal is normalized here, and anything else is a
+ * protocol error refused at ingress.
+ */
+function normalizeGeneration(value: unknown): Generation | undefined {
+  if (typeof value === 'string') return value.length > 0 ? value : undefined;
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 1) return String(value);
+  return undefined;
+}
+
+/**
+ * Amendment 4: the browser records whose address is the terminal identity. They
+ * must name the generation at ingress — the broker never guesses it from a
+ * channel, because a channel number is not an identity.
+ */
+function requiresGeneration(t: BrowserRecord['t']): boolean {
+  switch (t) {
+    case 'resume': case 'term.in': case 'term.ctl': case 'term.stop':
+      return true;
+    // `term.open` captures the identity from the catalogue; `term.close`,
+    // `term.resize` and the connection-level records name no identity of their own.
+    case 'term.open': case 'term.close': case 'term.resize': case 'credit': case 'ctl.recover':
+      return false;
+  }
+}
+
+/**
+ * The generation of a record the ingress has already normalized. Total by
+ * construction — `#fromBrowser` refuses anything `normalizeGeneration` rejects
+ * — so the empty fallback is unreachable and never names a terminal.
+ */
+function recordGeneration(record: { generation?: Generation | number }): Generation {
+  return normalizeGeneration(record.generation) ?? '';
+}
+
+/**
+ * Rows 12–13: the workstation's own error codes are not the browser's. Only a code
+ * that is already part of the browser vocabulary is relayed as-is; every other
+ * producer-side failure reaches the page as `not-available`.
+ */
+function browserErrorCode(code: string): BrowserErrorCode {
+  switch (code) {
+    case 'not-available': case 'not-controller': case 'capacity': case 'audit-unavailable':
+    case 'timebox-expired': case 'step-up-required': case 'killed': case 'node-quarantined':
+    case 'recovery-required': case 'excluded': case 'stale-incarnation':
+    case 'broker-generation-unconfirmed': case 'protocol-error':
+      return code;
+    default: return 'not-available';
+  }
 }
 
 function copyCursor(seq: number | null, bytes: number): Cursor {
@@ -385,9 +440,10 @@ export class RemoteBroker {
   }
 
   /**
-   * §4.3.2 second line: the 1 s sweep. Releases leases and closes `/ws/v1` and
-   * `/trunk/v1` within ≤ 1 s when `v1ExpiresAtMs` or a `session.expiresAt` is
-   * reached; the per-lease timers fire first and independently.
+   * §4.3.2 second line: the 1 s sweep. Releases leases and closes `/ws/v1`
+   * within ≤ 1 s when `v1ExpiresAtMs` or a `session.expiresAt` is reached;
+   * the per-lease timers fire first and independently. `/trunk/v1` links are
+   * closed by the trunk adapter alone, notice first, at the same deadline.
    */
   sweep(): void {
     this.#expire();
@@ -464,6 +520,13 @@ export class RemoteBroker {
     const { meshId, tenantId, userId, enrolmentRef, nodeId } = attachment;
     const key = JSON.stringify([meshId, tenantId, userId, enrolmentRef, nodeId]);
     if (!this.#accepting) {
+      socket.close('draining');
+      return undefined;
+    }
+    // Match connectBrowser: no new trunk link at/after the hard expiry. The
+    // trunk adapter refuses its own dials there too; this guard keeps a
+    // standalone broker from accepting one the adapter never sees.
+    if (this.#v1ExpiresAtMs !== undefined && this.#clock.now() >= this.#v1ExpiresAtMs) {
       socket.close('draining');
       return undefined;
     }
@@ -804,7 +867,7 @@ export class RemoteBroker {
    * every forwarded session operation carries the current share revision.
    */
   #shareRevisionOf(
-    attachment: CatalogueAttachment, sid: string, generation: number | string, incarnation: string,
+    attachment: CatalogueAttachment, sid: string, generation: Generation, incarnation: string,
   ): string | undefined {
     const row = this.#readModel.read(attachment)?.rows.find((r) =>
       r.sid === sid && String(r.generation ?? '') === String(generation) && (r.incarnation ?? '') === incarnation);
@@ -824,8 +887,8 @@ export class RemoteBroker {
     ) ?? [];
     if (rows.length === 0) return undefined;
     const row = rows[0]!;
-    const gen = typeof row.generation === 'number' ? row.generation : Number(row.generation);
-    if (!Number.isSafeInteger(gen) || gen < 1) return undefined;
+    const gen = normalizeGeneration(row.generation);
+    if (gen === undefined) return undefined;
     if (typeof row.incarnation !== 'string' || row.incarnation.length === 0) return undefined;
     const identity: Identity = { generation: gen, incarnation: row.incarnation };
     if (row.shareRevision !== undefined) identity.shareRevision = row.shareRevision;
@@ -898,6 +961,20 @@ export class RemoteBroker {
       return;
     }
     if (!ordinal(record.ch, 1)) return this.#dropBrowser(browser, 'protocol-error');
+    // Amendment 4: every terminal-addressed record names the opaque generation.
+    // Normalize (or refuse) it once, before any channel lookup, so nothing
+    // downstream ever compares a number against the string identity. A record
+    // that addresses a terminal without one is refused here, not answered
+    // `stale-incarnation` against a channel the page never named; the normalized
+    // value replaces the decoded record instead of rewriting it in place.
+    const named = 'generation' in record ? record.generation : undefined;
+    if (named === undefined) {
+      if (requiresGeneration(record.t)) return this.#dropBrowser(browser, 'protocol-error');
+    } else {
+      const generation = normalizeGeneration(named);
+      if (generation === undefined) return this.#dropBrowser(browser, 'protocol-error');
+      record = { ...record, generation } as BrowserRecord;
+    }
     // §4.3.9 restricted mode: only `conn.state` and the recovery challenge are
     // served — no catalogue, no `term.*`. Emergency `release` still works.
     if (this.restrictedReason() !== undefined) {
@@ -1151,7 +1228,7 @@ export class RemoteBroker {
     const { sid, ch, nodeId, afterSeq, receivedSegBytes } = record;
     const resume = record.t === 'resume' ? record : undefined;
     if ((afterSeq !== null && !ordinal(afterSeq)) || !ordinal(receivedSegBytes) || receivedSegBytes > maxSegmentBytes ||
-        (resume && (!ordinal(resume.generation, 1) || !ordinal(resume.lastAckedInSeq) ||
+        (resume && (!ordinal(resume.lastAckedInSeq) ||
           (resume.epoch === null ? resume.lastAckedInSeq !== 0 : !ordinal(resume.epoch, 1))))) {
       return this.#dropBrowser(browser, 'protocol-error');
     }
@@ -1215,9 +1292,9 @@ export class RemoteBroker {
     }
     if (resume) {
       channel.identity = {
-        generation: resume.generation,
+        generation: recordGeneration(resume),
         incarnation: resume.incarnation,
-        shareRevision: this.#shareRevisionOf(node.attachment, sid, resume.generation, resume.incarnation),
+        shareRevision: this.#shareRevisionOf(node.attachment, sid, recordGeneration(resume), resume.incarnation),
       };
       channel.resume = { epoch: resume.epoch, lastAckedInSeq: resume.lastAckedInSeq };
     }
@@ -1263,6 +1340,8 @@ export class RemoteBroker {
     if (record.ch === 1) {
       if (record.t === 'cat.snapshot.part' || record.t === 'cat.snapshot.end' || record.t === 'cat.delta') {
         this.#fromCatalogue(link, record, encodedBytes);
+      } else if (record.t === 'err') {
+        this.#invalidateCatalogue(link, record);
       } else {
         this.#dropLink(link, 'protocol-error');
       }
@@ -1273,12 +1352,30 @@ export class RemoteBroker {
       if (!ordinal(record.ch, 2) || record.ch >= link.nextCh) this.#dropLink(link, 'protocol-error');
       return;
     }
-    if (channel.parked?.ch === record.ch) {
+    // A resume can leave two mappings for one terminal on the same link.
+    // Only retire the mapping addressed by this link and channel number.
+    if (channel.parked?.link === link && channel.parked.ch === record.ch) {
+      if (record.t === 'err' || (record.t === 'term.close' && record.sid === channel.sid)) {
+        link.channels.delete(record.ch);
+        channel.parked = undefined;
+        return;
+      }
       if (record.t === 'term.ctl.state' && record.epoch !== undefined && record.state !== 'granted' &&
           sameTerminal(channel, record)) this.#controlState(channel, record);
       return;
     }
-    const mapping = channel.mapping!;
+    const mapping = channel.mapping;
+    if (mapping?.link !== link || mapping.ch !== record.ch) return;
+    if (record.t === 'err' || record.t === 'term.close') {
+      if (record.t === 'term.close' && record.sid !== channel.sid) return this.#dropLink(link, 'protocol-error');
+      // The peer already retired this channel. Detach before cleanup so neither
+      // a release nor a close goes back to an unallocated workstation channel.
+      this.#unmap(channel, false);
+      if (record.t === 'err') return this.#trunkError(channel, record);
+      this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid });
+      this.#remove(channel);
+      return;
+    }
     if (record.t === 'term.opened') return this.#opened(channel, mapping, record);
     if (record.t === 'term.gap') {
       mapping.opened = false;
@@ -1311,8 +1408,13 @@ export class RemoteBroker {
       case 'term.closed':
         // §4.3.4 / SAT-19: `h2a remote off` — opt-out closes subscriptions and
         // revokes the lease immediately, on the workstation's authority.
+        // r4 (M7): the browser exit keeps the confirmed cause so the UI renders
+        // the opt-out distinctly; any other closure stays cause-less.
         if (record.reason === 'opt-out') this.revokeShare(record.sid);
-        this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid });
+        this.#sendChannel(channel, {
+          t: 'term.exit', ch: channel.ch, sid: channel.sid,
+          ...(record.reason !== undefined ? { reason: record.reason } : {}),
+        });
         this.#remove(channel);
         return;
     }
@@ -1320,6 +1422,17 @@ export class RemoteBroker {
 
   #opened(channel: Channel, mapping: Mapping, record: Opened): void {
     if (mapping.opened || record.sid !== channel.sid) return this.#dropLink(mapping.link, 'protocol-error');
+    // Amendment 4: the channel's identity is the canonical string, whatever the
+    // producer stamped. A value that cannot be a generation at all (empty,
+    // negative, fractional, not a string or a positive safe integer) names no
+    // terminal the page could ever reach: answer `stale-incarnation`, free the
+    // channel, keep the trunk, and never publish a second identity for it.
+    const generation = normalizeGeneration(record.generation);
+    if (generation === undefined) {
+      this.#sendBrowser(channel.browser, { t: 'err', ch: channel.ch, code: 'stale-incarnation', retryable: false });
+      this.#remove(channel);
+      return;
+    }
     if (channel.identity && !sameTerminal(channel, record)) {
       this.#forgetLease(channel, 'released', false);
       this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid });
@@ -1333,7 +1446,7 @@ export class RemoteBroker {
     {
       const shared = evaluateOptIn(this.#optInOf(channel.node.attachment), {
         sid: channel.sid,
-        generation: record.generation,
+        generation,
         incarnation: record.incarnation,
         ...(record.shareRevision !== undefined ? { shareRevision: record.shareRevision } : {}),
       });
@@ -1346,14 +1459,14 @@ export class RemoteBroker {
       }
     }
     channel.identity = {
-      generation: record.generation,
+      generation,
       incarnation: record.incarnation,
-      shareRevision: this.#shareRevisionOf(channel.node.attachment, channel.sid, record.generation, record.incarnation),
+      shareRevision: this.#shareRevisionOf(channel.node.attachment, channel.sid, generation, record.incarnation),
     };
     channel.epochFloor = Math.max(channel.epochFloor, record.controllerEpoch);
     channel.size = { ...record.size };
     mapping.opened = true;
-    if (!this.#sendChannel(channel, { ...record, ch: channel.ch })) return;
+    if (!this.#sendChannel(channel, { ...record, generation, ch: channel.ch })) return;
     const lease = channel.lease;
     const resume = channel.resume;
     channel.resume = undefined;
@@ -1514,7 +1627,7 @@ export class RemoteBroker {
       return;
     }
     const terminal: TerminalTarget = {
-      sid: channel.sid, generation: record.generation, incarnation: record.incarnation,
+      sid: channel.sid, generation: recordGeneration(record), incarnation: record.incarnation,
       shareRevision: channel.identity?.shareRevision,
     };
     const optIn = evaluateOptIn(this.#optInOf(channel.node.attachment), terminal);
@@ -1640,7 +1753,7 @@ export class RemoteBroker {
       const identity = channel.identity;
       const forward: Extract<TrunkFrame, { t: 'term.ctl' }> = {
         t: 'term.ctl', ch: mapping.ch, sid: record.sid,
-        generation: identity?.generation ?? record.generation,
+        generation: identity?.generation ?? recordGeneration(record),
         incarnation: identity?.incarnation ?? record.incarnation,
         // r4 §4.3.4: the forwarded op carries the captured current share revision.
         ...(identity?.shareRevision !== undefined ? { shareRevision: identity.shareRevision } : {}),
@@ -1684,7 +1797,7 @@ export class RemoteBroker {
     try { allowed = mapping.link.mayOperate(); } catch { allowed = false; }
     if (!allowed) return { ok: false, reason: 'timebox-expired' };
     const optIn = evaluateOptIn(this.#optInOf(channel.node.attachment), {
-      sid: channel.sid, generation: channel.identity?.generation ?? 0, incarnation: channel.identity?.incarnation ?? '',
+      sid: channel.sid, generation: channel.identity?.generation ?? '', incarnation: channel.identity?.incarnation ?? '',
       shareRevision: channel.identity?.shareRevision,
     });
     if (!optIn.ok) return optIn;
@@ -1769,7 +1882,7 @@ export class RemoteBroker {
       if (live) {
         const fresh = includeFreshChallenge
           ? this.#issueAcquireCeremony(browser, {
-            sid: channel.sid, generation: record.generation, incarnation: record.incarnation,
+            sid: channel.sid, generation: recordGeneration(record), incarnation: record.incarnation,
           })
           : undefined;
         this.#refuseControl(channel, 'refused-step-up-required', reason, fresh);
@@ -1916,6 +2029,8 @@ export class RemoteBroker {
       };
       // The challenge path now holds a grant: the recheck compares identity.
       channel.acquireGrantSource = browser.controlGrant;
+      // §2.4 step 0: push `conn.state` (`controlGrant: true`) so the live UI lifts its write-fence hint.
+      this.#publishConnState(browser);
     }
 
     if (!isStillLive()) {
@@ -2022,7 +2137,7 @@ export class RemoteBroker {
       t: 'term.ctl',
       ch: mapping.ch,
       sid: record.sid,
-      generation: channel.identity?.generation ?? record.generation,
+      generation: channel.identity?.generation ?? recordGeneration(record),
       incarnation: channel.identity?.incarnation ?? record.incarnation,
       ...(channel.identity?.shareRevision !== undefined ? { shareRevision: channel.identity.shareRevision } : {}),
       action: 'acquire',
@@ -2142,7 +2257,10 @@ export class RemoteBroker {
         });
       }
     }
-    this.#sendChannel(channel, { ...record, ch: channel.ch });
+    // Amendment 4: the page compares this state against the identity
+    // `term.opened` gave it, so the relay names the channel's canonical string
+    // whatever the producer stamped on the record.
+    this.#sendChannel(channel, { ...record, generation: channel.identity!.generation, ch: channel.ch });
     this.#pruneBrowser(channel.browser);
   }
 
@@ -2210,7 +2328,7 @@ export class RemoteBroker {
       t: 'term.in',
       ch: mapping.ch,
       sid: record.sid,
-      generation: channel.identity?.generation ?? record.generation,
+      generation: channel.identity?.generation ?? recordGeneration(record),
       incarnation: channel.identity?.incarnation ?? record.incarnation,
       ...(channel.identity?.shareRevision !== undefined ? { shareRevision: channel.identity.shareRevision } : {}),
       epoch: record.epoch,
@@ -2366,7 +2484,7 @@ export class RemoteBroker {
     if (!base.ok) return base;
     const terminal: TerminalTarget = {
       sid: channel.sid,
-      generation: channel.identity?.generation ?? 0,
+      generation: channel.identity?.generation ?? '',
       incarnation: channel.identity?.incarnation ?? '',
       shareRevision: channel.identity?.shareRevision,
     };
@@ -2400,7 +2518,7 @@ export class RemoteBroker {
     browser: Browser,
     attachment: CatalogueAttachment,
     sid: string,
-    identity?: { generation: number | string; incarnation: string; shareRevision?: string },
+    identity?: { generation: Generation; incarnation: string; shareRevision?: string },
   ): PredicateDecision {
     const base = this.#base(browser);
     const shared = identity
@@ -2531,7 +2649,7 @@ export class RemoteBroker {
       t: 'term.stop',
       ch: mapping.ch,
       sid: record.sid,
-      generation: channel.identity?.generation ?? record.generation,
+      generation: channel.identity?.generation ?? recordGeneration(record),
       incarnation: channel.identity?.incarnation ?? record.incarnation,
       ...(channel.identity?.shareRevision !== undefined ? { shareRevision: channel.identity.shareRevision } : {}),
     };
@@ -2947,11 +3065,12 @@ export class RemoteBroker {
     if (!this.#accepting) return;
     const now = this.#clock.now();
     // S2 / Review #6: active hard timebox expiry closes browsers and releases all leases in <= 1 s.
+    // Trunk links are not dropped here: the trunk adapter owns that single
+    // close path (the `hard-expired` notice, then 1008). Dropping the link
+    // from this timer — or from the 1 s sweep below — raced it and closed
+    // the socket with 1000 and no notice.
     if (this.#v1ExpiresAtMs !== undefined && now >= this.#v1ExpiresAtMs) {
       for (const browser of [...this.#browsers.values()]) this.#endBrowser(browser);
-      for (const node of [...this.#nodes.values()]) {
-        if (node.link) this.#dropLink(node.link, 'disconnected');
-      }
       return;
     }
     for (const browser of [...this.#browsers.values()]) {
@@ -2960,7 +3079,10 @@ export class RemoteBroker {
         continue;
       }
       const grantExpired = browser.controlGrant !== undefined && browser.controlGrant.expiresAtMs <= now;
-      if (grantExpired) browser.controlGrant = undefined;
+      if (grantExpired) {
+        browser.controlGrant = undefined;
+        this.#publishConnState(browser);
+      }
       for (const channel of [...browser.channels.values()]) {
         if (channel.acquireUntil !== undefined && channel.acquireUntil <= now && channel.mapping) {
           this.#dropLink(channel.mapping.link, 'protocol-error');
@@ -2985,7 +3107,10 @@ export class RemoteBroker {
   #schedule(): void {
     this.#cancelTimer?.();
     if (!this.#accepting) return;
-    let next = this.#v1ExpiresAtMs !== undefined && (this.#browsers.size > 0 || this.#nodes.size > 0)
+    // The hard-expiry wake-up exists to end browsers; the trunk adapter's
+    // own timer closes trunk links. Scheduling it for nodes alone would
+    // only re-enter `#expire` at an already-past deadline.
+    let next = this.#v1ExpiresAtMs !== undefined && this.#browsers.size > 0
       ? this.#v1ExpiresAtMs
       : Infinity;
     for (const browser of this.#browsers.values()) {
@@ -3015,6 +3140,49 @@ export class RemoteBroker {
     if (this.#sendTrunk(link, { t: watching ? 'watch.start' : 'watch.stop', ch: 1 }) && watching) {
       this.#grantCatalogue(link);
     }
+  }
+
+  /**
+   * Amendment 5 (row 12): the workstation failed the whole catalogue producer on
+   * `ch: 1`. The trunk stays up — a bounded display failure is not a transport
+   * fault — but the installed slice stops being authoritative: identity capture
+   * reads it, so keeping it would fail open. Clear it, audit it, and republish so
+   * every scoped browser sees the node as unavailable until a fresh snapshot
+   * installs; `#freshObserveIdentity` then refuses opens `not-available`.
+   */
+  #invalidateCatalogue(link: Link, record: Err): void {
+    const node = link.node;
+    this.#readModel.invalidate(node.attachment);
+    link.catalogueReady = false;
+    this.#audit.record('catalogue-invalidated', 1, {
+      nodeId: node.attachment.nodeId,
+      reason: record.code,
+    });
+    node.revision = ++this.#catalogueRevision;
+    for (const browser of this.#browsers.values()) {
+      if (sameScope(browser.session, node.attachment)) this.#publish(browser);
+    }
+  }
+
+  /**
+   * Rows 12–13: relay one terminal `err` to the browser channel that opened it and
+   * free that channel only. The workstation code is mapped onto the browser's
+   * closed vocabulary — an unknown code never reaches the page verbatim.
+   */
+  #trunkError(channel: Channel, record: Err): void {
+    this.#audit.record('terminal-error', 1, {
+      nodeId: channel.node.attachment.nodeId,
+      sid: channel.sid,
+      reason: record.code,
+      connectionId: channel.browser.id,
+    });
+    this.#sendChannel(channel, {
+      t: 'err',
+      ch: channel.ch,
+      code: browserErrorCode(record.code),
+      retryable: record.retryable,
+    });
+    this.#remove(channel);
   }
 
   #fromCatalogue(link: Link, record: CatalogueRecord, bytes?: number): void {

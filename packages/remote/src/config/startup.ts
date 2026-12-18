@@ -196,7 +196,14 @@ function requiredName(env: Environment, key: (typeof secretReferenceKeys)[number
  */
 function credentialPath(env: Environment, key: (typeof secretReferenceKeys)[number]): string {
   requiredName(env, key);
-  return credentialDirectory + '/' + (key.endsWith('_REF') ? key.slice(0, -4) : key);
+  return credentialFile(key);
+}
+
+/** The canonical projected file of one `*_REF` key. */
+export function credentialFile(
+  key: (typeof secretReferenceKeys)[number] | (typeof optionalSecretReferenceKeys)[number],
+): string {
+  return credentialDirectory + '/' + key.slice(0, -'_REF'.length);
 }
 
 /** The platform tenant. The app never reuses its own name or the owner's. */

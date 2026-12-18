@@ -149,7 +149,10 @@ function htmlResponse(html: string, csp: string): Response {
       'Content-Type': 'text/html; charset=utf-8',
       'Content-Security-Policy': csp,
       'X-Content-Type-Options': 'nosniff',
-      'Referrer-Policy': 'no-referrer',
+      // `same-origin` preserves the `Origin` header on the popup's same-origin
+      // `POST /auth/step-up/start` form submit in Chromium (`no-referrer`
+      // forces `Origin: null`) while still withholding `Referer` cross-origin.
+      'Referrer-Policy': 'same-origin',
       'Cache-Control': 'no-store',
     },
   });
@@ -171,9 +174,9 @@ const defaultDoneHtml =
   '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Verification complete</title></head>' +
   '<body><main id="step-up-done"></main><script type="module" src="/assets/step-up-done.js"></script></body></html>';
 
-async function loadPopupHtml(uiDistDir: string, filename: 'start.html' | 'done.html', fallback: string): Promise<string> {
+async function loadPopupHtml(uiDistDir: string, filename: 'blank.html' | 'done.html', fallback: string): Promise<string> {
   try {
-    return await readFile(resolve(uiDistDir, filename), 'utf8');
+    return await readFile(resolve(uiDistDir, 'auth/step-up', filename), 'utf8');
   } catch {
     return fallback;
   }
@@ -468,7 +471,7 @@ export function mountControlRoutes(app: Hono, options: ControlRoutesOptions): vo
   app.get(stepUpBlankPath, async () => {
     // Inert: no ticket, no target. A ceremony starts from a live socket only,
     // and this page holds nothing a cross-site caller could exploit.
-    const html = await loadPopupHtml(options.uiDistDir, 'start.html', defaultStartHtml);
+    const html = await loadPopupHtml(options.uiDistDir, 'blank.html', defaultStartHtml);
     return htmlResponse(html, options.csp);
   });
 

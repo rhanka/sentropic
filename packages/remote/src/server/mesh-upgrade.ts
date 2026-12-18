@@ -20,6 +20,7 @@ export const browserUpgradePath = '/ws/v1' as const;
 export const trunkUpgradePath = remoteMounts.trunk;
 export const maxPayloadBytes = 32_772;
 export const defaultMaxBufferedBytes = 4 * 1024 * 1024;
+const closeTimeoutMs = 2_000;
 
 /** One upgrade as the mesh resolved it; the shapes mirror the mesh contract. */
 export interface RemoteMeshUpgradeRequest {
@@ -74,6 +75,8 @@ export interface RemoteMeshUpgrade {
   readonly upgrade: RemoteMeshUpgradeSurface;
   /** Bytes accepted by the transports and not yet flushed, across live peers. */
   bufferedBytes(): number;
+  /** Closes the live browser peers only; the trunk and later admissions stay. */
+  closeBrowsers(code?: number): void;
   close(code?: number): Promise<void>;
 }
 
@@ -343,17 +346,24 @@ export function createRemoteMeshUpgrade(options: RemoteMeshUpgradeOptions): Remo
       return total;
     },
 
+    closeBrowsers(code = 1000) {
+      for (const peer of browserPeers) closeSocket(peer, code);
+    },
+
     close(code = 1001) {
       // Closure is only reported once the transports and the broker connections
       // are actually down: the accounting below stays valid until then.
       closing ??= (async () => {
         accepting = false;
+        // A peer that never answers the close frame is terminated: a suspended
+        // client must not hold the shutdown of its host.
         await Promise.all([...peers].map((peer) => new Promise<void>((resolve) => {
           if (peer.readyState === peer.CLOSED) {
             resolve();
             return;
           }
-          peer.once('close', () => resolve());
+          const timer = setTimeout(() => { peer.terminate(); }, closeTimeoutMs);
+          peer.once('close', () => { clearTimeout(timer); resolve(); });
           closeSocket(peer, code);
         })));
         // Outstanding admissions settle against the now-closed peers: a late

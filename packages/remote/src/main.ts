@@ -17,18 +17,18 @@ import { createAuditReconciler } from './audit/reconciler.ts';
 import type { AuditReconciler } from './audit/reconciler.ts';
 import type { BrokerClock } from './broker/protocol.ts';
 import { systemClock } from './broker/protocol.ts';
-import { credentialDirectory, readRemoteConfig } from './config/startup.ts';
+import { credentialFile, readRemoteConfig } from './config/startup.ts';
 import type { RemoteConfig } from './config/startup.ts';
 import { createRemoteHealth } from './health/probes.ts';
 import type { ControlPlaneStatus } from './health/probes.ts';
 import type { AuditSinkPort, StepUpGatePort } from './ports/remote.ts';
 import { createBrokerGeneration } from './server/broker-generation.ts';
-import type { BrokerGeneration } from './server/broker-generation.ts';
+import type { BrokerGeneration, BrokerGenerationPool } from './server/broker-generation.ts';
 import { mountControlRoutes, stepUpDonePath } from './server/control-routes.ts';
 import { PgControlStateStore } from './server/control-state-store.ts';
 import type { ControlStateStore } from './server/control-state-store.ts';
-import { createRemoteListeners, healthPort as defaultHealthPort, publicPort as defaultPublicPort } from './server/listeners.ts';
-import type { RemoteListeners } from './server/listeners.ts';
+import { createRemoteMeshHost, healthPort as defaultHealthPort, publicPort as defaultPublicPort } from './server/mesh-host.ts';
+import type { RemoteMeshHost } from './server/mesh-host.ts';
 import { createLinuxQualifiedClock } from './server/qualified-clock.ts';
 import type { QualifiedClockPort } from './server/qualified-clock.ts';
 import { createRemoteServer } from './server/remote.ts';
@@ -276,7 +276,7 @@ export function readMondayServerConfig(
   if (!secretRefPattern.test(publicKeyRef)) {
     invalid('REMOTE_PINNED_NODE_PUBLIC_KEY_REF', 'must be a lowercase secret reference name');
   }
-  const publicKeyPath = credentialDirectory + '/' + publicKeyRef;
+  const publicKeyPath = credentialFile('REMOTE_PINNED_NODE_PUBLIC_KEY_REF');
   let publicKey: KeyObject;
   try {
     publicKey = createPublicKey(readSecretFile(publicKeyPath, readCredential));
@@ -384,7 +384,7 @@ export interface MondayRuntimeDeps {
   readonly readCredential?: (path: string) => string;
   readonly clock?: BrokerClock;
   /**
-   * BLOCKER-5: `true` builds the production `@sentropic/auth-hono` 0.19.0
+   * BLOCKER-5: `true` builds the production `@sentropic/auth-hono`
    * site-login, ceremony and proof source from the Monday config and the
    * mounted credential files, refusing startup when they are absent. Explicit
    * backend deps and this flag never mix.
@@ -398,6 +398,8 @@ export interface MondayRuntimeDeps {
   readonly stepUpGate?: StepUpGatePort;
   readonly controlStateStore?: ControlStateStore;
   readonly brokerGeneration?: BrokerGeneration;
+  /** Test seam: pool for the internally created broker generation. */
+  readonly brokerGenerationPool?: BrokerGenerationPool;
   /** r4 §4.3.2: the suspend-aware qualified clock (Linux CLOCK_BOOTTIME adapter by default). */
   readonly qualifiedClock?: QualifiedClockPort;
   readonly reconciler?: AuditReconciler;
@@ -412,7 +414,7 @@ export interface MondayRuntimeDeps {
 
 export interface MondayRemoteRuntime {
   readonly config: MondayServerConfig;
-  readonly listeners: RemoteListeners;
+  readonly host: RemoteMeshHost;
   readonly trunk: StaticTrunkAdapter;
   readonly audit: BrokerAudit;
   readonly controlState: ControlStateStore;
@@ -461,7 +463,7 @@ export function createMondayRemoteRuntime(
   });
 
   const dbConnectionString = !deps.stepUpJtiStore || !deps.controlStateStore
-    ? readSecretFile(credentialDirectory + '/' + config.base.secretRefs.REMOTE_DB_URL_REF!, readCredential)
+    ? readSecretFile(credentialFile('REMOTE_DB_URL_REF'), readCredential)
     : undefined;
 
   const jtiStore = deps.stepUpJtiStore ?? new PgStepUpJtiStore({
@@ -475,7 +477,7 @@ export function createMondayRemoteRuntime(
     log,
   });
   // BLOCKER-5: production replaces the three placeholders at this composition
-  // root with the pinned `@sentropic/auth-hono` 0.19.0 backends. The JTI store
+  // root with the pinned `@sentropic/auth-hono` backends. The JTI store
   // above doubles as the library's `stepUpJtiStore`, so both sides share one
   // single-use consumption row.
   let liveAuth: LiveAuth | undefined;
@@ -484,19 +486,17 @@ export function createMondayRemoteRuntime(
         deps.stepUpProofSource !== undefined || deps.stepUpGate !== undefined) {
       throw new Error('Invalid Remote Monday configuration: useLiveAuth never mixes with explicit auth deps');
     }
-    const clientSecret = readSecretFile(
-      credentialDirectory + '/' + config.auth.clientSecretRef, readCredential,
-    );
+    const clientSecret = readSecretFile(credentialFile('REMOTE_OIDC_CLIENT_SECRET_REF'), readCredential);
     if (!clientSecret || /[\s\x00-\x1f\x7f]/u.test(clientSecret)) {
       throw new Error('Invalid Remote Monday configuration: OIDC client secret must be nonempty');
     }
     const sessionKey = decodeSessionKeyFile(
-      readSecretFile(credentialDirectory + '/' + config.auth.sessionKeyRef, readCredential),
+      readSecretFile(credentialFile('REMOTE_SESSION_KEY_REF'), readCredential),
       'REMOTE_SESSION_KEY_REF',
     );
     const previousRef = config.auth.previousSessionKeyRef;
     const previousSessionKey = previousRef === undefined ? undefined : decodeSessionKeyFile(
-      readSecretFile(credentialDirectory + '/' + previousRef, readCredential),
+      readSecretFile(credentialFile('REMOTE_PREVIOUS_SESSION_KEY_REF'), readCredential),
       'REMOTE_PREVIOUS_SESSION_KEY_REF',
     );
     // The server JTI store doubles as the library's `stepUpJtiStore`: its
@@ -521,6 +521,7 @@ export function createMondayRemoteRuntime(
       allowedUserIds: config.auth.allowedUserIds,
       allowedStepUpReturnPaths: config.auth.allowedStepUpReturnPaths,
       stepUpJtiStore: libraryJtiStore,
+      maxStepUpProofAgeSeconds: config.base.maxStepUpProofAge,
       now: () => clock.now(),
     }));
   }
@@ -528,6 +529,7 @@ export function createMondayRemoteRuntime(
     proofSource: deps.stepUpProofSource ?? liveAuth?.proofSource ?? createUnavailableStepUpProofSource(),
     jtiStore,
     clock,
+    maxProofAgeSeconds: config.base.maxStepUpProofAge,
     log,
     // BLOCKER-5: the gate consumes through the library handle so the live
     // proof is pruned, consumption is recorded and `revokeStepUpAuthorizations`
@@ -571,6 +573,7 @@ export function createMondayRemoteRuntime(
   let clockFenced = false;
   const brokerGeneration = deps.brokerGeneration ?? createBrokerGeneration({
     connectionString: dbConnectionString,
+    pool: deps.brokerGenerationPool,
     clock,
     qualifiedClock,
     v1ExpiresAtMs: config.v1ExpiresAtMs,
@@ -583,7 +586,7 @@ export function createMondayRemoteRuntime(
         server.invalidateAuthorizations('superseded');
         server.releaseAllLeases();
         trunk.closeTrunk('superseded');
-        listeners.closeBrowsers(1001);
+        host.closeBrowsers(1001);
         deps.onSuperseded?.();
       },
       onGenerationLost: () => {
@@ -594,7 +597,7 @@ export function createMondayRemoteRuntime(
         server.closeTrunk();
         trunk.closeTrunk('unconfirmed');
       },
-      onAuthorityExpired: () => {
+      onAuthorityExpired: (info) => {
         // §4.3.9 loss of generation authority: refuse the data plane, invalidate
         // grants and ceremonies, release leases, close the trunk and enter
         // recovery-required through the restrictive-transition path (persisted
@@ -602,9 +605,23 @@ export function createMondayRemoteRuntime(
         audit.record('broker-authority-expired');
         server.invalidateAuthorizations('authority-expired');
         server.releaseAllLeases();
-        trunk.closeTrunk('authority-expired');
-        if (!superseded) {
-          void controlState.restrict('recovery_required', { reason: 'authority-expired' }).catch(() => undefined);
+        // Single hard-expiry close path: when the timebox ceiling itself is
+        // reached (the watchdog's utcUpper bound), the trunk sends the
+        // enrol.lifecycle notice and closes 1008 — the generic close would
+        // drop the notice — and no recovery-required latch is due for a
+        // plain timebox end.
+        // m3-r2 + fix4: the watchdog always classifies (checkAuthority
+        // passes info.hardExpiry on its only call path) — the clock
+        // fallback is dead code, and a non-hard loss inside the final
+        // bound window is not upgraded.
+        const hardExpiry = info.hardExpiry;
+        if (hardExpiry) {
+          trunk.enforceHardExpiry();
+        } else {
+          trunk.closeTrunk('authority-expired');
+          if (!superseded) {
+            void controlState.restrict('recovery_required', { reason: 'authority-expired' }).catch(() => undefined);
+          }
         }
         server.refreshConnState();
       },
@@ -612,8 +629,22 @@ export function createMondayRemoteRuntime(
         // §4.3.9: merge the full durable row. A restrictive transition written
         // by another broker immediately invalidates authorization, stops
         // renewals, releases leases and republishes conn.state.
+        // M1-r2: compare the pre-merge snapshot, not a stale boolean. A local
+        // kill latched `killed` synchronously (0 ms fence) before any
+        // heartbeat can arrive, so `wasKilled` is already true there; at boot
+        // the claim merge finds no trunk links yet, so the local-only kill
+        // below no-ops instead of re-writing the durable latch.
+        const wasKilled = controlState.snapshot().killed;
         controlState.mergeRow?.(row);
         const snap = controlState.snapshot();
+        if (!wasKilled && snap.killed) {
+          // m3 + M1-r2: another broker killed the node and the latch is
+          // already durable in PostgreSQL. Run the LOCAL-ONLY trunk kill
+          // before refreshConnState below can drop the link: the workstation
+          // gets the `kill` record and its bye wait, not a bare close 1000,
+          // and no second restrictive write or audit receipt is issued.
+          void trunk.killAll({ reason: 'killed', persist: false }).catch(() => undefined);
+        }
         if (snap.killed || snap.quarantined || snap.recoveryRequired) {
           server.invalidateAuthorizations('durable-restriction-discovered');
           server.releaseAllLeases();
@@ -711,7 +742,7 @@ export function createMondayRemoteRuntime(
       // MAJOR-3: the generation is read after the race, and the ack comes
       // from the per-link state that settled inside the window.
       const ack = await withKillDeadline(killSettled, killDeadlineMs, log, () => trunk.killAckSnapshot());
-      listeners.closeBrowsers(1000);
+      host.closeBrowsers(1000);
       // §4.3.3: fenced / persisted / workstationAcked reported separately;
       // stateGeneration serialized as a decimal string on the wire.
       const result: KillWireResult = {
@@ -812,14 +843,17 @@ export function createMondayRemoteRuntime(
     };
   });
 
-  const listeners = createRemoteListeners({
+  const host = createRemoteMeshHost({
     app,
     audit,
     origin: config.base.publicOrigin,
     cookieName: config.cookieName,
+    meshId: config.base.meshId,
+    tenantId: config.tenantId,
     trunk,
     health: (request) => health.probe(request),
     host: deps.host,
+    log,
   });
 
   // Mount popup step-up HTML and 2FA-gated recovery routes before auth wildcard fallback.
@@ -865,7 +899,7 @@ export function createMondayRemoteRuntime(
     origin: config.base.publicOrigin,
     cookieName: config.cookieName,
     siteLogin,
-    browser: listeners.browserPort,
+    browser: host.browserPort,
     trunk,
     audit,
     clock,
@@ -911,7 +945,7 @@ export function createMondayRemoteRuntime(
 
   return {
     config,
-    listeners,
+    host,
     trunk,
     audit,
     controlState,
@@ -937,7 +971,7 @@ export function createMondayRemoteRuntime(
         };
         reconciler.start(caller);
       }
-      // Load persisted latch / revoked-key state before opening listeners.
+      // Load persisted latch / revoked-key state before opening the listeners.
       await controlState.load().catch(() => false);
       if (jtiStore.pruneExpired) {
         pruneTimer = setInterval(() => {
@@ -951,6 +985,7 @@ export function createMondayRemoteRuntime(
       // recovery-required through the restrictive-transition path.
       sweepTimer = setInterval(() => {
         server.sweep();
+        trunk.sweep();
         if (brokerGeneration.checkClockContinuity()) {
           clockFenced = false;
           return;
@@ -964,8 +999,8 @@ export function createMondayRemoteRuntime(
         server.refreshConnState();
       }, 1_000);
       sweepTimer.unref();
-      const boundHealthPort = await listeners.listenHealth(config.healthPort);
-      const boundPublicPort = await listeners.listenPublic(config.publicPort);
+      const boundHealthPort = await host.listenHealth(config.healthPort);
+      const boundPublicPort = await host.listenPublic(config.publicPort);
       return { publicPort: boundPublicPort, healthPort: boundHealthPort };
     },
     stop() {
@@ -982,12 +1017,12 @@ export function createMondayRemoteRuntime(
         // invalidate grants and ceremonies → cancel queued forwards and release
         // leases → close browser/trunk sockets → persist admitted restrictive
         // transitions → close the HTTP listener → conditional clean-stop marker.
-        listeners.stopAccepting();
+        host.stopAccepting();
         server.invalidateAuthorizations('drain');
         await server.drain();
         trunk.close();
         await controlState.flushPending().catch(() => false);
-        await listeners.close();
+        await host.close();
         // The clean-stop marker is written only with zero pending or ambiguous
         // restrictive persistence and after irrevocable surrender of authority —
         // a superseded broker never writes one. Otherwise run_state stays

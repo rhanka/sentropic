@@ -44,7 +44,9 @@ class Peer implements UpgradeSocket {
   }
 }
 
-function harness() {
+function harness(authority?: () => {
+  brokerGeneration: number; bootId: string; stateGeneration: number; trunkId: string; authorityExpiresAtMs: number;
+}) {
   const clock = new Clock();
   const events: string[] = [];
   const received: { record: unknown; bytes: number | undefined }[] = [];
@@ -66,13 +68,13 @@ function harness() {
     audit,
     // r4 §4.3.9: barrier complete and a valid authority window, so `ready` is sent.
     barrierComplete: () => true,
-    authority: () => ({
+    authority: authority ?? (() => ({
       brokerGeneration: 1,
       bootId: 'boot-test',
       stateGeneration: 1,
       trunkId: '',
       authorityExpiresAtMs: timeboxEnd,
-    }),
+    })),
   });
   adapter.install({
     onAdmitted: (_attachment, socket, mayOperate) => {
@@ -307,4 +309,66 @@ test('should send kill to every active trunk, wait for bye, and disconnect it', 
   assert.equal(adapter.activeLinkCount(), 0);
   assert.ok(events.includes('site-kill-all'));
   assert.ok(events.includes('disconnected'));
+});
+
+// Rows 10-11 (R2 B1): h2a mints the terminal generation (`randomUUID()`), so it is
+// an opaque non-empty string. A per-link renumbering map made it lossy: the same
+// terminal answered `1` on one link and `2` on the next, and the broker could no
+// longer match the catalogue row, `term.opened` and a resume to one identity.
+test('should forward the workstation opaque terminal generation verbatim, never renumber it', () => {
+  const { adapter, admissions, received } = harness();
+  const { peer } = connected(adapter);
+  peer.send(auth(challenge(peer.last('hello'))));
+  peer.send(stateApplied(peer));
+  const generation = '1c9e4b3a-7f6d-4b6b-9f0e-2c1d3e4f5a6b';
+  const identity = { sid: 'sess-1', generation, incarnation: 'inc-1' };
+  peer.send({
+    v: 1, t: 'term.opened', ch: 2, s: 3, ...identity, status: 'running', latestSeq: 0,
+    gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none', size: { cols: 80, rows: 24 },
+  });
+  assert.equal(received.at(-1)?.record.generation, generation, 'the inbound generation is the workstation string');
+  assert.equal(received.at(-1)?.record.holderKind, 'none');
+
+  // The outbound direction carries the same identity back, untouched.
+  admissions[0].socket.write({ t: 'term.in', ch: 2, ...identity, epoch: 7, inSeq: 1, ackThrough: 0, origin: 'user', dataB64: 'eA==' });
+  assert.equal(peer.last('term.in').generation, generation);
+
+  // A second link sees the same opaque string, never a fresh per-link ordinal.
+  const second = harness();
+  const link = connected(second.adapter);
+  link.peer.send(auth(challenge(link.peer.last('hello'))));
+  link.peer.send(stateApplied(link.peer));
+  link.peer.send({
+    v: 1, t: 'term.opened', ch: 2, s: 3, ...identity, status: 'running', latestSeq: 0,
+    gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none', size: { cols: 80, rows: 24 },
+  });
+  assert.equal(second.received.at(-1)?.record.generation, generation);
+});
+
+// Row 18 (R2 B1, amendment 6): `stateGeneration` is fixed for the life of a link.
+// A renewal that would carry a drifted generation is never sent — h2a keeps `===`
+// and would fence the whole runner on it. The link is closed so the workstation
+// re-handshakes the authority it actually holds.
+test('should close a trunk link instead of renewing it under a drifted state generation', () => {
+  let stateGeneration = 1;
+  let authorityExpiresAtMs = timeboxEnd - 60_000;
+  const h = harness(() => ({
+    brokerGeneration: 1, bootId: 'boot-test', stateGeneration, trunkId: '', authorityExpiresAtMs,
+  }));
+  const { peer } = connected(h.adapter);
+  peer.send(auth(challenge(peer.last('hello'))));
+  peer.send(stateApplied(peer));
+  assert.equal(peer.last('ready').stateGeneration, '1');
+
+  // The durable store advanced under the link: the next renewal would drift.
+  stateGeneration = 2;
+  authorityExpiresAtMs = timeboxEnd - 30_000;
+  const renewed = h.adapter.renewAuthority({
+    brokerGeneration: 1, bootId: 'boot-test', stateGeneration, trunkId: '', authorityExpiresAtMs,
+  });
+  assert.equal(renewed, 0, 'no link may be renewed under a drifted state generation');
+  assert.deepEqual(peer.records().filter((record) => record.t === 'authority.renew'), []);
+  assert.equal(peer.records().at(-1)?.code, 'broker-generation-unconfirmed');
+  assert.ok(peer.closes > 0, 'the link is closed so the workstation re-handshakes');
+  assert.equal(h.adapter.activeLinkCount(), 0);
 });

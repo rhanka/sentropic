@@ -48,7 +48,7 @@ export const stepUpJtiPruneSql = 'select remote.remote_purge_expired_stepup_jtis
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const queryTimeoutMs = 5_000;
 const readinessCacheMs = 10_000;
-const maxAuthTimeAgeSec = 300;
+const defaultMaxProofAgeSeconds = 300;
 const authTimeClockSlackSec = 5;
 
 export interface StepUpProof {
@@ -230,6 +230,12 @@ export interface StepUpGateOptions {
   readonly jtiStore: StepUpJtiStore;
   readonly clock?: BrokerClock;
   /**
+   * Oldest passkey authentication a proof may still be spent on, seconds. The
+   * composition root passes `REMOTE_MAX_STEP_UP_PROOF_AGE`, the same value the
+   * auth library mints the proof with.
+   */
+  readonly maxProofAgeSeconds?: number;
+  /**
    * BLOCKER-5: when present, single-use consumption goes through the
    * library's `consumeStepUpProof` (prunes the live proof, records
    * consumption, creates the per-binding authorization so revocation is
@@ -295,6 +301,7 @@ function proofScopeMatches(proof: StepUpProof, request: StepUpConsumeRequest): b
 
 export function createStepUpGate(options: StepUpGateOptions): StepUpGatePort {
   const clock = options.clock ?? systemClock;
+  const maxProofAgeSeconds = options.maxProofAgeSeconds ?? defaultMaxProofAgeSeconds;
   return {
     isAvailable: () => options.proofSource.isAvailable?.() ?? true,
 
@@ -369,7 +376,7 @@ export function createStepUpGate(options: StepUpGateOptions): StepUpGatePort {
         const nowSec = Math.floor(nowMs / 1000);
         if (!Number.isFinite(proof.authTime) ||
             proof.authTime > nowSec + authTimeClockSlackSec ||
-            nowSec - proof.authTime > maxAuthTimeAgeSec) {
+            nowSec - proof.authTime > maxProofAgeSeconds) {
           return { ok: false, reason: 'step-up-expired' };
         }
         if (proof.issuedAtMs !== undefined) {

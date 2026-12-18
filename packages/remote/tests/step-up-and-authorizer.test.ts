@@ -347,7 +347,7 @@ test('SAT-02 & SAT-12: stolen-cookie connection isolation and release/kill vs te
   assert.ok(stopFrame && stopFrame.t === 'term.stop');
   assert.deepEqual(
     { sid: stopFrame.sid, generation: stopFrame.generation, incarnation: stopFrame.incarnation },
-    { sid: 'sess-1', generation: 1, incarnation: 'inc-1' },
+    { sid: 'sess-1', generation: '1', incarnation: 'inc-1' },
   );
   const drained = h.broker.drain();
   h.clock.advance(5_000);
@@ -365,8 +365,11 @@ test('SAT-04: active-connection and input timebox expiry (REMOTE_V1_EXPIRES_AT a
   assert.equal(h1.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'release').length, 1);
   await h1.broker.drain();
 
-  // Part 2: REMOTE_V1_EXPIRES_AT mid-lease refuses term.in, releases lease, and closes both hops.
+  // Part 2: REMOTE_V1_EXPIRES_AT mid-lease refuses term.in, releases lease, and closes the browser hop.
   // The session outlives the v1 timebox so the v1 deadline is the one that fires.
+  // The trunk hop is not closed by the broker: the trunk adapter owns that
+  // single close path (notice, then 1008) — a broker-side drop here raced it
+  // and closed the socket with 1000 and no notice (R2 defect).
   const h2 = makeBrokerHarness({ sessionExpiresAtMs: v1ExpiresAtMs + 60_000 });
   h2.clock.advance(v1ExpiresAtMs - startMs - 60_000);
   const a2 = h2.connectBrowser();
@@ -374,7 +377,7 @@ test('SAT-04: active-connection and input timebox expiry (REMOTE_V1_EXPIRES_AT a
   await h2.acquireWithStepUp(a2, ch2, jti2, 1);
   h2.clock.advance(60_000);
   assert.equal(a2.getClosed(), 'session-ended');
-  assert.ok(h2.getTrunkClosed() !== undefined);
+  assert.equal(h2.getTrunkClosed(), undefined, 'the broker must not close the trunk socket at hard expiry');
   assert.equal(h2.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'release').length, 1);
   await h2.broker.drain();
 });
