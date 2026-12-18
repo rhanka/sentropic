@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.33
+
+- Ship the M3 publication and serving consumers of the verified references: the guarded
+  (`publishFinalized`) and split publication services pin every blob through the versioned
+  writer, record the pinned-publication cutover before the first pinned blob, seal
+  `publicationMode: "pinned"` in the manifest, and store the create-only reference sidecar
+  before the release commits. Pinned serving streams the exact verified version single-pass,
+  gated by the sidecar when one exists and by the recorded cutover for historical releases.
+- Harden pinned serving: the first chunk is pulled before any status line commits on both
+  reader shapes, so a missing version or an immediately exhausted stream at a nonzero
+  verified length fails closed as 404 instead of a truncated 200/206. Empty pinned files are
+  probed through the reader like any other size (existing empty served, missing empty 404).
+- Compensate the pre-authorization sidecar of a provably uncommitted publication (guard
+  denial, `not_committed` outcome, lost current-pointer race) through the new optional
+  `ReleaseReferencesStore.delete`; the S3 references store implements it. Stores without
+  deletion leave at most one orphan sidecar per denied attempt, enumerable under the scope's
+  `releases/<id>/` prefix.
+- Stays in `0.2.x` (cluster-mesh peer `>=0.2.0 <0.3.0`).
+
 ## 0.2.32
 
 - Deny service worker script requests for every release file. Hosts must map the
