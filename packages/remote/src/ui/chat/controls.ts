@@ -49,12 +49,14 @@ export function controls(parent: HTMLElement, commands: Commands) {
   });
   input.addEventListener('input', () => emit(composer, 'st-draft-change', { value: input.value }));
   composer.addEventListener('st-draft-change', event => {
+    if (input.disabled) return;
     commands.edit((event as CustomEvent).detail.value);
     render();
   });
   composer.addEventListener('st-submit', event => commands.send((event as CustomEvent).detail.message));
 
-  function render() {
+  function render(revoked = false) {
+    input.disabled = revoked;
     const reason = commands.blocked();
     const busy = commands.outcome === 'pending';
     input.readOnly = busy || commands.outcome === 'uncertain';

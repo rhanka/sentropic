@@ -81,6 +81,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   let opened: Opened | undefined;
   let viewRef: string | undefined;
+  let revoked = false;
   const listeners = new Set<(state: TerminalState) => void>();
   let mapped = false;
   let resuming = false;
@@ -135,7 +136,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   function snapshot(): TerminalState {
     const live = mapped && !disposed && !ended;
     return Object.freeze({
-      mapped: live, ended: ended || disposed, view: live ? viewRef : undefined,
+      mapped: live, ended: ended || disposed || revoked, view: live && !revoked ? viewRef : undefined,
       epoch: live ? epoch : undefined, writable: canType(), status: status.textContent ?? '',
       canAcquire: live && !take.disabled, canRelease: live && !release.disabled,
     });
@@ -641,6 +642,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
             if (syncing) status.textContent = 'Checking input delivery…';
             if (epoch === undefined) waiting = false;
           }
+          revoked = false;
           opened = frame;
           viewRef = typeof frame.chatViewRef === 'string' && /^[A-Za-z0-9_-]{32}$/.test(frame.chatViewRef)
             ? frame.chatViewRef : undefined;
@@ -750,6 +752,10 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           // cause and is rendered distinctly from a disconnected or unavailable
           // workstation; a delayed broker notification is never reported as a
           // failed local revocation. Any other closure stays cause-less.
+          if (frame.reason === 'opt-out') {
+            surface.reset();
+            close.focus();
+          }
           finish(frame.reason === 'opt-out' ? termClosedCopy['opt-out'] : 'Session ended');
           return;
         case 'err':
@@ -761,6 +767,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     restrict() {
       if (disposed || ended) return;
       fenceWrites();
+      revoked = true;
+      surface.reset();
+      close.focus();
       status.textContent = stepUpMessages.restricted;
       refresh();
     },
