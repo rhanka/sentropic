@@ -1188,6 +1188,18 @@ describe('Native Mistral 5 fast tiers (Mistral 5 Flash, Mistral 5 Nano)', () => 
     }
   });
 
+  it('accepts effort suffixes on the dated aliases exactly like the wire ids', () => {
+    for (const [model, alias] of cases) {
+      const target = { providerId: 'mistral', model };
+      for (const effort of ['low', 'medium', 'high', 'xhigh', 'max'] as const) {
+        expect(normalizeExactModelId(`${alias}-${effort}`), `${alias}-${effort}`).toBe(model);
+        expect(normalizeExactModelId(`${model}-${effort}`), `${model}-${effort}`).toBe(model);
+        expect(isExactModelTarget(`${alias}-${effort}`, target), `${alias}-${effort}`).toBe(true);
+        expect(isExactModelTarget(`${model}-${effort}`, target), `${model}-${effort}`).toBe(true);
+      }
+    }
+  });
+
   it('describes the dated alias rows as kind=alias and the wire ids as kind=faithful', () => {
     const routes = describeCanonicalTargetRoutes();
     for (const [model, alias] of cases) {
