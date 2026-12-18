@@ -47,6 +47,7 @@
 - [x] U3 Share the terminal controller and verify grant loss in terminal-ui.test.ts.
 - [x] U2a Separate confirmed workstation setup commands and explain consent.
 - [x] U2 Adapt the catalogue, onboarding and selection in catalogue-ui.test.ts.
+- [x] U4a Pin published chat-core types and the incremental SSE parser in both install topologies.
 - [ ] U4 Resume the authenticated SSE reader in chat-reader.test.ts.
 - [ ] U5 Project ordered messages and tool output in chat-model.test.ts.
 - [ ] U6 Verify literal send and receipt handling in chat-ui.test.ts.

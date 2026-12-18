@@ -26,6 +26,7 @@
   "dependencies": {
     "@hono/node-server": "2.1.11",
     "@sentropic/auth-hono": "0.19.2",
+    "eventsource-parser": "3.1.1",
     "@sentropic/cluster-mesh": "0.30.18",
     "@sentropic/events": "0.2.1",
     "@xterm/addon-fit": "0.11.0",
@@ -39,6 +40,7 @@
   },
   "devDependencies": {
     "@fontsource-variable/inter": "5.2.8",
+    "@sentropic/chat-core": "0.3.4",
     "@sentropic/design-system-react": "0.38.0",
     "@sentropic/design-system-themes": "0.11.0",
     "@types/node": "22.19.17",
