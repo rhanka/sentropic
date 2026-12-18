@@ -40,6 +40,7 @@
   - [x] Record reason, impact and rollback before exceptions.
 
 ## Feedback Loop
+- [x] Merged 5e006ddb8 from origin/feat/rcc-projection for shared broker and route composition.
 - [x] Merged ea7af0872 from origin/feat/rcc-projection for R8 SSE resume coverage.
 - [x] Merged c5dd92207 from origin/feat/rcc-projection for R8 continuous SSE.
 - [x] Merged c2fee26cd from origin/feat/rcc-projection for the T1 encoder dependency alongside R1.
