@@ -30,7 +30,7 @@ function bootstrap(feed: ChatFeed, now: number, approvals: boolean, continued: b
   const events = store.entries(now).map(row => feed.render(row, now, approvals));
   return Response.json({
     events, cursor: store.head.cursor, continued, truncated: store.truncated, reason,
-    mode: reason === 'live' ? 'observe' : 'terminal-only',
+    mode: reason !== 'live' ? 'terminal-only' : feed.controllerEpoch?.() === undefined ? 'observe' : 'control',
     capabilities, revision: capabilities?.revision, liveBoundary: capabilities?.liveBoundary,
     pending: feed.pending(now).map(({ entry }) => feed.render(entry, now, approvals).data.displayId),
     clientCapabilities: { serverToolApproval: approvals },
