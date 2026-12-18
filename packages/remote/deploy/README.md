@@ -61,7 +61,8 @@ make -f packages/remote/Makefile render-remote-preprod API_PORT=9221 UI_PORT=542
 4. Inspect `activation.env` in the printed directory. Check the owner and sole
    allowlisted subject match. Confirm the image in `rollout.yaml` equals the
    receipt's `image`. Keep the receipt and the three output files together.
-5. With the private PostgreSQL 17 tenant, roles, backups and three DSNs ready,
+5. With the private PostgreSQL 17 tenant, roles, backup CronJob and three DSNs
+   prepared ([tenant guide](k8s/db/README.md), steps a–d),
    the platform applies only `migration.yaml` first. Wait for a new
    `remote-migration` Job to reach Complete and retain its log. Require
    `grants verified`, `control-state grants verified` and
@@ -69,6 +70,8 @@ make -f packages/remote/Makefile render-remote-preprod API_PORT=9221 UI_PORT=542
 6. After platform approval apply `rollout.yaml` and verify the running digest,
    startup and readiness. Rehearse rollback and check the Pages canaries.
    Never apply the directory as a unit.
+7. After the first application audit event, prove backup and restore with
+   steps e–f of the tenant guide and retain the evidence for the tier receipt.
 
 ## Workloads
 

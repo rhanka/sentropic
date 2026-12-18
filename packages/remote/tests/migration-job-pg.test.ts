@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import pg from 'pg';
+import { parse } from 'yaml';
 
 /**
  * Disposable-database witness for the migration Job probes (r4 review MAJOR-4:
@@ -233,6 +234,19 @@ test('the merged migrations apply in the Job order and touch zero neighboring ob
     return rows.map((row) => row.name);
   });
   assert.deepEqual(objects, ['audit.events', 'remote.step_up_jti', 'remote.v1_control_state']);
+
+  // An identical broken XPath on both sides of the restore diff used to
+  // silently accept blank counts. Check both queries against known data.
+  const db = new URL('../deploy/k8s/db/', import.meta.url);
+  const cron = parse(readFileSync(new URL('base/pgbackup-cronjob.yaml', db), 'utf8'));
+  const dump = cron.spec.jobTemplate.spec.template.spec.initContainers[0].args[0] as string;
+  const restore = readFileSync(new URL('README.md', db), 'utf8');
+  for (const script of [dump, restore]) {
+    const sql = /(?:counts_sql\}|counts\.sql)" <<'SQL'\n([\s\S]+?)\nSQL/u.exec(script)?.[1];
+    assert.ok(sql, 'expected the row count query');
+    const counts = await inspect((client) => client.query({ text: sql, rowMode: 'array' }));
+    assert.deepEqual(counts.rows, [['audit.events|0'], ['remote.step_up_jti|0'], ['remote.v1_control_state|1']]);
+  }
 });
 
 test('the Job probes hold end to end on real connections as each runtime role', { skip }, async () => {
