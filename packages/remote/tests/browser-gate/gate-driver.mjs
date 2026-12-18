@@ -197,6 +197,19 @@ async function signIn(page) {
   });
   assert.ok(font.loaded > 0, 'the browser loaded the self-hosted Inter font');
   assert.match(font.family, /^Inter,/);
+
+  // The first desktop width must fit both actions, even with the longer French labels.
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 769, height: 844 });
+  const language = page.locator('header select');
+  await language.selectOption('fr');
+  await page.getByRole('button', { name: 'Se déconnecter', exact: true }).waitFor();
+  assert.ok(await page.locator('header.st-appChrome').evaluate((header) =>
+    header.scrollWidth <= header.clientWidth &&
+    header.querySelector('.st-appChrome__brand').getBoundingClientRect().right <=
+      header.querySelector('select').getBoundingClientRect().left));
+  await language.selectOption('en');
+  await page.setViewportSize(viewport);
 }
 
 async function acquire(page, shell) {
