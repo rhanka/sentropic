@@ -1,0 +1,82 @@
+import type { ChatView } from '../broker/broker.ts';
+import type { BrowserSession } from '../broker/protocol.ts';
+import { CursorSeal } from './cursor.ts';
+import { ChatFeed } from './feed.ts';
+import { VolatileJournal, type Checkpoint, type ProjectionStore } from './journal.ts';
+
+// channelId survives the broker's parked terminal resume, but a fresh open
+// (including another tab of the same owner) receives a different random id.
+function binding(owner: BrowserSession, view: ChatView): string {
+  return JSON.stringify([owner.siteSessionId, owner.userId, owner.tenantId, owner.meshId, view.connectionId,
+    view.channelId, view.nodeId, view.enrolmentRef, view.sid, view.generation, view.incarnation, view.shareRevision]);
+}
+
+interface Active {
+  view: ChatView;
+  binding: string;
+  feed: ChatFeed;
+  parkedUntil?: number;
+}
+
+type StoreFactory = (key: CursorSeal, scope: string, resume?: Checkpoint) => ProjectionStore;
+
+export class ChatViews {
+  readonly #key = new CursorSeal();
+  readonly #active = new Map<string, Active>();
+  readonly #store: StoreFactory;
+
+  constructor(store: StoreFactory = (key, scope, resume) => new VolatileJournal(key, scope, resume)) {
+    this.#store = store;
+  }
+
+  get(view: ChatView): ChatFeed | undefined {
+    const current = this.#active.get(view.chatViewRef);
+    if (current?.view === view && !current.parkedUntil && !current.feed.closed) return current.feed;
+  }
+
+  // Called only with a freshly resolved, authorized mapping from the broker.
+  open(owner: BrowserSession, view: ChatView, now: number, cursor?: string) {
+    this.sweep(now);
+    const id = binding(owner, view);
+    const current = this.#active.get(view.chatViewRef);
+    if (current) {
+      if (current.binding !== id || !this.get(view)) return;
+      return { feed: current.feed, fresh: false, continued: false };
+    }
+    let resume: Checkpoint | undefined;
+    for (const prior of this.#active.values()) {
+      if (id !== prior.binding) continue;
+      if (cursor && prior.parkedUntil && prior.parkedUntil > now) resume = prior.feed.store.lookup(cursor, now);
+      this.remove(prior.view);
+    }
+    // Reserve each view's entire 1 MiB allowance against the process cap.
+    if (this.#active.size >= 16) return;
+    const store = this.#store(this.#key, JSON.stringify([id, view.chatViewRef]), resume);
+    const feed = new ChatFeed(view.sid, store);
+    this.#active.set(view.chatViewRef, { view, binding: id, feed });
+    if (cursor && !resume) feed.unavailable('gap');
+    return { feed, fresh: true, continued: !!resume };
+  }
+
+  park(view: ChatView, now: number) {
+    const current = this.#active.get(view.chatViewRef);
+    if (current?.view !== view || current.parkedUntil) return;
+    current.parkedUntil = now + 30_000;
+    current.feed.invalidate();
+    current.feed.listen(undefined);
+  }
+
+  remove(view: ChatView) {
+    const current = this.#active.get(view.chatViewRef);
+    if (current?.view !== view) return;
+    this.#active.delete(view.chatViewRef);
+    current.feed.close();
+  }
+
+  sweep(now: number) {
+    for (const { view, feed, parkedUntil } of this.#active.values()) {
+      if (parkedUntil && now >= parkedUntil) this.remove(view);
+      else feed.pending(now);
+    }
+  }
+}

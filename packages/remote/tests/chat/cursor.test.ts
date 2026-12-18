@@ -27,3 +27,36 @@ test('eight open turns allow a closed snapshot, then require resync for a ninth 
   const next = advance(control, { streamId: '2', sequence: 2 }, true)!;
   assert.equal(advance(next, { streamId: 'new', sequence: 1 }, false)?.open.size, 8);
 });
+
+import { ChatViews } from '../../src/chat/views.ts';
+const owner = { siteSessionId: 'site', userId: 'user', tenantId: 'tenant', meshId: 'mesh' };
+const view = { connectionId: 'connection', channelId: 'channel', sid: 's', chatViewRef: 'v' };
+const next = { ...view, chatViewRef: 'next' };
+
+test('only an authenticated parked channel can carry a checkpoint to a new mapping', () => {
+  for (const change of [{}, { channelId: 'other' }, { shareRevision: 'new' }, { connectionId: 'other' }]) {
+    const views = new ChatViews();
+    const { feed } = views.open(owner, view, 0)!;
+    feed.receive({ sid: 's', producer: 'p', cliSeq: 1, kind: 'content_delta',
+      payload: { turnId: 'turn', sequence: 1, data: { delta: 'part' } } }, 0);
+    const cursor = feed.store.head.cursor;
+    views.park(view, 1);
+    assert.equal(views.get(view), undefined);
+    const reopened = views.open(owner, { ...next, ...change }, 2, cursor)!;
+    assert.equal(reopened.continued, Object.keys(change).length === 0);
+    assert.notEqual(reopened.feed.store.head.cursor, cursor);
+    assert.equal(reopened.feed.store.lookup(cursor, 2), undefined);
+    assert.equal(reopened.feed.store.head.cliSeq, reopened.continued ? 1 : 0);
+  }
+});
+
+test('expired parking and cross-owner cursors become visible gaps', () => {
+  for (const at of [1, 30_000]) {
+    const views = new ChatViews();
+    const { feed } = views.open(owner, view, 0)!;
+    const cursor = feed.store.head.cursor;
+    views.park(view, 0);
+    const session = at === 1 ? { ...owner, siteSessionId: 'another' } : owner;
+    assert.equal(views.open(session, next, at, cursor)?.feed.reason, 'gap');
+  }
+});

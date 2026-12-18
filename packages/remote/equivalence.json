@@ -41,6 +41,7 @@
     "src/chat/feed.ts",
     "src/chat/journal.ts",
     "src/chat/projection.ts",
+    "src/chat/views.ts",
     "src/server/feature.ts",
     "src/server/mesh-host.ts",
     "src/server/mesh-transport.ts",
