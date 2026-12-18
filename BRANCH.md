@@ -54,3 +54,4 @@
 - [x] R4b project native prompts, permissions, receipts and capability snapshots.
 - [x] R5a enforce replay and memory bounds independently from terminal credit.
 - [x] R5b scope pending actions to one live reader and strip stale handles.
+- [x] R6b reseal parked checkpoints only on the original broker channel for thirty seconds.
