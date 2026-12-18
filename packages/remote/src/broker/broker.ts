@@ -207,7 +207,17 @@ interface Link {
   catalogueReady: boolean;
 }
 
+/** Server-internal snapshot. Re-resolve the reference before each delivery or effect. */
+export interface ChatView extends CatalogueAttachment, Identity {
+  readonly chatViewRef: string;
+  readonly connectionId: string;
+  readonly channelId: string;
+  readonly ch: number;
+  readonly sid: string;
+}
+
 interface Mapping {
+  chat?: { view: ChatView; socket: Browser['socket'] };
   link: Link;
   ch: number;
   credit: CreditLedger;
@@ -239,6 +249,7 @@ interface Sync {
 }
 
 interface Channel {
+  readonly channelId: string;
   browser: Browser;
   node: Node;
   ch: number;
@@ -1200,6 +1211,32 @@ export class RemoteBroker {
       browser.session.siteSessionId === siteSessionId;
   }
 
+  /** The HTTP caller supplies the independently authenticated site session. */
+  resolveChatView(session: BrowserSession, chatViewRef: string, sid?: string): ChatView | undefined {
+    if (!this.#accepting || !Number.isFinite(session.expiresAt) || session.expiresAt <= this.#clock.now() ||
+        typeof chatViewRef !== 'string' || chatViewRef.length !== 32) return;
+    for (const browser of this.#browsers.values()) {
+      if (!this.isConnectionLive(browser.id, session.siteSessionId) || !sameScope(session, browser.session)) continue;
+      for (const channel of browser.channels.values()) {
+        const view = channel.mapping?.chat?.view;
+        if (view?.chatViewRef === chatViewRef && (sid === undefined || sid === view.sid) &&
+            this.#chatLive(channel, view)) return view;
+      }
+    }
+  }
+
+  #chatLive(channel: Channel, view: ChatView): boolean {
+    const { browser, mapping, node, identity, sid } = channel;
+    return this.#accepting && channel.browserReady && !!browser.socket && !!identity &&
+      !!mapping?.opened && mapping.chat?.view === view && mapping.chat.socket === browser.socket &&
+      node.link === mapping.link && mapping.link.channels.get(mapping.ch) === channel &&
+      browser.channels.get(view.ch) === channel && browser.id === view.connectionId &&
+      sameScope(browser.session, node.attachment) && sameTerminal(channel, view) &&
+      identity.shareRevision === view.shareRevision &&
+      this.#shareRevisionOf(node.attachment, sid, view.generation, view.incarnation) === view.shareRevision &&
+      this.#observeOpen(browser, node.attachment, sid, identity).ok;
+  }
+
   /** Redeems a start ticket (§2.4 phase 2). */
   redeemStartTicket(startTicket: unknown): RedeemedTicket {
     const redeemed: RedeemedTicket =
@@ -1271,7 +1308,7 @@ export class RemoteBroker {
     }
 
     const channel: Channel = previous ?? {
-      browser, node, ch, sid, credit: new CreditLedger(), delivered: copyCursor(afterSeq, receivedSegBytes),
+      channelId: randomBytes(16).toString('base64url'), browser, node, ch, sid, credit: new CreditLedger(), delivered: copyCursor(afterSeq, receivedSegBytes),
       browserReady: true, epochFloor: 0,
       size: record.t === 'term.open' ? { cols: record.cols, rows: record.rows } : { cols: 80, rows: 24 },
       acquireOnOpen: record.t === 'term.open' && record.mode === 'control',
@@ -1464,9 +1501,23 @@ export class RemoteBroker {
       shareRevision: this.#shareRevisionOf(channel.node.attachment, channel.sid, generation, record.incarnation),
     };
     channel.epochFloor = Math.max(channel.epochFloor, record.controllerEpoch);
-    channel.size = { ...record.size };
+    const { status, latestSeq, gap, modePrefix, controllerEpoch, holderKind, size } = record;
+    channel.size = { cols: size.cols, rows: size.rows };
     mapping.opened = true;
-    if (!this.#sendChannel(channel, { ...record, generation, ch: channel.ch })) return;
+    // A PTY gap can re-open the same allocation. A new mapping always gets a fresh reference.
+    mapping.chat ??= {
+      socket: channel.browser.socket,
+      view: Object.freeze({
+        ...channel.node.attachment, ...channel.identity, sid: channel.sid, ch: channel.ch,
+        connectionId: channel.browser.id, channelId: channel.channelId,
+        chatViewRef: randomBytes(24).toString('base64url'),
+      }),
+    };
+    if (!this.#sendChannel(channel, {
+      t: 'term.opened', ch: channel.ch, sid: channel.sid, generation, incarnation: record.incarnation,
+      status, latestSeq, gap, modePrefix, controllerEpoch, holderKind, size: { ...channel.size },
+      chatViewRef: mapping.chat.view.chatViewRef,
+    })) return;
     const lease = channel.lease;
     const resume = channel.resume;
     channel.resume = undefined;
