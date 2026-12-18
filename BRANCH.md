@@ -36,20 +36,25 @@
 - [x] Select and close a session from the keyboard and verify the terminal actions.
 
 ## Plan / Todo (lot-based)
-- [x] Capture the built shell in Chromium with synthetic session and terminal frames at 1366 and 390 px.
-- [x] Verify AppChrome, clipboard feedback, keyboard focus, terminal contrast, font and bottom row in the browser.
-- [x] Switch main controls between French and English without remounting the terminal.
-- [x] Fit all terminal keys at 390 px and retain the state of unavailable sessions.
-- [x] Keep session IDs out of the DOM and use NavShell to keep mobile setup actions visible.
-- [x] Group DS navigation rows by workstation and preserve keyboard focus across catalogue updates.
-- [x] Distinguish disconnected, unlinked and linked workstations with localized instructions and clipboard feedback.
-- [x] Complete AppChrome with the IdP mark, language switch, account and stop and sign-out actions.
-- [x] Use Entropic inverse colours and CodeSnippet typography in xterm, with DS controls.
-- [x] Check the local CSS and font assets against the strict CSP.
-- [x] Remove custom component styles and use the DS empty state for verification.
-- [x] Wire self-hosted design-system CSS and Entropic into the application shell.
-- [x] Render keyboard-selectable sessions, the bilingual empty state, and the terminal in the main-panel slot.
-- [x] Run live-shell-ui, catalogue-ui, terminal-ui, terminal-csp and step-up UI checks.
-- [ ] Verify the image/browser harness and attach desktop and mobile captures.
-- [x] Keep the Remote package version. The package is private.
-- [ ] Push, verify the five required checks and hand off to the conductor.
+- [x] Reference the capture commit in the PR and exclude the PNG files from the product tree.
+- [x] Use the IdP mark, Entropic, local Inter and the published AppShell, NavShell and AppChrome styles.
+- [x] Keep internal session identifiers out of the DOM and preserve keyboard focus across updates.
+- [x] Display the bilingual enrolment steps and the copy action when no workstation is connected.
+- [x] Mount xterm in `#main-panel` with the inverse surface and text tokens and the CodeSnippet font. The conversation view remains a separate lot.
+- [x] Build Remote and run the standalone and workspace suites. Both passed 508 tests with 39 conditional skips.
+- [x] Pass the 89 focused tests in live-shell-ui, catalogue-ui, terminal-ui, terminal-csp, step-up-ui, step-up-connection, step-up-recovery-ui and relocation-equivalence.
+- [x] Run Chromium at 1366 × 850 and 390 × 844 against the built shell under the product CSP, with synthetic identity, catalogue and PTY frames. Verify copy, keyboard selection, close, focus return and the browser gate’s terminal layout assertions.
+- [x] Keep the private Remote package version unchanged.
+- [ ] Verify the five required GitHub checks before handoff. Merge after #1270 with conductor approval.
+
+## Browser captures
+
+![Desktop session list and inverted terminal](https://raw.githubusercontent.com/rhanka/sentropic/edb4ca940d23303f9e4bb661e85dc396f7aa65cd/packages/remote/docs/shell/desktop-terminal.png)
+
+![Desktop workstation setup](https://raw.githubusercontent.com/rhanka/sentropic/edb4ca940d23303f9e4bb661e85dc396f7aa65cd/packages/remote/docs/shell/desktop-empty.png)
+
+![Mobile setup in French](https://raw.githubusercontent.com/rhanka/sentropic/edb4ca940d23303f9e4bb661e85dc396f7aa65cd/packages/remote/docs/shell/mobile-empty-fr.png)
+
+![Mobile session selection](https://raw.githubusercontent.com/rhanka/sentropic/edb4ca940d23303f9e4bb661e85dc396f7aa65cd/packages/remote/docs/shell/mobile-sessions.png)
+
+![Mobile terminal and key bar](https://raw.githubusercontent.com/rhanka/sentropic/edb4ca940d23303f9e4bb661e85dc396f7aa65cd/packages/remote/docs/shell/mobile-terminal.png)
