@@ -12,18 +12,11 @@
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/chat-core/**`
-  - `packages/cluster-mesh/**`
-  - `packages/contracts/**`
-  - `packages/remote/**`
-  - `tools/memory-mcp-l5/artifacts/**`
-  - `scripts/ci/tool-locks.json`
-  - `Makefile`
-  - `docs/operations/live-storage-sqlite.md`
-  - `spec/QUALIFICATION_MODULE_STORAGE_Q0.md`
   - `api/src/services/chat-service.ts`
   - `package-lock.json`
   - `ui/package-lock.json`
 - **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
   - `plan/**`
@@ -35,7 +28,6 @@
   - [x] BRSTP-EX1 — Include the shared hosted round driver from A2 and the two workspace locks for 0.3.5. To roll back, revert the stack and lock updates together.
 
 ## Feedback Loop
-- [x] BR1223-EX2 — Integrate main 61dfc478e on the PR branch to resolve the #1224 conflicts. Accept only the upstream Makefile and upstream chat, storage and tool changes. Reconcile the two releases, fixture locks and Remote digest. Roll back by reverting this integration on the topic branch.
 - [x] Close Hydrogen M4 on top of #1249.
 
 ## AI Flaky tests
