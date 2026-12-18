@@ -1,59 +1,46 @@
-# feat(cluster-mesh): verify canonical linked graph bytes
+# feat(llm-mesh): account inventory V1 contract and pure classifier (h2a#1122 L1)
 
 ## Objective
-- [x] Bind graph blocks and manifests to the exact safe UTF-8 bytes for GRAPH-EMBED M18.
+- [x] Define the local account inventory contract and classify authenticated metadata for rhanka/h2a#1122.
 
 ## Scope / Guardrails
-- [x] Use synthetic records and structural Engram pins only. Keep codecs and the reader for subsequent lots.
+- [x] Use synthetic input in test-acct-inv-l1. No services, storage access, administrative lookup or release.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `deploy/ci/pages-prod/operator.mjs`
-  - `scripts/ci/pages-prod.test.mjs`
-  - `Makefile`
-  - `packages/cluster-mesh/src/graph/**`
-  - `packages/cluster-mesh/src/compile/contract/**`
-  - `packages/cluster-mesh/src/shared/canonical.ts`
-  - `packages/cluster-mesh/tests/graph/**`
-  - `packages/cluster-mesh/package.json`
-  - `packages/cluster-mesh/CHANGELOG.md`
-  - `packages/cluster-mesh/src/memory/host-entry.ts`
-  - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
-  - `package-lock.json`
+  - `packages/llm-mesh/package.json`
+  - `packages/llm-mesh/src/inventory.ts`
+  - `packages/llm-mesh/src/inventory-metadata.ts`
+  - `packages/llm-mesh/tests/inventory.test.ts`
+  - `packages/cluster-mesh/tests/fixtures/train.ts`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
 - **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
+  - `packages/llm-mesh/src/node/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `.github/workflows/**`
-- **Exception process**:
-  - [x] Record reason, impact and rollback before exceptions.
-
-## Pages rollout exception for PR 1263
-- [x] BR1263-EX1 — Allow Makefile to expose a sequenced rollout, offline recovery and local tests. Existing deploy cannot hold IdP through API migrations. Impact is limited to explicit new targets and their validation. Revert the targets and helpers to withdraw the procedure and keep production on hold.
-
-## fix(prod): adapt Pages operator to live export lock and absent artifact-content
-- [x] Keep the exporter precheck and leave image updates to the platform admin.
-- [x] Allow an absent artifact-content deployment during rollback and resume. Still block on replicas, lingering pods or other kubectl errors.
-- [x] Run `make test-pages-prod API_PORT=9995 UI_PORT=6195 MAILDEV_UI_PORT=1995 ENV=test-prod-fix` without cluster access.
-- [x] BR1266-EX1 — Run test-pages-prod at nice 19 in local and CI runs. The Makefile change selects full integration for the mixed operator and test change required by consumer-contracts. Remove the nice prefix to revert.
+  - `api/drizzle/*.sql`
 
 ## Feedback Loop
-- [x] Stack 0.31.4 on #1256 (61119d4e6). Both PRs target main to run CI. Merge #1256 first. Leave merging to the conductor.
+- [x] BR1264-EX1 permits the three cluster-mesh fixtures to follow the required L1 bump to 0.38.19. Revert the fixture refresh with the mesh bump.
 
 ## AI Flaky tests
-- [x] Offline vectors only.
+- [x] No exceptions.
 
 ## Orchestration Mode (AI-selected)
-- [x] Multi-branch. Run M2 then M18 serially on 9192/5392/1192 with ENV=test-graph-m2.
+- [x] Mono-branch for L1.
 
-## UAT Management (in orchestration context)
-- [x] Package only. No interactive UI changes.
+## UAT Management
+- [x] Verify generated rows using fixtures. No UI or CLI changes.
 
 ## Plan / Todo (lot-based)
-- [x] Exercise Node SHA-256, byte limits and canonical refusals in tests/graph/bytes.spec.ts.
-- [x] Share the canonical encoder and digest with compile and rerun tests/compile and tests/graph.
-- [x] Compare the same vectors in sandboxed Chromium via tests/graph/opaque.mk and opaque.mjs.
-- [x] Align the host version and packaging fixtures for 0.31.4. Run package tests, type checks, lint and build.
-- [x] Confirm Chromium 153.0.8010.12 reported null origin and about:srcdoc without Web Crypto. Both byte vectors and all 17 refusals matched Node.
-- [x] Reproduce with `nice -n 19 make -f Makefile -f packages/cluster-mesh/tests/graph/opaque.mk test-graph-opaque API_PORT=9192 UI_PORT=5392 MAILDEV_UI_PORT=1192 ENV=test-graph-m2`.
+- [x] Verify the branch and compare the stored record fields with the local writers.
+- [x] Run the three failing cases in `packages/llm-mesh/tests/inventory.test.ts`.
+- [x] Cover index damage, removal barriers, legacy ownership, unknown transports and invalid observations.
+- [x] Export the V1 contract, isolate bad records and project visible rows.
+- [x] Verify UTC milliseconds, exact row and origin keys, required dates and independent owner proof after review.
+- [x] Check package and fixture types, build and verify the public ESM export. All 2,279 tests passed in 139 files with two workers.
