@@ -35,3 +35,18 @@ test('packed_inventory_leaf_is_registry_service', async () => {
     await assert.rejects(loadAccountInventory({ load: async () => invalid }), /service_unavailable/);
   }
 });
+
+test('duplicate topology is refused without disclosing installation paths', async () => {
+  const { execFileSync } = await import('node:child_process');
+  execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { createClusterMeshModules } from '@sentropic/cluster-mesh';
+    import { loadAccountInventory } from '@sentropic/cluster-mesh/loaders/account-inventory';
+    const instances = globalThis[Symbol.for('@sentropic/cluster-mesh/instances')];
+    instances.push({ token: Symbol(), moduleUrl: 'file:///example/PRIVATE_CANARY/topology.js' });
+    const modules = createClusterMeshModules();
+    await assert.rejects(loadAccountInventory(modules), { message: 'service_unavailable' });
+    assert.equal(modules.snapshot()['llm-account-inventory'].reason, 'load_failed');
+    assert.equal(modules.snapshot()['llm-mesh/node'].state, 'unprobed');
+  `]);
+});
