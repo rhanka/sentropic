@@ -7,6 +7,7 @@ import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Hono } from 'hono';
+import { parseAccept } from 'hono/utils/accept';
 import { createStubStepUpCeremonyBackend } from './auth/auth-hono-adapter.ts';
 import type { StepUpCeremonyBackend } from './auth/auth-hono-adapter.ts';
 import { BrokerAudit } from './audit/broker.ts';
@@ -33,7 +34,7 @@ import { createLinuxQualifiedClock } from './server/qualified-clock.ts';
 import type { QualifiedClockPort } from './server/qualified-clock.ts';
 import { createRemoteServer } from './server/remote.ts';
 import { createSiteLoginAdapter } from './server/site-login-adapter.ts';
-import type { KillWireResult, SiteLoginBackend } from './server/site-login-adapter.ts';
+import type { KillWireResult, SiteLoginAdapter, SiteLoginBackend } from './server/site-login-adapter.ts';
 import {
   createStepUpGate,
   createUnavailableStepUpProofSource,
@@ -72,6 +73,7 @@ const contentTypes: Readonly<Record<string, string>> = {
   '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
+  '.woff2': 'font/woff2',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.json': 'application/json; charset=utf-8',
@@ -346,7 +348,7 @@ export function buildContentSecurityPolicy(publicOrigin: string): string {
   ].join('; ');
 }
 
-function mountStaticUi(app: Hono, uiDistDir: string, publicOrigin: string): void {
+function mountStaticUi(app: Hono, uiDistDir: string, publicOrigin: string, siteLogin: SiteLoginAdapter): void {
   const rootDir = resolve(uiDistDir);
   const csp = buildContentSecurityPolicy(publicOrigin);
 
@@ -367,6 +369,15 @@ function mountStaticUi(app: Hono, uiDistDir: string, publicOrigin: string): void
       return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
     }
     const ext = extname(target).toLowerCase();
+    if (ext === '.html' && !await siteLogin.verifyOwnerSession(context.req.raw)) {
+      const headers = new Headers({ 'Cache-Control': 'no-store', 'Content-Security-Policy': csp });
+      // A more specific exclusion wins even when the client also sends */*.
+      const ranges = parseAccept(context.req.header('accept') ?? '*/*');
+      const quality = (type: string) => ranges.find((range) => range.type.toLowerCase() === type)?.q;
+      if (!(quality('text/html') ?? quality('text/*') ?? quality('*/*'))) return new Response(null, { status: 401, headers });
+      headers.set('Location', '/auth/login');
+      return new Response(null, { status: 302, headers });
+    }
     return new Response(new Uint8Array(body), {
       status: 200,
       headers: {
@@ -937,7 +948,7 @@ export function createMondayRemoteRuntime(
     },
   });
 
-  mountStaticUi(app, config.uiDistDir, config.base.publicOrigin);
+  mountStaticUi(app, config.uiDistDir, config.base.publicOrigin, siteLogin);
 
   let pruneTimer: ReturnType<typeof setInterval> | undefined;
   let sweepTimer: ReturnType<typeof setInterval> | undefined;

@@ -33,16 +33,18 @@ function desktopFixture() {
   const fixture = browserFixture();
   fixture.window.happyDOM.setInnerWidth(1280);
   fixture.window.happyDOM.setInnerHeight(800);
-  return fixture;
+  const redirects: string[] = [];
+  fixture.window.location.replace = (url) => { redirects.push(String(url)); };
+  return { ...fixture, redirects };
 }
-test('should render passkey login CTA and open zero sockets on 401 session probe', async (t) => {
+test('should redirect to the IdP login and open zero sockets on 401 session probe', async (t) => {
   const fixture = desktopFixture();
   const { fetchImpl, calls } = makeFetch({ 'GET /auth/session': { status: 401 } });
   const shell = await bootstrapRemoteShell(fixture.root, { fetchImpl, connect: fixture.connect, terminal: fixture.terminal });
   t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
   assert.deepEqual(calls, [{ url: '/auth/session', method: 'GET', credentials: 'same-origin' }]);
-  assert.ok(fixture.root.querySelector('a[href="/auth/login"]'));
-  assert.match(fixture.root.textContent!, /Sign in with Passkey.*auth\.sent-tech\.ca/s);
+  assert.deepEqual(fixture.redirects, ['/auth/login']);
+  assert.equal(fixture.root.childElementCount, 0);
   assert.equal(fixture.sockets.length, 0);
   assert.equal(fixture.window.localStorage.length + fixture.window.sessionStorage.length, 0);
 });
@@ -147,9 +149,18 @@ test('should reconnect with bounded backoff, confirm Stop all, and build CSP-cle
   const html = readFileSync(distUi + 'index.html', 'utf8');
   await assertCspCleanHtml(html, {
     scripts: ['/assets/app.js'],
-    stylesheets: ['/assets/xterm.css', '/assets/remote.css'],
+    stylesheets: ['/assets/entropic.css', '/assets/xterm.css', '/assets/remote.css'],
   });
-  assertNoDomHtmlSinks(readFileSync(distUi + 'assets/app.js', 'utf8'));
+  assert.match(html, /data-st-theme="entropic"/);
+  assert.match(readFileSync(distUi + 'assets/entropic.css', 'utf8'), /--st-font-sans: Inter,/);
+  assert.equal(readFileSync(distUi + 'assets/inter.woff2').toString('ascii', 0, 4), 'wOF2');
+  const css = readFileSync(distUi + 'assets/remote.css', 'utf8');
+  assert.match(css, /body\s*\{[^}]*var\(--st-font-sans\)/);
+  assert.match(css, /@font-face\s*\{[^}]*Inter[^}]*\/assets\/inter\.woff2/);
+  const bundle = readFileSync(distUi + 'assets/app.js', 'utf8');
+  assertNoDomHtmlSinks(bundle);
+  assert.doesNotMatch(html + bundle + css,
+    /remote-signin|remote-cta|Sign in with Passkey/);
   // Negative fixtures proving the parsed CSP check rejects attribute-quoted/inline/event payloads.
   for (const hostile of [
     '<!doctype html><html><head><link rel="stylesheet" href="/assets/xterm.css"><link rel="stylesheet" href="/assets/remote.css"><script type="module" src="/assets/app.js" data-x="&quot;>&lt;/script&gt;&lt;script&gt;alert(1)"></script></head><body></body></html>',
@@ -240,7 +251,7 @@ test('should end terminal and not schedule reconnect on socket close when autoRe
   assert.equal(button(fixture.root, 'Reconnect').hidden, false);
   assert.equal(fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send prompt or reply"]')!.disabled, true);
 });
-test('should re-probe /auth/session on every reconnect and fail closed to sign-in card when session is gone', async (t) => {
+test('should re-probe /auth/session on every reconnect and redirect to login when session is gone', async (t) => {
   const fixture = desktopFixture();
   let sessionStatus = 200;
   let sessionCalls = 0;
@@ -270,7 +281,7 @@ test('should re-probe /auth/session on every reconnect and fail closed to sign-i
   fixture.sockets[0].handlers.close();
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(sessionCalls, 2);
-  assert.equal(fixture.root.querySelector('a[href="/auth/login"]'), null);
+  assert.deepEqual(fixture.redirects, []);
   callbacks.at(-1)!();
   fixture.sockets[1].ready();
 
@@ -281,7 +292,7 @@ test('should re-probe /auth/session on every reconnect and fail closed to sign-i
   assert.equal(sessionCalls, 3);
   assert.equal(cancelled, true);
   assert.equal(fixture.surfaces[0].disposed, true);
-  assert.ok(fixture.root.querySelector('a[href="/auth/login"]'));
+  assert.deepEqual(fixture.redirects, ['/auth/login']);
   assert.doesNotMatch(fixture.root.textContent!, /Stop all remote control|Sign out/);
   assert.equal(fixture.sockets.length, 2);
 });
@@ -310,7 +321,7 @@ test('should re-probe /auth/session immediately on server auth close codes and f
     assert.equal(sessionCalls, 2);
     assert.equal(scheduled, 0);
     assert.equal(fixture.sockets.length, 1);
-    assert.ok(fixture.root.querySelector('a[href="/auth/login"]'));
+    assert.deepEqual(fixture.redirects, ['/auth/login']);
   }
 
   // When an auth close code (e.g. 1008) occurs while session is still valid, reconnect resumes after probe.
@@ -376,7 +387,7 @@ test('should keep session mounted on failed Sign out and return to sign-in only 
   // HTTP 500 -> keep session mounted and report French error.
   button(fixture.root, 'Sign out').click();
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.equal(Boolean(fixture.root.querySelector('a[href="/auth/login"]')), false);
+  assert.deepEqual(fixture.redirects, []);
   assert.equal(button(fixture.root, 'Sign out').disabled, false);
   assert.match(fixture.root.textContent!, /Échec de la déconnexion/);
 
@@ -384,15 +395,15 @@ test('should keep session mounted on failed Sign out and return to sign-in only 
   logoutMode = 'reject';
   button(fixture.root, 'Sign out').click();
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.equal(Boolean(fixture.root.querySelector('a[href="/auth/login"]')), false);
+  assert.deepEqual(fixture.redirects, []);
   assert.equal(button(fixture.root, 'Sign out').disabled, false);
   assert.match(fixture.root.textContent!, /Échec de la déconnexion/);
 
-  // HTTP 204 -> dispose remote and render sign-in card.
+  // HTTP 204 -> dispose remote and redirect to login.
   logoutMode = '200';
   button(fixture.root, 'Sign out').click();
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.ok(fixture.root.querySelector('a[href="/auth/login"]'));
+  assert.deepEqual(fixture.redirects, ['/auth/login']);
   assert.equal(fixture.sockets[0].closed, true);
 });
 test('should drive split-pane visibility from matchMedia(min-width: 48rem) rather than innerWidth', async (t) => {
