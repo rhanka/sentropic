@@ -30,6 +30,9 @@
   - `api/drizzle/*.sql`
   - `.github/workflows/**`
 
+## Pages rollout exception for PR 1263
+- [x] BR1263-EX1 — Allow Makefile to expose a sequenced rollout, offline recovery and local tests. Existing deploy cannot hold IdP through API migrations. Impact is limited to explicit new targets and their validation. Revert the targets and helpers to withdraw the procedure and keep production on hold.
+
 ## Feedback Loop
 - [x] Assert the bound CM ledger rows and exercise a userinfo-compatible token before and after rollback.
 - [x] Hydrogen 2 — expose DRY_RUN in the governed Job, test its rendered arguments and start unit 2 with a preview.
