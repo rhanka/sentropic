@@ -624,6 +624,21 @@ const RECORD_SCHEMAS: Record<string, TypeSchema> = {
     required: { code: errCode, retryable: bool },
     optional: { serverTime: iso },
   },
+  'x-sx-watch': {
+    channels: isCh2Plus,
+    required: {
+      sid: field(value => isAscii(36)(value) && !!(value as string).trim()),
+      producer: field(value => value === null || (isAscii(16)(value) && !!(value as string).trim())),
+      afterCliSeq: safeInt, receivedThroughSeq: safeInt, receivedThroughBytes: safeInt,
+      sendLimitSeq: safeInt, sendLimitBytes: safeInt,
+    },
+    invariant: record => {
+      if (record.producer === null && record.afterCliSeq !== 0) return badField('afterCliSeq');
+      if (Number(record.receivedThroughSeq) > Number(record.sendLimitSeq)) return badField('sendLimitSeq');
+      if (Number(record.receivedThroughBytes) > Number(record.sendLimitBytes)) return badField('sendLimitBytes');
+      return null;
+    },
+  },
   'sx.event': {
     channels: isCh2Plus,
     required: { sid, producer: asciiId(16), cliSeq: safeInt, kind: asciiId(32), payload: () => null },
