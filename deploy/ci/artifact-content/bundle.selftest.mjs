@@ -11,22 +11,22 @@ const load = file => parseAllDocuments(readFileSync(file, 'utf8')).map(doc => {
 }).filter(Boolean);
 let passed = 0;
 const check = (name, fn) => { fn(); passed++; console.log(`PASS: ${name}`); };
-// T3 A4 prod cutover: candidate pins replace the live preservation pins.
+// The API and IdP move together. Content and UI retain their own release pins.
 const prodPins = {
-  api: 'ghcr.io/rhanka/sentropic-api@sha256:405a2759af42d54e1bf24d60032bb3ca9ff5d5375def353d9fbb5fd5da0de1ce',
-  'auth-idp': 'ghcr.io/rhanka/sentropic-api@sha256:405a2759af42d54e1bf24d60032bb3ca9ff5d5375def353d9fbb5fd5da0de1ce',
+  api: 'ghcr.io/rhanka/sentropic-api@sha256:d608d5a0b101b4fc2891d428e771635dd31d5871fdbeab2b22f625cdd23e50d5',
+  'auth-idp': 'ghcr.io/rhanka/sentropic-api@sha256:d608d5a0b101b4fc2891d428e771635dd31d5871fdbeab2b22f625cdd23e50d5',
   'artifact-content': 'ghcr.io/rhanka/sentropic-api@sha256:405a2759af42d54e1bf24d60032bb3ca9ff5d5375def353d9fbb5fd5da0de1ce',
   ui: 'ghcr.io/rhanka/sentropic-ui@sha256:18ad65c8b93c425b82647659dcf6d134c42a8e8112aa68fbbe0f115de87a749d',
 };
 // The export runner uses the prod serving API digest: the frozen G7 pin lacks the replica runners.
-const prodExportApiImage = 'ghcr.io/rhanka/sentropic-api@sha256:405a2759af42d54e1bf24d60032bb3ca9ff5d5375def353d9fbb5fd5da0de1ce';
+const prodExportApiImage = 'ghcr.io/rhanka/sentropic-api@sha256:d608d5a0b101b4fc2891d428e771635dd31d5871fdbeab2b22f625cdd23e50d5';
 const checkProdPins = objects => {
   for (const [name, expected] of Object.entries(prodPins)) {
     const containers = object(objects, 'Deployment', name).spec.template.spec.containers;
     assert.equal(containers.length, 1);
     assert.equal(containers[0].name, name);
     assert.doesNotMatch(containers[0].image, /:main(?:@|$)/);
-    assert.equal(containers[0].image, expected, `${name} must use its T3 candidate digest without a mutable tag`);
+    assert.equal(containers[0].image, expected, `${name} must use its release digest without a mutable tag`);
   }
 };
 const prod = load('/rendered/prod.yaml');
@@ -56,7 +56,7 @@ check('prod: export uses the serving API image and postgres keeps its live diges
   assert.equal(object(prod, 'StatefulSet', 'postgres').spec.template.spec.containers[0].image,
     'postgres@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b');
 });
-check('prod: API, IdP and UI use their T3 candidate GHCR digests without mutable tags', () => checkProdPins(prod));
+check('prod: API, IdP and UI use their release GHCR digests without mutable tags', () => checkProdPins(prod));
 for (const name of Object.keys(prodPins)) for (const tag of ['main', 'latest', 'abcdef', 'prod-20261106']) {
   check(`prod: reject ${name}:${tag}`, () => {
     const changed = structuredClone(prod);
