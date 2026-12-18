@@ -47,3 +47,4 @@
 - [ ] R8 stream continuous SSE. Cover slow readers, heartbeats, reconnect, UTF-8 and abort in tests/chat/stream.test.ts.
 - [ ] Run Remote typecheck, build, standalone, workspace and packed gates. Check PR jobs and reviews.
 - [x] R6a authenticate bounded stream positions with a generation key.
+- [x] R4a map ordered output, errors and preview metadata to named events.
