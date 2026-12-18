@@ -46,6 +46,7 @@ export function projection(): Projection {
         seen.clear();
         positions.clear();
         model.invalidate();
+        pending.clear();
         bytes = 0;
         model.gap = true;
       }
@@ -55,7 +56,10 @@ export function projection(): Projection {
       positions.set(streamId, sequence);
       if (type === 'status') {
         if (data.state === 'capabilities') {
-          if (model.capabilities?.revision !== data.revision) model.invalidate();
+          if (model.capabilities?.revision !== data.revision || data.permissionResponse !== 'installed-qualified' ||
+              data.structuredDeltas !== 'installed-qualified' || data.completePermissionContext !== 'installed-qualified') {
+            model.invalidate();
+          }
           model.capabilities = data;
           return true;
         }

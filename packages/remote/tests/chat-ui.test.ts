@@ -216,3 +216,20 @@ test('opt-out destroys visible text and the actionable view before late events',
   assert.doesNotMatch(f.root.textContent!, /sensitive content|Check contents/);
   assert.equal(f.root.ownerDocument.activeElement, button(f.root, 'Close terminal'));
 });
+
+test('changing the source revision fences a held controller until a fresh grant', async t => {
+  const f = await fixture(t);
+  f.grant();
+  f.edit('only after reauthorization');
+  f.emit({ ...caps, revision: 5 });
+  await f.paint();
+  const send = button(f.root, 'Send message');
+  assert.equal(send.disabled, true);
+  assert.match(f.root.textContent!, /Release and take control again/);
+  button(f.root, 'Release control').click();
+  f.socket.emit({ ...address, t: 'term.ctl.state', state: 'released', epoch: 7 });
+  button(f.root, 'Take control').click();
+  f.socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 8 });
+  assert.equal(send.disabled, false);
+  assert.equal(f.posts.length, 0);
+});

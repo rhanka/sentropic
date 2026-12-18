@@ -30,6 +30,13 @@ export function sessionChat(parent: HTMLElement, terminal: ReturnType<typeof ope
 
   function render(changed: boolean) {
     const fr = doc.documentElement.lang === 'fr';
+    for (const [id, card] of model.pending) {
+      if (card.expiresAt <= Date.now()) {
+        card.value = 'expired';
+        delete card.approvalId;
+        model.pending.delete(id);
+      }
+    }
     const supported = model.capabilities?.structuredDeltas === 'installed-qualified';
     const labels = {
       connecting: fr ? 'Connexion…' : 'Connecting…',
@@ -77,7 +84,9 @@ export function sessionChat(parent: HTMLElement, terminal: ReturnType<typeof ope
           },
           receipt: actions.reconcile,
           apply(event) {
+            const previous = model.capabilities?.revision;
             if (!model.apply(event)) return;
+            if (previous !== undefined && model.capabilities?.revision !== previous) actions.fenceRevision();
             if (!terminal.snapshot().writable) model.invalidate();
             if (event.type === 'status') actions.reconcile(event.data);
             if (!frame) frame = win.requestAnimationFrame(() => { frame = 0; render(true); });
