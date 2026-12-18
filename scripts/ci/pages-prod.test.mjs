@@ -6,13 +6,14 @@ import { operate } from '../../deploy/ci/pages-prod/operator.mjs';
 import { migrated, unlocked, offlineSql } from '../../deploy/ci/pages-prod/journals.mjs';
 
 const old = 'ghcr.io/rhanka/sentropic-api@sha256:405a2759af42d54e1bf24d60032bb3ca9ff5d5375def353d9fbb5fd5da0de1ce';
+const oldConfigDigest = 'sha256:e1a15c7a471190fd08b9fff955e57480a2c7e63675dcfb061a727ea8ac612ac2';
 const next = 'ghcr.io/rhanka/sentropic-api@sha256:d608d5a0b101b4fc2891d428e771635dd31d5871fdbeab2b22f625cdd23e50d5';
 const path = '/spec/template/spec/containers/0/image';
 const sequence = ['backup', 'lock', 'scale 0', 'wait', 'lock', 'patch api', 'rollout api', 'health',
   'migrations', 'patch auth-idp', 'scale 1', 'rollout auth-idp',
   'The export-replica image must be updated by the platform admin to ' + next];
 
-function simulate(t, stop, action = 'deploy', missingArtifact = false, prefix = 'app/') {
+function simulate(t, stop, action = 'deploy', missingArtifact = false, prefix = 'app/', podStatus = {}) {
   const dir = mkdtempSync(tmpdir() + '/pages-');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const filename = '20261218T120000Z.sql.gz';
@@ -62,7 +63,7 @@ function simulate(t, stop, action = 'deploy', missingArtifact = false, prefix = 
         const running = (component !== 'idp-identity-export' && replicas) ||
           (component === 'artifact-content' && stop === 'lingering pod');
         return JSON.stringify({ items: running ? [{ metadata: {}, status: { containerStatuses: [
-          { name: component, ready: true, image: old, imageID: stop === 'live' ? next : old }] } }] : [] });
+          { name: component, ready: true, image: old, imageID: stop === 'live' ? next : old, ...podStatus }] } }] : [] });
       }
       assert.equal(name, 'sentropic-idp-identity-export');
       const initContainers = [{ name: 'sql' }, { name: 'export-replica', image: stop === 'export' ? next : old }];
@@ -105,6 +106,7 @@ function simulate(t, stop, action = 'deploy', missingArtifact = false, prefix = 
   if (stop === 'prefix') assert.throws(execute, { code: 'ERR_ASSERTION', actual: key });
   else if (stop === 'object' || stop === 'wrong prefix') assert.throws(execute, /Missing app upload/);
   else if (stop === 'forbidden') assert.throws(execute, /Forbidden/);
+  else if (stop === 'pod status') assert.throws(execute, { code: 'ERR_ASSERTION' });
   else if (offline && stop) assert.throws(execute, { code: 'ERR_ASSERTION', actual: 1, expected: 0 });
   else if (stop) assert.throws(execute);
   else execute();
@@ -112,6 +114,17 @@ function simulate(t, stop, action = 'deploy', missingArtifact = false, prefix = 
 }
 
 test('should roll API and IdP and leave the locked exporter to the platform admin', t => assert.deepEqual(simulate(t), sequence));
+test('should accept the pinned config digest as the running image', t =>
+  assert.deepEqual(simulate(t, null, 'deploy', false, 'app/', { image: oldConfigDigest }), sequence));
+for (const [reason, status] of [
+  ['an unrelated config digest', { image: 'sha256:' + 'a'.repeat(64) }],
+  ['an unrelated image reference', { image: next }],
+  ['a container that is not ready', { ready: false, image: oldConfigDigest }],
+  ['an unrelated image ID', { image: oldConfigDigest, imageID: next }],
+]) {
+  test('should stop before rollout for ' + reason, t =>
+    assert.deepEqual(simulate(t, 'pod status', 'deploy', false, 'app/', status), ['backup']));
+}
 test('should accept a pg/ backup', t => assert.deepEqual(simulate(t, null, 'deploy', false, 'pg/'), sequence));
 for (const prefix of ['remote/', 'pages/', '../', '']) {
   test('should reject backup prefix ' + JSON.stringify(prefix), t =>
