@@ -62,4 +62,5 @@
 - [x] Lot 4 — Validate exact journal entries and guard offline image resume against repeats.
 - [x] Lot 5 — Require a verified manual backup, hold IdP, check locks and wait for healthy migrated API before promoting IdP and export.
 - [x] Lot 6 — Rehearse guarded rollback, resume and repeat refusal with test-pages-prod-recovery.
-- [ ] Lot 7 — Exercise scripts/ci/pages-prod.test.mjs with simulated kubectl, backup and health checks.
+- [x] Lot 7 — Exercise scripts/ci/pages-prod.test.mjs with simulated kubectl, backup and health checks.
+- [x] [validate-idp-sync](https://github.com/rhanka/sentropic/actions/runs/50271686836/job/155059946715) passed all manifest, operator, SQL, restore and receipt gates. Local container signal restrictions required a separate serial run with an isolated home and kubectl 1.35.0 (327 passed).
