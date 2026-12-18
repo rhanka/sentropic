@@ -40,6 +40,7 @@
     "src/broker/chat-watch.ts",
     "src/chat/commands.ts",
     "src/chat/cursor.ts",
+    "src/chat/delivery.ts",
     "src/chat/feed.ts",
     "src/chat/journal.ts",
     "src/chat/permission.ts",

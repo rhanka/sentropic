@@ -21,6 +21,7 @@ export function chatStream(reader: ChatReader, clock: BrokerClock = systemClock)
   let cancelTimer: (() => void) | undefined;
   let wake: () => void;
   let heartbeat = false;
+  let lastNotice: string | undefined;
 
   function dispose() {
     if (done) return;
@@ -51,9 +52,11 @@ export function chatStream(reader: ChatReader, clock: BrokerClock = systemClock)
         if (point) feed.drain(point.cliSeq);
         const next = point && store.entries(now).find(row => row.cliSeq > point.cliSeq);
         const resync = !point;
-        if (!next && !resync && ready && !heartbeat) return;
+        const notice = !next && !resync && ready && feed.notice?.streamId !== lastNotice ? feed.notice : undefined;
+        if (!next && !notice && !resync && ready && !heartbeat) return;
+        if (notice) lastNotice = notice.streamId;
         const eventType: StreamHubEvent['type'] = heartbeat && ready && !resync ? 'ping' : 'stream_ready';
-        const event = next ? feed.render(next, now, approvals) : {
+        const event = next ? feed.render(next, now, approvals) : notice ?? {
           eventType, streamId: 'view:reader', sequence: 1,
           data: { resync, reason: feed.reason, hasMore: false },
         };
