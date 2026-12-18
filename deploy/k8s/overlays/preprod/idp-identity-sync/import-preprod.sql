@@ -31,11 +31,15 @@ CREATE TEMP TABLE client_map (prod_client_id text, preprod_client_id text) ON CO
 \copy client_map FROM '/registration/client-map.csv' WITH (FORMAT csv, HEADER true)
 DO $$
 BEGIN
-  IF EXISTS (SELECT FROM client_map WHERE coalesce(prod_client_id, '') = '' OR coalesce(preprod_client_id, '') = '')
+  IF EXISTS (SELECT FROM client_map WHERE (prod_client_id = 'remote') <> (preprod_client_id = 'remote'))
+     OR EXISTS (SELECT FROM client_map WHERE coalesce(prod_client_id, '') = '' OR coalesce(preprod_client_id, '') = '')
      OR EXISTS (SELECT FROM client_map GROUP BY prod_client_id HAVING count(*) > 1)
      OR EXISTS (SELECT FROM client_map GROUP BY preprod_client_id HAVING count(*) > 1)
     THEN RAISE EXCEPTION 'consent client map target missing'; END IF;
 END $$;
+
+-- Remote registrations and their grants are tier-local, including after deletion.
+DELETE FROM client_map WHERE preprod_client_id = 'remote';
 
 -- Acquire every client guard, including client creation races, from the
 -- already validated map.

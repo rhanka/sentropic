@@ -81,6 +81,9 @@ export const withCmIdentityExclusiveWriter = <T>(operation: () => Promise<T>): P
 // A shared/exclusive gate admits ordinary writers together, but drains them
 // before a destructive snapshot. Acquire it outside BEGIN: waiting inside a
 // serializable transaction would retain the stale snapshot we must avoid.
+// Writers sharing a hot key must also wait before their serializable snapshot.
+// A stable order prevents cycles when a write spans several keys.
+const writerKeys = new AsyncLocalStorage<readonly string[]>();
 const writerGateKey = 'sentropic:cm_identity:destructive-writers';
 const host: PostgresIdentityHostV1<AppCustodyHost> = {
   async runSerializable(options, operation) {
@@ -88,12 +91,16 @@ const host: PostgresIdentityHostV1<AppCustodyHost> = {
     const client = await pool.connect();
     const scoped = createCmScopedHostClient(client);
     const gate = !options.readOnly ? (exclusiveWriter.getStore() ? '' : '_shared') : null;
+    const keys = options.readOnly ? [] : writerKeys.getStore() ?? [];
     let committing = false;
     let failure: Error | undefined;
     try {
       if (gate !== null) {
         await client.query("SELECT set_config('statement_timeout', $1, false)", [String(Math.max(1, deadline - Date.now()))]);
         await client.query(`SELECT pg_advisory_lock${gate}(hashtextextended($1, 0))`, [writerGateKey]);
+        for (const key of keys) {
+          await client.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [key]);
+        }
       }
       const remaining = deadline - Date.now();
       if (remaining <= 0) throw new IdentityCustodyErrorV1('identity_transaction_unbound');
@@ -134,6 +141,9 @@ const host: PostgresIdentityHostV1<AppCustodyHost> = {
       scoped.expire();
       if (gate !== null && !failure) {
         try {
+          for (const key of keys) {
+            await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [key]);
+          }
           await client.query(`SELECT pg_advisory_unlock${gate}(hashtextextended($1, 0))`, [writerGateKey]);
           await client.query('RESET statement_timeout');
         } catch (error) { failure = error instanceof Error ? error : new Error('Identity writer gate release failed'); }
@@ -159,14 +169,15 @@ export const withCmIdentityTransaction = <T>(tx: CmIdentityTransaction, operatio
   current.run(tx, operation);
 
 export const runCmIdentityWrite = <T>(operation: (tx: CmIdentityTransaction) => Promise<T>,
-  options?: { readonly exclusive?: boolean }): Promise<T> => {
+  options?: { readonly exclusive?: boolean; readonly admissionKeys?: readonly string[] }): Promise<T> => {
   const bound = current.getStore();
   if (bound) {
     if (bound.mode !== 'write') throw new IdentityCustodyErrorV1('identity_transaction_unbound');
     return operation(bound);
   }
   const run = () => cmIdentityUnitOfWork.run(cmRequestWriteOptions, tx => current.run(tx, () => operation(tx)));
-  return options?.exclusive ? withCmIdentityExclusiveWriter(run) : run();
+  const write = () => options?.exclusive ? withCmIdentityExclusiveWriter(run) : run();
+  return options?.admissionKeys ? writerKeys.run([...new Set(options.admissionKeys)].sort(), write) : write();
 };
 export const runCmIdentityRead = <T>(operation: (tx: CmIdentityTransaction) => Promise<T>): Promise<T> => {
   const bound = current.getStore();

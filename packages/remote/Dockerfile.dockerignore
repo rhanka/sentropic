@@ -1,0 +1,14 @@
+# Allowlist of the Remote image context (repository root).
+*
+!package-lock.json
+!scripts/ci/locked-consumer.mjs
+!scripts/ci/frozen-registry.mjs
+!scripts/ci/tool-locks.json
+!scripts/ci/consumer-locks.json
+!scripts/ci/optional-peer-pins.json
+!packages/remote/package.json
+!packages/remote/package-lock.json
+!packages/remote/build.mjs
+!packages/remote/scripts/verify-packed-consumer.mjs
+!packages/remote/src
+!packages/remote/deploy/sql

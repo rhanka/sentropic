@@ -12,7 +12,7 @@ describe.each(['http', 'simulation'] as const)('Acme native wire conformance: %s
     const invoke = vi.fn(optionsFor(host.host, mode).invoke);
     const wrapped = await createStatefulMcpNamespace(createClusterMeshModules(), optionsFor(host.host, mode, { invoke }));
     const plugin = createClusterMeshPlugin({
-      runtime: { context: {}, receiptPort: {} } as never,
+      runtime: { context: {}, receiptPort: {}, generation: { generationId: 'conformance-1' } } as never,
       namespaces: [wrapped], mounts: { '/mcp': '/' },
     });
     const connection = await openClient(host, tokenRef, plugin);

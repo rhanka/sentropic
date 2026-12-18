@@ -1,0 +1,13 @@
+on: workflow_dispatch
+jobs:
+  pages-production:
+    runs-on: ubuntu-24.04
+    environment: pages-prod
+    steps:
+      - run: echo dry-run
+  render:
+    needs: [pages-production]
+    if: needs.pages-production.result == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo render
