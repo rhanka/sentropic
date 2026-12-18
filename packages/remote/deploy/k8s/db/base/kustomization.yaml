@@ -1,8 +1,8 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-# The tenant database of one Remote tier. No Secret is rendered here: every
-# credential comes from a Secret the operator creates from a local .env
-# (README.md, steps a and d), so no value ever enters this repository.
+# The tenant database of one Remote tier. The operator creates database Secrets
+# (README.md, steps a and d) and the platform supplies the backup S3 Secret.
+# This render contains no Secret values.
 #
 # `bootstrap-roles.sql` is not a Kubernetes resource either: it is fed to psql
 # over STDIN by the operator (README.md, step c).

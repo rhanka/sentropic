@@ -92,9 +92,14 @@ make -f packages/remote/Makefile render-remote-preprod API_PORT=9221 UI_PORT=542
 
 ## Database and migrations
 
-- One isolated, private, backed-up PostgreSQL per tier, in the tier namespace:
-  database `remote`, pod label `app.kubernetes.io/component: postgres`, ingress from
-  the application and migration Job pods only.
+- Each tier has a private database `remote`. The platform's `postgres-ingress`
+  policy selects `app.kubernetes.io/component: postgres` and admits TCP 5432
+  only from same-namespace pods labelled `app.kubernetes.io/name: remote`,
+  `app.kubernetes.io/name: remote-migration` or `app.kubernetes.io/component: pgbackup`.
+- The operator creates `remote-postgres-auth` (`POSTGRES_USER`, `POSTGRES_PASSWORD`)
+  for PostgreSQL and the dump init container. The platform supplies `remote-pgbackup`
+  (`S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT`,
+  `S3_PREFIX`) for upload and restore. Neither Secret reaches the app or migration Job.
 - Migrations run in the `remote-migration` Job, never at startup. It applies
   `sql/step-up-schema.sql` then `sql/audit-schema.sql` as `remote_migration`, then
   proves the grants, the refusals and the writer DSN, and fails closed.

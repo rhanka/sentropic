@@ -219,7 +219,7 @@ step f, complete step 6 and record at least one application audit event **before
 taking this backup. An empty `audit.events` in the snapshot fails the proof.
 
 ```sh
-JOB="remote-pgbackup-manual-$(date -u +%Y%m%dT%H%M%SZ)"
+JOB="remote-pgbackup-manual-$(date -u +%Y%m%dt%H%M%Sz)"
 kubectl -n "$NS" create job --from=cronjob/remote-pgbackup "$JOB"
 kubectl -n "$NS" wait --for=condition=complete "job/$JOB" --timeout=900s
 kubectl -n "$NS" logs "job/$JOB" -c dump --tail=20
@@ -373,10 +373,11 @@ enforces:
 
 ```sh
 s3cat() {
-  kubectl -n "$NS" run pgbackup-s3pull --rm -i --restart=Never \
+  kubectl -n "$NS" run pgbackup-s3pull --quiet --rm -i --restart=Never \
     --image="$TOOLBOX" \
     --overrides="$(cat <<JSON
-{"spec":{"containers":[{"name":"pgbackup-s3pull","image":"$TOOLBOX",
+{"spec":{"automountServiceAccountToken":false,"containers":[{"name":"pgbackup-s3pull","image":"$TOOLBOX",
+  "resources":{"requests":{"cpu":"50m","memory":"64Mi"},"limits":{"cpu":"250m","memory":"128Mi"}},
   "command":["sh","-c","s5cmd --endpoint-url \"\$S3_ENDPOINT\" cat \"s3://\$S3_BUCKET/\${S3_PREFIX}$1\""],
   "env":[{"name":"AWS_ACCESS_KEY_ID","valueFrom":{"secretKeyRef":{"name":"remote-pgbackup","key":"S3_ACCESS_KEY"}}},
          {"name":"AWS_SECRET_ACCESS_KEY","valueFrom":{"secretKeyRef":{"name":"remote-pgbackup","key":"S3_SECRET_KEY"}}},

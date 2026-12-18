@@ -234,7 +234,15 @@ test('every projected credential and per-tier TLS name is inventoried in the pla
     if (!row) continue;
     inventory.set(row[1], new Set([...row[2].matchAll(/`([^`]+)`/gu)].map((match) => match[1])));
   }
-  assert.ok(inventory.size >= 8, 'the request inventories the Secret references');
+  assert.ok(inventory.size >= 10, 'the request inventories the Secret references');
+  const backup = read('db/base/pgbackup-cronjob.yaml').spec?.jobTemplate.spec.template;
+  assert.equal(backup.metadata.labels['app.kubernetes.io/component'], 'pgbackup');
+  for (const container of [...backup.spec.initContainers, ...backup.spec.containers]) {
+    for (const variable of container.env) {
+      const ref = variable.valueFrom?.secretKeyRef;
+      if (ref) assert.ok(inventory.get(ref.name)?.has(ref.key), `${ref.name}/${ref.key} missing from inventory`);
+    }
+  }
 
   for (const tier of Object.keys(tiers) as (keyof typeof tiers)[]) {
     const namespace = 'sentropic-apps-remote-' + tier;
@@ -386,7 +394,8 @@ test('the platform request requires one isolated same-namespace database and bot
     'one isolated, private, backed-up PostgreSQL database per tier, in the tier namespace',
     'The database name is `remote`',
     '`app.kubernetes.io/component: postgres`',
-    'accept TCP 5432 from the pods labelled `app.kubernetes.io/name: remote` and `app.kubernetes.io/name: remote-migration` in the same namespace, and from no other peer',
+    'accept TCP 5432 from the pods labelled `app.kubernetes.io/name: remote`, `app.kubernetes.io/name: remote-migration` or `app.kubernetes.io/component: pgbackup` in the same namespace, and from no other peer',
+    'the three admitted ingress peers and one verified backup restore',
     'ServiceAccounts `remote` and `remote-migration`',
     'no Role, ClusterRole or binding',
     'no API token',
