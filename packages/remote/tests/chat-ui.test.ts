@@ -197,3 +197,20 @@ test('a replaced share clears the selection, writer and draft', async t => {
   assert.equal(f.socket.sent.at(-2)?.action, 'release');
   assert.equal(f.root.ownerDocument.activeElement, button(f.root, work.name!));
 });
+
+test('opt-out destroys visible text and the actionable view before late events', async t => {
+  const f = await fixture(t);
+  f.grant();
+  f.edit('local text');
+  f.emit({ delta: 'sensitive content' }, 'content_delta');
+  f.emit(approval);
+  await f.paint();
+  const old = button(f.root, 'Allow always');
+  f.socket.emit({ t: 'term.exit', ch: 2, sid: work.sid, reason: 'opt-out' });
+  old.click();
+  assert.equal(f.input.value, '');
+  assert.ok(f.input.disabled);
+  assert.equal(f.posts.length, 0);
+  assert.doesNotMatch(f.root.textContent!, /sensitive content|Check contents/);
+  assert.equal(f.root.ownerDocument.activeElement, button(f.root, 'Close terminal'));
+});

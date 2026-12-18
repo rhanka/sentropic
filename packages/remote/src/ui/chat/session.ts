@@ -42,7 +42,7 @@ export function sessionChat(parent: HTMLElement, terminal: ReturnType<typeof ope
     };
     const status = state === 'live' && !supported ? 'unavailable' : state;
     banner.textContent = [lost || model.gap ? labels.gap : '', labels[status]].filter(Boolean).join(' ');
-    panel.render();
+    panel.render(state === 'revoked');
     log.render(model, changed);
     panes(supported && state !== 'revoked', model.pending.size);
     clearTimeout(expiry);
@@ -85,7 +85,12 @@ export function sessionChat(parent: HTMLElement, terminal: ReturnType<typeof ope
         }, cursor);
       } else state = 'offline';
     }
-    if (snapshot.ended) { reset(); actions.dispose(); state = 'revoked'; }
+    if (snapshot.ended) {
+      cursor = undefined;
+      reset();
+      actions.dispose();
+      state = 'revoked';
+    }
     else if (snapshot.mapped && !view) state = 'unavailable';
     render(false);
   });

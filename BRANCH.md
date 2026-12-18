@@ -112,4 +112,5 @@
 - [x] U7b Reconcile bootstrap receipts and ignore unqualified or stale approval handles.
 - [x] U8d Route controlled pane and session intents through the existing controller.
 - [x] U8 Preserve panes and keyboard ownership in browser-gate and live-shell-ui.test.ts.
+- [x] U8e Clear drafts, terminal output, chat content and approval aliases on opt-out.
 - [ ] Run Remote build, standalone, workspace, packed and browser checks.
