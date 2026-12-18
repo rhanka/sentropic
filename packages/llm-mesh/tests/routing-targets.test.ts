@@ -1136,6 +1136,75 @@ describe('Mistral-hosted flash models (GLM 5.3 Flash, DeepSeek 4.1 Flash)', () =
   });
 });
 
+describe('Native Mistral 5 fast tiers (Mistral 5 Flash, Mistral 5 Nano)', () => {
+  const resolve = createCanonicalTargetResolver({ allowEquivalentModels: true });
+  const strictResolve = createCanonicalTargetResolver();
+  const strictCandidates = createCanonicalTargetCandidatesResolver();
+  const cases = [
+    ['mistral-5-flash', 'mistral-5-0-flash', 'Mistral 5 Flash'],
+    ['mistral-5-nano', 'mistral-5-0-nano', 'Mistral 5 Nano'],
+  ] as const;
+
+  it('declares both catalog profiles on the Mistral provider with unverified specifics', () => {
+    for (const [modelId, , label] of cases) {
+      const profile = modelProfiles.find((candidate) => candidate.modelId === modelId);
+      expect(profile, modelId).toMatchObject({
+        providerId: 'mistral',
+        modelId,
+        label,
+        reasoningTier: 'standard',
+        defaultTaskHints: ['chat'],
+      });
+      // No documented model card: vision, context window, max output and the
+      // effort ladder stay unknown (omitted), never guessed.
+      expect(profile?.capabilities.modalities.input, modelId).not.toContain('image');
+      expect(profile?.capabilities.contextWindowTokens, modelId).toBeUndefined();
+      expect(profile?.capabilities.maxOutputTokens, modelId).toBeUndefined();
+      expect(profile?.capabilities.reasoning.supportedEfforts, modelId).toBeUndefined();
+    }
+  });
+
+  it('routes both wire ids faithfully on the mistral-vibe transport', () => {
+    for (const [modelId] of cases) {
+      const target = {
+        providerId: 'mistral', transportProviderId: 'mistral-vibe', model: modelId,
+      };
+      expect(resolve(modelId), modelId).toEqual(target);
+      expect(strictResolve(modelId), modelId).toEqual(target);
+      expect(strictCandidates(modelId), modelId).toEqual([target]);
+    }
+  });
+
+  it('resolves the dated aliases to the wire ids under the strict resolver', () => {
+    for (const [model, alias] of cases) {
+      const target = {
+        providerId: 'mistral', transportProviderId: 'mistral-vibe', model,
+      };
+      expect(strictResolve(alias), alias).toEqual(target);
+      expect(strictCandidates(alias), alias).toEqual([target]);
+      expect(resolve(alias), alias).toEqual(target);
+      expect(normalizeExactModelId(alias), alias).toBe(model);
+      expect(normalizeExactModelId(`${alias}-high`), alias).toBe(model);
+    }
+  });
+
+  it('describes the dated alias rows as kind=alias and the wire ids as kind=faithful', () => {
+    const routes = describeCanonicalTargetRoutes();
+    for (const [model, alias] of cases) {
+      expect(routes.filter((route) => route.requestedId === alias)).toEqual([{
+        requestedId: alias,
+        providerId: 'mistral', transportProviderId: 'mistral-vibe',
+        model, kind: 'alias',
+      }]);
+      expect(routes.filter((route) => route.requestedId === model)).toEqual([{
+        requestedId: model,
+        providerId: 'mistral', transportProviderId: 'mistral-vibe',
+        model, kind: 'faithful',
+      }]);
+    }
+  });
+});
+
 it('defaults to exact identity without enabling the cross-model table', () => {
   const resolve = createCanonicalTargetCandidatesResolver();
   expect(resolve('claude-opus-5-5')).toEqual([]);

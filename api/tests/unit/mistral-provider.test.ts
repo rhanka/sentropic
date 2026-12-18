@@ -107,6 +107,13 @@ describe('MistralProviderRuntime', () => {
       expect(deepseekFlash).toBeDefined();
       expect(deepseekFlash!.providerId).toBe('mistral');
       expect(deepseekFlash!.reasoningTier).toBe('advanced');
+
+      for (const modelId of ['mistral-5-flash', 'mistral-5-nano']) {
+        const mistral5 = models.find((m) => m.modelId === modelId);
+        expect(mistral5, modelId).toBeDefined();
+        expect(mistral5!.providerId).toBe('mistral');
+        expect(mistral5!.reasoningTier).toBe('standard');
+      }
     });
   });
 
