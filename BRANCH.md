@@ -29,6 +29,7 @@
   - `spec/SPEC_EVOL_REMOTE_FASTLANE.md`
   - `packages/remote/src/broker/**`
   - `packages/remote/tests/chat-view.test.ts`
+  - `packages/remote/tests/chat-watch.test.ts`
   - `packages/remote/src/server/chat*.ts`
   - `packages/remote/src/server/remote.ts`
   - `packages/remote/src/main.ts`
@@ -45,6 +46,7 @@
   - [x] Document reason, impact and rollback before exceptions.
 
 ## Feedback Loop
+- [x] Merged origin/feat/rcc-transport through 784eb21ee for the R3 credit ledger.
 - [x] Merged origin/feat/rcc-transport through 64e263812 for R1 validated directions.
 - [x] Merged origin/feat/rcc-mesh through 7a436e37f for the T1 cursor-aware SSE encoder.
 - [x] BR1276-EX1. Before publication, use T1 from the sibling source in development and verified archives in the packed consumer. Remove the package Makefile wiring once pinned.
