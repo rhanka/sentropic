@@ -15,6 +15,7 @@ export class ChatFeed {
   #replayThrough: number;
   readonly #pending = new Map<string, Pending>();
   #capabilities?: Entry;
+  #fencedEpoch?: number;
   #closed = false;
   #reason = 'connecting';
   #wake?: () => void;
@@ -39,6 +40,10 @@ export class ChatFeed {
   get closed() { return this.#closed; }
   get reason() { return this.#reason; }
   get capabilities() { return this.#capabilities?.event.data; }
+
+  needsFreshControl(epoch: number) {
+    return this.#fencedEpoch === epoch;
+  }
   snapshot(now: number, approvals: boolean): ChatEvent[] {
     const rows = this.store.entries(now);
     const events = rows.map(row => this.render(row, now, approvals));
@@ -59,7 +64,7 @@ export class ChatFeed {
     const rows = this.store.entries(now);
     const epoch = this.controllerEpoch?.();
     for (const [id, pending] of this.#pending) {
-      if (this.controllerEpoch && (epoch === undefined || epoch !== pending.epoch)) {
+      if (this.controllerEpoch && (epoch === undefined || epoch !== pending.epoch || this.needsFreshControl(epoch))) {
         delete pending.approvalId;
         delete pending.requestId;
       }
@@ -102,6 +107,7 @@ export class ChatFeed {
   }
 
   unavailable(reason: string) {
+    if (reason === 'gap') this.#fencedEpoch = this.controllerEpoch?.();
     this.onDisconnect?.();
     this.notice = undefined;
     this.drain(Infinity);
@@ -140,6 +146,9 @@ export class ChatFeed {
         event.data.literalInput = event.data.permissionResponse = 'unavailable';
         this.#wake?.();
         return;
+      }
+      if (this.#capabilities && revision !== this.capabilities?.revision) {
+        this.#fencedEpoch = this.controllerEpoch?.();
       }
       if (revision !== this.capabilities?.revision || event.data.structuredDeltas !== 'installed-qualified' ||
           event.data.permissionResponse !== 'installed-qualified' ||

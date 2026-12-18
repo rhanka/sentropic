@@ -18,13 +18,13 @@ export interface Reservation {
   readonly view: string;
   readonly scope: string;
   readonly createdAt: number;
-  winner?: string;
+  winners?: string[];
   reply?: Reply;
 }
 
 export interface CommandStore {
   reserve(view: ChatView, route: string, key: string, body: readonly unknown[], now: number): Reservation | Reply;
-  claim(row: Reservation, messageId: string, displayId: string): boolean;
+  claim(row: Reservation, messageId: string, displayId: string, requestId: string): boolean;
   complete(row: Reservation, reply: Reply): Reply;
   receipts(view: ChatView, now: number): Receipt[];
 }
@@ -51,7 +51,7 @@ export class VolatileCommands implements CommandStore {
     for (const [key, row] of this.#rows) {
       if (row.reply && row.reply.status !== 202 && now - row.createdAt >= 120_000) {
         this.#rows.delete(key);
-        if (row.winner) this.#winners.delete(row.winner);
+        for (const key of row.winners ?? []) this.#winners.delete(key);
       }
     }
   }
@@ -74,19 +74,19 @@ export class VolatileCommands implements CommandStore {
   }
 
   // Stable display identity survives a native request alias refresh or controller transfer.
-  claim(row: Reservation, messageId: string, displayId: string): boolean {
-    const winner = this.#hash([row.scope, messageId, displayId]);
-    if (this.#winners.has(winner)) return false;
-    this.#winners.add(winner);
-    row.winner = winner;
+  claim(row: Reservation, messageId: string, displayId: string, requestId: string): boolean {
+    const keys = [this.#hash([row.scope, messageId, displayId]), this.#hash([row.scope, requestId])];
+    if (row.winners || keys.some(key => this.#winners.has(key))) return false;
+    for (const key of keys) this.#winners.add(key);
+    row.winners = keys;
     return true;
   }
 
   complete(row: Reservation, reply: Reply): Reply {
-    if (row.winner && !reply.receipt) {
+    if (row.winners && !reply.receipt) {
       // Only a refusal proven to precede dispatch releases the request.
-      this.#winners.delete(row.winner);
-      delete row.winner;
+      for (const key of row.winners) this.#winners.delete(key);
+      delete row.winners;
     }
     row.reply = reply;
     return reply;

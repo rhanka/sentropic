@@ -28,7 +28,7 @@ export function permission(req: CommandRequest, store: CommandStore, row: Reserv
     typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt) || entry.event.data.argsDigest !== argsDigest) {
     return refuse(409, 'incomplete-request');
   }
-  if (!store.claim(row, messageId, displayId)) return refuse(409, 'already-claimed');
+  if (!store.claim(row, messageId, displayId, requestId)) return refuse(409, 'already-claimed');
   return {
     payload: { t: 'sx.permission', requestId, argsDigest, decision },
     current: () => find() === item && item.requestId === requestId && item.entry === entry &&
