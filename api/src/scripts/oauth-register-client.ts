@@ -77,6 +77,7 @@
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
+import { REMOTE_CLIENT_ID } from './remote-client-id';
 import { eq } from 'drizzle-orm';
 
 import { db, pool } from '../db/client';
@@ -103,7 +104,7 @@ export const PASSKEY_FRESH_ACR = 'urn:sentropic:loa:passkey-fresh';
 export const BEARER_ACR = 'urn:sentropic:loa:bearer';
 
 /** The Remote Control browser site (SPEC_EVOL_REMOTE_FASTLANE §5.5: client id = ID-token audience). */
-export const REMOTE_CLIENT_ID = 'remote' as const;
+export { REMOTE_CLIENT_ID };
 
 /**
  * Site (mesh/environment) names that are NEVER a tenant id (WET-2.2 clause 1: the shared tenant of the
@@ -373,6 +374,7 @@ const enforceRemotePresetPolicy = (values: OAuthClientRegistrationValues): void 
   const refused = (message: string): never => {
     throw new Error(`OAUTH_CLIENT_PRESET '${REMOTE_CLIENT_ID}' ${message}.`);
   };
+  if (values.clientId !== REMOTE_CLIENT_ID) refused('requires OAUTH_CLIENT_ID remote');
   if (values.redirectUris.length !== 1 || !REMOTE_REDIRECT_URI_PATTERN.test(values.redirectUris[0] ?? '')) {
     refused(
       `requires exactly one redirect URI matching 'https://[preprod.]remote.sent-tech.ca/auth/callback' ` +
