@@ -220,11 +220,19 @@ async function acquire(page, shell) {
 }
 
 async function success(page) {
-  await acquire(page, shells.main);
+  const [bootstrap] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname ===
+      '/api/v1/chat/sessions/' + encodeURIComponent(shells.main.sid) + '/bootstrap'),
+    acquire(page, shells.main),
+  ]);
+  assert.equal(bootstrap.status(), 200, 'chat bootstrap must reach the authenticated API through the edge');
+  assert.equal(bootstrap.headers()['sentropic-chat-protocol'], '1');
   const viewport = page.viewportSize();
   const terminal = await page.locator('#terminal-panel').elementHandle();
   for (const width of [1440, 1024, 390]) {
     await page.setViewportSize({ width, height: 844 });
+    // The Chromium resize event and ResizeObserver run after setViewportSize resolves.
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
     assert.equal(await page.locator('st-chat-code-workspace').count(), 1);
     assert.equal(await page.locator('main#main-panel').count(), 1);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
