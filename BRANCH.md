@@ -40,6 +40,7 @@
   - [x] Record reason, impact and rollback before exceptions.
 
 ## Feedback Loop
+- [x] Merged origin/feat/rcc-projection at bd2e6ed89. Closing a parked feed settles pending receipts and keeps only cursor checkpoints.
 - [x] Merged 420b52df2 from origin/feat/rcc-projection to bind aliases to the controller epoch.
 - [x] Merged 5e7126ef2 from origin/feat/rcc-projection for R3 continuation and mesh ownership tests.
 - [x] Merged 5e006ddb8 from origin/feat/rcc-projection for shared broker and route composition.
