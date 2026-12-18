@@ -58,3 +58,21 @@ test('a rejected event forces resync and cannot commit its id', async t => {
   assert.ok(states.includes('gap'));
   assert.equal(stop(), undefined);
 });
+
+test('bootstrap reconciles native receipts without a new command', async t => {
+  const receipts: unknown[] = [];
+  const done = Promise.withResolvers<void>();
+  const stop = connectChat(async (url, init) => {
+    assert.equal(init?.method, undefined);
+    if (String(url).endsWith('bootstrap')) return Response.json({
+      cursor: 'c', events: [], receipts: [{ inputId: 'opaque', disposition: 'applied' }],
+    });
+    return new Response(null, { status: 403 });
+  }, 's', 'view', {
+    receipt: data => receipts.push(data),
+    reset() {}, apply: assert.fail, state(value) { if (value === 'revoked') done.resolve(); },
+  });
+  t.after(() => { stop(); });
+  await done.promise;
+  assert.deepEqual(receipts, [{ inputId: 'opaque', disposition: 'applied' }]);
+});
