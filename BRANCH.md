@@ -64,4 +64,5 @@
 - [x] R3. Subscribe once per mapping and replenish independent bounded credit after drain.
 - [x] Bootstrap once via `watchChat(view, { onEvent, onUnavailable, onClose }, checkpoint?)`. Resolve onEvent after drain. Park only on transport loss.
 - [x] Cover timeout, late discovery, slow readers, PTY and close in tests/chat-watch.test.ts.
+- [x] Test resume credit, reversed drains, invalid subscriptions, byte exhaustion and immediate revocation.
 - [ ] Run Remote package gates and inspect CI and review findings before handoff.

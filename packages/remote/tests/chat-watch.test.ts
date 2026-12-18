@@ -73,3 +73,55 @@ test('a slow reader cannot stall PTY traffic and close cancels deferred grants',
   await stalled;
   assert.equal(node.socket.all('x-sx-watch').length, 1);
 });
+
+test('resume retains its initial pair and only acknowledges the fully drained prefix', async t => {
+  const { node, view, sink, watch, send, ch, states, clock } = await reader(t);
+  const releases: (() => void)[] = [];
+  const checkpoint = { producer: 'cli', afterCliSeq: 2 };
+  watch(view, { ...sink, onEvent: () => new Promise<void>(resolve => releases.push(resolve)) }, checkpoint);
+  checkpoint.afterCliSeq = 99;
+  const bytes = send(events[2]) + send(events[3]);
+  releases[1]();
+  await Promise.resolve();
+  assert.equal(node.socket.all('x-sx-watch').length, 1);
+  releases[0]();
+  await Promise.resolve();
+  assert.deepEqual(node.socket.last('x-sx-watch'), {
+    t: 'x-sx-watch', ch, sid: terminal.sid, producer: 'cli', afterCliSeq: 2,
+    receivedThroughSeq: 2, receivedThroughBytes: bytes, sendLimitSeq: 10, sendLimitBytes: 131072 + bytes,
+  });
+  clock.advance(2500);
+  assert.deepEqual(states, []);
+});
+
+test('a missing watch, wrong SID, false byte count or absent initial snapshot fails closed', async t => {
+  for (const fault of ['watch', 'sid', 'bytes', 'snapshot']) {
+    const { node, view, sink, watch, states, ch } = await reader(t);
+    if (fault !== 'watch') watch(view, sink);
+    const event = { ...events[fault === 'snapshot' ? 2 : 0], ch, sid: fault === 'sid' ? 'other' : terminal.sid };
+    node.receive(event, trunkRecordJcsBytes(event).length - Number(fault === 'bytes'));
+    assert.equal(node.socket.closed, 'protocol-error');
+    assert.deepEqual(states, fault === 'watch' ? [] : ['parked']);
+  }
+});
+
+test('a stalled sink cannot exceed 128 KiB even with record slots remaining', async t => {
+  const { node, view, watch, sink, send } = await reader(t);
+  let delivered = 0;
+  watch(view, { ...sink, onEvent: () => { delivered++; return new Promise<void>(() => {}); } });
+  send(events[0]);
+  const delta = { ...events[2], payload: { turnId: 'a', sequence: 2, data: { delta: '🌐'.repeat(6000) } } };
+  for (let seq = 2; seq <= 7; seq++) send(delta, seq);
+  assert.equal(delivered, 6);
+  assert.equal(node.socket.closed, 'protocol-error');
+});
+
+test('revocation retires the watch immediately, before a timeout or further event', async t => {
+  const { service, view, sink, watch, states, clock, send } = await reader(t);
+  watch(view, sink);
+  service.revokeShare(terminal.sid);
+  assert.deepEqual(states, ['closed']);
+  clock.advance(2500);
+  send(events[0]);
+  assert.deepEqual(states, ['closed']);
+});
