@@ -1,6 +1,6 @@
 export * from './types.js';
 export * from './schema.js';
-export * from './encoding.js';
+export * from './codec.js';
 export * from './json.js';
 export * from './recipe.js';
 export * from './output.js';

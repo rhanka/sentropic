@@ -1,7 +1,7 @@
 import type { CompileRecipeV1 } from './types.js';
 import { COMPILE_RECIPE_DOMAIN } from './types.js';
 import { EXECUTION_NODE_V1_COMPILE_RECIPE_SCHEMA, matchesCompileSchema } from './schema.js';
-import { CompileContractError, compileCanonicalJson, compileDecodeBase64, compileSha256, normalizeCompilePath } from './encoding.js';
+import { CompileContractError, compileCanonicalJson, compileDecodeBase64, compileSha256, normalizeCompilePath } from './codec.js';
 
 const refuse = (code: string): never => { throw new CompileContractError(code); };
 function sortedUnique(values: string[], code: string): void {
