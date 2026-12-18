@@ -15,6 +15,7 @@ const consumer = resolve(directory);
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
 const problems = [];
 
+const expectedChat = readJson(join(consumer, "package.json")).config?.chatServerCandidate;
 const locks = ['package-lock.json', 'node_modules/.package-lock.json'];
 const candidates = archives.map((file) => ({
   file: basename(file),
@@ -22,6 +23,8 @@ const candidates = archives.map((file) => ({
   manifest: JSON.parse(execFileSync('tar', ['-xOzf', file, 'package/package.json'], { encoding: 'utf8' })),
 }));
 
+const chat = candidates.find(({ manifest }) => manifest.name === "@sentropic/chat-server");
+if (!expectedChat || chat?.manifest.version !== expectedChat) problems.push("Unexpected chat-server candidate version");
 const mesh = candidates.find(({ manifest }) => manifest.name === '@sentropic/cluster-mesh');
 const pinned = readJson(join(consumer, 'package.json')).config?.clusterMeshCandidate;
 if (!pinned || mesh?.manifest.version !== pinned) problems.push('Unexpected cluster-mesh candidate version');
