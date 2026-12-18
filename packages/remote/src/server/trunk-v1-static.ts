@@ -1,4 +1,5 @@
 import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto';
+import { encodeTrunkFrame, isSxRecord, isSxWatch, trunkRecordDirection, trunkRecordJcsBytes } from '#cluster-mesh/trunk';
 import type { KeyObject } from 'node:crypto';
 import type { BrokerAudit } from '../audit/broker.ts';
 import type { BrokerClock, BrokerSocket, TrunkFrame, TrunkRecord } from '../broker/protocol.ts';
@@ -383,8 +384,28 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
     return true;
   }
 
+  function structured(type: unknown): type is string {
+    return typeof type === 'string' && (type.startsWith('sx.') || type === 'x-sx-watch');
+  }
+
+  // Check before x-* extension handling, casts and recursive canonicalization.
+  function acceptInbound(frame: Record<string, unknown>, bytes: Buffer): boolean {
+    if (!structured(frame.t)) return true;
+    return trunkRecordDirection(frame.t) === 'node-to-app' && isSxRecord(frame) &&
+      bytes.equals(trunkRecordJcsBytes(frame));
+  }
+
   function emit(link: Link, record: Record<string, unknown>): boolean {
     if (link.closed) return false;
+    if (structured(record.t)) {
+      const frame = { ...record, v: 1, s: link.outbound.last + 1 };
+      if (!link.live || trunkRecordDirection(record.t) !== 'app-to-node' ||
+          !(isSxWatch(frame) || isSxRecord(frame))) return false;
+      // Check escaped UTF-8 bytes with the actual next sequence before committing it.
+      const bytes = encodeTrunkFrame(frame);
+      link.outbound.reserve();
+      return link.transport.write(bytes);
+    }
     return link.transport.write(
       encodeRecord({ ...record, v: 1, s: link.outbound.reserve() }, TRUNK_RECORD_MAX_BYTES),
     );
@@ -882,7 +903,7 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
   function onChunk(link: Link, decoder: FrameDecoder, chunk: Uint8Array): void {
     let records: Record<string, unknown>[];
     try {
-      records = decoder.push(chunk);
+      records = decoder.push(chunk, TRUNK_RECORD_MAX_BYTES, acceptInbound);
     } catch {
       return refuse(link, 'protocol-error', 'invalid-frame');
     }

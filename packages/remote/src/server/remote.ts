@@ -28,8 +28,8 @@ export type PrepareBrowserUpgrade = (request: Request) => Promise<BrowserUpgrade
 
 export interface TrunkConnection {
   // The trunk adapter owns its link-wide envelope sequencing and supplies the
-  // measured JCS byte length for catalogue records after wire validation.
-  receive(record: TrunkRecord, encodedCatalogueBytes?: number): void;
+  // measured JCS byte length for catalogue and structured records after wire validation.
+  receive(record: TrunkRecord, encodedBytes?: number): void;
   disconnect(): void;
 }
 export interface TrunkServer {
