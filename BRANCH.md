@@ -12,6 +12,8 @@
   - `BRANCH.md`
   - `packages/remote/src/chat/**`
   - `packages/cluster-mesh/src/trunk/**`
+  - `packages/cluster-mesh/src/modules/catalog.ts`
+  - `packages/cluster-mesh/tests/modules/registry.spec.ts`
   - `packages/cluster-mesh/src/memory/host-entry.ts`
   - `packages/cluster-mesh/tests/remote/**`
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
@@ -46,6 +48,7 @@
   - [x] Document reason, impact and rollback before exceptions.
 
 ## Feedback Loop
+- [x] Merged origin/feat/rcc-transport at 9d453f19e and origin/feat/rcc-mesh through 5ec7df588 for the corrected 0.32 comments range and packed permission checks.
 - [x] Merged origin/feat/rcc-transport through 697d4b0fc including origin/feat/rcc-mesh 76806d64c for X0 and R3 tests.
 - [x] Merged origin/feat/rcc-transport through a71fe2dc5 for R3 live subscriptions.
 - [x] Merged origin/feat/rcc-transport through 784eb21ee for the R3 credit ledger.
@@ -76,7 +79,8 @@
 - [x] R6 seal view checkpoints. Test tamper, rollover, ninth stream and continuation in tests/chat/cursor.test.ts.
 - [x] R7 mount guarded bootstrap. Test owner, origin, no-store and terminal-only responses in tests/chat/routes.test.ts.
 - [x] R8 stream continuous SSE. Cover slow readers, heartbeats, reconnect, UTF-8 and abort in tests/chat/stream.test.ts.
-- [ ] Run Remote typecheck, build, standalone, workspace and packed gates. Check PR jobs and reviews.
+- [x] Run Remote typecheck, build, standalone, workspace, packed, database, browser, image and strict interop gates.
+- [ ] Confirm green CI and close PR reviews. The previous run was cancelled by the account owner.
 - [x] R6a authenticate bounded stream positions with a generation key.
 - [x] R4a map ordered output, errors and preview metadata to named events.
 - [x] R4b project native prompts, permissions, receipts and capability snapshots.
