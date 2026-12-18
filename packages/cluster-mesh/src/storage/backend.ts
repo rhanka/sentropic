@@ -6,12 +6,26 @@
 // increment below keeps its frozen behavior.
 
 import { compareU64Counter, isU64Counter, nextU64Counter } from './contracts.js';
+import type {
+  GenerationBeginOptions,
+  GenerationRebaseOptions,
+  GenerationRebaseResult,
+  GenerationRetention,
+  GenerationRetirement,
+  GenerationStageInput,
+  GenerationPinV2,
+  PinAcquisitionOptionsV2,
+  QualifiedAuthorityCommitContext,
+  QualifiedAuthorityReadContext,
+  RebaseBackendMaxima,
+  StorageScope,
+} from './contracts.js';
 import type { CommitReceipt } from './atomic.js';
 import { IndexedMap, forkIndexedMap } from './indexed-map.js';
 import type { IndexedHistory } from './indexed-history.js';
 import { StorageInvalidCommandError } from './errors.js';
-import type { StorageScope } from './contracts.js';
-import type { GenerationStore } from './generations.js';
+import type { GenerationBase, GenerationHandle, GenerationPin, GenerationReceipt, GenerationState, GenerationStore } from './generations.js';
+import type { GenerationFamilyClaim } from './profiles.js';
 
 export interface BackendChainRecord {
   readonly id: string;
@@ -109,17 +123,75 @@ const validateBackendSequences = (state: BackendScopeState): void => {
   }
 };
 
+/** K5b-1 (AMEND-L3A-2 §12.2 C, AMEND-L3A-3 §8.3 (b)): indexed generation backend SPI. */
+export interface GenerationLifecycleEvidence {
+  readonly generation: string;
+  readonly viewRef: string;
+  readonly lineage: string;
+  readonly base: GenerationBase;
+  readonly state: GenerationState;
+  readonly retention: GenerationRetention;
+  readonly retirement: GenerationRetirement;
+}
+
+export interface GenerationLineageEvidence {
+  readonly lineage: string;
+  readonly viewRef: string;
+  readonly tip: string;
+  readonly steps: number;
+  readonly binding: 'unbound' | 'active' | 'consumed' | 'released';
+  readonly purged: null | 'committed' | 'private';
+}
+
+export interface LeasedSnapshotsV2Policy {
+  readonly maxPinTtlMs: number;
+  readonly pinMetadataRetentionMs: number;
+}
+
+export interface LeasedSnapshotBackendPort {
+  acquirePinV1(ctx: QualifiedAuthorityReadContext, views: readonly string[], ttlMs: number): Promise<GenerationPin>;
+  readPinnedV1(ctx: QualifiedAuthorityReadContext, pin: GenerationPin, view: string, key: string): Promise<string | null>;
+  releasePinV1(ctx: QualifiedAuthorityReadContext, pin: GenerationPin): Promise<void>;
+  acquirePinV2(ctx: QualifiedAuthorityReadContext, views: readonly string[], ttlMs: number, options: PinAcquisitionOptionsV2): Promise<GenerationPinV2>;
+  readPinnedV2(ctx: QualifiedAuthorityReadContext, pin: GenerationPinV2, view: string, key: string): Promise<string | null>;
+  releasePinV2(ctx: QualifiedAuthorityReadContext, pin: GenerationPinV2): Promise<void>;
+}
+
+export interface GenerationBackendPort {
+  readonly claims: readonly GenerationFamilyClaim[];
+  readonly rebaseMaxima: Readonly<RebaseBackendMaxima>;
+  readonly leasePolicyV2?: Readonly<LeasedSnapshotsV2Policy>;
+  beginGeneration(ctx: QualifiedAuthorityCommitContext, view: string, options: GenerationBeginOptions): Promise<GenerationHandle>;
+  stageGeneration(ctx: QualifiedAuthorityCommitContext, handle: GenerationHandle, input: GenerationStageInput): Promise<void>;
+  sealGenerationStep(ctx: QualifiedAuthorityCommitContext, handle: GenerationHandle, budget: number): Promise<{ readonly state: GenerationState; readonly remaining: number }>;
+  publishGeneration(ctx: QualifiedAuthorityCommitContext, handle: GenerationHandle, input: { readonly metadata: string }): Promise<GenerationReceipt>;
+  rebaseGeneration(ctx: QualifiedAuthorityCommitContext, handle: GenerationHandle, options: GenerationRebaseOptions, effectiveLimits: Readonly<RebaseBackendMaxima>): Promise<GenerationRebaseResult>;
+  abortGeneration(ctx: QualifiedAuthorityCommitContext, handle: GenerationHandle): Promise<void>;
+  readGenerationState(ctx: QualifiedAuthorityReadContext, view: string, generation: string): Promise<GenerationState | null>;
+  readViewPointer(ctx: QualifiedAuthorityReadContext, view: string): Promise<{ readonly generation: string | null; readonly version: number; readonly metadata: string | null }>;
+  readCurrentRecord(ctx: QualifiedAuthorityReadContext, view: string, key: string): Promise<string | null>;
+  readCurrentProjection(ctx: QualifiedAuthorityReadContext, view: string, key: string): Promise<string | null>;
+  readGenerationReceipt(ctx: QualifiedAuthorityReadContext, view: string, generation: string): Promise<GenerationReceipt | null>;
+  readGenerationJournal(ctx: QualifiedAuthorityReadContext, view: string): Promise<readonly { readonly generation: string; readonly pointerVersion: number; readonly receipt: string }[]>;
+  reclaimGenerations(ctx: QualifiedAuthorityCommitContext, view: string): Promise<readonly string[]>;
+  disposeGenerationsMandatory(ctx: QualifiedAuthorityCommitContext, view: string): Promise<readonly string[]>;
+  purgeViewGenerations(ctx: QualifiedAuthorityCommitContext, view: string, privacy: 'committed' | 'private'): Promise<readonly string[]>;
+  lifecycleEvidence(ctx: QualifiedAuthorityCommitContext, generation: string): Promise<{ readonly e1: GenerationLifecycleEvidence; readonly lineage: GenerationLineageEvidence } | null>;
+  readonly leases?: LeasedSnapshotBackendPort;
+}
+
 /** Neutral per-kernel store: one map of scopes, no durability claim. */
 export class MemoryBackend {
   readonly scopes = new Map<string, BackendScopeState>();
   private identity: { readonly moduleId: string; readonly incarnation: string } | null = null;
   private readonly controls = new Map<string, unknown>();
 
-  /** K5: an optional generation store; its declared qualification bounds
-   * which generation profiles the kernel advertises over this backend. */
+  /** K5/K5b: optional legacy GenerationStore or indexed GenerationBackendPort;
+   * declared qualification bounds which generation profiles are advertised. */
   constructor(
     private readonly createScope: () => BackendScopeState = createBackendScopeState,
     readonly generationStore?: GenerationStore,
+    readonly generationBackend?: GenerationBackendPort,
   ) {}
 
   bindIdentity(moduleId: string, incarnation: string | undefined, create: () => string): string {

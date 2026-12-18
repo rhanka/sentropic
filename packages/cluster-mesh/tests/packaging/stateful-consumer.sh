@@ -14,14 +14,25 @@ pack_candidate() {
 for package in oauth-verify mcp-auth mcp-platform cluster-mesh; do
   pack_candidate "$package"
 done
+# The selected lock can name an unpublished contracts sibling. Use the verified
+# candidate only when this release train selected it for sibling qualification.
+contracts_archive=""
+if [ -n "${CI_PACKAGE_CANDIDATES:-}" ]; then
+  selected="$(node -p 'require(process.argv[1]).siblingSelection.includes("contracts")' "$CI_PACKAGE_CANDIDATES/candidates.json")"
+  if [ "$selected" = true ]; then
+    contracts_archive="$(pack_candidate contracts)"
+    test -f "$contracts_archive"
+  fi
+fi
 sha256sum "$pack_dir"/*.tgz
 # Authorize the transitive candidate through the frozen installer's archive manifest.
 # The consumer still declares only cluster-mesh as its runtime dependency.
 node --input-type=module -e '
   import fs from "node:fs";
-  fs.writeFileSync(process.argv[1] + "/package.json", JSON.stringify({ private: true,
-    overrides: { "@sentropic/mcp-platform": "file:" + process.argv[2] } }));
-' "$pack_dir" "$pack_dir"/sentropic-mcp-platform-*.tgz
+  const overrides = { "@sentropic/mcp-platform": "file:" + process.argv[2] };
+  if (process.argv[3]) overrides["@sentropic/contracts"] = "file:" + process.argv[3];
+  fs.writeFileSync(process.argv[1] + "/package.json", JSON.stringify({ private: true, overrides }));
+' "$pack_dir" "$pack_dir"/sentropic-mcp-platform-*.tgz "$contracts_archive"
 cd "$consumer"
 npm init -y >/dev/null
 npm pkg set type=module >/dev/null
