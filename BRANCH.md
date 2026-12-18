@@ -29,6 +29,7 @@
   - [x] Record reason, impact and rollback before exceptions.
 
 ## Feedback Loop
+- [x] Merged 4564df244 from origin/feat/rcc-projection for R6 bound view continuation.
 - [x] Merged 31d20b29d from origin/feat/rcc-transport for R2 relocation inventory.
 - [x] Merged 36d8389ba from origin/feat/rcc-transport for R2 share revision checks.
 - [x] Merged e617151f2 from origin/feat/rcc-projection for R5 pending aliases.
