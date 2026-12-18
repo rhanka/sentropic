@@ -1,66 +1,41 @@
-# Revoke the tier Remote OAuth client and prepare rollback for production
+# feat(llm-mesh): account inventory V1 contract and pure classifier (h2a#1122 L1)
 
 ## Objective
-- [x] Scope M9 to the exact Remote client and its grants. Keep Pages and shared keys intact.
+- [x] Define the local account inventory contract and classify authenticated metadata for rhanka/h2a#1122.
 
 ## Scope / Guardrails
-- [x] Use tmp/clones/remote-rollback, test-remote-rollback, ports 9592 / 5892 / 1592.
-- [x] No cluster changes or merge. Use the existing registration Job for controlled reapplication.
+- [x] Use synthetic input in test-acct-inv-l1. No services, storage access, administrative lookup or release.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/remote/deploy/**`
-  - `packages/remote/equivalence.json`
-  - `packages/remote/tests/**`
-  - `api/src/scripts/**`
-  - `api/tests/api/auth/**`
-  - `api/package.json`
-  - `deploy/k8s/base/*oauth-remote*.yaml`
-  - `deploy/k8s/overlays/preprod/idp-identity-sync/**`
-  - `deploy/ci/idp-identity-sync/**`
-  - `scripts/ci/oauth-remote*.mjs`
-  - `scripts/ci/consumer-locks.json`
-  - `Makefile`
+  - `packages/llm-mesh/package.json`
+  - `packages/llm-mesh/src/inventory.ts`
+  - `packages/llm-mesh/src/inventory-metadata.ts`
+  - `packages/llm-mesh/tests/inventory.test.ts`
 - **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
-  - `plan/**`
+  - `packages/llm-mesh/src/node/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `api/drizzle/*.sql`
   - `.github/workflows/**`
+  - `api/drizzle/*.sql`
 
 ## Feedback Loop
-- [x] Assert the bound CM ledger rows and exercise a userinfo-compatible token before and after rollback.
-- [x] Hydrogen 2 — expose DRY_RUN in the governed Job, test its rendered arguments and start unit 2 with a preview.
-- [x] Hydrogen 2 — rehearse disable and revoke through the exclusive writer with a rollback sentinel.
-- [x] Hydrogen 1 — re-enable via the audited Remote registration upsert and check repeat registration.
-- [x] Hydrogen 1 — audit Remote disable, grant removal and each CM revocation in the writer transaction.
-- [x] Use the CM OAuth reader for account consents. Assert revocation independently after deletion and after replica import.
-- [x] BR09-EX3 adds only the published contracts 0.3.2 consumer profile for mesh 0.31.2. Remove that entry to revert the frozen registry update.
-- [x] BR09-EX2 records the rollback guide and refreshes only the changed DSN fixture digest. Revert with the fixture and guide.
-- [x] BR09-EX1 permits Makefile for a governed Remote Job and test wiring. Remove the additive target and test entry to revert.
+- [x] Defer version bump and release to L2 as requested. The package bump check may block this draft.
 
 ## AI Flaky tests
-- [x] No exceptions requested.
+- [x] No exceptions.
 
 ## Orchestration Mode (AI-selected)
-- [x] Mono-branch for the rollback rehearsal.
+- [x] Mono-branch for L1.
 
 ## UAT Management
-- [ ] Operator rehearses units 1–7 in preprod. No UI, plugin or IDE changes.
+- [x] Verify generated rows using fixtures. No UI or CLI changes.
 
 ## Plan / Todo (lot-based)
-- [x] Inspect the activation receipt, IdP and pinned site-login implementation.
-- [x] Pin Traefik hairpin egress in manifests.test.ts.
-- [x] Separate optional audit keys in overlay-contract.test.ts and check credential-projection.test.ts.
-- [x] Mutate the isolated DSN projection in negative fixtures.
-- [x] Normalize effective ACLs in the restore procedure.
-- [x] Record cookie evidence and run session-rollback.test.ts.
-- [x] Implement transactional client removal and verification.
-- [x] Protect tier-local Remote policy and grants during sync and run clients-test.sh.
-- [x] Exercise the governed Job wrapper locally.
-- [x] Prove HTTP refusals, reapplication and policy isolation in oauth-remote-rollback.test.ts.
-- [x] Document rehearsal commands in packages/remote/deploy/OAUTH-ROLLBACK.md, separate from workload namespace withdrawal.
-- [x] Local checks passed for 44 API tests, API typecheck and lint (warnings), the compiled verification entrypoint, 107 sync checks, SQL sync, 14 Job tests, 70 rendered manifest tests and the session rollback tests.
-- [ ] Verify required checks and review threads. Leave merge to the conductor.
+- [x] Verify the branch and compare the stored record fields with the local writers.
+- [x] Run the three failing cases in `packages/llm-mesh/tests/inventory.test.ts`.
+- [ ] Export the V1 contract, isolate bad records and project visible rows.
+- [ ] Check types and run all llm-mesh tests with two workers.
