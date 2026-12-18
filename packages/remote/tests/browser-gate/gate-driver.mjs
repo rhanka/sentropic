@@ -154,9 +154,13 @@ async function assertVisibleOutput(page, marker, color) {
     const span = [...row.querySelectorAll('span')].find((candidate) => candidate.textContent.includes(text)) ?? row;
     return {
       screen: box(document.querySelector('#terminal-output')), row: box(row), text: box(span),
+      lastRow: box(rows.at(-1)),
       tops: new Set(rows.map((candidate) => Math.round(candidate.getBoundingClientRect().y))).size, rows: rows.length,
       color: getComputedStyle(span).color, family: getComputedStyle(span).fontFamily, space: getComputedStyle(span).whiteSpace,
       background: getComputedStyle(document.querySelector('#terminal-output .xterm-scrollable-element')).backgroundColor,
+      panel: getComputedStyle(document.querySelector('#terminal-output')).backgroundColor,
+      foreground: getComputedStyle(document.querySelector('#terminal-output')).color,
+      mono: getComputedStyle(document.documentElement).getPropertyValue('--st-font-mono').trim(),
     };
   }, marker);
   console.log(`terminal layout ${JSON.stringify(layout)}`);
@@ -165,6 +169,10 @@ async function assertVisibleOutput(page, marker, color) {
   assert.equal(layout.tops, layout.rows, 'the rows do not overlap');
   assert.ok(layout.row.y >= layout.screen.y && layout.row.y + layout.row.height <= layout.screen.y + layout.screen.height + 1, 'the output is inside the terminal');
   assert.ok(contrast(layout.color, layout.background) >= 4.5, `the text is readable: ${layout.color} on ${layout.background}`);
+  assert.ok(layout.lastRow.y + layout.lastRow.height <= layout.screen.y + layout.screen.height + 1, 'the bottom row fits');
+  assert.equal(layout.background, layout.panel, 'xterm matches the inverse panel');
+  assert.ok(channels(layout.foreground).every((value, i) => value > channels(layout.panel)[i]), 'light terminal text on dark');
+  assert.equal(layout.family.replace(/["' ]/gu, ''), layout.mono.replace(/["' ]/gu, ''));
   assert.match(layout.family, /mono|courier/iu, 'the terminal font is fixed-pitch');
   assert.match(layout.space, /pre/u, 'the terminal keeps its spaces');
   if (color) assert.deepEqual(channels(layout.color), color, `${marker} keeps its colour`);

@@ -36,6 +36,7 @@
 - [x] Select and close a session from the keyboard and verify the terminal actions.
 
 ## Plan / Todo (lot-based)
+- [x] Verify AppChrome, clipboard feedback, keyboard focus, terminal contrast, font and bottom row in the browser.
 - [x] Switch main controls between French and English without remounting the terminal.
 - [x] Fit all terminal keys at 390 px and retain the state of unavailable sessions.
 - [x] Keep session IDs out of the DOM and use NavShell to keep mobile setup actions visible.
@@ -47,7 +48,7 @@
 - [x] Remove custom component styles and use the DS empty state for verification.
 - [x] Wire self-hosted design-system CSS and Entropic into the application shell.
 - [x] Render keyboard-selectable sessions, the bilingual empty state, and the terminal in the main-panel slot.
-- [ ] Run live-shell-ui, catalogue-ui, terminal-ui, terminal-csp and step-up UI checks.
+- [x] Run live-shell-ui, catalogue-ui, terminal-ui, terminal-csp and step-up UI checks.
 - [ ] Verify the image/browser harness and attach desktop and mobile captures.
 - [x] Keep the Remote package version. The package is private.
 - [ ] Push, verify the five required checks and hand off to the conductor.
