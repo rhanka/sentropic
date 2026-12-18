@@ -16,8 +16,13 @@ export interface RootMutationNotice {
   readonly receipt: CommitReceipt;
 }
 export interface RootMutationHooks {
+  validateEffects?(grant: ScopeGrant<unknown>, merged: AtomicUnit): void;
   prepare?(base: BackendScopeState, prepared: BackendScopeState, grant: ScopeGrant<unknown>, notice: RootMutationNotice): void;
   accessible?(state: BackendScopeState, kind: RootReadKind, key: string, grant: ScopeGrant<unknown>): boolean;
+  /** View-subject channel (Rule 1.1). Distinct from `accessible`, which answers
+   * the record-key coverage question; a view is a visibility subject with its
+   * own hold registry, so the two channels must not be shared. */
+  viewAccessible?(state: BackendScopeState, view: string, grant: ScopeGrant<unknown>): boolean;
   fence?(grant: ScopeGrant<unknown>, fence: WriterFence): void;
 }
 const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
@@ -44,6 +49,9 @@ export class RootMutationCoordinator {
   prepare(base: BackendScopeState): BackendScopeState { return forkBackendScope(base); }
   accessible(grant: ScopeGrant<unknown>, kind: RootReadKind, key: string): boolean {
     return this.hooks.accessible?.(this.capture(grant.scope), kind, key, grant) ?? true;
+  }
+  viewAccessible(grant: ScopeGrant<unknown>, view: string): boolean {
+    return this.hooks.viewAccessible?.(this.capture(grant.scope), view, grant) ?? true;
   }
   private prepareEffects(base: BackendScopeState, prepared: BackendScopeState, grant: ScopeGrant<unknown>, notice: RootMutationNotice): void {
     const result = this.hooks.prepare?.(base, prepared, grant, notice) as unknown;
@@ -101,6 +109,7 @@ export class RootMutationCoordinator {
     if (!this.hooks.prepare && (merged.relationships.length + merged.barriers.length + merged.purgeIntents.length > 0)) {
       throw new UnsupportedProfileError('registered-module-effects');
     }
+    this.hooks.validateEffects?.(grant, merged);
     const verifyFence = () => {
       if (options.fence) {
         if (!this.hooks.fence) throw new UnsupportedProfileError('fenced-writers-v1');
