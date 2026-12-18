@@ -1786,13 +1786,19 @@ oauth-register-client-job: require-kubeconfig ## Register one oauth_clients row 
 .PHONY: oauth-remote-job
 oauth-remote-job: export KUBECONFIG := $(value KUBECONFIG)
 oauth-remote-job: export OAUTH_REMOTE_ACTION := $(value OAUTH_REMOTE_ACTION)
-oauth-remote-job: require-kubeconfig ## Capture, disable or verify the tier Remote OAuth registration
+oauth-remote-job: export DRY_RUN := $(value DRY_RUN)
+oauth-remote-job: require-kubeconfig ## Capture, disable, revoke or verify Remote OAuth (DRY_RUN=1 previews, 0 commits)
 	@set -euo pipefail; NS="$$OAUTH_REGISTER_JOB_NAMESPACE"; IMG="$$OAUTH_REGISTER_JOB_IMAGE"; ACTION="$$OAUTH_REMOTE_ACTION"; \
 	case "$$NS" in sentropic-preprod|sentropic) ;; *) echo 'Specify the exact IdP namespace'; exit 1;; esac; \
-	case "$$ACTION" in capture|disable|verify) ;; *) echo 'Specify capture, disable or verify'; exit 1;; esac; \
+	MODE=''; \
+	case "$$ACTION:$${DRY_RUN:-}" in \
+	  capture:|verify:|disable:|revoke:) ;; \
+	  disable:1|revoke:1) MODE=', "--dry-run"' ;; \
+	  disable:0|revoke:0) MODE=', "--commit"' ;; \
+	  *) echo 'Invalid Remote action or DRY_RUN (1 previews, 0 commits)'; exit 1;; esac; \
 	[[ "$$IMG" =~ ^ghcr\.io/rhanka/sentropic-api@sha256:[0-9a-f]{64}$$ ]] || { echo 'Specify an immutable sentropic-api digest'; exit 1; }; \
-	echo "Remote OAuth $$ACTION in $$NS using $$IMG"; \
-	sed "s/\"ACTION\"/\"$$ACTION\"/" deploy/k8s/base/39-oauth-remote-job.yaml | \
+	echo "Remote OAuth $$ACTION$$MODE in $$NS using $$IMG"; \
+	sed "s/\"ACTION\"/\"$$ACTION\"$$MODE/" deploy/k8s/base/39-oauth-remote-job.yaml | \
 	  kubectl set image --local -f - remote="$$IMG" -o yaml | kubectl -n "$$NS" create -f -; \
 	trap 'kubectl -n "$$NS" delete job/oauth-remote --ignore-not-found' EXIT; \
 	if ! kubectl -n "$$NS" wait --for=condition=complete job/oauth-remote --timeout=120s; then \
