@@ -55,6 +55,7 @@
 - [x] U5 Project ordered messages and tool output in chat-model.test.ts.
 - [x] U6a Fence literal input and approval POSTs with one pending receipt per selection.
 - [ ] U6 Verify literal send and receipt handling in chat-ui.test.ts.
+- [x] U7a Render controlled three-way requests and an IME-safe literal composer.
 - [ ] U7 Verify three controlled decisions, stale requests and expiry in chat-ui.test.ts.
 - [ ] U8 Preserve panes and keyboard ownership in browser-gate and live-shell-ui.test.ts.
 - [ ] Run Remote build, standalone, workspace, packed and browser checks.
