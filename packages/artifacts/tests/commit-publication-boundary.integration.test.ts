@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { on, once } from 'node:events';
 import { createHash, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { S3Client, CreateBucketCommand, DeleteBucketCommand } from '@aws-sdk/client-s3';
@@ -293,14 +293,19 @@ const pool = new Pool({connectionString:process.env.DATABASE_URL});
 const s3 = new S3Client({endpoint:process.env.ARTIFACTS_S3_ENDPOINT,forcePathStyle:true,
  region:process.env.ARTIFACTS_S3_REGION,credentials:{accessKeyId:process.env.ARTIFACTS_S3_ACCESS_KEY_ID,
  secretAccessKey:process.env.ARTIFACTS_S3_SECRET_ACCESS_KEY}});
-let resume;
-process.on('message', async message => {
- if(message.go){resume();return;}
+process.once('message', async message => {
  try {
  const input=message.input; input.files=input.files.map(f=>({...f,bytes:new Uint8Array(f.bytes)}));
  const raw=createS3BlobStore({client:s3,bucket:message.bucket});
- const ready=new Promise(resolve=>{resume=resolve});
- const blobs={...raw,putBlob:async(key,bytes)=>{await raw.putBlob(key,bytes);process.send({prepared:true,pid:process.pid});await ready;}};
+ const ready=new Promise(resolve=>{
+  process.once('message',message=>resolve(message.go));
+  process.once('disconnect',()=>resolve(false));
+ });
+ const blobs={...raw,putBlob:async(key,bytes)=>{
+  await raw.putBlob(key,bytes);
+  if(process.connected) process.send({prepared:true,pid:process.pid});
+  if(!await ready) throw new Error('parent disconnected before publication');
+ }};
  const executor=createPostgresCommitExecutor(pool); const pg=createPostgresArtifactStore(pool);
  const coordinator=createArtifactCommitCoordinator({executor,policy:{createParticipant:(client,token)=>({
   readRevision:async()=> (await client.query('SELECT revision FROM l8a_policy WHERE id=1 FOR SHARE',[])).rows[0].revision,
@@ -311,16 +316,17 @@ process.on('message', async message => {
  const service=createGuardedPublicationService({coordinator,blobs,intents:pg,
  refs:createPostgresClaimGuardedRefs(pg,executor),createUnitWriter:createPostgresPublicationUnitWriter,
  locks:{'artifact-lifecycle':[async client=>{await client.query('SELECT id FROM artifacts.artifacts WHERE id=$1 FOR UPDATE',[input.artifactId]);}]}});
- process.send({result:await service.publishFinalized(input)});
- }catch(error){process.send({error:String(error)});}
- finally{await pool.end();s3.destroy();process.disconnect();}
+ const result=await service.publishFinalized(input);
+ if(process.connected) process.send({result});
+ }catch(error){if(process.connected) process.send({error:String(error)});}
+ finally{await pool.end();s3.destroy();}
 });`;
 
 describe('same-key S3 preparation across two processes', () => {
-  it.each([false, true])('should keep one success and one charge when the second command changes: %s', async (changed) => {
+  it.each(['replay', 'conflict', 'cancel'])('should publish and charge only committed work on %s', async (outcome) => {
     const input = inputFor(await artifact());
     const other = { ...input, invocationId: randomUUID(), attemptId: randomUUID(),
-      files: input.files.map((file) => ({ ...file, path: changed ? 'changed.html' : file.path })) };
+      files: input.files.map((file) => ({ ...file, path: outcome === 'conflict' ? 'changed.html' : file.path })) };
     const command = createArtifactCommand(profile, 'artifacts_publish', {
       artifactId: other.artifactId, idempotencyKey: other.callerKey, profile: other.profile,
       files: other.files.map((file) => ({ ...file, bytes: [...file.bytes] })),
@@ -333,20 +339,27 @@ describe('same-key S3 preparation across two processes', () => {
     });
     let stderr = '';
     child.stderr?.on('data', (data) => { stderr += String(data); });
-    const prepared = once(child, 'message');
-    const result = new Promise<unknown>((resolve, reject) => {
-      child.on('message', (message: { result?: unknown; error?: string }) => {
-        if (message.error) reject(new Error(message.error));
-        if (message.result) resolve(message.result);
-      });
-      child.once('exit', (code) => { if (code) reject(new Error(`worker exit ${code}: ${stderr}`)); });
-    });
-    void result.catch(() => {});
+    const exited = once(child, 'exit');
+    const messages = on(child, 'message', { close: ['exit'] });
+    async function receive() {
+      const next = await messages.next();
+      if (next.done) throw new Error(`worker exited before replying: ${stderr}`);
+      const [message] = next.value;
+      if (message.error) throw new Error(message.error);
+      return message;
+    }
     try {
       child.send({ bucket, input: { ...other, identity: command.identity,
         files: other.files.map((file) => ({ ...file, bytes: [...file.bytes] })) } });
-      expect((await prepared)[0]).toMatchObject({ prepared: true, pid: child.pid });
+      expect(await receive()).toMatchObject({ prepared: true, pid: child.pid });
       expect(child.pid).not.toBe(process.pid);
+      if (outcome === 'cancel') {
+        child.disconnect();
+        await exited;
+        expect(Number((await pool.query('SELECT count(*) FROM artifacts.releases')).rows[0].count)).toBe(beforeCount);
+        expect((await pool.query('SELECT used FROM l8a_quota')).rows[0].used).toBe(0);
+        return;
+      }
       // Start the bounded parent preparation after the separate process has loaded and prepared S3.
       pending = publish(world(pool, blobs, barrier.observer), input);
       await barrier.waitUntilReached('before_key_lock', input.invocationId);
@@ -354,8 +367,8 @@ describe('same-key S3 preparation across two processes', () => {
       const winner = await pending;
       expect(winner).toMatchObject({ ok: true, replayed: false });
       child.send({ go: true });
-      const loser = await result;
-      if (changed) expect(loser).toMatchObject({ ok: false, failure: { category: 'conflict' } });
+      const { result: loser } = await receive();
+      if (outcome === 'conflict') expect(loser).toMatchObject({ ok: false, failure: { category: 'conflict' } });
       else {
         expect(loser).toMatchObject({ ok: true, replayed: true });
         if (winner.ok) expect(loser).toMatchObject({ result: { receipt: winner.result.receipt } });
@@ -365,8 +378,11 @@ describe('same-key S3 preparation across two processes', () => {
       expect(Number((await pool.query(`SELECT count(*) FROM artifacts.operation_receipts
         WHERE storage_scope_id=$1 AND internal_key=$2`, ['scope-l8a', command.identity.internalKey])).rows[0].count)).toBe(1);
     } finally {
-      child.kill();
+      // Closing IPC also cancels a prepared worker if a parent assertion failed before go.
+      if (child.connected) child.disconnect();
+      const [code, signal] = await exited;
       await pending;
+      expect({ code, signal }, stderr).toEqual({ code: 0, signal: null });
     }
   });
 });
