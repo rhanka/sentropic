@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import { Hono } from 'hono';
 import { ChatViews } from '../src/chat/views.ts';
 import { createCommands } from '../src/chat/commands.ts';
+import { deliveries } from '../src/chat/delivery.ts';
+import { chatStream } from '../src/server/chat-stream.ts';
 import { VolatileCommands } from '../src/chat/reservations.ts';
 import { mountChatCommands } from '../src/server/chat-command-routes.ts';
 import { Clock, attachment, origin, terminal } from './fixtures/broker/scenario.ts';
@@ -11,7 +13,7 @@ const url = '/api/v1/chat/sessions/sid/messages';
 const inputId = '7:8ac03eba-41d1-4541-92c7-68f1cd409b35';
 const qualified = 'installed-qualified';
 const message = { content: '  🛰️ été  ', clientCapabilities: { serverToolApproval: true } };
-function setup() {
+function setup(track = false) {
   const app = new Hono();
   const clock = new Clock();
   const views = new ChatViews();
@@ -26,6 +28,7 @@ function setup() {
   const caps = { literalInput: qualified, readyForInput: true, revision: 1, structuredDeltas: qualified,
     permissionResponse: qualified, completePermissionContext: qualified };
   status('capabilities', caps);
+  const audits: unknown[] = [];
   const writes: unknown[] = [];
   const store = new VolatileCommands();
   const submit = createCommands(clock, store, {
@@ -33,10 +36,13 @@ function setup() {
       assert.equal(target, view);
       assert.equal(command.epoch, 7);
       assert.ok(command.current());
-      command.dispatch(13, () => {});
+      command.dispatch(13, (...args) => audits.push(args));
       return 202;
     },
-  }, (_, __, payload, ch) => writes.push({ ...payload, ch }));
+  }, (...args) => {
+    writes.push({ ...args[2], ch: args[3] });
+    return track ? deliveries(clock, store)(...args) : () => {};
+  });
   mountChatCommands(app, {
     views, origin, submit,
     verifyOwnerSession: async req => req.headers.get('cookie') === 'owner' ? session : null,
@@ -47,7 +53,7 @@ function setup() {
       'X-Remote-View': view.chatViewRef, 'X-Remote-Revision': '1', 'X-Remote-Epoch': '7',
       'Idempotency-Key': inputId, ...extra },
   });
-  return { writes, post, caps, status, feed, clock };
+  return { writes, post, caps, status, feed, clock, audits, receipts: () => store.receipts(view, clock.now()) };
 }
 
 test('only an authenticated current tab can POST and no response is cached', async () => {
@@ -136,5 +142,56 @@ test('approval rejects edits, hidden detail, wrong target, stale aliases and unk
     const result = await post(body, {}, fault === 'message' ? path.replace('/turn/', '/other/') : path);
     assert.equal(result.status, fault === 'choice' || fault === 'edit' ? 400 : fault === 'unsupported' ? 503 : 409, fault);
     assert.deepEqual(writes, []);
+  }
+});
+test('a late native delivery reconciles a timeout without another dispatch or audit outcome', async () => {
+  const { post, status, writes, clock, feed, receipts, audits } = setup(true);
+  const reader = chatStream({ feed, approvals: true, request: new Request(origin), authorized: () => true }, clock)
+    .body!.getReader();
+  const next = async () => new TextDecoder().decode((await reader.read()).value);
+  assert.match(await next(), /stream_ready/);
+  assert.equal((await post(message)).status, 202);
+  assert.equal(receipts()[0].disposition, 'pending');
+  clock.advance(30_000);
+  assert.match(await next(), /uncertain/);
+  assert.equal((await (await post(message)).json()).disposition, 'uncertain');
+  assert.equal((await post(message, { 'Idempotency-Key': inputId + 'b' })).status, 409);
+  assert.equal(writes.length, 1);
+  status('delivery', { inputId, disposition: 'applied', reason: 'ok' });
+  assert.match(await next(), /applied/);
+  assert.deepEqual(receipts(), [{ inputId, disposition: 'applied' }]);
+  assert.deepEqual(audits, [['uncertain', 'timeout']]);
+  await reader.cancel();
+});
+
+test('match permission delivery to a private request and expose only its browser handle', async () => {
+  const { feed, post, status, audits, receipts } = setup(true);
+  status('approval_required', request, 'turn');
+  const approvalId = feed.pending(0)[0].approvalId!;
+  await post(choice, {}, approvalPath(approvalId));
+  status('delivery', { requestId: 'wrong', disposition: 'applied', reason: 'ok' });
+  assert.deepEqual(audits, []);
+  status('delivery', { requestId: request.requestId, disposition: 'refused', reason: 'expired' });
+  assert.deepEqual(audits, [['refused', 'native-refusal']]);
+  assert.deepEqual(receipts(), [{ approvalId, disposition: 'refused', reason: 'native-refusal' }]);
+  const data = feed.store.head.event.data;
+  assert.equal(data.approvalId, approvalId);
+  assert.equal(data.requestId, undefined);
+  assert.equal(data.disposition, 'refused');
+});
+
+test('an acknowledged prompt is echoed once and link loss is never reported as success', async () => {
+  for (const lost of [true, false]) {
+    const { feed, clock, post, status, audits, writes } = setup(true);
+    await post(message);
+    if (lost) feed.close();
+    else {
+      status('user_message', { messageId: 'user', text: message.content, inputId }, 'turn');
+      status('delivery', { inputId, disposition: 'applied', reason: 'confirmed' });
+      assert.equal(feed.store.entries(0).filter(row => row.event.data.state === 'user_message').length, 1);
+    }
+    clock.advance(60_000);
+    assert.deepEqual(audits, lost ? [['uncertain', 'lost-link']] : [['applied', undefined]]);
+    assert.equal(writes.length, 1);
   }
 });
