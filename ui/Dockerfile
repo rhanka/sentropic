@@ -84,18 +84,29 @@ FROM scratch AS static-output
 COPY --from=build /workspace/ui/build /
 COPY --from=static-assets /assets/ /
 
-FROM nginx:1.31.5-alpine3.24@sha256:72ba65eb42c10344912a84ff42408db7d34f2feb642204570ab8fc5ffd29f1d3 AS production
-# Security: pin libexpat 2.11.0-r0 — fixes HIGH CVE-2026-117610 / CVE-2026-118370
-# and replaces removed 2.10.0-r0 pin in Alpine v3.24.
-# Security: pin libxslt 1.1.43-r4 — fixes HIGH CVE-2026-87636 / CVE-2026-9947
-# flagged by Trivy on 1.1.43-r3 (FixedVersion 1.1.43-r4 in Alpine v3.24).
-# Security: pin libxml2 2.13.9-r5 — fixes HIGH CVE-2026-11979 / CVE-2026-86138 /
-# CVE-2026-86139 / CVE-2026-86140 / CVE-2026-86142 / CVE-2026-86143 / CVE-2026-86144
-# flagged by Trivy on 2.13.9-r2 / 2.13.9-r3 (FixedVersion 2.13.9-r5 in Alpine v3.24).
-# BusyBox 1.37.0-r35 fixes CVE-2026-124747 on Alpine 3.24. Keep all three packages in sync.
-RUN apk update && apk upgrade && apk add --no-cache libexpat=2.11.0-r0 libxslt=1.1.43-r4 libxml2=2.13.9-r5 busybox=1.37.0-r35 busybox-binsh=1.37.0-r35 ssl_client=1.37.0-r35 && rm -rf /var/cache/apk/*
+FROM nginx:1.31.5-alpine3.24@sha256:72ba65eb42c10344912a84ff42408db7d34f2feb642204570ab8fc5ffd29f1d3 AS nginx-runtime
+# The nginx APK requires /bin/sh for install scripts. Copy its pinned binary
+# and install only its shared library dependencies into a fresh Alpine root.
+# Retain the OS release and apk database so Trivy can scan the shipped libraries.
+RUN apk --root /runtime --initdb --no-cache --no-scripts \
+        --keys-dir /etc/apk/keys --repositories-file /etc/apk/repositories \
+        add alpine-release musl pcre2 libssl3 libcrypto3 zlib && \
+    mkdir -p /runtime/etc/nginx/conf.d /runtime/usr/sbin /runtime/var/log && \
+    cp /usr/sbin/nginx /runtime/usr/sbin/ && \
+    cp /etc/nginx/mime.types /runtime/etc/nginx/ && \
+    cp -a /var/log/nginx /runtime/var/log/ && \
+    sed -e '/^user /d' -e 's|/run/nginx.pid|/var/cache/nginx/nginx.pid|' \
+        /etc/nginx/nginx.conf > /runtime/etc/nginx/nginx.conf && \
+    mkdir -p /runtime/var/cache/nginx && chown nginx:nginx /runtime/var/cache/nginx && \
+    test ! -e /runtime/bin/sh && test ! -e /runtime/bin/busybox && test ! -e /runtime/usr/bin/ssl_client
+
+FROM scratch AS production
+COPY --from=nginx-runtime /runtime/ /
 COPY --from=build /workspace/ui/build /usr/share/nginx/html
 COPY --from=static-assets /assets/ /usr/share/nginx/html/
 COPY ui/nginx/default.conf /etc/nginx/conf.d/default.conf
+USER 101:101
+RUN ["/usr/sbin/nginx", "-v"]
 EXPOSE 5173
-CMD ["nginx", "-g", "daemon off;"]
+STOPSIGNAL SIGQUIT
+CMD ["/usr/sbin/nginx", "-g", "daemon off;"]
