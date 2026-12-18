@@ -38,6 +38,7 @@
 - [x] BR1223-EX1 — Hydrogen review of the integrated Remote tenant requires deployment and regression fixes. Only Remote deployment, inventory and tests change. Revert the review commits to roll back.
 - [x] Account for the eight DB files added after relocation in the Remote inventory.
 - [x] Validate dump and restore counts against the migrated PostgreSQL tables and document proof prerequisites.
+- [x] Keep startup and readiness independent of password rotation and verify the read-only PostgreSQL image.
 - [x] Align the release assertion in tests/runtime/chat-core-host.spec.ts with the 0.3.4 patch.
 - [x] No consumer migration or fallback required.
 

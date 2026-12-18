@@ -148,14 +148,11 @@ kubectl -n "$NS" wait --for=condition=Ready pod/remote-postgres-0 --timeout=600s
 kubectl -n "$NS" get statefulset,pod,pvc,service,cronjob
 ```
 
-Readiness and startup are both a TCP `pg_isready -h 127.0.0.1 -p 5432` and a
-query on `pg_database` that requires the database `remote` to be there, so a
-Ready pod means the tier's DSN can connect. The unix socket is deliberately not
-used: the official image's first boot runs a temporary server bound to the socket
-alone, so a socket ping answers while `initdb` is still writing. The startup
-probe keeps that long write out of the liveness path, and liveness is a plain TCP
-ping, so a database dropped by mistake does not restart the server under an
-operator.
+Startup and readiness first run `pg_isready` over TCP to exclude the temporary
+socket-only server during initialization. Then they run `SELECT 1` in `remote`
+over the Unix socket using the image's local trust authentication, as in step c.
+Neither probe uses the startup password. Liveness checks TCP only so a missing
+database does not trigger a restart. The migration Job verifies the tier DSNs.
 
 ## c. Bootstrap the roles
 
@@ -488,11 +485,20 @@ and the cycle must complete before 2027-03-16.
    Deployment so the new DSN files are projected and read at startup. Open
    sessions keep working on the old password until they close; a new connection
    needs the new one.
-4. Rotate the superuser password with `alter role <POSTGRES_USER> with password …`
-   fed on STDIN as in step c, then recreate `remote-postgres-auth` from the new
-   derived file. The backup CronJob reads that Secret at each Job start, so its
-   next run is already correct; the postgres pod keeps the credential it started
-   with, which an existing volume does not use.
+4. Between backup runs, rotate the superuser password over the local socket
+   using the values loaded in step c. Keep `POSTGRES_USER` unchanged.
+
+   ```sh
+   {
+     printf '\\set new_password %s\n' "$POSTGRES_PASSWORD"
+     echo "ALTER ROLE CURRENT_USER PASSWORD :'new_password';"
+   } | kubectl -n "$NS" exec -i remote-postgres-0 -- \
+         sh -ec 'psql -Xw -U "$POSTGRES_USER" -d remote -v ON_ERROR_STOP=1'
+   ```
+
+   On success, immediately repeat the Secret creation block in step a to refresh
+   `remote-postgres-auth` before the next backup pod starts. The probes continue
+   to work without a StatefulSet restart.
 5. Rotate the S3 key with the platform team; `remote-pgbackup` is theirs. Prove
    the new key with a manual backup (step e) before the old one is revoked.
 

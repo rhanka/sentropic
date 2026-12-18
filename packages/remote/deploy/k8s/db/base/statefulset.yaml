@@ -58,6 +58,7 @@ spec:
           image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
           ports:
@@ -101,15 +102,10 @@ spec:
             limits:
               cpu: 500m
               memory: 512Mi
-          # TCP only, never the unix socket: the official image's first boot
-          # runs a temporary server bound to the socket alone (its
-          # `listen_addresses` is empty), so a socket `pg_isready` answers 0
-          # while `initdb` and the database creation are still running. TCP is
-          # opened by the real server only. Startup and readiness also require
-          # the database `remote` to exist, so a Ready pod means the database the
-          # tier's DSNs name is there; liveness stays a plain TCP ping, so a
-          # database dropped by mistake does not restart the server under an
-          # operator.
+          # TCP excludes the socket-only server used during initialization.
+          # Then open the tier database via the same local socket as bootstrap.
+          # Local trust keeps probes independent of password rotation. Liveness
+          # stays TCP-only so a missing database does not restart the server.
           startupProbe:
             exec:
               command:
@@ -117,7 +113,7 @@ spec:
                 - -ec
                 - |
                   pg_isready -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB" > /dev/null
-                  [ "$(PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d postgres -tAc "select 1 from pg_database where datname = 'remote'")" = "1" ]
+                  psql -Xw -h /var/run/postgresql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c 'SELECT 1' > /dev/null
             periodSeconds: 5
             timeoutSeconds: 5
             failureThreshold: 60
@@ -128,7 +124,7 @@ spec:
                 - -ec
                 - |
                   pg_isready -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB" > /dev/null
-                  [ "$(PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d postgres -tAc "select 1 from pg_database where datname = 'remote'")" = "1" ]
+                  psql -Xw -h /var/run/postgresql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c 'SELECT 1' > /dev/null
             periodSeconds: 10
             timeoutSeconds: 5
             failureThreshold: 3
