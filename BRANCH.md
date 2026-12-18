@@ -40,6 +40,7 @@
   - [x] Record reason, impact and rollback before exceptions.
 
 ## Feedback Loop
+- [x] Merged f11205bb7 from origin/feat/rcc-projection for M2 permission profile.
 - [x] Merged origin/feat/rcc-mesh M1 via origin/feat/rcc-projection f2090e782. Shared package changes come from sibling merges.
 - [x] BR1278-EX1. Import the package-local Makefile from transport to exercise candidate mesh builds. Revert with the transport dependency when rolling back.
 - [x] Merged 857b34c29 from origin/feat/rcc-projection for R7 route admission.
