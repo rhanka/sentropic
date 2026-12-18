@@ -47,6 +47,7 @@
     "src/ui/catalogue/conn-state.ts",
     "src/ui/catalogue/empty.ts",
     "src/ui/chat/code.css",
+    "src/ui/chat/model.ts",
     "src/ui/chat/reader.ts",
     "src/ui/session-controls/kill.ts",
     "src/ui/shell/SENT-logo-squared.svg",

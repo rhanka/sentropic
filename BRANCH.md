@@ -50,6 +50,7 @@
 - [x] U4a Pin published chat-core types and the incremental SSE parser in both install topologies.
 - [x] U4b Bound bootstrap and resume named SSE with the last applied event.
 - [x] U4 Resume the authenticated SSE reader in chat-reader.test.ts.
+- [x] U5a Project bounded turns, ordered blocks and independent approval outcomes.
 - [ ] U5 Project ordered messages and tool output in chat-model.test.ts.
 - [ ] U6 Verify literal send and receipt handling in chat-ui.test.ts.
 - [ ] U7 Verify three controlled decisions, stale requests and expiry in chat-ui.test.ts.
