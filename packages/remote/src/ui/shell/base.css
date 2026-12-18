@@ -27,3 +27,6 @@ body {
   color: var(--st-semantic-text-inverse);
 }
 #terminal-output .xterm { height: 100%; }
+@media (max-width: 48rem) {
+  #terminal-output { block-size: 38dvh; }
+}

@@ -44,7 +44,7 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
           item.append(target);
         }
         const content = Object.assign(document.createElement('span'), { className: 'st-selectableRow__content' });
-        const caption = [row.cliHost, row.workspaceLabel].filter(Boolean).join(' · ');
+        const caption = [row.cliHost, row.workspaceLabel, row.operable ? undefined : row.workStatus].filter(Boolean).join(' · ');
         const state = row.operable ? row.workStatus : fr ? 'Terminal indisponible' : 'Terminal unavailable';
         const tone = row.operable && /^(working|running|busy|active|au travail)$/i.test(state) ? 'info' : 'neutral';
         content.append(
