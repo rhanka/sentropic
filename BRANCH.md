@@ -53,6 +53,7 @@
 - [x] R2. Issue browser-only references and resolve live mappings under the current owner and observe predicate.
 - [x] Exercise forged fields, copied SIDs, wrong scope, stale sockets and replacement in tests/chat-view.test.ts.
 - [x] Verify R2 in standalone and workspace with 506 passes and 39 skips per topology.
+- [x] Pin 0.32.0 in source and packed gates pending registry release.
 - [ ] R1. Adapt validated mesh directions and measure encoded commands before sending.
 - [ ] Exercise common vectors and mixed peers in tests/trunk-v1-static.test.ts.
 - [ ] R3. Subscribe once per mapping and replenish independent bounded credit after drain.
