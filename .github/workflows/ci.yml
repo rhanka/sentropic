@@ -428,6 +428,7 @@ jobs:
               - 'scripts/no-python-allowlist.json'
               - '.github/workflows/**'
               - '.security/vulnerability-register.yaml'
+              - 'ui/Dockerfile'
               - 'e2e/**'
               - 'deploy/k8s/**/*.sh'
               - 'deploy/k8s/**/*.sql'
