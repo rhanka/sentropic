@@ -22,6 +22,7 @@
   - `.github/workflows/**`
 
 ## Feedback Loop
+- [x] Bundle the Inter license alongside the font. Exercise the font, popup templates and JSON refusal in the candidate image.
 - [x] Verified explicit HTML exclusion with a wildcard and session checks on an additional HTML file under the asset mount.
 - [x] Integrated main at fb43c2e70 without rewriting branch history. Preserve the shared main checklist at handoff.
 - [x] npm lists @sentropic/design-system-elements 0.23.0 without a login export. Remote has no separate sign-in screen after the redirect.

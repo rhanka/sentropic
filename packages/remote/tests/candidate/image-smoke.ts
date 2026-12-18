@@ -80,6 +80,14 @@ if (phase === 'startup') {
   assert.equal(index.headers.get('location'), '/auth/login');
   assert.equal(await index.text(), '');
   assert.match(index.headers.get('content-security-policy') ?? '', /script-src 'self'/u);
+  const json = await fetch(app + '/', { headers: { accept: 'application/json' }, redirect: 'manual' });
+  assert.equal(json.status, 401);
+  assert.equal(json.headers.has('location'), false);
+  const font = await fetch(app + '/assets/inter.woff2');
+  assert.equal(font.headers.get('content-type'), 'font/woff2');
+  assert.equal(Buffer.from(await font.arrayBuffer()).toString('ascii', 0, 4), 'wOF2');
+  const license = await fetch(app + '/assets/inter-license.txt');
+  assert.match(await license.text(), /SIL Open Font License/);
   // The browser gate loads the signed-in document. Probe every referenced asset here.
   const html = readFileSync('src/ui/shell/index.html', 'utf8');
   const assets = [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/gu)].map((match) => match[1]);
@@ -87,7 +95,13 @@ if (phase === 'startup') {
   for (const path of [...assets, '/auth/step-up/blank', '/auth/step-up/done']) {
     const response = await fetch(app + path);
     assert.equal(response.status, 200, path);
-    assert.ok((await response.arrayBuffer()).byteLength > 0, path);
+    const bytes = await response.arrayBuffer();
+    assert.ok(bytes.byteLength > 0, path);
+    if (path.startsWith('/auth/step-up/')) {
+      const popup = new TextDecoder().decode(bytes);
+      assert.match(popup, /<link rel="stylesheet" href="\/assets\/entropic\.css">/);
+      assert.doesNotMatch(popup, /\{\{|<style| style=/u);
+    }
   }
   assert.equal(await statusOf(app + '/healthz/control'), 404, 'the control plane is not public');
   console.log(`ok ${phase}: the shell redirects and its ${assets.length} assets are served`);
