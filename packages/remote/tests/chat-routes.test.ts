@@ -13,7 +13,7 @@ const url = '/api/v1/chat/sessions/sid/messages';
 const inputId = '7:8ac03eba-41d1-4541-92c7-68f1cd409b35';
 const qualified = 'installed-qualified';
 const message = { content: '  🛰️ été  ', clientCapabilities: { serverToolApproval: true } };
-function setup(track = false) {
+function setup(track = false, beforeWrite?: () => Promise<void>) {
   const app = new Hono();
   const clock = new Clock();
   const views = new ChatViews();
@@ -33,6 +33,7 @@ function setup(track = false) {
   const store = new VolatileCommands();
   const submit = createCommands(clock, store, {
     async mutateChat(_, target, command) {
+      if (beforeWrite) await beforeWrite();
       assert.equal(target, view);
       assert.equal(command.epoch, 7);
       assert.ok(command.current());
@@ -210,4 +211,24 @@ test('a fresh capability revision fences the existing epoch even with an updated
   status('approval_required', { ...request, requestId: 'fresh' }, 'turn', 2);
   assert.ok(feed.pending(0)[0].approvalId);
   assert.deepEqual(writes, []);
+});
+test('one outstanding admission per feed even across nonces, with a fresh check on failure', async () => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let fail = true;
+  const { post, writes } = setup(true, async () => {
+    entered.resolve();
+    await release.promise;
+    if (fail) throw new Error('audit not available');
+  });
+  const first = post(message);
+  await entered.promise;
+  assert.equal((await post(message)).status, 409);
+  assert.equal((await post(message, { 'Idempotency-Key': inputId + '2' })).status, 409);
+  release.resolve();
+  assert.equal((await first).status, 503);
+  fail = false;
+  assert.equal((await post(message)).status, 503);
+  assert.equal((await post(message, { 'Idempotency-Key': inputId + '3' })).status, 202);
+  assert.equal(writes.length, 1);
 });

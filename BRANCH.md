@@ -86,6 +86,7 @@
 - [x] R11 Bound reservations and fence opposite decisions across tabs.
 - [x] Protect the native alias and stable display ID against independent reuse.
 - [x] R11 Exercise duplicates, conflicts and restart in chat-commands.test.ts.
+- [x] Limit queued admission to one command per feed and verify failure recovery.
 - [x] Register R9 through R11 in the Remote relocation inventory.
 - [x] R12 Bind POST routes to exact Origin, session, view, epoch and source revision.
 - [x] R12 Prepare literal sx.input under the current epoch and check the encoded size.
