@@ -81,6 +81,8 @@ import { REMOTE_CLIENT_ID } from './remote-client-id';
 import { eq } from 'drizzle-orm';
 
 import { db, pool } from '../db/client';
+import { bindCmAppDatabase, describeCmTransactionFailure, runCmIdentityWrite } from '../services/identity/cm-transaction';
+import { auditRemote, noRevocations, policies, remoteHash } from './remote-audit';
 import { oauthClients } from '../db/schema';
 import { H2A_CLI_CLIENT_ID, SENTROPIC_MCP_CLIENT_ID } from '../services/mcp/client-policy';
 
@@ -517,10 +519,8 @@ export const resolveTenantWrite = (
   return tenantId ? { tenantId } : {};
 };
 
-const main = async (): Promise<void> => {
-  const values = buildOAuthClientRegistration();
-
-  const [stored] = await db
+async function upsertClient(database: typeof db, values: OAuthClientRegistrationValues, source: NodeJS.ProcessEnv) {
+  const [stored] = await database
     .select({
       grantTypes: oauthClients.grantTypes,
       allowedUserIds: oauthClients.allowedUserIds,
@@ -537,7 +537,7 @@ const main = async (): Promise<void> => {
   const policy = resolvePolicyUpdate(
     stored ? { ...stored, allowedUserIds: stored.allowedUserIds ?? [], requiredAcr: stored.requiredAcr ?? null } : null,
     { allowedUserIds: values.allowedUserIds, requiredAcr: values.requiredAcr, tenantId: values.tenantId,
-      ...(process.env.OAUTH_CLIENT_GRANT_TYPES !== undefined || process.env.OAUTH_CLIENT_PRESET !== undefined ? { grantTypes: values.grantTypes } : {}) }
+      ...(source.OAUTH_CLIENT_GRANT_TYPES !== undefined || source.OAUTH_CLIENT_PRESET !== undefined ? { grantTypes: values.grantTypes } : {}) }
   );
   // Omission preserves the stored tenant-optionality and magic-link policy; new clients default to tenant-bound and magic-link off.
   const requireTenant = values.requireTenant ?? stored?.requireTenant ?? true;
@@ -546,7 +546,7 @@ const main = async (): Promise<void> => {
   // `undefined`: the insert keeps the column default and the update keeps the stored value.
   const tenantWrite = resolveTenantWrite(stored?.tenantId, policy.tenantId ?? values.tenantId);
 
-  await db
+  await database
     .insert(oauthClients)
     .values({ ...values, requireTenant, magicLinkSignIn, allowedUserIds: policy.allowedUserIds,
       requiredAcr: policy.requiredAcr, tenantId: tenantWrite.tenantId })
@@ -572,7 +572,7 @@ const main = async (): Promise<void> => {
       target: oauthClients.clientId,
     });
 
-  const [row] = await db
+  const [row] = await database
     .select({
       allowedUserIds: oauthClients.allowedUserIds,
       clientId: oauthClients.clientId,
@@ -586,6 +586,24 @@ const main = async (): Promise<void> => {
     .where(eq(oauthClients.clientId, values.clientId))
     .limit(1);
 
+  return { row, policy, tenantWrite, magicLinkSignIn, values };
+}
+
+export async function registerOAuthClient(source: NodeJS.ProcessEnv = process.env) {
+  const values = buildOAuthClientRegistration(source);
+  if (values.clientId !== REMOTE_CLIENT_ID) return upsertClient(db, values, source);
+  return runCmIdentityWrite(async tx => {
+    const policyBefore = remoteHash(await policies(tx));
+    const result = await upsertClient(bindCmAppDatabase(tx), values, source);
+    const policyAfter = remoteHash(await policies(tx));
+    if (!policyAfter) throw new Error('Missing Remote policy after registration');
+    await auditRemote(tx, 'enabled', { actorId: 'oauth-register-client', policyBefore, policyAfter }, noRevocations);
+    return result;
+  }, { exclusive: true });
+}
+
+const main = async (): Promise<void> => {
+  const { row, policy, tenantWrite, magicLinkSignIn, values } = await registerOAuthClient();
   console.log(`Registered OAuth client: ${row?.clientId ?? values.clientId} (${row?.name ?? values.name})`);
   console.log(`  redirect URIs: ${(row?.redirectUris ?? values.redirectUris).join(', ')}`);
   console.log(`  resource indicators: ${(row?.resourceIndicators ?? values.resourceIndicators).join(', ') || '(none)'}`);
@@ -605,7 +623,8 @@ if (invokedDirectly) {
   try {
     await main();
   } catch (error) {
-    console.error('Failed to register OAuth client:', error);
+    const remote = isPreset(process.env, REMOTE_CLIENT_ID) || process.env.OAUTH_CLIENT_ID?.trim() === REMOTE_CLIENT_ID;
+    console.error('Failed to register OAuth client:', remote ? describeCmTransactionFailure(error) : error);
     process.exitCode = 1;
   } finally {
     await pool.end();

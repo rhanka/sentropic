@@ -10,7 +10,7 @@ import { oauthClients } from '../../../src/db/schema';
 import { runReplicaExport } from '../../../src/scripts/identity-replica-export';
 import { runReplicaSync } from '../../../src/scripts/identity-replica-sync';
 import { remoteOAuth } from '../../../src/scripts/oauth-remote';
-import { buildOAuthClientRegistration } from '../../../src/scripts/oauth-register-client';
+import { buildOAuthClientRegistration, registerOAuthClient } from '../../../src/scripts/oauth-register-client';
 import { createJwksAdapter } from '../../../src/services/auth/jwks-adapter';
 import { setCmMembershipState } from '../../../src/services/identity/cm-tenancy';
 import { PLATFORM_TENANT_ID } from '../../../src/services/workspace-service';
@@ -148,7 +148,14 @@ it('removes only Remote and prevents old grants from working even after re-regis
   }
   expect((await remoteOAuth('capture', ns)).policies).toEqual(snapshot.policies);
   await remoteOAuth('disable', ns);
-  await db.insert(oauthClients).values(preset);
+  await registerOAuthClient(registration);
+  const restored = (await remoteOAuth('capture', ns)).policies.find(c => c.client_id === 'remote')!.sha256;
+  const enabled = { kind: 'oauth.remote.enabled', actor_id: 'oauth-register-client', subject_id: null,
+    detail: { clientId: 'remote', policyBefore: null, policyAfter: restored,
+      counts: { codes: 0, tokens: 0, refreshFamilies: 0, protocolConsents: 0, consents: 0 } } };
+  expect((await audit()).at(-1)).toEqual(enabled);
+  await registerOAuthClient(registration);
+  expect((await audit()).slice(-2)).toEqual([enabled, { ...enabled, detail: { ...enabled.detail, policyBefore: restored } }]);
   expect((await authorize('openid')).status).toBe(302);
   expect((await remoteOAuth('capture', ns)).policies.filter(c => c.client_id !== 'remote')).toEqual(others);
 });
