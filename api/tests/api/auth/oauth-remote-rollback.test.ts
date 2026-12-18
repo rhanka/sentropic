@@ -30,6 +30,8 @@ const token = (params: Record<string, string>) => app.request(base + 'token', {
 const exchange = (code: string) => token({
   grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: callback,
 });
+const audit = () => cmQuery(`SELECT kind, actor_id, subject_id, detail::jsonb AS detail
+  FROM ${cmTable('identity_audit_events')} WHERE kind LIKE 'oauth.remote.%' ORDER BY ordinal`);
 
 afterEach(async () => {
   await db.delete(oauthClients).where(inArray(oauthClients.clientId, ['remote', 'pages-rollback-control']));
@@ -97,7 +99,23 @@ it('removes only Remote and prevents old grants from working even after re-regis
   await expect(remoteOAuth('disable', 'sentropic')).rejects.toThrow(/callback/);
   await expect(remoteOAuth('verify', ns)).rejects.toThrow();
   const others = snapshot.policies.filter(c => c.client_id !== 'remote');
+  const policyBefore = snapshot.policies.find(c => c.client_id === 'remote')!.sha256;
+  const counts = { codes: 2, tokens: 2, refreshFamilies: 1, protocolConsents: 1, consents: 1 };
+  const detail = { clientId: 'remote', policyBefore, policyAfter: null, counts };
+  const actor_id = 'oauth-remote:' + ns;
+  expect(await audit()).toEqual([]);
   expect((await remoteOAuth('disable', ns)).policies).toEqual(others);
+  const events = await audit();
+  expect(events).toEqual([
+    { kind: 'oauth.remote.consent_revoked', actor_id, subject_id: user.id, detail: {
+      ...detail, consentId: expect.any(String), counts: { ...counts, codes: 0, tokens: 0, refreshFamilies: 0, protocolConsents: 0 },
+    } },
+    { kind: 'oauth.remote.grants_revoked', actor_id, subject_id: null, detail },
+    { kind: 'oauth.remote.disabled', actor_id, subject_id: null, detail },
+  ]);
+  for (const value of [secret, prior.clientSecretHash, oldCode, refresh_token, access_token]) {
+    expect(JSON.stringify(events)).not.toContain(value);
+  }
   expect(await grants('remote')).toEqual([{ revoked: true }]);
   expect(await grants(pages.clientId)).toEqual([{ revoked: false }]);
   expect((await remoteOAuth('disable', ns)).policies).toEqual(others);
@@ -107,6 +125,8 @@ it('removes only Remote and prevents old grants from working even after re-regis
   // A new source grant may arrive without a corresponding local tombstone.
   await cmQuery(`DELETE FROM ${cmTable('cm_oauth_consents')} WHERE client_id = 'remote' AND user_id = $1`, [user.id]);
   expect((await runReplicaSync({ commit: true, relayDir })).outcome).toBe('committed');
+  expect((await audit()).at(-1)).toMatchObject({ kind: 'oauth.remote.consent_revoked',
+    actor_id: 'identity-replica-sync', subject_id: user.id, detail: { clientId: 'remote', counts: { consents: 1 } } });
   expect(await grants('remote')).toEqual([{ revoked: true }]);
   expect(await grants(pages.clientId)).toEqual([{ revoked: false }]);
   expect((await remoteOAuth('verify', ns)).policies).toEqual(others);

@@ -213,7 +213,9 @@ export async function runReplicaSync(options: {
       if (batch.rows.some(row => row.entity === 'oauth_consent' && row.record.clientId === REMOTE_CLIENT_ID)) {
         const local = await tx.hostTransaction.query('SELECT 1 FROM public.oauth_clients WHERE client_id = $1',
           [REMOTE_CLIENT_ID]);
-        if (!local.rowCount) await revokeRemoteConsents(tx);
+        if (!local.rowCount) await revokeRemoteConsents(tx, {
+          actorId: 'identity-replica-sync', policyBefore: null, policyAfter: null,
+        });
       }
       if (!commit) throw new DryRunRollback(receipt);
     });

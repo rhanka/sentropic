@@ -5,12 +5,18 @@ import {
   describeCmTransactionFailure, runCmIdentityRead, runCmIdentityWrite, type CmIdentityTransaction,
 } from '../services/identity/cm-transaction';
 import { REMOTE_CLIENT_ID as id } from './remote-client-id';
+import { auditRemote, policies, remoteHash, type RemoteAuditContext } from './remote-audit';
 
-const policies = async (tx: CmIdentityTransaction) => (await tx.hostTransaction.query<{
-  client_id: string; sha256: string;
-}>(`SELECT client_id, encode(sha256(convert_to((to_jsonb(c) -
-      ARRAY['id','client_secret_hash','created_at','updated_at'])::text, 'UTF8')), 'hex') AS sha256
-    FROM public.oauth_clients c ORDER BY client_id COLLATE "C"`)).rows;
+async function revokeGrants(tx: CmIdentityTransaction, context: RemoteAuditContext) {
+  const { rows: [counts] } = await tx.hostTransaction.query<{
+    codes: number; tokens: number; refreshFamilies: number; protocolConsents: number;
+  }>(`SELECT
+    (SELECT count(*)::int FROM public.authorization_codes WHERE client_id = $1) AS codes,
+    (SELECT count(*)::int FROM public.oauth_tokens WHERE client_id = $1) AS tokens,
+    (SELECT count(DISTINCT family_id)::int FROM public.oauth_refresh_tokens WHERE client_id = $1) AS "refreshFamilies",
+    (SELECT count(*)::int FROM public.oauth_consents WHERE client_id = $1) AS "protocolConsents"`, [id]);
+  return { ...counts, consents: await revokeRemoteConsents(tx, context) };
+}
 
 async function verifyAbsent(tx: CmIdentityTransaction) {
   const result = await tx.hostTransaction.query(`SELECT 1 FROM public.oauth_clients WHERE client_id = $1
@@ -43,8 +49,9 @@ export async function remoteOAuth(action: string, namespace: string) {
       if (!row) throw new Error('No Remote registration');
       return { namespace, action, redirect, policies: before };
     }
-    if (action === 'disable') {
-      await revokeRemoteConsents(tx);
+    const context = { actorId: `oauth-remote:${namespace}`, policyBefore: remoteHash(before), policyAfter: null };
+    const counts = action === 'disable' ? await revokeGrants(tx, context) : undefined;
+    if (counts) {
       // FK cascades remove codes, token metadata, refresh families and protocol consents.
       await client.query('DELETE FROM public.oauth_clients WHERE client_id = $1', [id]);
     }
@@ -53,7 +60,12 @@ export async function remoteOAuth(action: string, namespace: string) {
     if (JSON.stringify(before.filter(c => c.client_id !== id)) !== JSON.stringify(after)) {
       throw new Error('Unrelated policy changed');
     }
-    return { namespace, action, remote: 'absent', grants: 0, policies: after };
+    if (counts) {
+      await auditRemote(tx, 'grants_revoked', context, counts);
+      await auditRemote(tx, 'disabled', context, counts);
+    }
+    return { namespace, action, remote: 'absent', grants: 0, policies: after, counts,
+      policyBefore: context.policyBefore, policyAfter: remoteHash(after) };
   };
   // Drain in-flight IdP writers before the serializable deletion snapshot.
   return action === 'disable' ? runCmIdentityWrite(perform, { exclusive: true }) : runCmIdentityRead(perform);
