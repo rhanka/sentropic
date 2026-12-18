@@ -36,7 +36,7 @@
 - [ ] Select and close a session from the keyboard and verify the terminal actions.
 
 ## Plan / Todo (lot-based)
-- [ ] Wire self-hosted design-system CSS and Entropic into the application shell.
+- [x] Wire self-hosted design-system CSS and Entropic into the application shell.
 - [ ] Render keyboard-selectable sessions, the bilingual empty state, and the terminal in the main-panel slot.
 - [ ] Run live-shell-ui, catalogue-ui, terminal-ui, terminal-csp and step-up UI checks.
 - [ ] Verify the image/browser harness and attach desktop and mobile captures.
