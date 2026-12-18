@@ -60,7 +60,7 @@ export function controls(parent: HTMLElement, commands: Commands) {
     if (input.value !== commands.draft) input.value = commands.draft;
     input.placeholder = fr() ? 'Message à l’agent' : 'Message the agent';
     input.setAttribute('aria-label', input.placeholder);
-    send.textContent = fr() ? 'Envoyer' : 'Send';
+    send.textContent = fr() ? 'Envoyer le message' : 'Send message';
     send.disabled = !!reason || !input.value.trim();
     hint.textContent = [...new Set([label(commands.outcome), label(reason)])].filter(Boolean).join(' ');
     Object.assign(composer, { value: input.value, busy, disabled: !!reason, sendLabel: send.textContent });

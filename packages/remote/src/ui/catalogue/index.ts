@@ -138,7 +138,9 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     toggle.textContent = detail.hidden ? 'Terminal' : dual ? (fr ? 'Masquer le terminal' : 'Hide terminal') : 'Conversation';
     toggle.setAttribute('aria-controls', detail.hidden ? detail.id : conversation.id);
     const state = active?.snapshot();
-    feedback.textContent = (state?.status ?? '') + (pending ? ' · ' + pending + (fr ? ' en attente' : ' pending') : '');
+    const fallback = state?.mapped && !available && conversation.hidden
+      ? (fr ? ' · Terminal uniquement' : ' · Terminal only') : '';
+    feedback.textContent = (state?.status ?? '') + fallback + (pending ? ' · ' + pending + (fr ? ' en attente' : ' pending') : '');
     Object.assign(workspace, { activePane: current, terminalOpen: !detail.hidden, sidePaneOpen: !list.hidden,
       pendingCount: pending, locale: fr ? 'fr' : 'en', title: caption.textContent });
     active?.visibilityChanged();
@@ -170,7 +172,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     if (!ready || !row.operable || row.excluded || row.instanceStatus === 'revoked') return;
     drawer = false;
     syncPane();
-    if (activeRow?.nodeId === nodeId && activeRow.sid === row.sid) return;
+    if (activeRow?.nodeId === nodeId && activeRow.sid === row.sid) { sessions.focus(); return; }
     const ch = nextChannel++;
     if (active) closeTerminal();
     activeRow = { ch, nodeId, sid: row.sid };
