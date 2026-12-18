@@ -62,6 +62,7 @@ export class ChatViews {
     const current = this.#active.get(view.chatViewRef);
     if (current?.view !== view || current.parkedUntil) return;
     current.parkedUntil = now + 30_000;
+    current.feed.onDisconnect?.();
     current.feed.invalidate();
     current.feed.drain(Infinity);
   }
