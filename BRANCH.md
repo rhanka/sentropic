@@ -40,6 +40,7 @@
   - [x] Document reason, impact and rollback before exceptions.
 
 ## Feedback Loop
+- [x] Merged origin/feat/rcc-mesh through 443c8643d for the M3 reader contract.
 - [x] Merged origin/feat/rcc-mesh through aebcc9118 for M2 closed status shapes and refusal vectors.
 - [x] Merged origin/feat/rcc-mesh through b5c7909e1 for the M1 turn profile.
 - [x] Merged origin/feat/rcc-transport through 31d20b29d for share-revision checks and relocation inventory.
