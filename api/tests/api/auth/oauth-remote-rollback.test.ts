@@ -83,16 +83,23 @@ it('removes only Remote and prevents old grants from working even after re-regis
   expect(refresh_token).toBeTruthy();
   const refresh = () => token({ grant_type: 'refresh_token', refresh_token });
   const oldCode = await issueCode();
+  const grants = (clientId: string) => cmQuery(`SELECT revoked_at IS NOT NULL AS revoked
+    FROM ${cmTable('cm_oauth_consents')} WHERE client_id = $1 AND user_id = $2`, [clientId, user.id]);
+  expect(await grants('remote')).toEqual([{ revoked: false }]);
   // Capture a real CM batch with live consent. The SQL leg has separate fixtures.
   await writeFile(join(relayDir, 'clients.csv'), 'client_id\nremote\n');
   await writeFile(join(relayDir, 'consents.csv'), 'client_id\nremote\n');
   await runReplicaExport({ relayDir, placement: 'prod' });
+  await cmQuery(`INSERT INTO ${cmTable('cm_oauth_consents')} (consent_id, tenant_id, user_id, client_id, granted_at)
+    VALUES ($1, $2, $3, $4, $5)`, [`pages-${user.id}`, PLATFORM_TENANT_ID, user.id, pages.clientId, new Date().toISOString()]);
   const snapshot = await remoteOAuth('capture', ns);
   expect(snapshot.policies.some(c => c.client_id === pages.clientId)).toBe(true);
   await expect(remoteOAuth('disable', 'sentropic')).rejects.toThrow(/callback/);
   await expect(remoteOAuth('verify', ns)).rejects.toThrow();
   const others = snapshot.policies.filter(c => c.client_id !== 'remote');
   expect((await remoteOAuth('disable', ns)).policies).toEqual(others);
+  expect(await grants('remote')).toEqual([{ revoked: true }]);
+  expect(await grants(pages.clientId)).toEqual([{ revoked: false }]);
   expect((await remoteOAuth('disable', ns)).policies).toEqual(others);
   expect((await remoteOAuth('verify', ns)).policies).toEqual(others);
   expect((await runReplicaSync({ commit: true, relayDir })).outcome).toBe('committed');
@@ -100,6 +107,8 @@ it('removes only Remote and prevents old grants from working even after re-regis
   // A new source grant may arrive without a corresponding local tombstone.
   await cmQuery(`DELETE FROM ${cmTable('cm_oauth_consents')} WHERE client_id = 'remote' AND user_id = $1`, [user.id]);
   expect((await runReplicaSync({ commit: true, relayDir })).outcome).toBe('committed');
+  expect(await grants('remote')).toEqual([{ revoked: true }]);
+  expect(await grants(pages.clientId)).toEqual([{ revoked: false }]);
   expect((await remoteOAuth('verify', ns)).policies).toEqual(others);
   const refusal = await authorize('openid');
   expect(refusal.status).toBe(400);

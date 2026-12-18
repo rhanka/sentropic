@@ -1,16 +1,25 @@
+import { oauthTenantStoreV1 } from '@sentropic/cluster-mesh';
 import type { CmIdentityTransaction } from '../services/identity/cm-transaction';
 import { REMOTE_CLIENT_ID as id } from './remote-client-id';
 
-export const liveConsents = async (tx: CmIdentityTransaction) => (await tx.hostTransaction.query<{
-  user_id: string; consent_id: string;
-}>(`SELECT user_id, consent_id FROM cm_identity.cm_oauth_consents
-    WHERE client_id = $1 AND revoked_at IS NULL ORDER BY user_id, consent_id`, [id])).rows;
+// Replica grants can exist without a matching application protocol row.
+// Use the same unfiltered subject set as CM replica export, including deleted accounts.
+export async function liveConsents(tx: CmIdentityTransaction) {
+  const oauth = oauthTenantStoreV1(tx);
+  const grants = [];
+  for (const { userId } of await tx.stores.accounts.listAccounts()) {
+    for (const grant of await oauth.listConsentsForUser(userId)) {
+      if (grant.clientId === id && grant.revokedAt === undefined) grants.push(grant);
+    }
+  }
+  return grants;
+}
 
 export async function revokeRemoteConsents(tx: CmIdentityTransaction) {
   const at = new Date().toISOString();
   for (const grant of await liveConsents(tx)) {
-    await tx.lockSubject(grant.user_id);
-    await tx.stores.oauth.revokeConsent(grant.consent_id, at);
-    await tx.advanceSubjectRevision(grant.user_id, at, false);
+    await tx.lockSubject(grant.userId);
+    if (!await tx.stores.oauth.revokeConsent(grant.consentId, at)) throw new Error('Remote consent missing');
+    await tx.advanceSubjectRevision(grant.userId, at, false);
   }
 }
