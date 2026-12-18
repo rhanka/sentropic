@@ -119,15 +119,12 @@ export const negativeFixtures = [
     },
   },
   {
-    // The postgres DSN projection must not be optional. `optional` belongs to
-    // the Secret projection (projected.sources[].secret.optional), not to
-    // individual items, so the DSN moves into its own optional source.
+    // The PostgreSQL DSN must remain required.
     violation: 'missing REMOTE_AUDIT_DB_URL binding',
     change: ({ deployment }) => {
       const sources = deployment.spec.template.spec.volumes[0].projected.sources;
-      const audit = sources.find(({ secret }) => secret.name === 'remote-audit');
-      const index = audit.secret.items.findIndex(({ key }) => key === 'REMOTE_AUDIT_DB_URL');
-      sources.push({ secret: { name: 'remote-audit', optional: true, items: audit.secret.items.splice(index, 1) } });
+      const audit = sources.find(({ secret }) => secret.items.some(({ key }) => key === 'REMOTE_AUDIT_DB_URL'));
+      audit.secret.optional = true;
     },
   },
   {
@@ -135,9 +132,8 @@ export const negativeFixtures = [
     violation: 'missing REMOTE_AUDIT_DB_URL binding',
     change: ({ deployment }) => {
       const sources = deployment.spec.template.spec.volumes[0].projected.sources;
-      const audit = sources.find(({ secret }) => secret.name === 'remote-audit');
-      const index = audit.secret.items.findIndex(({ key }) => key === 'REMOTE_AUDIT_DB_URL');
-      sources.push({ secret: { name: 'remote-audit-dsn', items: audit.secret.items.splice(index, 1) } });
+      const audit = sources.find(({ secret }) => secret.items.some(({ key }) => key === 'REMOTE_AUDIT_DB_URL'));
+      audit.secret.name = 'remote-audit-dsn';
     },
   },
   {

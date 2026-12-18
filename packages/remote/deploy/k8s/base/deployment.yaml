@@ -133,15 +133,16 @@ spec:
               - secret:
                   name: remote-audit
                   items:
+                    - key: REMOTE_AUDIT_DB_URL
+                      path: REMOTE_AUDIT_DB_URL
+              - secret:
+                  name: remote-audit
+                  optional: true
+                  items:
                     - key: REMOTE_AUDIT_APPEND_URL
                       path: REMOTE_AUDIT_APPEND_URL
                     - key: REMOTE_AUDIT_APPEND_CREDENTIAL
                       path: REMOTE_AUDIT_APPEND_CREDENTIAL
-                    # One Secret carries both audit connections: the append
-                    # endpoint the HTTP backend would use, and the DSN of the
-                    # INSERT-only writer the PostgreSQL backend uses.
-                    - key: REMOTE_AUDIT_DB_URL
-                      path: REMOTE_AUDIT_DB_URL
               # The workstation public key is a file, never a ConfigMap entry.
               - secret:
                   name: remote-pinned-node

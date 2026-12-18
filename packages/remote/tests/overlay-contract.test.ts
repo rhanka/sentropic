@@ -119,7 +119,8 @@ function violations(resources, namespace: string): string[] {
         destinations.add(path);
       }
       // `optional` lives on the Secret projection, not on individual items.
-      if (path === key && !secret.optional) bindings.set(key, secret.name);
+      const append = key === 'REMOTE_AUDIT_APPEND_URL' || key === 'REMOTE_AUDIT_APPEND_CREDENTIAL';
+      if (path === key && (append ? secret.optional === true : !secret.optional)) bindings.set(key, secret.name);
     }
   }
   // PostgreSQL audit is part of the same contract: the projected Secret name
