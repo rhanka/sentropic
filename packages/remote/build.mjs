@@ -40,6 +40,8 @@ const result = await build({
 });
 for (const file of result.outputFiles) assertNoInlineStyle(file.text);
 await Promise.all([
+  writeAtomic(new URL('entropic.css', distAssets), await readFile(require.resolve('@sentropic/design-system-themes/css/entropic.css'))),
+  writeAtomic(new URL('inter.woff2', distAssets), await readFile(require.resolve('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2'))),
   ...result.outputFiles.map((file) => writeAtomic(file.path, file.contents)),
   writeAtomic(new URL('./dist/ui/index.html', import.meta.url), await readFile(new URL('./src/ui/shell/index.html', import.meta.url))),
   writeAtomic(new URL('./dist/ui/auth/step-up/blank.html', import.meta.url), await readFile(new URL('./src/ui/step-up/blank.html', import.meta.url))),
