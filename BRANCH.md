@@ -90,6 +90,6 @@
 - [x] R13 Test all choices, changed requests and expired control.
 - [x] R14 Correlate native receipts and timeout notices with the active SSE reader.
 - [ ] R14 Reconcile native receipts and report uncertainty to the reader.
-- [ ] R14 Test delayed receipts, timeout and loss without retry.
+- [x] R14 Test delayed receipts, timeout and loss without retry.
 - [ ] Document the command contract and verify Remote builds and tests.
 - [ ] Check CI and close review findings.
