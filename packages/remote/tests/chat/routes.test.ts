@@ -50,3 +50,47 @@ test('a terminal-only bootstrap is explicit and repeated GETs share one watch', 
   assert.equal(starts(), 1);
   assert.equal((await app.request(path + 'messages', { method: 'POST', headers })).status, 404);
 });
+
+import { sxWireVectors, trunkRecordJcsBytes } from '#cluster-mesh/trunk';
+import { attachment, scenario, terminal } from '../fixtures/broker/scenario.ts';
+import { chatStream } from '../../src/server/chat-stream.ts';
+
+test('a real broker watch feeds bootstrap and the stream, then revocation purges the projection', async t => {
+  const { service, clock, node, browser } = scenario(t);
+  const host = node(), tab = await browser();
+  host.catalogue();
+  tab.open(9);
+  const ch = host.socket.last('term.open').ch;
+  host.opened(ch);
+  const ref = tab.socket.last('term.opened').chatViewRef;
+  const owner = { ...attachment, siteSessionId: 'session', expiresAt: 60_000 };
+  const app = new Hono();
+  mountChatRoutes(app, {
+    origin, now: clock.now, views: service.chatViews, verifyOwnerSession: async () => owner,
+    resolveChatView: service.resolveChatView, start: service.startChat, stream: reader => chatStream(reader, clock),
+  });
+  const get = (action: string, extra = {}) => app.request(path + action, { headers: { 'X-Remote-View': ref, ...extra } });
+  const bootstrap = await (await get('bootstrap')).json();
+  assert.equal(bootstrap.reason, 'connecting');
+  assert.equal(host.socket.last('x-sx-watch').producer, null);
+  const view = service.resolveChatView(owner, ref)!;
+  const feed = service.chatViews.get(view)!;
+  const response = await get('stream', { 'Last-Event-ID': bootstrap.cursor });
+  const reader = response.body!.getReader();
+  assert.match(new TextDecoder().decode((await reader.read()).value), /stream_ready/);
+  for (const source of sxWireVectors().nodeToApp) {
+    const event = { ...source, sid: terminal.sid, ch };
+    host.receive(event, trunkRecordJcsBytes(event).length);
+    const frame = new TextDecoder().decode((await reader.read()).value);
+    assert.ok(frame.startsWith('event: ' + source.kind + '\n'));
+  }
+  const snapshot = await (await get('bootstrap')).json();
+  assert.equal(snapshot.reason, 'live');
+  assert.equal(snapshot.events[1].data.message.content, '  hé 🌐\n');
+  const tail = reader.read();
+  service.revokeShare(terminal.sid);
+  assert.equal((await tail).done, true);
+  assert.equal(service.chatViews.get(view), undefined);
+  assert.deepEqual(feed.store.entries(0), []);
+  assert.equal((await get('bootstrap')).status, 403);
+});

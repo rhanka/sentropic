@@ -88,3 +88,4 @@
 - [x] Merged origin/feat/rcc-transport through d6a920ab3 with both package candidate checks.
 - [x] R8b stream one bounded frame per pull and release independent watch credit on drain.
 - [x] R8c cover drain, abort, idle ping, tools, rollover and 320 split Unicode deltas.
+- [x] R7b mount the read routes on the shared broker and verify the complete watch path.
