@@ -1,59 +1,40 @@
-# feat(cluster-mesh): verify canonical linked graph bytes
+# fix(remote): redirect to login only on a definite 401 from the session probe
 
 ## Objective
-- [x] Bind graph blocks and manifests to the exact safe UTF-8 bytes for GRAPH-EMBED M18.
+- [x] Stop the /auth/login loop when the shell session probe fails transiently with a valid cookie.
 
 ## Scope / Guardrails
-- [x] Use synthetic records and structural Engram pins only. Keep codecs and the reader for subsequent lots.
+- [x] Isolate fix/remote-shell-session-loop in tmp/clones/remote-fu with test-remote-fu and ports 9598 / 5898 / 1598.
+- [x] Use Make with ENV last. Keep server 302/401 behaviour and CSP unchanged. No cluster or merge.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `deploy/ci/pages-prod/operator.mjs`
-  - `scripts/ci/pages-prod.test.mjs`
-  - `Makefile`
-  - `packages/cluster-mesh/src/graph/**`
-  - `packages/cluster-mesh/src/compile/contract/**`
-  - `packages/cluster-mesh/src/shared/canonical.ts`
-  - `packages/cluster-mesh/tests/graph/**`
-  - `packages/cluster-mesh/package.json`
-  - `packages/cluster-mesh/CHANGELOG.md`
-  - `packages/cluster-mesh/src/memory/host-entry.ts`
-  - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
-  - `package-lock.json`
+  - `packages/remote/src/ui/shell/app.ts`
+  - `packages/remote/tests/live-shell-ui.test.ts`
 - **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
+  - `plan/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `packages/remote/package.json`
   - `.github/workflows/**`
-- **Exception process**:
-  - [x] Record reason, impact and rollback before exceptions.
-
-## Pages rollout exception for PR 1263
-- [x] BR1263-EX1 — Allow Makefile to expose a sequenced rollout, offline recovery and local tests. Existing deploy cannot hold IdP through API migrations. Impact is limited to explicit new targets and their validation. Revert the targets and helpers to withdraw the procedure and keep production on hold.
-
-## fix(prod): adapt Pages operator to live export lock and absent artifact-content
-- [x] Keep the exporter precheck and leave image updates to the platform admin.
-- [x] Allow an absent artifact-content deployment during rollback and resume. Still block on replicas, lingering pods or other kubectl errors.
-- [x] Run `make test-pages-prod API_PORT=9995 UI_PORT=6195 MAILDEV_UI_PORT=1995 ENV=test-prod-fix` without cluster access.
-- [x] BR1266-EX1 — Run test-pages-prod at nice 19 in local and CI runs. The Makefile change selects full integration for the mixed operator and test change required by consumer-contracts. Remove the nice prefix to revert.
 
 ## Feedback Loop
-- [x] Stack 0.31.4 on #1256 (61119d4e6). Both PRs target main to run CI. Merge #1256 first. Leave merging to the conductor.
+- [x] No scope exception.
 
 ## AI Flaky tests
-- [x] Offline vectors only.
+- [x] No exceptions or increased timeouts.
 
 ## Orchestration Mode (AI-selected)
-- [x] Multi-branch. Run M2 then M18 serially on 9192/5392/1192 with ENV=test-graph-m2.
+- [x] Mono-branch for Remote.
 
-## UAT Management (in orchestration context)
-- [x] Package only. No interactive UI changes.
+## UAT Management
+- [ ] Not required: shell behaviour is covered in live-shell-ui.test.ts.
 
 ## Plan / Todo (lot-based)
-- [x] Exercise Node SHA-256, byte limits and canonical refusals in tests/graph/bytes.spec.ts.
-- [x] Share the canonical encoder and digest with compile and rerun tests/compile and tests/graph.
-- [x] Compare the same vectors in sandboxed Chromium via tests/graph/opaque.mk and opaque.mjs.
-- [x] Align the host version and packaging fixtures for 0.31.4. Run package tests, type checks, lint and build.
-- [x] Confirm Chromium 153.0.8010.12 reported null origin and about:srcdoc without Web Crypto. Both byte vectors and all 17 refusals matched Node.
-- [x] Reproduce with `nice -n 19 make -f Makefile -f packages/cluster-mesh/tests/graph/opaque.mk test-graph-opaque API_PORT=9192 UI_PORT=5392 MAILDEV_UI_PORT=1192 ENV=test-graph-m2`.
+- [x] Lot 0 — Check branch, read probeSession and the reconnect re-probe. Private package exempt from enforce-package-bump.
+- [ ] Lot 1 — Classify the probe as ok / 401 / unavailable, show an FR/EN retry message on unavailable, and guard one redirect per page load.
+- [ ] Lot 2 — Cover 401, 503, network error, repeated failures and reconnect re-probe in live-shell-ui.test.ts.
+- [ ] Lot 3 — Run typecheck, lint, build and the full Remote suite. Watch the required CI. Leave the merge to the conductor.
