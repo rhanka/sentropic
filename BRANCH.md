@@ -13,6 +13,8 @@
   - `package-lock.json`
   - `packages/cluster-mesh/src/trunk/**`
   - `packages/cluster-mesh/src/memory/host-entry.ts`
+  - `packages/cluster-mesh/src/modules/catalog.ts`
+  - `packages/cluster-mesh/tests/modules/registry.spec.ts`
   - `packages/cluster-mesh/tests/remote/**`
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
   - `packages/cluster-mesh/package.json`
@@ -32,6 +34,7 @@
   - [x] Record reason, impact and rollback before changing scope.
 
 ## Feedback Loop
+- [x] BR1277-EX1. The 0.32.0 bump otherwise refuses the packaged Comments module. Move only its upper bound and rejection test to 0.33.0. Revert both with the version bump.
 - [x] Register the new exports and SessionTurnEvent type closure. Validate detached profile checks with both trunk ownership inventories.
 - [x] Use allow-once, allow-always and deny. Legacy peers without a watch remain terminal-only.
 
