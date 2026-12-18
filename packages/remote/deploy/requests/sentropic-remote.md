@@ -17,16 +17,17 @@ under `packages/remote/deploy`; the deploy contract it belongs to is
   tier namespace. The database name is `remote`. Its pods carry the label
   `app.kubernetes.io/component: postgres` and listen on 5432: both staged egress
   policies (application and migration Job) select exactly that label in the same
-  namespace, and both selectors stay as staged. The database ingress policy must
-  accept TCP 5432 from the pods labelled `app.kubernetes.io/name: remote` and
-  `app.kubernetes.io/name: remote-migration` in the same namespace, and from no
-  other peer. No database, role or credential is shared between tiers or with
-  another product. A placement or a peer that does not fit this, including a
-  network backup client, requires a reviewed contract amendment before any apply.
-- The receipt must confirm, per tier, the database name, the pod label, the two
+  namespace, and both selectors stay as staged. The `postgres-ingress` policy must
+  accept TCP 5432 from the pods labelled `app.kubernetes.io/name: remote`,
+  `app.kubernetes.io/name: remote-migration` or `app.kubernetes.io/component: pgbackup`
+  in the same namespace, and from no other peer. No database, role or credential
+  is shared between tiers or with another product. Any other placement or peer
+  requires a reviewed contract amendment before any apply.
+- The receipt must confirm, per tier, the database name, the pod label, the three
   admitted ingress peers and one verified backup restore. Supply separate
   application and migration roles and an append-only audit writer identity. No
-  persistent volume claim is requested for the Remote workload.
+  application pod needs a volume claim. The tenant StatefulSet requests a 5Gi
+  ReadWriteOnce claim on the default StorageClass.
 - Provision ServiceAccounts `remote` and `remote-migration` in each tier
   namespace, with `automountServiceAccountToken: false` and no Role, ClusterRole
   or binding. The Deployment runs as `remote` and the migration Job as
@@ -35,7 +36,8 @@ under `packages/remote/deploy`; the deploy contract it belongs to is
   absent is never created. Admit the migration Job pod as rendered, without a
   policy exemption.
 - Migration precondition (the Job applies the reviewed SQL as this identity,
-  never as a superuser). Before the first Job run the platform pre-creates,
+  never as a superuser). Before the first Job run the tenant operator creates
+  the following roles with [bootstrap step c](../k8s/db/README.md),
   per tier: the `NOLOGIN` owner roles `remote_owner` and `audit_owner`; the
   `LOGIN` roles `remote_migration` (migration identity named by
   `remote-db-migration`), `remote_app` and `remote_audit_writer` (credentials
@@ -49,7 +51,9 @@ under `packages/remote/deploy`; the deploy contract it belongs to is
   pre-install Job was reviewed against; with less, the first Job run fails on
   its first file with a permission error after tier secrets and namespaces are
   already in place. The receipt must confirm each of these grants.
-- Provision the named Secret bindings below. Return each reference name and
+- Coordinate the Secret bindings below with the tenant operator, who creates
+  `remote-postgres-auth` and the three database DSN bindings (steps a and d).
+  The platform provisions `remote-pgbackup`. Return each reference name and
   immutable version through the platform receipt. The staged Deployment projects
   only the application bindings as read-only files; the migration binding is
   projected only by the pre-install migration Job, never by the app pod.
@@ -66,6 +70,8 @@ under `packages/remote/deploy`; the deploy contract it belongs to is
 | `remote-oidc` | `REMOTE_OIDC_CLIENT_SECRET` |
 | `remote-session` | `REMOTE_SESSION_KEY` |
 | `remote-refresh` | `REMOTE_REFRESH_NONCE_KEY` |
+| `remote-postgres-auth` | `POSTGRES_USER`, `POSTGRES_PASSWORD` |
+| `remote-pgbackup` | `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT`, `S3_PREFIX` |
 | `remote-db-app` | `REMOTE_DB_URL` |
 | `remote-db-migration` | `REMOTE_DB_MIGRATION_URL` — projected only by the pre-install migration Job, never by the app pod |
 | `remote-audit` | `REMOTE_AUDIT_APPEND_URL`, `REMOTE_AUDIT_APPEND_CREDENTIAL`, `REMOTE_AUDIT_DB_URL` |

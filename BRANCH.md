@@ -39,6 +39,7 @@
 - [x] Account for the eight DB files added after relocation in the Remote inventory.
 - [x] Validate dump and restore counts against the migrated PostgreSQL tables and document proof prerequisites.
 - [x] Keep startup and readiness independent of password rotation and verify the read-only PostgreSQL image.
+- [x] Align the Remote platform contract with the backup peer and both Secrets. Bound restore pod resources and disable its API token.
 - [x] Align the release assertion in tests/runtime/chat-core-host.spec.ts with the 0.3.4 patch.
 - [x] No consumer migration or fallback required.
 

@@ -13,7 +13,7 @@
 #
 # The pod label `app.kubernetes.io/component: pgbackup` is REQUIRED: the
 # platform's `postgres-ingress` NetworkPolicy admits TCP 5432 to the postgres
-# pods from exactly that label, and from no other peer. The superuser credential
+# pods from this peer alongside the app and migration Job. The superuser credential
 # from `remote-postgres-auth` is projected into the `dump` container only, the S3
 # keys from `remote-pgbackup` into the `backup` container only.
 apiVersion: batch/v1
