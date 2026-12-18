@@ -103,3 +103,57 @@ test('a definite refusal keeps an editable draft', async t => {
   assert.ok(!f.input.readOnly);
   assert.match(f.root.textContent!, /Request refused/);
 });
+
+for (const [label, decision] of [
+  ['Allow once', 'allow-once'], ['Allow always', 'allow-always'], ['Deny', 'deny'],
+]) test('dispatches only one controlled ' + decision + ' for the current native request', async t => {
+  const f = await fixture(t);
+  f.grant();
+  f.emit({ delta: JSON.stringify(approval) }, 'content_delta');
+  await f.paint();
+  assert.equal(f.root.querySelector('st-chat-permission-request'), null);
+  f.emit(approval);
+  await f.paint();
+  const choice = button(f.root, label);
+  choice.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(f.posts.length, 0);
+  choice.click();
+  choice.click();
+  button(f.root, decision === 'deny' ? 'Allow always' : 'Deny').click();
+  assert.equal(f.posts.length, 1);
+  assert.deepEqual(f.posts[0].data, { decision, argsDigest: approval.argsDigest });
+  assert.equal(f.posts[0].path, '/api/v1/chat/messages/turn/approvals/alias');
+  assert.equal((choice.parentElement as any).value, undefined);
+  f.emit({ state: 'approval_resolved', displayId: approval.displayId, outcome: decision });
+  await f.paint();
+  assert.equal((choice.parentElement as any).value, decision);
+  assert.ok(choice.hidden);
+});
+
+test('stale, expired and withdrawn requests cannot be answered after a takeover', async t => {
+  const f = await fixture(t);
+  f.grant();
+  f.emit({ ...approval, expiresAt: Date.now() - 1 });
+  await f.paint();
+  assert.ok(button(f.root, 'Deny').disabled);
+  f.emit({ ...approval, displayId: 'next' });
+  await f.paint();
+  const choice = [...f.root.querySelectorAll<HTMLButtonElement>('st-chat-permission-request button')].at(-1)!;
+  assert.ok(!choice.disabled);
+  f.socket.emit({ ...address, t: 'term.ctl.state', state: 'taken-back', epoch: 7 });
+  f.grant();
+  choice.click();
+  assert.equal(f.posts.length, 0);
+});
+
+test('a lost response freezes the draft without reissuing the action', async t => {
+  const f = await fixture(t, 502);
+  f.grant();
+  f.edit('pending');
+  button(f.root, 'Send message').click();
+  await f.paint();
+  assert.match(f.root.textContent!, /Delivery unknown/);
+  assert.equal(f.input.value, 'pending');
+  button(f.root, 'Send message').click();
+  assert.equal(f.posts.length, 1);
+});

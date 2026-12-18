@@ -69,6 +69,10 @@ export function commands(sid: string, fetcher: typeof fetch, context: () => Cont
   }
   function reconcile(data: Fields) {
     if (!current) return;
+    if (current.approval && data.state === 'approval_resolved' && data.displayId === current.approval.displayId) {
+      finish(data.outcome === 'expired' || data.outcome === 'cancelled' ? 'refused' : 'applied');
+      return;
+    }
     if (current.approval ? data.approvalId !== current.approval.approvalId : data.inputId !== current.key) return;
     if (data.state === 'user_message') finish('applied');
     else if (['applied', 'refused', 'uncertain'].includes(String(data.disposition))) finish(String(data.disposition));
