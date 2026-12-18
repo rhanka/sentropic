@@ -45,7 +45,7 @@
 
 ## Plan / Todo (lot-based)
 - [x] Baseline verified on feat/rcc-mesh. Use Make with 9961, 6161, 1961 and ENV=test-rcc-mesh.
-- [ ] M1a Bump mesh and align package fixtures.
+- [x] M1a Bump mesh and align package fixtures.
 - [ ] M1b Export turn, input and permission refinements.
 - [ ] M2a Close status, approval and receipt metadata.
 - [ ] M2b Test boundaries and rejection in tests/remote/sx.spec.ts.
