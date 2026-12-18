@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { createContentHandler, type ContentHandlerDeps } from '@sentropic/artifacts/content/handler';
+import { createContentHandler, isServiceWorkerRequest, type ContentHandlerDeps } from '@sentropic/artifacts/content/handler';
 import { contentHeaders, GRANT_COOKIE_NAME, grantCookie, parseGrantCookie, type ContentMode } from '@sentropic/artifacts/content/headers';
 import { CONTENT_GRANT_TTL_SECONDS, type ContentGrantClaims, type GrantSigner, type TicketRecord } from '@sentropic/artifacts/content/grants';
 import { parseContentHost } from '@sentropic/artifacts/content/routing';
@@ -90,7 +90,10 @@ export function createContentHost(options: ContentHostOptions) {
       (request.headers.has('host') && request.headers.get('host') !== url.host)) return fail(404);
     const cookies = request.headers.get('cookie') ?? '';
     if (cookies.length > 4096) return fail(400);
-    if (request.headers.has('service-worker')) return fail(404);
+    if (isServiceWorkerRequest({
+      serviceWorker: request.headers.get('service-worker') ?? undefined,
+      secFetchDest: request.headers.get('sec-fetch-dest') ?? undefined,
+    })) return fail(404);
     if (liveOrigin && url.pathname === LIVE_CONTROL_PATH) return await options.live?.control(request, origin.id) ?? fail(404);
     const live = await options.live?.fetch(request, origin.id);
     if (live) return live;
@@ -151,11 +154,6 @@ export function createContentHost(options: ContentHostOptions) {
       if (current !== undefined && current.releaseId !== claims.releaseId) return fail(401);
       try { options.grants.verify(token); } catch { return fail(401); }
       if (!options.enabled() || !await options.current(claims)) return fail(404);
-    }
-    // Safe mode keeps the historic unconditional worker refusal; application
-    // mode serves `worker-src 'self'` from the handler instead.
-    if ((options.contentMode ?? 'safe') === 'safe' && result.headers['content-security-policy']) {
-      result.headers['content-security-policy'] += "; worker-src 'none'";
     }
     return new Response(request.method === 'HEAD' ? null : result.bytes ? Buffer.from(result.bytes) : JSON.stringify(result.body),
       { status: result.status, headers: result.headers });

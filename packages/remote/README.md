@@ -107,12 +107,12 @@ A suite that reads files above this package lives in `tests/repository` under th
 
 - `tests/image-contract.test.ts` requires exact pins that match registry entries in
   the package lock. `@sentropic/cluster-mesh` therefore stays on the published
-  0.30.18 until 0.30.19 is published; `test-remote-packed` covers the candidate.
+  0.30.18 until 0.31.1 is published; `test-remote-packed` covers the candidate.
 - 0.30.18 has no `./hono/upgrade-bridge` export. Sources import it as
   `#cluster-mesh/upgrade-bridge`: the default target is the package export, and the
   `cluster-mesh-sources` condition, set by the registry gates only, selects the
   workspace sources. The condition and `src/server/upgrade-bridge.d.ts` go away with
-  the 0.30.19 pin.
+  the 0.31.1 pin.
 - `@sentropic/contracts` is a peer dependency: the mesh and Remote must share one
   copy, because its identifiers are nominal types.
 - `make -f packages/remote/Makefile lock-remote` is the only way to author the

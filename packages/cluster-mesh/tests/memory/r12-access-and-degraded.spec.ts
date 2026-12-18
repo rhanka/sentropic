@@ -99,15 +99,17 @@ const signingKey = (instance: string) => createPrivateKey({
   key: Buffer.concat([PKCS8_ED25519_PREFIX, createHash('sha256').update(`sentropic V-mandate test seed/${instance}`, 'utf8').digest()]),
   format: 'der', type: 'pkcs8',
 });
-/** Mint a signed H2AEnvelope<H2AMandate> carrier with the vector's test keys. */
+/** Mint a signed H2AEnvelope<H2AMandate> carrier with the vector's test keys,
+ * scoped to the workspace the port answers for (a foreign scope never
+ * authorizes a write). */
 const mintCarrier = (rights: readonly string[], name: string): { wireEnvelope: unknown; envelopeDigest: string } => {
   const wireEnvelope: Record<string, unknown> = {
     protocol: 'sentropic.h2a', version: '0.1', id: `envelope:${name}`, type: 'event',
-    actor: { instance: 'vector:principal', role: 'PRINCIPAL', scope: 'workspace:v-mandate' },
+    actor: { instance: 'vector:principal', role: 'PRINCIPAL', scope: SCOPE.workspaceId },
     artifactKind: 'MANDATE', createdAt: '2026-12-01T00:00:00.000Z',
     body: {
       kind: 'MANDATE', id: `mandate:${name}`, instance: 'vector:worker', role: 'AGENTS',
-      scope: 'workspace:v-mandate', rights, expiresAt: '2099-01-01T00:00:00.000Z',
+      scope: SCOPE.workspaceId, rights, expiresAt: '2099-01-01T00:00:00.000Z',
     },
   };
   const view = canonicalizeMemoryJcs(wireEnvelope);
@@ -354,6 +356,7 @@ const portOptions = (
   fenceId: FENCE_ID,
   tenantId: SCOPE.tenantId,
   workspaceId: SCOPE.workspaceId,
+  isEnrolled: async () => true,
   clock: () => h.clockState.now,
   audit: (event) => { h.audit.push(event); },
   drainUnit: async (unit) => { h.drained.push(unit.causalSeq); },
@@ -1691,6 +1694,7 @@ describe('r12 access and degraded mode (6A-S1c)', () => {
       expect(() => createMemoryAccessPort({ ...base, drainUnit: undefined } as never)).toThrow(/drainUnit/);
       expect(() => createMemoryAccessPort({ ...base, audit: undefined } as never)).toThrow(/audit/);
       expect(() => createMemoryAccessPort({ ...base, trustRoot: undefined } as never)).toThrow(/trust root/);
+      expect(() => createMemoryAccessPort({ ...base, isEnrolled: undefined } as never)).toThrow(/enrollment check/);
 
       // B2: the enabled composition refuses to mount without the storage
       // kernel's atomic neutral-outbox capability — a fabricated claim or a
