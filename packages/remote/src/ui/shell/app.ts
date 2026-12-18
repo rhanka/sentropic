@@ -36,8 +36,9 @@ export interface BootstrapRemoteShellOptions {
   readonly schedule?: (delayMs: number, callback: () => void) => () => void;
 }
 
-const stateLabels: Record<ConnectionState, string> = {
-  connecting: 'Connecting…', live: '● live', reconnecting: 'Reconnecting…', closed: 'Disconnected',
+const stateLabels = {
+  en: { connecting: 'Connecting…', live: '● live', reconnecting: 'Reconnecting…', closed: 'Disconnected', stopped: 'Stopped' },
+  fr: { connecting: 'Connexion…', live: '● en ligne', reconnecting: 'Reconnexion…', closed: 'Déconnecté', stopped: 'Arrêté' },
 };
 
 const defaultSchedule = (delayMs: number, callback: () => void) => {
@@ -180,7 +181,7 @@ function mountRemoteShell(
     Object.assign(doc.createElement('span'), { className: 'st-identityMenu__email', textContent: session.tenantId }),
   );
   actions.append(account);
-  const pulse = Object.assign(doc.createElement('span'), { className: 'st-badge st-badge--neutral', textContent: stateLabels.connecting });
+  const pulse = Object.assign(doc.createElement('span'), { className: 'st-badge st-badge--neutral', textContent: stateLabels.en.connecting });
   pulse.setAttribute('role', 'status');
   const status = doc.createElement('p');
   status.setAttribute('role', 'status');
@@ -272,6 +273,12 @@ function mountRemoteShell(
       status.textContent = 'Échec de la déconnexion. Réessaie.';
     });
   });
+  let connectionState: ConnectionState | 'stopped' = 'connecting';
+  function updateBadge(next: typeof connectionState) {
+    connectionState = next;
+    pulse.textContent = stateLabels[language.value === 'fr' ? 'fr' : 'en'][next];
+    pulse.className = 'st-badge st-badge--' + (next === 'live' ? 'success' : 'neutral');
+  }
   function localizeShell() {
     const fr = language.value === 'fr';
     doc.documentElement.lang = language.value;
@@ -279,6 +286,7 @@ function mountRemoteShell(
     menu.setAttribute('aria-label', fr ? 'Compte et commandes' : 'Account and controls');
     stopAll.textContent = fr ? 'Arrêter tout contrôle à distance' : 'Stop all remote control';
     signOut.textContent = fr ? 'Se déconnecter' : 'Sign out';
+    updateBadge(connectionState);
     remote?.localize();
   }
   language.addEventListener('change', localizeShell);
@@ -307,7 +315,7 @@ function mountRemoteShell(
       }
       killed = true;
       renderKillFacts(result, revokeKey);
-      pulse.textContent = 'Stopped';
+      updateBadge('stopped');
       // r4 three stop facts: the status line is derived from the facts only.
       status.textContent = killStatusCopy(result);
     }, () => {
@@ -414,7 +422,7 @@ function mountRemoteShell(
       }
       killed = true;
       renderKillFacts(result, revokeKey);
-      pulse.textContent = 'Stopped';
+      updateBadge('stopped');
       status.textContent = killStatusCopy(result);
     }, () => {
       if (!disposed && !signedOut) status.textContent = 'Stop all request failed';
@@ -734,8 +742,7 @@ function mountRemoteShell(
       status.textContent = stepUpMessages.restricted;
     },
     onConnectionState(next, detail) {
-      pulse.textContent = stateLabels[next];
-      pulse.className = 'st-badge st-badge--' + (next === 'live' ? 'success' : 'neutral');
+      updateBadge(next);
       if (detail?.connState) renderConnState(detail.connState);
       if (next === 'reconnecting' || next === 'closed') {
         killConfirm.hide();
@@ -777,5 +784,8 @@ function mountRemoteShell(
 
 if (typeof document !== 'undefined') {
   const mountPoint = document.getElementById('remote-root');
-  if (mountPoint) void bootstrapRemoteShell(mountPoint);
+  if (mountPoint) {
+    if (document.defaultView?.navigator.language.startsWith('fr')) document.documentElement.lang = 'fr';
+    void bootstrapRemoteShell(mountPoint);
+  }
 }

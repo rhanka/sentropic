@@ -48,7 +48,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   const header = doc.createElement('header');
   header.className = 'st-panelSection__header';
   header.append(heading);
-  action(header, 'Close terminal', options.close, 'ghost');
+  const close = action(header, 'Close terminal', options.close, 'ghost');
   const status = doc.createElement('p');
   status.setAttribute('role', 'status');
   status.textContent = 'Opening terminal…';
@@ -178,7 +178,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (outcome.status === 'cancelled') {
       challenge = undefined;
       stepUpPrompt.hide();
-      if (!ended && epoch === undefined) status.textContent = controlMessages.released;
+      if (!ended && epoch === undefined) status.textContent = controlLabel('released');
       refresh();
       return;
     }
@@ -286,6 +286,29 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     sendLine: key, sendKey: key, focusTerminal: () => { if (isTerminalPaneVisible()) surface.focus(); },
   });
 
+  function controlLabel(state: keyof typeof controlMessages) {
+    if (doc.documentElement.lang === 'fr') {
+      if (state === 'released') return 'Lecture seule';
+      if (state === 'granted') return 'Tu as le contrôle';
+    }
+    return controlMessages[state];
+  }
+  function localize() {
+    const fr = doc.documentElement.lang === 'fr';
+    close.textContent = fr ? 'Fermer le terminal' : 'Close terminal';
+    take.textContent = fr ? 'Prendre le contrôle' : 'Take control';
+    release.textContent = fr ? 'Rendre le contrôle' : 'Release control';
+    stop.textContent = fr ? 'Arrêter la session' : 'Stop session';
+    host.setAttribute('aria-label', fr ? 'Sortie du terminal' : 'Terminal output');
+    promptBar.localize(fr);
+    if (status.textContent === controlMessages.released || status.textContent === 'Lecture seule') {
+      status.textContent = controlLabel('released');
+    } else if (status.textContent === controlMessages.granted || status.textContent === 'Tu as le contrôle') {
+      status.textContent = controlLabel('granted');
+    }
+  }
+  localize();
+
   const pastePrompt = confirmation(view, 'Send paste', 'Cancel paste', () => {
     const bytes = paste;
     paste = undefined;
@@ -300,7 +323,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       cancelStepUp();
       clearStepUpError();
       challenge = undefined;
-      if (!ended && epoch === undefined) status.textContent = controlMessages.released;
+      if (!ended && epoch === undefined) status.textContent = controlLabel('released');
       refresh();
       take.focus();
     },
@@ -502,7 +525,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       stepUpPrompt.hide();
     }
     waiting = false;
-    status.textContent = controlMessages[frame.state];
+    status.textContent = controlLabel(frame.state);
     refresh();
     if (frame.state === 'granted') surface.focus();
   }
@@ -557,6 +580,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
 
   return {
+    localize,
     start() {
       send({ t: 'term.open', ch, nodeId, sid, mode: 'observe', afterSeq: null, receivedSegBytes: 0,
         cols: surface.cols, rows: surface.rows });
@@ -579,7 +603,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           mapped = true;
           if (frame.gap) outputStatus.textContent = 'Some earlier output is unavailable.';
           if (epoch === undefined && !waiting && !stepUpRequest && !stepUpPrompt.isVisible()) {
-            status.textContent = 'Viewing only';
+            status.textContent = controlLabel('released');
           }
           refresh();
           if (firstOpen || wasResuming) credit.grant();
@@ -630,7 +654,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           if (frame.evicted) markUncertain();
           inSeq = ackThrough = frame.syncedThroughInSeq;
           syncing = false;
-          status.textContent = controlMessages.granted;
+          status.textContent = controlLabel('granted');
           refresh();
           return;
         case 'term.gap':
