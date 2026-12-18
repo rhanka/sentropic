@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.31.3
+
+- Export the linked graph v1 directory checks and block types from `./graph/contract`.
+
 ## 0.31.2
 
 - Namespace upgrade bridge (`./hono/upgrade-bridge`, `./hono/mounts`): one
