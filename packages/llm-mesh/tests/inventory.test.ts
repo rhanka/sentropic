@@ -1,15 +1,33 @@
 import { expect, expectTypeOf, it } from 'vitest';
 import type { AccountInventoryV1 } from '../src/inventory.js';
 
-const observedAt = '2026-11-15T01:02:03.000Z';
+const storedAt = '2026-11-15T01:02:03.000Z';
+const observedAt = Date.parse(storedAt);
 const ownerScopeRef = 'cli:example';
 const context = { ownerScopes: [ownerScopeRef], observedAt, source: 2, ordinal: 3 };
 const claim = (accountId: string) => ({ v: 1, accountId, ownerScopeRef });
 const record = (accountId: string, providerId = 'muse', status = 'active') => ({
-  accountId, providerId, status, createdAt: observedAt, updatedAt: observedAt,
+  accountId, providerId, status, createdAt: storedAt, updatedAt: storedAt,
   account: { accountId, ownerScopeRef, transportProviderId: providerId, status },
 });
 const json = JSON.stringify;
+
+it('v1_projects_utc_milliseconds_from_stored_iso_instants', async () => {
+  const { classifyEnrollment } = await import('../src/inventory-metadata.js');
+  type Row = AccountInventoryV1['rows'][number];
+  expectTypeOf<AccountInventoryV1['observedAt']>().toEqualTypeOf<number>();
+  expectTypeOf<AccountInventoryV1['sources'][number]['observedAt']>().toEqualTypeOf<number | null>();
+  expectTypeOf<AccountInventoryV1['issues'][number]['observedAt']>().toEqualTypeOf<number>();
+  expectTypeOf<Row['observedAt']>().toEqualTypeOf<number>();
+  expectTypeOf<Row['origins'][number]['observedAt']>().toEqualTypeOf<number>();
+  expectTypeOf<Row['enrolledAt']>().toEqualTypeOf<number | null>();
+  expectTypeOf<Row['updatedAt']>().toEqualTypeOf<number | null>();
+  const pub = { ...record('a'), createdAt: '1970-01-01T00:00:00.000Z', updatedAt: '1970-01-01T00:00:01.234Z' };
+  const read = (enrollmentCompletedAt?: string) => classifyEnrollment('a',
+    json({ ...pub, account: { ...pub.account, enrollmentCompletedAt } }), null, null, context);
+  expect(read()).toMatchObject({ enrolledAt: 0, updatedAt: 1234, observedAt, origins: [{ observedAt }] });
+  expect(read('1970-01-01T00:00:00.567Z')).toMatchObject({ enrolledAt: 567, updatedAt: 1234 });
+});
 
 it('v1_rejects_extra_output_and_unknown_codes', async () => {
   const { ACCOUNT_INVENTORY_VERSION, inventoryCodes } = await import('../src/inventory.js');
@@ -24,6 +42,15 @@ it('v1_rejects_extra_output_and_unknown_codes', async () => {
     service: ['denied', 'service_unavailable', 'invalid_snapshot'],
   });
   type Issue = AccountInventoryV1['issues'][number];
+  type Row = AccountInventoryV1['rows'][number];
+  expectTypeOf<keyof Row>().toEqualTypeOf<
+    'accountRef' | 'sourceRef' | 'ephemeral' | 'providerId' | 'targetProviderId' | 'label' | 'origins' |
+    'enrolledAt' | 'updatedAt' | 'state' | 'health' | 'observedAt' | 'cooldownUntil' | 'rateLimitUntil' |
+    'explicitRetryUntil' | 'quotas' | 'links' | 'lastAttemptAt' | 'lastUsedAt'
+  >();
+  expectTypeOf<keyof Row['origins'][number]>().toEqualTypeOf<
+    'nodeRef' | 'sourceRef' | 'kind' | 'method' | 'observedAt'
+  >();
   expectTypeOf<keyof Issue>().toEqualTypeOf<'sourceRef' | 'stage' | 'code' | 'observedAt' | 'retryable'>();
   expectTypeOf<keyof AccountInventoryV1['coverage']>().toEqualTypeOf<
     'basis' | 'reconciled' | 'expected' | 'answered' | 'affected' | 'current' | 'stale'
@@ -83,12 +110,13 @@ it('distinguishes a damaged index from an empty source and deduplicates exact ID
 
 it('accepts only an exact same-owner replacement and independently validates removal', async () => {
   const { classifyEnrollment } = await import('../src/inventory-metadata.js');
-  const removed = { ...claim('a'), removedAt: observedAt };
-  const replacement = { ...record('a'), removalBarrierRef: observedAt };
+  const removed = { ...claim('a'), removedAt: storedAt };
+  const replacement = { ...record('a'), removalBarrierRef: storedAt };
   const read = (pub: string | null, tombstone = json(removed)) =>
     classifyEnrollment('a', pub, null, tombstone, context);
   expect(read(null)).toBeNull();
   expect(read(json(record('a')))).toBeNull();
+  expect(classifyEnrollment('a', json(record('a')), '{', json(removed), context)).toBe('owner_conflict');
   expect(read(json({ ...replacement, removalBarrierRef: '2026-11-15T01:02:03.001Z' }))).toBeNull();
   expect(read(json(replacement))).toMatchObject({ providerId: 'muse' });
   expect(read(json(replacement), json({ ...removed, ownerScopeRef: 'former' }))).toBe('owner_conflict');
@@ -118,12 +146,14 @@ it('rejects malformed public metadata, ambiguous completion and invalid observat
   const pub = record('a');
   const nested = (patch: object) => json({ ...pub, account: { ...pub.account, ...patch } });
   for (const raw of [null, '{', '[]', json(record('b')), nested({ accountId: 'b' }),
+    nested({ ownerScopeRef: undefined }), json({ ...pub, createdAt: undefined }), json({ ...pub, updatedAt: undefined }),
     nested({ transportProviderId: 'codex' }), nested({ status: 'pending' }),
     json({ ...pub, createdAt: '2026-02-30T00:00:00.000Z' }), json({ ...pub, updatedAt: 'yesterday' }),
     nested({ enrollmentCompletedAt: 1 }), json(record('a', 'muse', 'canary'))]) {
     expect(classifyEnrollment('a', raw, null, null, context)).toBe('record_invalid');
   }
-  for (const patch of [{ source: 0 }, { ordinal: NaN }, { observedAt: 'canary' }]) {
+  for (const patch of [{ source: 0 }, { ordinal: NaN }, { observedAt: NaN }, { observedAt: Infinity },
+    { observedAt: 0.5 }, { observedAt: 8_640_000_000_000_001 }, { observedAt: storedAt as unknown as number }]) {
     expect(classifyEnrollment('a', json(pub), null, null, { ...context, ...patch })).toBe('record_invalid');
   }
 });
@@ -134,7 +164,7 @@ it('preserves completed states and assigns dense references across unfamiliar tr
   const rows = [];
   for (const status of ['pending', ...kept, 'disconnected', 'canary', 'removed']) {
     const pub = record(status, 'private-provider', status);
-    const raw = json({ ...pub, account: { ...pub.account, enrollmentCompletedAt: observedAt } });
+    const raw = json({ ...pub, account: { ...pub.account, enrollmentCompletedAt: storedAt } });
     const result = classifyEnrollment(status, raw, null, null, { ...context, ordinal: rows.length + 1 });
     if (result !== null) {
       if (typeof result === 'string') throw new Error(result);

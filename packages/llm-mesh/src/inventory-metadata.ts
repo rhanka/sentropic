@@ -19,7 +19,7 @@ export function parseInventoryIndex(raw: string | null) {
 
 const states = ['active', 'cooldown', 'disabled', 'reauth_required', 'idle', 'exhausted'] as const;
 type Context = { ownerScopes: readonly string[]; legacyCloudCodeOwner?: string;
-  source: number; ordinal: number; observedAt: string };
+  source: number; ordinal: number; observedAt: number };
 
 // Only the caller supplies ordinals, advancing the row ordinal after a visible result.
 export function classifyEnrollment(
@@ -29,11 +29,10 @@ export function classifyEnrollment(
   const claim = parse(claimRaw);
   const removed = parse(removedRaw);
   const proof = (v: unknown) => object(v) && v.v === 1 && v.accountId === id && text(v.ownerScopeRef);
-  if (removedRaw !== null) {
-    if (!object(removed) || !proof(removed) || !instant(removed.removedAt)) return 'tombstone_invalid';
-    if (!object(pub) || pub.removalBarrierRef !== removed.removedAt) return null;
-  }
+  if (removedRaw !== null && (!object(removed) || !proof(removed) || !instant(removed.removedAt)))
+    return 'tombstone_invalid';
   if (claimRaw !== null && !proof(claim)) return 'owner_conflict';
+  if (object(removed) && (!object(pub) || pub.removalBarrierRef !== removed.removedAt)) return null;
   if (!object(pub) || !object(pub.account) || !text(id) || pub.accountId !== id) return 'record_invalid';
   const account = pub.account;
   const embedded = account.ownerScopeRef;
@@ -45,31 +44,33 @@ export function classifyEnrollment(
   if ((account.accountId !== undefined && account.accountId !== id)
     || !text(transport) || transport !== pub.providerId) return 'record_invalid';
   const owner = embedded ?? claimed ?? (transport === 'cloud-code' ? context.legacyCloudCodeOwner : undefined);
-  if (!text(owner)) return 'legacy_owner_ambiguous';
+  if (!text(owner)) return transport === 'cloud-code' ? 'legacy_owner_ambiguous' : 'record_invalid';
   if (object(removed) && removed.ownerScopeRef !== owner) return 'owner_conflict';
   if (!context.ownerScopes.includes(owner)) return 'unbound_scope_present';
 
   const status = pub.status;
   const completed = account.enrollmentCompletedAt;
   if (!text(status) || (account.status !== undefined && account.status !== status)
-    || [pub.createdAt, pub.updatedAt, completed, pub.removalBarrierRef].some(v => v !== undefined && !instant(v))) {
+    || !instant(pub.createdAt) || !instant(pub.updatedAt)
+    || (completed !== undefined && !instant(completed))
+    || (pub.removalBarrierRef !== undefined && !instant(pub.removalBarrierRef))) {
     return 'record_invalid';
   }
   if (['pending', 'removed', 'disconnected'].includes(status)) return null;
   const state = states.find(value => value === status) ?? 'unknown';
   if (state === 'unknown' && !completed) return 'record_invalid';
   const { source, ordinal, observedAt } = context;
-  if (!instant(observedAt) || ![source, ordinal].every(n => Number.isSafeInteger(n) && n > 0)) {
+  if (!Number.isInteger(observedAt) || Math.abs(observedAt) > 8_640_000_000_000_000
+    || ![source, ordinal].every(n => Number.isSafeInteger(n) && n > 0)) {
     return 'record_invalid';
   }
   const sourceRef = `S${source}` as const;
-  const enrolled = completed ?? pub.createdAt;
   return {
     accountRef: `local:${sourceRef}:${ordinal}`, sourceRef, ephemeral: true, label: `${sourceRef}/${ordinal}`,
     providerId: accountTransportProviderIds.find(value => value === transport) ?? 'other',
     targetProviderId: providerIds.find(value => value === account.targetProviderId) ?? null,
     origins: [{ nodeRef: 'local', sourceRef, kind: 'local_mesh', method: 'unknown', observedAt }],
-    enrolledAt: instant(enrolled) ? enrolled : null, updatedAt: instant(pub.updatedAt) ? pub.updatedAt : null,
+    enrolledAt: Date.parse(completed ?? pub.createdAt), updatedAt: Date.parse(pub.updatedAt),
     state, health: 'unknown', observedAt, cooldownUntil: null, rateLimitUntil: null, explicitRetryUntil: null,
     quotas: null, links: null, lastAttemptAt: null, lastUsedAt: null,
   };
