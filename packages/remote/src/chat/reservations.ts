@@ -9,7 +9,7 @@ export interface Receipt {
   reason?: string;
 }
 export interface Reply {
-  status: ChatAdmission | 200 | 400;
+  status: ChatAdmission | 200 | 400 | 401;
   receipt?: Receipt;
   reason?: string;
 }
