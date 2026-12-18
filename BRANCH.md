@@ -31,6 +31,7 @@
   - `.github/workflows/**`
 
 ## Feedback Loop
+- [x] Hydrogen 1 — audit Remote disable, grant removal and each CM revocation in the writer transaction.
 - [x] Use the CM OAuth reader for account consents. Assert revocation independently after deletion and after replica import.
 - [x] BR09-EX3 adds only the published contracts 0.3.2 consumer profile for mesh 0.31.2. Remove that entry to revert the frozen registry update.
 - [x] BR09-EX2 records the rollback guide and refreshes only the changed DSN fixture digest. Revert with the fixture and guide.
