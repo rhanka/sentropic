@@ -58,5 +58,13 @@
 - [x] M4b Verify packed codec and unchanged terminal vectors.
 - [x] T1 Export chat-server SSE with cursor and test exact bytes in tests/sse.spec.ts.
 - [x] X0 fixtures exercise both llm-mesh decoders, reject native fields and check for HTTP, turn or shell dispatch in tests/remote/sx-consumer.spec.ts.
-- [ ] X0 Run decoder, history, projection and turn regression suites plus consumer fixtures.
+- [x] X0 Run decoder, history, projection and turn regression suites plus consumer fixtures.
 - [ ] Gates Verify package checks, manifests, CI and review before handoff.
+- [x] Confirm allow-once, allow-always and deny through packed approvals, native delivery, resolution and gap frames.
+- [x] Run `make -f Makefile -f packages/cluster-mesh/tests/remote/sx-packed.mk test-sx-packed PACK_DESTINATION=tmp/rcc-final API_PORT=9961 UI_PORT=6161 MAILDEV_UI_PORT=1961 ENV=test-rcc-mesh` after packing there.
+- [x] Verify independent install of both archives with llm-mesh 0.38.18, TypeScript and SSE output.
+- [x] Verify cluster-mesh 0.32.0 SHA-256 `f482ad7411d5f2923247f2481075a290472a6c5a9c4de6154e4661b38fc59ff4`.
+- [x] Verify chat-server 0.5.0 SHA-256 `637fb9e8a8dea94ad5fd30789942aea1ec7ba39eec9cd627173796ad7b6fd00b`.
+- [x] Pass 2270 llm-mesh, 796 chat-core, 558 chat-ui, 32 chat-server and 104 PostgreSQL API session-turn tests. Use one worker per suite, Docker init for subprocess handling and threads for the chat suites.
+- [x] Keep this branch independent of sibling merges. Release and integrated native qualification remain with the conductor.
+- [x] Pass cluster-mesh lint, typecheck and the full default suite with 3333 passed, 382 skipped and two todo. Use tmpfs for SQLite.
