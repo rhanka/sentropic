@@ -21,6 +21,7 @@
   - `packages/llm-mesh/src/generated-model-council.ts`
   - `packages/llm-mesh/tests/routing-targets.test.ts`
   - `packages/llm-mesh/tests/equivalence-council.test.ts`
+  - `packages/llm-mesh/tests/decision-public-surface.test.ts`
   - `scripts/llm-model-equivalences/council.source.json`
   - `packages/cluster-mesh/tests/fixtures/train.ts`
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
