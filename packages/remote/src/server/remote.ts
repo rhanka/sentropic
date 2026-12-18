@@ -1,3 +1,6 @@
+import { ChatViews } from '../chat/views.ts';
+import type { ChatView } from '../broker/broker.ts';
+import type { ChatFeed } from '../chat/feed.ts';
 import type { BrokerAudit } from '../audit/broker.ts';
 import { RemoteBroker } from '../broker/broker.ts';
 import type { RecoveryChallenge } from '../broker/broker.ts';
@@ -141,12 +144,32 @@ export function createRemoteServer<Router>(options: Options<Router>) {
   }, prepare);
   trunk.install({ onAdmitted: (attachment, socket, mayOperate) => broker.connectTrunk(attachment, socket, mayOperate) },
     remoteMounts.trunk);
+  const chatViews = new ChatViews();
+  const clock = options.clock ?? systemClock;
   return {
     isAccepting: () => broker.isAccepting(),
     resolveChatView: broker.resolveChatView.bind(broker),
     watchChat: broker.watchChat.bind(broker),
+    chatViews,
+    startChat(session: BrowserSession, view: ChatView, feed: ChatFeed) {
+      const { producer, cliSeq } = feed.store.head;
+      return broker.watchChat(view, {
+        onEvent(event) {
+          if (broker.resolveChatView(session, view.chatViewRef, view.sid) !== view) {
+            chatViews.remove(view);
+            return;
+          }
+          return feed.accept(event, clock.now());
+        },
+        onUnavailable: () => feed.unavailable("unsupported"),
+        onClose(reason) {
+          if (reason === "parked") chatViews.park(view, clock.now());
+          else chatViews.remove(view);
+        },
+      }, producer ? { producer, afterCliSeq: cliSeq } : undefined);
+    },
     /** §4.3.2: the 1 s deadline sweep, driven by the composition root. */
-    sweep: () => broker.sweep(),
+    sweep: () => { broker.sweep(); chatViews.sweep(clock.now()); },
     isAuditHealthy: () => broker.isAuditHealthy(),
     resetAuditHealthy: () => broker.resetAuditHealthy(),
     releaseAllLeases: () => broker.releaseAllLeases(),
