@@ -1,3 +1,4 @@
+import { stepUpPages } from './labels.ts';
 import {
   STEP_UP_READY_MESSAGE,
   STEP_UP_START_MESSAGE,
@@ -23,12 +24,6 @@ interface HandoffEvent {
   readonly data: unknown;
 }
 
-const inertMessages = {
-  noOpener: 'Cette fenêtre ne peut pas démarrer une confirmation passkey seule. Reviens à l’onglet Remote et clique sur la prise de contrôle.',
-  unexpectedInput: 'Cette page n’accepte aucun paramètre. Reviens à l’onglet Remote et clique sur la prise de contrôle.',
-  expired: 'Le délai de confirmation est dépassé. Ferme cette fenêtre et réessaie depuis l’onglet Remote.',
-} as const;
-
 /**
  * Popup side of the §2.4 handoff. Accepts exactly one message: same origin, source is our opener,
  * `remote-step-up-start`, and a 22-character base64url startTicket. Nothing else starts a ceremony,
@@ -38,6 +33,7 @@ export function startStepUpPopup(options: StepUpPopupOptions = {}) {
   const origin = options.origin ?? (typeof window !== 'undefined' ? window.location.origin : '');
   const opener = options.opener ?? (typeof window !== 'undefined' ? window.opener : null);
   const submit = options.submit ?? defaultSubmit;
+  const inertMessages = stepUpPages[typeof document !== 'undefined' && document.documentElement.lang === 'en' ? 'en' : 'fr'];
   let consumed = false;
 
   // The blank page accepts no input: a query string or a fragment renders an inert refusal.

@@ -860,14 +860,14 @@ test('should wire bootstrapRemoteShell with real BroadcastChannel and build CSP-
 
   await assertCspCleanHtml(readFileSync(distUi + 'auth/step-up/blank.html', 'utf8'), {
     scripts: ['/assets/step-up-popup.js'],
-    stylesheets: ['/assets/remote.css'],
+    stylesheets: ['/assets/entropic.css', '/assets/remote.css'],
   });
   const popupScript = readFileSync(distUi + 'assets/step-up-popup.js', 'utf8');
   assertNoDomHtmlSinks(popupScript);
   assert.doesNotMatch(popupScript, /\bstartTicket\s*[=+]/u, 'the popup never reads a ticket from a URL');
   await assertCspCleanHtml(readFileSync(distUi + 'auth/step-up/done.html', 'utf8'), {
     scripts: ['/assets/step-up-done.js'],
-    stylesheets: ['/assets/remote.css'],
+    stylesheets: ['/assets/entropic.css', '/assets/remote.css'],
   });
   const doneScript = readFileSync(distUi + 'assets/step-up-done.js', 'utf8');
   assertNoDomHtmlSinks(doneScript);
@@ -886,15 +886,22 @@ test('popup should accept exactly one checked start message, and be inert on any
   g.window = fixture.window;
   g.document = fixture.window.document;
   try {
+    const status = fixture.window.document.createElement('p');
+    status.id = 'step-up-blank-status';
+    fixture.window.document.body.append(status);
+    fixture.window.document.documentElement.lang = 'en';
     // No opener: inert, nothing starts.
     const noOpener = startStepUpPopup({ opener: null, submit: () => { throw new Error('must not submit'); } });
     assert.deepEqual(noOpener, { started: false, reason: 'no-opener' });
 
+    assert.match(status.textContent, /cannot start a passkey confirmation/);
+    fixture.window.document.documentElement.lang = 'fr';
     // A query string or a fragment on the blank page: inert refusal, no ceremony.
     for (const extra of [{ search: '?startTicket=' + ticketA }, { hash: '#startTicket=' + ticketA }]) {
       const inert = startStepUpPopup({ opener: {}, submit: () => { throw new Error('must not submit'); }, ...extra });
       assert.equal(inert.started, false);
       assert.equal(inert.reason, 'unexpected-input');
+      assert.match(status.textContent, /aucun paramètre/);
     }
 
     // With an opener: exactly one message is accepted — right origin, right source, right
