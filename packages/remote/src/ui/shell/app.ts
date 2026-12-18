@@ -52,6 +52,9 @@ const RECOVERY_RETRY_DEFAULT_MS = 2_000;
 // Floor for the 202 retry delay: a `retryAfterMs: 0` (or any sub-floor value) must not turn the
 // poll into an immediate re-POST hammering an endpoint whose every call is a consumption attempt.
 const RECOVERY_RETRY_FLOOR_MS = 1_000;
+// After a server auth close the catalogue waits for `resumeReconnect()`: a transient probe
+// failure re-probes on this bounded backoff, then only the manual Reconnect control re-probes.
+export const AUTH_REPROBE_DELAYS_MS: readonly number[] = [2_000, 5_000, 15_000];
 
 function isSessionInfo(value: unknown): value is RemoteShellSessionInfo {
   if (!value || typeof value !== 'object') return false;
@@ -61,20 +64,46 @@ function isSessionInfo(value: unknown): value is RemoteShellSessionInfo {
     (item.siteSessionId === undefined || typeof item.siteSessionId === 'string');
 }
 
+// One automatic login redirect per page load (per window): a probe outcome can never loop.
+const loginRedirected = new WeakSet<object>();
+
 function redirectToLogin(root: HTMLElement) {
   root.replaceChildren();
-  root.ownerDocument.defaultView?.location.replace('/auth/login');
+  const win = root.ownerDocument.defaultView;
+  if (!win || loginRedirected.has(win)) return;
+  loginRedirected.add(win);
+  win.location.replace('/auth/login');
 }
 
-async function probeSession(fetchFn: typeof fetch): Promise<RemoteShellSessionInfo | null> {
+export const sessionUnavailableCopy = {
+  fr: { message: 'Impossible de vérifier ta session pour le moment. Réessaie dans un instant.', retry: 'Réessayer' },
+  en: { message: 'Your session cannot be verified right now. Try again in a moment.', retry: 'Try again' },
+} as const;
+
+function sessionUnavailableLabels(doc: Document) {
+  return sessionUnavailableCopy[doc.documentElement.lang === 'en' ? 'en' : 'fr'];
+}
+
+/**
+ * `unauthenticated` only on a definite 401 from `/auth/session`; any network error, 5xx or
+ * malformed answer is `unavailable` and must never trigger a login redirect: the server serves
+ * the shell only to a verified owner session, so redirecting on a transient failure would loop.
+ */
+type SessionProbe =
+  | { readonly kind: 'ok'; readonly session: RemoteShellSessionInfo }
+  | { readonly kind: 'unauthenticated' }
+  | { readonly kind: 'unavailable' };
+
+async function probeSession(fetchFn: typeof fetch): Promise<SessionProbe> {
   try {
     const response = await fetchFn('/auth/session', { credentials: 'same-origin' });
+    if (response.status === 401) return { kind: 'unauthenticated' };
     if (response.status === 200) {
       const payload: unknown = await response.json();
-      if (isSessionInfo(payload)) return payload;
+      if (isSessionInfo(payload)) return { kind: 'ok', session: payload };
     }
-  } catch { /* fail closed */ }
-  return null;
+  } catch { /* transient: never redirect */ }
+  return { kind: 'unavailable' };
 }
 
 export async function bootstrapRemoteShell(
@@ -82,12 +111,52 @@ export async function bootstrapRemoteShell(
   options: BootstrapRemoteShellOptions = {},
 ): Promise<{ dispose(): void }> {
   const fetchFn = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
-  const session = await probeSession(fetchFn);
-  if (!session) {
-    redirectToLogin(root);
-    return { dispose() { root.replaceChildren(); } };
-  }
+  const doc = root.ownerDocument;
+  let disposed = false;
+  let mounted: { dispose(): void } | undefined;
+  const settle = (probe: SessionProbe, focusRetry = false) => {
+    if (disposed) return;
+    if (probe.kind === 'ok') {
+      mounted = mountRemoteShell(root, probe.session, fetchFn, options);
+      return;
+    }
+    if (probe.kind === 'unauthenticated') {
+      redirectToLogin(root);
+      return;
+    }
+    // Transient failure: inert message plus a manual re-probe, never an automatic redirect.
+    const labels = sessionUnavailableLabels(doc);
+    const container = Object.assign(doc.createElement('div'), { className: 'remote-shell' });
+    const panel = Object.assign(doc.createElement('section'), { className: 'remote-ui' });
+    const card = Object.assign(doc.createElement('div'), { className: 'remote-confirm' });
+    const message = Object.assign(doc.createElement('p'), { textContent: labels.message });
+    message.setAttribute('role', 'alert');
+    card.append(message);
+    const retry = action(card, labels.retry, () => {
+      retry.disabled = true;
+      void probeSession(fetchFn).then((next) => settle(next, true));
+    });
+    panel.append(card);
+    container.append(panel);
+    root.replaceChildren(container);
+    if (focusRetry) retry.focus();
+  };
+  settle(await probeSession(fetchFn));
+  return {
+    dispose() {
+      disposed = true;
+      if (mounted) mounted.dispose();
+      else root.replaceChildren();
+    },
+  };
+}
 
+function mountRemoteShell(
+  root: HTMLElement,
+  session: RemoteShellSessionInfo,
+  fetchFn: typeof fetch,
+  options: BootstrapRemoteShellOptions,
+): { dispose(): void } {
   const doc = root.ownerDocument;
   const container = Object.assign(doc.createElement('div'), { className: 'remote-shell' });
   const header = Object.assign(doc.createElement('header'), { className: 'remote-shell-header' });
@@ -117,6 +186,7 @@ export async function bootstrapRemoteShell(
   let killInFlight = false;
   let killed = false;
   let probeSeq = 0;
+  let authReprobeCancel: (() => void) | undefined;
   let remote: ReturnType<typeof mountRemote> | undefined;
   let connHint: ConnState | undefined;
   // Recovery ceremony state: one pending recovery per connection, cleared by any restrictive latch.
@@ -133,9 +203,41 @@ export async function bootstrapRemoteShell(
   let recoveryFetchInFlight = false;
   const schedule = options.schedule ?? defaultSchedule;
 
+  function cancelAuthReprobe() {
+    authReprobeCancel?.();
+    authReprobeCancel = undefined;
+  }
+  function reprobeSession(authClose: boolean, attempt: number) {
+    const seq = ++probeSeq;
+    void probeSession(fetchFn).then((probe) => {
+      if (disposed || signedOut) return;
+      if (probe.kind === 'unauthenticated') {
+        endSession();
+        return;
+      }
+      if (probe.kind === 'unavailable') {
+        // Transient: keep the session and never redirect. After an auth close nothing else
+        // reconnects, so re-probe on a bounded backoff; past it, manual Reconnect only.
+        status.textContent = sessionUnavailableLabels(doc).message;
+        if (authClose && seq === probeSeq && attempt < AUTH_REPROBE_DELAYS_MS.length) {
+          authReprobeCancel = schedule(AUTH_REPROBE_DELAYS_MS[attempt], () => {
+            authReprobeCancel = undefined;
+            reprobeSession(true, attempt + 1);
+          });
+        }
+        return;
+      }
+      if (authClose && seq === probeSeq) {
+        if (status.textContent === sessionUnavailableLabels(doc).message) status.textContent = '';
+        remote?.resumeReconnect();
+      }
+    });
+  }
+
   function endSession() {
     if (disposed || signedOut) return;
     signedOut = true;
+    cancelAuthReprobe();
     killConfirm.hide();
     cancelRecovery();
     remote?.dispose();
@@ -618,24 +720,17 @@ export async function bootstrapRemoteShell(
         killConfirm.hide();
         if (!killInFlight && !killed) stopAll.disabled = false;
       }
+      if (next === 'live') cancelAuthReprobe();
       if (next === 'reconnecting' || detail?.authClose) {
-        const seq = ++probeSeq;
-        void probeSession(fetchFn).then((nextSession) => {
-          if (disposed || signedOut) return;
-          if (!nextSession) {
-            endSession();
-            return;
-          }
-          if (detail?.authClose && seq === probeSeq) {
-            remote?.resumeReconnect();
-          }
-        });
+        cancelAuthReprobe();
+        reprobeSession(Boolean(detail?.authClose), 0);
       }
     },
   });
   return {
     dispose() {
       disposed = true;
+      cancelAuthReprobe();
       killConfirm.hide();
       cancelRecovery();
       remote?.dispose();
