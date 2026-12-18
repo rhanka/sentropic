@@ -17,6 +17,8 @@
   - `packages/cluster-mesh/tests/account-inventory.spec.ts`
   - `packages/cluster-mesh/tests/account-inventory.packed.mjs`
   - `packages/cluster-mesh/tests/fixtures/train.ts`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -39,5 +41,5 @@
 
 ## Plan / Todo (lot-based)
 - [x] Capture four RED cases in `tests/account-inventory.spec.ts` and `tests/account-inventory.packed.mjs`.
-- [ ] Register the guarded leaf and reduce ordered results into local V1.
+- [x] Register the guarded leaf and reduce ordered results into local V1.
 - [ ] Check failure isolation, topology and exact output. Typecheck, test and verify the packed pair.
