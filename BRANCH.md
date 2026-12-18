@@ -41,6 +41,6 @@
 
 ## Plan / Todo (lot-based)
 - [x] Exercise Node SHA-256, byte limits and canonical refusals in tests/graph/bytes.spec.ts.
-- [ ] Share the canonical encoder and digest with compile and rerun tests/compile and tests/graph.
+- [x] Share the canonical encoder and digest with compile and rerun tests/compile and tests/graph.
 - [ ] Compare the same vectors in sandboxed Chromium via tests/graph/opaque.mk and opaque.mjs.
 - [ ] Verify package tests, type checks, lint and build.

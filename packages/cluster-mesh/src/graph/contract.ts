@@ -1,3 +1,5 @@
+import { canonicalJson, sha256 as graphSha256 } from '../shared/canonical.js';
+
 export const GRAPH_WIRE = 'mesh.graph/1';
 export const GRAPH_FEATURES = Object.freeze(['lexical', 'nodes', 'local', 'cross', 'incident',
   'redirects', 'destinations', 'evidence'] as const);
@@ -75,4 +77,28 @@ export function checkGraphDirectory(input: unknown, pinCount: number): void {
     chunks.add(chunk);
     slots.add(block.slot);
   }
+}
+
+export { graphSha256 };
+function corrupt(): never { throw new GraphWireError('integrity_failure'); }
+function safeJson(value: unknown): string {
+  return canonicalJson(value, corrupt, Number.isSafeInteger).replace(/[<>&\u2028\u2029]/gu,
+    c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+}
+export function graphCanonicalBytes(value: unknown): Uint8Array {
+  return new TextEncoder().encode(safeJson(value));
+}
+
+/** Use an independently bound receipt for the manifest and its descriptors for individual blocks. */
+export function verifyGraphBytes(bytes: Uint8Array, expected: Pick<GraphDescriptor, 'byteLength' | 'sha256'>): unknown {
+  if (!(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > GRAPH_BLOCK_BYTES.max
+    || bytes.byteLength !== expected?.byteLength) return corrupt();
+  const copy = new Uint8Array(bytes);
+  if (graphSha256(copy) !== expected.sha256) return corrupt();
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(copy);
+    const value: unknown = JSON.parse(text);
+    if (safeJson(value) === text) return value;
+  } catch { return corrupt(); }
+  return corrupt();
 }
