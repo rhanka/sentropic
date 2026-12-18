@@ -50,7 +50,7 @@
 - [x] M2a Close status, approval and receipt metadata.
 - [x] M2b Test boundaries and rejection in tests/remote/sx.spec.ts.
 - [x] M3 Validate watch direction, binding and monotone credit in tests/remote/sx-watch.spec.ts.
-- [ ] M4a Share positive and negative vectors and document consumption.
+- [x] M4a Share positive and negative vectors and document consumption.
 - [ ] M4b Verify packed codec and unchanged terminal vectors.
 - [ ] T1 Export chat-server SSE with cursor and test exact bytes in tests/sse.spec.ts.
 - [ ] X0 Run decoder, history, projection and turn regression suites plus consumer fixtures.
