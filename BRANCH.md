@@ -52,3 +52,4 @@
 - [x] R6a authenticate bounded stream positions with a generation key.
 - [x] R4a map ordered output, errors and preview metadata to named events.
 - [x] R4b project native prompts, permissions, receipts and capability snapshots.
+- [x] R5a enforce replay and memory bounds independently from terminal credit.
