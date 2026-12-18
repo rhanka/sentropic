@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/contracts",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Transverse contracts shared across @sentropic/* packages (tenant, authz, cost, idempotency, checkpoint version, event envelope).",
   "type": "module",
   "license": "MIT",
@@ -29,6 +29,7 @@
   "sideEffects": false,
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "verify:dist": "node scripts/verify-dist.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "devDependencies": {

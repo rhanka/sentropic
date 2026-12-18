@@ -181,11 +181,13 @@ oauth_verify_spec="$(src @sentropic/oauth-verify "$OAUTH_VERIFY")"
 export CM_OAUTH_VERIFY_SPEC="$oauth_verify_spec"
 selected_oauth_verify=""
 case "$oauth_verify_spec" in file:*) selected_oauth_verify="@sentropic/oauth-verify=$oauth_verify_spec" ;; esac
+export CM_CONTRACTS_SPEC="$contracts_spec"
 # Archive manifests authorize transitive workspace/sibling candidates for every frozen install.
 node --input-type=module -e '
   import fs from "node:fs";
   const overrides = { "@sentropic/mcp-platform": "file:" + process.argv[2] };
   if (process.argv[3].startsWith("file:")) overrides["@sentropic/oauth-verify"] = process.argv[3];
+  if (process.env.CM_CONTRACTS_SPEC.startsWith("file:")) overrides["@sentropic/contracts"] = process.env.CM_CONTRACTS_SPEC;
   for (const dir of [process.argv[1], process.argv[1] + "/src"]) {
     fs.writeFileSync(dir + "/package.json", JSON.stringify({ private: true, overrides }));
   }
@@ -211,6 +213,9 @@ consumer() {
       [platform]: platformSpec };
     if ((process.env.CM_OAUTH_VERIFY_SPEC ?? "").startsWith("file:")) {
       overrides["@sentropic/oauth-verify"] = process.env.CM_OAUTH_VERIFY_SPEC;
+    }
+    if (process.env.CM_CONTRACTS_SPEC.startsWith("file:")) {
+      overrides["@sentropic/contracts"] = process.env.CM_CONTRACTS_SPEC;
     }
     if (Object.keys(overrides).length) pkg.overrides = overrides; else delete pkg.overrides;
     fs.writeFileSync(path, JSON.stringify(pkg, null, 2) + "\n");' "$dir" "$platform_tgz" "$@"

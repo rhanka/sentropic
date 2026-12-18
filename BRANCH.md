@@ -1,52 +1,63 @@
-# fix(chat-core): support plain Node agent loops without Svelte
+# feat(chat-core): release scoped Node agent sessions in 0.3.5
 
 ## Objective
-- [x] Keep stp on the existing agent ports and runtime with no UI installation or DOM shim.
-
-## ARCH
-- [x] Keep ChatRuntime, AgentRuntime, session turns, tool dispatch, budget and compaction hooks, and steering at the root.
-- [x] Replace the local tools writable in place. Preserve synchronous subscription, invalidation, ordered updates and unsubscribe. Keep one store and all existing consumer imports.
-- [x] Node-pure paths are the root and these runtime suffixes — checkpoints (including checkpointState, classifier, index), context (including context-entry, module), hosts/types, state/{chat-context,chatProjection,chatSessionHydration,sessionList}, stores/localTools, utils/{chat-run-projection,chat-steer,chat-tool-scope,localToolStreamSync}.
-- [x] Browser-bound paths are the runtime barrel, client/*, comments and documents including their subpaths, conversation, hosts/createWebHost, state/{agentsViewMarkers,chatAttachments,chatDraft,chatLoopController,chatSessionRuntime,conversationRuntime} and utils/model-selection. They expose DOM or chat-ui contracts, sometimes only in types.
+- [x] Expose scoped Node sessions, share hosted round handling, validate Messages and gate tool execution against approval and context limits.
+- [x] Keep the full transcript while trimming retained results and summarizing complete tool rounds under pressure.
 
 ## Scope / Guardrails
-- [x] Work in the dedicated tmp/clones/chat-core-node clone using Make with ports 9271/5471/1271 and ENV=test-chatcore-node last.
+- [x] Finalize A1 through B5 in tmp/stp-score-a1 with ports 9691/5891/1691 and ENV=test-stp-release last.
+- [x] Keep the preview evidence below at 0.3.4. Prepare 0.3.5 for publication by CI after the conductor merges.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/chat-core/**`
+  - `packages/cluster-mesh/**`
+  - `packages/contracts/**`
+  - `packages/remote/**`
+  - `tools/memory-mcp-l5/artifacts/**`
+  - `scripts/ci/tool-locks.json`
+  - `Makefile`
+  - `docs/operations/live-storage-sqlite.md`
+  - `spec/QUALIFICATION_MODULE_STORAGE_Q0.md`
+  - `api/src/services/chat-service.ts`
   - `package-lock.json`
   - `ui/package-lock.json`
 - **Forbidden Paths (must not change in this branch)**:
-  - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
   - `plan/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `.github/workflows/**`
-  - `packages/chat-ui/**`
-  - `ui/src/**`
+  - `api/drizzle/*.sql`
 - **Exception process**:
-  - [x] Record reason, impact and rollback in Feedback Loop before any exception.
+  - [x] Record reason, impact and rollback before exceptions.
+  - [x] BRSTP-EX1 — Include the shared hosted round driver from A2 and the two workspace locks for 0.3.5. To roll back, revert the stack and lock updates together.
 
 ## Feedback Loop
-- [x] Align the release assertion in tests/runtime/chat-core-host.spec.ts with the 0.3.4 patch.
-- [x] No consumer migration or fallback required.
+- [x] BR1223-EX2 — Integrate main 61dfc478e on the PR branch to resolve the #1224 conflicts. Accept only the upstream Makefile and upstream chat, storage and tool changes. Reconcile the two releases, fixture locks and Remote digest. Roll back by reverting this integration on the topic branch.
+- [x] Close Hydrogen M4 on top of #1249.
 
 ## AI Flaky tests
-- [x] No live model requests or flaky exemptions.
+- [x] Offline fixtures only.
 
 ## Orchestration Mode (AI-selected)
-- [x] Mono-branch for one package fix.
+- [x] Multi-branch stack A1 → A2 → A3 → B1 → B2 → B3 → B4 → B5. Reuse the port allocation serially.
 
 ## UAT Management (in orchestration context)
-- [x] Validate the compiled package and existing Svelte consumers on the integrated branch.
+- [x] Qualify the Node entry in isolation. No UI changes.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0** — Verify branch, classify exports and check registry version (0.3.3).
-- [x] **Lot 1** — Reproduce the dependency in tests/node-imports.mjs under plain Node and wire it into tests/node-imports.test.ts.
-- [x] **Lot 2** — Replace the writable and test the Svelte contract in tests/runtime/local-tools-store.test.ts.
-- [x] **Lot 3** — Document the entry points, bump the patch version and refresh workspace lock metadata.
-- [ ] **Lot 4** — Typecheck and test chat-core, chat-ui and ui. Check the packaged Node consumer and run chat E2E if consumer code changes.
-- [ ] **Lot 5** — Check CI and reviews, then hand off to the conductor for merge.
+- [x] Check branch and scope.
+- [x] Reproduce both pressure failures in packages/chat-core/tests/integration/compact-whole-groups.test.ts.
+- [x] Recount and checkpoint the retained view while preserving complete journal entries.
+- [x] Verify strict types, package tests, router and isolated Node preview.
+- [x] RED — recounted retained tail exceeded the budget and a second complete tool round hit the hard stop.
+- [x] Keep in-flight summaries provisional so a failed journal cannot expose a partial turn. Persist the recounted committed view, coverage and digest together.
+- [x] Production additions against feat/stp-score-b4 — 56.
+- [x] Preview `/home/antoinefa/src/sentropic/tmp/clones/stp-score/tmp/preview-b5-review/sentropic-chat-core-0.3.4.tgz`
+- [x] SHA-256 `04f2f103c2971d4abb20863a7728dc74d5c8f939829bb325e7efae30b58f1748`
+- [x] GREEN — 796 tests, strict types, isolated Node archive, four router cases, 36 budget traces and 40 hosted summaries passed.
+- [x] Merge main at ee565d200 into the assembled A1 through B5 stack at 731cc00aa without conflicts.
+- [x] Check npm latest (0.3.4), document 0.3.5 and refresh both workspace locks through chat-migration-lockfiles.
+- [x] Update the release assertion in tests/runtime/chat-core-host.spec.ts after it rejected the new manifest version. Keep exact version matching.
