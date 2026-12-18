@@ -1,7 +1,7 @@
 # feat(llm-mesh): Linux account metadata reader (h2a#1122 L2)
 
 ## Objective
-- [ ] Read authenticated Linux enrollment metadata for rhanka/h2a#1122 on top of #1264.
+- [x] Read authenticated Linux enrollment metadata for rhanka/h2a#1122 on top of #1264.
 
 ## Scope / Guardrails
 - [x] Use synthetic files in test-acct-inv-l2. No services, provider secrets, migrations or writes by the reader.
@@ -15,6 +15,7 @@
   - `packages/llm-mesh/src/node/keyring/linux-inventory.ts`
   - `packages/llm-mesh/src/node/keyring/encrypted-file-keyring.ts`
   - `packages/llm-mesh/tests/inventory-linux.test.ts`
+  - `packages/llm-mesh/tests/decision-public-surface.test.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -37,7 +38,7 @@
 
 ## Plan / Todo (lot-based)
 - [x] Verify the L1 base and run four failing cases in `packages/llm-mesh/tests/inventory-linux.test.ts`.
-- [ ] Pin directories and verify bounded reads for the fixed hints document and encrypted leaves.
-- [ ] Authenticate only the index, public record, ownership claim and removal marker. Reuse the L1 classifier.
+- [x] Pin directories and verify bounded reads for the fixed hints document and encrypted leaves.
+- [x] Authenticate only the index, public record, ownership claim and removal marker. Reuse the L1 classifier.
 - [ ] Verify error isolation, key selection, file substitution and read-only behavior.
-- [ ] Bump the patch version, typecheck, run the package tests and check packed exports.
+- [ ] Bump the patch version and matching test pin, typecheck, run the package tests and check packed exports.

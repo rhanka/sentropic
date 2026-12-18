@@ -171,4 +171,16 @@ declare const process: {
   platform: string;
   kill(pid: number, signal?: string): void;
   getuid?: () => number;
+  geteuid?: () => number;
 };
+
+declare module 'node:fs' {
+  type Entry = Record<'dev' | 'ino' | 'mode' | 'uid' | 'nlink' | 'size' | 'ctimeNs', bigint>;
+  export const constants: { O_DIRECTORY: number; O_NOFOLLOW: number; O_NONBLOCK: number };
+  export function lstatSync(path: string, options: { bigint: true; throwIfNoEntry: false }): Entry | undefined;
+  export function fstatSync(fd: number, options: { bigint: true }): Entry;
+  export function openSync(path: string, flags: number): number;
+  export function closeSync(fd: number): void;
+  export function readSync(fd: number, data: Uint8Array): number;
+  export function opendirSync(path: string): { readSync(): unknown; closeSync(): void };
+}

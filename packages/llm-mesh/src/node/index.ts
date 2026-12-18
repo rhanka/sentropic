@@ -1,3 +1,6 @@
+export { ACCOUNT_INVENTORY_VERSION } from '../inventory.js';
+export { readLocalSourceHintsV1 } from './keyring/linux-inventory.js';
+export { readEnrollmentMetadataV1 } from './keyring/encrypted-file-keyring.js';
 export type { KeyringAdapter } from '../service/facade.js';
 export type {
   SeatAccessProjection,
