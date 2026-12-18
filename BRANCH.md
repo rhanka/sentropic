@@ -13,6 +13,10 @@
   - `packages/artifacts/**`
   - `package-lock.json`
   - `api/package-lock.json`
+  - `api/src/services/mcp/cluster-registry.ts`
+  - `api/tests/api/app-mcp-installed.test.ts`
+  - `api/tests/api/app-mcp-registry.test.ts`
+  - `api/tests/api/mcp-workspaces-list-dispatch.test.ts`
   - `api/src/services/artifacts/live/**`
   - `api/tests/unit/artifacts-live/supervisor-staging.test.ts`
   - `spec/SPEC_EVOL_PAGES_TRI_FRAMEWORK_DEMO.md`
@@ -46,4 +50,5 @@
   - [x] Update ceiling fixtures in `build-receipt.test.ts`, `files-parity-lot1.test.ts`, and `files-parity-lot2.test.ts`.
 - [x] Lot 2 — Align the trusted build, snapshot and verification limits.
   - [ ] Exercise `supervisor-staging.test.ts`, `supervisor-transfer.test.ts`, and `bootstrap-server.test.ts` in CI.
+- [x] Refresh MCP version and APP-P1 compatibility pins and update the candidate test for two maximum-size files.
 - [ ] Final validation — Verify the artifacts suite, five protected checks, and memory audit in the PR.
