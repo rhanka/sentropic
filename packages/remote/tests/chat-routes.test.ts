@@ -93,3 +93,48 @@ test('Send rejects blank, control, ambiguous, oversized and unavailable input', 
     assert.deepEqual(writes, []);
   }
 });
+const request = { displayId: 'display', requestId: 'native-alias', toolName: 'edit', toolCallId: 'call',
+  argsDigest: 'a'.repeat(64), scope: 'file', expiresAt: 60_000, detail: 'Apply edit', target: 'demo' };
+const approvalPath = (id: string) => '/api/v1/chat/messages/turn/approvals/' + id;
+const choice = { decision: 'deny', argsDigest: request.argsDigest };
+
+for (const decision of ['allow-once', 'allow-always', 'deny']) {
+  test('bind ' + decision + ' to one complete request and consume its alias once', async () => {
+    const { feed, status, post, writes } = setup();
+    status('approval_required', request, 'turn');
+    const approvalId = feed.pending(0)[0].approvalId!;
+    assert.ok(approvalId);
+    const path = approvalPath(approvalId);
+    assert.equal((await post(message)).status, 409);
+    const body = { ...choice, decision };
+    for (let i = 0; i < 2; i++) {
+      const response = await post(body, {}, path);
+      assert.equal(response.status, 202);
+      assert.deepEqual(await response.json(), { approvalId, disposition: 'pending' });
+    }
+    assert.equal((await post({ ...choice, decision: decision === 'deny' ? 'allow-once' : 'deny' }, {}, path)).status, 409);
+    assert.equal((await post(choice, { 'Idempotency-Key': 'second' }, path)).status, 409);
+    assert.equal(feed.pending(0)[0].approvalId, undefined);
+    assert.deepEqual(writes, [{ ch: 13, t: 'sx.permission', decision, argsDigest: request.argsDigest,
+      requestId: request.requestId }]);
+  });
+}
+
+test('approval rejects edits, hidden detail, wrong target, stale aliases and unknown choices', async () => {
+  for (const fault of ['edit', 'digest', 'missing', 'message', 'expired', 'resolved', 'lost', 'replacement',
+    'choice', 'unsupported']) {
+    const { feed, clock, status, post, caps, writes } = setup();
+    status('approval_required', fault === 'missing' ? { ...request, detail: ' ' } : request, 'turn');
+    const path = approvalPath(feed.pending(0)[0].approvalId!);
+    if (fault === 'expired') clock.advance(request.expiresAt);
+    if (fault === 'resolved') status('approval_resolved', { displayId: 'display', outcome: 'deny' }, 'turn', 2);
+    if (fault === 'lost') feed.invalidate();
+    if (fault === 'replacement') status('approval_required', { ...request, target: 'elsewhere' }, 'turn', 2);
+    if (fault === 'unsupported') status('capabilities', { ...caps, permissionResponse: 'unavailable' });
+    const body = fault === 'edit' ? { ...choice, args: {} } : fault === 'digest' ? { ...choice, argsDigest: 'b'.repeat(64) }
+      : fault === 'choice' ? { ...choice, decision: 'allow' } : choice;
+    const result = await post(body, {}, fault === 'message' ? path.replace('/turn/', '/other/') : path);
+    assert.equal(result.status, fault === 'choice' || fault === 'edit' ? 400 : fault === 'unsupported' ? 503 : 409, fault);
+    assert.deepEqual(writes, []);
+  }
+});
