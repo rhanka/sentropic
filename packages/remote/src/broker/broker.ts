@@ -1,4 +1,6 @@
 import { randomBytes } from 'node:crypto';
+import { isSxRecord } from '#cluster-mesh/trunk';
+import type { ChatCommand } from './protocol.ts';
 import type { BrokerAudit } from '../audit/broker.ts';
 import {
   acquireIntent,
@@ -221,11 +223,12 @@ export type ChatAdmission = 202 | 403 | 409 | 413 | 503;
 
 export interface ChatMutation {
   readonly epoch: number;
-  readonly operation: 'sx-input' | 'sx-permission';
+  readonly payload: Omit<Extract<ChatCommand, { t: 'sx.input' }>, 'ch' | 'sid'>
+    | Omit<Extract<ChatCommand, { t: 'sx.permission' }>, 'ch' | 'sid'>;
   readonly byteCount: number;
   /** Re-read live source, consent, capability and request binding synchronously. */
   current(): boolean;
-  dispatch(ch: number, finish: ChatOutcome): void;
+  dispatch(ch: number, finish: ChatOutcome): () => void;
 }
 
 interface Mapping {
@@ -2341,10 +2344,13 @@ export class RemoteBroker {
     const grant = browser?.controlGrant;
     const fence = this.#authorizationFence;
     const audit = this.#auditGate;
-    const { epoch, operation, byteCount } = command;
+    const { epoch, payload, byteCount } = command;
+    const operation = payload.t === 'sx.input' ? 'sx-input' : 'sx-permission';
     if (!audit || !this.#stepUpGate || !audit.isHealthy()) return 503;
     if (!ordinal(byteCount, 1) || byteCount > 8192) return 413;
     if (!browser || !channel || !mapping || !grant || !lease || lease.epoch !== epoch) return 403;
+    const frame = { ...payload, ch: mapping.ch, sid: view.sid };
+    if (!isSxRecord({ ...frame, v: 1, s: Number.MAX_SAFE_INTEGER })) return 409;
 
     const allowed = () =>
       this.resolveChatView(session, view.chatViewRef, view.sid) === view &&
@@ -2381,7 +2387,12 @@ export class RemoteBroker {
         return 409;
       }
       lease.idleAt = this.#clock.now() + idleMs;
-      command.dispatch(mapping.ch, finish);
+      const lost = command.dispatch(mapping.ch, finish);
+      try {
+        if (!this.#sendTrunk(mapping.link, frame)) lost();
+      } catch {
+        lost();
+      }
       this.#schedule();
       return 202;
     };
