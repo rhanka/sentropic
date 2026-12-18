@@ -113,6 +113,7 @@
 - [x] U8c Chromium on synthetic events at 1440, 1024 and 390 px. Fix navigation overlap and verify pane switching under CSP.
 - [x] P6 Stage the first complete terminal repaint after a gap, credit segments and restart interrupted recovery as observer.
 - [x] U7b Reconcile bootstrap receipts and ignore unqualified or stale approval handles.
+- [x] U7c Require a fresh control epoch on source revision changes and retire expired requests.
 - [x] U8d Route controlled pane and session intents through the existing controller.
 - [x] U8 Preserve panes and keyboard ownership in browser-gate and live-shell-ui.test.ts.
 - [x] U8e Clear drafts, terminal output, chat content and approval aliases on opt-out.

@@ -3,6 +3,7 @@ import { decisions, type Commands } from './commands.ts';
 import type { Permission } from './model.ts';
 
 const labels: Record<string, [string, string]> = {
+  reacquire: ['Release and take control again after an agent change.', 'Relâche puis reprends le contrôle après le changement d’agent.'],
   observe: ['Take control to continue.', 'Prends le contrôle pour continuer.'],
   unavailable: ['Chat unavailable. Use the terminal.', 'Chat indisponible. Utilise le terminal.'],
   native: ['Answer on the workstation.', 'Réponds sur le poste.'],

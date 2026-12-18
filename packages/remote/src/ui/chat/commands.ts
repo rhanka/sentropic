@@ -10,6 +10,7 @@ export function commands(sid: string, fetcher: typeof fetch, context: () => Cont
   let request: AbortController | undefined;
   let deadline: ReturnType<typeof setTimeout>;
   let current: { key: string; approval?: Permission; alias?: string; decision?: string; content?: string } | undefined;
+  let fencedEpoch: number | undefined;
   let outcome = '';
   let draft = '';
   function blocked(card?: Permission): string {
@@ -20,6 +21,7 @@ export function commands(sid: string, fetcher: typeof fetch, context: () => Cont
     if (card && (caps.completePermissionContext !== qualified || caps.permissionResponse !== qualified)) return 'native';
     if (!card && caps.literalInput !== qualified) return 'literal';
     if (!controller.writable || !controller.epoch || !Number.isSafeInteger(caps.revision)) return 'observe';
+    if (controller.epoch === fencedEpoch) return 'reacquire';
     if (card) {
       if (card.expiresAt <= Date.now() || !Number.isSafeInteger(card.expiresAt)) return 'expired';
       if (!card.approvalId || !card.target?.trim() || !card.detail?.trim() || !card.toolName || !card.scope ||
@@ -79,6 +81,10 @@ export function commands(sid: string, fetcher: typeof fetch, context: () => Cont
   }
   return {
     blocked, reconcile,
+    fenceRevision() {
+      fencedEpoch = context().controller.epoch;
+      if (current) finish('uncertain');
+    },
     get outcome() { return outcome; },
     get draft() { return draft; },
     edit(value: string) { if (!current) { draft = value; outcome = ''; } },
