@@ -12,6 +12,7 @@ export interface Pending {
 export class ChatFeed {
   readonly store: ProjectionStore;
   readonly sid: string;
+  #replayThrough: number;
   readonly #pending = new Map<string, Pending>();
   #capabilities?: Entry;
   #closed = false;
@@ -29,7 +30,8 @@ export class ChatFeed {
     this.#wake?.();
   }
 
-  constructor(sid: string, store: ProjectionStore) {
+  constructor(sid: string, store: ProjectionStore, replayThrough = 0) {
+    this.#replayThrough = replayThrough;
     this.sid = sid;
     this.store = store;
   }
@@ -104,6 +106,7 @@ export class ChatFeed {
     this.notice = undefined;
     this.drain(Infinity);
     this.#reason = reason;
+    this.#replayThrough = 0;
     this.#pending.clear();
     this.#capabilities = undefined;
     if (reason !== 'unsupported' || this.store.head.producer) this.store.clear();
@@ -130,6 +133,14 @@ export class ChatFeed {
     const metadata = source.payload.data.metadata as Fields;
     if (state === 'gap') return this.unavailable('gap');
     if (state === 'capabilities') {
+      // A remapped reader can replay a historical ready snapshot before the
+      // workstation confirms catch-up. Keep that frame inert on both sides.
+      if (row.cliSeq <= this.#replayThrough) {
+        event.data.readyForInput = false;
+        event.data.literalInput = event.data.permissionResponse = 'unavailable';
+        this.#wake?.();
+        return;
+      }
       if (revision !== this.capabilities?.revision || event.data.structuredDeltas !== 'installed-qualified' ||
           event.data.permissionResponse !== 'installed-qualified' ||
           event.data.completePermissionContext !== 'installed-qualified') this.invalidate();
