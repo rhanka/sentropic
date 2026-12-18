@@ -157,3 +157,27 @@ test('a lost response freezes the draft without reissuing the action', async t =
   button(f.root, 'Send message').click();
   assert.equal(f.posts.length, 1);
 });
+
+test('pane and session intents preserve the selection and Escape never answers a request', async t => {
+  const f = await fixture(t);
+  const workspace = f.root.querySelector('st-chat-code-workspace')!;
+  const initial = f.root.querySelector('#terminal-panel');
+  const intents: string[] = [];
+  workspace.addEventListener('st-pane-change', event => intents.push((event as CustomEvent).detail.pane));
+  workspace.dispatchEvent(new f.window.CustomEvent('st-session-action', { detail: { id: 'stale', action: 'take' } }));
+  assert.equal(f.socket.sent.filter(x => x.t === 'term.ctl').length, 0);
+  f.grant();
+  f.emit(approval);
+  await f.paint();
+  f.edit('same session');
+  button(f.root, 'Sessions').click();
+  const list = f.root.querySelector('aside')!;
+  assert.equal(list.hidden, false);
+  list.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(list.hidden, true);
+  assert.equal(f.posts.length, 0);
+  assert.equal(f.input.value, 'same session');
+  assert.deepEqual(intents, ['side-pane']);
+  assert.equal(f.root.querySelector('#terminal-panel'), initial);
+  assert.equal(f.socket.sent.filter(x => x.t === 'term.open').length, 1);
+});

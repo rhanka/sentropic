@@ -32,6 +32,7 @@ interface Options {
   send: BrowserTransport['send'];
   terminal: MountTerminal;
   toolbar?: HTMLElement;
+  sessionAction?(action: 'take' | 'release'): void;
   focusChat?(): boolean;
   stopIfIncarnation?: StopIfIncarnation;
   stepUp?: StepUpClientPort;
@@ -271,7 +272,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     pastePrompt.show('Send ' + bytes.length + ' bytes from the clipboard to this terminal? Line breaks may run commands.');
   }
 
-  const take = action(options.toolbar ?? controls, 'Take control', acquire, 'primary');
+  const take = action(options.toolbar ?? controls, 'Take control',
+    () => options.sessionAction ? options.sessionAction('take') : acquire(), 'primary');
   function acquire() {
     const target = address();
     if (!target || !snapshot().canAcquire) return;
@@ -286,7 +288,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     refresh();
     send({ ...target, t: 'term.ctl', action: 'acquire' });
   }
-  const release = action(options.toolbar ?? controls, 'Release control', releaseControl);
+  const release = action(options.toolbar ?? controls, 'Release control',
+    () => options.sessionAction ? options.sessionAction('release') : releaseControl());
   function releaseControl() {
     const target = address();
     if (!target || epoch === undefined || waiting) return;
