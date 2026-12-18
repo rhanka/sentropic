@@ -265,25 +265,49 @@ describe('hosted-git-declare-and-status-freshness', () => {
     }
   });
 
-  it('round-trips all five tools using a generic MCP bearer without Git HTTP scopes', async () => {
+  it('enforces Git Live scopes on MCP calls and round-trips all five tools when authorized', async () => {
     vi.stubEnv('MCP_RESOURCE_SERVER_ENABLED', '1');
     const metadata = await app.request('/api/v1/mcp/.well-known/oauth-protected-resource');
     const mcp = await metadata.json();
-    const jwt = await createJwksService({
+    const jwks = createJwksService({
       clock: { now: () => new Date(), addSeconds: (date, seconds) => new Date(date.getTime() + seconds * 1000) },
       jwksPort: createJwksAdapter(),
-    }).signJwt({ client_id: 'h2a-cli', scope: 'mcp:tools:invoke', tid: PLATFORM_TENANT_ID },
+    });
+    const signMcp = (scope: string, subject = sub) => jwks.signJwt(
+      { client_id: 'h2a-cli', scope, tid: PLATFORM_TENANT_ID },
       { issuer: mcp.authorization_servers[0], audience: mcp.resource, expiresAt: new Date(Date.now() + 60_000),
-        jti: crypto.randomUUID(), subject: sub, type: 'JWT' });
-    const call = async (name: string, args: unknown, isError = false) => {
+        jti: crypto.randomUUID(), subject, type: 'JWT' },
+    );
+    const callWith = async (jwt: string, name: string, args: unknown, isError = false, ws = workspaceId) => {
       const response = await app.request('/api/v1/mcp', { method: 'POST',
         headers: { authorization: 'Bearer ' + jwt, 'content-type': 'application/json' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
-          params: { name, workspaceRef: workspaceId, arguments: args } }) });
+          params: { name, workspaceRef: ws, arguments: args } }) });
       expect(response.status).toBe(200);
       const { result } = await response.json();
       expect(result.isError).toBe(isError);
-      const payload = JSON.parse(result.content[0].text);
+      return JSON.parse(result.content[0].text);
+    };
+    const invokeOnly = await signMcp('mcp:tools:invoke');
+    const readJwt = await signMcp('mcp:tools:invoke git:live:read');
+    const writeJwt = await signMcp('mcp:tools:invoke git:live:write');
+
+    for (const [name, args] of [
+      ['git_live_declare', declaration()],
+      ['git_live_revise', { declarationId, ...tuple, expectedDeclarationRevision: 1, patch: { authorizedRoots: ['/x'] } }],
+      ['git_live_withdraw', { ...withdrawal, declarationId }],
+      ['git_live_declarations_list', {}],
+      ['git_live_status', {}],
+    ] as const) {
+      expect(await callWith(invokeOnly, name, args, true)).toEqual({ error: 'access_denied' });
+    }
+    expect(await callWith(readJwt, 'git_live_declare', declaration(), true)).toEqual({ error: 'access_denied' });
+    expect((await callWith(readJwt, 'git_live_declarations_list', {})).items).toEqual([]);
+    expect(await callWith(writeJwt, 'git_live_declarations_list', {}, true)).toEqual({ error: 'access_denied' });
+
+    const call = async (name: string, args: unknown, isError = false) => {
+      const jwt = name === 'git_live_declarations_list' || name === 'git_live_status' ? readJwt : writeJwt;
+      const payload = await callWith(jwt, name, args, isError);
       expect(payload.apiVersion).toBe('sentropic.product/v1');
       return payload;
     };
@@ -299,6 +323,85 @@ describe('hosted-git-declare-and-status-freshness', () => {
     const removed = await call('git_live_withdraw', { ...withdrawal, declarationId, declarationRevision: 2 });
     expect(removed.withdrawal.committedHistoryPreserved).toBe(true);
     expect((await call('git_live_status', {}, true)).error.code).toBe('WORKSPACE_NOT_DECLARED');
+  });
+
+  it('binds workspaceRef on MCP writes while keeping the editor-role check', async () => {
+    vi.stubEnv('MCP_RESOURCE_SERVER_ENABLED', '1');
+    const other = await createTestUser({ withWorkspace: true, withSession: false, role: 'editor' });
+    const otherWorkspaceId = other.workspaceId!;
+    const otherDeclarationId = 'decl:' + crypto.randomUUID();
+    await db.update(workspaces).set({ type: 'code' }).where(eq(workspaces.id, otherWorkspaceId));
+    await putCmWorkspaceMember(otherWorkspaceId, sub, 'editor');
+    await putCmWorkspaceMember(workspaceId, other.id, 'viewer');
+
+    const metadata = await app.request('/api/v1/mcp/.well-known/oauth-protected-resource');
+    const mcp = await metadata.json();
+    const jwks = createJwksService({
+      clock: { now: () => new Date(), addSeconds: (date, seconds) => new Date(date.getTime() + seconds * 1000) },
+      jwksPort: createJwksAdapter(),
+    });
+    const signWrite = (subject: string) => jwks.signJwt(
+      { client_id: 'h2a-cli', scope: 'mcp:tools:invoke git:live:write', tid: PLATFORM_TENANT_ID },
+      { issuer: mcp.authorization_servers[0], audience: mcp.resource, expiresAt: new Date(Date.now() + 60_000),
+        jti: crypto.randomUUID(), subject, type: 'JWT' },
+    );
+    const callWrite = async (jwt: string, name: string, args: unknown, ws: string, isError = true) => {
+      const response = await app.request('/api/v1/mcp', { method: 'POST',
+        headers: { authorization: 'Bearer ' + jwt, 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+          params: { name, workspaceRef: ws, arguments: args } }) });
+      expect(response.status).toBe(200);
+      const { result } = await response.json();
+      expect(result.isError).toBe(isError);
+      return JSON.parse(result.content[0].text);
+    };
+
+    try {
+      const ownerJwt = await signWrite(sub);
+      const viewerJwt = await signWrite(other.id);
+
+      // Declare in another workspace or unbound from a workspace-scoped MCP session is refused.
+      expect((await callWrite(ownerJwt, 'git_live_declare',
+        { ...declaration(), serverWorkspaceId: otherWorkspaceId }, workspaceId)).error.code)
+        .toBe('WORKSPACE_FORBIDDEN');
+      expect((await callWrite(ownerJwt, 'git_live_declare',
+        { ...declaration(), serverWorkspaceId: undefined, bindingRevision: undefined }, workspaceId)).error.code)
+        .toBe('WORKSPACE_FORBIDDEN');
+
+      // Editor-role check still refuses a viewer declaring in the session's own workspace.
+      expect((await callWrite(viewerJwt, 'git_live_declare',
+        { ...declaration(), declarationId: otherDeclarationId }, workspaceId)).error.code)
+        .toBe('INSUFFICIENT_WORKSPACE_ROLE');
+
+      // Declare in both workspaces legitimately, then verify cross-workspace revise/withdraw are refused.
+      expect((await callWrite(ownerJwt, 'git_live_declare', declaration(), workspaceId, false))
+        .declaration.declarationRevision).toBe(1);
+      expect((await callWrite(ownerJwt, 'git_live_declare',
+        { ...declaration(), declarationId: otherDeclarationId, serverWorkspaceId: otherWorkspaceId },
+        otherWorkspaceId, false)).declaration.declarationRevision).toBe(1);
+
+      expect((await callWrite(ownerJwt, 'git_live_revise', {
+        declarationId: otherDeclarationId, ...tuple, expectedDeclarationRevision: 1,
+        patch: { authorizedRoots: ['/cross'] },
+      }, workspaceId)).error.code).toBe('WORKSPACE_FORBIDDEN');
+      expect((await callWrite(ownerJwt, 'git_live_revise', {
+        declarationId, ...tuple, expectedDeclarationRevision: 1,
+        patch: { serverWorkspaceId: otherWorkspaceId, bindingRevision: 2 },
+      }, workspaceId)).error.code).toBe('WORKSPACE_FORBIDDEN');
+      expect((await callWrite(ownerJwt, 'git_live_withdraw',
+        { ...withdrawal, declarationId: otherDeclarationId }, workspaceId)).error.code)
+        .toBe('WORKSPACE_FORBIDDEN');
+
+      // Viewer on workspaceId still cannot revise or withdraw another owner's declaration.
+      expect((await callWrite(viewerJwt, 'git_live_revise', {
+        declarationId, ...tuple, expectedDeclarationRevision: 1, patch: { authorizedRoots: ['/viewer'] },
+      }, workspaceId)).error.code).toBe('DECLARATION_FORBIDDEN');
+      expect((await callWrite(viewerJwt, 'git_live_withdraw',
+        { ...withdrawal, declarationId }, workspaceId)).error.code).toBe('DECLARATION_FORBIDDEN');
+    } finally {
+      await db.delete(liveGitDeclarations).where(eq(liveGitDeclarations.declarationKey,
+        JSON.stringify(['declaration', PLATFORM_TENANT_ID, otherDeclarationId, tuple.cloneId, tuple.worktreeId])));
+    }
   });
 
   it('paginates newest first and rejects tampering or replay against different filters', async () => {
