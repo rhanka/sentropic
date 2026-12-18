@@ -36,6 +36,7 @@
 - [ ] Select and close a session from the keyboard and verify the terminal actions.
 
 ## Plan / Todo (lot-based)
+- [x] Group DS navigation rows by workstation and preserve keyboard focus across catalogue updates.
 - [x] Distinguish disconnected, unlinked and linked workstations with localized instructions and clipboard feedback.
 - [x] Complete AppChrome with the IdP mark, language switch, account and stop and sign-out actions.
 - [x] Use Entropic inverse colours and CodeSnippet typography in xterm, with DS controls.
