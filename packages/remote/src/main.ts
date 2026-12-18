@@ -7,6 +7,7 @@ import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Hono } from 'hono';
+import { parseAccept } from 'hono/utils/accept';
 import { createStubStepUpCeremonyBackend } from './auth/auth-hono-adapter.ts';
 import type { StepUpCeremonyBackend } from './auth/auth-hono-adapter.ts';
 import { BrokerAudit } from './audit/broker.ts';
@@ -370,10 +371,10 @@ function mountStaticUi(app: Hono, uiDistDir: string, publicOrigin: string, siteL
     const ext = extname(target).toLowerCase();
     if (ext === '.html' && !await siteLogin.verifyOwnerSession(context.req.raw)) {
       const headers = new Headers({ 'Cache-Control': 'no-store', 'Content-Security-Policy': csp });
-      const accept = context.req.header('accept') ?? '*/*';
-      const html = accept.split(',').some((range) =>
-        /^(?:text\/(?:html|\*)|\*\/\*)(?:\s*;|$)/iu.test(range.trim()) && !/;\s*q=0(?:\.0*)?(?:;|$)/iu.test(range));
-      if (!html) return new Response(null, { status: 401, headers });
+      // A more specific exclusion wins even when the client also sends */*.
+      const ranges = parseAccept(context.req.header('accept') ?? '*/*');
+      const quality = (type: string) => ranges.find((range) => range.type.toLowerCase() === type)?.q;
+      if (!(quality('text/html') ?? quality('text/*') ?? quality('*/*'))) return new Response(null, { status: 401, headers });
       headers.set('Location', '/auth/login');
       return new Response(null, { status: 302, headers });
     }

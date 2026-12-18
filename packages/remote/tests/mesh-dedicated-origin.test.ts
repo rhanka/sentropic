@@ -61,6 +61,7 @@ async function dedicatedRuntime(t: { after: (fn: () => unknown) => void }): Prom
   t.after(() => rmSync(uiDir, { recursive: true, force: true }));
   mkdirSync(join(uiDir, 'assets'));
   writeFileSync(join(uiDir, 'index.html'), '<!doctype html><html><body>remote</body></html>');
+  writeFileSync(join(uiDir, 'assets', 'shell.html'), '<!doctype html><html><body>remote</body></html>');
   writeFileSync(join(uiDir, 'assets', 'app.js'), 'export {};\n');
   writeFileSync(join(uiDir, 'assets', 'remote.css'), 'body{}\n');
   const pool = {
@@ -192,6 +193,10 @@ const probes: readonly Probe[] = [
   { method: 'GET', path: '/', headers: { accept: 'text/html,application/xhtml+xml' }, status: 302 },
   { method: 'GET', path: '/', headers: { accept: 'text/html;q=0,application/json' }, status: 401 },
   { method: 'GET', path: '/', headers: { accept: 'application/json' }, status: 401 },
+  { method: 'GET', path: '/', headers: { accept: 'text/html;q=0, */*;q=0.8' }, status: 401 },
+  { method: 'GET', path: '/assets/shell.html', status: 302 },
+  { method: 'GET', path: '/assets/shell.html', headers: owner, status: 200 },
+  { method: 'GET', path: '/assets/shell.html', headers: { accept: 'application/json' }, status: 401 },
   { method: 'GET', path: '/?previousConnectionId=c-1', status: 302 },
   { method: 'HEAD', path: '/', status: 302 },
   { method: 'POST', path: '/', body: 'x', status: 404 },

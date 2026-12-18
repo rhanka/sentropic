@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import type { Context, Hono } from 'hono';
-import { accepts } from 'hono/accepts';
+import type { Hono } from 'hono';
+import { parseAccept } from 'hono/utils/accept';
 import { stepUpPages } from '../ui/step-up/labels.ts';
 import type { StepUpCeremonyBackend } from '../auth/auth-hono-adapter.ts';
 import { stepUpInitiation } from '../auth/auth-hono-adapter.ts';
@@ -168,20 +168,12 @@ function startRefused(): Response {
   return jsonResponse({ ok: false, code: 'step-up-start-refused' }, 400);
 }
 
-async function loadPopupHtml(uiDistDir: string, page: 'blank' | 'done', context: Context): Promise<string> {
-  const lang = accepts(context, {
-    header: 'Accept-Language',
-    supports: ['fr', 'en'],
-    default: 'fr',
-    match(ranges, config) {
-      for (const range of ranges) {
-        const base = range.type.toLowerCase().split('-')[0];
-        if (range.q > 0 && config.supports.includes(base)) return base;
-      }
-      return config.default;
-    },
-  });
-  const { title, status } = stepUpPages[lang === 'en' ? 'en' : 'fr'][page];
+async function loadPopupHtml(uiDistDir: string, page: 'blank' | 'done', languages = ''): Promise<string> {
+  const lang = parseAccept(languages)
+    .filter(({ q }) => q > 0)
+    .map(({ type }) => type.toLowerCase().split('-')[0])
+    .find((base) => base === 'fr' || base === 'en') ?? 'fr';
+  const { title, status } = stepUpPages[lang][page];
   const filename = page + '.html';
   // The runtime image also ships the source templates. Keep the fallback identical.
   const template = await readFile(resolve(uiDistDir, 'auth/step-up', filename), 'utf8')
@@ -478,12 +470,12 @@ export function mountControlRoutes(app: Hono, options: ControlRoutesOptions): vo
   app.get(stepUpBlankPath, async (context) => {
     // Inert: no ticket, no target. A ceremony starts from a live socket only,
     // and this page holds nothing a cross-site caller could exploit.
-    const html = await loadPopupHtml(options.uiDistDir, 'blank', context);
+    const html = await loadPopupHtml(options.uiDistDir, 'blank', context.req.header('accept-language'));
     return htmlResponse(html, options.csp);
   });
 
   app.get(stepUpDonePath, async (context) => {
-    const html = await loadPopupHtml(options.uiDistDir, 'done', context);
+    const html = await loadPopupHtml(options.uiDistDir, 'done', context.req.header('accept-language'));
     return htmlResponse(html, options.csp);
   });
 

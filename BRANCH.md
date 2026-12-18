@@ -22,6 +22,7 @@
   - `.github/workflows/**`
 
 ## Feedback Loop
+- [x] Verified explicit HTML exclusion with a wildcard and session checks on an additional HTML file under the asset mount.
 - [x] Integrated main at fb43c2e70 without rewriting branch history. Preserve the shared main checklist at handoff.
 - [x] npm lists @sentropic/design-system-elements 0.23.0 without a login export. Remote has no separate sign-in screen after the redirect.
 - [x] BR01-EX1 — Record only Remote build assets in the workspace lock for the workspace install gate. Revert with the package manifest and standalone lock.
