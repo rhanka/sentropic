@@ -53,3 +53,22 @@ test('a long stream displays loss and stays bounded', () => {
   assert.ok(m.gap);
   assert.ok(JSON.stringify([...m.messages]).length < 1048576);
 });
+
+test('the thread evicts old DOM blocks even when a continuing turn keeps the same ID', async t => {
+  const f = browserFixture();
+  t.after(() => f.window.happyDOM.close());
+  const view = thread(f.root, () => assert.fail());
+  const model = projection();
+  const delta = (sequence: number, text: string) =>
+    model.apply({ type: 'content_delta', sequence, streamId: 'same', data: { delta: text } });
+  delta(1, 'evicted');
+  view.render(model, true);
+  const first = f.root.querySelector('st-chat-message')!;
+  for (let i = 2; i <= 512; i++) delta(i, 'x');
+  delta(513, 'retained');
+  view.render(model, true);
+  assert.ok(model.gap);
+  assert.equal(first.isConnected, false);
+  assert.equal(f.root.querySelectorAll('st-chat-message').length, 1);
+  assert.equal(f.root.querySelector('st-chat-message p')?.textContent, 'retained');
+});

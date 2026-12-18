@@ -38,52 +38,12 @@
   - [x] Document reason, impact and rollback before any exception.
 
 ## Feedback Loop
-- [x] Merge origin/feat/rcc-mesh through 726dd5b49.
-- [x] Merge origin/feat/rcc-commands through a941130ba.
-- [x] Merge origin/feat/rcc-transport through 9d453f19e.
-- [x] Merge origin/feat/rcc-mesh through 5ec7df588.
-- [x] Merge origin/feat/rcc-commands through dce67ccdd.
-- [x] Merge origin/feat/rcc-commands through 763d3f1c3.
-- [x] Merge origin/feat/rcc-projection through 0c1176edf.
-- [x] Merge origin/feat/rcc-projection through bd2e6ed89.
-- [x] Merge origin/feat/rcc-commands through 96284119a.
-- [x] Merge origin/feat/rcc-commands through fd9359577.
-- [x] Merge origin/feat/rcc-commands through f2b11b280.
-- [x] Merge origin/feat/rcc-commands through dead7edf4.
-- [x] Merge origin/feat/rcc-commands through 6d12d5470.
-- [x] Merge origin/feat/rcc-commands through d45386afd.
-- [x] Merge origin/feat/rcc-commands through 1a2b2b8ab.
-- [x] Merge origin/feat/rcc-commands through 24a7badfa.
-- [x] Merge origin/feat/rcc-commands through d6408474a.
-- [x] Merge origin/feat/rcc-commands through 1b1a6a19f.
-- [x] Merge origin/feat/rcc-commands through 073ae6e5e.
-- [x] Merge origin/feat/rcc-commands through 75abf56b7.
-- [x] Merge origin/feat/rcc-projection through 420b52df2.
-- [x] Merge origin/feat/rcc-projection through 5e7126ef2.
-- [x] Merge origin/feat/rcc-projection through 5e006ddb8.
-- [x] Merge origin/feat/rcc-projection through ea7af0872.
-- [x] Merge origin/feat/rcc-projection through c5dd92207.
-- [x] Merge origin/feat/rcc-projection through 435373807.
-- [x] Merge origin/feat/rcc-projection through ae3ff5bdc.
-- [x] Merge origin/feat/rcc-projection through c2fee26cd.
-- [x] Merge origin/feat/rcc-projection through 92c0cd6a8. Retain the identical chat-core pin once and keep L1 styles.
-- [x] Merge origin/feat/rcc-projection through 441549cdb.
-- [x] Merge origin/feat/rcc-projection through 4b8b6465a.
-- [x] Merge origin/feat/rcc-projection through 0fe9b53c3.
-- [x] Merge origin/feat/rcc-projection through f11205bb7.
-- [x] Merge origin/feat/rcc-projection through f2090e782.
-- [x] Merge origin/feat/rcc-projection through 857b34c29.
-- [x] Merge origin/feat/rcc-projection through 4564df244.
-- [x] Merge origin/feat/rcc-projection through 0b385e9f7.
-- [x] Merge origin/feat/rcc-projection through e617151f2.
-- [x] Merge origin/feat/rcc-projection through a453c166c.
-- [x] Merge origin/feat/rcc-projection through 2d6f16b78.
-- [x] Merge origin/feat/rcc-projection through c23533089.
+- [x] Merged origin/feat/rcc-mesh #1277 at 726dd5b49, origin/feat/rcc-transport #1275 at 9d453f19e, origin/feat/rcc-projection #1276 at 0c1176edf and origin/feat/rcc-commands #1278 at a941130ba. Retained L1 styles alongside the shared chat-core pin.
+- [x] U5 Drop evicted DOM blocks when the next event belongs to the same turn.
 - [x] BR1279-EX2 Integrate shared contracts, candidate pins, HTTP and broker lots from #1275–#1278 in dependency order. Keep upstream tests and Make targets. Revert the corresponding merge to withdraw an integration.
 - [x] Cancel the SSE response reader explicitly on selection change.
-- [x] Merged origin/feat/rcc-transport #1275 at 702e8916b for broker-issued tab references. Broker edits remain upstream.
 - [x] BR1279-EX1 Import main #1267 verbatim as the common base for #1275. No lane edits to Pages or Makefile. Revert the merge to withdraw the base update.
-- [ ] Check published Elements chat-code and broker contracts before handoff.
+- [x] Verified the broker contracts. The local adapter follows the planned Elements API pending the chat-code release (DS #497).
 - [ ] Verify GitHub checks and review threads. Leave merge to the conductor.
 
 ## AI Flaky tests
