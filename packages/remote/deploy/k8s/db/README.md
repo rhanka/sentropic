@@ -216,6 +216,11 @@ INSERT-only writer's DSN — the application DSN is not a substitute, and
 
 ## e. First backup, and proof of the objects
 
+First complete `remote-migration` (step 5 of the [deployment guide](../../README.md)).
+The backup requires tables in the migrated schemas. For the restore proof in
+step f, complete step 6 and record at least one application audit event **before**
+taking this backup. An empty `audit.events` in the snapshot fails the proof.
+
 ```sh
 JOB="remote-pgbackup-manual-$(date -u +%Y%m%dT%H%M%SZ)"
 kubectl -n "$NS" create job --from=cronjob/remote-pgbackup "$JOB"
@@ -408,7 +413,7 @@ kubectl -n "$NS" exec -i remote-postgres-0 -- sh -ec '
 
 cat > "$DIR/restore/counts.sql" <<'SQL'
 select format('%I.%I|%s', n.nspname, c.relname,
-              ((xpath('/row/c/text()', query_to_xml(
+              ((xpath('/table/row/c/text()', query_to_xml(
                   format('select count(*) as c from %I.%I', n.nspname, c.relname),
                   false, false, '')))[1])::text)
   from pg_class c
@@ -419,8 +424,12 @@ select format('%I.%I|%s', n.nspname, c.relname,
 SQL
 grep -v '^#' "$DIR/restore/latest.manifest" | sort > "$DIR/restore/expected.txt"
 kubectl -n "$NS" exec -i remote-postgres-0 -- \
-    sh -ec 'psql -U "$POSTGRES_USER" -d "$1" -tA -f -' _ "$scratch" \
+    sh -ec 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$1" -tA -f -' _ "$scratch" \
   < "$DIR/restore/counts.sql" | sort > "$DIR/restore/restored.txt"
+for counts in "$DIR/restore/expected.txt" "$DIR/restore/restored.txt"; do
+  test -s "$counts" && awk '!/[|][0-9]+$/ { exit 1 }' "$counts" \
+    || { echo "missing or invalid table count in $counts" >&2; exit 1; }
+done
 diff -u "$DIR/restore/expected.txt" "$DIR/restore/restored.txt"
 # The audit trail is the point of the tier: an empty one is not a restore.
 kubectl -n "$NS" exec remote-postgres-0 -- \
