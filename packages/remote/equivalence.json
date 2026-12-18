@@ -185,7 +185,7 @@
     "src/auth/pg-step-up-jti-store.ts": "359bda42237143501ed705340714662646ff70a2fa0b57dda249b9b329d1b6b5",
     "src/auth/site-login-live.ts": "ac7c27dfce536621e43eb7c248f497b7044b2320af47384f000169185d6a3ad6",
     "src/auth/step-up-start.ts": "4e0573e67692e4144a4e5b8a69bddf2e6ba37a355e1338607438ec221e540ab8",
-    "src/broker/broker.ts": "28b972c219c92a9c2c84c728504b185d801de731c7e880e92ec4c5649b4f2e9c",
+    "src/broker/broker.ts": "608cd518ac78acf300c9ed51224059876d6a4897cfd3ca9676da2827a9728585",
     "src/broker/catalogue.ts": "db02e58d45ba3a091c4b01b13ff149ba9c8479ce40ba1c8c5053e656a34cbc87",
     "src/broker/flow.ts": "67660ec90bb8a73c64b9772b7760e5045c405bca127f5e735351d24a2f04d311",
     "src/broker/operation-authorizer.ts": "a6114a82fb75dc5c8be1b70510a1dc77c1828c9f2ab3034a64288ae262855bdc",
