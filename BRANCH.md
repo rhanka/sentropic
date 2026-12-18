@@ -51,6 +51,6 @@
 - [x] Protect tier-local Remote policy and grants during sync and run clients-test.sh.
 - [x] Exercise the governed Job wrapper locally.
 - [x] Prove HTTP refusals, reapplication and policy isolation in oauth-remote-rollback.test.ts.
-- [x] Document rehearsal commands in packages/remote/deploy/ROLLBACK-r4.md.
+- [x] Document rehearsal commands in packages/remote/deploy/OAUTH-ROLLBACK.md, separate from workload namespace withdrawal.
 - [x] Local checks passed for 44 API tests, API typecheck and lint (warnings), the compiled verification entrypoint, 107 sync checks, SQL sync, 14 Job tests, 70 rendered manifest tests and the session rollback tests.
 - [ ] Verify required checks and review threads. Leave merge to the conductor.
