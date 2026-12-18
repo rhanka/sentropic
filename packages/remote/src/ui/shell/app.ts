@@ -153,6 +153,7 @@ function mountRemoteShell(
 ): { dispose(): void } {
   const doc = root.ownerDocument;
   const container = Object.assign(doc.createElement('div'), { className: 'st-appShell st-appShell--workspace' });
+  container.dataset.panelCollapse = 'accordion';
   const chrome = Object.assign(doc.createElement('div'), { className: 'st-appShell__topChrome' });
   const header = Object.assign(doc.createElement('header'), { className: 'st-appChrome st-appChrome__header st-appHeader' });
   const bar = Object.assign(doc.createElement('div'), { className: 'st-appHeader__bar' });
@@ -724,7 +725,7 @@ function mountRemoteShell(
     window: doc.defaultView ?? undefined,
   });
   remote = mountRemote(workspace, {
-    connect: options.connect, terminal: options.terminal, stopIfIncarnation: options.stopIfIncarnation,
+    connectionBadge: pulse, connect: options.connect, terminal: options.terminal, stopIfIncarnation: options.stopIfIncarnation,
     stepUp, autoReconnect: true, schedule: options.schedule,
     onRecoverChallenge,
     onRestrictiveTransition() {
@@ -734,6 +735,7 @@ function mountRemoteShell(
     },
     onConnectionState(next, detail) {
       pulse.textContent = stateLabels[next];
+      pulse.className = 'st-badge st-badge--' + (next === 'live' ? 'success' : 'neutral');
       if (detail?.connState) renderConnState(detail.connState);
       if (next === 'reconnecting' || next === 'closed') {
         killConfirm.hide();
@@ -759,7 +761,6 @@ function mountRemoteShell(
       }
     },
   });
-  workspace.querySelector('aside')?.prepend(pulse);
   return {
     dispose() {
       disposed = true;
