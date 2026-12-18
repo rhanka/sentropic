@@ -1,7 +1,7 @@
 # feat(remote): share one controlled session between code chat and terminal
 
 ## Objective
-- [x] Build the browser lane of Remote chat on AppChrome #1274 at 474706a03.
+- [x] Build the browser lane of Remote chat on origin/feat/remote-ds-app-shell #1274 at 474706a03.
 
 ## Scope / Guardrails
 - [x] Preserve one terminal allocation. Keep live chat in bounded memory and require workstation consent.
@@ -48,7 +48,8 @@
 - [x] Cancel the SSE response reader explicitly on selection change.
 - [x] BR1279-EX1 Import main #1267 verbatim as the common base for #1275. No lane edits to Pages or Makefile. Revert the merge to withdraw the base update.
 - [x] Verified the broker contracts. The local adapter follows the planned Elements API pending the chat-code release (DS #497).
-- [ ] Verify GitHub checks and review threads. Leave merge to the conductor.
+- [x] Checked PR review threads. No open findings.
+- [ ] Wait for GitHub checks. Leave merge to the conductor.
 
 ## AI Flaky tests
 - [x] Synthetic browser fixtures only. Live provider qualification belongs to G1.
@@ -57,7 +58,7 @@
 - [x] Multi-branch, test-rcc-ui on 9965 / 6165 / 1965. Coordinate with mesh, transport, projection and commands.
 
 ## UAT Management (in orchestration context)
-- [ ] Exercise FR/EN at 1440, 1024 and 390 px, focus, IME, drawer, terminal continuity and revocation.
+- [x] Exercise FR/EN at 1440, 1024 and 390 px, focus, IME, drawer, terminal continuity and revocation.
 
 ## Plan / Todo (lot-based)
 - [x] U1 Bundle same-origin assets and check terminal-csp.test.ts.
@@ -85,4 +86,6 @@
 - [x] U8 Preserve panes and keyboard ownership in browser-gate and live-shell-ui.test.ts.
 - [x] U8e Clear drafts, terminal output, chat content and approval aliases on opt-out.
 - [x] U8f Verify release then close on the terminal channel independently of catalogue credit.
-- [ ] Run Remote build, standalone, workspace, packed and browser checks.
+- [x] Typecheck, lint, build and test standalone, workspace and packed installs. Each passed 598 tests with 39 skipped. Dedicated PostgreSQL passed 45/45, manifests 70/70 and pipeline 32/32.
+- [x] Candidate browser, startup, restart and strict interop gates passed. All 20 legacy client cases passed against the same broker and packed dependencies.
+- [ ] Qualify the published Elements entry and opted-in native providers in G1 when available.
