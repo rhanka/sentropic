@@ -39,6 +39,7 @@
 - [x] Keep the exporter precheck and leave image updates to the platform admin.
 - [x] Allow an absent artifact-content deployment during rollback and resume. Still block on replicas, lingering pods or other kubectl errors.
 - [x] Run `make test-pages-prod API_PORT=9995 UI_PORT=6195 MAILDEV_UI_PORT=1995 ENV=test-prod-fix` without cluster access.
+- [x] BR1266-EX1 — Run test-pages-prod at nice 19 in local and CI runs. The Makefile change selects full integration for the mixed operator and test change required by consumer-contracts. Remove the nice prefix to revert.
 
 ## Feedback Loop
 - [x] Assert the bound CM ledger rows and exercise a userinfo-compatible token before and after rollback.
