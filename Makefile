@@ -4402,6 +4402,11 @@ require-kubeconfig: ## Fail when KUBECONFIG is empty (dependency of every kubect
 
 .PHONY: k8s-deploy k8s-deploy-preprod k8s-db-restore-preprod k8s-undeploy k8s-bundle-secret k8s-status k8s-debug k8s-logs k8s-smoke k8s-api-netcheck k8s-email-smoke gh-k8s-secret gh-k8s-secret-check gh-k8s-rerun-deploy gh-k8s-watch
 
+# BR1263-EX1. Private tenant KUBECONFIG inherited by name only.
+.PHONY: k8s-deploy-pages-sequenced k8s-pages-image-rollback k8s-pages-image-resume
+k8s-deploy-pages-sequenced k8s-pages-image-rollback k8s-pages-image-resume: require-kubeconfig
+	@node deploy/ci/pages-prod/operator.mjs $(if $(filter k8s-deploy-pages-sequenced,$@),deploy,$(patsubst k8s-pages-image-%,%,$@))
+
 k8s-deploy: require-kubeconfig ## Apply the prod-a4 overlay (kustomize) on the poc cluster — ingress is part of the overlay
 	# BR-55a: one kustomize apply (base + overlays/prod-a4, T3 A4 cutover). The standalone IdP
 	# (auth.sent-tech.ca) runs from the SAME api image; the api owns migrations on the
