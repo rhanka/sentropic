@@ -20,6 +20,7 @@
   - `deploy/k8s/overlays/preprod/idp-identity-sync/**`
   - `deploy/ci/idp-identity-sync/**`
   - `scripts/ci/oauth-remote*.mjs`
+  - `scripts/ci/consumer-locks.json`
   - `Makefile`
 - **Forbidden Paths (must not change in this branch)**:
   - `docker-compose*.yml`
@@ -30,6 +31,7 @@
   - `.github/workflows/**`
 
 ## Feedback Loop
+- [x] BR09-EX3 adds only the published contracts 0.3.2 consumer profile for mesh 0.31.2. Remove that entry to revert the frozen registry update.
 - [x] BR09-EX2 records the rollback guide and refreshes only the changed DSN fixture digest. Revert with the fixture and guide.
 - [x] BR09-EX1 permits Makefile for a governed Remote Job and test wiring. Remove the additive target and test entry to revert.
 
