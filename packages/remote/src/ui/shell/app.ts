@@ -61,20 +61,46 @@ function isSessionInfo(value: unknown): value is RemoteShellSessionInfo {
     (item.siteSessionId === undefined || typeof item.siteSessionId === 'string');
 }
 
+// One automatic login redirect per page load (per window): a probe outcome can never loop.
+const loginRedirected = new WeakSet<object>();
+
 function redirectToLogin(root: HTMLElement) {
   root.replaceChildren();
-  root.ownerDocument.defaultView?.location.replace('/auth/login');
+  const win = root.ownerDocument.defaultView;
+  if (!win || loginRedirected.has(win)) return;
+  loginRedirected.add(win);
+  win.location.replace('/auth/login');
 }
 
-async function probeSession(fetchFn: typeof fetch): Promise<RemoteShellSessionInfo | null> {
+export const sessionUnavailableCopy = {
+  fr: { message: 'Impossible de vérifier ta session pour le moment. Réessaie dans un instant.', retry: 'Réessayer' },
+  en: { message: 'Your session cannot be verified right now. Try again in a moment.', retry: 'Try again' },
+} as const;
+
+function sessionUnavailableLabels(doc: Document) {
+  return sessionUnavailableCopy[doc.documentElement.lang === 'en' ? 'en' : 'fr'];
+}
+
+/**
+ * `unauthenticated` only on a definite 401 from `/auth/session`; any network error, 5xx or
+ * malformed answer is `unavailable` and must never trigger a login redirect: the server serves
+ * the shell only to a verified owner session, so redirecting on a transient failure would loop.
+ */
+type SessionProbe =
+  | { readonly kind: 'ok'; readonly session: RemoteShellSessionInfo }
+  | { readonly kind: 'unauthenticated' }
+  | { readonly kind: 'unavailable' };
+
+async function probeSession(fetchFn: typeof fetch): Promise<SessionProbe> {
   try {
     const response = await fetchFn('/auth/session', { credentials: 'same-origin' });
+    if (response.status === 401) return { kind: 'unauthenticated' };
     if (response.status === 200) {
       const payload: unknown = await response.json();
-      if (isSessionInfo(payload)) return payload;
+      if (isSessionInfo(payload)) return { kind: 'ok', session: payload };
     }
-  } catch { /* fail closed */ }
-  return null;
+  } catch { /* transient: never redirect */ }
+  return { kind: 'unavailable' };
 }
 
 export async function bootstrapRemoteShell(
@@ -82,12 +108,51 @@ export async function bootstrapRemoteShell(
   options: BootstrapRemoteShellOptions = {},
 ): Promise<{ dispose(): void }> {
   const fetchFn = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
-  const session = await probeSession(fetchFn);
-  if (!session) {
-    redirectToLogin(root);
-    return { dispose() { root.replaceChildren(); } };
-  }
+  const doc = root.ownerDocument;
+  let disposed = false;
+  let mounted: { dispose(): void } | undefined;
+  const settle = (probe: SessionProbe) => {
+    if (disposed) return;
+    if (probe.kind === 'ok') {
+      mounted = mountRemoteShell(root, probe.session, fetchFn, options);
+      return;
+    }
+    if (probe.kind === 'unauthenticated') {
+      redirectToLogin(root);
+      return;
+    }
+    // Transient failure: inert message plus a manual re-probe, never an automatic redirect.
+    const labels = sessionUnavailableLabels(doc);
+    const container = Object.assign(doc.createElement('div'), { className: 'remote-shell' });
+    const panel = Object.assign(doc.createElement('section'), { className: 'remote-ui' });
+    const card = Object.assign(doc.createElement('div'), { className: 'remote-confirm' });
+    const message = Object.assign(doc.createElement('p'), { textContent: labels.message });
+    message.setAttribute('role', 'alert');
+    card.append(message);
+    const retry = action(card, labels.retry, () => {
+      retry.disabled = true;
+      void probeSession(fetchFn).then(settle);
+    });
+    panel.append(card);
+    container.append(panel);
+    root.replaceChildren(container);
+  };
+  settle(await probeSession(fetchFn));
+  return {
+    dispose() {
+      disposed = true;
+      if (mounted) mounted.dispose();
+      else root.replaceChildren();
+    },
+  };
+}
 
+function mountRemoteShell(
+  root: HTMLElement,
+  session: RemoteShellSessionInfo,
+  fetchFn: typeof fetch,
+  options: BootstrapRemoteShellOptions,
+): { dispose(): void } {
   const doc = root.ownerDocument;
   const container = Object.assign(doc.createElement('div'), { className: 'remote-shell' });
   const header = Object.assign(doc.createElement('header'), { className: 'remote-shell-header' });
@@ -620,10 +685,15 @@ export async function bootstrapRemoteShell(
       }
       if (next === 'reconnecting' || detail?.authClose) {
         const seq = ++probeSeq;
-        void probeSession(fetchFn).then((nextSession) => {
+        void probeSession(fetchFn).then((probe) => {
           if (disposed || signedOut) return;
-          if (!nextSession) {
+          if (probe.kind === 'unauthenticated') {
             endSession();
+            return;
+          }
+          if (probe.kind === 'unavailable') {
+            // Transient: keep the session; the next reconnect re-probes. Never redirect here.
+            status.textContent = sessionUnavailableLabels(doc).message;
             return;
           }
           if (detail?.authClose && seq === probeSeq) {
