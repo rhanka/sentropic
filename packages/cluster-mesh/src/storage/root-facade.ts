@@ -49,6 +49,9 @@ export class RootScopedRuntime {
   async captureManifest(input: RootManifestRequest) { return captureManifestRoot(this.#core, this.#inner, input); }
   async verifyManifest(digest: string) { return verifyManifestRoot(this.#core, this.#inner, digest); }
   async manifestReadPage(digest: string, chainId: string, limit: number, cursor: unknown, bytes: number) { return readManifestRootPage(this.#core, this.#inner, digest, chainId, limit, cursor, bytes); }
+  generationsExact(...args: Parameters<ScopedRuntime['generationsExact']>) { return this.#inner.generationsExact(...args); }
+  leasedSnapshotsV1(...args: Parameters<ScopedRuntime['leasedSnapshotsV1']>) { return this.#inner.leasedSnapshotsV1(...args); }
+  leasedSnapshotsV2(...args: Parameters<ScopedRuntime['leasedSnapshotsV2']>) { return this.#inner.leasedSnapshotsV2(...args); }
   async journalFence() { return this.#core.journalFence(this.grant); }
   async journalRead(consumer: string, after: number, limit: number) { return readRootJournal(this.#core, this.#inner, after, limit, consumer); }
   async auditRead(after = 0, limit = 100): Promise<readonly Omit<CommitReceipt, 'moduleResult'>[]> {
