@@ -9,7 +9,29 @@ export type SxPermission = SxEnvelope & {
 };
 export type SxPreview = { truncated: true; originalBytes: number } | { truncated?: never; originalBytes?: never };
 export type SxTurn = Pick<SessionTurnEvent, 'turnId' | 'sequence'>;
+export type SxQualification = 'unavailable' | 'contract-only' | 'installed-qualified';
+export type SxCapabilities = {
+  revision: number; readyForInput: boolean; liveBoundary: number; reason?: string;
+  ptyBytes: SxQualification; structuredDeltas: SxQualification; completePermissionContext: SxQualification;
+  literalInput: SxQualification; permissionResponse: SxQualification;
+};
+export type SxApproval = {
+  displayId: string; requestId?: string; toolCallId: string; toolName: string; argsDigest: string;
+  scope: string; expiresAt: number; detail: string; target: string;
+};
+export type SxDelivery = {
+  disposition: 'applied' | 'refused' | 'uncertain'; reason: string;
+} & ({ inputId: string; requestId?: never } | { requestId: string; inputId?: never });
+export type SxStatus =
+  | { status: 'capabilities'; metadata: SxCapabilities }
+  | { status: 'gap'; metadata: { reason: string; liveBoundary: number } }
+  | { status: 'delivery'; metadata: SxDelivery }
+  | { status: 'started'; metadata: Record<string, never> }
+  | { status: 'user_message'; metadata: { messageId: string; text: string; inputId?: string } & SxPreview }
+  | { status: 'approval_required'; metadata: SxApproval }
+  | { status: 'approval_resolved'; metadata: { displayId: string; outcome: SxDecision | 'expired' | 'cancelled' } };
 export type SxData = {
+  status: SxStatus;
   content_delta: { delta: string } & SxPreview;
   tool_call_start: { toolCallId: string; name: string; argumentsText: string } & SxPreview;
   tool_call_delta: { toolCallId: string; delta: string } & SxPreview;
@@ -40,8 +62,46 @@ function preview(d: Fields, value: unknown, ...keys: string[]): boolean {
     positive(d.originalBytes) && d.originalBytes > new TextEncoder().encode(value).length;
 }
 
+const reason = (x: unknown) => typeof x === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(x);
+const boundary = (x: unknown) => x === 0 || positive(x);
+const bits = ['ptyBytes', 'structuredDeltas', 'completePermissionContext', 'literalInput', 'permissionResponse'];
+const detail = (x: unknown) => text(x) && x.trim().length > 0;
+
+function statusData(d: Fields): boolean {
+  if (!closed(d, 'status', 'metadata') || !object(d.metadata)) return false;
+  const m = d.metadata;
+  switch (d.status) {
+    case 'capabilities':
+      return closed(m, 'revision', 'readyForInput', 'liveBoundary', 'reason', ...bits) &&
+        positive(m.revision) && typeof m.readyForInput === 'boolean' && boundary(m.liveBoundary) &&
+        (!('reason' in m) || reason(m.reason)) &&
+        bits.every(k => oneOf(m[k], 'installed-qualified', 'contract-only', 'unavailable'));
+    case 'gap':
+      return closed(m, 'reason', 'liveBoundary') && reason(m.reason) && boundary(m.liveBoundary);
+    case 'delivery':
+      return closed(m, 'reason', 'disposition', 'inputId', 'requestId') &&
+        oneOf(m.disposition, 'applied', 'refused', 'uncertain') && reason(m.reason) &&
+        ('inputId' in m ? !('requestId' in m) && id(m.inputId) : id(m.requestId));
+    case 'started': return closed(m);
+    case 'user_message':
+      return id(m.messageId) && (!('inputId' in m) || id(m.inputId)) &&
+        preview(m, m.text, 'messageId', 'text', 'inputId');
+    case 'approval_required':
+      return closed(m, 'displayId', 'requestId', 'toolCallId', 'toolName', 'argsDigest',
+        'scope', 'expiresAt', 'detail', 'target') && id(m.displayId) &&
+        (!('requestId' in m) || id(m.requestId)) && id(m.toolCallId) && id(m.toolName) &&
+        typeof m.argsDigest === 'string' && /^[a-f0-9]{64}$/.test(m.argsDigest) &&
+        id(m.scope) && positive(m.expiresAt) && detail(m.detail) && detail(m.target);
+    case 'approval_resolved':
+      return closed(m, 'displayId', 'outcome') && id(m.displayId) &&
+        oneOf(m.outcome, 'allow-once', 'allow-always', 'deny', 'expired', 'cancelled');
+    default: return false;
+  }
+}
+
 function eventData(kind: unknown, d: Fields): boolean {
   switch (kind) {
+    case 'status': return statusData(d);
     case 'content_delta': return preview(d, d.delta, 'delta');
     case 'tool_call_start': return id(d.toolCallId) && id(d.name) &&
       preview(d, d.argumentsText, 'toolCallId', 'name', 'argumentsText');
@@ -64,6 +124,8 @@ export function isSxRecord(record: unknown): record is SxRecord {
       if (!id(record.producer) || !positive(record.cliSeq) || !object(p) ||
         !closed(p, 'turnId', 'sequence', 'data') || !id(p.turnId) || !positive(p.sequence) ||
         !object(p.data) || !eventData(record.kind, p.data)) return false;
+      const control = record.kind === 'status' && oneOf(p.data.status, 'capabilities', 'gap', 'delivery');
+      if (control !== p.turnId.startsWith('view:') || (control && p.sequence !== 1)) return false;
       break;
     }
     case 'sx.input':
