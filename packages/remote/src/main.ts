@@ -33,6 +33,7 @@ import type { RemoteMeshHost } from './server/mesh-host.ts';
 import { createLinuxQualifiedClock } from './server/qualified-clock.ts';
 import type { QualifiedClockPort } from './server/qualified-clock.ts';
 import { mountChatRoutes } from './server/chat-routes.ts';
+import { mountChatCommands } from './server/chat-command-routes.ts';
 import { chatStream } from './server/chat-stream.ts';
 import { createRemoteServer } from './server/remote.ts';
 import { createSiteLoginAdapter } from './server/site-login-adapter.ts';
@@ -950,12 +951,17 @@ export function createMondayRemoteRuntime(
     },
   });
 
-  mountChatRoutes(app, {
+  const chat = {
     origin: config.base.publicOrigin,
-    now: () => clock.now(),
     views: server.chatViews,
     verifyOwnerSession: siteLogin.verifyOwnerSession,
     resolveChatView: server.resolveChatView,
+  };
+  mountChatCommands(app, { ...chat, submit: server.submitChat });
+  mountChatRoutes(app, {
+    ...chat,
+    now: () => clock.now(),
+    receipts: server.chatReceipts,
     start: server.startChat,
     stream: reader => chatStream(reader, clock),
   });

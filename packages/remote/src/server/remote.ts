@@ -1,4 +1,7 @@
 import { ChatViews } from '../chat/views.ts';
+import { createCommands } from '../chat/commands.ts';
+import { deliveries } from '../chat/delivery.ts';
+import { VolatileCommands } from '../chat/reservations.ts';
 import type { ChatView } from '../broker/broker.ts';
 import type { ChatFeed } from '../chat/feed.ts';
 import type { BrokerAudit } from '../audit/broker.ts';
@@ -146,7 +149,10 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     remoteMounts.trunk);
   const chatViews = new ChatViews();
   const clock = options.clock ?? systemClock;
+  const commands = new VolatileCommands();
   return {
+    submitChat: createCommands(clock, commands, broker, deliveries(clock, commands)),
+    chatReceipts: (view: ChatView) => commands.receipts(view, clock.now()),
     isAccepting: () => broker.isAccepting(),
     resolveChatView: broker.resolveChatView.bind(broker),
     watchChat: broker.watchChat.bind(broker),
