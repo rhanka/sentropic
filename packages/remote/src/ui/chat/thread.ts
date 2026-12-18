@@ -1,5 +1,5 @@
 import { action } from '../session-controls/view.ts';
-import type { Block, Permission, Projection, Tool } from './model.ts';
+import type { Block, Message, Permission, Projection, Tool } from './model.ts';
 
 export function thread(parent: HTMLElement, permission: (node: HTMLElement, block: Permission) => void) {
   const doc = parent.ownerDocument;
@@ -19,7 +19,7 @@ export function thread(parent: HTMLElement, permission: (node: HTMLElement, bloc
     if (log.autoScroll) jump.hidden = true;
   });
 
-  const nodes = new Map<string, HTMLElement>();
+  const nodes = new Map<string, { node: HTMLElement; message: Message }>();
   const cards = new WeakMap<Block, HTMLElement>();
   function tool(node: HTMLElement, block: Tool, fr: boolean) {
     if (!node.childElementCount) {
@@ -54,17 +54,17 @@ export function thread(parent: HTMLElement, permission: (node: HTMLElement, bloc
   function render(model: Projection, changed: boolean) {
     const fr = doc.documentElement.lang === 'fr';
     jump.textContent = fr ? 'Nouveaux messages' : 'New messages';
-    for (const [id, node] of nodes) if (!model.messages.has(id)) {
+    for (const [id, { node, message }] of nodes) if (model.messages.get(id) !== message) {
       node.remove();
       nodes.delete(id);
     }
     for (const [id, message] of model.messages) {
-      let node = nodes.get(id);
+      let node = nodes.get(id)?.node;
       if (!node) {
         node = doc.createElement('st-chat-message');
         node.append(doc.createElement('strong'), doc.createElement('small'));
         log.append(node);
-        nodes.set(id, node);
+        nodes.set(id, { node, message });
       }
       Object.assign(node, { variant: 'code', blocks: message.blocks, status: message.status });
       node.setAttribute('role', 'article');
