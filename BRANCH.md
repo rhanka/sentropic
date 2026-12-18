@@ -41,4 +41,5 @@
 - [x] Pin directories and verify bounded reads for the fixed hints document and encrypted leaves.
 - [x] Authenticate only the index, public record, ownership claim and removal marker. Reuse the L1 classifier.
 - [x] Verify error isolation, key selection, file substitution and read-only behavior.
-- [x] Bump the patch version and matching test pin, typecheck, run the package tests and check packed exports. All 2,289 tests passed in 140 files.
+- [x] Verify that all ten encrypted fixtures return UTC milliseconds for enrollment, update and observation times.
+- [x] Bump the patch version and matching test pin, typecheck, run the package tests and check packed exports. All 2,290 tests passed in 140 files.

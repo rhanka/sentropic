@@ -33,11 +33,12 @@ vi.mock('node:fs', async importOriginal => {
 });
 
 const ownerScopeRef = 'cli:example';
+const dates = { createdAt: '2026-12-01T00:00:00.123Z', updatedAt: '2026-12-17T00:00:00.456Z' };
 const key = randomBytes(32);
 const providers = [...Array(3).fill('mistral-vibe'), ...Array(4).fill('claude-code'), 'codex', 'muse', 'cloud-code'];
 let home: string, keyringDir: string;
 const binding = () => ({ keyringDir, source: 1, ownerScopes: [ownerScopeRef],
-  observedAt: '2026-12-18T00:00:00.000Z', required: false });
+  observedAt: Date.UTC(2026, 11, 18), required: false });
 const read = () => api.readEnrollmentMetadataV1('local');
 const file = (name: string) => createHash('sha256').update('sentropic-llm-mesh:' + name).digest('hex') + '.json';
 function put(name: string, value: unknown, raw = JSON.stringify(value)) {
@@ -53,7 +54,7 @@ function seed(list = providers, explicit = false) {
   if (!explicit) fs.writeFileSync(join(keyringDir, '.key'), key, { mode: 0o600 });
   put('accounts:index', list.map((providerId, i) => {
     const accountId = 'private-' + i;
-    put(accountId + ':public', { accountId, providerId, status: i ? 'active' : 'disabled',
+    put(accountId + ':public', { accountId, providerId, ...dates, status: i ? 'active' : 'disabled',
       account: { transportProviderId: providerId, accountLabel: 'private-label', ownerScopeRef } });
     return accountId;
   }));
@@ -88,6 +89,12 @@ describe.runIf(process.platform === 'linux')('Linux enrollment inventory', () =>
     expect(api.ACCOUNT_INVENTORY_VERSION).toBe(1);
     expect(api.readLocalSourceHintsV1('local')).toBeNull();
     expect(result.rows.map(row => row.providerId)).toEqual(providers);
+    for (const row of result.rows) {
+      expect(row).toMatchObject({
+        enrolledAt: Date.parse(dates.createdAt), updatedAt: Date.parse(dates.updatedAt),
+        observedAt: binding().observedAt, origins: [{ observedAt: binding().observedAt }],
+      });
+    }
     expect(new Set(result.rows.map(row => row.accountRef)).size).toBe(10);
     expect(result.codes).toEqual([]);
     expect(JSON.stringify(result)).not.toContain('private');
@@ -179,7 +186,7 @@ describe.runIf(process.platform === 'linux')('Linux enrollment inventory', () =>
     put('accounts:index', values);
     values.forEach((accountId, i) => {
       const providerId = i === 2 ? 'muse' : i === 4 ? 'codex' : 'claude-code';
-      put(accountId + ':public', { accountId, providerId, status: 'active',
+      put(accountId + ':public', { accountId, providerId, ...dates, status: 'active',
         account: { transportProviderId: providerId, ownerScopeRef: i === 4 ? 'previous' : ownerScopeRef } });
     });
     const collect = () => api.readEnrollmentMetadataV1('local', { owner: ownerScopeRef, ids });
