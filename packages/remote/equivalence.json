@@ -259,7 +259,7 @@
     "tests/step-up-and-authorizer.test.ts": "58b7bcbf6187dfce08edfb6d2d8581625b00851b97184194faca1438a2ac71ab",
     "tests/step-up-gate.test.ts": "0a02933176d34cd0366e256e512b4bfdd04d46a66afe99f7d5662e3fb91fa262",
     "tests/step-up-pg.test.ts": "d4a1073d2aed6b356f0784228fd90e6e0aac59bafab95eacb4df9a1730cf6178",
-    "tests/terminal-ui.test.ts": "e95ccff6e367e2c9e321ead376e34018b5757b156b59048836bdaa44af67c444",
+    "tests/terminal-ui.test.ts": "b88f8e1d7cd6025eec66be025f7f376e8eeedd7a1e90a0e132f0ce8ba33f2d75",
     "tests/trunk-v1-static.test.ts": "cea53fd57010df676d4133405a312d4a8f78883486780572c2e987f3e8f11599",
     "tests/trunk-wire-interop.test.ts": "f61e2210b69a1f157e12fb4ea0facfac0fce8c25a395d62bba35d45851b6bfa4",
     "tsconfig.json": "9f76fb6a13bbc24cdb727ca6190d793c9afe8dbd1b827c563976e40184da0177"

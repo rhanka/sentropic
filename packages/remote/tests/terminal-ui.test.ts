@@ -44,7 +44,7 @@ test('should replay output, guard paste and stop, and fence input loss at 390 px
   assert.equal(keyBar.getAttribute('aria-disabled'), 'false');
   assert.equal(button(fixture.root, 'Tab').disabled, false);
   assert.equal(button(fixture.root, 'Enter').disabled, false);
-  assert.equal(fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send prompt or reply"]')!.disabled, false);
+  assert.equal(fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send line to terminal"]')!.disabled, false);
   callbacks.paste('echo hello\n');
   assert.equal(socket.sent.some((record) => record.t === 'term.in'), false);
   button(fixture.root, 'Cancel paste').click();
@@ -210,7 +210,7 @@ test('should guard disabled key-bar chips and focus terminal only when pane is v
     sendKey: () => { unitKeys++; return true; },
     focusTerminal: () => { unitFocus++; },
   });
-  const unitChip = button(unit.root, '1 (Approve)');
+  const unitChip = button(unit.root, '1 + Enter');
   unitChip.dispatchEvent(new unit.window.MouseEvent('click', { bubbles: true }));
   assert.equal(unitKeys, 0);
   assert.equal(unitFocus, 0);
@@ -226,9 +226,9 @@ test('should guard disabled key-bar chips and focus terminal only when pane is v
   mobile.sockets[0].emit(opened);
 
   // Synthetic click on a disabled chip must be ignored by the handler.
-  const approve = button(mobile.root, '1 (Approve)');
-  assert.equal(approve.disabled, true);
-  approve.dispatchEvent(new mobile.window.MouseEvent('click', { bubbles: true }));
+  const numberKey = button(mobile.root, '1 + Enter');
+  assert.equal(numberKey.disabled, true);
+  numberKey.dispatchEvent(new mobile.window.MouseEvent('click', { bubbles: true }));
   assert.equal(mobile.sockets[0].sent.some((record) => record.t === 'term.in'), false);
   assert.equal(mobile.surfaces[0].focusCount, 0);
 
