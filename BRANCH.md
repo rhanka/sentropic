@@ -36,6 +36,7 @@
 - [x] Select and close a session from the keyboard and verify the terminal actions.
 
 ## Plan / Todo (lot-based)
+- [x] Keep the updated desktop proofs on the PR only.
 - [x] Check the French header at 769 px and keep long account names from pushing controls off screen.
 - [x] Reference the capture commit in the PR and exclude the PNG files from the product tree.
 - [x] Use the IdP mark, Entropic, local Inter and the published AppShell, NavShell and AppChrome styles.
@@ -50,9 +51,9 @@
 
 ## Browser captures
 
-![Desktop session list and inverted terminal](https://raw.githubusercontent.com/rhanka/sentropic/edb4ca940d23303f9e4bb661e85dc396f7aa65cd/packages/remote/docs/shell/desktop-terminal.png)
+![Desktop session list and inverted terminal](https://raw.githubusercontent.com/rhanka/sentropic/c7c756f370b058c2618169de44f37d751d8fdd88/packages/remote/docs/shell/desktop-terminal.png)
 
-![Desktop workstation setup](https://raw.githubusercontent.com/rhanka/sentropic/edb4ca940d23303f9e4bb661e85dc396f7aa65cd/packages/remote/docs/shell/desktop-empty.png)
+![Desktop workstation setup](https://raw.githubusercontent.com/rhanka/sentropic/c7c756f370b058c2618169de44f37d751d8fdd88/packages/remote/docs/shell/desktop-empty.png)
 
 ![Mobile setup in French](https://raw.githubusercontent.com/rhanka/sentropic/edb4ca940d23303f9e4bb661e85dc396f7aa65cd/packages/remote/docs/shell/mobile-empty-fr.png)
 
