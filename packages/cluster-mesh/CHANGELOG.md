@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.32.0
+
+- Add the structured session profile, watch and conformance vectors to `./trunk`.
+
 ## 0.31.4
 
 - Encode and verify canonical graph bytes with portable SHA-256 and a 256 KiB limit.
