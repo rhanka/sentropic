@@ -139,3 +139,30 @@ export function isSxRecord(record: unknown): record is SxRecord {
   }
   return validateTrunkRecord(record).ok;
 }
+
+export type SxWatch = SxEnvelope & {
+  t: 'x-sx-watch'; producer: string | null; afterCliSeq: number;
+  receivedThroughSeq: number; receivedThroughBytes: number; sendLimitSeq: number; sendLimitBytes: number;
+};
+
+export function isSxWatch(value: unknown): value is SxWatch {
+  return object(value) && value.t === 'x-sx-watch' && id(value.sid) &&
+    (value.producer === null || id(value.producer)) && validateTrunkRecord(value).ok;
+}
+
+/** Call on an authorized, open mapping. Retire previous on close or remap.
+ * The independent sender ledger still verifies ACKs against bytes actually sent. */
+export function acceptsSxWatch(
+  value: unknown,
+  mapping: Pick<SxEnvelope, 'ch' | 'sid'> & { producer?: string },
+  previous?: SxWatch,
+): value is SxWatch {
+  if (!isSxWatch(value) || mapping.ch !== value.ch || mapping.sid !== value.sid) return false;
+  if (value.producer !== null && value.producer !== mapping.producer) return false;
+  if (!previous) return value.receivedThroughSeq === 0 && value.receivedThroughBytes === 0;
+  return previous.ch === value.ch && previous.sid === value.sid && previous.producer === value.producer &&
+    previous.afterCliSeq === value.afterCliSeq && previous.receivedThroughSeq <= value.receivedThroughSeq &&
+    previous.receivedThroughBytes <= value.receivedThroughBytes && previous.sendLimitSeq <= value.sendLimitSeq &&
+    previous.sendLimitBytes <= value.sendLimitBytes && value.receivedThroughSeq <= previous.sendLimitSeq &&
+    value.receivedThroughBytes <= previous.sendLimitBytes;
+}
