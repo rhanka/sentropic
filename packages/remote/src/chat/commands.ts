@@ -46,11 +46,12 @@ export function createCommands(clock: BrokerClock, store: CommandStore,
     const caps = feed.capabilities;
     if (!caps || caps.structuredDeltas !== qualified) return reject(refuse(503, 'feed-unavailable'));
     if (input && caps.literalInput !== qualified) return reject(refuse(503, 'literal-unavailable'));
+    if (feed.needsFreshControl(epoch)) return reject(refuse(409, 'reacquire-control'));
     const plan = input ?? permission(req, store, row, () => clock.now());
     if ('status' in plan) return reject(plan);
     const { payload } = plan;
     const current = () => !signal.aborted && !feed.closed && !feed.onDelivery && feed.reason === 'live' &&
-      feed.capabilities === caps && caps.revision === revision && feed.sid === view.sid &&
+      !feed.needsFreshControl(epoch) && feed.capabilities === caps && caps.revision === revision && feed.sid === view.sid &&
       (approval !== undefined || feed.pending(clock.now()).length === 0) && plan.current();
     if (!current()) return reject(refuse(409, 'not-ready'));
     // Account for escaping and the complete envelope before reserving any wire sequence.
