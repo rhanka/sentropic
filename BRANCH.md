@@ -36,6 +36,7 @@
 - [ ] Select and close a session from the keyboard and verify the terminal actions.
 
 ## Plan / Todo (lot-based)
+- [x] Use Entropic inverse colours and CodeSnippet typography in xterm, with DS controls.
 - [x] Check the local CSS and font assets against the strict CSP.
 - [x] Remove custom component styles and use the DS empty state for verification.
 - [x] Wire self-hosted design-system CSS and Entropic into the application shell.

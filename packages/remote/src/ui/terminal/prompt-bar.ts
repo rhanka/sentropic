@@ -14,18 +14,18 @@ const quickChips: readonly (readonly [string, string])[] = [
 export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
   const doc = parent.ownerDocument;
   const bar = doc.createElement('div');
-  bar.className = 'remote-prompt-bar';
+  bar.className = 'st-chatComposer';
   const form = doc.createElement('form');
-  form.className = 'remote-prompt-form';
+  form.className = 'st-chatComposer__toolbar';
   const input = Object.assign(doc.createElement('input'), {
-    type: 'text', className: 'remote-prompt-input', placeholder: 'Type a prompt or reply…',
+    type: 'text', className: 'st-control st-control--md', placeholder: 'Type a prompt or reply…',
     autocomplete: 'off', spellcheck: false,
   });
   input.setAttribute('aria-label', 'Send prompt or reply');
-  const sendButton = Object.assign(doc.createElement('button'), { type: 'submit', textContent: 'Send' });
+  const sendButton = Object.assign(doc.createElement('button'), { type: 'submit', className: 'st-button st-button--primary st-button--md', textContent: 'Send' });
   form.append(input, sendButton);
   const chips = doc.createElement('div');
-  chips.className = 'remote-actions remote-quick-chips';
+  chips.className = 'st-filterBar';
   chips.setAttribute('role', 'group');
   chips.setAttribute('aria-label', 'Terminal keys');
   let enabled = false;
