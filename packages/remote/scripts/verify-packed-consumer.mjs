@@ -22,6 +22,10 @@ const candidates = archives.map((file) => ({
   manifest: JSON.parse(execFileSync('tar', ['-xOzf', file, 'package/package.json'], { encoding: 'utf8' })),
 }));
 
+const mesh = candidates.find(({ manifest }) => manifest.name === '@sentropic/cluster-mesh');
+const pinned = readJson(join(consumer, 'package.json')).config?.clusterMeshCandidate;
+if (!pinned || mesh?.manifest.version !== pinned) problems.push('Unexpected cluster-mesh candidate version');
+
 // The lock npm wrote and the tree npm recorded both name the exact archives. npm 11
 // records no integrity for an archive that is also a root peer: the byte
 // comparison below covers it, and a recorded integrity must still match.
