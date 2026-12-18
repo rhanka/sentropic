@@ -11,6 +11,7 @@ export interface TerminalSurface {
   readonly rows: number;
   write(bytes: Uint8Array, reply: ((data: string) => void) | undefined, done: () => void): void;
   reset(): void;
+  hostSize?(cols: number, rows: number): void;
   setInputEnabled(enabled: boolean): void;
   focus(): void;
   dispose(): void;
@@ -55,7 +56,10 @@ export const createXterm: MountTerminal = (host, callbacks) => {
   installOutputPolicy(terminal, (data) => replyToOutput?.(data));
   terminal.open(host);
   fit.fit();
-  const resize = new ResizeObserver(() => fit.fit());
+  let recovering = false;
+  const resize = new ResizeObserver(() => {
+    if (!recovering && host.clientWidth && host.clientHeight) fit.fit();
+  });
   resize.observe(host);
 
   // onData also carries device responses. Only source input from DOM events.
@@ -106,6 +110,12 @@ export const createXterm: MountTerminal = (host, callbacks) => {
     get cols() { return terminal.cols; },
     get rows() { return terminal.rows; },
     write(bytes, reply, done) { queue.push({ bytes, reply, done }); drain(); },
+    hostSize(cols, rows) {
+      if (cols < 1 || rows < 1 || cols > 1000 || rows > 1000) return;
+      recovering = true;
+      host.dataset.hostGrid = 'true';
+      terminal.resize(cols, rows);
+    },
     reset() {
       // CAN cancels a partial escape sequence before RIS resets the display.
       replyToOutput = undefined;

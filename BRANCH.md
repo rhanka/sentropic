@@ -92,5 +92,6 @@
 - [x] U8a Mount one conversation beside the terminal with shared control and focus.
 - [x] U8b Fit panes to the viewport and distinguish terminal and chat submission.
 - [x] U8c Chromium on synthetic events at 1440, 1024 and 390 px. Fix navigation overlap and verify pane switching under CSP.
+- [x] P6 Stage the first complete terminal repaint after a gap, credit segments and restart interrupted recovery as observer.
 - [ ] U8 Preserve panes and keyboard ownership in browser-gate and live-shell-ui.test.ts.
 - [ ] Run Remote build, standalone, workspace, packed and browser checks.

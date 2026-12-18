@@ -119,3 +119,6 @@ st-chat-message > strong { display: block; margin-block-end: var(--st-spacing-1)
 st-chat-message pre { font-family: var(--st-font-mono); }
 st-chat-composer:focus-within { outline: 2px solid var(--st-semantic-text-link, currentColor); }
 st-chat-composer textarea:focus { outline: none; }
+
+#terminal-output[data-host-grid=true] { overflow: auto; }
+#terminal-output[data-host-grid=true] .xterm { inline-size: max-content; min-inline-size: 100%; }

@@ -105,6 +105,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let ceremony: StepUpCeremony | undefined;
   let afterSeq: number | null = null;
   let receivedSegBytes = 0;
+  let recovery: { parts: Uint8Array[]; length: number; through?: number } | undefined;
+  let applying = false;
   let inSeq = 0;
   let ackThrough = 0;
   const pending = new Map<number, number>();
@@ -125,7 +127,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
 
   function canType() {
-    return mapped && epoch !== undefined && !waiting && !syncing && !uncertain && !ended &&
+    return !recovery && !applying && mapped && epoch !== undefined && !waiting && !syncing && !uncertain && !ended &&
       !disposed && !writeFenced && !grantHintOff();
   }
 
@@ -140,7 +142,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   function refresh() {
     // A click that starts a flow keeps the button disabled until the flow releases the popup.
-    take.disabled = !mapped || epoch !== undefined || waiting || syncing || ended || !!stepUpRequest;
+    take.disabled = !!recovery || applying || !mapped || epoch !== undefined || waiting || syncing || ended || !!stepUpRequest;
     release.disabled = epoch === undefined || waiting || ended;
     if (options.toolbar) { take.hidden = epoch !== undefined; release.hidden = epoch === undefined; }
     stop.disabled = !stopIfIncarnation || !canType() || !!stopRequest;
@@ -640,7 +642,12 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           viewRef = typeof frame.chatViewRef === 'string' && /^[A-Za-z0-9_-]{32}$/.test(frame.chatViewRef)
             ? frame.chatViewRef : undefined;
           mapped = true;
-          if (frame.gap) outputStatus.textContent = 'Some earlier output is unavailable.';
+          if (frame.gap || recovery) {
+            recovery ??= { parts: [], length: 0 };
+            outputStatus.textContent = doc.documentElement.lang === 'fr'
+              ? 'Sortie antérieure incomplète.' : 'Some earlier output is unavailable.';
+            surface.hostSize?.(frame.size.cols, frame.size.rows);
+          }
           if (epoch === undefined && !waiting && !stepUpRequest && !stepUpPrompt.isVisible()) {
             status.textContent = controlLabel('released');
           }
@@ -654,6 +661,33 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           let data: string;
           try { data = atob(frame.dataB64); } catch { return; }
           const bytes = Uint8Array.from(data, (char) => char.charCodeAt(0));
+          if (recovery) {
+            const pending = recovery;
+            if (frame.seg !== pending.parts.length || pending.length + bytes.length > 4194304 ||
+                (pending.through !== undefined && frame.firstSeq !== pending.through + 1) ||
+                ((frame.seg || !frame.segLast) && frame.firstSeq !== frame.lastSeq) ||
+                (!frame.segLast && bytes.length !== recordBytes)) {
+              finish('Terminal recovery interrupted. Reopen this session.');
+              return;
+            }
+            pending.parts.push(bytes);
+            pending.length += bytes.length;
+            if (!frame.segLast) { credit.consumed(bytes.length); return; }
+            const paint = new Uint8Array(pending.length);
+            let offset = 0;
+            for (const part of pending.parts) { paint.set(part, offset); offset += part.length; }
+            recovery = undefined;
+            applying = true;
+            const window = credit;
+            surface.write(paint, undefined, () => {
+              if (disposed || ended || !mapped || recovery || credit !== window) return;
+              if (afterSeq === null || afterSeq < frame.lastSeq) afterSeq = frame.lastSeq;
+              applying = false;
+              refresh();
+              window.consumed(bytes.length);
+            });
+            return;
+          }
           if (frame.segLast) {
             afterSeq = frame.lastSeq;
             receivedSegBytes = 0;
@@ -697,6 +731,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           refresh();
           return;
         case 'term.gap':
+          recovery = { parts: [], length: 0, through: frame.toSeq };
+          applying = false;
           mapped = false;
           afterSeq = frame.toSeq;
           receivedSegBytes = 0;
@@ -744,6 +780,14 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       mapped = false;
       waiting = false;
       syncing = false;
+      if (recovery || applying) {
+        recovery = opened = undefined;
+        applying = false;
+        afterSeq = null;
+        receivedSegBytes = 0;
+        surface.reset();
+        fenceWrites();
+      }
       // A dropped socket is a new connection: its challenge died with the old one.
       challenge = undefined;
       cancelStepUp();
