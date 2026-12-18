@@ -98,3 +98,4 @@
 - [x] R5d restore a safe boundary after sequence loss and retain current capability state on eviction.
 - [x] R6c purge the old reader immediately on parking and resume only the authenticated applied position.
 - [x] R6d keep historical capability snapshots inert during catch-up.
+- [x] R8d surface unavailable discovery immediately and accept a later capability snapshot.

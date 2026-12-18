@@ -31,7 +31,11 @@ export function chatStream(reader: ChatReader, clock: BrokerClock = systemClock)
   }
 
   if (signal.aborted || !authorized() || feed.closed) return new Response(null, { status: 403, headers });
-  if (!feed.listen(() => wake())) return new Response(null, { status: 409, headers });
+  if (!feed.listen(() => {
+    // Discovery can time out after stream_ready, without a journal entry.
+    if (feed.reason === 'unsupported') heartbeat = true;
+    wake();
+  })) return new Response(null, { status: 409, headers });
 
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
