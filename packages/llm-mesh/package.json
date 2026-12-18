@@ -23,6 +23,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./inventory": {
+      "types": "./dist/inventory.d.ts",
+      "import": "./dist/inventory.js"
+    },
     "./facade": {
       "types": "./dist/service/facade.d.ts",
       "import": "./dist/service/facade.js"

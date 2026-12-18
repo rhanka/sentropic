@@ -38,5 +38,5 @@
 - [x] Verify the branch and compare the stored record fields with the local writers.
 - [x] Run the three failing cases in `packages/llm-mesh/tests/inventory.test.ts`.
 - [x] Cover index damage, removal barriers, legacy ownership, unknown transports and invalid observations.
-- [ ] Export the V1 contract, isolate bad records and project visible rows.
-- [ ] Check types and run all llm-mesh tests with two workers.
+- [x] Export the V1 contract, isolate bad records and project visible rows.
+- [x] Check package and fixture types, build and verify the public ESM export. All 2,278 tests passed in 139 files with two workers.
