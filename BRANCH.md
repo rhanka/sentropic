@@ -113,4 +113,5 @@
 - [x] U8d Route controlled pane and session intents through the existing controller.
 - [x] U8 Preserve panes and keyboard ownership in browser-gate and live-shell-ui.test.ts.
 - [x] U8e Clear drafts, terminal output, chat content and approval aliases on opt-out.
+- [x] U8f Verify release then close on the terminal channel independently of catalogue credit.
 - [ ] Run Remote build, standalone, workspace, packed and browser checks.
