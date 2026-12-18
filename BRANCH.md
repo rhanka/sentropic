@@ -46,3 +46,4 @@
 - [ ] R7 mount guarded bootstrap. Test owner, origin, no-store and terminal-only responses in tests/chat/routes.test.ts.
 - [ ] R8 stream continuous SSE. Cover slow readers, heartbeats, reconnect, UTF-8 and abort in tests/chat/stream.test.ts.
 - [ ] Run Remote typecheck, build, standalone, workspace and packed gates. Check PR jobs and reviews.
+- [x] R6a authenticate bounded stream positions with a generation key.
