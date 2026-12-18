@@ -54,6 +54,7 @@ interface Options<Router> {
   durableAudit?: boolean;
   auditTimeoutMs?: number;
   termInBatchMs?: number;
+  chatDiscoveryMs?: number;
   v1ExpiresAtMs?: number;
   controlState?: ControlStateStore;
   onAuditUnavailable?: () => void;
@@ -98,6 +99,7 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     durableAudit: options.durableAudit,
     auditTimeoutMs: options.auditTimeoutMs,
     termInBatchMs: options.termInBatchMs,
+    chatDiscoveryMs: options.chatDiscoveryMs,
     v1ExpiresAtMs: options.v1ExpiresAtMs,
     controlState: options.controlState,
     onAuditUnavailable: options.onAuditUnavailable,
@@ -142,6 +144,7 @@ export function createRemoteServer<Router>(options: Options<Router>) {
   return {
     isAccepting: () => broker.isAccepting(),
     resolveChatView: broker.resolveChatView.bind(broker),
+    watchChat: broker.watchChat.bind(broker),
     /** §4.3.2: the 1 s deadline sweep, driven by the composition root. */
     sweep: () => broker.sweep(),
     isAuditHealthy: () => broker.isAuditHealthy(),
