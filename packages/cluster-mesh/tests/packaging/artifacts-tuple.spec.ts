@@ -87,7 +87,7 @@ describe.skipIf(!enabled || !artifactsCompatible)('installed compatible artifact
     // prepare.sh always installs this consumer from the packed tarballs: the
     // dependency specs stay `file:` (never rewritten to the registry).
     const deps = manifest(join(fixtureDir('artifacts-consumer'), 'package.json')).dependencies ?? {};
-    expect(Object.keys(deps).sort()).toEqual(['@sentropic/artifacts', '@sentropic/cluster-mesh']);
+    expect(Object.keys(deps).sort()).toEqual(['@sentropic/artifacts', '@sentropic/cluster-mesh', '@sentropic/contracts']);
     for (const name of ['@sentropic/cluster-mesh', ARTIFACTS_PACKAGE]) {
       expect(deps[name], name).toMatch(/^file:/u);
     }

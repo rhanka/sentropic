@@ -120,4 +120,18 @@ describe('lazy namespace preparation', () => {
     const plugin = createClusterMeshPlugin({ runtime: runtime(), namespaces: [module] });
     expect((await plugin.request('/gw/healthz')).status).toBe(200);
   });
+
+  it('should hand the runtime generation to a namespace and mount without one on a host that exposes none', async () => {
+    const seen: unknown[] = [];
+    const module = {
+      namespace: '/session' as const,
+      enabled: true,
+      createRouter: (input: object) => { seen.push(input); return new Hono().get('/health', (c) => c.text('ok')); },
+    };
+    createClusterMeshPlugin({ runtime: runtime(), namespaces: [module] });
+    const bare = createClusterMeshPlugin({ runtime: { context, receiptPort: receipts } as never, namespaces: [module] });
+    expect((await bare.request('/session/health')).status).toBe(200);
+    expect(seen).toEqual([{ context, receipts, generationId: 'generation-1' }, { context, receipts }]);
+    expect(seen[1]).not.toHaveProperty('generationId');
+  });
 });

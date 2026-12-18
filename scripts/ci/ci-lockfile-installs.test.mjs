@@ -354,6 +354,7 @@ test('should confine guarded authoring invocations to maintenance entrypoints', 
   assert.deepEqual(violations('.security/ci-lockfile-installs.mk', 'node scripts/ci/update-tool-locks.mjs --write-locks'), []);
   assert.deepEqual(violations('Makefile', 'install-ui:\n\tnode /workspace/scripts/ci/lock-authoring.mjs --write-locks add --prefix /workspace --workspace ui -- lodash@4.17.21'), []);
   assert.deepEqual(violations('Makefile', 'memory-l5-toolchain-snapshot:\n\tnode tools/memory-mcp-l5/pack.mjs --snapshot-toolchain --write-locks --root /workspace'), []);
+  assert.deepEqual(violations('packages/remote/Makefile', 'lock-remote: check-remote-env\n\tnode /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace/packages/remote --no-workspaces'), []);
   for (const [file, source] of [
     ['.github/workflows/new.yml', 'run: node scripts/ci/lock-authoring.mjs --write-locks lock --prefix /tmp/x'],
     ['.github/workflows/new.yml', 'run: make chat-migration-lockfiles ENV=test-ci'],
@@ -362,6 +363,10 @@ test('should confine guarded authoring invocations to maintenance entrypoints', 
     ['scripts/other.mjs', 'node scripts/ci/update-tool-locks.mjs --write-locks'],
     ['scripts/other.mjs', 'node tools/memory-mcp-l5/pack.mjs --snapshot-toolchain --root /workspace'],
     ['Makefile', 'build:\n\tnode /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace'],
+    ['packages/remote/Makefile', 'test-remote:\n\tnode /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace/packages/remote'],
+    ['packages/remote/Makefile', 'lock-remote:\n\tnpm install --package-lock-only'],
+    ['packages/other/Makefile', 'lock-remote:\n\tnode /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace/packages/other'],
+    ['.github/workflows/new.yml', 'run: make -f packages/remote/Makefile lock-remote ENV=test-ci'],
   ]) assert.equal(violations(file, source).length, 1, `${file} unauthorized authoring is rejected`);
 });
 
