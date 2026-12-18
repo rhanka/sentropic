@@ -35,3 +35,28 @@ test('malformed results, hidden events and provider errors cannot become browser
   assert.equal(project(event('error', { code: 'private' })), undefined);
   assert.deepEqual(project(event('error', { code: 'refused', stack: 'private' }))?.data, { code: 'refused' });
 });
+
+test('a native prompt keeps its message identity, whitespace and optional input correlation', () => {
+  const metadata = { messageId: 'user', text: '  🐈 ', inputId: '17.nonce' };
+  const result = project(event('status', { status: 'user_message', metadata }), 0)!;
+  assert.deepEqual(result.data, { state: 'user_message', inputId: '17.nonce', message: {
+    id: 'user', sessionId: 's', role: 'user', content: '  🐈 ', sequence: 1, createdAt: new Date(0).toISOString(),
+  } });
+});
+
+test('only a tool result completes a tool and neither approvals nor receipts disclose native aliases', () => {
+  const metadata = { displayId: 'display', requestId: 'native', argsDigest: 'd'.repeat(64),
+    toolName: 'run', toolCallId: 'call', scope: 'command', expiresAt: 1, target: 'test', detail: 'safe' };
+  const required = project(event('status', { status: 'approval_required', metadata }))!;
+  assert.equal(required.data.target, 'test');
+  assert.equal(required.data.approvalId, undefined);
+  assert.ok(!JSON.stringify(required).includes('native'));
+  for (const outcome of ['allow-once', 'allow-always', 'deny']) {
+    const resolved = project(event('status', { status: 'approval_resolved', metadata: { ...metadata, outcome } }))!;
+    assert.deepEqual(resolved.data, { state: 'approval_resolved', displayId: 'display', outcome });
+    assert.equal(resolved.eventType, 'status');
+  }
+  const receipt = project(event('status', { status: 'delivery',
+    metadata: { requestId: 'native', disposition: 'applied', reason: 'confirmed' } }))!;
+  assert.deepEqual(receipt.data, { state: 'delivery', disposition: 'applied', reason: 'confirmed' });
+});

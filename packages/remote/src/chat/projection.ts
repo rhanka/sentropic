@@ -36,8 +36,37 @@ function output(kind: string, data: Fields): Fields | undefined {
   }
 }
 
-export function project(source: SourceEvent): ChatEvent | undefined {
+export function project(source: SourceEvent, now = Date.now()): ChatEvent | undefined {
   const { kind: eventType, payload: { turnId: streamId, sequence, data } } = source;
-  const safe = output(eventType, data);
+  const safe = eventType === 'status' ? status(source, now) : output(eventType, data);
   if (safe) return { streamId, sequence, eventType, data: safe };
+}
+
+function status(source: SourceEvent, now: number): Fields | undefined {
+  const { status: state, metadata } = source.payload.data;
+  if (!metadata || typeof metadata !== 'object') return;
+  const m = metadata as Fields;
+  const { displayId, reason, inputId, liveBoundary } = m;
+  switch (state) {
+    case 'started': return { state };
+    case 'capabilities': {
+      const { revision, readyForInput, ptyBytes, structuredDeltas, completePermissionContext,
+        literalInput, permissionResponse } = m;
+      return { state, revision, readyForInput, liveBoundary, reason, ptyBytes, structuredDeltas,
+        completePermissionContext, literalInput, permissionResponse };
+    }
+    case 'gap': return { state, reason, liveBoundary };
+    case 'delivery': return { state, disposition: m.disposition, reason, ...(inputId ? { inputId } : {}) };
+    case 'user_message': {
+      const message = { id: m.messageId, sessionId: source.sid, role: 'user', content: m.text,
+        sequence: source.payload.sequence, createdAt: new Date(now).toISOString() };
+      return { state, message, ...(inputId ? { inputId } : {}), ...preview(m) };
+    }
+    case 'approval_required': {
+      // Readers receive an actionable handle only on a separate live pending lookup.
+      const { toolCallId, toolName, argsDigest, scope, expiresAt, detail, target } = m;
+      return { state, displayId, toolCallId, toolName, argsDigest, scope, expiresAt, detail, target };
+    }
+    case 'approval_resolved': return { state, displayId, outcome: m.outcome };
+  }
 }
