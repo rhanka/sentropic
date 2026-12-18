@@ -50,3 +50,45 @@ test('pending aliases are scoped to one view, expire and are stripped from histo
   assert.equal(a.capabilities, undefined);
   assert.deepEqual(a.store.entries(5), []);
 });
+
+test('gap fences late records, requires a fresh snapshot and reanchors on its real source position', () => {
+  const feed = makeFeed();
+  feed.receive(caps, 0);
+  feed.receive(request, 1);
+  const old = feed.store.head.cursor;
+  feed.receive(delta(4), 2);
+  assert.equal(feed.reason, 'gap');
+  assert.equal(feed.store.lookup(old, 2), undefined);
+  assert.equal(feed.capabilities, undefined);
+  assert.deepEqual(feed.pending(2), []);
+  feed.receive(delta(1, 'stale'), 3);
+  assert.deepEqual(feed.snapshot(3, true), []);
+  feed.receive({ ...caps, cliSeq: 7 }, 4);
+  assert.equal(feed.reason, 'live');
+  feed.receive({ ...delta(1), cliSeq: 8 }, 5);
+  assert.equal(feed.store.head.cliSeq, 8);
+  feed.receive({ ...caps, producer: 'replacement' }, 6);
+  assert.equal(feed.store.head.producer, 'replacement');
+  assert.ok(feed.store.truncated);
+  assert.equal(feed.snapshot(6, true).length, 1);
+});
+
+test('a byte-limited bootstrap keeps current capabilities and removes old conversation data', () => {
+  const feed = makeFeed();
+  feed.receive(caps, 0);
+  for (let i = 1; i <= 64; i++) feed.receive({ ...delta(i, '界'.repeat(8000)), cliSeq: i + 1 }, i);
+  const snapshot = feed.snapshot(64, false);
+  assert.ok(snapshot.length < 64);
+  assert.ok(Buffer.byteLength(JSON.stringify(snapshot)) <= 1_048_576);
+  assert.equal(snapshot[0].data.state, 'capabilities');
+  assert.equal(snapshot.at(-1)!.sequence, 64);
+  assert.deepEqual(feed.snapshot(120064, false), [snapshot[0]]);
+});
+
+test('old peer discovery timeout is distinct from losing a journal and allows late discovery', () => {
+  const feed = makeFeed();
+  feed.unavailable('unsupported');
+  assert.equal(feed.store.truncated, false);
+  feed.receive(caps, 3000);
+  assert.equal(feed.reason, 'live');
+});
