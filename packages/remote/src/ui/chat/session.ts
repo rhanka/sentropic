@@ -54,7 +54,7 @@ export function sessionChat(parent: HTMLElement, terminal: ReturnType<typeof ope
     log.clear();
   }
   const unsubscribe = terminal.subscribe(snapshot => {
-    if (!snapshot.writable) actions.freeze();
+    if (!snapshot.writable) { model.invalidate(); actions.freeze(); }
     if (snapshot.view !== view || snapshot.ended) {
       cursor = stop?.() ?? cursor;
       stop = undefined;
