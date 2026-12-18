@@ -27,6 +27,7 @@
   - [x] Record reason, impact and rollback before exceptions.
 
 ## Feedback Loop
+- [x] Merged 2d6f16b78 from origin/feat/rcc-projection for R4 chat projection.
 - [x] Merged c23533089 from origin/feat/rcc-projection for R6 cursors.
 - [x] Merged origin/feat/rcc-transport at 702e8916b for R2 live mapping checks.
 - [x] Preserve allow-once, allow-always and deny. Report missing capabilities explicitly.
