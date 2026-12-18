@@ -16,6 +16,7 @@ interface Active {
   binding: string;
   feed: ChatFeed;
   parkedUntil?: number;
+  resume?: (cursor: string) => Checkpoint | undefined;
 }
 
 type StoreFactory = (key: CursorSeal, scope: string, resume?: Checkpoint) => ProjectionStore;
@@ -46,7 +47,7 @@ export class ChatViews {
     let resume: Checkpoint | undefined;
     for (const prior of this.#active.values()) {
       if (id !== prior.binding) continue;
-      if (cursor && prior.parkedUntil && prior.parkedUntil > now) resume = prior.feed.store.lookup(cursor, now);
+      if (cursor && prior.parkedUntil && prior.parkedUntil > now) resume = prior.resume?.(cursor);
       this.remove(prior.view);
     }
     // Reserve each view's entire 1 MiB allowance against the process cap.
@@ -62,8 +63,8 @@ export class ChatViews {
     const current = this.#active.get(view.chatViewRef);
     if (current?.view !== view || current.parkedUntil) return;
     current.parkedUntil = now + 30_000;
-    current.feed.invalidate();
-    current.feed.drain(Infinity);
+    current.resume = current.feed.store.checkpoints(now);
+    current.feed.close();
   }
 
   remove(view: ChatView) {

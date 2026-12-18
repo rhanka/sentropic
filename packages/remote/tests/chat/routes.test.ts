@@ -122,3 +122,34 @@ test('releasing control permanently invalidates the live approval alias without 
   assert.equal(feed.pending(0)[0].approvalId, undefined);
   assert.equal(feed.closed, false);
 });
+
+test('parked resume uses the last applied cursor, erases old content and starts without authority', async t => {
+  const s = scenario(t);
+  const { node, browser, ch } = await controlled(s);
+  const owner = { ...attachment, siteSessionId: 'session', expiresAt: 60_000 };
+  function open(tab: typeof browser, cursor?: string) {
+    const ref = tab.socket.last('term.opened').chatViewRef;
+    const view = s.service.resolveChatView(owner, ref)!;
+    const result = s.service.chatViews.open(owner, view, 0, cursor)!;
+    assert.ok(s.service.startChat(owner, view, result.feed));
+    return result;
+  }
+  const { feed } = open(browser);
+  for (const source of sxWireVectors().nodeToApp.slice(0, 4)) {
+    const event = { ...source, sid: terminal.sid, ch };
+    node.receive(event, trunkRecordJcsBytes(event).length);
+  }
+  const cursor = feed.store.entries(0)[2].cursor;
+  browser.drop();
+  assert.equal(feed.closed, true);
+  assert.deepEqual(feed.snapshot(0, true), []);
+  const tab = await s.browser(browser.id);
+  tab.resume(7);
+  node.opened(undefined, 7);
+  const result = open(tab, cursor);
+  assert.ok(result.continued);
+  assert.notEqual(result.feed.store.head.cursor, cursor);
+  assert.equal(result.feed.capabilities, undefined);
+  assert.equal(node.socket.last('x-sx-watch').afterCliSeq, 3);
+  assert.equal(node.socket.last('x-sx-watch').producer, 'cli');
+});
