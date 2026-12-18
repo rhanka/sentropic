@@ -63,7 +63,7 @@ export class ChatViews {
     if (current?.view !== view || current.parkedUntil) return;
     current.parkedUntil = now + 30_000;
     current.feed.invalidate();
-    current.feed.listen(undefined);
+    current.feed.drain(Infinity);
   }
 
   remove(view: ChatView) {

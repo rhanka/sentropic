@@ -1,0 +1,76 @@
+import { encodeChatServerSseEvent } from '#chat-server';
+import type { StreamHubEvent } from '@sentropic/chat-core/runtime/client/streamTypes';
+import { systemClock, type BrokerClock } from '../broker/protocol.ts';
+import type { ChatReader } from './chat-routes.ts';
+import { byteCountedQueuingStrategy } from './stream-bridge.ts';
+
+const encoder = new TextEncoder();
+const headers = {
+  'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no',
+  'Sentropic-Chat-Protocol': '1', 'Content-Type': 'text/event-stream; charset=utf-8',
+};
+
+export function chatStream(reader: ChatReader, clock: BrokerClock = systemClock): Response {
+  const { feed, authorized, approvals, request: { signal } } = reader;
+  const { store } = feed;
+  let cursor = reader.cursor ?? store.head.cursor;
+  let ready = false;
+  let done = false;
+  let waiting = false;
+  let close: () => void;
+  let cancelTimer: (() => void) | undefined;
+  let wake: () => void;
+  let heartbeat = false;
+
+  function dispose() {
+    if (done) return;
+    done = true;
+    signal.removeEventListener('abort', close);
+    cancelTimer?.();
+    feed.listen(undefined);
+  }
+
+  if (signal.aborted || !authorized() || feed.closed) return new Response(null, { status: 403, headers });
+  if (!feed.listen(() => wake())) return new Response(null, { status: 409, headers });
+
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      close = () => {
+        if (done) return;
+        dispose();
+        controller.close();
+      };
+      signal.addEventListener('abort', close, { once: true });
+
+      wake = () => {
+        if (done) return;
+        if (feed.closed || !authorized()) return close();
+        if (!waiting) return;
+        const now = clock.now();
+        const point = store.lookup(cursor, now);
+        if (point) feed.drain(point.cliSeq);
+        const next = point && store.entries(now).find(row => row.cliSeq > point.cliSeq);
+        const resync = !point;
+        if (!next && !resync && ready && !heartbeat) return;
+        const eventType: StreamHubEvent['type'] = heartbeat && ready && !resync ? 'ping' : 'stream_ready';
+        const event = next ? feed.render(next, now, approvals) : {
+          eventType, streamId: 'view:reader', sequence: 1,
+          data: { resync, reason: feed.reason, hasMore: false },
+        };
+        cursor = next?.cursor ?? (resync ? store.head.cursor : cursor);
+        const bytes = encoder.encode(encodeChatServerSseEvent(event, cursor));
+        if (bytes.byteLength > 65_536) return close();
+        waiting = heartbeat = false;
+        if (!next) ready = true;
+        controller.enqueue(bytes);
+        if (resync) return close();
+        cancelTimer?.();
+        cancelTimer = clock.schedule(25_000, () => { heartbeat = true; wake(); });
+      };
+    },
+    // One frame per downstream pull. No queued page can outlive authorization.
+    pull() { waiting = true; wake(); },
+    cancel: dispose,
+  }, byteCountedQueuingStrategy(0));
+  return new Response(body, { headers });
+}
