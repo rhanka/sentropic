@@ -31,6 +31,7 @@
   - `.github/workflows/**`
 
 ## Feedback Loop
+- [x] Hydrogen 2 — rehearse disable and revoke through the exclusive writer with a rollback sentinel.
 - [x] Hydrogen 1 — re-enable via the audited Remote registration upsert and check repeat registration.
 - [x] Hydrogen 1 — audit Remote disable, grant removal and each CM revocation in the writer transaction.
 - [x] Use the CM OAuth reader for account consents. Assert revocation independently after deletion and after replica import.

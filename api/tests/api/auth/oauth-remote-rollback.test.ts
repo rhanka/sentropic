@@ -104,6 +104,17 @@ it('removes only Remote and prevents old grants from working even after re-regis
   const detail = { clientId: 'remote', policyBefore, policyAfter: null, counts };
   const actor_id = 'oauth-remote:' + ns;
   expect(await audit()).toEqual([]);
+  for (const action of ['disable', 'revoke']) {
+    const preview = await remoteOAuth(action, ns, { dryRun: true });
+    expect(preview).toMatchObject({ action, outcome: 'rolled_back', counts, policyBefore,
+      policyAfter: action === 'disable' ? null : policyBefore,
+      policies: action === 'disable' ? others : snapshot.policies });
+    expect(await audit()).toEqual([]);
+    expect(await remoteOAuth('capture', ns)).toEqual(snapshot);
+    expect(await grants('remote')).toEqual([{ revoked: false }]);
+    expect(await grants(pages.clientId)).toEqual([{ revoked: false }]);
+    expect((await app.request(base + 'userinfo', { headers: { authorization: 'Bearer ' + access_token } })).status).toBe(200);
+  }
   expect((await remoteOAuth('disable', ns)).policies).toEqual(others);
   const events = await audit();
   expect(events).toEqual([
@@ -147,6 +158,17 @@ it('removes only Remote and prevents old grants from working even after re-regis
     expect(await response.json()).toMatchObject({ error: 'invalid_grant' });
   }
   expect((await remoteOAuth('capture', ns)).policies).toEqual(snapshot.policies);
+  const fresh = await issueCode();
+  expect(await remoteOAuth('revoke', ns)).toMatchObject({ outcome: 'committed', remote: 'present',
+    policies: snapshot.policies, counts: { codes: 1, consents: 1 } });
+  expect((await audit()).slice(-2)).toMatchObject([
+    { kind: 'oauth.remote.consent_revoked', actor_id, subject_id: user.id },
+    { kind: 'oauth.remote.grants_revoked', actor_id,
+      detail: { clientId: 'remote', policyBefore, policyAfter: policyBefore, counts: { codes: 1, consents: 1 } } },
+  ]);
+  expect(await grants('remote')).toEqual([{ revoked: true }]);
+  expect(await grants(pages.clientId)).toEqual([{ revoked: false }]);
+  expect(await (await exchange(fresh)).json()).toMatchObject({ error: 'invalid_grant' });
   await remoteOAuth('disable', ns);
   await registerOAuthClient(registration);
   const restored = (await remoteOAuth('capture', ns)).policies.find(c => c.client_id === 'remote')!.sha256;
