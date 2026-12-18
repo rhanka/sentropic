@@ -201,7 +201,7 @@
     "tests/audit-saturation.test.ts": "f2e0a0afdc3e01c4857f11e8d20335df50cc27d2babf50ce46d59cebede99746",
     "tests/broker-generation-r4.test.ts": "6c3d0ff5a008a9f4a614c7a4eb0c4d69c25615ea7d6c36565a995e155f4ec212",
     "tests/broker.test.ts": "fe83e83b626f80b5166e3cc16d10d81c1d792e2ad75a8bf630ea071434c12c58",
-    "tests/catalogue-ui.test.ts": "72433d775e71f7040231d5a3a9ad3248e319a934a7d8892bf70b9f6f0e15cf9f",
+    "tests/catalogue-ui.test.ts": "b38ba2c8b4a9b02d2b2bc564c0ec94496b106288e277409be81c743ff5574989",
     "tests/catalogue.test.ts": "e107edfaf30c170e237260c498e03c09965c7a0c32e286983bbc9d060857c139",
     "tests/control-state-schema-pg.test.ts": "1165950a7e8f92badf018d5dd84c555723048fee0fee671a1086141fe549c4de",
     "tests/control-state-store.test.ts": "bf3d2e5a65cd9507fd23ac264037111a51c47611feb4734d022b597749f7e3a5",
@@ -225,7 +225,7 @@
     "tests/step-up-and-authorizer.test.ts": "eb26414f8fecb94b178348195b5ace41fca1b4942fb35fb48ba4df336d6e05b6",
     "tests/step-up-gate.test.ts": "0a02933176d34cd0366e256e512b4bfdd04d46a66afe99f7d5662e3fb91fa262",
     "tests/step-up-pg.test.ts": "d4a1073d2aed6b356f0784228fd90e6e0aac59bafab95eacb4df9a1730cf6178",
-    "tests/terminal-ui.test.ts": "fce49f88f6e5a0e5f0821a670dcd60427df44230a2e9e836f2070cb700293a46",
+    "tests/terminal-ui.test.ts": "67f43a5afa3e9ba778dec9c475a79553290606738e529c21975e82695b815587",
     "tests/trunk-v1-static.test.ts": "1932843b34134ab723dfdf1c24754ecee232abf1fa123669be70b094af1a4515",
     "tests/trunk-wire-interop.test.ts": "f61e2210b69a1f157e12fb4ea0facfac0fce8c25a395d62bba35d45851b6bfa4",
     "tsconfig.json": "9f76fb6a13bbc24cdb727ca6190d793c9afe8dbd1b827c563976e40184da0177"
