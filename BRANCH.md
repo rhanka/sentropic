@@ -83,3 +83,4 @@
 - [x] R7a authorize the two GET routes and return bounded snapshots from a single watch.
 - [x] R8a pin chat-core 0.3.4 and consume chat-server 0.5.0 from source and verified tarball.
 - [x] Merged origin/feat/rcc-transport through d6a920ab3 with both package candidate checks.
+- [x] R8b stream one bounded frame per pull and release independent watch credit on drain.

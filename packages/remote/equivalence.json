@@ -43,6 +43,7 @@
     "src/chat/projection.ts",
     "src/chat/views.ts",
     "src/server/chat-routes.ts",
+    "src/server/chat-stream.ts",
     "src/server/feature.ts",
     "src/server/mesh-host.ts",
     "src/server/mesh-transport.ts",
