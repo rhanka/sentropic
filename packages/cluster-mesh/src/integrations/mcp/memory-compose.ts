@@ -51,9 +51,10 @@ export async function composeEngramMemoryDefinition(
     if (!fence) throw new Error('memory canonical store has no acquired fence');
     const dependencies = { ...host.dependencies, canonical_store: store };
     const binding = { scope_ref: host.scopeRef, store_id: scopeBinding.store_id };
+    const engine = mcp.createMemoryPortV2(dependencies);
     const adapter = mcp.createEngramMemoryProviderV1({ ...host.provider,
       readFacets: mcp.createMemoryReadFacetsV1(dependencies, binding),
-      writeFacets: { ...binding, engine: mcp.createMemoryPortV2(dependencies) },
+      writeFacets: { ...binding, engine },
       hostBindings: { ...host.hostBindings, profileBindings: mcp.MEMORY_FROZEN_PROFILE_BINDINGS_V1,
         engine: { mutationPortVersion: 2, recallPortVersion: 3, readPortVersion: 1,
           engineId: host.engineId, canonicalStoreId: scopeBinding.store_id, fenceProvenanceId: fence.fenceId } },
@@ -69,7 +70,7 @@ export async function composeEngramMemoryDefinition(
         configSchema: { type: 'object', properties: {}, additionalProperties: false } };
       toolValues[tool.name] = { handlerId, values: {} };
     }
-    return { runtime: { server, adapter, close }, definition: {
+    return { runtime: { server, adapter, invalidateProjections: engine.invalidateProjections, close }, definition: {
       manifest, adapter, parameterSchema, handlers, toolValues, requiredPorts: [],
       provenance: { ...host.provenance, manifestDigest: computeManifestDigest(manifest) },
     } };

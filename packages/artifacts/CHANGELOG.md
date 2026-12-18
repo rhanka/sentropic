@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.2.32
+
+- Deny service worker script requests for every release file. Hosts must map the
+  `Service-Worker` and `Sec-Fetch-Dest` headers to `ContentRequest.serviceWorker` and
+  `ContentRequest.secFetchDest` and preserve the worker policy when overriding CSP.
+  Safe HTML blocks workers. Application mode retains same-origin module workers.
+
+## 0.2.31
+
+- Add verified blob references (`content/versioned-ref`): a reference names the digest-addressed
+  key, the immutable storage version (S3 VersionId), the verified full-content SHA-256 and the byte
+  length. Reference parsing and the versioned S3 adapter both refuse a `null` version (suspended
+  bucket versioning) instead of treating it as a pin; the publication and serving consumers that
+  act on those guarantees arrive with PR 07.
+- Add the versioned S3 adapter (`adapters/s3-versioned`): publish once and verify the exact
+  destination version, stat a version without a body, stream a pinned version or a pinned range,
+  and store the create-only per-release reference sidecar with its pinned-publication cutover
+  marker. `ReleaseReferencesStore` (`server/publication`) and `VersionReferencesPort`
+  (`content/handler`) declare those ports.
+- Expose a bounded, cancellable streaming compatibility read on the byte-array S3 store
+  (`adapters/s3` `openBlobBody`). The existing `getBlob`/`getBlobRange` API is unchanged.
+- Stays in `0.2.x` (cluster-mesh peer `>=0.2.0 <0.3.0`); the `0.3.0` minor waits for the release lot
+  that widens that peer.
+
 ## 0.2.30
 
 - Fix the Postgres uploads adapter: staged files now carry the `pageSessionId` of their upload

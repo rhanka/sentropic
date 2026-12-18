@@ -35,6 +35,15 @@ export interface ContentRequest {
   range?: string;
   /** Raw HTTP Accept header, mapped by the host; absent ⇒ navigation fallback allowed. */
   accept?: string;
+  /** Hosts must forward the Service-Worker and Sec-Fetch-Dest request headers when present. */
+  serviceWorker?: string;
+  secFetchDest?: string;
+}
+
+/** Apply before any host dispatch, including live files. Service-Worker only defines "script". */
+export function isServiceWorkerRequest(request: Pick<ContentRequest, 'serviceWorker' | 'secFetchDest'>): boolean {
+  return request.serviceWorker !== undefined ||
+    request.secFetchDest?.split(',').some(value => value.trim().toLowerCase() === 'serviceworker') === true;
 }
 
 export interface ContentResponse {
@@ -64,6 +73,19 @@ export interface ContentHandlerDeps {
   contentMode?: ContentMode;
   /** Per-release inline script hashes for the served HTML file, application mode only. */
   getScriptHashes?: (filePath: string) => readonly string[] | undefined;
+}
+
+export interface VersionReferencesPort {
+  /** The stored sidecar of one release, or `undefined` when the release has none. */
+  read(releaseId: string): Promise<unknown>;
+  /**
+   * N4 — the recorded cutover marker of the storage scope, `undefined` when
+   * none is recorded. A missing, unanswerable or unparseable marker never
+   * licenses the compatibility path: a scope that predates pinning (or was
+   * pinned before this boundary existed) must record its migration boundary
+   * explicitly before any release in it reads as historical.
+   */
+  readCutover?(): Promise<unknown>;
 }
 
 /**
@@ -210,6 +232,7 @@ export function createContentHandler(deps: ContentHandlerDeps) {
 
   async function handle(request: ContentRequest): Promise<ContentResponse> {
       if (request.method !== 'GET' && request.method !== 'HEAD') return fail(404);
+      if (isServiceWorkerRequest(request)) return fail(404);
       const origin = parseContentHost(request.host, deps.baseDomain);
       if (origin === undefined) return fail(404);
       // One label, resolved server-side: an artifact id serves its current

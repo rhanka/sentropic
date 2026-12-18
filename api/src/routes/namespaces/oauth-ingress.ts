@@ -14,6 +14,7 @@ import {
   createSentropicOAuthOptions,
   resolveOAuthIssuer,
 } from '../auth/oauth';
+import { PRODUCT_API_SCOPES } from './product-discovery';
 
 const OAUTH_ROUTES = [
   ['GET', '/authorize'],
@@ -46,6 +47,10 @@ const OAUTH_ADDITIONAL_SCOPES_SUPPORTED: readonly string[] = [
   // the same authorization server publishes has to advertise them.
   'session:turn:submit',
   'session:turn:read',
+  // CLI5 Audience #1: the product API scopes the discovery document advertises, plus the per-app
+  // pages scopes an existing prod token already carries (CLI5 §4.2 Wave 1 item 3).
+  ...PRODUCT_API_SCOPES,
+  'pages:artifacts:write',
 ];
 
 const OAUTH_AUDIT_SCOPES_SUPPORTED: readonly string[] = [

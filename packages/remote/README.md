@@ -70,7 +70,7 @@ migrations and the Job into this repository.
 
 - `tests/image-contract.test.ts` requires exact pins that match registry entries in
   the package lock. `@sentropic/cluster-mesh` therefore stays on the published
-  0.30.18 until 0.30.19 is published; `test-remote-packed` covers the candidate.
+  0.30.18 until 0.31.1 is published; `test-remote-packed` covers the candidate.
 - `@sentropic/contracts` is a peer dependency: the mesh and Remote must share one
   copy, because its identifiers are nominal types.
 - `make -f packages/remote/Makefile lock-remote` is the only way to author the

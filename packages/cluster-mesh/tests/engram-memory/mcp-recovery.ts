@@ -10,7 +10,7 @@ const fail = (error_code: 'NOT_FOUND' | 'INVALID_SCHEMA' | 'MUTATION_OUTCOME_UNK
 export async function mcpRecovery(pg: Awaited<ReturnType<typeof memoryPgHost>>): Promise<Port> {
   const table = `"${pg.name}".mcp_reservations`;
   await pg.tx.run(false, session => session.execute({ text:
-    `CREATE TABLE ${table}(lookup_key text PRIMARY KEY,ref text UNIQUE NOT NULL,entry jsonb NOT NULL)`, values: [] }));
+    `CREATE TABLE IF NOT EXISTS ${table}(lookup_key text PRIMARY KEY,ref text UNIQUE NOT NULL,entry jsonb NOT NULL)`, values: [] }));
   const change = async (ref: string, update: (entry: Entry) => Entry | undefined) => pg.tx.run(false, async session => {
     const row = (await session.execute({ text: `SELECT entry FROM ${table} WHERE ref=$1 FOR UPDATE`, values: [ref] })).rows[0];
     if (!row) return fail('NOT_FOUND');
