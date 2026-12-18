@@ -22,6 +22,7 @@ export interface ProjectionStore {
   entries(now: number): readonly Entry[];
   lookup(cursor: string, now: number): Checkpoint | undefined;
   append(record: SourceEvent, now: number): Entry | 'duplicate' | 'gap';
+  checkpoints(now: number): (cursor: string) => Checkpoint | undefined;
   clear(): void;
 }
 
@@ -46,6 +47,17 @@ export class VolatileJournal implements ProjectionStore {
   #point(producer: string | null, cliSeq: number, frontier: Frontier): Checkpoint {
     const cursor = this.#seal.seal(this.#scope, this.#nonce, cliSeq, frontier);
     return { cursor, producer, cliSeq, frontier };
+  }
+
+  // Park only positions. The old projection can be wiped before the browser
+  // presents its last applied ID, which can be earlier than the journal head.
+  checkpoints(now: number) {
+    const rows = this.entries(now);
+    const points = new Map<string, Checkpoint>();
+    for (const { cursor, producer, cliSeq, frontier } of [this.#start, ...rows]) {
+      if (producer) points.set(cursor, { cursor, producer, cliSeq, frontier });
+    }
+    return (cursor: string) => this.#seal.authentic(this.#scope, cursor) ? points.get(cursor) : undefined;
   }
 
   clear(): void {
