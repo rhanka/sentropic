@@ -10,6 +10,17 @@
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
+  - `packages/cluster-mesh/src/trunk/**`
+  - `packages/cluster-mesh/src/memory/host-entry.ts`
+  - `packages/cluster-mesh/tests/remote/**`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
+  - `packages/cluster-mesh/package.json`
+  - `packages/cluster-mesh/CHANGELOG.md`
+  - `packages/chat-server/**`
+  - `packages/remote/Makefile`
+  - `packages/remote/scripts/**`
+  - `packages/remote/package*.json`
+  - `package-lock.json`
   - `packages/remote/equivalence.json`
   - `spec/SPEC_EVOL_REMOTE_FASTLANE.md`
   - `packages/remote/src/audit/**`
@@ -29,6 +40,8 @@
   - [x] Record reason, impact and rollback before exceptions.
 
 ## Feedback Loop
+- [x] Merged origin/feat/rcc-mesh M1 via origin/feat/rcc-projection f2090e782. Shared package changes come from sibling merges.
+- [x] BR1278-EX1. Import the package-local Makefile from transport to exercise candidate mesh builds. Revert with the transport dependency when rolling back.
 - [x] Merged 857b34c29 from origin/feat/rcc-projection for R7 route admission.
 - [x] Merged 4564df244 from origin/feat/rcc-projection for R6 bound view continuation.
 - [x] Merged 31d20b29d from origin/feat/rcc-transport for R2 relocation inventory.
