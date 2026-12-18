@@ -1,7 +1,7 @@
-# fix(security): time-box CVE-2026-124747 for the r34 UI image
+# fix(security): time-box CVE-2026-124747 for the r34 UI and E2E images
 
 ## Objective
-- [x] Limit acceptance to the three HIGH findings in UI job 154857578846 through 2026-12-24 UTC.
+- [x] Limit acceptance to the six HIGH findings in UI job 154857578846 and E2E image d96e2a through 2026-12-24 UTC.
 
 ## Scope / Guardrails
 - [x] Use make in tmp/cve-exception with ports 9492/5792/1492 and ENV=test-cve-busybox last.
@@ -23,6 +23,7 @@
 
 ## Feedback Loop
 - [x] Alpine 3.24 lists r35. Revisit now for rebuilds. API, API tool and E2E passed on run 50196143615.
+- [x] Re-scanning the exact E2E image reused by CI rejected only the three BusyBox r34 findings. No FTP resume is used by the Playwright suite.
 
 ## Orchestration Mode
 - [x] Multi-branch with separate exception and runtime PRs.
