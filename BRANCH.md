@@ -40,6 +40,7 @@
   - [x] Record reason, impact and rollback before exceptions.
 
 ## Feedback Loop
+- [x] Merged 5e7126ef2 from origin/feat/rcc-projection for R3 continuation and mesh ownership tests.
 - [x] Merged 5e006ddb8 from origin/feat/rcc-projection for shared broker and route composition.
 - [x] Merged ea7af0872 from origin/feat/rcc-projection for R8 SSE resume coverage.
 - [x] Merged c5dd92207 from origin/feat/rcc-projection for R8 continuous SSE.
