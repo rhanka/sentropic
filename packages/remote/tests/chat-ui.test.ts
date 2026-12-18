@@ -193,8 +193,10 @@ test('a replaced share clears the selection, writer and draft', async t => {
   assert.equal(f.root.querySelector('st-chat-composer'), null);
   assert.equal(f.root.querySelector('st-chat-permission-request'), null);
   assert.equal(f.surfaces[0].disposed, true);
-  assert.equal(f.socket.sent.at(-1)?.t, 'term.close');
-  assert.equal(f.socket.sent.at(-2)?.action, 'release');
+  const channel = f.socket.sent.filter(record => record.ch === address.ch);
+  assert.equal(channel.at(-1)?.t, 'term.close');
+  assert.deepEqual(channel.at(-2), { ...address, t: 'term.ctl', action: 'release', epoch: 7 });
+  assert.equal(f.socket.sent.at(-1)?.t, 'credit');
   assert.equal(f.root.ownerDocument.activeElement, button(f.root, work.name!));
 });
 
