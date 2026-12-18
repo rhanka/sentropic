@@ -156,28 +156,65 @@ function mountRemoteShell(
   const chrome = Object.assign(doc.createElement('div'), { className: 'st-appShell__topChrome' });
   const header = Object.assign(doc.createElement('header'), { className: 'st-appChrome st-appChrome__header st-appHeader' });
   const bar = Object.assign(doc.createElement('div'), { className: 'st-appHeader__bar' });
+  const logo = Object.assign(doc.createElement('img'), {
+    className: 'st-appChrome__brandMark', src: '/assets/SENT-logo-squared.svg', alt: '',
+  });
+  const identity = Object.assign(doc.createElement('span'), { className: 'st-appChrome__brand' });
   const brand = Object.assign(doc.createElement('span'), { className: 'st-appChrome__brandCopy' });
   brand.append(
     Object.assign(doc.createElement('strong'), { className: 'st-appChrome__brandName', textContent: 'Sentropic' }),
     Object.assign(doc.createElement('span'), { className: 'st-appChrome__brandProduct', textContent: 'Remote' }),
   );
-  const actions = Object.assign(doc.createElement('div'), { className: 'st-appHeader__actions' });
-  const meta = Object.assign(doc.createElement('div'), { className: 'st-panelSection__body' });
+  identity.append(logo, brand);
+  const tools = Object.assign(doc.createElement('div'), { className: 'st-appHeader__actions' });
+  const language = Object.assign(doc.createElement('select'), { className: 'st-languageToggle__select' });
+  for (const code of ['en', 'fr']) {
+    language.append(Object.assign(doc.createElement('option'), { value: code, textContent: code.toUpperCase() }));
+  }
+  language.value = doc.documentElement.lang === 'fr' ? 'fr' : 'en';
+  const actions = Object.assign(doc.createElement('div'), { id: 'account-actions' });
+  const account = Object.assign(doc.createElement('span'), { className: 'st-identityMenu__meta' });
+  account.append(
+    Object.assign(doc.createElement('strong'), { className: 'st-identityMenu__name', textContent: session.email }),
+    Object.assign(doc.createElement('span'), { className: 'st-identityMenu__email', textContent: session.tenantId }),
+  );
+  actions.append(account);
   const pulse = Object.assign(doc.createElement('span'), { className: 'st-badge st-badge--neutral', textContent: stateLabels.connecting });
   pulse.setAttribute('role', 'status');
-  meta.append(doc.createTextNode(session.tenantId + ' '), pulse);
   const status = doc.createElement('p');
   status.setAttribute('role', 'status');
   // Latch banners (killed / quarantined / recovery-required) and the recovery dialog live here.
-  const latchBanner = Object.assign(doc.createElement('section'), { className: 'remote-latch-banner' });
+  const latchBanner = Object.assign(doc.createElement('section'), { className: 'st-card remote-latch-banner' });
   latchBanner.hidden = true;
   // The three kill facts (fenced / persisted / workstationAcked) render separately.
-  const killFacts = Object.assign(doc.createElement('div'), { className: 'remote-kill-facts' });
+  const killFacts = Object.assign(doc.createElement('div'), { className: 'st-card remote-kill-facts' });
   killFacts.hidden = true;
   const workspace = doc.createElement('div');
-  bar.append(brand, actions);
+  bar.append(identity, tools);
   header.append(bar);
-  chrome.append(header, meta);
+  chrome.append(header);
+  tools.append(language);
+  const menu = action(tools, '☰', () => setDrawer(actions.hidden));
+  menu.className = 'st-appChrome__burgerTrigger';
+  menu.setAttribute('aria-controls', actions.id);
+  function setDrawer(expanded: boolean) {
+    menu.setAttribute('aria-expanded', String(expanded));
+    actions.hidden = !expanded;
+  }
+  const compact = doc.defaultView?.matchMedia('(max-width: 768px)');
+  function placeActions() {
+    actions.className = compact?.matches ? 'st-appChrome__drawer' : 'st-appHeader__actions';
+    (compact?.matches ? header : tools).append(actions);
+    setDrawer(!compact?.matches);
+  }
+  placeActions();
+  compact?.addEventListener('change', placeActions);
+  header.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && compact?.matches && !actions.hidden) {
+      setDrawer(false);
+      menu.focus();
+    }
+  });
   // mountRemote supplies the AppShell body, including the main-panel slot.
   container.append(chrome);
   root.replaceChildren(container);
@@ -206,6 +243,7 @@ function mountRemoteShell(
   function endSession() {
     if (disposed || signedOut) return;
     signedOut = true;
+    compact?.removeEventListener('change', placeActions);
     killConfirm.hide();
     cancelRecovery();
     remote?.dispose();
@@ -213,8 +251,9 @@ function mountRemoteShell(
     redirectToLogin(root);
   }
   const stopAll = action(actions, 'Stop all remote control', () => {
+    if (compact?.matches) setDrawer(false);
     killConfirm.show(killConfirmCopy);
-  });
+  }, 'danger');
   const signOut = action(actions, 'Sign out', () => {
     signOut.disabled = true;
     status.textContent = '';
@@ -232,6 +271,16 @@ function mountRemoteShell(
       status.textContent = 'Échec de la déconnexion. Réessaie.';
     });
   });
+  function localizeShell() {
+    const fr = language.value === 'fr';
+    doc.documentElement.lang = language.value;
+    language.setAttribute('aria-label', fr ? 'Langue' : 'Language');
+    menu.setAttribute('aria-label', fr ? 'Compte et commandes' : 'Account and controls');
+    stopAll.textContent = fr ? 'Arrêter tout contrôle à distance' : 'Stop all remote control';
+    signOut.textContent = fr ? 'Se déconnecter' : 'Sign out';
+  }
+  language.addEventListener('change', localizeShell);
+  localizeShell();
   const killConfirm = confirmation(chrome, 'Confirm stop all', 'Cancel', () => {
     const revokeKey = killConfirm.dangerChecked();
     killInFlight = true;
@@ -285,7 +334,7 @@ function mountRemoteShell(
     }
     if (!result.persisted) {
       const danger = doc.createElement('p');
-      danger.className = 'remote-banner-danger';
+      danger.className = 'st-field__error';
       danger.textContent = latchBannerCopy.persistedPending;
       killFacts.append(danger);
     }
@@ -320,7 +369,7 @@ function mountRemoteShell(
     }
     if (!hint.persisted) {
       const danger = doc.createElement('p');
-      danger.className = 'remote-banner-danger';
+      danger.className = 'st-field__error';
       danger.textContent = latchBannerCopy.persistedPending;
       latchBanner.append(danger);
     }
@@ -709,9 +758,11 @@ function mountRemoteShell(
       }
     },
   });
+  workspace.querySelector('aside')?.prepend(pulse);
   return {
     dispose() {
       disposed = true;
+      compact?.removeEventListener('change', placeActions);
       killConfirm.hide();
       cancelRecovery();
       remote?.dispose();
