@@ -1583,7 +1583,7 @@ import { createCommands } from '../src/chat/commands.ts';
 import { VolatileCommands } from '../src/chat/reservations.ts';
 import { deliveries } from '../src/chat/delivery.ts';
 
-test('HTTP to the controlled trunk and back through native delivery, SSE, bootstrap and audit', async () => {
+async function controlledChat() {
   const h = makeBrokerHarness();
   const client = h.connectBrowser();
   const ch = h.openChannel(client.conn)!;
@@ -1605,6 +1605,11 @@ test('HTTP to the controlled trunk and back through native delivery, SSE, bootst
     },
   });
   mountChatCommands(app, { ...common, submit: createCommands(clock, store, broker, deliveries(clock, store)) });
+  return { h, clock, ch, app, ref };
+}
+
+test('HTTP to the controlled trunk and back through native delivery, SSE, bootstrap and audit', async () => {
+  const { h, clock, ch, app, ref } = await controlledChat();
   const base = '/api/v1/chat/sessions/sess-1/';
   const headers = { origin, 'X-Remote-View': ref, 'X-Remote-Epoch': '1', 'X-Remote-Revision': '1',
     'X-Remote-Server-Tool-Approval': '1', 'Content-Type': 'application/json' };
@@ -1650,4 +1655,76 @@ test('HTTP to the controlled trunk and back through native delivery, SSE, bootst
   assert.deepEqual(h.auditRows.filter(row => row.event.startsWith('sx-')).map(row => row.outcome),
     [undefined, 'applied', undefined, 'refused']);
   assert.doesNotMatch(JSON.stringify(h.auditRows), /native-alias|ask 🌏|bbbbbbbbbb/);
+});
+
+import { mountRemote } from '../src/ui/catalogue/index.ts';
+import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
+
+for (const [label, decision] of [
+  ['Allow once', 'allow-once'], ['Allow always', 'allow-always'], ['Deny', 'deny'],
+]) test('mobile UI through HTTP, the controlled broker and native receipts for ' + decision, async t => {
+  const { h, app, ref, ch } = await controlledChat();
+  const f = browserFixture();
+  const sid = 'sess-1';
+  const ui = mountRemote(f.root, { ...f, fetchImpl: async (path, init) => {
+    const headers = new Headers(init?.headers);
+    headers.set('origin', origin);
+    return app.request(String(path), { ...init, headers });
+  } });
+  t.after(async () => { ui.dispose(); await f.window.happyDOM.close(); });
+  const paint = () => new Promise<void>(resolve => setImmediate(() => f.window.requestAnimationFrame(() => resolve())));
+  const [socket] = f.sockets;
+  socket.ready();
+  socket.emit(snapshotPart(1, 'desk', 's', [{ ...work, sid }]));
+  socket.emit(snapshotEnd(2, 'desk', 's'));
+  button(f.root, work.name!).click();
+  socket.emit({ ...opened, sid, chatViewRef: ref });
+  button(f.root, 'Take control').click();
+  socket.emit({ ...address, sid, t: 'term.ctl.state', state: 'granted', epoch: 1 });
+  await paint();
+  const { nodeToApp } = sxWireVectors();
+  let seq = 0;
+  function emit(row: object) {
+    const frame = { ...nodeToApp[0], ...row, ch, sid, s: seq, cliSeq: ++seq };
+    h.trunk.receive(frame, trunkRecordJcsBytes(frame).length);
+  }
+  function status(turnId: string, sequence: number, status: string, metadata: object) {
+    emit({ payload: { turnId, sequence, data: { status, metadata } } });
+  }
+  emit(nodeToApp[0]);
+  await paint();
+  const input = f.root.querySelector<HTMLTextAreaElement>('st-chat-composer textarea')!;
+  const text = '  Check the build 🌐  ';
+  input.value = text;
+  input.dispatchEvent(new f.window.Event('input'));
+  button(f.root, 'Send message').click();
+  await paint();
+  const writes = h.trunkFrames.filter(frame => frame.t === 'sx.input');
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].text, text);
+  assert.equal(input.value, text);
+  status('a', 1, 'user_message', { inputId: writes[0].inputId, text, messageId: 'u' });
+  for (const event of nodeToApp.slice(2, 6)) emit(event);
+  await paint();
+  assert.equal(input.value, '');
+  assert.equal(f.root.querySelector('[data-author=user] p')?.textContent, text);
+  assert.equal(f.root.querySelector('[data-author=assistant] p')?.textContent, 'é🌐');
+  assert.equal(f.root.querySelector('st-chat-terminal-output')?.textContent, 'ok');
+  const metadata = { displayId: 'card', requestId: 'native', argsDigest: 'a'.repeat(64), toolCallId: 'c',
+    toolName: 'edit', target: 'README', detail: 'Update documentation', scope: 'file', expiresAt: Date.now() + 60000 };
+  status('a', 6, 'approval_required', metadata);
+  await paint();
+  const choice = button(f.root, label);
+  choice.click();
+  await paint();
+  assert.deepEqual(h.trunkFrames.filter(frame => frame.t === 'sx.permission'), [{
+    t: 'sx.permission', sid, ch, requestId: 'native', decision, argsDigest: metadata.argsDigest,
+  }]);
+  status('view:receipt', 1, 'delivery', { requestId: 'native', disposition: 'applied', reason: 'ok' });
+  status('a', 7, 'approval_resolved', { displayId: 'card', outcome: decision });
+  await paint();
+  assert.equal(choice.hidden, true);
+  assert.equal(f.surfaces.length, 1);
+  assert.deepEqual(h.auditRows.filter(r => r.event.startsWith('sx-')).map(r => r.outcome),
+    [undefined, 'applied', undefined, 'applied']);
 });
