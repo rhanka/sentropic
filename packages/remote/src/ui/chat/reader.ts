@@ -14,9 +14,12 @@ export const sessionPath = (sid: string) => '/api/v1/chat/sessions/' + encodeURI
 const cursorPattern = /^[A-Za-z0-9_-]{1,511}$/;
 class Resync extends Error {}
 
-async function bounded(response: Response, limit: number, accept: (chunk: string) => void) {
+async function bounded(response: Response, signal: AbortSignal, limit: number, accept: (chunk: string) => void) {
   if (!response.body) throw new Error('No body');
   const reader = response.body.getReader();
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  if (signal.aborted) { cancel(); return; }
+  signal.addEventListener('abort', cancel, { once: true });
   const decoder = new TextDecoder('utf-8', { fatal: true });
   try {
     for (;;) {
@@ -25,7 +28,7 @@ async function bounded(response: Response, limit: number, accept: (chunk: string
       if ((limit -= value.byteLength) < 0) throw new Resync();
       accept(decoder.decode(value, { stream: true }));
     }
-  } finally { void reader.cancel().catch(() => {}); }
+  } finally { signal.removeEventListener('abort', cancel); cancel(); }
 }
 
 export function connectChat(fetcher: typeof fetch, sid: string, view: string, consumer: Consumer, previous?: string) {
@@ -62,8 +65,8 @@ export function connectChat(fetcher: typeof fetch, sid: string, view: string, co
         const response = await get('/bootstrap', 'application/json');
         if (!check(response)) return;
         let body = '';
-        await bounded(response, 2 ** 21, chunk => { body += chunk; });
-        if (stopped) return;
+        await bounded(response, request.signal, 2 ** 21, chunk => { body += chunk; });
+        if (stopped || request.signal.aborted) throw new Error();
         const data = JSON.parse(body);
         if (!data.cursor || !cursorPattern.test(data.cursor) || !Array.isArray(data.events) || data.events.length > 512) {
           consumer.state('unavailable');
@@ -75,6 +78,8 @@ export function connectChat(fetcher: typeof fetch, sid: string, view: string, co
         cursor = data.cursor;
         bootstrap = false;
       }
+      clearTimeout(deadline);
+      deadline = timer();
       const response = await get('/stream', 'text/event-stream');
       if (!check(response)) return;
       if (!response.headers.get('content-type')?.startsWith('text/event-stream')) throw new Resync();
@@ -96,7 +101,7 @@ export function connectChat(fetcher: typeof fetch, sid: string, view: string, co
           cursor = id;
         },
       });
-      await bounded(response, Infinity, chunk => {
+      await bounded(response, request.signal, Infinity, chunk => {
         clearTimeout(deadline);
         deadline = timer();
         parser.feed(chunk);

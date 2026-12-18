@@ -13,6 +13,15 @@
   - `packages/remote/src/ui/**`
   - `packages/remote/src/broker/**`
   - `packages/remote/src/server/**`
+  - `packages/remote/src/chat/**`
+  - `packages/remote/src/audit/**`
+  - `packages/remote/deploy/sql/**`
+  - `packages/remote/Makefile`
+  - `packages/remote/README.md`
+  - `packages/remote/scripts/**`
+  - `packages/chat-server/**`
+  - `packages/cluster-mesh/**`
+  - `spec/SPEC_EVOL_REMOTE_FASTLANE.md`
   - `packages/remote/tests/**`
   - `packages/remote/build.mjs`
   - `packages/remote/equivalence.json`
@@ -28,6 +37,8 @@
   - [x] Document reason, impact and rollback before any exception.
 
 ## Feedback Loop
+- [x] BR1279-EX2 Integrate shared contracts, candidate pins, HTTP and broker lots from #1275–#1278 in dependency order. Keep upstream tests and Make targets. Revert the corresponding merge to withdraw an integration.
+- [x] Cancel the SSE response reader explicitly on selection change.
 - [x] Merged origin/feat/rcc-transport #1275 at 702e8916b for broker-issued tab references. Broker edits remain upstream.
 - [x] BR1279-EX1 Import main #1267 verbatim as the common base for #1275. No lane edits to Pages or Makefile. Revert the merge to withdraw the base update.
 - [ ] Check published Elements chat-code and broker contracts before handoff.
