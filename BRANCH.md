@@ -87,3 +87,4 @@
 - [x] R8a pin chat-core 0.3.4 and consume chat-server 0.5.0 from source and verified tarball.
 - [x] Merged origin/feat/rcc-transport through d6a920ab3 with both package candidate checks.
 - [x] R8b stream one bounded frame per pull and release independent watch credit on drain.
+- [x] R8c cover drain, abort, idle ping, tools, rollover and 320 split Unicode deltas.
