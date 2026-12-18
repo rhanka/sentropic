@@ -5,6 +5,43 @@ server orchestration contracts, history projection and in-memory adapters. Clien
 replay and local tools are exported only through `@sentropic/chat-core/runtime` and its explicit
 subpaths. Importing the root does not initialize the client runtime.
 
+## Plain Node
+
+Import the agent loop from the package root. No Svelte installation, browser globals or
+`@sentropic/chat-ui` peer are required.
+
+```ts
+import {
+  ChatRuntime, runSessionTurn, consumePendingSteerMessages, writeContextBudgetStatus,
+  type AgentRuntime, type SessionTurnPorts, type ToolRegistry,
+} from '@sentropic/chat-core';
+```
+
+Supply model, memory, shell and event ports to `runSessionTurn`. For chat sessions,
+`ChatRuntime.consumeToolCalls` dispatches tools and `applyContextBudgetGate` uses the host's
+`compactContextIfNeeded` callback. Import `@sentropic/chat-core/runtime/stores/localTools`
+directly for local tools. Set the host adapter before the first subscription or execution.
+The store synchronously delivers the current state and supports `subscribe`, `set` and `update`.
+
+## Export boundaries
+
+The root is Node-pure. The `/runtime` barrel is browser-bound. The table lists every
+other export relative to `@sentropic/chat-core/runtime/`. Browser-bound includes paths
+whose public types depend on DOM or chat-ui contracts, even when the JS alone can load in Node.
+
+| Group | Node-pure | Browser-bound |
+| --- | --- | --- |
+| checkpoints | checkpoints, checkpoints/checkpointState, checkpoints/classifier, checkpoints/index | — |
+| client/ | — | chat-core-host, replay, streamHistory, streamHub, streamTypes, transport |
+| comments | — | comments, comments/host, comments/state, comments/utils |
+| context | context, context/context-entry, context/module | — |
+| conversation | — | conversation |
+| documents | — | documents, documents/attachmentState, documents/generatedFileCards |
+| hosts/ | types | createWebHost |
+| state/ | chat-context, chatProjection, chatSessionHydration, sessionList | agentsViewMarkers, chatAttachments, chatDraft, chatLoopController, chatSessionRuntime, conversationRuntime |
+| stores/ | localTools | — |
+| utils/ | chat-run-projection, chat-steer, chat-tool-scope, localToolStreamSync | model-selection |
+
 ## Client runtime
 
 ```ts
@@ -27,7 +64,7 @@ Hosts own the runtime lifetime independently of view mounts. The visual package 
 and injected commands and imports runtime contracts as types only. Runtime and local-tool execution
 remain in Sentropic, outside the Design System. This packaging change leaves P0 and all acceptance gates intact.
 
-Runtime consumers supply the optional package peers Svelte 5 and `@sentropic/chat-ui` 0.34.1 or 1.x.
+Svelte hosts supply the optional package peers Svelte 5 and `@sentropic/chat-ui` 0.34.1 or 1.x.
 The latter provides neutral model utilities and normalized types; runtime loads no visual component.
 Server consumers of the root entry do not need either peer.
 
