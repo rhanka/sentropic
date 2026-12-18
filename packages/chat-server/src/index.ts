@@ -627,10 +627,16 @@ async function resolveUser(c: Context, deps: ChatServerDeps): Promise<ChatServer
   return user ?? { userId: 'anonymous', workspaceId: null };
 }
 
-function sseEvent(event: ChatServerStreamEvent): string {
+export function encodeChatServerSseEvent(event: ChatServerStreamEvent, cursorId?: string): string {
+  const id = cursorId === undefined ? `${event.streamId}:${event.sequence}` : cursorId;
+  for (const field of [event.eventType, id]) {
+    if (typeof field !== 'string' || !field || /[\r\n\0]/u.test(field)) {
+      throw new TypeError('Invalid SSE field');
+    }
+  }
   return [
     `event: ${event.eventType}`,
-    `id: ${event.streamId}:${event.sequence}`,
+    `id: ${id}`,
     `data: ${JSON.stringify({
       streamId: event.streamId,
       sequence: event.sequence,
@@ -642,7 +648,7 @@ function sseEvent(event: ChatServerStreamEvent): string {
 }
 
 function sseResponse(events: ChatServerStreamEvent[]): Response {
-  return new Response(events.map(sseEvent).join(''), {
+  return new Response(events.map((event) => encodeChatServerSseEvent(event)).join(''), {
     headers: {
       'content-type': 'text/event-stream; charset=utf-8',
       'cache-control': 'no-cache, no-transform',
