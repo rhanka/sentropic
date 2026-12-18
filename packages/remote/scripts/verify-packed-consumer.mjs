@@ -15,12 +15,16 @@ const consumer = resolve(directory);
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
 const problems = [];
 
+const expectedChat = readJson(join(consumer, "package.json")).config?.chatServerCandidate;
 const locks = ['package-lock.json', 'node_modules/.package-lock.json'];
 const candidates = archives.map((file) => ({
   file: basename(file),
   integrity: `sha512-${createHash('sha512').update(readFileSync(file)).digest('base64')}`,
   manifest: JSON.parse(execFileSync('tar', ['-xOzf', file, 'package/package.json'], { encoding: 'utf8' })),
 }));
+
+const chat = candidates.find(({ manifest }) => manifest.name === "@sentropic/chat-server");
+if (!expectedChat || chat?.manifest.version !== expectedChat) problems.push("Unexpected chat-server candidate version");
 
 // The lock npm wrote and the tree npm recorded both name the exact archives. npm 11
 // records no integrity for an archive that is also a root peer: the byte

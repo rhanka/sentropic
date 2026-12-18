@@ -75,3 +75,4 @@
 - [x] R6b reseal parked checkpoints only on the original broker channel for thirty seconds.
 - [x] Track the new projection and test paths in the relocation inventory.
 - [x] R7a authorize the two GET routes and return bounded snapshots from a single watch.
+- [x] R8a pin chat-core 0.3.4 and consume chat-server 0.5.0 from source and verified tarball.
