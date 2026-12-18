@@ -11,6 +11,8 @@
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/remote/src/chat/**`
+  - `packages/remote/src/broker/**`
+  - `packages/remote/tests/chat-view.test.ts`
   - `packages/remote/src/server/chat*.ts`
   - `packages/remote/src/server/remote.ts`
   - `packages/remote/src/main.ts`
@@ -27,6 +29,7 @@
   - [x] Document reason, impact and rollback before exceptions.
 
 ## Feedback Loop
+- [x] Merged origin/feat/rcc-transport at 702e8916b for R2 authenticated mappings.
 - [ ] Integrate M2 and T1 from feat/rcc-mesh and R2 and R3 from feat/rcc-transport when available.
 
 ## AI Flaky tests
