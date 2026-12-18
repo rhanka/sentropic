@@ -87,6 +87,7 @@ export function connectChat(fetcher: typeof fetch, sid: string, view: string, co
       const response = await get('/stream', 'text/event-stream');
       if (!check(response)) return;
       if (!response.headers.get('content-type')?.startsWith('text/event-stream')) throw new Resync();
+      let unsupported = false;
       const parser = createParser({
         maxBufferSize: 65536,
         onError() { throw new Resync(); },
@@ -95,18 +96,27 @@ export function connectChat(fetcher: typeof fetch, sid: string, view: string, co
           if (new TextEncoder().encode(data).length > 65536) throw new Resync();
           const row = JSON.parse(data);
           if (event === 'ping') {
-            if (row.data?.reason === 'unsupported') consumer.state('unavailable');
+            if (row.data?.reason === 'unsupported' && !unsupported) {
+              unsupported = true;
+              consumer.state('unavailable');
+            }
             return;
           }
           if (event === 'stream_ready') {
             if (row.resync || row.data?.resync) throw new Resync();
-            consumer.state(row.data?.reason === 'unsupported' ? 'unavailable' : 'live');
+            unsupported = row.data?.reason === 'unsupported';
+            consumer.state(unsupported ? 'unavailable' : 'live');
             attempt = 0;
             return;
           }
           if (!event || !id || !cursorPattern.test(id)) throw new Resync();
           apply({ ...row, type: event });
           cursor = id;
+          if (unsupported && event === 'status' && row.data?.state === 'capabilities' &&
+              row.data.structuredDeltas === 'installed-qualified') {
+            unsupported = false;
+            consumer.state('live');
+          }
         },
       });
       await bounded(response, request.signal, Infinity, chunk => {
