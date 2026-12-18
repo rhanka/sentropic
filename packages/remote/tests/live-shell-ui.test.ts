@@ -610,7 +610,7 @@ test('should drive split-pane visibility from matchMedia(min-width: 48rem) rathe
   assert.equal(listeners.size, 0);
 });
 
-test('AppChrome switches the setup instructions and copies both workstation commands without reconnecting', async (t) => {
+test('AppChrome switches the setup instructions and copies each confirmed workstation command separately without reconnecting', async (t) => {
   const fixture = browserFixture();
   const { root, window } = fixture;
   const { fetchImpl } = makeFetch({ 'GET /auth/session': { status: 200, body: sessionOk } });
@@ -632,8 +632,9 @@ test('AppChrome switches the setup instructions and copies both workstation comm
   assert.equal(main.querySelector('code'), null);
   const [socket] = fixture.sockets;
   socket.ready();
-  const commands = 'h2a remote enrol\nh2a remote up';
-  assert.equal(main.querySelector('.st-codeSnippet code')?.textContent, commands);
+  const commands = ['h2a remote enrol --confirm enrol', 'h2a remote up --confirm up'];
+  assert.deepEqual([...main.querySelectorAll('.st-codeSnippet code')].map(c => c.textContent), commands);
+  assert.match(main.textContent!, /H2A_REMOTE_CONTROL=1.*h2a remote status/);
   assert.equal(main.querySelector('.st-empty-state__title')?.textContent, 'Connect a workstation');
   assert.doesNotMatch(root.textContent!, /Waiting for sessions/);
   const select = header.querySelector('select')!;
@@ -643,12 +644,13 @@ test('AppChrome switches the setup instructions and copies both workstation comm
   assert.equal(main.querySelector('h2')?.textContent, 'Connecter un poste de travail');
   const copied: string[] = [];
   window.navigator.clipboard.writeText = async (value) => { copied.push(value); };
-  button(main, 'Copier les commandes').click();
+  button(main, 'Copier la commande d’inscription').click();
+  button(main, 'Copier la commande de connexion').click();
   await Promise.resolve();
-  assert.deepEqual(copied, [commands]);
-  assert.equal(main.querySelector('[role=status]')?.textContent, 'Commandes copiées');
+  assert.deepEqual(copied, commands);
+  assert.equal(main.querySelector('[role=status]')?.textContent, 'Commande copiée');
   window.navigator.clipboard.writeText = async () => { throw new Error('denied'); };
-  button(main, 'Copier les commandes').click();
+  button(main, 'Copier la commande de connexion').click();
   await Promise.resolve();
   assert.match(main.querySelector('[role=status]')!.textContent!, /manuellement/);
   assert.equal(fixture.sockets.length, 1);
