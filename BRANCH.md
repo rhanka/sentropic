@@ -37,6 +37,7 @@
   - [x] Document reason, impact and rollback before any exception.
 
 ## Feedback Loop
+- [x] Merge origin/feat/rcc-projection through 2d6f16b78.
 - [x] Merge origin/feat/rcc-projection through c23533089.
 - [x] BR1279-EX2 Integrate shared contracts, candidate pins, HTTP and broker lots from #1275–#1278 in dependency order. Keep upstream tests and Make targets. Revert the corresponding merge to withdraw an integration.
 - [x] Cancel the SSE response reader explicitly on selection change.
