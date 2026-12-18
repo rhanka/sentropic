@@ -39,6 +39,7 @@
   - [x] Document reason, impact and rollback before any exception.
 
 ## Feedback Loop
+- [x] Merge origin/feat/rcc-transport through 5641de41b.
 - [x] BR1279-EX3 The local edge returned 404 for chat bootstrap. Stage only the chat prefix in the platform request. No deployment or cluster change. Remove this prefix to revert to terminal-only routing.
 - [x] Merged origin/feat/rcc-mesh #1277 at 726dd5b49, origin/feat/rcc-transport #1275 at 9d453f19e, origin/feat/rcc-projection #1276 at 0c1176edf and origin/feat/rcc-commands #1278 at a941130ba. Retained L1 styles alongside the shared chat-core pin.
 - [x] U5 Drop evicted DOM blocks when the next event belongs to the same turn.
