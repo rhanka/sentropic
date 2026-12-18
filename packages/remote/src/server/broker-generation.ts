@@ -3,7 +3,7 @@ import pg from 'pg';
 import type { BrokerClock } from '../broker/protocol.ts';
 import { systemClock } from '../broker/protocol.ts';
 import type { QualifiedClockPort, QualifiedClockSample } from './qualified-clock.ts';
-import { deadlineHolds, isQualifiedSample } from './qualified-clock.ts';
+import { deadlineHolds, isQualifiedSample, utcUpper } from './qualified-clock.ts';
 
 /**
  * MONDAY.md r4 §4.3.9 — broker-generation fencing and fail-closed replacement.
@@ -141,8 +141,14 @@ export interface BrokerGenerationHooks {
   readonly onSuperseded: () => void;
   /** Called once when the 6 s unconfirmed window elapses. */
   readonly onGenerationLost: () => void;
-  /** Called once when the request-anchored authority window expires. */
-  readonly onAuthorityExpired?: () => void;
+  /**
+   * Called once when the request-anchored authority window expires.
+   * `hardExpiry` is true when the window was clamped to the v1 timebox
+   * ceiling and the qualified UTC upper bound reached it: the trunk must
+   * then take its single hard-expiry close path (notice, then 1008), not
+   * the generation-unconfirmed close.
+   */
+  readonly onAuthorityExpired?: (info: { readonly hardExpiry: boolean }) => void;
   /** Every successful full-row heartbeat: merge newly discovered restrictions. */
   readonly onHeartbeatRow?: (row: ControlStateFullRow) => void;
   /** The predecessor barrier completed and the watermark committed. */
@@ -304,14 +310,23 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
    * response receipt. A response arriving after its own window cannot install
    * authority.
    */
-  function installAuthority(requestSample: QualifiedClockSample, receivedAtMs: number): boolean {
-    const expires = Math.min(
+  /** The request-anchored authority window end for one qualified sample. */
+  function windowExpiresAt(requestSample: QualifiedClockSample): number {
+    return Math.min(
       options.v1ExpiresAtMs ?? Number.POSITIVE_INFINITY,
       Math.floor(
         requestSample.utcMs - requestSample.utcErrorBoundMs + leaseTtlMs - brokerAuthGuardMs,
       ),
     );
-    if (receivedAtMs >= expires) return false;
+  }
+
+  function installAuthority(requestSample: QualifiedClockSample, receivedAtMs: number): boolean {
+    const expires = windowExpiresAt(requestSample);
+    // m1-r2: the window must still hold under the request sample's UTC
+    // upper bound at receipt — inside [expires-bound, expires) the deadline
+    // may already have passed in true UTC, so authority cannot be installed
+    // (and a clamped v1 window cannot be re-confirmed before v1ExpiresAtMs).
+    if (receivedAtMs + requestSample.utcErrorBoundMs >= expires) return false;
     if (superseded || closed || brokerGeneration === null) return false;
     authorityExpiresAtMs = expires;
     authorityBootDeadline = requestSample.bootTimeMs + Math.min(brokerAuthBootCapMs, leaseTtlMs - brokerAuthGuardMs);
@@ -340,9 +355,18 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
         // the heartbeat hook (which renews native authority on every live
         // link) reads the fresh window instead of lagging one heartbeat
         // behind. The merge itself still carries the full durable row.
+        // m1-r2: a heartbeat landing in [expires-bound, expires) must not
+        // confirm — it would resurrect a clamped window the watchdog may
+        // already have announced as hard-expired (checkUnconfirmed resets
+        // the latch on `confirmed`). A response arriving after its window
+        // (`receivedAtMs >= expires`) keeps the legacy M3 behaviour: nothing
+        // is installed, the expired anchored window stays put for inspection.
+        const expires = windowExpiresAt(requestSample);
+        const inBoundWindow = receivedAtMs < expires &&
+          receivedAtMs + requestSample.utcErrorBoundMs >= expires;
         installAuthority(requestSample, receivedAtMs);
-        confirmed = true;
-        lastConfirmedAt = receivedAtMs;
+        confirmed = !inBoundWindow;
+        if (confirmed) lastConfirmedAt = receivedAtMs;
         mergeRow(row);
       }
     } catch {
@@ -383,10 +407,12 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
     if (deadlineHolds(sample, authorityBootDeadline, authorityExpiresAtMs)) return;
     if (authorityExpiredAnnounced) return;
     authorityExpiredAnnounced = true;
+    const hardExpiry = options.v1ExpiresAtMs !== undefined &&
+      authorityExpiresAtMs === options.v1ExpiresAtMs && utcUpper(sample) >= options.v1ExpiresAtMs;
     authorityExpiresAtMs = null;
     authorityBootDeadline = null;
     confirmed = false;
-    options.hooks?.onAuthorityExpired?.();
+    options.hooks?.onAuthorityExpired?.({ hardExpiry });
     checkUnconfirmed();
   }
 

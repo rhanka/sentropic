@@ -5,18 +5,25 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
   const document = parent.ownerDocument;
   const published = new Map<string, { section: HTMLElement; rows: Map<string, CatalogueRow>; omitted: number }>();
   const pending = new Map<string, { id: string; part: number; rows: Map<string, CatalogueRow> }>();
+  let activeTarget: { nodeId: string; sid: string } | undefined;
   let seq = 0;
 
   function publish(nodeId: string, rows: Map<string, CatalogueRow>, omitted: number) {
     const section = document.createElement('section');
     section.className = 'remote-node';
     const label = document.createElement('h2');
-    label.textContent = nodeId;
+    const dot = Object.assign(document.createElement('span'), { className: 'remote-live-dot' });
+    dot.setAttribute('aria-hidden', 'true');
+    const live = Object.assign(document.createElement('span'), { className: 'remote-badge remote-badge-live', textContent: 'live' });
+    label.append(dot, document.createTextNode(nodeId), live);
     section.append(label);
     if (rows.size) {
       const list = document.createElement('ul');
       for (const row of rows.values()) {
         const item = document.createElement('li');
+        const isActive = activeTarget?.nodeId === nodeId && activeTarget.sid === row.sid;
+        item.className = isActive ? 'remote-row is-active' : 'remote-row';
+        if (isActive) item.setAttribute('aria-current', 'true');
         const title = document.createElement('strong');
         title.textContent = row.name || 'Unnamed session';
         if (row.operable) {
@@ -26,11 +33,14 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
         }
         const metadata = document.createElement('div');
         metadata.className = 'remote-row-meta';
-        for (const value of [row.cliHost, row.workStatus, row.workspaceLabel, row.operable ? '' : 'Terminal unavailable']) {
-          if (!value) continue;
-          const text = document.createElement('span');
-          text.textContent = value;
-          metadata.append(text);
+        const badges: [string | undefined, string][] = [
+          [row.cliHost, 'remote-badge remote-badge-host'],
+          [row.workStatus, /work|run|travail|busy|active/i.test(row.workStatus) ? 'remote-badge remote-badge-status is-working' : 'remote-badge remote-badge-status'],
+          [row.workspaceLabel, 'remote-badge'],
+          [row.operable ? '' : 'Terminal unavailable', 'remote-badge remote-badge-unavailable'],
+        ];
+        for (const [value, className] of badges) {
+          if (value) metadata.append(Object.assign(document.createElement('span'), { className, textContent: value }));
         }
         item.append(metadata);
         list.append(item);
@@ -93,7 +103,17 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
         }
       }
     },
-    clear() {
+    setActive(next?: { nodeId: string; sid: string }) {
+      const prev = activeTarget;
+      activeTarget = next;
+      for (const id of new Set([prev?.nodeId, next?.nodeId])) {
+        if (!id) continue;
+        const slice = published.get(id);
+        if (slice) publish(id, slice.rows, slice.omitted);
+      }
+    },
+    clear(preserveActive = false) {
+      if (!preserveActive) activeTarget = undefined;
       published.clear();
       pending.clear();
       seq = 0;

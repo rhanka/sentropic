@@ -5,6 +5,24 @@ export const negativeFixtures = [
     change: ({ deployment }) => { deployment.spec.replicas = 2; },
   },
   {
+    // The Kubernetes default injects the links when the field is absent.
+    violation: 'the application pod must disable service links',
+    change: ({ deployment }) => { delete deployment.spec.template.spec.enableServiceLinks; },
+  },
+  {
+    violation: 'the application must run as remote without an API token',
+    change: ({ deployment }) => { deployment.spec.template.spec.serviceAccountName = 'default'; },
+  },
+  {
+    // An absent name falls back to the namespace `default` ServiceAccount.
+    violation: 'the migration Job must run as remote-migration without an API token',
+    change: ({ job }) => { delete job.spec.template.spec.serviceAccountName; },
+  },
+  {
+    violation: 'the migration Job must run as remote-migration without an API token',
+    change: ({ job }) => { job.spec.template.spec.automountServiceAccountToken = true; },
+  },
+  {
     violation: 'HPA is forbidden',
     change: ({ resources, deployment }) => {
       resources.push({
@@ -148,7 +166,7 @@ export const negativeFixtures = [
     change: ({ deployment }) => {
       deployment.spec.template.spec.volumes[0].projected.sources.push({
         configMap: {
-          name: 'remote-config-v1',
+          name: 'remote-config',
           items: [{ key: 'REMOTE_AUDIT_DB_URL', path: 'REMOTE_AUDIT_DB_URL' }],
         },
       });

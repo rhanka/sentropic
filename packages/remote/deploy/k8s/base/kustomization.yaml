@@ -1,0 +1,15 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# No route objects live here: the edge IngressRoute and its middleware are
+# owned and authored by the k8s platform team from the rule list in
+# deploy/requests/sentropic-remote.md. A second route object under the same
+# name in this render could overwrite the platform-authored one (or the
+# reverse), so this lot stages rules only, never objects.
+resources:
+  - deployment.yaml
+  - service.yaml
+  - networkpolicy.yaml
+  - networkpolicy-job.yaml
+  - migration-job.yaml
+  # The SQL ConfigMap is generated next to its sources; see ../../sql/.
+  - ../../sql

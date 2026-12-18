@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { inputRecords } from '../src/broker/flow.ts';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
+import { mountPromptBar } from '../src/ui/terminal/prompt-bar.ts';
 import { createXterm, installOutputPolicy, type TerminalSurface } from '../src/ui/terminal/xterm.ts';
 import { Terminal } from '@xterm/xterm/lib/xterm.mjs';
 import {
@@ -30,9 +32,17 @@ test('should replay output, guard paste and stop, and fence input loss at 390 px
   emitOutput('\x1b[32mreplay\x1b[0m', 1);
   emitOutput('\r\nlive', 2);
   assert.equal(chunks.map((bytes) => new TextDecoder().decode(bytes)).join(''), '\x1b[32mreplay\x1b[0m\r\nlive');
+  const keyBar = fixture.root.querySelector<HTMLElement>('[role="group"][aria-label="Terminal keys"]')!;
+  assert.ok(keyBar);
+  assert.equal(keyBar.getAttribute('aria-disabled'), 'true');
+  assert.ok(keyBar.querySelectorAll('button').length >= 10);
   assert.equal(button(fixture.root, 'Esc').disabled, true);
   button(fixture.root, 'Take control').click();
   socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
+  assert.equal(keyBar.getAttribute('aria-disabled'), 'false');
+  assert.equal(button(fixture.root, 'Tab').disabled, false);
+  assert.equal(button(fixture.root, 'Enter').disabled, false);
+  assert.equal(fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send prompt or reply"]')!.disabled, false);
   callbacks.paste('echo hello\n');
   assert.equal(socket.sent.some((record) => record.t === 'term.in'), false);
   button(fixture.root, 'Cancel paste').click();
@@ -59,6 +69,9 @@ test('should replay output, guard paste and stop, and fence input loss at 390 px
   assert.deepEqual(stops, []);
   button(fixture.root, 'Confirm stop').click();
   assert.deepEqual(stops, [{ ...address, nodeId: 'desk' }]);
+  button(fixture.root, 'Tab').click();
+  button(fixture.root, 'Enter').click();
+  assert.deepEqual(input().slice(-2).map((record) => atob(record.dataB64)), ['\t', '\r']);
   button(fixture.root, 'Release control').click();
   assert.deepEqual(socket.sent.filter((record) => record.t === 'term.ctl').at(-1), {
     ...address, t: 'term.ctl', action: 'release', epoch: 2,
@@ -183,4 +196,115 @@ test('should wait for input reconciliation after a remap and never send pending 
   assert.match(fixture.root.textContent!, /may have been delivered/);
   callbacks.key('c');
   assert.deepEqual(socket.sent.filter((record) => record.t === 'term.in').map((record) => atob(record.dataB64)), ['a']);
+});
+
+test('should guard disabled key-bar chips and focus terminal only when pane is visible after successful send', async (t) => {
+  const unit = browserFixture();
+  t.after(async () => { await unit.window.happyDOM.close(); });
+  let unitKeys = 0;
+  let unitFocus = 0;
+  const bar = mountPromptBar(unit.root, {
+    sendLine: () => true,
+    sendKey: () => { unitKeys++; return true; },
+    focusTerminal: () => { unitFocus++; },
+  });
+  const unitChip = button(unit.root, '1 (Approve)');
+  unitChip.dispatchEvent(new unit.window.MouseEvent('click', { bubbles: true }));
+  assert.equal(unitKeys, 0);
+  assert.equal(unitFocus, 0);
+  bar.dispose();
+
+  const mobile = browserFixture();
+  const mobileApp = mountRemote(mobile.root, mobile);
+  t.after(async () => { mobileApp.dispose(); await mobile.window.happyDOM.close(); });
+  mobile.sockets[0].ready();
+  mobile.sockets[0].emit(snapshotPart(1, 'desk', 'm', [work]));
+  mobile.sockets[0].emit(snapshotEnd(2, 'desk', 'm'));
+  button(mobile.root, work.name!).click();
+  mobile.sockets[0].emit(opened);
+
+  // Synthetic click on a disabled chip must be ignored by the handler.
+  const approve = button(mobile.root, '1 (Approve)');
+  assert.equal(approve.disabled, true);
+  approve.dispatchEvent(new mobile.window.MouseEvent('click', { bubbles: true }));
+  assert.equal(mobile.sockets[0].sent.some((record) => record.t === 'term.in'), false);
+  assert.equal(mobile.surfaces[0].focusCount, 0);
+
+  // On 390px mobile, chip taps send keys without stealing focus to xterm.
+  button(mobile.root, 'Take control').click();
+  mobile.sockets[0].emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
+  const mobileFocusAfterGrant = mobile.surfaces[0].focusCount;
+  button(mobile.root, 'Tab').click();
+  button(mobile.root, 'Enter').click();
+  assert.deepEqual(
+    mobile.sockets[0].sent.filter((record) => record.t === 'term.in').map((record) => atob(record.dataB64)),
+    ['\t', '\r'],
+  );
+  assert.equal(mobile.surfaces[0].focusCount, mobileFocusAfterGrant);
+
+  // On desktop, chip taps focus xterm only when pane is visible AND send succeeds.
+  const desktop = browserFixture();
+  desktop.window.happyDOM.setInnerWidth(1280);
+  desktop.window.happyDOM.setInnerHeight(800);
+  const desktopApp = mountRemote(desktop.root, desktop);
+  t.after(async () => { desktopApp.dispose(); await desktop.window.happyDOM.close(); });
+  desktop.sockets[0].ready();
+  desktop.sockets[0].emit(snapshotPart(1, 'desk', 'd', [work]));
+  desktop.sockets[0].emit(snapshotEnd(2, 'desk', 'd'));
+  button(desktop.root, work.name!).click();
+  desktop.sockets[0].emit(opened);
+  button(desktop.root, 'Take control').click();
+  desktop.sockets[0].emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
+  const focusAfterGrant = desktop.surfaces[0].focusCount;
+
+  button(desktop.root, 'Tab').click();
+  assert.equal(desktop.surfaces[0].focusCount, focusAfterGrant + 1);
+
+  // Hidden xterm pane -> no focus steal.
+  const screen = desktop.root.querySelector<HTMLElement>('.remote-screen')!;
+  screen.hidden = true;
+  button(desktop.root, 'Enter').click();
+  assert.equal(desktop.surfaces[0].focusCount, focusAfterGrant + 1);
+  screen.hidden = false;
+
+  // Failed send (input buffer full) -> no focus steal.
+  for (let i = 0; i < inputRecords; i++) desktop.surfaces[0].callbacks.key('x');
+  const focusBeforeFull = desktop.surfaces[0].focusCount;
+  button(desktop.root, 'Esc').click();
+  assert.equal(desktop.surfaces[0].focusCount, focusBeforeFull);
+  assert.match(desktop.root.textContent!, /Input buffer full/);
+});
+
+test('should render a broker-confirmed opt-out separately from a workstation disconnect', async (t) => {
+  const fixture = browserFixture();
+  const app = mountRemote(fixture.root, { ...fixture });
+  t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
+  const [socket] = fixture.sockets;
+  socket.ready();
+  socket.emit(snapshotPart(1, 'desk', 'o', [work]));
+  socket.emit(snapshotEnd(2, 'desk', 'o'));
+  button(fixture.root, work.name!).click();
+  socket.emit(opened);
+  button(fixture.root, 'Take control').click();
+  socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
+
+  // Broker-known opt-out: the broker relays the trunk `term.closed` as a `term.exit`
+  // carrying the confirmed cause; distinct copy, never worded as a failed local revocation.
+  socket.emit({ t: 'term.exit', ch: 2, sid: work.sid, reason: 'opt-out' });
+  assert.match(fixture.root.textContent!, /retirée du partage/);
+  assert.match(fixture.root.textContent!, /le broker confirme que le poste ne la partage plus/);
+  assert.doesNotMatch(fixture.root.textContent!, /révocation locale|échec de la révocation/i);
+
+  // Any other broker-side closure stays cause-less and gets the generic copy, not the opt-out one.
+  const other = browserFixture();
+  const otherApp = mountRemote(other.root, { ...other });
+  t.after(async () => { otherApp.dispose(); await other.window.happyDOM.close(); });
+  other.sockets[0].ready();
+  other.sockets[0].emit(snapshotPart(1, 'desk', 'p', [work]));
+  other.sockets[0].emit(snapshotEnd(2, 'desk', 'p'));
+  button(other.root, work.name!).click();
+  other.sockets[0].emit(opened);
+  other.sockets[0].emit({ t: 'term.exit', ch: 2, sid: work.sid });
+  assert.match(other.root.textContent!, /Session ended/);
+  assert.doesNotMatch(other.root.textContent!, /retirée du partage/);
 });

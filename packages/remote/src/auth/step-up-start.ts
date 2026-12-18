@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import type { BrokerClock } from '../broker/protocol.ts';
+import type { BrokerClock, Generation } from '../broker/protocol.ts';
 import { systemClock } from '../broker/protocol.ts';
 import type { RecoveryOp, StepUpPurpose } from '../ports/remote.ts';
 import { buildOperateAcquireTargetId, buildRecoveryTargetId } from '../ports/remote.ts';
@@ -56,7 +56,7 @@ export type StepUpIntent =
       readonly acquireChallengeId: string;
       readonly targetId: string;
       readonly sid: string;
-      readonly generation: number | string;
+      readonly generation: Generation;
       readonly incarnation: string;
     }
   | {
@@ -214,7 +214,7 @@ export function acquireIntent(input: {
   readonly userId: string;
   readonly acquireChallengeId: string;
   readonly sid: string;
-  readonly generation: number | string;
+  readonly generation: Generation;
   readonly incarnation: string;
 }): StepUpIntent {
   return Object.freeze({

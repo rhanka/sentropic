@@ -10,8 +10,15 @@
     "url": "git+https://github.com/rhanka/sentropic.git",
     "directory": "packages/remote"
   },
+  "imports": {
+    "#cluster-mesh/upgrade-bridge": {
+      "types": "./src/server/upgrade-bridge.d.ts",
+      "cluster-mesh-sources": "./.cm/hono/upgrade-bridge.ts",
+      "default": "@sentropic/cluster-mesh/hono/upgrade-bridge"
+    }
+  },
   "scripts": {
-    "build": "tsc --noEmit",
+    "build": "tsc --noEmit && node build.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
     "test": "node --disable-warning=ExperimentalWarning --test -- 'tests/**/*.test.ts'"
@@ -34,7 +41,10 @@
     "@types/node": "22.19.17",
     "@types/pg": "8.23.1",
     "@types/ws": "8.18.2",
+    "esbuild": "0.28.1",
     "happy-dom": "21.0.4",
-    "typescript": "5.9.3"
+    "playwright": "1.66.0",
+    "typescript": "5.9.3",
+    "yaml": "2.9.1"
   }
 }

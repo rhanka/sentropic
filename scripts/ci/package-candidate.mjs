@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { classifyPackages, commandPack, createRegistry, DEP_SECTIONS, GuardError, inspectArchive, readContext, readPackedManifest, sha256File } from './publishable-manifests.mjs';
+import { classifyPackages, commandPack, createRegistry, dependencyFloor, DEP_SECTIONS, GuardError, inspectArchive, readContext, readPackedManifest, sha256File } from './publishable-manifests.mjs';
 
 const json = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const fail = message => { throw new GuardError(message); };
@@ -104,7 +104,22 @@ export async function produceCandidates({ root, dir, roots, tuple, tsc, env = pr
         const receipt = receipts.find(row => row.slug === slug);
         return (await registry.lookup(receipt.name, receipt.version)).status === 'absent';
       } });
-    siblingSelection = order.filter(slug => classification.get(slug).severity === 'block');
+    // A stacked PR can inherit an unpublished minimum from its base. Export
+    // those guarded bytes for the installed probes without selecting a publisher
+    // or replacing unrelated peers with workspace builds.
+    const selected = new Set(order.filter(slug => classification.get(slug).severity === 'block'));
+    if (context.event === 'pull_request') {
+      for (const primary of receipts.filter(row => roots.includes(row.slug))) {
+        const packed = readPackedManifest(fs.readFileSync(path.join(dir, primary.file)));
+        for (const sibling of receipts) {
+          const range = packed.dependencies?.[sibling.name];
+          if (range && sibling.bump?.registry === 'absent' && dependencyFloor(range) === sibling.version) {
+            selected.add(sibling.slug);
+          }
+        }
+      }
+    }
+    siblingSelection = order.filter(slug => selected.has(slug));
   }
   const index = { schema: 1, roots, order, tuple, receipts, siblingSelection };
   fs.writeFileSync(path.join(dir, 'candidates.json'), `${JSON.stringify(index, null, 2)}\n`);

@@ -7,7 +7,7 @@ import { BrokerAudit } from '../src/audit/broker.ts';
 import type { BrokerReceipt } from '../src/audit/broker.ts';
 import { createRemoteHealth } from '../src/health/probes.ts';
 import { canonicalBytes, encodeRecord, FrameDecoder } from '../src/server/jcs-wire.ts';
-import { createRemoteListeners } from '../src/server/listeners.ts';
+import { createRemoteMeshHost } from '../src/server/mesh-host.ts';
 import { createRemoteServer } from '../src/server/remote.ts';
 import { createSiteLoginAdapter } from '../src/server/site-login-adapter.ts';
 import { InMemoryControlStateStore } from '../src/server/control-state-store.ts';
@@ -23,7 +23,7 @@ const ownerUserId = 'owner-sub';
 const validCookie = cookieName + '=valid-token';
 
 interface Harness {
-  listeners: ReturnType<typeof createRemoteListeners>;
+  host: ReturnType<typeof createRemoteMeshHost>;
   server: ReturnType<typeof createRemoteServer>;
   trunk: ReturnType<typeof createStaticTrunkAdapter>;
   events: string[];
@@ -46,7 +46,7 @@ function createHarness(): Harness {
   });
 
   const app = new Hono();
-  app.get('/shell', (context) => context.text('shell'));
+  app.get('/assets/shell', (context) => context.text('shell'));
 
   let server!: ReturnType<typeof createRemoteServer>;
   const health = createRemoteHealth(
@@ -94,11 +94,13 @@ function createHarness(): Harness {
     }),
   });
 
-  const listeners = createRemoteListeners({
+  const host = createRemoteMeshHost({
     app,
     audit,
     origin,
     cookieName,
+    meshId: 'remote-preprod',
+    tenantId: 'sentropic',
     trunk,
     health: (request) => health.probe(request),
     host: '127.0.0.1',
@@ -131,7 +133,7 @@ function createHarness(): Harness {
     kill: async ({ revokeKey }) => {
       server.killAll();
       await trunk.killAll({ revokeKey });
-      listeners.closeBrowsers(1000);
+      host.closeBrowsers(1000);
     },
   });
 
@@ -140,14 +142,14 @@ function createHarness(): Harness {
     origin,
     cookieName,
     siteLogin,
-    browser: listeners.browserPort,
+    browser: host.browserPort,
     trunk,
     audit,
     controlState,
     canMutate: () => state.auditReady,
   });
 
-  return { listeners, server, trunk, events, state };
+  return { host, server, trunk, events, state };
 }
 
 class JsonClient {
@@ -257,16 +259,16 @@ class TrunkClient {
   }
 }
 
-test('should split the public and private listeners and fail /readyz closed on audit outage', async (t) => {
-  const { listeners, state } = createHarness();
-  const publicPort = await listeners.listenPublic(0);
-  const healthPort = await listeners.listenHealth(0);
-  t.after(() => listeners.close());
+test('should split the public mesh listener from the private health listener and fail /readyz closed on audit outage', async (t) => {
+  const { host, state } = createHarness();
+  const publicPort = await host.listenPublic(0);
+  const healthPort = await host.listenHealth(0);
+  t.after(() => host.close());
 
-  assert.equal((await fetch('http://127.0.0.1:' + publicPort + '/shell')).status, 200);
+  assert.equal((await fetch('http://127.0.0.1:' + publicPort + '/assets/shell')).status, 200);
   assert.equal((await fetch('http://127.0.0.1:' + publicPort + '/readyz')).status, 404);
   assert.equal((await fetch('http://127.0.0.1:' + healthPort + '/readyz')).status, 200);
-  assert.equal((await fetch('http://127.0.0.1:' + healthPort + '/shell')).status, 404);
+  assert.equal((await fetch('http://127.0.0.1:' + healthPort + '/assets/shell')).status, 404);
 
   state.auditReady = false;
   // R3-X1 / SAT-06: an audit outage never removes the pod from the Service —
@@ -280,9 +282,9 @@ test('should split the public and private listeners and fail /readyz closed on a
 });
 
 test('should refuse /ws/v1 without exact Origin or valid session cookie and /trunk/v1 with browser headers', async (t) => {
-  const { listeners, events } = createHarness();
-  const port = await listeners.listenPublic(0);
-  t.after(() => listeners.close());
+  const { host, events } = createHarness();
+  const port = await host.listenPublic(0);
+  t.after(() => host.close());
 
   const badBrowserHeaders: Record<string, string>[] = [
     { origin: 'https://remote.sent-tech.ca', cookie: validCookie },
@@ -310,9 +312,9 @@ test('should refuse /ws/v1 without exact Origin or valid session cookie and /tru
 });
 
 test('should bridge live trunk catalogue and terminal I/O to browser and close both on authenticated kill', async (t) => {
-  const { listeners, events, state } = createHarness();
-  const port = await listeners.listenPublic(0);
-  t.after(() => listeners.close());
+  const { host, events, state } = createHarness();
+  const port = await host.listenPublic(0);
+  t.after(() => host.close());
 
   // 1. Connect simulated h2a agent and complete Clause 17 Ed25519 handshake.
   const trunk = new TrunkClient('ws://127.0.0.1:' + port + '/trunk/v1');
@@ -466,9 +468,9 @@ test('should bridge live trunk catalogue and terminal I/O to browser and close b
 });
 
 test('should terminate live browser sockets on POST /auth/logout even during audit outage (Review #5)', async (t) => {
-  const { listeners, state } = createHarness();
-  const port = await listeners.listenPublic(0);
-  t.after(() => listeners.close());
+  const { host, state } = createHarness();
+  const port = await host.listenPublic(0);
+  t.after(() => host.close());
 
   const browser = new JsonClient('ws://127.0.0.1:' + port + '/ws/v1', { origin, cookie: validCookie });
   t.after(() => browser.close());
@@ -484,9 +486,9 @@ test('should terminate live browser sockets on POST /auth/logout even during aud
 });
 
 test('should drain cleanly on shutdown and refuse subsequent requests', async (t) => {
-  const { listeners, server } = createHarness();
-  const port = await listeners.listenPublic(0);
-  t.after(() => listeners.close());
+  const { host, server } = createHarness();
+  const port = await host.listenPublic(0);
+  t.after(() => host.close());
 
   const browser = new JsonClient('ws://127.0.0.1:' + port + '/ws/v1', { origin, cookie: validCookie });
   t.after(() => browser.close());
@@ -496,4 +498,55 @@ test('should drain cleanly on shutdown and refuse subsequent requests', async (t
   assert.equal(server.isAccepting(), false);
   const closeCode = await browser.closed;
   assert.equal(closeCode, 1001);
+});
+
+test('should admit every request and both upgrades through the mesh authority', async (t) => {
+  const { host } = createHarness();
+  const port = await host.listenPublic(0);
+  t.after(() => host.close());
+  assert.deepEqual(host.admissions(), { accepted: 0, refused: 0 });
+
+  assert.equal((await fetch('http://127.0.0.1:' + port + '/assets/shell')).status, 200);
+  assert.deepEqual(host.admissions(), { accepted: 1, refused: 0 });
+  const browser = new JsonClient('ws://127.0.0.1:' + port + '/ws/v1', { origin, cookie: validCookie });
+  t.after(() => browser.close());
+  await browser.opened;
+  assert.deepEqual(host.admissions(), { accepted: 2, refused: 0 });
+  const trunk = new TrunkClient('ws://127.0.0.1:' + port + '/trunk/v1');
+  t.after(() => trunk.close());
+  await trunk.waitFor((frame) => frame.t === 'hello');
+  assert.deepEqual(host.admissions(), { accepted: 3, refused: 0 });
+});
+
+test('should refuse requests and upgrades once the host stopped accepting', async (t) => {
+  const { host } = createHarness();
+  const port = await host.listenPublic(0);
+  t.after(() => host.close());
+  host.stopAccepting();
+
+  assert.equal((await fetch('http://127.0.0.1:' + port + '/assets/shell')).status, 503);
+  const refused = new WebSocket('ws://127.0.0.1:' + port + '/ws/v1', { headers: { origin, cookie: validCookie } });
+  const status = await new Promise<number | undefined>((resolve) => {
+    refused.once('unexpected-response', (_request, response) => resolve(response.statusCode));
+    refused.on('error', () => undefined);
+  });
+  refused.terminate();
+  assert.equal(status, 503);
+  assert.deepEqual(host.admissions(), { accepted: 0, refused: 0 });
+});
+
+test('should close in bounded time when a peer never answers the close frame', async (t) => {
+  const { host } = createHarness();
+  const port = await host.listenPublic(0);
+  const browser = new JsonClient('ws://127.0.0.1:' + port + '/ws/v1', { origin, cookie: validCookie });
+  t.after(() => browser.close());
+  await browser.opened;
+  // A stopped reader never sees the close frame, as a suspended laptop does not.
+  browser.socket.pause();
+
+  const started = Date.now();
+  await host.close();
+  // The clean-stop marker is written after this resolves and the process exits
+  // hard after 15 s: waiting on the peer would leave the replacement locked.
+  assert.ok(Date.now() - started < 5_000, 'closure waited ' + (Date.now() - started) + ' ms');
 });

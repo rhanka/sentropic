@@ -36,8 +36,18 @@ interface ChannelAddress {
   ch: number;
   sid: string;
 }
+/**
+ * The terminal instance generation, canonically an opaque non-empty string: the
+ * workstation mints it (`randomUUID()` in `h2a-runtime`) and the broker only
+ * carries it. `term.opened`, `term.ctl.state`, `term.out` and every forwarded
+ * session operation name the same value, so a renumbered per-link ordinal would
+ * lose the identity the opt-in is bound to.
+ */
+export type Generation = string;
+/** Browser-originated records may still carry a legacy decimal; the ingress normalizes it. */
+type BrowserGeneration = Generation | number;
 interface TerminalAddress extends ChannelAddress {
-  generation: number;
+  generation: Generation;
   incarnation: string;
   /**
    * r4 §4.3.4: the fresh opaque share revision of the current opt-in, captured
@@ -46,6 +56,15 @@ interface TerminalAddress extends ChannelAddress {
    * field is never trusted — the broker always forwards its captured value.
    */
   shareRevision?: string;
+}
+/**
+ * A browser-originated record addresses a terminal by generation, but the page
+ * may still hold a value minted before the opaque-string cutover, so the ingress
+ * accepts a legacy decimal and normalizes it to `String(value)` before the
+ * broker touches it.
+ */
+interface BrowserTerminalAddress extends Omit<TerminalAddress, 'generation'> {
+  generation: BrowserGeneration;
 }
 
 export interface Credit {
@@ -64,7 +83,7 @@ export interface Open extends ChannelAddress {
   cols: number;
   rows: number;
 }
-export interface Resume extends TerminalAddress {
+export interface Resume extends BrowserTerminalAddress {
   t: 'resume';
   nodeId: string;
   afterSeq: number | null;
@@ -91,7 +110,7 @@ export interface Output extends ChannelAddress {
   segLast: boolean;
   dataB64: string;
 }
-export interface Input extends TerminalAddress {
+export interface Input extends BrowserTerminalAddress {
   t: 'term.in';
   epoch: number;
   inSeq: number;
@@ -106,7 +125,7 @@ export interface InputAck {
   result: 'applied' | 'refused' | 'uncertain';
   reason?: string;
 }
-export interface InputSync extends TerminalAddress {
+export interface InputSync extends BrowserTerminalAddress {
   t: 'term.in.sync';
   epoch: number;
   lastAckedInSeq: number;
@@ -117,7 +136,7 @@ interface InputSynced extends ChannelAddress {
   syncedThroughInSeq: number;
   evicted: boolean;
 }
-export type Control = TerminalAddress & { t: 'term.ctl' } & (
+export type Control = BrowserTerminalAddress & { t: 'term.ctl' } & (
   | {
       action: 'acquire';
       acquireChallengeId?: string;
@@ -131,11 +150,11 @@ export interface Resize extends ChannelAddress {
   cols: number;
   rows: number;
   /** r4 §4.3.4: forwarded resizes carry the captured native identity and share revision. */
-  generation?: number;
+  generation?: BrowserGeneration;
   incarnation?: string;
   shareRevision?: string;
 }
-export interface Stop extends TerminalAddress {
+export interface Stop extends BrowserTerminalAddress {
   t: 'term.stop';
   /** §4.3.7: `term.stop` also needs the explicit confirmation. */
   confirm?: 'terminate-cli';
@@ -148,7 +167,13 @@ export type Loss = 'taken-back' | 'lost-link' | 'idle-released' | 'released';
  * lane adds its own copy. The wire string is exactly `lease-expired`.
  */
 export const leaseExpiredLoss = 'lease-expired' as unknown as Loss;
-export type LossOrLeaseExpired = Loss | 'lease-expired';
+/**
+ * cond5 row 16 wire-only loss, exactly like `leaseExpiredLoss`: the workstation's
+ * own lease clock jumped, so it released a lease that was still live on the
+ * broker. The relayed state is `clockJumpLoss`, and `src/ui` carries the copy.
+ */
+export const clockJumpLoss = 'clock-jump' as unknown as Loss;
+export type LossOrLeaseExpired = Loss | 'lease-expired' | 'clock-jump';
 export type ControlRefusalReason =
   | StepUpRefusalReason
   | 'v1-timebox-expired'
@@ -249,7 +274,7 @@ export interface StepUpPendingFrame {
   t: 'term.ctl.state';
   ch: number;
   sid: string;
-  generation: number;
+  generation: Generation;
   incarnation: string;
   state: ControlState['state'];
   acquireChallengeId: string;
@@ -262,6 +287,13 @@ interface Exit extends ChannelAddress {
   t: 'term.exit';
   code?: number;
   signal?: string;
+  /**
+   * r4 (M7): broker-confirmed closure cause. The broker relays the trunk
+   * `term.closed` opt-out as a browser `term.exit` carrying this reason, so the
+   * UI renders it distinctly from a disconnected or unavailable workstation —
+   * never as a failed local revocation.
+   */
+  reason?: 'opt-out';
 }
 /**
  * §4.3.4: the workstation emits `term.closed { reason: 'opt-out' }` when
@@ -278,6 +310,19 @@ interface Gap {
   ch: number;
   fromSeq: number;
   toSeq: number;
+}
+/**
+ * Rows 12–13: the workstation's own failure on one channel. `ch: 1` names the
+ * catalogue producer, `ch >= 2` names a terminal — before `term.opened` it is a
+ * locally refused open, after it a runtime failure. Never a trunk-level error:
+ * the channel is freed and the browser is told, the link stays up.
+ */
+export interface Err {
+  t: 'err';
+  ch: number;
+  code: string;
+  retryable: boolean;
+  retryAfterMs?: number;
 }
 
 export type BrowserErrorCode =
@@ -318,7 +363,18 @@ export type BrowserMessage =
   | Exit
   | { t: 'err'; ch: number; code: BrowserErrorCode; retryable: boolean };
 export type BrowserFrame = BrowserMessage & { v: 1; s: number };
-export type TrunkRecord = CatalogueRecord | Opened | Output | InputAck | InputSynced | ControlState | Gap | Exit | Closed;
+export type TrunkRecord =
+  | CatalogueRecord
+  | Opened
+  | Output
+  | InputAck
+  | InputSynced
+  | ControlState
+  | Gap
+  | Exit
+  | Closed
+  | Close
+  | Err;
 export type TrunkFrame =
   | Open
   | Input
