@@ -48,7 +48,7 @@ function pngBytes(seed: number, size: number): Uint8Array {
  * LOT 1 host profile: the RADAR shape plus the three upload capabilities.
  * Inline publish stays small (64 KiB) so the 9.7 MB dossier can ONLY travel
  * through signed PUTs; the release budget carries the server maxima
- * (255 files / 16 MiB per file / 64 MiB per release).
+ * (255 files / 32 MiB per file / 64 MiB per release).
  */
 function lot1Profile(): ArtifactProviderProfile {
   return {
@@ -60,7 +60,7 @@ function lot1Profile(): ArtifactProviderProfile {
         idempotencyKeyMaxUnits: 256 }, defaults: { parameters: {} } },
       { operation: 'publish', limits: { idempotencyKeyMaxUnits: 256, publishFilesMin: 1, publishFilesMax: 32,
         maxDecodedFileBytes: 65536, maxDecodedTotalBytes: 65536,
-        releaseFilesMax: 255, releaseFileBytesMax: 16 * 1024 * 1024, releaseTotalBytesMax: 64 * 1024 * 1024 },
+        releaseFilesMax: 255, releaseFileBytesMax: 32 * 1024 * 1024, releaseTotalBytesMax: 64 * 1024 * 1024 },
         defaults: { profile: {} } },
       { operation: 'list', limits: { listLimitMin: 1, listLimitMax: 100 }, defaults: { limit: 20, offset: 0 } },
       { operation: 'get', limits: {}, defaults: {} },
