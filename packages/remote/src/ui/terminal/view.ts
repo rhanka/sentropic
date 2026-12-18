@@ -142,6 +142,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     // A click that starts a flow keeps the button disabled until the flow releases the popup.
     take.disabled = !mapped || epoch !== undefined || waiting || syncing || ended || !!stepUpRequest;
     release.disabled = epoch === undefined || waiting || ended;
+    if (options.toolbar) { take.hidden = epoch !== undefined; release.hidden = epoch === undefined; }
     stop.disabled = !stopIfIncarnation || !canType() || !!stopRequest;
     const enabled = canType();
     const visible = !host.closest('[hidden], [inert]');

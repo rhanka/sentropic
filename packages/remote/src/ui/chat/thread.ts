@@ -68,6 +68,7 @@ export function thread(parent: HTMLElement, permission: (node: HTMLElement, bloc
       }
       Object.assign(node, { variant: 'code', blocks: message.blocks, status: message.status });
       node.setAttribute('role', 'article');
+      node.dataset.author = message.role;
       node.firstElementChild!.textContent = message.role === 'user' ? (fr ? 'Toi' : 'You') : 'Assistant';
       node.lastElementChild!.textContent = message.status && message.status !== 'stop' ? message.status : '';
       for (const block of message.blocks) {
