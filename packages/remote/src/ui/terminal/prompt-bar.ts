@@ -16,7 +16,7 @@ export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
   const bar = doc.createElement('div');
   bar.className = 'st-chatComposer';
   const form = doc.createElement('form');
-  form.className = 'st-chatComposer__toolbar';
+  form.className = 'st-chatComposer__actions';
   const input = Object.assign(doc.createElement('input'), {
     type: 'text', className: 'st-control st-control--md', placeholder: 'Type a prompt or reply…',
     autocomplete: 'off', spellcheck: false,

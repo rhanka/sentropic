@@ -188,7 +188,7 @@
     "src/server/trunk-v1-static.ts": "a7492dd28d54513ff1aaeee91fd4f41f2324bf95aae907a8d72d69bfa8a8d16f",
     "src/ui/catalogue/index.ts": "387eea4e80602a97f6a74fbc9c8be5ddb4444f8514a1b62a8bb776023fb8e040",
     "src/ui/catalogue/transport.ts": "d60c1f23ef56ea5d1d7da9224d0ccb86fd9e7a73d31486ae0a70b2eb0157439a",
-    "src/ui/catalogue/view.ts": "ce9140fecfa0121b688687a75a1aafe82ea80836a067cd48d59413bf0ff6fde0",
+    "src/ui/catalogue/view.ts": "002430a1adc5d71f2a5494fdbb1e5c68422d27a7b75f831825421a7cda9e7f01",
     "src/ui/session-controls/view.ts": "14a36a196464929861c262d95788912f882db023669e304f4404cd8e1e1cc320",
     "src/ui/terminal/view.ts": "56458d9b4fa23688b29ad650999426ad1b7f0ee160e52d6e87c1e01d168e3877",
     "src/ui/terminal/xterm-modules.d.ts": "09e03d5fd947b27b81ab6e65f62e5f0a18fdfa8a6bf83b96684b87c5e45c720f",
