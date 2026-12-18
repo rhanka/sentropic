@@ -12,6 +12,8 @@
   - `BRANCH.md`
   - `packages/artifacts/**`
   - `package-lock.json`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
   - `api/package-lock.json`
   - `api/src/services/mcp/cluster-registry.ts`
   - `api/tests/api/app-mcp-installed.test.ts`
@@ -51,4 +53,5 @@
 - [x] Lot 2 — Align the trusted build, snapshot and verification limits.
   - [ ] Exercise `supervisor-staging.test.ts`, `supervisor-transfer.test.ts`, and `bootstrap-server.test.ts` in CI.
 - [x] Refresh MCP version and APP-P1 compatibility pins and update the candidate test for two maximum-size files.
+- [x] Pin the packed Artifacts 0.2.34 candidate in the Cluster Mesh selected tuple.
 - [ ] Final validation — Verify the artifacts suite, five protected checks, and memory audit in the PR.
