@@ -1,21 +1,24 @@
-# feat(llm-mesh): Linux account metadata reader (h2a#1122 L2)
+# feat(cluster-mesh): account-inventory service (h2a#1122 L3)
 
 ## Objective
-- [x] Read authenticated Linux enrollment metadata for rhanka/h2a#1122 on top of #1264.
+- [x] Serve local V1 inventory for rhanka/h2a#1122 on top of #1264 and #1265.
 
 ## Scope / Guardrails
-- [x] Use synthetic files in test-acct-inv-l2. No services, provider secrets, migrations or writes by the reader.
+- [x] Keep private bindings in the caller and storage in llm-mesh. Use synthetic sources in test-acct-inv-l3.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/llm-mesh/package.json`
-  - `packages/llm-mesh/src/global.d.ts`
-  - `packages/llm-mesh/src/node/index.ts`
-  - `packages/llm-mesh/src/node/keyring/linux-inventory.ts`
-  - `packages/llm-mesh/src/node/keyring/encrypted-file-keyring.ts`
-  - `packages/llm-mesh/tests/inventory-linux.test.ts`
-  - `packages/llm-mesh/tests/decision-public-surface.test.ts`
+  - `packages/cluster-mesh/package.json`
+  - `packages/cluster-mesh/src/modules/contracts.ts`
+  - `packages/cluster-mesh/src/modules/catalog.ts`
+  - `packages/cluster-mesh/src/account-inventory/index.ts`
+  - `packages/cluster-mesh/src/loaders/account-inventory/index.ts`
+  - `packages/cluster-mesh/tests/account-inventory.spec.ts`
+  - `packages/cluster-mesh/tests/account-inventory.packed.mjs`
+  - `packages/cluster-mesh/tests/fixtures/train.ts`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -25,23 +28,21 @@
   - `api/drizzle/*.sql`
 
 ## Feedback Loop
-- [x] Keep source aggregation and CLI behavior in L3 and L4.
-- [x] L2 review fix verified. Fail the store for unsafe or unreadable account leaves, isolate decode errors and reject malformed UTF-8 hints.
-- [x] L2 retains the conservative short-read check. An incomplete read fails with `revision_changed`.
+- [x] Defer the cluster-mesh version bump and final catalog floor to integration with main.
 
 ## AI Flaky tests
 - [x] No exceptions.
 
 ## Orchestration Mode (AI-selected)
-- [x] Mono-branch for L2.
+- [x] Mono-branch for L3.
 
 ## UAT Management
-- [x] Use isolated Linux fixtures and the package entry point. No UI or CLI changes.
+- [x] Exercise the packed loader with synthetic sources only. No CLI or network services.
 
 ## Plan / Todo (lot-based)
-- [x] Verify the L1 base and run four failing cases in `packages/llm-mesh/tests/inventory-linux.test.ts`.
-- [x] Pin directories and verify bounded reads for the fixed hints document and encrypted leaves.
-- [x] Authenticate only the index, public record, ownership claim and removal marker. Reuse the L1 classifier.
-- [x] Verify error isolation, key selection, file substitution and read-only behavior.
-- [x] Verify that all ten encrypted fixtures return UTC milliseconds for enrollment, update and observation times.
-- [x] Bump the patch version and matching test pin, typecheck, run the package tests and check packed exports. All 2,295 tests passed in 140 files.
+- [x] Capture four RED cases in `tests/account-inventory.spec.ts` and `tests/account-inventory.packed.mjs`.
+- [x] Register the guarded leaf and reduce ordered results into local V1.
+- [x] Check failure isolation, topology and exact output. Typecheck, test and verify the packed pair.
+- [x] Align the integration and selected packaging fixtures with the packed llm-mesh 0.38.20 candidate.
+- [x] Verify 120 changed production lines. Package tests passed on Node 24.16.0 with 3,330 passing, 382 skipped and 2 TODO. Both packed tests passed.
+- [x] Use the synthetic Git protocol fixture for SQLite Q0. The Git binary path is unverified due to the gitExecutable and gitPath mismatch.

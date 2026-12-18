@@ -29,6 +29,7 @@ export const CLUSTER_MESH_PROVIDER_MODULE_IDS = [
   'memory',
   'comments',
   'notifications',
+  'llm-account-inventory',
   'workspace-store',
   'execution',
 ] as const;
