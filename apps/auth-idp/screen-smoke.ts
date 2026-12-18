@@ -109,6 +109,8 @@ const main = async (): Promise<void> => {
     await page
       .getByRole('heading', { name: /connexion|sign in/i })
       .waitFor({ state: 'visible', timeout: 5000 });
+    // The passkey screen is the shared design-system <st-login-screen> element.
+    await page.locator('st-login-screen').waitFor({ state: 'visible', timeout: 5000 });
     console.log('SCREEN-SMOKE: /authorize -> served /auth/login screen mounted (auth-ui) OK');
 
     // 1b. Register link forwards `continue` (and `login_hint` when present), and
