@@ -94,25 +94,30 @@ export function recordLength(record: unknown): number {
 export class FrameDecoder {
   #pending = Buffer.alloc(0);
 
-  push(chunk: Uint8Array, max = TRUNK_RECORD_MAX_BYTES): Record<string, unknown>[] {
+  push(
+    chunk: Uint8Array, max = TRUNK_RECORD_MAX_BYTES,
+    accept?: (record: Record<string, unknown>, bytes: Buffer) => boolean,
+  ): Record<string, unknown>[] {
     this.#pending = this.#pending.length ? Buffer.concat([this.#pending, chunk]) : Buffer.from(chunk);
     const records: Record<string, unknown>[] = [];
     while (this.#pending.length >= LENGTH_BYTES) {
       const length = this.#pending.readUInt32BE(0);
       if (length < 1 || length > max) throw new RangeError('trunk record is outside its byte budget');
       if (this.#pending.length < LENGTH_BYTES + length) break;
-      const body = this.#pending.subarray(LENGTH_BYTES, LENGTH_BYTES + length).toString('utf8');
+      const body = this.#pending.subarray(LENGTH_BYTES, LENGTH_BYTES + length);
       this.#pending = this.#pending.subarray(LENGTH_BYTES + length);
       let record: unknown;
       try {
-        record = JSON.parse(body);
+        record = JSON.parse(body.toString('utf8'));
       } catch {
         throw new SyntaxError('trunk record is not JSON');
       }
       if (record === null || typeof record !== 'object' || Array.isArray(record)) {
         throw new SyntaxError('trunk record is not an object');
       }
-      records.push(record as Record<string, unknown>);
+      const frame = record as Record<string, unknown>;
+      if (accept && !accept(frame, body)) throw new SyntaxError('invalid trunk record');
+      records.push(frame);
     }
     return records;
   }

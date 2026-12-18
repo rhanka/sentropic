@@ -1,3 +1,4 @@
+import type { SxEvent, SxInput, SxPermission, SxWatch } from '#cluster-mesh/trunk';
 import type { CatalogueRecord } from '../catalogue/read-model.ts';
 import type { StepUpRefusalReason } from '../ports/remote.ts';
 
@@ -364,6 +365,7 @@ export type BrowserMessage =
   | { t: 'err'; ch: number; code: BrowserErrorCode; retryable: boolean };
 export type BrowserFrame = BrowserMessage & { v: 1; s: number };
 export type TrunkRecord =
+  | SxEvent
   | CatalogueRecord
   | Opened
   | Output
@@ -375,7 +377,11 @@ export type TrunkRecord =
   | Closed
   | Close
   | Err;
+// Hop sequence and version are owned by the static adapter.
+export type ChatCommand = Omit<SxInput, 's' | 'v'> | Omit<SxPermission, 's' | 'v'>;
 export type TrunkFrame =
+  | ChatCommand
+  | Omit<SxWatch, 's' | 'v'>
   | Open
   | Input
   | InputSync
