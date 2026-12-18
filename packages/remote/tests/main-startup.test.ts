@@ -283,8 +283,9 @@ test('should boot dual listeners with AuditPgSink fail-closed, strict UI CSP, po
   });
 
   // Static UI on public port with strict CSP; /readyz is 404 on public port.
-  const index = await fetch(`http://127.0.0.1:${ports.publicPort}/`);
-  assert.equal(index.status, 200);
+  const index = await fetch(`http://127.0.0.1:${ports.publicPort}/`, { redirect: 'manual' });
+  assert.equal(index.status, 302);
+  assert.equal(index.headers.get('location'), '/auth/login');
   assert.equal(
     index.headers.get('content-security-policy'),
     buildContentSecurityPolicy(config.base.publicOrigin),

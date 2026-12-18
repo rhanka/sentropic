@@ -75,10 +75,13 @@ async function provesServing(): Promise<Control> {
 
 if (phase === 'startup') {
   const state = await provesServing();
-  const index = await fetch(app + '/');
-  assert.equal(index.status, 200);
+  const index = await fetch(app + '/', { redirect: 'manual' });
+  assert.equal(index.status, 302);
+  assert.equal(index.headers.get('location'), '/auth/login');
+  assert.equal(await index.text(), '');
   assert.match(index.headers.get('content-security-policy') ?? '', /script-src 'self'/u);
-  const html = await index.text();
+  // The browser gate loads the signed-in document. Probe every referenced asset here.
+  const html = readFileSync('src/ui/shell/index.html', 'utf8');
   const assets = [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/gu)].map((match) => match[1]);
   assert.ok(assets.some((path) => path.endsWith('.js')) && assets.some((path) => path.endsWith('.css')), html);
   for (const path of [...assets, '/auth/step-up/blank', '/auth/step-up/done']) {
@@ -87,7 +90,7 @@ if (phase === 'startup') {
     assert.ok((await response.arrayBuffer()).byteLength > 0, path);
   }
   assert.equal(await statusOf(app + '/healthz/control'), 404, 'the control plane is not public');
-  console.log(`ok ${phase}: the shell and its ${assets.length} assets are served`);
+  console.log(`ok ${phase}: the shell redirects and its ${assets.length} assets are served`);
   await provesAppend();
   writeFileSync(statePath, JSON.stringify({ generation: state.brokerGeneration, refused: await rows('upgrade-refused') }));
 } else if (phase === 'restart') {

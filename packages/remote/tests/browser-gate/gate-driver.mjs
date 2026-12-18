@@ -176,12 +176,12 @@ async function assertVisibleOutput(page, marker, color) {
 
 async function signIn(page) {
   await page.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
-  await page.getByRole('link', { name: 'Sign in with Passkey', exact: true }).click();
   await page.locator('#gate-approve').waitFor({ timeout: 30_000 });
   assert.equal(new URL(page.url()).origin, issuerOrigin, 'sign-in happens on the provider origin');
   await page.locator('#gate-approve').click();
   await page.getByRole('button', { name: shells.main.name, exact: true }).waitFor({ timeout: 30_000 });
   assert.equal(page.url(), `${origin}/`);
+  assert.equal(await page.locator('.remote-shell').count(), 1);
 }
 
 async function acquire(page, shell) {
