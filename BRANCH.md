@@ -59,3 +59,4 @@
 - [x] R5b scope pending actions to one live reader and strip stale handles.
 - [x] R6b reseal parked checkpoints only on the original broker channel for thirty seconds.
 - [x] Track the new projection and test paths in the relocation inventory.
+- [x] R7a authorize the two GET routes and return bounded snapshots from a single watch.
