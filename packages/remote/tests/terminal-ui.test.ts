@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { inputRecords } from '../src/broker/flow.ts';
+import { openTerminal } from '../src/ui/terminal/view.ts';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { mountPromptBar } from '../src/ui/terminal/prompt-bar.ts';
 import { createXterm, installOutputPolicy, type TerminalSurface } from '../src/ui/terminal/xterm.ts';
@@ -308,4 +309,34 @@ test('should render a broker-confirmed opt-out separately from a workstation dis
   other.sockets[0].emit({ t: 'term.exit', ch: 2, sid: work.sid });
   assert.match(other.root.textContent!, /Session ended/);
   assert.doesNotMatch(other.root.textContent!, /retirée du partage/);
+});
+
+test('chat and terminal share one view, grant and revocation boundary', async (t) => {
+  const f = browserFixture();
+  const sent: string[] = [];
+  const controller = openTerminal(f.root, {
+    ...address, nodeId: 'desk', title: 'Work', close() {}, terminal: f.terminal,
+    send(frame) { sent.push(frame.t); return true; },
+  });
+  t.after(async () => { controller.dispose(); await f.window.happyDOM.close(); });
+  const changes: boolean[] = [];
+  controller.subscribe(state => changes.push(state.writable));
+  controller.start();
+  controller.acquire();
+  const chatViewRef = 'a'.repeat(32);
+  controller.receive({ ...opened, v: 1, s: 1, chatViewRef });
+  assert.equal(controller.snapshot().view, chatViewRef);
+  assert.ok(!f.root.innerHTML.includes(chatViewRef));
+  controller.acquire();
+  controller.acquire();
+  assert.deepEqual(sent, ['term.open', 'credit', 'term.ctl']);
+  controller.receive({ ...address, v: 1, s: 2, t: 'term.ctl.state', state: 'granted', epoch: 5 });
+  assert.equal(controller.snapshot().epoch, 5);
+  assert.equal(changes.at(-1), true);
+  controller.grantRevoked();
+  assert.equal(changes.at(-1), false);
+  controller.suspend();
+  assert.equal(controller.snapshot().view, undefined);
+  controller.release();
+  assert.equal(sent.length, 3);
 });
