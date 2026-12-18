@@ -10,7 +10,7 @@ import { getRequestListener } from '@hono/node-server';
 import { createClusterMeshPlugin, createClusterMeshRuntime } from '@sentropic/cluster-mesh';
 import { AuditPgSink, auditReadinessProbeSql } from '../src/audit/pg-sink.ts';
 import type { BrokerReceipt } from '../src/audit/broker.ts';
-import { createMondayRemoteRuntime, readMondayServerConfig } from '../src/main.ts';
+import { buildContentSecurityPolicy, createMondayRemoteRuntime, readMondayServerConfig } from '../src/main.ts';
 import type { BrokerGeneration, BrokerGenerationState } from '../src/server/broker-generation.ts';
 import { InMemoryControlStateStore } from '../src/server/control-state-store.ts';
 import * as feature from '../src/server/feature.ts';
@@ -185,9 +185,14 @@ async function observe(port: number, probe: Probe) {
 const owner = { origin, cookie: ownerCookie };
 const probes: readonly Probe[] = [
   // The UI the dedicated origin serves at its exact root, and its assets.
-  { method: 'GET', path: '/', status: 200 },
-  { method: 'GET', path: '/?previousConnectionId=c-1', status: 200 },
-  { method: 'HEAD', path: '/', status: 200 },
+  { method: 'GET', path: '/', status: 302 },
+  { method: 'GET', path: '/', headers: { cookie: '__Host-remote_session=invalid' }, status: 302 },
+  { method: 'GET', path: '/', headers: owner, status: 200 },
+  { method: 'GET', path: '/', headers: { accept: 'text/html,application/xhtml+xml' }, status: 302 },
+  { method: 'GET', path: '/', headers: { accept: 'text/html;q=0,application/json' }, status: 401 },
+  { method: 'GET', path: '/', headers: { accept: 'application/json' }, status: 401 },
+  { method: 'GET', path: '/?previousConnectionId=c-1', status: 302 },
+  { method: 'HEAD', path: '/', status: 302 },
   { method: 'POST', path: '/', body: 'x', status: 404 },
   { method: 'GET', path: '/assets/app.js', status: 200 },
   { method: 'GET', path: '/assets/remote.css', status: 200 },
@@ -223,6 +228,17 @@ test('the shipped entrypoint answers the UI and control routes exactly as its ow
     const label = `${probe.method} ${probe.path} ${JSON.stringify(probe.headers ?? {})}`;
     const expected = await observe(directPort, probe);
     assert.equal(expected.status, probe.status, `${label}: the root answers as documented`);
+    const headers = new Map(expected.headers);
+    if (probe.status === 200 && probe.path === '/') {
+      assert.equal(headers.get('content-security-policy'), buildContentSecurityPolicy(origin));
+      assert.match(expected.body, /<body>remote<\/body>/u);
+    }
+    if (probe.status === 302) {
+      assert.equal(headers.get('location'), '/auth/login');
+      assert.equal(headers.get('cache-control'), 'no-store');
+      assert.equal(expected.body, '');
+    }
+    if (probe.status === 401) assert.equal(headers.has('location'), false);
     assert.deepEqual(await observe(shipped.publicPort, probe), expected, label);
   }
 });
@@ -230,7 +246,7 @@ test('the shipped entrypoint answers the UI and control routes exactly as its ow
 test('the shipped entrypoint is the mesh composition: claims, path refusal and admission apply', async (t) => {
   const { publicPort, admissions } = await dedicatedRuntime(t);
   const before = admissions();
-  assert.equal((await observe(publicPort, { method: 'GET', path: '/', status: 200 })).status, 200);
+  assert.equal((await observe(publicPort, { method: 'GET', path: '/', headers: owner, status: 200 })).status, 200);
   assert.deepEqual(admissions(), { accepted: before.accepted + 1, refused: before.refused });
   // An encoded separator is refused by the namespace router before any admission.
   const refused = await observe(publicPort, { method: 'GET', path: '/assets/%2fapp.js', status: 400 });
@@ -271,6 +287,6 @@ test('a HEAD probe of the root leaves the connection usable, as its own root doe
     await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 50))]);
     if (!socket.destroyed) socket.write('GET / HTTP/1.1\r\nHost: remote\r\nConnection: close\r\n\r\n');
     await closed;
-    assert.equal(received.match(/^HTTP\/1\.1 200 /gmu)?.length, 2, `${name}: ${received}`);
+    assert.equal(received.match(/^HTTP\/1\.1 302 /gmu)?.length, 2, `${name}: ${received}`);
   }
 });

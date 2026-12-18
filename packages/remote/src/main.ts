@@ -33,7 +33,7 @@ import { createLinuxQualifiedClock } from './server/qualified-clock.ts';
 import type { QualifiedClockPort } from './server/qualified-clock.ts';
 import { createRemoteServer } from './server/remote.ts';
 import { createSiteLoginAdapter } from './server/site-login-adapter.ts';
-import type { KillWireResult, SiteLoginBackend } from './server/site-login-adapter.ts';
+import type { KillWireResult, SiteLoginAdapter, SiteLoginBackend } from './server/site-login-adapter.ts';
 import {
   createStepUpGate,
   createUnavailableStepUpProofSource,
@@ -346,7 +346,7 @@ export function buildContentSecurityPolicy(publicOrigin: string): string {
   ].join('; ');
 }
 
-function mountStaticUi(app: Hono, uiDistDir: string, publicOrigin: string): void {
+function mountStaticUi(app: Hono, uiDistDir: string, publicOrigin: string, siteLogin: SiteLoginAdapter): void {
   const rootDir = resolve(uiDistDir);
   const csp = buildContentSecurityPolicy(publicOrigin);
 
@@ -367,6 +367,15 @@ function mountStaticUi(app: Hono, uiDistDir: string, publicOrigin: string): void
       return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
     }
     const ext = extname(target).toLowerCase();
+    if (ext === '.html' && !await siteLogin.verifyOwnerSession(context.req.raw)) {
+      const headers = new Headers({ 'Cache-Control': 'no-store', 'Content-Security-Policy': csp });
+      const accept = context.req.header('accept') ?? '*/*';
+      const html = accept.split(',').some((range) =>
+        /^(?:text\/(?:html|\*)|\*\/\*)(?:\s*;|$)/iu.test(range.trim()) && !/;\s*q=0(?:\.0*)?(?:;|$)/iu.test(range));
+      if (!html) return new Response(null, { status: 401, headers });
+      headers.set('Location', '/auth/login');
+      return new Response(null, { status: 302, headers });
+    }
     return new Response(new Uint8Array(body), {
       status: 200,
       headers: {
@@ -937,7 +946,7 @@ export function createMondayRemoteRuntime(
     },
   });
 
-  mountStaticUi(app, config.uiDistDir, config.base.publicOrigin);
+  mountStaticUi(app, config.uiDistDir, config.base.publicOrigin, siteLogin);
 
   let pruneTimer: ReturnType<typeof setInterval> | undefined;
   let sweepTimer: ReturnType<typeof setInterval> | undefined;
