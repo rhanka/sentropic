@@ -23,7 +23,7 @@
   - [x] BR1270-EX1. Refresh root lock metadata for Remote’s CSS-only design-system dependency. Workspace CI installs from this lock. Revert the lock with the dependency.
 
 ## Feedback Loop
-- [ ] Reconcile the #1270 retry cleanup with the AppChrome resize listener on logout and disposal.
+- [x] Reconcile the #1270 retry cleanup with the AppChrome resize listener on logout and disposal.
 - [x] Use the published React package’s static stylesheet, whose Entropic dependency matches 0.11.0. Elements 0.23.0 exposes standalone chart and dossier shells.
 
 ## AI Flaky tests
@@ -44,8 +44,8 @@
 - [x] Keep internal session identifiers out of the DOM and preserve keyboard focus across updates.
 - [x] Display the bilingual enrolment steps and the copy action when no workstation is connected.
 - [x] Mount xterm in `#main-panel` with the inverse surface and text tokens and the CodeSnippet font. The conversation view remains a separate lot.
-- [x] Build Remote and run the standalone and workspace suites. Both passed 508 tests with 39 conditional skips.
-- [x] Pass the 89 focused tests in live-shell-ui, catalogue-ui, terminal-ui, terminal-csp, step-up-ui, step-up-connection, step-up-recovery-ui and relocation-equivalence.
+- [x] Build Remote and run the standalone and workspace suites. Verify the same packed consumer using the local contracts and cluster-mesh candidates.
+- [x] Pass the 92 focused tests in live-shell-ui, catalogue-ui, terminal-ui, terminal-csp, step-up-ui, step-up-connection, step-up-recovery-ui and relocation-equivalence.
 - [x] Run Chromium at 1366 × 850 and 390 × 844 against the built shell under the product CSP, with synthetic identity, catalogue and PTY frames. Verify copy, keyboard selection, close, focus return and the browser gate’s terminal layout assertions.
 - [x] Keep the private Remote package version unchanged.
 - [ ] Verify the five required GitHub checks before handoff. Merge after #1270 with conductor approval.
