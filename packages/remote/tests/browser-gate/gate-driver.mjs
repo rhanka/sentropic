@@ -1,0 +1,366 @@
+#!/usr/bin/env node
+// RC3 browser gate driver: a real Chromium against the candidate image through
+// the tier edge, with the identity provider on its own origin.
+//   sign-in, success (plus a visible terminal), refusal, cancellation, two tabs at once, then
+//   challenge expiry and installed-grant expiry, waited for together on two pages.
+// Every ceremony that ends without control, or loses it, must leave the input
+// disabled and nothing typed may reach the workstation.
+//
+// Started by scripts/candidate-gate.sh. One PASS line per ceremony; a failure
+// prints the page console and the gate events and exits nonzero.
+import { strict as assert } from 'node:assert';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { chromium } from 'playwright';
+
+const control = 'http://127.0.0.1:7443/';
+const artifacts = join(process.env.REMOTE_JOB_RUN_DIR, 'gate');
+const shells = { main: { sid: 'gate-shell', name: 'Gate shell' }, grant: { sid: 'gate-grant-shell', name: 'Gate grant shell' } };
+
+// Verified UI copy (src/ui/step-up/port.ts, src/ui/session-controls/view.ts,
+// src/ui/catalogue/conn-state.ts).
+const copy = {
+  prompt: 'Confirme avec ta passkey pour prendre le contrôle',
+  pending: 'Confirmation en cours de vérification…',
+  expired: 'Ta confirmation passkey a expiré. Confirme avec ta passkey pour prendre le contrôle',
+  timeout: 'La confirmation passkey a expiré. Réessaie.',
+  popupClosed: 'La fenêtre de confirmation a été fermée avant la fin. Réessaie.',
+  granted: 'You have control',
+  released: 'Viewing only',
+  refused: 'Someone recently used this terminal locally',
+  grantInvalidated: 'Autorisation de contrôle révoquée sur cette connexion. Reprends le contrôle avec une nouvelle confirmation passkey.',
+};
+
+// The acquire challenge and the control grant both live 300 s.
+const ttlMs = 300_000;
+const ttlWaitMs = ttlMs + 120_000;
+
+async function gate(body) {
+  const response = await fetch(control, body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) });
+  assert.equal(response.status, 200);
+  return response.json();
+}
+const eventsOf = async (type, sid) => (await gate()).events.filter((event) => event.t === type && (sid === undefined || event.sid === sid));
+
+async function untilGateReady() {
+  const deadline = Date.now() + 180_000;
+  for (;;) {
+    const state = await gate().catch(() => undefined);
+    if (state?.workstationLive) return state.tier;
+    if (Date.now() > deadline) throw new Error('the workstation never reached the candidate');
+    await sleep(500);
+  }
+}
+
+const { remote, issuer } = await untilGateReady();
+const origin = `https://${remote}`;
+const issuerOrigin = `https://${issuer}`;
+assert.notEqual(origin, issuerOrigin);
+
+// ---------------------------------------------------------------------------
+// Page helpers
+// ---------------------------------------------------------------------------
+
+const statusOf = (page) => page.locator('.remote-terminal p[role="status"]').first();
+
+async function waitStatus(page, expected, timeout) {
+  const values = [expected].flat();
+  await page.waitForFunction(
+    (wanted) => wanted.includes(document.querySelector('.remote-terminal p[role="status"]')?.textContent),
+    values, { timeout, polling: 100 },
+  ).catch(async () => {
+    throw new Error(`the status is ${JSON.stringify(await statusOf(page).textContent())}, expected ${JSON.stringify(values)}`);
+  });
+}
+
+async function openTerminal(page, shell) {
+  await page.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: shell.name, exact: true }).click();
+  await waitStatus(page, copy.released, 30_000);
+  await assertNoInput(page, shell);
+}
+
+async function takeControl(page) {
+  const opened = page.waitForEvent('popup', { timeout: 15_000 });
+  await page.getByRole('button', { name: 'Take control', exact: true }).click();
+  const popup = await opened;
+  watch(popup, 'popup');
+  // The popup receives the ticket on the Remote origin over the checked-opener
+  // handoff, then leaves for the identity provider.
+  await popup.locator('#gate-approve').waitFor({ timeout: 30_000 });
+  assert.equal(new URL(popup.url()).origin, issuerOrigin, 'the passkey is confirmed on the provider origin');
+  // The prompt stands until the first retry, 2 s in, learns the challenge is pending.
+  await waitStatus(page, [copy.prompt, copy.pending], 15_000);
+  return popup;
+}
+
+async function confirmPasskey(popup) {
+  const closed = popup.waitForEvent('close', { timeout: 20_000 });
+  await popup.locator('#gate-approve').click();
+  await closed;
+}
+
+async function closeTerminal(page) {
+  await page.getByRole('button', { name: 'Close terminal', exact: true }).click();
+  await page.locator('.remote-terminal').waitFor({ state: 'detached', timeout: 15_000 });
+}
+
+/** Types into the terminal itself, as a person would: click, then keys. */
+async function typeInTerminal(page, line) {
+  await page.locator('.remote-screen').click();
+  await page.keyboard.type(line);
+  await page.keyboard.press('Enter');
+}
+
+const promptControls = ['.remote-prompt-input', '.remote-prompt-form button', '.remote-quick-chips button'];
+
+async function assertInput(page) {
+  await page.waitForFunction(() => document.querySelector('.remote-prompt-input')?.disabled === false, undefined, { timeout: 10_000 });
+}
+
+/** Every write control is disabled, and typing reaches nobody. */
+async function assertNoInput(page, shell) {
+  for (const selector of promptControls) {
+    const disabled = await page.locator(selector).evaluateAll((nodes) => nodes.map((node) => node.disabled));
+    assert.ok(disabled.length > 0 && disabled.every(Boolean), `${selector} is disabled`);
+  }
+  assert.equal(await page.locator('.remote-screen textarea').evaluate((node) => node.readOnly), true, 'the terminal keyboard is read-only');
+  const before = (await eventsOf('term-in', shell.sid)).length;
+  await typeInTerminal(page, 'echo MUST-NOT-ARRIVE');
+  await sleep(1_000);
+  assert.equal((await eventsOf('term-in', shell.sid)).length, before, 'nothing typed without control reaches the workstation');
+}
+
+const channels = (color) => color.match(/[\d.]+/gu).slice(0, 3).map(Number);
+/** The WCAG contrast ratio of two computed colours. */
+function contrast(...colors) {
+  const [light, dark] = colors.map((color) => {
+    const [r, g, b] = channels(color).map((value) => value / 255).map((value) => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }).sort((a, b) => b - a);
+  return (light + 0.05) / (dark + 0.05);
+}
+
+/** The output is on screen: laid out, inside the terminal, fixed-pitch and readable. */
+async function assertVisibleOutput(page, marker, color) {
+  await page.waitForFunction(
+    (text) => [...document.querySelectorAll('.remote-screen .xterm-rows > div')].some((row) => row.textContent.includes(text)),
+    marker, { timeout: 30_000, polling: 200 },
+  ).catch(() => { throw new Error(`${marker} never reached the terminal screen`); });
+  const layout = await page.evaluate((text) => {
+    const box = (node) => { const { x, y, width, height } = node.getBoundingClientRect(); return { x, y, width, height }; };
+    const rows = [...document.querySelectorAll('.remote-screen .xterm-rows > div')];
+    const row = rows.findLast((candidate) => candidate.textContent.includes(text));
+    const span = [...row.querySelectorAll('span')].find((candidate) => candidate.textContent.includes(text)) ?? row;
+    return {
+      screen: box(document.querySelector('.remote-screen')), row: box(row), text: box(span),
+      tops: new Set(rows.map((candidate) => Math.round(candidate.getBoundingClientRect().y))).size, rows: rows.length,
+      color: getComputedStyle(span).color, family: getComputedStyle(span).fontFamily, space: getComputedStyle(span).whiteSpace,
+      background: getComputedStyle(document.querySelector('.remote-screen .xterm-scrollable-element')).backgroundColor,
+    };
+  }, marker);
+  console.log(`terminal layout ${JSON.stringify(layout)}`);
+  assert.ok(layout.screen.width > 200 && layout.screen.height > 100, 'the terminal has a size');
+  assert.ok(layout.text.width > 0 && layout.row.height >= 10, 'the output row has a size');
+  assert.equal(layout.tops, layout.rows, 'the rows do not overlap');
+  assert.ok(layout.row.y >= layout.screen.y && layout.row.y + layout.row.height <= layout.screen.y + layout.screen.height + 1, 'the output is inside the terminal');
+  assert.ok(contrast(layout.color, layout.background) >= 4.5, `the text is readable: ${layout.color} on ${layout.background}`);
+  assert.match(layout.family, /mono|courier/iu, 'the terminal font is fixed-pitch');
+  assert.match(layout.space, /pre/u, 'the terminal keeps its spaces');
+  if (color) assert.deepEqual(channels(layout.color), color, `${marker} keeps its colour`);
+}
+
+// ---------------------------------------------------------------------------
+// Ceremonies
+// ---------------------------------------------------------------------------
+
+async function signIn(page) {
+  await page.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
+  await page.locator('#gate-approve').waitFor({ timeout: 30_000 });
+  assert.equal(new URL(page.url()).origin, issuerOrigin, 'sign-in happens on the provider origin');
+  await page.locator('#gate-approve').click();
+  await page.getByRole('button', { name: shells.main.name, exact: true }).waitFor({ timeout: 30_000 });
+  assert.equal(page.url(), `${origin}/`);
+  assert.equal(await page.locator('.remote-shell').count(), 1);
+  assert.equal(await page.locator('.remote-signin, .remote-cta').count(), 0);
+  const font = await page.evaluate(async () => {
+    const faces = await document.fonts.load('16px Inter');
+    return { loaded: faces.length, family: getComputedStyle(document.body).fontFamily };
+  });
+  assert.ok(font.loaded > 0, 'the browser loaded the self-hosted Inter font');
+  assert.match(font.family, /^Inter,/);
+}
+
+async function acquire(page, shell) {
+  await openTerminal(page, shell);
+  await confirmPasskey(await takeControl(page));
+  await waitStatus(page, copy.granted, 20_000);
+  await assertInput(page);
+}
+
+async function success(page) {
+  await acquire(page, shells.main);
+  const input = page.locator('.remote-prompt-input');
+  await input.fill('echo RC3-PROMPT-$((40+2))');
+  await input.press('Enter');
+  await assertVisibleOutput(page, 'RC3-PROMPT-42');
+  await typeInTerminal(page, 'echo RC3-KEYS-$((40+2))');
+  await assertVisibleOutput(page, 'RC3-KEYS-42');
+  // Agent CLIs draw in 24-bit and palette colours.
+  await typeInTerminal(page, String.raw`printf '\033[38;2;255;170;80mTRUE-%s\033[0m \033[32mGREEN-%s\033[0m\n' $((40+2)) $((40+2))`);
+  await assertVisibleOutput(page, 'TRUE-42', [255, 170, 80]);
+  await assertVisibleOutput(page, 'GREEN-42', [78, 154, 6]);
+  await page.screenshot({ path: join(artifacts, 'terminal.png'), fullPage: true });
+  assert.deepEqual(policyRefusals(), [], 'the restrictive content security policy refuses nothing the page needs');
+
+  await page.getByRole('button', { name: 'Release control', exact: true }).click();
+  await waitStatus(page, copy.released, 15_000);
+  await assertNoInput(page, shells.main);
+  await closeTerminal(page);
+  assert.ok((await eventsOf('term-close', shells.main.sid)).length > 0, 'the workstation saw the terminal close');
+}
+
+async function refusal(page) {
+  await gate({ refuse: true });
+  await openTerminal(page, shells.main);
+  // The proof itself succeeds; the workstation refuses the acquire afterwards.
+  await confirmPasskey(await takeControl(page));
+  await waitStatus(page, copy.refused, 30_000);
+  assert.equal((await eventsOf('term-ctl', shells.main.sid)).at(-1).refused, true);
+  await assertNoInput(page, shells.main);
+  await gate({ refuse: false });
+  await closeTerminal(page);
+}
+
+async function cancellation(page) {
+  await openTerminal(page, shells.main);
+  const acquires = (await eventsOf('term-ctl', shells.main.sid)).length;
+  const popup = await takeControl(page);
+  await popup.close();
+  await waitStatus(page, copy.popupClosed, 15_000);
+  await assertNoInput(page, shells.main);
+  assert.equal((await eventsOf('term-ctl', shells.main.sid)).length, acquires, 'a cancelled ceremony never asks the workstation');
+  await closeTerminal(page);
+}
+
+// Two tabs confirm at once. One browser holds one ceremony: the later tab replaces
+// the earlier one, whose passkey then proves nothing, and which must be able to
+// start over while the other tab keeps its control.
+async function concurrentTabs(replaced, current) {
+  await openTerminal(replaced, shells.main);
+  await openTerminal(current, shells.grant);
+  const acquires = (await eventsOf('term-ctl', shells.main.sid)).length;
+  const popup = await takeControl(replaced);
+  await confirmPasskey(await takeControl(current));
+  await waitStatus(current, copy.granted, 20_000);
+
+  // The done page of the current tab has just woken this one up for nothing.
+  const callback = popup.waitForResponse((response) => new URL(response.url()).pathname === '/auth/callback', { timeout: 20_000 });
+  await popup.locator('#gate-approve').click();
+  assert.equal((await callback).status(), 400, 'the replaced ceremony is refused');
+  assert.equal(popup.isClosed(), false, 'a refusal never closes as a done page does');
+  await assertNoInput(replaced, shells.main);
+  await popup.close();
+  await waitStatus(replaced, copy.popupClosed, 15_000);
+  assert.equal((await eventsOf('term-ctl', shells.main.sid)).length, acquires, 'a refused ceremony never asks the workstation');
+
+  await confirmPasskey(await takeControl(replaced));
+  await waitStatus(replaced, copy.granted, 20_000);
+  await assertInput(replaced);
+  await assertInput(current);
+  assert.equal(await statusOf(current).textContent(), copy.granted, 'the recovery leaves the other tab in control');
+  await Promise.all([closeTerminal(replaced), closeTerminal(current)]);
+}
+
+// The popup stays at the provider until the challenge lapses: the client timer
+// or the broker's `step-up-expired` settles first, and control is never granted.
+async function challengeExpiry(page) {
+  await openTerminal(page, shells.main);
+  const acquires = (await eventsOf('term-ctl', shells.main.sid)).length;
+  const popup = await takeControl(page);
+  const startedAt = Date.now();
+  await waitStatus(page, [copy.expired, copy.timeout], ttlWaitMs);
+  console.log(`challenge expired after ${Math.round((Date.now() - startedAt) / 1000)} s`);
+  if (!popup.isClosed()) await popup.close();
+  await sleep(2_000);
+  await assertNoInput(page, shells.main);
+  assert.equal((await eventsOf('term-ctl', shells.main.sid)).length, acquires, 'an expired challenge never asks the workstation');
+  await closeTerminal(page);
+}
+
+let grantedAt;
+async function grantInstall(page) {
+  await acquire(page, shells.grant);
+  grantedAt = Date.now();
+  const before = (await eventsOf('term-in', shells.grant.sid)).length;
+  await typeInTerminal(page, 'echo GRANT-$((40+2))');
+  await assertVisibleOutput(page, 'GRANT-42');
+  assert.ok((await eventsOf('term-in', shells.grant.sid)).length > before, 'the grant delivers input');
+}
+
+// A grant that was installed and used lapses on its own, with no user action.
+async function grantExpiry(page) {
+  // Most of the lifetime later it still does, so what follows is the expiry.
+  await sleep(ttlMs - 60_000 - (Date.now() - grantedAt));
+  await assertInput(page);
+  assert.equal(await statusOf(page).textContent(), copy.granted);
+  await waitStatus(page, copy.grantInvalidated, ttlWaitMs);
+  console.log(`installed grant expired after ${Math.round((Date.now() - grantedAt) / 1000)} s`);
+  await assertNoInput(page, shells.grant);
+  // Only a new passkey confirmation brings control back.
+  await confirmPasskey(await takeControl(page));
+  await waitStatus(page, copy.granted, 20_000);
+  await assertInput(page);
+  await closeTerminal(page);
+}
+
+// ---------------------------------------------------------------------------
+// Main
+// ---------------------------------------------------------------------------
+
+const consoleLog = [];
+const policyRefusals = () => [...new Set(consoleLog.filter((line) => /content security policy/iu.test(line)))];
+const watch = (page, label) => {
+  page.on('console', (message) => { consoleLog.push(`${label} ${message.type()}: ${message.text()}`); });
+  page.on('pageerror', (error) => { consoleLog.push(`${label} pageerror: ${error.message}`); });
+  page.on('response', (response) => {
+    if (response.status() >= 400) consoleLog.push(`${label} http ${response.status()} ${response.request().method()} ${response.url().split('?', 1)[0]}`);
+  });
+};
+
+async function run(name, page, ceremony) {
+  try {
+    await ceremony(page);
+    console.log(`PASS ${name}`);
+  } catch (error) {
+    await page.screenshot({ path: join(artifacts, `fail-${name}.png`), fullPage: true }).catch(() => {});
+    throw new Error(`FAIL ${name}: ${error.message}`, { cause: error });
+  }
+}
+
+const browser = await chromium.launch({ chromiumSandbox: false, args: ['--disable-dev-shm-usage'] });
+try {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const [page, second] = [await context.newPage(), await context.newPage()];
+  watch(page, 'page');
+  watch(second, 'second');
+  await run('sign-in', page, signIn);
+  await run('success', page, success);
+  await run('refusal', page, refusal);
+  await run('cancellation', page, cancellation);
+  await run('concurrent-tabs', page, (first) => concurrentTabs(first, second));
+  // A browser holds one step-up ceremony at a time (one `__Host-…_stepup` cookie):
+  // the grant is in place before the next ceremony opens, then both lapse together.
+  await run('grant-install', second, grantInstall);
+  await Promise.all([run('challenge-expiry', page, challengeExpiry), run('grant-expiry', second, grantExpiry)]);
+  assert.equal((await eventsOf('issuer-saw-cookie')).length, 0, 'no Remote cookie reaches the identity provider');
+  assert.equal((await eventsOf('issuer-refused')).length, 0);
+  assert.deepEqual(policyRefusals(), []);
+} catch (error) {
+  console.error(error.message);
+  console.error(`--- browser console (distinct, last 40)\n${[...new Set(consoleLog)].slice(-40).join('\n')}`);
+  console.error(`--- gate events (last 25)\n${(await gate()).events.slice(-25).map((event) => JSON.stringify(event)).join('\n')}`);
+  process.exitCode = 1;
+} finally {
+  await browser.close();
+}

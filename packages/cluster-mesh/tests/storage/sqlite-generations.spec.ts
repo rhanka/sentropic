@@ -644,7 +644,8 @@ describe('S2g durable SQLite generations and leased pins', () => {
         (error: unknown) =>
           error instanceof CanonicalOwnershipError &&
           error.code === 'open-refused' &&
-          /refused engine/i.test(error.message),
+          error.message.includes('minimum is 99.0.0') &&
+          !error.message.includes('Node.js'),
         'unqualified SQLite engine must be refused at open',
       );
       assert.equal(existsSync(`${unqualPath}-wal`), false, 'WAL must not be created when engine predicate fails');
@@ -723,6 +724,10 @@ describe('S2g durable SQLite generations and leased pins', () => {
     assert.equal(evaluateSqliteEnginePredicate('3.51.3').qualified, true);
     assert.equal(evaluateSqliteEnginePredicate('3.53.1').qualified, true);
     assert.equal(evaluateSqliteEnginePredicate('3.51.2').qualified, false);
+    assert.match(
+      evaluateSqliteEnginePredicate('3.51.2').reason ?? '',
+      /minimum is 3\.51\.3 \(Node\.js 24\.15\.0 or 25\.9\.0\) \(or qualified 3\.44\.6\/3\.50\.7 backport\)/,
+    );
     assert.equal(evaluateSqliteEnginePredicate('3.46.1').qualified, false);
     assert.equal(evaluateSqliteEnginePredicate('3.44.6').qualified, false, '3.44.6 requires explicit backport qualification');
     assert.equal(evaluateSqliteEnginePredicate('3.50.7').qualified, false, '3.50.7 requires explicit backport qualification');

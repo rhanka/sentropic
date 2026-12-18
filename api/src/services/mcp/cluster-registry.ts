@@ -7,8 +7,8 @@ import { MCP_SCOPES } from '@sentropic/mcp-auth';
 
 // W0-close.d #702, published-tuple-2026-10-26.json profile.compiledDigest.
 const APP_P1_PROFILE_DIGEST = '9d21623107192b42e683d4712c69093ed19f1498e406d199c4fe3153394cba11';
-// Qualified artifacts 0.2.30 APP-P1 manifest; byte-stable tool definitions, compatible root projection, four-tool host selection.
-export const APP_P1_MANIFEST_DIGEST = '9ce4558f6c9755d84bc3321ae3d1d7eac8819819f1aec58bec8a62f711d6e2b7';
+// APP-P1 includes the artifacts provider version (0.2.33) in its digest. The four tool definitions are unchanged.
+export const APP_P1_MANIFEST_DIGEST = 'a72a7a628cadf8041123d527ef499d1fde59f5e2e83cda3253d368538da39402';
 
 /**
  * Engram memory provider identity compiled into the same plan as the artifacts provider
