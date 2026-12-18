@@ -73,7 +73,7 @@ describe('MistralProviderRuntime', () => {
   describe('listModels', () => {
     it('should return Mistral model catalog entries', () => {
       const models = runtime.listModels();
-      expect(models).toHaveLength(7);
+      expect(models).toHaveLength(9);
 
       const mistralSmall = models.find((m) => m.modelId === 'mistral-small-2603');
       expect(mistralSmall).toBeDefined();

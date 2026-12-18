@@ -13,6 +13,7 @@
   - `api/package-lock.json`
   - `api/tests/api/models.test.ts`
   - `api/tests/unit/mistral-provider.test.ts`
+  - `api/tests/unit/llm-runtime-stream.test.ts`
   - `packages/llm-mesh/package.json`
   - `packages/llm-mesh/CHANGELOG.md`
   - `packages/llm-mesh/src/catalog.ts`
@@ -22,6 +23,8 @@
   - `packages/llm-mesh/tests/routing-targets.test.ts`
   - `packages/llm-mesh/tests/equivalence-council.test.ts`
   - `packages/llm-mesh/tests/decision-public-surface.test.ts`
+  - `packages/llm-mesh/tests/transport/mistral-runtime-client.test.ts`
+  - `packages/llm-gateway/tests/target.test.ts`
   - `scripts/llm-model-equivalences/council.source.json`
   - `packages/cluster-mesh/tests/fixtures/train.ts`
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
