@@ -31,9 +31,12 @@ export function installOutputPolicy(terminal: Pick<Terminal, 'parser'>, reply: (
 }
 
 export const createXterm: MountTerminal = (host, callbacks) => {
+  const tokens = host.ownerDocument.defaultView!.getComputedStyle(host);
+  const foreground = tokens.getPropertyValue('--st-semantic-text-inverse').trim();
   const terminal = new Terminal({
     cols: 40, rows: 18, scrollback: 2000, fontSize: 13, disableStdin: true,
-    theme: { background: '#101824', foreground: '#e7eef9', cursor: '#87d8c7' },
+    fontFamily: tokens.getPropertyValue('--st-font-mono').trim(),
+    theme: { background: tokens.getPropertyValue('--st-semantic-surface-inverse').trim(), foreground, cursor: foreground },
     linkHandler: { activate() {} },
   });
   const fit = new FitAddon();
