@@ -98,5 +98,6 @@
 - [x] R14 Reconcile native receipts and report uncertainty to the reader.
 - [x] R14 Test delayed receipts, timeout and loss without retry.
 - [x] Require a new controller epoch after a capability revision or a source gap.
-- [ ] Document the command contract and verify Remote builds and tests.
+- [x] Document command headers, limits, delivery and recovery in packages/remote/README.md.
+- [ ] Verify Remote builds and tests on the candidate.
 - [ ] Check CI and close review findings.
