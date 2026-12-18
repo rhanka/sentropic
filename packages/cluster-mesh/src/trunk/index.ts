@@ -6,6 +6,7 @@ export * from './seq.js';
 export * from './labels.js';
 export * from './records.js';
 export * from './sx.js';
+export * from './sx-vectors.js';
 export * from './catalogue.js';
 export * from './credit.js';
 export * from './handshake.js';
