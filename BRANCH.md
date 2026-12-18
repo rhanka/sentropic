@@ -10,6 +10,7 @@
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
+  - `packages/remote/equivalence.json`
   - `spec/SPEC_EVOL_REMOTE_FASTLANE.md`
   - `packages/remote/src/audit/**`
   - `packages/remote/src/broker/**`
@@ -51,7 +52,7 @@
 - [x] R9 Verify unmatched chat intents in audit-pg.test.ts on migrated PostgreSQL.
 - [x] R10 Serialize with terminal input and recheck mapping, lease and authority after audit.
 - [x] R10 Race expiry, revocation and PTY input in step-up-and-authorizer.test.ts.
-- [ ] R11 Bound reservations and fence opposite decisions across tabs.
+- [x] R11 Bound reservations and fence opposite decisions across tabs.
 - [ ] R11 Exercise duplicates, conflicts and restart in chat-commands.test.ts.
 - [ ] R12 Validate literal prompts and dispatch sx.input with the current epoch.
 - [ ] R12 Test guarded POSTs, Unicode, oversize and stale state in chat-routes.test.ts.
