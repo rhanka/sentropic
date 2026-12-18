@@ -62,7 +62,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   if (options.connectionBadge) header.append(options.connectionBadge);
   const status = Object.assign(doc.createElement('p'), { className: 'st-navShell__subtitle' });
   status.setAttribute('role', 'status');
-  const nodes = doc.createElement('div');
+  const nodes = doc.createElement('st-chat-session-list');
   nodes.className = 'st-navShell__body st-appShell__panelRegion';
   const mainPanel = doc.createElement('main');
   mainPanel.className = 'st-appShell__main st-navShell__body';
@@ -79,8 +79,15 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   list.append(header, notice, nodes);
   const empty = sessionEmptyState(doc);
   mainPanel.append(empty.panel, detail);
+  const workspace = Object.assign(doc.createElement('st-chat-code-workspace'), {
+    layout: 'embedded', mainId: mainPanel.id, compactBreakpoint: 768, className: 'st-appShell__body',
+  });
+  list.slot = 'side-pane';
+  empty.panel.slot = 'empty';
+  detail.slot = 'terminal';
+  workspace.append(list, mainPanel);
   root.classList.add('st-appShell__body');
-  root.replaceChildren(list, mainPanel);
+  root.replaceChildren(workspace);
 
   let connection: BrowserTransport | undefined;
   let active: ReturnType<typeof openTerminal> | undefined;
@@ -117,7 +124,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   };
 
   function open(nodeId: string, row: CatalogueRow) {
-    if (!ready || !row.operable) return;
+    if (!ready || !row.operable || row.excluded || row.instanceStatus === 'revoked') return;
+    if (activeRow?.nodeId === nodeId && activeRow.sid === row.sid) return;
     const ch = nextChannel++;
     if (active) closeTerminal();
     activeRow = { ch, nodeId, sid: row.sid };

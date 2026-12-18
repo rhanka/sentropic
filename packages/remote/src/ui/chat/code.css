@@ -13,3 +13,16 @@ st-chat-terminal-output, #terminal-output {
 }
 st-chat-terminal-output { display: block; overflow: auto; padding: var(--st-spacing-2); }
 st-chat-terminal-output small { color: var(--st-terminal-muted); }
+
+.st-appShell__body > st-chat-code-workspace {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(14rem, 20%) minmax(0, 1fr);
+  min-block-size: 0;
+  inline-size: 100%;
+}
+st-chat-code-workspace > * { min-inline-size: 0; min-block-size: 0; overflow: auto; }
+st-chat-session-list { display: block; }
+@media (max-width: 47.999rem) {
+  .st-appShell__body > st-chat-code-workspace { grid-template-columns: minmax(0, 1fr); }
+}
