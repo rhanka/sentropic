@@ -9,7 +9,7 @@ interface Context { model: Projection; controller: TerminalState; live: boolean 
 export function commands(sid: string, fetcher: typeof fetch, context: () => Context, changed: () => void) {
   let request: AbortController | undefined;
   let deadline: ReturnType<typeof setTimeout>;
-  let current: { key: string; approval?: Permission; content?: string } | undefined;
+  let current: { key: string; approval?: Permission; alias?: string; decision?: string; content?: string } | undefined;
   let outcome = '';
   let draft = '';
   function blocked(card?: Permission): string {
@@ -47,7 +47,7 @@ export function commands(sid: string, fetcher: typeof fetch, context: () => Cont
   async function dispatch(path: string, body: Fields, approval?: Permission) {
     const { controller, model } = context();
     const key = controller.epoch + ':' + crypto.randomUUID();
-    current = { key, approval, content: approval ? undefined : draft };
+    current = { key, approval, alias: approval?.approvalId, decision: body.decision as string, content: approval ? undefined : draft };
     outcome = 'pending';
     const operation = request = new AbortController();
     deadline = setTimeout(() => finish('uncertain'), 30000);
@@ -70,10 +70,10 @@ export function commands(sid: string, fetcher: typeof fetch, context: () => Cont
   function reconcile(data: Fields) {
     if (!current) return;
     if (current.approval && data.state === 'approval_resolved' && data.displayId === current.approval.displayId) {
-      finish(data.outcome === 'expired' || data.outcome === 'cancelled' ? 'refused' : 'applied');
+      finish(data.outcome === current.decision ? 'applied' : 'resolved');
       return;
     }
-    if (current.approval ? data.approvalId !== current.approval.approvalId : data.inputId !== current.key) return;
+    if (current.approval ? data.approvalId !== current.alias : data.inputId !== current.key) return;
     if (data.state === 'user_message') finish('applied');
     else if (['applied', 'refused', 'uncertain'].includes(String(data.disposition))) finish(String(data.disposition));
   }
@@ -81,7 +81,7 @@ export function commands(sid: string, fetcher: typeof fetch, context: () => Cont
     blocked, reconcile,
     get outcome() { return outcome; },
     get draft() { return draft; },
-    edit(value: string) { draft = value; if (!current) outcome = ''; },
+    edit(value: string) { if (!current) { draft = value; outcome = ''; } },
     send(message: string) {
       if (blocked() || message !== draft || !message.trim()) return;
       if (new TextEncoder().encode(message).length > 8192 || /[\x00-\x1f\x7f-\x9f\ud800-\udfff]/u.test(message)) {

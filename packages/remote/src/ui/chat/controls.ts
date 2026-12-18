@@ -12,6 +12,7 @@ const labels: Record<string, [string, string]> = {
   pending: ['Waiting for workstation confirmation…', 'En attente de confirmation du poste…'],
   refused: ['Request refused. Check control and try again.', 'Demande refusée. Vérifie le contrôle et réessaie.'],
   uncertain: ['Delivery unknown. Check the workstation before continuing.', 'Résultat inconnu. Vérifie le poste avant de continuer.'],
+  resolved: ['Resolved elsewhere.', 'Décision prise ailleurs.'],
   applied: ['Confirmed by the workstation.', 'Confirmation reçue du poste.'],
   invalid: ['Use one line of plain text up to 8 KiB.', 'Utilise une ligne de texte de 8 Kio maximum.'],
   expired: ['Request expired.', 'Demande expirée.'],

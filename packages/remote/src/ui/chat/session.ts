@@ -74,8 +74,10 @@ export function sessionChat(parent: HTMLElement, terminal: ReturnType<typeof ope
             state = value;
             render(false);
           },
+          receipt: actions.reconcile,
           apply(event) {
             if (!model.apply(event)) return;
+            if (!terminal.snapshot().writable) model.invalidate();
             if (event.type === 'status') actions.reconcile(event.data);
             if (!frame) frame = win.requestAnimationFrame(() => { frame = 0; render(true); });
           },

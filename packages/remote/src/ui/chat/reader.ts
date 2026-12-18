@@ -8,6 +8,7 @@ export interface Consumer {
   state(value: FeedState): void;
   reset(continued: boolean): void;
   apply(event: ChatEvent): void;
+  receipt?(data: Fields): void;
 }
 
 export const sessionPath = (sid: string) => '/api/v1/chat/sessions/' + encodeURIComponent(sid);
@@ -75,6 +76,9 @@ export function connectChat(fetcher: typeof fetch, sid: string, view: string, co
         consumer.reset(data.continued === true);
         if (data.truncated || data.reason === 'gap') consumer.state('gap');
         for (const frame of data.events) apply({ ...frame, type: frame.eventType });
+        if (Array.isArray(data.receipts)) {
+          for (const receipt of data.receipts) consumer.receipt?.(receipt);
+        }
         cursor = data.cursor;
         bootstrap = false;
       }
@@ -87,12 +91,16 @@ export function connectChat(fetcher: typeof fetch, sid: string, view: string, co
         maxBufferSize: 65536,
         onError() { throw new Resync(); },
         onEvent({ event, id, data }) {
-          if (stopped || event === 'ping') return;
+          if (stopped) return;
           if (new TextEncoder().encode(data).length > 65536) throw new Resync();
           const row = JSON.parse(data);
+          if (event === 'ping') {
+            if (row.data?.reason === 'unsupported') consumer.state('unavailable');
+            return;
+          }
           if (event === 'stream_ready') {
             if (row.resync || row.data?.resync) throw new Resync();
-            consumer.state('live');
+            consumer.state(row.data?.reason === 'unsupported' ? 'unavailable' : 'live');
             attempt = 0;
             return;
           }
