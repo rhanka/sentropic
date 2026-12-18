@@ -40,4 +40,4 @@
 ## Plan / Todo (lot-based)
 - [x] Match the frozen linked pins at rhanka/engram@23da26f7c and the fr-literal-v1 profile.
 - [x] Test tests/graph/wire.spec.ts with canonical bytes, feature negotiation and malformed descriptors.
-- [ ] Export ./graph/contract, align package and fixture versions, run package tests, lint and type checks.
+- [x] Export ./graph/contract, align package and fixture versions, run package tests, lint and type checks.
