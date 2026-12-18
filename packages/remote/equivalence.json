@@ -90,6 +90,7 @@
     "tests/candidate/image-smoke.ts",
     "tests/candidate/prepare.ts",
     "tests/chat-audit.test.ts",
+    "tests/chat-commands.test.ts",
     "tests/chat-model.test.ts",
     "tests/chat-reader.test.ts",
     "tests/chat-ui.test.ts",
