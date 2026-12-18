@@ -32,13 +32,23 @@ export function createProductGit(ports: ProductReadPorts) {
         input = { ...input, workspaceId: workspaceRef };
       }
       switch (operation) {
-        case 'declare':
-          return await declare(caller, gitInputs.declare.parse(input));
-        case 'revise':
-        case 'withdraw': {
-          const args = gitInputs[operation].parse(input);
+        case 'declare': {
+          const args = gitInputs.declare.parse(input);
+          if (workspaceRef && args.serverWorkspaceId !== workspaceRef) return refuse(403, 'WORKSPACE_FORBIDDEN');
+          return await declare(caller, args);
+        }
+        case 'revise': {
+          const args = gitInputs.revise.parse(input);
           await authorizer.authorizeProductBinding({ tenant: tenantId, principal: sub });
-          return await change(caller, args);
+          if (workspaceRef && args.patch.serverWorkspaceId !== undefined && args.patch.serverWorkspaceId !== workspaceRef) {
+            return refuse(403, 'WORKSPACE_FORBIDDEN');
+          }
+          return await change(caller, args, workspaceRef);
+        }
+        case 'withdraw': {
+          const args = gitInputs.withdraw.parse(input);
+          await authorizer.authorizeProductBinding({ tenant: tenantId, principal: sub });
+          return await change(caller, args, workspaceRef);
         }
         case 'list': {
           const args = gitInputs.list.parse(input);

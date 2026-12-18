@@ -62,12 +62,15 @@ export async function declare(caller: GitCaller, input: GitInput<'declare'>) {
 
 type Change = GitInput<'revise' | 'withdraw'>;
 
-export async function change(caller: GitCaller, input: Change) {
+export async function change(caller: GitCaller, input: Change, workspaceRef?: string) {
   const { tenant, principal, store, authorizer } = caller;
   const { declarationId, cloneId, worktreeId } = input;
   const previous = await store.find(tenant, declarationId, cloneId, worktreeId);
   if (!previous || previous.tenant !== tenant) {
     return caller.enabled ? refuse(404, 'DECLARATION_NOT_FOUND') : disabled();
+  }
+  if (workspaceRef && previous.serverWorkspaceId !== workspaceRef) {
+    return refuse(403, 'WORKSPACE_FORBIDDEN');
   }
   if (previous.principal !== principal) {
     if (!previous.serverWorkspaceId) return refuse(403, 'DECLARATION_FORBIDDEN');
