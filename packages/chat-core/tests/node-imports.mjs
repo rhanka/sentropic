@@ -6,6 +6,7 @@ import { registerHooks } from 'node:module';
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 const node = [
   '.',
+  './agent',
   './runtime/checkpoints', './runtime/checkpoints/checkpointState',
   './runtime/checkpoints/classifier', './runtime/checkpoints/index',
   './runtime/context', './runtime/context/context-entry', './runtime/context/module',
@@ -48,6 +49,8 @@ for (const key of [
 
 for (const path of node) await import(pkg.name + path.slice(1));
 const core = await import(pkg.name);
+assert.equal(typeof (await import(pkg.name + '/agent')).createAgentSession, 'function');
+assert.equal(typeof (await import(pkg.name + '/agent')).mapMessages, 'function');
 assert.equal(typeof core.runSessionTurn, 'function');
 assert.equal(typeof core.ChatRuntime.prototype.consumeToolCalls, 'function');
 assert.equal(typeof core.ChatRuntime.prototype.applyContextBudgetGate, 'function');
