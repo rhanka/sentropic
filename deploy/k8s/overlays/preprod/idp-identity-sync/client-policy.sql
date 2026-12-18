@@ -20,6 +20,8 @@ BEGIN
      OR EXISTS (SELECT FROM allowed_clients GROUP BY client_id HAVING count(*) > 1)
      OR EXISTS (SELECT FROM src_clients GROUP BY client_id HAVING count(*) > 1)
     THEN RAISE EXCEPTION 'client policy invalid'; END IF;
+  -- Never import Remote, even from a stale allowlist after host-map rollback.
+  DELETE FROM allowed_clients WHERE client_id = 'remote';
   IF EXISTS (SELECT FROM allowed_clients a LEFT JOIN src_clients s USING (client_id) WHERE s.client_id IS NULL)
     THEN RAISE EXCEPTION 'client source missing'; END IF;
   IF NOT EXISTS (SELECT FROM host_map)

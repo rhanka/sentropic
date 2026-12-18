@@ -1,0 +1,290 @@
+import type { CatalogueRow } from '../../catalogue/read-model.ts';
+import type { ConnStateHint } from './conn-state.ts';
+import type { StopIfIncarnation } from '../session-controls/view.ts';
+import { action } from '../session-controls/view.ts';
+import type { RecoveryChallenge, StepUpClientPort } from '../step-up/port.ts';
+import { readRecoveryChallenge } from '../step-up/port.ts';
+import { openTerminal } from '../terminal/view.ts';
+import { createXterm } from '../terminal/xterm.ts';
+import type { MountTerminal } from '../terminal/xterm.ts';
+import { hasRestrictiveLatch, isRecoveryOp, readConnStateHint } from './conn-state.ts';
+import type { RecoveryOp } from './conn-state.ts';
+import { AUTH_CLOSE_CODES, connectBrowser, receiveWindow } from './transport.ts';
+import type { BrowserTransport, ConnectBrowser } from './transport.ts';
+import { catalogueView } from './view.ts';
+
+export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000] as const;
+export type ConnectionState = 'connecting' | 'live' | 'reconnecting' | 'closed';
+
+export interface ConnectionStateDetail {
+  readonly closeCode?: number;
+  readonly authClose?: boolean;
+  /** r3 display hint (`conn.state`): tells the shell which banner to render. The server decides. */
+  readonly connState?: ConnState;
+}
+
+// `conn.state` (§2.4 step 0): zero trust, used only to choose copy and whether to offer a popup.
+export type ConnState = ConnStateHint;
+
+export interface RemoteOptions {
+  connect?: ConnectBrowser;
+  terminal?: MountTerminal;
+  stopIfIncarnation?: StopIfIncarnation;
+  stepUp?: StepUpClientPort;
+  autoReconnect?: boolean;
+  schedule?: (delayMs: number, callback: () => void) => () => void;
+  onConnectionState?: (state: ConnectionState, detail?: ConnectionStateDetail) => void;
+  /** r3: a recovery challenge arrived on this connection (`ctl.recover.state`). */
+  onRecoverChallenge?: (challenge: RecoveryChallenge) => void;
+  /** r3: a restrictive latch was set on this connection; pending ceremonies are cleared. */
+  onRestrictiveTransition?: (hint: ConnState) => void;
+}
+
+const defaultSchedule = (delayMs: number, callback: () => void) => {
+  const timer = setTimeout(callback, delayMs);
+  (timer as { unref?: () => void }).unref?.();
+  return () => clearTimeout(timer);
+};
+
+// Load remote.css with the browser entry that mounts this view.
+export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
+  const doc = root.ownerDocument;
+  const shell = doc.createElement('div');
+  shell.className = 'remote-ui';
+  const list = doc.createElement('section');
+  list.className = 'remote-catalogue';
+  const title = doc.createElement('h1');
+  title.textContent = 'Sessions';
+  const status = doc.createElement('p');
+  status.setAttribute('role', 'status');
+  const nodes = doc.createElement('div');
+  const detail = doc.createElement('div');
+  detail.className = 'remote-detail';
+  detail.hidden = true;
+  const reconnect = action(list, 'Reconnect', () => {
+    connectSocket(true, Boolean(options.autoReconnect && active));
+  });
+  reconnect.hidden = true;
+  list.prepend(title, status);
+  list.append(nodes);
+  shell.append(list, detail);
+  root.replaceChildren(shell);
+
+  let connection: BrowserTransport | undefined;
+  let active: ReturnType<typeof openTerminal> | undefined;
+  let activeRow: { ch: number; nodeId: string; sid: string; opener: HTMLElement | null } | undefined;
+  // Latest validated `conn.state` hint of the live connection (display hint only).
+  let lastConnState: ConnState | undefined;
+  let nextChannel = 2;
+  let scope = 0;
+  let ready = false;
+  let disposed = false;
+  let reconnectAttempt = 0;
+  let cancelReconnect: (() => void) | undefined;
+  const win = doc.defaultView;
+  const schedule = options.schedule ?? defaultSchedule;
+  const catalogue = catalogueView(nodes, open);
+  const wideQuery = typeof win?.matchMedia === 'function' ? win.matchMedia('(min-width: 48rem)') : undefined;
+  const isWide = () => wideQuery ? wideQuery.matches : (win?.innerWidth ?? 0) >= 768;
+  const syncPane = () => {
+    list.hidden = Boolean(active) && !isWide();
+    shell.classList.toggle('remote-ui-split', Boolean(active));
+  };
+  wideQuery?.addEventListener('change', syncPane);
+  win?.addEventListener('resize', syncPane);
+  const clearReconnect = () => { cancelReconnect?.(); cancelReconnect = undefined; };
+
+  const send: BrowserTransport['send'] = (record) => {
+    if (ready && connection?.send(record)) return true;
+    disconnect();
+    return false;
+  };
+
+  function open(nodeId: string, row: CatalogueRow) {
+    if (!ready || !row.operable) return;
+    const ch = nextChannel++;
+    if (active) closeTerminal();
+    activeRow = { ch, nodeId, sid: row.sid, opener: doc.activeElement as HTMLElement | null };
+    catalogue.setActive({ nodeId, sid: row.sid });
+    detail.hidden = false;
+    active = openTerminal(detail, {
+      ch, nodeId, sid: row.sid, title: row.name || 'Unnamed session', send,
+      terminal: options.terminal ?? createXterm, stopIfIncarnation: options.stopIfIncarnation,
+      stepUp: options.stepUp, close: closeTerminal,
+      getConnState: () => lastConnState,
+    });
+    syncPane();
+    detail.querySelector('button')?.focus();
+    active.start();
+  }
+
+  function closeTerminal() {
+    const row = activeRow;
+    activeRow = undefined;
+    active?.dispose();
+    active = undefined;
+    catalogue.setActive(undefined);
+    detail.hidden = true;
+    syncPane();
+    if (ready && row) send({ t: 'term.close', ch: row.ch, sid: row.sid });
+    if (row?.opener?.isConnected) row.opener.focus();
+    else title.focus();
+  }
+
+  function scheduleReconnect() {
+    if (disposed || !options.autoReconnect || cancelReconnect) return;
+    const delay = RECONNECT_DELAYS_MS[Math.min(reconnectAttempt++, RECONNECT_DELAYS_MS.length - 1)];
+    status.textContent = `Connection closed — reconnecting in ${Math.round(delay / 1000)}s…`;
+    cancelReconnect = schedule(delay, () => { cancelReconnect = undefined; connectSocket(false, true); });
+  }
+
+  function disconnect(closeCode?: number) {
+    scope++;
+    ready = false;
+    clearReconnect();
+    const previous = connection;
+    connection = undefined;
+    previous?.close();
+    const preserveTerminal = !disposed && Boolean(options.autoReconnect);
+    const authClose = closeCode !== undefined && AUTH_CLOSE_CODES.has(closeCode);
+    catalogue.clear(preserveTerminal);
+    if (preserveTerminal) active?.suspend();
+    else active?.disconnected();
+    reconnect.hidden = false;
+    if (preserveTerminal) {
+      if (authClose) {
+        status.textContent = 'Vérification de la session…';
+      } else {
+        scheduleReconnect();
+      }
+      options.onConnectionState?.('reconnecting', { closeCode, authClose });
+    } else {
+      status.textContent = 'Connection closed';
+      options.onConnectionState?.('closed', { closeCode, authClose });
+    }
+  }
+
+  function retireConnection(preserveTerminal = false) {
+    const previous = connection;
+    const row = ready ? activeRow : undefined;
+    ready = false;
+    connection = undefined;
+    // The hint belongs to the old connection; a fresh one arrives on the new socket.
+    lastConnState = undefined;
+    if (!preserveTerminal) {
+      closeTerminal();
+      catalogue.clear(false);
+      if (row) previous?.send({ t: 'term.close', ch: row.ch, sid: row.sid });
+    } else {
+      catalogue.clear(true);
+    }
+    previous?.close();
+  }
+
+  function connectSocket(resetBackoff: boolean, preserveTerminal = false) {
+    if (disposed) return;
+    clearReconnect();
+    if (resetBackoff) reconnectAttempt = 0;
+    // The caller switches its cookie-backed session before requesting a fresh socket.
+    const current = ++scope;
+    retireConnection(preserveTerminal);
+    nextChannel = preserveTerminal && activeRow ? Math.max(nextChannel, activeRow.ch + 1) : 2;
+    reconnect.hidden = true;
+    status.textContent = 'Connecting…';
+    options.onConnectionState?.('connecting');
+    const credit = receiveWindow(1, send);
+    // Browser-like transports deliver lifecycle callbacks after connect returns.
+    try {
+      connection = (options.connect ?? connectBrowser)({
+        open() {
+          if (current !== scope || ready) return;
+          ready = true;
+          reconnectAttempt = 0;
+          clearReconnect();
+          status.textContent = 'Waiting for sessions…';
+          options.onConnectionState?.('live');
+          credit.grant();
+          if (preserveTerminal) active?.resume();
+        },
+        frame(frame, bytes) {
+          if (current !== scope || !ready) return;
+          if (frame.t === 'conn.state') {
+            // r3b/r4: the browser reads the latch set (never a scalar state); the hint is display-only.
+            const hint = readConnStateHint(frame);
+            if (!hint) return;
+            const previous = lastConnState;
+            lastConnState = hint;
+            options.onConnectionState?.('live', { connState: hint });
+            // Every hint re-evaluates the write controls (grant held / lease expiry).
+            active?.hintUpdated();
+            if (hasRestrictiveLatch(hint.latches)) {
+              active?.restrict();
+              // r4 (M8), edge-detected: a re-emit of the same latched state (e.g. an unrelated
+              // relevant change in the same latched state) is not a transition and must not
+              // cancel a pending recovery targeting that latch. Cancel only when a latch
+              // newly sets or the captured state generation changes under a pending record.
+              const latchChanged = !previous || !hasRestrictiveLatch(previous.latches) ||
+                previous.latches.killed !== hint.latches.killed ||
+                previous.latches.quarantined !== hint.latches.quarantined ||
+                previous.latches.recoveryRequired !== hint.latches.recoveryRequired;
+              const generationChanged = previous?.stateGeneration != null && hint.stateGeneration != null &&
+                previous.stateGeneration !== hint.stateGeneration;
+              if (latchChanged || generationChanged) options.onRestrictiveTransition?.(hint);
+              return;
+            }
+            // r4 (M8): a state-generation change or a dropped controlGrant invalidates grants,
+            // ceremonies and leases on this connection (§4.3.8) — write controls disable now.
+            const grantDropped = previous?.controlGrant === true && hint.controlGrant === false;
+            const generationChanged = previous?.stateGeneration !== undefined &&
+              hint.stateGeneration !== undefined && hint.stateGeneration !== previous.stateGeneration;
+            if (grantDropped || generationChanged) active?.grantRevoked();
+            return;
+          }
+          if (frame.t === 'ctl.recover.state') {
+            const challenge = readRecoveryChallenge(frame);
+            if (challenge) options.onRecoverChallenge?.(challenge);
+            return;
+          }
+          if (frame.ch !== 1) {
+            active?.receive(frame);
+          } else if (frame.t === 'cat.snapshot.part' || frame.t === 'cat.snapshot.end' || frame.t === 'cat.delta') {
+            if (!catalogue.receive(frame)) return disconnect();
+            if (frame.t !== 'cat.snapshot.part') status.textContent = '';
+            credit.consumed(bytes);
+          } else {
+            disconnect();
+          }
+        },
+        close(info) { if (current === scope) disconnect(info?.code); },
+      });
+    } catch {
+      disconnect();
+    }
+  }
+
+  function switchTenant() { connectSocket(true, false); }
+
+  title.tabIndex = -1;
+  switchTenant();
+  return {
+    switchTenant,
+    resumeReconnect() {
+      if (!disposed && !ready && !connection) scheduleReconnect();
+    },
+    // §2.4 frozen recovery contract, phase 1: ask for a recovery challenge on the live socket.
+    requestRecovery(op: RecoveryOp): boolean {
+      if (!isRecoveryOp(op)) return false;
+      return send({ t: 'ctl.recover', ch: 0, op });
+    },
+    dispose() {
+      disposed = true;
+      scope++;
+      clearReconnect();
+      wideQuery?.removeEventListener('change', syncPane);
+      win?.removeEventListener('resize', syncPane);
+      retireConnection();
+      options.onConnectionState?.('closed');
+      shell.remove();
+    },
+  };
+}
