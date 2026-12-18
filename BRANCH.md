@@ -11,6 +11,8 @@
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/remote/src/chat/**`
+  - `packages/remote/equivalence.json`
+  - `spec/SPEC_EVOL_REMOTE_FASTLANE.md`
   - `packages/remote/src/broker/**`
   - `packages/remote/tests/chat-view.test.ts`
   - `packages/remote/src/server/chat*.ts`
@@ -29,6 +31,7 @@
   - [x] Document reason, impact and rollback before exceptions.
 
 ## Feedback Loop
+- [x] Merged origin/feat/rcc-transport through 31d20b29d for share-revision checks and relocation inventory.
 - [x] Merged origin/feat/rcc-transport at 702e8916b for R2 authenticated mappings.
 - [ ] Integrate M2 and T1 from feat/rcc-mesh and R2 and R3 from feat/rcc-transport when available.
 
@@ -55,3 +58,4 @@
 - [x] R5a enforce replay and memory bounds independently from terminal credit.
 - [x] R5b scope pending actions to one live reader and strip stale handles.
 - [x] R6b reseal parked checkpoints only on the original broker channel for thirty seconds.
+- [x] Track the new projection and test paths in the relocation inventory.
