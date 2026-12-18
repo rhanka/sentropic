@@ -6,14 +6,16 @@ import { fileURLToPath } from 'node:url';
 const AUTHORING_REF_MARKERS = ['lock-authoring.mjs', 'update-tool-locks.mjs', '--snapshot-toolchain'];
 const AUTHORING_MAKE_TARGETS = new Set(['install-ui', 'install-ui-dev', 'install-api', 'install-api-dev',
   'lock-api', 'lock-root', 'lock-e2e', 'chat-migration-lockfiles', 'lock-idp-web', 'memory-l5-toolchain-snapshot']);
+// Package-local Makefiles that own a standalone lock: one exact target each.
+const PACKAGE_AUTHORING_MAKE_TARGETS = new Map([['packages/remote/Makefile', new Set(['lock-remote'])]]);
 
-function authorizedMakeLines(source) {
+function authorizedMakeLines(source, targets) {
   const allowed = new Set();
   const lines = source.split('\n');
   let current = null;
   lines.forEach((line, index) => {
     if (line.startsWith('\t')) {
-      if (current !== null && AUTHORING_MAKE_TARGETS.has(current)) allowed.add(index);
+      if (current !== null && targets.has(current)) allowed.add(index);
       return;
     }
     const header = /^([A-Za-z0-9_][A-Za-z0-9_.+~%-]*)\s*::?(\s|;|$)/.exec(line);
@@ -25,7 +27,7 @@ function authorizedMakeLines(source) {
 
 function authoringRefAllowed(file, line, makeAllowed, index) {
   if (!AUTHORING_REF_MARKERS.some((marker) => line.includes(marker))) return true;
-  if (file === 'Makefile') return makeAllowed.has(index);
+  if (file === 'Makefile' || PACKAGE_AUTHORING_MAKE_TARGETS.has(file)) return makeAllowed.has(index);
   if (file === '.security/ci-lockfile-installs.mk') {
     return line.includes('update-tool-locks.mjs') && !line.includes('lock-authoring.mjs') && !line.includes('--snapshot-toolchain');
   }
@@ -41,19 +43,20 @@ export function violations(file, source) {
   // l5-snapshot and lock-authoring exemptions): that module refuses CI,
   // requires --write-locks and enforces --package-lock-only/--ignore-scripts.
   // scripts/ci/lock-authoring.mjs is the only implementation; every other
-  // reference must sit in an exact maintenance entrypoint (Makefile
+  // reference must sit in an exact maintenance entrypoint (root or package Makefile
   // maintenance targets, the lock-ci-tools target, the tool-lock wrapper, or
   // the L5 snapshot refresh in pack.mjs).
   if (file === 'scripts/ci/lock-authoring.mjs') return [];
   source = source.replace(/\\\r?\n/g, ' ');
   const lines = source.split('\n');
   const problems = [];
-  const makeAllowed = file === 'Makefile' ? authorizedMakeLines(source) : new Set();
+  const targets = file === 'Makefile' ? AUTHORING_MAKE_TARGETS : PACKAGE_AUTHORING_MAKE_TARGETS.get(file);
+  const makeAllowed = targets ? authorizedMakeLines(source, targets) : new Set();
   lines.forEach((line, i) => {
     if (/^\s*(#|\/\/|\*)/.test(line)) return;
     if (/^\s*(?:it|test)\(['"]/.test(line) || /problems\.push\(`npm install failed/.test(line)) return;
     if (!authoringRefAllowed(file, line, makeAllowed, i)) problems.push(`${file}:${i + 1}: guarded lock authoring is restricted to maintenance entrypoints`);
-    if (file.startsWith('.github/workflows/') && /\bmake\b[^\n]*\b(?:install-(?:ui|api)(?:-dev)?|lock-(?:api|root|e2e|idp-web|ci-tools)|memory-l5-toolchain-snapshot|chat-migration-lockfiles)\b/.test(line)) {
+    if (file.startsWith('.github/workflows/') && /\bmake\b[^\n]*\b(?:install-(?:ui|api)(?:-dev)?|lock-(?:api|root|e2e|idp-web|ci-tools|remote)|memory-l5-toolchain-snapshot|chat-migration-lockfiles)\b/.test(line)) {
       problems.push(`${file}:${i + 1}: dependency lock authoring is forbidden in CI`);
     }
     const span = lines.slice(i, i + 8).join('\n');
