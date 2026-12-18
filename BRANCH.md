@@ -14,6 +14,7 @@
   - `packages/remote/src/broker/**`
   - `packages/remote/src/server/**`
   - `packages/remote/src/chat/**`
+  - `packages/remote/src/main.ts`
   - `packages/remote/src/audit/**`
   - `packages/remote/deploy/sql/**`
   - `packages/remote/Makefile`
@@ -37,6 +38,7 @@
   - [x] Document reason, impact and rollback before any exception.
 
 ## Feedback Loop
+- [x] Merge origin/feat/rcc-projection through 5e006ddb8.
 - [x] Merge origin/feat/rcc-projection through ea7af0872.
 - [x] Merge origin/feat/rcc-projection through c5dd92207.
 - [x] Merge origin/feat/rcc-projection through 435373807.
