@@ -11,6 +11,8 @@ const labels: Record<string, [string, string]> = {
   approval: ['A permission is pending.', 'Une autorisation est en attente.'],
   busy: ['Waiting for the agent to accept input.', 'En attente de la saisie sur le poste.'],
   pending: ['Waiting for workstation confirmation…', 'En attente de confirmation du poste…'],
+  consumed: ['Decision refused. Check the request on the workstation.', 'Décision refusée. Vérifie la demande sur le poste.'],
+  oversize: ['Message too large for the connection. Shorten it and retry.', 'Message trop long pour la connexion. Raccourcis-le puis réessaie.'],
   refused: ['Request refused. Check control and try again.', 'Demande refusée. Vérifie le contrôle et réessaie.'],
   uncertain: ['Delivery unknown. Check the workstation before continuing.', 'Résultat inconnu. Vérifie le poste avant de continuer.'],
   resolved: ['Resolved elsewhere.', 'Décision prise ailleurs.'],
@@ -92,6 +94,7 @@ export function controls(parent: HTMLElement, commands: Commands) {
       button.hidden = !!card.value;
     });
     Object.assign(node, { choices, controlled: true, cancelValue: null, disabled: !!reason, pending: reason === 'pending',
+      toolName: card.toolName, detail: card.detail, scope: card.scope, target: card.target,
       approvalId: card.approvalId, toolCallId: card.toolCallId, value: card.value, expiresAt: card.expiresAt });
   }
   return { render, permission, focus() { input.focus(); } };

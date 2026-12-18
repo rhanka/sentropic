@@ -233,3 +233,34 @@ test('changing the source revision fences a held controller until a fresh grant'
   assert.equal(send.disabled, false);
   assert.equal(f.posts.length, 0);
 });
+
+test('a native refusal retires the dispatched alias without marking an approval as resolved', async t => {
+  const f = await fixture(t);
+  f.grant();
+  f.emit(approval);
+  await f.paint();
+  const choice = button(f.root, 'Allow once');
+  choice.click();
+  f.emit({ state: 'delivery', disposition: 'refused', approvalId: approval.approvalId });
+  await f.paint();
+  assert.equal((choice.parentElement as any).value, undefined);
+  assert.ok(choice.disabled);
+  assert.match(f.root.textContent!, /Decision refused/);
+  button(f.root, 'Deny').click();
+  assert.equal(f.posts.length, 1);
+  f.emit({ state: 'approval_resolved', displayId: approval.displayId, outcome: 'deny' });
+  await f.paint();
+  assert.equal((choice.parentElement as any).value, 'deny');
+});
+
+test('an oversized wire envelope leaves an editable draft and explains how to retry', async t => {
+  const f = await fixture(t, 413);
+  f.grant();
+  const draft = '"'.repeat(4096);
+  f.edit(draft);
+  button(f.root, 'Send message').click();
+  await f.paint();
+  assert.equal(f.input.value, draft);
+  assert.ok(!f.input.readOnly);
+  assert.match(f.root.textContent!, /Message too large/);
+});
