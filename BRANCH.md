@@ -11,15 +11,15 @@
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/remote/src/ui/**`
+  - `packages/remote/src/broker/**`
+  - `packages/remote/src/server/**`
   - `packages/remote/tests/**`
   - `packages/remote/build.mjs`
   - `packages/remote/equivalence.json`
-  - `Makefile`
-  - `deploy/ci/pages-prod/operator.mjs`
-  - `scripts/ci/pages-prod.test.mjs`
   - `packages/remote/package*.json`
   - `package-lock.json`
 - **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
@@ -28,6 +28,7 @@
   - [x] Document reason, impact and rollback before any exception.
 
 ## Feedback Loop
+- [x] Merged origin/feat/rcc-transport #1275 at 702e8916b for broker-issued tab references. Broker edits remain upstream.
 - [x] BR1279-EX1 Import main #1267 verbatim as the common base for #1275. No lane edits to Pages or Makefile. Revert the merge to withdraw the base update.
 - [ ] Check published Elements chat-code and broker contracts before handoff.
 - [ ] Verify GitHub checks and review threads. Leave merge to the conductor.
