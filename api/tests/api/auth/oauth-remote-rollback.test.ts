@@ -31,7 +31,7 @@ const exchange = (code: string) => token({
   grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: callback,
 });
 const audit = () => cmQuery(`SELECT kind, actor_id, subject_id, detail::jsonb AS detail
-  FROM ${cmTable('identity_audit_events')} WHERE kind LIKE 'oauth.remote.%' ORDER BY ordinal`);
+  FROM ${cmTable('cm_identity_audit_events')} WHERE kind LIKE 'oauth.remote.%' ORDER BY ordinal`);
 
 afterEach(async () => {
   await db.delete(oauthClients).where(inArray(oauthClients.clientId, ['remote', 'pages-rollback-control']));
@@ -66,8 +66,8 @@ it('removes only Remote and prevents old grants from working even after re-regis
     client_id: 'remote', response_type: 'code', redirect_uri: callback, scope,
     code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
   }), { headers });
-  const issueCode = async () => {
-    const response = await authorize('openid offline_access');
+  const issueCode = async (scope = 'openid offline_access') => {
+    const response = await authorize(scope);
     expect(response.status).toBe(302);
     let location = new URL(response.headers.get('location')!);
     if (!location.searchParams.has('code')) {
@@ -84,6 +84,12 @@ it('removes only Remote and prevents old grants from working even after re-regis
   const { refresh_token, access_token } = await issued.json();
   expect(refresh_token).toBeTruthy();
   const refresh = () => token({ grant_type: 'refresh_token', refresh_token });
+  // Userinfo rejects offline_access independently of revocation. Keep an online control token.
+  const online = await exchange(await issueCode('openid'));
+  expect(online.status).toBe(200);
+  const onlineToken = (await online.json()).access_token;
+  const onlineInfo = () => app.request(base + 'userinfo', { headers: { authorization: 'Bearer ' + onlineToken } });
+  expect((await onlineInfo()).status).toBe(200);
   const oldCode = await issueCode();
   const grants = (clientId: string) => cmQuery(`SELECT revoked_at IS NOT NULL AS revoked
     FROM ${cmTable('cm_oauth_consents')} WHERE client_id = $1 AND user_id = $2`, [clientId, user.id]);
@@ -100,7 +106,7 @@ it('removes only Remote and prevents old grants from working even after re-regis
   await expect(remoteOAuth('verify', ns)).rejects.toThrow();
   const others = snapshot.policies.filter(c => c.client_id !== 'remote');
   const policyBefore = snapshot.policies.find(c => c.client_id === 'remote')!.sha256;
-  const counts = { codes: 2, tokens: 2, refreshFamilies: 1, protocolConsents: 1, consents: 1 };
+  const counts = { codes: 3, tokens: 4, refreshFamilies: 1, protocolConsents: 1, consents: 1 };
   const detail = { clientId: 'remote', policyBefore, policyAfter: null, counts };
   const actor_id = 'oauth-remote:' + ns;
   expect(await audit()).toEqual([]);
@@ -113,7 +119,7 @@ it('removes only Remote and prevents old grants from working even after re-regis
     expect(await remoteOAuth('capture', ns)).toEqual(snapshot);
     expect(await grants('remote')).toEqual([{ revoked: false }]);
     expect(await grants(pages.clientId)).toEqual([{ revoked: false }]);
-    expect((await app.request(base + 'userinfo', { headers: { authorization: 'Bearer ' + access_token } })).status).toBe(200);
+    expect((await onlineInfo()).status).toBe(200);
   }
   expect((await remoteOAuth('disable', ns)).policies).toEqual(others);
   const events = await audit();
@@ -124,7 +130,7 @@ it('removes only Remote and prevents old grants from working even after re-regis
     { kind: 'oauth.remote.grants_revoked', actor_id, subject_id: null, detail },
     { kind: 'oauth.remote.disabled', actor_id, subject_id: null, detail },
   ]);
-  for (const value of [secret, prior.clientSecretHash, oldCode, refresh_token, access_token]) {
+  for (const value of [secret, prior.clientSecretHash, oldCode, refresh_token, access_token, onlineToken]) {
     expect(JSON.stringify(events)).not.toContain(value);
   }
   expect(await grants('remote')).toEqual([{ revoked: true }]);
@@ -150,6 +156,7 @@ it('removes only Remote and prevents old grants from working even after re-regis
   }
   const userinfo = await app.request(base + 'userinfo', { headers: { authorization: 'Bearer ' + access_token } });
   expect(userinfo.status).toBe(401);
+  expect((await onlineInfo()).status).toBe(401);
 
   // Even restoring the same client credentials and permissive policy cannot recover a grant.
   await db.insert(oauthClients).values(prior);

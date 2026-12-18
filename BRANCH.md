@@ -31,6 +31,7 @@
   - `.github/workflows/**`
 
 ## Feedback Loop
+- [x] Assert the bound CM ledger rows and exercise a userinfo-compatible token before and after rollback.
 - [x] Hydrogen 2 — expose DRY_RUN in the governed Job, test its rendered arguments and start unit 2 with a preview.
 - [x] Hydrogen 2 — rehearse disable and revoke through the exclusive writer with a rollback sentinel.
 - [x] Hydrogen 1 — re-enable via the audited Remote registration upsert and check repeat registration.
