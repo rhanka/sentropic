@@ -38,7 +38,7 @@
 - [ ] Exercise FR/EN at 1440, 1024 and 390 px, focus, IME, drawer, terminal continuity and revocation.
 
 ## Plan / Todo (lot-based)
-- [ ] U1 Bundle same-origin assets and check terminal-csp.test.ts.
+- [x] U1 Bundle same-origin assets and check terminal-csp.test.ts.
 - [ ] U3 Share the terminal controller and verify grant loss in terminal-ui.test.ts.
 - [ ] U2 Adapt the catalogue, onboarding and selection in catalogue-ui.test.ts.
 - [ ] U4 Resume the authenticated SSE reader in chat-reader.test.ts.

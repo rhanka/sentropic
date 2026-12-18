@@ -51,6 +51,7 @@ await Promise.all([
   writeAtomic(new URL('./dist/ui/index.html', import.meta.url), await readFile(new URL('./src/ui/shell/index.html', import.meta.url))),
   writeAtomic(new URL('./dist/ui/auth/step-up/blank.html', import.meta.url), await readFile(new URL('./src/ui/step-up/blank.html', import.meta.url))),
   writeAtomic(new URL('./dist/ui/auth/step-up/done.html', import.meta.url), await readFile(new URL('./src/ui/step-up/done.html', import.meta.url))),
+  writeAtomic(new URL('chat-code.css', distAssets), await readFile(new URL('./src/ui/chat/code.css', import.meta.url))),
   writeAtomic(new URL('base.css', distAssets), await readFile(new URL('./src/ui/shell/base.css', import.meta.url))),
   writeAtomic(new URL('./dist/ui/assets/xterm.css', import.meta.url), await readFile(require.resolve('@xterm/xterm/css/xterm.css'))),
 ]);

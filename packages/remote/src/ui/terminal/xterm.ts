@@ -32,11 +32,21 @@ export function installOutputPolicy(terminal: Pick<Terminal, 'parser'>, reply: (
 
 export const createXterm: MountTerminal = (host, callbacks) => {
   const tokens = host.ownerDocument.defaultView!.getComputedStyle(host);
-  const foreground = tokens.getPropertyValue('--st-semantic-text-inverse').trim();
+  const token = (name: string) => tokens.getPropertyValue('--st-terminal-' + name).trim();
+  const foreground = token('fg') || tokens.getPropertyValue('--st-semantic-text-inverse').trim();
+  const ansi = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white',
+    'brightBlack', 'brightRed', 'brightGreen', 'brightYellow', 'brightBlue', 'brightMagenta', 'brightCyan', 'brightWhite'];
+  const palette = Object.fromEntries(ansi.flatMap((name, index) => {
+    const color = token('ansi-' + index);
+    return color ? [[name, color]] : [];
+  }));
   const terminal = new Terminal({
     cols: 40, rows: 18, scrollback: 2000, fontSize: 13, disableStdin: true,
     fontFamily: tokens.getPropertyValue('--st-font-mono').trim(),
-    theme: { background: tokens.getPropertyValue('--st-semantic-surface-inverse').trim(), foreground, cursor: foreground },
+    theme: {
+      ...palette, background: token('bg') || tokens.getPropertyValue('--st-semantic-surface-inverse').trim(),
+      foreground, cursor: token('cursor') || foreground, selectionBackground: token('selection') || undefined,
+    },
     linkHandler: { activate() {} },
   });
   const fit = new FitAddon();
