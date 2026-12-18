@@ -16,7 +16,7 @@ type SourceRef = `S${number}`;
 type Local = { nodeRef: 'local'; sourceRef: SourceRef; kind: 'local_mesh' };
 export type InventoryIssueV1 = {
   [K in keyof Codes]: { [C in Codes[K][number]]: {
-    stage: K; code: C; sourceRef: SourceRef | null; observedAt: string;
+    stage: K; code: C; sourceRef: SourceRef | null; observedAt: number;
     retryable: C extends 'store_unreadable' | 'revision_changed' ? boolean : false;
   } }[Codes[K][number]]
 }[keyof Codes];
@@ -24,18 +24,18 @@ export type InventoryIssueV1 = {
 export interface InventoryRowV1 {
   accountRef: `local:${SourceRef}:${number}`; sourceRef: SourceRef; ephemeral: true;
   providerId: AccountTransportProviderId | 'other'; targetProviderId: ProviderId | null; label: `${SourceRef}/${number}`;
-  origins: [Local & { method: 'unknown'; observedAt: string }];
-  enrolledAt: string | null; updatedAt: string | null; observedAt: string;
+  origins: [Local & { method: 'unknown'; observedAt: number }];
+  enrolledAt: number | null; updatedAt: number | null; observedAt: number;
   state: 'active' | 'cooldown' | 'disabled' | 'reauth_required' | 'idle' | 'exhausted' | 'unknown';
   health: 'unknown'; cooldownUntil: null; rateLimitUntil: null; explicitRetryUntil: null;
   quotas: null; links: null; lastAttemptAt: null; lastUsedAt: null;
 }
 
 export interface AccountInventoryV1 {
-  version: 1; scope: 'local'; observedAt: string; completeness: 'complete' | 'partial' | 'unavailable';
+  version: 1; scope: 'local'; observedAt: number; completeness: 'complete' | 'partial' | 'unavailable';
   coverage: { basis: 'implicit' | 'isolated' | 'configured'; reconciled: boolean;
     expected: number; answered: number; affected: number; current: number; stale: 0 };
-  sources: (Local & { name: SourceRef; observedAt: string | null;
+  sources: (Local & { name: SourceRef; observedAt: number | null;
     state: 'ok' | 'empty' | 'partial' | 'unreadable' | 'unsupported' | 'unbound' })[];
   issues: InventoryIssueV1[]; rows: InventoryRowV1[]; staleRows: []; continuation: null;
 }
