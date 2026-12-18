@@ -135,25 +135,46 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     mainPanel.dataset.split = String(!detail.hidden && !conversation.hidden);
     mainPanel.inert = drawer && !isWide();
     sessions.hidden = isWide();
+    dismiss.hidden = !drawer || isWide();
+    dismiss.textContent = fr ? 'Fermer' : 'Close';
+    sessions.setAttribute('aria-expanded', String(drawer));
     toggle.textContent = detail.hidden ? 'Terminal' : dual ? (fr ? 'Masquer le terminal' : 'Hide terminal') : 'Conversation';
     toggle.setAttribute('aria-controls', detail.hidden ? detail.id : conversation.id);
     const state = active?.snapshot();
     const fallback = state?.mapped && !available && conversation.hidden
       ? (fr ? ' · Terminal uniquement' : ' · Terminal only') : '';
     feedback.textContent = (state?.status ?? '') + fallback + (pending ? ' · ' + pending + (fr ? ' en attente' : ' pending') : '');
-    Object.assign(workspace, { activePane: current, terminalOpen: !detail.hidden, sidePaneOpen: !list.hidden,
+    const { activeId = activeRow && 'view-' + activeRow.ch, groups } = nodes as HTMLElement & { activeId?: string; groups?: object[] };
+    Object.assign(workspace, { activeId, groups, sessionActionDisabled: !state?.canAcquire && !state?.canRelease,
+      sessionActionLabel: state?.epoch ? (fr ? 'Rendre le contrôle' : 'Release control') :
+        (fr ? 'Prendre le contrôle' : 'Take control'), activePane: current, terminalOpen: !detail.hidden, sidePaneOpen: !list.hidden,
       pendingCount: pending, locale: fr ? 'fr' : 'en', title: caption.textContent });
     active?.visibilityChanged();
   };
-  const sessions = action(tabs, 'Sessions', () => {
-    drawer = true;
-    syncPane();
-    (list.querySelector<HTMLElement>('[aria-current]') ?? title).focus();
+  function intent(type: string, detail: object) {
+    workspace.dispatchEvent(new doc.defaultView!.CustomEvent(type, { detail, bubbles: true, composed: true }));
+  }
+  const sessions = action(tabs, 'Sessions', () => intent('st-pane-change', { pane: 'side-pane', open: true }));
+  const dismiss = action(header, '', () => intent('st-pane-change', { pane: 'side-pane', open: false }), 'ghost');
+  const toggle = action(tabs, 'Terminal', () => intent('st-pane-change', { pane: 'terminal', open: detail.hidden }));
+  workspace.addEventListener('st-pane-change', event => {
+    const change = (event as CustomEvent).detail;
+    if (!active || typeof change?.open !== 'boolean') return;
+    if (change.pane === 'side-pane') {
+      drawer = change.open;
+      syncPane();
+      (drawer ? list.querySelector<HTMLElement>('[aria-current]') ?? dismiss : sessions).focus();
+    } else if (change.pane === 'terminal' || change.pane === 'conversation') {
+      const show = change.pane === 'terminal' && change.open;
+      pane = show ? isWide() && (win?.innerWidth ?? 0) >= 1200 ? undefined : 'terminal' : 'conversation';
+      syncPane();
+    }
   });
-  const toggle = action(tabs, 'Terminal', () => {
-    const dual = isWide() && (win?.innerWidth ?? 0) >= 1200;
-    pane = detail.hidden ? (dual ? undefined : 'terminal') : 'conversation';
-    syncPane();
+  workspace.addEventListener('st-session-action', event => {
+    const { id, action } = (event as CustomEvent).detail ?? {};
+    if (!id || id !== (workspace as HTMLElement & { activeId?: string }).activeId) return;
+    if (action === 'take') active?.acquire();
+    if (action === 'release') active?.release();
   });
   list.addEventListener('keydown', event => {
     if (event.key === 'Escape' && drawer) { drawer = false; syncPane(); sessions.focus(); }
@@ -184,6 +205,10 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       terminal: options.terminal ?? createXterm, stopIfIncarnation: options.stopIfIncarnation,
       stepUp: options.stepUp, close: closeTerminal,
       getConnState: () => lastConnState, toolbar,
+      sessionAction(action) {
+        if (activeRow?.ch !== ch || drawer) return;
+        intent('st-session-action', { id: (workspace as HTMLElement & { activeId?: string }).activeId, action });
+      },
       focusChat() {
         if (conversation.hidden || !available || !chat) return false;
         chat.focus();
