@@ -1230,6 +1230,12 @@ export class RemoteBroker {
     }
   }
 
+  chatControllerEpoch(view: ChatView): number | undefined {
+    const channel = this.#browsers.get(view.connectionId)?.channels.get(view.ch);
+    if (!channel?.lease || channel.lease.graceAt !== undefined || !this.#chatLive(channel, view)) return;
+    if (this.#mutateDecision(channel.browser, channel, 1).ok) return channel.lease.epoch;
+  }
+
   /** Called once on bootstrap. Only the authenticated projection supplies a checkpoint. */
   watchChat(view: ChatView, sink: ChatSink, checkpoint?: ChatCheckpoint): boolean {
     const channel = this.#browsers.get(view.connectionId)?.channels.get(view.ch);

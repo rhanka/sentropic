@@ -6,6 +6,7 @@ export interface Pending {
   entry: Entry;
   approvalId?: string;
   requestId?: string;
+  epoch?: number;
 }
 
 export class ChatFeed {
@@ -17,6 +18,7 @@ export class ChatFeed {
   #reason = 'connecting';
   #wake?: () => void;
   readonly #drains = new Map<number, () => void>();
+  controllerEpoch?: () => number | undefined;
   onDelivery?: (metadata: Fields) => void;
 
   constructor(sid: string, store: ProjectionStore) {
@@ -36,7 +38,12 @@ export class ChatFeed {
 
   pending(now: number): Pending[] {
     const rows = this.store.entries(now);
+    const epoch = this.controllerEpoch?.();
     for (const [id, pending] of this.#pending) {
+      if (this.controllerEpoch && (epoch === undefined || epoch !== pending.epoch)) {
+        delete pending.approvalId;
+        delete pending.requestId;
+      }
       if (!rows.includes(pending.entry) || Number(pending.entry.event.data.expiresAt) <= now) this.#pending.delete(id);
     }
     return [...this.#pending.values()];
@@ -107,7 +114,7 @@ export class ChatFeed {
     }
     if (state === 'delivery') this.onDelivery?.(metadata);
     if (state === 'approval_required') {
-      const item: Pending = { entry: row };
+      const item: Pending = { entry: row, epoch: this.controllerEpoch?.() };
       if (typeof metadata.requestId === 'string' && this.reason === 'live' &&
           this.capabilities?.completePermissionContext === 'installed-qualified' &&
           this.capabilities.permissionResponse === 'installed-qualified') {
