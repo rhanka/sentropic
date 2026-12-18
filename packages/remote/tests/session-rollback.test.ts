@@ -20,7 +20,7 @@ function restart(sessionKey: Uint8Array, previousSessionKey?: Uint8Array) {
     meshId: 'remote-preprod',
     tenantId: 'sentropic',
     issuer: 'https://identity.example.org/remote',
-    clientId: 'remote-preprod',
+    clientId: 'remote',
     clientSecret: 'test-client-secret',
     redirectUri: origin + '/auth/callback',
     cookieName,
