@@ -11,6 +11,8 @@
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/cluster-mesh/src/trunk/**`
+  - `packages/cluster-mesh/src/modules/catalog.ts`
+  - `packages/cluster-mesh/tests/modules/registry.spec.ts`
   - `packages/cluster-mesh/src/memory/host-entry.ts`
   - `packages/cluster-mesh/tests/remote/**`
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
@@ -40,6 +42,8 @@
   - [x] Record reason, impact and rollback before exceptions.
 
 ## Feedback Loop
+- [x] Merged origin/feat/rcc-mesh through 5ec7df588 for packed approval coverage and the bundled 0.32 module range.
+- [x] BR1278-EX2. Include the mesh catalogue and registry test to qualify the sibling version bump. Roll back with that dependency.
 - [x] Merged 0c1176edf from origin/feat/rcc-projection for inert historical capabilities on reconnect.
 - [x] Merged origin/feat/rcc-projection at bd2e6ed89. Closing a parked feed settles pending receipts and keeps only cursor checkpoints.
 - [x] Merged 420b52df2 from origin/feat/rcc-projection to bind aliases to the controller epoch.
