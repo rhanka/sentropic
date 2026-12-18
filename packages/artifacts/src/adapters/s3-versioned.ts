@@ -9,7 +9,7 @@
  * already published release and a missing version fails closed.
  */
 import {
-  GetObjectCommand, HeadObjectCommand, PutObjectCommand, type S3Client,
+  DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, type S3Client,
 } from '@aws-sdk/client-s3';
 import { Readable } from 'node:stream';
 import { ReadableStream } from 'node:stream/web';
@@ -374,6 +374,12 @@ export function createS3VersionedReferences(
         if (errorName(error) === 'PreconditionFailed') return false;
         throw error;
       }
+    },
+    async delete(releaseId: string): Promise<void> {
+      // Compensation only: callers invoke this for a release that provably
+      // never committed. S3 deletes are idempotent, so a missing sidecar is
+      // already compensated.
+      await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: keyFor(releaseId) }));
     },
     async read(releaseId: string): Promise<unknown> {
       const key = keyFor(releaseId);
