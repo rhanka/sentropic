@@ -57,6 +57,7 @@
 - [x] R1. Adapt validated mesh directions and measure encoded commands before sending.
 - [x] Exercise common vectors and mixed peers in tests/trunk-v1-static.test.ts.
 - [x] R3a. Add a bounded watch with discovery timeout and cumulative drain acknowledgements.
-- [ ] R3. Subscribe once per mapping and replenish independent bounded credit after drain.
-- [ ] Cover timeout, late discovery, slow readers, PTY and close in tests/chat-watch.test.ts.
+- [x] R3. Subscribe once per mapping and replenish independent bounded credit after drain.
+- [x] Bootstrap once via `watchChat(view, { onEvent, onUnavailable, onClose }, checkpoint?)`. Resolve onEvent after drain. Park only on transport loss.
+- [x] Cover timeout, late discovery, slow readers, PTY and close in tests/chat-watch.test.ts.
 - [ ] Run Remote package gates and inspect CI and review findings before handoff.
