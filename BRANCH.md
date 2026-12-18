@@ -13,6 +13,10 @@
   - `packages/remote/src/server/**`
   - `packages/remote/tests/**`
   - `packages/remote/package*.json`
+  - `packages/remote/equivalence.json`
+  - `packages/remote/Makefile`
+  - `packages/remote/README.md`
+  - `packages/remote/scripts/verify-packed-consumer.mjs`
   - `package-lock.json`
   - `spec/SPEC_EVOL_REMOTE_FASTLANE.md`
 - **Forbidden Paths (must not change in this branch)**:
@@ -25,6 +29,8 @@
   - [x] Document rationale, impact and rollback before exceptions.
 
 ## Feedback Loop
+- [x] BR1275-EX1. Registry lacks mesh 0.32.0. Extend the Remote package Makefile source condition and packed verification to use M4 until publication. Remove the condition and candidate check with the registry pin.
+- [x] Record R2 file hashes and additions in equivalence.json after the relocation checks identified drift.
 - [ ] Merge origin/feat/rcc-mesh after M4 and record the exact dependency here.
 
 ## AI Flaky tests
