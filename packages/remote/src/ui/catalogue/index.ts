@@ -79,7 +79,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
 
   let connection: BrowserTransport | undefined;
   let active: ReturnType<typeof openTerminal> | undefined;
-  let activeRow: { ch: number; nodeId: string; sid: string; opener: HTMLElement | null } | undefined;
+  let activeRow: { ch: number; nodeId: string; sid: string } | undefined;
   // Latest validated `conn.state` hint of the live connection (display hint only).
   let lastConnState: ConnState | undefined;
   let nextChannel = 2;
@@ -111,7 +111,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     if (!ready || !row.operable) return;
     const ch = nextChannel++;
     if (active) closeTerminal();
-    activeRow = { ch, nodeId, sid: row.sid, opener: doc.activeElement as HTMLElement | null };
+    activeRow = { ch, nodeId, sid: row.sid };
     catalogue.setActive({ nodeId, sid: row.sid });
     detail.hidden = false;
     active = openTerminal(detail, {
@@ -134,7 +134,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     detail.hidden = true;
     syncPane();
     if (ready && row) send({ t: 'term.close', ch: row.ch, sid: row.sid });
-    if (row?.opener?.isConnected) row.opener.focus();
+    const opener = row && catalogue.button(row.nodeId, row.sid);
+    if (opener) opener.focus();
     else title.focus();
   }
 
@@ -278,7 +279,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   switchTenant();
   return {
     switchTenant,
-    localize: syncPane,
+    localize() { catalogue.localize(); syncPane(); },
     resumeReconnect() {
       if (!disposed && !ready && !connection) scheduleReconnect();
     },
