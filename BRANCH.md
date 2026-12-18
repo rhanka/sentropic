@@ -37,6 +37,7 @@
   - [x] Document reason, impact and rollback before any exception.
 
 ## Feedback Loop
+- [x] Merge origin/feat/rcc-projection through 4564df244.
 - [x] Merge origin/feat/rcc-projection through 0b385e9f7.
 - [x] Merge origin/feat/rcc-projection through e617151f2.
 - [x] Merge origin/feat/rcc-projection through a453c166c.
