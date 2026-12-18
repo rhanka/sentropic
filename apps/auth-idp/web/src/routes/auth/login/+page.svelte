@@ -72,11 +72,10 @@
       {magicLinkSignIn}
       {oauthContinuation}
       returnUrl={returnUrlParam}
+      {registerHref}
+      locale={$locale}
       onLoggedIn={handleLoggedIn}
     >
-      <Link slot="no-account" href={registerHref} variant="standalone">
-        {labels.loginNoAccount}
-      </Link>
       <Link slot="register-new-device" href={registerHref} variant="standalone">
         {labels.loginRegisterNewDevice}
       </Link>
