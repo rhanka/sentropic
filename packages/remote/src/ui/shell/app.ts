@@ -278,6 +278,7 @@ function mountRemoteShell(
     menu.setAttribute('aria-label', fr ? 'Compte et commandes' : 'Account and controls');
     stopAll.textContent = fr ? 'Arrêter tout contrôle à distance' : 'Stop all remote control';
     signOut.textContent = fr ? 'Se déconnecter' : 'Sign out';
+    remote?.localize();
   }
   language.addEventListener('change', localizeShell);
   localizeShell();

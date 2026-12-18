@@ -12,6 +12,7 @@ import type { RecoveryOp } from './conn-state.ts';
 import { AUTH_CLOSE_CODES, connectBrowser, receiveWindow } from './transport.ts';
 import type { BrowserTransport, ConnectBrowser } from './transport.ts';
 import { catalogueView } from './view.ts';
+import { sessionEmptyState } from './empty.ts';
 
 export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000] as const;
 export type ConnectionState = 'connecting' | 'live' | 'reconnecting' | 'closed';
@@ -71,7 +72,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   reconnect.hidden = true;
   list.prepend(title, status);
   list.append(nodes);
-  mainPanel.append(detail);
+  const empty = sessionEmptyState(doc);
+  mainPanel.append(empty.panel, detail);
   root.classList.add('st-appShell__body');
   root.replaceChildren(list, mainPanel);
 
@@ -92,6 +94,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const wideQuery = typeof win?.matchMedia === 'function' ? win.matchMedia('(min-width: 48rem)') : undefined;
   const isWide = () => wideQuery ? wideQuery.matches : (win?.innerWidth ?? 0) >= 768;
   const syncPane = () => {
+    empty.update(ready && !activeRow, nodes.childElementCount > 0, Boolean(nodes.querySelector('button')));
     list.hidden = Boolean(active) && !isWide();
   };
   wideQuery?.addEventListener('change', syncPane);
@@ -152,6 +155,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     const preserveTerminal = !disposed && Boolean(options.autoReconnect);
     const authClose = closeCode !== undefined && AUTH_CLOSE_CODES.has(closeCode);
     catalogue.clear(preserveTerminal);
+    syncPane();
     if (preserveTerminal) active?.suspend();
     else active?.disconnected();
     reconnect.hidden = false;
@@ -194,6 +198,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     retireConnection(preserveTerminal);
     nextChannel = preserveTerminal && activeRow ? Math.max(nextChannel, activeRow.ch + 1) : 2;
     reconnect.hidden = true;
+    syncPane();
     status.textContent = 'Connecting…';
     options.onConnectionState?.('connecting');
     const credit = receiveWindow(1, send);
@@ -205,7 +210,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
           ready = true;
           reconnectAttempt = 0;
           clearReconnect();
-          status.textContent = 'Waiting for sessions…';
+          status.textContent = '';
+          syncPane();
           options.onConnectionState?.('live');
           credit.grant();
           if (preserveTerminal) active?.resume();
@@ -253,7 +259,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
             active?.receive(frame);
           } else if (frame.t === 'cat.snapshot.part' || frame.t === 'cat.snapshot.end' || frame.t === 'cat.delta') {
             if (!catalogue.receive(frame)) return disconnect();
-            if (frame.t !== 'cat.snapshot.part') status.textContent = '';
+            if (frame.t !== 'cat.snapshot.part') syncPane();
             credit.consumed(bytes);
           } else {
             disconnect();
@@ -272,6 +278,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   switchTenant();
   return {
     switchTenant,
+    localize: syncPane,
     resumeReconnect() {
       if (!disposed && !ready && !connection) scheduleReconnect();
     },
