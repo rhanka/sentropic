@@ -7,7 +7,7 @@ export interface PromptBarOptions {
 }
 
 const quickChips: readonly (readonly [string, string, string?])[] = [
-  ['1 (Approve)', '1\r', '1 (Accepter)'], ['2 (Deny)', '2\r', '2 (Refuser)'], ['Esc', '\x1b', 'Échap'], ['Tab', '\t'],
+  ['1 + Enter', '1\r', '1 + Entrée'], ['2 + Enter', '2\r', '2 + Entrée'], ['Esc', '\x1b', 'Échap'], ['Tab', '\t'],
   ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['←', '\x1b[D'], ['→', '\x1b[C'], ['Ctrl-C', '\x03'], ['Enter', '\r', 'Entrée'],
 ];
 
@@ -18,10 +18,10 @@ export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
   const form = doc.createElement('form');
   form.className = 'st-chatComposer__actions';
   const input = Object.assign(doc.createElement('input'), {
-    type: 'text', className: 'st-control st-control--md', placeholder: 'Type a prompt or reply…',
+    type: 'text', className: 'st-control st-control--md', placeholder: 'Type a terminal command…',
     autocomplete: 'off', spellcheck: false,
   });
-  input.setAttribute('aria-label', 'Send prompt or reply');
+  input.setAttribute('aria-label', 'Send line to terminal');
   const sendButton = Object.assign(doc.createElement('button'), { type: 'submit', className: 'st-button st-button--primary st-button--md', textContent: 'Send' });
   form.append(input, sendButton);
   const chips = doc.createElement('div');
@@ -49,8 +49,8 @@ export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
   }
   setEnabled(false);
   function localize(fr: boolean) {
-    input.placeholder = fr ? 'Écris une consigne ou une réponse…' : 'Type a prompt or reply…';
-    input.setAttribute('aria-label', fr ? 'Envoyer une consigne ou une réponse' : 'Send prompt or reply');
+    input.placeholder = fr ? 'Écris une commande de terminal…' : 'Type a terminal command…';
+    input.setAttribute('aria-label', fr ? 'Envoyer une ligne au terminal' : 'Send line to terminal');
     sendButton.textContent = fr ? 'Envoyer' : 'Send';
     chips.setAttribute('aria-label', fr ? 'Touches du terminal' : 'Terminal keys');
     quickChips.forEach(([label, , french], i) => { chipButtons[i].textContent = fr && french ? french : label; });
