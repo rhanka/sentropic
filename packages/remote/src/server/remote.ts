@@ -141,6 +141,7 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     remoteMounts.trunk);
   return {
     isAccepting: () => broker.isAccepting(),
+    resolveChatView: broker.resolveChatView.bind(broker),
     /** §4.3.2: the 1 s deadline sweep, driven by the composition root. */
     sweep: () => broker.sweep(),
     isAuditHealthy: () => broker.isAuditHealthy(),

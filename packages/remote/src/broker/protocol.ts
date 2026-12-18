@@ -354,7 +354,7 @@ export type BrowserMessage =
   | CatalogueRecord
   | ConnState
   | RecoverState
-  | Opened
+  | (Opened & { chatViewRef: string })
   | Output
   | InputAck
   | InputSynced
