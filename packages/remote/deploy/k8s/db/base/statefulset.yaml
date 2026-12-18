@@ -1,0 +1,156 @@
+# Tenant-side PostgreSQL for Remote: one instance per tier namespace, database
+# `remote`, private to the tier. Absorbed from the platform contract in
+# `deploy/requests/sentropic-remote.md` and the live model in sentropic-apps
+# (`apps/pages/deploy/k8s/db/preprod/statefulset.yaml`).
+#
+# The pod carries `app.kubernetes.io/component: postgres`, so the platform's
+# `postgres-ingress` NetworkPolicy admits TCP 5432 from the application pods
+# (`app.kubernetes.io/name: remote`), the pre-install migration Job
+# (`app.kubernetes.io/name: remote-migration`) and the backup pods
+# (`app.kubernetes.io/component: pgbackup`) of the same namespace, and from no
+# other peer.
+#
+# Provisioned by the platform, not here: the namespace with its ResourceQuota
+# and LimitRange, the default StorageClass `csi-cinder-high-speed-gen2`, the
+# `postgres-ingress` policy and the ServiceAccounts. The credential Secret
+# `remote-postgres-auth` is created by the operator from a local `.env`
+# (README.md, step a).
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: remote-postgres
+  labels:
+    app.kubernetes.io/name: remote-postgres
+    app.kubernetes.io/component: postgres
+    app.kubernetes.io/part-of: remote
+spec:
+  serviceName: remote-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: remote-postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: remote-postgres
+        app.kubernetes.io/component: postgres
+        app.kubernetes.io/part-of: remote
+    spec:
+      # No pod of this tier calls the Kubernetes API. Unmounting the token is
+      # this manifest's own choice, not a requirement of the Pod Security
+      # Admission `restricted` profile: PSA does not look at the token mount.
+      automountServiceAccountToken: false
+      # UID/GID 70 is the `postgres` user of the official alpine image, so
+      # nothing is created as root, and `fsGroup` 70 makes the volume writable
+      # for it without a chown by a privileged init.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres
+          # Owner decision (16/12): the pinned official image now, a hardened
+          # server image later. A digest bump is a reviewed change, never a tag
+          # drift.
+          image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          ports:
+            - name: postgres
+              containerPort: 5432
+          # POSTGRES_USER and POSTGRES_PASSWORD. The backup CronJob reads the
+          # same Secret to dump as the superuser: no DSN role holds pg_dump
+          # privileges, and the superuser never reaches the application pods.
+          envFrom:
+            - secretRef:
+                name: remote-postgres-auth
+          env:
+            # The one database of the tier. The application and writer roles
+            # get no other, and no tier shares a database with another.
+            - name: POSTGRES_DB
+              value: remote
+            # A subdirectory of the mount: the volume root can carry
+            # `lost+found`, which `initdb` refuses to initialize in place.
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            # The socket directory and the scratch space stay off the data
+            # volume: `/var/run/postgresql` must be writable by uid 70 whatever
+            # the read-only image layer says, and `/tmp` absorbs the temporary
+            # files `psql` and `pg_dump` write. Neither path affects the
+            # consistency of `data` — a backup is consistent because `pg_dump`
+            # takes its own snapshot, not because of how volumes are split.
+            - name: run
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
+          # Explicit requests and limits: the namespace LimitRange would
+          # otherwise default them, and the ResourceQuota charges what is
+          # declared here (500m/2Gi CPU, 1Gi/2Gi memory per namespace).
+          resources:
+            requests:
+              cpu: 50m
+              memory: 192Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          # TCP only, never the unix socket: the official image's first boot
+          # runs a temporary server bound to the socket alone (its
+          # `listen_addresses` is empty), so a socket `pg_isready` answers 0
+          # while `initdb` and the database creation are still running. TCP is
+          # opened by the real server only. Startup and readiness also require
+          # the database `remote` to exist, so a Ready pod means the database the
+          # tier's DSNs name is there; liveness stays a plain TCP ping, so a
+          # database dropped by mistake does not restart the server under an
+          # operator.
+          startupProbe:
+            exec:
+              command:
+                - sh
+                - -ec
+                - |
+                  pg_isready -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB" > /dev/null
+                  [ "$(PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d postgres -tAc "select 1 from pg_database where datname = 'remote'")" = "1" ]
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -ec
+                - |
+                  pg_isready -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB" > /dev/null
+                  [ "$(PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d postgres -tAc "select 1 from pg_database where datname = 'remote'")" = "1" ]
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command: [sh, -c, 'pg_isready -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB"']
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+      volumes:
+        - name: run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        # No `storageClassName`: the tier default class
+        # (`csi-cinder-high-speed-gen2`) is the platform choice, and pinning it
+        # here would silently bypass a reviewed class change.
+        resources:
+          requests:
+            storage: 5Gi

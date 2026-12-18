@@ -1,0 +1,26 @@
+# The single stable name of the tier database. Every DSN of the tier targets
+# it: `remote-postgres.<namespace>.svc:5432`, database `remote`.
+#
+# ClusterIP on purpose, never exposed outside the namespace: the platform's
+# `postgres-ingress` NetworkPolicy decides which pods may open 5432, and no
+# Ingress, LoadBalancer or NodePort may front it. The StatefulSet names this
+# Service in `serviceName`; with one replica there is no per-pod DNS record to
+# publish, so the Service stays a plain ClusterIP and every tier connection goes
+# through the same name.
+apiVersion: v1
+kind: Service
+metadata:
+  name: remote-postgres
+  labels:
+    app.kubernetes.io/name: remote-postgres
+    app.kubernetes.io/component: postgres
+    app.kubernetes.io/part-of: remote
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: remote-postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+      protocol: TCP
