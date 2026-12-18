@@ -7,8 +7,8 @@ import type { EncodedValue, StorageScope, WriterFence } from '../storage/contrac
 import type { ScopeGrant } from '../storage/authority.js';
 import type { MemoryHostBinding } from './binding.js';
 import {
-  createMemoryNeutralTransaction, memoryNeutralFailure, neutralQueryResult,
-  requireMemoryUtf8, translateMemoryAggregateRead, type MemoryKernelTransactionPort,
+  assertAdmissionOfPending, createMemoryNeutralTransaction, memoryNeutralFailure, neutralQueryResult,
+  requireMemoryUtf8, settleWithdrawnControlRead, translateMemoryAggregateRead, type MemoryKernelTransactionPort,
 } from './wire-adaptation.js';
 import { assertMemoryTrackOverwrite } from './postgres.js';
 import type {
@@ -159,6 +159,7 @@ export const createMemoryNeutralHandle = (input: CreateMemoryNeutralHandleInput)
               const found = rows.find((row) => row.key === key);
               return found ? { bytes: found.value, contentHash: found.contentHash } : null;
             });
+            await assertAdmissionOfPending(unit.updates, async (key) => (await tx.readAggregate(key))?.value ?? null);
             await moduleTx.apply(unit);
           },
         };
@@ -171,7 +172,8 @@ export const createMemoryNeutralHandle = (input: CreateMemoryNeutralHandleInput)
       const bound = await kernel.bind(castGrant(grant));
       const row = await bound.readAggregate(key);
       if (!row) return null;
-      const value = translateMemoryAggregateRead(key, row.value);
+      const value = await settleWithdrawnControlRead(key, translateMemoryAggregateRead(key, row.value),
+        async (stateKey) => (await bound.readAggregate(stateKey))?.value ?? null);
       return { kind, key, version: String(row.version), value };
     }),
     readCommitResult: (identity, grant) => guarded(async () => {
