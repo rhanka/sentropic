@@ -17,6 +17,7 @@
   - `packages/remote/src/main.ts`
   - `packages/remote/src/audit/**`
   - `packages/remote/deploy/sql/**`
+  - `packages/remote/deploy/requests/sentropic-remote.md`
   - `packages/remote/Makefile`
   - `packages/remote/README.md`
   - `packages/remote/scripts/**`
@@ -38,6 +39,7 @@
   - [x] Document reason, impact and rollback before any exception.
 
 ## Feedback Loop
+- [x] BR1279-EX3 The local edge returned 404 for chat bootstrap. Stage only the chat prefix in the platform request. No deployment or cluster change. Remove this prefix to revert to terminal-only routing.
 - [x] Merged origin/feat/rcc-mesh #1277 at 726dd5b49, origin/feat/rcc-transport #1275 at 9d453f19e, origin/feat/rcc-projection #1276 at 0c1176edf and origin/feat/rcc-commands #1278 at a941130ba. Retained L1 styles alongside the shared chat-core pin.
 - [x] U5 Drop evicted DOM blocks when the next event belongs to the same turn.
 - [x] U6–U7 Exercised the UI, HTTP routes, step-up broker, trunk vectors, native receipts and audit for literal Unicode and all three decisions.
