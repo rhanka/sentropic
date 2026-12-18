@@ -96,3 +96,26 @@ st-chat-composer p { grid-column: 1 / -1; }
   st-chat-composer { grid-template-columns: minmax(0, 1fr); }
   st-chat-composer button { justify-self: end; }
 }
+#remote-root st-chat-code-workspace > aside.st-appShell__navigationPanel {
+  inline-size: 100%;
+  min-inline-size: 0;
+  max-inline-size: none;
+  position: relative;
+}
+#remote-root st-chat-code-workspace > #main-panel { inline-size: 100%; }
+st-chat-code-workspace #terminal-panel #terminal-output { block-size: clamp(12rem, 44dvh, 42rem); }
+st-chat-code-workspace #terminal-panel #terminal-output[data-host-grid=true] { block-size: 50dvh; }
+#conversation > p, st-chat-composer p, st-chat-message small, [slot=header-actions] small {
+  color: var(--st-semantic-text-secondary);
+}
+st-chat-tool-call, st-chat-permission-request, st-chat-composer {
+  border-color: color-mix(in srgb, currentColor 18%, transparent);
+}
+st-chat-thread st-chat-message[data-author=user] {
+  background: var(--st-semantic-surface-subtle, color-mix(in srgb, currentColor 5%, transparent));
+  margin-inline-start: 8%;
+}
+st-chat-message > strong { display: block; margin-block-end: var(--st-spacing-1); }
+st-chat-message pre { font-family: var(--st-font-mono); }
+st-chat-composer:focus-within { outline: 2px solid var(--st-semantic-text-link, currentColor); }
+st-chat-composer textarea:focus { outline: none; }
