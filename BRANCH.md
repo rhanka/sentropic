@@ -18,6 +18,12 @@
   - `packages/remote/README.md`
   - `packages/remote/scripts/verify-packed-consumer.mjs`
   - `package-lock.json`
+  - `packages/cluster-mesh/src/trunk/**`
+  - `packages/cluster-mesh/src/memory/host-entry.ts`
+  - `packages/cluster-mesh/tests/remote/**`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
+  - `packages/cluster-mesh/package.json`
+  - `packages/cluster-mesh/CHANGELOG.md`
   - `spec/SPEC_EVOL_REMOTE_FASTLANE.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
@@ -31,7 +37,7 @@
 ## Feedback Loop
 - [x] BR1275-EX1. Registry lacks mesh 0.32.0. Extend the Remote package Makefile source condition and packed verification to use M4 until publication. Remove the condition and candidate check with the registry pin.
 - [x] Record R2 file hashes and additions in equivalence.json after the relocation checks identified drift.
-- [ ] Merge origin/feat/rcc-mesh after M4 and record the exact dependency here.
+- [x] Merged origin/feat/rcc-mesh through M4 at 3adc090cc (#1277). Mesh paths are inherited only. Integrate #1277 first.
 
 ## AI Flaky tests
 - [x] Deterministic broker and wire fixtures only.
@@ -46,6 +52,7 @@
 - [x] Check branch and inspect existing broker, static adapter and test targets.
 - [x] R2. Issue browser-only references and resolve live mappings under the current owner and observe predicate.
 - [x] Exercise forged fields, copied SIDs, wrong scope, stale sockets and replacement in tests/chat-view.test.ts.
+- [x] Verify R2 in standalone and workspace with 506 passes and 39 skips per topology.
 - [ ] R1. Adapt validated mesh directions and measure encoded commands before sending.
 - [ ] Exercise common vectors and mixed peers in tests/trunk-v1-static.test.ts.
 - [ ] R3. Subscribe once per mapping and replenish independent bounded credit after drain.
