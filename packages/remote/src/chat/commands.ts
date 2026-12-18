@@ -49,7 +49,7 @@ export function createCommands(clock: BrokerClock, store: CommandStore,
     const plan = input ?? permission(req, store, row, () => clock.now());
     if ('status' in plan) return reject(plan);
     const { payload } = plan;
-    const current = () => !signal.aborted && !feed.closed && feed.reason === 'live' &&
+    const current = () => !signal.aborted && !feed.closed && !feed.onDelivery && feed.reason === 'live' &&
       feed.capabilities === caps && caps.revision === revision && feed.sid === view.sid &&
       (approval !== undefined || feed.pending(clock.now()).length === 0) && plan.current();
     if (!current()) return reject(refuse(409, 'not-ready'));

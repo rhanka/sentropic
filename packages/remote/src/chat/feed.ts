@@ -17,7 +17,15 @@ export class ChatFeed {
   #reason = 'connecting';
   #wake?: () => void;
   readonly #drains = new Map<number, () => void>();
-  onDelivery?: (metadata: Fields) => void;
+  onDelivery?: (metadata: Fields) => Fields | undefined;
+  onDisconnect?: () => void;
+  notice?: ChatEvent;
+
+  notify(receipt: Fields) {
+    this.notice = { eventType: 'status', streamId: 'view:' + randomBytes(12).toString('hex'),
+      sequence: 1, data: { state: 'delivery', ...receipt } };
+    this.#wake?.();
+  }
 
   constructor(sid: string, store: ProjectionStore) {
     this.sid = sid;
@@ -76,6 +84,8 @@ export class ChatFeed {
   }
 
   unavailable(reason: string) {
+    this.onDisconnect?.();
+    this.notice = undefined;
     this.drain(Infinity);
     this.#reason = reason;
     this.#pending.clear();
@@ -105,7 +115,14 @@ export class ChatFeed {
       this.#capabilities = row;
       this.#reason = event.data.structuredDeltas === 'installed-qualified' ? 'live' : 'unavailable';
     }
-    if (state === 'delivery') this.onDelivery?.(metadata);
+    if (state === 'delivery' || (state === 'user_message' && metadata.inputId)) {
+      const match = this.onDelivery?.(state === 'delivery' ? metadata :
+        { disposition: 'applied', inputId: metadata.inputId });
+      if (match) {
+        this.notice = undefined;
+        Object.assign(event.data, match);
+      }
+    }
     if (state === 'approval_required') {
       const item: Pending = { entry: row };
       if (typeof metadata.requestId === 'string' && this.reason === 'live' &&
