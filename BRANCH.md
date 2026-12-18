@@ -90,3 +90,4 @@
 - [x] R8b stream one bounded frame per pull and release independent watch credit on drain.
 - [x] R8c cover drain, abort, idle ping, tools, rollover and 320 split Unicode deltas.
 - [x] R7b mount the read routes on the shared broker and verify the complete watch path.
+- [x] R5c fence every actionable approval to the current controller epoch.

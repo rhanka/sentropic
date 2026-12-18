@@ -152,6 +152,7 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     watchChat: broker.watchChat.bind(broker),
     chatViews,
     startChat(session: BrowserSession, view: ChatView, feed: ChatFeed) {
+      feed.controllerEpoch = () => broker.chatControllerEpoch(view);
       const { producer, cliSeq } = feed.store.head;
       return broker.watchChat(view, {
         onEvent(event) {
