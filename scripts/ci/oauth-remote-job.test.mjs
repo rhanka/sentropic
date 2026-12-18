@@ -11,7 +11,7 @@ const recipe = read('Makefile').split('\noauth-remote-job: require-kubeconfig')[
 const image = 'ghcr.io/rhanka/sentropic-api@sha256:' + 'a'.repeat(64);
 
 // Exercise the actual shell with a local stand-in. No cluster or credentials.
-function run(action, ns = 'sentropic-preprod', img = image, fail = '') {
+function run(action, ns = 'sentropic-preprod', img = image, fail = '', dryRun = '') {
   return spawnSync('/bin/bash', ['-c', `
     kubectl() {
       echo "$*" >&2
@@ -20,7 +20,7 @@ function run(action, ns = 'sentropic-preprod', img = image, fail = '') {
       if [ "$3" = create ]; then cat; fi
     }
     ${recipe}`], { encoding: 'utf8', env: {
-    OAUTH_REMOTE_ACTION: action, OAUTH_REGISTER_JOB_NAMESPACE: ns, OAUTH_REGISTER_JOB_IMAGE: img, FAIL: fail,
+    OAUTH_REMOTE_ACTION: action, OAUTH_REGISTER_JOB_NAMESPACE: ns, OAUTH_REGISTER_JOB_IMAGE: img, FAIL: fail, DRY_RUN: dryRun,
   } });
 }
 
@@ -43,6 +43,22 @@ test('Remote Job renders only the approved action and takes its tier from the po
     assert.equal(container.envFrom, undefined);
     assert.ok(result.stderr.includes('set image --local -f - remote=' + image));
     assert.match(result.stderr, /sentropic-preprod delete job\/oauth-remote/);
+  }
+});
+
+test('only disable and revoke accept explicit rollback or commit flags', () => {
+  for (const action of ['disable', 'revoke']) {
+    for (const [mode, flag] of [['1', '--dry-run'], ['0', '--commit']]) {
+      const result = run(action, 'sentropic-preprod', image, '', mode);
+      assert.equal(result.status, 0, result.stderr);
+      const job = yaml.parse(result.stdout.slice(result.stdout.indexOf('# One-off')));
+      assert.deepEqual(job.spec.template.spec.containers[0].args, [action, flag]);
+    }
+  }
+  for (const [action, mode] of [['disable', 'false'], ['revoke', '2'], ['verify', '0'], ['capture', '1']]) {
+    const result = run(action, 'sentropic-preprod', image, '', mode);
+    assert.notEqual(result.status, 0);
+    assert.equal(result.stderr, '');
   }
 });
 

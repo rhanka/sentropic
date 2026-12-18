@@ -31,6 +31,7 @@
   - `.github/workflows/**`
 
 ## Feedback Loop
+- [x] Hydrogen 2 — expose DRY_RUN in the governed Job, test its rendered arguments and start unit 2 with a preview.
 - [x] Hydrogen 2 — rehearse disable and revoke through the exclusive writer with a rollback sentinel.
 - [x] Hydrogen 1 — re-enable via the audited Remote registration upsert and check repeat registration.
 - [x] Hydrogen 1 — audit Remote disable, grant removal and each CM revocation in the writer transaction.
