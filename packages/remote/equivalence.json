@@ -145,6 +145,7 @@
     "tests/mesh-transport.test.ts",
     "tests/migration-job-pg.test.ts",
     "tests/overlay-contract.test.ts",
+    "tests/packed/trunk.types.ts",
     "tests/packed/upgrade-bridge.types.ts",
     "tests/pipeline.test.ts",
     "tests/relocation-equivalence.test.ts",

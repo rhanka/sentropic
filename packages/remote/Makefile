@@ -44,7 +44,9 @@ REMOTE_REPO_RUN = $(REMOTE_CONTAINER) \
 # /work tmpfs: the closure extracts into a directory the container user owns.
 REMOTE_STANDALONE = set -eu; mkdir /work/pkg; tar -C "$$pkg" --exclude=./node_modules -cf - . | tar -C /work/pkg -xf -; cd /work/pkg; \
 	npm ci --no-audit --no-fund --loglevel=error >/dev/null; mesh=/cluster-mesh; $(REMOTE_BRIDGE_SOURCES)
-# The bridge closure as TypeScript, `.js` specifiers rewritten for type stripping.
+# The bridge uses type stripping. Emit the pinned trunk entry point and declarations
+# in scratch space. The mesh package gates typecheck it and packed Remote consumes
+# the same commit through the real public export without this source condition.
 REMOTE_BRIDGE_SOURCES = mkdir -p .cm/hono .cm/runtime; \
 	chat=/chat-server; if [ ! -d "$$chat" ]; then chat=/repo/packages/chat-server; fi; \
 	test "$$(node -p "require(\"./package.json\").config.chatServerCandidate")" = "$$(node -p "require(\"$$chat/package.json\").version")"; \
@@ -52,6 +54,9 @@ REMOTE_BRIDGE_SOURCES = mkdir -p .cm/hono .cm/runtime; \
 	cp "$$mesh/src/hono/upgrade-bridge.ts" "$$mesh/src/hono/mounts.ts" .cm/hono/; \
 	cp "$$mesh/src/runtime/namespace-registry.ts" .cm/runtime/; \
 	sed -i "s/\.js'\''/\.ts'\''/g; s/\.js\"/\.ts\"/g" .cm/hono/*.ts .cm/runtime/*.ts; \
+	test "$$(node -p "require(\"./package.json\").config.clusterMeshCandidate")" = "$$(node -p "require(\"$$mesh/package.json\").version")"; \
+	node "$$(node -p "require.resolve(\"typescript/bin/tsc\")")" --target ES2022 --module ESNext --declaration --noCheck \
+		--rootDir "$$mesh/src" --outDir .cm "$$mesh/src/trunk/index.ts"; \
 	export NODE_OPTIONS=--conditions=cluster-mesh-sources
 REMOTE_SUITE = if [ -n "$$SCOPE" ]; then set -f; set -- $$SCOPE; set +f; \
 	node --disable-warning=ExperimentalWarning --test -- "$$@"; else npm run test; fi

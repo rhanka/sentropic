@@ -19,6 +19,11 @@
   - `packages/cluster-mesh/CHANGELOG.md`
   - `packages/chat-server/**`
   - `packages/remote/Makefile`
+  - `packages/remote/README.md`
+  - `packages/remote/tests/packed/**`
+  - `packages/remote/src/server/jcs-wire.ts`
+  - `packages/remote/src/server/trunk-v1-static.ts`
+  - `packages/remote/tests/trunk-v1-static.test.ts`
   - `packages/remote/scripts/**`
   - `packages/remote/equivalence.json`
   - `spec/SPEC_EVOL_REMOTE_FASTLANE.md`
@@ -76,3 +81,4 @@
 - [x] Track the new projection and test paths in the relocation inventory.
 - [x] R7a authorize the two GET routes and return bounded snapshots from a single watch.
 - [x] R8a pin chat-core 0.3.4 and consume chat-server 0.5.0 from source and verified tarball.
+- [x] Merged origin/feat/rcc-transport through d6a920ab3 with both package candidate checks.
