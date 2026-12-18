@@ -92,3 +92,18 @@ test('old peer discovery timeout is distinct from losing a journal and allows la
   feed.receive(caps, 3000);
   assert.equal(feed.reason, 'live');
 });
+
+test('a replayed capability snapshot cannot restore input or permission authority on remap', () => {
+  const feed = new ChatFeed('sid', new VolatileJournal(new CursorSeal(), 'remapped'), 2);
+  feed.receive(caps, 0);
+  feed.receive(request, 1);
+  assert.equal(feed.reason, 'connecting');
+  assert.equal(feed.capabilities, undefined);
+  assert.equal(feed.snapshot(2, true)[0].data.permissionResponse, 'unavailable');
+  assert.equal(feed.pending(2)[0].requestId, undefined);
+  feed.receive({ ...caps, cliSeq: 3, payload: { ...caps.payload, turnId: 'view:2' } }, 3);
+  assert.equal(feed.reason, 'live');
+  assert.equal(feed.pending(4)[0].approvalId, undefined);
+  feed.receive({ ...request, cliSeq: 4, payload: { ...request.payload, sequence: 2 } }, 4);
+  assert.ok(feed.pending(5)[0].approvalId);
+});
