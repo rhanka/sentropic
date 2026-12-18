@@ -1,55 +1,43 @@
-# feat(chat-core): release scoped Node agent sessions in 0.3.5
+# feat(cluster-mesh): define the linked graph v1 wire contract
 
 ## Objective
-- [x] Expose scoped Node sessions, share hosted round handling, validate Messages and gate tool execution against approval and context limits.
-- [x] Keep the full transcript while trimming retained results and summarizing complete tool rounds under pressure.
+- [x] Freeze the descriptor, block columns and safe byte vectors for GRAPH-EMBED M2.
 
 ## Scope / Guardrails
-- [x] Finalize A1 through B5 in tmp/stp-score-a1 with ports 9691/5891/1691 and ENV=test-stp-release last.
-- [x] Keep the preview evidence below at 0.3.4. Prepare 0.3.5 for publication by CI after the conductor merges.
+- [x] Use synthetic records and structural Engram pins only. Keep codecs and the reader for subsequent lots.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/chat-core/**`
-  - `api/src/services/chat-service.ts`
+  - `packages/cluster-mesh/src/graph/**`
+  - `packages/cluster-mesh/tests/graph/**`
+  - `packages/cluster-mesh/package.json`
+  - `packages/cluster-mesh/CHANGELOG.md`
+  - `packages/cluster-mesh/src/memory/host-entry.ts`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
   - `package-lock.json`
-  - `ui/package-lock.json`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
-  - `plan/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `.github/workflows/**`
-  - `api/drizzle/*.sql`
 - **Exception process**:
   - [x] Record reason, impact and rollback before exceptions.
-  - [x] BRSTP-EX1 — Include the shared hosted round driver from A2 and the two workspace locks for 0.3.5. To roll back, revert the stack and lock updates together.
 
 ## Feedback Loop
-- [x] Close Hydrogen M4 on top of #1249.
+- [x] Reserve 0.31.1 for #1224. Leave merging to the conductor.
 
 ## AI Flaky tests
-- [x] Offline fixtures only.
+- [x] Offline vectors only.
 
 ## Orchestration Mode (AI-selected)
-- [x] Multi-branch stack A1 → A2 → A3 → B1 → B2 → B3 → B4 → B5. Reuse the port allocation serially.
+- [x] Multi-branch. Run M2 then M18 serially on 9192/5392/1192 with ENV=test-graph-m2.
 
 ## UAT Management (in orchestration context)
-- [x] Qualify the Node entry in isolation. No UI changes.
+- [x] Package only. No interactive UI changes.
 
 ## Plan / Todo (lot-based)
-- [x] Check branch and scope.
-- [x] Reproduce both pressure failures in packages/chat-core/tests/integration/compact-whole-groups.test.ts.
-- [x] Recount and checkpoint the retained view while preserving complete journal entries.
-- [x] Verify strict types, package tests, router and isolated Node preview.
-- [x] RED — recounted retained tail exceeded the budget and a second complete tool round hit the hard stop.
-- [x] Keep in-flight summaries provisional so a failed journal cannot expose a partial turn. Persist the recounted committed view, coverage and digest together.
-- [x] Production additions against feat/stp-score-b4 — 56.
-- [x] Preview `/home/antoinefa/src/sentropic/tmp/clones/stp-score/tmp/preview-b5-review/sentropic-chat-core-0.3.4.tgz`
-- [x] SHA-256 `04f2f103c2971d4abb20863a7728dc74d5c8f939829bb325e7efae30b58f1748`
-- [x] GREEN — 796 tests, strict types, isolated Node archive, four router cases, 36 budget traces and 40 hosted summaries passed.
-- [x] Merge main at ee565d200 into the assembled A1 through B5 stack at 731cc00aa without conflicts.
-- [x] Check npm latest (0.3.4), document 0.3.5 and refresh both workspace locks through chat-migration-lockfiles.
-- [x] Update the release assertion in tests/runtime/chat-core-host.spec.ts after it rejected the new manifest version. Keep exact version matching.
+- [x] Match the frozen linked pins at rhanka/engram@23da26f7c and the fr-literal-v1 profile.
+- [x] Test tests/graph/wire.spec.ts with canonical bytes, feature negotiation and malformed descriptors.
+- [ ] Export ./graph/contract, align package and fixture versions, run package tests, lint and type checks.
