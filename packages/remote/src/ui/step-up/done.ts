@@ -1,3 +1,4 @@
+import { stepUpPages } from './labels.ts';
 import { STEP_UP_CHANNEL_NAME_R3, STEP_UP_DONE_MESSAGE } from './port.ts';
 import type { StepUpBroadcastChannel, StepUpDoneMessage } from './port.ts';
 
@@ -39,7 +40,8 @@ export function announceStepUpDone(options: StepUpDoneOptions = {}): StepUpDoneM
     }
   }
   if (options.statusElement) {
-    options.statusElement.textContent = 'Ta confirmation passkey est enregistrée. Cette fenêtre va se fermer.';
+    const lang = options.statusElement.ownerDocument?.documentElement.lang;
+    options.statusElement.textContent = stepUpPages[lang === 'en' ? 'en' : 'fr'].done.status;
   }
   (options.closeWindow ?? defaultCloseWindow)();
   return message;

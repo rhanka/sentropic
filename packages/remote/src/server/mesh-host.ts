@@ -57,8 +57,8 @@ function listen(server: Server, port: number, host: string): Promise<number> {
 }
 
 // The authority of an origin that carries Remote alone. It identifies the host
-// itself, never a person: the login page and the shell are served to visitors
-// without a session, and Remote's own root decides session, origin and step-up.
+// itself, never a person. Remote's root verifies the session before serving
+// shell HTML and redirects signed-out visitors to the identity provider.
 // Receipts stay in process. They attest admission, not effects (those go to the
 // durable broker audit), and a durable port here would answer 503 to the kill
 // switch during the very outage it must survive.

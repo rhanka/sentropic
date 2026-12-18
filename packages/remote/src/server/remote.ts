@@ -23,6 +23,9 @@ export type BrowserUpgrade = (
   request: Request, socket: BrokerSocket<BrowserFrame>, previousConnectionId?: string,
 ) => Promise<BrowserConnection | undefined>;
 
+// A transport that can still refuse HTTP before the handshake resolves this once.
+export type PrepareBrowserUpgrade = (request: Request) => Promise<BrowserUpgrade | undefined>;
+
 export interface TrunkConnection {
   // The trunk adapter owns its link-wide envelope sequencing and supplies the
   // measured JCS byte length for catalogue records after wire validation.
@@ -42,7 +45,7 @@ interface Options<Router> {
   origin: string;
   cookieName: string;
   siteLogin: SiteLoginPort<Router, BrowserSession>;
-  browser: { install(path: typeof browserPath, upgrade: BrowserUpgrade): void };
+  browser: { install(path: typeof browserPath, upgrade: BrowserUpgrade, prepare: PrepareBrowserUpgrade): void };
   trunk: TrunkUpgradePort<TrunkServer>;
   audit: BrokerAudit;
   clock?: BrokerClock;
@@ -108,23 +111,32 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     revokeStepUpAuthorizations: options.revokeStepUpAuthorizations,
   });
   siteLogin.mount(root, remoteMounts.siteLogin);
-  browser.install(browserPath, async (request, socket, previousConnectionId) => {
+  const prepare: PrepareBrowserUpgrade = async (request) => {
     if (broker.isAccepting() && request.method === 'GET' && new URL(request.url).pathname === browserPath &&
         request.headers.get('origin') === origin && hasSessionCookie(request, cookieName)) {
       try {
         const session = await siteLogin.authorizeWebSocket(request);
-        if (session) {
+        if (session) return async (_, socket, previousConnectionId) => {
           const connection = broker.connectBrowser(session, socket, previousConnectionId);
-          if (connection) return connection;
-        }
+          if (!connection) {
+            audit.record('upgrade-refused');
+            socket.close('session-ended');
+          }
+          return connection;
+        };
       } catch {
         // A port error is an upgrade refusal. It may include request data.
       }
     }
+    return undefined;
+  };
+  browser.install(browserPath, async (request, socket, previousConnectionId) => {
+    const upgrade = await prepare(request);
+    if (upgrade) return upgrade(request, socket, previousConnectionId);
     audit.record('upgrade-refused');
     socket.close('session-ended');
     return undefined;
-  });
+  }, prepare);
   trunk.install({ onAdmitted: (attachment, socket, mayOperate) => broker.connectTrunk(attachment, socket, mayOperate) },
     remoteMounts.trunk);
   return {

@@ -5,12 +5,13 @@ import { createServer } from 'node:http';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { WebSocket } from 'ws';
 import { Hono } from 'hono';
 import { getRequestListener } from '@hono/node-server';
 import { createClusterMeshPlugin, createClusterMeshRuntime } from '@sentropic/cluster-mesh';
 import { AuditPgSink, auditReadinessProbeSql } from '../src/audit/pg-sink.ts';
 import type { BrokerReceipt } from '../src/audit/broker.ts';
-import { createMondayRemoteRuntime, readMondayServerConfig } from '../src/main.ts';
+import { buildContentSecurityPolicy, createMondayRemoteRuntime, readMondayServerConfig } from '../src/main.ts';
 import type { BrokerGeneration, BrokerGenerationState } from '../src/server/broker-generation.ts';
 import { InMemoryControlStateStore } from '../src/server/control-state-store.ts';
 import * as feature from '../src/server/feature.ts';
@@ -60,6 +61,7 @@ async function dedicatedRuntime(t: { after: (fn: () => unknown) => void }): Prom
   t.after(() => rmSync(uiDir, { recursive: true, force: true }));
   mkdirSync(join(uiDir, 'assets'));
   writeFileSync(join(uiDir, 'index.html'), '<!doctype html><html><body>remote</body></html>');
+  writeFileSync(join(uiDir, 'assets', 'shell.html'), '<!doctype html><html><body>remote</body></html>');
   writeFileSync(join(uiDir, 'assets', 'app.js'), 'export {};\n');
   writeFileSync(join(uiDir, 'assets', 'remote.css'), 'body{}\n');
   const pool = {
@@ -185,9 +187,18 @@ async function observe(port: number, probe: Probe) {
 const owner = { origin, cookie: ownerCookie };
 const probes: readonly Probe[] = [
   // The UI the dedicated origin serves at its exact root, and its assets.
-  { method: 'GET', path: '/', status: 200 },
-  { method: 'GET', path: '/?previousConnectionId=c-1', status: 200 },
-  { method: 'HEAD', path: '/', status: 200 },
+  { method: 'GET', path: '/', status: 302 },
+  { method: 'GET', path: '/', headers: { cookie: '__Host-remote_session=invalid' }, status: 302 },
+  { method: 'GET', path: '/', headers: owner, status: 200 },
+  { method: 'GET', path: '/', headers: { accept: 'text/html,application/xhtml+xml' }, status: 302 },
+  { method: 'GET', path: '/', headers: { accept: 'text/html;q=0,application/json' }, status: 401 },
+  { method: 'GET', path: '/', headers: { accept: 'application/json' }, status: 401 },
+  { method: 'GET', path: '/', headers: { accept: 'text/html;q=0, */*;q=0.8' }, status: 401 },
+  { method: 'GET', path: '/assets/shell.html', status: 302 },
+  { method: 'GET', path: '/assets/shell.html', headers: owner, status: 200 },
+  { method: 'GET', path: '/assets/shell.html', headers: { accept: 'application/json' }, status: 401 },
+  { method: 'GET', path: '/?previousConnectionId=c-1', status: 302 },
+  { method: 'HEAD', path: '/', status: 302 },
   { method: 'POST', path: '/', body: 'x', status: 404 },
   { method: 'GET', path: '/assets/app.js', status: 200 },
   { method: 'GET', path: '/assets/remote.css', status: 200 },
@@ -223,6 +234,17 @@ test('the shipped entrypoint answers the UI and control routes exactly as its ow
     const label = `${probe.method} ${probe.path} ${JSON.stringify(probe.headers ?? {})}`;
     const expected = await observe(directPort, probe);
     assert.equal(expected.status, probe.status, `${label}: the root answers as documented`);
+    const headers = new Map(expected.headers);
+    if (probe.status === 200 && probe.path === '/') {
+      assert.equal(headers.get('content-security-policy'), buildContentSecurityPolicy(origin));
+      assert.match(expected.body, /<body>remote<\/body>/u);
+    }
+    if (probe.status === 302) {
+      assert.equal(headers.get('location'), '/auth/login');
+      assert.equal(headers.get('cache-control'), 'no-store');
+      assert.equal(expected.body, '');
+    }
+    if (probe.status === 401) assert.equal(headers.has('location'), false);
     assert.deepEqual(await observe(shipped.publicPort, probe), expected, label);
   }
 });
@@ -230,7 +252,7 @@ test('the shipped entrypoint answers the UI and control routes exactly as its ow
 test('the shipped entrypoint is the mesh composition: claims, path refusal and admission apply', async (t) => {
   const { publicPort, admissions } = await dedicatedRuntime(t);
   const before = admissions();
-  assert.equal((await observe(publicPort, { method: 'GET', path: '/', status: 200 })).status, 200);
+  assert.equal((await observe(publicPort, { method: 'GET', path: '/', headers: owner, status: 200 })).status, 200);
   assert.deepEqual(admissions(), { accepted: before.accepted + 1, refused: before.refused });
   // An encoded separator is refused by the namespace router before any admission.
   const refused = await observe(publicPort, { method: 'GET', path: '/assets/%2fapp.js', status: 400 });
@@ -240,6 +262,21 @@ test('the shipped entrypoint is the mesh composition: claims, path refusal and a
     assert.equal((await observe(publicPort, { method: 'GET', path, status: 404 })).status, 404, path);
   }
   assert.deepEqual(admissions(), { accepted: before.accepted + 1, refused: before.refused });
+});
+
+test('browser upgrades without a valid owner session refuse before switching protocols', async (t) => {
+  const { publicPort } = await dedicatedRuntime(t);
+  for (const cookie of ['', '__Host-remote_session=invalid']) {
+    const peer = new WebSocket(`ws://127.0.0.1:${publicPort}/ws/v1`, { headers: { origin, cookie } });
+    t.after(() => peer.terminate());
+    const response = await new Promise<import('node:http').IncomingMessage>((resolve, reject) => {
+      peer.once('unexpected-response', (_, res) => { res.resume(); resolve(res); });
+      peer.once('error', reject);
+      peer.once('open', () => reject(new Error('unexpected upgrade')));
+    });
+    assert.equal(response.statusCode, 401);
+    assert.equal(response.headers.location, undefined);
+  }
 });
 
 test('the exact root claim answers the root only', async (t) => {
@@ -271,6 +308,6 @@ test('a HEAD probe of the root leaves the connection usable, as its own root doe
     await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 50))]);
     if (!socket.destroyed) socket.write('GET / HTTP/1.1\r\nHost: remote\r\nConnection: close\r\n\r\n');
     await closed;
-    assert.equal(received.match(/^HTTP\/1\.1 200 /gmu)?.length, 2, `${name}: ${received}`);
+    assert.equal(received.match(/^HTTP\/1\.1 302 /gmu)?.length, 2, `${name}: ${received}`);
   }
 });
