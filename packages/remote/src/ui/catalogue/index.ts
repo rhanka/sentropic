@@ -105,7 +105,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   let pending = 0;
   let pane: 'conversation' | 'terminal' | undefined;
   let drawer = false;
-  let activeRow: { ch: number; nodeId: string; sid: string } | undefined;
+  let activeRow: { row: CatalogueRow; ch: number; nodeId: string; sid: string } | undefined;
   // Latest validated `conn.state` hint of the live connection (display hint only).
   let lastConnState: ConnState | undefined;
   let nextChannel = 2;
@@ -196,7 +196,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     if (activeRow?.nodeId === nodeId && activeRow.sid === row.sid) { sessions.focus(); return; }
     const ch = nextChannel++;
     if (active) closeTerminal();
-    activeRow = { ch, nodeId, sid: row.sid };
+    activeRow = { row, ch, nodeId, sid: row.sid };
     catalogue.setActive({ nodeId, sid: row.sid });
     caption.textContent = [row.cliHost, row.name].filter(Boolean).join(' · ');
     detail.hidden = false;
@@ -241,7 +241,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     if (ready && row) send({ t: 'term.close', ch: row.ch, sid: row.sid });
     const opener = row && catalogue.button(row.nodeId, row.sid);
     if (opener) opener.focus();
-    else if (row) title.focus();
+    else if (row) (nodes.querySelector('button') ?? title).focus();
   }
 
   function scheduleReconnect() {
@@ -365,7 +365,16 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
             active?.receive(frame);
           } else if (frame.t === 'cat.snapshot.part' || frame.t === 'cat.snapshot.end' || frame.t === 'cat.delta') {
             if (!catalogue.receive(frame)) return disconnect();
-            if (frame.t !== 'cat.snapshot.part') syncPane();
+            if (frame.t !== 'cat.snapshot.part') {
+              if (activeRow?.nodeId === frame.nodeId) {
+                const currentRow = catalogue.row(frame.nodeId, activeRow.sid);
+                const { row } = activeRow;
+                if (!currentRow?.operable || currentRow.excluded || currentRow.instanceStatus === 'revoked' ||
+                    currentRow.generation !== row.generation || currentRow.incarnation !== row.incarnation ||
+                    currentRow.shareRevision !== row.shareRevision) closeTerminal();
+              }
+              syncPane();
+            }
             credit.consumed(bytes);
           } else {
             disconnect();

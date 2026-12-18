@@ -111,5 +111,5 @@
 - [x] P6 Stage the first complete terminal repaint after a gap, credit segments and restart interrupted recovery as observer.
 - [x] U7b Reconcile bootstrap receipts and ignore unqualified or stale approval handles.
 - [x] U8d Route controlled pane and session intents through the existing controller.
-- [ ] U8 Preserve panes and keyboard ownership in browser-gate and live-shell-ui.test.ts.
+- [x] U8 Preserve panes and keyboard ownership in browser-gate and live-shell-ui.test.ts.
 - [ ] Run Remote build, standalone, workspace, packed and browser checks.

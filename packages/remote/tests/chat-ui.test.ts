@@ -181,3 +181,19 @@ test('pane and session intents preserve the selection and Escape never answers a
   assert.equal(f.root.querySelector('#terminal-panel'), initial);
   assert.equal(f.socket.sent.filter(x => x.t === 'term.open').length, 1);
 });
+
+test('a replaced share clears the selection, writer and draft', async t => {
+  const f = await fixture(t);
+  f.grant();
+  f.edit('private draft');
+  f.emit(approval);
+  await f.paint();
+  f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk',
+    upserts: [{ ...work, shareRevision: 'replacement' }], removes: [] });
+  assert.equal(f.root.querySelector('st-chat-composer'), null);
+  assert.equal(f.root.querySelector('st-chat-permission-request'), null);
+  assert.equal(f.surfaces[0].disposed, true);
+  assert.equal(f.socket.sent.at(-1)?.t, 'term.close');
+  assert.equal(f.socket.sent.at(-2)?.action, 'release');
+  assert.equal(f.root.ownerDocument.activeElement, button(f.root, work.name!));
+});
