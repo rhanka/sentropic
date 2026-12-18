@@ -75,6 +75,7 @@
     "tests/browser-gate/workstation.ts",
     "tests/candidate/image-smoke.ts",
     "tests/candidate/prepare.ts",
+    "tests/chat-reader.test.ts",
     "tests/chat-view.test.ts",
     "tests/conn-state-ui.test.ts",
     "tests/credential-projection.test.ts",
