@@ -19,7 +19,7 @@
  * SHA-256 digest and MIME server-side before pinning (fail-closed: any
  * mismatch refuses with a typed error, deletes the staged object, closes the
  * session, and creates no release). Residual exposure of a leaked URL is
- * bounded by the declared size (≤ 16 MiB), the per-principal open-session
+ * bounded by the declared size (≤ 32 MiB), the per-principal open-session
  * quota and the enforced sweeper (gc.ts).
  *
  * Sessions are durable rows (migration 0007 ALTERs `artifacts.uploads`);

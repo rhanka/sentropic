@@ -1,59 +1,49 @@
-# feat(cluster-mesh): verify canonical linked graph bytes
+# feat(artifacts): raise the per-file publication cap to 32 MiB
 
 ## Objective
-- [x] Bind graph blocks and manifests to the exact safe UTF-8 bytes for GRAPH-EMBED M18.
+- [x] Allow 32 MiB per file in Pages publication within the 64 MiB release ceiling.
 
 ## Scope / Guardrails
-- [x] Use synthetic records and structural Engram pins only. Keep codecs and the reader for subsequent lots.
+- [x] Use worktree `tmp/feat-artifacts-32mib-file` and `API_PORT=9597 UI_PORT=5897 MAILDEV_UI_PORT=1597 ENV=test-artifacts-32`.
+- [x] Keep existing upload, storage, and serving architecture.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `deploy/ci/pages-prod/operator.mjs`
-  - `scripts/ci/pages-prod.test.mjs`
-  - `Makefile`
-  - `packages/cluster-mesh/src/graph/**`
-  - `packages/cluster-mesh/src/compile/contract/**`
-  - `packages/cluster-mesh/src/shared/canonical.ts`
-  - `packages/cluster-mesh/tests/graph/**`
-  - `packages/cluster-mesh/package.json`
-  - `packages/cluster-mesh/CHANGELOG.md`
-  - `packages/cluster-mesh/src/memory/host-entry.ts`
-  - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
+  - `packages/artifacts/**`
   - `package-lock.json`
+  - `api/package-lock.json`
+  - `api/src/services/artifacts/live/**`
+  - `api/tests/unit/artifacts-live/supervisor-staging.test.ts`
+  - `spec/SPEC_EVOL_PAGES_TRI_FRAMEWORK_DEMO.md`
+  - `spec/SPEC_EVOL_V8_ARTIFACT_DELIVERY.md`
 - **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
+  - `plan/NN-BRANCH_*.md`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `api/drizzle/*.sql`
   - `.github/workflows/**`
 - **Exception process**:
-  - [x] Record reason, impact and rollback before exceptions.
-
-## Pages rollout exception for PR 1263
-- [x] BR1263-EX1 — Allow Makefile to expose a sequenced rollout, offline recovery and local tests. Existing deploy cannot hold IdP through API migrations. Impact is limited to explicit new targets and their validation. Revert the targets and helpers to withdraw the procedure and keep production on hold.
-
-## fix(prod): adapt Pages operator to live export lock and absent artifact-content
-- [x] Keep the exporter precheck and leave image updates to the platform admin.
-- [x] Allow an absent artifact-content deployment during rollback and resume. Still block on replicas, lingering pods or other kubectl errors.
-- [x] Run `make test-pages-prod API_PORT=9995 UI_PORT=6195 MAILDEV_UI_PORT=1995 ENV=test-prod-fix` without cluster access.
-- [x] BR1266-EX1 — Run test-pages-prod at nice 19 in local and CI runs. The Makefile change selects full integration for the mixed operator and test change required by consumer-contracts. Remove the nice prefix to revert.
+  - [x] Record reason, impact and rollback in the feedback loop before touching conditional paths.
 
 ## Feedback Loop
-- [x] Stack 0.31.4 on #1256 (61119d4e6). Both PRs target main to run CI. Merge #1256 first. Leave merging to the conductor.
+- [x] Owner approved 32 MiB per file on December 18 while retaining 64 MiB per release.
 
 ## AI Flaky tests
-- [x] Offline vectors only.
+- [x] Deterministic byte boundary and build contract tests.
 
 ## Orchestration Mode (AI-selected)
-- [x] Multi-branch. Run M2 then M18 serially on 9192/5392/1192 with ENV=test-graph-m2.
+- [x] Single branch for package and build-side checks.
 
 ## UAT Management (in orchestration context)
-- [x] Package only. No interactive UI changes.
+- [x] Exercise publication through package and API tests.
 
 ## Plan / Todo (lot-based)
-- [x] Exercise Node SHA-256, byte limits and canonical refusals in tests/graph/bytes.spec.ts.
-- [x] Share the canonical encoder and digest with compile and rerun tests/compile and tests/graph.
-- [x] Compare the same vectors in sandboxed Chromium via tests/graph/opaque.mk and opaque.mjs.
-- [x] Align the host version and packaging fixtures for 0.31.4. Run package tests, type checks, lint and build.
-- [x] Confirm Chromium 153.0.8010.12 reported null origin and about:srcdoc without Web Crypto. Both byte vectors and all 17 refusals matched Node.
-- [x] Reproduce with `nice -n 19 make -f Makefile -f packages/cluster-mesh/tests/graph/opaque.mk test-graph-opaque API_PORT=9192 UI_PORT=5392 MAILDEV_UI_PORT=1192 ENV=test-graph-m2`.
+- [x] Lot 1 — Raise the package ceiling, align schemas and publication docs, and bump to 0.2.34.
+  - [x] Cover exact limits in `publication-security.test.ts` and `build-output.test.ts`.
+  - [x] Update ceiling fixtures in `build-receipt.test.ts`, `files-parity-lot1.test.ts`, and `files-parity-lot2.test.ts`.
+- [ ] Lot 2 — Align the trusted build, snapshot and verification limits.
+  - [ ] Exercise `supervisor-staging.test.ts`, `supervisor-transfer.test.ts`, and `bootstrap-server.test.ts` in CI.
+- [ ] Final validation — Verify the artifacts suite, five protected checks, and memory audit in the PR.
