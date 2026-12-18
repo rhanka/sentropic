@@ -27,6 +27,8 @@ import {
   type IdentityReplicaSyncReceiptV1,
 } from '@sentropic/cluster-mesh';
 
+import { REMOTE_CLIENT_ID } from './remote-client-id';
+import { revokeRemoteConsents } from './remote-consents';
 import { pool } from '../db/client';
 import { cmIdentityUnitOfWork } from '../services/identity/cm-transaction';
 import { loadReplicaRunOptions } from '../services/identity/cm-deletion-options';
@@ -203,20 +205,23 @@ export async function runReplicaSync(options: {
     synced_credentials: fileCounts.credentials,
     synced_consents: fileCounts.consents,
   };
-  if (!commit) {
-    try {
-      await cmIdentityUnitOfWork.run(syncOptions, async (tx) => {
-        const receipt = await sync.syncBatchInTransaction(batch, tx);
-        throw new DryRunRollback(receipt);
-      });
-      throw new Error('dry-run attempt unexpectedly committed');
-    } catch (error) {
-      if (!(error instanceof DryRunRollback)) throw error;
-      void error.receipt;
-    }
+  try {
+    await cmIdentityUnitOfWork.run(syncOptions, async (tx) => {
+      const receipt = await sync.syncBatchInTransaction(batch, tx);
+      // Existing local revocations survive CM convergence. Also close newly imported
+      // grants in this same attempt while the tier has no Remote registration.
+      if (batch.rows.some(row => row.entity === 'oauth_consent' && row.record.clientId === REMOTE_CLIENT_ID)) {
+        const local = await tx.hostTransaction.query('SELECT 1 FROM public.oauth_clients WHERE client_id = $1',
+          [REMOTE_CLIENT_ID]);
+        if (!local.rowCount) await revokeRemoteConsents(tx);
+      }
+      if (!commit) throw new DryRunRollback(receipt);
+    });
+    if (!commit) throw new Error('dry-run attempt unexpectedly committed');
+  } catch (error) {
+    if (!(error instanceof DryRunRollback)) throw error;
     return { outcome: 'rolled_back', counts };
   }
-  await sync.syncBatch(batch);
   return { outcome: 'committed', counts };
 }
 

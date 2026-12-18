@@ -1,4 +1,5 @@
 import { pathToFileURL } from 'node:url';
+import { liveConsents, revokeRemoteConsents } from './remote-consents';
 import { pool } from '../db/client';
 import {
   describeCmTransactionFailure, runCmIdentityRead, runCmIdentityWrite, type CmIdentityTransaction,
@@ -10,11 +11,6 @@ const policies = async (tx: CmIdentityTransaction) => (await tx.hostTransaction.
 }>(`SELECT client_id, encode(sha256(convert_to((to_jsonb(c) -
       ARRAY['id','client_secret_hash','created_at','updated_at'])::text, 'UTF8')), 'hex') AS sha256
     FROM public.oauth_clients c ORDER BY client_id COLLATE "C"`)).rows;
-
-const liveConsents = async (tx: CmIdentityTransaction) => (await tx.hostTransaction.query<{
-  user_id: string; consent_id: string;
-}>(`SELECT user_id, consent_id FROM cm_identity.cm_oauth_consents
-    WHERE client_id = $1 AND revoked_at IS NULL ORDER BY user_id, consent_id`, [id])).rows;
 
 async function verifyAbsent(tx: CmIdentityTransaction) {
   const result = await tx.hostTransaction.query(`SELECT 1 FROM public.oauth_clients WHERE client_id = $1
@@ -48,12 +44,7 @@ export async function remoteOAuth(action: string, namespace: string) {
       return { namespace, action, redirect, policies: before };
     }
     if (action === 'disable') {
-      const at = new Date().toISOString();
-      for (const grant of await liveConsents(tx)) {
-        await tx.lockSubject(grant.user_id);
-        await tx.stores.oauth.revokeConsent(grant.consent_id, at);
-        await tx.advanceSubjectRevision(grant.user_id, at, false);
-      }
+      await revokeRemoteConsents(tx);
       // FK cascades remove codes, token metadata, refresh families and protocol consents.
       await client.query('DELETE FROM public.oauth_clients WHERE client_id = $1', [id]);
     }
