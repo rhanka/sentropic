@@ -27,7 +27,7 @@ function refuse(status: number) { return new Response(null, { status, headers })
 
 function bootstrap(feed: ChatFeed, now: number, approvals: boolean, continued: boolean): Response {
   const { store, reason, capabilities } = feed;
-  const events = store.entries(now).map(row => feed.render(row, now, approvals));
+  const events = feed.snapshot(now, approvals);
   return Response.json({
     events, cursor: store.head.cursor, continued, truncated: store.truncated, reason,
     mode: reason !== 'live' ? 'terminal-only' : feed.controllerEpoch?.() === undefined ? 'observe' : 'control',

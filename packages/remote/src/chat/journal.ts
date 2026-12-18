@@ -82,7 +82,9 @@ export class VolatileJournal implements ProjectionStore {
     if (cliSeq <= prior.cliSeq) {
       return rows.find(row => row.cliSeq === cliSeq)?.fingerprint === fingerprint ? 'duplicate' : 'gap';
     }
-    if (cliSeq !== prior.cliSeq + 1) return 'gap';
+    const restart = this.truncated && prior.producer === null && kind === 'status' &&
+      payload.data.status === 'capabilities';
+    if (cliSeq !== prior.cliSeq + 1 && !restart) return 'gap';
     const event = project(record, now);
     if (!event || (event.sequence === 1 && rows.some(row => row.event.streamId === event.streamId))) return 'gap';
     const frontier = advance(prior.frontier, event, event.eventType === 'done' || event.streamId.startsWith('view:'));
