@@ -40,6 +40,7 @@
   - [x] Record reason, impact and rollback before exceptions.
 
 ## Feedback Loop
+- [x] Merged 784eb21ee from origin/feat/rcc-transport for R3 independent watch credit.
 - [x] Merged 64e263812 from origin/feat/rcc-transport for R1 directional commands.
 - [x] Merged d6a920ab3 from origin/feat/rcc-transport for M4 candidate build.
 - [x] Merged 441549cdb from origin/feat/rcc-projection for T1 stream encoder.

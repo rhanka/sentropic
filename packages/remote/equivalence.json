@@ -37,6 +37,7 @@
     "deploy/k8s/overlays/prod/config.env",
     "deploy/k8s/overlays/prod/kustomization.yaml",
     "deploy/requests/sentropic-remote.md",
+    "src/broker/chat-watch.ts",
     "src/chat/commands.ts",
     "src/chat/cursor.ts",
     "src/chat/feed.ts",
