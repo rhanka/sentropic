@@ -16,8 +16,8 @@ async function fixture(t: TestContext, reply = 202) {
   const posts: { path: string; headers: Headers; data: any }[] = [];
   let stream: ReadableStreamDefaultController<Uint8Array>;
   let sequence = 0;
-  const emit = (data: object, type = 'status') => {
-    const row = { streamId: 'turn', sequence: ++sequence, data };
+  const emit = (data: object, type = 'status', streamId = 'turn', position?: number) => {
+    const row = { streamId, sequence: position ?? ++sequence, data };
     stream.enqueue(new TextEncoder().encode('id: c' + sequence + '\nevent: ' + type + '\ndata: ' + JSON.stringify(row) + '\n\n'));
   };
   const fetchImpl: typeof fetch = async (url, init) => {
@@ -263,4 +263,25 @@ test('an oversized wire envelope leaves an editable draft and explains how to re
   assert.equal(f.input.value, draft);
   assert.ok(!f.input.readOnly);
   assert.match(f.root.textContent!, /Message too large/);
+});
+
+test('discovery timeout shows terminal only until a qualified live snapshot arrives', async t => {
+  const f = await fixture(t);
+  f.grant();
+  f.edit('retained');
+  f.emit({ reason: 'unsupported' }, 'ping');
+  await f.paint();
+  assert.match(f.root.textContent!, /Terminal only/);
+  assert.ok(button(f.root, 'Send message').disabled);
+  assert.equal(f.root.querySelector<HTMLElement>('#terminal-panel')?.hidden, false);
+  // Pings are separate from the ordered journal. Start a new capabilities stream.
+  f.emit({ ...caps, structuredDeltas: 'contract-only' }, 'status', 'view:other', 1);
+  await f.paint();
+  assert.ok(button(f.root, 'Send message').disabled);
+  f.emit(caps, 'status', 'view:ready', 1);
+  await f.paint();
+  assert.equal(button(f.root, 'Send message').disabled, false);
+  assert.equal(f.input.value, 'retained');
+  assert.equal(f.surfaces.length, 1);
+  assert.equal(f.posts.length, 0);
 });

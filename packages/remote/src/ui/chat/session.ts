@@ -51,7 +51,7 @@ export function sessionChat(parent: HTMLElement, terminal: ReturnType<typeof ope
     banner.textContent = [lost || model.gap ? labels.gap : '', labels[status]].filter(Boolean).join(' ');
     panel.render(state === 'revoked');
     log.render(model, changed);
-    panes(supported && state !== 'revoked', model.pending.size);
+    panes(supported && state !== 'unavailable' && state !== 'revoked', model.pending.size);
     clearTimeout(expiry);
     const next = Math.min(...[...model.pending.values()].map(p => p.expiresAt).filter(at => at > Date.now()));
     if (Number.isFinite(next)) expiry = setTimeout(() => render(false), Math.min(next - Date.now() + 1, 2147483647));
