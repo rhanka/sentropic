@@ -44,6 +44,11 @@
 - [x] Cover both prefixes, reject unknown, traversal and missing prefixes, and verify the exact upload key in `scripts/ci/pages-prod.test.mjs`.
 - [x] Run `make test-pages-prod API_PORT=9996 UI_PORT=6196 MAILDEV_UI_PORT=1996 ENV=test-prod-fix2` without cluster access.
 
+## fix(prod): accept the runtime config digest as the running Pages image
+- [x] Accept the pinned config digest and the old image reference for ready containers. Preserve the independent image ID check.
+- [x] Cover both accepted values, unrelated digests and references, readiness, and the image ID in `scripts/ci/pages-prod.test.mjs`.
+- [x] Run `make test-pages-prod API_PORT=9997 UI_PORT=6197 MAILDEV_UI_PORT=1997 ENV=test-prod-fix3` without cluster access.
+
 ## Feedback Loop
 - [x] Stack 0.31.4 on #1256 (61119d4e6). Both PRs target main to run CI. Merge #1256 first. Leave merging to the conductor.
 
