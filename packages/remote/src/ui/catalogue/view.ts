@@ -7,10 +7,24 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
   const pending = new Map<string, { id: string; part: number; rows: Map<string, CatalogueRow> }>();
   let activeTarget: { nodeId: string; sid: string } | undefined;
   let seq = 0;
+  let nextId = 0;
+  const targets = new Map<string, { nodeId: string; row: CatalogueRow }>();
+  const groups = new Map<string, { id: string; label: string; sessions: object[] }>();
+  parent.addEventListener('st-session-select', event => {
+    const selection = targets.get((event as CustomEvent).detail?.id);
+    if (selection) open(selection.nodeId, selection.row);
+  });
 
   function publish(nodeId: string, rows: Map<string, CatalogueRow>, omitted: number) {
     const section = document.createElement('section');
     const fr = document.documentElement.lang === 'fr';
+    const group = { id: groups.get(nodeId)?.id ?? 'group-' + ++nextId, label: nodeId, sessions: [] as object[] };
+    const previousIds = new Map<string, string>();
+    for (const [id, entry] of targets) {
+      if (entry.nodeId !== nodeId) continue;
+      if (entry.row === rows.get(entry.row.sid)) previousIds.set(entry.row.sid, id);
+      targets.delete(id);
+    }
     const buttons = new Map<string, HTMLButtonElement>();
     section.className = 'st-navSection';
     const header = Object.assign(document.createElement('div'), { className: 'st-navSection__header' });
@@ -29,9 +43,16 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
       for (const row of rows.values()) {
         const item = Object.assign(document.createElement('li'), { className: 'st-navItem st-navItem--depth0' });
         const name = row.name || (fr ? 'Session sans nom' : 'Unnamed session');
-        const target = row.operable ? action(item, name, () => open(nodeId, row)) : document.createElement('div');
+        const enabled = row.operable && !row.excluded && row.instanceStatus !== 'revoked';
+        const id = previousIds.get(row.sid) ?? 'session-' + ++nextId;
+        if (enabled) targets.set(id, { nodeId, row });
+        const target = enabled ? action(item, name, () => {
+          target.dispatchEvent(new document.defaultView!.CustomEvent('st-session-select', {
+            detail: { id }, bubbles: true, composed: true,
+          }));
+        }) : document.createElement('div');
         target.className = 'st-selectableRow st-selectableRow--accentBar';
-        if (row.operable) {
+        if (enabled) {
           buttons.set(row.sid, target as HTMLButtonElement);
           target.setAttribute('aria-label', name);
           target.setAttribute('aria-controls', 'terminal-panel');
@@ -44,9 +65,10 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
           item.append(target);
         }
         const content = Object.assign(document.createElement('span'), { className: 'st-selectableRow__content' });
-        const caption = [row.cliHost, row.workspaceLabel, row.operable ? undefined : row.workStatus].filter(Boolean).join(' · ');
-        const state = row.operable ? row.workStatus : fr ? 'Terminal indisponible' : 'Terminal unavailable';
-        const tone = row.operable && /^(working|running|busy|active|au travail)$/i.test(state) ? 'info' : 'neutral';
+        const caption = [row.cliHost, row.workspaceLabel, enabled ? undefined : row.workStatus].filter(Boolean).join(' · ');
+        const state = enabled ? row.workStatus : row.excluded ? (fr ? 'Partage désactivé' : 'Sharing off') : fr ? 'Terminal indisponible' : 'Terminal unavailable';
+        group.sessions.push({ id, title: name, agent: row.cliHost, status: state, disabled: !enabled });
+        const tone = enabled && /^(working|running|busy|active|au travail)$/i.test(state) ? 'info' : 'neutral';
         content.append(
           Object.assign(document.createElement('span'), { className: 'st-navItem__title', textContent: name }),
           Object.assign(document.createElement('span'), { className: 'st-navItem__caption st-selectableRow__caption', textContent: caption }),
@@ -68,6 +90,9 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
         : omitted === 1 ? ' session omitted' : ' sessions omitted');
       section.append(note);
     }
+    groups.set(nodeId, group);
+    const activeId = [...targets].find(([, t]) => t.nodeId === activeTarget?.nodeId && t.row.sid === activeTarget.sid)?.[0];
+    Object.assign(parent, { groups: [...groups.values()], activeId, locale: fr ? 'fr' : 'en' });
     const previous = published.get(nodeId);
     const focused = previous && [...previous.buttons].find(([, button]) => button === document.activeElement)?.[0];
     if (previous) previous.section.replaceWith(section);
@@ -136,6 +161,9 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
     },
     clear(preserveActive = false) {
       if (!preserveActive) activeTarget = undefined;
+      targets.clear();
+      groups.clear();
+      Object.assign(parent, { groups: [], activeId: undefined });
       published.clear();
       pending.clear();
       seq = 0;
