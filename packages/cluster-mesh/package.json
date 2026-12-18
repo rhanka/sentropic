@@ -128,6 +128,14 @@
       "types": "./dist/loaders/notifications/index.d.ts",
       "import": "./dist/loaders/notifications/index.js"
     },
+    "./account-inventory": {
+      "types": "./dist/account-inventory/index.d.ts",
+      "import": "./dist/account-inventory/index.js"
+    },
+    "./loaders/account-inventory": {
+      "types": "./dist/loaders/account-inventory/index.d.ts",
+      "import": "./dist/loaders/account-inventory/index.js"
+    },
     "./workspace-store": {
       "types": "./dist/workspace-store/index.d.ts",
       "import": "./dist/workspace-store/index.js"
@@ -321,6 +329,7 @@
     "./dist/modules/topology-guard-gateway.js",
     "./dist/modules/topology-guard-llm-mesh.js",
     "./dist/integrations/**",
+    "./dist/account-inventory/index.js",
     "./dist/workspace-store/index.js",
     "./dist/loaders/**",
     "./dist/compose/**"
