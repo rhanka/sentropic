@@ -81,6 +81,7 @@
     "tests/candidate/prepare.ts",
     "tests/chat-audit.test.ts",
     "tests/chat-commands.test.ts",
+    "tests/chat-routes.test.ts",
     "tests/chat-view.test.ts",
     "tests/chat/cursor.test.ts",
     "tests/chat/projection.test.ts",
