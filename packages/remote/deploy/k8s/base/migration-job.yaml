@@ -1,0 +1,309 @@
+# Pre-deploy migration. Runs before the Deployment rolls and exits non-zero if
+# any grant does not hold, so a mis-provisioned database stops the rollout
+# instead of failing later in the app.
+#
+# The SQL is not inlined here: the overlay generates a ConfigMap from
+# `deploy/sql/*.sql`, so the reviewed files are the only source of truth and the
+# Job cannot drift from them.
+#
+# Ownership split (r4, post-merge): first application has one executable
+# owner — this Job. It applies both reviewed files from `deploy/sql` in
+# dependency order: the step-up / control-state migration
+# (`remote.step_up_jti`, `remote.v1_control_state`, the two restricted
+# maintenance functions and their grants), carried verbatim from the server
+# branch `feat/remote-monday-server` (`packages/remote/deploy/sql/step-up-schema.sql`
+# there; content stays server-owned), runs first because the audit reconciler
+# reads `remote.v1_control_state`; then this branch's own `audit-schema.sql`,
+# resolved to the extended r4 version. The probes below verify the objects and
+# privileges with real connections and fail closed if anything is missing.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: remote-migration
+  annotations:
+    # Deleted by the operator before a fresh run; the manifests are not applied
+    # by this lot, so no ArgoCD self-heal is configured yet.
+    helm.sh/hook: pre-install,pre-upgrade
+    # The step-up / control-state file is carried verbatim from the server
+    # branch; this Job applies it itself, in dependency order, before the
+    # audit schema.
+    monday.sentropic/stepup-migration: packages/remote/deploy/sql/step-up-schema.sql (verbatim from feat/remote-monday-server)
+spec:
+  backoffLimit: 0
+  # A bounded overall deadline: the probes are local catalog reads and the
+  # apply is two small files, so ten minutes is generous. Without it a Job
+  # whose database is unreachable at connect time would retry forever.
+  activeDeadlineSeconds: 600
+  # The finished Job and its credential-projecting pod spec persist for 24
+  # hours so the rollout transcript (apply order, probe results) stays
+  # inspectable after the rollout before the object is garbage-collected.
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: remote-migration
+    spec:
+      restartPolicy: Never
+      # Provisioned by the platform in each tier namespace, without RBAC.
+      serviceAccountName: remote-migration
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          # Pinned to the reviewed postgres digest (the same digest the
+          # remote database suites pin in packages/remote/Makefile). Digest bumps
+          # are owned by the conductor with the reviewed-database change.
+          image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            # The migration DSN names remote_migration: the owning role, never
+            # the application role.
+            - name: MIGRATION_URL_FILE
+              value: /run/remote/credentials/REMOTE_DB_MIGRATION_URL
+            - name: AUDIT_WRITER_URL_FILE
+              value: /run/remote/credentials/REMOTE_AUDIT_DB_URL
+            # remote_app is the only role that may move the control-state latch,
+            # so the Job proves its refusals with that DSN.
+            - name: APP_URL_FILE
+              value: /run/remote/credentials/REMOTE_DB_URL
+          command: [sh, -ec]
+          args:
+            - |
+              # MONDAY r4 §3.5 D4: every session in this Job holds a five-second
+              # lock timeout, so a stuck lock stops the rollout instead of
+              # hanging the Job. The connect timeout bounds the initial
+              # connection the same way the deadline bounds the whole Job.
+              export PGOPTIONS='-c lock_timeout=5s'
+              export PGCONNECT_TIMEOUT=10
+              migration_url="$$(cat "$$MIGRATION_URL_FILE")"
+              # expect_denied <url> <statement>: the statement must fail with
+              # `permission denied` on that connection.
+              expect_denied() {
+                if out="$$(psql "$$1" -v ON_ERROR_STOP=1 -tA -c "$$2" 2>&1)"; then
+                  printf 'role executed: %s\n' "$$2" >&2
+                  exit 1
+                fi
+                case "$$out" in
+                  *'permission denied'*) ;;
+                  *) printf 'unexpected failure for %s: %s\n' "$$2" "$$out" >&2; exit 1 ;;
+                esac
+              }
+              # expect_guard_refused <url> <statement> <fragment>: the EXECUTE
+              # grant exists but the barrier guard itself refuses the call, and
+              # the failure must be that specific guard error — any unrelated
+              # error (for example a function-internal failure) is not barrier
+              # proof.
+              expect_guard_refused() {
+                if out="$$(psql "$$1" -v ON_ERROR_STOP=1 -tA -c "$$2" 2>&1)"; then
+                  printf 'call unexpectedly succeeded: %s\n' "$$2" >&2
+                  exit 1
+                fi
+                case "$$out" in
+                  *'permission denied'*) printf 'grant missing for: %s\n' "$$2" >&2; exit 1 ;;
+                  *"$$3"*) ;;
+                  *) printf 'unexpected failure for %s: %s\n' "$$2" "$$out" >&2; exit 1 ;;
+                esac
+              }
+              # Snapshot the neighboring catalog (every object outside the two
+              # owned schemas) so the Job proves it touched zero Pages or
+              # other neighbor objects — not merely zero public-schema tables
+              # owned by Remote roles. The fingerprint covers names and kinds
+              # plus one definition-level component per object (table columns,
+              # owners, ACL text, routine argument types and source), so an
+              # altered column, body, owner or grant flips it even when no
+              # object is created or removed. The identity-arguments display
+              # text is hashed here, never compared: renames flip the
+              # fingerprint, which is the point. The `neighbor-fingerprint`
+              # marker anchors the witness extraction of this exact query.
+              neighbor_fingerprint() {
+                psql "$$migration_url" -v ON_ERROR_STOP=1 -tA -c \
+                  "/* neighbor-fingerprint */ select md5(coalesce(string_agg(x, ',' order by x), '')) from (select n.nspname || '.' || c.relname || ':' || c.relkind::text as x from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast', 'remote', 'audit') and c.relkind in ('r', 'v', 'm', 'S', 'f') union all select n.nspname || '.' || c.relname || '.' || a.attname || ':' || format_type(a.atttypid, a.atttypmod) from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on n.oid = c.relnamespace where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast', 'remote', 'audit') and c.relkind in ('r', 'v', 'm', 'S', 'f') and a.attnum > 0 and not a.attisdropped union all select n.nspname || '.' || c.relname || ':owner=' || o.rolname || ':acl=' || coalesce(c.relacl::text, '-') from pg_class c join pg_namespace n on n.oid = c.relnamespace join pg_roles o on o.oid = c.relowner where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast', 'remote', 'audit') and c.relkind in ('r', 'v', 'm', 'S', 'f') union all select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast', 'remote', 'audit') union all select n.nspname || '.' || p.proname || ':owner=' || o.rolname || ':acl=' || coalesce(p.proacl::text, '-') || ':args=' || p.proargtypes::text || ':argnames=' || coalesce(array_to_string(p.proargnames, ','), '-') || ':src=' || md5(coalesce(p.prosrc, '')) || ':bin=' || md5(coalesce(p.probin::text, '')) from pg_proc p join pg_namespace n on n.oid = p.pronamespace join pg_roles o on o.oid = p.proowner where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast', 'remote', 'audit')) t"
+              }
+              neighbor_before="$$(neighbor_fingerprint)"
+              # One executable owner: this Job applies both reviewed files in
+              # dependency order — the step-up / control-state migration first
+              # (carried verbatim from feat/remote-monday-server), then the
+              # extended audit schema whose reconciler reads the control row.
+              for script in /sql/step-up-schema.sql /sql/audit-schema.sql; do
+                printf 'applying %s\n' "$$script"
+                psql "$$migration_url" -v ON_ERROR_STOP=1 -q -f "$$script"
+              done
+              neighbor_after="$$(neighbor_fingerprint)"
+              [ "$$neighbor_before" = "$$neighbor_after" ] || { printf 'the migration touched a neighboring object\n' >&2; exit 1; }
+
+              # Both migrations ran above; fail closed unless BOTH server-side
+              # objects exist — a distinct count of two, never "at least one",
+              # so a half-applied migration cannot pass with misleading later
+              # permission errors.
+              present="$$(psql "$$migration_url" -v ON_ERROR_STOP=1 -tA -c \
+                  "select count(*) from pg_tables where schemaname = 'remote' and tablename in ('step_up_jti', 'v1_control_state')")"
+              [ "$$present" = "2" ] || { printf 'step-up/control-state migration incomplete: %s of 2 objects present\n' "$$present" >&2; exit 1; }
+
+              # r4 D4: the corrected two-argument reconciliation function exists
+              # and the obsolete one-argument overload is gone. Identity is
+              # tested by argument TYPE list via regprocedure, never by the
+              # display text: pg_get_function_identity_arguments includes the
+              # parameter names (`p_current_generation bigint, ...`), so a
+              # display-text comparison can never match.
+              two_arg="$$(psql "$$migration_url" -v ON_ERROR_STOP=1 -tA -c \
+                "select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'audit' and p.proname = 'reconcile_unmatched_intents' and p.oid = to_regprocedure('audit.reconcile_unmatched_intents(bigint, text)')")"
+              [ "$$two_arg" = "1" ] || { printf 'audit.reconcile_unmatched_intents(bigint, text) missing\n' >&2; exit 1; }
+              one_arg="$$(psql "$$migration_url" -v ON_ERROR_STOP=1 -tA -c \
+                "select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'audit' and p.proname = 'reconcile_unmatched_intents' and p.oid = to_regprocedure('audit.reconcile_unmatched_intents(bigint)')")"
+              [ "$$one_arg" = "0" ] || { printf 'obsolete one-argument reconciler still exists\n' >&2; exit 1; }
+
+              # r4 D4: no effective EXECUTE for PUBLIC or an unrelated role on
+              # either maintenance function. A never-materialized ACL keeps the
+              # database default of execute-for-all while an explicit-entry
+              # count reads zero, so test the effective privilege: a null proacl
+              # means the default still applies, grantee 0 is PUBLIC, and
+              # has_function_privilege covers the writer (an unrelated role)
+              # including defaults. The writer connection probes below backstop
+              # the real denial.
+              leaks="$$(psql "$$migration_url" -v ON_ERROR_STOP=1 -tA -c \
+                "select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname in ('audit', 'remote') and p.proname in ('reconcile_unmatched_intents', 'remote_purge_expired_stepup_jtis') and (p.proacl is null or exists (select 1 from aclexplode(p.proacl) a where a.grantee = 0) or has_function_privilege('remote_audit_writer', p.oid, 'EXECUTE'))")"
+              [ "$$leaks" = "0" ] || { printf 'a maintenance function is still executable by PUBLIC or an unrelated role\n' >&2; exit 1; }
+
+              # r4 D4: the migration touches zero Pages objects — no table in
+              # `public` is owned by a Remote/audit role.
+              pages="$$(psql "$$migration_url" -v ON_ERROR_STOP=1 -tA -c \
+                "select count(*) from pg_tables t join pg_roles r on r.rolname = t.tableowner where t.schemaname = 'public' and r.rolname in ('remote_owner', 'remote_migration', 'audit_owner')")"
+              [ "$$pages" = "0" ] || { printf 'a Remote/audit role owns a public-schema table\n' >&2; exit 1; }
+
+              # r4 D4: the audit owner holds no effective ownership of the
+              # control-state tables. Membership in the state owner would
+              # carry effective UPDATE/DELETE/TRUNCATE through inheritance
+              # while staying invisible to direct-grant guards, so the grant
+              # is forbidden and the effective privilege is probed instead:
+              # SELECT on the control row plus UPDATE on exactly the one inert
+              # lock column `reconcile_lock` (the FOR UPDATE row lock needs
+              # UPDATE on a column); a table-level UPDATE is a leak, and
+              # nothing else anywhere on either state table.
+              owner_matrix="$$(psql "$$migration_url" -v ON_ERROR_STOP=1 -tA -c \
+                "select count(*) from (values ('member', pg_has_role('audit_owner', 'remote_owner', 'member')), ('select', not has_table_privilege('audit_owner', 'remote.v1_control_state', 'SELECT')), ('update-table', has_table_privilege('audit_owner', 'remote.v1_control_state', 'UPDATE')), ('update-lock', not has_column_privilege('audit_owner', 'remote.v1_control_state', 'reconcile_lock', 'UPDATE')), ('insert', has_table_privilege('audit_owner', 'remote.v1_control_state', 'INSERT')), ('delete', has_table_privilege('audit_owner', 'remote.v1_control_state', 'DELETE')), ('truncate', has_table_privilege('audit_owner', 'remote.v1_control_state', 'TRUNCATE')), ('jti-select', has_table_privilege('audit_owner', 'remote.step_up_jti', 'SELECT')), ('jti-insert', has_table_privilege('audit_owner', 'remote.step_up_jti', 'INSERT')), ('jti-update', has_table_privilege('audit_owner', 'remote.step_up_jti', 'UPDATE')), ('jti-delete', has_table_privilege('audit_owner', 'remote.step_up_jti', 'DELETE')), ('jti-truncate', has_table_privilege('audit_owner', 'remote.step_up_jti', 'TRUNCATE'))) violations(name, holds) where holds")"
+              [ "$$owner_matrix" = "0" ] || { printf 'audit_owner holds an unexpected effective privilege on the control-state tables\n' >&2; exit 1; }
+
+              # r5 M10: the column list is read from information_schema at run
+              # time — never hard-coded — and the role must hold NO UPDATE on
+              # any other column of the control row.
+              column_updates="$$(psql "$$migration_url" -v ON_ERROR_STOP=1 -tA -c \
+                "select count(*) from information_schema.columns c where c.table_schema = 'remote' and c.table_name = 'v1_control_state' and c.column_name <> 'reconcile_lock' and has_column_privilege('audit_owner', 'remote.v1_control_state', c.column_name, 'UPDATE')")"
+              [ "$$column_updates" = "0" ] || { printf 'audit_owner holds an UPDATE on a control-state column outside reconcile_lock\n' >&2; exit 1; }
+
+              # The state owner still owns both state tables: the matrix above
+              # is only meaningful if ownership itself did not move.
+              owner_check="$$(psql "$$migration_url" -v ON_ERROR_STOP=1 -tA -c \
+                "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'remote' and c.relname in ('step_up_jti', 'v1_control_state') and pg_get_userbyid(c.relowner) <> 'remote_owner'")"
+              [ "$$owner_check" = "0" ] || { printf 'a state table is not owned by remote_owner\n' >&2; exit 1; }
+
+              # The application appends every audit event through this same DSN
+              # and stays in startup (`/startupz` 503) while it cannot. Prove the
+              # append here, in a rolled-back transaction.
+              writer_url="$$(cat "$$AUDIT_WRITER_URL_FILE")"
+              if ! out="$$(psql "$$writer_url" -v ON_ERROR_STOP=1 -q -c "begin; insert into audit.events (event, count, payload) values ('migration-probe', 1, '{}'); rollback" 2>&1)"; then
+                printf 'the audit writer DSN cannot append: %s\n' "$$out" >&2
+                exit 1
+              fi
+              # remote_audit_writer is INSERT-only. Probe the forbidden
+              # statements; each must be refused with `permission denied`.
+              for statement in 'UPDATE audit.events SET count = count' \
+                               'DELETE FROM audit.events' \
+                               'TRUNCATE audit.events' \
+                               'SELECT count(*) FROM audit.events'; do
+                expect_denied "$$writer_url" "$$statement"
+              done
+              # The writer may not execute either maintenance function.
+              expect_denied "$$writer_url" 'SELECT remote.remote_purge_expired_stepup_jtis()'
+              expect_denied "$$writer_url" "SELECT audit.reconcile_unmatched_intents(0, 'migration-probe')"
+              printf 'grants verified\n'
+
+              # The control-state latch is rewritten in place by remote_app and
+              # must never be deleted: a role that could empty it would erase the
+              # kill and quarantine record. The consumed-proof table has no
+              # DELETE either: the purge function is the only deletion path.
+              # Probe the three refusals.
+              app_url="$$(cat "$$APP_URL_FILE")"
+              for statement in 'DELETE FROM remote.v1_control_state' \
+                               'TRUNCATE remote.v1_control_state' \
+                               'DELETE FROM remote.step_up_jti'; do
+                expect_denied "$$app_url" "$$statement"
+              done
+              printf 'control-state grants verified\n'
+
+              # r4 D4: remote_app holds EXECUTE on both maintenance functions.
+              if ! psql "$$app_url" -v ON_ERROR_STOP=1 -tA -c 'SELECT remote.remote_purge_expired_stepup_jtis()' >/dev/null 2>&1; then
+                printf 'remote_app cannot execute remote.remote_purge_expired_stepup_jtis()\n' >&2
+                exit 1
+              fi
+
+              # r4 item 18 / MONDAY §4.3.5: the reconciliation barrier guard
+              # inside the function — run_state = 'running' AND
+              # broker_generation = p_current_generation AND boot_id = p_boot_id
+              # AND fenced_through_generation >= p_current_generation - 1.
+              # Direct invocation against the seeded row (run_state 'clean',
+              # boot_id NULL) must be refused even though the EXECUTE grant
+              # exists, and a mismatched generation must be refused as well.
+              # Neither call may insert an outcome row. The audit schema keeps
+              # the reason inside the payload (no `reason` column), and a
+              # reused database may already hold legitimate reconciled
+              # outcomes from earlier generations, so snapshot the count before
+              # the refused invocations and assert it is unchanged after them —
+              # never a global zero.
+              reconciled_before="$$(psql "$$migration_url" -v ON_ERROR_STOP=1 -tA -c \
+                "select count(*) from audit.events where phase = 'outcome' and payload->>'reason' = 'reconciled-no-outcome'")"
+              expect_guard_refused "$$app_url" "SELECT audit.reconcile_unmatched_intents(0, 'migration-probe')" 'reconciliation caller rejected'
+              expect_guard_refused "$$app_url" "SELECT audit.reconcile_unmatched_intents(99, 'migration-probe')" 'reconciliation caller rejected'
+              reconciled_after="$$(psql "$$migration_url" -v ON_ERROR_STOP=1 -tA -c \
+                "select count(*) from audit.events where phase = 'outcome' and payload->>'reason' = 'reconciled-no-outcome'")"
+              [ "$$reconciled_after" = "$$reconciled_before" ] || { printf 'reconciler inserted outcomes despite the barrier guard\n' >&2; exit 1; }
+              printf 'r4 privilege matrix and reconciliation barrier verified\n'
+          volumeMounts:
+            - name: remote-credentials
+              mountPath: /run/remote/credentials
+              readOnly: true
+            - name: sql
+              mountPath: /sql
+              readOnly: true
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+      volumes:
+        - name: remote-credentials
+          projected:
+            # Decimal 288 = 0o440. Written decimal so the YAML 1.1
+            # (kustomize) and 1.2 (test parser) readings agree exactly.
+            defaultMode: 288
+            sources:
+              - secret:
+                  name: remote-db-migration
+                  items:
+                    - key: REMOTE_DB_MIGRATION_URL
+                      path: REMOTE_DB_MIGRATION_URL
+              - secret:
+                  name: remote-audit
+                  items:
+                    - key: REMOTE_AUDIT_DB_URL
+                      path: REMOTE_AUDIT_DB_URL
+              # The application DSN, read only to prove its latch refusals.
+              - secret:
+                  name: remote-db-app
+                  items:
+                    - key: REMOTE_DB_URL
+                      path: REMOTE_DB_URL
+        - name: sql
+          configMap:
+            name: remote-sql

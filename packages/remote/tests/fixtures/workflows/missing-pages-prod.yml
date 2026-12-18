@@ -1,0 +1,14 @@
+on: workflow_dispatch
+jobs:
+  remote-production:
+    runs-on: ubuntu-24.04
+    environment:
+      name: remote-prod
+    steps:
+      - run: echo dry-run
+  render:
+    needs: [remote-production]
+    if: needs.remote-production.result == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo render

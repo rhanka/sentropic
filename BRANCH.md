@@ -26,7 +26,7 @@
   - [x] Record reason, impact and rollback before exceptions.
 
 ## Feedback Loop
-- [x] Reserve 0.31.1 for #1224. Leave merging to the conductor.
+- [x] Align the wire contract release and packaging fixtures at 0.31.3 after main reached 0.31.2. Leave merging to the conductor.
 
 ## AI Flaky tests
 - [x] Offline vectors only.
