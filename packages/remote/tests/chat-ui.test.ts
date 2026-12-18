@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict';
+import { test, type TestContext } from 'node:test';
+import { mountRemote } from '../src/ui/catalogue/index.ts';
+import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
+
+const qualified = 'installed-qualified';
+const caps = { state: 'capabilities', revision: 4, readyForInput: true, structuredDeltas: qualified,
+  literalInput: qualified, completePermissionContext: qualified, permissionResponse: qualified };
+const approval = { state: 'approval_required', approvalId: 'alias', displayId: 'display', toolCallId: 'call',
+  toolName: 'Read', argsDigest: 'a'.repeat(64), scope: 'file', detail: 'Check contents', target: 'README',
+  expiresAt: Date.now() + 60000 };
+const view = 'v'.repeat(32);
+
+async function fixture(t: TestContext, reply = 202) {
+  const f = browserFixture();
+  const posts: { path: string; headers: Headers; data: any }[] = [];
+  let stream: ReadableStreamDefaultController<Uint8Array>;
+  let sequence = 0;
+  const emit = (data: object, type = 'status') => {
+    const row = { streamId: 'turn', sequence: ++sequence, data };
+    stream.enqueue(new TextEncoder().encode('id: c' + sequence + '\nevent: ' + type + '\ndata: ' + JSON.stringify(row) + '\n\n'));
+  };
+  const fetchImpl: typeof fetch = async (url, init) => {
+    if (init?.method === 'POST') {
+      posts.push({ path: String(url), headers: new Headers(init.headers), data: JSON.parse(String(init.body)) });
+      return Response.json({ disposition: 'pending' }, { status: reply });
+    }
+    if (String(url).endsWith('bootstrap')) return Response.json({ events: [], cursor: 'start' });
+    return new Response(new ReadableStream({
+      start(controller) {
+        stream = controller;
+        emit(caps);
+        emit({ resync: false }, 'stream_ready');
+        sequence--;
+      },
+    }), { headers: { 'content-type': 'text/event-stream' } });
+  };
+  const app = mountRemote(f.root, { ...f, fetchImpl });
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const [socket] = f.sockets;
+  socket.ready();
+  socket.emit(snapshotPart(1, 'desk', 'a', [work]));
+  socket.emit(snapshotEnd(2, 'desk', 'a'));
+  button(f.root, work.name!).click();
+  socket.emit({ ...opened, chatViewRef: view });
+  const paint = () => new Promise<void>(resolve => setImmediate(() => f.window.requestAnimationFrame(() => resolve())));
+  await paint();
+  const input = f.root.querySelector('st-chat-composer textarea') as HTMLTextAreaElement;
+  function edit(value: string) {
+    input.value = value;
+    input.dispatchEvent(new f.window.Event('input'));
+  }
+  function grant() {
+    button(f.root, 'Take control').click();
+    socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 7 });
+  }
+  return { ...f, socket, edit, input, grant, emit, posts, paint };
+}
+
+test('mobile chat keeps literal drafts through panes and only clears on the native receipt', async t => {
+  const { root, posts, edit, input, socket, surfaces, grant, window, emit, paint } = await fixture(t);
+  const message = '  café 👋  ';
+  edit(message);
+  const send = button(root, 'Send message');
+  assert.ok(send.disabled);
+  grant();
+  assert.ok(!send.disabled);
+  assert.equal(input.ownerDocument.activeElement, input);
+  surfaces[0].callbacks.key('x');
+  assert.ok(!socket.sent.some(row => row.t === 'term.in'));
+  button(root, 'Terminal').click();
+  button(root, 'Conversation').click();
+  assert.equal(input.value, message);
+  assert.equal(surfaces.length, 1);
+  input.dispatchEvent(new window.Event('compositionstart'));
+  input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter' }));
+  input.dispatchEvent(new window.Event('compositionend'));
+  input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', shiftKey: true }));
+  assert.equal(posts.length, 0);
+  send.click();
+  send.click();
+  await paint();
+  assert.equal(posts.length, 1);
+  const [{ headers, data }] = posts;
+  assert.deepEqual(data, { content: message, clientCapabilities: { serverToolApproval: true } });
+  assert.equal(headers.get('x-remote-view'), view);
+  assert.equal(headers.get('x-remote-epoch'), '7');
+  assert.equal(headers.get('x-remote-revision'), '4');
+  assert.equal(input.value, message);
+  emit({ state: 'delivery', disposition: 'applied', inputId: headers.get('idempotency-key') });
+  await paint();
+  assert.equal(input.value, '');
+  assert.equal(window.localStorage.length + window.sessionStorage.length, 0);
+});
+
+test('a definite refusal keeps an editable draft', async t => {
+  const f = await fixture(t, 409);
+  f.grant();
+  f.edit('retry manually');
+  button(f.root, 'Send message').click();
+  await f.paint();
+  assert.equal(f.input.value, 'retry manually');
+  assert.ok(!f.input.readOnly);
+  assert.match(f.root.textContent!, /Request refused/);
+});
