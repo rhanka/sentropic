@@ -2,6 +2,8 @@ import type { AppConnectorProviderAdapter, AppMcpProviderManifest, CapabilityToo
 import { MCP_SCOPES } from '@sentropic/mcp-auth';
 import { computeManifestDigest, type RegistryDefinition } from '@sentropic/cluster-mesh/mcp/registry';
 import type { createProductGit } from '../../routes/namespaces/product-git';
+import { productErrorResponse } from '../product/envelope';
+import type { GitOperation } from '../product/git-input';
 import { gitTools, gitToolSchemas } from './product-git-schemas';
 import type { HostProviderRunner } from '../artifacts/transport';
 import { createProductRead, type ProductReadPorts } from '../product/read';
@@ -18,19 +20,23 @@ export const PRODUCT_TOOL_NAMES = [PRODUCT_DOCTOR_TOOL, PRODUCT_APPS_TOOL, ...gi
 export type ProductToolName = (typeof PRODUCT_TOOL_NAMES)[number];
 
 const REQUIRED_SCOPES = [MCP_SCOPES.TOOLS_INVOKE];
+const GIT_READ_SCOPE = 'git:live:read';
+const GIT_WRITE_SCOPE = 'git:live:write';
+const gitScope = (operation: GitOperation) =>
+  operation === 'list' || operation === 'status' ? GIT_READ_SCOPE : GIT_WRITE_SCOPE;
 const REQUIRED_CLAIMS = ['sub', 'tid'];
 const GATES = { requiresElicitation: false, requiresHumanConfirmation: false,
   requiresPrincipalGate: false } as const;
 const IDEMPOTENCY = { required: false } as const;
 
 const tool = (name: ProductToolName, description: string, inputSchema: unknown,
-  outputSchema: unknown, write = false): CapabilityTool => ({
+  outputSchema: unknown, write = false, requiredScopes: readonly string[] = REQUIRED_SCOPES): CapabilityTool => ({
     kind: 'tool',
     egress: 'internal',
     writeClass: write ? 'content-write' : 'read',
     name,
     description,
-    requiredScopes: REQUIRED_SCOPES,
+    requiredScopes: [...requiredScopes],
     requiredClaims: REQUIRED_CLAIMS,
     inputSchema,
     outputSchema,
@@ -55,10 +61,11 @@ export const createProductMcpManifest = (): AppMcpProviderManifest => ({
       'List the member app catalog with availability, MCP resource and capabilities.',
       PRODUCT_APPS_INPUT, PRODUCT_APPS_OUTPUT),
     ...gitTools.map(([name, operation, description]) =>
-      tool(name, description, ...gitToolSchemas(operation), operation !== 'list' && operation !== 'status')),
+      tool(name, description, ...gitToolSchemas(operation), operation !== 'list' && operation !== 'status',
+        [...REQUIRED_SCOPES, gitScope(operation)])),
   ],
   prompts: [],
-  authz: { requiredClaims: [...REQUIRED_CLAIMS], scopes: [...REQUIRED_SCOPES],
+  authz: { requiredClaims: [...REQUIRED_CLAIMS], scopes: [...REQUIRED_SCOPES, GIT_READ_SCOPE, GIT_WRITE_SCOPE],
     tenantResolution: 'sentropic-account' },
   audit: { eventKinds: ['invoke'], piiClass: 'low' },
   durability: {},
@@ -130,6 +137,18 @@ export const createProductMcpRunner = (ports: ProductReadPorts,
     async invoke(tool, args, { identity, scopes, workspaceId }) {
       const entry = gitTools.find(([name]) => name === tool);
       if (entry) {
+        const missingScopes = [...REQUIRED_SCOPES, gitScope(entry[1])].filter((scope) => !scopes.includes(scope));
+        if (missingScopes.length > 0) {
+          const { status, body } = productErrorResponse({
+            status: 403,
+            code: 'INSUFFICIENT_SCOPE',
+            message: 'The token lacks a required Git Live scope.',
+            remediation: 'stp login',
+            details: { missingScopes },
+            now: ports.now?.(),
+          });
+          return { status, body };
+        }
         const { status, body } = await git(entry[1], { sub: identity.subject, tid: identity.tenantId }, args, workspaceId);
         return { status, body };
       }
