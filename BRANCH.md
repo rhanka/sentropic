@@ -37,5 +37,6 @@
 ## Plan / Todo (lot-based)
 - [x] Verify the branch and compare the stored record fields with the local writers.
 - [x] Run the three failing cases in `packages/llm-mesh/tests/inventory.test.ts`.
+- [x] Cover index damage, removal barriers, legacy ownership, unknown transports and invalid observations.
 - [ ] Export the V1 contract, isolate bad records and project visible rows.
 - [ ] Check types and run all llm-mesh tests with two workers.
