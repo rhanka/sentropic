@@ -16,6 +16,7 @@ export class ChatFeed {
   #closed = false;
   #reason = 'connecting';
   #wake?: () => void;
+  readonly #drains = new Map<number, () => void>();
   onDelivery?: (metadata: Fields) => void;
 
   constructor(sid: string, store: ProjectionStore) {
@@ -50,6 +51,23 @@ export class ChatFeed {
     return pending?.approvalId ? { ...event, data: { ...event.data, approvalId: pending.approvalId } } : event;
   }
 
+  // R3 grants new structured credit only after downstream demand. A disconnected
+  // reader can fill at most one watch window while its terminal keeps running.
+  accept(source: SourceEvent, now: number): void | Promise<void> {
+    const before = this.store.head;
+    this.receive(source, now);
+    if (this.closed || this.store.head === before || this.store.head.cliSeq !== source.cliSeq) return;
+    return new Promise<void>(resolve => this.#drains.set(source.cliSeq, resolve));
+  }
+
+  drain(through: number) {
+    for (const [seq, resolve] of this.#drains) {
+      if (seq > through) continue;
+      this.#drains.delete(seq);
+      resolve();
+    }
+  }
+
   invalidate() {
     for (const pending of this.#pending.values()) {
       delete pending.requestId;
@@ -58,6 +76,7 @@ export class ChatFeed {
   }
 
   unavailable(reason: string) {
+    this.drain(Infinity);
     this.#reason = reason;
     this.#pending.clear();
     this.#capabilities = undefined;
