@@ -149,11 +149,17 @@ test('should reconnect with bounded backoff, confirm Stop all, and build CSP-cle
   const html = readFileSync(distUi + 'index.html', 'utf8');
   await assertCspCleanHtml(html, {
     scripts: ['/assets/app.js'],
-    stylesheets: ['/assets/xterm.css', '/assets/remote.css'],
+    stylesheets: ['/assets/entropic.css', '/assets/xterm.css', '/assets/remote.css'],
   });
+  assert.match(html, /data-st-theme="entropic"/);
+  assert.match(readFileSync(distUi + 'assets/entropic.css', 'utf8'), /--st-font-sans: Inter,/);
+  assert.equal(readFileSync(distUi + 'assets/inter.woff2').toString('ascii', 0, 4), 'wOF2');
+  const css = readFileSync(distUi + 'assets/remote.css', 'utf8');
+  assert.match(css, /body\s*\{[^}]*var\(--st-font-sans\)/);
+  assert.match(css, /@font-face\s*\{[^}]*Inter[^}]*\/assets\/inter\.woff2/);
   const bundle = readFileSync(distUi + 'assets/app.js', 'utf8');
   assertNoDomHtmlSinks(bundle);
-  assert.doesNotMatch(html + bundle + readFileSync(distUi + 'assets/remote.css', 'utf8'),
+  assert.doesNotMatch(html + bundle + css,
     /remote-signin|remote-cta|Sign in with Passkey/);
   // Negative fixtures proving the parsed CSP check rejects attribute-quoted/inline/event payloads.
   for (const hostile of [

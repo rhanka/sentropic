@@ -182,6 +182,13 @@ async function signIn(page) {
   await page.getByRole('button', { name: shells.main.name, exact: true }).waitFor({ timeout: 30_000 });
   assert.equal(page.url(), `${origin}/`);
   assert.equal(await page.locator('.remote-shell').count(), 1);
+  assert.equal(await page.locator('.remote-signin, .remote-cta').count(), 0);
+  const font = await page.evaluate(async () => {
+    const faces = await document.fonts.load('16px Inter');
+    return { loaded: faces.length, family: getComputedStyle(document.body).fontFamily };
+  });
+  assert.ok(font.loaded > 0, 'the browser loaded the self-hosted Inter font');
+  assert.match(font.family, /^Inter,/);
 }
 
 async function acquire(page, shell) {
