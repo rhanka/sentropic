@@ -52,7 +52,7 @@
 - [x] U4 Resume the authenticated SSE reader in chat-reader.test.ts.
 - [x] U5a Project bounded turns, ordered blocks and independent approval outcomes.
 - [x] U5b Retain message nodes, scroll position, tool expansion and escaped static output.
-- [ ] U5 Project ordered messages and tool output in chat-model.test.ts.
+- [x] U5 Project ordered messages and tool output in chat-model.test.ts.
 - [ ] U6 Verify literal send and receipt handling in chat-ui.test.ts.
 - [ ] U7 Verify three controlled decisions, stale requests and expiry in chat-ui.test.ts.
 - [ ] U8 Preserve panes and keyboard ownership in browser-gate and live-shell-ui.test.ts.
