@@ -1,0 +1,150 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: remote
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: remote
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: remote
+    spec:
+      serviceAccountName: remote
+      # The Service is named `remote`: its links would inject REMOTE_SERVICE_HOST
+      # and siblings, which the strict startup parser refuses.
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: remote
+          # The dry-run deploy workflow sets the candidate digest on the overlay.
+          image: ghcr.io/rhanka/sentropic-apps-remote@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: health
+              containerPort: 9090
+          envFrom:
+            - configMapRef:
+                name: remote-config
+          env:
+            - name: REMOTE_MAX_ENROLMENT_AGE_DAYS
+              value: "90"
+            - name: REMOTE_EDGE_CLIENT_IP_MODE
+              value: unavailable
+            - name: REMOTE_MAX_STEP_UP_PROOF_AGE
+              value: "300"
+            - name: REMOTE_OIDC_CLIENT_SECRET_REF
+              value: remote-oidc
+            - name: REMOTE_SESSION_KEY_REF
+              value: remote-session
+            - name: REMOTE_REFRESH_NONCE_KEY_REF
+              value: remote-refresh
+            - name: REMOTE_DB_URL_REF
+              value: remote-db-app
+            - name: REMOTE_AUDIT_APPEND_URL_REF
+              value: remote-audit
+            - name: REMOTE_AUDIT_APPEND_CREDENTIAL_REF
+              value: remote-audit
+            # Monday v1 keeps the audit trail in the tier PostgreSQL: the
+            # append-only writer role, reached through its own DSN.
+            - name: REMOTE_AUDIT_BACKEND
+              value: postgres
+            - name: REMOTE_AUDIT_DB_URL_REF
+              value: remote-audit
+            - name: REMOTE_PINNED_NODE_PUBLIC_KEY_REF
+              value: remote-pinned-node
+          volumeMounts:
+            - name: remote-credentials
+              mountPath: /run/remote/credentials
+              readOnly: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          startupProbe:
+            httpGet:
+              path: /startupz
+              port: health
+            periodSeconds: 2
+            timeoutSeconds: 1
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 2
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: health
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+      volumes:
+        - name: remote-credentials
+          projected:
+            # Decimal 288 = 0o440. Written decimal so the YAML 1.1
+            # (kustomize) and 1.2 (test parser) readings agree exactly.
+            defaultMode: 288
+            sources:
+              - secret:
+                  name: remote-oidc
+                  items:
+                    - key: REMOTE_OIDC_CLIENT_SECRET
+                      path: REMOTE_OIDC_CLIENT_SECRET
+              - secret:
+                  name: remote-session
+                  items:
+                    - key: REMOTE_SESSION_KEY
+                      path: REMOTE_SESSION_KEY
+              - secret:
+                  name: remote-refresh
+                  items:
+                    - key: REMOTE_REFRESH_NONCE_KEY
+                      path: REMOTE_REFRESH_NONCE_KEY
+              - secret:
+                  name: remote-db-app
+                  items:
+                    - key: REMOTE_DB_URL
+                      path: REMOTE_DB_URL
+              - secret:
+                  name: remote-audit
+                  items:
+                    - key: REMOTE_AUDIT_APPEND_URL
+                      path: REMOTE_AUDIT_APPEND_URL
+                    - key: REMOTE_AUDIT_APPEND_CREDENTIAL
+                      path: REMOTE_AUDIT_APPEND_CREDENTIAL
+                    # One Secret carries both audit connections: the append
+                    # endpoint the HTTP backend would use, and the DSN of the
+                    # INSERT-only writer the PostgreSQL backend uses.
+                    - key: REMOTE_AUDIT_DB_URL
+                      path: REMOTE_AUDIT_DB_URL
+              # The workstation public key is a file, never a ConfigMap entry.
+              - secret:
+                  name: remote-pinned-node
+                  items:
+                    - key: REMOTE_PINNED_NODE_PUBLIC_KEY
+                      path: REMOTE_PINNED_NODE_PUBLIC_KEY

@@ -11,28 +11,19 @@ pack_candidate() {
     (cd "$source_root/packages/$1" && npm pack --pack-destination "$pack_dir" --silent)
   fi
 }
-for package in oauth-verify mcp-auth mcp-platform cluster-mesh; do
+for package in oauth-verify mcp-auth mcp-platform contracts cluster-mesh; do
   pack_candidate "$package"
 done
-# The selected lock can name an unpublished contracts sibling. Use the verified
-# candidate only when this release train selected it for sibling qualification.
-contracts_archive=""
-if [ -n "${CI_PACKAGE_CANDIDATES:-}" ]; then
-  selected="$(node -p 'require(process.argv[1]).siblingSelection.includes("contracts")' "$CI_PACKAGE_CANDIDATES/candidates.json")"
-  if [ "$selected" = true ]; then
-    contracts_archive="$(pack_candidate contracts)"
-    test -f "$contracts_archive"
-  fi
-fi
 sha256sum "$pack_dir"/*.tgz
-# Authorize the transitive candidate through the frozen installer's archive manifest.
-# The consumer still declares only cluster-mesh as its runtime dependency.
+# Authorize the transitive candidates through the frozen installer's archive manifest: the platform
+# leaf and the candidate's same-PR @sentropic/contracts floor have no registry version before
+# publication. The consumer still declares only cluster-mesh as its runtime dependency.
 node --input-type=module -e '
   import fs from "node:fs";
-  const overrides = { "@sentropic/mcp-platform": "file:" + process.argv[2] };
-  if (process.argv[3]) overrides["@sentropic/contracts"] = "file:" + process.argv[3];
-  fs.writeFileSync(process.argv[1] + "/package.json", JSON.stringify({ private: true, overrides }));
-' "$pack_dir" "$pack_dir"/sentropic-mcp-platform-*.tgz "$contracts_archive"
+  fs.writeFileSync(process.argv[1] + "/package.json", JSON.stringify({ private: true,
+    overrides: { "@sentropic/mcp-platform": "file:" + process.argv[2],
+      "@sentropic/contracts": "file:" + process.argv[3] } }));
+' "$pack_dir" "$pack_dir"/sentropic-mcp-platform-*.tgz "$pack_dir"/sentropic-contracts-*.tgz
 cd "$consumer"
 npm init -y >/dev/null
 npm pkg set type=module >/dev/null
@@ -47,11 +38,12 @@ node --input-type=module -e '
   import assert from "node:assert/strict";
   import fs from "node:fs";
   const pkg = JSON.parse(fs.readFileSync("package.json"));
+  const installed = (name) => JSON.parse(fs.readFileSync(`node_modules/${name}/package.json`)).version;
   assert.deepEqual(Object.keys(pkg.dependencies), ["@sentropic/cluster-mesh"]);
   assert.equal(pkg.devDependencies["@sentropic/mcp-platform"], undefined);
-  assert.equal(JSON.parse(fs.readFileSync("node_modules/@sentropic/mcp-platform/package.json")).version,
-    JSON.parse(fs.readFileSync(process.argv[1])).version);
-' "$source_root/packages/mcp-platform/package.json"
+  assert.equal(installed("@sentropic/mcp-platform"), JSON.parse(fs.readFileSync(process.argv[1])).version);
+  assert.equal(installed("@sentropic/contracts"), JSON.parse(fs.readFileSync(process.argv[2])).version);
+' "$source_root/packages/mcp-platform/package.json" "$source_root/packages/contracts/package.json"
 node --input-type=module -e '
   import assert from "node:assert/strict";
   import fs from "node:fs";
