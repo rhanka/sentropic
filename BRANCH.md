@@ -54,5 +54,6 @@
 - [x] M4a Share positive and negative vectors and document consumption.
 - [x] M4b Verify packed codec and unchanged terminal vectors.
 - [x] T1 Export chat-server SSE with cursor and test exact bytes in tests/sse.spec.ts.
+- [x] X0 fixtures exercise both llm-mesh decoders, reject native fields and check for HTTP, turn or shell dispatch in tests/remote/sx-consumer.spec.ts.
 - [ ] X0 Run decoder, history, projection and turn regression suites plus consumer fixtures.
 - [ ] Gates Verify package checks, manifests, CI and review before handoff.
