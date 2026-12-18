@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import type { Hono } from 'hono';
+import type { Context, Hono } from 'hono';
+import { accepts } from 'hono/accepts';
+import { stepUpPages } from '../ui/step-up/labels.ts';
 import type { StepUpCeremonyBackend } from '../auth/auth-hono-adapter.ts';
 import { stepUpInitiation } from '../auth/auth-hono-adapter.ts';
 import type { StepUpIntent } from '../auth/step-up-start.ts';
@@ -166,20 +168,25 @@ function startRefused(): Response {
   return jsonResponse({ ok: false, code: 'step-up-start-refused' }, 400);
 }
 
-const defaultStartHtml =
-  '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Step-up verification</title></head>' +
-  '<body><main id="step-up-start"></main><script type="module" src="/assets/step-up-start.js"></script></body></html>';
-
-const defaultDoneHtml =
-  '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Verification complete</title></head>' +
-  '<body><main id="step-up-done"></main><script type="module" src="/assets/step-up-done.js"></script></body></html>';
-
-async function loadPopupHtml(uiDistDir: string, filename: 'blank.html' | 'done.html', fallback: string): Promise<string> {
-  try {
-    return await readFile(resolve(uiDistDir, 'auth/step-up', filename), 'utf8');
-  } catch {
-    return fallback;
-  }
+async function loadPopupHtml(uiDistDir: string, page: 'blank' | 'done', context: Context): Promise<string> {
+  const lang = accepts(context, {
+    header: 'Accept-Language',
+    supports: ['fr', 'en'],
+    default: 'fr',
+    match(ranges, config) {
+      for (const range of ranges) {
+        const base = range.type.toLowerCase().split('-')[0];
+        if (range.q > 0 && config.supports.includes(base)) return base;
+      }
+      return config.default;
+    },
+  });
+  const { title, status } = stepUpPages[lang === 'en' ? 'en' : 'fr'][page];
+  const filename = page + '.html';
+  // The runtime image also ships the source templates. Keep the fallback identical.
+  const template = await readFile(resolve(uiDistDir, 'auth/step-up', filename), 'utf8')
+    .catch(() => readFile(new URL('../ui/step-up/' + filename, import.meta.url), 'utf8'));
+  return template.replace('{{lang}}', lang).replaceAll('{{title}}', title).replace('{{status}}', status);
 }
 
 /**
@@ -468,15 +475,15 @@ export function mountControlRoutes(app: Hono, options: ControlRoutesOptions): vo
     }, 200);
   }
 
-  app.get(stepUpBlankPath, async () => {
+  app.get(stepUpBlankPath, async (context) => {
     // Inert: no ticket, no target. A ceremony starts from a live socket only,
     // and this page holds nothing a cross-site caller could exploit.
-    const html = await loadPopupHtml(options.uiDistDir, 'blank.html', defaultStartHtml);
+    const html = await loadPopupHtml(options.uiDistDir, 'blank', context);
     return htmlResponse(html, options.csp);
   });
 
-  app.get(stepUpDonePath, async () => {
-    const html = await loadPopupHtml(options.uiDistDir, 'done.html', defaultDoneHtml);
+  app.get(stepUpDonePath, async (context) => {
+    const html = await loadPopupHtml(options.uiDistDir, 'done', context);
     return htmlResponse(html, options.csp);
   });
 

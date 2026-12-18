@@ -1,16 +1,17 @@
 <!doctype html>
-<html lang="fr">
+<html lang="{{lang}}" data-st-theme="entropic">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Confirmation passkey — Sentropic Remote</title>
+  <title>{{title}} — Sentropic Remote</title>
+  <link rel="stylesheet" href="/assets/entropic.css">
   <link rel="stylesheet" href="/assets/remote.css">
   <script type="module" src="/assets/step-up-popup.js"></script>
 </head>
 <body>
   <main id="step-up-blank" class="remote-verification">
-    <h1>Confirmation passkey</h1>
-    <p id="step-up-blank-status" role="status">Préparation de la confirmation…</p>
+    <h1>{{title}}</h1>
+    <p id="step-up-blank-status" role="status">{{status}}</p>
   </main>
 </body>
 </html>
