@@ -134,7 +134,7 @@ const objectOf = (required: Record<string, FieldCheck>, optional: Record<string,
     if (!isPlainObject(value)) return badField(path);
     const at = (key: string): string => (path ? `${path}.${key}` : key);
     for (const key of Object.keys(value)) {
-      if (!(key in required) && !(key in optional)) {
+      if (!Object.hasOwn(required, key) && !Object.hasOwn(optional, key)) {
         return { ok: false, code: 'trunk_schema_unknown_field', field: at(key) };
       }
     }
@@ -647,7 +647,7 @@ const RECORD_SCHEMAS: Record<string, TypeSchema> = {
   },
   'sx.permission': {
     channels: isCh2Plus,
-    required: { sid, requestId: asciiId(64), decision: field(isEnum('allow', 'deny')), argsDigest: hex64 },
+    required: { sid, requestId: asciiId(64), decision: field(isEnum('allow', 'allow-once', 'allow-always', 'deny')), argsDigest: hex64 },
   },
 };
 

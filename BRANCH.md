@@ -11,6 +11,15 @@
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/remote/src/chat/**`
+  - `packages/cluster-mesh/src/trunk/**`
+  - `packages/cluster-mesh/src/memory/host-entry.ts`
+  - `packages/cluster-mesh/tests/remote/**`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
+  - `packages/cluster-mesh/package.json`
+  - `packages/cluster-mesh/CHANGELOG.md`
+  - `packages/chat-server/**`
+  - `packages/remote/Makefile`
+  - `packages/remote/scripts/**`
   - `packages/remote/equivalence.json`
   - `spec/SPEC_EVOL_REMOTE_FASTLANE.md`
   - `packages/remote/src/broker/**`
@@ -31,6 +40,7 @@
   - [x] Document reason, impact and rollback before exceptions.
 
 ## Feedback Loop
+- [x] Merged origin/feat/rcc-mesh through b5c7909e1 for the M1 turn profile.
 - [x] Merged origin/feat/rcc-transport through 31d20b29d for share-revision checks and relocation inventory.
 - [x] Merged origin/feat/rcc-transport at 702e8916b for R2 authenticated mappings.
 - [ ] Integrate M2 and T1 from feat/rcc-mesh and R2 and R3 from feat/rcc-transport when available.
