@@ -43,7 +43,7 @@
 
 ## Plan / Todo (lot-based)
 - [x] Confirm lane isolation and baseline.
-- [ ] R4 project sanitized messages and tool events. Cover ordering, decisions and truncation in tests/chat/projection.test.ts.
+- [x] R4 project sanitized messages and tool events. Cover ordering, decisions and truncation in tests/chat/projection.test.ts.
 - [ ] R5 bound journal and pending state. Exercise gaps, conflicts, expiry and revoke in tests/chat/store.test.ts.
 - [ ] R6 seal view checkpoints. Test tamper, rollover, ninth stream and continuation in tests/chat/cursor.test.ts.
 - [ ] R7 mount guarded bootstrap. Test owner, origin, no-store and terminal-only responses in tests/chat/routes.test.ts.
@@ -51,3 +51,4 @@
 - [ ] Run Remote typecheck, build, standalone, workspace and packed gates. Check PR jobs and reviews.
 - [x] R6a authenticate bounded stream positions with a generation key.
 - [x] R4a map ordered output, errors and preview metadata to named events.
+- [x] R4b project native prompts, permissions, receipts and capability snapshots.
