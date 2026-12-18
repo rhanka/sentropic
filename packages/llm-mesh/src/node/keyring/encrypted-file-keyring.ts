@@ -17,12 +17,18 @@ import {
 } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { classifyEnrollment, parseInventoryIndex } from '../../inventory-metadata.js';
+import type { InventoryRowV1, InventoryIssueV1 } from '../../inventory.js';
+import { inspect } from './linux-inventory.js';
 import type {
   KeyringAdapter,
   KeyringCasGuard,
   KeyringCasUpdate,
 } from '../../service/facade.js';
 
+type Code = InventoryIssueV1['code'];
+const nativeId = (value: string) => /^claude-code:acct_claude_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(value)
+  || /^(?:mistral-vibe:acct_mistral_vibe|cloud-code:acct_cc|codex:acct_codex)_[a-z0-9]{8}_[a-z0-9]{6}$/.test(value);
 interface EncryptedRecord {
   v: 1;
   iv: string;
@@ -114,6 +120,56 @@ export class EncryptedFileKeyring implements KeyringAdapter {
     }
 
     const masterKey = await this.readMasterKey(false);
+    return EncryptedFileKeyring.#decode(key, raw, masterKey);
+  }
+
+  static readEnrollmentMetadataV1(operator: 'local', primary?: { owner: string; ids: WeakMap<InventoryRowV1, string> }) {
+    const seen = new Set<string>();
+    return (input: Omit<Parameters<typeof classifyEnrollment>[4], 'ordinal'> &
+      { keyringDir: string; required: boolean; keyringKeyEnv?: string }) => {
+      const fail = (code: Code) => ({ disposition: 'failed' as const, rows: [], codes: [code] });
+      const empty = { disposition: 'empty' as const, rows: [], codes: [] };
+      try {
+        return inspect(operator, input.keyringDir, dir => {
+          if (seen.has(dir.identity)) return fail('binding_conflict');
+          seen.add(dir.identity);
+          const read = (suffix: string, name = 'sentropic-llm-mesh:' + suffix) =>
+            ({ name, data: dir.read(createHash('sha256').update(name).digest('hex') + '.json') });
+          const raw = read('accounts:index');
+          if (!raw.data) return !input.required && dir.empty() ? empty : fail('index_missing');
+          const ref = input.keyringKeyEnv, file = ref === undefined ? dir.read('.key') : null;
+          if (!file && ref === undefined) return fail('key_reference_missing');
+          let master: Buffer, index;
+          const decode = ({ name, data }: ReturnType<typeof read>) =>
+            data && EncryptedFileKeyring.#decode(name, data.toString(), master);
+          try {
+            if (!file && (typeof ref !== 'string' || ref.trim() !== ref)) return fail('key_unavailable');
+            master = file ?? resolveKeyringMasterKey(ref!);
+            index = parseInventoryIndex(decode(raw));
+          } catch { return fail('key_unavailable'); }
+          if (!index.ids) return fail(index.code);
+          const rows: InventoryRowV1[] = [], codes = new Set<Code>(index.code ? [index.code] : []);
+          for (const id of index.ids) {
+            const pub = read(id + ':public'), owner = read(id + ':owner'), removed = read(id + ':removed');
+            let args;
+            try { args = [id, decode(pub), decode(owner), decode(removed)] as const; }
+            catch { codes.add('record_invalid'); continue; }
+            const context = { ...input, ordinal: rows.length + 1 };
+            const row = classifyEnrollment(...args, context);
+            if (!row) continue;
+            if (typeof row === 'string') { codes.add(row); continue; }
+            rows.push(row);
+            if (primary && input.source === 1 && nativeId(row.providerId + ':' + id)
+              && classifyEnrollment(...args, { ...context, ownerScopes: [primary.owner] }) !== 'unbound_scope_present')
+              primary.ids.set(row, id);
+          }
+          return { disposition: 'answered' as const, rows, codes: [...codes] };
+        }) ?? (input.required ? fail('store_missing') : empty);
+      } catch (e) { return fail(e === 'revision_changed' ||
+        e === 'unsupported_platform' || e === 'denied' ? e : 'store_unreadable'); }
+    };
+  }
+  static #decode(key: string, raw: string, masterKey: Buffer) {
     let record: EncryptedRecord;
     try {
       record = JSON.parse(raw) as EncryptedRecord;
@@ -417,3 +473,4 @@ export class EncryptedFileKeyring implements KeyringAdapter {
     }
   }
 }
+export const readEnrollmentMetadataV1 = EncryptedFileKeyring.readEnrollmentMetadataV1;
