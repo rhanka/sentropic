@@ -32,6 +32,7 @@ function literal(req: CommandRequest): Plan | Reply {
 
 export function createCommands(clock: BrokerClock, store: CommandStore,
   broker: Pick<RemoteBroker, 'mutateChat'>, dispatch: Dispatch) {
+  const admitting = new WeakSet<CommandRequest['feed']>();
   return async (req: CommandRequest): Promise<Reply> => {
     const { view, session, feed, revision, epoch, key, body, signal } = req;
     const { approval } = req;
@@ -43,29 +44,43 @@ export function createCommands(clock: BrokerClock, store: CommandStore,
     const row = store.reserve(view, approval ? 'sx.permission' : 'sx.input', key, [epoch, revision, ...target], clock.now());
     if ('status' in row) return row;
     const reject = (error: Reply) => store.complete(row, error);
+    // Do not queue a second prompt behind a slow intent, even with another nonce.
+    if (admitting.has(feed)) return reject(refuse(409, 'in-progress'));
     const caps = feed.capabilities;
     if (!caps || caps.structuredDeltas !== qualified) return reject(refuse(503, 'feed-unavailable'));
     if (input && caps.literalInput !== qualified) return reject(refuse(503, 'literal-unavailable'));
+    if (feed.needsFreshControl(epoch)) return reject(refuse(409, 'reacquire-control'));
     const plan = input ?? permission(req, store, row, () => clock.now());
     if ('status' in plan) return reject(plan);
     const { payload } = plan;
     const current = () => !signal.aborted && !feed.closed && !feed.onDelivery && feed.reason === 'live' &&
-      feed.capabilities === caps && caps.revision === revision && feed.sid === view.sid &&
+      !feed.needsFreshControl(epoch) && feed.capabilities === caps && caps.revision === revision && feed.sid === view.sid &&
       (approval !== undefined || feed.pending(clock.now()).length === 0) && plan.current();
     if (!current()) return reject(refuse(409, 'not-ready'));
     // Account for escaping and the complete envelope before reserving any wire sequence.
     const byteCount = recordLength({ ...payload, sid: view.sid, ch: Number.MAX_SAFE_INTEGER,
       v: 1, s: Number.MAX_SAFE_INTEGER });
     if (byteCount > 8192) return reject(refuse(413, 'too-large'));
-    const status = await broker.mutateChat(session, view, {
-      epoch, byteCount, payload, current,
-      dispatch: (ch, finish) => {
-        plan.consume?.();
-        return dispatch(req, row, payload, ch, finish);
-      },
-    });
-    if (status !== 202) return reject(refuse(status, status === 403 ? 'not-controller' : 'unavailable'));
     const id = approval ? { approvalId: approval.approvalId } : { inputId: key };
-    return row.reply ?? store.complete(row, { status, receipt: { ...id, disposition: 'pending' } });
+    admitting.add(feed);
+    let armed = false;
+    try {
+      const status = await broker.mutateChat(session, view, {
+        epoch, byteCount, payload, current,
+        dispatch: (ch, finish) => {
+          const lost = dispatch(req, row, payload, ch, finish);
+          plan.consume?.();
+          armed = true;
+          return lost;
+        },
+      });
+      if (status !== 202) return reject(refuse(status, status === 403 ? 'not-controller' : 'unavailable'));
+      return row.reply ?? store.complete(row, { status, receipt: { ...id, disposition: 'pending' } });
+    } catch {
+      if (!armed) return reject(refuse(503, 'unavailable'));
+      return row.reply ?? store.complete(row, { status: 200, receipt: { ...id, disposition: 'uncertain' } });
+    } finally {
+      admitting.delete(feed);
+    }
   };
 }
