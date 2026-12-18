@@ -1,6 +1,6 @@
 import type { CompileOutputDescriptorV1, CompileOutputManifestV1 } from './types.js';
 import { COMPILE_OUTPUT_MANIFEST_SCHEMA, matchesCompileSchema } from './schema.js';
-import { CompileContractError, compileCanonicalJson, compileJsonDigest, compileSha256, compileSri, normalizeCompilePath } from './encoding.js';
+import { CompileContractError, compileCanonicalJson, compileJsonDigest, compileSha256, compileSri, normalizeCompilePath } from './codec.js';
 
 const refuse = (): never => { throw new CompileContractError('output_manifest_mismatch'); };
 export function validateCompileManifest(input: unknown): asserts input is CompileOutputManifestV1 {

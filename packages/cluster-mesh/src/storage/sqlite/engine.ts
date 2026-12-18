@@ -11,6 +11,13 @@ import { ensureCanonicalOwnedTable } from './schema.js';
 import { CanonicalInstanceRegistry, CanonicalOwnershipError, type CanonicalInstanceHandle } from '../instance-ownership.js';
 
 export const SQLITE_MIN_ENGINE = '3.51.3';
+/** The Node releases whose bundled SQLite is `SQLITE_MIN_ENGINE` or later, read from
+ * Node's own release data (`deps/sqlite/sqlite3.h`): v24.14.1 bundles 3.51.2 and
+ * v24.15.0 the floor, v25.8.0 bundles 3.51.2 and v25.9.0 the floor. */
+export const SQLITE_MIN_NODE_RELEASES = ['24.15.0', '25.9.0'] as const;
+/** The open refusal of a weaker engine. It names the Node releases that carry the floor. */
+export const engineRefusalMessage = (engineVersion: string): string =>
+  `refused engine ${engineVersion}: minimum is ${SQLITE_MIN_ENGINE} (Node.js ${SQLITE_MIN_NODE_RELEASES.join(' or ')})`;
 export const SQLITE_SCHEMA_VERSION = '1';
 export const SQLITE_QUALIFIED_BACKPORT_VERSIONS = Object.freeze(['3.44.6', '3.50.7'] as const);
 export type SqliteQualifiedBackportVersion = (typeof SQLITE_QUALIFIED_BACKPORT_VERSIONS)[number];
@@ -135,12 +142,15 @@ export const evaluateSqliteEnginePredicate = (
       match: 'qualified-backport',
     });
   }
+  const refusal = effectiveFloor === SQLITE_MIN_ENGINE
+    ? engineRefusalMessage(engineVersion)
+    : `refused engine ${engineVersion}: minimum is ${effectiveFloor}`;
   return Object.freeze({
     qualified: false,
     engineVersion,
     minEngineVersion: effectiveFloor,
     match: 'refused',
-    reason: `refused engine ${engineVersion}: minimum is ${effectiveFloor} (or qualified 3.44.6/3.50.7 backport)`,
+    reason: `${refusal} (or qualified 3.44.6/3.50.7 backport)`,
   });
 };
 

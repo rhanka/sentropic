@@ -1,6 +1,6 @@
 import '../../modules/topology-guard-mcp.js';
 import type { McpMemoryProviderOptions, EngramMemoryMcpServerV1 } from '@sentropic/engram/mcp-memory';
-import type { MemoryEngineDependenciesV2, ModuleStorageMemoryStoreOptionsV1 } from '@sentropic/engram/memory-substrate';
+import type { MemoryEngineDependenciesV2, MemoryPortV2, ModuleStorageMemoryStoreOptionsV1 } from '@sentropic/engram/memory-substrate';
 import type { CreateMemoryNeutralHandleInput } from '../../engram-memory/neutral-handle.js';
 import type { ToolConfigurationProvenance } from '@sentropic/mcp-platform/tool-configuration';
 
@@ -21,5 +21,8 @@ export interface EngramMemoryDefinitionOptions {
 export interface EngramMemoryRuntime {
   readonly server: EngramMemoryMcpServerV1;
   readonly adapter: ReturnType<typeof import('@sentropic/engram/mcp-memory')['createEngramMemoryProviderV1']>;
+  /** Replays the canonical journal into the host's `projection_surfaces`. The host's own
+   * `coverage.verify` runs it, so that a forget reports a proven `projection_invalidation`. */
+  readonly invalidateProjections: MemoryPortV2['invalidateProjections'];
   close(): Promise<void>;
 }

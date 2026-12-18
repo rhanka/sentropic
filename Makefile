@@ -1172,7 +1172,7 @@ publishable-manifests-inventory: ## Internal step of check-publishable-manifests
 
 test-publishable-manifests: ## Run publishable manifest guard fixture tests in Docker
 	@$(if $(filter test-e2-int test-mem-batch1 test-mem-e11 test-llm-judge,$(ENV)),$(CM_RUN),docker run --rm) -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR):/workspace:ro" -w /workspace $(if $(filter test-e2-int test-mem-batch1 test-mem-e11 test-llm-judge,$(ENV)),$(CM_RUN_IMAGE),$(MANIFEST_GUARD_IMAGE)) \
-		sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund semver@7.7.2 yaml@2.8.1 >/dev/null; export MANIFEST_GUARD_TOOL_DIR="$$tool_dir" CI_EXPECTED_TOOL_DIR="$$tool_dir"; node --test $(or $(SCOPE),scripts/ci/publishable-manifests.test.mjs scripts/ci/publishable-classification.test.mjs scripts/ci/publishable-pack.test.mjs scripts/ci/publishable-ci-wiring.test.mjs scripts/ci/cluster-mesh-publish-decision.test.mjs scripts/ci/eradicated-packages.test.mjs scripts/ci/oauth-service-client-job.test.mjs scripts/ci/cm-account-approve-job.test.mjs scripts/ci/cors-deploy-config.test.mjs)'
+		sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund semver@7.7.2 yaml@2.8.1 >/dev/null; export MANIFEST_GUARD_TOOL_DIR="$$tool_dir" CI_EXPECTED_TOOL_DIR="$$tool_dir"; node --test $(or $(SCOPE),scripts/ci/publishable-manifests.test.mjs scripts/ci/publishable-classification.test.mjs scripts/ci/publishable-pack.test.mjs scripts/ci/publishable-ci-wiring.test.mjs scripts/ci/cluster-mesh-publish-decision.test.mjs scripts/ci/eradicated-packages.test.mjs scripts/ci/oauth-service-client-job.test.mjs scripts/ci/oauth-register-client-job.test.mjs scripts/ci/oauth-remote-job.test.mjs scripts/ci/cm-account-approve-job.test.mjs scripts/ci/cors-deploy-config.test.mjs)'
 
 .PHONY: check-eradicated-packages
 check-eradicated-packages: ## Fail if cli, build-cli or focus return as sentropic workspace packages (owned by h2a)
@@ -1739,18 +1739,72 @@ verify-llm-mesh-cloud-code-oauth: build-llm-mesh ## Verify source and dist again
 # secret-safe path (envFrom temp Secret, never CLI literals). Impact: one
 # additive target; no existing target touched. Rollback: delete this target;
 # the versioned Job yaml stays valid for direct kubectl apply.
-# Usage: make oauth-register-client-job SECRET_FILE=<0600 OAUTH_CLIENT_* env file> [NAMESPACE=sentropic] ENV=<env>
-OAUTH_REGISTER_JOB_NAMESPACE ?= sentropic
+# BROJIMG-EX1 (fix/oauth-register-job-image): the target no longer applies the
+# `:main` image pinned in the yaml — that image expected an oauth_clients column
+# the prod DB did not have yet, and the Job failed in prod. Reason: register with
+# the image the namespace actually runs, so the script matches that tier's schema.
+# Impact: this one target (the tracked yaml, the Job name and the temporary Secret
+# name are unchanged), plus one entry for `scripts/ci/oauth-register-client-job.test.mjs`
+# in the `test-publishable-manifests` scope list; the namespace loses its `sentropic`
+# default so production is never implied. Rollback: restore `kubectl -n "$$NS" apply -f
+# deploy/k8s/base/36-oauth-register-client-job.yaml` and the namespace default.
+# Usage: make oauth-register-client-job SECRET_FILE=<0600 OAUTH_CLIENT_* env file> OAUTH_REGISTER_JOB_NAMESPACE=<ns> [OAUTH_REGISTER_JOB_IMAGE=<image>] [KUBECONFIG=<file>] ENV=<env>
+OAUTH_REGISTER_JOB_NAMESPACE ?=
+OAUTH_REGISTER_JOB_IMAGE ?=
+# The two values reach the recipe through the environment: the recipe never
+# interpolates them, so a quote or a `$` in either cannot break out of the shell
+# word. It then validates both shapes before its first kubectl write.
+export OAUTH_REGISTER_JOB_NAMESPACE
+export OAUTH_REGISTER_JOB_IMAGE
+# KUBECONFIG and SECRET_FILE arrive from `-include .env` as plain Make variables, which
+# make never exports: kubectl would then fall back to ~/.kube/config (the retired cluster)
+# and SECRET_FILE would arrive empty. Export both on the target itself; `$(value ...)`
+# keeps the raw text, so a `$` in a path is never expanded a second time.
+oauth-register-client-job: export KUBECONFIG := $(value KUBECONFIG)
+oauth-register-client-job: export SECRET_FILE := $(value SECRET_FILE)
 .PHONY: oauth-register-client-job
 oauth-register-client-job: require-kubeconfig ## Register one oauth_clients row via the versioned Job (SECRET_FILE required)
-	@set -eu; NS="$(OAUTH_REGISTER_JOB_NAMESPACE)"; \
+	@set -euo pipefail; NS="$${OAUTH_REGISTER_JOB_NAMESPACE:-}"; IMG="$${OAUTH_REGISTER_JOB_IMAGE:-}"; FILE="$${SECRET_FILE:-}"; \
+	test -n "$$NS" || { echo "ERROR: OAUTH_REGISTER_JOB_NAMESPACE is required (there is no default: production is never implied)"; exit 1; }; \
+	[[ "$$NS" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$$ ]] || { echo "ERROR: OAUTH_REGISTER_JOB_NAMESPACE must be one lowercase DNS label (a-z, 0-9, '-' not at the edges)"; exit 1; }; \
+	test -s "$$FILE" || { echo "ERROR: SECRET_FILE is missing or empty (0600 file with OAUTH_CLIENT_* vars)"; exit 1; }; \
+	if test -n "$$IMG"; then [[ "$$IMG" =~ ^[A-Za-z0-9][A-Za-z0-9._/@:-]*$$ ]] || { echo "ERROR: OAUTH_REGISTER_JOB_IMAGE must be one image reference (no space, no shell metacharacter)"; exit 1; }; fi; \
+	test -n "$$IMG" || IMG="$$(kubectl -n "$$NS" get deployment/api -o jsonpath='{.spec.template.spec.containers[?(@.name=="api")].image}')"; \
+	test -n "$$IMG" || { echo "ERROR: cannot resolve the api image in $$NS; set OAUTH_REGISTER_JOB_IMAGE"; exit 1; }; \
+	[[ "$$IMG" =~ ^[A-Za-z0-9][A-Za-z0-9._/@:-]*$$ ]] || { echo "ERROR: the api image of $$NS is not one image reference; set OAUTH_REGISTER_JOB_IMAGE"; exit 1; }; \
+	echo "Registering in namespace $$NS with image $$IMG"; \
 	trap 'kubectl -n "$$NS" delete job/oauth-register-client >/dev/null 2>&1 || true; kubectl -n "$$NS" delete secret/oauth-client-registration >/dev/null 2>&1 || true' EXIT; \
-	test -s "$(SECRET_FILE)" || { echo "ERROR: SECRET_FILE is missing or empty (0600 file with OAUTH_CLIENT_* vars)"; exit 1; }; \
 	kubectl -n "$$NS" delete job/oauth-register-client >/dev/null 2>&1 || true; \
-	kubectl -n "$$NS" create secret generic oauth-client-registration --from-env-file="$(SECRET_FILE)" --dry-run=client -o yaml | kubectl -n "$$NS" apply -f -; \
-	kubectl -n "$$NS" apply -f deploy/k8s/base/36-oauth-register-client-job.yaml; \
-	kubectl -n "$$NS" wait --for=condition=complete job/oauth-register-client --timeout=120s; \
+	kubectl -n "$$NS" create secret generic oauth-client-registration --from-env-file="$$FILE" --dry-run=client -o yaml | kubectl -n "$$NS" apply -f -; \
+	kubectl set image --local -f deploy/k8s/base/36-oauth-register-client-job.yaml register="$$IMG" -o yaml | kubectl -n "$$NS" apply -f -; \
+	if ! kubectl -n "$$NS" wait --for=condition=complete job/oauth-register-client --timeout=120s; then \
+		kubectl -n "$$NS" logs job/oauth-register-client || true; echo "ERROR: oauth client registration failed"; exit 1; \
+	fi; \
 	kubectl -n "$$NS" logs job/oauth-register-client
+
+# BR09-EX1. No registration Secret, tier fallback or mutable image tag.
+.PHONY: oauth-remote-job
+oauth-remote-job: export KUBECONFIG := $(value KUBECONFIG)
+oauth-remote-job: export OAUTH_REMOTE_ACTION := $(value OAUTH_REMOTE_ACTION)
+oauth-remote-job: export DRY_RUN := $(value DRY_RUN)
+oauth-remote-job: require-kubeconfig ## Capture, disable, revoke or verify Remote OAuth (DRY_RUN=1 previews, 0 commits)
+	@set -euo pipefail; NS="$$OAUTH_REGISTER_JOB_NAMESPACE"; IMG="$$OAUTH_REGISTER_JOB_IMAGE"; ACTION="$$OAUTH_REMOTE_ACTION"; \
+	case "$$NS" in sentropic-preprod|sentropic) ;; *) echo 'Specify the exact IdP namespace'; exit 1;; esac; \
+	MODE=''; \
+	case "$$ACTION:$${DRY_RUN:-}" in \
+	  capture:|verify:|disable:|revoke:) ;; \
+	  disable:1|revoke:1) MODE=', "--dry-run"' ;; \
+	  disable:0|revoke:0) MODE=', "--commit"' ;; \
+	  *) echo 'Invalid Remote action or DRY_RUN (1 previews, 0 commits)'; exit 1;; esac; \
+	[[ "$$IMG" =~ ^ghcr\.io/rhanka/sentropic-api@sha256:[0-9a-f]{64}$$ ]] || { echo 'Specify an immutable sentropic-api digest'; exit 1; }; \
+	echo "Remote OAuth $$ACTION$$MODE in $$NS using $$IMG"; \
+	sed "s/\"ACTION\"/\"$$ACTION\"$$MODE/" deploy/k8s/base/39-oauth-remote-job.yaml | \
+	  kubectl set image --local -f - remote="$$IMG" -o yaml | kubectl -n "$$NS" create -f -; \
+	trap 'kubectl -n "$$NS" delete job/oauth-remote --ignore-not-found' EXIT; \
+	if ! kubectl -n "$$NS" wait --for=condition=complete job/oauth-remote --timeout=120s; then \
+	  kubectl -n "$$NS" logs job/oauth-remote || true; exit 1; \
+	fi; \
+	kubectl -n "$$NS" logs job/oauth-remote
 
 # BRSVC-EX1 (feat/oauth-service-client-provisioner): governed one-off client_credentials
 # service client provisioning Job. Reason: service_clients rows had no governed path.
@@ -2619,8 +2673,14 @@ test-artifact-content: ## Qualify content process behavior, types and lint on th
 APP_CLUSTER_MESH_ARGS ?= --no-file-parallelism
 test-app-cluster-mesh: test-artifact-content ## Retain the app topic host, reader and catalogue receiving gates
 	@$(MAKE) test-api-endpoints SCOPE="tests/services/catalog tests/services/catalog-characterization.spec.ts tests/api/cluster-mesh-catalog.test.ts tests/api/catalog-auth-context.test.ts tests/api/artifacts-host-credentials.test.ts tests/api/app-mcp-registry.test.ts tests/api/app-mcp-installed.test.ts tests/api/app-artifacts-transport.test.ts tests/api/artifacts-reader-activation.test.ts tests/api/artifacts-host-activation-store.test.ts tests/api/artifacts-host-publication.test.ts tests/api/artifacts-host-migrations.test.ts tests/api/artifacts-host-recovery.test.ts tests/api/cluster-mesh-resources.test.ts tests/api/cluster-mesh-namespace-inventory.test.ts tests/api/cluster-mesh-session.test.ts tests/unit/auth/session-manager.test.ts" API_TEST_WORKERS=1 API_TEST_ARGS="$(APP_CLUSTER_MESH_ARGS)" ENV=$(ENV)
+
+.PHONY: test-pages-prod
+test-pages-prod: ## Check the sequenced operator without cluster access
+	@case "$(ENV)" in test-*) ;; *) exit 1 ;; esac
+	@nice -n 19 node --test --test-concurrency=1 scripts/ci/pages-prod.test.mjs
+
 .PHONY: test-idp-sync-selftest
-test-idp-sync-selftest: ## Build and check the IdP sync bundles locally without cluster access (BR45-EX1)
+test-idp-sync-selftest: test-pages-prod ## Build and check the IdP sync bundles locally without cluster access (BR45-EX1)
 	@case "$(ENV)" in test-*) ;; *) echo "ERROR: use ENV=test-*"; exit 1 ;; esac
 	@set -eu; rendered="$$(mktemp -d)"; trap 'rm -rf "$$rendered"' EXIT; \
 	for tier in prod preprod; do \
@@ -4371,6 +4431,24 @@ require-kubeconfig: ## Fail when KUBECONFIG is empty (dependency of every kubect
 	fi
 
 .PHONY: k8s-deploy k8s-deploy-preprod k8s-db-restore-preprod k8s-undeploy k8s-bundle-secret k8s-status k8s-debug k8s-logs k8s-smoke k8s-api-netcheck k8s-email-smoke gh-k8s-secret gh-k8s-secret-check gh-k8s-rerun-deploy gh-k8s-watch
+
+.PHONY: test-pages-prod-recovery
+test-pages-prod-recovery: ## Rehearse against disposable PostgreSQL with no cluster access
+	@set -euo pipefail; test "$(ENV)" = test-prod-as; test "$(COMPOSE_PROJECT_NAME)" = "$(ENV)"; \
+	pg() { $(DOCKER_COMPOSE) -f docker-compose.yml exec -T postgres "$$@"; }; \
+	$(DOCKER_COMPOSE) -f docker-compose.yml up -d --wait postgres; \
+	db="pages_rehearsal_$$$$"; log=$$(mktemp); \
+	pg createdb -U app "$$db"; trap 'pg dropdb -U app "$$db"; rm -f "$$log"' EXIT; \
+	psql_test() { pg psql -XAtq --set ON_ERROR_STOP=on -U app -d "$$db" "$$@"; }; \
+	rc=0; node deploy/ci/pages-prod/rehearse.mjs | psql_test -f - >"$$log" 2>&1 || rc=$$?; \
+	cat "$$log"; test "$$rc" = 3; grep -q 'ERROR:  Resume refused: receipt or slot already active' "$$log"; \
+	test "$$(psql_test -c 'SELECT count(*) FROM public.__drizzle_control_migrations WHERE asset_id IS NOT NULL')" = 15; \
+	echo 'PASS repeat refused and 15 active assets preserved'
+
+# BR1263-EX1. Private tenant KUBECONFIG inherited by name only.
+.PHONY: k8s-deploy-pages-sequenced k8s-pages-image-rollback k8s-pages-image-resume
+k8s-deploy-pages-sequenced k8s-pages-image-rollback k8s-pages-image-resume: require-kubeconfig
+	@node deploy/ci/pages-prod/operator.mjs $(if $(filter k8s-deploy-pages-sequenced,$@),deploy,$(patsubst k8s-pages-image-%,%,$@))
 
 k8s-deploy: require-kubeconfig ## Apply the prod-a4 overlay (kustomize) on the poc cluster — ingress is part of the overlay
 	# BR-55a: one kustomize apply (base + overlays/prod-a4, T3 A4 cutover). The standalone IdP

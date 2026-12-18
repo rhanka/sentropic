@@ -1,4 +1,4 @@
-import { CompileContractError, compileCanonicalJson } from './encoding.js';
+import { CompileContractError, compileCanonicalJson } from './codec.js';
 
 /** Parse wire JSON without losing duplicate-key evidence to JSON.parse's last-key rule. */
 export function parseCompileJson(text: string): unknown {

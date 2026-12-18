@@ -1,0 +1,119 @@
+// The published h2a workstation client, from the installation the package lock
+// in `h2a-client/` pins. Its production wiring runs as `h2a remote up` builds it
+// (runner, catalogue, terminal bridge, static contract, WebSocket connector);
+// the B1 cases use a deterministic native observer underneath the real bridge.
+import { randomUUID } from 'node:crypto';
+import { cpSync, existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Tier } from '../browser-gate/tier.ts';
+import { WireTap } from './wire-tap.ts';
+
+const installation = process.env.REMOTE_H2A_CLIENT_DIR!;
+const packageDirectory = join(installation, 'node_modules/@sentropic/h2a');
+const identityDirectory = join(installation, 'identity');
+const clientVersion = () => JSON.parse(readFileSync(join(packageDirectory, 'package.json'), 'utf8')).version as string;
+const load = async (name: string) => await import(join(packageDirectory, 'dist/runtime/remote-agent', `${name}.js`));
+
+type Drain = (reason: string) => Promise<{ drained: boolean; byeFlushed: boolean } | null>;
+export interface LinkStatus { readonly state: string; readonly reason?: string }
+export interface WorkstationOptions {
+  readonly terminal?: 'available' | 'unavailable';
+  readonly noticeFirst?: boolean;
+}
+
+/** Creates the node key with h2a's own keyring; returns the half a broker is given. */
+export async function createIdentity(): Promise<{ readonly nodeId: string; readonly publicKeyPem: string; readonly version: string }> {
+  const { generateNodeKey } = await load('node-key');
+  const key = generateNodeKey({ configDir: identityDirectory, env: {} });
+  if (key.state !== 'present') throw new Error(`h2a created no node key: ${key.state}`);
+  return { nodeId: key.nodeId, publicKeyPem: key.publicKeyPem, version: clientVersion() };
+}
+
+export class Workstation {
+  readonly tap: WireTap;
+  readonly #root: string;
+  readonly #drain: Drain;
+  readonly #stop: (reason: string) => boolean;
+
+  private constructor(tap: WireTap, root: string, stop: (reason: string) => boolean, drain: Drain) {
+    this.tap = tap;
+    this.#root = root;
+    this.#stop = stop;
+    this.#drain = drain;
+  }
+
+  /** A fresh store per link: a kill is durable on the workstation. */
+  static async start(tier: Tier, { terminal, noticeFirst }: WorkstationOptions = {}): Promise<Workstation> {
+    const [cli, websocket] = [await load('cli-up-runner'), await load('trunk-websocket')];
+    const home = mkdtempSync(join(tmpdir(), 'h2a-workstation-'));
+    const [root, configDir] = [join(home, 'root'), join(home, 'config')];
+    cpSync(identityDirectory, configDir, { recursive: true });
+    const tap = new WireTap();
+    const env = {
+      HOME: home, H2A_REMOTE_CONTROL: '1', H2A_REMOTE_MESH_ID: tier.meshId, H2A_REMOTE_TENANT_ID: tier.tenantId,
+      H2A_REMOTE_ENDPOINT: `wss://${new URL(tier.origin).host}/trunk/v1`, H2A_REMOTE_ENROLMENT_REF: 'remote-pinned-node',
+    };
+    const wiring = cli.productionUpWiring({ root, configDir, env });
+    const session = {
+      id: 'gate-terminal', generation: randomUUID(), incarnation: randomUUID(), socketPath: join(home, 'pty.sock'),
+      status: 'running', cols: 80, rows: 24, holderKind: 'none', controllerEpoch: 0, latestSeq: 0,
+      exit: null, stopSignal: null, controlled: false,
+    };
+    let share: (() => void) | undefined;
+    if (terminal) {
+      const { createCatalogueProjector } = await load('catalogue-watch');
+      const { nativeCatalogueSid } = await load('catalogue');
+      const { setShareOptIn } = await load('share-allowlist');
+      const catalogue = createCatalogueProjector({
+        root, configDir, env, readPresences: () => [],
+        readNativeInventory: async () => ({ complete: true, sessions: [session] }),
+      });
+      wiring.catalogue = wiring.catalogueSource = catalogue;
+      wiring.bridge = {
+        async connectNativeClient() {
+          if (terminal === 'unavailable') throw new Error('native host went away after discovery');
+          return {
+            attachObserver: async () => ({ ...session, role: 'observer' }),
+            state: async () => session,
+            readOutput: async () => ({ ...session, chunks: [], gap: null }),
+            close() {},
+          };
+        },
+      };
+      // A fresh up revokes previous shares. Opt in after startup, before watch.start.
+      share = () => {
+        const result = setShareOptIn({
+          configDir, env, sid: nativeCatalogueSid(session.id), hostGeneration: session.generation, incarnation: session.incarnation,
+        });
+        if (!result.ok) throw new Error(`h2a refused the test share: ${result.reason}`);
+      };
+    }
+    const started = cli.startRemoteUpRunnerForCli({
+      root, configDir, env, ...wiring,
+      // Exercise the broker's expiry notice before the local expiry timer in one
+      // run. Both deadlines on the wire stay unchanged.
+      ...(noticeFirst ? { clock: {
+        now: Date.now,
+        setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms + 1_000),
+        clearTimeout,
+      } } : {}),
+      connector: websocket.createWebSocketTrunkConnector({ createSocket: tap.createSocket }),
+    });
+    if (!started.ok) throw new Error(`h2a remote up refused to start: ${started.reason}`);
+    try { share?.(); } catch (error) { cli.stopRemoteUpRunnerForCli('down'); throw error; }
+    return new Workstation(tap, root, cli.stopRemoteUpRunnerForCli, cli.drainRemoteUpRunnerForCli);
+  }
+
+  /** The link status `h2a remote status` prints; the client writes none before its first transition. */
+  status(): LinkStatus {
+    const file = join(this.#root, 'remote-control/link-status.json');
+    return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) as LinkStatus : { state: 'idle' };
+  }
+
+  /** Ordered shutdown through the worker's control path. */
+  drain() { return this.#drain('down'); }
+
+  /** Synchronous cleanup after each case. */
+  stop(): void { this.#stop('down'); }
+}

@@ -1,0 +1,7 @@
+on: workflow_dispatch
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    steps:
+      # Placeholder SHA
+      - uses: actions/checkout@0000000000000000000000000000000000000000
