@@ -40,7 +40,8 @@
 - [x] The previous pin comes from Git. Confirm the live OVH images and backup before applying.
 - [x] The API runs public 0049–0051 and control 0024–0025 if pending. Capture the existing h2a-cli scopes and audiences privately first.
 - [x] Control 0025 replaces both arrays only for a subject-restricted h2a-cli with nonempty resources in a single known tier. Verify registration separately if skipped.
-- [x] To roll back, revert this promotion and redeploy prod-a4. The image rollback leaves the database changes in place.
+- [x] Use k8s-deploy-pages-sequenced after k8s-pgbackup-now and private verification of the app object. Hold IdP until API health and all eleven receipts pass.
+- [x] The old 405a2759 binary rejects artifact receipts 0009–0014. With separate DB authorization and all writers fenced, run k8s-pages-image-rollback before reverting images if those receipts landed. Run k8s-pages-image-resume before the next upgrade. Keep schema and data. Never run the raw resume script. No production operation authorized here.
 
 ## AI Flaky tests
 - [x] No AI tests or waivers requested.
@@ -54,10 +55,11 @@
 ## Plan / Todo (lot-based)
 - [x] Lot 0 — Confirm the prod-a4 overlay and the required export runner coupling.
 - [x] Lot 1 — Verify the main publication, release receipt, deployed digest and preprod AS. Pin api, auth-idp and the suspended export runner.
-- [ ] Lot 2 — Update the three bundle expectations and run test-idp-sync-selftest, test-artifact-content-manifests and test-preprod-a4.
+- [x] Lot 2 — Update the three bundle expectations and run test-idp-sync-selftest, test-artifact-content-manifests and test-preprod-a4.
 - [x] Compare rendered prod-a4 with main. Only three image lines change.
-- [ ] Check scope, five required PR checks and review threads.
+- [x] All five required checks and validate-idp-sync passed on [02916b026](https://github.com/rhanka/sentropic/actions/runs/50282137883). Recheck the final head.
 - [x] Lot 3 — Verify Hydrogen findings and authorize the narrow Makefile exception.
 - [x] Lot 4 — Validate exact journal entries and guard offline image resume against repeats.
 - [x] Lot 5 — Require a verified manual backup, hold IdP, check locks and wait for healthy migrated API before promoting IdP and export.
-- [ ] Lot 6 — Exercise scripts/ci/pages-prod.test.mjs and rehearse guarded rollback and resume on PostgreSQL.
+- [x] Lot 6 — Rehearse guarded rollback, resume and repeat refusal with test-pages-prod-recovery.
+- [ ] Lot 7 — Exercise scripts/ci/pages-prod.test.mjs with simulated kubectl, backup and health checks.

@@ -4402,6 +4402,19 @@ require-kubeconfig: ## Fail when KUBECONFIG is empty (dependency of every kubect
 
 .PHONY: k8s-deploy k8s-deploy-preprod k8s-db-restore-preprod k8s-undeploy k8s-bundle-secret k8s-status k8s-debug k8s-logs k8s-smoke k8s-api-netcheck k8s-email-smoke gh-k8s-secret gh-k8s-secret-check gh-k8s-rerun-deploy gh-k8s-watch
 
+.PHONY: test-pages-prod-recovery
+test-pages-prod-recovery: ## Rehearse against disposable PostgreSQL with no cluster access
+	@set -euo pipefail; test "$(ENV)" = test-prod-as; test "$(COMPOSE_PROJECT_NAME)" = "$(ENV)"; \
+	pg() { $(DOCKER_COMPOSE) -f docker-compose.yml exec -T postgres "$$@"; }; \
+	$(DOCKER_COMPOSE) -f docker-compose.yml up -d --wait postgres; \
+	db="pages_rehearsal_$$$$"; log=$$(mktemp); \
+	pg createdb -U app "$$db"; trap 'pg dropdb -U app "$$db"; rm -f "$$log"' EXIT; \
+	psql_test() { pg psql -XAtq --set ON_ERROR_STOP=on -U app -d "$$db" "$$@"; }; \
+	rc=0; node deploy/ci/pages-prod/rehearse.mjs | psql_test -f - >"$$log" 2>&1 || rc=$$?; \
+	cat "$$log"; test "$$rc" = 3; grep -q 'ERROR:  Resume refused: receipt or slot already active' "$$log"; \
+	test "$$(psql_test -c 'SELECT count(*) FROM public.__drizzle_control_migrations WHERE asset_id IS NOT NULL')" = 15; \
+	echo 'PASS repeat refused and 15 active assets preserved'
+
 # BR1263-EX1. Private tenant KUBECONFIG inherited by name only.
 .PHONY: k8s-deploy-pages-sequenced k8s-pages-image-rollback k8s-pages-image-resume
 k8s-deploy-pages-sequenced k8s-pages-image-rollback k8s-pages-image-resume: require-kubeconfig
