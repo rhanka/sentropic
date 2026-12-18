@@ -12,7 +12,8 @@ const audit = vi.hoisted(() => ({
 vi.mock('node:fs', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs')>();
   const protect = (s?: fs.BigIntStats) => {
-    if (s && audit.ancestors.has(s.ino)) Object.assign(s, { uid: 0n, mode: s.mode & ~0o022n });
+    if (s && audit.ancestors.has(s.ino)) Object.assign(s, { uid: 0n, size: 0n, ctimeNs: 0n, mode: s.mode & ~0o022n });
+    else if (s && s.uid === 0n) Object.assign(s, { uid: 1000n });
     return s;
   };
   return {
@@ -60,6 +61,10 @@ function seed(list = providers, explicit = false) {
 
 describe.runIf(process.platform === 'linux')('Linux enrollment inventory', () => {
   beforeEach(() => {
+    if (!process.getuid!()) {
+      vi.spyOn(process, 'getuid').mockReturnValue(1000);
+      vi.spyOn(process, 'geteuid').mockReturnValue(1000);
+    }
     home = fs.mkdtempSync(join(tmpdir(), 'inventory-'));
     vi.stubEnv('HOME', home);
     keyringDir = join(home, '.sentropic', 'llm-mesh-keyring');
@@ -73,6 +78,7 @@ describe.runIf(process.platform === 'linux')('Linux enrollment inventory', () =>
   afterEach(() => {
     audit.swap = () => {};
     vi.unstubAllEnvs();
+    vi.restoreAllMocks();
     fs.rmSync(home, { recursive: true, force: true });
   });
 
@@ -103,7 +109,9 @@ describe.runIf(process.platform === 'linux')('Linux enrollment inventory', () =>
     expect(read()(binding()).rows).toHaveLength(1);
     expect(new Set(audit.probes.filter(p => p.endsWith('.json')))).toEqual(new Set(
       ['accounts:index', 'private-0:public', 'private-0:owner', 'private-0:removed'].map(file)));
-    expect(audit.opens.every(flags => !(flags & 3))).toBe(true);
+    const { O_WRONLY, O_RDWR, O_CREAT, O_TRUNC, O_APPEND, O_NOFOLLOW } = fs.constants;
+    const writes = O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND;
+    expect(audit.opens.every(flags => !(flags & writes) && (flags & O_NOFOLLOW))).toBe(true);
     expect(fs.statSync(keyringDir, { bigint: true }).ctimeNs).toBe(before);
   });
 
@@ -115,5 +123,122 @@ describe.runIf(process.platform === 'linux')('Linux enrollment inventory', () =>
     fs.chmodSync(index, 0o600);
     audit.swap = () => fs.renameSync(index, index + '.old');
     expect(read()(binding()).codes).toEqual(['revision_changed']);
+  });
+
+  it('distinguishes missing, clean, unindexed and authenticated empty stores before unlock', () => {
+    const missing = { ...binding(), keyringDir: join(home, 'never', 'created') };
+    expect(read()(missing).disposition).toBe('empty');
+    expect(read()({ ...missing, required: true }).codes).toEqual(['store_missing']);
+    expect(read()(binding()).disposition).toBe('empty');
+    expect(read()({ ...binding(), required: true }).codes).toEqual(['index_missing']);
+    fs.writeFileSync(join(keyringDir, 'artifact'), '');
+    expect(read()(binding()).codes).toEqual(['index_missing']);
+    expect(audit.probes).not.toContain('.key');
+    seed([]);
+    expect(read()(binding())).toEqual({ disposition: 'answered', codes: [], rows: [] });
+    put('accounts:index', null, '{');
+    expect(read()(binding()).codes).toEqual(['index_invalid']);
+  });
+
+  it('rejects invalid explicit bindings without testing a working file key', () => {
+    seed(['codex']);
+    vi.stubEnv('DEMO_KEY', key.toString('hex'));
+    vi.stubEnv('DEMO_UNSET', undefined);
+    for (const keyringKeyEnv of [' DEMO_KEY', 'DEMO KEY', '', 'DEMO_UNSET']) {
+      expect(read()({ ...binding(), keyringKeyEnv }).codes).toEqual(['key_unavailable']);
+    }
+    expect(read()({ ...binding(), keyringKeyEnv: 'DEMO_KEY' }).rows).toHaveLength(1);
+    expect(audit.probes).not.toContain('.key');
+    fs.unlinkSync(join(keyringDir, '.key'));
+    expect(read()(binding()).codes).toEqual(['key_reference_missing']);
+  });
+
+  it('isolates corrupt records, rejects logical substitution and tracks physical stores once per call', () => {
+    seed(['muse', 'codex', 'claude-code']);
+    put('accounts:index', ['private-0', 'private-0', 'private-1', 4, 'private-2']);
+    fs.copyFileSync(join(keyringDir, file('private-1:public')), join(keyringDir, file('private-0:public')));
+    put('private-1:removed', null, '{');
+    const collect = read();
+    const result = collect(binding());
+    expect(result.codes).toEqual(['index_invalid', 'record_invalid', 'tombstone_invalid']);
+    expect(result.rows.map(row => row.label)).toEqual(['S1/1']);
+    expect(collect({ ...binding(), keyringKeyEnv: 'DEMO_UNSET' }).codes).toEqual(['binding_conflict']);
+    keyringDir = join(home, 'other');
+    fs.mkdirSync(keyringDir, { mode: 0o700 });
+    seed(['muse']);
+    expect(collect({ ...binding(), source: 2 }).rows[0].label).toBe('S2/1');
+  });
+
+  it('retains only primary active-owner writer IDs outside returned rows', () => {
+    const approved = 'acct_claude_' + randomBytes(32).toString('base64url');
+    const ids = new WeakMap();
+    const input = { ...binding(), ownerScopes: [ownerScopeRef, 'previous'] };
+    const values = [approved, approved + '-suffix', 'acct_muse_0123456789ab', 'seat-claude-code-demo',
+      'acct_codex_m0abcd12_abc123', 'acct_cc_m0abcd12_abc123'];
+    seed([]);
+    put('accounts:index', values);
+    values.forEach((accountId, i) => {
+      const providerId = i === 2 ? 'muse' : i === 4 ? 'codex' : 'claude-code';
+      put(accountId + ':public', { accountId, providerId, status: 'active',
+        account: { transportProviderId: providerId, ownerScopeRef: i === 4 ? 'previous' : ownerScopeRef } });
+    });
+    const collect = () => api.readEnrollmentMetadataV1('local', { owner: ownerScopeRef, ids });
+    const result = collect()(input);
+    expect(result.rows.map(row => ids.get(row))).toEqual([approved, ...Array(5).fill(undefined)]);
+    expect(JSON.stringify(result)).not.toContain(approved);
+    expect(collect()({ ...input, source: 2 }).rows.some(row => ids.has(row))).toBe(false);
+  });
+
+  it('rejects links, oversized ciphertext, unsafe ancestors, traversal and changed parents', () => {
+    seed(['codex']);
+    const index = join(keyringDir, file('accounts:index'));
+    fs.linkSync(index, index + '.link');
+    expect(read()(binding()).codes).toEqual(['store_unreadable']);
+    fs.unlinkSync(index + '.link');
+    fs.renameSync(index, index + '.real');
+    fs.symlinkSync(index + '.real', index);
+    expect(read()(binding()).codes).toEqual(['store_unreadable']);
+    fs.unlinkSync(index);
+    fs.renameSync(index + '.real', index);
+    expect(read()({ ...binding(), keyringDir: home + '/../' + basename(home) }).codes).toEqual(['store_unreadable']);
+    fs.chmodSync(home, 0o770);
+    expect(read()(binding()).codes).toEqual(['store_unreadable']);
+    fs.chmodSync(home, 0o700);
+    fs.truncateSync(index, 1048577);
+    expect(read()(binding()).codes).toEqual(['store_unreadable']);
+    seed([]);
+    audit.swap = () => fs.renameSync(keyringDir, keyringDir + '-old');
+    expect(read()(binding()).codes).toEqual(['revision_changed']);
+  });
+
+  it('protects the fixed hints file and rejects nonlocal or elevated contexts before probing', () => {
+    const hints = () => api.readLocalSourceHintsV1('local');
+    expect(api.readEnrollmentMetadataV1('lane' as 'local')(binding()).codes).toEqual(['denied']);
+    const mismatch = vi.spyOn(process, 'geteuid').mockReturnValue(0);
+    expect(hints()).toBe('denied');
+    expect(audit.probes).toEqual([]);
+    mismatch.mockReturnValue(process.getuid!());
+    const path = join(home, '.sentropic', 'llm-mesh-sources.v1.json');
+    fs.writeFileSync(path, '{"version":1}', { mode: 0o600 });
+    expect(hints()).toEqual({ document: { version: 1 } });
+    fs.writeFileSync(path, '{');
+    expect(hints()).toBe('manifest_invalid');
+    fs.truncateSync(path, 65537);
+    expect(hints()).toBe('manifest_untrusted');
+    fs.chmodSync(path, 0o644);
+    fs.writeFileSync(path, '{}');
+    expect(hints()).toBe('manifest_untrusted');
+  });
+
+  it('refuses an unsupported platform before filesystem access', () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    try {
+      Object.defineProperty(process, 'platform', { value: 'darwin' });
+      expect(read()(binding()).codes).toEqual(['unsupported_platform']);
+      expect(api.readLocalSourceHintsV1('local')).toBe('unsupported_platform');
+      expect(audit.probes).toEqual([]);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
   });
 });
