@@ -16,10 +16,6 @@
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/chat-core/**`
-  - `packages/remote/deploy/**`
-  - `packages/remote/equivalence.json`
-  - `packages/remote/tests/manifests.test.ts`
-  - `packages/remote/tests/migration-job-pg.test.ts`
   - `package-lock.json`
   - `ui/package-lock.json`
 - **Forbidden Paths (must not change in this branch)**:
@@ -35,11 +31,6 @@
   - [x] Record reason, impact and rollback in Feedback Loop before any exception.
 
 ## Feedback Loop
-- [x] BR1223-EX1 — Hydrogen review of the integrated Remote tenant requires deployment and regression fixes. Only Remote deployment, inventory and tests change. Revert the review commits to roll back.
-- [x] Account for the eight DB files added after relocation in the Remote inventory.
-- [x] Validate dump and restore counts against the migrated PostgreSQL tables and document proof prerequisites.
-- [x] Keep startup and readiness independent of password rotation and verify the read-only PostgreSQL image.
-- [x] Align the Remote platform contract with the backup peer and both Secrets. Bound restore pod resources and disable its API token.
 - [x] Align the release assertion in tests/runtime/chat-core-host.spec.ts with the 0.3.4 patch.
 - [x] No consumer migration or fallback required.
 
