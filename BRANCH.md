@@ -44,6 +44,7 @@
 - [x] Inspect the activation receipt, IdP and pinned site-login implementation.
 - [x] Pin Traefik hairpin egress in manifests.test.ts.
 - [x] Separate optional audit keys in overlay-contract.test.ts and check credential-projection.test.ts.
+- [x] Mutate the isolated DSN projection in negative fixtures.
 - [x] Normalize effective ACLs in the restore procedure.
 - [ ] Record cookie evidence and run session-rollback.test.ts.
 - [ ] Implement transactional client removal and verification.
