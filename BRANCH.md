@@ -39,7 +39,7 @@
 ## Plan / Todo (lot-based)
 - [x] Check branch and inspect existing broker, static adapter and test targets.
 - [x] R2. Issue browser-only references and resolve live mappings under the current owner and observe predicate.
-- [ ] Exercise forged fields, copied SIDs, wrong scope, stale sockets and replacement in tests/chat-view.test.ts.
+- [x] Exercise forged fields, copied SIDs, wrong scope, stale sockets and replacement in tests/chat-view.test.ts.
 - [ ] R1. Adapt validated mesh directions and measure encoded commands before sending.
 - [ ] Exercise common vectors and mixed peers in tests/trunk-v1-static.test.ts.
 - [ ] R3. Subscribe once per mapping and replenish independent bounded credit after drain.
