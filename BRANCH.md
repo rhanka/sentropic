@@ -13,6 +13,9 @@
   - `packages/llm-mesh/src/inventory.ts`
   - `packages/llm-mesh/src/inventory-metadata.ts`
   - `packages/llm-mesh/tests/inventory.test.ts`
+  - `packages/cluster-mesh/tests/fixtures/train.ts`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -23,7 +26,7 @@
   - `api/drizzle/*.sql`
 
 ## Feedback Loop
-- [x] Defer version bump and release to L2 as requested. The package bump check may block L1.
+- [x] BR1264-EX1 permits the three cluster-mesh fixtures to follow the required L1 bump to 0.38.19. Revert the fixture refresh with the mesh bump.
 
 ## AI Flaky tests
 - [x] No exceptions.
