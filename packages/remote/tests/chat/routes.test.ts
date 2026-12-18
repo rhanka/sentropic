@@ -52,7 +52,7 @@ test('a terminal-only bootstrap is explicit and repeated GETs share one watch', 
 });
 
 import { sxWireVectors, trunkRecordJcsBytes } from '#cluster-mesh/trunk';
-import { attachment, scenario, terminal } from '../fixtures/broker/scenario.ts';
+import { attachment, controlled, scenario, terminal } from '../fixtures/broker/scenario.ts';
 import { chatStream } from '../../src/server/chat-stream.ts';
 
 test('a real broker watch feeds bootstrap and the stream, then revocation purges the projection', async t => {
@@ -93,4 +93,32 @@ test('a real broker watch feeds bootstrap and the stream, then revocation purges
   assert.equal(service.chatViews.get(view), undefined);
   assert.deepEqual(feed.store.entries(0), []);
   assert.equal((await get('bootstrap')).status, 403);
+});
+
+test('releasing control permanently invalidates the live approval alias without ending observation', async t => {
+  const s = scenario(t);
+  const { node, browser, ch } = await controlled(s);
+  const owner = { ...attachment, siteSessionId: 'session', expiresAt: 60_000 };
+  const view = s.service.resolveChatView(owner, browser.socket.last('term.opened').chatViewRef)!;
+  const { feed } = s.service.chatViews.open(owner, view, 0)!;
+  assert.ok(s.service.startChat(owner, view, feed));
+  const snapshot = sxWireVectors().nodeToApp[0];
+  const metadata = { displayId: 'd', requestId: 'request', toolName: 'read', toolCallId: 'c',
+    expiresAt: 10000, argsDigest: 'a'.repeat(64), scope: 'file', detail: 'read', target: 'sample' };
+  const send = (source: object) => {
+    const event = { ...snapshot, sid: terminal.sid, ch, ...source };
+    node.receive(event, trunkRecordJcsBytes(event).length);
+  };
+  send({});
+  const payload = { turnId: 'turn', sequence: 1, data: { status: 'approval_required', metadata } };
+  send({ s: 1, cliSeq: 2, payload });
+  const [{ entry, approvalId }] = feed.pending(0);
+  assert.ok(approvalId);
+  assert.equal(feed.render(entry, 0, true).data.approvalId, approvalId);
+  s.service.releaseAllLeases();
+  assert.equal(feed.render(entry, 0, true).data.approvalId, undefined);
+  assert.equal(feed.pending(0)[0].requestId, undefined);
+  send({ s: 2, cliSeq: 3, payload: { ...payload, sequence: 2 } });
+  assert.equal(feed.pending(0)[0].approvalId, undefined);
+  assert.equal(feed.closed, false);
 });
