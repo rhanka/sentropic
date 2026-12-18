@@ -61,7 +61,9 @@ The catalog has a null generation pin.
 
 Only `LIVE_GIT_ENABLED=1` enables declaration writes and lists. Other settings
 return HTTP 501 with `live_git_storage_disabled` after authorization.
-Use a product token for HTTP and `mcp:tools:invoke` on the generic MCP audience.
+Use a product token for HTTP, and `mcp:tools:invoke` plus `git:live:read` or
+`git:live:write` on the generic MCP audience. Workspace-scoped MCP sessions
+require declarations and mutations to target their bound `workspaceRef`.
 Read-only MCP clients can list declarations and check status.
 
 | HTTP under `/api/v1/git/v1` | Product scope | MCP tool |

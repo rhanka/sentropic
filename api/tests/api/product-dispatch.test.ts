@@ -68,11 +68,20 @@ describe('product registry dispatch', () => {
     expect(names).toContain('git_live_declarations_list');
     for (const name of ['git_live_declare', 'git_live_revise', 'git_live_withdraw']) {
       expect(names).not.toContain(name);
-      expect((await dispatcher.invoke(reader, 'w', scopes, name, {})).status).toBe(403);
+      expect((await dispatcher.invoke(reader, 'w', [...scopes, 'git:live:write'], name, {})).status).toBe(403);
       expect((await dispatcher.invoke(identity, 'w', ['git:live:write'], name, {})).status).toBe(403);
+      expect((await dispatcher.invoke(identity, 'w', scopes, name, {})).status).toBe(403);
+      expect((await dispatcher.invoke(identity, 'w', [...scopes, 'git:live:read'], name, {})).status).toBe(403);
+    }
+    for (const name of ['git_live_declarations_list', 'git_live_status']) {
+      expect((await dispatcher.invoke(identity, 'w', scopes, name, {})).status).toBe(403);
+      expect((await dispatcher.invoke(identity, 'w', [...scopes, 'git:live:write'], name, {})).status).toBe(403);
     }
     for (const name of ['git_live_declare', 'git_live_revise', 'git_live_withdraw',
       'git_live_declarations_list', 'git_live_status']) {
+      const gitScope = name === 'git_live_declarations_list' || name === 'git_live_status'
+        ? 'git:live:read' : 'git:live:write';
+      authenticate.mockResolvedValueOnce({ identity, workspaceId: 'w', scopes: [...scopes, gitScope] });
       const response = await call(name, { oidAlgorithm: 'sha1' }, 'w');
       expect(response.headers.get('x-sentropic-api-version')).toBe(PRODUCT_API_VERSION);
       const { result } = await response.json();

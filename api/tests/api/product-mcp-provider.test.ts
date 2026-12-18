@@ -1,5 +1,5 @@
 import { createProductGit } from '../../src/routes/namespaces/product-git';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { computeManifestDigest } from '@sentropic/cluster-mesh/mcp/registry';
 import {
@@ -32,20 +32,26 @@ describe('sentropic.product manifest', () => {
       displayName: 'Sentropic Product',
       resources: [],
       prompts: [],
-      authz: { requiredClaims: ['sub', 'tid'], scopes: ['mcp:tools:invoke'],
+      authz: { requiredClaims: ['sub', 'tid'], scopes: ['mcp:tools:invoke', 'git:live:read', 'git:live:write'],
         tenantResolution: 'sentropic-account' },
       audit: { eventKinds: ['invoke'], piiClass: 'low' },
       durability: {},
     });
     expect(manifest.tools.map((tool) => tool.name)).toEqual([...PRODUCT_TOOL_NAMES]);
     const writes = ['git_live_declare', 'git_live_revise', 'git_live_withdraw'];
-    expect(PRODUCT_TOOL_NAMES).toEqual(expect.arrayContaining([...writes, 'git_live_status', 'git_live_declarations_list']));
+    const reads = ['git_live_status', 'git_live_declarations_list'];
+    expect(PRODUCT_TOOL_NAMES).toEqual(expect.arrayContaining([...writes, ...reads]));
     expect(nonReadOnlyAllowlistEntries(manifest.tools)).toEqual([]);
     for (const tool of manifest.tools) {
       const mutates = writes.includes(tool.name);
+      const requiredScopes = mutates
+        ? ['mcp:tools:invoke', 'git:live:write']
+        : reads.includes(tool.name)
+          ? ['mcp:tools:invoke', 'git:live:read']
+          : ['mcp:tools:invoke'];
       expect(tool).toMatchObject({
         kind: 'tool', egress: 'internal', writeClass: mutates ? 'content-write' : 'read',
-        requiredScopes: ['mcp:tools:invoke'], requiredClaims: ['sub', 'tid'],
+        requiredScopes, requiredClaims: ['sub', 'tid'],
         redactionClass: 'low', mutability: mutates ? 'state-transition' : 'read-only', mutatesExternalSystem: mutates,
         idempotency: { required: false },
         gates: { requiresElicitation: false, requiresHumanConfirmation: false,
@@ -107,6 +113,58 @@ describe('sentropic.product runner', () => {
     const unknown = await runner.invoke(PRODUCT_DOCTOR_TOOL, { workspace_id: 'x' }, invocation);
     expect(unknown.status).toBe(400);
     expect(unknown.body).toMatchObject({ error: { code: 'INVALID_INPUT' } });
+  });
+
+  it('enforces git:live:read and git:live:write scopes on Git Live MCP tools', async () => {
+    const git = vi.fn(async () => ({ status: 200, headers: {}, body: { status: 'ok' } }));
+    const scoped = createProductMcpRunner({
+      server: () => ({ apiVersion: PRODUCT_API_VERSION, clusterId: null,
+        runtimeGenerationId: 'gen:1234567890', modules: [] }),
+      backends: () => productBackendStates({}),
+      freshness: () => freshness,
+      apps: () => [],
+      tenant: async (_, tid) => tid,
+      role: async () => 'editor',
+      cursorSecret: 'cursor-secret-for-tests',
+      now: () => now,
+    }, (() => git) as unknown as typeof createProductGit);
+    const gitReads = ['git_live_declarations_list', 'git_live_status'] as const;
+    const gitWrites = ['git_live_declare', 'git_live_revise', 'git_live_withdraw'] as const;
+
+    for (const name of [...gitReads, ...gitWrites]) {
+      const denied = await scoped.invoke(name, {}, invocation);
+      expect(denied.status).toBe(403);
+      expect(denied.body).toMatchObject({
+        status: 'error',
+        apiVersion: PRODUCT_API_VERSION,
+        error: {
+          code: 'INSUFFICIENT_SCOPE',
+          details: { missingScopes: [gitReads.includes(name as typeof gitReads[number]) ? 'git:live:read' : 'git:live:write'] },
+        },
+      });
+    }
+    expect(git).not.toHaveBeenCalled();
+
+    const readInvocation = { ...invocation, scopes: ['mcp:tools:invoke', 'git:live:read'] };
+    for (const name of gitReads) {
+      expect((await scoped.invoke(name, {}, readInvocation)).status).toBe(200);
+    }
+    for (const name of gitWrites) {
+      const denied = await scoped.invoke(name, {}, readInvocation);
+      expect(denied.status).toBe(403);
+      expect(denied.body).toMatchObject({ error: { code: 'INSUFFICIENT_SCOPE', details: { missingScopes: ['git:live:write'] } } });
+    }
+
+    const writeInvocation = { ...invocation, scopes: ['mcp:tools:invoke', 'git:live:write'] };
+    for (const name of gitWrites) {
+      expect((await scoped.invoke(name, {}, writeInvocation)).status).toBe(200);
+    }
+    for (const name of gitReads) {
+      const denied = await scoped.invoke(name, {}, writeInvocation);
+      expect(denied.status).toBe(403);
+      expect(denied.body).toMatchObject({ error: { code: 'INSUFFICIENT_SCOPE', details: { missingScopes: ['git:live:read'] } } });
+    }
+    expect(git).toHaveBeenCalledTimes(5);
   });
 });
 
