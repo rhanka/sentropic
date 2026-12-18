@@ -26,6 +26,8 @@
 
 ## Feedback Loop
 - [x] Keep source aggregation and CLI behavior in L3 and L4.
+- [x] L2 review fix verified. Fail the store for unsafe or unreadable account leaves, isolate decode errors and reject malformed UTF-8 hints.
+- [x] L2 retains the conservative short-read check. An incomplete read fails with `revision_changed`.
 
 ## AI Flaky tests
 - [x] No exceptions.
@@ -42,4 +44,4 @@
 - [x] Authenticate only the index, public record, ownership claim and removal marker. Reuse the L1 classifier.
 - [x] Verify error isolation, key selection, file substitution and read-only behavior.
 - [x] Verify that all ten encrypted fixtures return UTC milliseconds for enrollment, update and observation times.
-- [x] Bump the patch version and matching test pin, typecheck, run the package tests and check packed exports. All 2,290 tests passed in 140 files.
+- [x] Bump the patch version and matching test pin, typecheck, run the package tests and check packed exports. All 2,295 tests passed in 140 files.

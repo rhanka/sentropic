@@ -3,14 +3,12 @@ import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 const entry = (path: string) => lstatSync(path, { bigint: true, throwIfNoEntry: false });
 type Directory = { identity: string; empty(): boolean; read(name: string, max?: number): Buffer | null };
-
 export function inspect<T>(operator: 'local', store: string | null, visit: (dir: Directory) => T) {
   if (process.platform !== 'linux') throw 'unsupported_platform';
   const uid = BigInt(process.getuid?.() ?? 0);
   if (operator !== 'local' || !uid || Number(uid) !== process.geteuid?.()) throw 'denied';
-  const path = store === null ? homedir() + '/.sentropic' : store;
+  const path = store === null ? homedir() + '/.sentropic' : store, parts = path.slice(1).split('/');
   if (path === '/' || resolve(path) !== path) throw 'store_unreadable';
-  const parts = path.slice(1).split('/');
   function pin<R>(name: string, directory: boolean, use: (fd: number, id: string, size: number) => R): R | null {
     const before = entry(name);
     if (!before) return null;
@@ -48,7 +46,7 @@ export function inspect<T>(operator: 'local', store: string | null, visit: (dir:
 export function readLocalSourceHintsV1(operator: 'local') {
   try {
     const data = inspect(operator, null, d => d.read('llm-mesh-sources.v1.json', 65536));
-    return data && { document: JSON.parse(data.toString('utf8')) as unknown };
-  } catch (e) { return e === 'unsupported_platform' || e === 'denied' ? e :
-    e instanceof SyntaxError ? 'manifest_invalid' : 'manifest_untrusted'; }
+    try { return data && { document: JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data)) as unknown }; }
+    catch { return 'manifest_invalid'; }
+  } catch (e) { return e === 'unsupported_platform' || e === 'denied' ? e : 'manifest_untrusted'; }
 }

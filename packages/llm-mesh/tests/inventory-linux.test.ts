@@ -5,9 +5,9 @@ import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from '../src/node/index.js';
 
-// Only simulate trusted ancestors above the fixture (shared CI workspaces can be writable).
+// Simulate trusted ancestors above the fixture (shared CI workspaces can be writable).
 const audit = vi.hoisted(() => ({
-  ancestors: new Set<bigint>(), probes: [] as string[], opens: [] as number[], swap: () => {},
+  ancestors: new Set<bigint>(), probes: [] as string[], opens: [] as number[], swap: () => {}, denied: '',
 }));
 vi.mock('node:fs', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs')>();
@@ -24,6 +24,9 @@ vi.mock('node:fs', async importOriginal => {
     },
     fstatSync: (fd: number) => protect(actual.fstatSync(fd, { bigint: true })),
     openSync(path: string, flags: number) {
+      if (audit.denied && basename(path) === audit.denied) {
+        throw Object.assign(new Error('fixture denied'), { code: 'EACCES' });
+      }
       audit.opens.push(flags);
       const fd = actual.openSync(path, flags);
       if (path.endsWith('.json')) audit.swap();
@@ -77,6 +80,7 @@ describe.runIf(process.platform === 'linux')('Linux enrollment inventory', () =>
     audit.opens.length = audit.probes.length = 0;
   });
   afterEach(() => {
+    audit.denied = '';
     audit.swap = () => {};
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
@@ -130,6 +134,33 @@ describe.runIf(process.platform === 'linux')('Linux enrollment inventory', () =>
     fs.chmodSync(index, 0o600);
     audit.swap = () => fs.renameSync(index, index + '.old');
     expect(read()(binding()).codes).toEqual(['revision_changed']);
+  });
+
+  it.each(['insecure public', 'symlinked public', 'unreadable owner', 'oversized removed'])(
+    'fails the whole store for %s metadata', fault => {
+      seed(['muse', 'codex']);
+      const pub = join(keyringDir, file('private-1:public'));
+      if (fault === 'insecure public') fs.chmodSync(pub, 0o644);
+      if (fault === 'symlinked public') {
+        fs.renameSync(pub, pub + '.real');
+        fs.symlinkSync(pub + '.real', pub);
+      }
+      if (fault === 'unreadable owner') {
+        put('private-1:owner', { v: 1, accountId: 'private-1', ownerScopeRef });
+        audit.denied = file('private-1:owner');
+      }
+      if (fault === 'oversized removed') {
+        fs.truncateSync(pub, 0); // A decode failure must not mask a later store failure.
+        put('private-1:removed', {});
+        fs.truncateSync(join(keyringDir, file('private-1:removed')), 1048577);
+      }
+      expect(read()(binding())).toEqual({ disposition: 'failed', rows: [], codes: ['store_unreadable'] });
+    },
+  );
+
+  it('uses the file key when the optional reference is undefined', () => {
+    seed(['codex']);
+    expect(read()({ ...binding(), keyringKeyEnv: undefined }).rows).toHaveLength(1);
   });
 
   it('distinguishes missing, clean, unindexed and authenticated empty stores before unlock', () => {
@@ -228,6 +259,8 @@ describe.runIf(process.platform === 'linux')('Linux enrollment inventory', () =>
     const path = join(home, '.sentropic', 'llm-mesh-sources.v1.json');
     fs.writeFileSync(path, '{"version":1}', { mode: 0o600 });
     expect(hints()).toEqual({ document: { version: 1 } });
+    fs.writeFileSync(path, Buffer.from([0x22, 0xff, 0x22]));
+    expect(hints()).toBe('manifest_invalid');
     fs.writeFileSync(path, '{');
     expect(hints()).toBe('manifest_invalid');
     fs.truncateSync(path, 65537);
