@@ -80,7 +80,7 @@
 - [x] R12 Bind POST routes to exact Origin, session, view, epoch and source revision.
 - [x] R12 Prepare literal sx.input under the current epoch and check the encoded size.
 - [ ] R12 Validate literal prompts and dispatch sx.input with the current epoch.
-- [ ] R12 Test guarded POSTs, Unicode, oversize and stale state in chat-routes.test.ts.
+- [x] R12 Test guarded POSTs, Unicode, oversize and stale state in chat-routes.test.ts.
 - [ ] R13 Resolve controller-only aliases and bind sx.permission to the exact request.
 - [ ] R13 Test all choices, changed requests and expired control.
 - [ ] R14 Reconcile native receipts and report uncertainty to the reader.
