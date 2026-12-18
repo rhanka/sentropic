@@ -2,12 +2,14 @@ import type { ChatMutation, ChatOutcome, RemoteBroker } from '../broker/broker.t
 import type { CommandRequest } from '../server/chat-command-routes.ts';
 import type { BrokerClock } from '../broker/protocol.ts';
 import { recordLength } from '../server/jcs-wire.ts';
+import { permission, validDecision } from './permission.ts';
 import { refuse, type CommandStore, type Reply, type Reservation } from './reservations.ts';
 
 export type Payload = ChatMutation['payload'];
 export interface Plan {
   payload: Payload;
   current(): boolean;
+  consume?(): void;
 }
 export type Dispatch = (req: CommandRequest, row: Reservation, payload: Payload, ch: number, finish: ChatOutcome) => () => void;
 
@@ -22,7 +24,6 @@ function literal(req: CommandRequest): Plan | Reply {
     return refuse(400, 'invalid-message');
   }
   if (!key.startsWith(epoch + ':') || !/^\d+:[\w-]{16,}$/.test(key)) return refuse(409, 'stale-epoch');
-  if (feed.capabilities?.literalInput !== qualified) return refuse(503, 'literal-unavailable');
   return {
     payload: { t: 'sx.input', inputId: key, text: content },
     current: () => feed.capabilities?.literalInput === qualified && feed.capabilities.readyForInput === true,
@@ -33,18 +34,24 @@ export function createCommands(clock: BrokerClock, store: CommandStore,
   broker: Pick<RemoteBroker, 'mutateChat'>, dispatch: Dispatch) {
   return async (req: CommandRequest): Promise<Reply> => {
     const { view, session, feed, revision, epoch, key, body, signal } = req;
-    if (req.approval) return refuse(503, 'permission-unavailable');
-    const plan = literal(req);
-    if ('status' in plan) return plan;
-    const { payload } = plan;
-    const row = store.reserve(view, payload.t, key, [epoch, revision, body.content, body.clientCapabilities], clock.now());
+    const { approval } = req;
+    if (approval && !validDecision(body)) return refuse(400, 'invalid-decision');
+    const input = approval ? undefined : literal(req);
+    if (input && 'status' in input) return input;
+    const target = approval ? [approval.messageId, approval.approvalId, body.decision, body.argsDigest]
+      : [body.content, body.clientCapabilities];
+    const row = store.reserve(view, approval ? 'sx.permission' : 'sx.input', key, [epoch, revision, ...target], clock.now());
     if ('status' in row) return row;
     const reject = (error: Reply) => store.complete(row, error);
     const caps = feed.capabilities;
     if (!caps || caps.structuredDeltas !== qualified) return reject(refuse(503, 'feed-unavailable'));
+    if (input && caps.literalInput !== qualified) return reject(refuse(503, 'literal-unavailable'));
+    const plan = input ?? permission(req, store, row, () => clock.now());
+    if ('status' in plan) return reject(plan);
+    const { payload } = plan;
     const current = () => !signal.aborted && !feed.closed && feed.reason === 'live' &&
       feed.capabilities === caps && caps.revision === revision && feed.sid === view.sid &&
-      feed.pending(clock.now()).length === 0 && plan.current();
+      (approval !== undefined || feed.pending(clock.now()).length === 0) && plan.current();
     if (!current()) return reject(refuse(409, 'not-ready'));
     // Account for escaping and the complete envelope before reserving any wire sequence.
     const byteCount = recordLength({ ...payload, sid: view.sid, ch: Number.MAX_SAFE_INTEGER,
@@ -52,9 +59,13 @@ export function createCommands(clock: BrokerClock, store: CommandStore,
     if (byteCount > 8192) return reject(refuse(413, 'too-large'));
     const status = await broker.mutateChat(session, view, {
       epoch, byteCount, payload, current,
-      dispatch: (ch, finish) => dispatch(req, row, payload, ch, finish),
+      dispatch: (ch, finish) => {
+        plan.consume?.();
+        return dispatch(req, row, payload, ch, finish);
+      },
     });
     if (status !== 202) return reject(refuse(status, status === 403 ? 'not-controller' : 'unavailable'));
-    return row.reply ?? store.complete(row, { status, receipt: { inputId: key, disposition: 'pending' } });
+    const id = approval ? { approvalId: approval.approvalId } : { inputId: key };
+    return row.reply ?? store.complete(row, { status, receipt: { ...id, disposition: 'pending' } });
   };
 }
