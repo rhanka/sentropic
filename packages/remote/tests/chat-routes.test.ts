@@ -195,3 +195,19 @@ test('an acknowledged prompt is echoed once and link loss is never reported as s
     assert.equal(writes.length, 1);
   }
 });
+test('a fresh capability revision fences the existing epoch even with an updated HTTP revision', async () => {
+  const { feed, status, caps, post, writes } = setup();
+  feed.controllerEpoch = () => 7;
+  status('capabilities', { ...caps, revision: 2 });
+  const response = await post(message, { 'X-Remote-Revision': '2' });
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { reason: 'reacquire-control' });
+  status('approval_required', request, 'turn');
+  assert.equal(feed.pending(0)[0].approvalId, undefined);
+  feed.controllerEpoch = () => 8;
+  assert.equal(feed.needsFreshControl(8), false);
+  assert.equal(feed.pending(0)[0].approvalId, undefined);
+  status('approval_required', { ...request, requestId: 'fresh' }, 'turn', 2);
+  assert.ok(feed.pending(0)[0].approvalId);
+  assert.deepEqual(writes, []);
+});
