@@ -310,11 +310,14 @@ test('should reconnect with bounded backoff, confirm Stop all, and build CSP-cle
   const html = readFileSync(distUi + 'index.html', 'utf8');
   await assertCspCleanHtml(html, {
     scripts: ['/assets/app.js'],
-    stylesheets: ['/assets/entropic.css', '/assets/design-system.css', '/assets/xterm.css', '/assets/base.css'],
+    stylesheets: ['/assets/entropic.css', '/assets/design-system.css', '/assets/xterm.css', '/assets/base.css', '/assets/chat-code.css'],
   });
   assert.match(html, /data-st-theme="entropic"/);
   assert.match(readFileSync(distUi + 'assets/entropic.css', 'utf8'), /--st-font-sans: Inter,/);
   assert.equal(readFileSync(distUi + 'assets/inter.woff2').toString('ascii', 0, 4), 'wOF2');
+  const code = readFileSync(distUi + 'assets/chat-code.css', 'utf8');
+  assert.doesNotMatch(code, /@import|url\(/i);
+  assert.match(code, /--st-terminal-bg/);
   const css = readFileSync(distUi + 'assets/base.css', 'utf8');
   assert.equal(existsSync(distUi + 'assets/remote.css'), false);
   assert.doesNotMatch(css, /[.]remote-|[.]st-/);
