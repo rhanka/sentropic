@@ -1172,7 +1172,7 @@ publishable-manifests-inventory: ## Internal step of check-publishable-manifests
 
 test-publishable-manifests: ## Run publishable manifest guard fixture tests in Docker
 	@$(if $(filter test-e2-int test-mem-batch1 test-mem-e11 test-llm-judge,$(ENV)),$(CM_RUN),docker run --rm) -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR):/workspace:ro" -w /workspace $(if $(filter test-e2-int test-mem-batch1 test-mem-e11 test-llm-judge,$(ENV)),$(CM_RUN_IMAGE),$(MANIFEST_GUARD_IMAGE)) \
-		sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund semver@7.7.2 yaml@2.8.1 >/dev/null; export MANIFEST_GUARD_TOOL_DIR="$$tool_dir" CI_EXPECTED_TOOL_DIR="$$tool_dir"; node --test $(or $(SCOPE),scripts/ci/publishable-manifests.test.mjs scripts/ci/publishable-classification.test.mjs scripts/ci/publishable-pack.test.mjs scripts/ci/publishable-ci-wiring.test.mjs scripts/ci/cluster-mesh-publish-decision.test.mjs scripts/ci/eradicated-packages.test.mjs scripts/ci/oauth-service-client-job.test.mjs scripts/ci/oauth-register-client-job.test.mjs scripts/ci/cm-account-approve-job.test.mjs scripts/ci/cors-deploy-config.test.mjs)'
+		sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund semver@7.7.2 yaml@2.8.1 >/dev/null; export MANIFEST_GUARD_TOOL_DIR="$$tool_dir" CI_EXPECTED_TOOL_DIR="$$tool_dir"; node --test $(or $(SCOPE),scripts/ci/publishable-manifests.test.mjs scripts/ci/publishable-classification.test.mjs scripts/ci/publishable-pack.test.mjs scripts/ci/publishable-ci-wiring.test.mjs scripts/ci/cluster-mesh-publish-decision.test.mjs scripts/ci/eradicated-packages.test.mjs scripts/ci/oauth-service-client-job.test.mjs scripts/ci/oauth-register-client-job.test.mjs scripts/ci/oauth-remote-job.test.mjs scripts/ci/cm-account-approve-job.test.mjs scripts/ci/cors-deploy-config.test.mjs)'
 
 .PHONY: check-eradicated-packages
 check-eradicated-packages: ## Fail if cli, build-cli or focus return as sentropic workspace packages (owned by h2a)
@@ -1781,6 +1781,30 @@ oauth-register-client-job: require-kubeconfig ## Register one oauth_clients row 
 		kubectl -n "$$NS" logs job/oauth-register-client || true; echo "ERROR: oauth client registration failed"; exit 1; \
 	fi; \
 	kubectl -n "$$NS" logs job/oauth-register-client
+
+# BR09-EX1. No registration Secret, tier fallback or mutable image tag.
+.PHONY: oauth-remote-job
+oauth-remote-job: export KUBECONFIG := $(value KUBECONFIG)
+oauth-remote-job: export OAUTH_REMOTE_ACTION := $(value OAUTH_REMOTE_ACTION)
+oauth-remote-job: export DRY_RUN := $(value DRY_RUN)
+oauth-remote-job: require-kubeconfig ## Capture, disable, revoke or verify Remote OAuth (DRY_RUN=1 previews, 0 commits)
+	@set -euo pipefail; NS="$$OAUTH_REGISTER_JOB_NAMESPACE"; IMG="$$OAUTH_REGISTER_JOB_IMAGE"; ACTION="$$OAUTH_REMOTE_ACTION"; \
+	case "$$NS" in sentropic-preprod|sentropic) ;; *) echo 'Specify the exact IdP namespace'; exit 1;; esac; \
+	MODE=''; \
+	case "$$ACTION:$${DRY_RUN:-}" in \
+	  capture:|verify:|disable:|revoke:) ;; \
+	  disable:1|revoke:1) MODE=', "--dry-run"' ;; \
+	  disable:0|revoke:0) MODE=', "--commit"' ;; \
+	  *) echo 'Invalid Remote action or DRY_RUN (1 previews, 0 commits)'; exit 1;; esac; \
+	[[ "$$IMG" =~ ^ghcr\.io/rhanka/sentropic-api@sha256:[0-9a-f]{64}$$ ]] || { echo 'Specify an immutable sentropic-api digest'; exit 1; }; \
+	echo "Remote OAuth $$ACTION$$MODE in $$NS using $$IMG"; \
+	sed "s/\"ACTION\"/\"$$ACTION\"$$MODE/" deploy/k8s/base/39-oauth-remote-job.yaml | \
+	  kubectl set image --local -f - remote="$$IMG" -o yaml | kubectl -n "$$NS" create -f -; \
+	trap 'kubectl -n "$$NS" delete job/oauth-remote --ignore-not-found' EXIT; \
+	if ! kubectl -n "$$NS" wait --for=condition=complete job/oauth-remote --timeout=120s; then \
+	  kubectl -n "$$NS" logs job/oauth-remote || true; exit 1; \
+	fi; \
+	kubectl -n "$$NS" logs job/oauth-remote
 
 # BRSVC-EX1 (feat/oauth-service-client-provisioner): governed one-off client_credentials
 # service client provisioning Job. Reason: service_clients rows had no governed path.

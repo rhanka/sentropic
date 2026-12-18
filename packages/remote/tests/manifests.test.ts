@@ -144,13 +144,20 @@ function assertNetworkPolicy(docs: Manifest[]) {
   assert.deepEqual(ingress[0].from, [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'traefik' } } }]);
   assert.deepEqual(ingress[0].ports, [{ protocol: 'TCP', port: 8080 }]);
   const egress = policy.spec?.egress ?? [];
-  assert.equal(egress.length, 3, 'three egress rules: DNS, database, OIDC 443');
+  assert.equal(egress.length, 4, 'DNS, database, public OIDC and issuer hairpin');
   assert.deepEqual(egress[0].to, [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'kube-system' } } }]);
   assert.deepEqual(egress[0].ports, [{ protocol: 'UDP', port: 53 }, { protocol: 'TCP', port: 53 }]);
   assert.deepEqual(egress[1].to, [{ podSelector: { matchLabels: { 'app.kubernetes.io/component': 'postgres' } } }]);
   assert.deepEqual(egress[1].ports, [{ protocol: 'TCP', port: 5432 }]);
   assert.deepEqual(egress[2].ports, [{ protocol: 'TCP', port: 443 }]);
   assert.ok(!egress[2].to, 'only the OIDC 443 rule is peerless by design; every other rule pins its peer');
+  assert.deepEqual(egress[3], {
+    to: [{
+      namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'traefik' } },
+      podSelector: { matchLabels: { 'app.kubernetes.io/name': 'traefik' } },
+    }],
+    ports: [{ protocol: 'TCP', port: 8443 }],
+  });
   const text = JSON.stringify(policy.spec);
   assert.ok(!text.includes('9090'), 'the admin port never appears in the perimeter');
   for (const rule of [...ingress, ...egress]) {

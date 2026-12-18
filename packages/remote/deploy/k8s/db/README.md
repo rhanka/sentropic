@@ -442,11 +442,13 @@ before the comparison — they are noise, not an ownership difference:
 
 ```sh
 cat > "$DIR/restore/acl.sql" <<'SQL'
-select format('schema|%s|%s|%s', n.nspname, pg_get_userbyid(n.nspowner), coalesce(n.nspacl::text, '-'))
+-- pg_dump omits explicit owner-default ACLs. Compare effective grants.
+select format('schema|%s|%s|%s', n.nspname, pg_get_userbyid(n.nspowner), coalesce(n.nspacl, acldefault('n', n.nspowner)))
   from pg_namespace n
  where n.nspname in ('remote', 'audit')
 union all
-select format('relation|%s.%s|%s|%s', n.nspname, c.relname, pg_get_userbyid(c.relowner), coalesce(c.relacl::text, '-'))
+select format('relation|%s.%s|%s|%s', n.nspname, c.relname, pg_get_userbyid(c.relowner),
+              coalesce(c.relacl, acldefault((case when c.relkind = 'S' then 's' else 'r' end)::"char", c.relowner)))
   from pg_class c
   join pg_namespace n on n.oid = c.relnamespace
  where c.relkind in ('r', 'p', 'S', 'v', 'm')
