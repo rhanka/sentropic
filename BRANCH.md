@@ -1,42 +1,36 @@
-# fix(images): pin Alpine 3.24 BusyBox 1.37.0-r35 for UI and E2E
+# fix(ui): run nginx without BusyBox or a shell
 
 ## Objective
-- [x] Unblock image publication after [the UI gate on main](https://github.com/rhanka/sentropic/actions/runs/50196143615/job/154857578846) rejected CVE-2026-124747 in three r34 packages.
+- [x] Serve the production bundle as non-root nginx without the BusyBox packages or shell entrypoint.
 
 ## Scope / Guardrails
-- [x] Use tmp/prod-as-busybox with ports 9991/6191/1991 and ENV=test-prod-as.
-- [x] Keep the Alpine 3.23 API pins, image bases and security policy unchanged. No deployment or risk exception.
+- [x] Use make in tmp/ui-no-busybox with ports 9492/5792/1492 and ENV=test-cve-busybox last.
+- [x] Preserve the container gate and leave the merge to the conductor.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `ui/Dockerfile`
-  - `e2e/Dockerfile`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
-  - `.security/**`
-  - `api/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `.github/workflows/**`
+  - `api/drizzle/*.sql`
 - **Exception process**:
-  - [x] Require rationale, impact and rollback under BRAS-EXn before exceptions.
+  - [x] Require a BRxx-EXn entry with reason, impact and rollback before changing restricted paths.
 
 ## Feedback Loop
-- [x] Alpine 3.24 x86_64 main currently serves r35 for busybox, busybox-binsh and ssl_client. Alpine 3.23 serves r34.
-- [x] A revert would restore the rejected packages and block publication again.
+- [x] Based on #1259 (be4a1b781) for the Alpine 3.24 E2E r35 pin. Only the UI runtime changes on top.
+- [x] Verified non-root nginx -t, HTTP 200 and 404, asset caching, API, memory and discovery proxying to a test upstream and clean shutdown.
+- [x] Trivy found seven Alpine packages and zero HIGH or CRITICAL findings in the saved image. The nginx binary comes from the digest-pinned stage, outside the runtime APK inventory.
+- [x] Kubernetes probes GET / on port 5173. Compose waits for API health. No UI command needs wget.
 
-## AI Flaky tests
-- [x] No AI test waiver.
-
-## Orchestration Mode (AI-selected)
-- [x] Separate prerequisite PR for the image builds. Keep the production overlay promotion independent.
-
-## UAT Management (in orchestration context)
-- [x] No user interface change. Validate built images in CI.
+## Orchestration Mode
+- [x] Multi-branch with separate exception and runtime PRs.
 
 ## Plan / Todo (lot-based)
-- [x] Lot 0 — Match the UI gate findings and the UI and E2E image pins against the Alpine stable indexes.
-- [x] Lot 1 — Move the three packages together on both 3.24 images and check the canonical tags.
-- [ ] Lot 2 — Verify image builds, browser qualification and container compliance in CI before conductor merge.
+- [x] Trace the entrypoint, ui/nginx/default.conf, Compose overrides and deploy/k8s/base/40-ui.yaml.
+- [x] Keep nginx, its dependencies and package records in a scratch stage and preserve static assets and proxy routes.
+- [ ] Confirm smoke, E2E and required checks in CI.
