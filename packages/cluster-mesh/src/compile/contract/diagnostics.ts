@@ -2,7 +2,7 @@ import type { CompileDiagnosticCodeV1, CompileDiagnosticV1, CompileResultV1 } fr
 import { COMPILE_DIAGNOSTIC_CODES, COMPILE_DIAGNOSTIC_STAGES } from './types.js';
 import { COMPILE_DIAGNOSTIC_SCHEMA, COMPILE_OUTPUT_DESCRIPTOR_SCHEMA, COMPILE_OUTPUT_MANIFEST_SCHEMA,
   closed, matchesCompileSchema } from './schema.js';
-import { CompileContractError, compileCanonicalJson, normalizeCompilePath } from './encoding.js';
+import { CompileContractError, compileCanonicalJson, normalizeCompilePath } from './codec.js';
 import { compileManifestDigest } from './output.js';
 
 const hash = { type: 'string', pattern: '^[a-f0-9]{64}$' } as const;

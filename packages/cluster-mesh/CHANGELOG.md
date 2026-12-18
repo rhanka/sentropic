@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.31.4
+
+- Encode and verify canonical graph bytes with portable SHA-256 and a 256 KiB limit.
+
 ## 0.31.3
 
 - Export the linked graph v1 directory checks and block types from `./graph/contract`.

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { expect, it } from 'vitest';
-import { GRAPH_WIRE, GRAPH_FEATURES, checkGraphDirectory, type GraphBlock, type GraphDescriptor }
+import { GRAPH_WIRE, GRAPH_FEATURES, checkGraphDirectory, graphCanonicalBytes, verifyGraphBytes, type GraphBlock, type GraphDescriptor }
   from '../../src/graph/contract.js';
 import { alpha, alphaDigest, safe } from './vectors.js';
 
@@ -23,6 +23,8 @@ it('should freeze the synthetic owner, canonical form and safe UTF-8 bytes', () 
   expect(digest(alpha)).toBe(alphaDigest);
   expect(JSON.parse(safe)).toEqual({ ['__proto__']: 1, z: [0, 3], text: 'é🌱</script>&\u2028\u2029' });
   expect(digest(canonical)).toBe('78f17d6dfc5242f737c2b3f67cefe4d00200b7110f2a290638fa28c7be27f495');
+  expect(graphCanonicalBytes(cross)).toEqual(new TextEncoder().encode(canonical));
+  expect(verifyGraphBytes(graphCanonicalBytes(cross), descriptor)).toEqual(cross);
   expect(digest(safe)).toBe('9a1c7a142941b8ef0d240e857f68f540ba0d63ffb0ecc81cd45684e72abdcc4a');
   checkGraphDirectory(header, 3);
   checkGraphDirectory({ ...header, minor: 1 }, 3);
