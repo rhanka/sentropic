@@ -84,6 +84,7 @@
 - [x] R10 Serialize with terminal input and recheck mapping, lease and authority after audit.
 - [x] R10 Race expiry, revocation and PTY input in step-up-and-authorizer.test.ts.
 - [x] R11 Bound reservations and fence opposite decisions across tabs.
+- [x] Protect the native alias and stable display ID against independent reuse.
 - [x] R11 Exercise duplicates, conflicts and restart in chat-commands.test.ts.
 - [x] Register R9 through R11 in the Remote relocation inventory.
 - [x] R12 Bind POST routes to exact Origin, session, view, epoch and source revision.
