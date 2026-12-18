@@ -43,7 +43,7 @@
 ## Plan / Todo (lot-based)
 - [x] Inspect the activation receipt, IdP and pinned site-login implementation.
 - [x] Pin Traefik hairpin egress in manifests.test.ts.
-- [ ] Separate optional audit keys in overlay-contract.test.ts and check credential-projection.test.ts.
+- [x] Separate optional audit keys in overlay-contract.test.ts and check credential-projection.test.ts.
 - [ ] Normalize effective ACLs in the restore procedure.
 - [ ] Record cookie evidence and run session-rollback.test.ts.
 - [ ] Implement transactional client removal and verification.
