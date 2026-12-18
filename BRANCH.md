@@ -44,7 +44,7 @@
 - [x] R9 Add metadata-only audit events and test storage failure in chat-audit.test.ts.
 - [x] R9 Verify unmatched chat intents in audit-pg.test.ts on migrated PostgreSQL.
 - [x] R10 Serialize with terminal input and recheck mapping, lease and authority after audit.
-- [ ] R10 Race expiry, revocation and PTY input in chat-gate.test.ts.
+- [x] R10 Race expiry, revocation and PTY input in step-up-and-authorizer.test.ts.
 - [ ] R11 Bound reservations and fence opposite decisions across tabs.
 - [ ] R11 Exercise duplicates, conflicts and restart in chat-commands.test.ts.
 - [ ] R12 Validate literal prompts and dispatch sx.input with the current epoch.

@@ -66,6 +66,8 @@ class MemoryProofSource implements StepUpProofSource {
 }
 
 function makeBrokerHarness(options: {
+  readonly grantLifetime?: number;
+  readonly beforeAppend?: (row: BrokerReceipt) => Promise<void>;
   readonly auditTimeoutMs?: number;
   readonly sessionExpiresAtMs?: number;
   readonly pinnedKeyFingerprint?: string;
@@ -85,6 +87,7 @@ function makeBrokerHarness(options: {
     append: async (receipt: BrokerReceipt) => {
       if (auditMode === 'throw') throw new Error('pg audit writer unreachable');
       if (auditMode === 'hang') return new Promise<void>(() => {});
+      if (options.beforeAppend) await options.beforeAppend(receipt);
       auditRows.push(receipt);
     },
   };
@@ -187,7 +190,7 @@ function makeBrokerHarness(options: {
       targetId: buildOperateAcquireTargetId('remote-preprod', client.conn.connectionId, chal.acquireChallengeId!),
       binding: { kind: 'connection', value: client.conn.connectionId },
       expiresAtMs: clock.now() + 300_000,
-      authorizationExpiresAtMs: session.expiresAt,
+      authorizationExpiresAtMs: options.grantLifetime ? clock.now() + options.grantLifetime : session.expiresAt,
       acr: passkeyFreshAcr,
       amr: ['hwk', 'user', 'mfa'],
       authTime: Math.floor(clock.now() / 1000),
@@ -1505,3 +1508,65 @@ test('r4 M2/M8: a proof consumption completing after the ceremony was cancelled 
   h.clock.advance(5_000);
   await drained;
 });
+for (const race of ['kill', 'quarantine', 'expiry', 'takeover', 'opt-out', 'revision', 'PTY']) {
+  test('chat rechecks the live controller after audit during ' + race, async () => {
+    const writing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const h = makeBrokerHarness({
+      auditTimeoutMs: 1000,
+      grantLifetime: 300_000,
+      async beforeAppend(row) {
+        if (row.event === 'sx-input-intent') {
+          writing.resolve();
+          await release.promise;
+        }
+      },
+    });
+    const client = h.connectBrowser();
+    const ch = h.openChannel(client.conn)!;
+    const opened = client.frames.find(f => f.t === 'term.opened')!;
+    const view = h.broker.resolveChatView(h.session, opened.chatViewRef, 'sess-1')!;
+    let current = true;
+    let sent = 0;
+    const command = {
+      operation: 'sx-input' as const, epoch: 1, byteCount: 85, current: () => current,
+      dispatch(mapped: number, finish: (result: 'applied') => void) {
+        assert.equal(mapped, ch);
+        assert.equal(h.trunkFrames.some(f => f.t === 'term.in'), false);
+        sent++;
+        finish('applied');
+      },
+    };
+    assert.equal(await h.broker.mutateChat(h.session, view, command), 403);
+    await h.acquireWithStepUp(client, ch, jti1, 1);
+    assert.equal(await h.broker.mutateChat(h.session, view, { ...command, epoch: 2 }), 403);
+    assert.equal(await h.broker.mutateChat(h.session, view, { ...command, byteCount: 8193 }), 413);
+    const pending = h.broker.mutateChat(h.session, view, command);
+    await writing.promise;
+    switch (race) {
+      case 'kill': h.broker.killAll(); break;
+      case 'quarantine': await h.controlState.restrict('quarantined'); break;
+      case 'expiry': h.clock.advance(301_000); break;
+      case 'takeover':
+        h.trunk.receive({ t: 'term.ctl.state', ch, sid: view.sid, generation: 1,
+          incarnation: 'inc-1', state: 'taken-back', epoch: 1 });
+        break;
+      case 'opt-out': h.broker.revokeShare(view.sid); break;
+      case 'revision': current = false; break;
+      case 'PTY':
+        client.conn.receive({ t: 'term.in', ch: 2, sid: view.sid, generation: 1, incarnation: 'inc-1',
+          epoch: 1, inSeq: 1, ackThrough: 0, origin: 'user', dataB64: 'YQ==' });
+        await new Promise(r => setImmediate(r));
+        assert.equal(h.auditRows.some(r => r.event === 'term-in-intent'), false);
+    }
+    release.resolve();
+    assert.equal(await pending, race === 'PTY' ? 202 : 409);
+    await new Promise(r => setImmediate(r));
+    assert.equal(sent, race === 'PTY' ? 1 : 0);
+    assert.equal(h.trunkFrames.filter(f => f.t === 'term.in').length, sent);
+    const intent = h.auditRows.find(r => r.event === 'sx-input-intent');
+    assert.ok(intent?.opId);
+    const result = h.auditRows.find(r => r.opId === intent.opId && r.phase === 'outcome');
+    assert.equal(result?.outcome, sent ? 'applied' : 'refused');
+  });
+}
