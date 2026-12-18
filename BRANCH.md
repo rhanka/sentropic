@@ -40,8 +40,8 @@
 
 ## Plan / Todo (lot-based)
 - [x] Confirm the branch, design, baseline and isolated Make gates.
-- [ ] R9 Add metadata-only audit events and test storage failure in chat-audit.test.ts.
-- [ ] R9 Verify unmatched chat intents in audit-reconcile.test.ts on migrated PostgreSQL.
+- [x] R9 Add metadata-only audit events and test storage failure in chat-audit.test.ts.
+- [x] R9 Verify unmatched chat intents in audit-pg.test.ts on migrated PostgreSQL.
 - [ ] R10 Serialize with terminal input and recheck mapping, lease and authority after audit.
 - [ ] R10 Race expiry, revocation and PTY input in chat-gate.test.ts.
 - [ ] R11 Bound reservations and fence opposite decisions across tabs.
