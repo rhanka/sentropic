@@ -219,6 +219,18 @@ export interface ChatView extends CatalogueAttachment, Identity {
   readonly sid: string;
 }
 
+export type ChatOutcome = (outcome: 'applied' | 'refused' | 'uncertain', reason?: string) => void;
+export type ChatAdmission = 202 | 403 | 409 | 413 | 503;
+
+export interface ChatMutation {
+  readonly epoch: number;
+  readonly operation: 'sx-input' | 'sx-permission';
+  readonly byteCount: number;
+  /** Re-read live source, consent, capability and request binding synchronously. */
+  current(): boolean;
+  dispatch(ch: number, finish: ChatOutcome): void;
+}
+
 interface Mapping {
   chat?: { view: ChatView; socket: Browser['socket']; watch?: ChatWatch };
   link: Link;
@@ -2345,6 +2357,63 @@ export class RemoteBroker {
     // whatever the producer stamped on the record.
     this.#sendChannel(channel, { ...record, generation: channel.identity!.generation, ch: channel.ch });
     this.#pruneBrowser(channel.browser);
+  }
+
+  async mutateChat(session: BrowserSession, view: ChatView, command: ChatMutation): Promise<ChatAdmission> {
+    const browser = this.#browsers.get(view.connectionId);
+    const channel = browser?.channels.get(view.ch);
+    const mapping = channel?.mapping;
+    const lease = channel?.lease;
+    const grant = browser?.controlGrant;
+    const fence = this.#authorizationFence;
+    const audit = this.#auditGate;
+    const { epoch, operation, byteCount } = command;
+    if (!audit || !this.#stepUpGate || !audit.isHealthy()) return 503;
+    if (!ordinal(byteCount, 1) || byteCount > 8192) return 413;
+    if (!browser || !channel || !mapping || !grant || !lease || lease.epoch !== epoch) return 403;
+
+    const allowed = () =>
+      this.resolveChatView(session, view.chatViewRef, view.sid) === view &&
+      channel.mapping === mapping && channel.lease === lease && !channel.sync && !channel.parked &&
+      lease.graceAt === undefined && lease.idleAt > this.#clock.now() && browser.controlGrant === grant &&
+      this.#authorizationFence === fence && audit.isHealthy() &&
+      this.#mutateDecision(browser, channel, byteCount).ok && command.current();
+    if (!allowed()) return 409;
+
+    // Capture ownership before enqueueing. The audit wait and synchronous write
+    // serialize with PTY input. Waiting for a provider receipt never holds the queue.
+    const run = async (): Promise<ChatAdmission> => {
+      if (!allowed()) return 409;
+      if (this.#canMutate) {
+        try { if (!await this.#canMutate()) return 503; } catch { return 503; }
+        if (!allowed()) return 409;
+      }
+      const meta = {
+        opId: audit.newOpId(), nodeId: view.nodeId, sid: view.sid,
+        connectionId: browser.id, epoch, byteCount,
+      };
+      let completed = false;
+      const finish: ChatOutcome = (outcome, reason) => {
+        if (completed) return;
+        completed = true;
+        audit.recordOutcome(`${operation}-outcome`, { ...meta, outcome, reason });
+      };
+      if (!await audit.commitIntent(`${operation}-intent`, meta)) {
+        finish('refused', 'audit-unavailable');
+        return 503;
+      }
+      if (!allowed()) {
+        finish('refused', 'revoked');
+        return 409;
+      }
+      lease.idleAt = this.#clock.now() + idleMs;
+      command.dispatch(mapping.ch, finish);
+      this.#schedule();
+      return 202;
+    };
+    const pending = (channel.inputChain ?? Promise.resolve()).then(run);
+    channel.inputChain = pending.then(() => undefined, () => undefined);
+    return pending;
   }
 
   #input(browser: Browser, channel: Channel | undefined, record: Input): void {
