@@ -59,5 +59,6 @@
 - [x] U7a Render controlled three-way requests and an IME-safe literal composer.
 - [ ] U7 Verify three controlled decisions, stale requests and expiry in chat-ui.test.ts.
 - [x] U8a Mount one conversation beside the terminal with shared control and focus.
+- [x] U8b Fit panes to the viewport and distinguish terminal and chat submission.
 - [ ] U8 Preserve panes and keyboard ownership in browser-gate and live-shell-ui.test.ts.
 - [ ] Run Remote build, standalone, workspace, packed and browser checks.
