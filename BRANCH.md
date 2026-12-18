@@ -32,6 +32,7 @@
   - [x] Record reason, impact and rollback before changing scope.
 
 ## Feedback Loop
+- [x] Register the new exports and SessionTurnEvent type closure. Validate detached profile checks with both trunk ownership inventories.
 - [x] Use allow-once, allow-always and deny. Legacy peers without a watch remain terminal-only.
 
 ## AI Flaky tests
