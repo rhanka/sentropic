@@ -3,6 +3,7 @@ import type { ChatView } from '../broker/broker.ts';
 import type { BrowserSession } from '../broker/protocol.ts';
 import type { ChatFeed } from '../chat/feed.ts';
 import type { ChatViews } from '../chat/views.ts';
+import type { Receipt } from '../chat/reservations.ts';
 
 export interface ChatReader {
   request: Request;
@@ -16,6 +17,7 @@ interface Options {
   origin: string;
   now(): number;
   views: ChatViews;
+  receipts?(view: ChatView): Receipt[];
   verifyOwnerSession(request: Request): Promise<BrowserSession | null>;
   resolveChatView(session: BrowserSession, ref: string, sid: string): ChatView | undefined;
   start(session: BrowserSession, view: ChatView, feed: ChatFeed): boolean;
@@ -25,11 +27,11 @@ interface Options {
 const headers = { 'Cache-Control': 'no-store, no-transform', 'Sentropic-Chat-Protocol': '1' };
 function refuse(status: number) { return new Response(null, { status, headers }); }
 
-function bootstrap(feed: ChatFeed, now: number, approvals: boolean, continued: boolean): Response {
+function bootstrap(feed: ChatFeed, now: number, approvals: boolean, continued: boolean, receipts: Receipt[]): Response {
   const { store, reason, capabilities } = feed;
   const events = store.entries(now).map(row => feed.render(row, now, approvals));
   return Response.json({
-    events, cursor: store.head.cursor, continued, truncated: store.truncated, reason,
+    events, receipts, cursor: store.head.cursor, continued, truncated: store.truncated, reason,
     mode: reason !== 'live' ? 'terminal-only' : feed.controllerEpoch?.() === undefined ? 'observe' : 'control',
     capabilities, revision: capabilities?.revision, liveBoundary: capabilities?.liveBoundary,
     pending: feed.pending(now).map(({ entry }) => feed.render(entry, now, approvals).data.displayId),
@@ -67,7 +69,7 @@ export function mountChatRoutes(app: Hono, options: Options) {
         return refuse(503);
       }
       if (!authorized() || result.feed.closed) return refuse(403);
-      return bootstrap(result.feed, options.now(), approvals, result.continued);
+      return bootstrap(result.feed, options.now(), approvals, result.continued, options.receipts?.(view) ?? []);
     });
   }
 }

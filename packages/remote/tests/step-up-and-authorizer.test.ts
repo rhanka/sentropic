@@ -1574,3 +1574,80 @@ for (const race of ['kill', 'quarantine', 'expiry', 'takeover', 'opt-out', 'revi
     assert.equal(result?.outcome, sent ? 'applied' : 'refused');
   });
 }
+import { sxWireVectors, trunkRecordJcsBytes } from '#cluster-mesh/trunk';
+import { mountChatCommands } from '../src/server/chat-command-routes.ts';
+import { mountChatRoutes } from '../src/server/chat-routes.ts';
+import { chatStream } from '../src/server/chat-stream.ts';
+import { ChatViews } from '../src/chat/views.ts';
+import { createCommands } from '../src/chat/commands.ts';
+import { VolatileCommands } from '../src/chat/reservations.ts';
+import { deliveries } from '../src/chat/delivery.ts';
+
+test('HTTP to the controlled trunk and back through native delivery, SSE, bootstrap and audit', async () => {
+  const h = makeBrokerHarness();
+  const client = h.connectBrowser();
+  const ch = h.openChannel(client.conn)!;
+  const ref = client.frames.find(f => f.t === 'term.opened')!.chatViewRef;
+  await h.acquireWithStepUp(client, ch, jti1, 1);
+  const app = new Hono();
+  const views = new ChatViews();
+  const store = new VolatileCommands();
+  const { broker, clock } = h;
+  const common = { views, origin, verifyOwnerSession: async () => h.session,
+    resolveChatView: broker.resolveChatView.bind(broker) };
+  mountChatRoutes(app, {
+    ...common, now: clock.now, stream: reader => chatStream(reader, clock),
+    receipts: view => store.receipts(view, clock.now()),
+    start(_, view, feed) {
+      feed.controllerEpoch = () => broker.chatControllerEpoch(view);
+      return broker.watchChat(view, { onEvent: event => feed.accept(event, clock.now()),
+        onClose: () => feed.close(), onUnavailable: () => feed.unavailable('unsupported') });
+    },
+  });
+  mountChatCommands(app, { ...common, submit: createCommands(clock, store, broker, deliveries(clock, store)) });
+  const base = '/api/v1/chat/sessions/sess-1/';
+  const headers = { origin, 'X-Remote-View': ref, 'X-Remote-Epoch': '1', 'X-Remote-Revision': '1',
+    'X-Remote-Server-Tool-Approval': '1', 'Content-Type': 'application/json' };
+  const post = (path: string, key: string, body: object) => app.request(path, {
+    headers: { ...headers, 'Idempotency-Key': key }, body: JSON.stringify(body), method: 'POST',
+  });
+  const bootstrap = async () => (await app.request(base + 'bootstrap', { headers })).json();
+  await bootstrap();
+  let seq = 0;
+  function send(payload: object) {
+    const frame = { ...sxWireVectors().nodeToApp[0], ch, sid: 'sess-1', payload, s: seq, cliSeq: ++seq };
+    h.trunk.receive(frame, trunkRecordJcsBytes(frame).length);
+  }
+  send(sxWireVectors().nodeToApp[0].payload);
+  const reader = (await app.request(base + 'stream', { headers })).body!.getReader();
+  const next = async () => new TextDecoder().decode((await reader.read()).value);
+  assert.match(await next(), /stream_ready/);
+  const inputId = '1:8ac03eba-41d1-4541-92c7-68f1cd409b35';
+  const content = '  ask 🌏  ';
+  assert.equal((await post(base + 'messages', inputId, { content })).status, 202);
+  assert.deepEqual(h.trunkFrames.filter(f => f.t === 'sx.input'),
+    [{ t: 'sx.input', ch, sid: 'sess-1', text: content, inputId }]);
+  send({ turnId: 'view:receipt', sequence: 1, data: { status: 'delivery',
+    metadata: { inputId, disposition: 'applied', reason: 'ok' } } });
+  assert.match(await next(), /applied/);
+  const argsDigest = 'b'.repeat(64);
+  const request = { displayId: 'display', requestId: 'native-alias', argsDigest, toolCallId: 'call',
+    toolName: 'edit', target: 'target', detail: 'file', expiresAt: clock.now() + 60_000, scope: 'file' };
+  send({ turnId: 'turn', sequence: 1, data: { status: 'approval_required', metadata: request } });
+  assert.doesNotMatch(await next(), /native-alias/);
+  const approvalId = (await bootstrap()).events.at(-1).data.approvalId;
+  const path = '/api/v1/chat/messages/turn/approvals/' + approvalId;
+  assert.equal((await post(path, 'permission-key', { decision: 'allow-always', argsDigest })).status, 202);
+  assert.deepEqual(h.trunkFrames.filter(f => f.t === 'sx.permission'), [{
+    t: 'sx.permission', ch, sid: 'sess-1', decision: 'allow-always', requestId: 'native-alias', argsDigest,
+  }]);
+  send({ turnId: 'view:result', sequence: 1, data: { status: 'delivery',
+    metadata: { requestId: request.requestId, disposition: 'refused', reason: 'unsupported' } } });
+  assert.ok((await next()).includes(approvalId));
+  assert.deepEqual((await bootstrap()).receipts, [{ inputId, disposition: 'applied' },
+    { approvalId, disposition: 'refused', reason: 'native-refusal' }]);
+  await reader.cancel();
+  assert.deepEqual(h.auditRows.filter(row => row.event.startsWith('sx-')).map(row => row.outcome),
+    [undefined, 'applied', undefined, 'refused']);
+  assert.doesNotMatch(JSON.stringify(h.auditRows), /native-alias|ask 🌏|bbbbbbbbbb/);
+});
