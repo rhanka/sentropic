@@ -42,4 +42,7 @@
 ## Plan / Todo (lot-based)
 - [x] Capture four RED cases in `tests/account-inventory.spec.ts` and `tests/account-inventory.packed.mjs`.
 - [x] Register the guarded leaf and reduce ordered results into local V1.
-- [ ] Check failure isolation, topology and exact output. Typecheck, test and verify the packed pair.
+- [x] Check failure isolation, topology and exact output. Typecheck, test and verify the packed pair.
+- [x] Align the integration and selected packaging fixtures with the packed llm-mesh 0.38.20 candidate.
+- [x] Verify 120 changed production lines. Package tests passed on Node 24.16.0 with 3,330 passing, 382 skipped and 2 TODO. Both packed tests passed.
+- [x] Use the synthetic Git protocol fixture for SQLite Q0. The Git binary path is unverified due to the gitExecutable and gitPath mismatch.
