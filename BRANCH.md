@@ -16,6 +16,8 @@
   - `packages/auth-ui/src/components/AuthLogin.svelte.d.ts`
   - `packages/auth-ui/package.json`
   - `packages/auth-ui/tests/**`
+  - `packages/auth-ui/README.md`
+  - `packages/cluster-mesh/ui/LoginScreen.svelte`
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
   - `apps/auth-idp/web/**`
   - `apps/auth-idp/screen-smoke.ts`
