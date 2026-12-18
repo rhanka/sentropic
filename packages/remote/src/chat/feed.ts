@@ -29,6 +29,15 @@ export class ChatFeed {
   get closed() { return this.#closed; }
   get reason() { return this.#reason; }
   get capabilities() { return this.#capabilities?.event.data; }
+  snapshot(now: number, approvals: boolean): ChatEvent[] {
+    const rows = this.store.entries(now);
+    const events = rows.map(row => this.render(row, now, approvals));
+    if (this.#capabilities && !rows.includes(this.#capabilities)) {
+      if (events.length === 512) events.shift();
+      events.unshift(this.#capabilities.event);
+    }
+    return events;
+  }
 
   listen(wake?: () => void) {
     if (wake && this.#wake) return false;
@@ -87,7 +96,7 @@ export class ChatFeed {
     this.#reason = reason;
     this.#pending.clear();
     this.#capabilities = undefined;
-    this.store.clear();
+    if (reason !== 'unsupported' || this.store.head.producer) this.store.clear();
     this.#wake?.();
   }
 
@@ -99,6 +108,10 @@ export class ChatFeed {
 
   receive(source: SourceEvent, now: number) {
     if (this.closed || source.sid !== this.sid) return;
+    const snapshot = source.kind === 'status' && source.payload.data.status === 'capabilities';
+    if (this.reason === 'gap' && !snapshot) return;
+    const prior = this.store.head;
+    if (snapshot && prior.producer && prior.producer !== source.producer) this.unavailable('gap');
     const row = this.store.append(source, now);
     if (row === 'duplicate') return;
     if (row === 'gap') return this.unavailable('gap');
@@ -107,7 +120,8 @@ export class ChatFeed {
     const metadata = source.payload.data.metadata as Fields;
     if (state === 'gap') return this.unavailable('gap');
     if (state === 'capabilities') {
-      if (revision !== this.capabilities?.revision || event.data.structuredDeltas !== 'installed-qualified' || event.data.permissionResponse !== 'installed-qualified' ||
+      if (revision !== this.capabilities?.revision || event.data.structuredDeltas !== 'installed-qualified' ||
+          event.data.permissionResponse !== 'installed-qualified' ||
           event.data.completePermissionContext !== 'installed-qualified') this.invalidate();
       this.#capabilities = row;
       this.#reason = event.data.structuredDeltas === 'installed-qualified' ? 'live' : 'unavailable';
