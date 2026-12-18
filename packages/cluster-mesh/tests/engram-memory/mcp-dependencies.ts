@@ -6,7 +6,7 @@ export const DEADLINE = '2026-10-29T18:00:30.000Z';
 export const clock = { now: () => NOW };
 
 /** Explicit test authorities; canonical persistence is the real PostgreSQL adapter. */
-export function mcpDependencies(scope_ref: string): Omit<MemoryEngineDependenciesV2, 'canonical_store'> {
+export function mcpDependencies(scope_ref: string, decision: 'accept' | 'reject' = 'accept'): Omit<MemoryEngineDependenciesV2, 'canonical_store'> {
   const plaintext = new Map<string, string>();
   return {
     clock, activity_sources: [],
@@ -30,7 +30,7 @@ export function mcpDependencies(scope_ref: string): Omit<MemoryEngineDependencie
       redact: async () => { throw new Error('engine applies the allowed field mask'); },
     },
     admission_policy: { policy_id: 'memory-test-policy', policy_version: '1', decide: async ({ record_digest }) => {
-      const body = { policy_id: 'memory-test-policy', policy_version: '1', record_digest, decision: 'accept' as const, issued_at: NOW };
+      const body = { policy_id: 'memory-test-policy', policy_version: '1', record_digest, decision, issued_at: NOW };
       return { ok: true, value: { ...body, receipt_digest: receiptDigest('admission-decision', body) } };
     } },
     crypto: {

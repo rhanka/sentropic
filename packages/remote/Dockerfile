@@ -17,7 +17,7 @@ FROM scratch AS candidates
 # which no published release exports yet, so npm resolves the archives packed from
 # this commit (`candidates`) with every other package frozen to the committed
 # locks (fetched from the URL and integrity each lock records), and the verifier
-# proves that resolution. With cluster-mesh 0.30.19 pinned
+# proves that resolution. With cluster-mesh 0.31.1 pinned
 # in the package lock, this stage becomes `npm ci`.
 FROM ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd AS dependencies
 ENV npm_config_omit=dev npm_config_ignore_scripts=true npm_config_replace_registry_host=never

@@ -3,7 +3,9 @@ import { createClusterMeshModules } from '@sentropic/cluster-mesh';
 import { computeManifestDigest } from '@sentropic/cluster-mesh/mcp/registry';
 import { ARTIFACTS_TOOL_DEFINITIONS, createArtifactsRegistryDefinition, compileArtifactsProfile,
   RADAR_ARTIFACTS_PROFILE, type ArtifactsDefinitionOptions } from '@sentropic/artifacts/mcp';
-import { compileAppMcpRegistry } from '../../src/services/mcp/cluster-registry';
+import { createArtifactsManifest, type ArtifactsManifest,
+  type ArtifactsManifestOptions } from '@sentropic/artifacts/mcp-core';
+import { APP_P1_MANIFEST_DIGEST, compileAppMcpRegistry } from '../../src/services/mcp/cluster-registry';
 
 const names = ['artifacts_ensure', 'artifacts_get', 'artifacts_list', 'artifacts_publish'] as const;
 const profile = () => compileArtifactsProfile(RADAR_ARTIFACTS_PROFILE);
@@ -18,7 +20,7 @@ function fixture() {
   };
   return { artifacts, execute, createInvocation, selection: ['sentropic.artifacts'],
     configurations: { 'sentropic.artifacts': {} }, bindings: {}, compatibility: {
-      'sentropic.artifacts': { manifestDigest: '9ce4558f6c9755d84bc3321ae3d1d7eac8819819f1aec58bec8a62f711d6e2b7' },
+      'sentropic.artifacts': { manifestDigest: 'a72a7a628cadf8041123d527ef499d1fde59f5e2e83cda3253d368538da39402' },
     } };
 }
 
@@ -83,6 +85,10 @@ describe('app MCP registry compilation', () => {
       .toBe('83dd0a2c6381363e87e53e556a462dd3e65256dd488fca277d313d9843259ef7');
     expect(computeManifestDigest({ ...manifest, version: '0.2.30' }))
       .toBe('9ce4558f6c9755d84bc3321ae3d1d7eac8819819f1aec58bec8a62f711d6e2b7');
+    expect(computeManifestDigest({ ...manifest, version: '0.2.31' }))
+      .toBe('64c3ee7a9b9319ab66c926cdba57814677489e7fde4e1a3a5b14798ee7fbc0b0');
+    expect(computeManifestDigest({ ...manifest, version: '0.2.32' }))
+      .toBe('d846ceb9a5649650cfd747408d5663573da524153276d3533d65af7d96e9bb22');
     const result = await compileAppMcpRegistry(input);
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
@@ -99,6 +105,20 @@ describe('app MCP registry compilation', () => {
     expect(result.registry.resolveTool('artifacts-ensure')).toBeUndefined();
     expect(input.execute).not.toHaveBeenCalled();
     expect(input.createInvocation).not.toHaveBeenCalled();
+  });
+
+  it('should pin the artifacts 0.2.33 APP-P1 digest on the production construction path', () => {
+    const input = fixture();
+    // Exactly what compileAppMcpRegistry hashes: the provider manifest built from the
+    // frozen profile plus the product invocation scope.
+    const manifest = createArtifactsManifest({ ...input.artifacts, invocationScope: 'mcp:tools:invoke' });
+    expect(manifest.version).toBe('0.2.33');
+    expect(computeManifestDigest(manifest)).toBe(APP_P1_MANIFEST_DIGEST);
+    expect(APP_P1_MANIFEST_DIGEST).toBe('a72a7a628cadf8041123d527ef499d1fde59f5e2e83cda3253d368538da39402');
+    // Provider identity belongs to the canonical manifest, so restoring the superseded
+    // version must reproduce the digest it replaced: every other field is unchanged.
+    expect(computeManifestDigest({ ...manifest, version: '0.2.32' }))
+      .toBe('d846ceb9a5649650cfd747408d5663573da524153276d3533d65af7d96e9bb22');
   });
 
   it('should refuse the superseded artifacts 0.2.8 compatibility receipt', async () => {
@@ -323,5 +343,40 @@ describe('app MCP registry compilation', () => {
       vi.doUnmock('@sentropic/artifacts/mcp-core');
       vi.resetModules();
     }
+  });
+
+  // The pin is the only seam that refuses a manifest whose provider identity or tool
+  // bytes moved, so both mutations run on the module the registry hashes.
+  it('should refuse a stale-version and an altered-tool APP-P1 manifest', async () => {
+    const compileMutated = async (mutate: (manifest: ArtifactsManifest) => ArtifactsManifest) => {
+      vi.resetModules();
+      vi.doMock('@sentropic/artifacts/mcp-core', async () => {
+        const actual = await vi.importActual<typeof import('@sentropic/artifacts/mcp-core')>(
+          '@sentropic/artifacts/mcp-core');
+        return { ...actual, createArtifactsManifest: (options: ArtifactsManifestOptions) =>
+          mutate(actual.createArtifactsManifest(options)) };
+      });
+      try {
+        const core = await import('@sentropic/artifacts/mcp-core');
+        const compiled = core.compileArtifactsProfile(core.RADAR_ARTIFACTS_PROFILE);
+        const { compileAppMcpRegistry: compileRegistry } = await import('../../src/services/mcp/cluster-registry');
+        return await compileRegistry({
+          artifacts: { profile: compiled,
+            app: { profileDigest: compiled.profileDigest, selectedCapabilities: compiled.selectedCapabilities,
+              execute: async () => { throw new Error('Compilation must not execute'); } },
+            createInvocation: () => { throw new Error('Compilation must not bind identity'); } },
+          selection: ['sentropic.artifacts'], configurations: { 'sentropic.artifacts': {} }, bindings: {},
+          compatibility: { 'sentropic.artifacts': { manifestDigest: APP_P1_MANIFEST_DIGEST } },
+        });
+      } finally {
+        vi.doUnmock('@sentropic/artifacts/mcp-core');
+        vi.resetModules();
+      }
+    };
+    await expect(compileMutated((manifest) => ({ ...manifest, version: '0.2.32' })))
+      .rejects.toThrow(/pinned APP-P1 manifest/);
+    await expect(compileMutated((manifest) => ({ ...manifest, tools: manifest.tools.map((tool) =>
+      tool.name === 'artifacts_list' ? { ...tool, description: `${tool.description} Altered.` } : tool) })))
+      .rejects.toThrow(/pinned APP-P1 manifest/);
   });
 });

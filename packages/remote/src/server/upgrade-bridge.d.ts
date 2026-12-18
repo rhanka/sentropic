@@ -6,7 +6,7 @@ import type { RemoteFeatureInput, RemoteFeatureModule } from './feature.ts';
 // `@sentropic/cluster-mesh/hono/upgrade-bridge` this package calls. The
 // published 0.30.18 has no such export, so the compiler cannot read it from the
 // installed package; `tests/packed/upgrade-bridge.types.ts` checks this file
-// against the packed candidate. Both go away with the 0.30.19 pin.
+// against the packed candidate. Both go away with the 0.31.1 pin.
 export interface ClusterMeshUpgradeBridgeOptions extends Pick<RemoteFeatureInput, 'context' | 'receipts'> {
   readonly namespaces: readonly RemoteFeatureModule[];
   readonly mounts?: Readonly<Record<'/apps', string>>;
