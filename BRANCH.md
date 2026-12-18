@@ -1,55 +1,33 @@
-# feat(chat-core): release scoped Node agent sessions in 0.3.5
+# fix(security): time-box CVE-2026-124747 for the r34 UI image
 
 ## Objective
-- [x] Expose scoped Node sessions, share hosted round handling, validate Messages and gate tool execution against approval and context limits.
-- [x] Keep the full transcript while trimming retained results and summarizing complete tool rounds under pressure.
+- [x] Limit acceptance to the three HIGH findings in UI job 154857578846 through 2026-12-24 UTC.
 
 ## Scope / Guardrails
-- [x] Finalize A1 through B5 in tmp/stp-score-a1 with ports 9691/5891/1691 and ENV=test-stp-release last.
-- [x] Keep the preview evidence below at 0.3.4. Prepare 0.3.5 for publication by CI after the conductor merges.
+- [x] Use make in tmp/cve-exception with ports 9492/5792/1492 and ENV=test-cve-busybox last.
+- [x] Preserve the container gate and leave the merge to the conductor.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/chat-core/**`
-  - `api/src/services/chat-service.ts`
-  - `package-lock.json`
-  - `ui/package-lock.json`
+  - `.security/vulnerability-register.yaml`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
-  - `plan/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `.github/workflows/**`
   - `api/drizzle/*.sql`
 - **Exception process**:
-  - [x] Record reason, impact and rollback before exceptions.
-  - [x] BRSTP-EX1 — Include the shared hosted round driver from A2 and the two workspace locks for 0.3.5. To roll back, revert the stack and lock updates together.
+  - [x] Require a BRxx-EXn entry with reason, impact and rollback before changing restricted paths.
 
 ## Feedback Loop
-- [x] Close Hydrogen M4 on top of #1249.
+- [x] Alpine 3.24 lists r35. Revisit now for rebuilds. API, API tool and E2E passed on run 50196143615.
 
-## AI Flaky tests
-- [x] Offline fixtures only.
-
-## Orchestration Mode (AI-selected)
-- [x] Multi-branch stack A1 → A2 → A3 → B1 → B2 → B3 → B4 → B5. Reuse the port allocation serially.
-
-## UAT Management (in orchestration context)
-- [x] Qualify the Node entry in isolation. No UI changes.
+## Orchestration Mode
+- [x] Multi-branch with separate exception and runtime PRs.
 
 ## Plan / Todo (lot-based)
-- [x] Check branch and scope.
-- [x] Reproduce both pressure failures in packages/chat-core/tests/integration/compact-whole-groups.test.ts.
-- [x] Recount and checkpoint the retained view while preserving complete journal entries.
-- [x] Verify strict types, package tests, router and isolated Node preview.
-- [x] RED — recounted retained tail exceeded the budget and a second complete tool round hit the hard stop.
-- [x] Keep in-flight summaries provisional so a failed journal cannot expose a partial turn. Persist the recounted committed view, coverage and digest together.
-- [x] Production additions against feat/stp-score-b4 — 56.
-- [x] Preview `/home/antoinefa/src/sentropic/tmp/clones/stp-score/tmp/preview-b5-review/sentropic-chat-core-0.3.4.tgz`
-- [x] SHA-256 `04f2f103c2971d4abb20863a7728dc74d5c8f939829bb325e7efae30b58f1748`
-- [x] GREEN — 796 tests, strict types, isolated Node archive, four router cases, 36 budget traces and 40 hosted summaries passed.
-- [x] Merge main at ee565d200 into the assembled A1 through B5 stack at 731cc00aa without conflicts.
-- [x] Check npm latest (0.3.4), document 0.3.5 and refresh both workspace locks through chat-migration-lockfiles.
-- [x] Update the release assertion in tests/runtime/chat-core-host.spec.ts after it rejected the new manifest version. Keep exact version matching.
+- [x] Reproduce the three failures with scripts/security/security-parser.sh and security-compliance.sh on the CI artifact.
+- [x] Register exact package versions with expiry and owner, then replay the scan and run scripts/security/security-parser-test.sh.
+- [ ] Confirm UI and sibling container jobs and five required checks.
