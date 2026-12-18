@@ -1,7 +1,7 @@
-# feat(cluster-mesh): define the linked graph v1 wire contract
+# feat(cluster-mesh): verify canonical linked graph bytes
 
 ## Objective
-- [x] Freeze the descriptor, block columns and safe byte vectors for GRAPH-EMBED M2.
+- [x] Bind graph blocks and manifests to the exact safe UTF-8 bytes for GRAPH-EMBED M18.
 
 ## Scope / Guardrails
 - [x] Use synthetic records and structural Engram pins only. Keep codecs and the reader for subsequent lots.
@@ -10,6 +10,8 @@
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/cluster-mesh/src/graph/**`
+  - `packages/cluster-mesh/src/compile/contract/**`
+  - `packages/cluster-mesh/src/shared/canonical.ts`
   - `packages/cluster-mesh/tests/graph/**`
   - `packages/cluster-mesh/package.json`
   - `packages/cluster-mesh/CHANGELOG.md`
@@ -29,7 +31,7 @@
 - [x] BR1263-EX1 — Allow Makefile to expose a sequenced rollout, offline recovery and local tests. Existing deploy cannot hold IdP through API migrations. Impact is limited to explicit new targets and their validation. Revert the targets and helpers to withdraw the procedure and keep production on hold.
 
 ## Feedback Loop
-- [x] Align the wire contract release and packaging fixtures at 0.31.3 after main reached 0.31.2. Leave merging to the conductor.
+- [x] Stack 0.31.4 on #1256 (61119d4e6). Both PRs target main to run CI. Merge #1256 first. Leave merging to the conductor.
 
 ## AI Flaky tests
 - [x] Offline vectors only.
@@ -41,6 +43,9 @@
 - [x] Package only. No interactive UI changes.
 
 ## Plan / Todo (lot-based)
-- [x] Match the frozen linked pins at rhanka/engram@23da26f7c and the fr-literal-v1 profile.
-- [x] Test tests/graph/wire.spec.ts with canonical bytes, feature negotiation and malformed descriptors.
-- [x] Export ./graph/contract, align package and fixture versions, run package tests, lint and type checks.
+- [x] Exercise Node SHA-256, byte limits and canonical refusals in tests/graph/bytes.spec.ts.
+- [x] Share the canonical encoder and digest with compile and rerun tests/compile and tests/graph.
+- [x] Compare the same vectors in sandboxed Chromium via tests/graph/opaque.mk and opaque.mjs.
+- [x] Align the host version and packaging fixtures for 0.31.4. Run package tests, type checks, lint and build.
+- [x] Confirm Chromium 153.0.8010.12 reported null origin and about:srcdoc without Web Crypto. Both byte vectors and all 17 refusals matched Node.
+- [x] Reproduce with `nice -n 19 make -f Makefile -f packages/cluster-mesh/tests/graph/opaque.mk test-graph-opaque API_PORT=9192 UI_PORT=5392 MAILDEV_UI_PORT=1192 ENV=test-graph-m2`.
