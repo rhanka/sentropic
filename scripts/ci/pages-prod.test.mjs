@@ -12,12 +12,14 @@ const sequence = ['backup', 'lock', 'scale 0', 'wait', 'lock', 'patch api', 'rol
   'migrations', 'patch auth-idp', 'scale 1', 'rollout auth-idp',
   'The export-replica image must be updated by the platform admin to ' + next];
 
-function simulate(t, stop, action = 'deploy', missingArtifact = false) {
+function simulate(t, stop, action = 'deploy', missingArtifact = false, prefix = 'app/') {
   const dir = mkdtempSync(tmpdir() + '/pages-');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const key = 'app/20261218T120000Z.sql.gz';
-  const file = dir + '/' + key;
-  mkdirSync(dir + '/app');
+  const filename = '20261218T120000Z.sql.gz';
+  const key = prefix + filename;
+  const folder = dir + (prefix === 'pg/' ? '/pg' : '/app');
+  const file = folder + '/' + filename;
+  mkdirSync(folder);
   writeFileSync(file, 'fixture', { mode: 0o600 });
   const env = { KUBECONFIG: file, PAGES_OFFLINE: action, PG_BACKUP_KEY: key,
     PG_BACKUP_SHA256: 'a'.repeat(64), PAGES_BACKUP_FILE: file, PAGES_BACKUP_JOB: 'pgbackup-manual-20261218120000' };
@@ -43,6 +45,7 @@ function simulate(t, stop, action = 'deploy', missingArtifact = false) {
       throw new Error('Forbidden');
     }
     if (verb === 'auth') return JSON.stringify({ status: { userInfo: { username: 'system:serviceaccount:sentropic:sentropic-admin' } } });
+    if (verb === 'logs' && stop === 'wrong prefix') return 'cp file s3://bucket/app/' + filename;
     if (verb === 'logs') return 'cp file s3://bucket/' + (stop === 'object' ? 'other' : key);
     if (verb === 'get') {
       assert.equal(args.includes('--ignore-not-found'), resource === 'deploy/artifact-content');
@@ -99,7 +102,9 @@ function simulate(t, stop, action = 'deploy', missingArtifact = false) {
     events.push('patch ' + name);
   }
   const execute = () => operate(action, env, run);
-  if (stop === 'forbidden') assert.throws(execute, /Forbidden/);
+  if (stop === 'prefix') assert.throws(execute, { code: 'ERR_ASSERTION', actual: key });
+  else if (stop === 'object' || stop === 'wrong prefix') assert.throws(execute, /Missing app upload/);
+  else if (stop === 'forbidden') assert.throws(execute, /Forbidden/);
   else if (offline && stop) assert.throws(execute, { code: 'ERR_ASSERTION', actual: 1, expected: 0 });
   else if (stop) assert.throws(execute);
   else execute();
@@ -107,6 +112,13 @@ function simulate(t, stop, action = 'deploy', missingArtifact = false) {
 }
 
 test('should roll API and IdP and leave the locked exporter to the platform admin', t => assert.deepEqual(simulate(t), sequence));
+test('should accept a pg/ backup', t => assert.deepEqual(simulate(t, null, 'deploy', false, 'pg/'), sequence));
+for (const prefix of ['remote/', 'pages/', '../', '']) {
+  test('should reject backup prefix ' + JSON.stringify(prefix), t =>
+    assert.deepEqual(simulate(t, 'prefix', 'deploy', false, prefix), []));
+}
+test('should reject a pg/ backup when the upload log names app/ for the same file', t =>
+  assert.deepEqual(simulate(t, 'wrong prefix', 'deploy', false, 'pg/'), []));
 for (const [reason, count] of Object.entries({ hash: 0, object: 0, export: 1, live: 1, lock: 2, wait: 4, health: 8, migrations: 9 })) {
   test('should stop on ' + reason, t => assert.deepEqual(simulate(t, reason), sequence.slice(0, count)));
 }
