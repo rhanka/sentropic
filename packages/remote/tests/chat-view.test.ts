@@ -63,3 +63,53 @@ test('a parked lease never reactivates an old reference after socket replacement
   s.service.revokeShare(terminal.sid);
   assert.equal(resolve(owner, fresh), undefined);
 });
+
+test('trunk remap requires a current catalogue and never follows a replacement incarnation', async (t) => {
+  const s = scenario(t);
+  const { node, browser } = await controlled(s);
+  const resolve = s.service.resolveChatView;
+  const old = browser.socket.last('term.opened').chatViewRef;
+  node.drop();
+  assert.equal(resolve(owner, old), undefined);
+  const replacement = s.node();
+  replacement.opened(undefined, 7);
+  const fresh = browser.socket.last('term.opened').chatViewRef;
+  assert.notEqual(fresh, old);
+  assert.equal(resolve(owner, fresh), undefined);
+  replacement.catalogue();
+  assert.equal(resolve(owner, old), undefined);
+  assert.equal(resolve(owner, fresh)?.incarnation, terminal.incarnation);
+  replacement.receive({
+    v: 1, ch: 1, s: 3, catSeq: 3, t: 'cat.snapshot.part', nodeId: attachment.nodeId,
+    snapId: 'new', part: 0, rows: [{ ...terminal, incarnation: 'new', operable: true, workStatus: 'idle' }],
+  }, 300);
+  replacement.receive({
+    v: 1, ch: 1, s: 4, catSeq: 4, t: 'cat.snapshot.end', nodeId: attachment.nodeId,
+    snapId: 'new', partCount: 1, totalRows: 1, truncatedRows: 0,
+  }, 180);
+  assert.equal(resolve(owner, fresh), undefined);
+});
+
+test('a share change between open and acknowledgement cannot authorize a stale mapping', async (t) => {
+  const s = scenario(t);
+  const node = s.node();
+  const tab = await s.browser();
+  node.catalogue();
+  tab.open();
+  node.receive({
+    v: 1, ch: 1, s: 3, catSeq: 3, t: 'cat.snapshot.part', nodeId: attachment.nodeId,
+    snapId: 'new', part: 0, rows: [{ ...terminal, shareRevision: 'new', operable: true, workStatus: 'idle' }],
+  }, 300);
+  node.receive({
+    v: 1, ch: 1, s: 4, catSeq: 4, t: 'cat.snapshot.end', nodeId: attachment.nodeId,
+    snapId: 'new', partCount: 1, totalRows: 1, truncatedRows: 0,
+  }, 180);
+  node.opened();
+  assert.equal(tab.socket.all('term.opened').length, 0);
+  tab.open();
+  node.opened();
+  const ref = tab.socket.last('term.opened').chatViewRef;
+  assert.equal(s.service.resolveChatView(owner, ref)?.shareRevision, 'new');
+  tab.send({ t: 'term.close', ch: 2, sid: terminal.sid });
+  assert.equal(s.service.resolveChatView(owner, ref), undefined);
+});
