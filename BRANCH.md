@@ -46,6 +46,7 @@
   - [x] Document reason, impact and rollback before exceptions.
 
 ## Feedback Loop
+- [x] Merged origin/feat/rcc-transport through a71fe2dc5 for R3 live subscriptions.
 - [x] Merged origin/feat/rcc-transport through 784eb21ee for the R3 credit ledger.
 - [x] Merged origin/feat/rcc-transport through 64e263812 for R1 validated directions.
 - [x] Merged origin/feat/rcc-mesh through 7a436e37f for the T1 cursor-aware SSE encoder.
@@ -56,7 +57,7 @@
 - [x] Merged origin/feat/rcc-mesh through b5c7909e1 for the M1 turn profile.
 - [x] Merged origin/feat/rcc-transport through 31d20b29d for share-revision checks and relocation inventory.
 - [x] Merged origin/feat/rcc-transport at 702e8916b for R2 authenticated mappings.
-- [ ] Integrate M2 and T1 from feat/rcc-mesh and R2 and R3 from feat/rcc-transport when available.
+- [x] Integrate M2 and T1 from feat/rcc-mesh and R2 and R3 from feat/rcc-transport when available.
 
 ## AI Flaky tests
 - [x] No model calls or flaky exceptions.
