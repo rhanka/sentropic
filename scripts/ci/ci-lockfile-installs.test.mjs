@@ -569,10 +569,12 @@ test('should refuse CI and require explicit --write-locks in the guarded authori
 test('should pin a direct esbuild in every vite 8 tool profile for the DOM lane', () => {
   const root = new URL('../../', import.meta.url);
   const tools = JSON.parse(fs.readFileSync(new URL('scripts/ci/tool-locks.json', root)));
-  const vite8 = Object.entries(tools).filter(([, profile]) => profile.manifest?.dependencies?.vite === '8.0.16');
+  const vite8 = Object.entries(tools).filter(([, profile]) => /^8\./.test(profile.manifest?.dependencies?.vite ?? ''));
   assert.equal(vite8.length, 3, 'exactly three vite 8 DOM profiles (BR01-EX4: two ^0.34.0 plus the 0.56.0 pane graph)');
   const pins = new Set();
+  const vitePins = new Set();
   for (const [key, profile] of vite8) {
+    vitePins.add(profile.manifest.dependencies.vite);
     const pinned = profile.manifest?.dependencies?.esbuild;
     assert.ok(pinned && /^\d+\.\d+\.\d+$/.test(pinned), `${key}: direct esbuild pin`);
     pins.add(pinned);
@@ -580,6 +582,7 @@ test('should pin a direct esbuild in every vite 8 tool profile for the DOM lane'
       `${key}: top-level esbuild lock matches the pin`);
   }
   assert.equal(pins.size, 1, 'single esbuild pin across vite 8 profiles');
+  assert.equal(vitePins.size, 1, 'single vite 8 pin across the vite 8 DOM profiles');
 });
 
 test('should restrict locked-consumer to bound candidate and probe calls', async () => {

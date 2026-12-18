@@ -2,6 +2,8 @@ import { Hono, type Context } from 'hono';
 import type { ArtifactHostIdentity } from '../artifacts/authorization';
 import { invokeHostTool, type HostToolDispatchPort } from '../artifacts/transport';
 import { WORKSPACES_LIST_TOOL, type WorkspaceDirectory } from '../artifacts/workspace-directory';
+import { PRODUCT_HEADERS } from '../product/envelope';
+import { PRODUCT_TOOL_NAMES } from './product-provider';
 import { isToolPermitted } from './client-policy';
 import { CODE_MODE_SEARCH_TOOL, codeModeSearchInput, searchCodeMode } from './code-mode-search';
 import { MEMORY_CONNECTOR_ID, MEMORY_PROVIDER_ID, type MemoryOptIn } from './cluster-registry';
@@ -25,10 +27,19 @@ const CONNECTOR_PROVIDERS: ReadonlyMap<string, string> = new Map([
 const coversMemory = (connector: string | undefined): boolean =>
   connector === MEMORY_CONNECTOR_ID || connector === MEMORY_PROVIDER_ID;
 
+/**
+ * Tools whose answer does not require a workspace (CLI5 r3 §2.4): with no `workspace_id` supplied
+ * they run against the tenant, and only a *supplied* workspace is membership-checked.
+ */
+const WORKSPACE_OPTIONAL_TOOLS: ReadonlySet<string> = new Set([
+  'product_doctor_status', 'product_apps_list', 'remote_status',
+]);
+
 export interface RegistryDispatchPorts {
   transport(): Promise<HostToolDispatchPort>;
   enabled(): boolean;
-  authenticate(context: Context, scopes: string[], workspace?: string): Promise<Response | {
+  authenticate(context: Context, scopes: string[], workspace?: string,
+    options?: { readonly allowNoWorkspace?: boolean }): Promise<Response | {
     identity: ArtifactHostIdentity; workspaceId: string; scopes: readonly string[];
     claims?: readonly string[]; grantableScopes?: readonly string[];
   }>;
@@ -80,15 +91,28 @@ export function createRegistryDispatchRouter(ports: RegistryDispatchPorts): Hono
       const search = rpc && call && tool === CODE_MODE_SEARCH_TOOL.name ? codeModeSearchInput.safeParse(params?.arguments) : undefined;
       if (search && !search.success) return refuse(-32602, { error: 'invalid_input' }, 400);
       let workspace = !hostTool && typeof params?.workspaceRef === 'string' ? params.workspaceRef : undefined;
-      if (search?.success) {
-        const refs = [params?.workspaceRef, search.data.workspaceRef, ...(context.req.queries('workspace_id') ?? [])]
-          .filter(ref => ref !== undefined);
-        const ref = refs[0];
-        if (typeof ref !== 'string' || !ref.trim() || ref.length > 128) return refuse(-32602, { error: 'workspace_required' }, 400);
-        if (refs.some(value => value !== ref)) return refuse(-32602, { error: 'workspace_conflict' }, 400);
-        workspace = ref;
+      const productCall = rpc && call && PRODUCT_TOOL_NAMES.some(name => name === tool);
+      if (productCall) {
+        for (const [key, value] of Object.entries(PRODUCT_HEADERS)) context.header(key, value);
       }
-      const principal = await ports.authenticate(context, [discover || search ? 'mcp:discover' : 'mcp:tools:invoke'], workspace);
+      const workspaceOptional = rpc && call && typeof tool === 'string' && WORKSPACE_OPTIONAL_TOOLS.has(tool);
+      if (rpc && call && !hostTool) {
+        const callArguments = params?.arguments && typeof params.arguments === 'object'
+          && !Array.isArray(params.arguments) ? params.arguments as Record<string, unknown> : undefined;
+        const refs = [params?.workspaceRef, search?.data.workspaceRef, callArguments?.workspaceId,
+          ...(context.req.queries('workspace_id') ?? [])].filter(ref => ref !== undefined);
+        const ref = refs[0];
+        if (search && !refs.length) return refuse(-32602, { error: 'workspace_required' }, 400);
+        if (refs.some(value => typeof value !== 'string' || !value.trim() || value.length > 128)) {
+          return refuse(-32602, { error: 'invalid_input' }, 400);
+        }
+        if (refs.some(value => value !== ref)) return refuse(-32602, { error: 'workspace_conflict' }, 400);
+        if (typeof ref === 'string') workspace = ref;
+      }
+      const required = [discover || search ? 'mcp:discover' : 'mcp:tools:invoke'];
+      const principal = workspaceOptional
+        ? await ports.authenticate(context, required, workspace, { allowNoWorkspace: true })
+        : await ports.authenticate(context, required, workspace);
       if (principal instanceof Response) {
         // REST path: historical passthrough of the auth refusal. RPC path: the refusal
         // becomes a terminal JSON-RPC envelope carrying the request id — never a bare

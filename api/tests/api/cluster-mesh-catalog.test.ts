@@ -156,12 +156,21 @@ describe('cluster mesh catalog product authority', () => {
     const response = await authenticatedRequest(productApp, 'GET',
       '/api/v1/catalog/entries?sourceId=host-registry', user.sessionToken!);
     expect(response.status).toBe(200);
-    expect((await response.json()).items.map((item: { metadata: { name: string } }) => item.metadata.name)).toEqual(names);
-    expect(executeFoundationSearchCatalog({ payload: { query: 'artifacts', limit: 10 }, context }).hits
-      .map(hit => hit.name)).toEqual(expect.arrayContaining(names));
+    const artifacts = ['artifacts_ensure', 'artifacts_get', 'artifacts_list', 'artifacts_publish'];
+    const product = ['product_apps_list', 'product_doctor_status'];
+    expect(names).toEqual([...artifacts, ...product]);
+    expect((await response.json()).items.map((item: { metadata: { name: string } }) => item.metadata.name)).toEqual(artifacts);
+    const searchHost = (query: string) => executeFoundationSearchCatalog({ payload: { query, limit: 10 }, context })
+      .hits.map(hit => hit.name).filter(name => names.includes(name)).sort();
+    expect(searchHost('artifacts')).toEqual(artifacts);
+    expect(searchHost('product')).toEqual([]);
+    for (const name of product) {
+      await expect(revalidateCatalogInvocation(context, name, {})).rejects.toThrow('catalog_access_denied');
+    }
     const tools = resolveFoundationChatTools({ userId: user.id, workspaceId: user.workspaceId!,
       tenantId: context.tenantId, allowedTools: [], context });
-    expect(tools.filter(tool => tool.type === 'function').map(tool => tool.function.name)).toEqual(expect.arrayContaining(names));
+    expect(tools.filter(tool => tool.type === 'function').map(tool => tool.function.name)
+      .filter(name => names.includes(name))).toEqual(artifacts);
     const other = await createAuthenticatedUser('guest');
     await setCmMembershipState(other.id, PLATFORM_TENANT_ID, { status: 'approved', role: 'member', decidedBy: 'test' });
     const denied = await authenticatedRequest(productApp, 'GET',
