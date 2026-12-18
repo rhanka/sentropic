@@ -42,6 +42,7 @@
     "src/chat/feed.ts",
     "src/chat/journal.ts",
     "src/chat/projection.ts",
+    "src/chat/reservations.ts",
     "src/chat/views.ts",
     "src/server/chat-routes.ts",
     "src/server/chat-stream.ts",
