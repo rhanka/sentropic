@@ -32,10 +32,11 @@
 - [x] Mono-branch in the isolated Remote lane.
 
 ## UAT Management (in orchestration context)
-- [ ] Verify the workstation instructions and session list at desktop and mobile widths.
-- [ ] Select and close a session from the keyboard and verify the terminal actions.
+- [x] Verify the workstation instructions and session list at desktop and mobile widths.
+- [x] Select and close a session from the keyboard and verify the terminal actions.
 
 ## Plan / Todo (lot-based)
+- [x] Keep session IDs out of the DOM and use NavShell to keep mobile setup actions visible.
 - [x] Group DS navigation rows by workstation and preserve keyboard focus across catalogue updates.
 - [x] Distinguish disconnected, unlinked and linked workstations with localized instructions and clipboard feedback.
 - [x] Complete AppChrome with the IdP mark, language switch, account and stop and sign-out actions.
@@ -43,7 +44,7 @@
 - [x] Check the local CSS and font assets against the strict CSP.
 - [x] Remove custom component styles and use the DS empty state for verification.
 - [x] Wire self-hosted design-system CSS and Entropic into the application shell.
-- [ ] Render keyboard-selectable sessions, the bilingual empty state, and the terminal in the main-panel slot.
+- [x] Render keyboard-selectable sessions, the bilingual empty state, and the terminal in the main-panel slot.
 - [ ] Run live-shell-ui, catalogue-ui, terminal-ui, terminal-csp and step-up UI checks.
 - [ ] Verify the image/browser harness and attach desktop and mobile captures.
 - [x] Keep the Remote package version. The package is private.

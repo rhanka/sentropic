@@ -42,7 +42,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   view.setAttribute('aria-labelledby', 'terminal-heading');
   const heading = doc.createElement('h2');
   heading.id = 'terminal-heading';
-  heading.className = 'st-panelSection__heading st-navItem__title';
+  heading.className = 'st-panelSection__heading st-typography--h4 st-navItem__title';
   heading.textContent = options.title;
   heading.title = options.title;
   const header = doc.createElement('header');
