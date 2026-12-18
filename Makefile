@@ -2673,8 +2673,14 @@ test-artifact-content: ## Qualify content process behavior, types and lint on th
 APP_CLUSTER_MESH_ARGS ?= --no-file-parallelism
 test-app-cluster-mesh: test-artifact-content ## Retain the app topic host, reader and catalogue receiving gates
 	@$(MAKE) test-api-endpoints SCOPE="tests/services/catalog tests/services/catalog-characterization.spec.ts tests/api/cluster-mesh-catalog.test.ts tests/api/catalog-auth-context.test.ts tests/api/artifacts-host-credentials.test.ts tests/api/app-mcp-registry.test.ts tests/api/app-mcp-installed.test.ts tests/api/app-artifacts-transport.test.ts tests/api/artifacts-reader-activation.test.ts tests/api/artifacts-host-activation-store.test.ts tests/api/artifacts-host-publication.test.ts tests/api/artifacts-host-migrations.test.ts tests/api/artifacts-host-recovery.test.ts tests/api/cluster-mesh-resources.test.ts tests/api/cluster-mesh-namespace-inventory.test.ts tests/api/cluster-mesh-session.test.ts tests/unit/auth/session-manager.test.ts" API_TEST_WORKERS=1 API_TEST_ARGS="$(APP_CLUSTER_MESH_ARGS)" ENV=$(ENV)
+
+.PHONY: test-pages-prod
+test-pages-prod: ## Check the sequenced operator without cluster access
+	@case "$(ENV)" in test-*) ;; *) exit 1 ;; esac
+	@nice -n 19 node --test --test-concurrency=1 scripts/ci/pages-prod.test.mjs
+
 .PHONY: test-idp-sync-selftest
-test-idp-sync-selftest: ## Build and check the IdP sync bundles locally without cluster access (BR45-EX1)
+test-idp-sync-selftest: test-pages-prod ## Build and check the IdP sync bundles locally without cluster access (BR45-EX1)
 	@case "$(ENV)" in test-*) ;; *) echo "ERROR: use ENV=test-*"; exit 1 ;; esac
 	@set -eu; rendered="$$(mktemp -d)"; trap 'rm -rf "$$rendered"' EXIT; \
 	for tier in prod preprod; do \
@@ -4425,6 +4431,24 @@ require-kubeconfig: ## Fail when KUBECONFIG is empty (dependency of every kubect
 	fi
 
 .PHONY: k8s-deploy k8s-deploy-preprod k8s-db-restore-preprod k8s-undeploy k8s-bundle-secret k8s-status k8s-debug k8s-logs k8s-smoke k8s-api-netcheck k8s-email-smoke gh-k8s-secret gh-k8s-secret-check gh-k8s-rerun-deploy gh-k8s-watch
+
+.PHONY: test-pages-prod-recovery
+test-pages-prod-recovery: ## Rehearse against disposable PostgreSQL with no cluster access
+	@set -euo pipefail; test "$(ENV)" = test-prod-as; test "$(COMPOSE_PROJECT_NAME)" = "$(ENV)"; \
+	pg() { $(DOCKER_COMPOSE) -f docker-compose.yml exec -T postgres "$$@"; }; \
+	$(DOCKER_COMPOSE) -f docker-compose.yml up -d --wait postgres; \
+	db="pages_rehearsal_$$$$"; log=$$(mktemp); \
+	pg createdb -U app "$$db"; trap 'pg dropdb -U app "$$db"; rm -f "$$log"' EXIT; \
+	psql_test() { pg psql -XAtq --set ON_ERROR_STOP=on -U app -d "$$db" "$$@"; }; \
+	rc=0; node deploy/ci/pages-prod/rehearse.mjs | psql_test -f - >"$$log" 2>&1 || rc=$$?; \
+	cat "$$log"; test "$$rc" = 3; grep -q 'ERROR:  Resume refused: receipt or slot already active' "$$log"; \
+	test "$$(psql_test -c 'SELECT count(*) FROM public.__drizzle_control_migrations WHERE asset_id IS NOT NULL')" = 15; \
+	echo 'PASS repeat refused and 15 active assets preserved'
+
+# BR1263-EX1. Private tenant KUBECONFIG inherited by name only.
+.PHONY: k8s-deploy-pages-sequenced k8s-pages-image-rollback k8s-pages-image-resume
+k8s-deploy-pages-sequenced k8s-pages-image-rollback k8s-pages-image-resume: require-kubeconfig
+	@node deploy/ci/pages-prod/operator.mjs $(if $(filter k8s-deploy-pages-sequenced,$@),deploy,$(patsubst k8s-pages-image-%,%,$@))
 
 k8s-deploy: require-kubeconfig ## Apply the prod-a4 overlay (kustomize) on the poc cluster — ingress is part of the overlay
 	# BR-55a: one kustomize apply (base + overlays/prod-a4, T3 A4 cutover). The standalone IdP
