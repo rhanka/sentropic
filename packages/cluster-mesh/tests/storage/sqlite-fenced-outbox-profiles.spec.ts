@@ -38,7 +38,7 @@ interface Row18Bound {
   journalPause(consumer: string, fence: unknown): Promise<void>;
   journalRetry(consumer: string, expected: string | null, fence: unknown): Promise<void>;
   journalResync(consumer: string, fence: unknown): Promise<{ snapshotRoot: string; journalSeq: number }>;
-  snapshotRead(token: string, after: number, limit: number): Promise<{ rows: readonly { kind: string; key: string }[]; watermark: number; next: number | null }>;
+  snapshotRead(token: string, after: number, limit: number, consumer: string): Promise<{ rows: readonly { kind: string; key: string }[]; watermark: number; next: number | null }>;
   capability(profile: string): { profile: string; port: Record<string, (...args: unknown[]) => Promise<unknown>> };
   beginStaged(input: unknown): Promise<unknown>;
   commitStaged(input: unknown): Promise<unknown>;
@@ -144,7 +144,7 @@ describe('SqliteKernel fenced writers, boundaries and outbox', () => {
         assert.equal((await bound.journalInspect('c1')).status, 'running');
         const snapshot = await bound.journalResync('c1', fence);
         assert.equal(snapshot.journalSeq, 2);
-        const resync = await bound.snapshotRead(snapshot.snapshotRoot, 0, 100);
+        const resync = await bound.snapshotRead(snapshot.snapshotRoot, 0, 100, 'c1');
         assert.equal(resync.watermark, 2);
         assert.ok(resync.rows.some((row) => row.kind === 'chain' && row.key === 'b1'), 'snapshot resync reads');
         assert.deepEqual(tableNames(kernel), CORE_TABLES, 'no sidecar table');

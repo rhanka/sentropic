@@ -116,3 +116,21 @@ test('should inject every selected same-PR sibling while retaining unchanged fro
   exportSiblings(standalone.dir, unselected, 'root', path.join(standalone.root, 'siblings'), { root: standalone.root });
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(standalone.root, 'siblings/receipts.json'))), []);
 });
+
+test('stacked PRs export a verified unpublished dependency at the packed root dependency floor', async t => {
+  const opts = fixture(t);
+  const env = { CI_MANIFEST_EVENT: 'pull_request', CI_MANIFEST_CONTEXT: JSON.stringify({
+    package_files: '["packages/root/tests/consumer.mjs"]', matched_filters: '[]' }) };
+  const { result } = await produce({ ...opts, env });
+  assert.deepEqual(result.siblingSelection, ['leaf', 'root']);
+  const dest = path.join(opts.root, 'siblings');
+  exportSiblings(opts.dir, result, 'root', dest, { root: opts.root });
+  const [leaf] = JSON.parse(fs.readFileSync(path.join(dest, 'receipts.json')));
+  assert.equal(leaf.slug, 'leaf');
+  assert.equal(sha256File(path.join(dest, leaf.file)), result.receipts[0].sha256);
+
+  const other = fixture(t);
+  write(path.join(other.root, 'packages/root/package.json'), { name: '@fx/root', version: '1.0.0',
+    dependencies: { '@fx/leaf': '>=0.9.0' }, files: ['index.js'] });
+  assert.deepEqual((await produce({ ...other, env })).result.siblingSelection, ['root']);
+});

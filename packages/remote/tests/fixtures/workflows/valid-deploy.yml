@@ -1,0 +1,18 @@
+name: fixture deploy
+jobs:
+  remote:
+    environment: remote-prod
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+  pages:
+    environment: pages-prod
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+  render:
+    needs: [remote, pages]
+    if: ${{ needs.remote.result == 'success' && needs.pages.result == 'success' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo render

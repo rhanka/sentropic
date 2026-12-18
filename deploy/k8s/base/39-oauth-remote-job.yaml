@@ -1,0 +1,43 @@
+# One-off only. make oauth-remote-job supplies an immutable API image and action.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: oauth-remote
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 110
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        # Same DB-only ingress allowance as the registration Job.
+        app.kubernetes.io/name: sentropic
+        app.kubernetes.io/component: oauth-register-client
+    spec:
+      enableServiceLinks: false
+      serviceAccountName: sentropic-app
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: remote
+          image: ghcr.io/rhanka/sentropic-api:unset
+          workingDir: /workspace/api
+          command: ["node", "dist/scripts/oauth-remote.js"]
+          args: ["ACTION"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef: { fieldPath: metadata.namespace }
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef: { name: sentropic-api, key: DATABASE_URL }
+            # Shared env parser requires a value. This script has no mail path.
+            - { name: SCW_TEM_SECRET_KEY, value: "unused-by-remote-job" }
+          resources:
+            requests: { cpu: 60m, memory: 128Mi }
+            limits: { cpu: 300m, memory: 320Mi }

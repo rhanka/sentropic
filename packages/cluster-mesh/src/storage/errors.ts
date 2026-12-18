@@ -106,13 +106,19 @@ export class StorageInvalidCommandError extends Error {
 }
 
 /** Why a leased pin refused a read; absent on every other denial. */
-export type StorageDeniedReason = 'expired' | 'released' | 'not-retained';
+export const STORAGE_DENIED_REASONS = Object.freeze(['expired', 'released', 'not-retained'] as const);
+export type StorageDeniedReason = (typeof STORAGE_DENIED_REASONS)[number];
+export const isStorageDeniedReason = (value: unknown): value is StorageDeniedReason =>
+  typeof value === 'string' && (STORAGE_DENIED_REASONS as readonly string[]).includes(value);
 
 export class StorageDeniedError extends Error {
   readonly code = 'denied' as const;
   constructor(message = 'Denied', readonly reason?: StorageDeniedReason) {
     super(message);
     this.name = 'StorageDeniedError';
+    if (reason !== undefined && !isStorageDeniedReason(reason)) {
+      throw new RangeError(`invalid StorageDeniedReason: ${String(reason)}`);
+    }
   }
 }
 
