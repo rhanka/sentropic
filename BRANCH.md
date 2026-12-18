@@ -1,28 +1,19 @@
-# Revoke the tier Remote OAuth client and prepare rollback for production
+# fix(remote): send signed-out users to the IdP login and apply the design system
 
 ## Objective
-- [x] Scope M9 to the exact Remote client and its grants. Keep Pages and shared keys intact.
+- [x] Use the common IdP login and the same default Entropic theme as AuthLogin.
 
 ## Scope / Guardrails
-- [x] Use tmp/clones/remote-rollback, test-remote-rollback, ports 9592 / 5892 / 1592.
-- [x] No cluster changes or merge. Use the existing registration Job for controlled reapplication.
+- [x] Isolate fix/remote-login-ds in tmp/clones/remote-login with test-remote-login and ports 9597 / 5897 / 1597.
+- [x] Use Make with ENV last. Preserve strict CSP, terminal behavior and the existing OIDC flow. No cluster or merge.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/remote/deploy/**`
-  - `packages/remote/equivalence.json`
-  - `packages/remote/tests/**`
-  - `api/src/scripts/**`
-  - `api/tests/api/auth/**`
-  - `api/package.json`
-  - `deploy/k8s/base/*oauth-remote*.yaml`
-  - `deploy/k8s/overlays/preprod/idp-identity-sync/**`
-  - `deploy/ci/idp-identity-sync/**`
-  - `scripts/ci/oauth-remote*.mjs`
-  - `scripts/ci/consumer-locks.json`
-  - `Makefile`
+  - `packages/remote/**`
+  - `package-lock.json`
 - **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
   - `plan/**`
@@ -30,40 +21,24 @@
   - `api/drizzle/*.sql`
   - `.github/workflows/**`
 
-## Pages rollout exception for PR 1263
-- [x] BR1263-EX1 — Allow Makefile to expose a sequenced rollout, offline recovery and local tests. Existing deploy cannot hold IdP through API migrations. Impact is limited to explicit new targets and their validation. Revert the targets and helpers to withdraw the procedure and keep production on hold.
-
 ## Feedback Loop
-- [x] Assert the bound CM ledger rows and exercise a userinfo-compatible token before and after rollback.
-- [x] Hydrogen 2 — expose DRY_RUN in the governed Job, test its rendered arguments and start unit 2 with a preview.
-- [x] Hydrogen 2 — rehearse disable and revoke through the exclusive writer with a rollback sentinel.
-- [x] Hydrogen 1 — re-enable via the audited Remote registration upsert and check repeat registration.
-- [x] Hydrogen 1 — audit Remote disable, grant removal and each CM revocation in the writer transaction.
-- [x] Use the CM OAuth reader for account consents. Assert revocation independently after deletion and after replica import.
-- [x] BR09-EX3 adds only the published contracts 0.3.2 consumer profile for mesh 0.31.2. Remove that entry to revert the frozen registry update.
-- [x] BR09-EX2 records the rollback guide and refreshes only the changed DSN fixture digest. Revert with the fixture and guide.
-- [x] BR09-EX1 permits Makefile for a governed Remote Job and test wiring. Remove the additive target and test entry to revert.
+- [x] BR01-EX1 — Record only Remote build assets in the workspace lock for the workspace install gate. Revert with the package manifest and standalone lock.
 
 ## AI Flaky tests
-- [x] No exceptions requested.
+- [x] No exceptions or increased timeouts.
 
 ## Orchestration Mode (AI-selected)
-- [x] Mono-branch for the rollback rehearsal.
+- [x] Mono-branch for Remote.
 
 ## UAT Management
-- [ ] Operator rehearses units 1–7 in preprod. No UI, plugin or IDE changes.
+- [ ] Check direct IdP navigation, authenticated shell and passkey confirmation in browser-gate/gate-driver.mjs.
 
 ## Plan / Todo (lot-based)
-- [x] Inspect the activation receipt, IdP and pinned site-login implementation.
-- [x] Pin Traefik hairpin egress in manifests.test.ts.
-- [x] Separate optional audit keys in overlay-contract.test.ts and check credential-projection.test.ts.
-- [x] Mutate the isolated DSN projection in negative fixtures.
-- [x] Normalize effective ACLs in the restore procedure.
-- [x] Record cookie evidence and run session-rollback.test.ts.
-- [x] Implement transactional client removal and verification.
-- [x] Protect tier-local Remote policy and grants during sync and run clients-test.sh.
-- [x] Exercise the governed Job wrapper locally.
-- [x] Prove HTTP refusals, reapplication and policy isolation in oauth-remote-rollback.test.ts.
-- [x] Document rehearsal commands in packages/remote/deploy/OAUTH-ROLLBACK.md, separate from workload namespace withdrawal.
-- [x] Local checks passed for 44 API tests, API typecheck and lint (warnings), the compiled verification entrypoint, 107 sync checks, SQL sync, 14 Job tests, 70 rendered manifest tests and the session rollback tests.
-- [ ] Verify required checks and review threads. Leave merge to the conductor.
+- [x] Lot 0 — Check branch, inspect auth and CSP, identify the IdP theme. Private package exempt from enforce-package-bump.
+- [ ] Lot 1 — Require owner session for shell HTML in main-startup.test.ts, mesh-dedicated-origin.test.ts and candidate/image-smoke.ts.
+- [ ] Lot 2 — Verify API and WebSocket 401 responses without redirects in mesh-dedicated-origin.test.ts and candidate/image-smoke.ts.
+- [ ] Lot 3 — Remove local login and cover logout and expired sessions in live-shell-ui.test.ts.
+- [ ] Lot 4 — Bundle the default DS and Inter, validate the shell in live-shell-ui.test.ts.
+- [ ] Lot 5 — Localize step-up screens and check CSP and assets in step-up-ui.test.ts and main-startup.test.ts.
+- [ ] Lot 6 — Verify relocation-equivalence.test.ts, typecheck, lint, build, package tests and candidate gates.
+- [ ] Check PR reviews and required CI. Leave the merge to the conductor.
