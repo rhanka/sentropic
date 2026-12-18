@@ -38,6 +38,11 @@
 - [x] Run `make test-pages-prod API_PORT=9995 UI_PORT=6195 MAILDEV_UI_PORT=1995 ENV=test-prod-fix` without cluster access.
 - [x] BR1266-EX1 — Run test-pages-prod at nice 19 in local and CI runs. The Makefile change selects full integration for the mixed operator and test change required by consumer-contracts. Remove the nice prefix to revert.
 
+## fix(prod): accept the live pg/ backup prefix in the Pages operator
+- [x] Accept only `app/` and `pg/` with the existing timestamp and suffix. Keep all other backup checks intact.
+- [x] Cover both prefixes, reject unknown, traversal and missing prefixes, and verify the exact upload key in `scripts/ci/pages-prod.test.mjs`.
+- [x] Run `make test-pages-prod API_PORT=9996 UI_PORT=6196 MAILDEV_UI_PORT=1996 ENV=test-prod-fix2` without cluster access.
+
 ## Feedback Loop
 - [x] Stack 0.31.4 on #1256 (61119d4e6). Both PRs target main to run CI. Merge #1256 first. Leave merging to the conductor.
 

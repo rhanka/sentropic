@@ -19,7 +19,7 @@ export function operate(action, env, run = execute) {
   function backup() {
     const { PAGES_BACKUP_JOB: job, PG_BACKUP_KEY: key, PG_BACKUP_SHA256: sha, PAGES_BACKUP_FILE: file } = env;
     assert.match(job, /^pgbackup-manual-[0-9]{14}$/);
-    assert.match(key, /^app\/[0-9]{8}T[0-9]{6}Z\.sql\.gz$/);
+    assert.match(key, /^(app|pg)\/[0-9]{8}T[0-9]{6}Z\.sql\.gz$/);
     assert.match(sha, /^[a-f0-9]{64}$/);
     const { status } = get('job/' + job);
     const age = Date.now() - Date.parse(status.startTime);
