@@ -44,6 +44,6 @@
 - [x] Lot 1 — Raise the package ceiling, align schemas and publication docs, and bump to 0.2.34.
   - [x] Cover exact limits in `publication-security.test.ts` and `build-output.test.ts`.
   - [x] Update ceiling fixtures in `build-receipt.test.ts`, `files-parity-lot1.test.ts`, and `files-parity-lot2.test.ts`.
-- [ ] Lot 2 — Align the trusted build, snapshot and verification limits.
+- [x] Lot 2 — Align the trusted build, snapshot and verification limits.
   - [ ] Exercise `supervisor-staging.test.ts`, `supervisor-transfer.test.ts`, and `bootstrap-server.test.ts` in CI.
 - [ ] Final validation — Verify the artifacts suite, five protected checks, and memory audit in the PR.
