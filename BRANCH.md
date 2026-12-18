@@ -10,6 +10,8 @@
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
+  - `deploy/ci/pages-prod/operator.mjs`
+  - `scripts/ci/pages-prod.test.mjs`
   - `packages/remote/deploy/**`
   - `packages/remote/equivalence.json`
   - `packages/remote/tests/**`
@@ -32,6 +34,11 @@
 
 ## Pages rollout exception for PR 1263
 - [x] BR1263-EX1 — Allow Makefile to expose a sequenced rollout, offline recovery and local tests. Existing deploy cannot hold IdP through API migrations. Impact is limited to explicit new targets and their validation. Revert the targets and helpers to withdraw the procedure and keep production on hold.
+
+## fix(prod): adapt Pages operator to live export lock and absent artifact-content
+- [x] Keep the exporter precheck and leave image updates to the platform admin.
+- [x] Allow an absent artifact-content deployment during rollback and resume. Still block on replicas, lingering pods or other kubectl errors.
+- [x] Run `make test-pages-prod API_PORT=9995 UI_PORT=6195 MAILDEV_UI_PORT=1995 ENV=test-prod-fix` without cluster access.
 
 ## Feedback Loop
 - [x] Assert the bound CM ledger rows and exercise a userinfo-compatible token before and after rollback.
