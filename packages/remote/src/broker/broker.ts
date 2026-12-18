@@ -1241,7 +1241,7 @@ export class RemoteBroker {
     const { browser, mapping, node, identity, sid } = channel;
     return this.#accepting && channel.browserReady && !!browser.socket && !!identity &&
       !!mapping?.opened && mapping.chat?.view === view && mapping.chat.socket === browser.socket &&
-      node.link === mapping.link && mapping.link.channels.get(mapping.ch) === channel &&
+      node.link === mapping.link && mapping.link.catalogueReady && mapping.link.channels.get(mapping.ch) === channel &&
       browser.channels.get(view.ch) === channel && browser.id === view.connectionId &&
       sameScope(browser.session, node.attachment) && sameTerminal(channel, view) &&
       identity.shareRevision === view.shareRevision &&
@@ -1482,7 +1482,13 @@ export class RemoteBroker {
       this.#remove(channel);
       return;
     }
-    if (channel.identity && !sameTerminal(channel, record)) {
+    // An old peer can omit the echoed revision. The original open must still match the live row.
+    const revision = this.#shareRevisionOf(channel.node.attachment, channel.sid, generation, record.incarnation);
+    if (!record.size || !ordinal(record.size.cols, 1) || !ordinal(record.size.rows, 1)) {
+      return this.#dropLink(mapping.link, 'protocol-error');
+    }
+    if (channel.identity && (!sameTerminal(channel, record) || channel.identity.shareRevision !== revision ||
+        (record.shareRevision !== undefined && record.shareRevision !== revision))) {
       this.#forgetLease(channel, 'released', false);
       this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid });
       this.#remove(channel);
@@ -1510,7 +1516,7 @@ export class RemoteBroker {
     channel.identity = {
       generation,
       incarnation: record.incarnation,
-      shareRevision: this.#shareRevisionOf(channel.node.attachment, channel.sid, generation, record.incarnation),
+      shareRevision: revision,
     };
     channel.epochFloor = Math.max(channel.epochFloor, record.controllerEpoch);
     const { status, latestSeq, gap, modePrefix, controllerEpoch, holderKind, size } = record;

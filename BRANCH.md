@@ -10,6 +10,7 @@
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
+  - `spec/SPEC_EVOL_REMOTE_FASTLANE.md`
   - `packages/remote/src/audit/**`
   - `packages/remote/src/broker/**`
   - `packages/remote/src/server/**`
@@ -27,6 +28,7 @@
   - [x] Record reason, impact and rollback before exceptions.
 
 ## Feedback Loop
+- [x] Merged 36d8389ba from origin/feat/rcc-transport for R2 share revision checks.
 - [x] Merged e617151f2 from origin/feat/rcc-projection for R5 pending aliases.
 - [x] Merged a453c166c from origin/feat/rcc-projection for R5 journal.
 - [x] Merged 2d6f16b78 from origin/feat/rcc-projection for R4 chat projection.
