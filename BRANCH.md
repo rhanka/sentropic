@@ -36,6 +36,7 @@
 - [x] Select and close a session from the keyboard and verify the terminal actions.
 
 ## Plan / Todo (lot-based)
+- [x] Capture the built shell in Chromium with synthetic session and terminal frames at 1366 and 390 px.
 - [x] Verify AppChrome, clipboard feedback, keyboard focus, terminal contrast, font and bottom row in the browser.
 - [x] Switch main controls between French and English without remounting the terminal.
 - [x] Fit all terminal keys at 390 px and retain the state of unavailable sessions.
