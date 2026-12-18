@@ -59,5 +59,5 @@
 - [ ] Check scope, five required PR checks and review threads.
 - [x] Lot 3 — Verify Hydrogen findings and authorize the narrow Makefile exception.
 - [x] Lot 4 — Validate exact journal entries and guard offline image resume against repeats.
-- [ ] Lot 5 — Require a verified manual backup, hold IdP, check locks and wait for healthy migrated API before promoting IdP and export.
+- [x] Lot 5 — Require a verified manual backup, hold IdP, check locks and wait for healthy migrated API before promoting IdP and export.
 - [ ] Lot 6 — Exercise scripts/ci/pages-prod.test.mjs and rehearse guarded rollback and resume on PostgreSQL.
