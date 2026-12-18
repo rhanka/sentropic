@@ -1,16 +1,15 @@
-import type { ChatOutcome, RemoteBroker } from '../broker/broker.ts';
+import type { ChatMutation, ChatOutcome, RemoteBroker } from '../broker/broker.ts';
 import type { CommandRequest } from '../server/chat-command-routes.ts';
 import type { BrokerClock } from '../broker/protocol.ts';
 import { recordLength } from '../server/jcs-wire.ts';
 import { refuse, type CommandStore, type Reply, type Reservation } from './reservations.ts';
 
-type Input = { t: 'sx.input'; inputId: string; text: string };
-export type Payload = Input;
+export type Payload = ChatMutation['payload'];
 export interface Plan {
   payload: Payload;
   current(): boolean;
 }
-export type Dispatch = (req: CommandRequest, row: Reservation, payload: Payload, ch: number, finish: ChatOutcome) => void;
+export type Dispatch = (req: CommandRequest, row: Reservation, payload: Payload, ch: number, finish: ChatOutcome) => () => void;
 
 const qualified = 'installed-qualified';
 function literal(req: CommandRequest): Plan | Reply {
@@ -52,7 +51,7 @@ export function createCommands(clock: BrokerClock, store: CommandStore,
       v: 1, s: Number.MAX_SAFE_INTEGER });
     if (byteCount > 8192) return reject(refuse(413, 'too-large'));
     const status = await broker.mutateChat(session, view, {
-      epoch, byteCount, operation: 'sx-input', current,
+      epoch, byteCount, payload, current,
       dispatch: (ch, finish) => dispatch(req, row, payload, ch, finish),
     });
     if (status !== 202) return reject(refuse(status, status === 403 ? 'not-controller' : 'unavailable'));

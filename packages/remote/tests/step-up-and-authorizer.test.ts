@@ -1529,12 +1529,14 @@ for (const race of ['kill', 'quarantine', 'expiry', 'takeover', 'opt-out', 'revi
     let current = true;
     let sent = 0;
     const command = {
-      operation: 'sx-input' as const, epoch: 1, byteCount: 85, current: () => current,
+      payload: { t: 'sx.input' as const, inputId: '1:abcdefgh12345678', text: 'literal' },
+      epoch: 1, byteCount: 105, current: () => current,
       dispatch(mapped: number, finish: (result: 'applied') => void) {
         assert.equal(mapped, ch);
         assert.equal(h.trunkFrames.some(f => f.t === 'term.in'), false);
         sent++;
         finish('applied');
+        return () => assert.fail('unexpected loss');
       },
     };
     assert.equal(await h.broker.mutateChat(h.session, view, command), 403);
@@ -1563,6 +1565,8 @@ for (const race of ['kill', 'quarantine', 'expiry', 'takeover', 'opt-out', 'revi
     assert.equal(await pending, race === 'PTY' ? 202 : 409);
     await new Promise(r => setImmediate(r));
     assert.equal(sent, race === 'PTY' ? 1 : 0);
+    assert.deepEqual(h.trunkFrames.filter(f => f.t === 'sx.input'),
+      sent ? [{ ...command.payload, ch, sid: view.sid }] : []);
     assert.equal(h.trunkFrames.filter(f => f.t === 'term.in').length, sent);
     const intent = h.auditRows.find(r => r.event === 'sx-input-intent');
     assert.ok(intent?.opId);
