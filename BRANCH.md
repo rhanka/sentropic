@@ -39,6 +39,7 @@
 - [x] BR1266-EX1 — Run test-pages-prod at nice 19 in local and CI runs. The Makefile change selects full integration for the mixed operator and test change required by consumer-contracts. Remove the nice prefix to revert.
 
 ## fix(prod): accept the live pg/ backup prefix in the Pages operator
+- [x] BR1267-EX1 — Set `KUBECONFIG=/dev/null` for the offline Pages tests so they never inherit a live kubeconfig. The Makefile change selects full CI for the operator and test pair required by consumer-contracts. Remove the assignment to revert.
 - [x] Accept only `app/` and `pg/` with the existing timestamp and suffix. Keep all other backup checks intact.
 - [x] Cover both prefixes, reject unknown, traversal and missing prefixes, and verify the exact upload key in `scripts/ci/pages-prod.test.mjs`.
 - [x] Run `make test-pages-prod API_PORT=9996 UI_PORT=6196 MAILDEV_UI_PORT=1996 ENV=test-prod-fix2` without cluster access.
