@@ -38,6 +38,7 @@
   - [x] Document reason, impact and rollback before any exception.
 
 ## Feedback Loop
+- [x] Merge origin/feat/rcc-commands through a941130ba.
 - [x] Merge origin/feat/rcc-transport through 9d453f19e.
 - [x] Merge origin/feat/rcc-mesh through 5ec7df588.
 - [x] Merge origin/feat/rcc-commands through dce67ccdd.
