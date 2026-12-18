@@ -23,7 +23,7 @@
   - `api/drizzle/*.sql`
 
 ## Feedback Loop
-- [x] Defer version bump and release to L2 as requested. The package bump check may block this draft.
+- [x] Defer version bump and release to L2 as requested. The package bump check may block L1.
 
 ## AI Flaky tests
 - [x] No exceptions.
@@ -39,4 +39,5 @@
 - [x] Run the three failing cases in `packages/llm-mesh/tests/inventory.test.ts`.
 - [x] Cover index damage, removal barriers, legacy ownership, unknown transports and invalid observations.
 - [x] Export the V1 contract, isolate bad records and project visible rows.
-- [x] Check package and fixture types, build and verify the public ESM export. All 2,278 tests passed in 139 files with two workers.
+- [x] Verify UTC milliseconds, exact row and origin keys, required dates and independent owner proof after review.
+- [x] Check package and fixture types, build and verify the public ESM export. All 2,279 tests passed in 139 files with two workers.
