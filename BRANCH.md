@@ -27,6 +27,7 @@
   - [x] Record reason, impact and rollback before exceptions.
 
 ## Feedback Loop
+- [x] Merged e617151f2 from origin/feat/rcc-projection for R5 pending aliases.
 - [x] Merged a453c166c from origin/feat/rcc-projection for R5 journal.
 - [x] Merged 2d6f16b78 from origin/feat/rcc-projection for R4 chat projection.
 - [x] Merged c23533089 from origin/feat/rcc-projection for R6 cursors.
