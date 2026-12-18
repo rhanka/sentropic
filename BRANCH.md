@@ -1,36 +1,55 @@
-# fix(ui): run nginx without BusyBox or a shell
+# feat(chat-core): release scoped Node agent sessions in 0.3.5
 
 ## Objective
-- [x] Serve the production bundle as non-root nginx without the BusyBox packages or shell entrypoint.
+- [x] Expose scoped Node sessions, share hosted round handling, validate Messages and gate tool execution against approval and context limits.
+- [x] Keep the full transcript while trimming retained results and summarizing complete tool rounds under pressure.
 
 ## Scope / Guardrails
-- [x] Use make in tmp/ui-no-busybox with ports 9492/5792/1492 and ENV=test-cve-busybox last.
-- [x] Preserve the container gate and leave the merge to the conductor.
+- [x] Finalize A1 through B5 in tmp/stp-score-a1 with ports 9691/5891/1691 and ENV=test-stp-release last.
+- [x] Keep the preview evidence below at 0.3.4. Prepare 0.3.5 for publication by CI after the conductor merges.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `ui/Dockerfile`
+  - `packages/chat-core/**`
+  - `api/src/services/chat-service.ts`
+  - `package-lock.json`
+  - `ui/package-lock.json`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
+  - `plan/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `.github/workflows/**`
   - `api/drizzle/*.sql`
 - **Exception process**:
-  - [x] Require a BRxx-EXn entry with reason, impact and rollback before changing restricted paths.
+  - [x] Record reason, impact and rollback before exceptions.
+  - [x] BRSTP-EX1 — Include the shared hosted round driver from A2 and the two workspace locks for 0.3.5. To roll back, revert the stack and lock updates together.
 
 ## Feedback Loop
-- [x] Based on #1259 (be4a1b781) for the Alpine 3.24 E2E r35 pin. Only the UI runtime changes on top.
-- [x] Verified non-root nginx -t, HTTP 200 and 404, asset caching, API, memory and discovery proxying to a test upstream and clean shutdown.
-- [x] Trivy found seven Alpine packages and zero HIGH or CRITICAL findings in the saved image. The nginx binary comes from the digest-pinned stage, outside the runtime APK inventory.
-- [x] Kubernetes probes GET / on port 5173. Compose waits for API health. No UI command needs wget.
+- [x] Close Hydrogen M4 on top of #1249.
 
-## Orchestration Mode
-- [x] Multi-branch with separate exception and runtime PRs.
+## AI Flaky tests
+- [x] Offline fixtures only.
+
+## Orchestration Mode (AI-selected)
+- [x] Multi-branch stack A1 → A2 → A3 → B1 → B2 → B3 → B4 → B5. Reuse the port allocation serially.
+
+## UAT Management (in orchestration context)
+- [x] Qualify the Node entry in isolation. No UI changes.
 
 ## Plan / Todo (lot-based)
-- [x] Trace the entrypoint, ui/nginx/default.conf, Compose overrides and deploy/k8s/base/40-ui.yaml.
-- [x] Keep nginx, its dependencies and package records in a scratch stage and preserve static assets and proxy routes.
-- [ ] Confirm smoke, E2E and required checks in CI.
+- [x] Check branch and scope.
+- [x] Reproduce both pressure failures in packages/chat-core/tests/integration/compact-whole-groups.test.ts.
+- [x] Recount and checkpoint the retained view while preserving complete journal entries.
+- [x] Verify strict types, package tests, router and isolated Node preview.
+- [x] RED — recounted retained tail exceeded the budget and a second complete tool round hit the hard stop.
+- [x] Keep in-flight summaries provisional so a failed journal cannot expose a partial turn. Persist the recounted committed view, coverage and digest together.
+- [x] Production additions against feat/stp-score-b4 — 56.
+- [x] Preview `/home/antoinefa/src/sentropic/tmp/clones/stp-score/tmp/preview-b5-review/sentropic-chat-core-0.3.4.tgz`
+- [x] SHA-256 `04f2f103c2971d4abb20863a7728dc74d5c8f939829bb325e7efae30b58f1748`
+- [x] GREEN — 796 tests, strict types, isolated Node archive, four router cases, 36 budget traces and 40 hosted summaries passed.
+- [x] Merge main at ee565d200 into the assembled A1 through B5 stack at 731cc00aa without conflicts.
+- [x] Check npm latest (0.3.4), document 0.3.5 and refresh both workspace locks through chat-migration-lockfiles.
+- [x] Update the release assertion in tests/runtime/chat-core-host.spec.ts after it rejected the new manifest version. Keep exact version matching.
