@@ -141,7 +141,7 @@
     "tests/interop-gate/browser.ts"
   ],
   "files": {
-    "Dockerfile": "6a1fc3ee97bc5dd861f9df5a9286242334eb019620a82725bc01a2d31f78ec02",
+    "Dockerfile": "a0f30dfc56672fd96d4380b83d5339a11afa88ac59a39e2105087c6846656d26",
     "deploy/sql/audit-schema.sql": "e68322e3b6ba80f9b0432a4028647a3fab7ec8995f2e1d0767f96e4fc03ca295",
     "deploy/sql/kustomization.yaml": "11b1a740c9dc2eb77b451a6bd43ba115f436c014b4d1bf8e3b9fc1dd73d4e903",
     "deploy/sql/step-up-schema.sql": "b124a36761e03ef35d9e2bc8a1fa4d2a27f8e6d77aeacdbbd5bd786ea2c4dba0",
