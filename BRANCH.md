@@ -40,6 +40,7 @@
   - [x] Record reason, impact and rollback before exceptions.
 
 ## Feedback Loop
+- [x] Merged 441549cdb from origin/feat/rcc-projection for T1 stream encoder.
 - [x] Merged 4b8b6465a from origin/feat/rcc-projection for M4 fixtures.
 - [x] Merged 0fe9b53c3 from origin/feat/rcc-projection for M3 watch checks.
 - [x] Merged f11205bb7 from origin/feat/rcc-projection for M2 permission profile.
