@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/remote",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "private": true,
   "description": "Sentropic Remote control product: server, broker, catalogue, terminal UI and audit sinks (relocated from sentropic-apps apps/remote at b0a2fcc) and its Cluster Mesh feature (RC1 + RC2).",
   "type": "module",
