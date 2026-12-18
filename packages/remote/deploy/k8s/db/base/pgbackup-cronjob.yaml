@@ -1,0 +1,567 @@
+# Daily logical backup of the tier database to the platform S3 bucket.
+#
+# Model: the live `pgbackup` CronJob of sentropic-apps (same fail-closed
+# shape — dump to a file, prove the file, upload, then prove the object), with
+# this tier's images and one database instead of three.
+#
+# Major version: `pg_dump` and `pg_restore` must be the same major version as the
+# server, because a dump written by a newer client is not guaranteed to restore
+# into an older server. The `dump` initContainer therefore runs the server image
+# itself (`postgres:17-alpine`, same digest as the StatefulSet), and the `backup`
+# container is the hardened toolbox, which holds no database credential and never
+# opens a connection: it only uploads the file and prunes the bucket.
+#
+# The pod label `app.kubernetes.io/component: pgbackup` is REQUIRED: the
+# platform's `postgres-ingress` NetworkPolicy admits TCP 5432 to the postgres
+# pods from this peer alongside the app and migration Job. The superuser credential
+# from `remote-postgres-auth` is projected into the `dump` container only, the S3
+# keys from `remote-pgbackup` into the `backup` container only.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: remote-pgbackup
+  labels:
+    app.kubernetes.io/name: remote-pgbackup
+    app.kubernetes.io/component: pgbackup
+    app.kubernetes.io/part-of: remote
+spec:
+  # Daily, in the quiet hour of both tiers. The stamp inside the object name is
+  # UTC, so a shift of this schedule never reorders the dumps.
+  schedule: "30 2 * * *"
+  timeZone: Etc/UTC
+  # A second run never overlaps the first: two dumps of the same database at
+  # once only contend for the connection slot.
+  concurrencyPolicy: Forbid
+  # A missed schedule (controller down, quota exhausted) is retried within the
+  # hour, then skipped rather than fired late against a stale slot.
+  startingDeadlineSeconds: 3600
+  # The namespace quota counts pods in every phase, terminal ones included, and
+  # in the worst case it is exactly full (README.md, Quota fit). So one finished
+  # success and one finished failure are all this CronJob may leave behind. The
+  # TTL in the job template is the real bound on that footprint; these two keep
+  # it bounded even with the TTL controller unavailable.
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/name: remote-pgbackup
+        app.kubernetes.io/component: pgbackup
+        app.kubernetes.io/part-of: remote
+    spec:
+      # No retry pod. A backup that fails has to be seen, and a second pod
+      # spends quota the namespace does not have to spare while hiding the
+      # failure behind one more attempt. One failed run, one red Job, one
+      # operator: the alert is the Job failing on its first pod.
+      backoffLimit: 0
+      # The finished Job and its pod go away an hour after they end, so a run's
+      # footprint on `count/pods` never outlives it by more than that hour. The
+      # failure stays inspectable inside the hour, and the history limits above
+      # cap what a burst of runs can pile up.
+      ttlSecondsAfterFinished: 3600
+      # The dump of this database takes seconds. The deadline bounds a hung
+      # connection or a stalled upload without leaving the Job pending for a
+      # day.
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: remote-pgbackup
+            app.kubernetes.io/component: pgbackup
+            app.kubernetes.io/part-of: remote
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          # Pod Security Admission `restricted`: non-root, RuntimeDefault
+          # seccomp, no privilege escalation, every capability dropped. 65534 is
+          # the unprivileged `nobody` both images provide; `pg_dump` is a client
+          # tool and needs no `postgres` uid, and one uid writing then reading
+          # the work volume keeps the hand-over free of any chown. Change it
+          # here, and only here, if an image ever ships another non-root uid.
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            fsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          initContainers:
+            - name: dump
+              # The server image, by the digest the StatefulSet pins: client and
+              # server are one major version by construction.
+              image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              # Only the client tools run: `command` bypasses the image's server
+              # entrypoint, so this container never starts a cluster.
+              command: [sh, -c]
+              args:
+                - |
+                  # Fail closed: an unset binding would dump the wrong database,
+                  # or none.
+                  set -eu
+                  : "${PGDATABASE:?PGDATABASE is required}"
+                  : "${WORK:?WORK is required}"
+
+                  echo "dumping ${PGDATABASE} from ${PGHOST}:${PGPORT}"
+
+                  # One exported snapshot for the dump AND for the manifest.
+                  # The counts have to describe the archive, not a database that
+                  # moved after it: `audit.events` is append-only and busy, so a
+                  # count taken a second later would disagree with the rows the
+                  # dump holds and the restore test of README.md step f would
+                  # fail on a perfectly good backup. A psql session opens a
+                  # REPEATABLE READ transaction, exports its snapshot and stays
+                  # parked while pg_dump imports that same snapshot; the count
+                  # query then runs in that session and that transaction, and
+                  # only then does the session commit.
+                  #
+                  # BusyBox sh has no `coproc`, so the session is held open by a
+                  # fifo it reads and one write end this script keeps. Its
+                  # results come back through psql's own `\o` files rather than
+                  # through a pipe this shell reads, so nothing here depends on
+                  # how a client flushes a pipe. The transaction is short-lived
+                  # on purpose: it holds back vacuum while it is open.
+                  session_in="${WORK}/snapshot.session"
+                  snapshot_file="${WORK}/remote.snapshot"
+                  counts_sql="${WORK}/remote.counts.sql"
+                  session_log="${WORK}/snapshot.session.log"
+                  rm -f "${session_in}" "${snapshot_file}" "${WORK}/remote.manifest.body"
+                  mkfifo "${session_in}"
+                  session_pid=''
+                  session_stop() {
+                    if [ -n "${session_pid}" ]; then
+                      kill "${session_pid}" 2>/dev/null || true
+                      wait "${session_pid}" 2>/dev/null || true
+                    fi
+                  }
+                  trap session_stop EXIT HUP INT TERM
+
+                  # The query the restore test runs against the restored
+                  # database: exact counts, one line per table, in the format
+                  # both sides compare.
+                  cat > "${counts_sql}" <<'SQL'
+                  select format('%I.%I|%s', n.nspname, c.relname,
+                                ((xpath('/table/row/c/text()', query_to_xml(
+                                    format('select count(*) as c from %I.%I', n.nspname, c.relname),
+                                    false, false, '')))[1])::text)
+                    from pg_class c
+                    join pg_namespace n on n.oid = c.relnamespace
+                   where c.relkind = 'r'
+                     and n.nspname in ('remote', 'audit')
+                   order by n.nspname, c.relname;
+                  SQL
+
+                  psql -X -q -t -A -v ON_ERROR_STOP=1 -d "${PGDATABASE}" \
+                    < "${session_in}" > "${session_log}" 2>&1 &
+                  session_pid=$!
+                  # A fifo opened read-write never blocks, so a session that died
+                  # before reading cannot hang this script.
+                  exec 3<> "${session_in}"
+                  printf '%s\n' \
+                    'BEGIN ISOLATION LEVEL REPEATABLE READ;' \
+                    "\\o ${snapshot_file}" \
+                    'SELECT pg_export_snapshot();' \
+                    '\o' >&3
+
+                  # The bare `\o` closes that file, so a non-empty one means the
+                  # snapshot is exported and its transaction is still open.
+                  tries=0
+                  while [ ! -s "${snapshot_file}" ]; do
+                    tries=$((tries + 1))
+                    if [ "${tries}" -gt 60 ]; then
+                      cat "${session_log}" >&2 || true
+                      echo "the session exported no snapshot within 60s" >&2
+                      exit 1
+                    fi
+                    sleep 1
+                  done
+                  snapshot="$(tr -d ' \n\r' < "${snapshot_file}")"
+                  [ -n "${snapshot}" ] \
+                    || { echo "the exported snapshot has an empty id" >&2; exit 1; }
+                  echo "dumping ${PGDATABASE} as of exported snapshot ${snapshot}"
+
+                  # Custom format: one self-describing archive that pg_restore
+                  # reads selectively. Ownership and ACLs are kept, so a restore
+                  # reproduces the grants the migration Job verified; the roles
+                  # come from bootstrap-roles.sql on a fresh cluster.
+                  pg_dump --format=custom --dbname="${PGDATABASE}" \
+                    --snapshot="${snapshot}" --file="${DUMP_FILE}"
+
+                  # The counts run in the exporting session, inside the same
+                  # transaction, so they see exactly the rows the archive holds.
+                  # `\q` ends the session and the wait is what turns an error in
+                  # it — a failed count, a broken include — into this container
+                  # failing before anything reaches the bucket.
+                  printf '%s\n' \
+                    "\\o ${WORK}/remote.manifest.body" \
+                    "\\i ${counts_sql}" \
+                    '\o' \
+                    'COMMIT;' \
+                    '\q' >&3
+                  exec 3>&-
+                  if ! wait "${session_pid}"; then
+                    cat "${session_log}" >&2 || true
+                    echo "the snapshot session failed, no manifest was written" >&2
+                    exit 1
+                  fi
+                  session_pid=''
+
+                  # An empty archive must never reach the bucket.
+                  test -s "${DUMP_FILE}" \
+                    || { echo "pg_dump produced an empty archive" >&2; exit 1; }
+
+                  # Read the WHOLE archive, not its catalogue: `pg_restore --list`
+                  # proves the table of contents alone, while writing the archive
+                  # out to /dev/null decompresses every data block and fails on a
+                  # truncated or corrupt payload. This pg_restore is the server's
+                  # own major version, so it is the restore path's own check.
+                  pg_restore --file=/dev/null "${DUMP_FILE}" \
+                    || { echo "the archive does not read back end to end" >&2; exit 1; }
+
+                  # The identity of the archive, in the shared volume: the
+                  # uploader refuses a file whose size or hash differs from these,
+                  # and it prunes nothing before the bucket reports that same
+                  # size.
+                  wc -c < "${DUMP_FILE}" > "${WORK}/remote.dump.size"
+                  sha256sum "${DUMP_FILE}" > "${WORK}/remote.dump.sha256.sum"
+                  awk '{ print $1 }' "${WORK}/remote.dump.sha256.sum" > "${WORK}/remote.dump.sha256"
+
+                  # The manifest the restore test compares against: the identity
+                  # of the archive, the snapshot the counts were taken on, and
+                  # those counts. Comment lines start with `#`, so the restore
+                  # side strips them and compares table lines only.
+                  test -s "${WORK}/remote.manifest.body" \
+                    || { echo "the manifest lists no table in schemas remote and audit" >&2; exit 1; }
+                  awk '!/[|][0-9]+$/ { exit 1 }' "${WORK}/remote.manifest.body" \
+                    || { echo "missing or invalid table count in the manifest" >&2; exit 1; }
+
+                  {
+                    printf '# bytes=%s\n' "$(cat "${WORK}/remote.dump.size")"
+                    printf '# sha256=%s\n' "$(cat "${WORK}/remote.dump.sha256")"
+                    printf '# snapshot=%s\n' "${snapshot}"
+                    cat "${WORK}/remote.manifest.body"
+                  } > "${WORK}/remote.manifest"
+
+                  echo "dump ${DUMP_FILE} complete: $(cat "${WORK}/remote.dump.size") bytes, sha256 $(cat "${WORK}/remote.dump.sha256"), $(wc -l < "${WORK}/remote.manifest.body") table(s) in the manifest"
+              env:
+                # Dump as the superuser the server itself was created with: the
+                # same Secret the postgres container projects, so a credential
+                # rotation is one Secret edit for both workloads.
+                - name: PGUSER
+                  valueFrom:
+                    secretKeyRef:
+                      name: remote-postgres-auth
+                      key: POSTGRES_USER
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: remote-postgres-auth
+                      key: POSTGRES_PASSWORD
+                # The one database of the tier, over the Service of this
+                # namespace. The pod runs in that namespace, so the short name is
+                # the tier-correct one.
+                - name: PGDATABASE
+                  value: remote
+                - name: PGHOST
+                  value: remote-postgres
+                - name: PGPORT
+                  value: "5432"
+                # The file handed over to the upload container, in the shared
+                # volume, and the directory holding the sidecars of the hand-over
+                # (size, sha256, manifest). The uploader names the object from the
+                # UTC upload time plus the Job pod name, so the retention sort
+                # stays chronological.
+                - name: DUMP_FILE
+                  value: /work/remote.dump
+                - name: WORK
+                  value: /work
+                # Every write of this container lands in /work: the root
+                # filesystem is read-only.
+                - name: HOME
+                  value: /work
+                - name: TMPDIR
+                  value: /work
+              volumeMounts:
+                - name: work
+                  mountPath: /work
+              # Explicit requests and limits: the namespace LimitRange would
+              # otherwise default them, and the ResourceQuota charges what is
+              # declared here.
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  cpu: 500m
+                  memory: 512Mi
+          containers:
+            - name: backup
+              # busybox sh and s5cmd, pinned by the digest base-images currently
+              # rolls (rollout.json `current.toolbox`, 2026-12-14). A digest bump
+              # is a reviewed change.
+              image: ghcr.io/rhanka/base/toolbox:1@sha256:513547c7ac89b681363da6859d6ea2eb04878dbe5e73ad19a28c5e8bee5e3a69
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              command: [sh, -c]
+              args:
+                - |
+                  # Fail closed: an unset binding would write to the wrong
+                  # bucket, or to none.
+                  set -eu
+                  : "${S3_BUCKET:?S3_BUCKET is required}"
+                  : "${S3_ENDPOINT:?S3_ENDPOINT is required}"
+                  # BusyBox ash has pipefail; enable it where the shell provides
+                  # it, so no intermediate stage of a pipeline can fail silently.
+                  # Nothing below depends on it — every stage writes a file and
+                  # its exit status is checked — but a later edit that adds a pipe
+                  # stays fail-closed.
+                  if ( set -o pipefail ) 2>/dev/null; then
+                    set -o pipefail
+                  fi
+
+                  work=/work
+                  # How many dumps stay under the prefix after this run.
+                  keep=14
+                  dump="${work}/remote.dump"
+                  die() {
+                    echo "backup: $*" >&2
+                    exit 1
+                  }
+                  s3() { s5cmd --endpoint-url "${S3_ENDPOINT}" "$@"; }
+
+                  # The one family this Job owns, uploads and prunes: nothing else
+                  # under the prefix is ever read, written or deleted. A
+                  # fixed-width UTC stamp comes first, so a lexicographic sort is
+                  # chronological; the suffix after it keeps two runs of the same
+                  # second apart.
+                  key_re='^remote-[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9._-]+\.dump$'
+
+                  # The archive the dump initContainer proved, with the size and
+                  # the hash it recorded: a file that changed in the volume between
+                  # the two containers is not uploaded.
+                  test -s "${dump}" || die "no dump to upload at ${dump}"
+                  tr -d ' \n' < "${work}/remote.dump.size" > "${work}/size.recorded" \
+                    || die "cannot read ${work}/remote.dump.size"
+                  size_recorded="$(cat "${work}/size.recorded")"
+                  [ -n "${size_recorded}" ] || die "the dump container recorded no size"
+                  tr -d ' \n' < "${work}/remote.dump.sha256" > "${work}/sha.recorded" \
+                    || die "cannot read ${work}/remote.dump.sha256"
+                  sha_recorded="$(cat "${work}/sha.recorded")"
+                  [ -n "${sha_recorded}" ] || die "the dump container recorded no sha256"
+
+                  wc -c < "${dump}" > "${work}/size.local.raw" || die "cannot size ${dump}"
+                  tr -d ' \n' < "${work}/size.local.raw" > "${work}/size.local"
+                  size_local="$(cat "${work}/size.local")"
+                  [ "${size_local}" = "${size_recorded}" ] \
+                    || die "the volume holds ${size_local} bytes, the dump container recorded ${size_recorded}"
+
+                  sha256sum "${dump}" > "${work}/sha.local.raw" || die "cannot hash ${dump}"
+                  awk '{ print $1 }' "${work}/sha.local.raw" > "${work}/sha.local"
+                  sha_local="$(cat "${work}/sha.local")"
+                  [ "${sha_local}" = "${sha_recorded}" ] \
+                    || die "the volume hashes to ${sha_local}, the dump container recorded ${sha_recorded}"
+
+                  # Object name: remote-<UTC stamp>-<suffix>.dump. The suffix is
+                  # the Job pod name, which Kubernetes makes unique per Job, so a
+                  # manual Job and the scheduled one cannot collide inside the same
+                  # second; 8 random hex bytes cover a shell that exports no
+                  # HOSTNAME. `concurrencyPolicy: Forbid` covers the scheduled runs
+                  # only, never a Job created by hand.
+                  ts="$(date -u +%Y%m%dT%H%M%SZ)" || die "cannot read the clock"
+                  suffix="${HOSTNAME:-}"
+                  if [ -z "${suffix}" ]; then
+                    suffix="$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+                  fi
+                  [ -n "${suffix}" ] || die "no suffix for the object name"
+                  key="remote-${ts}-${suffix}.dump"
+                  object="s3://${S3_BUCKET}/${S3_PREFIX}${key}"
+                  manifest_object="${object}.manifest"
+
+                  # --- upload, then exactly one listing of the family ---------
+                  s3 cp "${dump}" "${object}" || die "upload of ${object} failed"
+                  s3 cp "${work}/remote.manifest" "${manifest_object}" \
+                    || die "upload of ${manifest_object} failed"
+
+                  listing="${work}/listing.txt"
+                  s3 ls "s3://${S3_BUCKET}/${S3_PREFIX}remote-*" > "${listing}" \
+                    || die "listing s3://${S3_BUCKET}/${S3_PREFIX}remote-* failed"
+                  test -s "${listing}" \
+                    || die "the listing of ${S3_PREFIX}remote-* is empty right after the upload"
+
+                  # Parse that one listing in checked stages: a masked stage would
+                  # turn a broken listing into an empty key set, and an empty key
+                  # set would skip retention without a word. Both documented
+                  # `s5cmd ls` shapes are read — one S3 URL per line for a
+                  # wildcard, `date time size name` for a single object — because
+                  # the key is the last field in either.
+                  sed 's#.*/##' "${listing}" > "${work}/names.txt" \
+                    || die "cannot strip paths from the listing"
+                  awk '{ print $NF }' "${work}/names.txt" > "${work}/names.txt.last" \
+                    || die "cannot read the key field of the listing"
+                  grep -E "${key_re}" "${work}/names.txt.last" > "${work}/keys.txt" \
+                    || die "the listing holds no key of the dump family, although ${key} was just uploaded"
+                  sort "${work}/keys.txt" > "${work}/dumps.txt" || die "cannot sort the key list"
+                  total="$(wc -l < "${work}/dumps.txt")"
+                  grep -Fx -- "${key}" "${work}/dumps.txt" > /dev/null \
+                    || die "${key} is in the bucket but not in the listing this run parsed"
+
+                  # The bucket must report the size of the archive this pod holds,
+                  # before anything is pruned. A wildcard listing carries the size
+                  # column; when a listing shape carries none, one targeted query
+                  # on the single object supplies it. The retention enumeration
+                  # itself is never repeated.
+                  size_in() {
+                    awk -v k="${key}" '
+                      { n = $NF; sub(/^.*\//, "", n)
+                        if (n != k) next
+                        for (i = 1; i < NF; i++) if ($i ~ /^[0-9]+$/) s = $i
+                        if (s != "") { print s; exit } }' "$1"
+                  }
+                  listed_size="$(size_in "${listing}")"
+                  if [ -z "${listed_size}" ]; then
+                    s3 ls "${object}" > "${work}/object.txt" || die "listing ${object} failed"
+                    listed_size="$(size_in "${work}/object.txt")"
+                  fi
+                  [ -n "${listed_size}" ] || die "no listing reports a size for ${key}"
+                  [ "${listed_size}" = "${size_local}" ] \
+                    || die "${key} is ${listed_size} bytes in the bucket and ${size_local} locally"
+
+                  # --- retention ----------------------------------------------
+                  prune=$(( total - keep ))
+                  if [ "${prune}" -gt 0 ]; then
+                    # Delete the head of ONE sorted listing, and only keys
+                    # strictly older than the `keep` newest keys of that same
+                    # listing. A manual Job and the scheduled one may run
+                    # together: each prunes from its own listing and keeps its own
+                    # newest `keep`, so `keep` keys newer than anything it deletes
+                    # always survive and a key younger than the cutoff is never a
+                    # candidate. No lock is needed for that to hold.
+                    #
+                    # One race is left and it is not a data risk: a run that
+                    # listed before the other uploaded can see `keep`+1 keys in its
+                    # final listing and fail the count assertion below. Nothing
+                    # younger than the cutoff was deleted, and the next schedule
+                    # trims the extra key, so a manual run outside the 02:30 UTC
+                    # window stays quiet.
+                    head -n "${prune}" "${work}/dumps.txt" > "${work}/prune.txt" \
+                      || die "cannot compute the prune set"
+                    # Two runs may also pick the same oldest victim. The one that
+                    # loses the race finds the key already gone, which is the
+                    # state it wanted: not-found is not a failure, and anything
+                    # else still is. A store that reports both the same way
+                    # cannot corrupt anything — the count and presence
+                    # assertions below still gate the run.
+                    prune_one() {
+                      prune_target="$1"
+                      s3 rm "${prune_target}" 2> "${work}/rm.err" && return 0
+                      if grep -Eqi 'nosuch|not[ _-]?found|does not exist|no such|404|410' "${work}/rm.err"; then
+                        echo "already pruned: ${prune_target}"
+                        return 0
+                      fi
+                      cat "${work}/rm.err" >&2 || true
+                      return 1
+                    }
+                    while IFS= read -r victim; do
+                      [ -n "${victim}" ] || continue
+                      [ "${victim}" != "${key}" ] || die "refusing to prune the object this run uploaded"
+                      echo "pruning s3://${S3_BUCKET}/${S3_PREFIX}${victim} (and its .manifest)"
+                      prune_one "s3://${S3_BUCKET}/${S3_PREFIX}${victim}" \
+                        || die "pruning ${victim} failed"
+                      prune_one "s3://${S3_BUCKET}/${S3_PREFIX}${victim}.manifest" \
+                        || die "pruning ${victim}.manifest failed"
+                    done < "${work}/prune.txt"
+                  fi
+
+                  # --- the state this Job claims -------------------------------
+                  # Re-read the family: the retained count and the presence of the
+                  # new key are what this Job asserts, not the deletions it meant
+                  # to make.
+                  s3 ls "s3://${S3_BUCKET}/${S3_PREFIX}remote-*" > "${work}/listing.after.txt" \
+                    || die "the listing after the prune failed"
+                  test -s "${work}/listing.after.txt" || die "the listing after the prune is empty"
+                  sed 's#.*/##' "${work}/listing.after.txt" > "${work}/names.after.txt" \
+                    || die "cannot strip paths from the final listing"
+                  awk '{ print $NF }' "${work}/names.after.txt" > "${work}/names.after.last" \
+                    || die "cannot read the key field of the final listing"
+                  grep -E "${key_re}" "${work}/names.after.last" > "${work}/keys.after.txt" \
+                    || die "the final listing holds no key of the dump family"
+                  sort "${work}/keys.after.txt" > "${work}/dumps.after.txt" \
+                    || die "cannot sort the final key list"
+                  final="$(wc -l < "${work}/dumps.after.txt")"
+                  [ "${final}" -le "${keep}" ] \
+                    || die "${final} dumps remain under the prefix, more than the ${keep} this Job keeps"
+                  grep -Fx -- "${key}" "${work}/dumps.after.txt" > /dev/null \
+                    || die "${key} is not in the final listing"
+
+                  echo "backup ${object} complete: ${size_local} bytes, sha256 ${sha_local}; ${final} dump(s) under the prefix (keep ${keep})"
+
+              env:
+                # S3 bindings, from the platform Secret `remote-pgbackup`. No
+                # database credential: this container uploads a file.
+                - name: AWS_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: remote-pgbackup
+                      key: S3_ACCESS_KEY
+                - name: AWS_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: remote-pgbackup
+                      key: S3_SECRET_KEY
+                - name: AWS_REGION
+                  valueFrom:
+                    secretKeyRef:
+                      name: remote-pgbackup
+                      key: S3_REGION
+                - name: S3_ENDPOINT
+                  valueFrom:
+                    secretKeyRef:
+                      name: remote-pgbackup
+                      key: S3_ENDPOINT
+                - name: S3_BUCKET
+                  valueFrom:
+                    secretKeyRef:
+                      name: remote-pgbackup
+                      key: S3_BUCKET
+                - name: S3_PREFIX
+                  valueFrom:
+                    secretKeyRef:
+                      name: remote-pgbackup
+                      key: S3_PREFIX
+                # The archive the initContainer left in the shared volume.
+                - name: DUMP_FILE
+                  value: /work/remote.dump
+                # Every write of this container lands in /work: the root
+                # filesystem is read-only.
+                - name: HOME
+                  value: /work
+                - name: TMPDIR
+                  value: /work
+              workingDir: /work
+              volumeMounts:
+                - name: work
+                  mountPath: /work
+              # Explicit requests and limits: the namespace LimitRange would
+              # otherwise default them, and the ResourceQuota charges what is
+              # declared here.
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  cpu: 500m
+                  memory: 512Mi
+          volumes:
+            # The bound is part of the fail-closed design: an archive that
+            # outgrows it fails this pod instead of filling the node's scratch
+            # disk, and the file is released as soon as it is uploaded.
+            - name: work
+              emptyDir:
+                sizeLimit: 2Gi

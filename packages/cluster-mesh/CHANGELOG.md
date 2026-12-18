@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.31.2
+
+- Namespace upgrade bridge (`./hono/upgrade-bridge`, `./hono/mounts`): one
+  Node `'upgrade'` listener resolves the request path through the same mount
+  map the HTTP routers use, so a namespace that answers `/apps/auth` also
+  answers upgrades under `/apps` and a host that overrides the mount moves
+  both seams together. Unknown paths, disabled namespaces and a draining
+  instance (`accept` returning `false`) are refused before any dial, and the
+  namespace's own upgrade surface is handed the Node upgrade triple. Namespace
+  modules may declare `createUpgrade`, and the runtime generation is forwarded
+  to both factories, so a namespace serves the generation that owns it.
+- Upgrade drain reaches admissions already in flight: the bridge takes an
+  optional `signal` that aborts when the owning generation drains, and hands the
+  namespace that `signal` and an `accepting()` check with the Node triple, so an
+  asynchronous admission is cancelled instead of completing on a draining
+  instance. The bridge also owns the socket errors Node stops handling once
+  `'upgrade'` fires: a client reset during admission no longer raises an
+  uncaught exception.
+- The HTTP plugin hands the runtime generation to a namespace only when the host
+  exposes one: a host that predates it keeps mounting its namespaces.
+- Remote-control composition (`./compose/remote`): prepare the `/apps`
+  remote-control feature as a first-party in-process module on the mutualized
+  instance. A disabled feature mounts neither routes nor upgrades and never
+  invokes the host factory; an enabled one is built from the same route surface
+  as its dedicated deployment, `/apps` mounted at `/`, so the public URLs are
+  preserved. `disabledNamespaceModule` also accepts `/apps`.
+- The `@sentropic/contracts` floor moves to `^0.3.2`, the release that declares
+  the namespace upgrade seam (`ClusterMeshNamespaceUpgrade`, `createUpgrade`).
+
 ## 0.31.1
 
 - SQLite refusals name the Node.js releases that meet the default minimum and
