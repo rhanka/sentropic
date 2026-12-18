@@ -1,20 +1,26 @@
-# Fix parallel invitation issues exhausting PostgreSQL retries
+# Revoke the tier Remote OAuth client and prepare rollback for production
 
 ## Objective
-- [x] Accept ten valid concurrent issues for one inviter, then refuse the eleventh with 429.
+- [x] Scope M9 to the exact Remote client and its grants. Keep Pages and shared keys intact.
 
 ## Scope / Guardrails
-- [x] Use the isolated tmp/n15-quota-parallel-issue worktree and test-quota-race with ports 9292, 5592 and 1292.
-- [x] Preserve serializable writes, the quota caps, error handling and the original assertions.
+- [x] Use tmp/clones/remote-rollback, test-remote-rollback, ports 9592 / 5892 / 1592.
+- [x] No cluster changes or merge. Use the existing registration Job for controlled reapplication.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `api/src/routes/invitations.ts`
-  - `api/src/services/identity/cm-transaction.ts`
-  - `api/tests/api/invitations-quotas.test.ts`
-- **Forbidden Paths (must not change in this branch)**:
+  - `packages/remote/deploy/**`
+  - `packages/remote/tests/**`
+  - `api/src/scripts/**`
+  - `api/tests/api/auth/**`
+  - `api/package.json`
+  - `deploy/k8s/base/*oauth-remote*.yaml`
+  - `deploy/k8s/overlays/preprod/idp-identity-sync/**`
+  - `deploy/ci/idp-identity-sync/**`
+  - `scripts/ci/oauth-remote*.mjs`
   - `Makefile`
+- **Forbidden Paths (must not change in this branch)**:
   - `docker-compose*.yml`
   - `.cursor/rules/**`
   - `plan/**`
@@ -23,24 +29,25 @@
   - `.github/workflows/**`
 
 ## Feedback Loop
-- [x] Main run 50195055080 returned nine 202 responses and one 503 following 43 PostgreSQL 40001 errors.
-- [x] The subject lock waits inside a serializable snapshot. A concurrent commit makes that snapshot stale at the invite_limits insert. Three outer attempts with up to three transactions each can all fail.
-- [x] Reproduced HTTP 503 on three isolated runs with three inviters issuing eleven requests each. PostgreSQL persisted 26, 23 and 25 offers respectively, matching the counters.
-- [x] Acquire ordered session locks for the client, inviter and hashed recipient before BEGIN on the transaction connection. Release on success or discard the connection on error. Preserve the existing retry and isolation settings.
-- [x] Both parallel cases passed five consecutive runs after the change. Each inviter committed ten offers and received one 429. No new quota serialization failures or remaining advisory locks.
+- [x] BR09-EX1 permits Makefile for a governed Remote Job and test wiring. Remove the additive target and test entry to revert.
 
 ## AI Flaky tests
 - [x] No exceptions requested.
 
 ## Orchestration Mode (AI-selected)
-- [x] Mono-branch for the N15 API fix.
+- [x] Mono-branch for the rollback rehearsal.
 
 ## UAT Management
-- [x] Verify the HTTP response and persisted quota on PostgreSQL. No UI, browser extension or IDE changes.
+- [ ] Operator rehearses units 1–7 in preprod. No UI, plugin or IDE changes.
 
 ## Plan / Todo (lot-based)
-- [x] Lot 0 — Check the branch and inspect the endpoint failure.
-- [x] Lot 1 — Reproduce the concurrent requests locally and identify the failing SQL statement.
-- [x] Lot 2 — Fix the cause and repeat api/tests/api/invitations-quotas.test.ts in isolation.
-- [x] Lot 3 — Check api/tests/api/invitations-*.test.ts, api/tests/unit/invitations-quotas.test.ts, api/tests/unit/identity/cm-transaction-failure-log.test.ts, API types and lint.
-- [ ] Lot 4 — Verify the required PR checks and review threads. Leave the merge to the conductor.
+- [x] Inspect the activation receipt, IdP and pinned site-login implementation.
+- [x] Pin Traefik hairpin egress in manifests.test.ts.
+- [ ] Separate optional audit keys in overlay-contract.test.ts and check credential-projection.test.ts.
+- [ ] Normalize effective ACLs in the restore procedure.
+- [ ] Record cookie evidence and run session-rollback.test.ts.
+- [ ] Implement transactional client removal and verification.
+- [ ] Protect tier-local Remote policy and grants during sync and run clients-test.sh.
+- [ ] Exercise the governed Job wrapper locally.
+- [ ] Prove HTTP refusals, reapplication and policy isolation in oauth-remote-rollback.test.ts.
+- [ ] Document rehearsal commands and verify PR checks and review threads.

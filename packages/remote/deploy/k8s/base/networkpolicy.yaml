@@ -50,3 +50,14 @@ spec:
     - ports:
         - protocol: TCP
           port: 443
+    # The in-cluster load balancer can DNAT the public issuer to Traefik.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports:
+        - protocol: TCP
+          port: 8443
