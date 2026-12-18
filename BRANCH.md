@@ -12,8 +12,6 @@
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/chat-core/**`
-  - `ui/Dockerfile`
-  - `e2e/Dockerfile`
   - `api/src/services/chat-service.ts`
   - `package-lock.json`
   - `ui/package-lock.json`
@@ -30,7 +28,6 @@
   - [x] BRSTP-EX1 — Include the shared hosted round driver from A2 and the two workspace locks for 0.3.5. To roll back, revert the stack and lock updates together.
 
 ## Feedback Loop
-- [x] BR1223-EX3 — The E2E image fails CI on CVE-2026-124747. Carry the Alpine 3.24 fix from #1259 for UI and E2E only. Reverting the image commit restores the rejected r34 pins.
 - [x] Close Hydrogen M4 on top of #1249.
 
 ## AI Flaky tests
