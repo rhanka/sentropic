@@ -36,7 +36,7 @@
 ## Plan / Todo (lot-based)
 - [x] Lot 0 — Check branch, inspect auth and CSP, identify the IdP theme. Private package exempt from enforce-package-bump.
 - [x] Lot 1 — Require owner session for shell HTML in main-startup.test.ts, mesh-dedicated-origin.test.ts and candidate/image-smoke.ts.
-- [ ] Lot 2 — Verify API and WebSocket 401 responses without redirects in mesh-dedicated-origin.test.ts and candidate/image-smoke.ts.
+- [x] Lot 2 — Verify API and WebSocket 401 responses without redirects in mesh-dedicated-origin.test.ts and candidate/image-smoke.ts.
 - [ ] Lot 3 — Remove local login and cover logout and expired sessions in live-shell-ui.test.ts.
 - [ ] Lot 4 — Bundle the default DS and Inter, validate the shell in live-shell-ui.test.ts.
 - [ ] Lot 5 — Localize step-up screens and check CSP and assets in step-up-ui.test.ts and main-startup.test.ts.

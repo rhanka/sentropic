@@ -7,7 +7,7 @@ import type { BrowserFrame, BrowserRecord, BrokerSocket } from '../broker/protoc
 import { remoteMounts } from '../ports/remote.ts';
 import { LinkSequence, TRUNK_RECORD_MAX_BYTES } from './jcs-wire.ts';
 import { createBrowserTransport, createTrunkTransport, type MeshTransportOptions, type MeshTransportPeer } from './mesh-transport.ts';
-import type { BrowserConnection, BrowserUpgrade } from './remote.ts';
+import type { BrowserConnection, BrowserUpgrade, PrepareBrowserUpgrade } from './remote.ts';
 import type { StaticTrunkConnection, UpgradeSocket } from './trunk-v1-static.ts';
 
 // WebSocket and trunk upgrades carried THROUGH the Cluster Mesh (RC2). The
@@ -70,7 +70,7 @@ export interface RemoteMeshUpgradeOptions {
 
 export interface RemoteMeshUpgrade {
   /** Adapter handed to `createRemoteServer({ browser: … })`. */
-  readonly browserPort: { install(path: typeof browserUpgradePath, upgrade: BrowserUpgrade): void };
+  readonly browserPort: { install(path: typeof browserUpgradePath, upgrade: BrowserUpgrade, prepare?: PrepareBrowserUpgrade): void };
   /** The namespace upgrade surface the mesh bridge routes to. */
   readonly upgrade: RemoteMeshUpgradeSurface;
   /** Bytes accepted by the transports and not yet flushed, across live peers. */
@@ -146,6 +146,7 @@ export function createRemoteMeshUpgrade(options: RemoteMeshUpgradeOptions): Remo
   // resolves, so a late admission is disconnected first (M1, round 2).
   const admissions = new Set<Promise<void>>();
   let browserUpgrade: BrowserUpgrade | undefined;
+  let prepareBrowser: PrepareBrowserUpgrade | undefined;
   let accepting = true;
   let preAuth = 0;
   let closing: Promise<void> | undefined;
@@ -274,9 +275,14 @@ export function createRemoteMeshUpgrade(options: RemoteMeshUpgradeOptions): Remo
     if (request.route === browserUpgradePath) {
       const originOk = headerValue(raw.headers, 'origin') === options.origin;
       const cookieOk = cookieCount(headerValue(raw.headers, 'cookie'), options.cookieName) === 1;
-      if (!browserUpgrade || !isUpgradeRequest(request.method, raw.headers) || !originOk || !cookieOk) {
+      if (!browserUpgrade || !isUpgradeRequest(request.method, raw.headers) || !originOk) {
         options.audit.record('upgrade-refused');
         rejectUpgrade(socket.socket, '400 Bad Request');
+        return false;
+      }
+      if (!cookieOk) {
+        options.audit.record('upgrade-refused');
+        rejectUpgrade(socket.socket, '401 Unauthorized');
         return false;
       }
       return true;
@@ -295,22 +301,31 @@ export function createRemoteMeshUpgrade(options: RemoteMeshUpgradeOptions): Remo
 
   return {
     browserPort: {
-      install(path, upgrade) {
+      install(path, upgrade, prepare) {
         if (path !== browserUpgradePath) throw new Error('Invalid Remote browser mount');
         browserUpgrade = upgrade;
+        prepareBrowser = prepare;
       },
     },
 
     upgrade: {
       paths: [browserUpgradePath, trunkUpgradePath],
       preflight: preflightUpgrade,
-      handle(request, socket) {
+      async handle(request, socket) {
         if (!preflightUpgrade(request, socket)) return;
         const raw = socket.request;
         if (request.route === browserUpgradePath) {
-          const action = browserUpgrade!;
+          const browserRequest = requestFromUpgrade(raw);
+          const action = prepareBrowser ? await prepareBrowser(browserRequest) : browserUpgrade;
+          if (!accepting || socket.signal?.aborted || socket.accepting?.() === false || socket.socket.destroyed) {
+            return rejectUpgrade(socket.socket, '503 Service Unavailable');
+          }
+          if (!action) {
+            options.audit.record('upgrade-refused');
+            return rejectUpgrade(socket.socket, '401 Unauthorized');
+          }
           return browserServer.handleUpgrade(raw, socket.socket, socket.head, (peer) => {
-            wireBrowserPeer(peer, requestFromUpgrade(raw), action);
+            wireBrowserPeer(peer, browserRequest, action);
           });
         }
         if (request.route === trunkUpgradePath) {

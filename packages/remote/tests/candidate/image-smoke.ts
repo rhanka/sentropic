@@ -58,7 +58,7 @@ async function refusedUpgrade(): Promise<number | undefined> {
 }
 async function provesAppend(): Promise<void> {
   const before = await rows('upgrade-refused');
-  assert.equal(await refusedUpgrade(), 400);
+  assert.equal(await refusedUpgrade(), 401);
   await until('a refused upgrade is committed to audit.events', 5_000, async () => await rows('upgrade-refused') === before + 1);
 }
 
