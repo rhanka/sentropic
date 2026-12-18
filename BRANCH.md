@@ -35,6 +35,6 @@
 
 ## Plan / Todo (lot-based)
 - [x] Lot 0 — Check branch, read probeSession and the reconnect re-probe. Private package exempt from enforce-package-bump.
-- [ ] Lot 1 — Classify the probe as ok / 401 / unavailable, show an FR/EN retry message on unavailable, and guard one redirect per page load.
+- [x] Lot 1 — Classify the probe as ok / 401 / unavailable, show an FR/EN retry message on unavailable, and guard one redirect per page load.
 - [ ] Lot 2 — Cover 401, 503, network error, repeated failures and reconnect re-probe in live-shell-ui.test.ts.
 - [ ] Lot 3 — Run typecheck, lint, build and the full Remote suite. Watch the required CI. Leave the merge to the conductor.
