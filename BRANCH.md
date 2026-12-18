@@ -1,7 +1,7 @@
-# feat(cluster-mesh): define the linked graph v1 wire contract
+# feat(cluster-mesh): verify canonical linked graph bytes
 
 ## Objective
-- [x] Freeze the descriptor, block columns and safe byte vectors for GRAPH-EMBED M2.
+- [x] Bind graph blocks and manifests to the exact safe UTF-8 bytes for GRAPH-EMBED M18.
 
 ## Scope / Guardrails
 - [x] Use synthetic records and structural Engram pins only. Keep codecs and the reader for subsequent lots.
@@ -10,6 +10,8 @@
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/cluster-mesh/src/graph/**`
+  - `packages/cluster-mesh/src/compile/contract/**`
+  - `packages/cluster-mesh/src/shared/canonical.ts`
   - `packages/cluster-mesh/tests/graph/**`
   - `packages/cluster-mesh/package.json`
   - `packages/cluster-mesh/CHANGELOG.md`
@@ -26,7 +28,7 @@
   - [x] Record reason, impact and rollback before exceptions.
 
 ## Feedback Loop
-- [x] Reserve 0.31.1 for #1224. Leave merging to the conductor.
+- [x] Stack 0.31.3 on #1256 (48bc34c8e). Both PRs target main to run CI. Merge #1256 first. Leave merging to the conductor.
 
 ## AI Flaky tests
 - [x] Offline vectors only.
@@ -38,6 +40,7 @@
 - [x] Package only. No interactive UI changes.
 
 ## Plan / Todo (lot-based)
-- [x] Match the frozen linked pins at rhanka/engram@23da26f7c and the fr-literal-v1 profile.
-- [x] Test tests/graph/wire.spec.ts with canonical bytes, feature negotiation and malformed descriptors.
-- [x] Export ./graph/contract, align package and fixture versions, run package tests, lint and type checks.
+- [x] Exercise Node SHA-256, byte limits and canonical refusals in tests/graph/bytes.spec.ts.
+- [ ] Share the canonical encoder and digest with compile and rerun tests/compile and tests/graph.
+- [ ] Compare the same vectors in sandboxed Chromium via tests/graph/opaque.mk and opaque.mjs.
+- [ ] Verify package tests, type checks, lint and build.
