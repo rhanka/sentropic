@@ -61,15 +61,9 @@ function isSessionInfo(value: unknown): value is RemoteShellSessionInfo {
     (item.siteSessionId === undefined || typeof item.siteSessionId === 'string');
 }
 
-function renderSignIn(root: HTMLElement) {
-  const doc = root.ownerDocument;
-  const card = Object.assign(doc.createElement('section'), { className: 'remote-signin' });
-  card.append(
-    Object.assign(doc.createElement('h1'), { textContent: 'Sentropic Remote' }),
-    Object.assign(doc.createElement('p'), { textContent: 'Sign in with Passkey (auth.sent-tech.ca) to view and operate your live workstation sessions.' }),
-    Object.assign(doc.createElement('a'), { className: 'remote-cta', href: '/auth/login', textContent: 'Sign in with Passkey' }),
-  );
-  root.replaceChildren(card);
+function redirectToLogin(root: HTMLElement) {
+  root.replaceChildren();
+  root.ownerDocument.defaultView?.location.replace('/auth/login');
 }
 
 async function probeSession(fetchFn: typeof fetch): Promise<RemoteShellSessionInfo | null> {
@@ -90,7 +84,7 @@ export async function bootstrapRemoteShell(
   const fetchFn = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
   const session = await probeSession(fetchFn);
   if (!session) {
-    renderSignIn(root);
+    redirectToLogin(root);
     return { dispose() { root.replaceChildren(); } };
   }
 
@@ -139,14 +133,14 @@ export async function bootstrapRemoteShell(
   let recoveryFetchInFlight = false;
   const schedule = options.schedule ?? defaultSchedule;
 
-  function failClosedToSignIn() {
+  function endSession() {
     if (disposed || signedOut) return;
     signedOut = true;
     killConfirm.hide();
     cancelRecovery();
     remote?.dispose();
     remote = undefined;
-    renderSignIn(root);
+    redirectToLogin(root);
   }
   const stopAll = action(actions, 'Stop all remote control', () => {
     killConfirm.show(killConfirmCopy);
@@ -161,7 +155,7 @@ export async function bootstrapRemoteShell(
         status.textContent = 'Échec de la déconnexion. Réessaie.';
         return;
       }
-      failClosedToSignIn();
+      endSession();
     }, () => {
       if (disposed || signedOut) return;
       signOut.disabled = false;
@@ -629,7 +623,7 @@ export async function bootstrapRemoteShell(
         void probeSession(fetchFn).then((nextSession) => {
           if (disposed || signedOut) return;
           if (!nextSession) {
-            failClosedToSignIn();
+            endSession();
             return;
           }
           if (detail?.authClose && seq === probeSeq) {
@@ -646,8 +640,7 @@ export async function bootstrapRemoteShell(
       cancelRecovery();
       remote?.dispose();
       remote = undefined;
-      if (signedOut) root.replaceChildren();
-      else container.remove();
+      container.remove();
     },
   };
 }

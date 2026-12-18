@@ -91,8 +91,7 @@
 .remote-prompt-bar { position: sticky; inset-block-end: 0; margin-block-start: .625rem; padding: .5rem; border: 1px solid #cad6e3; border-radius: .5rem; background: #f5f8fc; }
 .remote-prompt-form { display: flex; gap: .5rem; }
 .remote-prompt-input { flex: 1 1 auto; min-inline-size: 0; min-block-size: 44px; padding: .5rem .75rem; border: 1px solid #62768c; border-radius: .45rem; font: inherit; }
-.remote-signin, .remote-killed { max-inline-size: 30rem; margin: 3rem auto; padding: 1.5rem; border: 1px solid #cad6e3; border-radius: .75rem; background: #f5f8fc; }
-.remote-cta { display: inline-flex; align-items: center; min-block-size: 44px; margin-block-start: 1rem; padding: .5rem 1rem; border-radius: .45rem; background: #1d2b3e; color: #fff; text-decoration: none; }
+.remote-verification { max-inline-size: 30rem; margin: 3rem auto; padding: 1.5rem; border: 1px solid #cad6e3; border-radius: .75rem; background: #f5f8fc; }
 .remote-step-up { border-color: #238274; background: #eff8f5; }
 .remote-step-up-detail { margin-block-start: .375rem; color: #8c2323; font-size: .9375rem; }
 .remote-ui button.remote-step-up-confirm { border-color: #1d2b3e; background: #1d2b3e; color: #fff; }
