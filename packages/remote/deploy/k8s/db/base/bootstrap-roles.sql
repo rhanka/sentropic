@@ -40,8 +40,8 @@
 
 \set ON_ERROR_STOP on
 
--- An undefined psql variable interpolates as an empty string, and an empty
--- password CLEARS a role's credential instead of setting it. Fail closed before
+-- An undefined psql variable stays unexpanded and ON_ERROR_STOP aborts on
+-- the syntax error. Reject explicit empty and short passwords below before
 -- any role is touched. 16 characters is the floor; the README generates 64 hex
 -- characters, so the DSNs need no percent-encoding either.
 select (length(:'remote_migration_password') >= 16) as migration_ok,

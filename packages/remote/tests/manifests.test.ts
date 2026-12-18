@@ -369,6 +369,16 @@ test('the rollback runbook withdraws what each tier renders and assigns the edge
   }
 });
 
+test('database probes keep checking the tier after a superuser password rotation', () => {
+  const [server] = read('db/base/statefulset.yaml').spec?.template.spec.containers;
+  assert.equal(server.securityContext.readOnlyRootFilesystem, true);
+  for (const probe of [server.startupProbe, server.readinessProbe]) {
+    const command = probe.exec.command.join(' ');
+    assert.doesNotMatch(command, /PASSWORD/u);
+    assert.match(command, /pg_isready -h 127\.0\.0\.1.*\n.*psql .* -h \/var\/run\/postgresql .* -d "\$POSTGRES_DB"/u);
+  }
+});
+
 test('the platform request requires one isolated same-namespace database and both workload identities', () => {
   const requestDir = new URL('../deploy/requests/', import.meta.url);
   const request = readFileSync(new URL(readdirSync(requestDir)[0], requestDir), 'utf8').replace(/\s+/gu, ' ');
