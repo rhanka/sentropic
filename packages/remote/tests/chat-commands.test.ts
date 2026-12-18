@@ -35,12 +35,13 @@ test('a refreshed alias and opposite choice cannot claim the same operation acro
   }
   const a = reserve('first', 'allow-always');
   const b = reserve('second', 'deny');
-  assert.equal(store.claim(a, 'message', 'display'), true);
-  assert.equal(store.claim(b, 'message', 'display'), false);
+  assert.equal(store.claim(a, 'message', 'display', 'alias-a'), true);
+  assert.equal(store.claim(b, 'message', 'display', 'alias-b'), false);
   store.complete(a, refuse(403, 'revoked'));
-  assert.equal(store.claim(b, 'message', 'display'), true);
+  assert.equal(store.claim(b, 'message', 'display', 'alias-b'), true);
   store.complete(b, { status: 200, receipt: { approvalId: 'second', disposition: 'uncertain' } });
   const c = reserve('third', 'allow-once');
-  assert.equal(store.claim(c, 'message', 'display'), false);
-  assert.equal(store.claim(c, 'message', 'different'), true);
+  assert.equal(store.claim(c, 'message', 'display', 'alias-c'), false);
+  assert.equal(store.claim(c, 'another', 'different', 'alias-b'), false);
+  assert.equal(store.claim(c, 'message', 'different', 'alias-c'), true);
 });
