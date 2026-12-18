@@ -24,6 +24,15 @@ it('v1_rejects_extra_output_and_unknown_codes', async () => {
     service: ['denied', 'service_unavailable', 'invalid_snapshot'],
   });
   type Issue = AccountInventoryV1['issues'][number];
+  expectTypeOf<keyof Issue>().toEqualTypeOf<'sourceRef' | 'stage' | 'code' | 'observedAt' | 'retryable'>();
+  expectTypeOf<keyof AccountInventoryV1['coverage']>().toEqualTypeOf<
+    'basis' | 'reconciled' | 'expected' | 'answered' | 'affected' | 'current' | 'stale'
+  >();
+  expectTypeOf<keyof AccountInventoryV1['sources'][number]>().toEqualTypeOf<
+    'nodeRef' | 'sourceRef' | 'name' | 'kind' | 'observedAt' | 'state'
+  >();
+  expect(Object.isFrozen(inventoryCodes)).toBe(true);
+  expect(Object.values(inventoryCodes).every(codes => Object.isFrozen(codes))).toBe(true);
   expectTypeOf<keyof AccountInventoryV1>().toEqualTypeOf<
     'version' | 'scope' | 'observedAt' | 'completeness' | 'coverage' | 'sources' |
     'issues' | 'rows' | 'staleRows' | 'continuation'
@@ -44,7 +53,7 @@ it('broken_claim_or_tombstone_preserves_siblings', async () => {
 
 it('muse_hash_and_label_canaries_never_escape', async () => {
   const { classifyEnrollment } = await import('../src/inventory-metadata.js');
-  const id = 'muse-0123456789abcdef';
+  const id = 'acct_muse_0123456789ab';
   const label = '\x1b[31mseat-canary@example.invalid';
   const pub = record(id);
   const raw = json({ ...pub, accountLabel: label, private: label, account: {
@@ -58,4 +67,80 @@ it('muse_hash_and_label_canaries_never_escape', async () => {
     enrolledAt: observedAt, updatedAt: observedAt, cooldownUntil: null, rateLimitUntil: null,
     explicitRetryUntil: null, quotas: null, links: null, lastAttemptAt: null, lastUsedAt: null,
   });
+});
+
+it('distinguishes a damaged index from an empty source and deduplicates exact IDs only', async () => {
+  const { parseInventoryIndex } = await import('../src/inventory-metadata.js');
+  expect(parseInventoryIndex(null)).toEqual({ ids: null, code: 'index_missing' });
+  for (const raw of ['null', '{', 'false', '{}', '"canary"']) {
+    expect(parseInventoryIndex(raw)).toEqual({ ids: null, code: 'index_invalid' });
+  }
+  expect(parseInventoryIndex('[]')).toEqual({ ids: [], code: null });
+  expect(parseInventoryIndex(json(['A', 'a', 'A', ' a']))).toEqual({ ids: ['A', 'a', ' a'], code: null });
+});
+
+it('accepts only an exact same-owner replacement and independently validates removal', async () => {
+  const { classifyEnrollment } = await import('../src/inventory-metadata.js');
+  const removed = { ...claim('a'), removedAt: observedAt };
+  const replacement = { ...record('a'), removalBarrierRef: observedAt };
+  const read = (pub: string | null, tombstone = json(removed)) =>
+    classifyEnrollment('a', pub, null, tombstone, context);
+  expect(read(null)).toBeNull();
+  expect(read(json(record('a')))).toBeNull();
+  expect(read(json({ ...replacement, removalBarrierRef: '2026-11-15T01:02:03.001Z' }))).toBeNull();
+  expect(read(json(replacement))).toMatchObject({ providerId: 'muse' });
+  expect(read(json(replacement), json({ ...removed, ownerScopeRef: 'former' }))).toBe('owner_conflict');
+  for (const patch of [{ v: 0 }, { ownerScopeRef: ' ' }, { accountId: 'b' }, { removedAt: 'bad' }]) {
+    expect(read(null, json({ ...removed, ...patch }))).toBe('tombstone_invalid');
+  }
+});
+
+it('requires exact binding and never uses a legacy mapping to override a claim', async () => {
+  const { classifyEnrollment } = await import('../src/inventory-metadata.js');
+  const cloud = record('a', 'cloud-code');
+  const raw = json({ ...cloud, account: { transportProviderId: 'cloud-code', targetProviderId: 'gemini' } });
+  const bound = { ...context, legacyCloudCodeOwner: ownerScopeRef };
+  const read = (proof: string | null) => classifyEnrollment('a', raw, proof, null, bound);
+  expect(classifyEnrollment('a', raw, null, null, context)).toBe('legacy_owner_ambiguous');
+  expect(read(null)).toMatchObject({ providerId: 'cloud-code', targetProviderId: 'gemini' });
+  expect(read(json({ ...claim('a'), ownerScopeRef: ownerScopeRef + '-old' }))).toBe('unbound_scope_present');
+  for (const proof of [null, claim('b'), { ...claim('a'), v: 2 }, { ...claim('a'), ownerScopeRef: ' ' }]) {
+    expect(read(json(proof))).toBe('owner_conflict');
+  }
+  const conflict = json({ ...claim('a'), ownerScopeRef: 'foreign' });
+  expect(classifyEnrollment('a', json(cloud), conflict, null, bound)).toBe('owner_conflict');
+});
+
+it('rejects malformed public metadata, ambiguous completion and invalid observation context', async () => {
+  const { classifyEnrollment } = await import('../src/inventory-metadata.js');
+  const pub = record('a');
+  const nested = (patch: object) => json({ ...pub, account: { ...pub.account, ...patch } });
+  for (const raw of [null, '{', '[]', json(record('b')), nested({ accountId: 'b' }),
+    nested({ transportProviderId: 'codex' }), nested({ status: 'pending' }),
+    json({ ...pub, createdAt: '2026-02-30T00:00:00.000Z' }), json({ ...pub, updatedAt: 'yesterday' }),
+    nested({ enrollmentCompletedAt: 1 }), json(record('a', 'muse', 'canary'))]) {
+    expect(classifyEnrollment('a', raw, null, null, context)).toBe('record_invalid');
+  }
+  for (const patch of [{ source: 0 }, { ordinal: NaN }, { observedAt: 'canary' }]) {
+    expect(classifyEnrollment('a', json(pub), null, null, { ...context, ...patch })).toBe('record_invalid');
+  }
+});
+
+it('preserves completed states and assigns dense references across unfamiliar transports', async () => {
+  const { classifyEnrollment } = await import('../src/inventory-metadata.js');
+  const kept = ['active', 'disabled', 'reauth_required', 'cooldown', 'idle', 'exhausted'];
+  const rows = [];
+  for (const status of ['pending', ...kept, 'disconnected', 'canary', 'removed']) {
+    const pub = record(status, 'private-provider', status);
+    const raw = json({ ...pub, account: { ...pub.account, enrollmentCompletedAt: observedAt } });
+    const result = classifyEnrollment(status, raw, null, null, { ...context, ordinal: rows.length + 1 });
+    if (result !== null) {
+      if (typeof result === 'string') throw new Error(result);
+      rows.push(result);
+    }
+  }
+  expect(rows.map(row => row.state)).toEqual([...kept, 'unknown']);
+  expect(rows.map(row => row.label)).toEqual(rows.map((_, i) => 'S2/' + (i + 1)));
+  expect(rows.every(row => row.providerId === 'other')).toBe(true);
+  expect(json(rows)).not.toMatch(/canary|private-provider/);
 });
