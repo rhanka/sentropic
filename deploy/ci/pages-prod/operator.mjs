@@ -35,9 +35,8 @@ export function operate(action, env, run = execute) {
   function exporter() {
     const { spec, status } = get(cron);
     assert(spec.suspend === true && !status?.active?.length && !pods('idp-identity-export').length);
-    const index = spec.jobTemplate.spec.template.spec.initContainers.findIndex(c => c.name === 'export-replica');
-    assert.equal(spec.jobTemplate.spec.template.spec.initContainers[index]?.image, old);
-    return '/spec/jobTemplate/spec/template/spec/initContainers/' + index;
+    const replica = spec.jobTemplate.spec.template.spec.initContainers.find(c => c.name === 'export-replica');
+    assert.equal(replica?.image, old);
   }
 
   function deployment(name, image, replicas) {
@@ -89,7 +88,7 @@ export function operate(action, env, run = execute) {
     promote('deploy/auth-idp', deployment('auth-idp', old, 0), 'auth-idp', '/spec/replicas', 0);
     k('scale', 'deploy/auth-idp', '--current-replicas=0', '--replicas=1');
     rollout('auth-idp');
-    promote(cron, exporter(), 'export-replica', '/spec/suspend', true);
+    console.log('The export-replica image must be updated by the platform admin to ' + next);
   }
 
   assert(/^\/[A-Za-z0-9._/-]+$/.test(env.KUBECONFIG) && statSync(env.KUBECONFIG).isFile());
@@ -99,10 +98,13 @@ export function operate(action, env, run = execute) {
   if (action === 'deploy') deploy();
   else {
     assert.equal(env.PAGES_OFFLINE, action);
-    for (const name of ['api', 'auth-idp', 'artifact-content']) {
+    for (const name of ['api', 'auth-idp']) {
       assert.equal(get('deploy/' + name).spec.replicas, 0);
       assert.equal(pods(name).length, 0);
     }
+    const artifact = k('get', 'deploy/artifact-content', '--ignore-not-found', '-o', 'json');
+    if (artifact !== '') assert.equal(JSON.parse(artifact).spec.replicas, 0);
+    assert.equal(pods('artifact-content').length, 0);
     assert(get(cron).spec.suspend && !pods('idp-identity-export').length);
     db(offlineSql(action));
   }
