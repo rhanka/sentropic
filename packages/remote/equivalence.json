@@ -97,6 +97,7 @@
     "tests/chat/projection.test.ts",
     "tests/chat/routes.test.ts",
     "tests/chat/store.test.ts",
+    "tests/chat/stream.test.ts",
     "tests/conn-state-ui.test.ts",
     "tests/credential-projection.test.ts",
     "tests/fixtures/broker/claimed-generation.ts",
