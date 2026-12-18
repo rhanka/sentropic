@@ -46,7 +46,7 @@
 - [x] Separate optional audit keys in overlay-contract.test.ts and check credential-projection.test.ts.
 - [x] Mutate the isolated DSN projection in negative fixtures.
 - [x] Normalize effective ACLs in the restore procedure.
-- [ ] Record cookie evidence and run session-rollback.test.ts.
+- [x] Record cookie evidence and run session-rollback.test.ts.
 - [ ] Implement transactional client removal and verification.
 - [ ] Protect tier-local Remote policy and grants during sync and run clients-test.sh.
 - [ ] Exercise the governed Job wrapper locally.

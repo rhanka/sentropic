@@ -111,6 +111,20 @@ site-login router (exact version in `package.json`, integrity in
 - `REMOTE_PREVIOUS_SESSION_KEY_REF` names an optional second key that also opens
   cookies. It serves a planned rotation and keeps old sessions valid.
 
+Source evidence at candidate `50f277162` (paths relative to `packages/`):
+
+- `remote/package.json:28`, `remote/package-lock.json:778-781` and
+  `remote/src/ports/remote.ts:27-31` establish the pin and connection binding.
+  `remote/src/main.ts:237-249,469-473,493-521` reads both key slots and wires
+  the PostgreSQL replay store. `remote/src/auth/site-login-live.ts:237-255`
+  passes them to site-login.
+- `auth-hono/src/site-login/crypto.ts:39-50,85` seals and opens typed cookies.
+  `auth-hono/src/site-login/router.ts:147-152,170-193,342,384` sets both
+  TTLs, stores proofs and logout revocations in memory, accepts either key
+  and seals the pending OIDC state and session under the current key.
+- `remote/tests/session-rollback.test.ts:68-98` covers key retirement,
+  reapplication, logout followed by restart, and the previous-key hazard.
+
 Replacing the session key is therefore the only action that invalidates every
 existing session. A logout, a restart or a redeployment is not a substitute.
 
