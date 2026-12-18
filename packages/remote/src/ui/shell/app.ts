@@ -779,7 +779,7 @@ function mountRemoteShell(
   });
   remote = mountRemote(workspace, {
     connectionBadge: pulse, connect: options.connect, terminal: options.terminal, stopIfIncarnation: options.stopIfIncarnation,
-    stepUp, autoReconnect: true, schedule: options.schedule,
+    fetchImpl: fetchFn, stepUp, autoReconnect: true, schedule: options.schedule,
     onRecoverChallenge,
     onRestrictiveTransition() {
       // A restrictive transition clears any pending recovery ceremony on this connection.

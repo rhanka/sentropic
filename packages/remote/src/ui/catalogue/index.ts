@@ -12,6 +12,7 @@ import type { RecoveryOp } from './conn-state.ts';
 import { AUTH_CLOSE_CODES, connectBrowser, receiveWindow } from './transport.ts';
 import type { BrowserTransport, ConnectBrowser } from './transport.ts';
 import { catalogueView } from './view.ts';
+import { sessionChat } from '../chat/session.ts';
 import { sessionEmptyState } from './empty.ts';
 
 export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000] as const;
@@ -28,6 +29,7 @@ export interface ConnectionStateDetail {
 export type ConnState = ConnStateHint;
 
 export interface RemoteOptions {
+  fetchImpl?: typeof fetch;
   connectionBadge?: HTMLElement;
   connect?: ConnectBrowser;
   terminal?: MountTerminal;
@@ -78,7 +80,14 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   notice.append(status, reconnect);
   list.append(header, notice, nodes);
   const empty = sessionEmptyState(doc);
-  mainPanel.append(empty.panel, detail);
+  const bar = Object.assign(doc.createElement('div'), { slot: 'header-actions', className: 'st-filterBar', hidden: true });
+  const caption = doc.createElement('strong');
+  const toolbar = Object.assign(doc.createElement('div'), { className: 'st-filterBar' });
+  const feedback = doc.createElement('small');
+  const conversation = Object.assign(doc.createElement('section'), { id: 'conversation', hidden: true });
+  const tabs = doc.createElement('div');
+  bar.append(caption, feedback, toolbar, tabs);
+  mainPanel.append(empty.panel, bar, conversation, detail);
   const workspace = Object.assign(doc.createElement('st-chat-code-workspace'), {
     layout: 'embedded', mainId: mainPanel.id, compactBreakpoint: 768, className: 'st-appShell__body',
   });
@@ -91,6 +100,11 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
 
   let connection: BrowserTransport | undefined;
   let active: ReturnType<typeof openTerminal> | undefined;
+  let chat: ReturnType<typeof sessionChat> | undefined;
+  let available = false;
+  let pending = 0;
+  let pane: 'conversation' | 'terminal' | undefined;
+  let drawer = false;
   let activeRow: { ch: number; nodeId: string; sid: string } | undefined;
   // Latest validated `conn.state` hint of the live connection (display hint only).
   let lastConnState: ConnState | undefined;
@@ -111,8 +125,37 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     if (ready) status.textContent = catalogue.linked ? '' :
       doc.documentElement.lang === 'fr' ? 'Aucun poste connecté' : 'No workstations connected';
     notice.className = status.textContent ? 'st-navShell__body st-filterBar' : 'st-filterBar';
-    list.hidden = Boolean(active) && !isWide();
+    list.hidden = Boolean(active) && !isWide() && !drawer;
+    bar.hidden = !active;
+    const dual = isWide() && (win?.innerWidth ?? 0) >= 1200;
+    const current = pane ?? (available ? 'conversation' : 'terminal');
+    const fr = doc.documentElement.lang === 'fr';
+    conversation.hidden = !active || (!dual && current === 'terminal');
+    detail.hidden = !active || (current === 'conversation' && (!dual || pane !== undefined));
+    mainPanel.dataset.split = String(!detail.hidden && !conversation.hidden);
+    mainPanel.inert = drawer && !isWide();
+    sessions.hidden = isWide();
+    toggle.textContent = detail.hidden ? 'Terminal' : dual ? (fr ? 'Masquer le terminal' : 'Hide terminal') : 'Conversation';
+    toggle.setAttribute('aria-controls', detail.hidden ? detail.id : conversation.id);
+    const state = active?.snapshot();
+    feedback.textContent = (state?.status ?? '') + (pending ? ' · ' + pending + (fr ? ' en attente' : ' pending') : '');
+    Object.assign(workspace, { activePane: current, terminalOpen: !detail.hidden, sidePaneOpen: !list.hidden,
+      pendingCount: pending, locale: fr ? 'fr' : 'en', title: caption.textContent });
+    active?.visibilityChanged();
   };
+  const sessions = action(tabs, 'Sessions', () => {
+    drawer = true;
+    syncPane();
+    (list.querySelector<HTMLElement>('[aria-current]') ?? title).focus();
+  });
+  const toggle = action(tabs, 'Terminal', () => {
+    const dual = isWide() && (win?.innerWidth ?? 0) >= 1200;
+    pane = detail.hidden ? (dual ? undefined : 'terminal') : 'conversation';
+    syncPane();
+  });
+  list.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && drawer) { drawer = false; syncPane(); sessions.focus(); }
+  });
   wideQuery?.addEventListener('change', syncPane);
   win?.addEventListener('resize', syncPane);
   const clearReconnect = () => { cancelReconnect?.(); cancelReconnect = undefined; };
@@ -125,26 +168,43 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
 
   function open(nodeId: string, row: CatalogueRow) {
     if (!ready || !row.operable || row.excluded || row.instanceStatus === 'revoked') return;
+    drawer = false;
+    syncPane();
     if (activeRow?.nodeId === nodeId && activeRow.sid === row.sid) return;
     const ch = nextChannel++;
     if (active) closeTerminal();
     activeRow = { ch, nodeId, sid: row.sid };
     catalogue.setActive({ nodeId, sid: row.sid });
+    caption.textContent = [row.cliHost, row.name].filter(Boolean).join(' · ');
     detail.hidden = false;
     active = openTerminal(detail, {
       ch, nodeId, sid: row.sid, title: row.name || (doc.documentElement.lang === 'fr' ? 'Session sans nom' : 'Unnamed session'), send,
       terminal: options.terminal ?? createXterm, stopIfIncarnation: options.stopIfIncarnation,
       stepUp: options.stepUp, close: closeTerminal,
-      getConnState: () => lastConnState,
+      getConnState: () => lastConnState, toolbar,
+      focusChat() {
+        if (conversation.hidden || !available || !chat) return false;
+        chat.focus();
+        return true;
+      },
     });
+    chat = sessionChat(conversation, active, row.sid, options.fetchImpl ?? globalThis.fetch.bind(globalThis),
+      (supported, count) => { available = supported; pending = count; syncPane(); });
     syncPane();
-    detail.querySelector('button')?.focus();
+    toolbar.querySelector('button')?.focus();
     active.start();
   }
 
   function closeTerminal() {
     const row = activeRow;
     activeRow = undefined;
+    chat?.dispose();
+    chat = undefined;
+    pane = undefined;
+    available = drawer = false;
+    pending = 0;
+    caption.textContent = '';
+    toolbar.replaceChildren();
     if (ready) active?.release();
     active?.dispose();
     active = undefined;

@@ -31,6 +31,8 @@ interface Options {
   title: string;
   send: BrowserTransport['send'];
   terminal: MountTerminal;
+  toolbar?: HTMLElement;
+  focusChat?(): boolean;
   stopIfIncarnation?: StopIfIncarnation;
   stepUp?: StepUpClientPort;
   /** r3 hint (`conn.state`): decides whether the click must open the popup. Display hint only. */
@@ -59,7 +61,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   const header = doc.createElement('header');
   header.className = 'st-panelSection__header';
   header.append(heading);
-  const close = action(header, 'Close terminal', options.close, 'ghost');
+  const close = action(options.toolbar ?? header, 'Close terminal', options.close, 'ghost');
   const status = doc.createElement('p');
   status.setAttribute('role', 'status');
   status.textContent = 'Opening terminal…';
@@ -142,7 +144,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     release.disabled = epoch === undefined || waiting || ended;
     stop.disabled = !stopIfIncarnation || !canType() || !!stopRequest;
     const enabled = canType();
-    surface.setInputEnabled(enabled);
+    const visible = !host.closest('[hidden], [inert]');
+    surface.setInputEnabled(enabled && visible);
     promptBar.setEnabled(enabled);
     if (!enabled) clearConfirmations();
     for (const listener of listeners) listener(snapshot());
@@ -233,7 +236,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   function sendInput(bytes: Uint8Array, origin: 'user' | 'terminal-reply'): boolean {
     const target = address();
-    if (!target || !canType() || epoch === undefined || !bytes.length || bytes.length > maxInput) return false;
+    if (host.closest('[hidden], [inert]') || !target || !canType() || epoch === undefined || !bytes.length || bytes.length > maxInput) return false;
     // Never keep the bytes of submitted input for a retry. These counters only bound in-flight input.
     if (pending.size >= inputRecords || pendingBytes + bytes.length > inputBytes) {
       if (origin === 'user') delivery.textContent = 'Input buffer full. Wait for the terminal to catch up.';
@@ -252,7 +255,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   function key(data: string) { return sendInput(encoder.encode(data), 'user'); }
   function stagePaste(data: string) {
-    if (!canType() || !data) return;
+    if (host.closest('[hidden], [inert]') || !canType() || !data) return;
     paste = undefined;
     stopPrompt.hide();
     pastePrompt.hide();
@@ -265,7 +268,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     pastePrompt.show('Send ' + bytes.length + ' bytes from the clipboard to this terminal? Line breaks may run commands.');
   }
 
-  const take = action(controls, 'Take control', acquire, 'primary');
+  const take = action(options.toolbar ?? controls, 'Take control', acquire, 'primary');
   function acquire() {
     const target = address();
     if (!target || !snapshot().canAcquire) return;
@@ -280,7 +283,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     refresh();
     send({ ...target, t: 'term.ctl', action: 'acquire' });
   }
-  const release = action(controls, 'Release control', releaseControl);
+  const release = action(options.toolbar ?? controls, 'Release control', releaseControl);
   function releaseControl() {
     const target = address();
     if (!target || epoch === undefined || waiting) return;
@@ -341,7 +344,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }, () => { paste = undefined; surface.focus(); });
   const stopPrompt = confirmation(view, 'Confirm stop', 'Keep running', () => { void confirmStop(); });
   const stepUpPrompt = createStepUpPrompt(
-    view,
+    options.toolbar ?? view,
     () => { void confirmStepUp(); },
     () => {
       cancelStepUp();
@@ -551,7 +554,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     waiting = false;
     status.textContent = controlLabel(frame.state);
     refresh();
-    if (frame.state === 'granted') surface.focus();
+    if (frame.state === 'granted' && !options.focusChat?.() && isTerminalPaneVisible()) surface.focus();
   }
 
   function finish(message: string) {
@@ -605,6 +608,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   return {
     localize() { localize(); refresh(); },
+    visibilityChanged() { surface.setInputEnabled(canType() && !host.closest('[hidden], [inert]')); },
     snapshot,
     subscribe(listener: (state: TerminalState) => void) {
       listeners.add(listener);
