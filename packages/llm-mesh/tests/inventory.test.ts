@@ -38,6 +38,8 @@ it('v1_rejects_extra_output_and_unknown_codes', async () => {
     'issues' | 'rows' | 'staleRows' | 'continuation'
   >();
   expectTypeOf<'unknown_code'>().not.toMatchTypeOf<Issue['code']>();
+  expectTypeOf<Extract<Issue, { code: 'owner_conflict' }>['retryable']>().toEqualTypeOf<false>();
+  expectTypeOf<Extract<Issue, { code: 'revision_changed' }>['retryable']>().toEqualTypeOf<boolean>();
   expectTypeOf<'denied'>().not.toMatchTypeOf<Extract<Issue, { stage: 'store' }>['code']>();
 });
 
