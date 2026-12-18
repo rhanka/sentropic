@@ -53,7 +53,7 @@
 - [x] R10 Serialize with terminal input and recheck mapping, lease and authority after audit.
 - [x] R10 Race expiry, revocation and PTY input in step-up-and-authorizer.test.ts.
 - [x] R11 Bound reservations and fence opposite decisions across tabs.
-- [ ] R11 Exercise duplicates, conflicts and restart in chat-commands.test.ts.
+- [x] R11 Exercise duplicates, conflicts and restart in chat-commands.test.ts.
 - [ ] R12 Validate literal prompts and dispatch sx.input with the current epoch.
 - [ ] R12 Test guarded POSTs, Unicode, oversize and stale state in chat-routes.test.ts.
 - [ ] R13 Resolve controller-only aliases and bind sx.permission to the exact request.
