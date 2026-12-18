@@ -18,6 +18,8 @@ const descriptor: GraphDescriptor = {
 };
 const header = { wire: GRAPH_WIRE, minor: 0, requiredFeatures: GRAPH_FEATURES, blocks: [descriptor] };
 it('should freeze the synthetic owner, canonical form and safe UTF-8 bytes', () => {
+  expect(GRAPH_WIRE).toBe('mesh.graph/1');
+  expect(GRAPH_FEATURES).toEqual(['lexical', 'nodes', 'local', 'cross', 'incident', 'redirects', 'destinations', 'evidence']);
   expect(digest(alpha)).toBe(alphaDigest);
   expect(JSON.parse(safe)).toEqual({ ['__proto__']: 1, z: [0, 3], text: 'é🌱</script>&\u2028\u2029' });
   expect(digest(canonical)).toBe('78f17d6dfc5242f737c2b3f67cefe4d00200b7110f2a290638fa28c7be27f495');
@@ -27,14 +29,14 @@ it('should freeze the synthetic owner, canonical form and safe UTF-8 bytes', () 
 });
 it.each([
   { wire: 'mesh.graph/2' }, { minor: -1 }, { minor: 0.5 }, { requiredFeatures: ['future'] },
-  { requiredFeatures: [null] }, { requiredFeatures: 'cross' }, { requiredFeatures: Array(1) },
+  { requiredFeatures: ['local', 'local'] }, { requiredFeatures: [null] }, { requiredFeatures: 'cross' }, { requiredFeatures: Array(1) },
 ])('should reject unsupported headers %#', change => {
   expect(() => checkGraphDirectory({ ...header, ...change }, 3)).toThrow('unsupported_version');
 });
 it.each([
   { slot: -1 }, { slot: 'https://invalid.example' }, { owner: 3 }, { owner: -1 }, { owner: 0.1 },
   { chunk: -1 }, { chunk: 2 ** 32 }, { kind: 'future' }, { first: '' }, { last: 'a' },
-  { last: 7 }, { count: -1 }, { count: 2 ** 31 }, { required: 0 }, { byteLength: 0 },
+  { last: '\udfff' }, { last: 7 }, { count: -1 }, { count: 2 ** 31 }, { required: 0 }, { byteLength: 0 },
   { byteLength: 262145 }, { byteLength: 1.2 }, { sha256: 'a'.repeat(63) },
   { sha256: 'A'.repeat(64) }, { url: 'https://invalid.example' },
 ])('should reject malformed block descriptors %#', change => {
@@ -42,7 +44,7 @@ it.each([
     .toThrow('integrity_failure');
 });
 it('should bound directory allocation and reject duplicate slots', () => {
-  for (const blocks of [[descriptor, descriptor], [null], Array(2 ** 24), {}]) {
+  for (const blocks of [[descriptor, { ...descriptor, chunk: 1 }], [descriptor, { ...descriptor, slot: 1 }], [null], Array(2 ** 24), {}]) {
     expect(() => checkGraphDirectory({ ...header, blocks }, 3)).toThrow('integrity_failure');
   }
   expect(() => checkGraphDirectory(header, Infinity)).toThrow('integrity_failure');

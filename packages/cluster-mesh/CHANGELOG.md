@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.31.2
+
+- Export the linked graph v1 directory checks and block types from `./graph/contract`.
+
 ## 0.31.0
 
 - h2a memory host adapter: the host binding registry is process-global, in a
