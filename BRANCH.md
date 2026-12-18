@@ -45,6 +45,7 @@
   - [x] Document reason, impact and rollback before exceptions.
 
 ## Feedback Loop
+- [x] Merged origin/feat/rcc-transport through 64e263812 for R1 validated directions.
 - [x] Merged origin/feat/rcc-mesh through 7a436e37f for the T1 cursor-aware SSE encoder.
 - [x] BR1276-EX1. Before publication, use T1 from the sibling source in development and verified archives in the packed consumer. Remove the package Makefile wiring once pinned.
 - [x] Merged origin/feat/rcc-mesh through 3adc090cc for M4 encoded fixtures.
