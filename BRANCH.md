@@ -40,5 +40,5 @@
 - [x] Verify the L1 base and run four failing cases in `packages/llm-mesh/tests/inventory-linux.test.ts`.
 - [x] Pin directories and verify bounded reads for the fixed hints document and encrypted leaves.
 - [x] Authenticate only the index, public record, ownership claim and removal marker. Reuse the L1 classifier.
-- [ ] Verify error isolation, key selection, file substitution and read-only behavior.
-- [ ] Bump the patch version and matching test pin, typecheck, run the package tests and check packed exports.
+- [x] Verify error isolation, key selection, file substitution and read-only behavior.
+- [x] Bump the patch version and matching test pin, typecheck, run the package tests and check packed exports. All 2,289 tests passed in 140 files.
