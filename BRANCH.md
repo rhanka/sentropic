@@ -11,6 +11,7 @@
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/remote/deploy/**`
+  - `packages/remote/equivalence.json`
   - `packages/remote/tests/**`
   - `api/src/scripts/**`
   - `api/tests/api/auth/**`
@@ -29,6 +30,7 @@
   - `.github/workflows/**`
 
 ## Feedback Loop
+- [x] BR09-EX2 records the rollback guide and refreshes only the changed DSN fixture digest. Revert with the fixture and guide.
 - [x] BR09-EX1 permits Makefile for a governed Remote Job and test wiring. Remove the additive target and test entry to revert.
 
 ## AI Flaky tests
