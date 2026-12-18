@@ -16,6 +16,7 @@ interface Active {
   binding: string;
   feed: ChatFeed;
   parkedUntil?: number;
+  receivedThrough?: number;
   resume?: (cursor: string) => Checkpoint | undefined;
 }
 
@@ -45,16 +46,18 @@ export class ChatViews {
       return { feed: current.feed, fresh: false, continued: false };
     }
     let resume: Checkpoint | undefined;
+    let replayThrough = 0;
     for (const prior of this.#active.values()) {
       if (id !== prior.binding) continue;
       if (cursor && prior.parkedUntil && prior.parkedUntil > now) resume = prior.resume?.(cursor);
+      if (resume) replayThrough = prior.receivedThrough ?? 0;
       this.remove(prior.view);
     }
     // Reserve each view's entire 1 MiB allowance against the process cap.
     if (this.#active.size >= 16) return;
     const store = this.#store(this.#key, JSON.stringify([id, view.chatViewRef]), resume);
-    const feed = new ChatFeed(view.sid, store);
-    this.#active.set(view.chatViewRef, { view, binding: id, feed });
+    const feed = new ChatFeed(view.sid, store, replayThrough);
+    this.#active.set(view.chatViewRef, { view, binding: id, feed, receivedThrough: replayThrough });
     if (cursor && !resume) feed.unavailable('gap');
     return { feed, fresh: true, continued: !!resume };
   }
@@ -63,6 +66,7 @@ export class ChatViews {
     const current = this.#active.get(view.chatViewRef);
     if (current?.view !== view || current.parkedUntil) return;
     current.parkedUntil = now + 30_000;
+    current.receivedThrough = Math.max(current.receivedThrough ?? 0, current.feed.store.head.cliSeq);
     current.resume = current.feed.store.checkpoints(now);
     current.feed.close();
   }
