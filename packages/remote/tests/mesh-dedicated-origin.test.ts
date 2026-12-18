@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { WebSocket } from 'ws';
 import { Hono } from 'hono';
 import { getRequestListener } from '@hono/node-server';
 import { createClusterMeshPlugin, createClusterMeshRuntime } from '@sentropic/cluster-mesh';
@@ -256,6 +257,21 @@ test('the shipped entrypoint is the mesh composition: claims, path refusal and a
     assert.equal((await observe(publicPort, { method: 'GET', path, status: 404 })).status, 404, path);
   }
   assert.deepEqual(admissions(), { accepted: before.accepted + 1, refused: before.refused });
+});
+
+test('browser upgrades without a valid owner session refuse before switching protocols', async (t) => {
+  const { publicPort } = await dedicatedRuntime(t);
+  for (const cookie of ['', '__Host-remote_session=invalid']) {
+    const peer = new WebSocket(`ws://127.0.0.1:${publicPort}/ws/v1`, { headers: { origin, cookie } });
+    t.after(() => peer.terminate());
+    const response = await new Promise<import('node:http').IncomingMessage>((resolve, reject) => {
+      peer.once('unexpected-response', (_, res) => { res.resume(); resolve(res); });
+      peer.once('error', reject);
+      peer.once('open', () => reject(new Error('unexpected upgrade')));
+    });
+    assert.equal(response.statusCode, 401);
+    assert.equal(response.headers.location, undefined);
+  }
 });
 
 test('the exact root claim answers the root only', async (t) => {
