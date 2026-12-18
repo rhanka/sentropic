@@ -221,6 +221,27 @@ async function acquire(page, shell) {
 
 async function success(page) {
   await acquire(page, shells.main);
+  const viewport = page.viewportSize();
+  const terminal = await page.locator('#terminal-panel').elementHandle();
+  for (const width of [1440, 1024, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    assert.equal(await page.locator('st-chat-code-workspace').count(), 1);
+    assert.equal(await page.locator('main#main-panel').count(), 1);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+  }
+  await page.getByRole('button', { name: 'Conversation', exact: true }).click();
+  const draft = page.locator('st-chat-composer textarea');
+  await draft.fill('unsent local text');
+  await page.getByRole('button', { name: 'Sessions', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Terminal', exact: true }).click();
+  assert.ok(await terminal.evaluate(node => node === document.getElementById('terminal-panel')));
+  await page.getByRole('button', { name: 'Conversation', exact: true }).click();
+  assert.equal(await draft.inputValue(), 'unsent local text');
+  await draft.fill('');
+  await page.getByRole('button', { name: 'Terminal', exact: true }).click();
+  await page.setViewportSize(viewport);
+  await assertInput(page);
   const input = page.locator('.st-chatComposer input');
   await input.fill('echo RC3-PROMPT-$((40+2))');
   await input.press('Enter');

@@ -60,6 +60,7 @@ export function sessionChat(parent: HTMLElement, terminal: ReturnType<typeof ope
       stop = undefined;
       clearTimeout(waiting);
       model.invalidate();
+      model.capabilities = undefined;
       view = snapshot.view;
       if (view) {
         waiting = setTimeout(() => {
