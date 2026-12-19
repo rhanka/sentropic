@@ -29,6 +29,8 @@
   - [x] Record reason, impact and rollback before exceptions.
   - [x] BR1281-EX1 (conductor, 2026-12-19) — selected fixture pins auth-hono 0.19.2 while this PR packs 0.19.3. Update only the packaging fixture manifest and lock to verify the sibling archive. Roll back both pins together with the auth-hono bump.
 
+  - [x] BR1281-EX2 (2026-12-19, same conductor exception) — the owner revocation purpose requires auth-hono 0.19.4. Pin only the selected fixture and lock to the packed sibling to preserve the packaging gate. Roll both back to 0.19.3 with the revocation change.
+
 ## Feedback Loop
 - [x] The conductor confirmed the nonce-free unknown poll result and authorized the missing denial purpose in auth-hono.
 
@@ -44,9 +46,9 @@
 ## Plan / Todo (lot-based)
 - [x] List owner workstations and reject a changed anomaly during review in enrollment-pg.ts.
 - [x] Offer per-device verification and revocation in the signed-in shell.
-- [ ] Check the account dialog with enrollment-ui.test.ts.
+- [x] Check the account dialog with enrollment-ui.test.ts.
 - [x] Bind revocation proofs and preserve the verified issue time in auth-hono. Cover site-login-step-up.spec.ts.
-- [ ] Update the selected packaging fixture for the new auth-hono archive under BR1281-EX1.
+- [ ] Update the selected packaging fixture for the new auth-hono archive under BR1281-EX2.
 - [x] Disconnect the affected trunk on an anomaly hold or owner revocation and check both in enrollment-pg.ts.
 - [x] Mount owner-only verification and revocation under the shared mesh routes.
 - [x] Exercise step-up and revocation with live site-login and PostgreSQL in fixtures/enrollment-pg.ts.
