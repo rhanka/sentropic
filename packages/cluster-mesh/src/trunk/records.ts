@@ -662,7 +662,7 @@ const RECORD_SCHEMAS: Record<string, TypeSchema> = {
   },
   'sx.permission': {
     channels: isCh2Plus,
-    required: { sid, requestId: asciiId(64), decision: field(isEnum('allow', 'allow-once', 'allow-always', 'deny')), argsDigest: hex64 },
+    required: { sid, requestId: asciiId(64), decision: field(isEnum('allow', 'deny')), argsDigest: hex64 },
   },
 };
 

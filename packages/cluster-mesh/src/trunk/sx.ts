@@ -2,7 +2,7 @@ import type { SessionTurnEvent } from '../sessions/turn.js';
 import { validateTrunkRecord } from './records.js';
 
 export type SxEnvelope = { v: 1; ch: number; s: number; sid: string };
-export type SxDecision = 'allow-once' | 'allow-always' | 'deny';
+export type SxDecision = 'allow' | 'deny';
 export type SxInput = SxEnvelope & { t: 'sx.input'; inputId: string; text: string };
 export type SxPermission = SxEnvelope & {
   t: 'sx.permission'; requestId: string; decision: SxDecision; argsDigest: string;
@@ -94,7 +94,7 @@ function statusData(d: Fields): boolean {
         id(m.scope) && positive(m.expiresAt) && detail(m.detail) && detail(m.target);
     case 'approval_resolved':
       return closed(m, 'displayId', 'outcome') && id(m.displayId) &&
-        oneOf(m.outcome, 'allow-once', 'allow-always', 'deny', 'expired', 'cancelled');
+        oneOf(m.outcome, 'allow', 'deny', 'expired', 'cancelled');
     default: return false;
   }
 }
@@ -133,7 +133,7 @@ export function isSxRecord(record: unknown): record is SxRecord {
         /[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(record.text)) return false;
       break;
     case 'sx.permission':
-      if (!id(record.requestId) || !oneOf(record.decision, 'allow-once', 'allow-always', 'deny')) return false;
+      if (!id(record.requestId) || !oneOf(record.decision, 'allow', 'deny')) return false;
       break;
     default: return false;
   }

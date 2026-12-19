@@ -51,7 +51,7 @@ test('only a tool result completes a tool and neither approvals nor receipts dis
   assert.equal(required.data.target, 'test');
   assert.equal(required.data.approvalId, undefined);
   assert.ok(!JSON.stringify(required).includes('native'));
-  for (const outcome of ['allow-once', 'allow-always', 'deny']) {
+  for (const outcome of ['allow', 'deny']) {
     const resolved = project(event('status', { status: 'approval_resolved', metadata: { ...metadata, outcome } }))!;
     assert.deepEqual(resolved.data, { state: 'approval_resolved', displayId: 'display', outcome });
     assert.equal(resolved.eventType, 'status');

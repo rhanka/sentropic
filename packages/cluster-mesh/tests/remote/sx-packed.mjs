@@ -22,7 +22,7 @@ for (const [direction, stream] of [['app-to-node', appToNode], ['node-to-app', n
     lengths.push(bytes.length);
   }
   assert.deepEqual(lengths, direction === 'app-to-node'
-    ? [174, 91, 177, 179, 171]
+    ? [174, 91, 172, 171]
     : [439, 235, 162, 164, 203, 199, 162]);
   console.log(direction, lengths);
 }
