@@ -1,17 +1,17 @@
 import { action } from '../session-controls/view.ts';
 
-const commands = ['h2a remote enrol --confirm enrol', 'h2a remote up --confirm up'];
+const commands = ['h2a cluster enroll --confirm enroll', 'h2a remote up --confirm up'];
 const labels = {
   en: {
     title: 'Connect a workstation',
-    message: 'Set H2A_REMOTE_CONTROL=1 in an interactive workstation terminal. Run enrol first. Check h2a remote status and finish provisioning before starting the connection.',
-    copy: ['Copy enrolment command', 'Copy connection command'], copied: 'Command copied', failed: 'Select the commands and copy them manually.',
+    message: 'Set H2A_REMOTE_CONTROL=1 in an interactive workstation terminal. Sign in with h2a cluster login. Enroll this workstation, approve it on the site and check h2a remote status before connecting. If cluster enroll is unavailable, update h2a.',
+    copy: ['Copy enrollment command', 'Copy connection command'], copied: 'Command copied', failed: 'Select the commands and copy them manually.',
     select: 'Select a session', open: 'Choose a session from the list to view its live terminal.',
     waiting: 'No sessions available', start: 'Start an agent and share its session with h2a remote on <session> --confirm on. Enable live chat separately on the workstation.',
   },
   fr: {
     title: 'Connecter un poste de travail',
-    message: 'Définis H2A_REMOTE_CONTROL=1 dans un terminal interactif du poste. Inscris le poste puis vérifie h2a remote status. Termine le provisionnement avant de lancer la connexion.',
+    message: 'Définis H2A_REMOTE_CONTROL=1 dans un terminal interactif du poste. Identifie-toi avec h2a cluster login. Inscris le poste, approuve-le sur le site puis vérifie h2a remote status avant la connexion. Si cluster enroll est indisponible, mets h2a à jour.',
     copy: ['Copier la commande d’inscription', 'Copier la commande de connexion'], copied: 'Commande copiée', failed: 'Sélectionne les commandes et copie-les manuellement.',
     select: 'Sélectionner une session', open: 'Choisis une session dans la liste pour afficher son terminal en direct.',
     waiting: 'Aucune session disponible', start: 'Démarre un agent puis partage sa session avec h2a remote on <session> --confirm on. Active le chat séparément sur le poste.',

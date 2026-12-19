@@ -632,9 +632,11 @@ test('AppChrome switches the setup instructions and copies each confirmed workst
   assert.equal(main.querySelector('code'), null);
   const [socket] = fixture.sockets;
   socket.ready();
-  const commands = ['h2a remote enrol --confirm enrol', 'h2a remote up --confirm up'];
+  const commands = ['h2a cluster enroll --confirm enroll', 'h2a remote up --confirm up'];
   assert.deepEqual([...main.querySelectorAll('.st-codeSnippet code')].map(c => c.textContent), commands);
-  assert.match(main.textContent!, /H2A_REMOTE_CONTROL=1.*h2a remote status/);
+  assert.match(main.textContent!, /H2A_REMOTE_CONTROL=1.*h2a cluster login.*h2a remote status/);
+  assert.match(main.textContent!, /update h2a/);
+  assert.ok(button(main, 'Copy enrollment command'));
   assert.equal(main.querySelector('.st-empty-state__title')?.textContent, 'Connect a workstation');
   assert.doesNotMatch(root.textContent!, /Waiting for sessions/);
   const select = header.querySelector('select')!;
@@ -642,6 +644,7 @@ test('AppChrome switches the setup instructions and copies each confirmed workst
   select.dispatchEvent(new window.Event('change'));
   assert.equal(window.document.documentElement.lang, 'fr');
   assert.equal(main.querySelector('h2')?.textContent, 'Connecter un poste de travail');
+  assert.match(main.textContent!, /h2a cluster login.*mets h2a à jour/);
   const copied: string[] = [];
   window.navigator.clipboard.writeText = async (value) => { copied.push(value); };
   button(main, 'Copier la commande d’inscription').click();

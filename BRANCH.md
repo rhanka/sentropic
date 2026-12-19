@@ -39,6 +39,8 @@
   - [x] Document reason, impact and rollback before any exception.
 
 ## Feedback Loop
+- [x] Adopt the 20:20 owner spelling and cluster enrollment command. Keep two separate copy actions. Show an upgrade hint for clients without cluster enroll.
+- [x] The conductor cancelled run 50421199425 at 20:07 for queue capacity. No Remote runner started.
 - [x] Included the locked packed mesh probe via origin/feat/rcc-projection, retaining the same 0.32.0 runtime.
 - [x] Integrated origin/main at f09a5c02f after #1274 landed. The product tree is unchanged.
 - [x] Version the private Remote feature at 0.1.0 and regenerate both locks through Make. No registry publication.
