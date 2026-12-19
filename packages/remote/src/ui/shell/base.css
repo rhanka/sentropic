@@ -16,3 +16,14 @@ body {
   color: var(--st-semantic-text-primary);
   background: var(--st-semantic-surface-default);
 }
+
+/* FitAddon needs a sized host before xterm opens. */
+#terminal-output {
+  min-inline-size: 0;
+  block-size: 50dvh;
+  overflow: hidden;
+  padding: var(--st-spacing-2);
+  background: var(--st-semantic-surface-inverse);
+  color: var(--st-semantic-text-inverse);
+}
+#terminal-output .xterm { height: 100%; }

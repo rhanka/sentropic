@@ -38,12 +38,17 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   const { ch, nodeId, sid, send, stopIfIncarnation, stepUp } = options;
   const doc = parent.ownerDocument;
   const view = doc.createElement('section');
-  view.className = 'remote-terminal';
+  view.className = 'st-panelSection st-card st-chatComposer__body';
+  view.setAttribute('aria-labelledby', 'terminal-heading');
   const heading = doc.createElement('h2');
+  heading.id = 'terminal-heading';
+  heading.className = 'st-panelSection__heading st-navItem__title';
   heading.textContent = options.title;
+  heading.title = options.title;
   const header = doc.createElement('header');
+  header.className = 'st-panelSection__header';
   header.append(heading);
-  action(header, 'Close terminal', options.close);
+  action(header, 'Close terminal', options.close, 'ghost');
   const status = doc.createElement('p');
   status.setAttribute('role', 'status');
   status.textContent = 'Opening terminal…';
@@ -52,11 +57,11 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   const outputStatus = doc.createElement('p');
   outputStatus.setAttribute('role', 'status');
   const host = doc.createElement('div');
-  host.className = 'remote-screen';
+  host.id = 'terminal-output';
   host.setAttribute('role', 'region');
   host.setAttribute('aria-label', 'Terminal output');
   const controls = doc.createElement('div');
-  controls.className = 'remote-actions';
+  controls.className = 'st-filterBar';
   view.append(header, status, delivery, outputStatus, host, controls);
   parent.append(view);
 
@@ -250,7 +255,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (stepUp && options.getConnState?.()?.controlGrant !== true) startCeremony();
     refresh();
     send({ ...target, t: 'term.ctl', action: 'acquire' });
-  });
+  }, 'primary');
   const release = action(controls, 'Release control', releaseControl);
   function releaseControl() {
     const target = address();

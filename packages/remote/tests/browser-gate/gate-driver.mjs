@@ -61,12 +61,12 @@ assert.notEqual(origin, issuerOrigin);
 // Page helpers
 // ---------------------------------------------------------------------------
 
-const statusOf = (page) => page.locator('.remote-terminal p[role="status"]').first();
+const statusOf = (page) => page.locator('#terminal-panel > section p[role="status"]').first();
 
 async function waitStatus(page, expected, timeout) {
   const values = [expected].flat();
   await page.waitForFunction(
-    (wanted) => wanted.includes(document.querySelector('.remote-terminal p[role="status"]')?.textContent),
+    (wanted) => wanted.includes(document.querySelector('#terminal-panel > section p[role="status"]')?.textContent),
     values, { timeout, polling: 100 },
   ).catch(async () => {
     throw new Error(`the status is ${JSON.stringify(await statusOf(page).textContent())}, expected ${JSON.stringify(values)}`);
@@ -102,20 +102,20 @@ async function confirmPasskey(popup) {
 
 async function closeTerminal(page) {
   await page.getByRole('button', { name: 'Close terminal', exact: true }).click();
-  await page.locator('.remote-terminal').waitFor({ state: 'detached', timeout: 15_000 });
+  await page.locator('#terminal-panel > section').waitFor({ state: 'detached', timeout: 15_000 });
 }
 
 /** Types into the terminal itself, as a person would: click, then keys. */
 async function typeInTerminal(page, line) {
-  await page.locator('.remote-screen').click();
+  await page.locator('#terminal-output').click();
   await page.keyboard.type(line);
   await page.keyboard.press('Enter');
 }
 
-const promptControls = ['.remote-prompt-input', '.remote-prompt-form button', '.remote-quick-chips button'];
+const promptControls = ['.st-chatComposer input', '.st-chatComposer form button', '.st-chatComposer [role="group"] button'];
 
 async function assertInput(page) {
-  await page.waitForFunction(() => document.querySelector('.remote-prompt-input')?.disabled === false, undefined, { timeout: 10_000 });
+  await page.waitForFunction(() => document.querySelector('.st-chatComposer input')?.disabled === false, undefined, { timeout: 10_000 });
 }
 
 /** Every write control is disabled, and typing reaches nobody. */
@@ -124,7 +124,7 @@ async function assertNoInput(page, shell) {
     const disabled = await page.locator(selector).evaluateAll((nodes) => nodes.map((node) => node.disabled));
     assert.ok(disabled.length > 0 && disabled.every(Boolean), `${selector} is disabled`);
   }
-  assert.equal(await page.locator('.remote-screen textarea').evaluate((node) => node.readOnly), true, 'the terminal keyboard is read-only');
+  assert.equal(await page.locator('#terminal-output textarea').evaluate((node) => node.readOnly), true, 'the terminal keyboard is read-only');
   const before = (await eventsOf('term-in', shell.sid)).length;
   await typeInTerminal(page, 'echo MUST-NOT-ARRIVE');
   await sleep(1_000);
@@ -144,19 +144,19 @@ function contrast(...colors) {
 /** The output is on screen: laid out, inside the terminal, fixed-pitch and readable. */
 async function assertVisibleOutput(page, marker, color) {
   await page.waitForFunction(
-    (text) => [...document.querySelectorAll('.remote-screen .xterm-rows > div')].some((row) => row.textContent.includes(text)),
+    (text) => [...document.querySelectorAll('#terminal-output .xterm-rows > div')].some((row) => row.textContent.includes(text)),
     marker, { timeout: 30_000, polling: 200 },
   ).catch(() => { throw new Error(`${marker} never reached the terminal screen`); });
   const layout = await page.evaluate((text) => {
     const box = (node) => { const { x, y, width, height } = node.getBoundingClientRect(); return { x, y, width, height }; };
-    const rows = [...document.querySelectorAll('.remote-screen .xterm-rows > div')];
+    const rows = [...document.querySelectorAll('#terminal-output .xterm-rows > div')];
     const row = rows.findLast((candidate) => candidate.textContent.includes(text));
     const span = [...row.querySelectorAll('span')].find((candidate) => candidate.textContent.includes(text)) ?? row;
     return {
-      screen: box(document.querySelector('.remote-screen')), row: box(row), text: box(span),
+      screen: box(document.querySelector('#terminal-output')), row: box(row), text: box(span),
       tops: new Set(rows.map((candidate) => Math.round(candidate.getBoundingClientRect().y))).size, rows: rows.length,
       color: getComputedStyle(span).color, family: getComputedStyle(span).fontFamily, space: getComputedStyle(span).whiteSpace,
-      background: getComputedStyle(document.querySelector('.remote-screen .xterm-scrollable-element')).backgroundColor,
+      background: getComputedStyle(document.querySelector('#terminal-output .xterm-scrollable-element')).backgroundColor,
     };
   }, marker);
   console.log(`terminal layout ${JSON.stringify(layout)}`);
@@ -200,7 +200,7 @@ async function acquire(page, shell) {
 
 async function success(page) {
   await acquire(page, shells.main);
-  const input = page.locator('.remote-prompt-input');
+  const input = page.locator('.st-chatComposer input');
   await input.fill('echo RC3-PROMPT-$((40+2))');
   await input.press('Enter');
   await assertVisibleOutput(page, 'RC3-PROMPT-42');
