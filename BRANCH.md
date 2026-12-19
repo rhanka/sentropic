@@ -1,7 +1,7 @@
 # feat(remote): verify Remote enrollment status and renew workstation leases
 
 ## Objective
-- [ ] Extend #1281 with the existing Cluster Mesh signed status and refresh protocol.
+- [x] Extend #1281 with the existing Cluster Mesh signed status and refresh protocol.
 - [x] Match h2a #1159 and #1160 using the shared signed ceremony and the dedicated Remote origin.
 
 ## Scope / Guardrails
@@ -41,6 +41,7 @@
 - [ ] On preprod, compare the CLI fingerprint and code, confirm with a passkey and check remote up. Repeat with denial.
 
 ## Plan / Todo (lot-based)
+- [x] Reject a signed status replay across processes and restrict opening to the mapped account.
 - [x] Exercise signed status, challenge, refresh and replay in migration-job-pg.test.ts via fixtures/enrollment-pg.ts.
 - [x] Bind lease deadlines to live service approval in enrollment-store.ts and trunk-v1.ts.
 - [x] Verify the refresh key projection in credential-projection.test.ts.
