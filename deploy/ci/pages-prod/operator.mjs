@@ -5,6 +5,7 @@ import { statSync } from 'node:fs';
 import { migrated, unlocked, offlineSql } from './journals.mjs';
 
 const old = 'ghcr.io/rhanka/sentropic-api@sha256:405a2759af42d54e1bf24d60032bb3ca9ff5d5375def353d9fbb5fd5da0de1ce';
+const oldConfigDigest = 'sha256:e1a15c7a471190fd08b9fff955e57480a2c7e63675dcfb061a727ea8ac612ac2';
 const next = 'ghcr.io/rhanka/sentropic-api@sha256:d608d5a0b101b4fc2891d428e771635dd31d5871fdbeab2b22f625cdd23e50d5';
 const cron = 'cronjob/sentropic-idp-identity-export';
 const execute = (cmd, args, input) => execFileSync(cmd, args, { input, encoding: 'utf8', timeout: 320000 }).trim();
@@ -19,7 +20,7 @@ export function operate(action, env, run = execute) {
   function backup() {
     const { PAGES_BACKUP_JOB: job, PG_BACKUP_KEY: key, PG_BACKUP_SHA256: sha, PAGES_BACKUP_FILE: file } = env;
     assert.match(job, /^pgbackup-manual-[0-9]{14}$/);
-    assert.match(key, /^app\/[0-9]{8}T[0-9]{6}Z\.sql\.gz$/);
+    assert.match(key, /^(app|pg)\/[0-9]{8}T[0-9]{6}Z\.sql\.gz$/);
     assert.match(sha, /^[a-f0-9]{64}$/);
     const { status } = get('job/' + job);
     const age = Date.now() - Date.parse(status.startTime);
@@ -70,8 +71,8 @@ export function operate(action, env, run = execute) {
       const live = pods(name);
       assert(live.length === 1 && !live[0].metadata.deletionTimestamp);
       const container = live[0].status.containerStatuses.find(c => c.name === name);
-      assert(container.ready && container.image === old);
-      assert([old.split('@')[1], 'sha256:e1a15c7a471190fd08b9fff955e57480a2c7e63675dcfb061a727ea8ac612ac2']
+      assert(container.ready && (container.image === old || container.image === oldConfigDigest));
+      assert([old.split('@')[1], oldConfigDigest]
         .some(digest => container.imageID.endsWith(digest)), 'Unexpected running image');
     }
     assert.equal(db(unlocked), 't', 'oauth_clients busy');
