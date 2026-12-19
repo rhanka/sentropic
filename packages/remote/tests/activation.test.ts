@@ -27,11 +27,14 @@ test('should export only the pinned h2a #1182 profile and preserve the enterpris
     trunkUrl: 'wss://remote.acme.example:8443/trunk/v1', ...client,
   });
   for (const change of [
+    { clusterId: 'a'.repeat(129) }, { clusterId: 'a:b' }, { audience: 'https://example.org/?' },
     { revision: -1 }, { revision: 1.5 }, { clusterId: '' }, { scopes: [] }, { scopes: ['openid bad'] },
     { expiresAt: new Date(now).toISOString() }, { expiresAt: 'invalid' }, { oauthClientId: 'browser-client' },
     { audience: 'http://other.example' }, { subjectClaim: 'name' }, { trunkUrl: 'wss://other.example/trunk/v1' },
   ]) assert.throws(() => exportClientProfile({ site, client: { ...client, ...change } }, now));
-  assert.throws(() => exportClientProfile({ site: { ...site, REMOTE_MESH_ID: 'acmepreprod2' }, client }, now));
+  assert.throws(() => exportClientProfile({ site: { ...site, REMOTE_MESH_ID: 'acme-preprod' }, client }, now));
+  assert.throws(() => exportClientProfile({ site, client }, NaN));
+  assert.doesNotThrow(() => exportClientProfile({ site, client: { ...client, oauthClientId: 'native:remote/1' } }, now));
   assert.equal(JSON.parse(exportClientProfile({ site: preprodConfig, client }, now).bytes).profile, 'qualification');
 });
 

@@ -43,6 +43,7 @@
 ## Plan / Todo (lot-based)
 - [x] Check the enterprise vector, pin and invalid metadata in activation.test.ts.
 - [x] Export the profile without credentials or automatic endpoint discovery.
+- [x] Match h2a #1182 at 099f1560b for identifiers, account bindings and preprod markers.
 - [x] Document independent distribution and revision changes.
 - [x] Fix the step-up allowlist and test site-login-step-up.spec.ts.
 - [x] Consume the same-PR auth package in Remote.

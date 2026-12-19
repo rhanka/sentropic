@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readRemoteConfig } from './startup.ts';
 
-const id = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/u;
+const id = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const fields = ['clusterId', 'revision', 'expiresAt', 'oauthClientId', 'audience', 'scopes'];
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -10,7 +10,7 @@ function object(value: unknown): value is Record<string, unknown> {
 
 /** h2a #1182 pins these exact UTF-8 bytes, including the final newline. */
 export function exportClientProfile(input: unknown, now = Date.now()) {
-  if (!object(input) || !object(input.site) || !object(input.client) ||
+  if (!Number.isFinite(now) || !object(input) || !object(input.site) || !object(input.client) ||
       Object.values(input.site).some(value => typeof value !== 'string') ||
       Object.keys(input.client).some(key => !fields.includes(key))) {
     throw new Error('Invalid Remote profile input');
@@ -21,8 +21,8 @@ export function exportClientProfile(input: unknown, now = Date.now()) {
   if (typeof clusterId !== 'string' || !id.test(clusterId) ||
       typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0 ||
       typeof expiresAt !== 'string' || !(Date.parse(expiresAt) > now) || new Date(expiresAt).toISOString() !== expiresAt ||
-      typeof oauthClientId !== 'string' || !id.test(oauthClientId) || oauthClientId === site.oidcClientId ||
-      !url || url.protocol !== 'https:' || url.username || url.password || url.search || url.hash ||
+      typeof oauthClientId !== 'string' || !/^[\x21-\x7e]{1,256}$/u.test(oauthClientId) || oauthClientId === site.oidcClientId ||
+      !url || typeof audience !== 'string' || /[\\?#\s]/u.test(audience) || url.protocol !== 'https:' || url.username || url.password || url.search || url.hash ||
       (url.href !== audience && url.href !== audience + '/') ||
       !Array.isArray(scopes) || !scopes.length ||
       !scopes.every(scope => typeof scope === 'string' && /^[\x21\x23-\x5b\x5d-\x7e]{1,128}$/u.test(scope))) {
