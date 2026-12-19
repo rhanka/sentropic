@@ -1,0 +1,110 @@
+import type { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import {
+  createEnrolmentRouter as createRouter, parseCeremonyOpenRequest,
+  ENROL_APPROVE_PURPOSE as approve, ENROL_DENY_PURPOSE as deny,
+} from '@sentropic/cluster-mesh/node-enrolment';
+import type { LiveAuth } from '../auth/site-login-live.ts';
+import { remoteMounts, type StepUpGatePort } from '../ports/remote.ts';
+import { stepUpDonePath } from './control-routes.ts';
+import type { Enrollment } from './enrollment-store.ts';
+import type { SiteLoginAdapter } from './site-login-adapter.ts';
+
+export const approvalPath = '/enrolment/approve';
+const signed = remoteMounts.enrollment + '/ceremony/';
+const validRef = /^[A-Za-z0-9_-]{1,128}$/u;
+
+export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin: string,
+  siteLogin: SiteLoginAdapter, auth: LiveAuth, gate: StepUpGatePort) {
+  const { authority, serialized } = enrollment;
+  const router = createRouter({ authority, publicOrigin });
+  const json = (status: number, code: string) => Response.json({ code }, { status });
+  const bounded = bodyLimit({ maxSize: 4096 });
+
+  // Expose only the two signed CLI routes. Other mesh operations stay private.
+  for (const step of ['open', 'poll']) {
+    app.post(signed + step, bodyLimit({ maxSize: step === 'open' ? 65536 : 4096 }), async c => {
+      c.header('Cache-Control', 'no-store');
+      const request = c.req.raw;
+      if (request.headers.has('origin') || request.headers.has('cookie')) return json(400, 'browser-refused');
+      const body = await c.req.json().catch(() => null);
+      const forward = async () => router.fetch(new Request(request.url, {
+        method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' },
+      }));
+      if (step === 'open') {
+        const input = parseCeremonyOpenRequest(body);
+        if (!input || input.tenantId !== auth.handle.policy.tenantId || input.workspaceScope !== 'personal' ||
+            input.instances?.length || input.usages.length !== 1 || input.usages[0] !== 'sessions.observe') {
+          return json(400, 'invalid-request');
+        }
+        return forward();
+      }
+      if (typeof body?.ceremonyRef !== 'string' || !validRef.test(body.ceremonyRef)) {
+        return Response.json({ status: 'unknown' });
+      }
+      await authority.start();
+      return serialized(body.ceremonyRef, forward);
+    });
+  }
+
+  app.post('/api/v1/enrollment/:action', bounded, async c => {
+    c.header('Cache-Control', 'no-store');
+    const request = c.req.raw;
+    if (request.headers.get('origin') !== publicOrigin) return json(403, 'origin-refused');
+    const owner = await siteLogin.verifyOwnerSession(request);
+    const claims = owner && auth.claims.get(owner.siteSessionId);
+    if (!owner || !claims) return json(401, 'session-required');
+    const { userId, siteSessionId, acr, amr } = claims;
+    const session = { userId, siteSessionId, assurance: { acr, amr } };
+    const action = c.req.param('action');
+    const form = await c.req.parseBody().catch(() => null);
+    const ceremonyRef = form?.ceremonyRef;
+    const code = form?.code;
+    if (typeof ceremonyRef !== 'string' || !validRef.test(ceremonyRef) || typeof code !== 'string') {
+      return json(400, 'invalid-request');
+    }
+    await authority.start();
+    return serialized(ceremonyRef, async () => {
+      const input = { ceremonyRef, code, session };
+      const view = await authority.ceremonyApprovalView(input);
+      if (!view.ok) return json(['ceremony-expired', 'ceremony-not-found'].includes(view.code) ? 410 : 403, view.code);
+      if (action === 'view') {
+        const { deviceName, fingerprint } = view.value;
+        return Response.json({ deviceName, fingerprint, publicOrigin });
+      }
+      const purpose = action === 'approve' || action === 'start-approve' ? approve
+        : action === 'deny' || action === 'start-deny' ? deny : undefined;
+      if (!purpose) return json(400, 'invalid-action');
+      const targetId = ceremonyRef;
+      if (action.startsWith('start-')) {
+        return auth.ceremony.beginStepUp(request, { purpose, targetId, returnTo: stepUpDonePath });
+      }
+      const live = auth.handle.peekStepUpProof(siteSessionId);
+      if (!live || live.purpose !== purpose || live.targetId !== targetId) return json(403, 'step-up-required');
+      const { tokenIssuedAt, ...proof } = live;
+      if (!tokenIssuedAt || !Number.isSafeInteger(tokenIssuedAt)) return json(403, 'step-up-invalid');
+      const { meshId, tenantId } = owner;
+      if ((meshId !== 'remote-preprod' && meshId !== 'remote-prod') || tenantId !== 'sentropic') {
+        return json(403, 'scope-mismatch');
+      }
+      const grant = await gate.consumeStepUpProof({
+        ...owner, meshId, tenantId,
+        purpose, targetId, binding: { kind: 'connection', value: ceremonyRef },
+      });
+      if (!grant.ok || grant.jti !== proof.jti.toLowerCase()) return json(403, 'step-up-refused');
+      const registered = await authority.registerMintedStepUpProof({
+        proof, assurance: session.assurance, issuedAt: new Date(tokenIssuedAt * 1000).toISOString(),
+      });
+      if (!registered.ok) return json(403, registered.code);
+      const result = purpose === approve
+        ? await authority.approveCeremony({ ...input, proof })
+        : await authority.denyCeremony({ ...input, proof });
+      if (!result.ok) {
+        // The outer transaction must roll back even if the authority caught an audit error.
+        if (result.code === 'audit-unavailable') throw new Error('Enrollment audit unavailable');
+        return json(403, result.code);
+      }
+      return Response.json({ status: purpose === approve ? 'approved' : 'denied' });
+    });
+  });
+}
