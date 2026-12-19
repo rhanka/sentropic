@@ -2,6 +2,7 @@
 
 ## Objective
 - [x] Extend #1281 with the existing Cluster Mesh signed status and refresh protocol.
+- [x] Produce exact client profile bytes for h2a #1182 using the same destination as #1281.
 - [x] Match h2a #1159 and #1160 using the shared signed ceremony and the dedicated Remote origin.
 
 ## Scope / Guardrails
@@ -41,11 +42,16 @@
 - [ ] On preprod, compare the CLI fingerprint and code, confirm with a passkey and check remote up. Repeat with denial.
 
 ## Plan / Todo (lot-based)
+- [x] Integrate #1286 and preserve the distribution instructions alongside renewal.
 - [x] Reject a signed status replay across processes and restrict opening to the mapped account.
 - [x] Exercise signed status, challenge, refresh and replay in migration-job-pg.test.ts via fixtures/enrollment-pg.ts.
 - [x] Bind lease deadlines to live service approval in enrollment-store.ts and trunk-v1.ts.
 - [x] Verify the refresh key projection in credential-projection.test.ts.
 - [ ] Verify type checking, relocation and database gates with the deployment routes.
+- [x] Check the enterprise vector, pin and invalid metadata in activation.test.ts.
+- [x] Export the profile without credentials or automatic endpoint discovery.
+- [x] Match h2a #1182 at 099f1560b for identifiers, account bindings and preprod markers.
+- [x] Document independent distribution and revision changes.
 - [x] Fix the step-up allowlist and test site-login-step-up.spec.ts.
 - [x] Consume the same-PR auth package in Remote.
 - [x] Apply the enrollment schema through the Remote migration job.
