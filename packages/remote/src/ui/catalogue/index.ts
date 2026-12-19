@@ -28,6 +28,7 @@ export interface ConnectionStateDetail {
 export type ConnState = ConnStateHint;
 
 export interface RemoteOptions {
+  connectionBadge?: HTMLElement;
   connect?: ConnectBrowser;
   terminal?: MountTerminal;
   stopIfIncarnation?: StopIfIncarnation;
@@ -50,18 +51,21 @@ const defaultSchedule = (delayMs: number, callback: () => void) => {
 export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const doc = root.ownerDocument;
   const list = doc.createElement('aside');
-  list.className = 'st-appShell__navigationPanel st-panelStack';
+  list.className = 'st-appShell__navigationPanel st-navShell';
   list.setAttribute('aria-labelledby', 'session-list-heading');
   const title = doc.createElement('h1');
   title.id = 'session-list-heading';
-  title.className = 'st-panelSection__heading st-panelSection__title--primary';
+  title.className = 'st-panelSection__heading st-typography--h4';
   title.textContent = 'Sessions';
-  const status = doc.createElement('p');
+  const header = Object.assign(doc.createElement('div'), { className: 'st-navShell__header' });
+  header.append(title);
+  if (options.connectionBadge) header.append(options.connectionBadge);
+  const status = Object.assign(doc.createElement('p'), { className: 'st-navShell__subtitle' });
   status.setAttribute('role', 'status');
   const nodes = doc.createElement('div');
-  nodes.className = 'st-panelSection__body st-panelSection__body--scrollOwner';
+  nodes.className = 'st-navShell__body st-appShell__panelRegion';
   const mainPanel = doc.createElement('main');
-  mainPanel.className = 'st-appShell__main';
+  mainPanel.className = 'st-appShell__main st-navShell__body';
   mainPanel.id = 'main-panel';
   const detail = doc.createElement('div');
   detail.id = 'terminal-panel';
@@ -70,8 +74,9 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     connectSocket(true, Boolean(options.autoReconnect && active));
   });
   reconnect.hidden = true;
-  list.prepend(title, status);
-  list.append(nodes);
+  const notice = Object.assign(doc.createElement('div'), { className: 'st-filterBar' });
+  notice.append(status, reconnect);
+  list.append(header, notice, nodes);
   const empty = sessionEmptyState(doc);
   mainPanel.append(empty.panel, detail);
   root.classList.add('st-appShell__body');
@@ -94,7 +99,11 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const wideQuery = typeof win?.matchMedia === 'function' ? win.matchMedia('(min-width: 48rem)') : undefined;
   const isWide = () => wideQuery ? wideQuery.matches : (win?.innerWidth ?? 0) >= 768;
   const syncPane = () => {
-    empty.update(ready && !activeRow, nodes.childElementCount > 0, Boolean(nodes.querySelector('button')));
+    reconnect.textContent = doc.documentElement.lang === 'fr' ? 'Reconnecter' : 'Reconnect';
+    empty.update(ready && !activeRow, catalogue.linked, catalogue.available);
+    if (ready) status.textContent = catalogue.linked ? '' :
+      doc.documentElement.lang === 'fr' ? 'Aucun poste connecté' : 'No workstations connected';
+    notice.className = status.textContent ? 'st-navShell__body st-filterBar' : 'st-filterBar';
     list.hidden = Boolean(active) && !isWide();
   };
   wideQuery?.addEventListener('change', syncPane);
@@ -115,7 +124,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     catalogue.setActive({ nodeId, sid: row.sid });
     detail.hidden = false;
     active = openTerminal(detail, {
-      ch, nodeId, sid: row.sid, title: row.name || 'Unnamed session', send,
+      ch, nodeId, sid: row.sid, title: row.name || (doc.documentElement.lang === 'fr' ? 'Session sans nom' : 'Unnamed session'), send,
       terminal: options.terminal ?? createXterm, stopIfIncarnation: options.stopIfIncarnation,
       stepUp: options.stepUp, close: closeTerminal,
       getConnState: () => lastConnState,
@@ -136,7 +145,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     if (ready && row) send({ t: 'term.close', ch: row.ch, sid: row.sid });
     const opener = row && catalogue.button(row.nodeId, row.sid);
     if (opener) opener.focus();
-    else title.focus();
+    else if (row) title.focus();
   }
 
   function scheduleReconnect() {
@@ -279,7 +288,11 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   switchTenant();
   return {
     switchTenant,
-    localize() { catalogue.localize(); syncPane(); },
+    localize() {
+      catalogue.localize();
+      active?.localize();
+      syncPane();
+    },
     resumeReconnect() {
       if (!disposed && !ready && !connection) scheduleReconnect();
     },

@@ -35,7 +35,6 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
           buttons.set(row.sid, target as HTMLButtonElement);
           target.setAttribute('aria-label', name);
           target.setAttribute('aria-controls', 'terminal-panel');
-          target.dataset.sid = row.sid;
           if (activeTarget?.nodeId === nodeId && activeTarget.sid === row.sid) {
             target.setAttribute('aria-current', 'true');
             target.classList.add('st-selectableRow--selected');
@@ -45,7 +44,7 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
           item.append(target);
         }
         const content = Object.assign(document.createElement('span'), { className: 'st-selectableRow__content' });
-        const caption = [row.cliHost, row.workspaceLabel].filter(Boolean).join(' · ');
+        const caption = [row.cliHost, row.workspaceLabel, row.operable ? undefined : row.workStatus].filter(Boolean).join(' · ');
         const state = row.operable ? row.workStatus : fr ? 'Terminal indisponible' : 'Terminal unavailable';
         const tone = row.operable && /^(working|running|busy|active|au travail)$/i.test(state) ? 'info' : 'neutral';
         content.append(
@@ -70,8 +69,7 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
       section.append(note);
     }
     const previous = published.get(nodeId);
-    const focused = previous?.section.contains(document.activeElement)
-      ? (document.activeElement as HTMLElement).dataset.sid : undefined;
+    const focused = previous && [...previous.buttons].find(([, button]) => button === document.activeElement)?.[0];
     if (previous) previous.section.replaceWith(section);
     else parent.append(section);
     published.set(nodeId, { section, rows, omitted, buttons });
@@ -130,6 +128,8 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
         if (slice) publish(id, slice.rows, slice.omitted);
       }
     },
+    get linked() { return published.size > 0; },
+    get available() { return [...published.values()].some((slice) => slice.buttons.size > 0); },
     button(nodeId: string, sid: string) { return published.get(nodeId)?.buttons.get(sid); },
     localize() {
       for (const [id, slice] of published) publish(id, slice.rows, slice.omitted);
