@@ -5,6 +5,13 @@
 - Add the structured session profile, watch and conformance vectors to `./trunk`.
 - Accept only one-use `allow` or `deny` in `sx.permission`. Both framing and schema validation refuse `allow-once` and `allow-always`.
 
+## 0.31.5
+
+- Engram peer pinned to 0.33.0 (`>=0.33.0 <0.34.0`, development pin
+  `0.33.0`): the catalog range, the cold-workspace peer tools, the
+  post-publication qualification tuple and the recorded install universes
+  follow the published 0.33.0. No runtime API change in cluster-mesh.
+
 ## 0.31.4
 
 - Encode and verify canonical graph bytes with portable SHA-256 and a 256 KiB limit.
