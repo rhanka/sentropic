@@ -238,32 +238,38 @@ test('should reconnect with bounded backoff, confirm Stop all, and build CSP-cle
   const result = spawnSync(process.execPath, [fileURLToPath(new URL('../build.mjs', import.meta.url))], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
   const distUi = fileURLToPath(new URL('../dist/ui/', import.meta.url));
-  for (const file of ['index.html', 'assets/app.js', 'assets/remote.css', 'assets/xterm.css']) assert.ok(existsSync(distUi + file));
+  for (const file of ['index.html', 'assets/app.js', 'assets/base.css', 'assets/xterm.css']) assert.ok(existsSync(distUi + file));
   const html = readFileSync(distUi + 'index.html', 'utf8');
   await assertCspCleanHtml(html, {
     scripts: ['/assets/app.js'],
-    stylesheets: ['/assets/entropic.css', '/assets/xterm.css', '/assets/remote.css'],
+    stylesheets: ['/assets/entropic.css', '/assets/design-system.css', '/assets/xterm.css', '/assets/base.css'],
   });
   assert.match(html, /data-st-theme="entropic"/);
   assert.match(readFileSync(distUi + 'assets/entropic.css', 'utf8'), /--st-font-sans: Inter,/);
   assert.equal(readFileSync(distUi + 'assets/inter.woff2').toString('ascii', 0, 4), 'wOF2');
-  const css = readFileSync(distUi + 'assets/remote.css', 'utf8');
+  const css = readFileSync(distUi + 'assets/base.css', 'utf8');
+  assert.equal(existsSync(distUi + 'assets/remote.css'), false);
+  assert.doesNotMatch(css, /[.]remote-|[.]st-/);
+  const components = readFileSync(distUi + 'assets/design-system.css', 'utf8');
+  for (const name of ['st-appChrome', 'st-appShell', 'st-button', 'st-codeSnippet', 'st-panelSection']) {
+    assert.ok(components.includes('.' + name));
+  }
   assert.match(css, /body\s*\{[^}]*var\(--st-font-sans\)/);
   assert.match(css, /@font-face\s*\{[^}]*Inter[^}]*\/assets\/inter\.woff2/);
   const bundle = readFileSync(distUi + 'assets/app.js', 'utf8');
   assertNoDomHtmlSinks(bundle);
   assert.doesNotMatch(html + bundle + css,
-    /remote-signin|remote-cta|Sign in with Passkey/);
+    /remote-signin|remote-cta|remote-ui-split|remote-shell-header|remote-row-meta|Sign in with Passkey/);
   // Negative fixtures proving the parsed CSP check rejects attribute-quoted/inline/event payloads.
   for (const hostile of [
-    '<!doctype html><html><head><link rel="stylesheet" href="/assets/xterm.css"><link rel="stylesheet" href="/assets/remote.css"><script type="module" src="/assets/app.js" data-x="&quot;>&lt;/script&gt;&lt;script&gt;alert(1)"></script></head><body></body></html>',
-    '<!doctype html><html><head><link rel="stylesheet" href="/assets/xterm.css"><link rel="stylesheet" href="/assets/remote.css"><script type="module" src="/assets/app.js">alert(1)</script></head><body></body></html>',
-    '<!doctype html><html><head><link rel="stylesheet" href="/assets/xterm.css"><link rel="stylesheet" href="/assets/remote.css"><script type="module" src="/assets/app.js"></script></head><body onclick="alert(1)"></body></html>',
-    '<!doctype html><html><head><link rel="stylesheet" href="/assets/xterm.css"><link rel="stylesheet" href="/assets/remote.css"><script type="module" src="/assets/app.js"></script></head><body style="color:red"></body></html>',
+    '<!doctype html><html><head><link rel="stylesheet" href="/assets/xterm.css"><link rel="stylesheet" href="/assets/base.css"><script type="module" src="/assets/app.js" data-x="&quot;>&lt;/script&gt;&lt;script&gt;alert(1)"></script></head><body></body></html>',
+    '<!doctype html><html><head><link rel="stylesheet" href="/assets/xterm.css"><link rel="stylesheet" href="/assets/base.css"><script type="module" src="/assets/app.js">alert(1)</script></head><body></body></html>',
+    '<!doctype html><html><head><link rel="stylesheet" href="/assets/xterm.css"><link rel="stylesheet" href="/assets/base.css"><script type="module" src="/assets/app.js"></script></head><body onclick="alert(1)"></body></html>',
+    '<!doctype html><html><head><link rel="stylesheet" href="/assets/xterm.css"><link rel="stylesheet" href="/assets/base.css"><script type="module" src="/assets/app.js"></script></head><body style="color:red"></body></html>',
   ]) {
     await assert.rejects(() => assertCspCleanHtml(hostile, {
       scripts: ['/assets/app.js'],
-      stylesheets: ['/assets/xterm.css', '/assets/remote.css'],
+      stylesheets: ['/assets/xterm.css', '/assets/base.css'],
     }));
   }
   assert.throws(() => assertNoDomHtmlSinks('el.innerHTML = x;'));
