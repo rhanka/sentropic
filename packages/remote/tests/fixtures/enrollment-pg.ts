@@ -26,16 +26,21 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
     deviceName: 'h2a-desktop', clientMeta: { clientVersion: '1.0', platform: 'linux', arch: 'x64' },
     usages: ['sessions.observe'], instances: [], workspaceScope: 'personal',
   }, bad);
-  const poll = async ({ ceremonyRef, pollNonce }, invalid = false) =>
+  const poll = async ({ ceremonyRef, pollNonce }: { ceremonyRef: string; pollNonce: string }, invalid = false) =>
     (await signed('poll', { ceremonyRef, pollNonce }, invalid)).json();
   assert.equal((await open(true)).status, 401);
-  const challenge = await (await open()).json();
+  const opened = await open();
+  assert.equal(opened.headers.get('cache-control'), 'no-store');
+  const challenge = await opened.json();
   const { ceremonyRef, code, fingerprint } = challenge;
   assert.match(code, /^[A-Z2-7]{10}$/u);
   assert.match(fingerprint, /^([A-Z2-7]{4}-){3}[A-Z2-7]{4}$/u);
   assert.equal(Date.parse(challenge.expiresAt), clock.now() + 600000);
   const path = '/enrolment/approve?ceremonyRef=' + ceremonyRef;
   assert.equal(challenge.approvalUrl, publicOrigin + path);
+  const guest = await fetch('http://127.0.0.1:' + publicPort + path, { redirect: 'manual' });
+  assert.equal(guest.status, 302);
+  assert.equal(guest.headers.get('location'), '/auth/login?return_to=' + encodeURIComponent(path));
   const shell = await request(path);
   assert.equal(shell.status, 200);
   assert.match(shell.headers.get('content-security-policy')!, /style-src 'self'/u);
@@ -89,4 +94,13 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
   clock.advance(600001);
   assert.equal((await poll(expired)).status, 'expired');
   assert.equal((await post('view', expired)).status, 410);
+  const probe = (path: string) => fetch('http://127.0.0.1:' + live.healthPort + path);
+  assert.equal((await probe('/startupz')).status, 200);
+  await db.query('alter table remote.cme_enrolments rename accepted_services to missing');
+  try {
+    assert.equal((await probe('/startupz')).status, 503);
+    assert.equal((await probe('/readyz')).status, 200, 'emergency controls remain reachable');
+  } finally {
+    await db.query('alter table remote.cme_enrolments rename missing to accepted_services');
+  }
 }

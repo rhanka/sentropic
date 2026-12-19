@@ -788,11 +788,12 @@ export function createMondayRemoteRuntime(
     database: {
       // Review #8: verify real table presence via to_regclass(), not SELECT 1.
       schemaCompatible: async () => {
-        const [jtiOk, ctlOk] = await Promise.all([
+        const [jtiOk, ctlOk, enrollmentOk] = await Promise.all([
           Promise.resolve(jtiStore.schemaCompatible ? jtiStore.schemaCompatible() : jtiStore.isReady()),
           Promise.resolve(controlState.schemaCompatible()),
+          enrollment?.schemaCompatible() ?? true,
         ]);
-        return jtiOk === true && ctlOk === true;
+        return jtiOk === true && ctlOk === true && enrollmentOk === true;
       },
       isReady: async () => {
         const [jtiOk, ctlOk] = await Promise.all([

@@ -48,7 +48,22 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     } },
   });
 
-  async function initialize() {
+  let startup: Promise<void> | undefined;
+  function initialize() {
+    startup ??= bootstrap().catch(error => {
+      startup = undefined;
+      throw error;
+    });
+    return startup;
+  }
+
+  async function schemaCompatible() {
+    await initialize();
+    await pool.query('select accepted_services from remote.cme_enrolments limit 0');
+    return true;
+  }
+
+  async function bootstrap() {
     await store.applySchema(); // The migration Job owns DDL. Runtime only verifies v5.
     await store.bootstrapTenant({ meshId, tenantId, subjectUserId: userId, nowIso: authority.nowIso(),
       personalWorkspaceId: 'personal:' + userId, usagesEnabled: ['sessions.observe'] });
@@ -91,7 +106,7 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     });
   }
 
-  return { authority, store, initialize, lookup, serialized,
+  return { authority, initialize, schemaCompatible, lookup, serialized,
     async close() { authority.stop(); await pool.end(); } };
 }
 
