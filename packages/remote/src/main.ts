@@ -696,7 +696,9 @@ export function createMondayRemoteRuntime(
   let server!: ReturnType<typeof createRemoteServer>;
 
   const enrollment = dbConnectionString && liveAuth
-    ? createEnrollmentStore(config, dbConnectionString, auditSink, () => clock.now(), log) : undefined;
+    ? createEnrollmentStore(config, dbConnectionString, auditSink, () => clock.now(), log,
+      decodeSessionKeyFile(readSecretFile(credentialFile('REMOTE_REFRESH_NONCE_KEY_REF'), readCredential),
+        'REMOTE_REFRESH_NONCE_KEY_REF')) : undefined;
   const trunk = createTrunkAdapter({
     meshId: config.base.meshId,
     endpoint: config.base.endpoint,

@@ -41,7 +41,7 @@
 - [ ] On preprod, compare the CLI fingerprint and code, confirm with a passkey and check remote up. Repeat with denial.
 
 ## Plan / Todo (lot-based)
-- [ ] Exercise signed status, challenge, refresh and replay in migration-job-pg.test.ts via fixtures/enrollment-pg.ts.
+- [x] Exercise signed status, challenge, refresh and replay in migration-job-pg.test.ts via fixtures/enrollment-pg.ts.
 - [ ] Bind lease deadlines to live service approval in enrollment-store.ts and trunk-v1.ts.
 - [ ] Verify type checking, relocation and database gates with the deployment routes.
 - [x] Fix the step-up allowlist and test site-login-step-up.spec.ts.
