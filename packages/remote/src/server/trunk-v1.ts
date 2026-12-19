@@ -36,9 +36,9 @@ export interface TrunkAuthority {
 }
 
 export interface TrunkConfig {
-  readonly meshId: 'remote-preprod' | 'remote-prod';
+  readonly meshId: string;
   readonly endpoint: string;
-  readonly tenantId: 'sentropic';
+  readonly tenantId: string;
   readonly userId: string;
   readonly lookup: (nodeId: string, ref: string) => ApprovedKey | undefined | Promise<ApprovedKey | undefined>;
   readonly publicKey: KeyObject;
