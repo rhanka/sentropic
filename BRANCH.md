@@ -71,4 +71,6 @@
 - [x] Validate the Remote candidate, lazy packaging and ci-gate on d44919bd4.
 - [x] Integrate c48ac7127 with its Cluster Mesh 0.31.5 fixture and retain the Remote plan.
 - [x] Integrate main through 871939035, retaining artifacts 0.2.35 and auth-hono 0.19.3 in the selected fixture.
+- [x] Integrate main through 9c7a5c869, retaining auth-hono 0.19.3 and the CI-packed auth-ui 0.9.4 pin in the selected fixture.
+- [x] Cross-review by Mistral 5 Flash of #1281 and its stack on 87a797284: no findings.
 - [ ] Verify final PR checks and review.
