@@ -58,11 +58,9 @@ under `packages/remote/deploy`; the deploy contract it belongs to is
   only the application bindings as read-only files; the migration binding is
   projected only by the pre-install migration Job, never by the app pod.
 - First application of the reviewed migrations has one executable owner: the
-  pre-install migration Job (`remote-migration`). It applies both reviewed SQL
-  files in `deploy/sql` in dependency order — the step-up / control-state
-  migration, carried verbatim from the server branch, then the extended audit
-  schema — as the migration identity named by `remote-db-migration`, and fails
-  closed if any grant or barrier probe does not hold. No manual SQL application
+  pre-install migration Job (`remote-migration`). Using the identity in
+  `remote-db-migration`, the Job applies `step-up-schema.sql`, `audit-schema.sql`
+  and `enrollment.sql` from `deploy/sql` in that order. It fails closed if any grant or barrier probe does not hold. No manual SQL application
   with the owner credential is required or permitted.
 
 | Secret reference | Required keys |
