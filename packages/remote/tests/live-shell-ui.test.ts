@@ -154,9 +154,9 @@ test('should keep split-pane open on desktop, update cat.delta badges in-place, 
   assert.match(desktop.root.textContent!, /claude.*au travail/s);
   button(desktop.root, row.name!).click();
   desktop.sockets[0].emit(opened);
-  const list = desktop.root.querySelector<HTMLElement>('.remote-catalogue')!;
+  const list = desktop.root.querySelector<HTMLElement>('aside[aria-labelledby=session-list-heading]')!;
   assert.equal(list.hidden, false);
-  assert.equal(desktop.root.querySelector<HTMLElement>('.remote-detail')!.hidden, false);
+  assert.equal(desktop.root.querySelector<HTMLElement>('#terminal-panel')!.hidden, false);
   assert.ok(desktop.root.querySelector('[aria-current="true"]'));
   desktop.sockets[0].emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', upserts: [{ ...row, workStatus: 'idle' }], removes: [] });
   assert.match(list.textContent!, /claude.*idle/s);
@@ -169,9 +169,9 @@ test('should keep split-pane open on desktop, update cat.delta badges in-place, 
   mobile.sockets[0].emit(snapshotPart(1, 'desk', 'm1', [row]));
   mobile.sockets[0].emit(snapshotEnd(2, 'desk', 'm1'));
   button(mobile.root, row.name!).click();
-  assert.equal(mobile.root.querySelector<HTMLElement>('.remote-catalogue')!.hidden, true);
+  assert.equal(mobile.root.querySelector<HTMLElement>('aside[aria-labelledby=session-list-heading]')!.hidden, true);
   button(mobile.root, 'Close terminal').click();
-  assert.equal(mobile.root.querySelector<HTMLElement>('.remote-catalogue')!.hidden, false);
+  assert.equal(mobile.root.querySelector<HTMLElement>('aside[aria-labelledby=session-list-heading]')!.hidden, false);
 });
 test('should fence quick-prompt bar by control lease and send UTF-8 line with CR', async (t) => {
   const fixture = desktopFixture();
@@ -524,7 +524,7 @@ test('should drive split-pane visibility from matchMedia(min-width: 48rem) rathe
   button(fixture.root, work.name!).click();
   fixture.sockets[0].emit(opened);
 
-  const list = fixture.root.querySelector<HTMLElement>('.remote-catalogue')!;
+  const list = fixture.root.querySelector<HTMLElement>('aside[aria-labelledby=session-list-heading]')!;
   assert.equal(list.hidden, true);
   wide = true;
   for (const fn of listeners) fn();

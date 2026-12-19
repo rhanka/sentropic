@@ -109,3 +109,4 @@
 - [x] R8d surface unavailable discovery immediately and accept a later capability snapshot.
 - [x] Sync origin/main through 0ef0a7ef1 for session probe handling.
 - [x] Sync origin/main through 6afd46cb1 for session probe coverage.
+- [x] Sync origin/main through 8bf1880fe for AppChrome and locked design dependencies.

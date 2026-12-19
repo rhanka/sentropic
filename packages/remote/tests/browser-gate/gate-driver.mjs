@@ -181,7 +181,7 @@ async function signIn(page) {
   await page.locator('#gate-approve').click();
   await page.getByRole('button', { name: shells.main.name, exact: true }).waitFor({ timeout: 30_000 });
   assert.equal(page.url(), `${origin}/`);
-  assert.equal(await page.locator('.remote-shell').count(), 1);
+  assert.equal(await page.locator('.st-appShell--workspace').count(), 1);
   assert.equal(await page.locator('.remote-signin, .remote-cta').count(), 0);
   const font = await page.evaluate(async () => {
     const faces = await document.fonts.load('16px Inter');
