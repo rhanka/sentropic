@@ -52,4 +52,5 @@
 - [x] Document the migration, seed and public routes for stp-apps.
 - [x] Record Remote files changed since relocation in equivalence.json.
 - [x] Check the enrollment schema on startup, preserve emergency access, and prevent caching of codes.
+- [x] Exercise the CLI, edge rules and passkey popup together in the Chromium gate.
 - [ ] Verify type checks, tests, PR checks and review.
