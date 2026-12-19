@@ -13,7 +13,10 @@ const headers = {
 export function chatStream(reader: ChatReader, clock: BrokerClock = systemClock): Response {
   const { feed, authorized, approvals, request: { signal } } = reader;
   const { store } = feed;
-  let cursor = reader.cursor ?? store.head.cursor;
+  if (signal.aborted || !authorized() || feed.closed) return new Response(null, { status: 403, headers });
+  if (!reader.cursor) return new Response(null, { status: 409, headers });
+  let cursor = reader.cursor;
+  let detach: (() => void) | undefined;
   let ready = false;
   let done = false;
   let waiting = false;
@@ -28,15 +31,8 @@ export function chatStream(reader: ChatReader, clock: BrokerClock = systemClock)
     done = true;
     signal.removeEventListener('abort', close);
     cancelTimer?.();
-    feed.listen(undefined);
+    detach?.();
   }
-
-  if (signal.aborted || !authorized() || feed.closed) return new Response(null, { status: 403, headers });
-  if (!feed.listen(() => {
-    // Discovery can time out after stream_ready, without a journal entry.
-    if (feed.reason === 'unsupported') heartbeat = true;
-    wake();
-  })) return new Response(null, { status: 409, headers });
 
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -74,6 +70,13 @@ export function chatStream(reader: ChatReader, clock: BrokerClock = systemClock)
         cancelTimer?.();
         cancelTimer = clock.schedule(25_000, () => { heartbeat = true; wake(); });
       };
+      // An invalid cursor gets a single resync on pull without evicting a live reader.
+      if (store.lookup(cursor, clock.now())) {
+        detach = feed.listen(() => {
+          if (feed.reason === 'unsupported') heartbeat = true;
+          wake();
+        }, close);
+      }
     },
     // One frame per downstream pull. No queued page can outlive authorization.
     pull() { waiting = true; wake(); },

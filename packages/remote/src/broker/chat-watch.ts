@@ -4,6 +4,8 @@ import { CreditLedger, windowBytes, windowRecords } from './flow.ts';
 import type { BrokerClock } from './protocol.ts';
 
 export interface ChatSink {
+  /** HTTP authority may expire before the terminal connection does. */
+  authorized?(): boolean;
   /** Resolve only after the bounded projection has room for more records. */
   onEvent(event: SxEvent): void | Promise<void>;
   onUnavailable(): void;
@@ -33,9 +35,11 @@ export class ChatWatch {
     this.#start = { ch, sid, producer: checkpoint ? checkpoint.producer : null,
       afterCliSeq: checkpoint ? checkpoint.afterCliSeq : 0 };
     this.#sink = sink;
-    this.#live = live;
+    this.#live = () => live() && (sink.authorized?.() ?? true);
     this.#send = send;
   }
+
+  get closed() { return this.#closed; }
 
   start(clock: BrokerClock, discoveryMs: number): boolean {
     this.#cancel = clock.schedule(discoveryMs, () => {
