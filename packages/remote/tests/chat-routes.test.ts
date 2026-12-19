@@ -161,14 +161,21 @@ test('approval rejects edits, hidden detail, wrong target, stale aliases and unk
 });
 test('a late native delivery reconciles a timeout without another dispatch or audit outcome', async () => {
   const { post, status, writes, clock, feed, receipts, audits } = setup(true);
-  const reader = chatStream({ feed, approvals: true, request: new Request(origin), authorized: () => true }, clock)
-    .body!.getReader();
+  const cursor = feed.store.head.cursor;
+  const open = () => chatStream({ feed, cursor, approvals: true, request: new Request(origin),
+    authorized: () => true }, clock).body!.getReader();
+  const previous = open();
+  const reader = open();
+  assert.equal((await previous.read()).done, true);
   const next = async () => new TextDecoder().decode((await reader.read()).value);
   assert.match(await next(), /stream_ready/);
   assert.equal((await post(message)).status, 202);
   assert.equal(receipts()[0].disposition, 'pending');
-  clock.advance(30_000);
-  assert.match(await next(), /uncertain/);
+  clock.advance(25_000);
+  assert.match(await next(), /ping/);
+  const notice = next();
+  clock.advance(5_000);
+  assert.match(await notice, /uncertain/);
   assert.equal((await (await post(message)).json()).disposition, 'uncertain');
   assert.equal((await post(message, { 'Idempotency-Key': inputId + 'b' })).status, 409);
   assert.equal(writes.length, 1);
