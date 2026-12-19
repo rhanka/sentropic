@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { CANDIDATE_LIMITS } from '@sentropic/artifacts/live-host';
 import { safeDependencyPath } from './integrity';
 
 export interface TransferFile { path: string; mode: number; bytes: Uint8Array }
@@ -14,7 +15,7 @@ const PAGE_ENTRIES = 4096;
 /** Decision 07/11 (a): dependency and source trees (immo measured 49318 files / 816 MiB installed). */
 export const TREE_LIMITS = Object.freeze({ files: 65_536, fileBytes: 64 * 1024 * 1024, totalBytes: 1024 * 1024 * 1024 });
 /** A-LIVE §8.3 stable output snapshot ceilings. */
-export const OUTPUT_LIMITS = Object.freeze({ files: 255, fileBytes: 16777216, totalBytes: 67108864 });
+export const OUTPUT_LIMITS = CANDIDATE_LIMITS;
 const MODES = new Set([0o444, 0o555, 0o644, 0o755]);
 export const sha256 = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).digest('hex');
 const DIGEST = /^[a-f0-9]{64}$/;
