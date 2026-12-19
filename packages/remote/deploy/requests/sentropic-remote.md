@@ -133,7 +133,8 @@ host, both issued by cert-manager with `letsencrypt-prod` DNS-01.
   ``Path(`/trunk/v1`)``, ``Path(`/ws/v1`)`` (both with the
   `remote-trunk-no-compression` middleware), ``PathPrefix(`/auth/`)``,
   ``Path(`/api/v1/kill`)``, ``Path(`/api/v1/reactivate`)``,
-  ``Path(`/api/v1/quarantine/recover`)``, ``PathPrefix(`/enrolment/v1/`)``, and
+  ``Path(`/api/v1/quarantine/recover`)``, ``PathPrefix(`/enrolment/v1/`)``,
+  ``Path(`/enrolment/approve`)``, ``PathPrefix(`/api/v1/enrollment/`)``, and
   the browser shell entry ``Path(`/`)`` plus its assets
   ``PathPrefix(`/assets/`)``. The middleware strips the compression
   negotiation headers the two stream mounts must not see:

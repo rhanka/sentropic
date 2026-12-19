@@ -48,4 +48,5 @@
 - [x] Render the bilingual review in the authenticated shell.
 - [x] Exercise signed enrollment and the trunk in migration-job-pg.test.ts with fixtures/enrollment-pg.ts.
 - [x] Exercise enrollment-ui.test.ts, including bilingual controls, missing proof, expiry, escaping and CSP.
-- [ ] Document rollout and verify type checks, tests, PR checks and review.
+- [x] Document the migration, seed and public routes for stp-apps.
+- [ ] Verify type checks, tests, PR checks and review.
