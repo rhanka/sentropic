@@ -1,11 +1,13 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import AuthRegister from '@sentropic/auth-ui/components/AuthRegister.svelte';
-  import type { AuthUiSession } from '@sentropic/auth-ui';
+  import type { AuthUiFederationProvider, AuthUiSession } from '@sentropic/auth-ui';
   import { locale } from '$lib/locale';
   import { createIdpAuthTransport, resolveAuthUiLabels } from '$lib/auth-transport';
   import {
     buildAuthForwardQuery,
+    fetchFederationProviders,
     resolveOAuthAuthorizeContinuationUrl,
     resolveSafeReturnUrl,
   } from '$lib/oauth-transport';
@@ -26,10 +28,12 @@
 
   // BR-39e Lot 6 (D17) — social federation. Same start route as login; on an unknown provider
   // identity this enrolls a new account (auto-link into a non-credentialed shell per D7/D8 for
-  // Google). Forwarding the query preserves the OAuth `continue` so invited RP flows resume.
-  const federationProviders = [
-    { id: 'google', label: 'Google', startHref: `/api/v1/auth/federation/google/start${initialSearch}` },
-  ];
+  // Google). One button per provider configured on the server, none by default. Forwarding the
+  // query preserves the OAuth `continue` so invited RP flows resume.
+  let federationProviders = $state<AuthUiFederationProvider[]>([]);
+  onMount(async () => {
+    federationProviders = await fetchFederationProviders(initialSearch);
+  });
 
   async function handleRegistered(_session: AuthUiSession): Promise<void> {
     // Mirror the login page: after enrollment, RESUME the OAuth continuation so an invited user
