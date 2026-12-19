@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.34
 
 - Add `./server/publication-live`: signed single-use completions of an isolated executor, the
   git.live participant of the guarded publication unit (release index, baseline, binding, events
@@ -15,6 +15,7 @@
   both origins and, for a local receipt, its ledger id and tree; historical receipts keep verifying.
 - `LiveTransaction.client` (optional): the connection of a Postgres live transaction, so an authority
   that reads the same database under the artifact's lock takes no second one. No migration.
+- Stays in `0.2.x` (cluster-mesh peer `>=0.2.0 <0.3.0`).
 
 ## 0.2.33
 
