@@ -69,7 +69,12 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
   const peer = (ref: string) => ({ ...live, privateKey: key.privateKey, config: { ...config, nodeId, enrolmentRef: ref } });
   await workstation(t, peer('er_unknown'), [], 'err');
   await workstation(t, live, []);
-  await workstation(t, peer(approved.enrolmentRef), []);
+  const active = await workstation(t, peer(approved.enrolmentRef), []);
+  const sql = 'update remote.cme_enrolments set accepted_services=$1 where node_id=$2';
+  await db.query(sql, [[], nodeId]);
+  assert.equal((await active.next('err')).code, 'public-key-revoked');
+  await workstation(t, peer(approved.enrolmentRef), [], 'err');
+  await db.query(sql, [['remote'], nodeId]);
   const denied = await (await open()).json();
   await decide('deny', denied);
   assert.equal((await poll(denied)).status, 'denied');
@@ -78,10 +83,10 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
     assert.ok(trace.rows.some(({ payload }) => payload.decision.endsWith('.' + outcome) &&
       payload.userId === config.ownerUserId && payload.fingerprint === fingerprint && Date.parse(payload.occurredAt)));
   }
+  await db.query("update remote.cme_enrolments set status='revoked' where node_id=$1", [nodeId]);
+  await workstation(t, peer(approved.enrolmentRef), [], 'err');
   const expired = await (await open()).json();
   clock.advance(600001);
   assert.equal((await poll(expired)).status, 'expired');
   assert.equal((await post('view', expired)).status, 410);
-  await db.query("update remote.cme_enrolments set status='revoked' where node_id=$1", [nodeId]);
-  await workstation(t, peer(approved.enrolmentRef), [], 'err');
 }
