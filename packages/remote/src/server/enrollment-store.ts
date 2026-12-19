@@ -1,11 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type { KeyObject } from 'node:crypto';
+import { createHash, type KeyObject } from 'node:crypto';
 import pg from 'pg';
 import {
   createEnrolmentStore as createStore, createPostgresEnrolmentAdapter as postgres,
   DEFAULT_ENROLMENT_SECURITY_CONFIG as defaults, EnrolmentAuthority as Authority,
   enrolmentFingerprint as fingerprint, publicKeyObject, rawPublicKeyBase64,
-  type EnrolmentSqlSession as Session,
+  DEFAULT_REPLAY_GUARD_CAPACITY, REPLAY_MAX_HORIZON_MS,
+  type EnrolmentSqlSession as Session, type ReplayDecision,
 } from '@sentropic/cluster-mesh/node-enrolment';
 import type { MondayServerConfig } from '../main.ts';
 import type { AuditSinkPort } from '../ports/remote.ts';
@@ -40,6 +41,29 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
   }, { config: security });
   const authority = new Authority({
     store, refreshNonceKey, config: security, binding: { meshId, endpoint }, siteClient: 'remote',
+    replayGuard: {
+      async consume({ namespace, nonce, acceptUntilMs, nowMs }): Promise<ReplayDecision> {
+        if (!Number.isSafeInteger(acceptUntilMs) || !Number.isSafeInteger(nowMs) ||
+            acceptUntilMs - nowMs > REPLAY_MAX_HORIZON_MS) return 'invalid';
+        if (acceptUntilMs <= nowMs) return 'expired';
+        const digest = createHash('sha256').update(JSON.stringify([namespace, nonce])).digest();
+        try {
+          return await adapter.withTransaction(async tx => {
+            // Serialize capacity accounting across replicas. A full ledger never
+            // evicts an unexpired proof to admit another one.
+            await tx.all('select pg_advisory_xact_lock(721409)');
+            await tx.run('delete from remote.status_replays where expires_at <= ?', [new Date(nowMs)]);
+            const [size] = await tx.all('select count(*)::integer as n from remote.status_replays');
+            if (Number(size.n) >= DEFAULT_REPLAY_GUARD_CAPACITY) return 'unavailable' as const;
+            const { changes } = await tx.run('insert into remote.status_replays (digest,expires_at) ' +
+              'values (?,?) on conflict do nothing', [digest, new Date(acceptUntilMs)]);
+            return changes === 1 ? 'accepted' as const : 'replay' as const;
+          });
+        } catch {
+          return 'unavailable';
+        }
+      },
+    },
     ownerClientId: oidcClientId, now: () => new Date(now()),
     audit: { append: async event => {
       const receipt = { event: 'enrollment' as const, count: 1, decision: event.kind.slice(event.kind.indexOf('.') + 1),
@@ -61,6 +85,7 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
   async function schemaCompatible() {
     await initialize();
     await pool.query('select accepted_services from remote.cme_enrolments limit 0');
+    await pool.query('select digest, expires_at from remote.status_replays limit 0');
     return true;
   }
 
@@ -140,7 +165,7 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     });
   }
 
-  return { authority, withRenewableKey, acceptRemote, initialize, schemaCompatible, lookup, serialized,
+  return { authority, ownerUserId: userId, withRenewableKey, acceptRemote, initialize, schemaCompatible, lookup, serialized,
     async close() { authority.stop(); await pool.end(); } };
 }
 
