@@ -157,18 +157,34 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
     for (const invalid of [{ ...owner, userId: 'foreign' }, { ...owner, expiresAt: clock.now() }]) {
       await assert.rejects(choose(source, invalid, proposal, { decision: 'create' }), /owner required/);
     }
-    const created = await choose(source, owner, proposal, { decision: 'create' });
+    const review = (body: Record<string, string>, headers = {}) => request('/api/v1/enrollment/workspace', {
+      method: 'POST', headers, body: new URLSearchParams({ enrolmentRef: approved.enrolmentRef, ...body }),
+    });
+    const pendingDevices = await (await request('/api/v1/enrollment/workstations', { method: 'POST' })).json();
+    assert.equal(pendingDevices[0].workspacePending, true);
+    const list = await review({});
+    assert.equal(list.status, 200);
+    assert.equal(list.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await list.json(), { proposal, targets: ['personal:' + source.userId] });
+    const submit = { ...proposal, decision: 'create' };
+    assert.equal((await review(submit, { origin: 'https://foreign.example' })).status, 403);
+    assert.equal((await review({ ...submit, nodeId })).status, 400);
+    assert.equal((await review({ ...submit, requestId: 'absent' })).status, 409);
+    assert.equal((await review({ ...submit, enrolmentRef: 'er_unknown' })).status, 403);
+    assert.equal((await review({ ...submit, decision: 'link', workspaceId: 'foreign' })).status, 409);
+    const created = await (await review(submit)).json();
+    assert.equal((await (await review({})).json()).proposal, null);
     assert.equal(typeof created.bindingId, 'string');
     assert.deepEqual(await choose(source, owner, proposal, { decision: 'create' }), created);
     await propose(source, otherWorkspace);
-    assert.equal((await choose(source, owner, otherWorkspace, { decision: 'cancel' })).bindingId, null);
+    assert.equal((await (await review({ ...otherWorkspace, decision: 'cancel' })).json()).bindingId, null);
     await assert.rejects(choose(source, owner, otherWorkspace, { decision: 'create' }), /already decided/);
     assert.deepEqual(await propose(source, proposal), created);
     const retry = { ...otherWorkspace, requestId: 'request-c' };
     await propose(source, retry);
     const link = (workspaceId: string) => choose(source, owner, retry, { decision: 'link', workspaceId });
     await assert.rejects(link('foreign'), /owner required/);
-    const linked = await link('personal:' + source.userId);
+    const linked = await (await review({ ...retry, decision: 'link', workspaceId: 'personal:' + source.userId })).json();
     assert.equal(linked.workspaceId, 'personal:' + source.userId);
     assert.notEqual(linked.bindingId, created.bindingId);
     const reservation = { requestId: 'pair-a', bindingId: String(created.bindingId),
@@ -250,6 +266,8 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
   assert.equal((await view.json()).snapshot.clientMeta.arch, 'arm64');
   assert.equal((await ownerAction('step-up/confirm')).status, 403);
   clock.advance(1500);
+  assert.equal((await request('/api/v1/enrollment/workspace', { method: 'POST',
+    body: new URLSearchParams({ enrolmentRef: ref }) })).status, 403);
   const [held] = await devices();
   assert.equal(held.enrolmentRef, ref);
   assert.equal(held.clientMeta.arch, 'arm64');

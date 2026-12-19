@@ -46,6 +46,7 @@
 - [ ] On preprod, compare the CLI fingerprint and code, confirm with a passkey and check remote up. Repeat with denial.
 
 ## Plan / Todo (lot-based)
+- [x] Expose one pending workspace at a time to the signed-in owner and test create, link, cancel, origin and hold checks in enrollment-pg.ts.
 - [x] Preserve per-workstation recovery and workspace checks in the same enrollment store.
 - [x] Apply workspace and pair storage twice and cover backup counts in migration-job-pg.test.ts.
 - [x] Serialize each decision with its active enrollment in workspace-decisions.ts.

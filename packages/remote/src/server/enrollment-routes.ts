@@ -157,6 +157,25 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
     const action = c.req.param('action');
     if (action === 'workstations') return Response.json(await enrollment.ownerWorkstations());
     const form = await c.req.parseBody({ all: true }).catch(() => null);
+    if (action === 'workspace') {
+      if (!form || Object.values(form).some(v => typeof v !== 'string')) return json(400, 'invalid-form');
+      const { enrolmentRef, requestId, localWorkspaceId, decision, workspaceId } = form as Record<string, string>;
+      if (!validRef.test(enrolmentRef ?? '')) return json(400, 'invalid-ref');
+      const source = await enrollment.ownerNode(enrolmentRef);
+      if (!source) return json(403, 'workstation-required');
+      const count = Object.keys(form).length;
+      try {
+        if (count === 1) return Response.json(await enrollment.workspaces.review(source, owner));
+        if (!requestId || !localWorkspaceId || !(
+          (decision === 'link' && count === 5 && workspaceId) ||
+          ((decision === 'create' || decision === 'cancel') && count === 4)
+        )) return json(400, 'invalid-decision');
+        return Response.json(await enrollment.workspaces.decide(source, owner, { requestId, localWorkspaceId },
+          decision === 'link' ? { decision, workspaceId } : { decision }));
+      } catch {
+        return json(409, 'workspace-unavailable');
+      }
+    }
     const ceremonyRef = form?.ceremonyRef;
     const code = form?.code;
     if (typeof ceremonyRef !== 'string' || !validRef.test(ceremonyRef) || typeof code !== 'string') {
