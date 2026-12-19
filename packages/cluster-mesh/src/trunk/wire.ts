@@ -15,6 +15,7 @@ export const TRUNK_CATALOGUE_RECORD_MAX_BYTES = TRUNK_DAY1_RECORD_MAX_BYTES;
 export const TRUNK_TERM_OUT_MAX_RAW_BYTES = 16384;
 export const TRUNK_TERM_OUT_MAX_DATA_B64_CHARS = 21848;
 export const TRUNK_TERM_IN_MAX_RAW_BYTES = 4096;
+export const TRUNK_SX_DECISIONS = Object.freeze(['allow', 'deny'] as const);
 
 export type TrunkWireErrorCode =
   | 'trunk_frame_truncated'
@@ -72,6 +73,13 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+// Refuse persistent grants and aliases even in a framing-only adapter.
+function checkPermissionDecision(record: Record<string, unknown>): void {
+  if (record.t === 'sx.permission' && !TRUNK_SX_DECISIONS.some(choice => choice === record.decision)) {
+    throw new TrunkWireError('trunk_payload_invalid', 'invalid sx.permission decision');
+  }
+}
+
 // Canonical JCS bytes of one record, enforcing the frame and per-type
 // encoded caps and the raw dataB64 payload caps of term.out and term.in.
 export function trunkRecordJcsBytes(record: unknown): Uint8Array {
@@ -99,6 +107,7 @@ export function trunkRecordJcsBytes(record: unknown): Uint8Array {
 
 export function encodeTrunkFrame(record: unknown): Uint8Array {
   const bytes = trunkRecordJcsBytes(record);
+  if (isPlainObject(record)) checkPermissionDecision(record);
   const frame = new Uint8Array(TRUNK_FRAME_PREFIX_BYTES + bytes.length);
   new DataView(frame.buffer).setUint32(0, bytes.length);
   frame.set(bytes, TRUNK_FRAME_PREFIX_BYTES);
@@ -139,6 +148,7 @@ export function decodeTrunkFrame(buffer: Uint8Array): Record<string, unknown> {
     throw new TrunkWireError('trunk_frame_not_canonical', 'trunk frame payload is not JCS-canonical');
   }
   // Re-apply the per-type encoded and raw payload caps on decode.
+  checkPermissionDecision(record);
   const type = typeof record.t === 'string' ? record.t : '';
   if (length > trunkRecordMaxEncodedBytes(type)) {
     throw new TrunkWireError('trunk_record_oversize', `record of type ${type || '<missing>'} exceeds its encoded cap`, trunkRecordMaxEncodedBytes(type));

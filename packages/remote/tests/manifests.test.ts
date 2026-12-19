@@ -299,6 +299,7 @@ test('the platform request stages the complete required edge rule list for the k
   }
   assert.ok(request.includes('Path(`/`)'), 'the request must stage the browser shell entry');
   assert.ok(request.includes('PathPrefix(`/assets/`)'), 'the request must stage the shell asset paths');
+  assert.ok(request.includes('PathPrefix(`/api/v1/chat/`)'), 'the request must route chat bootstrap, SSE and commands');
   assert.ok(request.includes(middleware), 'the stream mounts keep the no-compression middleware');
   assert.ok(request.includes('Sec-WebSocket-Extensions'), 'the request must pin the middleware header spec the k8s team authors');
   assert.ok(/Service on port 8080/u.test(request), 'every rule targets the Service on 8080');

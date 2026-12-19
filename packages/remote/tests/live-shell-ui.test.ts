@@ -251,9 +251,9 @@ test('should fence quick-prompt bar by control lease and send UTF-8 line with CR
   fixture.sockets[0].emit(snapshotEnd(2, 'desk', 'p1'));
   button(fixture.root, work.name!).click();
   fixture.sockets[0].emit(opened);
-  const input = fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send prompt or reply"]')!;
+  const input = fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send line to terminal"]')!;
   assert.equal(input.disabled, true);
-  for (const label of ['Send', '1 (Approve)', '2 (Deny)', 'Esc', 'Tab', '↑', '↓', 'Ctrl-C', 'Enter']) assert.equal(button(fixture.root, label).disabled, true);
+  for (const label of ['Send', '1 + Enter', '2 + Enter', 'Esc', 'Tab', '↑', '↓', 'Ctrl-C', 'Enter']) assert.equal(button(fixture.root, label).disabled, true);
   button(fixture.root, 'Take control').click();
   fixture.sockets[0].emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
   assert.equal(input.disabled, false);
@@ -263,7 +263,7 @@ test('should fence quick-prompt bar by control lease and send UTF-8 line with CR
   assert.equal(inputs()[0].origin, 'user');
   assert.equal(inputs()[0].dataB64, btoa('yes\r'));
   assert.equal(input.value, '');
-  button(fixture.root, '1 (Approve)').click();
+  button(fixture.root, '1 + Enter').click();
   assert.equal(inputs()[1].dataB64, btoa('1\r'));
   fixture.sockets[0].emit({ t: 'term.in.ack', ch: 2, inSeq: 1, result: 'uncertain' });
   assert.equal(input.disabled, true);
@@ -310,11 +310,14 @@ test('should reconnect with bounded backoff, confirm Stop all, and build CSP-cle
   const html = readFileSync(distUi + 'index.html', 'utf8');
   await assertCspCleanHtml(html, {
     scripts: ['/assets/app.js'],
-    stylesheets: ['/assets/entropic.css', '/assets/design-system.css', '/assets/xterm.css', '/assets/base.css'],
+    stylesheets: ['/assets/entropic.css', '/assets/design-system.css', '/assets/xterm.css', '/assets/base.css', '/assets/chat-code.css'],
   });
   assert.match(html, /data-st-theme="entropic"/);
   assert.match(readFileSync(distUi + 'assets/entropic.css', 'utf8'), /--st-font-sans: Inter,/);
   assert.equal(readFileSync(distUi + 'assets/inter.woff2').toString('ascii', 0, 4), 'wOF2');
+  const code = readFileSync(distUi + 'assets/chat-code.css', 'utf8');
+  assert.doesNotMatch(code, /@import|url\(/i);
+  assert.match(code, /--st-terminal-bg/);
   const css = readFileSync(distUi + 'assets/base.css', 'utf8');
   assert.equal(existsSync(distUi + 'assets/remote.css'), false);
   assert.doesNotMatch(css, /[.]remote-|[.]st-/);
@@ -361,7 +364,7 @@ test('should keep open terminal across reconnect, send resume from last seq and 
   first.emit({ ...address, t: 'term.out', firstSeq: 3, lastSeq: 3, seg: 0, segLast: false, dataB64: btoa('wor') });
   button(fixture.root, 'Take control').click();
   first.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
-  const input = fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send prompt or reply"]')!;
+  const input = fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send line to terminal"]')!;
   fixture.surfaces[0].callbacks.key('a');
   first.emit({ t: 'term.in.ack', ch: 2, inSeq: 1, result: 'applied' });
   assert.equal(input.disabled, false);
@@ -416,7 +419,7 @@ test('should end terminal and not schedule reconnect on socket close when autoRe
   assert.equal(states.at(-1), 'closed');
   assert.match(fixture.root.textContent!, /Connection closed/);
   assert.equal(button(fixture.root, 'Reconnect').hidden, false);
-  assert.equal(fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send prompt or reply"]')!.disabled, true);
+  assert.equal(fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send line to terminal"]')!.disabled, true);
 });
 test('should re-probe /auth/session on every reconnect and redirect to login when session is gone', async (t) => {
   const fixture = desktopFixture();
@@ -607,7 +610,7 @@ test('should drive split-pane visibility from matchMedia(min-width: 48rem) rathe
   assert.equal(listeners.size, 0);
 });
 
-test('AppChrome switches the setup instructions and copies both workstation commands without reconnecting', async (t) => {
+test('AppChrome switches the setup instructions and copies each confirmed workstation command separately without reconnecting', async (t) => {
   const fixture = browserFixture();
   const { root, window } = fixture;
   const { fetchImpl } = makeFetch({ 'GET /auth/session': { status: 200, body: sessionOk } });
@@ -629,8 +632,11 @@ test('AppChrome switches the setup instructions and copies both workstation comm
   assert.equal(main.querySelector('code'), null);
   const [socket] = fixture.sockets;
   socket.ready();
-  const commands = 'h2a remote enrol\nh2a remote up';
-  assert.equal(main.querySelector('.st-codeSnippet code')?.textContent, commands);
+  const commands = ['h2a cluster enroll --confirm enroll', 'h2a remote up --confirm up'];
+  assert.deepEqual([...main.querySelectorAll('.st-codeSnippet code')].map(c => c.textContent), commands);
+  assert.match(main.textContent!, /H2A_REMOTE_CONTROL=1.*h2a cluster login.*h2a remote status/);
+  assert.match(main.textContent!, /update h2a/);
+  assert.ok(button(main, 'Copy enrollment command'));
   assert.equal(main.querySelector('.st-empty-state__title')?.textContent, 'Connect a workstation');
   assert.doesNotMatch(root.textContent!, /Waiting for sessions/);
   const select = header.querySelector('select')!;
@@ -638,14 +644,16 @@ test('AppChrome switches the setup instructions and copies both workstation comm
   select.dispatchEvent(new window.Event('change'));
   assert.equal(window.document.documentElement.lang, 'fr');
   assert.equal(main.querySelector('h2')?.textContent, 'Connecter un poste de travail');
+  assert.match(main.textContent!, /h2a cluster login.*mets h2a à jour/);
   const copied: string[] = [];
   window.navigator.clipboard.writeText = async (value) => { copied.push(value); };
-  button(main, 'Copier les commandes').click();
+  button(main, 'Copier la commande d’inscription').click();
+  button(main, 'Copier la commande de connexion').click();
   await Promise.resolve();
-  assert.deepEqual(copied, [commands]);
-  assert.equal(main.querySelector('[role=status]')?.textContent, 'Commandes copiées');
+  assert.deepEqual(copied, commands);
+  assert.equal(main.querySelector('[role=status]')?.textContent, 'Commande copiée');
   window.navigator.clipboard.writeText = async () => { throw new Error('denied'); };
-  button(main, 'Copier les commandes').click();
+  button(main, 'Copier la commande de connexion').click();
   await Promise.resolve();
   assert.match(main.querySelector('[role=status]')!.textContent!, /manuellement/);
   assert.equal(fixture.sockets.length, 1);

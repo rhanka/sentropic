@@ -1,20 +1,20 @@
 import { action } from '../session-controls/view.ts';
 
-const commands = 'h2a remote enrol\nh2a remote up';
+const commands = ['h2a cluster enroll --confirm enroll', 'h2a remote up --confirm up'];
 const labels = {
   en: {
     title: 'Connect a workstation',
-    message: 'Run these commands in a terminal on the workstation. Complete enrolment before starting the connection.',
-    copy: 'Copy commands', copied: 'Commands copied', failed: 'Select the commands and copy them manually.',
+    message: 'Set H2A_REMOTE_CONTROL=1 in an interactive workstation terminal. Sign in with h2a cluster login. Enroll this workstation, approve it on the site and check h2a remote status before connecting. If cluster enroll is unavailable, update h2a.',
+    copy: ['Copy enrollment command', 'Copy connection command'], copied: 'Command copied', failed: 'Select the commands and copy them manually.',
     select: 'Select a session', open: 'Choose a session from the list to view its live terminal.',
-    waiting: 'No sessions available', start: 'Start an h2a session on your connected workstation.',
+    waiting: 'No sessions available', start: 'Start an agent and share its session with h2a remote on <session> --confirm on. Enable live chat separately on the workstation.',
   },
   fr: {
     title: 'Connecter un poste de travail',
-    message: 'Exécute ces commandes dans un terminal sur le poste. Termine l’inscription avant de lancer la connexion.',
-    copy: 'Copier les commandes', copied: 'Commandes copiées', failed: 'Sélectionne les commandes et copie-les manuellement.',
+    message: 'Définis H2A_REMOTE_CONTROL=1 dans un terminal interactif du poste. Identifie-toi avec h2a cluster login. Inscris le poste, approuve-le sur le site puis vérifie h2a remote status avant la connexion. Si cluster enroll est indisponible, mets h2a à jour.',
+    copy: ['Copier la commande d’inscription', 'Copier la commande de connexion'], copied: 'Commande copiée', failed: 'Sélectionne les commandes et copie-les manuellement.',
     select: 'Sélectionner une session', open: 'Choisis une session dans la liste pour afficher son terminal en direct.',
-    waiting: 'Aucune session disponible', start: 'Démarre une session h2a sur ton poste connecté.',
+    waiting: 'Aucune session disponible', start: 'Démarre un agent puis partage sa session avec h2a remote on <session> --confirm on. Active le chat séparément sur le poste.',
   },
 };
 
@@ -25,19 +25,24 @@ export function sessionEmptyState(doc: Document) {
   const message = Object.assign(doc.createElement('p'), { className: 'st-empty-state__message' });
   content.append(title, message);
   panel.append(content);
-  const snippet = Object.assign(doc.createElement('pre'), { className: 'st-codeSnippet st-typography--align-start', dir: 'ltr' });
-  snippet.append(Object.assign(doc.createElement('code'), { className: 'st-codeSnippet__code', textContent: commands }));
   const feedback = Object.assign(doc.createElement('p'), { className: 'st-empty-state__message' });
   feedback.setAttribute('role', 'status');
-  const copy = action(panel, '', async () => {
-    const text = labels[doc.documentElement.lang === 'fr' ? 'fr' : 'en'];
-    try {
-      await doc.defaultView!.navigator.clipboard.writeText(commands);
-      feedback.textContent = text.copied;
-    } catch {
-      feedback.textContent = text.failed;
-    }
-  }, 'primary');
+  const steps = commands.map(command => {
+    const step = doc.createElement('div');
+    const snippet = Object.assign(doc.createElement('pre'), { className: 'st-codeSnippet', dir: 'ltr' });
+    snippet.append(Object.assign(doc.createElement('code'), { className: 'st-codeSnippet__code', textContent: command }));
+    step.append(snippet);
+    const copy = action(step, '', async () => {
+      const text = labels[doc.documentElement.lang === 'fr' ? 'fr' : 'en'];
+      try {
+        await doc.defaultView!.navigator.clipboard.writeText(command);
+        feedback.textContent = text.copied;
+      } catch {
+        feedback.textContent = text.failed;
+      }
+    });
+    return { step, copy };
+  });
 
   return {
     panel,
@@ -46,14 +51,13 @@ export function sessionEmptyState(doc: Document) {
       const text = labels[doc.documentElement.lang === 'fr' ? 'fr' : 'en'];
       title.textContent = !linked ? text.title : available ? text.select : text.waiting;
       message.textContent = !linked ? text.message : available ? text.open : text.start;
-      copy.textContent = text.copy;
+      steps.forEach(({ copy }, i) => { copy.textContent = text.copy[i]; });
       if (linked || !visible) {
-        snippet.remove();
-        copy.remove();
+        steps.forEach(({ step }) => step.remove());
         feedback.remove();
         feedback.textContent = '';
       } else {
-        panel.append(snippet, copy, feedback);
+        panel.append(...steps.map(({ step }) => step), feedback);
       }
     },
   };
