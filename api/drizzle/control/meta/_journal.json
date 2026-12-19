@@ -148,6 +148,13 @@
       "when": 1794009600000,
       "tag": "0025_product_cli_resources",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1794096000000,
+      "tag": "0026_live_git_sloc_buckets",
+      "breakpoints": true
     }
   ]
 }
