@@ -113,22 +113,41 @@ const main = async (): Promise<void> => {
     await page.locator('st-login-screen').waitFor({ state: 'visible', timeout: 5000 });
     console.log('SCREEN-SMOKE: /authorize -> served /auth/login screen mounted (auth-ui) OK');
 
-    // 1a. Federation buttons follow the server configuration only: one per listed provider and
-    //     no Google button unless Google is configured.
+    // 1a. Federation buttons follow the server configuration only. CI configures an inert GitHub
+    //     client and no Google client, so the list must answer, list GitHub, and show no Google.
     const listResponse = await page.request.get(`${IDP_BASE_URL}/api/v1/auth/federation/providers`);
-    const listed = listResponse.ok()
-      ? ((await listResponse.json()) as { providers: Array<{ id: string; label: string }> }).providers
-      : [];
-    for (const provider of listed) {
+    if (!listResponse.ok()) fail(`federation provider list failed ${listResponse.status()}`);
+    const listed = ((await listResponse.json()) as { providers?: Array<{ id: string; label: string }> }).providers;
+    if (!Array.isArray(listed)) fail('federation provider list has no providers array');
+    if (!listed!.some((provider) => provider.id === 'github')) fail('configured GitHub provider is not listed');
+    for (const provider of listed!) {
       await page
         .getByRole('button', { name: new RegExp(provider.label, 'i') })
         .waitFor({ state: 'visible', timeout: 5000 });
     }
-    if (!listed.some((provider) => provider.id === 'google')
+    if (!listed!.some((provider) => provider.id === 'google')
       && (await page.getByRole('button', { name: /google/i }).count()) > 0) {
       fail('login screen shows a Google button while Google is not configured');
     }
-    console.log(`SCREEN-SMOKE: federation buttons match the configured providers (${listed.length}) OK`);
+    // The start route sends the provider back to THIS host's callback (per-host redirect URI).
+    const start = await page.request.get(
+      `${IDP_BASE_URL}/api/v1/auth/federation/github/start?continue=${encodeURIComponent(continuation!)}`,
+      { maxRedirects: 0 },
+    );
+    const upstream = new URL(start.headers()['location'] ?? 'about:blank');
+    if (start.status() !== 302 || upstream.host !== 'github.com') fail(`GitHub start did not redirect upstream: ${start.status()}`);
+    const expectedCallback = `${IDP_BASE_URL}/api/v1/auth/federation/github/callback`;
+    if (upstream.searchParams.get('redirect_uri') !== expectedCallback) {
+      fail(`GitHub redirect_uri ${upstream.searchParams.get('redirect_uri')} != ${expectedCallback}`);
+    }
+    console.log(`SCREEN-SMOKE: federation buttons match the configured providers (${listed!.length}) OK`);
+
+    // 1a'. A provider without a verified email lands on the served email-verification screen.
+    await page.goto('/auth/federation/verify-email?provider=github', { waitUntil: 'networkidle' });
+    await page.getByRole('heading', { name: /confirmez votre e-mail|confirm your email/i })
+      .waitFor({ state: 'visible', timeout: 5000 });
+    await page.goto(`/auth/login?continue=${encodeURIComponent(continuation!)}`, { waitUntil: 'networkidle' });
+    console.log('SCREEN-SMOKE: /auth/federation/verify-email screen served OK');
 
     // 1b. Register link forwards `continue` (and `login_hint` when present), and
     //     register's login link forwards it back.

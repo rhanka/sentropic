@@ -69,6 +69,9 @@ services:
       - ADMIN_EMAIL=e2e-admin@example.com
       - SCW_TEM_SECRET_KEY=ci-inert-email-key
       - SCW_TEM_API_BASE_URL=http://127.0.0.1:7700
+      # BRLDS-EX1: inert GitHub federation client so the screen smoke covers a configured non-Google provider (never contacted).
+      - GITHUB_OAUTH_CLIENT_ID=ci-inert-github-client
+      - GITHUB_OAUTH_CLIENT_SECRET=ci-inert-github-secret
       # A4 cutover (BRxx-EX12): synthetic CM email-code policy for the standalone IdP SUT (same values as the Makefile seed targets; test-only, never production).
       - CM_IDENTITY_EMAIL_CODE_POLICY=sha256
       - CM_IDENTITY_EMAIL_CODE_POLICY_APPROVAL_REF=synthetic-smoke-test-only
