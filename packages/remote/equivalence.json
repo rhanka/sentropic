@@ -54,6 +54,7 @@
     "src/server/upgrade-bridge.d.ts",
     "src/ui/catalogue/conn-state.ts",
     "src/ui/session-controls/kill.ts",
+    "src/ui/shell/SENT-logo-squared.svg",
     "src/ui/shell/app.ts",
     "src/ui/shell/base.css",
     "src/ui/shell/index.html",

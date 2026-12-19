@@ -113,3 +113,4 @@
 - [x] Sync origin/main through 378cb28c0 for shared shell layout.
 - [x] Sync origin/main through 850c6db03 for shared document styles.
 - [x] Sync origin/main through dff9808bc for terminal theme and keys.
+- [x] Sync origin/main through db4f566cc for account actions.
