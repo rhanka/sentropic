@@ -11,7 +11,10 @@
 import { strict as assert } from 'node:assert';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { chromium } from 'playwright';
+import { generateKeyPairSync, sign } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { canonicalBytes } from '../../src/server/jcs-wire.ts';
+import { chromium, request } from 'playwright';
 
 const control = 'http://127.0.0.1:7443/';
 const artifacts = join(process.env.REMOTE_JOB_RUN_DIR, 'gate');
@@ -181,6 +184,47 @@ async function assertVisibleOutput(page, marker, color) {
 // ---------------------------------------------------------------------------
 // Ceremonies
 // ---------------------------------------------------------------------------
+
+async function enroll(page) {
+  const tier = JSON.parse(readFileSync(join(artifacts, 'tier.json'), 'utf8'));
+  const cli = await request.newContext({ baseURL: origin, ignoreHTTPSErrors: true });
+  try {
+    const key = generateKeyPairSync('ed25519');
+    const signed = async (step, fields) => {
+      const sig = sign(null, canonicalBytes({ action: 'enrol.ceremony-' + step, ...fields }), key.privateKey);
+      const reply = await cli.post('/enrolment/v1/ceremony/' + step, {
+        data: { ...fields, sig: sig.toString('base64') },
+      });
+      assert.equal(reply.status(), 200);
+      return reply.json();
+    };
+    const name = 'h2a-workstation';
+    const challenge = await signed('open', {
+      meshId: tier.meshId, tenantId: tier.tenantId, userId: tier.ownerUserId, nodeId: 'second-workstation',
+      publicKey: key.publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64'),
+      deviceName: name, endpoint: 'wss://' + remote + '/trunk/v1',
+      clientMeta: { clientVersion: '1.0', platform: process.platform, arch: process.arch },
+      workspaceScope: 'personal', usages: ['sessions.observe'], instances: [],
+    });
+    const { ceremonyRef, pollNonce, code, fingerprint, approvalUrl } = challenge;
+    assert.equal(approvalUrl, origin + '/enrolment/approve?ceremonyRef=' + ceremonyRef);
+    await page.goto(approvalUrl);
+    await page.locator('#workstation-code').fill(code);
+    await page.getByRole('button', { name: 'Review request' }).click();
+    await page.getByText(fingerprint, { exact: true }).waitFor();
+    assert.deepEqual(await page.locator('dd').allTextContents(), [name, origin, fingerprint]);
+    const opened = page.context().waitForEvent('page', { timeout: 15000 });
+    await page.getByRole('button', { name: 'Approve with passkey' }).click();
+    const popup = await opened;
+    await popup.locator('#gate-approve').waitFor();
+    assert.equal(new URL(popup.url()).origin, issuerOrigin);
+    await confirmPasskey(popup);
+    await page.getByText('Workstation enrolled.', { exact: true }).waitFor();
+    assert.equal((await signed('poll', { ceremonyRef, pollNonce })).status, 'enrolled');
+  } finally {
+    await cli.dispose();
+  }
+}
 
 async function signIn(page) {
   await page.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
@@ -366,6 +410,7 @@ try {
   watch(page, 'page');
   watch(second, 'second');
   await run('sign-in', page, signIn);
+  await run('enrollment', second, enroll);
   await run('success', page, success);
   await run('refusal', page, refusal);
   await run('cancellation', page, cancellation);
