@@ -42,6 +42,7 @@
     "src/audit/broker.ts",
     "src/auth/site-login-live.ts",
     "src/broker/broker.ts",
+    "src/config/client-profile.ts",
     "src/config/startup.ts",
     "src/main.ts",
     "src/ports/remote.ts",
