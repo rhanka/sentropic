@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
 import {
   type LiveDeclarationStorePort,
   type LiveDeclarationWithdrawal,
@@ -10,6 +10,8 @@ import {
 } from '../../../../packages/cluster-mesh/src/live-storage/registration';
 import { db } from '../../db/client';
 import { liveGitDeclarations } from '../../db/control-schema';
+import { workspaces } from '../../db/schema';
+import { assertCursorLimit, CURSOR_DEFAULT_LIMIT } from '../product/cursor';
 
 
 export {
@@ -59,6 +61,38 @@ export const canonicalLiveDeclarationIdentity: LiveDeclarationIdentityAdapter = 
 
 export const contractLiveDeclarationIdentity = canonicalLiveDeclarationIdentity;
 
+export class CodeWorkspaceDenied extends Error {
+  constructor(readonly code: 'TENANT_FORBIDDEN' | 'WORKSPACE_FORBIDDEN' | 'WORKSPACE_NOT_CODE_TYPE'
+    | 'INSUFFICIENT_WORKSPACE_ROLE', message: string) {
+    super(message);
+  }
+}
+
+export class DeclarationConflict extends Error {
+  constructor(readonly code: 'DECLARATION_ALREADY_EXISTS' | 'DECLARATION_REVISION_CONFLICT', message: string) {
+    super(message);
+  }
+}
+
+export interface DeclarationPosition {
+  updatedAt: string;
+  declarationKey: string;
+}
+
+interface DeclarationPageInput {
+  tenant: string;
+  principal: string;
+  /** Current CM memberships in the authenticated tenant. */
+  workspaceIds: readonly string[];
+  workspaceId?: string;
+  cloneId?: string;
+  declarationId?: string;
+  worktreeId?: string;
+  includeWithdrawn?: boolean;
+  limit?: number;
+  after?: DeclarationPosition;
+}
+
 /**
  * Postgres LiveDeclarationStorePort adapter over control.live_git_declarations.
  *
@@ -78,6 +112,10 @@ export class PostgresLiveDeclarationStore implements LiveDeclarationStorePort {
   ) {}
 
   async save(declaration: LiveWorkspaceDeclaration): Promise<void> {
+    await this.saveWithTimestamp(declaration);
+  }
+
+  async saveWithTimestamp(declaration: LiveWorkspaceDeclaration): Promise<Date> {
     const checked = validateWorkspaceDeclaration(declaration);
     if (!checked.ok) {
       throw new Error(`invalid live workspace declaration: ${checked.errors.join('; ')}`);
@@ -107,7 +145,8 @@ export class PostgresLiveDeclarationStore implements LiveDeclarationStorePort {
       const inserted = await db.insert(liveGitDeclarations).values(row).onConflictDoNothing()
         .returning({ declarationKey: liveGitDeclarations.declarationKey });
       if (inserted.length === 0) {
-        throw new Error(`live declaration already exists for ${declaration.tenant}/${declaration.declarationId}`);
+        throw new DeclarationConflict('DECLARATION_ALREADY_EXISTS',
+          `live declaration already exists for ${declaration.tenant}/${declaration.declarationId}`);
       }
     } else {
       const updated = await db.update(liveGitDeclarations).set({
@@ -118,9 +157,11 @@ export class PostgresLiveDeclarationStore implements LiveDeclarationStorePort {
         sql`(${liveGitDeclarations.payload}->>'declarationRevision')::int = ${rev - 1}`,
       )).returning({ declarationKey: liveGitDeclarations.declarationKey });
       if (updated.length === 0) {
-        throw new Error(`revision conflict: declaration has been modified or does not exist (expected revision ${rev - 1})`);
+        throw new DeclarationConflict('DECLARATION_REVISION_CONFLICT',
+          `revision conflict: declaration has been modified or does not exist (expected revision ${rev - 1})`);
       }
     }
+    return row.updatedAt;
   }
 
   async find(tenant: string, declarationId: string, cloneId: string, worktreeId: string): Promise<LiveWorkspaceDeclaration | null> {
@@ -150,6 +191,38 @@ export class PostgresLiveDeclarationStore implements LiveDeclarationStorePort {
     return rows.map((row) => row.payload as LiveWorkspaceDeclaration);
   }
 
+  async listPage(input: DeclarationPageInput) {
+    const limit = assertCursorLimit(input.limit ?? CURSOR_DEFAULT_LIMIT);
+    const d = liveGitDeclarations;
+    const binding = sql<string>`${d.payload}->>'serverWorkspaceId'`;
+    const permitted = db.select({ id: workspaces.id }).from(workspaces).where(and(
+      inArray(workspaces.id, [...input.workspaceIds]),
+      isNull(workspaces.hiddenAt), eq(workspaces.type, 'code'),
+    ));
+    const { after } = input;
+    // Keep PostgreSQL microseconds across page boundaries, including rows written outside JS.
+    const rows = await db.select({
+      declarationKey: d.declarationKey, payload: sql<LiveWorkspaceDeclaration>`${d.payload}`,
+      status: d.status, updatedAt: d.updatedAt,
+      position: sql<string>`to_char(${d.updatedAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+    }).from(d).where(and(
+      eq(d.tenantId, input.tenant),
+      sql`${d.payload}->>'tenant' = ${input.tenant}`,
+      or(sql`${d.payload}->>'principal' = ${input.principal}`, inArray(binding, permitted)),
+      input.includeWithdrawn ? undefined : eq(d.status, 'declared'),
+      input.workspaceId ? eq(binding, input.workspaceId) : undefined,
+      input.cloneId ? sql`${d.payload}->>'cloneId' = ${input.cloneId}` : undefined,
+      input.worktreeId ? sql`${d.payload}->>'worktreeId' = ${input.worktreeId}` : undefined,
+      input.declarationId ? sql`${d.payload}->>'declarationId' = ${input.declarationId}` : undefined,
+      after ? or(sql`${d.updatedAt} < ${after.updatedAt}::timestamptz`,
+        and(sql`${d.updatedAt} = ${after.updatedAt}::timestamptz`, gt(d.declarationKey, after.declarationKey))) : undefined,
+    )).orderBy(desc(d.updatedAt), asc(d.declarationKey)).limit(limit + 1);
+    const items = rows.slice(0, limit);
+    const last = items.at(-1);
+    return { items, next: rows.length > limit && last
+      ? { updatedAt: last.position, declarationKey: last.declarationKey } : null };
+  }
+
   async status(tenant: string, declarationId: string, cloneId: string, worktreeId: string): Promise<'declared' | 'withdrawn' | 'unknown'> {
     const [row] = await db
       .select({ status: liveGitDeclarations.status })
@@ -173,7 +246,9 @@ export class PostgresLiveDeclarationStore implements LiveDeclarationStorePort {
       .where(
         and(
           eq(liveGitDeclarations.declarationKey, this.identity.withdrawalKey(withdrawal)),
+          eq(liveGitDeclarations.tenantId, withdrawal.tenant),
           eq(liveGitDeclarations.status, 'declared'),
+          sql`(${liveGitDeclarations.payload}->>'declarationRevision')::int = ${withdrawal.declarationRevision}`,
         ),
       )
       .returning({ declarationKey: liveGitDeclarations.declarationKey });

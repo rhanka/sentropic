@@ -53,3 +53,32 @@ test('should purge old rows, staged data, terminal and late socket callbacks whe
   assert.equal(fixture.root.querySelector('[aria-label="Terminal output"]'), null);
   assert.equal(fixture.window.localStorage.length + fixture.window.sessionStorage.length, 0);
 });
+
+test('session navigation retains focus and marks only the selected workstation across updates', async (t) => {
+  const fixture = browserFixture();
+  const app = mountRemote(fixture.root, fixture);
+  t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
+  const [socket] = fixture.sockets;
+  socket.ready();
+  socket.emit(snapshotPart(1, 'desk', 'a', [work]));
+  socket.emit(snapshotEnd(2, 'desk', 'a'));
+  socket.emit(snapshotPart(3, 'studio', 'b', [work]));
+  socket.emit(snapshotEnd(4, 'studio', 'b'));
+  const list = fixture.root.querySelector<HTMLElement>('aside ul[aria-label=studio]')!;
+  const row = button(list, work.name!);
+  assert.match(row.textContent!, /Build review.*Codex.*working/);
+  row.focus();
+  socket.emit({ t: 'cat.delta', ch: 1, catSeq: 5, nodeId: 'studio', upserts: [{ ...work, workStatus: 'idle' }], removes: [] });
+  const updated = () => fixture.root.querySelector<HTMLButtonElement>('aside ul[aria-label=studio] button')!;
+  assert.equal(fixture.root.ownerDocument.activeElement, updated());
+  assert.equal(updated().getAttribute('aria-description'), 'Codex · idle');
+  updated().click();
+  socket.emit(opened);
+  assert.equal(updated().getAttribute('aria-current'), 'true');
+  assert.equal(fixture.root.querySelectorAll('[aria-current]').length, 1);
+  assert.ok(fixture.root.querySelector('main#main-panel #terminal-panel section.st-panelSection'));
+  assert.equal(fixture.root.ownerDocument.activeElement, button(fixture.root, 'Close terminal'));
+  button(fixture.root, 'Close terminal').click();
+  assert.equal(fixture.root.ownerDocument.activeElement, updated());
+  assert.equal(fixture.root.querySelector('[aria-current]'), null);
+});

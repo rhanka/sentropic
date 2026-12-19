@@ -32,6 +32,59 @@
   - `packages/remote/src/main.ts`
   - `packages/remote/tests/**`
   - `packages/remote/README.md`
+  - `.github/workflows/ci.yml`
+  - `api/package-lock.json`
+  - `api/src/app.ts`
+  - `api/src/routes/namespaces/code-git-ports.ts`
+  - `api/src/routes/namespaces/mcp.ts`
+  - `api/src/routes/namespaces/product-git.ts`
+  - `api/src/services/cluster-mesh/live-declarations.ts`
+  - `api/src/services/mcp/product-git-schemas.ts`
+  - `api/src/services/mcp/product-provider.ts`
+  - `api/src/services/product/git-declarations.ts`
+  - `api/src/services/product/git-input.ts`
+  - `api/src/services/product/git-reads.ts`
+  - `api/tests/api/cluster-mesh-catalog.test.ts`
+  - `api/tests/api/hosted-git-declare-and-status-freshness.test.ts`
+  - `api/tests/api/hosted-git-store.test.ts`
+  - `api/tests/api/models.test.ts`
+  - `api/tests/api/product-dispatch.test.ts`
+  - `api/tests/api/product-mcp-provider.test.ts`
+  - `api/tests/unit/llm-runtime-stream.test.ts`
+  - `api/tests/unit/mistral-provider.test.ts`
+  - `deploy/ci/pages-prod/operator.mjs`
+  - `packages/cluster-mesh/tests/fixtures/train.ts`
+  - `packages/llm-gateway/tests/target.test.ts`
+  - `packages/llm-mesh/CHANGELOG.md`
+  - `packages/llm-mesh/package.json`
+  - `packages/llm-mesh/src/catalog.ts`
+  - `packages/llm-mesh/src/generated-model-council.ts`
+  - `packages/llm-mesh/src/providers.ts`
+  - `packages/llm-mesh/src/routing-targets.ts`
+  - `packages/llm-mesh/tests/decision-public-surface.test.ts`
+  - `packages/llm-mesh/tests/equivalence-council.test.ts`
+  - `packages/llm-mesh/tests/routing-targets.test.ts`
+  - `packages/llm-mesh/tests/transport/mistral-runtime-client.test.ts`
+  - `packages/remote/build.mjs`
+  - `packages/remote/src/ui/catalogue/empty.ts`
+  - `packages/remote/src/ui/catalogue/index.ts`
+  - `packages/remote/src/ui/catalogue/remote.css`
+  - `packages/remote/src/ui/catalogue/view.ts`
+  - `packages/remote/src/ui/session-controls/view.ts`
+  - `packages/remote/src/ui/shell/SENT-logo-squared.svg`
+  - `packages/remote/src/ui/shell/app.ts`
+  - `packages/remote/src/ui/shell/base.css`
+  - `packages/remote/src/ui/shell/index.html`
+  - `packages/remote/src/ui/step-up/blank.html`
+  - `packages/remote/src/ui/step-up/done.html`
+  - `packages/remote/src/ui/step-up/prompt.ts`
+  - `packages/remote/src/ui/terminal/prompt-bar.ts`
+  - `packages/remote/src/ui/terminal/view.ts`
+  - `packages/remote/src/ui/terminal/xterm.ts`
+  - `scripts/ci/pages-prod.test.mjs`
+  - `scripts/ci/publishable-ci-wiring.test.mjs`
+  - `scripts/llm-model-equivalences/council.source.json`
+  - `spec/CLI5_PRODUCT.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -42,6 +95,8 @@
   - [x] Record reason, impact and rollback before exceptions.
 
 ## Feedback Loop
+- [x] BR1278-EX3. Import unchanged upstream files from origin/main 59c70f8fe only. Revert with the main merge.
+- [x] Resolve AppChrome and chat dependencies together and retain both sets of relocation hashes.
 - [x] Merged origin/feat/rcc-mesh through 5ec7df588 for packed approval coverage and the bundled 0.32 module range.
 - [x] BR1278-EX2. Include the mesh catalogue and registry test to qualify the sibling version bump. Roll back with that dependency.
 - [x] Merged 0c1176edf from origin/feat/rcc-projection for inert historical capabilities on reconnect.
