@@ -860,14 +860,14 @@ test('should wire bootstrapRemoteShell with real BroadcastChannel and build CSP-
 
   await assertCspCleanHtml(readFileSync(distUi + 'auth/step-up/blank.html', 'utf8'), {
     scripts: ['/assets/step-up-popup.js'],
-    stylesheets: ['/assets/entropic.css', '/assets/remote.css'],
+    stylesheets: ['/assets/entropic.css', '/assets/design-system.css', '/assets/remote.css'],
   });
   const popupScript = readFileSync(distUi + 'assets/step-up-popup.js', 'utf8');
   assertNoDomHtmlSinks(popupScript);
   assert.doesNotMatch(popupScript, /\bstartTicket\s*[=+]/u, 'the popup never reads a ticket from a URL');
   await assertCspCleanHtml(readFileSync(distUi + 'auth/step-up/done.html', 'utf8'), {
     scripts: ['/assets/step-up-done.js'],
-    stylesheets: ['/assets/entropic.css', '/assets/remote.css'],
+    stylesheets: ['/assets/entropic.css', '/assets/design-system.css', '/assets/remote.css'],
   });
   const doneScript = readFileSync(distUi + 'assets/step-up-done.js', 'utf8');
   assertNoDomHtmlSinks(doneScript);
