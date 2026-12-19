@@ -44,7 +44,7 @@ export async function liveRuntime(t: TestContext, env: Record<string, string> = 
     brokerGeneration: fakeClaimedBrokerGeneration(clock),
     qualifiedClock: { sample: () => ({ bootTimeMs: 1_000, utcMs: clock.now(), utcErrorBoundMs: 10 }) },
   }));
-  const { publicPort } = await runtime.start();
+  const { publicPort, healthPort } = await runtime.start();
   t.after(async () => { const stopping = runtime.stop(); clock.advance(5_000); await stopping; });
 
   const jar = new Map<string, string>();
@@ -64,6 +64,6 @@ export async function liveRuntime(t: TestContext, env: Record<string, string> = 
   async function pass(ms: number): Promise<void> {
     for (let left = ms; left > 0; left -= 10_000) { clock.advance(Math.min(left, 10_000)); await sleep(20); }
   }
-  return { clock, config, provider, request, pass, headers, publicPort, privateKey: keys.privateKey };
+  return { clock, config, provider, request, pass, headers, publicPort, healthPort, privateKey: keys.privateKey };
 }
 export type LiveRuntime = Awaited<ReturnType<typeof liveRuntime>>;

@@ -51,4 +51,5 @@
 - [x] Exercise enrollment-ui.test.ts, including bilingual controls, missing proof, expiry, escaping and CSP.
 - [x] Document the migration, seed and public routes for stp-apps.
 - [x] Record Remote files changed since relocation in equivalence.json.
+- [x] Check the enrollment schema on startup, preserve emergency access, and prevent caching of codes.
 - [ ] Verify type checks, tests, PR checks and review.

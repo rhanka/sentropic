@@ -21,10 +21,16 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
   const json = (status: number, code: string) => Response.json({ code }, { status });
   const bounded = bodyLimit({ maxSize: 4096 });
 
+  for (const path of [signed + '*', '/api/v1/enrollment/*']) {
+    app.use(path, async (c, next) => {
+      await next();
+      c.header('Cache-Control', 'no-store');
+    });
+  }
+
   // Expose only the two signed CLI routes. Other mesh operations stay private.
   for (const step of ['open', 'poll']) {
     app.post(signed + step, bodyLimit({ maxSize: step === 'open' ? 65536 : 4096 }), async c => {
-      c.header('Cache-Control', 'no-store');
       const request = c.req.raw;
       if (request.headers.has('origin') || request.headers.has('cookie')) return json(400, 'browser-refused');
       const body = await c.req.json().catch(() => null);
@@ -37,18 +43,18 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
             input.instances?.length || input.usages.length !== 1 || input.usages[0] !== 'sessions.observe') {
           return json(400, 'invalid-request');
         }
+        await enrollment.initialize();
         return forward();
       }
       if (typeof body?.ceremonyRef !== 'string' || !validRef.test(body.ceremonyRef)) {
         return Response.json({ status: 'unknown' });
       }
-      await authority.start();
+      await enrollment.initialize();
       return serialized(body.ceremonyRef, forward);
     });
   }
 
   app.post('/api/v1/enrollment/:action', bounded, async c => {
-    c.header('Cache-Control', 'no-store');
     const request = c.req.raw;
     if (request.headers.get('origin') !== publicOrigin) return json(403, 'origin-refused');
     const owner = await siteLogin.verifyOwnerSession(request);
@@ -63,7 +69,7 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
     if (typeof ceremonyRef !== 'string' || !validRef.test(ceremonyRef) || typeof code !== 'string') {
       return json(400, 'invalid-request');
     }
-    await authority.start();
+    await enrollment.initialize();
     return serialized(ceremonyRef, async () => {
       const input = { ceremonyRef, code, session };
       const view = await authority.ceremonyApprovalView(input);
