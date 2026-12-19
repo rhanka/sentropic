@@ -15,6 +15,8 @@
   - `BRANCH.md`
   - `packages/cluster-mesh/src/trunk/**`
   - `packages/cluster-mesh/tests/remote/**`
+  - `packages/cluster-mesh/CHANGELOG.md`
+  - `packages/cluster-mesh/tests/packaging/remote-consumer.spec.ts`
   - `packages/remote/src/chat/**`
   - `packages/remote/src/server/chat*.ts`
   - `packages/remote/src/server/remote.ts`
@@ -32,5 +34,6 @@
   - `.github/workflows/**`
 
 ## Feedback Loop
+- [x] BR1276-EX3. Integrate #1277 at ea204a8c2 including the packed consumer probe and changelog. Revert the merge to roll back.
 - [ ] Check sx.spec.ts, sx-consumer.spec.ts, sx-packed.mjs and trunk-v1-static.test.ts against both decisions.
 - [ ] Exercise expiry and overlapping SSE requests in chat-watch.test.ts and chat/stream.test.ts.
