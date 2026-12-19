@@ -97,6 +97,15 @@ paths. The owner uses POST under `/api/v1/enrollment/` for `workstations`,
 Keep these routes out of shared caches and redact bodies. An anomaly hold
 blocks access until verification. Revocation requires a new enrollment.
 
+## Workspace review
+
+Open **Workstations** and choose **Review workspace** on the requesting device.
+Compare the local workspace ID before creating a personal workspace, linking one
+you own, or cancelling. Reopen the list for the next decision. The same-origin
+owner POST to `/api/v1/enrollment/workspace` accepts one existing proposal.
+A decision never activates a run or grants input. The workstation proposal and
+reservation methods are internal until h2a defines the authenticated exchange.
+
 ## Workstation profile distribution
 
 For h2a #1182, export a version 1 profile from the approved configuration.

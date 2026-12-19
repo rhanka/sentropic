@@ -5,6 +5,7 @@ interface Workstation {
   deviceName: string;
   fingerprint: string;
   challengeId?: string;
+  workspacePending?: boolean;
   clientMeta?: { clientVersion: string; platform: string; arch: string };
 }
 
@@ -60,6 +61,62 @@ export function reviewWorkstations(parent: HTMLElement, send: typeof fetch) {
     } catch { if (!signal.aborted) status.textContent = failure; }
   }
 
+  async function workspace(device: Workstation, card: HTMLElement) {
+    const { enrolmentRef } = device;
+    const post = async (fields = {}) => {
+      const body = new URLSearchParams({ enrolmentRef, ...fields });
+      const reply = await send(api + 'workspace', { ...request, body });
+      if (!reply.ok) throw new Error();
+      return reply.json();
+    };
+    for (const button of buttons) button.disabled = true;
+    status.textContent = fr ? 'Chargement…' : 'Loading…';
+    try {
+      const { proposal, targets } = await post();
+      if (signal.aborted) return;
+      if (!proposal) {
+        status.textContent = fr ? 'Aucune demande en attente.' : 'No pending request.';
+        return;
+      }
+      const { requestId, localWorkspaceId } = proposal;
+      list.replaceChildren(card);
+      card.querySelectorAll('form,button').forEach(el => el.remove());
+      status.textContent = fr ? 'Compare cet identifiant avec celui du poste.' : 'Compare this ID with the one on the workstation.';
+      const id = doc.createElement('p');
+      id.textContent = localWorkspaceId;
+      card.append(id);
+      const select = doc.createElement('select');
+      select.setAttribute('aria-label', fr ? 'Workspace existant' : 'Existing workspace');
+      for (const target of targets) {
+        select.append(Object.assign(doc.createElement('option'), { textContent: target, value: target }));
+      }
+      let pending = false;
+      async function decide(decision: 'create' | 'link' | 'cancel') {
+        if (pending) return;
+        pending = true;
+        card.querySelectorAll('button,select').forEach(el => el.setAttribute('disabled', ''));
+        const workspaceId = select.value;
+        try {
+          const result = await post({ requestId, localWorkspaceId, decision,
+            ...(decision === 'link' ? { workspaceId } : {}) });
+          if (signal.aborted) return;
+          if (result.localWorkspaceId !== localWorkspaceId || result.decision !== decision ||
+              (decision === 'link' && result.workspaceId !== workspaceId) ||
+              (decision !== 'cancel' && !result.bindingId)) throw new Error();
+          list.replaceChildren();
+          status.textContent = decision === 'cancel' ? (fr ? 'Demande annulée.' : 'Request cancelled.')
+            : (fr ? 'Workspace relié.' : 'Workspace linked.');
+        } catch { if (!signal.aborted) status.textContent = failure; }
+      }
+      action(card, fr ? 'Créer un workspace' : 'Create workspace', () => void decide('create'));
+      if (targets.length) {
+        card.append(select);
+        action(card, fr ? 'Relier le workspace' : 'Link workspace', () => void decide('link'));
+      }
+      action(card, fr ? 'Annuler la demande' : 'Cancel request', () => void decide('cancel'));
+    } catch { if (!signal.aborted) status.textContent = failure; }
+  }
+
   function add(device: Workstation) {
     const { enrolmentRef, deviceName, fingerprint, challengeId, clientMeta } = device;
     const card = doc.createElement('article');
@@ -95,6 +152,9 @@ export function reviewWorkstations(parent: HTMLElement, send: typeof fetch) {
         [clientMeta.clientVersion, clientMeta.platform, clientMeta.arch].join(' / ');
       card.append(details);
       offer(true, fr ? 'Je reconnais cette activité' : 'I recognize this activity');
+    }
+    if (device.workspacePending && !challengeId) {
+      buttons.push(action(card, fr ? 'Examiner le workspace' : 'Review workspace', () => void workspace(device, card)));
     }
     offer(false, fr ? 'Révoquer ce poste' : 'Revoke this workstation');
     list.append(card);
