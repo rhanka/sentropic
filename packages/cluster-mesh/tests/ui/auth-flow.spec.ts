@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createDefaultAuthUiLabels, createDefaultFetchTransport } from '@sentropic/auth-ui';
-import { completeIdentityAuth, registrationScreenTransport, type IdentityAuthScreenPorts } from '../../ui/auth-flow.js';
+import { completeIdentityAuth, loadFederationProviders, registrationScreenTransport, type IdentityAuthScreenPorts } from '../../ui/auth-flow.js';
 
 const setup = () => {
   const fetch = vi.fn(async (_input: string, _init?: RequestInit) => Response.json({}));
@@ -34,5 +34,31 @@ describe('CM authentication screen completion', () => {
     const transport = registrationScreenTransport({ ...ports, presentation: { oauthContinuation: 'sealed' } });
     await transport.createPasskeyRegistrationOptions({ email: session.user.email, verificationToken: 'ticket' });
     expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toMatchObject({ oauthContinuation: 'sealed', verificationToken: 'ticket' });
+  });
+});
+
+const listed = (body: unknown, status = 200) => async () => {
+  const response = Response.json(body, { status });
+  Object.defineProperty(response, 'url', { value: 'https://api.example/api/v1/auth/federation/providers' });
+  return response;
+};
+
+describe('CM login screen federation providers', () => {
+  it('renders one button per configured provider, starting on the API origin with the continuation', async () => {
+    const providers = await loadFederationProviders(listed({ providers: [
+      { id: 'microsoft', label: 'Microsoft' }, { id: 'github', label: 'GitHub' }] }), 'sealed');
+    expect(providers).toEqual([
+      { id: 'microsoft', label: 'Microsoft', startHref: 'https://api.example/api/v1/auth/federation/microsoft/start?continue=sealed' },
+      { id: 'github', label: 'GitHub', startHref: 'https://api.example/api/v1/auth/federation/github/start?continue=sealed' },
+    ]);
+  });
+  it('renders no button when nothing is configured or the list is unavailable', async () => {
+    expect(await loadFederationProviders(listed({ providers: [] }))).toEqual([]);
+    expect(await loadFederationProviders(listed({ error: 'wrong_author' }, 503))).toEqual([]);
+    expect(await loadFederationProviders(async () => { throw Error('offline'); })).toEqual([]);
+  });
+  it('drops entries whose id cannot form a start path', async () => {
+    const providers = await loadFederationProviders(listed({ providers: [{ id: '../admin', label: 'X' }, { id: 'google', label: 'Google' }] }));
+    expect(providers.map(provider => provider.id)).toEqual(['google']);
   });
 });
