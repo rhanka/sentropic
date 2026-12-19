@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.35
+
+- Add `./server/publication-live`: signed single-use completions of an isolated executor, the
+  git.live participant of the guarded publication unit (release index, baseline, binding, events
+  and signed receipt on the coordinator's client), and receipt verification for local and
+  historical (`d0-immo-archive`) ledger rows, each under its own key set.
+- `publishFinalized` accepts an optional `participant` that joins the finalization transaction.
+  Without one, publication is unchanged. No migration.
+- `./live-host` exports `completionRecheck`: the §8.3 order without the builder image check, which
+  `publicationRecheck` keeps.
+- Local completions: the nonce also covers `kind` and `expectedReleaseId`, and the first admission
+  refuses a completion sealed in the future. `verifyStoredReceipt` also compares the storage scope of
+  both origins and, for a local receipt, its ledger id and tree; historical receipts keep verifying.
+- `LiveTransaction.client` (optional): the connection of a Postgres live transaction, so an authority
+  that reads the same database under the artifact's lock takes no second one. No migration.
+- Stays in `0.2.x` (cluster-mesh peer `>=0.2.0 <0.3.0`).
+
 ## 0.2.34
 
 - Raise the publication ceiling to 32 MiB per file and retain the 64 MiB release ceiling.
