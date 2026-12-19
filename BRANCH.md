@@ -53,7 +53,8 @@
 - [x] Check scoped creation, explicit owner links and cancellation in fixtures/enrollment-pg.ts.
 - [x] Check one-to-one run reservations, retries and conflicts with the migrated app role.
 - [x] Separate the second workstation and workspace variables in the PostgreSQL fixture.
-- [x] Keep these site operations private pending the V6 request and consent contracts.
+- [x] Offer the owner one workspace at a time in the bilingual workstation dialog. Check duplicate clicks in enrollment-ui.test.ts.
+- [x] Keep workstation proposals and run reservations private pending the h2a request and consent contracts.
 - [x] Keep the 0.19.4 archive pin with Artifacts 0.2.34 and Cluster Mesh 0.31.5 from #1285.
 - [x] Integrate #1285 with the profile export and preserve owner verification instructions.
 - [x] List owner workstations and reject a changed anomaly during review in enrollment-pg.ts.
@@ -71,7 +72,7 @@
 - [x] Exercise signed status, challenge, refresh and replay in migration-job-pg.test.ts via fixtures/enrollment-pg.ts.
 - [x] Bind lease deadlines to live service approval in enrollment-store.ts and trunk-v1.ts.
 - [x] Verify the refresh key projection in credential-projection.test.ts.
-- [ ] Verify type checking, relocation and database gates with the deployment routes.
+- [x] Verify type checking, relocation and database gates with the deployment routes.
 - [x] Integrate #1281 at 118fafff6 with the tested Cluster Mesh 0.31.5 packaging fixture.
 - [x] Check the enterprise vector, pin and invalid metadata in activation.test.ts.
 - [x] Export the profile without credentials or automatic endpoint discovery.

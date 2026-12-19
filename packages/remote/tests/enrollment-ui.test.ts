@@ -108,3 +108,42 @@ test('only one workstation and one verification challenge leave the account dial
   button(root, 'Fermer').click();
   assert.equal(root.querySelector('dialog'), null);
 });
+
+test('one explicit workspace choice names the reviewed workstation and request', async t => {
+  const { window, root, connect } = browserFixture();
+  const localWorkspaceId = 'ws:' + 'a'.repeat(64);
+  const proposal = { requestId: 'req', localWorkspaceId };
+  const calls: Record<string, string>[] = [];
+  const fetchImpl: typeof fetch = async (url, init) => {
+    if (url === '/auth/session') return Response.json({
+      userId: 'owner', email: 'owner@example.test', tenantId: 'sentropic', expiresAt: Date.now() + 300000,
+    });
+    if (url === '/api/v1/enrollment/workstations') return Response.json([
+      { enrolmentRef: 'er_one', deviceName: 'One', fingerprint: 'ABCD', workspacePending: true },
+      { enrolmentRef: 'er_two', deviceName: 'Two', fingerprint: 'EFGH' },
+    ]);
+    assert.equal(url, '/api/v1/enrollment/workspace');
+    assert.equal(init?.method, 'POST');
+    calls.push(Object.fromEntries(new URLSearchParams(String(init.body))));
+    return Response.json(calls.length === 1 ? { proposal, targets: ['owned', '<img>'] }
+      : { ...proposal, decision: 'link', workspaceId: 'owned', bindingId: 'stored' });
+  };
+  const shell = await bootstrapRemoteShell(root, { fetchImpl, connect });
+  t.after(async () => { shell.dispose(); await window.happyDOM.close(); });
+  button(root, 'Workstations').click();
+  await settle();
+  button(root, 'Review workspace').click();
+  await settle();
+  const panel = root.querySelector('dialog')!;
+  assert.ok(panel.textContent?.includes(localWorkspaceId));
+  assert.equal(panel.querySelector('img'), null);
+  const select = panel.querySelector('select')!;
+  select.value = 'owned';
+  const link = button(root, 'Link workspace');
+  link.click();
+  link.click();
+  await settle();
+  assert.deepEqual(calls, [{ enrolmentRef: 'er_one' },
+    { enrolmentRef: 'er_one', ...proposal, decision: 'link', workspaceId: 'owned' }]);
+  assert.match(panel.textContent!, /Workspace linked/u);
+});
