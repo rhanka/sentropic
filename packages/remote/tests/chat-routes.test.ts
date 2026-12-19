@@ -105,7 +105,21 @@ const request = { displayId: 'display', requestId: 'native-alias', toolName: 'ed
 const approvalPath = (id: string) => '/api/v1/chat/messages/turn/approvals/' + id;
 const choice = { decision: 'deny', argsDigest: request.argsDigest };
 
-for (const decision of ['allow-once', 'allow-always', 'deny']) {
+test('reject permanent approval without reserving the key or consuming the alias', async () => {
+  const { feed, status, post, writes, receipts, audits } = setup();
+  status('approval_required', request, 'turn');
+  const approvalId = feed.pending(0)[0].approvalId!;
+  const path = approvalPath(approvalId);
+  const response = await post({ ...choice, decision: 'allow-always' }, {}, path);
+  assert.equal(response.status, 400);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(receipts(), []);
+  assert.deepEqual(audits, []);
+  assert.equal(feed.pending(0)[0].approvalId, approvalId);
+  assert.equal((await post(choice, {}, path)).status, 202);
+});
+
+for (const decision of ['allow-once', 'deny']) {
   test('bind ' + decision + ' to one complete request and consume its alias once', async () => {
     const { feed, status, post, writes } = setup();
     status('approval_required', request, 'turn');

@@ -382,12 +382,16 @@ function chatPeer() {
   return { peer, socket: admissions[0]!.socket, received };
 }
 
-test('M4 vectors preserve both sequences, three decisions and exact encoded credit', () => {
+test('M4 vectors preserve both sequences, one-shot decisions and exact encoded credit', () => {
   const { peer, socket, received } = chatPeer();
   const { appToNode, nodeToApp, invalid } = sxWireVectors();
   let outbound = Number(peer.last('state.active').s);
   for (const frame of [...invalid, ...nodeToApp]) assert.equal(socket.write(frame as TrunkFrame), false);
   for (const { v, s, ...frame } of appToNode) {
+    if (frame.t === 'sx.permission' && frame.decision === 'allow-always') {
+      assert.equal(socket.write(frame), false);
+      continue;
+    }
     assert.equal(socket.write(frame), true);
     assert.deepEqual(peer.last(frame.t), { ...frame, v, s: ++outbound });
   }

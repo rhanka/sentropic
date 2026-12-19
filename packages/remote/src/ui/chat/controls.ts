@@ -1,5 +1,6 @@
 import { action } from '../session-controls/view.ts';
-import { decisions, type Commands } from './commands.ts';
+import { decisions } from '../../chat/decisions.ts';
+import type { Commands } from './commands.ts';
 import type { Permission } from './model.ts';
 
 const labels: Record<string, [string, string]> = {
@@ -21,7 +22,6 @@ const labels: Record<string, [string, string]> = {
   expired: ['Request expired.', 'Demande expirée.'],
   cancelled: ['Cancelled', 'Annulée'],
   'allow-once': ['Allow once', 'Autoriser une fois'],
-  'allow-always': ['Allow always', 'Toujours autoriser'],
   deny: ['Deny', 'Refuser'],
 };
 export function controls(parent: HTMLElement, commands: Commands) {
@@ -76,7 +76,7 @@ export function controls(parent: HTMLElement, commands: Commands) {
   function permission(node: HTMLElement, card: Permission) {
     const reason = commands.blocked(card);
     const choices = decisions.map((value, i) => ({ value, label: label(value),
-      variant: (['primary', 'secondary', 'ghost'] as const)[i] }));
+      variant: (['primary', 'secondary'] as const)[i] }));
     if (!node.childElementCount) {
       node.append(doc.createElement('strong'), doc.createElement('pre'), doc.createElement('p'));
       for (const { value, variant } of choices) action(node, '', () => {
@@ -89,7 +89,7 @@ export function controls(parent: HTMLElement, commands: Commands) {
     }
     node.children[0].textContent = card.toolName + ' · ' + card.scope;
     node.children[1].textContent = card.target + '\n' + card.detail;
-    node.children[2].textContent = label(card.value || reason);
+    node.children[2].textContent = card.value ? label(card.value) || label('resolved') : label(reason);
     node.querySelectorAll('button').forEach((button, i) => {
       button.textContent = choices[i].label;
       button.disabled = !!reason;

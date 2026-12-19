@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { isSxRecord } from '#cluster-mesh/trunk';
+import { isRemoteDecision } from '../chat/decisions.ts';
 import type { ChatCommand } from './protocol.ts';
 import type { BrokerAudit } from '../audit/broker.ts';
 import {
@@ -2375,6 +2376,7 @@ export class RemoteBroker {
     if (!audit || !this.#stepUpGate || !audit.isHealthy()) return 503;
     if (!ordinal(byteCount, 1) || byteCount > 8192) return 413;
     if (!browser || !channel || !mapping || !grant || !lease || lease.epoch !== epoch) return 403;
+    if (payload.t === 'sx.permission' && !isRemoteDecision(payload.decision)) return 409;
     const frame = { ...payload, ch: mapping.ch, sid: view.sid };
     if (!isSxRecord({ ...frame, v: 1, s: Number.MAX_SAFE_INTEGER })) return 409;
 

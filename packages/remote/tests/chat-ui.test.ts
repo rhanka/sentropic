@@ -108,7 +108,7 @@ test('a definite refusal keeps an editable draft', async t => {
 });
 
 for (const [label, decision] of [
-  ['Allow once', 'allow-once'], ['Allow always', 'allow-always'], ['Deny', 'deny'],
+  ['Allow once', 'allow-once'], ['Deny', 'deny'],
 ]) test('dispatches only one controlled ' + decision + ' for the current native request', async t => {
   const f = await fixture(t);
   f.grant();
@@ -127,13 +127,19 @@ for (const [label, decision] of [
   assert.equal(block.cancelValue, null);
   assert.equal(block.reason, approval.target);
   assert.equal('argsDigest' in block, false);
-  assert.deepEqual(block.choices.map((option: any) => option.value), ['allow-once', 'allow-always', 'deny']);
+  assert.deepEqual(block.choices.map((option: any) => option.value), ['allow-once', 'deny']);
+  const card = f.root.querySelector('st-chat-permission-request')!;
+  assert.deepEqual(Array.from(card.querySelectorAll('button'), b => b.textContent), ['Allow once', 'Deny']);
+  card.dispatchEvent(new f.window.CustomEvent('st-permission-choice', {
+    detail: { approvalId: approval.approvalId, toolCallId: approval.toolCallId, value: 'allow-always' },
+  }));
+  assert.equal(f.posts.length, 0);
   const choice = button(f.root, label);
   choice.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   assert.equal(f.posts.length, 0);
   choice.click();
   choice.click();
-  button(f.root, decision === 'deny' ? 'Allow always' : 'Deny').click();
+  button(f.root, decision === 'deny' ? 'Allow once' : 'Deny').click();
   assert.equal(f.posts.length, 1);
   assert.deepEqual(f.posts[0].data, { decision, argsDigest: approval.argsDigest });
   assert.equal(f.posts[0].path, '/api/v1/chat/messages/turn/approvals/alias');
@@ -142,6 +148,19 @@ for (const [label, decision] of [
   await f.paint();
   assert.equal((choice.parentElement as any).value, decision);
   assert.ok(choice.hidden);
+});
+
+test('a workstation-only resolution retires the card without offering that decision', async t => {
+  const f = await fixture(t);
+  f.grant();
+  f.emit(approval);
+  f.emit({ state: 'approval_resolved', displayId: approval.displayId, outcome: 'allow-always' });
+  await f.paint();
+  const card = f.root.querySelector('st-chat-permission-request')!;
+  assert.match(card.textContent!, /Resolved elsewhere/);
+  assert.doesNotMatch(card.textContent!, /Allow always/);
+  assert.ok(Array.from(card.querySelectorAll('button')).every(b => b.hidden));
+  assert.equal(f.posts.length, 0);
 });
 
 test('stale, expired and withdrawn requests cannot be answered after a takeover', async t => {
@@ -221,7 +240,7 @@ test('opt-out destroys visible text and the actionable view before late events',
   f.emit({ delta: 'sensitive content' }, 'content_delta');
   f.emit(approval);
   await f.paint();
-  const old = button(f.root, 'Allow always');
+  const old = button(f.root, 'Allow once');
   f.socket.emit({ t: 'term.exit', ch: 2, sid: work.sid, reason: 'opt-out' });
   old.click();
   assert.equal(f.input.value, '');

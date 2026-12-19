@@ -33,7 +33,7 @@ test('a refreshed alias and opposite choice cannot claim the same operation acro
     assert.ok('digest' in row);
     return row;
   }
-  const a = reserve('first', 'allow-always');
+  const a = reserve('first', 'allow-once');
   const b = reserve('second', 'deny');
   assert.equal(store.claim(a, 'message', 'display', 'alias-a'), true);
   assert.equal(store.claim(b, 'message', 'display', 'alias-b'), false);
