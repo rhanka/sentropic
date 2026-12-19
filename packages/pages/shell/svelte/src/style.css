@@ -220,6 +220,18 @@ main.reader .reader-error a {
 .reader.agent-missing { grid-template-rows: auto minmax(0, 1fr); }
 .reader-agent-missing { grid-row: 1; justify-self: stretch; margin: var(--st-spacing-2) var(--st-spacing-4); }
 .reader.agent-missing > .reader-review { grid-row: 2; }
+/* The shell-owned navigation confirmation takes its own row above the
+   published page (never covering it), like the comments-unavailable notice. */
+.reader.navigation-pending { grid-template-rows: auto minmax(0, 1fr); }
+.reader.agent-missing.navigation-pending { grid-template-rows: auto auto minmax(0, 1fr); }
+.reader-navigation { grid-row: 1; justify-self: stretch; margin: var(--st-spacing-2) var(--st-spacing-4); }
+/* Bound host of the confirmation's « Annuler » (Reader.svelte focuses the safe
+   choice through it). display: contents keeps the button itself the flex item of
+   the notice's actions row, so the confirmation lays out exactly as before. */
+.reader-navigation-cancel { display: contents; }
+.reader.agent-missing > .reader-navigation { grid-row: 2; }
+.reader.navigation-pending > .reader-review { grid-row: 2; }
+.reader.agent-missing.navigation-pending > .reader-review { grid-row: 3; }
 .reader-surface .header-feedback { bottom: var(--st-spacing-4); }
 .header-feedback { z-index: 31; }
 

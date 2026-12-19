@@ -90,7 +90,7 @@ export function pagesBrowserUploadEnabled(value: string | undefined) {
   // Require the corrected renderer and the explicit switch. The pinned package
   // version is also present in the runtime image's package.json.
   const { dependencies } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
-  return dependencies['@sentropic/artifacts'] === '0.2.30';
+  return dependencies['@sentropic/artifacts'] === '0.2.34';
 }
 
 export function openPagesArtifacts(env: Record<string, string | undefined>, log: (message: string) => void = console.error) {
@@ -400,7 +400,7 @@ export function openPagesArtifacts(env: Record<string, string | undefined>, log:
   function publishUploadedFiles(artifactId: string, key: string, files: ReleaseFile[], actor: ArtifactActor,
     expectedCurrentReleaseId: string | null, title?: string) {
     // The first-party form already has the bytes. Use the same package commit
-    // service without expanding a 16 MiB archive into JSON number arrays.
+    // service without expanding a 64 MiB archive into JSON number arrays.
     return dispatch('artifacts_publish_bundle_v2', { artifactId }, actor, async (ctx) => {
       const acl = await store.getArtifactAcl(artifactId);
       if (acl?.ownerId !== ctx.actorId || acl.storageScopeId !== storageScopeId) {

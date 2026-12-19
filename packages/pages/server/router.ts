@@ -16,7 +16,7 @@ import {
 } from './ports.ts';
 import { assertSafeId, pagePrefix, userKeyFor } from './adapters/s3.ts';
 import { publishedIcon } from './favicon.ts';
-import { parseHeadPrefix } from './head-prefix.ts';
+import { MAX_PREFIX, parseHeadPrefix } from './head-prefix.ts';
 import { ZIP_LIMITS } from './adapters/zip.ts';
 import type { PagesComments } from './comments/comments.ts';
 import type { McpAuth } from '@sentropic/mcp-auth';
@@ -36,10 +36,12 @@ const personal = 'personal';
 const jsonLimit = 64 * 1024;
 const unsupportedRequestMethods = new Set(['CONNECT', 'TRACE', 'TRACK']);
 // Inline byte arrays can take four JSON bytes per decoded byte, plus file metadata.
-const publicationJsonLimit = 4 * maxReleaseBytes + 1024 * 1024;
+// JSON publication (MCP and API) keeps its previous envelope: raising it with
+// the form limit would let one JSON body take several hundred MiB of heap.
+const publicationJsonLimit = 65 * 1024 * 1024;
 
 export const permissionsPolicy = 'publickey-credentials-get=(), publickey-credentials-create=()';
-export const rawCsp = (site: string) => `sandbox allow-scripts allow-same-origin; default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; media-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors ${site}`;
+export const rawCsp = (site: string) => `sandbox allow-scripts allow-same-origin; default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; media-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors ${site}`;
 
 const bridge = `const parentOrigin = document.querySelector('meta[name="pages-parent-origin"]').content;
 let nonce;
@@ -207,7 +209,9 @@ export function injectReaderAgent(bytes: Buffer) {
   const utf16 = prefix.startsWith('fffe') ? 'utf-16le' : prefix.startsWith('feff') ? 'utf-16be' : undefined;
   const bom = utf16 ? 2 : prefix === 'efbbbf' ? 3 : 0;
   // Preserve the original bytes. For ASCII-compatible encodings, Latin-1 gives parser offsets in bytes.
-  const html = utf16 ? new TextDecoder(utf16).decode(bytes) : bytes.toString('latin1', bom);
+  // parseHeadPrefix never reads past MAX_PREFIX code units, so decode only that window, not the whole file.
+  const window = bytes.subarray(0, bom + (MAX_PREFIX + 1) * (utf16 ? 2 : 1));
+  const html = utf16 ? new TextDecoder(utf16).decode(window) : window.toString('latin1', bom);
   const { childNodes } = parseHeadPrefix(html);
   const root = childNodes.filter(defaultTreeAdapter.isElementNode).find((node) => node.tagName === 'html');
   const head = root?.childNodes.filter(defaultTreeAdapter.isElementNode).find((node) => node.tagName === 'head');
@@ -248,6 +252,13 @@ export function createRawRouter(site: string, options: RawOptions & { commentsEn
     throw new Error('Pages reader agent digest mismatch');
   }
   const document = (route: Route) => route.req.headersDistinct['sec-fetch-dest']?.includes('document');
+  // A service worker would outlive the reader grant and could replay cached bytes after
+  // expiry or revocation. Browsers mark its script fetches with Service-Worker: script
+  // (the only defined value) and, in secure contexts, Sec-Fetch-Dest: serviceworker.
+  // The artifact library only denies two file names; refuse any name, in both modes.
+  const serviceWorker = ({ req }: Route) => req.headersDistinct['service-worker'] !== undefined ||
+    (req.headersDistinct['sec-fetch-dest'] ?? []).some((value) =>
+      value.split(',').some((item) => item.trim().toLowerCase() === 'serviceworker'));
   const active = (id: string, grantId: string | null) => grantId === null || legacy?.access.hasReaderGrant(id, grantId);
 
   async function activate(route: Route, id: string, note: ReaderNote) {
@@ -321,6 +332,15 @@ export function createRawRouter(site: string, options: RawOptions & { commentsEn
   }
 
   return async (route: Route, id: string) => {
+    if (serviceWorker(route)) {
+      // Artifact id only: no path, cookie or user identifier. Lists origins that try to register one.
+      options.log?.(JSON.stringify({ at: new Date().toISOString(), route: 'raw service worker', status: 404, mode: rawMode, pageId: id }));
+      // An installed worker survives a failed update; its update fetch bypasses the worker and lands
+      // here. Clearing this artifact origin's storage unregisters it (Chromium, checked empirically).
+      const refused = notFound();
+      refused.headers.set('Clear-Site-Data', '"storage"');
+      return refused;
+    }
     const segments = rawSegments(route.path);
     if (rawControls.has(segments[0])) return notFound();
     if (segments[0] === '_reader' && document(route)) return forbidden();
@@ -447,7 +467,7 @@ export function createSiteRouter(options: SiteOptions) {
   const readOnly = v1?.readOnly ?? legacy!.readOnly;
   const countLegacyUpload = hourlyBudget(legacy?.uploadAttemptsPerHour ?? 0);
   const countLegacyLookup = hourlyBudget(legacy?.lookupAttemptsPerHour ?? 0);
-  const artifactsRoute = v1 && createPagesArtifactRoutes(v1.artifacts, readOnly, v1.browserUpload, v1.mcpAuth ?? null);
+  const artifactsRoute = v1 && createPagesArtifactRoutes(v1.artifacts, readOnly, v1.browserUpload, v1.mcpAuth ?? null, comments);
   const readOnlyResponse = () => errorResponse(503, 'pages_read_only');
 
   async function loadPage(id: string) {

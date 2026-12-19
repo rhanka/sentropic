@@ -7,7 +7,7 @@
 // computed on it is the defined, documented behaviour for such pages.
 import { defaultTreeAdapter, parse, type DefaultTreeAdapterTypes } from 'parse5';
 
-const MAX_PREFIX = 1024 * 1024;
+export const MAX_PREFIX = 1024 * 1024;
 const MIN_PREFIX = 64 * 1024;
 const PROOF_MARGIN = 1024;
 

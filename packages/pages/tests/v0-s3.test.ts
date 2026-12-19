@@ -470,7 +470,7 @@ test('v0-zip caps real inflated bytes, never trusting header sizes', async () =>
     htmlFile('index.html', '<h1>hi</h1>'),
     {
       name: 'bomb.css',
-      data: new Uint8Array(5 * 1024 * 1024),
+      data: new Uint8Array(33 * 1024 * 1024),
       method: 8,
       descriptor: true,
       lieSize: 64,
@@ -483,14 +483,14 @@ test('v0-zip caps real inflated bytes, never trusting header sizes', async () =>
 test('v0-zip enforces file, release and request caps', async () => {
   const big = buildZip([htmlFile('index.html', 'x'), {
     name: 'assets/big.css',
-    data: new Uint8Array(4 * 1024 * 1024 + 1),
+    data: new Uint8Array(32 * 1024 * 1024 + 1),
     method: 0,
   }]);
-  await assert.rejects(() => zipReader.read(big), /4 MiB|budget/);
+  await assert.rejects(() => zipReader.read(big), /32 MiB|budget/);
   const entries: BuildEntry[] = [htmlFile('index.html', 'x')];
   for (let i = 0; i < 5; i += 1) {
-    entries.push({ name: `assets/${i}.css`, data: new Uint8Array(7 * 1024 * 1024 / 2), method: 0 });
+    entries.push({ name: `assets/${i}.css`, data: new Uint8Array(14 * 1024 * 1024), method: 0 });
   }
-  await assert.rejects(() => zipReader.read(buildZip(entries)), /16 MiB/);
-  await assert.rejects(() => zipReader.read(new Uint8Array(16 * 1024 * 1024 + 1)), /exceeds 16 MiB/);
+  await assert.rejects(() => zipReader.read(buildZip(entries)), /64 MiB/);
+  await assert.rejects(() => zipReader.read(new Uint8Array(64 * 1024 * 1024 + 1)), /exceeds 64 MiB/);
 });

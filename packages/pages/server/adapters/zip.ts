@@ -1,5 +1,5 @@
 import { inflateRawSync } from 'node:zlib';
-import { assetMime, maxFileBytes, zipEntriesError, type ZipEntry } from '../../core/src/ports/profile.ts';
+import { assetMime, maxFileBytes, maxFiles, maxReleaseBytes, zipEntriesError, type ZipEntry } from '../../core/src/ports/profile.ts';
 import type { ReleaseFile, ZipReaderPort } from '../ports.ts';
 
 // Hardened ZIP unpack for release uploads. Every archive is reconciled
@@ -22,12 +22,12 @@ import type { ReleaseFile, ZipReaderPort } from '../ports.ts';
 
 export const ZIP_LIMITS = {
   /** Incoming archive cap, matching the HTTP body cap. */
-  maxRequestBytes: 16 * 1024 * 1024,
+  maxRequestBytes: maxReleaseBytes,
   /** Per-file unpacked cap, mirroring the V0-1 profile. */
   maxFileBytes,
   /** Whole-release unpacked cap. */
-  maxReleaseBytes: 16 * 1024 * 1024,
-  maxFiles: 120,
+  maxReleaseBytes,
+  maxFiles,
 } as const;
 
 const EOCD_SIG = 0x06054b50;
@@ -106,7 +106,7 @@ const checkSig = (view: DataView, offset: number, sig: number, what: string): vo
 };
 
 const parseEntries = (bytes: Uint8Array): CentralEntry[] => {
-  if (bytes.length > ZIP_LIMITS.maxRequestBytes) fail('ZIP upload exceeds 16 MiB.');
+  if (bytes.length > ZIP_LIMITS.maxRequestBytes) fail('ZIP upload exceeds 64 MiB.');
   if (bytes.length < 22) fail('Not a ZIP archive.');
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
@@ -280,7 +280,7 @@ export function createZipReader(): ZipReaderPort {
         }
         if (crc32(data) !== entry.crc) fail(`ZIP entry ${entry.name} failed its CRC-32 check.`);
         remaining -= data.length;
-        if (remaining < 0) fail('Release exceeds its 16 MiB unpacked budget.');
+        if (remaining < 0) fail('Release exceeds its 64 MiB unpacked budget.');
         const basename = entry.name.slice(entry.name.lastIndexOf('/') + 1);
         files.push({ path: entry.name, mime: assetMime(basename), size: data.length, bytes: data });
       }

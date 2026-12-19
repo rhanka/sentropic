@@ -7,6 +7,7 @@ import type { CommentsReadRequest, CommentsServiceOptions } from '@sentropic/clu
 import type { CapacityDescriptor } from '@sentropic/comments';
 import { COMMENTS_LAYOUT, applyCommentsMigrations, commentsHostHistory } from './migrate.ts';
 import { createCommentsPgDriver } from './driver.ts';
+import { fetchThreads, type ListingPage, type ListingReader } from './assemble.ts';
 import { ATTRIBUTION, BODY_CODEC, pageResource, validateD1Creation, type D12Ctx } from './validate-d12.ts';
 
 // CP0 D5: ten frozen bounds, at or above the internal work profile.
@@ -71,12 +72,34 @@ type CommentsPage = D12Ctx & {
 type CommentsAuthority<Actor> = {
   open(actor: Actor, pageId: string, releaseId?: string): Promise<CommentsPage | null>;
   labels(pageId: string, principals: ReadonlySet<string>): Promise<Record<string, string>>;
+  /** Page context for an actor whose write permission the caller verified; no session or consent. */
+  openTrusted?(actor: Actor, pageId: string): Promise<CommentsPage | null>;
 };
+
+/** One visible comment as the publisher read path reports it. */
+export interface ArtifactCommentRow {
+  commentId: string; threadId: string; anchor: string; threadReleaseId: string | null;
+  principal: string; isOwner: boolean; attribution: unknown; createdAt: number; editedAt: number | null;
+  archived: boolean; body: string;
+}
+export interface ArtifactCommentsRead { rows: ArtifactCommentRow[]; truncated: boolean }
+// Hard bound on the rows one read returns (newest activity kept, oldest dropped; truncated=true when it cuts); the listing is paged in memory.
+export const ARTIFACT_COMMENTS_MAX_ROWS = 5000;
+
+/** Sort by activity (editedAt ?? createdAt, then commentId) and keep the NEWEST max rows; the oldest are dropped. */
+export function boundArtifactComments(rows: ArtifactCommentRow[], max = ARTIFACT_COMMENTS_MAX_ROWS): ArtifactCommentsRead {
+  // Keep the MOST RECENT activity when bounded: a publisher polls for new answers, so the oldest rows go first.
+  const activity = (row: ArtifactCommentRow) => row.editedAt ?? row.createdAt;
+  rows.sort((a, b) => activity(a) - activity(b) || (a.commentId < b.commentId ? -1 : a.commentId > b.commentId ? 1 : 0));
+  return { rows: rows.slice(-max), truncated: rows.length > max };
+}
 
 export interface PagesComments<Actor> {
   readonly enabled: boolean;
   readonly opened: Promise<OpenedComments> | null;
   readonly route: (request: MountRequest, actor: Actor | null) => Promise<Response>;
+  /** Visible comments of an artifact, oldest first, through the browser listing path. null = no access. */
+  readonly listArtifactComments: (actor: Actor, pageId: string) => Promise<ArtifactCommentsRead | null>;
   readonly close: () => Promise<void>;
 }
 
@@ -117,7 +140,8 @@ export function openPagesComments<Actor>(
   } = {},
 ): PagesComments<Actor> {
   if (!pagesCommentsConfigured(env)) {
-    return { enabled: false, opened: null, route: async () => commentsMissing(), close: async () => {} };
+    return { enabled: false, opened: null, route: async () => commentsMissing(), close: async () => {},
+      listArtifactComments: async () => { throw new Error('comments_unavailable'); } };
   }
   const { capabilities, resolver, decisions } = ports;
   const secret = cursorSecret(env.COMMENTS_CURSOR_KEY);
@@ -152,7 +176,7 @@ export function openPagesComments<Actor>(
     });
   }
   void open().catch(() => undefined);
-  return { enabled: true, get opened() { return open(); }, close, route: async (request, actor) => {
+  return { enabled: true, get opened() { return open(); }, close, listArtifactComments, route: async (request, actor) => {
     if (actor === null) return Response.json({ code: 'unauthorized' }, { status: 401 });
     const [, pageId, tail = '/'] = mountPath.exec(request.path) ?? [];
     if (!pageId) return commentsMissing();
@@ -163,6 +187,58 @@ export function openPagesComments<Actor>(
     if (!page.consented) return Response.json({ code: 'forbidden' }, { status: 403 });
     return page.withContext(() => routePage(request, tail, page, authority));
   } };
+
+  // Publisher read path: the same listing routes and fetchThreads assembler the
+  // browser uses, run under a trusted page context (owner only, enforced by the
+  // authority's openTrusted). Rows come out sorted by activity (editedAt ?? createdAt, then commentId).
+  async function listArtifactComments(actor: Actor, pageId: string): Promise<ArtifactCommentsRead | null> {
+    const page = await authority?.openTrusted?.(actor, pageId);
+    if (!page || !authority) return null;
+    return page.withContext(async () => {
+      const call = async (tail: string): Promise<Response> => routePage({
+        req: { method: 'GET', headers: {} } as IncomingMessage, origin: 'http://comments.internal',
+        target: '/api/comments/' + pageId + tail, path: '/api/comments/' + pageId + tail.split('?', 1)[0],
+      }, tail.split('?', 1)[0], page, authority);
+      const meta = new Map<string, { principal: string; registeredAt: number; editedAt: number | null; attribution: unknown; archived: boolean }>();
+      const archivedThreads = new Set<string>();
+      const read: ListingReader = async (entry, cursor) => {
+        const params = new URLSearchParams({ limit: '100' });
+        if (cursor) params.set('cursor', cursor);
+        const { resource } = page;
+        const response = await call(entry.kind === 'by-resource'
+          ? '/threads/by-resource?' + new URLSearchParams({ namespace: resource.namespace, kind: resource.kind, id: resource.id }) + '&' + params
+          : '/threads/' + entry.threadId + '/comments?' + params);
+        if (!response.ok) throw Object.assign(new Error('comments listing failed'), { status: response.status });
+        const body = await response.json() as ListingPage;
+        for (const [index, record] of body.records.entries()) {
+          if (record?.kind === 'thread-structure-revision' && body.states?.[index]?.archived === true) archivedThreads.add(record.threadId);
+          if (!record || record.kind !== 'comment-revision') continue;
+          const registration = record.provenance?.registration as { principal?: unknown; registeredAt?: unknown } | undefined;
+          if (typeof registration?.principal !== 'string' || !registration.principal ||
+              typeof registration.registeredAt !== 'number' || !Number.isFinite(registration.registeredAt)) continue;
+          const state = body.states?.[index];
+          meta.set(record.commentId, { principal: registration.principal,
+            registeredAt: typeof state?.createdAt === 'number' ? state.createdAt : registration.registeredAt,
+            editedAt: typeof state?.editedAt === 'number' ? state.editedAt : null,
+            attribution: record.provenance.attribution, archived: state?.archived === true });
+        }
+        return body;
+      };
+      const threads = await fetchThreads(read, { scope: page.scope, pageId, releaseId: page.releaseId });
+      const ownerId = page.scope.workspaceId.replace(/^personal:/, '');
+      const rows: ArtifactCommentRow[] = [];
+      for (const thread of threads) {
+        for (const row of thread.rows) {
+          const known = meta.get(row.commentId);
+          if (!known) continue;
+          rows.push({ commentId: row.commentId, threadId: row.threadId, anchor: row.sectionKey, threadReleaseId: thread.releaseId,
+            principal: known.principal, isOwner: known.principal === ownerId, attribution: known.attribution,
+            createdAt: known.registeredAt, editedAt: known.editedAt, archived: known.archived || archivedThreads.has(row.threadId), body: row.text });
+        }
+      }
+      return boundArtifactComments(rows);
+    });
+  }
 
   async function routePage({ req, origin, target, path }: MountRequest, tail: string, page: CommentsPage, authority: CommentsAuthority<Actor>) {
     const query = target.slice(path.length);

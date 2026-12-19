@@ -13,6 +13,9 @@ import { startFakeIdp } from './fixtures/v0/oidc.ts';
 import { startStorage } from './fixtures/v0/storage-http.ts';
 import { client, publishAndRead, rawBase, sameOrigin, signIn, site, testHtml } from './fixtures/v0/server-http.ts';
 import { once } from 'node:events';
+import { openPagesArtifacts } from '../server/v1/artifacts.ts';
+import { createPagesReader } from '../server/v1/reader.ts';
+import { createArtifactCommentsAuthority } from '../server/v1/comments-authority.ts';
 import { readFileSync } from 'node:fs';
 import { buildInstallScript } from '../server/v1/migrations/runner.ts';
 import { importEmptyPreprod } from './fixtures/v0/empty-import.ts';
@@ -135,6 +138,32 @@ test('mount query gate rejects listing keys on admitted non-listing GETs with 40
   assert.equal((await callMount('GET', `${mount}/threads/by-resource${lst1}`)).status, 503);
 });
 
+type Post = (path: string, body: object) => Promise<{ status: number; body: string }>;
+type Target = { scope: { tenantId: string; workspaceId: string }; namespace: string; kind: string; id: string };
+// Creates annotation (renderVersion = release), thread and one comment through the real mount.
+async function seedThread(post: Post, target: Target, threadId: string, commentId: string, release: string, commentText: string) {
+  const provenance = { attribution: ATTRIBUTION };
+  const source = { variant: 'observed', sourceVersion: release, evidence: 'reader-consent' };
+  const page = `/api/comments/${target.id}`;
+  const annotation = await post(`${page}/annotations`, { scope: target.scope, idempotencyKey: target.id, decisionRef: '',
+    expected: { kind: 'creation', aggregateVersion: 0 }, content: { annotationId: target.id, primary: { resource: target, source },
+      secondary: [], visualAnchors: [{ anchor: { kind: 'ui', resource: target, source, surfaceKey: 's1', renderVersion: release },
+        frame: { width: 800, height: 600, digest: 'd' }, shape: { kind: 'box', x: 0, y: 0, width: 1, height: 1 }, shapeId: 'pick' }],
+      body: { text: 'pin', codec: BODY_CODEC }, provenance } });
+  assert.equal(annotation.status, 200, annotation.body);
+  const annHash = (JSON.parse(annotation.body) as { hash: string }).hash;
+  const thread = await post(`${page}/threads`, { scope: target.scope, idempotencyKey: threadId, decisionRef: '',
+    expected: { kind: 'creation', aggregateVersion: 0 }, content: { threadId, trigger: 'initial-registration',
+      primary: { resource: target, source }, annotationId: target.id, provenance } });
+  assert.equal(thread.status, 200, thread.body);
+  const threadHash = (JSON.parse(thread.body) as { hash: string }).hash;
+  const comment = await post(`${page}/`, { scope: target.scope, idempotencyKey: commentId, decisionRef: '',
+    expected: { kind: 'creation', aggregateVersion: 0 }, content: { threadId, commentId, parentCommentId: null,
+      structureRevision: { id: threadId, hash: threadHash }, annotationPin: { annotationId: target.id, revisionHash: annHash },
+      body: { text: commentText, codec: BODY_CODEC }, provenance } });
+  assert.equal(comment.status, 200, comment.body);
+}
+
 test('W-LST-1 listings through the mount confine to the URL page', { skip: !process.env.DATABASE_URL }, async (t) => {
   const url = process.env.DATABASE_URL!;
   const { Pool } = createRequire(new URL('../server/comments/package.json', import.meta.url).href)('pg') as typeof import('pg');
@@ -185,28 +214,8 @@ test('W-LST-1 listings through the mount confine to the URL page', { skip: !proc
   const resource = resourceOf(artifactId);
   const siblingResource = resourceOf(siblingPage.artifactId);
   const headers = { ...sameOrigin(site), Cookie: owner, 'Content-Type': 'application/json' };
-  const provenance = { attribution: ATTRIBUTION };
-  const seed = async (target: typeof resource, threadId: string, commentId: string, release: string, commentText: string) => {
-    const source = { variant: 'observed', sourceVersion: release, evidence: 'reader-consent' };
-    const page = `/api/comments/${target.id}`;
-    const annotation = await post(`${page}/annotations`, { scope: target.scope, idempotencyKey: target.id, decisionRef: '',
-      expected: { kind: 'creation', aggregateVersion: 0 }, content: { annotationId: target.id, primary: { resource: target, source },
-        secondary: [], visualAnchors: [{ anchor: { kind: 'ui', resource: target, source, surfaceKey: 's1', renderVersion: release },
-          frame: { width: 800, height: 600, digest: 'd' }, shape: { kind: 'box', x: 0, y: 0, width: 1, height: 1 }, shapeId: 'pick' }],
-        body: { text: 'pin', codec: BODY_CODEC }, provenance } });
-    assert.equal(annotation.status, 200, annotation.body);
-    const annHash = (JSON.parse(annotation.body) as { hash: string }).hash;
-    const thread = await post(`${page}/threads`, { scope: target.scope, idempotencyKey: threadId, decisionRef: '',
-      expected: { kind: 'creation', aggregateVersion: 0 }, content: { threadId, trigger: 'initial-registration',
-        primary: { resource: target, source }, annotationId: target.id, provenance } });
-    assert.equal(thread.status, 200, thread.body);
-    const threadHash = (JSON.parse(thread.body) as { hash: string }).hash;
-    const comment = await post(`${page}/`, { scope: target.scope, idempotencyKey: commentId, decisionRef: '',
-      expected: { kind: 'creation', aggregateVersion: 0 }, content: { threadId, commentId, parentCommentId: null,
-        structureRevision: { id: threadId, hash: threadHash }, annotationPin: { annotationId: target.id, revisionHash: annHash },
-        body: { text: commentText, codec: BODY_CODEC }, provenance } });
-    assert.equal(comment.status, 200, comment.body);
-  };
+  const seed = (target: typeof resource, threadId: string, commentId: string, release: string, commentText: string) =>
+    seedThread(post, target, threadId, commentId, release, commentText);
   const threadId = id(3), siblingThreadId = id(4);
   await seed(resource, threadId, id(5), releaseId, 'own-comment');
   await seed(siblingResource, siblingThreadId, id(6), siblingPage.releaseId, 'sibling-secret-body');
@@ -323,4 +332,95 @@ test('W-030 a real HTTP 400 invalid-request through the reader client restarts t
   const rows = await openReaderComments(page.id, id(9), context).list();
   assert.deepEqual(calls, ['by-resource', 'comments', 'comments:page2', 'comments', 'comments:page2', 'lifecycle', 'labels']);
   assert.deepEqual(rows.map((row) => row.body), ['c4', 'c5']);
+});
+
+// G1: the release id the browser pins into anchor.renderVersion (ctx.releaseId, from reader.select) is the id
+// the artifacts publish operation returns, so threadReleaseId on the publisher read path equals it.
+test('G1 threadReleaseId equals the releaseId returned by the artifacts publish operation', { skip: !process.env.DATABASE_URL }, async (t) => {
+  const url = process.env.DATABASE_URL!;
+  const { Pool } = createRequire(new URL('../server/comments/package.json', import.meta.url).href)('pg') as typeof import('pg');
+  const admin = new Pool({ connectionString: url, max: 1, connectionTimeoutMillis: 2000 });
+  const dbName = `pages_g1_${process.pid}_${Date.now()}`;
+  try { await admin.query(`CREATE DATABASE ${dbName}`); }
+  finally { await admin.end(); }
+  // Unique per run, so concurrent runs never collide; left for the disposable CI database to discard
+  // (a teardown drop would race the pools this test still holds open).
+  const databaseUrl = new URL(`/${dbName}`, url).href;
+  const db = new Pool({ connectionString: databaseUrl, max: 2 });
+  let importEnv: Awaited<ReturnType<typeof importEmptyPreprod>>;
+  try {
+    const entries = ['0001_ledger.sql', '0002_receipts.sql', '0003_comments_layout.sql'].map((filename) =>
+      ({ filename, sql: readFileSync(new URL(`../server/v1/migrations/${filename}`, import.meta.url), 'utf8') }));
+    await db.query(entries[0].sql);
+    await db.query(buildInstallScript('pages_app', entries));
+    importEnv = await importEmptyPreprod(db);
+  } finally { await db.end(); }
+  const { driver, close } = createCommentsPgDriver(databaseUrl);
+  try { await applyCommentsMigrations(driver); } finally { await close(); }
+  const idp = await startFakeIdp(t, site);
+  const storage = await startStorage(t);
+  const env = { PUBLIC_URL: site, PAGES_RAW_BASE: rawBase, OIDC_ISSUER: idp.issuer,
+    S3_ENDPOINT: storage.endpoint, S3_REGION: 'test', S3_BUCKET: 'pages', S3_PREFIX: 'preprod',
+    S3_WRITER_ACCESS_KEY: 'writer', S3_READER_ACCESS_KEY: 'reader', S3_WRITER_SECRET_KEY: 'writer-signing-test-value',
+    S3_READER_SECRET_KEY: 'reader-signing-test-value',
+    PAGES_V1_S3_ENDPOINT: storage.endpoint, PAGES_V1_S3_REGION: 'test', PAGES_V1_S3_BUCKET: 'pages',
+    PAGES_V1_S3_WRITER_ACCESS_KEY: 'writer', PAGES_V1_S3_WRITER_SECRET_KEY: 'writer-secret',
+    PAGES_V1_S3_READER_ACCESS_KEY: 'reader', PAGES_V1_S3_READER_SECRET_KEY: 'reader-secret',
+    SESSION_ENCRYPTION_KEY: '01'.repeat(32), READER_TICKET_HMAC_KEY: '02'.repeat(32),
+    ADMIN_EMAILS: 'admin@example.test',
+    PAGES_ARTIFACTS: 'on', PAGES_COMMENTS: 'on', DATABASE_URL: databaseUrl,
+    COMMENTS_CURSOR_KEY: '03'.repeat(32), ...importEnv };
+  const serverEnv = { ...env };  // the server scrubs secrets from the env object it receives
+  const server = createPagesServer({ env: serverEnv });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise<void>((resolve, reject) => {
+    server.close((error) => error ? reject(error) : resolve()); server.closeAllConnections();
+  }));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const call = client(address.port);
+  const owner = await signIn(call, (u) => idp.authorize(u, { claims: { sub: 'owner', name: 'Page Owner', email: 'owner@example.test' } }));
+  const commentedHtml = testHtml.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script>');
+  const first = await publishAndRead(call, owner, testHtml, commentedHtml);
+  const { artifactId, post } = first;
+
+  // A second release through the artifacts publish operation (what MCP artifacts_publish runs): its returned id is the witness.
+  const host = openPagesArtifacts(env);
+  assert.ok(host);
+  t.after(() => host.close());
+  await host.ready();
+  const actor = { iss: idp.issuer, sub: 'owner', name: 'Page Owner', email: 'owner@example.test', emailVerified: true,
+    exp: Math.floor(Date.now() / 1000) + 600, admin: false, scopes: ['pages:artifacts:read', 'pages:artifacts:write'] };
+  const published = await host.handle({ method: 'POST', path: '/publish', body: { artifactId, idempotencyKey: 'g1-second',
+    expectedCurrentReleaseId: first.releaseId,
+    files: [{ path: 'index.html', mimeType: 'text/html', text: '<!doctype html><title>Second</title>' }] } }, actor);
+  assert.equal(published.status, 201, JSON.stringify(published.body));
+  const publishedReleaseId = (published.body as { output: { releaseId: string } }).output.releaseId;
+  assert.notEqual(publishedReleaseId, first.releaseId);
+
+  // The comments authority page open (browser path) pins this same id as the context releaseId.
+  const headers = { ...sameOrigin(site), Cookie: owner, 'Content-Type': 'application/json' };
+  const context = await call(`/api/comments/${artifactId}/context`, { headers });
+  assert.equal(context.status, 200, context.body);
+  const contextReleaseId = (JSON.parse(context.body) as { releaseId: string }).releaseId;
+  assert.equal(contextReleaseId, publishedReleaseId);
+
+  const principal = userKeyFor(idp.issuer, 'owner');
+  const resource = { scope: { tenantId: 'pages-preprod', workspaceId: `personal:${principal}` }, namespace: 'artifacts', kind: 'artifact', id: artifactId };
+  // The browser stamps renderVersion from the context payload (reader-comments.ts), so feed what /context returned.
+  await seedThread(post, resource, id(3), id(5), contextReleaseId, 'on-second-release');
+
+  // Publisher read path, wired as app.ts wires it, over the same database.
+  const reader = createPagesReader(host.readerHost, site, Buffer.from(env.READER_TICKET_HMAC_KEY, 'hex'));
+  const authority = createArtifactCommentsAuthority(host.readerHost, reader);
+  const comments = openPagesComments(env, { capabilities: authority.capabilities, resolver: authority.resolver,
+    decisions: { resolve: async () => null } }, { authority, artifactAuthority: true });
+  t.after(() => comments.close());
+  const read = await comments.listArtifactComments({ ...actor, sessionId: undefined }, artifactId);
+  assert.ok(read);
+  assert.equal(read.rows.length, 1);
+  assert.equal(read.rows[0].body, 'on-second-release');
+  assert.equal(read.rows[0].threadReleaseId, publishedReleaseId);
+  assert.notEqual(read.rows[0].threadReleaseId, first.releaseId);
 });

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { get } from 'svelte/store';
   import { Alert, Button, CommentComposer, CommentLayer, formatAnchorLabel, Notification, type CommentLayerComposerContext, type CommentLayerCreatePayload, type CommentLayerFrameSource, type ReviewMode } from '@sentropic/design-system-svelte';
   import type { AnchorPayload, ReviewComment } from '@sentropic/design-system-review-core';
@@ -9,7 +9,14 @@
   import { controlReaderBridge } from './reader-bridge.ts';
   import { CommentsRequestError, fetchCommentsContext, openReaderComments, type ReaderComments } from './reader-comments.ts';
   import { createReaderAgentPresence } from './reader-agent-presence.ts';
+  import { publishedFrameUrl } from './reader-location.ts';
+  import { destinationPath, readNavigationRequest, type NavigationRequest } from './reader-navigation.ts';
   import { connectReviewFrame } from './review-frame.ts';
+
+  // A pending `pages.navigate.v1` request keeps the exact binding it was read
+  // from, so an explicit confirm can prove the request still holds before the
+  // shell leaves the page for the configured site.
+  type PendingNavigation = { request: NavigationRequest; frame: Window; targetOrigin: string; releaseId: string };
 
   let { gate = $bindable(), accountReady, onLegacyAccount, panelOpen = $bindable(false), openThreadCount = $bindable<number | null | 'unavailable'>(null) }: {
     gate?: ReaderGate;
@@ -106,6 +113,13 @@
   let stopReview: (() => void) | undefined;
   let bridge = $state<HTMLIFrameElement>();
   let reading = $state(false);
+  // Shell-side state a browser test can observe, no behaviour change: `idle`
+  // until the shell processes a bridge activation, then `reading-<n>` where n
+  // counts those activations, a renewal's included. The bridge writes its own
+  // ack before it posts `reader-active`, so only this attribute proves the
+  // SHELL finished the activation a renewal asked for.
+  let activations = $state(0);
+  const readerState = $derived(reading ? `reading-${activations}` : 'idle');
   let account = $state<Awaited<typeof accountReady>>(null);
   let handshake = $state(0);
   let saving = $state(false);
@@ -123,21 +137,122 @@
   // gate, so the notice branch is the one taken).
   const agentBannerShown = $derived(reading && agentMissing && gate?.commentsEnabled && !agentBannerDismissed);
   let frameKey = $state(0);
+  let publishedFrame = $state<HTMLIFrameElement>();
+  // Bound host of the confirmation's safe choice (« Annuler », see the focus
+  // effect below): the design-system Button exposes no element reference.
+  let cancelHost = $state<HTMLSpanElement>();
+  // Raw state: the snapshot holds the published frame's Window, which must
+  // never be proxied.
+  let pendingNavigation = $state.raw<PendingNavigation | null>(null);
+  // Load bookkeeping for the mounted published frame (see reviewLoaded). The
+  // counter belongs to one frame ELEMENT: a frameKey bump and the release
+  // replacement remount both publish a new element, so identity resets it.
+  let loadedFrame: HTMLIFrameElement | undefined;
+  let frameLoads = 0;
   let disposed = false;
   const sandbox = 'allow-scripts allow-same-origin';
   const readerError = artifactId ? 'Impossible d’ouvrir la page.' : 'The reader could not open this page.';
 
   onMount(() => {
-    const onMessage = (event: MessageEvent) => { void handleMessage?.(event); };
+    const onMessage = (event: MessageEvent) => {
+      offerNavigation(event);
+      void handleMessage?.(event);
+    };
+    // Escape cancels a pending confirmation from anywhere in the shell: the
+    // reader must be able to dismiss the destination it did not ask for.
+    const onKeydown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !pendingNavigation) return;
+      event.preventDefault();
+      cancelNavigation();
+    };
     window.addEventListener('message', onMessage);
+    window.addEventListener('keydown', onKeydown);
+    window.addEventListener('hashchange', followHash);
     void load();
     return () => {
       disposed = true;
+      pendingNavigation = null;
       stopReview?.();
       agentPresence.reset();
       clearTimeout(renewal);
       window.removeEventListener('message', onMessage);
+      window.removeEventListener('keydown', onKeydown);
+      window.removeEventListener('hashchange', followHash);
     };
+  });
+
+  // Follows the shell fragment in the mounted frame: Location.replace is a
+  // same-document navigation (fragment only) that adds no joint history entry,
+  // so Back, Forward and a clear move the shell entry, not one the frame owns.
+  function followHash() {
+    const target = publishedFrame?.contentWindow;
+    // A cleared fragment replaces with a bare `#`: dropping it outright reloads the page.
+    if (target && gate) target.location.replace(publishedFrameUrl(gate.targetOrigin, location.hash) + (location.hash.length > 1 ? '' : '#'));
+  }
+
+  // Shell-owned confirmation for the cross-bundle navigation a published
+  // artifact posts (`pages.navigate.v1`). The frame never moves the tab: a
+  // bound request only arms a confirmation naming its destination.
+  function offerNavigation(event: MessageEvent) {
+    const frame = publishedFrame?.contentWindow;
+    const request = readNavigationRequest(event, { frame, targetOrigin: gate?.targetOrigin, reading });
+    if (!request || !frame || !gate) return;
+    // One pending confirmation at a time: a later request cannot replace the
+    // destination the reader is already being asked to accept.
+    if (pendingNavigation) return;
+    pendingNavigation = { request, frame, targetOrigin: gate.targetOrigin, releaseId: gate.releaseId };
+  }
+
+  function confirmNavigation() {
+    const pending = pendingNavigation;
+    pendingNavigation = null;
+    const frame = publishedFrame?.contentWindow;
+    // A stale confirmation never navigates: the reader must still be reading,
+    // on the same release and origin, and the request must come from the very
+    // frame that is mounted now.
+    if (!pending || !reading || !gate) return;
+    if (frame !== pending.frame || gate.targetOrigin !== pending.targetOrigin || gate.releaseId !== pending.releaseId) return;
+    // Destination authorization and consent run on the destination page; the
+    // shell only opens the configured site, in this same tab, with no query.
+    location.assign(destinationHref(pending.request));
+  }
+
+  // The URL parser trims trailing spaces from its input, so a fragment authored
+  // as `#target ` would reach the destination shorn of that space and miss the
+  // element it names. Only those trailing ASCII spaces are percent-encoded;
+  // every other character of the accepted fragment reaches it verbatim.
+  function destinationHref(request: NavigationRequest): string {
+    const hash = request.hash.replace(/ +$/, (spaces) => '%20'.repeat(spaces.length));
+    return new URL(destinationPath({ artifactId: request.artifactId, hash }), location.origin).href;
+  }
+
+  function cancelNavigation() {
+    if (!pendingNavigation) return;
+    pendingNavigation = null;
+    // The confirmation took the keyboard; cancelling hands it back to the page
+    // the reader was reading, so the next Tab continues from there.
+    publishedFrame?.focus();
+  }
+
+  // A pending confirmation owns the keyboard the moment it appears: focus moves
+  // to the safe choice (« Annuler »), never to the button that leaves the page,
+  // so a stray Enter cannot navigate. The reference is the confirmation's own
+  // bound host, never a document-wide button order.
+  $effect(() => {
+    if (!pendingNavigation) return;
+    cancelHost?.querySelector<HTMLButtonElement>('button')?.focus();
+  });
+
+  // A pending confirmation belongs to one binding: replacing the frame,
+  // replacing the release, or losing active reading invalidates it instead of
+  // leaving a destination armed for a frame that is gone.
+  $effect(() => {
+    const pending = pendingNavigation;
+    if (!pending) return;
+    const frame = publishedFrame?.contentWindow;
+    if (reading && gate && gate.releaseId === pending.releaseId
+      && gate.targetOrigin === pending.targetOrigin && frame === pending.frame) return;
+    pendingNavigation = null;
   });
 
   function renew() {
@@ -182,6 +297,7 @@
       () => {
         reading = true;
         error = '';
+        activations += 1;
         renew();
       },
       () => {
@@ -328,11 +444,25 @@
     // Reload only the published page frame: remounting it replays
     // reviewLoaded, and arm() covers a load whose event never fires.
     agentBannerDismissed = false;
+    // The frame that asked goes away, so its confirmation is stale.
+    pendingNavigation = null;
     frameKey += 1;
     agentPresence.arm();
   }
 
   async function reviewLoaded(event: Event) {
+    const frame = event.currentTarget as HTMLIFrameElement;
+    // The first load of a mounted frame is its initial document: a request that
+    // document posted before its own load finished still holds (a slow resource
+    // only delays that load). Any LATER load of the same element means the frame
+    // document was replaced, so the request read from the previous one is stale.
+    if (frame !== loadedFrame) {
+      loadedFrame = frame;
+      frameLoads = 0;
+    }
+    const initialDocument = frameLoads === 0;
+    frameLoads += 1;
+    if (!initialDocument) pendingNavigation = null;
     resetReview();
     const access = gate;
     const id = access?.artifactId ?? artifactId;
@@ -455,7 +585,7 @@
   {/if}
 </svelte:head>
 
-<main class="reader" class:agent-missing={agentBannerShown} lang={artifactId ? undefined : 'en'}>
+<main class="reader" class:agent-missing={agentBannerShown} class:navigation-pending={pendingNavigation !== null} lang={artifactId ? undefined : 'en'} data-reader-state={readerState}>
   {#if error}<Alert class="reader-error" tone="error" title={error} />{/if}
   {#if gate?.consentRequired}
     <section class="reader-consent" aria-labelledby="reader-heading">
@@ -481,9 +611,24 @@
           {/snippet}
         </Notification></div>
       {/if}
+      {#if pendingNavigation}
+        {@const request = pendingNavigation.request}
+        <!-- Shell-owned confirmation: the destination is named by its artifact
+          UUID, and nothing leaves this page until the reader accepts it. -->
+        <div class="reader-navigation"><Notification title={artifactId ? $translate('Ouvrir la page ' + request.artifactId + ' ?', 'Open page ' + request.artifactId + '?') : 'Open page ' + request.artifactId + '?'}>
+          {#snippet actions()}
+            <Button onclick={confirmNavigation}>{artifactId ? $translate('Ouvrir', 'Open') : 'Open'}</Button>
+            <span class="reader-navigation-cancel" bind:this={cancelHost}>
+              <Button variant="secondary" onclick={cancelNavigation}>{artifactId ? $translate('Annuler', 'Cancel') : 'Cancel'}</Button>
+            </span>
+          {/snippet}
+        </Notification></div>
+      {/if}
       {#snippet frame()}
+        <!-- One source per mount, untracked: the fragment is read at creation
+          and never rewritten — a rewrite pushes a joint history entry. -->
         {#key frameKey}
-          <iframe class="published-page" title={artifactId ? 'Page publiée' : 'Published page'} src={targetOrigin + '/index.html'} {sandbox} allow="clipboard-write" onload={reviewLoaded}></iframe>
+          <iframe bind:this={publishedFrame} class="published-page" title={artifactId ? 'Page publiée' : 'Published page'} src={untrack(() => publishedFrameUrl(targetOrigin, location.hash))} {sandbox} allow="clipboard-write" referrerpolicy="no-referrer" onload={reviewLoaded}></iframe>
         {/key}
       {/snippet}
       {#if gate.commentsEnabled}

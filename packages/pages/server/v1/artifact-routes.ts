@@ -6,6 +6,8 @@ import { userKeyFor } from '../adapters/s3.ts';
 import type { SiteActor } from '../ports.ts';
 import type { createPagesArtifactApplication } from './artifact-application.ts';
 import { deleteConfirmationPath } from './delete-confirmation.ts';
+import type { PagesComments } from '../comments/comments.ts';
+import { COMMENTS_LIST_TOOL_NAME, commentsListTool, runCommentsList } from './comments-tool.ts';
 import { verifyPagesMcpActor } from './mcp-auth.ts';
 
 const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
@@ -27,7 +29,10 @@ export type PagesArtifactHost = Pick<Application, 'profile' | 'confirmation' | '
 const error = (status: number, code: string) => Response.json({ code }, { status });
 const scopeFor = (name: ArtifactsToolName) => ARTIFACTS_TOOL_DEFINITIONS[name].mutability === 'read-only' ? readScope : writeScope;
 
-export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = false, browserUpload = false, mcpAuth: McpAuth | null = null) {
+type CommentsReader = Pick<PagesComments<SiteActor>, 'enabled' | 'listArtifactComments'>;
+
+export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = false, browserUpload = false,
+  mcpAuth: McpAuth | null = null, comments: CommentsReader | null = null) {
   const uploadPageEnabled = (name: ArtifactsToolName) => browserUpload || name !== 'artifacts_create_upload_page';
   const allowedDuringCutover = (name: ArtifactsToolName) =>
     scopeFor(name) === readScope && name !== 'artifacts_lookup_people';
@@ -38,6 +43,10 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
       readOnlyHint: mutability === 'read-only', destructiveHint: name === 'artifacts_delete',
     } }] as const;
   }));
+
+  // Pages-local tool: read-only, so it stays available during the read-only cutover.
+  const mcpTools = new Map<string, { name: string }>([...tools, [COMMENTS_LIST_TOOL_NAME, commentsListTool]]);
+  const mcpTool = (name: string) => name === COMMENTS_LIST_TOOL_NAME;
 
   async function mcp(request: Request, actor: Actor, read: () => Promise<Record<string, unknown>>) {
     const message = await read();
@@ -63,9 +72,24 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
         protocolVersions.includes(args.protocolVersion) ? args.protocolVersion : protocolVersions[0],
       capabilities: { tools: {} }, serverInfo: { name: 'pages', version: manifest.version } });
       case 'ping': return reply({});
-      case 'tools/list': return reply({ tools: [...tools.values()].filter(({ name }) =>
-        actor.scopes.includes(scopeFor(name)) && (!readOnly || allowedDuringCutover(name)) && uploadPageEnabled(name)) });
+      case 'tools/list': return reply({ tools: [...mcpTools.values()].filter(({ name }) => mcpTool(name) ? actor.scopes.includes(readScope) :
+        actor.scopes.includes(scopeFor(name as ArtifactsToolName)) && (!readOnly || allowedDuringCutover(name as ArtifactsToolName)) &&
+        uploadPageEnabled(name as ArtifactsToolName)) });
       case 'tools/call': {
+        if (args.name === COMMENTS_LIST_TOOL_NAME) {
+          if (!actor.scopes.includes(readScope)) {
+            if (mcpAuth) {
+              return mcpAuth.challenge(new McpAuthError(403, 'insufficient_scope',
+                `Missing required scope: ${readScope}.`, { requiredScopes: [readScope] }));
+            }
+            return error(403, 'insufficient_scope');
+          }
+          const outcome = await runCommentsList(args.arguments ?? {}, actor, {
+            get: (artifactId) => host.invoke('artifacts_get', { artifactId }, actor), comments,
+          });
+          return reply({ isError: !outcome.ok, structuredContent: outcome.body,
+            content: [{ type: 'text', text: JSON.stringify(outcome.body) }] });
+        }
         const name = args.name as ArtifactsToolName;
         if (!tools.has(name)) return failure(-32602, 'Unknown tool');
         if (!actor.scopes.includes(scopeFor(name))) {
