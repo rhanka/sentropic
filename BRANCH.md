@@ -66,4 +66,5 @@
 - [x] Validate configured production, enterprise and explicit qualification profiles in activation.test.ts.
 - [x] Store explicit Remote acceptance in the approval transaction and restrict the provisioned key to qualification.
 - [x] Exercise separate workstation decisions and explicit Remote acceptance in migration-job-pg.test.ts and enrollment-ui.test.ts.
+- [x] Document profile selection, one signed request per workstation, passkey scope and service limits.
 - [ ] Verify type checks, tests, PR checks and review.
