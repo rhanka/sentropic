@@ -12,6 +12,9 @@ services:
       - LOCK_TTL_MS=15000  # 15s for E2E tests (default: 60s)
       - WEBAUTHN_RP_ID=localhost
       - WEBAUTHN_ORIGIN=http://localhost:${UI_PORT:-5173}
+      # BRLDS-EX1: inert GitHub federation client so the login e2e covers a configured non-Google provider (never contacted).
+      - GITHUB_OAUTH_CLIENT_ID=ci-inert-github-client
+      - GITHUB_OAUTH_CLIENT_SECRET=ci-inert-github-secret
       # A4 cutover (BRxx-EX12): synthetic CM email-code policy for every CI SUT (same values as the Makefile seed targets; test-only, never production).
       - CM_IDENTITY_EMAIL_CODE_POLICY=sha256
       - CM_IDENTITY_EMAIL_CODE_POLICY_APPROVAL_REF=synthetic-smoke-test-only
