@@ -22,6 +22,7 @@
   - `.github/workflows/**`
 
 ## Feedback Loop
+- [x] The frozen registry does not index the standalone lock. Match the production image for locked tarball URLs, retaining npm integrity checks and frozen candidate resolution.
 - [x] #1268 removed the local sign-in card. Signed-out HTML requests redirect to `/auth/login`, then to the issuer. The issuer owns the provider configuration.
 - [x] The browser gate serves the vanilla screen on its issuer origin using the built Remote assets. The live IdP supplies its own screen through #1280. No extra sign-in step or provider endpoint is added to Remote.
 

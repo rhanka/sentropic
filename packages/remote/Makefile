@@ -93,9 +93,11 @@ pack-remote-candidates: check-remote-env
 # that resolution before the build. The suite then reads the committed manifests
 # (exact registry pins) over the resolved tree, and the mesh host runs on the
 # packaged `./hono/upgrade-bridge` export, whose types are checked first.
+# Match the image for tarballs already pinned by the standalone lock. Rewriting
+# those URLs to the solver's registry loses Remote-only versions (Elements dependencies).
 .PHONY: test-remote-packed
 test-remote-packed: pack-remote-candidates
-	@$(REMOTE_REPO_RUN) --mount "type=bind,source=$(REMOTE_CANDIDATES_DIR),target=/candidates,readonly" $(REMOTE_NODE_IMAGE) sh -ec ' \
+	@$(REMOTE_REPO_RUN) -e npm_config_replace_registry_host=never --mount "type=bind,source=$(REMOTE_CANDIDATES_DIR),target=/candidates,readonly" $(REMOTE_NODE_IMAGE) sh -ec ' \
 		pkg=/repo/packages/remote; tar -C "$$pkg" --exclude=./node_modules -cf - . | tar -C /work -xf -; \
 		node /repo/scripts/ci/locked-consumer.mjs --loglevel=error /candidates/*.tgz; \
 		node scripts/verify-packed-consumer.mjs /work /candidates/*.tgz; \
