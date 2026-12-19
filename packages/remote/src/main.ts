@@ -32,6 +32,9 @@ import { createRemoteMeshHost, healthPort as defaultHealthPort, publicPort as de
 import type { RemoteMeshHost } from './server/mesh-host.ts';
 import { createLinuxQualifiedClock } from './server/qualified-clock.ts';
 import type { QualifiedClockPort } from './server/qualified-clock.ts';
+import { mountChatRoutes } from './server/chat-routes.ts';
+import { mountChatCommands } from './server/chat-command-routes.ts';
+import { chatStream } from './server/chat-stream.ts';
 import { createRemoteServer } from './server/remote.ts';
 import { createSiteLoginAdapter } from './server/site-login-adapter.ts';
 import type { KillWireResult, SiteLoginAdapter, SiteLoginBackend } from './server/site-login-adapter.ts';
@@ -946,6 +949,21 @@ export function createMondayRemoteRuntime(
         return false;
       }
     },
+  });
+
+  const chat = {
+    origin: config.base.publicOrigin,
+    views: server.chatViews,
+    verifyOwnerSession: siteLogin.verifyOwnerSession,
+    resolveChatView: server.resolveChatView,
+  };
+  mountChatCommands(app, { ...chat, submit: server.submitChat });
+  mountChatRoutes(app, {
+    ...chat,
+    now: () => clock.now(),
+    receipts: server.chatReceipts,
+    start: server.startChat,
+    stream: reader => chatStream(reader, clock),
   });
 
   mountStaticUi(app, config.uiDistDir, config.base.publicOrigin, siteLogin);
