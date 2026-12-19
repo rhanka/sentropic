@@ -1,6 +1,7 @@
-# feat(remote): enroll workstations through the connected cluster
+# feat(remote): export independently pinned workstation profiles for h2a
 
 ## Objective
+- [x] Produce exact client profile bytes for h2a #1182 using the same destination as #1281.
 - [x] Match h2a #1159 and #1160 using the shared signed ceremony and the dedicated Remote origin.
 
 ## Scope / Guardrails
@@ -40,6 +41,10 @@
 - [ ] On preprod, compare the CLI fingerprint and code, confirm with a passkey and check remote up. Repeat with denial.
 
 ## Plan / Todo (lot-based)
+- [x] Check the enterprise vector, pin and invalid metadata in activation.test.ts.
+- [x] Export the profile without credentials or automatic endpoint discovery.
+- [x] Match h2a #1182 at 099f1560b for identifiers, account bindings and preprod markers.
+- [x] Document independent distribution and revision changes.
 - [x] Fix the step-up allowlist and test site-login-step-up.spec.ts.
 - [x] Consume the same-PR auth package in Remote.
 - [x] Apply the enrollment schema through the Remote migration job.
