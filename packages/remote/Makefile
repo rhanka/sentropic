@@ -300,3 +300,8 @@ publish-remote-candidate: check-remote-env
 	test "$$GITHUB_REPOSITORY" = rhanka/sentropic; test "$$GITHUB_SHA" = "$$(git rev-parse HEAD)"; \
 	printf '%s' "$${DOCKER_PASSWORD:?}" | docker login ghcr.io -u "$${DOCKER_USERNAME:?}" --password-stdin; \
 	sh "$(REMOTE_PACKAGE_DIR)/scripts/publish-candidate.sh" "$(REMOTE_IMAGE)"
+
+.PHONY: export-remote-profile
+export-remote-profile:
+	@$(REMOTE_CONTAINER) --network none --mount "type=bind,source=$(REMOTE_PACKAGE_DIR),target=/pkg,readonly" \
+		$(REMOTE_NODE_IMAGE) node --disable-warning=ExperimentalWarning /pkg/scripts/export-client-profile.mjs
