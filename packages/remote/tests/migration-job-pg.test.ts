@@ -49,6 +49,7 @@ function bind(source: string): string {
 }
 
 const boundStepUp = bind(stepUpSchema);
+const boundEnrollment = bind(readFileSync(new URL('enrollment.sql', sqlDir), 'utf8'));
 const boundAudit = bind(auditSchema);
 
 function url(role?: string, database = dbName): string {
@@ -171,6 +172,7 @@ async function setup(): Promise<void> {
   await asMigration(async (client) => {
     await client.query(boundStepUp);
     await client.query(boundAudit);
+    await client.query(boundEnrollment);
   });
 }
 
@@ -224,6 +226,7 @@ test('the merged migrations apply in the Job order and touch zero neighboring ob
   await asMigration(async (client) => {
     await client.query(boundStepUp);
     await client.query(boundAudit);
+    await client.query(boundEnrollment);
   });
   assert.equal(await neighborFingerprint(), before, 'no neighboring schema object changed');
   const objects = await inspect(async (client) => {

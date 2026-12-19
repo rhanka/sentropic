@@ -39,7 +39,7 @@
 ## Plan / Todo (lot-based)
 - [x] Fix the step-up allowlist and test site-login-step-up.spec.ts.
 - [x] Consume the same-PR auth package in Remote.
-- [ ] Apply the enrollment schema through the Remote migration job.
+- [x] Apply the enrollment schema through the Remote migration job.
 - [ ] Seed the provisioned key once and check service acceptance and revocation at trunk admission.
 - [ ] Bind signed open and poll to the production origin. Trace fresh owner decisions.
 - [ ] Render the bilingual review in the authenticated shell.
