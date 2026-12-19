@@ -111,3 +111,4 @@
 - [x] Sync origin/main through 6afd46cb1 for session probe coverage.
 - [x] Sync origin/main through 8bf1880fe for AppChrome and locked design dependencies.
 - [x] Sync origin/main through 378cb28c0 for shared shell layout.
+- [x] Sync origin/main through 850c6db03 for shared document styles.
