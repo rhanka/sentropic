@@ -35,7 +35,7 @@ export function enrollmentPage(root: HTMLElement, ceremonyRef: string, send: typ
   const code = Object.assign(el('input', 'st-control st-control--md'), {
     id: label.htmlFor, required: true, pattern: '[A-Za-z2-7]{10}', maxLength: 10, autocomplete: 'off', spellcheck: false,
   });
-  const check = el('button', 'st-button st-button--primary');
+  const check = el('button', 'st-button st-button--md st-button--primary');
   prompt.append(label, code, check);
   const review = el('section', 'st-field');
   const details = el('dl', 'st-typography--align-start');
@@ -49,13 +49,13 @@ export function enrollmentPage(root: HTMLElement, ceremonyRef: string, send: typ
   const decision = Object.assign(el('form', 'st-filterBar'), { method: 'post', target: '_blank', rel: 'noopener' });
   const hidden = (name: string, value: string) => Object.assign(doc.createElement('input'), { type: 'hidden', name, value });
   const token = hidden('code', '');
-  const approve = el('button', 'st-button st-button--primary');
-  const deny = el('button', 'st-button st-button--danger');
+  const approve = el('button', 'st-button st-button--md st-button--primary');
+  const deny = el('button', 'st-button st-button--md st-button--danger');
   decision.append(hidden('ceremonyRef', ceremonyRef), token, approve, deny);
   review.append(details, message, decision);
   const status = el('p', 'st-empty-state__message');
   status.setAttribute('role', 'status');
-  const home = Object.assign(el('a', 'st-button st-button--ghost'), { href: '/' });
+  const home = Object.assign(el('a', 'st-button st-button--md st-button--ghost'), { href: '/' });
   card.append(title, prompt, status, home);
   panel.append(card);
   root.append(panel);

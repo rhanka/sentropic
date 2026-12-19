@@ -55,4 +55,5 @@
 - [x] Exercise the CLI, edge rules and passkey popup together in the Chromium gate.
 - [x] Match mesh key revocations by fingerprint and verify the seed stays revoked after restart.
 - [x] Probe service-list access and ceremony locking in the migration Job.
+- [x] Preserve Origin on the same-site passkey form POST in Chromium.
 - [ ] Verify type checks, tests, PR checks and review.
