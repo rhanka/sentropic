@@ -23,6 +23,7 @@
 
 ## Feedback Loop
 - [x] #1268 removed the local sign-in card. Signed-out HTML requests redirect to `/auth/login`, then to the issuer. The issuer owns the provider configuration.
+- [x] The browser gate serves the vanilla screen on its issuer origin using the built Remote assets. The live IdP supplies its own screen through #1280. No extra sign-in step or provider endpoint is added to Remote.
 
 ## AI Flaky tests
 - [x] No exceptions or timeout changes.
@@ -36,7 +37,7 @@
 ## Plan / Todo (lot-based)
 - [x] Lot 0 — Verify the lane, current redirects and DS login export.
 - [x] Lot 1 — Pin Elements 0.24.1 in the package and workspace locks.
-- [ ] Lot 2 — Render the shared screen and serve its CSS fallback from the same origin.
+- [x] Lot 2 — Render the shared screen and serve its CSS fallback from the same origin.
 - [ ] Lot 3 — Verify the Chromium flow and CSP, including the stylesheet fallback.
 - [ ] Lot 4 — Run build, typecheck, lint, live-shell-ui.test.ts, main-startup.test.ts, mesh-dedicated-origin.test.ts, site-login-live.test.ts and relocation-equivalence.test.ts.
 - [ ] Lot 5 — Track PR checks and address review findings. The conductor merges after owner approval.
