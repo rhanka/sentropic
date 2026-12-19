@@ -1,3 +1,4 @@
+import { createProductGit } from '../../src/routes/namespaces/product-git';
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 import { compileArtifactsProfile, RADAR_ARTIFACTS_PROFILE } from '@sentropic/artifacts/mcp-core';
@@ -31,7 +32,7 @@ const provider = createProductMcpRunner({
   freshness: () => currentFreshness(),
   apps: () => [],
   cursorSecret: 'cursor-secret-for-tests',
-});
+}, createProductGit);
 const dispatcher = createMcpHostTransportDispatcher({
   registry: artifacts.ready, artifacts, providers: { [PRODUCT_PROVIDER_ID]: provider },
 });
@@ -47,7 +48,7 @@ const call = (name: string, args: unknown, workspaceRef?: unknown, query = '') =
   }) });
 
 describe('product registry dispatch', () => {
-  it('publishes both product tools with discovery alone and keeps disabled providers hidden', async () => {
+  it('publishes product tools with discovery alone and keeps disabled providers hidden', async () => {
     const tools = await dispatcher.discover(identity, '', ['mcp:discover']);
     expect(tools.map(tool => tool.name).sort()).toEqual([...PRODUCT_TOOL_NAMES].sort());
     expect(await dispatcher.discover(identity, '', scopes)).toEqual([]);
@@ -58,6 +59,36 @@ describe('product registry dispatch', () => {
     expect((await artifacts.http(identity, 'w', { method: 'POST', path: '/unknown' })).status).toBe(404);
     expect((await artifacts.http(identity, 'w', { method: 'POST', path: '/ensure' })).status).toBe(501);
     expect(bind).not.toHaveBeenCalled();
+  });
+
+  it('enforces read-only policy and MCP scope for Git Live tools', async () => {
+    const reader = { ...identity, clientId: 'sentropic-mcp' };
+    const names = (await dispatcher.discover(reader, 'w', ['mcp:discover'])).map(tool => tool.name);
+    expect(names).toContain('git_live_status');
+    expect(names).toContain('git_live_declarations_list');
+    for (const name of ['git_live_declare', 'git_live_revise', 'git_live_withdraw']) {
+      expect(names).not.toContain(name);
+      expect((await dispatcher.invoke(reader, 'w', [...scopes, 'git:live:write'], name, {})).status).toBe(403);
+      expect((await dispatcher.invoke(identity, 'w', ['git:live:write'], name, {})).status).toBe(403);
+      expect((await dispatcher.invoke(identity, 'w', scopes, name, {})).status).toBe(403);
+      expect((await dispatcher.invoke(identity, 'w', [...scopes, 'git:live:read'], name, {})).status).toBe(403);
+    }
+    for (const name of ['git_live_declarations_list', 'git_live_status']) {
+      expect((await dispatcher.invoke(identity, 'w', scopes, name, {})).status).toBe(403);
+      expect((await dispatcher.invoke(identity, 'w', [...scopes, 'git:live:write'], name, {})).status).toBe(403);
+    }
+    for (const name of ['git_live_declare', 'git_live_revise', 'git_live_withdraw',
+      'git_live_declarations_list', 'git_live_status']) {
+      const gitScope = name === 'git_live_declarations_list' || name === 'git_live_status'
+        ? 'git:live:read' : 'git:live:write';
+      authenticate.mockResolvedValueOnce({ identity, workspaceId: 'w', scopes: [...scopes, gitScope] });
+      const response = await call(name, { oidAlgorithm: 'sha1' }, 'w');
+      expect(response.headers.get('x-sentropic-api-version')).toBe(PRODUCT_API_VERSION);
+      const { result } = await response.json();
+      expect(result.isError).toBe(true);
+      expect(JSON.parse(result.content[0].text)).toMatchObject({ status: 'error',
+        error: { code: name === 'git_live_withdraw' ? 'INVALID_WITHDRAWAL' : 'INVALID_DECLARATION' } });
+    }
   });
 
   it('runs without a default workspace and returns the product headers and envelope', async () => {
