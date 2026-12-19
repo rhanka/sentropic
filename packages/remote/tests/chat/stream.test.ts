@@ -99,3 +99,16 @@ test('the byte-counted bridge carries 320 Unicode frames and then a live event',
   assert.equal(text.match(/event: content_delta/g)?.length, 320);
   assert.equal(text.match(/event: stream_ready/g)?.length, 1);
 });
+
+test('a mixed-version discovery timeout reaches an idle reader before its first timer', async () => {
+  const f = fixture();
+  const stream = f.open().body!.getReader();
+  assert.match(await next(stream), /"reason":"connecting"/);
+  const timedOut = next(stream);
+  f.feed.unavailable('unsupported');
+  assert.match(await timedOut, /event: ping[\s\S]*"reason":"unsupported"/);
+  f.feed.receive(nodeToApp[0], 0);
+  assert.match(await next(stream), /capabilities/);
+  await stream.cancel();
+  assert.equal(f.timer(), undefined);
+});
