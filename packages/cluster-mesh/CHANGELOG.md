@@ -3,6 +3,7 @@
 ## 0.32.0
 
 - Add the structured session profile, watch and conformance vectors to `./trunk`.
+- Require an explicit `allow-once`, `allow-always` or `deny` in `sx.permission`. Both framing and schema validation reject the ambiguous `allow`.
 
 ## 0.31.4
 
