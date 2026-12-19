@@ -1,4 +1,5 @@
-import { isAllowedGitBranch } from '@sentropic/artifacts';
+import { isAllowedGitBranch, type GitRepositoryRegistry } from '@sentropic/artifacts';
+import type { FinalizeTxClient } from '@sentropic/artifacts/server/commit-contract';
 import type { GitInstallationLeasePort } from '@sentropic/cluster-mesh';
 import { GIT_APP_TARGET_REGISTRY } from '../../cluster-mesh/github-app-host';
 import { LiveError, type LiveKey } from './records';
@@ -109,3 +110,47 @@ export function createForgeBindings(rows: RemoteRows, config: ForgeConfig | null
   };
 }
 export type ForgeBindings = ReturnType<typeof createForgeBindings>;
+
+/* CMF-3R — the binding and its lease resolved in this database: no builder configuration and no recorded generation. */
+
+/** Current binding of one artifact, with the runtime lease of that same generation. */
+export interface LocalBinding extends ForgeBinding {
+  generation: number; state: string; channel: string; ownerId: string; executor: string; autoPublish: boolean;
+  pendingJobId: string | null; pendingCommitSha: string | null; releaseCommitSha: string | null; currentReleaseId: string | null;
+  /** Null: no session ever ran at this generation. */
+  lease: { phase: string; leaseEpoch: number; liveSessionId: string; lastAccessAt: string } | null;
+}
+interface LocalBindingRow {
+  repo_id: string; branch: string; sub_path: string; generation: string; state: string; channel: string; personal_principal_id: string | null;
+  attached_by: string; executor: string; auto_publish: boolean; pending_job_id: string | null; pending_commit_sha: string | null;
+  release_commit_sha: string | null; release_id: string | null; runtime: LocalBinding['lease'];
+}
+/** Read on the caller's client, so a transaction that holds the live lock sees the rows it is about to change. */
+export async function readLocalBinding(client: FinalizeTxClient, key: LiveKey): Promise<LocalBinding | undefined> {
+  const { rows } = await client.query<LocalBindingRow>(`SELECT b.*, c.release_id, d.record -> 'runtime' AS runtime
+    FROM artifacts.git_bindings b
+    LEFT JOIN artifacts.artifact_current c ON c.artifact_id = b.artifact_id
+    LEFT JOIN artifacts.live_drafts d ON d.storage_scope_id = b.storage_scope_id AND d.artifact_id = b.artifact_id
+      AND d.binding_generation = b.generation
+    WHERE b.storage_scope_id = $1 AND b.artifact_id = $2`, [key.storageScopeId, key.artifactId]);
+  const row = rows[0];
+  return row && { repoId: row.repo_id, branch: row.branch, subPath: row.sub_path, generation: Number(row.generation), state: row.state,
+    channel: row.channel, ownerId: row.personal_principal_id ?? row.attached_by, executor: row.executor, autoPublish: row.auto_publish,
+    pendingJobId: row.pending_job_id, pendingCommitSha: row.pending_commit_sha, releaseCommitSha: row.release_commit_sha,
+    currentReleaseId: row.release_id ?? null, lease: row.runtime ? { phase: row.runtime.phase, leaseEpoch: row.runtime.leaseEpoch,
+      liveSessionId: row.runtime.liveSessionId, lastAccessAt: row.runtime.lastAccessAt } : null };
+}
+/** SG0 leases for locally owned bindings: the enrolled installation of a registered repository that the enabled GitHub
+ * App host also targets. Anything else refuses before a token is requested. */
+export function createLocalLeases(host: ForgeLeaseHost, registry: GitRepositoryRegistry): GitInstallationLeasePort {
+  return {
+    async acquire(input) {
+      const repository = await registry.get(input.storageScopeId, input.repoId);
+      if (!repository || repository.installationRef !== input.installationRef || !host.targets.some(target =>
+        target.locator === repository.locator && target.storageScopeId === input.storageScopeId && target.repoId === input.repoId)) {
+        throw new LiveError('git_repo_not_registered');
+      }
+      return host.acquire(input);
+    },
+  } as GitInstallationLeasePort;
+}
