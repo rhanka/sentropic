@@ -46,6 +46,7 @@
 - [x] Serialize each decision with its active enrollment in workspace-decisions.ts.
 - [x] Check scoped creation, explicit owner links and cancellation in fixtures/enrollment-pg.ts.
 - [x] Check one-to-one run reservations, retries and conflicts with the migrated app role.
+- [x] Separate the second workstation and workspace variables in the PostgreSQL fixture.
 - [x] Keep these site operations private pending the V6 request and consent contracts.
 - [x] Reject a signed status replay across processes and restrict opening to the mapped account.
 - [x] Exercise signed status, challenge, refresh and replay in migration-job-pg.test.ts via fixtures/enrollment-pg.ts.

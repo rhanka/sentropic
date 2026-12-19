@@ -145,7 +145,7 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
   const source = { ...binding, userId: config.ownerUserId };
   const owner = { ...source, siteSessionId: 'owner-session', expiresAt: clock.now() + 60000 };
   const proposal = { requestId: 'request-a', localWorkspaceId: 'ws:' + 'a'.repeat(64) };
-  const second = { requestId: 'request-b', localWorkspaceId: 'ws:' + 'b'.repeat(64) };
+  const otherWorkspace = { requestId: 'request-b', localWorkspaceId: 'ws:' + 'b'.repeat(64) };
   const { propose, decide: choose, reserve } = scoped.workspaces;
   try {
     await scoped.initialize();
@@ -153,18 +153,18 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
     await assert.rejects(propose(source, { ...proposal, localWorkspaceId: '/home/project' }), /Invalid/);
     await assert.rejects(choose(source, owner, proposal, { decision: 'create' }), /proposal required/);
     assert.equal((await propose(source, proposal)).decision, null);
-    await assert.rejects(propose(source, { ...second, requestId: proposal.requestId }), /conflict/);
+    await assert.rejects(propose(source, { ...otherWorkspace, requestId: proposal.requestId }), /conflict/);
     for (const invalid of [{ ...owner, userId: 'foreign' }, { ...owner, expiresAt: clock.now() }]) {
       await assert.rejects(choose(source, invalid, proposal, { decision: 'create' }), /owner required/);
     }
     const created = await choose(source, owner, proposal, { decision: 'create' });
     assert.equal(typeof created.bindingId, 'string');
     assert.deepEqual(await choose(source, owner, proposal, { decision: 'create' }), created);
-    await propose(source, second);
-    assert.equal((await choose(source, owner, second, { decision: 'cancel' })).bindingId, null);
-    await assert.rejects(choose(source, owner, second, { decision: 'create' }), /already decided/);
+    await propose(source, otherWorkspace);
+    assert.equal((await choose(source, owner, otherWorkspace, { decision: 'cancel' })).bindingId, null);
+    await assert.rejects(choose(source, owner, otherWorkspace, { decision: 'create' }), /already decided/);
     assert.deepEqual(await propose(source, proposal), created);
-    const retry = { ...second, requestId: 'request-c' };
+    const retry = { ...otherWorkspace, requestId: 'request-c' };
     await propose(source, retry);
     const link = (workspaceId: string) => choose(source, owner, retry, { decision: 'link', workspaceId });
     await assert.rejects(link('foreign'), /owner required/);
