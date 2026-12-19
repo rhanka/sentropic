@@ -1,0 +1,22 @@
+{
+  "engramLiveVersion": "0.2.0-pre.1",
+  "changedFile": {
+    "supportsRootParentIndexMinusOne": true,
+    "supportsMergeParentIndexZero": true,
+    "hasIsBinaryFlag": true
+  },
+  "trackedRef": {
+    "refKinds": ["head", "local-branch", "remote-branch", "tag"],
+    "hasIsDefaultBranchFlag": false
+  },
+  "branchComparison": {
+    "comparisonKinds": ["current-diff", "historical-branch", "merge-impact"],
+    "baseSources": ["default-base", "explicit", "pr-base"],
+    "hasPerFileNumstatDiffs": true,
+    "sloc2c2Required": false
+  },
+  "prObservation": {
+    "hasMergedAtField": false,
+    "sloc2c1Required": true
+  }
+}
