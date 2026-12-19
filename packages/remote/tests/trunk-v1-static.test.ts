@@ -1,3 +1,4 @@
+import { approvedKey } from './fixtures/approved-key.ts';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { test } from 'node:test';
@@ -60,8 +61,7 @@ function harness(authority?: () => {
     endpoint: 'wss://preprod.remote.sent-tech.ca/trunk/v1',
     tenantId: 'sentropic',
     userId: 'owner',
-    nodeId: 'workstation-1',
-    enrolmentRef: 'remote-pinned-node',
+    lookup: approvedKey({ nodeId: 'workstation-1', enrolmentRef: 'remote-pinned-node', publicKey: keys.publicKey }),
     publicKey: keys.publicKey,
     v1ExpiresAtMs: timeboxEnd,
     clock,

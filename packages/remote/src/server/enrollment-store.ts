@@ -14,6 +14,7 @@ import type { BrokerReceipt } from '../audit/broker.ts';
 export interface ApprovedKey {
   publicKey: KeyObject;
   expiresAt: number;
+  operate: boolean;
 }
 
 export function createEnrollmentStore(config: MondayServerConfig, connectionString: string,
@@ -68,7 +69,7 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
 
   async function lookup(nodeId: string, ref: string): Promise<ApprovedKey | undefined> {
     const { rows: [row] } = await pool.query(
-      `select public_key, fingerprint, hard_expires_at, refresh_expires_at
+      `select public_key, fingerprint, usages::jsonb ? 'sessions.operate' as operate, hard_expires_at, refresh_expires_at
        from remote.cme_enrolments e where enrolment_ref=$1 and node_id=$2
          and mesh_id=$3 and endpoint=$4 and tenant_id=$5 and user_id=$6
          and status='live' and step_up_required=0 and 'remote'=any(accepted_services)
@@ -79,7 +80,7 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     const expiresAt = Math.min(Date.parse(row.hard_expires_at), Date.parse(row.refresh_expires_at));
     const raw = Buffer.from(row.public_key, 'base64');
     if (now() < expiresAt && raw.length === 32 && fingerprint(raw) === row.fingerprint) {
-      return { publicKey: publicKeyObject(raw), expiresAt };
+      return { publicKey: publicKeyObject(raw), expiresAt, operate: row.operate === true };
     }
   }
 
