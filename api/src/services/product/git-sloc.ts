@@ -1,9 +1,13 @@
 import { createHash } from 'node:crypto';
+import type { LiveSlocStorePort } from '../../../../packages/cluster-mesh/src/live/sloc-port';
+import { MAX_SLOC_MULTI_REPO_CLONES, rollupMultiRepoSummary, TooManySlocReposError } from '../cluster-mesh/live-sloc-rollup';
 import { cursorPage, CURSOR_DEFAULT_LIMIT, type CursorCodec } from './cursor';
-import { probe200 } from './envelope';
+import { probe200, productResponse } from './envelope';
 import { disabled, pending, refuse, type GitCaller } from './git-declarations';
 import { permittedWorkspaces } from './git-reads';
 import { SLOC_BASIS_NOTE, SLOC_RULES_VERSION_LABEL, type GitSlocInput } from './git-sloc-input';
+
+export type GitSlocCaller = GitCaller & { readonly slocStore?: LiveSlocStorePort };
 
 export const slocCursorDomain = (
   op: 'series' | 'prs', tenant: string, principal: string, filters: readonly unknown[],
@@ -37,14 +41,41 @@ async function checkDeclarationScope(
   return { ok: true, hasDeclaredWorkspaces: items.length > 0 };
 }
 
-export async function slocSummary(caller: GitCaller, tenantId: string, input: GitSlocInput<'slocSummary'>) {
+export async function slocSummary(caller: GitSlocCaller, tenantId: string, input: GitSlocInput<'slocSummary'>) {
   if (!caller.enabled) return disabled();
+  const basis = input.basis ?? 'default_branch';
+  const window = input.window ?? '30d';
+  if (caller.slocStore) {
+    const workspaceIds = input.workspaceId ? [input.workspaceId] : await permittedWorkspaces(tenantId, caller.principal);
+    const { items } = await caller.store.listPage({
+      tenant: caller.tenant, principal: caller.principal, workspaceIds, workspaceId: input.workspaceId,
+      cloneId: input.cloneId, limit: MAX_SLOC_MULTI_REPO_CLONES + 50,
+    });
+    if (input.workspaceId && items.length === 0) {
+      return refuse(404, 'WORKSPACE_NOT_DECLARED', 'Run `stp git init` to declare this repository.');
+    }
+    const refs = items.flatMap((row) => row.payload.serverWorkspaceId
+      ? [{ workspaceId: row.payload.serverWorkspaceId, cloneId: row.payload.cloneId }] : []);
+    try {
+      const rolled = await rollupMultiRepoSummary(caller.slocStore, tenantId, refs,
+        { rulesVersion: SLOC_RULES_VERSION_LABEL, basis });
+      return productResponse(200, {
+        status: 'ok', rulesVersion: SLOC_RULES_VERSION_LABEL, window, basis, basisNote: SLOC_BASIS_NOTE,
+        totals: rolled.totals, commitCount: rolled.commitCount, prCounts: rolled.prCounts,
+        repositories: rolled.repositories, freshness: rolled.freshness,
+      });
+    } catch (error) {
+      if (error instanceof TooManySlocReposError) {
+        return refuse(400, error.code, 'Filter by workspaceId or paginate with groupBy=repo.');
+      }
+      throw error;
+    }
+  }
   const scope = await checkDeclarationScope(caller, tenantId, input.workspaceId, input.cloneId);
   if (!scope.ok) return scope.response;
   return probe200({
     status: 'unsupported', freshness: pending(), payload: {
-      rulesVersion: SLOC_RULES_VERSION_LABEL, window: input.window ?? '30d',
-      basis: input.basis ?? 'default_branch', basisNote: SLOC_BASIS_NOTE,
+      rulesVersion: SLOC_RULES_VERSION_LABEL, window, basis, basisNote: SLOC_BASIS_NOTE,
       totals: null, commitCount: null, prCounts: { open: null, merged: null, closed: null },
       repositories: [], hasDeclaredWorkspaces: scope.hasDeclaredWorkspaces,
       unsupported: unsupportedPayload('git.live.sloc.summary', scope.hasDeclaredWorkspaces),
