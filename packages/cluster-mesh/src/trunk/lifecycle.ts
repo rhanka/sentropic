@@ -376,9 +376,10 @@ const NODE_TO_APP_FAMILIES: ReadonlySet<string> = new Set([
 ]);
 
 const APP_TO_NODE_FAMILIES: ReadonlySet<string> = new Set([
-  'x-sx-watch',
+  'x-sx-watch-v2',
   'sx.input',
   'sx.permission',
+  'sx.answer',
   'term.open',
   'term.in',
   'term.in.sync',

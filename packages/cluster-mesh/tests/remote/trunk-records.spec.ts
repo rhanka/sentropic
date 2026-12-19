@@ -8,8 +8,6 @@ import { validateTrunkRecord } from '../../src/trunk/records.js';
 import {
   TRUNK_DAY1_RECORD_MAX_BYTES,
   TRUNK_RECORD_MAX_BYTES,
-  decodeTrunkFrame,
-  encodeTrunkFrame,
   trunkRecordJcsBytes,
   trunkRecordMaxEncodedBytes,
 } from '../../src/trunk/wire.js';
@@ -275,24 +273,20 @@ const CORPUS: Record<string, Record<string, unknown>> = {
   'sx.permission': rec('sx.permission', 2, {
     sid: 'sess-1',
     requestId: 'req-1',
-    decision: 'allow',
+    offerRevision: 'rev-1',
+    choiceId: 'c1',
     argsDigest: IMAGE_SHA,
+  }),
+  'sx.answer': rec('sx.answer', 2, {
+    sid: 'sess-1',
+    requestId: 'req-2',
+    offerRevision: 'rev-2',
+    action: 'submit',
+    answers: [{ fieldId: 'f1', type: 'selection', optionIds: ['o1'], other: 'x' }, { fieldId: 'f2', type: 'skip' }],
   }),
 };
 
 describe('trunk record schemas', () => {
-  it.each(['allow-once', 'allow-always'])('rejects %s in the schema and on either side of the codec', decision => {
-    const legacy = { ...CORPUS['sx.permission'], decision };
-    expect(refusedCode(legacy)).toBe('trunk_schema_bad_field');
-    expect(() => encodeTrunkFrame(legacy)).toThrow('invalid sx.permission decision');
-    // Feed a canonical frame from an old sender without using the current encoder.
-    const bytes = trunkRecordJcsBytes(legacy);
-    const frame = new Uint8Array(4 + bytes.length);
-    new DataView(frame.buffer).setUint32(0, bytes.length);
-    frame.set(bytes, 4);
-    expect(() => decodeTrunkFrame(frame)).toThrow('invalid sx.permission decision');
-  });
-
   it('accepts every §7.2 day-1 record at its home channel', () => {
     for (const [type, record] of Object.entries(CORPUS)) {
       expect(validateTrunkRecord(record), type).toEqual({ ok: true });
@@ -666,7 +660,11 @@ describe('trunk record schemas', () => {
     expect(refusedCode({ ...CORPUS['sx.event'], payload: 'x'.repeat(24575) })).toBe('trunk_schema_bad_size');
     expect(refusedCode({ ...CORPUS['sx.input'], inputId: 'i'.repeat(65) })).toBe('trunk_schema_bad_field');
     expect(refusedCode({ ...CORPUS['sx.input'], text: 7 })).toBe('trunk_schema_bad_field');
-    expect(refusedCode({ ...CORPUS['sx.permission'], decision: 'maybe' })).toBe('trunk_schema_bad_field');
+    expect(refusedCode({ ...CORPUS['sx.permission'], decision: 'allow' })).toBe('trunk_schema_unknown_field');
+    expect(refusedCode({ ...CORPUS['sx.permission'], choiceId: '' })).toBe('trunk_schema_bad_field');
+    expect(refusedCode({ ...CORPUS['sx.answer'], action: 'cancel' })).toBe('trunk_schema_bad_field');
+    expect(refusedCode({ ...CORPUS['sx.answer'], answers: [{ fieldId: 'f2', type: 'skip' }, { fieldId: 'f2', type: 'skip' }] })).toBe('trunk_schema_bad_field');
+    expect(refusedCode({ ...CORPUS['sx.answer'], answers: [{ fieldId: 'f2', type: 'skip', text: '' }] })).toBe('trunk_schema_unknown_field');
     expect(refusedCode({ ...CORPUS['sx.permission'], argsDigest: 'A'.repeat(64) })).toBe('trunk_schema_bad_field');
     expect(refusedCode({ ...CORPUS['sx.permission'], argsDigest: 'a'.repeat(63) })).toBe('trunk_schema_bad_field');
   });
