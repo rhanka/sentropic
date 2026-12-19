@@ -60,7 +60,8 @@
 - [x] Probe service-list access and ceremony locking in the migration Job.
 - [x] Preserve Origin on the same-site passkey form POST in Chromium.
 - [x] Integrate main through 59c70f8fe and preserve the Remote plan.
-- [ ] Match the auth-hono sibling in the selected packaging fixture and check lazy packaging.
+- [x] Pin the selected fixture to auth-hono 0.19.3 and the packed sibling integrity from job 155627244344.
+- [ ] Check lazy packaging in CI.
 - [ ] Validate configured production, enterprise and explicit qualification profiles in activation.test.ts.
 - [ ] Exercise separate workstation decisions and explicit Remote acceptance in migration-job-pg.test.ts and enrollment-ui.test.ts.
 - [ ] Verify type checks, tests, PR checks and review.
