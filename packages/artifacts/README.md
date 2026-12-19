@@ -227,11 +227,11 @@ Keys are isolated by operation and
 principal. A changed payload under the same key returns an explicit conflict.
 Persisted unscoped replay keys are no longer consulted after upgrading.
 
-Publication defaults to 255 files, 16 MiB per file and 64 MiB total. Hosts can
+Publication defaults to 255 files, 32 MiB per file and 64 MiB total. Hosts can
 override these positive integer limits through `createPublicationService({
 limits: { maxFiles, maxFileBytes, maxTotalBytes } })`; the HTTP decoder uses the
 same byte budgets before allocating bytes. These profile values are bounded by
-generic server maxima — 255 files per release, 16 MiB per file, 64 MiB per
+generic server maxima — 255 files per release, 32 MiB per file, 64 MiB per
 release — enforced both when a profile is compiled and again in
 `publicationLimits`, so a profile can only narrow them, never exceed them.
 Paths must be unique canonical
@@ -255,7 +255,7 @@ Large or binary files never travel through the model or the MCP payload:
 `artifacts/<scope>/staging/<uploadId>` (URL expiry ≤ 10 minutes). A SigV4
 presigned PUT cannot carry a content-length range, so the signature binds the
 content type and the exact declared `Content-Length` (`maxSize`, itself capped
-by the release per-file limit and the 16 MiB server ceiling), and nothing else:
+by the release per-file limit and the 32 MiB server ceiling), and nothing else:
 no checksum header is signed or announced, because strict S3 implementations
 (OVH) refuse presigned PUTs carrying an unsigned `x-amz-*` header. The local
 agent performs the PUT with exactly the returned `requiredHeaders` and no other
