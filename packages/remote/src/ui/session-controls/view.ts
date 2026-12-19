@@ -25,9 +25,10 @@ export const controlMessages = {
   'refused-step-up-required': STEP_UP_PROMPT_COPY,
 };
 
-export function action(parent: HTMLElement, label: string, run: () => void): HTMLButtonElement {
+export function action(parent: HTMLElement, label: string, run: () => void, variant: 'secondary' | 'primary' | 'danger' | 'ghost' = 'secondary'): HTMLButtonElement {
   const button = parent.ownerDocument.createElement('button');
   button.type = 'button';
+  button.className = 'st-button st-button--sm st-button--' + variant;
   button.textContent = label;
   button.addEventListener('click', run);
   parent.append(button);
@@ -48,7 +49,7 @@ export function confirmation(
   options: ConfirmationOptions = {},
 ) {
   const panel = parent.ownerDocument.createElement('div');
-  panel.className = 'remote-confirm';
+  panel.className = 'st-card st-chatComposer__body';
   panel.hidden = true;
   panel.setAttribute('role', 'group');
   panel.setAttribute('aria-label', confirm);
@@ -57,7 +58,7 @@ export function confirmation(
   let danger: HTMLInputElement | undefined;
   if (options.dangerLabel) {
     const label = parent.ownerDocument.createElement('label');
-    label.className = 'remote-confirm-danger';
+    label.className = 'st-choice';
     danger = parent.ownerDocument.createElement('input');
     danger.type = 'checkbox';
     danger.checked = false;

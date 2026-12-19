@@ -477,14 +477,19 @@ describe('Mistral runtime client (mesh-side upstream transport)', () => {
     });
   });
 
-  // GLM 5.3 Flash and DeepSeek 4.1 Flash (Mistral-hosted): no documented
-  // effort ladder, so a declared supportedEfforts stays absent and the
-  // requested effort passes through unclamped.
+  // GLM 5.3 Flash, DeepSeek 4.1 Flash, Mistral 5 Flash and Mistral 5 Nano
+  // (Mistral-hosted): no documented effort ladder, so a declared
+  // supportedEfforts stays absent and the requested effort passes through
+  // unclamped.
   it.each([
     ['zai-glm-5-3-flash', 'medium'],
     ['zai-glm-5-3-flash', 'xhigh'],
     ['deepseek-v4-1-flash-1017', 'medium'],
     ['deepseek-v4-1-flash-1017', 'xhigh'],
+    ['mistral-5-flash', 'medium'],
+    ['mistral-5-flash', 'xhigh'],
+    ['mistral-5-nano', 'medium'],
+    ['mistral-5-nano', 'xhigh'],
   ] as const)('passes the %s effort %s through verbatim (unknown ladder)', async (modelId, effort) => {
     const fetchFn = vi.fn(async () => new Response(JSON.stringify({
       id: 'resp-flash-eff', choices: [{ message: { content: 'ok' } }],
@@ -500,6 +505,8 @@ describe('Mistral runtime client (mesh-side upstream transport)', () => {
   it.each([
     'zai-glm-5-3-flash',
     'deepseek-v4-1-flash-1017',
+    'mistral-5-flash',
+    'mistral-5-nano',
   ] as const)('shapes %s generate requests with verbatim model, OpenAI tools and reasoning_effort', async (modelId) => {
     const fetchFn = vi.fn(async () => new Response(JSON.stringify({
       id: 'resp-flash', choices: [{ message: { content: 'hi' }, finish_reason: 'stop' }],
@@ -532,6 +539,8 @@ describe('Mistral runtime client (mesh-side upstream transport)', () => {
   it.each([
     'zai-glm-5-3-flash',
     'deepseek-v4-1-flash-1017',
+    'mistral-5-flash',
+    'mistral-5-nano',
   ] as const)('sets stream:true on the wire when streaming %s', async (modelId) => {
     const chunks = [
       { choices: [{ delta: { content: 'he' }, finish_reason: null, index: 0 }], object: 'chat.completion.chunk' },
