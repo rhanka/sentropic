@@ -40,6 +40,9 @@ type Kind = 'owner-command' | 'owner-transient' | 'owner-held' | 'owner-path-rea
 const CLASSIFIED: Readonly<Record<string, Kind>> = {
   // Standalone profile checks only inspect their arguments. The type graph now includes
   // canonical-json.encode, which also flags TextEncoder.encode by method name.
+  'trunk/sx-vectors.ts#sxWireVectors': 'detached',
+  'trunk/sx.ts#acceptsSxAnswer': 'detached',
+  'trunk/sx.ts#acceptsSxPermission': 'detached',
   'trunk/sx.ts#acceptsSxWatch': 'detached',
   'trunk/sx.ts#isSxRecord': 'detached',
   'trunk/sx.ts#isSxWatch': 'detached',
