@@ -39,6 +39,7 @@
   - [x] Document reason, impact and rollback before any exception.
 
 ## Feedback Loop
+- [x] Included the locked packed mesh probe via origin/feat/rcc-projection, retaining the same 0.32.0 runtime.
 - [x] Integrated origin/main at f09a5c02f after #1274 landed. The product tree is unchanged.
 - [x] Version the private Remote feature at 0.1.0 and regenerate both locks through Make. No registry publication.
 - [x] Integrated origin/main at 3a91440b1 (#1270). Only the Remote package and lock versions changed.
@@ -46,7 +47,7 @@
 - [x] React to mixed-version discovery timeout immediately and recover on late qualified capabilities while retaining the same terminal.
 - [x] The conductor cancelled the earlier run 50400500114 during queue saturation. Its Remote job never started.
 - [x] BR1279-EX3 The local edge returned 404 for chat bootstrap. Stage only the chat prefix in the platform request. No deployment or cluster change. Remove this prefix to revert to terminal-only routing.
-- [x] Merged origin/feat/rcc-mesh #1277 at 726dd5b49, origin/feat/rcc-transport #1275 at 5641de41b, origin/feat/rcc-projection #1276 at bbdf3ec7c and origin/feat/rcc-commands #1278 at a941130ba. Retained L1 styles alongside the shared chat-core pin.
+- [x] Merged origin/feat/rcc-mesh #1277 at 27e386303, origin/feat/rcc-transport #1275 at 30c619dab, origin/feat/rcc-projection #1276 at dadf11307 and origin/feat/rcc-commands #1278 at a941130ba. Retained L1 styles alongside the shared chat-core pin.
 - [x] U5 Drop evicted DOM blocks when the next event belongs to the same turn.
 - [x] U6–U7 Exercised the UI, HTTP routes, step-up broker, trunk vectors, native receipts and audit for literal Unicode and all three decisions.
 - [x] U7 Retire refused native handles and distinguish wire size errors from control loss.
