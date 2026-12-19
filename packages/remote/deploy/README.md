@@ -82,6 +82,21 @@ activate a pair or grant control. A hold requires fresh human verification.
 Open a new trunk after renewal to use the updated link deadline. Previously
 issued authority remains bounded by the original connection deadline.
 
+## Owner verification and revocation
+
+Open **Workstations** in the Remote account menu. Compare the workstation and
+key fingerprint before choosing an action. For unusual activity, also verify
+the client version, platform and architecture. A changed challenge requires
+a new review. If you do not recognize the activity, revoke that workstation.
+Each action opens a separate passkey confirmation.
+
+Preserve the browser Origin and session on the existing same-site enrollment
+paths. The owner uses POST under `/api/v1/enrollment/` for `workstations`,
+`start-verify` and `start-revoke`. The corresponding POSTs under
+`/enrolment/v1/` are `step-up/view`, `step-up/confirm` and `revoke`.
+Keep these routes out of shared caches and redact bodies. An anomaly hold
+blocks access until verification. Revocation requires a new enrollment.
+
 ## Image
 
 - Repository: `ghcr.io/rhanka/sentropic-apps-remote`, deployed by digest only.
