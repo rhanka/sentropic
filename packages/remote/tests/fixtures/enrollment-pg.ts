@@ -15,25 +15,35 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
   const key = generateKeyPairSync('ed25519');
   const publicKey = key.publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64');
   const nodeId = 'desktop';
-  const signed = (step: string, body: Record<string, unknown>, invalid = false) => {
+  const laptop = generateKeyPairSync('ed25519');
+  const signed = (step: string, body: Record<string, unknown>, invalid = false, signer = key) => {
     const sig = sign(null, canonicalBytes({ action: 'enrol.ceremony-' + step, ...body }),
-      invalid ? live.privateKey : key.privateKey).toString('base64');
+      invalid ? live.privateKey : signer.privateKey).toString('base64');
     return fetch('http://127.0.0.1:' + publicPort + '/enrolment/v1/ceremony/' + step, {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, sig }),
     });
   };
-  const open = (bad = false) => signed('open', {
-    meshId, endpoint, userId: config.ownerUserId, tenantId: config.tenantId, nodeId, publicKey,
+  const open = (bad = false, signer = key, id = nodeId, overrides = {}) => signed('open', {
+    meshId, endpoint, userId: config.ownerUserId, tenantId: config.tenantId, nodeId: id,
+    publicKey: signer.publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64'),
     deviceName: 'h2a-desktop', clientMeta: { clientVersion: '1.0', platform: 'linux', arch: 'x64' },
-    usages: ['sessions.observe'], instances: [], workspaceScope: 'personal',
-  }, bad);
-  const poll = async ({ ceremonyRef, pollNonce }: { ceremonyRef: string; pollNonce: string }, invalid = false) =>
-    (await signed('poll', { ceremonyRef, pollNonce }, invalid)).json();
+    usages: ['sessions.observe'], instances: [], workspaceScope: 'personal', ...overrides,
+  }, bad, signer);
+  const poll = async ({ ceremonyRef, pollNonce }: { ceremonyRef: string; pollNonce: string }, invalid = false, signer = key) =>
+    (await signed('poll', { ceremonyRef, pollNonce }, invalid, signer)).json();
   assert.equal((await open(true)).status, 401);
-  const opened = await open();
+  for (const change of [{ usages: ['sessions.operate'] }, { workspaceScope: 'all' }, { tenantId: 'other' }]) {
+    assert.equal((await open(false, key, nodeId, change)).status, 400);
+  }
+  // The swarm fans out one signed request per workstation, with no shared grant.
+  const [opened, second] = await Promise.all([open(), open(false, laptop, 'laptop')]);
+  const other = await second.json();
   assert.equal(opened.headers.get('cache-control'), 'no-store');
   const challenge = await opened.json();
   const { ceremonyRef, code, fingerprint } = challenge;
+  assert.notEqual(other.ceremonyRef, ceremonyRef);
+  assert.notEqual(other.fingerprint, fingerprint);
+  assert.deepEqual(await poll(other), { status: 'unknown' });
   assert.match(code, /^[A-Z2-7]{10}$/u);
   assert.match(fingerprint, /^([A-Z2-7]{4}-){3}[A-Z2-7]{4}$/u);
   assert.equal(Date.parse(challenge.expiresAt), clock.now() + 600000);
@@ -61,12 +71,20 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
   assert.equal((await post('view', challenge, { origin: 'https://other.example' })).status, 403);
   assert.equal((await post('view', { ...challenge, code: 'WRONG' })).status, 403);
   assert.deepEqual(await (await post('view')).json(), { publicOrigin, deviceName: 'h2a-desktop', fingerprint });
+  for (const services of [[], ['pages'], ['remote', 'pages']]) {
+    const body = new URLSearchParams({ ceremonyRef, code });
+    for (const service of services) body.append('service', service);
+    for (const action of ['start-approve', 'approve']) {
+      assert.equal((await request('/api/v1/enrollment/' + action, { method: 'POST', body })).status, 400);
+    }
+  }
   const decide = async (action: string, input = challenge) => {
     assert.equal((await post(action, input)).status, 403);
     const start = await post('start-' + action, input);
     assert.equal(start.status, 303);
     assert.equal((await request(provider.approve(start.headers.get('location')!, clock.now()))).status, 303);
     assert.equal((await post(action === 'approve' ? 'deny' : 'approve', input)).status, 403);
+    if (action === 'approve') assert.equal((await post('approve', other)).status, 403);
     const decision = await post(action, input);
     assert.equal(decision.status, 200, await decision.text());
     assert.equal((await post(action, input)).status, 410);
@@ -75,14 +93,31 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
   const approved = await poll({ ceremonyRef, pollNonce: pending.pollNonce });
   assert.equal(approved.status, 'enrolled');
   assert.match(approved.enrolmentRef, /^er_[A-Za-z0-9_-]+$/u);
+  const stillPending = await poll(other, false, laptop);
+  assert.equal(stillPending.status, 'pending');
+  await decide('deny', other);
+  assert.equal((await poll({ ...other, pollNonce: stillPending.pollNonce }, false, laptop)).status, 'denied');
+  const grants = await db.query(
+    'select node_id, accepted_services, usages::jsonb as usages from remote.cme_enrolments where node_id=any($1)',
+    [[nodeId, 'laptop']]);
+  assert.deepEqual(grants.rows, [{ node_id: nodeId, accepted_services: ['remote'], usages: ['sessions.observe'] }]);
   const peer = (ref: string) => ({ ...live, privateKey: key.privateKey, config: { ...config, nodeId, enrollmentRef: ref } });
   await workstation(t, peer('er_unknown'), [], 'err');
   await workstation(t, live, []);
   const active = await workstation(t, peer(approved.enrolmentRef), []);
   const sql = 'update remote.cme_enrolments set accepted_services=$1 where node_id=$2';
-  await db.query(sql, [[], nodeId]);
+  await db.query(sql, [['pages'], nodeId]);
   assert.equal((await active.next('err')).code, 'public-key-revoked');
   await workstation(t, peer(approved.enrolmentRef), [], 'err');
+  const normal = createEnrollmentStore({ ...config, base: { ...config.base, profile: 'enterprise' } }, database.app,
+    { isReady: () => true, append: async () => {} }, clock.now, () => {});
+  try {
+    await normal.initialize();
+    assert.equal(await normal.lookup(config.nodeId, config.enrollmentRef), undefined);
+    assert.equal(await normal.lookup(nodeId, approved.enrolmentRef), undefined);
+  } finally {
+    await normal.close();
+  }
   await db.query(sql, [['remote'], nodeId]);
   const denied = await (await open()).json();
   await decide('deny', denied);
