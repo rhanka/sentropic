@@ -68,4 +68,6 @@
 - [x] Store explicit Remote acceptance in the approval transaction and restrict the provisioned key to qualification.
 - [x] Exercise separate workstation decisions and explicit Remote acceptance in migration-job-pg.test.ts and enrollment-ui.test.ts.
 - [x] Document profile selection, one signed request per workstation, passkey scope and service limits.
-- [ ] Verify type checks, tests, PR checks and review.
+- [x] Validate the Remote candidate, lazy packaging and ci-gate on d44919bd4.
+- [x] Integrate c48ac7127 with its Cluster Mesh 0.31.5 fixture and retain the Remote plan.
+- [ ] Verify final PR checks and review.
