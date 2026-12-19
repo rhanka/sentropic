@@ -1,6 +1,7 @@
-# feat(remote): verify Remote enrollment status and renew workstation leases
+# feat(remote): confirm workstation anomalies and revocation with fresh passkeys
 
 ## Objective
+- [ ] Require an owner passkey bound to one anomaly snapshot or one enrollment revocation.
 - [ ] Extend #1281 with the existing Cluster Mesh signed status and refresh protocol.
 - [x] Match h2a #1159 and #1160 using the shared signed ceremony and the dedicated Remote origin.
 
@@ -41,6 +42,9 @@
 - [ ] On preprod, compare the CLI fingerprint and code, confirm with a passkey and check remote up. Repeat with denial.
 
 ## Plan / Todo (lot-based)
+- [x] Bind revocation proofs and preserve the verified issue time in auth-hono. Cover site-login-step-up.spec.ts.
+- [ ] Update the selected packaging fixture for the new auth-hono archive under BR1281-EX1.
+- [ ] Exercise step-up and revocation with live site-login and PostgreSQL in fixtures/enrollment-pg.ts.
 - [x] Exercise signed status, challenge, refresh and replay in migration-job-pg.test.ts via fixtures/enrollment-pg.ts.
 - [x] Bind lease deadlines to live service approval in enrollment-store.ts and trunk-v1.ts.
 - [x] Verify the refresh key projection in credential-projection.test.ts.
