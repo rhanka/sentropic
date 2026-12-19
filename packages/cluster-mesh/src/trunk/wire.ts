@@ -15,7 +15,7 @@ export const TRUNK_CATALOGUE_RECORD_MAX_BYTES = TRUNK_DAY1_RECORD_MAX_BYTES;
 export const TRUNK_TERM_OUT_MAX_RAW_BYTES = 16384;
 export const TRUNK_TERM_OUT_MAX_DATA_B64_CHARS = 21848;
 export const TRUNK_TERM_IN_MAX_RAW_BYTES = 4096;
-export const TRUNK_SX_DECISIONS = Object.freeze(['allow-once', 'allow-always', 'deny'] as const);
+export const TRUNK_SX_DECISIONS = Object.freeze(['allow', 'deny'] as const);
 
 export type TrunkWireErrorCode =
   | 'trunk_frame_truncated'
@@ -73,7 +73,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-// An ambiguous answer must never cross even a framing-only adapter.
+// Refuse persistent grants and aliases even in a framing-only adapter.
 function checkPermissionDecision(record: Record<string, unknown>): void {
   if (record.t === 'sx.permission' && !TRUNK_SX_DECISIONS.some(choice => choice === record.decision)) {
     throw new TrunkWireError('trunk_payload_invalid', 'invalid sx.permission decision');

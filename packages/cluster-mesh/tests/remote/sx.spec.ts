@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { StreamEvent } from '@sentropic/llm-mesh';
-import { isSxRecord, trunkRecordJcsBytes, type SxEvent } from '../../src/trunk/index.js';
+import { validateTrunkRecord, isSxRecord, trunkRecordJcsBytes, type SxEvent } from '../../src/trunk/index.js';
 
 const base = { v: 1, sid: 'session', ch: 2, s: 1 } as const;
 const event = <K extends SxEvent['kind']>(kind: K, data: unknown, turnId = 'assistant') => ({
@@ -70,7 +70,6 @@ it('requires a byte count for a truncated preview and complete actionable detail
   expect(isSxRecord(required({ requestId: 'r' }))).toBe(true);
   for (const patch of [{ requestId: '' }, { detail: '' }, { target: ' ' }, { argsDigest: 'A'.repeat(64) },
     { expiresAt: 0 }, { truncated: true }, { args: {} }]) expect(isSxRecord(required(patch))).toBe(false);
-  expect(isSxRecord(status('approval_resolved', { displayId: 'a', outcome: 'allow' }))).toBe(false);
 });
 
 it('round-trips both directions and rejects every negative shared vector', async () => {
@@ -87,4 +86,15 @@ it('round-trips both directions and rejects every negative shared vector', async
     });
   }
   for (const bad of invalid) expect(isSxWatch(bad) || isSxRecord(bad)).toBe(false);
+});
+
+it('recognizes only a one-shot allow or deny across the envelope, profile and resolution', () => {
+  for (const decision of ['allow', 'deny', 'allow-once', 'allow-always', 'always', 'expired', 'cancelled']) {
+    const command = { ...base, t: 'sx.permission', requestId: 'request', argsDigest: 'a'.repeat(64), decision };
+    const accepted = decision === 'allow' || decision === 'deny';
+    expect(validateTrunkRecord(command).ok, decision).toBe(accepted);
+    expect(isSxRecord(command), decision).toBe(accepted);
+    expect(isSxRecord(status('approval_resolved', { displayId: 'a', outcome: decision })), decision)
+      .toBe(accepted || decision === 'expired' || decision === 'cancelled');
+  }
 });

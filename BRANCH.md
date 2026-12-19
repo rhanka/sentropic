@@ -39,7 +39,7 @@
 - [x] BR1277-EX2. The transport CI caught an unlocked archive install. Use the frozen consumer resolver and verify the lockfile gate.
 - [x] BR1277-EX1. The 0.32.0 bump otherwise refuses the packaged Comments module. Move only its upper bound and rejection test to 0.33.0. Revert both with the version bump.
 - [x] Register the new exports and SessionTurnEvent type closure. Validate detached profile checks with both trunk ownership inventories.
-- [x] Use allow-once, allow-always and deny. Legacy peers without a watch remain terminal-only.
+- [x] Use only allow (once) and deny under the binding design §§2.2 and 3.2. Legacy peers without a watch remain terminal-only.
 
 ## AI Flaky tests
 - [x] No provider calls or flaky exclusions.
@@ -52,7 +52,7 @@
 
 ## Plan / Todo (lot-based)
 - [x] Integrate origin/main 59c70f8fe and retain the 0.38.19 llm-mesh fixture.
-- [x] Align the generic codec and schema with the three explicit choices. Document the h2a boundary and link sequencer.
+- [x] Align the generic codec and schema with the two one-use choices. Document the h2a boundary and link sequencer.
 - [x] Execute the packed vectors in the existing lazy qualification lane via tests/packaging/remote-consumer.spec.ts.
 - [x] Baseline verified on feat/rcc-mesh. Use Make with 9961, 6161, 1961 and ENV=test-rcc-mesh.
 - [x] M1a Bump mesh and align package fixtures.
@@ -66,11 +66,10 @@
 - [x] X0 fixtures exercise both llm-mesh decoders, reject native fields and check for HTTP, turn or shell dispatch in tests/remote/sx-consumer.spec.ts.
 - [x] X0 Run decoder, history, projection and turn regression suites plus consumer fixtures.
 - [x] All five required checks passed on 27e386303. No review threads were open at handoff.
-- [x] Confirm allow-once, allow-always and deny through packed approvals, native delivery, resolution and gap frames.
+- [x] Confirm allow and deny through packed approvals, native delivery, resolution and gap frames.
 - [x] Verify independent install of both archives with llm-mesh 0.38.18, TypeScript and SSE output.
 - [x] Verify chat-server 0.5.0 SHA-256 `637fb9e8a8dea94ad5fd30789942aea1ec7ba39eec9cd627173796ad7b6fd00b`.
 - [x] Pass 2270 llm-mesh, 796 chat-core, 558 chat-ui, 32 chat-server and 104 PostgreSQL API session-turn tests. Use one worker per suite, Docker init for subprocess handling and threads for the chat suites.
 - [x] Keep this branch independent of sibling merges. Release and integrated native qualification remain with the conductor.
 - [x] Pass cluster-mesh lint, typecheck and the full default suite with 3333 passed, 382 skipped and two todo. Use tmpfs for SQLite.
 - [x] Pass chat-server typecheck and the cluster-mesh candidate build, verification and isolated CI installation with identical SHA-256.
-
