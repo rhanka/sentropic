@@ -7,7 +7,7 @@ import { MCP_SCOPES } from '@sentropic/mcp-auth';
 
 // W0-close.d #702, published-tuple-2026-10-26.json profile.compiledDigest.
 const APP_P1_PROFILE_DIGEST = '9d21623107192b42e683d4712c69093ed19f1498e406d199c4fe3153394cba11';
-// APP-P1 includes the artifacts provider version (0.2.34) in its digest. The four tool definitions are unchanged.
+// APP-P1 includes the artifacts provider version (0.2.35) in its digest. The four tool definitions are unchanged.
 export const APP_P1_MANIFEST_DIGEST = '45992082d6c9f5e38e28628031325766e550c3ddbc72e39d588d417ef29303d2';
 
 /**

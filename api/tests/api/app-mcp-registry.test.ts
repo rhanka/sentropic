@@ -109,12 +109,12 @@ describe('app MCP registry compilation', () => {
     expect(input.createInvocation).not.toHaveBeenCalled();
   });
 
-  it('should pin the artifacts 0.2.34 APP-P1 digest on the production construction path', () => {
+  it('should pin the artifacts 0.2.35 APP-P1 digest on the production construction path', () => {
     const input = fixture();
     // Exactly what compileAppMcpRegistry hashes: the provider manifest built from the
     // frozen profile plus the product invocation scope.
     const manifest = createArtifactsManifest({ ...input.artifacts, invocationScope: 'mcp:tools:invoke' });
-    expect(manifest.version).toBe('0.2.34');
+    expect(manifest.version).toBe('0.2.35');
     expect(computeManifestDigest(manifest)).toBe(APP_P1_MANIFEST_DIGEST);
     expect(APP_P1_MANIFEST_DIGEST).toBe('45992082d6c9f5e38e28628031325766e550c3ddbc72e39d588d417ef29303d2');
     // Provider identity belongs to the canonical manifest, so restoring the superseded
