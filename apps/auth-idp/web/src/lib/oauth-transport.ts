@@ -1,4 +1,8 @@
-import type { OAuthConsentDetails, OAuthConsentTransport } from '@sentropic/auth-ui';
+import type {
+  AuthUiFederationProvider,
+  OAuthConsentDetails,
+  OAuthConsentTransport,
+} from '@sentropic/auth-ui';
 
 import { ApiError, apiFetch, apiFetchResponse } from '$lib/api';
 
@@ -100,5 +104,30 @@ const withUnauthorizedHandler = async <T>(
       options.onUnauthorized?.();
     }
     throw error;
+  }
+};
+
+const IDP_FEDERATION_PATH = '/api/v1/auth/federation';
+const PROVIDER_ID = /^[a-z0-9-]+$/;
+
+// Federation buttons follow the server configuration: the IdP lists the providers whose credentials
+// are set, so none is shown by default and enabling one is an env change. Any failure shows none.
+// `query` keeps the `continue`/`returnUrl` continuation on the start redirect.
+export const fetchFederationProviders = async (
+  query: string,
+): Promise<AuthUiFederationProvider[]> => {
+  try {
+    const response = await apiFetchResponse(`${IDP_FEDERATION_PATH}/providers`, { method: 'GET' });
+    if (!response.ok) return [];
+    const data = (await response.json()) as { providers?: unknown };
+    if (!Array.isArray(data?.providers)) return [];
+    return data.providers
+      .filter(
+        (entry): entry is { id: string; label: string } =>
+          typeof entry?.id === 'string' && PROVIDER_ID.test(entry.id) && typeof entry?.label === 'string',
+      )
+      .map(({ id, label }) => ({ id, label, startHref: `${IDP_FEDERATION_PATH}/${id}/start${query}` }));
+  } catch {
+    return [];
   }
 };
