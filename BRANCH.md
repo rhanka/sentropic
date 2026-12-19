@@ -14,6 +14,8 @@
   - `packages/auth-hono/tests/site-login-step-up.spec.ts`
   - `packages/auth-hono/package.json`
   - `package-lock.json`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -23,6 +25,7 @@
   - `.github/workflows/**`
 - **Exception process**:
   - [x] Record reason, impact and rollback before exceptions.
+  - [x] BR1281-EX1 (conductor, 2026-12-19) — selected fixture pins auth-hono 0.19.2 while this PR packs 0.19.3. Update only the packaging fixture manifest and lock to verify the sibling archive. Roll back both pins together with the auth-hono bump.
 
 ## Feedback Loop
 - [x] The conductor confirmed the nonce-free unknown poll result and authorized the missing denial purpose in auth-hono.
@@ -56,4 +59,8 @@
 - [x] Match mesh key revocations by fingerprint and verify the seed stays revoked after restart.
 - [x] Probe service-list access and ceremony locking in the migration Job.
 - [x] Preserve Origin on the same-site passkey form POST in Chromium.
+- [x] Integrate main through 59c70f8fe and preserve the Remote plan.
+- [ ] Match the auth-hono sibling in the selected packaging fixture and check lazy packaging.
+- [ ] Validate configured production, enterprise and explicit qualification profiles in activation.test.ts.
+- [ ] Exercise separate workstation decisions and explicit Remote acceptance in migration-job-pg.test.ts and enrollment-ui.test.ts.
 - [ ] Verify type checks, tests, PR checks and review.
