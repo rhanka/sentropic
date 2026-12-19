@@ -253,6 +253,14 @@ test-remote-image: check-env
 # real, so it takes about six minutes. The image ships the browsers but no
 # playwright package: the lock pins the release that matches its Chromium.
 REMOTE_BROWSER_IMAGE ?= mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe
+# Exercise the issuer screen and the candidate's static assets without a database.
+.PHONY: test-remote-login
+test-remote-login: check-remote-env
+	@mkdir -p "$(REMOTE_REPO_DIR)/tmp/remote-login-shots"
+	@$(subst run --rm,run --init --rm,$(REMOTE_GATE_RUN)) \
+		--mount "type=bind,source=$(REMOTE_REPO_DIR)/tmp/remote-login-shots,target=/shots" $(REMOTE_BROWSER_IMAGE) \
+		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); node build.mjs; nice -n 19 node --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/browser-gate/login.browser.ts'
+
 .PHONY: test-remote-browser
 test-remote-browser: check-env
 	@$(REMOTE_CANDIDATE_GATE) REMOTE_TOOLS_IMAGE="$(REMOTE_BROWSER_IMAGE)" sh "$(REMOTE_PACKAGE_DIR)/scripts/candidate-gate.sh" browser

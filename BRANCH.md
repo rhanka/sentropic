@@ -32,12 +32,19 @@
 - [x] Mono-branch for the private Remote package.
 
 ## UAT Management
-- [ ] Check the passkey action, provider visibility and same-origin styles at desktop and mobile widths.
+- [x] Check the passkey action, provider visibility and same-origin styles at desktop and mobile widths.
 
 ## Plan / Todo (lot-based)
 - [x] Lot 0 — Verify the lane, current redirects and DS login export.
 - [x] Lot 1 — Pin Elements 0.24.1 in the package and workspace locks.
 - [x] Lot 2 — Render the shared screen and serve its CSS fallback from the same origin.
-- [ ] Lot 3 — Verify the Chromium flow and CSP, including the stylesheet fallback.
-- [ ] Lot 4 — Run build, typecheck, lint, live-shell-ui.test.ts, main-startup.test.ts, mesh-dedicated-origin.test.ts, site-login-live.test.ts and relocation-equivalence.test.ts.
+- [x] Lot 3 — Verify the Chromium flow and CSP, including the stylesheet fallback.
+- [x] Lot 4 — Run build, typecheck, lint, live-shell-ui.test.ts, main-startup.test.ts, mesh-dedicated-origin.test.ts, site-login-live.test.ts and relocation-equivalence.test.ts.
 - [ ] Lot 5 — Track PR checks and address review findings. The conductor merges after owner approval.
+
+## Screenshots
+- [x] Chromium on the browser gate issuer with no configured providers. Entropic uses the same light palette under both color preferences, as in #1280.
+- [x] `tmp/remote-login-shots/remote-light-1440.png`
+- [x] `tmp/remote-login-shots/remote-dark-1440.png`
+- [x] `tmp/remote-login-shots/remote-light-390.png`
+- [x] `tmp/remote-login-shots/remote-dark-390.png`

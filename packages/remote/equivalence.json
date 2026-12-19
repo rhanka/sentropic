@@ -69,6 +69,8 @@
     "tests/browser-gate/gate-driver.mjs",
     "tests/browser-gate/gate-server.ts",
     "tests/browser-gate/issuer.ts",
+    "tests/browser-gate/login-check.mjs",
+    "tests/browser-gate/login.browser.ts",
     "tests/browser-gate/login.html",
     "tests/browser-gate/tier-hosts.ts",
     "tests/browser-gate/tier.ts",
