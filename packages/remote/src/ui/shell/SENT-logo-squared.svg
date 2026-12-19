@@ -1,0 +1,12 @@
+<!-- SENT mark from apps/auth-idp/web/static, with SVG presentation attributes for CSP. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 229.49001 229.49039" fill="#133d5e">
+  <rect x="2.8662109e-07" y="4.6435548e-07" width="63.859509" height="63.859509" rx="9.8245401"/>
+  <rect x="82.666176" y="4.6435548e-07" width="63.859509" height="63.859509" rx="31.929754" opacity="0.6" stroke="black" stroke-width="0.754358"/>
+  <rect x="82.666176" y="165.63087" width="63.859509" height="63.859509" rx="31.929754" opacity="0.6" stroke="black" stroke-width="0.754358"/>
+  <rect x="2.8662109e-07" y="81.153633" width="63.859509" height="63.859509" rx="31.929754" opacity="0.6" stroke="black" stroke-width="0.754358"/>
+  <rect x="165.81834" y="81.153633" width="63.859509" height="63.859509" rx="31.929754" opacity="0.6" stroke="black" stroke-width="0.754358"/>
+  <rect x="82.666176" y="81.153633" width="63.859509" height="63.859509" rx="14.73681"/>
+  <rect x="165.81834" y="165.63087" width="63.859509" height="63.859509" rx="9.8245401"/>
+  <rect x="165.81834" y="4.6435548e-07" width="63.859509" height="63.859509" rx="9.8245401"/>
+  <rect x="2.8662109e-07" y="165.63087" width="63.859509" height="63.859509" rx="9.8245401"/>
+</svg>
