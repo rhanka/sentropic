@@ -64,6 +64,24 @@ Each session stays private until shared. Enrollment grants neither writing nor
 workspace links. Confirm each new workspace individually before sharing with
 `/h2a:rc`. The client owns that command and QR flow.
 
+## Workstation renewal
+
+Project a separate, stable 32-byte key (canonical base64) in
+`REMOTE_REFRESH_NONCE_KEY` across replicas. The migration Job grants the app
+access to the shared nonce ledger. The edge must forward the following JSON
+POST routes under `/enrolment/v1/` without browser credentials or caching.
+
+- `status` uses the signed Cluster Mesh status request and its single-use nonce.
+- `refresh/challenge` takes the pinned mesh, endpoint, tenant, node and enrollment
+  tuple. The response alone grants no access.
+- `refresh` consumes the bound challenge with the node signature. It cannot
+  extend the hard enrollment limit or the deployment timebox.
+
+A signed status describes the enrollment only. It cannot authorize a workspace,
+activate a pair or grant control. A hold requires fresh human verification.
+Open a new trunk after renewal to use the updated link deadline. Previously
+issued authority remains bounded by the original connection deadline.
+
 ## Image
 
 - Repository: `ghcr.io/rhanka/sentropic-apps-remote`, deployed by digest only.

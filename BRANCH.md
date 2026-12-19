@@ -43,6 +43,7 @@
 ## Plan / Todo (lot-based)
 - [x] Exercise signed status, challenge, refresh and replay in migration-job-pg.test.ts via fixtures/enrollment-pg.ts.
 - [x] Bind lease deadlines to live service approval in enrollment-store.ts and trunk-v1.ts.
+- [x] Verify the refresh key projection in credential-projection.test.ts.
 - [ ] Verify type checking, relocation and database gates with the deployment routes.
 - [x] Fix the step-up allowlist and test site-login-step-up.spec.ts.
 - [x] Consume the same-PR auth package in Remote.
