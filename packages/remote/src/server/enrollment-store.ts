@@ -1,0 +1,97 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { KeyObject } from 'node:crypto';
+import pg from 'pg';
+import {
+  createEnrolmentStore as createStore, createPostgresEnrolmentAdapter as postgres,
+  DEFAULT_ENROLMENT_SECURITY_CONFIG as defaults, EnrolmentAuthority as Authority,
+  enrolmentFingerprint as fingerprint, publicKeyObject, rawPublicKeyBase64,
+  type EnrolmentSqlSession as Session,
+} from '@sentropic/cluster-mesh/node-enrolment';
+import type { MondayServerConfig } from '../main.ts';
+import type { AuditSinkPort } from '../ports/remote.ts';
+import type { BrokerReceipt } from '../audit/broker.ts';
+
+export interface ApprovedKey {
+  publicKey: KeyObject;
+  expiresAt: number;
+}
+
+export function createEnrollmentStore(config: MondayServerConfig, connectionString: string,
+  audit: AuditSinkPort<BrokerReceipt>, now: () => number, log: (message: string) => void) {
+  const { meshId, endpoint, oidcClientId, maxStepUpProofAge, maxEnrolmentAgeDays: days } = config.base;
+  const { tenantId, ownerUserId: userId } = config;
+  const pool = new pg.Pool({ connectionString, max: 6, connectionTimeoutMillis: 2000,
+    statement_timeout: 4000, query_timeout: 5000 });
+  pool.on('error', () => log('Remote enrollment database unavailable'));
+  const adapter = postgres({ pool, schema: 'remote' });
+  // Include the initial read and nonce rotation in the same row lock, even
+  // across replicas. The mesh adapter joins nested authority transactions.
+  const context = new AsyncLocalStorage<Session>();
+  const security = { ...defaults, maxEnrolmentAgeDays: days, maxStepUpProofAgeSec: maxStepUpProofAge,
+    refreshWindowDays: Math.min(days, defaults.refreshWindowDays),
+    expiryWarningThresholdsDays: defaults.expiryWarningThresholdsDays.filter(d => d < days) };
+  const store = createStore({
+    ...adapter,
+    async execDDL() { throw new Error('Run the Remote migration Job before startup'); },
+    all: (...args) => (context.getStore() ?? adapter).all(...args),
+    run: (...args) => (context.getStore() ?? adapter).run(...args),
+  }, { config: security });
+  const authority = new Authority({
+    store, config: security, binding: { meshId, endpoint }, siteClient: 'remote',
+    ownerClientId: oidcClientId, now: () => new Date(now()),
+    audit: { append: async event => {
+      const receipt = { event: 'enrollment' as const, count: 1, decision: event.kind,
+        ...(event.actor === 'user' ? { userId } : {}), fingerprint: event.fingerprint,
+        occurredAt: new Date(now()).toISOString() };
+      await audit.append(receipt);
+    } },
+  });
+
+  async function initialize() {
+    await store.applySchema(); // The migration Job owns DDL. Runtime only verifies v5.
+    await store.bootstrapTenant({ meshId, tenantId, subjectUserId: userId, nowIso: authority.nowIso(),
+      personalWorkspaceId: 'personal:' + userId, usagesEnabled: ['sessions.observe'] });
+    const key = rawPublicKeyBase64(config.publicKey);
+    const at = authority.nowIso();
+    const expiry = new Date(now() + days * 86_400_000).toISOString();
+    // A duplicate reference or live tuple never changes a prior decision.
+    await store.insertEnrolment({
+      meshId, tenantId, userId, endpoint, nodeId: config.nodeId, enrolmentRef: config.enrolmentRef,
+      publicKey: key, fingerprint: fingerprint(Buffer.from(key, 'base64')), deviceName: config.nodeId,
+      usages: ['sessions.observe', 'sessions.operate'], workspaceScope: 'personal', instances: [],
+      approval: { client: 'remote', acr: 'provisioned', amr: [], authTime: at, jti: config.enrolmentRef },
+      approvedAt: at, lastRefreshedAt: at, hardExpiresAt: expiry, refreshExpiresAt: expiry,
+      linkAuthExpiresAt: expiry, status: 'live', stepUpRequired: false,
+    });
+    await authority.start();
+  }
+
+  async function lookup(nodeId: string, ref: string): Promise<ApprovedKey | undefined> {
+    const { rows: [row] } = await pool.query(
+      `select public_key, fingerprint, hard_expires_at, refresh_expires_at
+       from remote.cme_enrolments e where enrolment_ref=$1 and node_id=$2
+         and mesh_id=$3 and endpoint=$4 and tenant_id=$5 and user_id=$6
+         and status='live' and step_up_required=0 and 'remote'=any(accepted_services)
+         and usages::jsonb ? 'sessions.observe'
+         and not exists (select 1 from remote.cme_revoked_public_keys b where b.public_key=e.public_key)`,
+      [ref, nodeId, meshId, endpoint, tenantId, userId]);
+    if (!row) return;
+    const expiresAt = Math.min(Date.parse(row.hard_expires_at), Date.parse(row.refresh_expires_at));
+    const raw = Buffer.from(row.public_key, 'base64');
+    if (now() < expiresAt && raw.length === 32 && fingerprint(raw) === row.fingerprint) {
+      return { publicKey: publicKeyObject(raw), expiresAt };
+    }
+  }
+
+  function serialized<T>(ref: string, act: () => Promise<T>) {
+    return adapter.withTransaction(async tx => {
+      await tx.all('select ceremony_ref from remote.cme_ceremonies where ceremony_ref=? for update', [ref]);
+      return context.run(tx, act);
+    });
+  }
+
+  return { authority, store, initialize, lookup, serialized,
+    async close() { authority.stop(); await pool.end(); } };
+}
+
+export type Enrollment = ReturnType<typeof createEnrollmentStore>;

@@ -236,7 +236,9 @@ test('the merged migrations apply in the Job order and touch zero neighboring ob
        where n.nspname in ('remote', 'audit') and c.relkind = 'r' order by 1`);
     return rows.map((row) => row.name);
   });
-  assert.deepEqual(objects, ['audit.events', 'remote.step_up_jti', 'remote.v1_control_state']);
+  const tables = [...boundEnrollment.matchAll(/CREATE TABLE IF NOT EXISTS (cme_\w+)/gu)]
+    .map(match => 'remote.' + match[1]);
+  assert.deepEqual(objects, ['audit.events', ...tables, 'remote.step_up_jti', 'remote.v1_control_state'].sort());
 
   // An identical broken XPath on both sides of the restore diff used to
   // silently accept blank counts. Check both queries against known data.
@@ -248,7 +250,8 @@ test('the merged migrations apply in the Job order and touch zero neighboring ob
     const sql = /(?:counts_sql\}|counts\.sql)" <<'SQL'\n([\s\S]+?)\nSQL/u.exec(script)?.[1];
     assert.ok(sql, 'expected the row count query');
     const counts = await inspect((client) => client.query({ text: sql, rowMode: 'array' }));
-    assert.deepEqual(counts.rows, [['audit.events|0'], ['remote.step_up_jti|0'], ['remote.v1_control_state|1']]);
+    assert.deepEqual(counts.rows, objects.map(name =>
+      [name + (name === 'remote.v1_control_state' || name === 'remote.cme_schema_meta' ? '|1' : '|0')]));
   }
 });
 
