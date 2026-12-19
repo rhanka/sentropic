@@ -31,10 +31,12 @@ REMOTE_REPO_DIR := $(abspath $(REMOTE_PACKAGE_DIR)/../..)
 # the `cluster-mesh-sources` condition. The packed topology and the image never set
 # that condition: they run the export of the packed candidate.
 CLUSTER_MESH_DIR := $(abspath $(REMOTE_PACKAGE_DIR)/../cluster-mesh)
+CHAT_SERVER_DIR := $(abspath $(REMOTE_PACKAGE_DIR)/../chat-server)
 REMOTE_CONTAINER = docker run --rm -i -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache \
 	-e SCOPE="$(patsubst packages/remote/%,%,$(SCOPE))" --tmpfs /work:mode=1777,exec -w /work
 REMOTE_RUN = $(REMOTE_CONTAINER) \
 	--mount "type=bind,source=$(REMOTE_PACKAGE_DIR),target=/pkg,readonly" \
+	--mount "type=bind,source=$(CHAT_SERVER_DIR),target=/chat-server,readonly" \
 	--mount "type=bind,source=$(CLUSTER_MESH_DIR),target=/cluster-mesh,readonly" $(REMOTE_NODE_IMAGE)
 REMOTE_REPO_RUN = $(REMOTE_CONTAINER) \
 	--mount "type=bind,source=$(REMOTE_REPO_DIR),target=/repo,readonly"
@@ -42,11 +44,19 @@ REMOTE_REPO_RUN = $(REMOTE_CONTAINER) \
 # /work tmpfs: the closure extracts into a directory the container user owns.
 REMOTE_STANDALONE = set -eu; mkdir /work/pkg; tar -C "$$pkg" --exclude=./node_modules -cf - . | tar -C /work/pkg -xf -; cd /work/pkg; \
 	npm ci --no-audit --no-fund --loglevel=error >/dev/null; mesh=/cluster-mesh; $(REMOTE_BRIDGE_SOURCES)
-# The bridge closure as TypeScript, `.js` specifiers rewritten for type stripping.
+# The bridge uses type stripping. Emit the pinned trunk entry point and declarations
+# in scratch space. The mesh package gates typecheck it and packed Remote consumes
+# the same commit through the real public export without this source condition.
 REMOTE_BRIDGE_SOURCES = mkdir -p .cm/hono .cm/runtime; \
+	chat=/chat-server; if [ ! -d "$$chat" ]; then chat=/repo/packages/chat-server; fi; \
+	test "$$(node -p "require(\"./package.json\").config.chatServerCandidate")" = "$$(node -p "require(\"$$chat/package.json\").version")"; \
+	cp "$$chat/src/index.ts" .cm/chat-server.ts; \
 	cp "$$mesh/src/hono/upgrade-bridge.ts" "$$mesh/src/hono/mounts.ts" .cm/hono/; \
 	cp "$$mesh/src/runtime/namespace-registry.ts" .cm/runtime/; \
 	sed -i "s/\.js'\''/\.ts'\''/g; s/\.js\"/\.ts\"/g" .cm/hono/*.ts .cm/runtime/*.ts; \
+	test "$$(node -p "require(\"./package.json\").config.clusterMeshCandidate")" = "$$(node -p "require(\"$$mesh/package.json\").version")"; \
+	node "$$(node -p "require.resolve(\"typescript/bin/tsc\")")" --target ES2022 --module ESNext --declaration --noCheck \
+		--rootDir "$$mesh/src" --outDir .cm "$$mesh/src/trunk/index.ts"; \
 	export NODE_OPTIONS=--conditions=cluster-mesh-sources
 REMOTE_SUITE = if [ -n "$$SCOPE" ]; then set -f; set -- $$SCOPE; set +f; \
 	node --disable-warning=ExperimentalWarning --test -- "$$@"; else npm run test; fi
@@ -74,7 +84,7 @@ test-remote-workspace: check-remote-env
 			| tar -C /work -xf -; \
 		cd /work; npm ci --workspace @sentropic/remote --include-workspace-root --ignore-scripts --no-audit --no-fund --loglevel=error >/dev/null; \
 		for sibling in contracts events oauth-verify auth-hono; do node_modules/.bin/tsc -p packages/$$sibling/tsconfig.json; done; \
-		mesh=/repo/packages/cluster-mesh; cd packages/remote; npm run typecheck; $(REMOTE_BRIDGE_SOURCES); $(REMOTE_SUITE)'
+		mesh=/repo/packages/cluster-mesh; cd packages/remote; $(REMOTE_BRIDGE_SOURCES); npm run typecheck; $(REMOTE_SUITE)'
 
 # The archives this commit would publish, shared by the packed topology and the
 # production image: both must run the same candidates.
@@ -85,6 +95,8 @@ pack-remote-candidates: check-remote-env
 	@mkdir -p "$(REMOTE_CANDIDATES_DIR)"
 	@$(REMOTE_REPO_RUN) --mount "type=bind,source=$(REMOTE_CANDIDATES_DIR),target=/candidates" $(REMOTE_NODE_IMAGE) sh -ec 'rm -f /candidates/*.tgz; \
 		for sibling in contracts cluster-mesh; do (cd /repo/packages/$$sibling && npm pack --silent --pack-destination /candidates >/dev/null); done; \
+		cp -R /repo/packages/chat-server /work/chat-server; ln -s /repo/node_modules /work/node_modules; \
+		(cd /work/chat-server && /work/node_modules/.bin/tsc -p tsconfig.json && npm pack --silent --pack-destination /candidates >/dev/null); \
 		sha256sum /candidates/*.tgz'
 
 # Packed-consumer topology: npm resolves the exact archives this commit would
@@ -131,6 +143,7 @@ REMOTE_DB_TESTS := tests/audit-pg.test.ts tests/step-up-pg.test.ts tests/control
 # cannot read green. Update together with any test change.
 REMOTE_DB_EXPECTED_PASS := 45
 REMOTE_GATE_RUN = $(REMOTE_CONTAINER) --mount "type=bind,source=$(REMOTE_PACKAGE_DIR),target=/pkg,readonly" \
+	--mount "type=bind,source=$(CHAT_SERVER_DIR),target=/chat-server,readonly" \
 	--mount "type=bind,source=$(CLUSTER_MESH_DIR),target=/cluster-mesh,readonly"
 REMOTE_NODE_TEST = node --disable-warning=ExperimentalWarning --test
 
@@ -239,7 +252,7 @@ build-remote-image: pack-remote-candidates
 REMOTE_STACK_RUN_DIR := $(REMOTE_REPO_DIR)/tmp/remote-candidate-run
 REMOTE_CANDIDATE_GATE = REMOTE_STACK=sentropic-remote-$(ENV) REMOTE_STACK_RUN_DIR="$(REMOTE_STACK_RUN_DIR)-$(ENV)" \
 	REMOTE_IMAGE="$(REMOTE_IMAGE)" REMOTE_PG_IMAGE="$(REMOTE_PG_IMAGE)" REMOTE_PACKAGE_DIR="$(REMOTE_PACKAGE_DIR)" \
-	CLUSTER_MESH_DIR="$(CLUSTER_MESH_DIR)" KUSTOMIZE="$(KUSTOMIZE)" REMOTE_STANDALONE='$(REMOTE_STANDALONE)'
+	CHAT_SERVER_DIR="$(CHAT_SERVER_DIR)" CLUSTER_MESH_DIR="$(CLUSTER_MESH_DIR)" KUSTOMIZE="$(KUSTOMIZE)" REMOTE_STANDALONE='$(REMOTE_STANDALONE)'
 
 # Node 26 candidate smoke: the rendered pod contract (security context, limits,
 # environment, projected credential files) on a database the real Job migrated.

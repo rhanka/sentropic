@@ -34,10 +34,21 @@ const ENTRY_POINTS = ['trunk/index.ts', 'trunk/link.ts'] as const;
  * module that only the trunk may touch is either part of it or unreachable.
  */
 const OPERATIONAL_CLOSURE = [
+  // SessionTurnEvent and its transitive type dependencies enter through sx.ts.
+  'config.ts',
+  'messaging/canonical-json.ts',
   'remote/credit-baseline.ts',
+  'runtime/admission.ts',
+  'runtime/custody-types.ts',
+  'runtime/generation.ts',
+  'runtime/receipts.ts',
+  'runtime/registration.ts',
   'sessions/registry-types.ts',
   'sessions/relay-credit.ts',
   'sessions/relay-wire.ts',
+  'sessions/turn.ts',
+  'sessions/workspace-binding.ts',
+  'speech/config.ts',
   'trunk/catalogue.ts',
   'trunk/credit.ts',
   'trunk/handshake.ts',
@@ -48,13 +59,15 @@ const OPERATIONAL_CLOSURE = [
   'trunk/records.ts',
   'trunk/seq.ts',
   'trunk/state-sync.ts',
+  'trunk/sx-vectors.ts',
+  'trunk/sx.ts',
   'trunk/terminal.ts',
   'trunk/wire.ts',
 ] as const;
 
 const TRUNK_MODULES = [
   'catalogue.ts', 'credit.ts', 'handshake.ts', 'index.ts', 'labels.ts', 'lifecycle.ts',
-  'link.ts', 'records.ts', 'seq.ts', 'state-sync.ts', 'terminal.ts', 'wire.ts',
+  'link.ts', 'records.ts', 'seq.ts', 'state-sync.ts', 'sx-vectors.ts', 'sx.ts', 'terminal.ts', 'wire.ts',
 ] as const;
 
 /**
@@ -85,8 +98,10 @@ const INVENTORY: Record<string, string> = {
   'records.ts': 'TRUNK_CAT_RECORD_ENVELOPE_MAX_JCS_BYTES TRUNK_CAT_ROW_MAX_JCS_BYTES TRUNK_STATE_ENTRY_MAX_JCS_BYTES TRUNK_STATE_PART_ENVELOPE_MAX_JCS_BYTES TRUNK_STATE_PART_MAX_JCS_BYTES TRUNK_SX_EVENT_MAX_ENVELOPE_BYTES TRUNK_SX_EVENT_MAX_PAYLOAD_BYTES TrunkRecordValidation TrunkSchemaErrorCode validateTrunkEnvelope validateTrunkRecord',
   'seq.ts': 'TrunkLinkSequencer TrunkSInput TrunkSequencePort TrunkSequenceSnapshot createTrunkLinkSequencer takeTrunkS',
   'state-sync.ts': 'TRUNK_ACTIVATION_DEADLINE_MS TRUNK_STATE_MAX_GRANTS TRUNK_STATE_MAX_PARTS TRUNK_STATE_MAX_REVOCATIONS TRUNK_STATE_PART_MAX_ENTRIES TrunkActivationGate TrunkActivationPredicate TrunkAppliedAuthority TrunkAuthorityImage TrunkAuthorityImageBuild TrunkAuthorityImageInput TrunkAuthorityStageResult TrunkAuthorityStaging TrunkAuthorityStagingOptions TrunkGrantEntry TrunkRevocationEntry buildTrunkAuthorityImage buildTrunkStateActive buildTrunkStateApplied createTrunkActivationGate createTrunkAuthorityStaging',
+  'sx-vectors.ts': 'sxWireVectors',
+  'sx.ts': 'SxApproval SxCapabilities SxData SxDecision SxDelivery SxEnvelope SxEvent SxInput SxPermission SxPreview SxQualification SxRecord SxStatus SxTurn SxWatch acceptsSxWatch isSxRecord isSxWatch',
   'terminal.ts': 'TRUNK_TERM_ACKED_WINDOW TRUNK_TERM_CHUNK_MAX_RAW_BYTES TRUNK_TERM_COALESCE_WINDOW_MS TRUNK_TERM_DEFAULT_CHANNEL TRUNK_TERM_ENDED_EPOCHS TRUNK_TERM_IN_MAX_RAW_BYTES TRUNK_TERM_IN_WINDOW_BYTES TRUNK_TERM_IN_WINDOW_RECORDS TRUNK_TERM_UNACKED_LOG_CAP TrunkDedupRecordResult TrunkTermAckBatch TrunkTermApplyOutcome TrunkTermChunk TrunkTermEmitContext TrunkTermEpochRef TrunkTermInSyncInput TrunkTermInputAck TrunkTermInputResult TrunkTermOpenInput TrunkTermOutBatch TrunkTermOutputState TrunkTermSyncReplay TrunkTerminalAllocation TrunkTerminalChannel TrunkTerminalChannelState TrunkTerminalConfirmation TrunkTerminalTable buildTrunkResume buildTrunkTermAckRecords buildTrunkTermGap buildTrunkTermInSync buildTrunkTermOpen buildTrunkTermOpened buildTrunkTermOutRecords buildTrunkTermSynced createTrunkInputDedupLog createTrunkTermOutputApplier createTrunkTerminalTable isTrunkTerminalChannelNumber isWithinTrunkTermInWindow',
-  'wire.ts': 'TRUNK_CATALOGUE_RECORD_MAX_BYTES TRUNK_DAY1_RECORD_MAX_BYTES TRUNK_FRAME_PREFIX_BYTES TRUNK_RECORD_MAX_BYTES TRUNK_TERM_IN_MAX_RAW_BYTES TRUNK_TERM_OUT_MAX_DATA_B64_CHARS TRUNK_TERM_OUT_MAX_RAW_BYTES TrunkWireError TrunkWireErrorCode decodeTrunkFrame encodeTrunkFrame trunkRecordJcsBytes trunkRecordMaxEncodedBytes',
+  'wire.ts': 'TRUNK_CATALOGUE_RECORD_MAX_BYTES TRUNK_DAY1_RECORD_MAX_BYTES TRUNK_FRAME_PREFIX_BYTES TRUNK_RECORD_MAX_BYTES TRUNK_SX_DECISIONS TRUNK_TERM_IN_MAX_RAW_BYTES TRUNK_TERM_OUT_MAX_DATA_B64_CHARS TRUNK_TERM_OUT_MAX_RAW_BYTES TrunkWireError TrunkWireErrorCode decodeTrunkFrame encodeTrunkFrame trunkRecordJcsBytes trunkRecordMaxEncodedBytes',
 };
 
 /**
