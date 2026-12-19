@@ -14,6 +14,7 @@
   - `.dockerignore` (restore the production build context rules)
   - `api/Dockerfile` (restore the toolbox build inputs)
   - `Makefile` (SLOC-CI-EX1, API unit test mount only)
+  - `api/package-lock.json` (cluster-mesh workspace version after main integration)
   - `spec/CLI5_PRODUCT.md`
   - `packages/cluster-mesh/package.json`
   - `packages/cluster-mesh/CHANGELOG.md`
