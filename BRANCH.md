@@ -68,9 +68,9 @@
 - [x] **Lot 1 — Spec & Contract Probe (SLOC-0, SLOC-2s)**
   - [x] SLOC-0 D06-bis amendment in `spec/CLI5_PRODUCT.md` and unit test.
   - [x] SLOC-2s real `@sentropic/engram-live@0.2.0-pre.1` contract probe and fixture.
-- [ ] **Lot 2 — Storage Port & SQLite Companion Tables (SLOC-3a, SLOC-3b)**
+- [x] **Lot 2 — Storage Port & SQLite Companion Tables (SLOC-3a, SLOC-3b)**
   - [x] SLOC-3a `LiveSlocStorePort` preserving `LIVE_GENERATION_DESCRIPTOR_DIGEST`.
-  - [ ] SLOC-3b `LiveSqliteSlocStore` companion tables on `kernel.engine.db` with generation-pinned reads and `@sentropic/cluster-mesh` version bump.
+  - [x] SLOC-3b `LiveSqliteSlocStore` companion tables on `kernel.engine.db` with generation-pinned reads and `@sentropic/cluster-mesh` version bump.
 - [ ] **Lot 3 — Hosted HTTP & MCP Surfaces (SLOC-4a, SLOC-4b, SLOC-5)**
   - [ ] SLOC-4a SLOC Zod input schemas and Phase A service.
   - [ ] SLOC-4b Mount `/api/v1/git/v1/sloc/*` routes with `git:live:read` and `workspaceRef` pinning.
