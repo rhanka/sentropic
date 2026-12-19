@@ -36,6 +36,7 @@ test('should replay output, guard paste and stop, and fence input loss at 390 px
   assert.ok(keyBar);
   assert.equal(keyBar.getAttribute('aria-disabled'), 'true');
   assert.ok(keyBar.querySelectorAll('button').length >= 10);
+  assert.equal(keyBar.querySelectorAll('button:not(.st-button)').length, 0);
   assert.equal(button(fixture.root, 'Esc').disabled, true);
   button(fixture.root, 'Take control').click();
   socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
@@ -261,7 +262,7 @@ test('should guard disabled key-bar chips and focus terminal only when pane is v
   assert.equal(desktop.surfaces[0].focusCount, focusAfterGrant + 1);
 
   // Hidden xterm pane -> no focus steal.
-  const screen = desktop.root.querySelector<HTMLElement>('.remote-screen')!;
+  const screen = desktop.root.querySelector<HTMLElement>('#terminal-output')!;
   screen.hidden = true;
   button(desktop.root, 'Enter').click();
   assert.equal(desktop.surfaces[0].focusCount, focusAfterGrant + 1);
