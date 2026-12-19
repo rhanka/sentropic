@@ -163,6 +163,26 @@ CREATE TABLE IF NOT EXISTS pair_requests (
     requested_at timestamptz NOT NULL,
     PRIMARY KEY (enrolment_ref, request_id)
 );
+-- A reservation is pending until both ends confirm its exact scope.
+CREATE TABLE IF NOT EXISTS pair_decisions (
+    ordinal bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    enrolment_ref text NOT NULL,
+    request_id text NOT NULL,
+    pair_id uuid NOT NULL REFERENCES private_run_pairs,
+    decided_by text NOT NULL,
+    policy_revision text NOT NULL,
+    share_revision text NOT NULL,
+    confirmation_digest text NOT NULL,
+    outcome text NOT NULL CHECK (outcome IN ('denied','sessions.observe','sessions.operate')),
+    decided_at timestamptz NOT NULL,
+    expires_at timestamptz NOT NULL,
+    UNIQUE (enrolment_ref, request_id),
+    FOREIGN KEY (enrolment_ref,request_id) REFERENCES pair_requests
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_confirmed_revision
+    ON pair_decisions (enrolment_ref,share_revision) WHERE outcome <> 'denied';
+CREATE INDEX IF NOT EXISTS current_pair_decision ON pair_decisions (pair_id,ordinal DESC);
+grant select, insert on pair_decisions to remote_app;
 grant select, insert on workspace_decisions, private_run_pairs, pair_requests to remote_app;
 grant update (decision, decided_by, decided_at, workspace_id, binding_id) on workspace_decisions to remote_app;
 commit;
