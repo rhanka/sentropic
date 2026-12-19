@@ -52,7 +52,7 @@ REMOTE_BRIDGE_SOURCES = mkdir -p .cm/hono .cm/runtime; \
 	sed -i "s/\.js'\''/\.ts'\''/g; s/\.js\"/\.ts\"/g" .cm/hono/*.ts .cm/runtime/*.ts; \
 	export NODE_OPTIONS=--conditions=cluster-mesh-sources
 REMOTE_SUITE = if [ -n "$$SCOPE" ]; then set -f; set -- $$SCOPE; set +f; \
-	node --disable-warning=ExperimentalWarning --test --test-concurrency=2 -- "$@"; else npm run test; fi
+	node --disable-warning=ExperimentalWarning --test --test-concurrency=2 -- "$$@"; else npm run test; fi
 
 .PHONY: remote-auth-candidate
 remote-auth-candidate: check-remote-env
