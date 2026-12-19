@@ -1678,9 +1678,7 @@ test('HTTP to the controlled trunk and back through native delivery, SSE, bootst
 import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
 
-for (const [label, decision] of [
-  ['Allow once', 'allow'], ['Deny', 'deny'],
-]) test('mobile UI through HTTP, the controlled broker and native receipts for ' + decision, async t => {
+test('mobile UI through HTTP and the controlled broker keeps a permission on the workstation', async t => {
   const { h, app, ref, ch } = await controlledChat();
   const f = browserFixture();
   const sid = 'sess-1';
@@ -1732,17 +1730,17 @@ for (const [label, decision] of [
     toolName: 'edit', target: 'README', detail: 'Update documentation', scope: 'file', expiresAt: Date.now() + 60000 };
   status('a', 6, 'approval_required', metadata);
   await paint();
-  const choice = button(f.root, label);
-  choice.click();
+  const card = f.root.querySelector('st-chat-permission-request')!;
+  assert.equal(card.querySelectorAll('button').length, 0);
+  assert.match(card.textContent!, /Answer on the workstation/);
+  card.dispatchEvent(new f.window.CustomEvent('st-permission-choice', {
+    bubbles: true, detail: { approvalId: 'any', toolCallId: 'c', value: 'allow' },
+  }));
   await paint();
-  assert.deepEqual(h.trunkFrames.filter(frame => frame.t === 'sx.permission'), [{
-    t: 'sx.permission', sid, ch, requestId: 'native', decision, argsDigest: metadata.argsDigest,
-  }]);
-  status('view:receipt', 1, 'delivery', { requestId: 'native', disposition: 'applied', reason: 'ok' });
-  status('a', 7, 'approval_resolved', { displayId: 'card', outcome: decision });
+  assert.equal(h.trunkFrames.some(frame => frame.t === 'sx.permission'), false);
+  status('a', 7, 'approval_resolved', { displayId: 'card', outcome: 'deny' });
   await paint();
-  assert.equal(choice.hidden, true);
+  assert.match(card.textContent!, /Resolved on the workstation/);
   assert.equal(f.surfaces.length, 1);
-  assert.deepEqual(h.auditRows.filter(r => r.event.startsWith('sx-')).map(r => r.outcome),
-    [undefined, 'applied', undefined, 'applied']);
+  assert.deepEqual(h.auditRows.filter(r => r.event.startsWith('sx-')).map(r => r.outcome), [undefined, 'applied']);
 });

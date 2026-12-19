@@ -107,9 +107,7 @@ test('a definite refusal keeps an editable draft', async t => {
   assert.match(f.root.textContent!, /Request refused/);
 });
 
-for (const [label, decision, http] of [
-  ['Allow once', 'allow', 'allow-once'], ['Deny', 'deny', 'deny'],
-]) test('dispatches only one controlled ' + decision + ' for the current native request', async t => {
+test('a permission without CLI-supplied choices stays read-only on the phone', async t => {
   const f = await fixture(t);
   f.grant();
   f.emit({ delta: JSON.stringify(approval) }, 'content_delta');
@@ -125,57 +123,55 @@ for (const [label, decision, http] of [
   const block = message.blocks.at(-1);
   assert.equal(block.controlled, true);
   assert.equal(block.cancelValue, null);
+  assert.equal(block.disabled, true);
   assert.equal(block.reason, approval.target);
   assert.equal('argsDigest' in block, false);
-  assert.deepEqual(block.choices.map((option: any) => option.value), ['allow', 'deny']);
+  assert.equal(block.approvalId, undefined);
+  assert.deepEqual(block.choices, []);
   const card = f.root.querySelector('st-chat-permission-request')!;
-  assert.deepEqual(Array.from(card.querySelectorAll('button'), b => b.textContent), ['Allow once', 'Deny']);
-  card.dispatchEvent(new f.window.CustomEvent('st-permission-choice', {
-    detail: { approvalId: approval.approvalId, toolCallId: approval.toolCallId, value: 'allow-always' },
-  }));
+  assert.equal(card.querySelectorAll('button').length, 0);
+  assert.match(card.textContent!, /Answer on the workstation/);
+  for (const value of ['allow', 'allow-once', 'allow-always', 'deny']) {
+    card.dispatchEvent(new f.window.CustomEvent('st-permission-choice', {
+      bubbles: true, detail: { approvalId: approval.approvalId, toolCallId: approval.toolCallId, value },
+    }));
+  }
+  card.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   assert.equal(f.posts.length, 0);
-  const choice = button(f.root, label);
-  choice.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-  assert.equal(f.posts.length, 0);
-  choice.click();
-  choice.click();
-  button(f.root, decision === 'deny' ? 'Allow once' : 'Deny').click();
-  assert.equal(f.posts.length, 1);
-  assert.deepEqual(f.posts[0].data, { decision: http, argsDigest: approval.argsDigest });
-  assert.equal(f.posts[0].path, '/api/v1/chat/messages/turn/approvals/alias');
-  assert.equal((choice.parentElement as any).value, undefined);
-  f.emit({ state: 'approval_resolved', displayId: approval.displayId, outcome: decision });
+  assert.ok(button(f.root, 'Send message').disabled);
+  assert.match(f.root.textContent!, /A permission is pending/);
+  // A matching display outcome is not a phone delivery receipt.
+  f.emit({ state: 'approval_resolved', displayId: approval.displayId, outcome: 'allow' });
   await f.paint();
-  assert.equal((choice.parentElement as any).value, decision);
-  assert.ok(choice.hidden);
+  assert.match(card.textContent!, /Resolved on the workstation/);
+  assert.equal(f.posts.length, 0);
+  assert.equal(button(f.root, 'Send message').disabled, true);
+  f.edit('next');
+  await f.paint();
+  assert.equal(button(f.root, 'Send message').disabled, false);
 });
 
-test('a workstation-only resolution retires the card without offering that decision', async t => {
+test('a workstation-only resolution retires the card without offering a decision', async t => {
   const f = await fixture(t);
   f.grant();
   f.emit(approval);
   f.emit({ state: 'approval_resolved', displayId: approval.displayId, outcome: 'allow-always' });
   await f.paint();
   const card = f.root.querySelector('st-chat-permission-request')!;
-  assert.match(card.textContent!, /Resolved elsewhere/);
+  assert.match(card.textContent!, /Resolved on the workstation/);
   assert.doesNotMatch(card.textContent!, /Allow always/);
-  assert.ok(Array.from(card.querySelectorAll('button')).every(b => b.hidden));
+  assert.equal(card.querySelectorAll('button').length, 0);
   assert.equal(f.posts.length, 0);
 });
 
-test('stale, expired and withdrawn requests cannot be answered after a takeover', async t => {
+test('an expired request says so and offers no action', async t => {
   const f = await fixture(t);
   f.grant();
   f.emit({ ...approval, expiresAt: Date.now() - 1 });
   await f.paint();
-  assert.ok(button(f.root, 'Deny').disabled);
-  f.emit({ ...approval, displayId: 'next' });
-  await f.paint();
-  const choice = [...f.root.querySelectorAll<HTMLButtonElement>('st-chat-permission-request button')].at(-1)!;
-  assert.ok(!choice.disabled);
-  f.socket.emit({ ...address, t: 'term.ctl.state', state: 'taken-back', epoch: 7 });
-  f.grant();
-  choice.click();
+  const card = f.root.querySelector('st-chat-permission-request')!;
+  assert.match(card.textContent!, /Request expired/);
+  assert.equal(card.querySelectorAll('button').length, 0);
   assert.equal(f.posts.length, 0);
 });
 
@@ -240,9 +236,8 @@ test('opt-out destroys visible text and the actionable view before late events',
   f.emit({ delta: 'sensitive content' }, 'content_delta');
   f.emit(approval);
   await f.paint();
-  const old = button(f.root, 'Allow once');
+  assert.ok(f.root.querySelector('st-chat-permission-request'));
   f.socket.emit({ t: 'term.exit', ch: 2, sid: work.sid, reason: 'opt-out' });
-  old.click();
   assert.equal(f.input.value, '');
   assert.ok(f.input.disabled);
   assert.equal(f.posts.length, 0);
@@ -265,25 +260,6 @@ test('changing the source revision fences a held controller until a fresh grant'
   f.socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 8 });
   assert.equal(send.disabled, false);
   assert.equal(f.posts.length, 0);
-});
-
-test('a native refusal retires the dispatched alias without marking an approval as resolved', async t => {
-  const f = await fixture(t);
-  f.grant();
-  f.emit(approval);
-  await f.paint();
-  const choice = button(f.root, 'Allow once');
-  choice.click();
-  f.emit({ state: 'delivery', disposition: 'refused', approvalId: approval.approvalId });
-  await f.paint();
-  assert.equal((choice.parentElement as any).value, undefined);
-  assert.ok(choice.disabled);
-  assert.match(f.root.textContent!, /Decision refused/);
-  button(f.root, 'Deny').click();
-  assert.equal(f.posts.length, 1);
-  f.emit({ state: 'approval_resolved', displayId: approval.displayId, outcome: 'deny' });
-  await f.paint();
-  assert.equal((choice.parentElement as any).value, 'deny');
 });
 
 test('an oversized wire envelope leaves an editable draft and explains how to retry', async t => {
