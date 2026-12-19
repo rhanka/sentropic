@@ -76,9 +76,9 @@
   - [x] SLOC-4a SLOC Zod input schemas and Phase A service.
   - [x] SLOC-4b Mount `/api/v1/git/v1/sloc/*` routes with `git:live:read` and `workspaceRef` pinning.
   - [x] SLOC-5 Register `git_live_sloc_*` MCP tools on `sentropic.product` and update route table.
-- [ ] **Lot 4 — Hosted GL6 Postgres Schema, Store & Rollup (SLOC-7a..7d)**
+- [x] **Lot 4 — Hosted GL6 Postgres Schema, Store & Rollup (SLOC-7a..7d)**
   - [x] SLOC-7a/7b Control schema and SQL migrations for `control.live_git_sloc_*`.
-  - [ ] SLOC-7c/7d `PostgresLiveSlocStore`, multi-repo rollup, and Phase B optional port hook.
+  - [x] SLOC-7c/7d `PostgresLiveSlocStore`, multi-repo rollup, and Phase B optional port hook.
 - [ ] **Lot 5 — UI SLOC View & Final Qualification (SLOC-8a, SLOC-8b)**
   - [ ] SLOC-8a/8b `/workspaces/[id]/sloc` page, auth guard, PR table and detail drawer.
   - [ ] Typecheck, lint, scoped tests, push draft PR, watch CI green, mark ready for review.
