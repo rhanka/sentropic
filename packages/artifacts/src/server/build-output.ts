@@ -20,7 +20,7 @@ const outputPath = (value: unknown): value is string => typeof value === 'string
 /**
  * A-LIVE §8.3 / G0 §4.1 pre-flight on the supervisor's inventory, after build processes ended and before
  * hashing or upload: regular files only, canonical unique paths, a mapped MIME type, the descriptor entry
- * present, and the stricter of profile and server ceilings (255 files, 16 MiB per file, 64 MiB in total).
+ * present, and the stricter of profile and server ceilings (255 files, 32 MiB per file, 64 MiB in total).
  * Structural faults are verification_failed; ceiling overflow is dist_over_limits; nothing is uploaded.
  */
 export function validateBuildOutput(
