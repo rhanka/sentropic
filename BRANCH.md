@@ -115,3 +115,4 @@
 - [x] Sync origin/main through dff9808bc for terminal theme and keys.
 - [x] Sync origin/main through db4f566cc for account actions.
 - [x] Sync origin/main through 35cb87318 for workstation enrolment guidance.
+- [x] Sync origin/main through 371384701 for session grouping.
