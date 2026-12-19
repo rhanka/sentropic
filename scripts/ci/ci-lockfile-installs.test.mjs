@@ -77,10 +77,13 @@ test('should have exact versions and integrity for every frozen registry artifac
 test('should serve an optional peer exact pin absent from the workspace lock from the recorded universe', async () => {
   const root = new URL('../../', import.meta.url).pathname;
   const rootLock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
-  // The qualified optional peer @sentropic/engram@0.29.2 (recorded in the workspace lock) pins
+  // The qualified optional peer @sentropic/engram@0.33.0 (recorded in the workspace lock) pins
   // @sentropic/mcp-platform exactly, while the workspace lock only links the 0.4.4 workspace.
-  const engram = rootLock.packages['node_modules/@sentropic/engram'];
-  assert.equal(engram.version, '0.29.2');
+  // It nests under the cluster-mesh workspace: the published cluster-mesh 0.30.18 that
+  // packages/remote installs still declares the 0.29 engram peer, so the root slot is refused.
+  const engram = rootLock.packages['packages/cluster-mesh/node_modules/@sentropic/engram'];
+  assert.equal(rootLock.packages['node_modules/@sentropic/engram'], undefined);
+  assert.equal(engram.version, '0.33.0');
   assert.equal(engram.peerDependencies['@sentropic/mcp-platform'], '0.4.4');
   assert.equal(rootLock.packages['node_modules/@sentropic/mcp-platform']?.link, true, 'workspace lock only links the workspace version');
   assert.ok(!Object.entries(rootLock.packages).some(([loc, r]) => loc.includes('node_modules/') && loc.includes('mcp-platform') && r.version === '0.4.4'), 'no installed mcp-platform 0.4.4 anywhere in the workspace lock');
@@ -354,6 +357,7 @@ test('should confine guarded authoring invocations to maintenance entrypoints', 
   assert.deepEqual(violations('.security/ci-lockfile-installs.mk', 'node scripts/ci/update-tool-locks.mjs --write-locks'), []);
   assert.deepEqual(violations('Makefile', 'install-ui:\n\tnode /workspace/scripts/ci/lock-authoring.mjs --write-locks add --prefix /workspace --workspace ui -- lodash@4.17.21'), []);
   assert.deepEqual(violations('Makefile', 'memory-l5-toolchain-snapshot:\n\tnode tools/memory-mcp-l5/pack.mjs --snapshot-toolchain --write-locks --root /workspace'), []);
+  assert.deepEqual(violations('packages/remote/Makefile', 'lock-remote: check-remote-env\n\tnode /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace/packages/remote --no-workspaces'), []);
   for (const [file, source] of [
     ['.github/workflows/new.yml', 'run: node scripts/ci/lock-authoring.mjs --write-locks lock --prefix /tmp/x'],
     ['.github/workflows/new.yml', 'run: make chat-migration-lockfiles ENV=test-ci'],
@@ -362,6 +366,10 @@ test('should confine guarded authoring invocations to maintenance entrypoints', 
     ['scripts/other.mjs', 'node scripts/ci/update-tool-locks.mjs --write-locks'],
     ['scripts/other.mjs', 'node tools/memory-mcp-l5/pack.mjs --snapshot-toolchain --root /workspace'],
     ['Makefile', 'build:\n\tnode /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace'],
+    ['packages/remote/Makefile', 'test-remote:\n\tnode /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace/packages/remote'],
+    ['packages/remote/Makefile', 'lock-remote:\n\tnpm install --package-lock-only'],
+    ['packages/other/Makefile', 'lock-remote:\n\tnode /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace/packages/other'],
+    ['.github/workflows/new.yml', 'run: make -f packages/remote/Makefile lock-remote ENV=test-ci'],
   ]) assert.equal(violations(file, source).length, 1, `${file} unauthorized authoring is rejected`);
 });
 
@@ -564,10 +572,12 @@ test('should refuse CI and require explicit --write-locks in the guarded authori
 test('should pin a direct esbuild in every vite 8 tool profile for the DOM lane', () => {
   const root = new URL('../../', import.meta.url);
   const tools = JSON.parse(fs.readFileSync(new URL('scripts/ci/tool-locks.json', root)));
-  const vite8 = Object.entries(tools).filter(([, profile]) => profile.manifest?.dependencies?.vite === '8.0.16');
+  const vite8 = Object.entries(tools).filter(([, profile]) => /^8\./.test(profile.manifest?.dependencies?.vite ?? ''));
   assert.equal(vite8.length, 3, 'exactly three vite 8 DOM profiles (BR01-EX4: two ^0.34.0 plus the 0.56.0 pane graph)');
   const pins = new Set();
+  const vitePins = new Set();
   for (const [key, profile] of vite8) {
+    vitePins.add(profile.manifest.dependencies.vite);
     const pinned = profile.manifest?.dependencies?.esbuild;
     assert.ok(pinned && /^\d+\.\d+\.\d+$/.test(pinned), `${key}: direct esbuild pin`);
     pins.add(pinned);
@@ -575,6 +585,7 @@ test('should pin a direct esbuild in every vite 8 tool profile for the DOM lane'
       `${key}: top-level esbuild lock matches the pin`);
   }
   assert.equal(pins.size, 1, 'single esbuild pin across vite 8 profiles');
+  assert.equal(vitePins.size, 1, 'single vite 8 pin across the vite 8 DOM profiles');
 });
 
 test('should restrict locked-consumer to bound candidate and probe calls', async () => {

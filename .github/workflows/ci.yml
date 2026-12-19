@@ -5,7 +5,7 @@ on:
     branches: [main]
   pull_request:
     # BR861-EX1 and BR-E2-EX1: integration topics qualify without publishing.
-    branches: [main, feat/immo-861-integration, feat/engram-e2-integration, feat/live-stt-l1c]
+    branches: [main, feat/immo-861-integration, feat/engram-e2-integration, feat/live-stt-l1c, feat/remote-r1-mesh]
   workflow_dispatch:
     inputs:
       decision_fixtures_only:
@@ -330,6 +330,7 @@ jobs:
       artifacts_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.artifacts_publish }}
       harness: ${{ steps.filter.outputs.harness }}
       local_scheduler: ${{ steps.filter.outputs.local_scheduler }}
+      remote: ${{ steps.filter.outputs.remote }}
       live_speech: ${{ steps.filter.outputs.live_speech }}
       harness_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.harness_publish }}
       local_scheduler_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.local_scheduler_publish }}
@@ -406,6 +407,7 @@ jobs:
               - 'scripts/ci/consumer-contracts.mjs'
               - 'scripts/ci/consumer-contracts.test.mjs'
               - 'scripts/ci/consumer-boundaries.json'
+              - 'scripts/ci/pages-prod.test.mjs'
               - 'scripts/ci/ci-lockfile-installs.mjs'
               - 'scripts/ci/ci-lockfile-installs.test.mjs'
               - 'scripts/ci/resolve-api-image.mjs'
@@ -427,6 +429,7 @@ jobs:
               - 'scripts/no-python-allowlist.json'
               - '.github/workflows/**'
               - '.security/vulnerability-register.yaml'
+              - 'ui/Dockerfile'
               - 'e2e/**'
               - 'deploy/k8s/**/*.sh'
               - 'deploy/k8s/**/*.sql'
@@ -732,6 +735,16 @@ jobs:
               - 'package.json'
               - 'package-lock.json'
               - 'packages/local-scheduler/**'
+              - '.github/workflows/ci.yml'
+            remote:
+              - 'package.json'
+              - 'package-lock.json'
+              - 'packages/remote/**'
+              - 'packages/cluster-mesh/**'
+              - 'packages/contracts/**'
+              - 'packages/events/**'
+              - 'packages/oauth-verify/**'
+              - 'packages/auth-hono/**'
               - '.github/workflows/ci.yml'
             live_speech:
               - 'package.json'
@@ -1805,6 +1818,40 @@ jobs:
         uses: docker/setup-buildx-action@v4
       - name: Test Live Speech
         run: make test-live-speech ENV=test-ci-live-speech
+
+  # Remote gates: the package carries its own Makefile. One suite runs on the
+  # three installation topologies (package lock, root workspace lock, packed
+  # contracts and cluster-mesh candidates of this commit). The deployment gates
+  # follow on the same checkout: renders, pipeline contracts, the database
+  # witness, then one Node 26 candidate image for the smoke and browser gates.
+  validate-remote:
+    runs-on: ubuntu-latest
+    needs: [changes]
+    if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.remote == 'true' || needs.changes.outputs.global == 'true')
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Setup Docker
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Typecheck, lint, build and test Remote from the package lock
+        run: make -f packages/remote/Makefile typecheck-remote lint-remote build-remote test-remote ENV=test-ci-remote
+      - name: Test Remote from the root workspace lock
+        run: make -f packages/remote/Makefile test-remote-workspace ENV=test-ci-remote
+      - name: Test Remote with the packed contracts and cluster-mesh candidates
+        run: make -f packages/remote/Makefile test-remote-packed ENV=test-ci-remote
+      - name: Check the rendered manifests and the pipeline contracts
+        run: make -f packages/remote/Makefile test-remote-manifests test-remote-pipeline ENV=test-ci-remote
+      - name: Witness the migration Job and the stores on PostgreSQL (zero skip)
+        run: make -f packages/remote/Makefile test-remote-db ENV=test-ci-remote
+      - name: Build the Node 26 candidate image
+        run: make -f packages/remote/Makefile build-remote-image ENV=test-ci-remote
+      - name: Smoke the candidate image under the rendered pod contract
+        run: make -f packages/remote/Makefile test-remote-image ENV=test-ci-remote
+      - name: Drive the candidate image with a real browser
+        run: make -f packages/remote/Makefile test-remote-browser ENV=test-ci-remote
+      - name: Hold the trunk of the candidate image with the published h2a client
+        run: make -f packages/remote/Makefile test-remote-interop ENV=test-ci-remote
 
   # Build API Docker image (independent from API tests)
   build-api-image:
@@ -3606,7 +3653,7 @@ jobs:
               fi ;;
             *) echo "::error title=Publication qualification::cluster-mesh status=${status}: unexpected publication outcome"; exit 1 ;;
           esac
-          make qualify-published-install PKG="$pkg" PEERS=@sentropic/llm-mesh@0.38.13,@sentropic/llm-gateway@0.26.1,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.29.2,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75 QUALIFY_MODE=post-publication REPORT_DIR="$report_dir" QUALIFY_WAIT_ATTEMPTS=36 QUALIFY_PROVENANCE_SHA="$GITHUB_SHA" QUALIFY_PROVENANCE_RUN="$provenance_run" ENV=test-ci-cluster-mesh
+          make qualify-published-install PKG="$pkg" PEERS=@sentropic/llm-mesh@0.38.13,@sentropic/llm-gateway@0.26.1,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.33.0,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75 QUALIFY_MODE=post-publication REPORT_DIR="$report_dir" QUALIFY_WAIT_ATTEMPTS=36 QUALIFY_PROVENANCE_SHA="$GITHUB_SHA" QUALIFY_PROVENANCE_RUN="$provenance_run" ENV=test-ci-cluster-mesh
       - name: Upload Cluster Mesh publication qualification report
         if: always()
         uses: actions/upload-artifact@v4
@@ -3824,7 +3871,7 @@ jobs:
           if [ -z "$status" ]; then echo "::error title=Publication qualification::cluster-mesh publish receipt $receipt has no status= line: publication outcome unknown"; exit 1; fi
           if [ "$status" != published ]; then echo "::notice title=Publication qualification::cluster-mesh status=${status}: qualification runs only after a new publication"; exit 0; fi
           pkg="$(sed -n 's/^pkg=//p' "$receipt")"
-          make qualify-published-install PKG="$pkg" PEERS=@sentropic/llm-mesh@0.38.13,@sentropic/llm-gateway@0.26.1,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.29.2,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75 QUALIFY_MODE=post-publication REPORT_DIR=tmp/ci-manifest-guard/qualify-cluster-mesh ENV=test-ci-cluster-mesh
+          make qualify-published-install PKG="$pkg" PEERS=@sentropic/llm-mesh@0.38.13,@sentropic/llm-gateway@0.26.1,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.33.0,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75 QUALIFY_MODE=post-publication REPORT_DIR=tmp/ci-manifest-guard/qualify-cluster-mesh ENV=test-ci-cluster-mesh
       - name: Upload bootstrap publication receipts and qualification reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -3954,6 +4001,7 @@ jobs:
       - validate-harness
       - validate-local-scheduler
       - validate-live-speech
+      - validate-remote
       - build-api-image
       - api-image-guards
       - build-api-tool-image
@@ -4058,7 +4106,7 @@ jobs:
       validate-chat-ui, validate-cited-source-viewer, validate-cowork-bridge, validate-oauth-verify,
       validate-mcp-auth, validate-mcp-platform, validate-connector-host, validate-auth-hono, validate-auth-client,
       validate-auth-ui, validate-cowork-desktop, validate-contracts, validate-events,
-      validate-chat-core, validate-chat-server, validate-comments, validate-live-speech, validate-skills, validate-flow,
+      validate-chat-core, validate-chat-server, validate-comments, validate-live-speech, validate-remote, validate-skills, validate-flow,
       validate-artifacts, artifacts-qualification, validate-harness, validate-local-scheduler, build-api-image, api-image-guards, build-api-tool-image, api-tool-qualification, api-tool-registry-publish,
       test-api-unit-integration, test-api-sut, test-api-ai, build-ui, build-desktop, test-ui, build-ui-static, test-e2e, e2e-vscode, smoke-idp-screens,
       security-sast-sca, security-code-api, security-code-ui, security-iac, security-container, security-container-e2e, security-container-ui, security-container-api-tool, security-container-api, test-smoke-restore, validate-ci-capacity-metrics,

@@ -132,6 +132,30 @@ unchanged
 assert_sql "SELECT test_assert(NOT EXISTS (SELECT FROM oauth_clients WHERE client_id = 'new-confidential'), 'confidential skip never creates a passwordless client')"
 echo 'PASS: client configuration and unselected whole-row tampering roll back; final client rerun is 0/0'
 
+stage=remote-rollback
+sql -d app -c "INSERT INTO oauth_clients (id, client_id, name, redirect_uris, allowed_scopes, client_secret_hash)
+  VALUES ('prod-remote', 'remote', 'Remote', ARRAY['https://remote.sent-tech.ca/auth/callback'], ARRAY['openid'], 'local-only');
+  INSERT INTO oauth_consents (user_id, client_id, tenant_id, scopes) VALUES ('$OWNER','remote',NULL,ARRAY['openid'])"
+cp /sql/host-map.csv /tmp/hosts
+grep -v '^remote[.]' /tmp/hosts > /sql/host-map.csv
+# A stale registration snapshot and even a public source must never recreate Remote.
+for mode in confidential public; do
+  if [ "$mode" = public ]; then
+    sql -d app -c "UPDATE oauth_clients SET token_endpoint_auth_method='none', client_secret_hash=NULL WHERE client_id='remote'"
+  fi
+  refresh_relay
+  echo 'remote,remote' >> /registration/client-map.csv
+  regen_registration
+  SQL_CLIENTS=remote sync -v dry_run=0
+  unchanged
+done
+sql -d app -c "DELETE FROM oauth_clients WHERE client_id='remote'"
+refresh_relay
+SQL_CLIENTS=remote sync -v dry_run=0
+unchanged
+cp /tmp/hosts /sql/host-map.csv
+echo 'PASS: absent Remote client and grants stay absent after host-map rollback'
+
 stage=client-pages-convergence
 sql -d app -c "INSERT INTO oauth_clients (id, client_id, name, redirect_uris, allowed_scopes, token_endpoint_auth_method, require_pkce, resource_indicators, tenant_id, require_tenant, owner_user_id, created_at, updated_at) VALUES ('prod-pages', 'pages', 'Pages', ARRAY['https://pages.sent-tech.ca/auth/oauth/callback'], ARRAY['openid','profile','email'], 'none', true, ARRAY['https://pages.sent-tech.ca/mcp'], NULL, false, 'prod-user-8', '2026-01-01', '2026-10-01')"
 refresh_relay

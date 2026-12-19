@@ -8,7 +8,7 @@ export const nodeImage = 'node:24-bookworm-slim@sha256:0e0ff40c39bc087845bfb2746
 // replica runners); preprod follows its parent overlay pin. Bind the exact
 // reference to the two runner containers only.
 export const apiImage = 'ghcr.io/rhanka/sentropic-api:main';
-export const prodApiImage = 'ghcr.io/rhanka/sentropic-api@sha256:405a2759af42d54e1bf24d60032bb3ca9ff5d5375def353d9fbb5fd5da0de1ce';
+export const prodApiImage = 'ghcr.io/rhanka/sentropic-api@sha256:d608d5a0b101b4fc2891d428e771635dd31d5871fdbeab2b22f625cdd23e50d5';
 // s5cmd v2.2.2 argv contract: `cp` takes exactly one source and one
 // destination, `run` takes exactly one command file. Anything else (several
 // sources in one `cp`, a missing file argument, another subcommand) fails at

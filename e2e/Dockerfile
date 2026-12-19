@@ -43,22 +43,20 @@ COPY global.setup.ts ./
 # libcrypto3/libssl3 3.5.10-r0 and chromium/chromium-headless-shell 158.0.8127.107-r0
 # replace removed 3.5.9-r0 / 156.0.8078.79-r0 / 158.0.8127.36-r0 pins in Alpine v3.24.
 # 3.5.10-r0 fixes HIGH CVE-2026-107494 / CVE-2026-124709 and satisfies the
-# busybox 1.37.0-r32 dependency below (built against patched OpenSSL).
-# Security: pin busybox 1.37.0-r32 — fixes HIGH CVE-2026-140044
-# (httpd service without explicit document root/user; backported to Alpine
-# 3.24-stable on 2026-12-01).
+# busybox 1.37.0-r35 dependency below (built against patched OpenSSL).
+# BusyBox 1.37.0-r35 fixes CVE-2026-124747 on Alpine 3.24. Keep all three packages in sync.
 # Security: pin ffmpeg 8.1.4-r0 — fixes CRITICAL CVE-2026-135736 and HIGH
 # CVE-2026-125202, -125204, -125213, -125229, -125233, -125250, -135723,
 # -135739, -135743 (FixedVersion 8.1.4-r0 for all 10 ffmpeg CVEs; the
 # libavcodec/libavdevice/libavfilter/libavformat/libavutil/libswresample/
 # libswscale sub-packages resolve to the same 8.1.4-r0 in Alpine v3.24).
-# Security: pin sqlite-libs 3.54.1-r0 — fixes HIGH CVE-2026-119373, -119374
-# and -119379 (FTS5 and session changeset parsing; FixedVersion 3.54.1-r0).
+# Security: sqlite-libs 3.54.1-r1 fixes HIGH CVE-2026-119586 and includes
+# the 3.54.1-r0 fixes for CVE-2026-119373, -119374 and -119379.
 RUN npm ci --legacy-peer-deps --ignore-scripts && \
     apk add --no-cache musl=1.2.6-r3 musl-utils=1.2.6-r3 libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 chromium=158.0.8127.107-r0 \
       chromium-headless-shell=158.0.8127.107-r0 ffmpeg=8.1.4-r0 libexpat=2.11.0-r0 zlib=1.4-r0 libxslt=1.1.43-r4 \
-      libfontenc=1.1.10-r0 libxml2=2.13.9-r5 busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 ssl_client=1.37.0-r32 \
-      sqlite-libs=3.54.1-r0 && \
+      libfontenc=1.1.10-r0 libxml2=2.13.9-r5 busybox=1.37.0-r35 busybox-binsh=1.37.0-r35 ssl_client=1.37.0-r35 \
+      sqlite-libs=3.54.1-r1 && \
     node -e 'const fs=require("node:fs"),path=require("node:path"); const {registry}=require("playwright-core/lib/coreBundle").registry; for(const [name,binary] of [["chromium","/usr/bin/chromium"],["chromium-headless-shell","/usr/bin/chromium-headless-shell"],["ffmpeg","/usr/bin/ffmpeg"]]){const executable=registry.findExecutable(name).executablePath(); fs.mkdirSync(path.dirname(executable),{recursive:true}); fs.symlinkSync(binary,executable); console.log(name,executable,"->",binary);}' && \
     node --input-type=module -e 'import {chromium} from "playwright"; import assert from "node:assert/strict"; import {stat} from "node:fs/promises"; for(const channel of [undefined,"chromium"]){const browser=await chromium.launch({channel}); console.log("Qualified Chromium:",channel??"headless shell",browser.version()); const context=await browser.newContext({recordVideo:{dir:"/tmp/browser-probe"}}); const page=await context.newPage(); await page.setContent("<title>BR78 browser probe</title><main style=\"background:#246;color:white;padding:40px\">BR78 browser probe</main>"); assert.equal(await page.title(),"BR78 browser probe"); await page.waitForFunction(()=>performance.getEntriesByName("first-contentful-paint").length>0,undefined,{timeout:2000}); const png=await page.screenshot({path:"/tmp/browser-probe.png"}); assert.equal(png.subarray(0,8).toString("hex"),"89504e470d0a1a0a"); const video=page.video(); await context.close(); assert.ok((await stat(await video.path())).size>0); await browser.close();}' && \
     rm -rf /root/.npm /tmp/*

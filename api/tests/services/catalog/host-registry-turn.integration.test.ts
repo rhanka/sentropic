@@ -53,7 +53,9 @@ describe('compiled host registry in real chat model discovery', () => {
       await chatService.runAssistantGeneration({ userId: actor.id, ...turn });
     };
     await Promise.all([run(user), run(other)]);
-    expect(seen.get(user.id)).toEqual(expect.arrayContaining(names));
+    expect(seen.get(user.id)?.filter(name => names.includes(name))).toEqual([
+      'artifacts_ensure', 'artifacts_get', 'artifacts_list', 'artifacts_publish',
+    ]);
     expect(seen.get(other.id)?.filter(name => names.includes(name))).toEqual(['artifacts_get', 'artifacts_list']);
     await cmDeleteTenantMembershipsForUser(other.id);
     await run(other, false);

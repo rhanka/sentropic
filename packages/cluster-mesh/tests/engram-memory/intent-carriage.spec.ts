@@ -10,7 +10,7 @@ describe('installed Engram producer intent carriage', () => {
   it('should persist producer bytes and let Engram accept replay and refuse a tampered digest', async () => {
     const installed = JSON.parse(readFileSync(new URL('../package.json',
       import.meta.resolve('@sentropic/engram/memory-substrate')), 'utf8'));
-    expect(installed.version).toBe('0.29.2');
+    expect(installed.version).toBe('0.33.0');
     const h = receiptHydrationHost();
     const store = valueOf(await openModuleStorageCanonicalMemoryStoreV1({
       handle: h.handle, grant: h.grant, scope_binding: h.scopeBinding,
@@ -50,5 +50,29 @@ describe('installed Engram producer intent carriage', () => {
       expect(h.units).toHaveLength(1);
       expect([...h.aggregates]).toEqual(aggregatesBefore);
     } finally { valueOf(await store.close()); }
+  });
+});
+
+describe('PIN-E1 session-front-contracts consumer guard', () => {
+  it('should resolve and dynamically import @sentropic/engram/session-front-contracts at 0.33.0 with R-E2 journal wrapper', async () => {
+    const resolved = import.meta.resolve('@sentropic/engram/session-front-contracts');
+    expect(resolved).toContain('node_modules/@sentropic/engram/');
+    const installed = JSON.parse(readFileSync(new URL('../package.json', resolved), 'utf8'));
+    expect(installed.version).toBe('0.33.0');
+
+    const contracts = await import('@sentropic/engram/session-front-contracts');
+    expect(typeof contracts.createEngramSessionIngestFront).toBe('function');
+    expect(typeof contracts.createEngramSessionJournalPort).toBe('function');
+    expect(typeof contracts.decideSessionDisclosure).toBe('function');
+
+    const ingest = contracts.createEngramSessionIngestFront({
+      store: { transact: async () => ({ ok: false, error: { code: 'UNAVAILABLE', message: 'guard only', retryable: false } }) },
+      authorize: () => ({ ok: true, value: { hasMemoryIdentity: false } }),
+      getReadySlices: () => ({ readySlices: [] }),
+      screenCandidate: () => ({ ok: true, value: 'withheld' }),
+    });
+    const journal = contracts.createEngramSessionJournalPort({ ingest });
+    expect(journal.ingest).toBe(ingest);
+    expect(typeof journal.noteSessionEvent).toBe('function');
   });
 });
