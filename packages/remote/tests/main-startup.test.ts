@@ -125,7 +125,7 @@ test('should enforce mandatory REMOTE_V1_EXPIRES_AT within 14 days, reject calen
   );
 
   assert.throws(
-    () => readMondayServerConfig(mondayEnv({ REMOTE_TENANT_ID: 'other' }), {
+    () => readMondayServerConfig(mondayEnv({ REMOTE_TENANT_ID: 'other/tenant' }), {
       readCredential: readFakeCredential,
       now: () => nowMs,
     }),
