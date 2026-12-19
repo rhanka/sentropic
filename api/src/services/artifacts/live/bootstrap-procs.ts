@@ -5,15 +5,17 @@
  * queue on the node memory budget; `dev` refuses without it. The clean build alone runs with the build heap env.
  * Under W2 static deny, `phase` records the posture and reports established outbound TCP sockets (excluding the
  * :5173 listener and the loopback Vite upstream); it cannot prove NetworkPolicy denial, which stays a Q1 receipt.
- * `snapshot` pages regular files as contiguous base64 slices: `output` (ui/dist, 255 files / 16 MiB / 64 MiB,
+ * `snapshot` pages regular files as contiguous base64 slices: `output` (ui/dist, 255 files / 32 MiB / 64 MiB,
  * links refused) and `dependencies` (the /tmp/install node_modules files, links skipped).
  */
+import { OUTPUT_LIMITS } from './supervisor-transfer';
+
 export const PROCESS_OPS_SOURCE = String.raw`
 AGENT_SECTIONS.push(function processOps(ctx) {
   const { state, at, options } = ctx;
   const OUTPUT_DIR = '/workspace/ui/dist';
   const ROOTS = {
-    output: { dir: OUTPUT_DIR, files: 255, fileBytes: 16777216, totalBytes: 67108864, links: 'refuse', deps: false },
+    output: { dir: OUTPUT_DIR, ...${JSON.stringify(OUTPUT_LIMITS)}, links: 'refuse', deps: false },
     dependencies: { dir: '/tmp/install', files: 65536, fileBytes: 67108864, totalBytes: 1073741824, links: 'skip', deps: true },
   };
   const CHUNK = 786432; const PAGE_ENTRIES = 4096;
