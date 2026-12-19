@@ -16,16 +16,15 @@ export function createStepUpPrompt(
 ): StepUpPromptPanel {
   const doc = parent.ownerDocument;
   const panel = doc.createElement('div');
-  panel.className = 'remote-confirm remote-step-up';
+  panel.className = 'st-card st-chatComposer__body remote-step-up';
   panel.hidden = true;
   panel.setAttribute('role', 'group');
   panel.setAttribute('aria-label', 'Confirmation passkey');
 
   const prompt = doc.createElement('p');
-  prompt.className = 'remote-step-up-prompt';
 
   const detail = doc.createElement('p');
-  detail.className = 'remote-step-up-detail';
+  detail.className = 'st-field__error';
   detail.setAttribute('role', 'alert');
 
   panel.append(prompt, detail);
@@ -35,8 +34,7 @@ export function createStepUpPrompt(
   const confirm = action(panel, STEP_UP_CONTINUE_LABEL, () => {
     if (panel.hidden || confirm.disabled) return;
     onConfirm();
-  });
-  confirm.className = 'remote-step-up-confirm';
+  }, 'primary');
 
   action(panel, STEP_UP_CANCEL_LABEL, () => {
     if (panel.hidden) return;

@@ -12,6 +12,7 @@ import type { RecoveryOp } from './conn-state.ts';
 import { AUTH_CLOSE_CODES, connectBrowser, receiveWindow } from './transport.ts';
 import type { BrowserTransport, ConnectBrowser } from './transport.ts';
 import { catalogueView } from './view.ts';
+import { sessionEmptyState } from './empty.ts';
 
 export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000] as const;
 export type ConnectionState = 'connecting' | 'live' | 'reconnecting' | 'closed';
@@ -27,6 +28,7 @@ export interface ConnectionStateDetail {
 export type ConnState = ConnStateHint;
 
 export interface RemoteOptions {
+  connectionBadge?: HTMLElement;
   connect?: ConnectBrowser;
   terminal?: MountTerminal;
   stopIfIncarnation?: StopIfIncarnation;
@@ -46,33 +48,43 @@ const defaultSchedule = (delayMs: number, callback: () => void) => {
   return () => clearTimeout(timer);
 };
 
-// Load remote.css with the browser entry that mounts this view.
 export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const doc = root.ownerDocument;
-  const shell = doc.createElement('div');
-  shell.className = 'remote-ui';
-  const list = doc.createElement('section');
-  list.className = 'remote-catalogue';
+  const list = doc.createElement('aside');
+  list.className = 'st-appShell__navigationPanel st-navShell';
+  list.setAttribute('aria-labelledby', 'session-list-heading');
   const title = doc.createElement('h1');
+  title.id = 'session-list-heading';
+  title.className = 'st-panelSection__heading st-typography--h4';
   title.textContent = 'Sessions';
-  const status = doc.createElement('p');
+  const header = Object.assign(doc.createElement('div'), { className: 'st-navShell__header' });
+  header.append(title);
+  if (options.connectionBadge) header.append(options.connectionBadge);
+  const status = Object.assign(doc.createElement('p'), { className: 'st-navShell__subtitle' });
   status.setAttribute('role', 'status');
   const nodes = doc.createElement('div');
+  nodes.className = 'st-navShell__body st-appShell__panelRegion';
+  const mainPanel = doc.createElement('main');
+  mainPanel.className = 'st-appShell__main st-navShell__body';
+  mainPanel.id = 'main-panel';
   const detail = doc.createElement('div');
-  detail.className = 'remote-detail';
+  detail.id = 'terminal-panel';
   detail.hidden = true;
   const reconnect = action(list, 'Reconnect', () => {
     connectSocket(true, Boolean(options.autoReconnect && active));
   });
   reconnect.hidden = true;
-  list.prepend(title, status);
-  list.append(nodes);
-  shell.append(list, detail);
-  root.replaceChildren(shell);
+  const notice = Object.assign(doc.createElement('div'), { className: 'st-filterBar' });
+  notice.append(status, reconnect);
+  list.append(header, notice, nodes);
+  const empty = sessionEmptyState(doc);
+  mainPanel.append(empty.panel, detail);
+  root.classList.add('st-appShell__body');
+  root.replaceChildren(list, mainPanel);
 
   let connection: BrowserTransport | undefined;
   let active: ReturnType<typeof openTerminal> | undefined;
-  let activeRow: { ch: number; nodeId: string; sid: string; opener: HTMLElement | null } | undefined;
+  let activeRow: { ch: number; nodeId: string; sid: string } | undefined;
   // Latest validated `conn.state` hint of the live connection (display hint only).
   let lastConnState: ConnState | undefined;
   let nextChannel = 2;
@@ -87,8 +99,12 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const wideQuery = typeof win?.matchMedia === 'function' ? win.matchMedia('(min-width: 48rem)') : undefined;
   const isWide = () => wideQuery ? wideQuery.matches : (win?.innerWidth ?? 0) >= 768;
   const syncPane = () => {
+    reconnect.textContent = doc.documentElement.lang === 'fr' ? 'Reconnecter' : 'Reconnect';
+    empty.update(ready && !activeRow, catalogue.linked, catalogue.available);
+    if (ready) status.textContent = catalogue.linked ? '' :
+      doc.documentElement.lang === 'fr' ? 'Aucun poste connecté' : 'No workstations connected';
+    notice.className = status.textContent ? 'st-navShell__body st-filterBar' : 'st-filterBar';
     list.hidden = Boolean(active) && !isWide();
-    shell.classList.toggle('remote-ui-split', Boolean(active));
   };
   wideQuery?.addEventListener('change', syncPane);
   win?.addEventListener('resize', syncPane);
@@ -104,11 +120,11 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     if (!ready || !row.operable) return;
     const ch = nextChannel++;
     if (active) closeTerminal();
-    activeRow = { ch, nodeId, sid: row.sid, opener: doc.activeElement as HTMLElement | null };
+    activeRow = { ch, nodeId, sid: row.sid };
     catalogue.setActive({ nodeId, sid: row.sid });
     detail.hidden = false;
     active = openTerminal(detail, {
-      ch, nodeId, sid: row.sid, title: row.name || 'Unnamed session', send,
+      ch, nodeId, sid: row.sid, title: row.name || (doc.documentElement.lang === 'fr' ? 'Session sans nom' : 'Unnamed session'), send,
       terminal: options.terminal ?? createXterm, stopIfIncarnation: options.stopIfIncarnation,
       stepUp: options.stepUp, close: closeTerminal,
       getConnState: () => lastConnState,
@@ -127,8 +143,9 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     detail.hidden = true;
     syncPane();
     if (ready && row) send({ t: 'term.close', ch: row.ch, sid: row.sid });
-    if (row?.opener?.isConnected) row.opener.focus();
-    else title.focus();
+    const opener = row && catalogue.button(row.nodeId, row.sid);
+    if (opener) opener.focus();
+    else if (row) title.focus();
   }
 
   function scheduleReconnect() {
@@ -148,6 +165,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     const preserveTerminal = !disposed && Boolean(options.autoReconnect);
     const authClose = closeCode !== undefined && AUTH_CLOSE_CODES.has(closeCode);
     catalogue.clear(preserveTerminal);
+    syncPane();
     if (preserveTerminal) active?.suspend();
     else active?.disconnected();
     reconnect.hidden = false;
@@ -190,6 +208,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     retireConnection(preserveTerminal);
     nextChannel = preserveTerminal && activeRow ? Math.max(nextChannel, activeRow.ch + 1) : 2;
     reconnect.hidden = true;
+    syncPane();
     status.textContent = 'Connecting…';
     options.onConnectionState?.('connecting');
     const credit = receiveWindow(1, send);
@@ -201,7 +220,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
           ready = true;
           reconnectAttempt = 0;
           clearReconnect();
-          status.textContent = 'Waiting for sessions…';
+          status.textContent = '';
+          syncPane();
           options.onConnectionState?.('live');
           credit.grant();
           if (preserveTerminal) active?.resume();
@@ -249,7 +269,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
             active?.receive(frame);
           } else if (frame.t === 'cat.snapshot.part' || frame.t === 'cat.snapshot.end' || frame.t === 'cat.delta') {
             if (!catalogue.receive(frame)) return disconnect();
-            if (frame.t !== 'cat.snapshot.part') status.textContent = '';
+            if (frame.t !== 'cat.snapshot.part') syncPane();
             credit.consumed(bytes);
           } else {
             disconnect();
@@ -268,6 +288,11 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   switchTenant();
   return {
     switchTenant,
+    localize() {
+      catalogue.localize();
+      active?.localize();
+      syncPane();
+    },
     resumeReconnect() {
       if (!disposed && !ready && !connection) scheduleReconnect();
     },
@@ -284,7 +309,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       win?.removeEventListener('resize', syncPane);
       retireConnection();
       options.onConnectionState?.('closed');
-      shell.remove();
+      root.replaceChildren();
     },
   };
 }
