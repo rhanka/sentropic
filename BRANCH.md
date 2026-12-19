@@ -39,6 +39,7 @@
   - [x] Document reason, impact and rollback before any exception.
 
 ## Feedback Loop
+- [x] Version the private Remote feature at 0.1.0 and regenerate both locks through Make. No registry publication.
 - [x] Integrated origin/main at 3a91440b1 (#1270). Only the Remote package and lock versions changed.
 - [x] Aligned the local adapter with DS #497 commit 0ef20b683. Send sessions and submit intents and expose only display fields on controlled permission blocks.
 - [x] React to mixed-version discovery timeout immediately and recover on late qualified capabilities while retaining the same terminal.
