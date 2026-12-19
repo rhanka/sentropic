@@ -106,6 +106,19 @@ owner POST to `/api/v1/enrollment/workspace` accepts one existing proposal.
 A decision never activates a run or grants input. The workstation proposal and
 reservation methods are internal until h2a defines the authenticated exchange.
 
+## Private pair decisions
+
+The migration job adds `remote.pair_decisions`. A pending request has no
+authority. The internal confirmation step compares the site reservation
+and the workstation's confirmation, including the binding, private thread,
+execution, terminal identity, requested scope and fresh share revision.
+A refused request cannot be retried with broader rights.
+
+The internal send check needs the broker's current connection grant, qualified
+clock and exclusive writer lease. It does not acquire control or deliver text.
+The workstation transport and first-send adapter must supply authenticated
+evidence. No HTTP endpoint accepts confirmation or lease claims from a browser.
+
 ## Workstation profile distribution
 
 For h2a #1182, export a version 1 profile from the approved configuration.
