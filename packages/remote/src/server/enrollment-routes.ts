@@ -4,6 +4,7 @@ import {
   createEnrolmentRouter as createRouter, parseCeremonyOpenRequest, parseCeremonyPollRequest,
   ENROLMENT_WIRE_ROUTES as paths, parseRefreshChallengeRequest, parseRefreshRequest, parseEnrolmentStatusRequest,
   ANOMALY_STEP_UP_PURPOSE as verify, anomalyStepUpTargetId, ENROL_REVOKE_PURPOSE as revoke,
+  parseEnrolmentStatusOutcome,
   ENROL_APPROVE_PURPOSE as approve, ENROL_DENY_PURPOSE as deny,
 } from '@sentropic/cluster-mesh/node-enrolment';
 import type { BrowserSession } from '../broker/protocol.ts';
@@ -42,9 +43,14 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
       }));
       if (path === paths.status) {
         const input = parseEnrolmentStatusRequest(body);
+        if (!input || input.tenantId !== auth.handle.policy.tenantId) {
+          return Response.json({ status: 'unknown', serverTime: authority.nowIso() });
+        }
+        await enrollment.initialize();
         const reply = await forward();
-        if (!reply.ok || !input) return reply;
-        const result = await reply.json();
+        if (!reply.ok) return reply;
+        const result = parseEnrolmentStatusOutcome(await reply.json());
+        if (!result) return json(503, 'status-unavailable');
         if (result.status === 'active' && !result.stepUpRequired &&
             !await enrollment.lookup(input.nodeId, input.enrolmentRef)) {
           return Response.json({ status: 'unknown', serverTime: result.serverTime });
@@ -63,7 +69,8 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
       }
       if (path === signed + 'open') {
         const input = parseCeremonyOpenRequest(body);
-        if (!input || input.tenantId !== auth.handle.policy.tenantId || input.workspaceScope !== 'personal' ||
+        if (!input || input.tenantId !== auth.handle.policy.tenantId || input.userId !== enrollment.ownerUserId ||
+            input.workspaceScope !== 'personal' ||
             input.instances?.length || input.usages.length !== 1 || input.usages[0] !== 'sessions.observe') {
           return json(400, 'invalid-request');
         }

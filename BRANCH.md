@@ -2,7 +2,7 @@
 
 ## Objective
 - [ ] Require an owner passkey bound to one anomaly snapshot or one enrollment revocation.
-- [ ] Extend #1281 with the existing Cluster Mesh signed status and refresh protocol.
+- [x] Extend #1281 with the existing Cluster Mesh signed status and refresh protocol.
 - [x] Match h2a #1159 and #1160 using the shared signed ceremony and the dedicated Remote origin.
 
 ## Scope / Guardrails
@@ -47,6 +47,7 @@
 - [x] Disconnect the affected trunk on an anomaly hold or owner revocation and check both in enrollment-pg.ts.
 - [x] Mount owner-only verification and revocation under the shared mesh routes.
 - [x] Exercise step-up and revocation with live site-login and PostgreSQL in fixtures/enrollment-pg.ts.
+- [x] Reject a signed status replay across processes and restrict opening to the mapped account.
 - [x] Exercise signed status, challenge, refresh and replay in migration-job-pg.test.ts via fixtures/enrollment-pg.ts.
 - [x] Bind lease deadlines to live service approval in enrollment-store.ts and trunk-v1.ts.
 - [x] Verify the refresh key projection in credential-projection.test.ts.
