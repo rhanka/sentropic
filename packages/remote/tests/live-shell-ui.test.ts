@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
 import type { ConnectionState } from '../src/ui/catalogue/index.ts';
-import { bootstrapRemoteShell, sessionUnavailableCopy } from '../src/ui/shell/app.ts';
+import { AUTH_REPROBE_DELAYS_MS, bootstrapRemoteShell, sessionUnavailableCopy } from '../src/ui/shell/app.ts';
 import type { RemoteShellSessionInfo } from '../src/ui/shell/app.ts';
 import {
   address, assertCspCleanHtml, assertNoDomHtmlSinks, browserFixture, button, opened, snapshotEnd, snapshotPart, work,
@@ -95,6 +95,7 @@ test('should show an inert retry message without redirecting on 503 and network 
     assert.equal(calls(), 2);
     assert.deepEqual(fixture.redirects, []);
     assert.equal(fixture.root.querySelector('[role="alert"]')!.textContent, copy.message);
+    assert.equal(fixture.window.document.activeElement, button(fixture.root, copy.retry));
 
     button(fixture.root, copy.retry).click();
     await settleProbe();
@@ -140,6 +141,73 @@ test('should keep the session and not redirect when a reconnect re-probe fails t
   assert.deepEqual(fixture.redirects, []);
   assert.equal(button(fixture.root, 'Sign out').hidden, false);
   assert.match(fixture.root.textContent!, new RegExp(unavailableCopy(fixture.root).message));
+});
+function scheduledTimers() {
+  const timers: { delayMs: number; fn: () => void }[] = [];
+  return { timers, schedule(delayMs: number, fn: () => void) { timers.push({ delayMs, fn }); return () => {}; } };
+}
+test('should re-probe on a bounded backoff after an auth close probe fails transiently and resume on 200', async (t) => {
+  const fixture = desktopFixture();
+  const { fetchImpl, calls } = scriptedSessionFetch([200, 503, 'network', 200]);
+  const { timers, schedule } = scheduledTimers();
+  const shell = await bootstrapRemoteShell(fixture.root, { fetchImpl, connect: fixture.connect, terminal: fixture.terminal, schedule });
+  t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
+  const message = unavailableCopy(fixture.root).message;
+  fixture.sockets[0].ready();
+  fixture.sockets[0].handlers.close({ code: 4401 });
+  await settleProbe();
+  assert.equal(calls(), 2);
+  assert.deepEqual(timers.map((timer) => timer.delayMs), AUTH_REPROBE_DELAYS_MS.slice(0, 1));
+  assert.match(fixture.root.textContent!, new RegExp(message));
+  timers[0].fn();
+  await settleProbe();
+  assert.equal(calls(), 3);
+  assert.deepEqual(timers.map((timer) => timer.delayMs), AUTH_REPROBE_DELAYS_MS.slice(0, 2));
+  timers[1].fn();
+  await settleProbe();
+  assert.equal(calls(), 4);
+  assert.equal(timers.length, 3);
+  timers[2].fn();
+  assert.equal(fixture.sockets.length, 2);
+  assert.doesNotMatch(fixture.root.textContent!, new RegExp(message));
+  assert.deepEqual(fixture.redirects, []);
+});
+test('should stop automatic re-probes after the bounded backoff when an auth close probe keeps failing', async (t) => {
+  const fixture = desktopFixture();
+  const { fetchImpl, calls } = scriptedSessionFetch([200, 503, 'network', 502, 503, 503]);
+  const { timers, schedule } = scheduledTimers();
+  const shell = await bootstrapRemoteShell(fixture.root, { fetchImpl, connect: fixture.connect, terminal: fixture.terminal, schedule });
+  t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
+  fixture.sockets[0].ready();
+  fixture.sockets[0].handlers.close({ code: 1008 });
+  await settleProbe();
+  for (let fired = 0; fired < timers.length; fired++) {
+    timers[fired].fn();
+    await settleProbe();
+  }
+  assert.deepEqual(timers.map((timer) => timer.delayMs), AUTH_REPROBE_DELAYS_MS);
+  assert.equal(calls(), 2 + AUTH_REPROBE_DELAYS_MS.length);
+  assert.equal(fixture.sockets.length, 1);
+  assert.deepEqual(fixture.redirects, []);
+  assert.equal(button(fixture.root, 'Sign out').hidden, false);
+  assert.match(fixture.root.textContent!, new RegExp(unavailableCopy(fixture.root).message));
+});
+test('should redirect exactly once when an auth close re-probe answers 401 after a transient failure', async (t) => {
+  const fixture = desktopFixture();
+  const { fetchImpl, calls } = scriptedSessionFetch([200, 503, 401]);
+  const { timers, schedule } = scheduledTimers();
+  const shell = await bootstrapRemoteShell(fixture.root, { fetchImpl, connect: fixture.connect, terminal: fixture.terminal, schedule });
+  t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
+  fixture.sockets[0].ready();
+  fixture.sockets[0].handlers.close({ code: 4401 });
+  await settleProbe();
+  assert.deepEqual(fixture.redirects, []);
+  timers[0].fn();
+  await settleProbe();
+  assert.equal(calls(), 3);
+  assert.equal(timers.length, 1);
+  assert.deepEqual(fixture.redirects, ['/auth/login']);
+  assert.equal(fixture.sockets.length, 1);
 });
 test('should keep split-pane open on desktop, update cat.delta badges in-place, and toggle on 390px mobile', async (t) => {
   const desktop = desktopFixture();
