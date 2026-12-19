@@ -126,6 +126,9 @@ export const DEFAULT_TARGET_MAPPINGS: Readonly<Record<string, TargetMapping>> = 
   'gemini-4-hydrogen': {
     providerId: 'gemini', transportProviderId: 'cloud-code', model: 'gemini-4-hydrogen',
   },
+  'gemini-helium': {
+    providerId: 'gemini', transportProviderId: 'cloud-code', model: 'gemini-helium',
+  },
   'gemini-4-neon': {
     providerId: 'gemini', transportProviderId: 'cloud-code', model: 'gemini-4-neon',
   },
