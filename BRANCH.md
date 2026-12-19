@@ -41,6 +41,7 @@
 - [x] Consume the same-PR auth package in Remote.
 - [x] Apply the enrollment schema through the Remote migration job.
 - [x] Compare enrollment-schema.test.ts against the exported mesh migrations and preserve scoped test selection.
+- [x] Bootstrap the owner and persist the provisioned key without overwriting revocation. Verify backup counts for mesh tables.
 - [ ] Seed the provisioned key once and check service acceptance and revocation at trunk admission.
 - [ ] Bind signed open and poll to the production origin. Trace fresh owner decisions.
 - [ ] Render the bilingual review in the authenticated shell.
