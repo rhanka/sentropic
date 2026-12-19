@@ -72,6 +72,7 @@ describe('llm-mesh model projections', () => {
       'gemini-4-carbon',
       'gemini-4-hydrogen',
       'gemini-4-neon',
+      'gemini-helium',
     ]);
     // Owner rule: the bare Claude 5.5 ids are gateway aliases, never product
     // catalog models; the real models stay seat-only and unlisted here.
@@ -109,7 +110,7 @@ describe('llm-mesh model projections', () => {
       'muse-wonder-1.0',
       'muse-wonder-full-1.0',
     ]);
-    expect(data.models).toHaveLength(49);
+    expect(data.models).toHaveLength(50);
 
     expect(data.defaults).toBeDefined();
     expect(typeof data.defaults.provider_id).toBe('string');

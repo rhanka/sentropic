@@ -451,6 +451,31 @@ describe('Cloud Code runtime client', () => {
     });
   });
 
+  it('maps helium efforts to the announced gemini-helium wire ids', async () => {
+    // Account fetchAvailableModels catalogue (2026-12-19) lists
+    // gemini-helium-low/-medium/-high/-xhigh: medium reaches -medium and
+    // both xhigh and max reach -xhigh, like Neon and Hydrogen.
+    const catalogue = ['gemini-helium-low', 'gemini-helium-medium', 'gemini-helium-high', 'gemini-helium-xhigh'];
+    for (const [effort, wire, level] of [
+      ['low', 'gemini-helium-low', 'LOW'],
+      ['medium', 'gemini-helium-medium', 'MEDIUM'],
+      ['high', 'gemini-helium-high', 'HIGH'],
+      ['xhigh', 'gemini-helium-xhigh', 'XHIGH'],
+      ['max', 'gemini-helium-xhigh', 'XHIGH'],
+    ] as const) {
+      const fetchFn = createFetch(catalogue);
+      await new CloudCodeRuntimeClient(fetchFn).generate({
+        providerId: 'gemini', modelId: 'gemini-helium',
+        messages: [{ role: 'user', content: 'hello' }],
+        reasoning: { effort },
+      }, context);
+      expect(JSON.parse(String(streamInit(fetchFn).body)), effort).toMatchObject({
+        model: wire,
+        request: { generationConfig: { thinkingConfig: { thinkingLevel: level } } },
+      });
+    }
+  });
+
   it('clamps argon xhigh to the announced high wire id', async () => {
     // Argon has no xhigh wire id (agy models, 2026-11-18): keep the
     // existing clamping to high for models without xhigh.
