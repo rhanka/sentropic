@@ -1,59 +1,83 @@
-# feat(cluster-mesh): verify canonical linked graph bytes
+# feat(git-live): permanent SLOC series per PR, day, week and month
 
 ## Objective
-- [x] Bind graph blocks and manifests to the exact safe UTF-8 bytes for GRAPH-EMBED M18.
+- [ ] Implement sentropic-side permanent Git Live SLOC increments (DESIGN-r4) on top of PR #1251 without duplicating `@sentropic/agent-stats-core/sloc` rules.
 
 ## Scope / Guardrails
-- [x] Use synthetic records and structural Engram pins only. Keep codecs and the reader for subsequent lots.
+- [ ] Ports: `API_PORT=9621 UI_PORT=5921 MAILDEV_UI_PORT=1621 ENV=test-gitlive-sloc`.
+- [ ] Make-only workflow with `DOCKER_CONTEXT=kiri`, atomic commits under 150 lines, no attribution trailers.
+- [ ] Do not duplicate `@sentropic/agent-stats-core/sloc` rules; report missing upstream exports cleanly.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `deploy/ci/pages-prod/operator.mjs`
-  - `scripts/ci/pages-prod.test.mjs`
-  - `Makefile`
-  - `packages/cluster-mesh/src/graph/**`
-  - `packages/cluster-mesh/src/compile/contract/**`
-  - `packages/cluster-mesh/src/shared/canonical.ts`
-  - `packages/cluster-mesh/tests/graph/**`
+  - `spec/CLI5_PRODUCT.md`
   - `packages/cluster-mesh/package.json`
   - `packages/cluster-mesh/CHANGELOG.md`
+  - `packages/cluster-mesh/src/live/**`
   - `packages/cluster-mesh/src/memory/host-entry.ts`
+  - `packages/cluster-mesh/tests/live-sloc-*.spec.ts`
+  - `packages/cluster-mesh/tests/fixtures/engram-live-contract-probe.json`
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
   - `package-lock.json`
+  - `api/src/db/live-sloc-schema.ts`
+  - `api/src/db/control-schema.ts`
+  - `api/drizzle/control/0026_live_git_sloc_buckets.sql`
+  - `api/drizzle/control/0027_live_git_sloc_prs.sql`
+  - `api/drizzle/control/meta/_journal.json`
+  - `api/src/services/cluster-mesh/live-sloc-*.ts`
+  - `api/src/services/product/git-sloc*.ts`
+  - `api/src/routes/namespaces/product-git.ts`
+  - `api/src/services/mcp/product-git-schemas.ts`
+  - `api/src/services/mcp/product-provider.ts`
+  - `api/src/services/mcp/client-policy.ts`
+  - `api/tests/unit/cli5-product-spec.test.ts`
+  - `api/tests/unit/hosted-git-sloc-service.test.ts`
+  - `api/tests/unit/live-sloc-*.test.ts`
+  - `api/tests/api/hosted-git-sloc-*.test.ts`
+  - `api/tests/api/product-mcp-sloc.test.ts`
+  - `api/tests/api/product-mcp-provider.test.ts`
+  - `api/tests/api/cluster-mesh-catalog.test.ts`
+  - `ui/src/lib/git-sloc-client.ts`
+  - `ui/src/lib/components/SlocPr*.svelte`
+  - `ui/src/routes/+layout.svelte`
+  - `ui/src/routes/workspaces/[id]/sloc/+page.svelte`
+  - `ui/tests/git-live-sloc-ui-*.test.ts`
 - **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `.github/workflows/**`
 - **Exception process**:
-  - [x] Record reason, impact and rollback before exceptions.
-
-## Pages rollout exception for PR 1263
-- [x] BR1263-EX1 — Allow Makefile to expose a sequenced rollout, offline recovery and local tests. Existing deploy cannot hold IdP through API migrations. Impact is limited to explicit new targets and their validation. Revert the targets and helpers to withdraw the procedure and keep production on hold.
-
-## fix(prod): adapt Pages operator to live export lock and absent artifact-content
-- [x] Keep the exporter precheck and leave image updates to the platform admin.
-- [x] Allow an absent artifact-content deployment during rollback and resume. Still block on replicas, lingering pods or other kubectl errors.
-- [x] Run `make test-pages-prod API_PORT=9995 UI_PORT=6195 MAILDEV_UI_PORT=1995 ENV=test-prod-fix` without cluster access.
-- [x] BR1266-EX1 — Run test-pages-prod at nice 19 in local and CI runs. The Makefile change selects full integration for the mixed operator and test change required by consumer-contracts. Remove the nice prefix to revert.
+  - [ ] Record reason, impact and rollback before touching any conditional or forbidden path.
 
 ## Feedback Loop
-- [x] Stack 0.31.4 on #1256 (61119d4e6). Both PRs target main to run CI. Merge #1256 first. Leave merging to the conductor.
+- [ ] Blocked on upstream `@sentropic/agent-stats-core@0.4.0` (`./sloc`, `monthStartIso`) and `@sentropic/engram-live@0.2.0-pre.2` (`mergedAt`, probe result) for SLOC-2a/2b/2d/2e/3c; continuing with all independent sentropic increments.
 
 ## AI Flaky tests
-- [x] Offline vectors only.
+- [ ] None in scope (deterministic unit, API, SQLite, Postgres, and UI tests only).
 
 ## Orchestration Mode (AI-selected)
-- [x] Multi-branch. Run M2 then M18 serially on 9192/5392/1192 with ENV=test-graph-m2.
+- [x] Single-branch atomic commits on `feat/gitlive-sloc`, PR targeting `main`.
 
 ## UAT Management (in orchestration context)
-- [x] Package only. No interactive UI changes.
+- [ ] Phase A hosted routes return honest `gl6_storage_pending`; UI renders pending banner and Phase B tests qualify storage directly.
 
 ## Plan / Todo (lot-based)
-- [x] Exercise Node SHA-256, byte limits and canonical refusals in tests/graph/bytes.spec.ts.
-- [x] Share the canonical encoder and digest with compile and rerun tests/compile and tests/graph.
-- [x] Compare the same vectors in sandboxed Chromium via tests/graph/opaque.mk and opaque.mjs.
-- [x] Align the host version and packaging fixtures for 0.31.4. Run package tests, type checks, lint and build.
-- [x] Confirm Chromium 153.0.8010.12 reported null origin and about:srcdoc without Web Crypto. Both byte vectors and all 17 refusals matched Node.
-- [x] Reproduce with `nice -n 19 make -f Makefile -f packages/cluster-mesh/tests/graph/opaque.mk test-graph-opaque API_PORT=9192 UI_PORT=5392 MAILDEV_UI_PORT=1192 ENV=test-graph-m2`.
+- [ ] **Lot 1 — Spec & Contract Probe (SLOC-0, SLOC-2s)**
+  - [ ] SLOC-0 D06-bis amendment in `spec/CLI5_PRODUCT.md` and unit test.
+  - [ ] SLOC-2s real `@sentropic/engram-live@0.2.0-pre.1` contract probe and fixture.
+- [ ] **Lot 2 — Storage Port & SQLite Companion Tables (SLOC-3a, SLOC-3b)**
+  - [ ] SLOC-3a `LiveSlocStorePort` preserving `LIVE_GENERATION_DESCRIPTOR_DIGEST`.
+  - [ ] SLOC-3b `LiveSqliteSlocStore` companion tables on `kernel.engine.db` with generation-pinned reads and `@sentropic/cluster-mesh` version bump.
+- [ ] **Lot 3 — Hosted HTTP & MCP Surfaces (SLOC-4a, SLOC-4b, SLOC-5)**
+  - [ ] SLOC-4a SLOC Zod input schemas and Phase A service.
+  - [ ] SLOC-4b Mount `/api/v1/git/v1/sloc/*` routes with `git:live:read` and `workspaceRef` pinning.
+  - [ ] SLOC-5 Register `git_live_sloc_*` MCP tools on `sentropic.product` and update route table.
+- [ ] **Lot 4 — Hosted GL6 Postgres Schema, Store & Rollup (SLOC-7a..7d)**
+  - [ ] SLOC-7a/7b Control schema and SQL migrations for `control.live_git_sloc_*`.
+  - [ ] SLOC-7c/7d `PostgresLiveSlocStore`, multi-repo rollup, and Phase B optional port hook.
+- [ ] **Lot 5 — UI SLOC View & Final Qualification (SLOC-8a, SLOC-8b)**
+  - [ ] SLOC-8a/8b `/workspaces/[id]/sloc` page, auth guard, PR table and detail drawer.
+  - [ ] Typecheck, lint, scoped tests, push draft PR, watch CI green, mark ready for review.
