@@ -20,7 +20,7 @@ function fixture() {
   } };
   const reader = { feed, request, authorized: () => true, approvals: true, cursor };
   const open = () => chatStream({ ...reader, authorized: () => reader.authorized() }, clock);
-  return { feed, reader, open, abort, timer: () => timer };
+  return { feed, reader, open, abort, clock, timer: () => timer };
 }
 const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 const next = async (reader: ReadableStreamDefaultReader<Uint8Array>) => decode((await reader.read()).value!);
@@ -131,7 +131,7 @@ test('an authorized reconnect can resume before the previous request abort arriv
   const first = f.open().body!.getReader();
   assert.match(await next(first), /event: stream_ready/);
   const pending = first.read();
-  const response = chatStream({ ...f.reader, request: new Request('https://remote.invalid') });
+  const response = chatStream({ ...f.reader, request: new Request('https://remote.invalid') }, f.clock);
   assert.equal(response.status, 200);
   assert.equal((await pending).done, true);
   assert.equal(f.timer(), undefined);
@@ -142,6 +142,7 @@ test('an authorized reconnect can resume before the previous request abort arriv
   f.feed.receive(nodeToApp[0], 0);
   assert.match(await replay, /capabilities/);
   await second.cancel();
+  assert.equal(f.timer(), undefined);
 });
 
 test('a foreign cursor receives resync without evicting the current reader', async () => {
