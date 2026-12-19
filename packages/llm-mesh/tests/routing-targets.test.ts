@@ -1223,3 +1223,37 @@ it('defaults to exact identity without enabling the cross-model table', () => {
   expect(resolve('gpt-6.1-sol')).toEqual([{ providerId: 'openai', transportProviderId: 'codex', model: 'gpt-6.1-sol' }]);
   expect(resolve('gpt-6.2-sol')).toEqual([{ providerId: 'openai', transportProviderId: 'codex', model: 'gpt-6.2-sol' }]);
 });
+
+describe('Gemini Helium (gemini-helium)', () => {
+  const target = { providerId: 'gemini', transportProviderId: 'cloud-code', model: 'gemini-helium' };
+
+  it('declares the catalog profile from the Cloud Code catalogue evidence', () => {
+    const profile = modelProfiles.find((candidate) => candidate.modelId === 'gemini-helium');
+    expect(profile).toMatchObject({
+      providerId: 'gemini',
+      modelId: 'gemini-helium',
+      label: 'Gemini Helium',
+      reasoningTier: 'advanced',
+    });
+    expect(profile?.capabilities.contextWindowTokens).toBe(1_048_576);
+    expect(profile?.capabilities.maxOutputTokens).toBe(262_144);
+    expect(profile?.capabilities.reasoning.supportedEfforts).toEqual(['low', 'medium', 'high', 'xhigh']);
+  });
+
+  it('routes the id faithfully on the cloud-code transport and keeps Hydrogen', () => {
+    expect(createCanonicalTargetResolver()('gemini-helium')).toEqual(target);
+    expect(createCanonicalTargetCandidatesResolver()('gemini-helium')).toEqual([target]);
+    expect(createCanonicalTargetResolver()('gemini-4-hydrogen')).toEqual({
+      providerId: 'gemini', transportProviderId: 'cloud-code', model: 'gemini-4-hydrogen',
+    });
+    expect(describeCanonicalTargetRoutes().filter((route) => route.requestedId === 'gemini-helium'))
+      .toEqual([{ requestedId: 'gemini-helium', ...target, kind: 'faithful' }]);
+  });
+
+  it('accepts effort suffixes as routing controls', () => {
+    for (const effort of ['low', 'medium', 'high', 'xhigh', 'max'] as const) {
+      expect(normalizeExactModelId(`gemini-helium-${effort}`)).toBe('gemini-helium');
+      expect(isExactModelTarget(`gemini-helium-${effort}`, { providerId: 'gemini', model: 'gemini-helium' })).toBe(true);
+    }
+  });
+});
