@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { orderedDigest } from '../profile/json.js';
 import { ArtifactOperationError } from './failures.js';
 import type { GitBinding } from './git-contracts.js';
-import { validateGitBindingTarget } from './git-registry.js';
+import { automaticPublicationDelegated, validateGitBindingTarget } from './git-registry.js';
 import type { GitPortTarget } from './git-port.js';
 import type { GitToolInvocation, GitToolsDeps } from './git-tools-contracts.js';
 import { requireCodeRight, requireOwner } from './git-tools-publish.js';
@@ -120,13 +120,7 @@ async function attachTarget(deps: GitToolsDeps, binding: GitBinding, inv: GitToo
   return { storageScopeId: binding.storageScopeId, repoId: binding.repoId, branch: binding.branch,
     subPath: binding.subPath, principalId: inv.actorId, outputDir: deps.outputDir ?? 'dist' };
 }
-/** OD2 (G0 v3 §1.2): delegated publication is host policy, never a caller claim. */
 async function assertAutoPublish(deps: GitToolsDeps, repoId: string, branch: string, channel: string, inv: GitToolInvocation) {
   const repo = await deps.registry.get(inv.storageScopeId, repoId);
-  const policy = repo?.publicationPolicy;
-  const designated = policy?.sharedPublishers.some(entry => entry.branch === branch &&
-    entry.principalIds.includes(inv.actorId));
-  const ok = policy?.delegatedPublication === 'personal-only' ? channel === 'personal'
-    : policy?.delegatedPublication === 'designated-shared' ? channel === 'personal' || designated === true : false;
-  if (!ok) throw new ArtifactOperationError('git_auto_publish_refused', { publicDetails: { reason: 'delegation_policy' } });
+  if (!automaticPublicationDelegated(repo, { branch, channel, principalId: inv.actorId })) throw new ArtifactOperationError('git_auto_publish_refused', { publicDetails: { reason: 'delegation_policy' } });
 }
