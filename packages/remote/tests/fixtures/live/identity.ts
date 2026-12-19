@@ -13,13 +13,13 @@ export interface IdentityOptions {
 
 const base64url = (value: string) => Buffer.from(value).toString('base64url');
 
-export function identityProvider(options: IdentityOptions) {
+export function identityProvider(options: IdentityOptions, issuedAt = Date.now) {
   const { issuer, clientId } = options;
   const keys = generateKeyPairSync('ed25519');
   const codes = new Map<string, { nonce: string; challenge: string; authTime: number }>();
 
   function idToken(nonce: string, authTime: number): string {
-    const now = Math.floor(Date.now() / 1000);
+    const now = Math.floor(issuedAt() / 1000);
     const input = [{ alg: 'EdDSA', kid: 'live-1', typ: 'JWT' }, {
       iss: issuer, aud: clientId, sub: options.subject, tid: options.tenantId, jti: randomUUID(), nonce,
       acr: 'urn:sentropic:loa:passkey-fresh', amr: ['hwk', 'user', 'mfa'], auth_time: authTime, iat: now, exp: now + 600,

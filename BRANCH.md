@@ -1,6 +1,7 @@
-# feat(remote): verify Remote enrollment status and renew workstation leases
+# feat(remote): confirm workstation anomalies and revocation with fresh passkeys
 
 ## Objective
+- [x] Require an owner passkey bound to one anomaly snapshot or one enrollment revocation.
 - [x] Extend #1281 with the existing Cluster Mesh signed status and refresh protocol.
 - [x] Match h2a #1159 and #1160 using the shared signed ceremony and the dedicated Remote origin.
 
@@ -28,6 +29,8 @@
   - [x] Record reason, impact and rollback before exceptions.
   - [x] BR1281-EX1 (conductor, 2026-12-19) — selected fixture pins auth-hono 0.19.2 while this PR packs 0.19.3. Update only the packaging fixture manifest and lock to verify the sibling archive. Roll back both pins together with the auth-hono bump.
 
+  - [x] BR1281-EX2 (2026-12-19, same conductor exception) — the owner revocation purpose requires auth-hono 0.19.4. Pin only the selected fixture and lock to the packed sibling to preserve the packaging gate. Roll both back to 0.19.3 with the revocation change.
+
 ## Feedback Loop
 - [x] The conductor confirmed the nonce-free unknown poll result and authorized the missing denial purpose in auth-hono.
 
@@ -41,6 +44,16 @@
 - [ ] On preprod, compare the CLI fingerprint and code, confirm with a passkey and check remote up. Repeat with denial.
 
 ## Plan / Todo (lot-based)
+- [x] List owner workstations and reject a changed anomaly during review in enrollment-pg.ts.
+- [x] Offer per-device verification and revocation in the signed-in shell.
+- [x] Check the account dialog with enrollment-ui.test.ts.
+- [x] Prove revocation rejects the old key and test expiry with an independent laptop.
+- [x] Keep the exhaustive purpose check in step-up-auth-hono.test.ts.
+- [x] Bind revocation proofs and preserve the verified issue time in auth-hono. Cover site-login-step-up.spec.ts.
+- [x] Update the selected packaging fixture for the new auth-hono archive under BR1281-EX2.
+- [x] Disconnect the affected trunk on an anomaly hold or owner revocation and check both in enrollment-pg.ts.
+- [x] Mount owner-only verification and revocation under the shared mesh routes.
+- [x] Exercise step-up and revocation with live site-login and PostgreSQL in fixtures/enrollment-pg.ts.
 - [x] Reject a signed status replay across processes and restrict opening to the mapped account.
 - [x] Exercise signed status, challenge, refresh and replay in migration-job-pg.test.ts via fixtures/enrollment-pg.ts.
 - [x] Bind lease deadlines to live service approval in enrollment-store.ts and trunk-v1.ts.

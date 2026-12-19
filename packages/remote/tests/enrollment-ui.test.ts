@@ -70,3 +70,41 @@ for (const decision of ['approve', 'deny', 'expired', 'missing proof']) {
     }
   });
 }
+
+test('only one workstation and one verification challenge leave the account dialog', async t => {
+  const { window, root, connect } = browserFixture();
+  const fetchImpl: typeof fetch = async (url, init) => {
+    if (url === '/auth/session') return Response.json({
+      userId: 'owner', email: 'owner@example.test', tenantId: 'sentropic', expiresAt: Date.now() + 300000,
+    });
+    assert.equal(url, '/api/v1/enrollment/workstations');
+    assert.equal(init?.method, 'POST');
+    assert.equal(init?.credentials, 'same-origin');
+    return Response.json([
+      { enrolmentRef: 'er_one', deviceName: '<img src=x>', fingerprint: 'ABCD', challengeId: 'current',
+        clientMeta: { clientVersion: '1.0', platform: 'linux', arch: 'arm64' } },
+      { enrolmentRef: 'er_two', deviceName: 'Second device', fingerprint: 'EFGH' },
+    ]);
+  };
+  const shell = await bootstrapRemoteShell(root, { fetchImpl, connect });
+  t.after(async () => { shell.dispose(); await window.happyDOM.close(); });
+  const language = root.querySelector('select')!;
+  language.value = 'fr';
+  language.dispatchEvent(new window.Event('change'));
+  button(root, 'Postes').click();
+  await settle();
+  const dialog = root.querySelector('dialog')!;
+  assert.match(dialog.textContent!, /<img src=x>.*ABCD.*linux.*arm64.*Second device.*EFGH/u);
+  assert.equal(dialog.querySelector('img,script,[style]'), null);
+  const forms = Array.from(dialog.querySelectorAll('form'));
+  assert.deepEqual(forms.map(f => new URL(f.action).pathname.split('/').pop()),
+    ['start-verify', 'start-revoke', 'start-revoke']);
+  assert.deepEqual(forms.map(f => [...f.querySelectorAll('input')].map(input => input.value)),
+    [['er_one', 'current'], ['er_one'], ['er_two']]);
+  const submitter = button(root, 'Je reconnais cette activité');
+  forms[0].addEventListener('submit', event => event.preventDefault());
+  forms[0].dispatchEvent(new window.SubmitEvent('submit', { submitter, cancelable: true }));
+  assert.ok(forms.every(f => f.querySelector('button')?.disabled));
+  button(root, 'Fermer').click();
+  assert.equal(root.querySelector('dialog'), null);
+});

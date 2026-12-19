@@ -65,6 +65,7 @@
     "src/ui/shell/app.ts",
     "src/ui/shell/base.css",
     "src/ui/shell/enrollment.ts",
+    "src/ui/shell/workstations.ts",
     "src/ui/shell/index.html",
     "src/ui/step-up/blank.html",
     "src/ui/step-up/client.ts",
