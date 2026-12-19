@@ -188,7 +188,9 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
       clientMeta: { ...renewal.clientMeta, arch: 'arm64' } }, key.privateKey);
     return (await postNode('refresh', input)).json();
   };
+  const beforeHold = await workstation(t, peer(ref), []);
   assert.equal((await refreshChangedDevice()).stepUpRequired, true);
+  assert.equal((await beforeHold.next('err')).code, 'public-key-revoked');
   await workstation(t, peer(ref), [], 'err');
   const view = await ownerAction('step-up/view');
   assert.equal(view.status, 200);
@@ -201,10 +203,12 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
   assert.equal((await ownerAction('step-up/confirm')).status, 403);
   assert.equal((await refreshChangedDevice()).stepUpRequired, false);
   assert.equal((await ownerAction('revoke')).status, 403);
+  const beforeRevoke = await workstation(t, peer(ref), []);
   await verifyOwner('revoke');
   assert.equal((await ownerAction('revoke', config.enrollmentRef)).status, 403);
   assert.deepEqual(await (await ownerAction('revoke')).json(), { revoked: true, enrolmentRef: ref });
   assert.equal((await ownerAction('revoke')).status, 403);
+  assert.equal((await beforeRevoke.next('err')).code, 'public-key-revoked');
   assert.equal(await status(statusRequest('status-00000000003')), 'revoked');
   await workstation(t, peer(approved.enrolmentRef), [], 'err');
   await db.query("update remote.cme_enrolments set status='revoked' where node_id=$1", [config.nodeId]);

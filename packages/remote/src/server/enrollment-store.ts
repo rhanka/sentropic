@@ -19,7 +19,7 @@ export interface ApprovedKey {
 
 export function createEnrollmentStore(config: MondayServerConfig, connectionString: string,
   audit: AuditSinkPort<BrokerReceipt>, now: () => number, log: (message: string) => void,
-  refreshNonceKey?: Uint8Array) {
+  refreshNonceKey?: Uint8Array, disconnect?: (ref: string) => void) {
   const { meshId, endpoint, oidcClientId, maxStepUpProofAge, maxEnrolmentAgeDays: days } = config.base;
   const { tenantId, ownerUserId: userId } = config;
   const pool = new pg.Pool({ connectionString, max: 6, connectionTimeoutMillis: 2000,
@@ -40,6 +40,10 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
   }, { config: security });
   const authority = new Authority({
     store, refreshNonceKey, config: security, binding: { meshId, endpoint }, siteClient: 'remote',
+    onLinkClose: ({ enrolmentRef }) => disconnect?.(enrolmentRef),
+    onLifecycle: ({ kind, enrolmentRef }) => {
+      if (kind === 'step-up-required' || kind === 'hard-expired') disconnect?.(enrolmentRef);
+    },
     ownerClientId: oidcClientId, now: () => new Date(now()),
     audit: { append: async event => {
       const receipt = { event: 'enrollment' as const, count: 1, decision: event.kind.slice(event.kind.indexOf('.') + 1),
