@@ -1,57 +1,60 @@
-# feat(llm-mesh): add Mistral 5 Flash and Nano to the catalog
+# chore(cluster-mesh): pin the Engram peer to 0.33.0
 
 ## Objective
-- [x] Declare `mistral-5-flash` and `mistral-5-nano` (provider `mistral`) with the dated aliases `mistral-5-0-flash` and `mistral-5-0-nano`.
+- [x] Move `@sentropic/cluster-mesh` from `@sentropic/engram` 0.29.2 to the published 0.33.0 (exact development pin, peer `>=0.33.0 <0.34.0`) and release it as 0.31.5.
 
 ## Scope / Guardrails
-- [x] Follow the existing Mistral catalog and alias patterns. Leave unknown capabilities omitted and mark them UNVERIFIED. No provider network calls.
+- [x] Keep every recorded install universe, lock, fixture and qualification artifact coherent with 0.33.0, through make targets only.
+- [x] No Engram edit; no cluster-mesh runtime change; synthetic data only.
+- [x] Leave the stale root override `@sentropic/engram@0.29.1` untouched (it matches no installed node).
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `package-lock.json`
-  - `api/package-lock.json`
-  - `api/tests/api/models.test.ts`
-  - `api/tests/unit/mistral-provider.test.ts`
-  - `api/tests/unit/llm-runtime-stream.test.ts`
-  - `packages/llm-mesh/package.json`
-  - `packages/llm-mesh/CHANGELOG.md`
-  - `packages/llm-mesh/src/catalog.ts`
-  - `packages/llm-mesh/src/providers.ts`
-  - `packages/llm-mesh/src/routing-targets.ts`
-  - `packages/llm-mesh/src/generated-model-council.ts`
-  - `packages/llm-mesh/tests/routing-targets.test.ts`
-  - `packages/llm-mesh/tests/equivalence-council.test.ts`
-  - `packages/llm-mesh/tests/decision-public-surface.test.ts`
-  - `packages/llm-mesh/tests/transport/mistral-runtime-client.test.ts`
-  - `packages/llm-gateway/tests/target.test.ts`
-  - `scripts/llm-model-equivalences/council.source.json`
-  - `packages/cluster-mesh/tests/fixtures/train.ts`
-  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
-  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
-- **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
+  - `packages/cluster-mesh/package.json`
+  - `packages/cluster-mesh/CHANGELOG.md`
+  - `packages/cluster-mesh/src/modules/catalog.ts`
+  - `packages/cluster-mesh/src/memory/host-entry.ts`
+  - `packages/cluster-mesh/tests/mcp-memory.spec.ts`
+  - `packages/cluster-mesh/tests/engram-memory/intent-carriage.spec.ts`
+  - `packages/cluster-mesh/tests/engram-memory/dreaming-local.spec.ts`
+  - `packages/cluster-mesh/tests/engram-memory/closing-host.ts`
+  - `packages/cluster-mesh/tests/engram-memory/qualification.mk`
+  - `packages/cluster-mesh/tests/storage/cold-workspace.sh`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
+  - `tools/memory-mcp-l5/artifacts/**`
+- **Forbidden Paths (must not change in this branch)**:
   - `docker-compose*.yml`
   - `.cursor/rules/**`
-  - `packages/llm-mesh/src/node/**`
+  - `plan/NN-BRANCH_*.md`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `.github/workflows/**`
-  - `api/drizzle/*.sql`
+  - `.github/workflows/**` — used by `BR24-EX2`
+  - `scripts/ci/**` — used by `BR24-EX1`
+  - `package-lock.json`, `api/package-lock.json` — used by `BR24-EX3`
+- **Exception process**:
+  - [x] Record reason, impact and rollback before exceptions.
 
 ## Feedback Loop
-- [x] The three cluster-mesh train fixtures follow the llm-mesh 0.38.19 bump. The final version is set at merge time after the #1264 and #1265 queue order is decided.
+- [x] BR24-EX1 — `scripts/ci` recorded install universe follows the 0.33.0 peer. Reason: the four shallow cluster-mesh tool profiles in `scripts/ci/tool-locks.json` key on `@sentropic/engram@0.29.2`, and the wiring and lockfile tests assert the 0.29.2 tuple and root record. Impact: CI tool catalog (renewed by `make lock-ci-tools`) and test assertions only. Rollback: revert the commits carrying this exception.
+- [x] BR24-EX2 — `.github/workflows/ci.yml` post-publication PEERS tuple requests `@sentropic/engram@0.33.0`, which the new peer floor requires. Impact: release-train qualification tuple only, mirrored in `scripts/ci/publishable-ci-wiring.test.mjs`. Rollback: revert the commit carrying this exception.
+- [x] BR24-EX3 — root and api locks re-authored by `make lock-root` and `make lock-api`. Engram 0.33.0 nests under `packages/cluster-mesh/node_modules` because `packages/remote` installs the published cluster-mesh 0.30.18 with the 0.29 peer. Impact: recorded locks only. Rollback: revert the lock commits.
+- [ ] `attention`: the P1 pre-candidate manifest needs `make memory-l5-pack` after the lock commit (it binds HEAD and the committed lock), then the new digest goes into `qualification.mk`.
 
 ## AI Flaky tests
-- [x] No exceptions.
+- [x] Not applicable (no AI test in scope).
 
 ## Orchestration Mode (AI-selected)
-- [x] Mono-branch.
+- [x] Mono-branch + cherry-pick. Single dependency move, one test cycle with `ENV=lot24-engram-033`.
 
-## UAT Management
-- [x] Verify catalog, routing and alias resolution with unit tests. No UI or CLI changes.
+## UAT Management (in orchestration context)
+- [x] Package only. No UI change.
 
 ## Plan / Todo (lot-based)
-- [x] Add the catalog profiles, provider registries, faithful routes, dated aliases and council exclusions.
-- [x] Pin the profiles, routes, aliases and council exclusions in llm-mesh and API tests.
-- [x] Bump llm-mesh to 0.38.19 provisionally and refresh the workspace locks and cluster-mesh train fixtures.
-- [ ] Refresh the selected lock integrity from this PR's guarded llm-mesh candidate.
+- [x] Pin the peer and development dependency, catalog range, cold-workspace tools, PEERS tuples and pin assertions to 0.33.0.
+- [x] Bump cluster-mesh to 0.31.5 with host entry, changelog and selected fixture alignment.
+- [x] Rename and renew the four engram tool profiles with `make lock-ci-tools LOCK_PROFILES="@sentropic/engram@0.33.0"`.
+- [x] Re-author the root and api locks with `make lock-root` and `make lock-api`.
+- [x] Run `make test-ci-lockfile-installs`, `make test-publishable-manifests SCOPE=scripts/ci/publishable-ci-wiring.test.mjs`.
+- [x] Run `make typecheck-cluster-mesh`, `make lint-cluster-mesh`, `make test-cluster-mesh` with `ENV=lot24-engram-033`.
+- [ ] Regenerate the P1 pre-candidate manifest with `make memory-l5-pack STAGE=pre-candidate` after the lock commit and update `qualification.mk`.
