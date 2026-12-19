@@ -16,7 +16,9 @@
     startPasskeyAuthentication,
     getWebAuthnErrorMessage,
   } from '../webauthn.js';
-  import AuthFederationButtons from './AuthFederationButtons.svelte';
+  // Registers <st-login-screen>: the design-system login screen shared by every Sentropic host.
+  import '@sentropic/design-system-elements/login';
+  import type { StLoginScreen } from '@sentropic/design-system-elements/login';
 
   interface Props {
     transport: AuthUiTransport;
@@ -45,6 +47,10 @@
     oauthContinuation?: string;
     /** Relative `returnUrl` parameter from the current login page, forwarded when no `continue` is set. */
     returnUrl?: string;
+    /** Sign-up link of the design-system login screen (hosts forward their OAuth continuation). */
+    registerHref?: string;
+    /** Screen language; defaults to the document language. */
+    locale?: 'fr' | 'en';
   }
 
   let {
@@ -58,6 +64,8 @@
     magicLinkSignIn = false,
     oauthContinuation,
     returnUrl,
+    registerHref = '/auth/register',
+    locale,
   }: Props = $props();
 
   const resolvedLabels = $derived(createDefaultAuthUiLabels(labels ?? {}));
@@ -116,6 +124,8 @@
   }
 
   async function handleLogin(): Promise<void> {
+    // The screen stays interactive during the request (see `busy` below), so guard re-entry here.
+    if (loading) return;
     loading = true;
     error = '';
     try {
@@ -154,10 +164,55 @@
     }
   }
 
-  function handleLostDevice(): void {
+  function handleLostDevice(event: Event): void {
+    event.preventDefault();
     showLostDevice = true;
     onLostDevice?.();
   }
+
+  function handleProvider(event: CustomEvent<{ id: string }>): void {
+    const provider = federationProviders.find((candidate) => candidate.id === event.detail.id);
+    if (provider) window.location.assign(provider.startHref);
+  }
+
+  let loginScreen = $state<StLoginScreen>();
+
+  // Properties (not attributes) so arrays and label objects reach the element intact.
+  $effect(() => {
+    const screen = loginScreen;
+    if (!screen) return;
+    screen.locale = locale ?? (document.documentElement.lang.startsWith('en') ? 'en' : 'fr');
+    screen.labels = {
+      title: resolvedLabels.loginTitle,
+      subtitle: webauthnSupported ? resolvedLabels.loginSupportedHint : resolvedLabels.loginUnavailable,
+      passkey: loading ? resolvedLabels.loginButtonLoading : resolvedLabels.loginButton,
+      lostDevice: resolvedLabels.loginLostDevice,
+      register: resolvedLabels.loginNoAccount,
+      divider: resolvedLabels.federationDividerLabel,
+      provider: resolvedLabels.federationContinueWith,
+    };
+    screen.providers = federationProviders.map(({ id, label }) => ({ id, label }));
+    screen.registerHref = registerHref;
+    // Never `busy`: the element then drops the lost-device and sign-up hrefs and blocks their
+    // events, while both stay available during a pending passkey request. The passkey label shows
+    // the pending state and `handleLogin` ignores repeated clicks.
+    screen.busy = false;
+    screen.disabled = !webauthnSupported;
+    screen.error = error;
+  });
+
+  $effect(() => {
+    const screen = loginScreen;
+    if (!screen) return;
+    screen.addEventListener('st-passkey', handleLogin);
+    screen.addEventListener('st-lost-device', handleLostDevice);
+    screen.addEventListener('st-provider', handleProvider);
+    return () => {
+      screen.removeEventListener('st-passkey', handleLogin);
+      screen.removeEventListener('st-lost-device', handleLostDevice);
+      screen.removeEventListener('st-provider', handleProvider);
+    };
+  });
 </script>
 
 <div class="auth-ui-login">
@@ -205,51 +260,24 @@
         </Button>
       </form>
     {/if}
+  {:else if !showLostDevice}
+    <section aria-label={resolvedLabels.loginTitle}>
+      <st-login-screen bind:this={loginScreen} data-testid="auth-ui-login-screen"></st-login-screen>
+    </section>
   {:else}
-    <header class="auth-ui-header">
-      <Typography variant="h2" align="center">{resolvedLabels.loginTitle}</Typography>
-      <Typography variant="body-sm" tone="muted" align="center">
-        {webauthnSupported ? resolvedLabels.loginSupportedHint : resolvedLabels.loginUnavailable}
-      </Typography>
-    </header>
-
-    {#if !webauthnSupported}
-      <Alert tone="error" title={error} />
-    {:else if !showLostDevice}
-      <div class="auth-ui-section">
-        {#if error}
-          <Alert tone="error" title={error} />
-        {/if}
-        <Button variant="primary" type="button" onclick={handleLogin} disabled={loading}>
-          {loading ? resolvedLabels.loginButtonLoading : resolvedLabels.loginButton}
+    <div class="auth-ui-section">
+      <Alert tone="info" title={resolvedLabels.loginLostDeviceTitle} message={resolvedLabels.webauthnRegisterNotice} />
+      <div class="auth-ui-actions">
+        <slot name="register-new-device">
+          <Typography variant="body-sm" tone="muted">{resolvedLabels.loginRegisterNewDevice}</Typography>
+        </slot>
+      </div>
+      <div class="auth-ui-actions">
+        <Button variant="ghost" type="button" onclick={() => (showLostDevice = false)}>
+          {resolvedLabels.loginBackToLogin}
         </Button>
-        <div class="auth-ui-actions">
-          <Button variant="ghost" type="button" onclick={handleLostDevice}>
-            {resolvedLabels.loginLostDevice}
-          </Button>
-        </div>
-        <div class="auth-ui-actions">
-          <slot name="no-account">
-            <Typography variant="body-sm" tone="muted">{resolvedLabels.loginNoAccount}</Typography>
-          </slot>
-        </div>
-        <AuthFederationButtons providers={federationProviders} {labels} />
       </div>
-    {:else}
-      <div class="auth-ui-section">
-        <Alert tone="info" title={resolvedLabels.loginLostDeviceTitle} message={resolvedLabels.webauthnRegisterNotice} />
-        <div class="auth-ui-actions">
-          <slot name="register-new-device">
-            <Typography variant="body-sm" tone="muted">{resolvedLabels.loginRegisterNewDevice}</Typography>
-          </slot>
-        </div>
-        <div class="auth-ui-actions">
-          <Button variant="ghost" type="button" onclick={() => (showLostDevice = false)}>
-            {resolvedLabels.loginBackToLogin}
-          </Button>
-        </div>
-      </div>
-    {/if}
+    </div>
   {/if}
 </div>
 
