@@ -57,6 +57,6 @@
 - [x] Lot 1 gate — `make test-auth-ui` 64/64 and the selected fixture aligned on auth-ui 0.9.4.
 - [x] Lot 2 — IdP web and the sentropic UI install Elements 0.24.0 and pass the sign-up link.
 - [x] Lot 2 gate — `make build-idp-web` and `make typecheck-idp-web` pass.
-- [ ] Lot 3 — E2E check that the DS screen renders and the passkey button calls the login options handler.
-- [ ] Lot 4 — Screenshots, PR, CI green.
-- [ ] Lot 5 — Federation buttons follow the server configuration (`GET /api/v1/auth/federation/providers`) on the IdP and the sentropic `/auth/login`; Google is optional and no button shows when nothing is configured.
+- [x] Lot 3 — E2E check that the DS screen renders and the passkey button calls the login options handler.
+- [x] Lot 4 — Screenshots, PR, CI green.
+- [x] Lot 5 — Federation buttons follow the server configuration (`GET /api/v1/auth/federation/providers`) on the IdP and the sentropic `/auth/login`; Google is optional and no button shows when nothing is configured.
