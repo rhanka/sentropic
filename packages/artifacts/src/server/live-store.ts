@@ -1,5 +1,6 @@
 import { createKeyMutex } from './ports.js';
 import { ArtifactOperationError } from './failures.js';
+import type { FinalizeTxClient } from './commit/types.js';
 
 export interface LiveIdentity { storageScopeId: string; artifactId: string; bindingGeneration: number }
 /** A-LIVE Amendment 1: idle strictly after 900 s since the last qualifying access; there is no absolute lifetime. */
@@ -65,6 +66,9 @@ export interface LiveInvitationLedger {
 }
 export interface LiveTransaction {
   record: LiveDraftRecord | undefined;
+  /** The adapter's connection of this transaction, when it has one. An authority that reads the same database during the
+   * transaction uses it: a second connection taken under the artifact's lock could exhaust the pool. */
+  readonly client?: FinalizeTxClient;
   getObject(ref: string): Promise<LiveEnvelope | undefined>;
   putObject(ref: string, envelope: LiveEnvelope): Promise<void>;
   collectObjects(): Promise<number>;
@@ -93,6 +97,9 @@ export function liveWorkerPending(record: Pick<LiveDraftRecord, 'revision' | 'ru
 }
 export const liveIdentityKey = (identity: LiveIdentity): string => JSON.stringify([
   identity.storageScopeId, identity.artifactId, identity.bindingGeneration]);
+/** Advisory key every Postgres live transition of one artifact takes first, whatever its generation. */
+export const liveLockKey = (identity: Pick<LiveIdentity, 'storageScopeId' | 'artifactId'>): string => JSON.stringify([
+  'live', identity.storageScopeId, identity.artifactId]);
 
 const openInvitation = (row: LiveInvitationRecord) => row.status === 'pending' || row.status === 'active';
 function memoryInvitations(identity: LiveIdentity, rows: Map<string, LiveInvitationRecord>, epochs: Map<string, number>) {
