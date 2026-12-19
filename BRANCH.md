@@ -49,7 +49,7 @@
 ## Plan / Todo (lot-based)
 - [x] Record one scoped decision per reserved request in the rollout database and include it in migration-job-pg.test.ts.
 - [ ] Exercise agreement, conflict, replay, read-only policy and writer expiry in fixtures/enrollment-pg.ts.
-- [ ] Apply the site checks to h2a #1149 share revisions and #1151 grant and lease deadlines.
+- [x] Apply the site checks to h2a #1149 share revisions and #1151 grant and lease deadlines.
 - [ ] Run type checks, database, manifest and Remote suites.
 - [x] Expose one pending workspace at a time to the signed-in owner and test create, link, cancel, origin and hold checks in enrollment-pg.ts.
 - [x] Preserve per-workstation recovery and workspace checks in the same enrollment store.
