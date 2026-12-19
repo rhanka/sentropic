@@ -108,4 +108,5 @@
 - [x] Document profile selection, one signed request per workstation, passkey scope and service limits.
 - [x] Validate the Remote candidate, lazy packaging and ci-gate on d44919bd4.
 - [x] Integrate c48ac7127 with its Cluster Mesh 0.31.5 fixture and retain the Remote plan.
+- [x] Integrate main through 871939035, retaining artifacts 0.2.35 and auth-hono 0.19.3 in the selected fixture.
 - [ ] Verify final PR checks and review.
