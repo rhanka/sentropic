@@ -74,7 +74,7 @@
   - [x] SLOC-3b `LiveSqliteSlocStore` companion tables on `kernel.engine.db` with generation-pinned reads and `@sentropic/cluster-mesh` version bump.
 - [ ] **Lot 3 — Hosted HTTP & MCP Surfaces (SLOC-4a, SLOC-4b, SLOC-5)**
   - [x] SLOC-4a SLOC Zod input schemas and Phase A service.
-  - [ ] SLOC-4b Mount `/api/v1/git/v1/sloc/*` routes with `git:live:read` and `workspaceRef` pinning.
+  - [x] SLOC-4b Mount `/api/v1/git/v1/sloc/*` routes with `git:live:read` and `workspaceRef` pinning.
   - [ ] SLOC-5 Register `git_live_sloc_*` MCP tools on `sentropic.product` and update route table.
 - [ ] **Lot 4 — Hosted GL6 Postgres Schema, Store & Rollup (SLOC-7a..7d)**
   - [ ] SLOC-7a/7b Control schema and SQL migrations for `control.live_git_sloc_*`.
