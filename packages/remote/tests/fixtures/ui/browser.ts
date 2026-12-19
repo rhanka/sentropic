@@ -61,7 +61,7 @@ export function browserFixture() {
 }
 
 export function button(root: HTMLElement, label: string): HTMLButtonElement {
-  const element = [...root.querySelectorAll('button')].find((item) => item.textContent === label);
+  const element = [...root.querySelectorAll('button')].find((item) => (item.getAttribute('aria-label') ?? item.textContent) === label);
   if (!element) throw new Error('Missing button ' + label);
   return element;
 }
