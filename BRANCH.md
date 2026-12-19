@@ -118,3 +118,4 @@
 - [x] Sync origin/main through 371384701 for session grouping.
 - [x] Sync origin/main through cf67d2774 for mobile controls and language switching.
 - [x] Sync origin/main through 51c38b6a9 for responsive shell tests.
+- [x] Sync origin/main through f09a5c02f for the integrated session recovery tests.
