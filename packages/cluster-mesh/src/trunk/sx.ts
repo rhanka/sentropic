@@ -81,9 +81,12 @@ const object = (x: unknown): x is Fields => typeof x === 'object' && x !== null 
   (Object.getPrototypeOf(x) === Object.prototype || Object.getPrototypeOf(x) === null);
 const closed = (x: Fields, ...keys: string[]) => Object.keys(x).every(k => keys.includes(k));
 const positive = (x: unknown): x is number => Number.isSafeInteger(x) && Number(x) > 0;
+const count = (x: unknown): x is number => x === 0 || positive(x);
 const id = (x: unknown): x is string => typeof x === 'string' && /^[\x21\x23-\x5b\x5d-\x7e]{1,64}$/.test(x);
 const text = (x: unknown): x is string => typeof x === 'string' && !/[\ud800-\udfff]/u.test(x);
 const oneOf = (x: unknown, ...values: string[]) => typeof x === 'string' && values.includes(x);
+const list = (x: unknown, max: number): x is Fields[] => Array.isArray(x) && x.length <= max && x.every(object);
+const unique = (values: unknown[]) => new Set(values).size === values.length;
 
 function preview(d: Fields, value: unknown, ...keys: string[]): boolean {
   if (!text(value)) return false;
@@ -93,9 +96,44 @@ function preview(d: Fields, value: unknown, ...keys: string[]): boolean {
 }
 
 const reason = (x: unknown) => typeof x === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(x);
-const boundary = (x: unknown) => x === 0 || positive(x);
-const bits = ['ptyBytes', 'structuredDeltas', 'completePermissionContext', 'literalInput', 'permissionResponse'];
+const bits = ['ptyBytes', 'structuredDeltas', 'literalInput', 'completePermissionContext', 'permissionResponse',
+  'completeQuestionContext', 'questionResponse'];
 const detail = (x: unknown) => text(x) && x.trim().length > 0;
+const optional = (m: Fields, key: string, check: (x: unknown) => boolean) => !(key in m) || check(m[key]);
+
+// A local-only offer has a public reason, no handle and no actions.
+function offer(m: Fields, actions: unknown, ...keys: string[]): boolean {
+  if (!closed(m, 'displayId', 'offerRevision', 'expiresAt', 'requestId', 'reason', ...keys) ||
+    !id(m.displayId) || !id(m.offerRevision) || !positive(m.expiresAt) || !Array.isArray(actions)) return false;
+  if ('reason' in m) return !('requestId' in m) && reason(m.reason) && actions.length === 0;
+  return optional(m, 'requestId', id) && actions.length > 0;
+}
+
+function choice(c: Fields): boolean {
+  return closed(c, 'choiceId', 'label', 'effect', 'lifetime', 'scope', 'destination') && id(c.choiceId) &&
+    detail(c.label) && oneOf(c.effect, 'allow', 'deny', 'interrupt') &&
+    oneOf(c.lifetime, 'once', 'turn', 'session', 'persistent') &&
+    optional(c, 'scope', detail) && optional(c, 'destination', detail) &&
+    (c.lifetime === 'once' || 'scope' in c) && (c.lifetime !== 'persistent' || 'destination' in c);
+}
+
+function formField(f: Fields): boolean {
+  const options = f.options;
+  if (!closed(f, 'fieldId', 'type', 'prompt', 'required', 'header', 'description', 'options', 'minSelected',
+    'maxSelected', 'allowOther', 'defaultOptionIds') || !id(f.fieldId) || !detail(f.prompt) ||
+    typeof f.required !== 'boolean' || !optional(f, 'header', text) || !optional(f, 'description', text)) return false;
+  if (f.type !== 'selection') {
+    return oneOf(f.type, 'text', 'boolean', 'number') &&
+      !['options', 'minSelected', 'maxSelected', 'allowOther', 'defaultOptionIds'].some(k => k in f);
+  }
+  if (!list(options, 64) || options.length === 0 || !options.every(o => closed(o, 'optionId', 'label', 'description') &&
+    id(o.optionId) && detail(o.label) && optional(o, 'description', text))) return false;
+  const ids = options.map(o => o.optionId);
+  const min = f.minSelected ?? 0;
+  const max = f.maxSelected ?? ids.length + (f.allowOther === true ? 1 : 0);
+  return unique(ids) && count(min) && count(max) && min <= max && optional(f, 'allowOther', x => typeof x === 'boolean') &&
+    optional(f, 'defaultOptionIds', x => Array.isArray(x) && unique(x) && x.length <= max && x.every(v => ids.includes(v)));
+}
 
 function statusData(d: Fields): boolean {
   if (!closed(d, 'status', 'metadata') || !object(d.metadata)) return false;
@@ -103,28 +141,37 @@ function statusData(d: Fields): boolean {
   switch (d.status) {
     case 'capabilities':
       return closed(m, 'revision', 'readyForInput', 'liveBoundary', 'reason', ...bits) &&
-        positive(m.revision) && typeof m.readyForInput === 'boolean' && boundary(m.liveBoundary) &&
-        (!('reason' in m) || reason(m.reason)) &&
-        bits.every(k => oneOf(m[k], 'installed-qualified', 'contract-only', 'unavailable'));
+        positive(m.revision) && typeof m.readyForInput === 'boolean' && count(m.liveBoundary) &&
+        optional(m, 'reason', reason) && bits.every(k => oneOf(m[k], 'installed-qualified', 'contract-only', 'unavailable'));
     case 'gap':
-      return closed(m, 'reason', 'liveBoundary') && reason(m.reason) && boundary(m.liveBoundary);
+      return closed(m, 'reason', 'liveBoundary') && reason(m.reason) && count(m.liveBoundary);
     case 'delivery':
-      return closed(m, 'reason', 'disposition', 'inputId', 'requestId') &&
-        oneOf(m.disposition, 'applied', 'refused', 'uncertain') && reason(m.reason) &&
-        ('inputId' in m ? !('requestId' in m) && id(m.inputId) : id(m.requestId));
+      if (!closed(m, 'reason', 'disposition', 'inputId', 'requestId', 'persistence', 'policyReceiptRef') ||
+        !oneOf(m.disposition, 'applied', 'refused', 'uncertain') || !reason(m.reason)) return false;
+      if ('inputId' in m) return id(m.inputId) && !['requestId', 'persistence', 'policyReceiptRef'].some(k => k in m);
+      // Only a verified save earns `saved`, which always names its private workstation receipt.
+      return id(m.requestId) && optional(m, 'persistence', x => oneOf(x, 'saved', 'not_saved', 'uncertain', 'not_applicable')) &&
+        optional(m, 'policyReceiptRef', id) && ('policyReceiptRef' in m ? 'persistence' in m : m.persistence !== 'saved');
     case 'started': return closed(m);
     case 'user_message':
-      return id(m.messageId) && (!('inputId' in m) || id(m.inputId)) &&
-        preview(m, m.text, 'messageId', 'text', 'inputId');
+      return id(m.messageId) && optional(m, 'inputId', id) && preview(m, m.text, 'messageId', 'text', 'inputId');
     case 'approval_required':
-      return closed(m, 'displayId', 'requestId', 'toolCallId', 'toolName', 'argsDigest',
-        'scope', 'expiresAt', 'detail', 'target') && id(m.displayId) &&
-        (!('requestId' in m) || id(m.requestId)) && id(m.toolCallId) && id(m.toolName) &&
-        typeof m.argsDigest === 'string' && /^[a-f0-9]{64}$/.test(m.argsDigest) &&
-        id(m.scope) && positive(m.expiresAt) && detail(m.detail) && detail(m.target);
+      return offer(m, m.choices, 'toolCallId', 'toolName', 'argsDigest', 'detail', 'target', 'choices') &&
+        id(m.toolCallId) && id(m.toolName) && typeof m.argsDigest === 'string' && /^[a-f0-9]{64}$/.test(m.argsDigest) &&
+        detail(m.detail) && detail(m.target) && list(m.choices, 16) && m.choices.every(choice) &&
+        unique(m.choices.map(c => c.choiceId));
     case 'approval_resolved':
-      return closed(m, 'displayId', 'outcome') && id(m.displayId) &&
-        oneOf(m.outcome, ...TRUNK_SX_DECISIONS, 'expired', 'cancelled');
+      return closed(m, 'displayId', 'offerRevision', 'outcome', 'choiceId') && id(m.displayId) && id(m.offerRevision) &&
+        oneOf(m.outcome, 'answered', 'expired', 'cancelled') && optional(m, 'choiceId', id) &&
+        (m.outcome === 'answered' || !('choiceId' in m));
+    case 'question_required':
+      return offer(m, m.actions, 'isBlocking', 'actions', 'fields') && typeof m.isBlocking === 'boolean' &&
+        Array.isArray(m.actions) && unique(m.actions) && m.actions.every(a => oneOf(a, ...SX_FORM_ACTIONS)) &&
+        list(m.fields, 64) && m.fields.every(formField) && unique(m.fields.map(f => f.fieldId)) &&
+        (m.fields.length > 0 || !m.actions.includes('submit'));
+    case 'question_resolved':
+      return closed(m, 'displayId', 'offerRevision', 'outcome') && id(m.displayId) && id(m.offerRevision) &&
+        oneOf(m.outcome, 'submitted', 'skipped', 'declined', 'cancelled', 'expired');
     default: return false;
   }
 }
@@ -148,35 +195,26 @@ function eventData(kind: unknown, d: Fields): boolean {
 /** Refine decoded wire JSON before dispatch. Reject nested data before recursive JCS measurement. */
 export function isSxRecord(record: unknown): record is SxRecord {
   if (!object(record) || !id(record.sid)) return false;
-  switch (record.t) {
-    case 'sx.event': {
-      const p = record.payload;
-      if (!id(record.producer) || !positive(record.cliSeq) || !object(p) ||
-        !closed(p, 'turnId', 'sequence', 'data') || !id(p.turnId) || !positive(p.sequence) ||
-        !object(p.data) || !eventData(record.kind, p.data)) return false;
-      const control = record.kind === 'status' && oneOf(p.data.status, 'capabilities', 'gap', 'delivery');
-      if (control !== p.turnId.startsWith('view:') || (control && p.sequence !== 1)) return false;
-      break;
-    }
-    case 'sx.input':
-      if (!id(record.inputId) || !text(record.text) || !record.text.trim() ||
-        /[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(record.text)) return false;
-      break;
-    case 'sx.permission':
-      if (!id(record.requestId)) return false; // validateTrunkRecord checks the decision below.
-      break;
-    default: return false;
-  }
+  if (record.t === 'sx.event') {
+    const p = record.payload;
+    if (!id(record.producer) || !positive(record.cliSeq) || !object(p) ||
+      !closed(p, 'turnId', 'sequence', 'data') || !id(p.turnId) || !positive(p.sequence) ||
+      !object(p.data) || !eventData(record.kind, p.data)) return false;
+    const control = record.kind === 'status' && oneOf(p.data.status, 'capabilities', 'gap', 'delivery');
+    if (control !== p.turnId.startsWith('view:') || (control && p.sequence !== 1)) return false;
+  } else if (!oneOf(record.t, 'sx.input', 'sx.permission', 'sx.answer')) return false;
+  // The generic schema validates the complete command body, so generic and strict checks agree on commands.
   return validateTrunkRecord(record).ok;
 }
 
+/** v2 announces the structured reply profile. A v1 peer that ignores it never receives a v2 reply. */
 export type SxWatch = SxEnvelope & {
-  t: 'x-sx-watch'; producer: string | null; afterCliSeq: number;
+  t: 'x-sx-watch-v2'; producer: string | null; afterCliSeq: number;
   receivedThroughSeq: number; receivedThroughBytes: number; sendLimitSeq: number; sendLimitBytes: number;
 };
 
 export function isSxWatch(value: unknown): value is SxWatch {
-  return object(value) && value.t === 'x-sx-watch' && id(value.sid) &&
+  return object(value) && value.t === 'x-sx-watch-v2' && id(value.sid) &&
     (value.producer === null || id(value.producer)) && validateTrunkRecord(value).ok;
 }
 
