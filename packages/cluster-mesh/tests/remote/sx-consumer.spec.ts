@@ -44,8 +44,8 @@ it('keeps workstation choices on the command wire without submitting or launchin
     const { appToNode } = sxWireVectors();
     const commands = appToNode.slice(1).map(command => decodeTrunkFrame(encodeTrunkFrame(command)));
     expect(commands.every(isSxRecord)).toBe(true);
-    expect(commands.map(c => c.t)).toEqual(['sx.input', 'sx.permission', 'sx.permission', 'sx.permission']);
-    expect(commands.slice(1).map(c => c.decision)).toEqual(['allow-once', 'allow-always', 'deny']);
+    expect(commands.map(c => c.t)).toEqual(['sx.input', 'sx.permission', 'sx.permission']);
+    expect(commands.slice(1).map(c => c.decision)).toEqual(['allow', 'deny']);
     expect(submit).not.toHaveBeenCalled();
     expect(launch).not.toHaveBeenCalled();
     expect(dispatch).not.toHaveBeenCalled();
