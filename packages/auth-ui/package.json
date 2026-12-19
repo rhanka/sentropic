@@ -67,6 +67,11 @@
       "svelte": "./src/components/AuthFederationButtons.svelte",
       "import": "./src/components/AuthFederationButtons.svelte"
     },
+    "./components/AuthFederationVerifyEmail.svelte": {
+      "types": "./src/components/AuthFederationVerifyEmail.svelte.d.ts",
+      "svelte": "./src/components/AuthFederationVerifyEmail.svelte",
+      "import": "./src/components/AuthFederationVerifyEmail.svelte"
+    },
     "./components/AuthLinkedIdentities.svelte": {
       "types": "./src/components/AuthLinkedIdentities.svelte.d.ts",
       "svelte": "./src/components/AuthLinkedIdentities.svelte",
