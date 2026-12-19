@@ -45,7 +45,7 @@
 - [x] Resolve the signed trunk identity from PostgreSQL and enforce the granted usage.
 - [ ] Seed the provisioned key once and check service acceptance and revocation at trunk admission.
 - [x] Bind signed open and poll to the production origin. Trace fresh owner decisions.
-- [ ] Render the bilingual review in the authenticated shell.
+- [x] Render the bilingual review in the authenticated shell.
 - [x] Exercise signed enrollment and the trunk in migration-job-pg.test.ts with fixtures/enrollment-pg.ts.
 - [ ] Exercise enrollment-ui.test.ts and the existing trunk, database and shell suites.
 - [ ] Document rollout and verify type checks, tests, PR checks and review.
