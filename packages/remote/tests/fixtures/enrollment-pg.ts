@@ -231,9 +231,12 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
   } finally {
     await restarted.close();
   }
-  const expired = await (await open()).json();
+  assert.equal((await open()).ok, false, 'the revoked public key cannot be enrolled again');
+  const newRequest = await open(false, laptop, 'laptop');
+  assert.equal(newRequest.status, 200);
+  const expired = await newRequest.json();
   clock.advance(600001);
-  assert.equal((await poll(expired)).status, 'expired');
+  assert.equal((await poll(expired, false, laptop)).status, 'expired');
   assert.equal((await post('view', expired)).status, 410);
   const probe = (path: string) => fetch('http://127.0.0.1:' + live.healthPort + path);
   assert.equal((await probe('/startupz')).status, 200);
