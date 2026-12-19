@@ -25,7 +25,7 @@ export function sessionEmptyState(doc: Document) {
   const message = Object.assign(doc.createElement('p'), { className: 'st-empty-state__message' });
   content.append(title, message);
   panel.append(content);
-  const snippet = Object.assign(doc.createElement('pre'), { className: 'st-codeSnippet', dir: 'ltr' });
+  const snippet = Object.assign(doc.createElement('pre'), { className: 'st-codeSnippet st-typography--align-start', dir: 'ltr' });
   snippet.append(Object.assign(doc.createElement('code'), { className: 'st-codeSnippet__code', textContent: commands }));
   const feedback = Object.assign(doc.createElement('p'), { className: 'st-empty-state__message' });
   feedback.setAttribute('role', 'status');

@@ -116,3 +116,4 @@
 - [x] Sync origin/main through db4f566cc for account actions.
 - [x] Sync origin/main through 35cb87318 for workstation enrolment guidance.
 - [x] Sync origin/main through 371384701 for session grouping.
+- [x] Sync origin/main through cf67d2774 for mobile controls and language switching.
