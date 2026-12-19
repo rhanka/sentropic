@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.34
+
+- Raise the publication ceiling to 32 MiB per file and retain the 64 MiB release ceiling.
+
 ## 0.2.33
 
 - Ship the M3 publication and serving consumers of the verified references: the guarded

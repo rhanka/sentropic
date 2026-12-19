@@ -67,7 +67,7 @@ export function compileArtifactsProfile(input: ArtifactProviderProfile): Compile
       if (op.limits[minimum] > op.limits[maximum]) throw new Error('inconsistent profile bounds');
     }
     // Server maxima are hard ceilings: profile limit keys may only move BELOW
-    // them (255 files / 16 MiB per file / 64 MiB per release), never above.
+    // them (255 files / 32 MiB per file / 64 MiB per release), never above.
     const limitCeilings: Record<string, number> = {
       publishFilesMax: SERVER_MAX_FILES_PER_RELEASE,
       releaseFilesMax: SERVER_MAX_FILES_PER_RELEASE,
