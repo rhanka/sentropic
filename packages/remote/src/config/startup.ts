@@ -16,6 +16,7 @@ const secretReferenceKeys = [
 const optionalSecretReferenceKeys = ['REMOTE_PREVIOUS_SESSION_KEY_REF'] as const;
 
 const configKeys = new Set([
+  'REMOTE_CLUSTER_PROFILE',
   'REMOTE_PUBLIC_ORIGIN',
   'REMOTE_MESH_ID',
   'REMOTE_TENANT_ID',
@@ -68,7 +69,7 @@ export const credentialDirectory = '/run/remote/credentials';
 
 export interface RemoteAuthorityBinding {
   readonly serviceId: 'remote';
-  readonly meshId: 'remote-preprod' | 'remote-prod';
+  readonly meshId: string;
   readonly endpoint: string;
 }
 
@@ -93,7 +94,8 @@ export interface AuditHttpBinding extends AuditBindingBase {
 export type AuditBinding = AuditPostgresBinding | AuditHttpBinding;
 
 export interface RemoteConfig extends RemoteAuthorityBinding {
-  readonly tenantId: 'sentropic';
+  readonly profile: 'production' | 'enterprise' | 'qualification';
+  readonly tenantId: string;
   readonly publicOrigin: string;
   readonly oidcIssuer: string;
   readonly oidcClientId: string;
@@ -206,8 +208,7 @@ export function credentialFile(
   return credentialDirectory + '/' + key.slice(0, -'_REF'.length);
 }
 
-/** The platform tenant. The app never reuses its own name or the owner's. */
-const tenantId = 'sentropic';
+const clusterIdentifier = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 
 /** Monday Option A compensation: the v1 deadline never exceeds 14 days. */
 const maxTimeboxMs = 14 * 86_400_000;
@@ -295,10 +296,6 @@ function readUtcErrorBoundMs(env: Environment): number | undefined {
  * configuration, never credentials: the public key itself stays a secret file.
  */
 function readMondayScope(env: Environment): { ownerUserId: string; pinnedNodeId: string } {
-  const tenant = env.REMOTE_TENANT_ID ?? tenantId;
-  if (tenant !== tenantId) {
-    invalid('REMOTE_TENANT_ID', 'must be ' + tenantId);
-  }
   const owner = required(env, 'REMOTE_OWNER_USER_ID');
   if (!uuidSubject.test(owner)) {
     invalid('REMOTE_OWNER_USER_ID', 'must be a subject identifier');
@@ -341,20 +338,27 @@ export function readRemoteConfig(env: Environment, options: StartupOptions = {})
     }
   }
 
-  const meshId = required(env, 'REMOTE_MESH_ID');
-  if (meshId !== 'remote-preprod' && meshId !== 'remote-prod') {
-    invalid('REMOTE_MESH_ID', 'must identify the preprod or prod mesh');
+  const profile = required(env, 'REMOTE_CLUSTER_PROFILE');
+  if (profile !== 'production' && profile !== 'enterprise' && profile !== 'qualification') {
+    invalid('REMOTE_CLUSTER_PROFILE', 'must be production, enterprise or qualification');
   }
+  const meshId = required(env, 'REMOTE_MESH_ID');
+  const tenantId = required(env, 'REMOTE_TENANT_ID');
+  if (!clusterIdentifier.test(meshId)) invalid('REMOTE_MESH_ID', 'must be a cluster identifier');
+  if (!clusterIdentifier.test(tenantId)) invalid('REMOTE_TENANT_ID', 'must be a tenant identifier');
   const publicOrigin = required(env, 'REMOTE_PUBLIC_ORIGIN');
-  const expectedOrigin = meshId === 'remote-preprod'
-    ? 'https://preprod.remote.sent-tech.ca'
-    : 'https://remote.sent-tech.ca';
-  if (publicOrigin !== expectedOrigin) {
-    invalid('REMOTE_PUBLIC_ORIGIN', 'must match the origin for REMOTE_MESH_ID');
+  const origin = httpsUrl(publicOrigin, 'REMOTE_PUBLIC_ORIGIN');
+  if (origin.origin !== publicOrigin) invalid('REMOTE_PUBLIC_ORIGIN', 'must be a bare HTTPS origin');
+  const preprod = /(?:^|[._-])preprod(?:[._-]|$)/iu;
+  if (profile !== 'qualification' && (preprod.test(meshId) || preprod.test(origin.hostname))) {
+    invalid('REMOTE_CLUSTER_PROFILE', 'preproduction requires explicit qualification');
   }
 
   const oidcIssuer = required(env, 'REMOTE_OIDC_ISSUER');
-  httpsUrl(oidcIssuer, 'REMOTE_OIDC_ISSUER');
+  const issuer = httpsUrl(oidcIssuer, 'REMOTE_OIDC_ISSUER');
+  if (profile !== 'qualification' && preprod.test(issuer.hostname)) {
+    invalid('REMOTE_CLUSTER_PROFILE', 'preproduction issuer requires explicit qualification');
+  }
   const oidcRedirectUri = required(env, 'REMOTE_OIDC_REDIRECT_URI');
   const redirect = httpsUrl(oidcRedirectUri, 'REMOTE_OIDC_REDIRECT_URI');
   if (redirect.href !== oidcRedirectUri || redirect.origin !== publicOrigin ||
@@ -412,6 +416,7 @@ export function readRemoteConfig(env: Environment, options: StartupOptions = {})
 
   return Object.freeze({
     serviceId: 'remote',
+    profile,
     meshId,
     endpoint: 'wss://' + new URL(publicOrigin).host + remoteMounts.trunk,
     tenantId,

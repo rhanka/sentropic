@@ -90,7 +90,7 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
       const { tokenIssuedAt, ...proof } = live;
       if (!tokenIssuedAt || !Number.isSafeInteger(tokenIssuedAt)) return json(403, 'step-up-invalid');
       const { meshId, tenantId } = owner;
-      if ((meshId !== 'remote-preprod' && meshId !== 'remote-prod') || tenantId !== 'sentropic') {
+      if (meshId !== view.value.meshId || tenantId !== view.value.tenantId) {
         return json(403, 'scope-mismatch');
       }
       const grant = await gate.consumeStepUpProof({

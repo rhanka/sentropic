@@ -97,7 +97,7 @@ export interface MondayAuthConfig {
 
 export interface MondayServerConfig {
   readonly base: RemoteConfig;
-  readonly tenantId: 'sentropic';
+  readonly tenantId: string;
   readonly ownerUserId: string;
   readonly nodeId: string;
   readonly enrollmentRef: string;
@@ -267,9 +267,6 @@ export function readMondayServerConfig(
     if (!compositionKeys.has(key)) baseEnv[key] = value;
   }
 
-  const tenantId = env.REMOTE_TENANT_ID ?? 'sentropic';
-  if (tenantId !== 'sentropic') invalid('REMOTE_TENANT_ID', 'must be sentropic');
-
   const ownerUserId = requiredValue(env, 'REMOTE_OWNER_USER_ID');
   const nodeId = requiredValue(env, 'REMOTE_PINNED_NODE_ID');
   const enrollmentRef = env.REMOTE_ENROLMENT_REF === undefined
@@ -322,7 +319,7 @@ export function readMondayServerConfig(
 
   return Object.freeze({
     base,
-    tenantId: 'sentropic',
+    tenantId: base.tenantId,
     ownerUserId,
     nodeId,
     enrollmentRef,
