@@ -205,7 +205,7 @@ describe('createSiteLogin — POST /auth/step-up', () => {
     await expect(expired.json()).resolves.toEqual({ code: 'unauthenticated' });
   });
 
-  it.each(['enrol-approve', 'enrol-deny'])('binds %s to the requested ceremony', async (purpose) => {
+  it.each(['enrol-approve', 'enrol-deny', 'enrol-revoke', 'anomaly-step-up'])('binds %s to the requested ceremony', async (purpose) => {
     const fixture = await boot();
     const response = await stepUp(fixture, { purpose, returnTo: RETURN_PATH, targetId: TARGET });
     expect(response.status).toBe(303);

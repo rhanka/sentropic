@@ -21,7 +21,7 @@ export interface ApprovedKey {
 
 export function createEnrollmentStore(config: MondayServerConfig, connectionString: string,
   audit: AuditSinkPort<BrokerReceipt>, now: () => number, log: (message: string) => void,
-  refreshNonceKey?: Uint8Array) {
+  refreshNonceKey?: Uint8Array, disconnect?: (ref: string) => void) {
   const { meshId, endpoint, oidcClientId, maxStepUpProofAge, maxEnrolmentAgeDays: days } = config.base;
   const { tenantId, ownerUserId: userId } = config;
   const pool = new pg.Pool({ connectionString, max: 6, connectionTimeoutMillis: 2000,
@@ -42,6 +42,10 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
   }, { config: security });
   const authority = new Authority({
     store, refreshNonceKey, config: security, binding: { meshId, endpoint }, siteClient: 'remote',
+    onLinkClose: ({ enrolmentRef }) => disconnect?.(enrolmentRef),
+    onLifecycle: ({ kind, enrolmentRef }) => {
+      if (kind === 'step-up-required' || kind === 'hard-expired') disconnect?.(enrolmentRef);
+    },
     replayGuard: {
       async consume({ namespace, nonce, acceptUntilMs, nowMs }): Promise<ReplayDecision> {
         if (!Number.isSafeInteger(acceptUntilMs) || !Number.isSafeInteger(nowMs) ||
@@ -159,6 +163,28 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     });
   }
 
+  async function ownerWorkstations() {
+    await initialize();
+    return adapter.all(
+      'select enrolment_ref as "enrolmentRef", device_name as "deviceName", fingerprint, ' +
+      `step_up_challenge_id as "challengeId", step_up_snapshot::jsonb->'clientMeta' as "clientMeta" ` +
+      'from remote.cme_enrolments where mesh_id=? and endpoint=? and tenant_id=? and user_id=? ' +
+      "and status in ('live','step-up-required') and 'remote'=any(accepted_services) " +
+      "and approval::jsonb->>'acr' <> 'provisioned' order by approved_at desc",
+      [meshId, endpoint, tenantId, userId]);
+  }
+
+  function withOwnerRecord(ref: string, act: () => Promise<Response>) {
+    return adapter.withTransaction(async tx => {
+      const rows = await tx.all(
+        'select enrolment_ref from remote.cme_enrolments where enrolment_ref=? and mesh_id=? and endpoint=? ' +
+        "and tenant_id=? and user_id=? and status in ('live','step-up-required') for update",
+        [ref, meshId, endpoint, tenantId, userId]);
+      if (rows.length !== 1) return Response.json({ code: 'unknown-enrolment' }, { status: 403 });
+      return context.run(tx, act);
+    });
+  }
+
   function serialized<T>(ref: string, act: (tx: Session) => Promise<T>) {
     return adapter.withTransaction(async tx => {
       await tx.all('select ceremony_ref from remote.cme_ceremonies where ceremony_ref=? for update', [ref]);
@@ -179,7 +205,7 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
   });
 
   return { workspaces: workspaceDecisions(active, now),
-    authority, ownerUserId: userId, withRenewableKey, acceptRemote, initialize, schemaCompatible, lookup, serialized,
+    authority, ownerUserId: userId, ownerWorkstations, withOwnerRecord, withRenewableKey, acceptRemote, initialize, schemaCompatible, lookup, serialized,
     async close() { authority.stop(); await pool.end(); } };
 }
 
