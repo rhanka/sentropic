@@ -8,7 +8,7 @@ const unavailable = { code: 'builder_unavailable' };
 const source = { headSha: 'h', treeSha: 't', lockfile: Buffer.from('{"lockfileVersion":3}'), cacheIdentity: {} as never, stagingRef: 'ref-h',
   gb1: { subPath: '', files: {} } };
 const cache = { key: 'k', treeSha256: 'f'.repeat(64) } as never;
-const limits = { files: 255, fileBytes: 16777216, totalBytes: 67108864 } as const;
+const limits = { files: 255, fileBytes: 33554432, totalBytes: 67108864 } as const;
 const attempt = { id: 'att-1', headSha: 'h', treeSha: 't' } as never;
 
 describe('supervisor staging and projection', () => {

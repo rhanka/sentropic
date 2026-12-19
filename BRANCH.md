@@ -61,7 +61,8 @@
 - [x] Preserve Origin on the same-site passkey form POST in Chromium.
 - [x] Integrate main through 59c70f8fe and preserve the Remote plan.
 - [x] Pin the selected fixture to auth-hono 0.19.3 and the packed sibling integrity from job 155627244344.
-- [ ] Check lazy packaging in CI.
+- [x] Check lazy packaging in CI on c3de4a8ca.
+- [x] Integrate main through c2fb81fe0, retaining artifacts 0.2.34 and auth-hono 0.19.3 in the selected fixture.
 - [x] Bind enrollment, owner proofs and the broker to the configured cluster and OIDC origin.
 - [x] Validate configured production, enterprise and explicit qualification profiles in activation.test.ts.
 - [x] Store explicit Remote acceptance in the approval transaction and restrict the provisioned key to qualification.
