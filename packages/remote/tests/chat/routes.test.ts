@@ -95,7 +95,7 @@ test('a real broker watch feeds bootstrap and the stream, then revocation purges
   assert.equal((await get('bootstrap')).status, 403);
 });
 
-test('releasing control permanently invalidates the live approval alias without ending observation', async t => {
+test('a controlled qualified request issues no approval alias, before or after releasing control', async t => {
   const s = scenario(t);
   const { node, browser, ch } = await controlled(s);
   const owner = { ...attachment, siteSessionId: 'session', expiresAt: 60_000 };
@@ -113,8 +113,8 @@ test('releasing control permanently invalidates the live approval alias without 
   const payload = { turnId: 'turn', sequence: 1, data: { status: 'approval_required', metadata } };
   send({ s: 1, cliSeq: 2, payload });
   const [{ entry, approvalId }] = feed.pending(0);
-  assert.ok(approvalId);
-  assert.equal(feed.render(entry, 0, true).data.approvalId, approvalId);
+  assert.equal(approvalId, undefined);
+  assert.equal(feed.render(entry, 0, true).data.reason, 'choices-unavailable');
   s.service.releaseAllLeases();
   assert.equal(feed.render(entry, 0, true).data.approvalId, undefined);
   assert.equal(feed.pending(0)[0].requestId, undefined);
