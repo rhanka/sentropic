@@ -72,7 +72,8 @@ export function createArtifactAuthorization(options: {
     return { revision: createHash('sha256').update(row?.revision ?? 'missing').digest('hex'),
       ...artifactAuthority(row, credential) };
   };
-  const current = () => read(artifactReadClient(options.pool));
+  /** Unlocked current authority. A caller inside a transaction supplies its client, so it takes no second connection. */
+  const current = (client: FinalizeTxClient = artifactReadClient(options.pool)) => read(client);
   const policy: CommitPolicyParticipantFactory = {
     createParticipant(client, transactionId): ArtifactPolicyDriver {
       return {
