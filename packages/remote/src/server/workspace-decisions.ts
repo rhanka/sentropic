@@ -44,6 +44,20 @@ export function workspaceDecisions(active: ActiveNodeTransaction, now: () => num
       });
     },
 
+    async review(source: CatalogueAttachment, owner: BrowserSession) {
+      return active(source, async tx => {
+        const { meshId, tenantId, userId, enrolmentRef } = source;
+        if (owner.meshId !== meshId || owner.tenantId !== tenantId || owner.userId !== userId ||
+            !(owner.expiresAt > now())) throw new Error('Workspace owner required');
+        const [proposal] = await tx.all('select request_id as "requestId", local_workspace_id as "localWorkspaceId" ' +
+          'from remote.workspace_decisions where enrolment_ref=? and decision is null ' +
+          'order by requested_at,request_id limit 1', [enrolmentRef]);
+        const rows = proposal ? await tx.all('select workspace_id from remote.cme_workspaces ' +
+          'where mesh_id=? and tenant_id=? and user_id=? order by workspace_id', [meshId, tenantId, userId]) : [];
+        return { proposal: proposal ?? null, targets: rows.map(row => row.workspace_id) };
+      });
+    },
+
     async decide(source: CatalogueAttachment, owner: BrowserSession, input: WorkspaceRequest, choice: Choice) {
       check(input);
       const { requestId, localWorkspaceId } = input;

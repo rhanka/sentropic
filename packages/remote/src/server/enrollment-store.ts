@@ -90,6 +90,7 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
   async function schemaCompatible() {
     await initialize();
     await pool.query('select accepted_services from remote.cme_enrolments limit 0');
+    await pool.query('select enrolment_ref,decision from remote.workspace_decisions limit 0');
     await pool.query('select digest, expires_at from remote.status_replays limit 0');
     return true;
   }
@@ -163,12 +164,23 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     });
   }
 
+  async function ownerNode(enrolmentRef: string) {
+    await initialize();
+    const [row] = await adapter.all(
+      'select node_id from remote.cme_enrolments where enrolment_ref=? and mesh_id=? and endpoint=? ' +
+      "and tenant_id=? and user_id=? and status='live' and 'remote'=any(accepted_services) " +
+      "and approval::jsonb->>'acr' <> 'provisioned'", [enrolmentRef, meshId, endpoint, tenantId, userId]);
+    if (typeof row?.node_id === 'string') return { meshId, tenantId, userId, enrolmentRef, nodeId: row.node_id };
+  }
+
   async function ownerWorkstations() {
     await initialize();
     return adapter.all(
       'select enrolment_ref as "enrolmentRef", device_name as "deviceName", fingerprint, ' +
       `step_up_challenge_id as "challengeId", step_up_snapshot::jsonb->'clientMeta' as "clientMeta" ` +
-      'from remote.cme_enrolments where mesh_id=? and endpoint=? and tenant_id=? and user_id=? ' +
+      ', exists(select 1 from remote.workspace_decisions d where d.enrolment_ref=e.enrolment_ref ' +
+      'and d.decision is null) as "workspacePending" ' +
+      'from remote.cme_enrolments e where mesh_id=? and endpoint=? and tenant_id=? and user_id=? ' +
       "and status in ('live','step-up-required') and 'remote'=any(accepted_services) " +
       "and approval::jsonb->>'acr' <> 'provisioned' order by approved_at desc",
       [meshId, endpoint, tenantId, userId]);
@@ -204,7 +216,7 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     });
   });
 
-  return { workspaces: workspaceDecisions(active, now),
+  return { ownerNode, workspaces: workspaceDecisions(active, now),
     authority, ownerUserId: userId, ownerWorkstations, withOwnerRecord, withRenewableKey, acceptRemote, initialize, schemaCompatible, lookup, serialized,
     async close() { authority.stop(); await pool.end(); } };
 }
