@@ -45,7 +45,7 @@
 - [x] Bind revocation proofs and preserve the verified issue time in auth-hono. Cover site-login-step-up.spec.ts.
 - [ ] Update the selected packaging fixture for the new auth-hono archive under BR1281-EX1.
 - [x] Mount owner-only verification and revocation under the shared mesh routes.
-- [ ] Exercise step-up and revocation with live site-login and PostgreSQL in fixtures/enrollment-pg.ts.
+- [x] Exercise step-up and revocation with live site-login and PostgreSQL in fixtures/enrollment-pg.ts.
 - [x] Exercise signed status, challenge, refresh and replay in migration-job-pg.test.ts via fixtures/enrollment-pg.ts.
 - [x] Bind lease deadlines to live service approval in enrollment-store.ts and trunk-v1.ts.
 - [x] Verify the refresh key projection in credential-projection.test.ts.

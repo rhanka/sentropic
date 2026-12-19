@@ -171,7 +171,41 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
     [alternateEncoding, fingerprint, new Date(clock.now()).toISOString(), 'owner']);
   await workstation(t, peer(approved.enrolmentRef), [], 'err');
   await db.query('delete from remote.cme_revoked_public_keys where fingerprint=$1', [fingerprint]);
-  await db.query("update remote.cme_enrolments set status='revoked' where node_id=$1", [nodeId]);
+  const ref = approved.enrolmentRef;
+  const ownerAction = (action: string, target = ref) => request('/enrolment/v1/' + action, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enrolmentRef: target }),
+  });
+  const verifyOwner = async (action: string) => {
+    const start = await request('/api/v1/enrollment/start-' + action, {
+      method: 'POST', body: new URLSearchParams({ enrolmentRef: ref }),
+    });
+    assert.equal(start.status, 303);
+    assert.equal((await request(provider.approve(start.headers.get('location')!, clock.now()))).status, 303);
+  };
+  const refreshChangedDevice = async () => {
+    const nonce = await (await postNode('refresh/challenge', binding)).json();
+    const input = signRefreshRequest({ ...renewal, refreshNonce: nonce.refreshNonce,
+      clientMeta: { ...renewal.clientMeta, arch: 'arm64' } }, key.privateKey);
+    return (await postNode('refresh', input)).json();
+  };
+  assert.equal((await refreshChangedDevice()).stepUpRequired, true);
+  await workstation(t, peer(ref), [], 'err');
+  const view = await ownerAction('step-up/view');
+  assert.equal(view.status, 200);
+  assert.equal((await view.json()).snapshot.clientMeta.arch, 'arm64');
+  assert.equal((await ownerAction('step-up/confirm')).status, 403);
+  clock.advance(1500);
+  await verifyOwner('verify');
+  assert.equal((await ownerAction('revoke')).status, 403);
+  assert.equal((await (await ownerAction('step-up/confirm')).json()).cleared, true);
+  assert.equal((await ownerAction('step-up/confirm')).status, 403);
+  assert.equal((await refreshChangedDevice()).stepUpRequired, false);
+  assert.equal((await ownerAction('revoke')).status, 403);
+  await verifyOwner('revoke');
+  assert.equal((await ownerAction('revoke', config.enrollmentRef)).status, 403);
+  assert.deepEqual(await (await ownerAction('revoke')).json(), { revoked: true, enrolmentRef: ref });
+  assert.equal((await ownerAction('revoke')).status, 403);
+  assert.equal(await status(statusRequest('status-00000000003')), 'revoked');
   await workstation(t, peer(approved.enrolmentRef), [], 'err');
   await db.query("update remote.cme_enrolments set status='revoked' where node_id=$1", [config.nodeId]);
   const restarted = createEnrollmentStore(config, database.app,
