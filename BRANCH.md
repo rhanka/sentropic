@@ -18,6 +18,13 @@
   - `packages/auth-ui/tests/**`
   - `packages/auth-ui/README.md`
   - `packages/cluster-mesh/ui/LoginScreen.svelte`
+  - `packages/cluster-mesh/ui/auth-flow.ts`
+  - `packages/cluster-mesh/tests/ui/auth-flow.spec.ts`
+  - `api/src/services/auth/federation/registry.ts`
+  - `api/src/routes/namespaces/auth/federation.ts`
+  - `api/src/routes/namespaces/auth.ts`
+  - `api/tests/unit/auth/federation-providers-list.test.ts`
+  - `ui/src/lib/services/cm-identity-screens.ts`
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
   - `apps/auth-idp/web/**`
   - `apps/auth-idp/screen-smoke.ts`
@@ -52,3 +59,4 @@
 - [x] Lot 2 gate — `make build-idp-web` and `make typecheck-idp-web` pass.
 - [ ] Lot 3 — E2E check that the DS screen renders and the passkey button calls the login options handler.
 - [ ] Lot 4 — Screenshots, PR, CI green.
+- [ ] Lot 5 — Federation buttons follow the server configuration (`GET /api/v1/auth/federation/providers`) on the IdP and the sentropic `/auth/login`; Google is optional and no button shows when nothing is configured.

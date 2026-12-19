@@ -80,3 +80,28 @@ export const resolveFederationProvider = (
   const factory = REGISTRY[providerId];
   return factory ? factory(ctx) : null;
 };
+
+/** Display order and labels of the sign-in buttons; ids match the registry keys. */
+const PROVIDER_LABELS: ReadonlyArray<readonly [id: string, label: string]> = [
+  ['google', 'Google'],
+  ['microsoft', 'Microsoft'],
+  ['github', 'GitHub'],
+  ['apple', 'Apple'],
+  ['facebook', 'Facebook'],
+];
+
+/**
+ * The providers whose credentials are configured, in display order. Login screens render one button
+ * per entry, so enabling a provider is an env change only. A factory that throws counts as not
+ * configured: the list never exposes a provider whose start route would fail.
+ */
+export const listConfiguredFederationProviders = (
+  defaultRedirectUriFor: (providerId: string) => string
+): Array<{ id: string; label: string }> =>
+  PROVIDER_LABELS.filter(([id]) => {
+    try {
+      return resolveFederationProvider(id, { defaultRedirectUri: defaultRedirectUriFor(id) }) !== null;
+    } catch {
+      return false;
+    }
+  }).map(([id, label]) => ({ id, label }));
