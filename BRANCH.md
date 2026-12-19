@@ -108,3 +108,4 @@
 - [x] R6d keep historical capability snapshots inert during catch-up.
 - [x] R8d surface unavailable discovery immediately and accept a later capability snapshot.
 - [x] Sync origin/main through 0ef0a7ef1 for session probe handling.
+- [x] Sync origin/main through 6afd46cb1 for session probe coverage.
