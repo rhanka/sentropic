@@ -3,61 +3,77 @@ import { action } from '../session-controls/view.ts';
 
 export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: CatalogueRow) => void) {
   const document = parent.ownerDocument;
-  const published = new Map<string, { section: HTMLElement; rows: Map<string, CatalogueRow>; omitted: number }>();
+  const published = new Map<string, { section: HTMLElement; buttons: Map<string, HTMLButtonElement>; rows: Map<string, CatalogueRow>; omitted: number }>();
   const pending = new Map<string, { id: string; part: number; rows: Map<string, CatalogueRow> }>();
   let activeTarget: { nodeId: string; sid: string } | undefined;
   let seq = 0;
 
   function publish(nodeId: string, rows: Map<string, CatalogueRow>, omitted: number) {
     const section = document.createElement('section');
-    section.className = 'remote-node';
-    const label = document.createElement('h2');
-    const dot = Object.assign(document.createElement('span'), { className: 'remote-live-dot' });
-    dot.setAttribute('aria-hidden', 'true');
-    const live = Object.assign(document.createElement('span'), { className: 'remote-badge remote-badge-live', textContent: 'live' });
-    label.append(dot, document.createTextNode(nodeId), live);
-    section.append(label);
+    const fr = document.documentElement.lang === 'fr';
+    const buttons = new Map<string, HTMLButtonElement>();
+    section.className = 'st-navSection';
+    const header = Object.assign(document.createElement('div'), { className: 'st-navSection__header' });
+    const label = Object.assign(document.createElement('h2'), {
+      className: 'st-overline st-navItem__title', textContent: nodeId, title: nodeId,
+    });
+    const count = Object.assign(document.createElement('span'), {
+      className: 'st-navSection__count st-badge st-badge--neutral', textContent: String(rows.size),
+    });
+    header.append(label, count);
+    section.append(header);
     if (rows.size) {
       const list = document.createElement('ul');
+      list.className = 'st-selectableList';
+      list.setAttribute('aria-label', nodeId);
       for (const row of rows.values()) {
-        const item = document.createElement('li');
-        const isActive = activeTarget?.nodeId === nodeId && activeTarget.sid === row.sid;
-        item.className = isActive ? 'remote-row is-active' : 'remote-row';
-        if (isActive) item.setAttribute('aria-current', 'true');
-        const title = document.createElement('strong');
-        title.textContent = row.name || 'Unnamed session';
+        const item = Object.assign(document.createElement('li'), { className: 'st-navItem st-navItem--depth0' });
+        const name = row.name || (fr ? 'Session sans nom' : 'Unnamed session');
+        const target = row.operable ? action(item, name, () => open(nodeId, row)) : document.createElement('div');
+        target.className = 'st-selectableRow st-selectableRow--accentBar';
         if (row.operable) {
-          action(item, title.textContent, () => open(nodeId, row));
+          buttons.set(row.sid, target as HTMLButtonElement);
+          target.setAttribute('aria-label', name);
+          target.setAttribute('aria-controls', 'terminal-panel');
+          if (activeTarget?.nodeId === nodeId && activeTarget.sid === row.sid) {
+            target.setAttribute('aria-current', 'true');
+            target.classList.add('st-selectableRow--selected');
+          }
         } else {
-          item.append(title);
+          target.classList.add('st-selectableRow--disabled');
+          item.append(target);
         }
-        const metadata = document.createElement('div');
-        metadata.className = 'remote-row-meta';
-        const badges: [string | undefined, string][] = [
-          [row.cliHost, 'remote-badge remote-badge-host'],
-          [row.workStatus, /work|run|travail|busy|active/i.test(row.workStatus) ? 'remote-badge remote-badge-status is-working' : 'remote-badge remote-badge-status'],
-          [row.workspaceLabel, 'remote-badge'],
-          [row.operable ? '' : 'Terminal unavailable', 'remote-badge remote-badge-unavailable'],
-        ];
-        for (const [value, className] of badges) {
-          if (value) metadata.append(Object.assign(document.createElement('span'), { className, textContent: value }));
-        }
-        item.append(metadata);
+        const content = Object.assign(document.createElement('span'), { className: 'st-selectableRow__content' });
+        const caption = [row.cliHost, row.workspaceLabel, row.operable ? undefined : row.workStatus].filter(Boolean).join(' · ');
+        const state = row.operable ? row.workStatus : fr ? 'Terminal indisponible' : 'Terminal unavailable';
+        const tone = row.operable && /^(working|running|busy|active|au travail)$/i.test(state) ? 'info' : 'neutral';
+        content.append(
+          Object.assign(document.createElement('span'), { className: 'st-navItem__title', textContent: name }),
+          Object.assign(document.createElement('span'), { className: 'st-navItem__caption st-selectableRow__caption', textContent: caption }),
+        );
+        const badge = Object.assign(document.createElement('span'), { className: 'st-badge st-badge--' + tone, textContent: state });
+        target.title = [name, caption, state].filter(Boolean).join(' · ');
+        target.setAttribute('aria-description', [caption, state].filter(Boolean).join(' · '));
+        target.replaceChildren(content, badge);
         list.append(item);
       }
       section.append(list);
     } else {
-      section.append(document.createTextNode('No sessions'));
+      section.append(document.createTextNode(fr ? 'Aucune session' : 'No sessions'));
     }
     if (omitted) {
       const note = document.createElement('p');
-      note.textContent = omitted + (omitted === 1 ? ' session omitted' : ' sessions omitted');
+      note.textContent = omitted + (fr
+        ? omitted === 1 ? ' session omise' : ' sessions omises'
+        : omitted === 1 ? ' session omitted' : ' sessions omitted');
       section.append(note);
     }
     const previous = published.get(nodeId);
+    const focused = previous && [...previous.buttons].find(([, button]) => button === document.activeElement)?.[0];
     if (previous) previous.section.replaceWith(section);
     else parent.append(section);
-    published.set(nodeId, { section, rows, omitted });
+    published.set(nodeId, { section, rows, omitted, buttons });
+    if (focused) buttons.get(focused)?.focus({ preventScroll: true });
   }
 
   return {
@@ -111,6 +127,12 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
         const slice = published.get(id);
         if (slice) publish(id, slice.rows, slice.omitted);
       }
+    },
+    get linked() { return published.size > 0; },
+    get available() { return [...published.values()].some((slice) => slice.buttons.size > 0); },
+    button(nodeId: string, sid: string) { return published.get(nodeId)?.buttons.get(sid); },
+    localize() {
+      for (const [id, slice] of published) publish(id, slice.rows, slice.omitted);
     },
     clear(preserveActive = false) {
       if (!preserveActive) activeTarget = undefined;

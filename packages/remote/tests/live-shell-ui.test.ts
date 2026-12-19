@@ -222,9 +222,9 @@ test('should keep split-pane open on desktop, update cat.delta badges in-place, 
   assert.match(desktop.root.textContent!, /claude.*au travail/s);
   button(desktop.root, row.name!).click();
   desktop.sockets[0].emit(opened);
-  const list = desktop.root.querySelector<HTMLElement>('.remote-catalogue')!;
+  const list = desktop.root.querySelector<HTMLElement>('aside[aria-labelledby=session-list-heading]')!;
   assert.equal(list.hidden, false);
-  assert.equal(desktop.root.querySelector<HTMLElement>('.remote-detail')!.hidden, false);
+  assert.equal(desktop.root.querySelector<HTMLElement>('#terminal-panel')!.hidden, false);
   assert.ok(desktop.root.querySelector('[aria-current="true"]'));
   desktop.sockets[0].emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', upserts: [{ ...row, workStatus: 'idle' }], removes: [] });
   assert.match(list.textContent!, /claude.*idle/s);
@@ -237,9 +237,9 @@ test('should keep split-pane open on desktop, update cat.delta badges in-place, 
   mobile.sockets[0].emit(snapshotPart(1, 'desk', 'm1', [row]));
   mobile.sockets[0].emit(snapshotEnd(2, 'desk', 'm1'));
   button(mobile.root, row.name!).click();
-  assert.equal(mobile.root.querySelector<HTMLElement>('.remote-catalogue')!.hidden, true);
+  assert.equal(mobile.root.querySelector<HTMLElement>('aside[aria-labelledby=session-list-heading]')!.hidden, true);
   button(mobile.root, 'Close terminal').click();
-  assert.equal(mobile.root.querySelector<HTMLElement>('.remote-catalogue')!.hidden, false);
+  assert.equal(mobile.root.querySelector<HTMLElement>('aside[aria-labelledby=session-list-heading]')!.hidden, false);
 });
 test('should fence quick-prompt bar by control lease and send UTF-8 line with CR', async (t) => {
   const fixture = desktopFixture();
@@ -306,32 +306,38 @@ test('should reconnect with bounded backoff, confirm Stop all, and build CSP-cle
   const result = spawnSync(process.execPath, [fileURLToPath(new URL('../build.mjs', import.meta.url))], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
   const distUi = fileURLToPath(new URL('../dist/ui/', import.meta.url));
-  for (const file of ['index.html', 'assets/app.js', 'assets/remote.css', 'assets/xterm.css']) assert.ok(existsSync(distUi + file));
+  for (const file of ['index.html', 'assets/app.js', 'assets/base.css', 'assets/xterm.css']) assert.ok(existsSync(distUi + file));
   const html = readFileSync(distUi + 'index.html', 'utf8');
   await assertCspCleanHtml(html, {
     scripts: ['/assets/app.js'],
-    stylesheets: ['/assets/entropic.css', '/assets/xterm.css', '/assets/remote.css'],
+    stylesheets: ['/assets/entropic.css', '/assets/design-system.css', '/assets/xterm.css', '/assets/base.css'],
   });
   assert.match(html, /data-st-theme="entropic"/);
   assert.match(readFileSync(distUi + 'assets/entropic.css', 'utf8'), /--st-font-sans: Inter,/);
   assert.equal(readFileSync(distUi + 'assets/inter.woff2').toString('ascii', 0, 4), 'wOF2');
-  const css = readFileSync(distUi + 'assets/remote.css', 'utf8');
+  const css = readFileSync(distUi + 'assets/base.css', 'utf8');
+  assert.equal(existsSync(distUi + 'assets/remote.css'), false);
+  assert.doesNotMatch(css, /[.]remote-|[.]st-/);
+  const components = readFileSync(distUi + 'assets/design-system.css', 'utf8');
+  for (const name of ['st-appChrome', 'st-appShell', 'st-button', 'st-codeSnippet', 'st-panelSection']) {
+    assert.ok(components.includes('.' + name));
+  }
   assert.match(css, /body\s*\{[^}]*var\(--st-font-sans\)/);
   assert.match(css, /@font-face\s*\{[^}]*Inter[^}]*\/assets\/inter\.woff2/);
   const bundle = readFileSync(distUi + 'assets/app.js', 'utf8');
   assertNoDomHtmlSinks(bundle);
   assert.doesNotMatch(html + bundle + css,
-    /remote-signin|remote-cta|Sign in with Passkey/);
+    /remote-signin|remote-cta|remote-ui-split|remote-shell-header|remote-row-meta|Sign in with Passkey/);
   // Negative fixtures proving the parsed CSP check rejects attribute-quoted/inline/event payloads.
   for (const hostile of [
-    '<!doctype html><html><head><link rel="stylesheet" href="/assets/xterm.css"><link rel="stylesheet" href="/assets/remote.css"><script type="module" src="/assets/app.js" data-x="&quot;>&lt;/script&gt;&lt;script&gt;alert(1)"></script></head><body></body></html>',
-    '<!doctype html><html><head><link rel="stylesheet" href="/assets/xterm.css"><link rel="stylesheet" href="/assets/remote.css"><script type="module" src="/assets/app.js">alert(1)</script></head><body></body></html>',
-    '<!doctype html><html><head><link rel="stylesheet" href="/assets/xterm.css"><link rel="stylesheet" href="/assets/remote.css"><script type="module" src="/assets/app.js"></script></head><body onclick="alert(1)"></body></html>',
-    '<!doctype html><html><head><link rel="stylesheet" href="/assets/xterm.css"><link rel="stylesheet" href="/assets/remote.css"><script type="module" src="/assets/app.js"></script></head><body style="color:red"></body></html>',
+    '<!doctype html><html><head><link rel="stylesheet" href="/assets/xterm.css"><link rel="stylesheet" href="/assets/base.css"><script type="module" src="/assets/app.js" data-x="&quot;>&lt;/script&gt;&lt;script&gt;alert(1)"></script></head><body></body></html>',
+    '<!doctype html><html><head><link rel="stylesheet" href="/assets/xterm.css"><link rel="stylesheet" href="/assets/base.css"><script type="module" src="/assets/app.js">alert(1)</script></head><body></body></html>',
+    '<!doctype html><html><head><link rel="stylesheet" href="/assets/xterm.css"><link rel="stylesheet" href="/assets/base.css"><script type="module" src="/assets/app.js"></script></head><body onclick="alert(1)"></body></html>',
+    '<!doctype html><html><head><link rel="stylesheet" href="/assets/xterm.css"><link rel="stylesheet" href="/assets/base.css"><script type="module" src="/assets/app.js"></script></head><body style="color:red"></body></html>',
   ]) {
     await assert.rejects(() => assertCspCleanHtml(hostile, {
       scripts: ['/assets/app.js'],
-      stylesheets: ['/assets/xterm.css', '/assets/remote.css'],
+      stylesheets: ['/assets/xterm.css', '/assets/base.css'],
     }));
   }
   assert.throws(() => assertNoDomHtmlSinks('el.innerHTML = x;'));
@@ -363,7 +369,7 @@ test('should keep open terminal across reconnect, send resume from last seq and 
   first.handlers.close();
   assert.equal(fixture.surfaces.length, 1);
   assert.equal(fixture.surfaces[0].disposed, false);
-  assert.ok(fixture.root.querySelector('.remote-terminal'));
+  assert.ok(fixture.root.querySelector('#terminal-panel > section'));
   assert.equal(input.disabled, true);
 
   callbacks.at(-1)!();
@@ -592,11 +598,69 @@ test('should drive split-pane visibility from matchMedia(min-width: 48rem) rathe
   button(fixture.root, work.name!).click();
   fixture.sockets[0].emit(opened);
 
-  const list = fixture.root.querySelector<HTMLElement>('.remote-catalogue')!;
+  const list = fixture.root.querySelector<HTMLElement>('aside[aria-labelledby=session-list-heading]')!;
   assert.equal(list.hidden, true);
   wide = true;
   for (const fn of listeners) fn();
   assert.equal(list.hidden, false);
   app.dispose();
   assert.equal(listeners.size, 0);
+});
+
+test('AppChrome switches the setup instructions and copies both workstation commands without reconnecting', async (t) => {
+  const fixture = browserFixture();
+  const { root, window } = fixture;
+  const { fetchImpl } = makeFetch({ 'GET /auth/session': { status: 200, body: sessionOk } });
+  const shell = await bootstrapRemoteShell(root, { fetchImpl, connect: fixture.connect, terminal: fixture.terminal });
+  t.after(async () => { shell.dispose(); await window.happyDOM.close(); });
+  const header = root.querySelector<HTMLElement>('.st-appShell--workspace header.st-appChrome')!;
+  assert.match(header.textContent!, /SentropicRemote/);
+  assert.match(header.textContent!, /owner@sent-tech.ca/);
+  const menu = header.querySelector<HTMLButtonElement>('button[aria-controls="account-actions"]')!;
+  assert.equal(menu.getAttribute('aria-expanded'), 'false');
+  menu.click();
+  assert.equal(menu.getAttribute('aria-expanded'), 'true');
+  for (const label of ['Stop all remote control', 'Sign out']) {
+    assert.ok(button(header, label).classList.contains('st-button'));
+  }
+  menu.click();
+  assert.ok(root.querySelector('aside.st-appShell__navigationPanel.st-navShell'));
+  const main = root.querySelector<HTMLElement>('main#main-panel.st-appShell__main')!;
+  assert.equal(main.querySelector('code'), null);
+  const [socket] = fixture.sockets;
+  socket.ready();
+  const commands = 'h2a remote enrol\nh2a remote up';
+  assert.equal(main.querySelector('.st-codeSnippet code')?.textContent, commands);
+  assert.equal(main.querySelector('.st-empty-state__title')?.textContent, 'Connect a workstation');
+  assert.doesNotMatch(root.textContent!, /Waiting for sessions/);
+  const select = header.querySelector('select')!;
+  select.value = 'fr';
+  select.dispatchEvent(new window.Event('change'));
+  assert.equal(window.document.documentElement.lang, 'fr');
+  assert.equal(main.querySelector('h2')?.textContent, 'Connecter un poste de travail');
+  const copied: string[] = [];
+  window.navigator.clipboard.writeText = async (value) => { copied.push(value); };
+  button(main, 'Copier les commandes').click();
+  await Promise.resolve();
+  assert.deepEqual(copied, [commands]);
+  assert.equal(main.querySelector('[role=status]')?.textContent, 'Commandes copiées');
+  window.navigator.clipboard.writeText = async () => { throw new Error('denied'); };
+  button(main, 'Copier les commandes').click();
+  await Promise.resolve();
+  assert.match(main.querySelector('[role=status]')!.textContent!, /manuellement/);
+  assert.equal(fixture.sockets.length, 1);
+  socket.emit({ ...snapshotEnd(1, 'studio', 'a'), partCount: 0, totalRows: 0 });
+  assert.equal(main.querySelector('code'), null);
+  assert.equal(main.querySelector('h2')?.textContent, 'Aucune session disponible');
+  socket.emit({ t: 'cat.delta', ch: 1, catSeq: 2, nodeId: 'studio', upserts: [work], removes: [] });
+  assert.equal(main.querySelector('h2')?.textContent, 'Sélectionner une session');
+  button(root, work.name!).click();
+  socket.emit(opened);
+  assert.ok(button(main, 'Prendre le contrôle').classList.contains('st-button--primary'));
+  select.value = 'en';
+  select.dispatchEvent(new window.Event('change'));
+  assert.equal(fixture.surfaces.length, 1);
+  assert.equal(fixture.surfaces[0].disposed, false);
+  assert.equal(button(main, 'Take control').disabled, false);
+  assert.equal(socket.sent.filter((frame) => frame.t === 'term.open').length, 1);
 });
