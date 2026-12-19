@@ -80,5 +80,5 @@
   - [x] SLOC-7a/7b Control schema and SQL migrations for `control.live_git_sloc_*`.
   - [x] SLOC-7c/7d `PostgresLiveSlocStore`, multi-repo rollup, and Phase B optional port hook.
 - [ ] **Lot 5 — UI SLOC View & Final Qualification (SLOC-8a, SLOC-8b)**
-  - [ ] SLOC-8a/8b `/workspaces/[id]/sloc` page, auth guard, PR table and detail drawer.
+  - [x] SLOC-8a/8b `/workspaces/[id]/sloc` page, auth guard, PR table and detail drawer.
   - [ ] Typecheck, lint, scoped tests, push draft PR, watch CI green, mark ready for review.
