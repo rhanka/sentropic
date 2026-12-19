@@ -47,5 +47,5 @@
 - [x] Bind signed open and poll to the production origin. Trace fresh owner decisions.
 - [x] Render the bilingual review in the authenticated shell.
 - [x] Exercise signed enrollment and the trunk in migration-job-pg.test.ts with fixtures/enrollment-pg.ts.
-- [ ] Exercise enrollment-ui.test.ts and the existing trunk, database and shell suites.
+- [x] Exercise enrollment-ui.test.ts, including bilingual controls, missing proof, expiry, escaping and CSP.
 - [ ] Document rollout and verify type checks, tests, PR checks and review.
