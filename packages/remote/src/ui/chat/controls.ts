@@ -1,5 +1,4 @@
 import { action } from '../session-controls/view.ts';
-import { decisions } from '../../chat/decisions.ts';
 import type { Commands } from './commands.ts';
 import type { Permission } from './model.ts';
 
@@ -12,17 +11,14 @@ const labels: Record<string, [string, string]> = {
   approval: ['A permission is pending.', 'Une autorisation est en attente.'],
   busy: ['Waiting for the agent to accept input.', 'En attente de la saisie sur le poste.'],
   pending: ['Waiting for workstation confirmation…', 'En attente de confirmation du poste…'],
-  consumed: ['Decision refused. Check the request on the workstation.', 'Décision refusée. Vérifie la demande sur le poste.'],
   oversize: ['Message too large for the connection. Shorten it and retry.', 'Message trop long pour la connexion. Raccourcis-le puis réessaie.'],
   refused: ['Request refused. Check control and try again.', 'Demande refusée. Vérifie le contrôle et réessaie.'],
   uncertain: ['Delivery unknown. Check the workstation before continuing.', 'Résultat inconnu. Vérifie le poste avant de continuer.'],
-  resolved: ['Resolved elsewhere.', 'Décision prise ailleurs.'],
+  resolved: ['Resolved on the workstation.', 'Décision prise sur le poste.'],
   applied: ['Confirmed by the workstation.', 'Confirmation reçue du poste.'],
   invalid: ['Use one line of plain text up to 8 KiB.', 'Utilise une ligne de texte de 8 Kio maximum.'],
   expired: ['Request expired.', 'Demande expirée.'],
   cancelled: ['Cancelled', 'Annulée'],
-  allow: ['Allow once', 'Autoriser une fois'],
-  deny: ['Deny', 'Refuser'],
 };
 export function controls(parent: HTMLElement, commands: Commands) {
   const doc = parent.ownerDocument;
@@ -75,30 +71,16 @@ export function controls(parent: HTMLElement, commands: Commands) {
 
   function permission(node: HTMLElement, card: Permission) {
     const reason = commands.blocked(card);
-    const choices = decisions.map((value, i) => ({ value, label: label(value),
-      variant: (['primary', 'secondary'] as const)[i] }));
-    if (!node.childElementCount) {
-      node.append(doc.createElement('strong'), doc.createElement('pre'), doc.createElement('p'));
-      for (const { value, variant } of choices) action(node, '', () => {
-        emit(node, 'st-permission-choice', { approvalId: card.approvalId, toolCallId: card.toolCallId, value });
-      }, variant);
-      node.addEventListener('st-permission-choice', event => {
-        const { approvalId, toolCallId, value } = (event as CustomEvent).detail;
-        if (node.isConnected && approvalId === card.approvalId && toolCallId === card.toolCallId) commands.choose(card, value);
-      });
-    }
+    if (!node.childElementCount) node.append(doc.createElement('strong'), doc.createElement('pre'), doc.createElement('p'));
     node.children[0].textContent = card.toolName + ' · ' + card.scope;
     node.children[1].textContent = card.target + '\n' + card.detail;
-    node.children[2].textContent = card.value ? label(card.value) || label('resolved') : label(reason);
-    node.querySelectorAll('button').forEach((button, i) => {
-      button.textContent = choices[i].label;
-      button.disabled = !!reason;
-      button.hidden = !!card.value;
-    });
-    const properties = { choices, controlled: true, cancelValue: null, disabled: !!reason, pending: reason === 'pending',
+    const notice = label(card.value ? (['expired', 'cancelled'].includes(card.value) ? card.value : 'resolved') : reason);
+    node.children[2].textContent = notice;
+    // Zero choices: the renderer offers no button and emits no intent for this request.
+    const properties = { choices: [], controlled: true, cancelValue: null, disabled: true, pending: false,
       toolName: card.toolName, reason: card.target, detail: card.detail, scope: card.scope,
-      error: card.value || reason === 'pending' ? undefined : label(reason) || undefined,
-      approvalId: card.approvalId, toolCallId: card.toolCallId, value: card.value, expiresAt: card.expiresAt };
+      error: card.value ? undefined : notice || undefined,
+      approvalId: undefined, toolCallId: card.toolCallId, value: card.value, expiresAt: card.expiresAt };
     Object.assign(node, properties);
     return properties;
   }

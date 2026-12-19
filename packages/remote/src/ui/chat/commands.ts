@@ -1,4 +1,3 @@
-import { fromHttpDecision, isRemoteDecision } from '../../chat/decisions.ts';
 import type { TerminalState } from '../terminal/view.ts';
 import type { Permission, Projection } from './model.ts';
 import { sessionPath, type Fields } from './reader.ts';
@@ -9,28 +8,23 @@ interface Context { model: Projection; controller: TerminalState; live: boolean 
 export function commands(sid: string, fetcher: typeof fetch, context: () => Context, changed: () => void) {
   let request: AbortController | undefined;
   let deadline: ReturnType<typeof setTimeout>;
-  let current: { key: string; approval?: Permission; alias?: string; decision?: string; content?: string } | undefined;
+  let current: { key: string; content: string } | undefined;
   let fencedEpoch: number | undefined;
   let outcome = '';
   let draft = '';
   function blocked(card?: Permission): string {
+    // The source carries no ordered choices from the running CLI. A fixed phone menu cannot match
+    // every upstream request, so each permission stays on the workstation and the card is read-only.
+    if (card) return card.expiresAt <= Date.now() || !Number.isSafeInteger(card.expiresAt) ? 'expired' : 'native';
     const { controller, model, live } = context();
     const caps = model.capabilities;
     if (!live || !controller.view || caps?.structuredDeltas !== qualified) return 'unavailable';
     if (current) return outcome;
-    if (card && (caps.completePermissionContext !== qualified || caps.permissionResponse !== qualified)) return 'native';
-    if (!card && caps.literalInput !== qualified) return 'literal';
+    if (caps.literalInput !== qualified) return 'literal';
     if (!controller.writable || !controller.epoch || !Number.isSafeInteger(caps.revision)) return 'observe';
     if (controller.epoch === fencedEpoch) return 'reacquire';
-    if (card) {
-      if (card.expiresAt <= Date.now() || !Number.isSafeInteger(card.expiresAt)) return 'expired';
-      if (!card.approvalId || !card.target?.trim() || !card.detail?.trim() || !card.toolName || !card.scope ||
-          !card.toolCallId || !/^[a-f0-9]{64}$/.test(card.argsDigest) || card.value ||
-          model.pending.get(card.displayId) !== card) return 'native';
-    } else {
-      if (model.pending.size) return 'approval';
-      if (caps.readyForInput !== true) return 'busy';
-    }
+    if (model.pending.size) return 'approval';
+    if (caps.readyForInput !== true) return 'busy';
     return '';
   }
 
@@ -41,16 +35,14 @@ export function commands(sid: string, fetcher: typeof fetch, context: () => Cont
     request = undefined;
     outcome = value;
     if (value === 'applied' && current.content === draft) draft = '';
-    if (current.approval && (value === 'applied' || value === 'consumed')) delete current.approval.approvalId;
     if (value !== 'uncertain') current = undefined;
     changed();
   }
 
-  async function dispatch(path: string, body: Fields, approval?: Permission) {
+  async function dispatch(path: string, body: Fields) {
     const { controller, model } = context();
     const key = controller.epoch + ':' + crypto.randomUUID();
-    current = { key, approval, alias: approval?.approvalId, decision: fromHttpDecision(body.decision),
-      content: approval ? undefined : draft };
+    current = { key, content: draft };
     outcome = 'pending';
     const operation = request = new AbortController();
     deadline = setTimeout(() => finish('uncertain'), 30000);
@@ -65,7 +57,6 @@ export function commands(sid: string, fetcher: typeof fetch, context: () => Cont
       });
       if (request !== operation) return;
       if (response.status === 413) return finish('oversize');
-      if (approval && [401, 403, 409].includes(response.status)) return finish('consumed');
       if ([400, 401, 403, 409, 503].includes(response.status)) return finish('refused');
       if (!response.ok) return finish('uncertain');
       const receipt = await response.json();
@@ -73,14 +64,9 @@ export function commands(sid: string, fetcher: typeof fetch, context: () => Cont
     } catch { if (request === operation) finish('uncertain'); }
   }
   function reconcile(data: Fields) {
-    if (!current) return;
-    if (current.approval && data.state === 'approval_resolved' && data.displayId === current.approval.displayId) {
-      finish(data.outcome === current.decision ? 'applied' : 'resolved');
-      return;
-    }
-    if (current.approval ? data.approvalId !== current.alias : data.inputId !== current.key) return;
-    if (current.approval && data.disposition === 'refused') finish('consumed');
-    else if (data.state === 'user_message') finish('applied');
+    // Only a receipt correlated with this write's own key proves delivery.
+    if (!current || data.inputId !== current.key) return;
+    if (data.state === 'user_message') finish('applied');
     else if (['applied', 'refused', 'uncertain'].includes(String(data.disposition))) finish(String(data.disposition));
   }
   return {
@@ -100,16 +86,6 @@ export function commands(sid: string, fetcher: typeof fetch, context: () => Cont
         return;
       }
       void dispatch(sessionPath(sid) + '/messages', { content: message, clientCapabilities: { serverToolApproval: true } });
-    },
-    choose(card: Permission, decision: string) {
-      if (blocked(card) || !isRemoteDecision(decision)) return;
-      for (const [id, message] of context().model.messages) {
-        if (!message.blocks.includes(card)) continue;
-        const path = '/api/v1/chat/messages/' + encodeURIComponent(id.slice('assistant:'.length)) +
-          '/approvals/' + encodeURIComponent(card.approvalId!);
-        void dispatch(path, { decision: decision === 'allow' ? 'allow-once' : 'deny', argsDigest: card.argsDigest }, card);
-        return;
-      }
     },
     freeze() { if (current && outcome === 'pending') finish('uncertain'); },
     dispose() { clearTimeout(deadline); request?.abort(); request = current = undefined; draft = outcome = ''; },
