@@ -137,11 +137,12 @@ const cloudCodeToolConfig = (request: GenerateRequest): unknown => {
 
 // Cloud Code models with an announced xhigh wire id (agy models,
 // 2026-11-22: gemini-4-neon-xhigh and gemini-4-hydrogen-xhigh; Argon and
-// Carbon have no xhigh). Both xhigh and max map to XHIGH for these models;
-// every other model keeps clamping to HIGH.
+// Carbon have no xhigh; 2026-12-19: gemini-helium-xhigh). Both xhigh and max
+// map to XHIGH for these models; every other model keeps clamping to HIGH.
 const CLOUD_CODE_XHIGH_MODEL_IDS: ReadonlySet<string> = new Set([
   'gemini-4-neon',
   'gemini-4-hydrogen',
+  'gemini-helium',
 ]);
 
 const cloudCodeThinkingLevel = (request: GenerateRequest): 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH' | undefined => {

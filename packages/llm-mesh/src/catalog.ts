@@ -550,6 +550,27 @@ export const modelProfiles = [
       },
     },
   },
+  // Gemini Helium (owner request 2026-12-19): Cloud Code catalogue id
+  // `gemini-helium`, served on the effort-suffixed wire ids
+  // `gemini-helium-{low,medium,high,xhigh}` (agy label "Gemini Helium
+  // (Medium)"). Context window and max output follow the account
+  // fetchAvailableModels entry (maxTokens 1048576, maxOutputTokens 262144).
+  {
+    providerId: 'gemini',
+    modelId: 'gemini-helium',
+    label: 'Gemini Helium',
+    reasoningTier: 'advanced',
+    defaultTaskHints: ['chat', 'structured', 'summary'],
+    capabilities: {
+      ...modelCapabilities('gemini', 'advanced', { modalities: gemini37Modalities }),
+      contextWindowTokens: 1_048_576,
+      maxOutputTokens: 262_144,
+      reasoning: {
+        ...modelCapabilities('gemini', 'advanced', { modalities: gemini37Modalities }).reasoning,
+        supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+      },
+    },
+  },
   {
     providerId: 'gemini',
     modelId: 'gemini-4-neon',

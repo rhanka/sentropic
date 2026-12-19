@@ -1,9 +1,9 @@
 {
-  "revision": "2026-12-18.1",
+  "revision": "2026-12-19.1",
   "expiresAt": "2027-03-03T00:00:00.000Z",
   "reason": "No pinned benchmark evidence authorizes automatic substitution.",
   "reviewer": "GPT-6.1 Sol catalog owner directive",
-  "provenance": "feat/llm-mesh-mistral-5-flash-nano owner task; inherited capabilities unverified; no benchmark evidence",
+  "provenance": "feat/llm-mesh-gemini-helium owner task; inherited capabilities unverified; no benchmark evidence",
   "excludedModelKeys": [
     "anthropic:claude-fable-5",
     "anthropic:claude-fable-5-1",
@@ -27,6 +27,7 @@
     "gemini:gemini-4-argon",
     "gemini:gemini-4-carbon",
     "gemini:gemini-4-hydrogen",
+    "gemini:gemini-helium",
     "gemini:gemini-4-neon",
     "mistral:magistral-medium-2509",
     "mistral:mistral-small-2603",
