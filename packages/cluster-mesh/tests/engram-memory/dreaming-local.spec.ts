@@ -1791,11 +1791,11 @@ describe('dreaming local store on SqliteKernel', () => {
 });
 
 describe('dreaming package pins', () => {
-  it('pins @sentropic/engram 0.29.2 and resolves its ./dreaming export', async () => {
+  it('pins @sentropic/engram 0.33.0 and resolves its ./dreaming export', async () => {
     const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as
       { devDependencies: Record<string, string>; peerDependencies: Record<string, string> };
-    expect(manifest.devDependencies['@sentropic/engram']).toBe('0.29.2');
-    expect(manifest.peerDependencies['@sentropic/engram']).toBe('>=0.29.2 <0.30.0');
+    expect(manifest.devDependencies['@sentropic/engram']).toBe('0.33.0');
+    expect(manifest.peerDependencies['@sentropic/engram']).toBe('>=0.33.0 <0.34.0');
     expect(import.meta.resolve('@sentropic/engram/dreaming')).toContain('@sentropic/engram');
   });
 });
