@@ -100,7 +100,7 @@ deletion, verification after sync and controlled reapplication.
 
 ## Session invalidation
 
-The session mechanism is the one of the pinned `@sentropic/auth-hono` 0.19.2
+The session mechanism is the one of the pinned `@sentropic/auth-hono` ~0.19.2 (image candidate 0.19.3)
 site-login router (exact version in `package.json`, integrity in
 `package-lock.json`):
 
