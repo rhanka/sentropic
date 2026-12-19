@@ -185,7 +185,7 @@ const GUIDE_V1 = [
   '',
   'Git-backed releases carry the repository build output, so they are not',
   'bound by the inline `files` caps. Inline `files` publication keeps the',
-  'profile budget (generic maxima: 255 files, 16 MiB per file, 64 MiB per',
+  'profile budget (generic maxima: 255 files, 32 MiB per file, 64 MiB per',
   'release). Source-code rights are per repository and independent of page',
   'sharing.',
   '',
