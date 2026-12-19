@@ -74,6 +74,9 @@ Read-only MCP clients can list declarations and check status.
 | POST /declarations/:declarationId/withdraw | git:live:write | git_live_withdraw |
 | GET /status | git:live:read | git_live_status |
 
+Permanent committed-code SLOC series are governed by
+[Amendment D06-bis](#permanent-sloc-series-amendment-d06-bis).
+
 Identify a worktree by declaration, clone and worktree IDs. The server derives
 the tenant, principal and binding issuer. Start at declaration revision 1.
 Provide a fingerprint or include `missing_history` in `identityUncertainty`.
@@ -92,3 +95,23 @@ Status requires viewer access or higher and a workspace ID. Use `stp git init`
 if the server reports `WORKSPACE_NOT_DECLARED`. Until Engram supplies hosted
 index facts, a declared workspace returns HTTP 200 with `status: "unsupported"`
 and `gl6_storage_pending`. Null counts mean unknown. No private content is read.
+
+### Permanent SLOC series (Amendment D06-bis)
+
+This amendment supersedes `AGENT-STATS-CM r3` D06 and section 4.1 solely for
+committed Git SLOC. Hosted Git Live permanently computes, stores, and serves
+committed code-derived SLOC series per pull request and per UTC day, ISO week,
+and calendar month under `sloc-rules/1` (`prod`, `test`, `docs`, `generated`;
+physical `numstat` lines with comments included and binary files counted as `0`;
+default calendar basis `default_branch`, with `merged_prs` available as an
+explicit parameter).
+
+Derived SLOC projections live in SLOC-owned companion tables (`cm_live_sloc_*`
+in local SQLite and `control.live_git_sloc_*` in hosted GL6 PostgreSQL).
+`RAW_LIVE_DESCRIPTOR` and `LIVE_GENERATION_DESCRIPTOR_DIGEST` remain untouched.
+Retention of committed SLOC series is unbounded and survives worktree withdrawal.
+
+The O3 privacy and provenance wall remains unchanged: Git Live stores zero agent
+transcripts, zero LLM token or cost telemetry, zero raw source hunks, zero
+author or committer PII, and zero author leaderboards. Only committed history is
+projected (`dirtyIncluded: false`).
