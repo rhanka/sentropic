@@ -10,10 +10,10 @@ export interface PublicationLimits {
  * Generic server maxima (files parity LOT 1). A profile above any ceiling
  * fails compilation, and `publicationLimits` refuses overrides above them:
  * the ceiling is generic, the values are profile-owned below it.
- * 255 files per release, 16 MiB per file, 64 MiB per release.
+ * 255 files per release, 32 MiB per file, 64 MiB per release.
  */
 export const SERVER_MAX_FILES_PER_RELEASE = 255;
-export const SERVER_MAX_FILE_BYTES = 16 * 1024 * 1024;
+export const SERVER_MAX_FILE_BYTES = 32 * 1024 * 1024;
 export const SERVER_MAX_TOTAL_BYTES = 64 * 1024 * 1024;
 /** Concurrent open upload sessions per principal (leaked-URL DoS bound). */
 export const SERVER_MAX_UPLOAD_SESSIONS_PER_PRINCIPAL = 8;
@@ -26,7 +26,7 @@ export const SERVER_MAX_SOURCE_FILES = 32;
 export const SERVER_MAX_SOURCE_INLINE_BYTES = 1024 * 1024;
 export const SERVER_MAX_SOURCE_TOTAL_BYTES = 2 * 1024 * 1024;
 
-/** Generic defaults: 255 files, 16 MiB per file, 64 MiB total (files parity LOT 1). */
+/** Generic defaults: 255 files, 32 MiB per file, 64 MiB total (files parity LOT 1). */
 export const DEFAULT_PUBLICATION_LIMITS: Readonly<PublicationLimits> = Object.freeze({
   maxFiles: SERVER_MAX_FILES_PER_RELEASE,
   maxFileBytes: SERVER_MAX_FILE_BYTES,
