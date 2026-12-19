@@ -19,7 +19,8 @@ function fixture() {
     return () => { timer = undefined; };
   } };
   const reader = { feed, request, authorized: () => true, approvals: true, cursor };
-  const open = () => chatStream({ ...reader, authorized: () => reader.authorized() }, clock);
+  const open = (options: { cursor?: string; request?: Request } = {}) =>
+    chatStream({ ...reader, ...options, authorized: () => reader.authorized() }, clock);
   return { feed, reader, open, abort, timer: () => timer };
 }
 const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
@@ -117,7 +118,7 @@ test('a missing applied cursor cannot skip events that arrived after bootstrap',
   const f = fixture();
   f.feed.receive(nodeToApp[0], 0);
   for (const cursor of [undefined, '']) {
-    const response = chatStream({ ...f.reader, cursor });
+    const response = f.open({ cursor });
     assert.equal(response.status, 409);
     assert.equal(response.body, null);
   }
@@ -131,7 +132,7 @@ test('an authorized reconnect can resume before the previous request abort arriv
   const first = f.open().body!.getReader();
   assert.match(await next(first), /event: stream_ready/);
   const pending = first.read();
-  const response = chatStream({ ...f.reader, request: new Request('https://remote.invalid') });
+  const response = f.open({ request: new Request('https://remote.invalid') });
   assert.equal(response.status, 200);
   assert.equal((await pending).done, true);
   assert.equal(f.timer(), undefined);
@@ -142,13 +143,14 @@ test('an authorized reconnect can resume before the previous request abort arriv
   f.feed.receive(nodeToApp[0], 0);
   assert.match(await replay, /capabilities/);
   await second.cancel();
+  assert.equal(f.timer(), undefined);
 });
 
 test('a foreign cursor receives resync without evicting the current reader', async () => {
   const f = fixture();
   const stream = f.open().body!.getReader();
   assert.match(await next(stream), /event: stream_ready/);
-  const stale = chatStream({ ...f.reader, cursor: fixture().reader.cursor }).body!.getReader();
+  const stale = f.open({ cursor: fixture().reader.cursor }).body!.getReader();
   assert.match(await next(stale), /"resync":true/);
   assert.equal((await stale.read()).done, true);
   const live = next(stream);
