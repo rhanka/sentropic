@@ -112,3 +112,47 @@ test('a mixed-version discovery timeout reaches an idle reader before its first 
   await stream.cancel();
   assert.equal(f.timer(), undefined);
 });
+
+test('a missing applied cursor cannot skip events that arrived after bootstrap', async () => {
+  const f = fixture();
+  f.feed.receive(nodeToApp[0], 0);
+  for (const cursor of [undefined, '']) {
+    const response = chatStream({ ...f.reader, cursor });
+    assert.equal(response.status, 409);
+    assert.equal(response.body, null);
+  }
+  const stream = f.open().body!.getReader();
+  assert.match(await next(stream), /capabilities/);
+  await stream.cancel();
+});
+
+test('an authorized reconnect can resume before the previous request abort arrives', async () => {
+  const f = fixture();
+  const first = f.open().body!.getReader();
+  assert.match(await next(first), /event: stream_ready/);
+  const pending = first.read();
+  const response = chatStream({ ...f.reader, request: new Request('https://remote.invalid') });
+  assert.equal(response.status, 200);
+  assert.equal((await pending).done, true);
+  assert.equal(f.timer(), undefined);
+  const second = response.body!.getReader();
+  assert.match(await next(second), /event: stream_ready/);
+  f.abort.abort();
+  const replay = next(second);
+  f.feed.receive(nodeToApp[0], 0);
+  assert.match(await replay, /capabilities/);
+  await second.cancel();
+});
+
+test('a foreign cursor receives resync without evicting the current reader', async () => {
+  const f = fixture();
+  const stream = f.open().body!.getReader();
+  assert.match(await next(stream), /event: stream_ready/);
+  const stale = chatStream({ ...f.reader, cursor: fixture().reader.cursor }).body!.getReader();
+  assert.match(await next(stale), /"resync":true/);
+  assert.equal((await stale.read()).done, true);
+  const live = next(stream);
+  f.feed.receive(nodeToApp[0], 0);
+  assert.match(await live, /capabilities/);
+  await stream.cancel();
+});
