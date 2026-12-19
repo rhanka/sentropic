@@ -3,7 +3,7 @@
 ## Objective
 - [x] Integrate origin/main through 59c70f8fe without changing upstream work.
 - [x] Enforce one-shot permission decisions on the shared trunk.
-- [ ] Retire unauthorized subscriptions and prevent further grants.
+- [x] Retire unauthorized subscriptions and prevent further grants.
 - [ ] Resume the authorized SSE reader without loss during reconnect.
 
 ## Scope / Guardrails
