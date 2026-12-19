@@ -112,7 +112,7 @@
     "@sentropic/design-system-themes": "^0.11.0",
     "@simplewebauthn/browser": "^13.2.2",
     "svelte": "^5.0.0",
-    "@sentropic/design-system-elements": "^0.24.0"
+    "@sentropic/design-system-elements": "^0.24.1"
   },
   "peerDependenciesMeta": {
     "@sentropic/design-system-elements": {
