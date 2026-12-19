@@ -7,7 +7,8 @@ export {
   HANDOFF_LIFETIME_MS, jobKey, sealHandoff, verifyReceipt, type Handoff, type HandoffClaims, type HandoffInput, type HandoffReceipt,
 } from './handoff.js';
 export {
-  publicationRecheck, RECHECK_REFUSALS, resolvePendingJob, type AttemptFence, type HostJob, type HostRecheckView, type RecheckRefusal,
+  completionRecheck, publicationRecheck, RECHECK_REFUSALS, resolvePendingJob, type AttemptFence, type CompletionFacts, type HostJob,
+  type HostRecheckView, type RecheckRefusal,
 } from './recheck.js';
 export { acceptHandoff, type AcceptOptions, type HostLedger } from './accept.js';
 export {
