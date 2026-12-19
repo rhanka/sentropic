@@ -1,15 +1,22 @@
 <script lang="ts">
   import { page } from '$app/stores';
   import { Alert, Badge, Button, Card } from '@sentropic/design-system-svelte';
+  import SlocPrDrawer from '$lib/components/SlocPrDrawer.svelte';
+  import SlocPrTable from '$lib/components/SlocPrTable.svelte';
   import {
-    fetchSlocSeries, fetchSlocSummary, formatSlocCell,
-    type SlocBasis, type SlocGranularity, type SlocSeriesResponse, type SlocSummaryResponse,
+    fetchSlocPrs, fetchSlocSeries, fetchSlocSummary, formatSlocCell,
+    type SlocBasis, type SlocGranularity, type SlocPrItem, type SlocPrsResponse,
+    type SlocPrStateFilter, type SlocSeriesResponse, type SlocSummaryResponse,
   } from '$lib/git-sloc-client';
 
   let granularity = $state<SlocGranularity>('day');
   let basis = $state<SlocBasis>('default_branch');
+  let prState = $state<SlocPrStateFilter>('all');
+  let prCursor = $state<string | undefined>(undefined);
   let summary = $state<SlocSummaryResponse | null>(null);
   let series = $state<SlocSeriesResponse | null>(null);
+  let prs = $state<SlocPrsResponse | null>(null);
+  let selectedPr = $state<SlocPrItem | null>(null);
   let error = $state<string | null>(null);
   let loading = $state(false);
 
@@ -19,12 +26,14 @@
       b.byClass.prod.added + b.byClass.test.added + b.byClass.docs.added + b.byClass.generated.added)),
   );
 
-  async function loadData(wsId: string, g: SlocGranularity, b: SlocBasis) {
+  async function loadData(wsId: string, g: SlocGranularity, b: SlocBasis, st: SlocPrStateFilter, cur?: string) {
     if (!wsId) return;
     loading = true; error = null;
     try {
-      const [sumRes, serRes] = await Promise.all([fetchSlocSummary(wsId, b), fetchSlocSeries(wsId, g, b)]);
-      summary = sumRes; series = serRes;
+      const [sumRes, serRes, prRes] = await Promise.all([
+        fetchSlocSummary(wsId, b), fetchSlocSeries(wsId, g, b), fetchSlocPrs(wsId, st, cur),
+      ]);
+      summary = sumRes; series = serRes; prs = prRes;
     } catch (e) {
       error = e instanceof Error ? e.message : 'Unable to load SLOC metrics.';
     } finally {
@@ -32,7 +41,7 @@
     }
   }
 
-  $effect(() => { void loadData(workspaceId, granularity, basis); });
+  $effect(() => { void loadData(workspaceId, granularity, basis, prState, prCursor); });
 </script>
 
 <section class="mx-auto max-w-6xl space-y-4 p-6" data-testid="git-live-sloc-page">
@@ -94,4 +103,14 @@
       </div>
     </Card>
   {/if}
+
+  <SlocPrTable
+    items={prs?.items ?? []}
+    stateFilter={prState}
+    hasMore={prs?.page.hasMore ?? false}
+    onFilterChange={(next) => { prState = next; prCursor = undefined; }}
+    onSelect={(pr) => { selectedPr = pr; }}
+    onNextPage={() => { prCursor = prs?.page.nextCursor ?? undefined; }}
+  />
+  <SlocPrDrawer pr={selectedPr} rulesVersion={summary?.rulesVersion ?? 'sloc-rules/1'} onClose={() => { selectedPr = null; }} />
 </section>
