@@ -9,7 +9,7 @@
 // stay under the §7.1 wire guard checked by the frame codec.
 import { jcsCanonicalize } from '../sessions/relay-wire.js';
 import { sanitizeTrunkLabel } from './labels.js';
-import { TRUNK_SX_DECISIONS, trunkRecordMaxEncodedBytes } from './wire.js';
+import { trunkRecordMaxEncodedBytes } from './wire.js';
 
 export type TrunkSchemaErrorCode =
   | 'trunk_schema_not_object'
@@ -175,6 +175,27 @@ const posInt = field(isPosInt);
 const bool = field((value) => typeof value === 'boolean');
 
 const asciiId = (maxBytes: number): FieldCheck => field(isAscii(maxBytes));
+
+// Structured chat profile v2: nonempty opaque ASCII identifiers, literal text
+// without C0/C1 controls other than tab and line feed, and no lone surrogates.
+export const SX_FORM_ACTIONS = Object.freeze(['submit', 'skip', 'decline', 'cancel'] as const);
+const sxId = field(value => isAscii(64)(value) && /^[\x21-\x7e]+$/.test(value as string));
+const isSxLiteral = (value: unknown): boolean => typeof value === 'string' &&
+  !/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(value) && !/\p{Cs}/u.test(value);
+const isUniqueIds = (value: unknown): boolean => Array.isArray(value) && value.length <= 64 &&
+  new Set(value).size === value.length && value.every(id => sxId(id, '') === null);
+const sxAnswer: FieldCheck = (value, path) => {
+  if (!isPlainObject(value)) return badField(path);
+  const base = { fieldId: sxId, type: field(isEnum('selection', 'text', 'value', 'skip')) };
+  switch (value.type) {
+    case 'selection': return objectOf({ ...base, optionIds: field(isUniqueIds) }, { other: field(isSxLiteral) })(value, path);
+    case 'text': return objectOf({ ...base, text: field(isSxLiteral) })(value, path);
+    case 'value': return objectOf({ ...base, value: field(v => typeof v === 'boolean' ||
+      (typeof v === 'number' && Number.isFinite(v))) })(value, path);
+    case 'skip': return objectOf(base)(value, path);
+    default: return badField(`${path}.type`);
+  }
+};
 
 const protocolVersions = arrayOf(1, 8, field(isAscii(16)));
 
@@ -624,7 +645,7 @@ const RECORD_SCHEMAS: Record<string, TypeSchema> = {
     required: { code: errCode, retryable: bool },
     optional: { serverTime: iso },
   },
-  'x-sx-watch': {
+  'x-sx-watch-v2': {
     channels: isCh2Plus,
     required: {
       sid: field(value => isAscii(36)(value) && !!(value as string).trim()),
@@ -658,11 +679,22 @@ const RECORD_SCHEMAS: Record<string, TypeSchema> = {
     channels: isCh2Plus,
     // §7.1: the cap is record-level — the whole sx.input record fits the
     // 8 192-byte bound enforced by wireGuard; text has no field margin.
-    required: { sid, inputId: asciiId(64), text: field((value) => typeof value === 'string') },
+    required: { sid, inputId: sxId, text: field(value => isSxLiteral(value) && !!(value as string).trim()) },
   },
+  // Structured profile v2: the opaque choice selects one native answer on the workstation.
   'sx.permission': {
     channels: isCh2Plus,
-    required: { sid, requestId: asciiId(64), decision: field(isEnum(...TRUNK_SX_DECISIONS)), argsDigest: hex64 },
+    required: { sid, requestId: sxId, offerRevision: sxId, choiceId: sxId, argsDigest: hex64 },
+  },
+  'sx.answer': {
+    channels: isCh2Plus,
+    required: { sid, requestId: sxId, offerRevision: sxId, action: field(isEnum(...SX_FORM_ACTIONS)) },
+    optional: { answers: arrayOf(0, 64, sxAnswer) },
+    invariant: record => {
+      if ((record.action === 'submit') !== ('answers' in record)) return badField('answers');
+      const ids = (record.answers as Array<{ fieldId: string }> | undefined)?.map(a => a.fieldId) ?? [];
+      return new Set(ids).size === ids.length ? null : badField('answers');
+    },
   },
 };
 

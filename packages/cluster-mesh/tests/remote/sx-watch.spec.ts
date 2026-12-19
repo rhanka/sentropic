@@ -6,7 +6,7 @@ import {
 
 const mapping = { ch: 2, sid: 'session', producer: 'source' };
 const watch: SxWatch = {
-  ...mapping, v: 1, s: 1, t: 'x-sx-watch', producer: null, afterCliSeq: 0,
+  ...mapping, v: 1, s: 1, t: 'x-sx-watch-v2', producer: null, afterCliSeq: 0,
   receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131072,
 };
 
@@ -20,10 +20,12 @@ it('checks the exact extension before generic extension handling', () => {
   expect(validateTrunkRecord(other).ok).toBe(true);
   expect(isSxWatch(other)).toBe(false);
   expect(validateTrunkRecord({ ...other, t: watch.t }).ok).toBe(false);
+  // The v1 name is now an unknown extension and confers no structured profile.
+  expect(isSxWatch({ ...watch, t: 'x-sx-watch' })).toBe(false);
 });
 
 it('admits only the assigned direction after activation', () => {
-  for (const t of ['x-sx-watch', 'sx.permission', 'sx.input', 'sx.event']) {
+  for (const t of ['x-sx-watch-v2', 'sx.permission', 'sx.answer', 'sx.input', 'sx.event']) {
     const toNode = t !== 'sx.event';
     expect(trunkInboundVerdict(t, 'node', 'ACTIVE').ok).toBe(toNode);
     expect(trunkOutboundVerdict(t, 'node', 'ACTIVE').ok).toBe(!toNode);
