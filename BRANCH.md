@@ -40,6 +40,7 @@
 - [x] Fix the step-up allowlist and test site-login-step-up.spec.ts.
 - [x] Consume the same-PR auth package in Remote.
 - [x] Apply the enrollment schema through the Remote migration job.
+- [x] Compare enrollment-schema.test.ts against the exported mesh migrations and preserve scoped test selection.
 - [ ] Seed the provisioned key once and check service acceptance and revocation at trunk admission.
 - [ ] Bind signed open and poll to the production origin. Trace fresh owner decisions.
 - [ ] Render the bilingual review in the authenticated shell.
