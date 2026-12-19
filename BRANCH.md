@@ -42,6 +42,7 @@
   - [x] Record reason, impact and rollback before exceptions.
 
 ## Feedback Loop
+- [x] Merged origin/feat/rcc-transport 74098d97f for Remote 0.1.0. Verified the shared server sources against origin/feat/rcc-ui 7db14a9c9, which already contains a941130ba.
 - [x] Merged origin/feat/rcc-projection 05ea1b396 including origin/feat/rcc-mesh 27e386303 for discovery timeouts and locked package tests.
 - [x] BR1278-EX3. Merged origin/main 59c70f8fe with unchanged upstream files and reconciled the AppChrome locks and relocation hashes. Roll back with that merge.
 - [x] Merged origin/feat/rcc-mesh through 5ec7df588 for packed approval coverage and the bundled 0.32 module range.
