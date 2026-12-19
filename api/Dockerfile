@@ -438,7 +438,6 @@ COPY --from=base /workspace/api /workspace/api
 COPY --from=base /workspace/packages /workspace/packages
 COPY --from=base /workspace/apps /workspace/apps
 COPY --from=base /workspace/e2e /workspace/e2e
-COPY spec/CLI5_PRODUCT.md ./spec/CLI5_PRODUCT.md
 WORKDIR /workspace/api
 CMD ["npm", "run", "dev"]
 
