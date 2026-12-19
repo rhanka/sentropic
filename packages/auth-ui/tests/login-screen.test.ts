@@ -138,4 +138,26 @@ describe('AuthLogin design-system login screen', () => {
     expect(target.querySelector('st-login-screen')).toBeNull();
     expect(target.textContent).toContain("Perte d'appareil");
   });
+
+  it('should keep the lost-device and sign-up actions available while a passkey request is pending', async () => {
+    const createPasskeyAuthenticationOptions = vi.fn(() => new Promise(() => undefined));
+    const labels = createFrenchAuthUiLabels();
+    const target = client.mount({ transport: { createPasskeyAuthenticationOptions }, labels, onLoggedIn: () => undefined });
+    const screen = target.querySelector('st-login-screen') as HTMLElement & Record<string, unknown>;
+    const passkey = () => new CustomEvent('st-passkey', { bubbles: true, composed: true, cancelable: true });
+
+    screen.dispatchEvent(passkey());
+    screen.dispatchEvent(passkey());
+    await vi.waitFor(() => {
+      client.flush();
+      expect(screen.labels).toMatchObject({ passkey: labels.loginButtonLoading });
+    });
+
+    expect(createPasskeyAuthenticationOptions).toHaveBeenCalledTimes(1);
+    expect(screen.busy).toBe(false);
+    expect(screen.registerHref).toBe('/auth/register');
+    screen.dispatchEvent(new CustomEvent('st-lost-device', { bubbles: true, composed: true, cancelable: true }));
+    client.flush();
+    expect(target.textContent).toContain("Perte d'appareil");
+  });
 });

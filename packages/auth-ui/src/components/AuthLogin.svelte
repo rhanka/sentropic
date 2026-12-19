@@ -124,6 +124,8 @@
   }
 
   async function handleLogin(): Promise<void> {
+    // The screen stays interactive during the request (see `busy` below), so guard re-entry here.
+    if (loading) return;
     loading = true;
     error = '';
     try {
@@ -183,8 +185,7 @@
     screen.labels = {
       title: resolvedLabels.loginTitle,
       subtitle: webauthnSupported ? resolvedLabels.loginSupportedHint : resolvedLabels.loginUnavailable,
-      passkey: resolvedLabels.loginButton,
-      busy: resolvedLabels.loginButtonLoading,
+      passkey: loading ? resolvedLabels.loginButtonLoading : resolvedLabels.loginButton,
       lostDevice: resolvedLabels.loginLostDevice,
       register: resolvedLabels.loginNoAccount,
       divider: resolvedLabels.federationDividerLabel,
@@ -192,7 +193,10 @@
     };
     screen.providers = federationProviders.map(({ id, label }) => ({ id, label }));
     screen.registerHref = registerHref;
-    screen.busy = loading;
+    // Never `busy`: the element then drops the lost-device and sign-up hrefs and blocks their
+    // events, while both stay available during a pending passkey request. The passkey label shows
+    // the pending state and `handleLogin` ignores repeated clicks.
+    screen.busy = false;
     screen.disabled = !webauthnSupported;
     screen.error = error;
   });
