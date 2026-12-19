@@ -97,6 +97,28 @@ paths. The owner uses POST under `/api/v1/enrollment/` for `workstations`,
 Keep these routes out of shared caches and redact bodies. An anomaly hold
 blocks access until verification. Revocation requires a new enrollment.
 
+## Workstation profile distribution
+
+For h2a #1182, export a version 1 profile from the approved configuration.
+Pass a JSON object on standard input with two members.
+
+- `site` contains the non-secret environment map for `readRemoteConfig`, including
+  Secret reference names. Omit server process options and all credential values.
+- `client` contains `clusterId`, integer `revision`, UTC `expiresAt` with milliseconds,
+  `oauthClientId`, HTTPS `audience` and an array of OAuth `scopes`. Use the cluster's
+  registered workstation PKCE client. It must share the browser client's issuer
+  and subject mapping (`sub`) and have its own client ID. Keep Pages separate.
+
+```sh
+make -f packages/remote/Makefile export-remote-profile DOCKER_CONTEXT=kiri API_PORT=9611 UI_PORT=5911 MAILDEV_UI_PORT=1611 ENV=test-remote-enroll < registration.json > remote-profile.json
+```
+
+On success, distribute the file unchanged. Send the SHA-256 value from standard
+error through a separate trusted channel. It covers the trailing newline.
+Increase the revision for each update. A changed cluster, origin, mesh, tenant,
+issuer, subject mapping, client ID, audience, profile kind or trunk requires a new binding. Never repoint an existing
+binding or trust a pin obtained from the profile download itself.
+
 ## Image
 
 - Repository: `ghcr.io/rhanka/sentropic-apps-remote`, deployed by digest only.
