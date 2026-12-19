@@ -1583,7 +1583,7 @@ import { createCommands } from '../src/chat/commands.ts';
 import { VolatileCommands } from '../src/chat/reservations.ts';
 import { deliveries } from '../src/chat/delivery.ts';
 
-test('HTTP to the controlled trunk and back through native delivery, SSE, bootstrap and audit', async () => {
+async function controlledChat() {
   const h = makeBrokerHarness();
   const client = h.connectBrowser();
   const ch = h.openChannel(client.conn)!;
@@ -1605,6 +1605,24 @@ test('HTTP to the controlled trunk and back through native delivery, SSE, bootst
     },
   });
   mountChatCommands(app, { ...common, submit: createCommands(clock, store, broker, deliveries(clock, store)) });
+  return { h, clock, ch, app, ref };
+}
+
+test('the broker refuses persistent permissions even from a current controller', async () => {
+  const { h, ref } = await controlledChat();
+  const view = h.broker.resolveChatView(h.session, ref, 'sess-1')!;
+  assert.ok(view);
+  const status = await h.broker.mutateChat(h.session, view, {
+    payload: { t: 'sx.permission', requestId: 'native-alias', argsDigest: 'b'.repeat(64), decision: 'allow-always' },
+    epoch: 1, byteCount: 180, current: () => true, dispatch: () => assert.fail('unexpected dispatch'),
+  });
+  assert.equal(status, 409);
+  assert.equal(h.auditRows.some(row => row.event.startsWith('sx-')), false);
+  assert.equal(h.trunkFrames.some(frame => frame.t === 'sx.permission'), false);
+});
+
+test('HTTP to the controlled trunk and back through native delivery, SSE, bootstrap and audit', async () => {
+  const { h, clock, ch, app, ref } = await controlledChat();
   const base = '/api/v1/chat/sessions/sess-1/';
   const headers = { origin, 'X-Remote-View': ref, 'X-Remote-Epoch': '1', 'X-Remote-Revision': '1',
     'X-Remote-Server-Tool-Approval': '1', 'Content-Type': 'application/json' };
@@ -1640,9 +1658,11 @@ test('HTTP to the controlled trunk and back through native delivery, SSE, bootst
   assert.doesNotMatch(await next(), /native-alias/);
   const approvalId = (await bootstrap()).events.at(-1).data.approvalId;
   const path = '/api/v1/chat/messages/turn/approvals/' + approvalId;
-  assert.equal((await post(path, 'permission-key', { decision: 'allow-always', argsDigest })).status, 202);
+  assert.equal((await post(path, 'permission-key', { decision: 'allow-always', argsDigest })).status, 400);
+  assert.equal(h.trunkFrames.some(f => f.t === 'sx.permission'), false);
+  assert.equal((await post(path, 'permission-key', { decision: 'allow-once', argsDigest })).status, 202);
   assert.deepEqual(h.trunkFrames.filter(f => f.t === 'sx.permission'), [{
-    t: 'sx.permission', ch, sid: 'sess-1', decision: 'allow-always', requestId: 'native-alias', argsDigest,
+    t: 'sx.permission', ch, sid: 'sess-1', decision: 'allow', requestId: 'native-alias', argsDigest,
   }]);
   send({ turnId: 'view:result', sequence: 1, data: { status: 'delivery',
     metadata: { requestId: request.requestId, disposition: 'refused', reason: 'unsupported' } } });
