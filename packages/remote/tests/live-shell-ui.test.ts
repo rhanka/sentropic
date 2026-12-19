@@ -301,7 +301,7 @@ test('should keep open terminal across reconnect, send resume from last seq and 
   first.handlers.close();
   assert.equal(fixture.surfaces.length, 1);
   assert.equal(fixture.surfaces[0].disposed, false);
-  assert.ok(fixture.root.querySelector('.remote-terminal'));
+  assert.ok(fixture.root.querySelector('#terminal-panel > section'));
   assert.equal(input.disabled, true);
 
   callbacks.at(-1)!();

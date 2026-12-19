@@ -261,7 +261,7 @@ test('should guard disabled key-bar chips and focus terminal only when pane is v
   assert.equal(desktop.surfaces[0].focusCount, focusAfterGrant + 1);
 
   // Hidden xterm pane -> no focus steal.
-  const screen = desktop.root.querySelector<HTMLElement>('.remote-screen')!;
+  const screen = desktop.root.querySelector<HTMLElement>('#terminal-output')!;
   screen.hidden = true;
   button(desktop.root, 'Enter').click();
   assert.equal(desktop.surfaces[0].focusCount, focusAfterGrant + 1);
