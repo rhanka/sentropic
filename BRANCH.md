@@ -48,6 +48,7 @@
   - [x] Document reason, impact and rollback before exceptions.
 
 ## Feedback Loop
+- [x] Merged origin/feat/rcc-transport through 30c619dab including origin/feat/rcc-mesh 27e386303. Use the locked consumer for the packed probe flagged in CI job 155556163545.
 - [x] Merged origin/feat/rcc-transport at 9d453f19e and origin/feat/rcc-mesh through 5ec7df588 for the corrected 0.32 comments range and packed permission checks.
 - [x] Merged origin/feat/rcc-transport through 697d4b0fc including origin/feat/rcc-mesh 76806d64c for X0 and R3 tests.
 - [x] Merged origin/feat/rcc-transport through a71fe2dc5 for R3 live subscriptions.
