@@ -1,11 +1,12 @@
+import { approvedKey } from './fixtures/approved-key.ts';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { test } from 'node:test';
 import type { BrokerAudit } from '../src/audit/broker.ts';
 import type { BrokerSocket, TrunkFrame } from '../src/broker/protocol.ts';
 import { canonicalBytes, encodeRecord, FrameDecoder } from '../src/server/jcs-wire.ts';
-import { createStaticTrunkAdapter } from '../src/server/trunk-v1-static.ts';
-import type { StaticTrunkAdapter, StaticTrunkConnection, UpgradeSocket } from '../src/server/trunk-v1-static.ts';
+import { createTrunkAdapter } from '../src/server/trunk-v1.ts';
+import type { TrunkAdapter, TrunkTransport, UpgradeSocket } from '../src/server/trunk-v1.ts';
 import { Clock } from './fixtures/broker/scenario.ts';
 
 const keys = generateKeyPairSync('ed25519');
@@ -55,13 +56,12 @@ function harness(authority?: () => {
     record: (event: string) => { events.push(event); },
     flush: () => Promise.resolve(),
   } as unknown as BrokerAudit;
-  const adapter = createStaticTrunkAdapter({
+  const adapter = createTrunkAdapter({
     meshId: 'remote-preprod',
     endpoint: 'wss://preprod.remote.sent-tech.ca/trunk/v1',
     tenantId: 'sentropic',
     userId: 'owner',
-    nodeId: 'workstation-1',
-    enrolmentRef: 'remote-pinned-node',
+    lookup: approvedKey({ nodeId: 'workstation-1', enrollmentRef: 'remote-pinned-node', publicKey: keys.publicKey }),
     publicKey: keys.publicKey,
     v1ExpiresAtMs: timeboxEnd,
     clock,
@@ -88,13 +88,13 @@ function harness(authority?: () => {
   return { adapter, clock, events, admissions, received };
 }
 
-function dial(adapter: StaticTrunkAdapter, headers: Record<string, string> = {}, peer = new Peer()) {
-  const accepted: StaticTrunkConnection | undefined =
+function dial(adapter: TrunkAdapter, headers: Record<string, string> = {}, peer = new Peer()) {
+  const accepted: TrunkTransport | undefined =
     adapter.dial(new Request('https://preprod.remote.sent-tech.ca/trunk/v1', { headers: { ...upgrade, ...headers } }), peer);
   return { peer, accepted };
 }
 
-function connected(adapter: StaticTrunkAdapter, headers: Record<string, string> = {}) {
+function connected(adapter: TrunkAdapter, headers: Record<string, string> = {}) {
   const { peer, accepted } = dial(adapter, headers);
   assert.ok(accepted);
   return { peer, server: accepted.socket };

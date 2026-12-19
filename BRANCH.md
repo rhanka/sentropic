@@ -1,60 +1,73 @@
-# chore(cluster-mesh): pin the Engram peer to 0.33.0
+# feat(remote): enroll workstations through the connected cluster
 
 ## Objective
-- [x] Move `@sentropic/cluster-mesh` from `@sentropic/engram` 0.29.2 to the published 0.33.0 (exact development pin, peer `>=0.33.0 <0.34.0`) and release it as 0.31.5.
+- [x] Match h2a #1159 and #1160 using the shared signed ceremony and the dedicated Remote origin.
 
 ## Scope / Guardrails
-- [x] Keep every recorded install universe, lock, fixture and qualification artifact coherent with 0.33.0, through make targets only.
-- [x] No Engram edit; no cluster-mesh runtime change; synthetic data only.
-- [x] Leave the stale root override `@sentropic/engram@0.29.1` untouched (it matches no installed node).
+- [x] Preserve protocol literals, owner controls, CSP and the existing workstation. Keep other services and empty-state commands unchanged.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `Makefile`
-  - `packages/cluster-mesh/package.json`
-  - `packages/cluster-mesh/CHANGELOG.md`
-  - `packages/cluster-mesh/src/modules/catalog.ts`
-  - `packages/cluster-mesh/src/memory/host-entry.ts`
-  - `packages/cluster-mesh/tests/mcp-memory.spec.ts`
-  - `packages/cluster-mesh/tests/engram-memory/intent-carriage.spec.ts`
-  - `packages/cluster-mesh/tests/engram-memory/dreaming-local.spec.ts`
-  - `packages/cluster-mesh/tests/engram-memory/closing-host.ts`
-  - `packages/cluster-mesh/tests/engram-memory/qualification.mk`
-  - `packages/cluster-mesh/tests/storage/cold-workspace.sh`
-  - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
-  - `tools/memory-mcp-l5/artifacts/**`
+  - `packages/remote/**`
+  - `packages/auth-hono/src/site-login/**`
+  - `packages/auth-hono/tests/site-login-step-up.spec.ts`
+  - `packages/auth-hono/package.json`
+  - `package-lock.json`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
 - **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
-  - `plan/NN-BRANCH_*.md`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `.github/workflows/**` — used by `BR24-EX2`
-  - `scripts/ci/**` — used by `BR24-EX1`
-  - `package-lock.json`, `api/package-lock.json` — used by `BR24-EX3`
+  - `packages/cluster-mesh/**`
+  - `.github/workflows/**`
 - **Exception process**:
   - [x] Record reason, impact and rollback before exceptions.
+  - [x] BR1281-EX1 (conductor, 2026-12-19) — selected fixture pins auth-hono 0.19.2 while this PR packs 0.19.3. Update only the packaging fixture manifest and lock to verify the sibling archive. Roll back both pins together with the auth-hono bump.
 
 ## Feedback Loop
-- [x] BR24-EX1 — `scripts/ci` recorded install universe follows the 0.33.0 peer. Reason: the four shallow cluster-mesh tool profiles in `scripts/ci/tool-locks.json` key on `@sentropic/engram@0.29.2`, and the wiring and lockfile tests assert the 0.29.2 tuple and root record. Impact: CI tool catalog (renewed by `make lock-ci-tools`) and test assertions only. Rollback: revert the commits carrying this exception.
-- [x] BR24-EX2 — `.github/workflows/ci.yml` post-publication PEERS tuple requests `@sentropic/engram@0.33.0`, which the new peer floor requires. Impact: release-train qualification tuple only, mirrored in `scripts/ci/publishable-ci-wiring.test.mjs`. Rollback: revert the commit carrying this exception.
-- [x] BR24-EX3 — root and api locks re-authored by `make lock-root` and `make lock-api`. Engram 0.33.0 nests under `packages/cluster-mesh/node_modules` because `packages/remote` installs the published cluster-mesh 0.30.18 with the 0.29 peer. Impact: recorded locks only. Rollback: revert the lock commits.
-- [ ] `attention`: the P1 pre-candidate manifest needs `make memory-l5-pack` after the lock commit (it binds HEAD and the committed lock), then the new digest goes into `qualification.mk`.
+- [x] The conductor confirmed the nonce-free unknown poll result and authorized the missing denial purpose in auth-hono.
 
 ## AI Flaky tests
-- [x] Not applicable (no AI test in scope).
+- [x] No model calls.
 
 ## Orchestration Mode (AI-selected)
-- [x] Mono-branch + cherry-pick. Single dependency move, one test cycle with `ENV=lot24-engram-033`.
+- [x] Mono-branch on test-remote-enroll with ports 9611, 5911 and 1611.
 
 ## UAT Management (in orchestration context)
-- [x] Package only. No UI change.
+- [ ] On preprod, compare the CLI fingerprint and code, confirm with a passkey and check remote up. Repeat with denial.
 
 ## Plan / Todo (lot-based)
-- [x] Pin the peer and development dependency, catalog range, cold-workspace tools, PEERS tuples and pin assertions to 0.33.0.
-- [x] Bump cluster-mesh to 0.31.5 with host entry, changelog and selected fixture alignment.
-- [x] Rename and renew the four engram tool profiles with `make lock-ci-tools LOCK_PROFILES="@sentropic/engram@0.33.0"`.
-- [x] Re-author the root and api locks with `make lock-root` and `make lock-api`.
-- [x] Run `make test-ci-lockfile-installs`, `make test-publishable-manifests SCOPE=scripts/ci/publishable-ci-wiring.test.mjs`.
-- [x] Run `make typecheck-cluster-mesh`, `make lint-cluster-mesh`, `make test-cluster-mesh` with `ENV=lot24-engram-033`.
-- [ ] Regenerate the P1 pre-candidate manifest with `make memory-l5-pack STAGE=pre-candidate` after the lock commit and update `qualification.mk`.
+- [x] Fix the step-up allowlist and test site-login-step-up.spec.ts.
+- [x] Consume the same-PR auth package in Remote.
+- [x] Apply the enrollment schema through the Remote migration job.
+- [x] Compare enrollment-schema.test.ts against the exported mesh migrations and preserve scoped test selection.
+- [x] Bootstrap the owner and persist the provisioned key without overwriting revocation. Verify backup counts for mesh tables.
+- [x] Resolve the signed trunk identity from PostgreSQL and enforce the granted usage.
+- [x] Use enrollment spelling internally and retain the signed wire field names.
+- [x] Revalidate at activation and on live links. Check service withdrawal and revoked keys in PostgreSQL.
+- [x] Bind signed open and poll to the production origin. Trace fresh owner decisions.
+- [x] Render the bilingual review in the authenticated shell.
+- [x] Exercise signed enrollment and the trunk in migration-job-pg.test.ts with fixtures/enrollment-pg.ts.
+- [x] Exercise enrollment-ui.test.ts, including bilingual controls, missing proof, expiry, escaping and CSP.
+- [x] Document the migration, seed and public routes for stp-apps.
+- [x] Record Remote files changed since relocation in equivalence.json.
+- [x] Check the enrollment schema on startup, preserve emergency access, and prevent caching of codes.
+- [x] Exercise the CLI, edge rules and passkey popup together in the Chromium gate.
+- [x] Match mesh key revocations by fingerprint and verify the seed stays revoked after restart.
+- [x] Probe service-list access and ceremony locking in the migration Job.
+- [x] Preserve Origin on the same-site passkey form POST in Chromium.
+- [x] Integrate main through 59c70f8fe and preserve the Remote plan.
+- [x] Pin the selected fixture to auth-hono 0.19.3 and the packed sibling integrity from job 155627244344.
+- [x] Check lazy packaging in CI on c3de4a8ca.
+- [x] Integrate main through c2fb81fe0, retaining artifacts 0.2.34 and auth-hono 0.19.3 in the selected fixture.
+- [x] Bind enrollment, owner proofs and the broker to the configured cluster and OIDC origin.
+- [x] Validate configured production, enterprise and explicit qualification profiles in activation.test.ts.
+- [x] Store explicit Remote acceptance in the approval transaction and restrict the provisioned key to qualification.
+- [x] Exercise separate workstation decisions and explicit Remote acceptance in migration-job-pg.test.ts and enrollment-ui.test.ts.
+- [x] Document profile selection, one signed request per workstation, passkey scope and service limits.
+- [x] Validate the Remote candidate, lazy packaging and ci-gate on d44919bd4.
+- [x] Integrate c48ac7127 with its Cluster Mesh 0.31.5 fixture and retain the Remote plan.
+- [ ] Verify final PR checks and review.
