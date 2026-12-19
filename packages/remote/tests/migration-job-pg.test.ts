@@ -239,7 +239,8 @@ test('the merged migrations apply in the Job order and touch zero neighboring ob
   });
   const tables = [...boundEnrollment.matchAll(/CREATE TABLE IF NOT EXISTS (cme_\w+)/gu)]
     .map(match => 'remote.' + match[1]);
-  assert.deepEqual(objects, ['audit.events', ...tables, 'remote.step_up_jti', 'remote.v1_control_state'].sort());
+  assert.deepEqual(objects, ['audit.events', ...tables, 'remote.step_up_jti', 'remote.v1_control_state',
+    'remote.workspace_decisions', 'remote.private_run_pairs', 'remote.pair_requests'].sort());
 
   // An identical broken XPath on both sides of the restore diff used to
   // silently accept blank counts. Check both queries against known data.
