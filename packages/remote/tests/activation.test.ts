@@ -1,9 +1,39 @@
+import { createHash } from 'node:crypto';
+import { exportClientProfile } from '../src/config/client-profile.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readRemoteConfig } from '../src/config/startup.ts';
 import { createRemoteHealth, RemoteMutationUnavailable } from '../src/health/probes.ts';
 import { remoteMounts } from '../src/ports/remote.ts';
 import { activationFixture, preprodConfig } from './fixtures/config/activation.ts';
+
+test('should export only the pinned h2a #1182 profile and preserve the enterprise port', () => {
+  const site = {
+    ...preprodConfig, REMOTE_CLUSTER_PROFILE: 'enterprise', REMOTE_MESH_ID: 'mesh-acme',
+    REMOTE_TENANT_ID: 'tenant-acme', REMOTE_PUBLIC_ORIGIN: 'https://remote.acme.example:8443',
+    REMOTE_OIDC_REDIRECT_URI: 'https://remote.acme.example:8443/auth/callback',
+    REMOTE_OIDC_ISSUER: 'https://id.acme.example/realms/main', REMOTE_OIDC_CLIENT_ID: 'browser-client',
+  };
+  const now = Date.now();
+  const client = {
+    clusterId: 'acme-cluster-1', revision: 3, expiresAt: new Date(now + 60000).toISOString(),
+    oauthClientId: 'h2a-remote', audience: site.REMOTE_PUBLIC_ORIGIN, scopes: ['openid', 'offline_access', 'remote:enrol'],
+  };
+  const { bytes, sha256 } = exportClientProfile({ site, client }, now);
+  assert.equal(sha256, createHash('sha256').update(bytes).digest('hex'));
+  assert.deepEqual(JSON.parse(bytes), {
+    version: 1, profile: 'enterprise', meshId: 'mesh-acme', tenantId: 'tenant-acme',
+    publicOrigin: site.REMOTE_PUBLIC_ORIGIN, issuer: site.REMOTE_OIDC_ISSUER, subjectClaim: 'sub',
+    trunkUrl: 'wss://remote.acme.example:8443/trunk/v1', ...client,
+  });
+  for (const change of [
+    { revision: -1 }, { revision: 1.5 }, { clusterId: '' }, { scopes: [] }, { scopes: ['openid bad'] },
+    { expiresAt: new Date(now).toISOString() }, { expiresAt: 'invalid' }, { oauthClientId: 'browser-client' },
+    { audience: 'http://other.example' }, { subjectClaim: 'name' }, { trunkUrl: 'wss://other.example/trunk/v1' },
+  ]) assert.throws(() => exportClientProfile({ site, client: { ...client, ...change } }, now));
+  assert.throws(() => exportClientProfile({ site: { ...site, REMOTE_MESH_ID: 'acmepreprod2' }, client }, now));
+  assert.equal(JSON.parse(exportClientProfile({ site: preprodConfig, client }, now).bytes).profile, 'qualification');
+});
 
 test('should derive the tier binding and default to 90 days with IP signals unavailable', () => {
   const config = readRemoteConfig({ ...preprodConfig, PATH: '/usr/bin' });
