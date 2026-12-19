@@ -51,6 +51,7 @@ const AUTH_RELATIVE_PATHS = [
   '/login/verify',
   '/credentials',
   '/credentials/:id',
+  '/federation/providers',
   '/federation/:provider/start',
   '/federation/:provider/callback',
   '/federation/:provider/link/start',
