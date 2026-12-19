@@ -133,6 +133,17 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     });
   }
 
+  function withOwnerRecord(ref: string, act: () => Promise<Response>) {
+    return adapter.withTransaction(async tx => {
+      const rows = await tx.all(
+        'select enrolment_ref from remote.cme_enrolments where enrolment_ref=? and mesh_id=? and endpoint=? ' +
+        "and tenant_id=? and user_id=? and status in ('live','step-up-required') for update",
+        [ref, meshId, endpoint, tenantId, userId]);
+      if (rows.length !== 1) return Response.json({ code: 'unknown-enrolment' }, { status: 403 });
+      return context.run(tx, act);
+    });
+  }
+
   function serialized<T>(ref: string, act: (tx: Session) => Promise<T>) {
     return adapter.withTransaction(async tx => {
       await tx.all('select ceremony_ref from remote.cme_ceremonies where ceremony_ref=? for update', [ref]);
@@ -140,7 +151,7 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     });
   }
 
-  return { authority, withRenewableKey, acceptRemote, initialize, schemaCompatible, lookup, serialized,
+  return { authority, withOwnerRecord, withRenewableKey, acceptRemote, initialize, schemaCompatible, lookup, serialized,
     async close() { authority.stop(); await pool.end(); } };
 }
 
