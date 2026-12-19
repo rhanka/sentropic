@@ -44,8 +44,8 @@ import type { StepUpJtiStore, StepUpProofSource } from './server/step-up.ts';
 import type { ConsumedStepUpJtiRecord } from './ports/remote.ts';
 import { mountEnrollment, approvalPath } from './server/enrollment-routes.ts';
 import { createEnrollmentStore } from './server/enrollment-store.ts';
-import { createStaticTrunkAdapter } from './server/trunk-v1-static.ts';
-import type { StaticTrunkAdapter } from './server/trunk-v1-static.ts';
+import { createTrunkAdapter } from './server/trunk-v1.ts';
+import type { TrunkAdapter } from './server/trunk-v1.ts';
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
@@ -100,7 +100,7 @@ export interface MondayServerConfig {
   readonly tenantId: 'sentropic';
   readonly ownerUserId: string;
   readonly nodeId: string;
-  readonly enrolmentRef: string;
+  readonly enrollmentRef: string;
   readonly publicKeyRef: string;
   readonly publicKeyPath: string;
   readonly publicKey: KeyObject;
@@ -272,7 +272,7 @@ export function readMondayServerConfig(
 
   const ownerUserId = requiredValue(env, 'REMOTE_OWNER_USER_ID');
   const nodeId = requiredValue(env, 'REMOTE_PINNED_NODE_ID');
-  const enrolmentRef = env.REMOTE_ENROLMENT_REF === undefined
+  const enrollmentRef = env.REMOTE_ENROLMENT_REF === undefined
     ? 'remote-pinned-node'
     : requiredValue(env, 'REMOTE_ENROLMENT_REF');
 
@@ -325,7 +325,7 @@ export function readMondayServerConfig(
     tenantId: 'sentropic',
     ownerUserId,
     nodeId,
-    enrolmentRef,
+    enrollmentRef,
     publicKeyRef,
     publicKeyPath,
     publicKey,
@@ -410,7 +410,7 @@ export interface MondayRuntimeDeps {
   readonly stepUpProofSource?: StepUpProofSource;
   readonly stepUpJtiStore?: StepUpJtiStore;
   readonly stepUpGate?: StepUpGatePort;
-  readonly lookupApprovedKey?: Parameters<typeof createStaticTrunkAdapter>[0]['lookup'];
+  readonly lookupApprovedKey?: Parameters<typeof createTrunkAdapter>[0]['lookup'];
   readonly controlStateStore?: ControlStateStore;
   readonly brokerGeneration?: BrokerGeneration;
   /** Test seam: pool for the internally created broker generation. */
@@ -430,7 +430,7 @@ export interface MondayRuntimeDeps {
 export interface MondayRemoteRuntime {
   readonly config: MondayServerConfig;
   readonly host: RemoteMeshHost;
-  readonly trunk: StaticTrunkAdapter;
+  readonly trunk: TrunkAdapter;
   readonly audit: BrokerAudit;
   readonly controlState: ControlStateStore;
   start(): Promise<{ readonly publicPort: number; readonly healthPort: number }>;
@@ -699,7 +699,7 @@ export function createMondayRemoteRuntime(
 
   const enrollment = dbConnectionString && liveAuth
     ? createEnrollmentStore(config, dbConnectionString, auditSink, () => clock.now(), log) : undefined;
-  const trunk = createStaticTrunkAdapter({
+  const trunk = createTrunkAdapter({
     meshId: config.base.meshId,
     endpoint: config.base.endpoint,
     tenantId: config.tenantId,

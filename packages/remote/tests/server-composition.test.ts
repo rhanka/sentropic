@@ -12,7 +12,7 @@ import { createRemoteMeshHost } from '../src/server/mesh-host.ts';
 import { createRemoteServer } from '../src/server/remote.ts';
 import { createSiteLoginAdapter } from '../src/server/site-login-adapter.ts';
 import { InMemoryControlStateStore } from '../src/server/control-state-store.ts';
-import { createStaticTrunkAdapter } from '../src/server/trunk-v1-static.ts';
+import { createTrunkAdapter } from '../src/server/trunk-v1.ts';
 
 const origin = 'https://preprod.remote.sent-tech.ca';
 const cookieName = '__Host-remote_session';
@@ -26,7 +26,7 @@ const validCookie = cookieName + '=valid-token';
 interface Harness {
   host: ReturnType<typeof createRemoteMeshHost>;
   server: ReturnType<typeof createRemoteServer>;
-  trunk: ReturnType<typeof createStaticTrunkAdapter>;
+  trunk: ReturnType<typeof createTrunkAdapter>;
   events: string[];
   state: { auditReady: boolean };
 }
@@ -70,12 +70,12 @@ function createHarness(): Harness {
   );
 
   const controlState = new InMemoryControlStateStore();
-  const trunk = createStaticTrunkAdapter({
+  const trunk = createTrunkAdapter({
     meshId: 'remote-preprod',
     endpoint,
     tenantId: 'sentropic',
     userId: ownerUserId,
-    lookup: approvedKey({ nodeId, enrolmentRef, publicKey: keys.publicKey }),
+    lookup: approvedKey({ nodeId, enrollmentRef: enrolmentRef, publicKey: keys.publicKey }),
     publicKey: keys.publicKey,
     v1ExpiresAtMs: Date.now() + 7 * 86_400_000,
     audit,
