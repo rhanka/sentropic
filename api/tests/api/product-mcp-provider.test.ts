@@ -39,7 +39,8 @@ describe('sentropic.product manifest', () => {
     });
     expect(manifest.tools.map((tool) => tool.name)).toEqual([...PRODUCT_TOOL_NAMES]);
     const writes = ['git_live_declare', 'git_live_revise', 'git_live_withdraw'];
-    const reads = ['git_live_status', 'git_live_declarations_list'];
+    const reads = ['git_live_status', 'git_live_declarations_list',
+      'git_live_sloc_summary', 'git_live_sloc_series', 'git_live_sloc_prs', 'git_live_sloc_pr_detail'];
     expect(PRODUCT_TOOL_NAMES).toEqual(expect.arrayContaining([...writes, ...reads]));
     expect(nonReadOnlyAllowlistEntries(manifest.tools)).toEqual([]);
     for (const tool of manifest.tools) {
