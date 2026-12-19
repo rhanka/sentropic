@@ -10,6 +10,7 @@ import { createFederationBroker } from '../../../services/auth/federation/broker
 import { pendingFederationStore } from '../../../services/auth/federation/pending-store';
 import {
   isFederationProviderSupported,
+  listConfiguredFederationProviders,
   resolveFederationProvider,
 } from '../../../services/auth/federation/registry';
 import type {
@@ -198,6 +199,15 @@ const federationRouter = new Hono();
 federationRouter.onError(() => new Response(JSON.stringify({ error: {
   code: 'identity_service_unavailable', message: 'Identity service unavailable.' } }),
   { status: 503, headers: { 'content-type': 'application/json' } }));
+
+// Public list of the configured providers, so login screens render buttons from configuration only.
+// Empty when federation is not wired on this host: the screens then show no provider button.
+federationRouter.get('/providers', (c) => {
+  c.header('Cache-Control', 'no-store');
+  if (!getSentropicOAuthPorts().federation) return c.json({ providers: [] });
+  const issuer = resolveOAuthIssuer(c.req.raw);
+  return c.json({ providers: listConfiguredFederationProviders(id => federationCallbackUrl(issuer, id)) });
+});
 
 federationRouter.get('/:provider/start', async (c) => {
   const provider = resolveOrRespond(c);

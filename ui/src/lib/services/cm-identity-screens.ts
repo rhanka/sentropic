@@ -1,10 +1,10 @@
-import type { IdentityAuthScreenPorts } from '@sentropic/cluster-mesh/ui/auth-flow';
+import { loadFederationProviders, type IdentityAuthScreenPorts } from '@sentropic/cluster-mesh/ui/auth-flow';
 import type { IdentityManagementScreenPorts, IdentityScreenText } from '@sentropic/cluster-mesh/ui/management-ports';
 import { createIdentityManagementTransport } from '@sentropic/cluster-mesh/ui/management';
 import { setUser, type User } from '$lib/stores/session';
 import { addToast } from '$lib/stores/toast';
 import { loadUserWorkspaces } from '$lib/stores/workspaceScope';
-import { apiFetch } from '$lib/utils/api';
+import { apiFetch, apiFetchResponse } from '$lib/utils/api';
 import { createSentropicAuthTransport, resolveAuthUiLabels, toSentropicUser } from './auth-transport';
 
 /** Root projection: host storage/navigation only; the shared module owns flow decisions. */
@@ -16,6 +16,8 @@ export function createSentropicIdentityScreenPorts(locale: string | null | undef
       verificationToken: params.get('sentropic_invite_token') ?? undefined,
       oauthContinuation: params.get('continue') ?? undefined, returnPath: params.get('returnUrl') ?? undefined },
     loginHref: '/auth/login', registerHref: '/auth/register', ...navigation,
+    loadFederationProviders: () => loadFederationProviders(
+      () => apiFetchResponse('/auth/federation/providers', { method: 'GET' }), params.get('continue') ?? undefined),
     commitSession(session) {
       setUser(toSentropicUser(session.user));
       if (session.sessionToken) sessionStorage.setItem('sessionToken', session.sessionToken);
