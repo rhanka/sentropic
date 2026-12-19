@@ -63,7 +63,7 @@ async function dedicatedRuntime(t: { after: (fn: () => unknown) => void }): Prom
   writeFileSync(join(uiDir, 'index.html'), '<!doctype html><html><body>remote</body></html>');
   writeFileSync(join(uiDir, 'assets', 'shell.html'), '<!doctype html><html><body>remote</body></html>');
   writeFileSync(join(uiDir, 'assets', 'app.js'), 'export {};\n');
-  writeFileSync(join(uiDir, 'assets', 'remote.css'), 'body{}\n');
+  writeFileSync(join(uiDir, 'assets', 'base.css'), 'body{}\n');
   const pool = {
     query: (async (sql: string) => {
       if (sql === auditReadinessProbeSql) return { rows: [{ has_table_privilege: true }], rowCount: 1 };
@@ -201,7 +201,7 @@ const probes: readonly Probe[] = [
   { method: 'HEAD', path: '/', status: 302 },
   { method: 'POST', path: '/', body: 'x', status: 404 },
   { method: 'GET', path: '/assets/app.js', status: 200 },
-  { method: 'GET', path: '/assets/remote.css', status: 200 },
+  { method: 'GET', path: '/assets/base.css', status: 200 },
   { method: 'GET', path: '/assets/missing.js', status: 404 },
   // Login and step-up ceremony pages.
   { method: 'GET', path: '/auth/step-up/blank', status: 200 },

@@ -2677,7 +2677,7 @@ test-app-cluster-mesh: test-artifact-content ## Retain the app topic host, reade
 .PHONY: test-pages-prod
 test-pages-prod: ## Check the sequenced operator without cluster access
 	@case "$(ENV)" in test-*) ;; *) exit 1 ;; esac
-	@nice -n 19 node --test --test-concurrency=1 scripts/ci/pages-prod.test.mjs
+	@KUBECONFIG=/dev/null nice -n 19 node --test --test-concurrency=1 scripts/ci/pages-prod.test.mjs
 
 .PHONY: test-idp-sync-selftest
 test-idp-sync-selftest: test-pages-prod ## Build and check the IdP sync bundles locally without cluster access (BR45-EX1)
