@@ -25,15 +25,20 @@ Secret names only appear here, never values.
   This repository renders no `IngressRoute` and no `Middleware`.
 - Port 9090 and `/healthz/control` are never routed.
 
-## Workstation enrollment on preprod
+## Workstation enrollment
 
-Use the existing owner subject and projected secrets. No additional secret or
-enable flag is required. Keep `REMOTE_MESH_ID=remote-preprod`,
-`REMOTE_PUBLIC_ORIGIN=https://preprod.remote.sent-tech.ca`,
-`REMOTE_TENANT_ID=sentropic`, `REMOTE_OIDC_CLIENT_ID=remote` and
-`REMOTE_AUTH_ALLOWED_STEP_UP_RETURN_PATHS=/auth/step-up/done`. Keep the public
-route for signed ceremonies and add the approval page and decision API in the
-[edge rules](requests/sentropic-remote.md). Preserve the query string on login.
+Set `REMOTE_CLUSTER_PROFILE` explicitly to `production`, `enterprise` or
+`qualification`. Use the last only for qualification. Supply the connected
+cluster's mesh and tenant identifiers in `REMOTE_MESH_ID` and
+`REMOTE_TENANT_ID`. Set `REMOTE_PUBLIC_ORIGIN` to its dedicated HTTPS Remote
+origin and register the same-origin callback with the configured issuer.
+The site derives the secure WebSocket trunk from that origin. An origin,
+issuer or mesh marked preprod requires the qualification profile.
+
+Keep the existing owner, projected credentials and step-up return path
+`/auth/step-up/done`. Expose signed open and poll, the approval page and the
+decision API through the [edge rules](requests/sentropic-remote.md).
+Preserve the query string on login.
 
 Run the rendered migration Job before rolling the app. The Job applies
 `enrollment.sql` after the control and audit schemas, under the owner role.
@@ -42,16 +47,22 @@ Recreate a completed Job to pick up the new ConfigMap. Remote uses
 `REMOTE_AUDIT_DB_URL_REF=remote-audit`. Inspect `audit.events` for
 `event='enrollment'` and the decision, owner, timestamp and fingerprint.
 
-On startup Remote seeds the provisioned node using `REMOTE_PINNED_NODE_ID`,
+Only qualification seeds the provisioned node using `REMOTE_PINNED_NODE_ID`,
 `REMOTE_PINNED_NODE_PUBLIC_KEY_REF=remote-pinned-node` and the existing
 `REMOTE_ENROLMENT_REF` (default `remote-pinned-node`). A restart cannot
 overwrite a revoked record. A replacement requires a fresh enrollment.
 The activation deadline still applies to all links.
 
-After cluster login, run `h2a cluster enroll --confirm enroll`. Open the link
-within ten minutes, enter the terminal code and compare the fingerprint before
-confirming with a passkey. The new key accepts Remote only and grants observation.
-Run `h2a remote up` after the CLI reports approval.
+Use `h2a cluster enroll` for the selected cluster. For a fleet the swarm
+starts one signed ceremony per workstation. Each has its own code, key and
+ten-minute deadline. Check the site, code and fingerprint, then use a passkey
+for that workstation. A denial affects only its request.
+
+The #1159/#1160 client asks for personal observation. Approval records only
+Remote in the site's service list. The CLI keeps its local service list empty.
+Each session stays private until shared. Enrollment grants neither writing nor
+workspace links. Confirm each new workspace individually before sharing with
+`/h2a:rc`. The client owns that command and QR flow.
 
 ## Image
 
