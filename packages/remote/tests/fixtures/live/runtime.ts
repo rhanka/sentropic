@@ -15,11 +15,12 @@ import { identityProvider } from './identity.ts';
 
 const origin = preprodConfig.REMOTE_PUBLIC_ORIGIN;
 
-export async function liveRuntime(t: TestContext, env: Record<string, string> = {}) {
+export async function liveRuntime(t: TestContext, env: Record<string, string> = {}, database?: { app: string; writer: string }) {
   const clock = new Clock();
   clock.advance(Date.now());
   const keys = generateKeyPairSync('ed25519');
   const credentials: Record<string, string> = {
+    ...(database ? { REMOTE_DB_URL: database.app, REMOTE_AUDIT_DB_URL: database.writer } : {}),
     REMOTE_PINNED_NODE_PUBLIC_KEY: keys.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
     REMOTE_SESSION_KEY: randomBytes(32).toString('base64'),
     REMOTE_OIDC_CLIENT_SECRET: randomBytes(24).toString('hex'),
@@ -35,10 +36,10 @@ export async function liveRuntime(t: TestContext, env: Record<string, string> = 
   const consumed = new Set<string>();
   const consumeOnce = async (jti: string) => !consumed.has(jti) && Boolean(consumed.add(jti));
   const runtime = provider.serving(() => createMondayRemoteRuntime(config, {
-    lookupApprovedKey: approvedKey(config),
+    lookupApprovedKey: database ? undefined : approvedKey(config),
     useLiveAuth: true, readCredential, clock, host: '127.0.0.1', log: () => {}, termInBatchMs: 0,
-    auditSink: { isReady: () => true, append: async (_receipt: BrokerReceipt) => {} },
-    stepUpJtiStore: { consumeOnce, markConsumed: consumeOnce, isReady: () => true },
+    auditSink: database ? undefined : { isReady: () => true, append: async (_receipt: BrokerReceipt) => {} },
+    stepUpJtiStore: database ? undefined : { consumeOnce, markConsumed: consumeOnce, isReady: () => true },
     controlStateStore: new InMemoryControlStateStore({ now: clock.now }),
     brokerGeneration: fakeClaimedBrokerGeneration(clock),
     qualifiedClock: { sample: () => ({ bootTimeMs: 1_000, utcMs: clock.now(), utcErrorBoundMs: 10 }) },
