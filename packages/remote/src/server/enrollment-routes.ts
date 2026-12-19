@@ -63,17 +63,21 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
     const { userId, siteSessionId, acr, amr } = claims;
     const session = { userId, siteSessionId, assurance: { acr, amr } };
     const action = c.req.param('action');
-    const form = await c.req.parseBody().catch(() => null);
+    const form = await c.req.parseBody({ all: true }).catch(() => null);
     const ceremonyRef = form?.ceremonyRef;
     const code = form?.code;
     if (typeof ceremonyRef !== 'string' || !validRef.test(ceremonyRef) || typeof code !== 'string') {
       return json(400, 'invalid-request');
     }
     await enrollment.initialize();
-    return serialized(ceremonyRef, async () => {
+    return serialized(ceremonyRef, async tx => {
       const input = { ceremonyRef, code, session };
       const view = await authority.ceremonyApprovalView(input);
       if (!view.ok) return json(['ceremony-expired', 'ceremony-not-found'].includes(view.code) ? 410 : 403, view.code);
+      const { meshId, tenantId } = owner;
+      if (meshId !== view.value.meshId || tenantId !== view.value.tenantId) {
+        return json(403, 'scope-mismatch');
+      }
       if (action === 'view') {
         const { deviceName, fingerprint } = view.value;
         return Response.json({ deviceName, fingerprint, publicOrigin });
@@ -81,6 +85,7 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
       const purpose = action === 'approve' || action === 'start-approve' ? approve
         : action === 'deny' || action === 'start-deny' ? deny : undefined;
       if (!purpose) return json(400, 'invalid-action');
+      if (purpose === approve && form?.service !== 'remote') return json(400, 'invalid-service');
       const targetId = ceremonyRef;
       if (action.startsWith('start-')) {
         return auth.ceremony.beginStepUp(request, { purpose, targetId, returnTo: stepUpDonePath });
@@ -89,10 +94,6 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
       if (!live || live.purpose !== purpose || live.targetId !== targetId) return json(403, 'step-up-required');
       const { tokenIssuedAt, ...proof } = live;
       if (!tokenIssuedAt || !Number.isSafeInteger(tokenIssuedAt)) return json(403, 'step-up-invalid');
-      const { meshId, tenantId } = owner;
-      if (meshId !== view.value.meshId || tenantId !== view.value.tenantId) {
-        return json(403, 'scope-mismatch');
-      }
       const grant = await gate.consumeStepUpProof({
         ...owner, meshId, tenantId,
         purpose, targetId, binding: { kind: 'connection', value: ceremonyRef },
@@ -110,6 +111,7 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
         if (result.code === 'audit-unavailable') throw new Error('Enrollment audit unavailable');
         return json(403, result.code);
       }
+      if ('enrolment' in result.value) await enrollment.acceptRemote(tx, result.value.enrolment.enrolmentRef);
       return Response.json({ status: purpose === approve ? 'approved' : 'denied' });
     });
   });

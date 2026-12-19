@@ -67,11 +67,24 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     await store.applySchema(); // The migration Job owns DDL. Runtime only verifies v5.
     await store.bootstrapTenant({ meshId, tenantId, subjectUserId: userId, nowIso: authority.nowIso(),
       personalWorkspaceId: 'personal:' + userId, usagesEnabled: ['sessions.observe'] });
+    if (config.base.profile === 'qualification') await adapter.withTransaction(seed);
+    await authority.start();
+  }
+
+  async function acceptRemote(tx: Session, ref: string) {
+    const result = await tx.run(
+      "update remote.cme_enrolments set accepted_services=array['remote'] " +
+      "where enrolment_ref=? and mesh_id=? and endpoint=? and tenant_id=? and user_id=? " +
+      "and status='live' and cardinality(accepted_services)=0", [ref, meshId, endpoint, tenantId, userId]);
+    if (result.changes !== 1) throw new Error('Remote service acceptance unavailable');
+  }
+
+  async function seed(tx: Session) {
     const key = rawPublicKeyBase64(config.publicKey);
     const at = authority.nowIso();
     const expiry = new Date(now() + days * 86_400_000).toISOString();
     // A duplicate reference or live tuple never changes a prior decision.
-    await store.insertEnrolment({
+    const inserted = await store.insertEnrolment({
       meshId, tenantId, userId, endpoint, nodeId: config.nodeId, enrolmentRef: config.enrollmentRef,
       publicKey: key, fingerprint: fingerprint(Buffer.from(key, 'base64')), deviceName: config.nodeId,
       usages: ['sessions.observe', 'sessions.operate'], workspaceScope: 'personal', instances: [],
@@ -79,7 +92,7 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
       approvedAt: at, lastRefreshedAt: at, hardExpiresAt: expiry, refreshExpiresAt: expiry,
       linkAuthExpiresAt: expiry, status: 'live', stepUpRequired: false,
     });
-    await authority.start();
+    if (inserted.ok) await acceptRemote(tx, config.enrollmentRef);
   }
 
   async function lookup(nodeId: string, ref: string): Promise<ApprovedKey | undefined> {
@@ -87,10 +100,11 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
       `select public_key, fingerprint, usages::jsonb ? 'sessions.operate' as operate, hard_expires_at, refresh_expires_at
        from remote.cme_enrolments e where enrolment_ref=$1 and node_id=$2
          and mesh_id=$3 and endpoint=$4 and tenant_id=$5 and user_id=$6
+         and ($7 or approval::jsonb->>'acr' <> 'provisioned')
          and status='live' and step_up_required=0 and 'remote'=any(accepted_services)
          and usages::jsonb ? 'sessions.observe'
          and not exists (select 1 from remote.cme_revoked_public_keys b where b.public_key=e.public_key or b.fingerprint=e.fingerprint)`,
-      [ref, nodeId, meshId, endpoint, tenantId, userId]);
+      [ref, nodeId, meshId, endpoint, tenantId, userId, config.base.profile === 'qualification']);
     if (!row) return;
     const expiresAt = Math.min(Date.parse(row.hard_expires_at), Date.parse(row.refresh_expires_at));
     const raw = Buffer.from(row.public_key, 'base64');
@@ -99,14 +113,14 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     }
   }
 
-  function serialized<T>(ref: string, act: () => Promise<T>) {
+  function serialized<T>(ref: string, act: (tx: Session) => Promise<T>) {
     return adapter.withTransaction(async tx => {
       await tx.all('select ceremony_ref from remote.cme_ceremonies where ceremony_ref=? for update', [ref]);
-      return context.run(tx, act);
+      return context.run(tx, act, tx);
     });
   }
 
-  return { authority, initialize, schemaCompatible, lookup, serialized,
+  return { authority, acceptRemote, initialize, schemaCompatible, lookup, serialized,
     async close() { authority.stop(); await pool.end(); } };
 }
 
