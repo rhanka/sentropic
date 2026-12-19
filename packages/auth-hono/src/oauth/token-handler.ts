@@ -16,6 +16,8 @@ const DEFAULT_SERVICE_ACCESS_TOKEN_TTL_SECONDS = 900;
 
 export interface OAuthTokenHandlerOptions {
   accessTokenDeadline?: Date;
+  /** DESIGN-r3 §8.1 bounded issuance: sealed deadline clamping BOTH access and ID token expiry. */
+  absoluteDeadline?: Date;
   refreshTokenTtlSeconds?: number;
   accessTokenTtlSeconds?: number;
   dpopIatSkewSeconds?: number;
@@ -441,8 +443,10 @@ export const issueTokens = async (
   const accessTokenTtlSeconds = options.accessTokenDeadline
     ? Math.min(requestedTtl, Math.floor((+options.accessTokenDeadline - +now) / 1000)) : requestedTtl;
   if (accessTokenTtlSeconds <= 0) throw new Error('Access issuance deadline elapsed.');
-  const accessExpiresAt = options.ports.clock.addSeconds(now, accessTokenTtlSeconds);
-  const idExpiresAt = options.ports.clock.addSeconds(now, idTokenTtlSeconds);
+  let accessExpiresAt = options.ports.clock.addSeconds(now, accessTokenTtlSeconds);
+  let accessExpiresIn = accessTokenTtlSeconds;
+  let idExpiresAt = options.ports.clock.addSeconds(now, idTokenTtlSeconds);
+  let idExpiresIn = idTokenTtlSeconds;
   const scopes = codePayload.scope.split(/\s+/).filter(Boolean);
   const cnf = dpopJkt ? { jkt: dpopJkt } : undefined;
 
@@ -453,6 +457,18 @@ export const issueTokens = async (
   if (boundTenantId && options.ports.tenant) {
     const stillApproved = await options.ports.tenant.isApprovedMember(codePayload.userId, boundTenantId);
     if (!stillApproved) boundTenantId = null;
+  }
+
+  // DESIGN-r3 §8.1: ONE normalized whole-second expiry per token feeds the JWT `exp` and `expires_in`;
+  // the clock is read after the async prerequisites so they cannot extend it.
+  if (options.absoluteDeadline) {
+    const issuanceNow = options.ports.clock.now();
+    const access = resolveAbsoluteExpiry(issuanceNow, requestedTtl, [options.absoluteDeadline, options.accessTokenDeadline]);
+    const idToken = resolveAbsoluteExpiry(issuanceNow, idTokenTtlSeconds, [options.absoluteDeadline]);
+    accessExpiresAt = access.expiresAt;
+    accessExpiresIn = access.expiresInSeconds;
+    idExpiresAt = idToken.expiresAt;
+    idExpiresIn = idToken.expiresInSeconds;
   }
 
   const jwks = createJwksService({ clock: options.ports.clock, jwksPort: options.ports.jwks });
@@ -495,12 +511,12 @@ export const issueTokens = async (
       jti: accessJti,
       tokenType: 'access_token',
     }),
-    accessTokenTtlSeconds
+    accessExpiresIn
   );
 
   const response: Record<string, unknown> = {
     access_token: accessToken,
-    expires_in: accessTokenTtlSeconds,
+    expires_in: accessExpiresIn,
     scope: codePayload.scope,
     token_type: dpopJkt ? 'DPoP' : 'Bearer',
   };
@@ -540,7 +556,7 @@ export const issueTokens = async (
         jti: idJti,
         tokenType: 'id_token',
       }),
-      idTokenTtlSeconds
+      idExpiresIn
     );
   }
 
@@ -578,5 +594,24 @@ const tokenMeta = (input: {
 });
 
 const toEpochSeconds = (date: Date): number => Math.floor(date.getTime() / 1000);
+
+// DESIGN-r3 §8.1: `expiresAt = floor(min(now + ttl, deadlines...) / 1000) * 1000`; refuse when not strictly
+// later than `now` or `expires_in` <= 0, and refuse a non-finite deadline rather than skipping the clamp.
+const resolveAbsoluteExpiry = (
+  now: Date,
+  ttlSeconds: number,
+  deadlines: (Date | undefined)[]
+): { expiresAt: Date; expiresInSeconds: number } => {
+  const ttlDeadline = +now + ttlSeconds * 1000;
+  const supplied = deadlines.filter((deadline): deadline is Date => deadline !== undefined).map(Number);
+  if (!supplied.every(Number.isFinite)) throw new Error('Bounded deadline is not finite.');
+  const candidate = supplied.reduce((end, deadline) => (deadline < end ? deadline : end), ttlDeadline);
+  const expiresAtMs = Math.floor(candidate / 1000) * 1000;
+  const expiresInSeconds = Math.floor((expiresAtMs - +now) / 1000);
+  if (!Number.isFinite(expiresAtMs) || expiresAtMs <= +now || expiresInSeconds <= 0) {
+    throw new Error('Bounded absolute session deadline elapsed.');
+  }
+  return { expiresAt: new Date(expiresAtMs), expiresInSeconds };
+};
 
 const trimTrailingSlash = (value: string): string => value.replace(/\/+$/u, '');
