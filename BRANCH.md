@@ -65,9 +65,9 @@
 - [ ] Phase A hosted routes return honest `gl6_storage_pending`; UI renders pending banner and Phase B tests qualify storage directly.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 1 — Spec & Contract Probe (SLOC-0, SLOC-2s)**
+- [x] **Lot 1 — Spec & Contract Probe (SLOC-0, SLOC-2s)**
   - [x] SLOC-0 D06-bis amendment in `spec/CLI5_PRODUCT.md` and unit test.
-  - [ ] SLOC-2s real `@sentropic/engram-live@0.2.0-pre.1` contract probe and fixture.
+  - [x] SLOC-2s real `@sentropic/engram-live@0.2.0-pre.1` contract probe and fixture.
 - [ ] **Lot 2 — Storage Port & SQLite Companion Tables (SLOC-3a, SLOC-3b)**
   - [ ] SLOC-3a `LiveSlocStorePort` preserving `LIVE_GENERATION_DESCRIPTOR_DIGEST`.
   - [ ] SLOC-3b `LiveSqliteSlocStore` companion tables on `kernel.engine.db` with generation-pinned reads and `@sentropic/cluster-mesh` version bump.
