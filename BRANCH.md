@@ -21,6 +21,12 @@
   - `packages/cluster-mesh/CHANGELOG.md`
   - `packages/chat-server/**`
   - `packages/remote/Makefile`
+  - `packages/remote/build.mjs`
+  - `packages/remote/src/ui/**`
+  - `packages/remote/tests/browser-gate/gate-driver.mjs`
+  - `packages/remote/tests/fixtures/ui/browser.ts`
+  - `packages/remote/tests/*-ui.test.ts`
+  - `packages/remote/tests/mesh-dedicated-origin.test.ts`
   - `packages/remote/README.md`
   - `packages/remote/tests/packed/**`
   - `packages/remote/src/server/jcs-wire.ts`
@@ -48,6 +54,7 @@
   - [x] Document reason, impact and rollback before exceptions.
 
 ## Feedback Loop
+- [x] BR1276-EX2. Bring in #1270 and #1274 from origin/main to reconcile lockfiles and inventory. Preserve the exact upstream shell and tests. Revert the sync commits together for rollback.
 - [x] Merged origin/feat/rcc-transport through 30c619dab including origin/feat/rcc-mesh 27e386303. Use the locked consumer for the packed probe flagged in CI job 155556163545.
 - [x] Merged origin/feat/rcc-transport at 9d453f19e and origin/feat/rcc-mesh through 5ec7df588 for the corrected 0.32 comments range and packed permission checks.
 - [x] Merged origin/feat/rcc-transport through 697d4b0fc including origin/feat/rcc-mesh 76806d64c for X0 and R3 tests.
@@ -100,3 +107,4 @@
 - [x] R6c purge the old reader immediately on parking and resume only the authenticated applied position.
 - [x] R6d keep historical capability snapshots inert during catch-up.
 - [x] R8d surface unavailable discovery immediately and accept a later capability snapshot.
+- [x] Sync origin/main through 0ef0a7ef1 for session probe handling.
