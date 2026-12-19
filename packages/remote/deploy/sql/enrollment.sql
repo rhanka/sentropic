@@ -120,4 +120,44 @@ grant select, insert, update, delete on
   cme_minted_step_up_proofs,
   cme_ceremony_wrong_attempts
 to remote_app;
+
+-- Site-owned records stay separate from the shared mesh migration chain.
+CREATE TABLE IF NOT EXISTS workspace_decisions (
+    enrolment_ref text NOT NULL REFERENCES cme_enrolments,
+    request_id text NOT NULL,
+    local_workspace_id text NOT NULL,
+    requested_at timestamptz NOT NULL,
+    decision text CHECK (decision IN ('create','link','cancel')),
+    decided_by text,
+    decided_at timestamptz,
+    workspace_id text,
+    binding_id uuid UNIQUE,
+    version integer NOT NULL DEFAULT 1 CHECK (version > 0),
+    PRIMARY KEY (enrolment_ref, request_id),
+    CHECK ((decision IS NULL) = (decided_by IS NULL)),
+    CHECK ((decision IS NULL) = (decided_at IS NULL)),
+    CHECK ((binding_id IS NULL) = (workspace_id IS NULL)),
+    CHECK ((binding_id IS NULL) = (decision IS NULL OR decision='cancel'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_workspace_binding
+    ON workspace_decisions (enrolment_ref, local_workspace_id) WHERE binding_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS private_run_pairs (
+    pair_id uuid PRIMARY KEY,
+    binding_id uuid NOT NULL REFERENCES workspace_decisions(binding_id),
+    binding_version integer NOT NULL,
+    run_id text NOT NULL CHECK (run_id ~ '^run_[A-Za-z0-9_-]{43}$'),
+    site_thread_id uuid NOT NULL UNIQUE,
+    version integer NOT NULL DEFAULT 1 CHECK (version > 0),
+    reserved_at timestamptz NOT NULL,
+    UNIQUE (binding_id, run_id)
+);
+CREATE TABLE IF NOT EXISTS pair_requests (
+    enrolment_ref text NOT NULL REFERENCES cme_enrolments,
+    request_id text NOT NULL,
+    pair_id uuid NOT NULL REFERENCES private_run_pairs,
+    requested_at timestamptz NOT NULL,
+    PRIMARY KEY (enrolment_ref, request_id)
+);
+grant select, insert on workspace_decisions, private_run_pairs, pair_requests to remote_app;
+grant update (decision, decided_by, decided_at, workspace_id, binding_id) on workspace_decisions to remote_app;
 commit;
