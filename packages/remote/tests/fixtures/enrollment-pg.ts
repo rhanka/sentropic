@@ -222,7 +222,54 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
     [alternateEncoding, fingerprint, new Date(clock.now()).toISOString(), 'owner']);
   await workstation(t, peer(approved.enrolmentRef), [], 'err');
   await db.query('delete from remote.cme_revoked_public_keys where fingerprint=$1', [fingerprint]);
-  await db.query("update remote.cme_enrolments set status='revoked' where node_id=$1", [nodeId]);
+  const ref = approved.enrolmentRef;
+  const ownerAction = (action: string, target = ref) => request('/enrolment/v1/' + action, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enrolmentRef: target }),
+  });
+  const devices = async () =>
+    (await request('/api/v1/enrollment/workstations', { method: 'POST' })).json();
+  const verifyOwner = async (action: string, challengeId?: string) => {
+    const start = await request('/api/v1/enrollment/start-' + action, {
+      method: 'POST', body: new URLSearchParams({ enrolmentRef: ref, ...(challengeId ? { challengeId } : {}) }),
+    });
+    assert.equal(start.status, 303);
+    assert.equal((await request(provider.approve(start.headers.get('location')!, clock.now()))).status, 303);
+  };
+  const refreshChangedDevice = async () => {
+    const nonce = await (await postNode('refresh/challenge', binding)).json();
+    const input = signRefreshRequest({ ...renewal, refreshNonce: nonce.refreshNonce,
+      clientMeta: { ...renewal.clientMeta, arch: 'arm64' } }, key.privateKey);
+    return (await postNode('refresh', input)).json();
+  };
+  const beforeHold = await workstation(t, peer(ref), []);
+  assert.equal((await refreshChangedDevice()).stepUpRequired, true);
+  assert.equal((await beforeHold.next('err')).code, 'public-key-revoked');
+  await workstation(t, peer(ref), [], 'err');
+  const view = await ownerAction('step-up/view');
+  assert.equal(view.status, 200);
+  assert.equal((await view.json()).snapshot.clientMeta.arch, 'arm64');
+  assert.equal((await ownerAction('step-up/confirm')).status, 403);
+  clock.advance(1500);
+  const [held] = await devices();
+  assert.equal(held.enrolmentRef, ref);
+  assert.equal(held.clientMeta.arch, 'arm64');
+  assert.equal((await request('/api/v1/enrollment/start-verify', {
+    method: 'POST', body: new URLSearchParams({ enrolmentRef: ref, challengeId: 'stale' }),
+  })).status, 409);
+  await verifyOwner('verify', held.challengeId);
+  assert.equal((await ownerAction('revoke')).status, 403);
+  assert.equal((await (await ownerAction('step-up/confirm')).json()).cleared, true);
+  assert.equal((await ownerAction('step-up/confirm')).status, 403);
+  assert.equal((await refreshChangedDevice()).stepUpRequired, false);
+  assert.equal((await ownerAction('revoke')).status, 403);
+  const beforeRevoke = await workstation(t, peer(ref), []);
+  await verifyOwner('revoke');
+  assert.equal((await ownerAction('revoke', config.enrollmentRef)).status, 403);
+  assert.deepEqual(await (await ownerAction('revoke')).json(), { revoked: true, enrolmentRef: ref });
+  assert.equal((await ownerAction('revoke')).status, 403);
+  assert.equal((await beforeRevoke.next('err')).code, 'public-key-revoked');
+  assert.equal(await status(statusRequest('status-00000000003')), 'revoked');
+  assert.deepEqual(await devices(), []);
   await workstation(t, peer(approved.enrolmentRef), [], 'err');
   await db.query("update remote.cme_enrolments set status='revoked' where node_id=$1", [config.nodeId]);
   const restarted = createEnrollmentStore(config, database.app,
@@ -234,9 +281,12 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
   } finally {
     await restarted.close();
   }
-  const expired = await (await open()).json();
+  assert.equal((await open()).ok, false, 'the revoked public key cannot be enrolled again');
+  const newRequest = await open(false, laptop, 'laptop');
+  assert.equal(newRequest.status, 200);
+  const expired = await newRequest.json();
   clock.advance(600001);
-  assert.equal((await poll(expired)).status, 'expired');
+  assert.equal((await poll(expired, false, laptop)).status, 'expired');
   assert.equal((await post('view', expired)).status, 410);
   const probe = (path: string) => fetch('http://127.0.0.1:' + live.healthPort + path);
   assert.equal((await probe('/startupz')).status, 200);

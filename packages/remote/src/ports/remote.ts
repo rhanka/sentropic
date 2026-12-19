@@ -40,7 +40,7 @@ export interface AuditSinkPort<Receipt> {
 }
 
 /** Frozen `@sentropic/auth-hono/site-login` 0.19.0 step-up contract types (MONDAY.md §2.4). */
-export type StepUpPurpose = 'operate-acquire' | 'enrol-approve' | 'enrol-deny' | 'anomaly-step-up';
+export type StepUpPurpose = 'operate-acquire' | 'enrol-approve' | 'enrol-deny' | 'enrol-revoke' | 'anomaly-step-up';
 
 export type StepUpBinding =
   | { readonly kind: 'connection'; readonly value: string }

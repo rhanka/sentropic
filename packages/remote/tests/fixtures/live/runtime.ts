@@ -33,7 +33,7 @@ export async function liveRuntime(t: TestContext, env: Record<string, string> = 
   }, { readCredential, now: clock.now });
   const provider = identityProvider({
     issuer: config.base.oidcIssuer, clientId: config.base.oidcClientId, subject: config.ownerUserId, tenantId: config.tenantId,
-  });
+  }, database ? clock.now : Date.now);
   const consumed = new Set<string>();
   const consumeOnce = async (jti: string) => !consumed.has(jti) && Boolean(consumed.add(jti));
   const runtime = provider.serving(() => createMondayRemoteRuntime(config, {

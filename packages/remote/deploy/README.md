@@ -82,6 +82,43 @@ activate a pair or grant control. A hold requires fresh human verification.
 Open a new trunk after renewal to use the updated link deadline. Previously
 issued authority remains bounded by the original connection deadline.
 
+## Owner verification and revocation
+
+Open **Workstations** in the Remote account menu. Compare the workstation and
+key fingerprint before choosing an action. For unusual activity, also verify
+the client version, platform and architecture. A changed challenge requires
+a new review. If you do not recognize the activity, revoke that workstation.
+Each action opens a separate passkey confirmation.
+
+Preserve the browser Origin and session on the existing same-site enrollment
+paths. The owner uses POST under `/api/v1/enrollment/` for `workstations`,
+`start-verify` and `start-revoke`. The corresponding POSTs under
+`/enrolment/v1/` are `step-up/view`, `step-up/confirm` and `revoke`.
+Keep these routes out of shared caches and redact bodies. An anomaly hold
+blocks access until verification. Revocation requires a new enrollment.
+
+## Workstation profile distribution
+
+For h2a #1182, export a version 1 profile from the approved configuration.
+Pass a JSON object on standard input with two members.
+
+- `site` contains the non-secret environment map for `readRemoteConfig`, including
+  Secret reference names. Omit server process options and all credential values.
+- `client` contains `clusterId`, integer `revision`, UTC `expiresAt` with milliseconds,
+  `oauthClientId`, HTTPS `audience` and an array of OAuth `scopes`. Use the cluster's
+  registered workstation PKCE client. It must share the browser client's issuer
+  and subject mapping (`sub`) and have its own client ID. Keep Pages separate.
+
+```sh
+make -f packages/remote/Makefile export-remote-profile DOCKER_CONTEXT=kiri API_PORT=9611 UI_PORT=5911 MAILDEV_UI_PORT=1611 ENV=test-remote-enroll < registration.json > remote-profile.json
+```
+
+On success, distribute the file unchanged. Send the SHA-256 value from standard
+error through a separate trusted channel. It covers the trailing newline.
+Increase the revision for each update. A changed cluster, origin, mesh, tenant,
+issuer, subject mapping, client ID, audience, profile kind or trunk requires a new binding. Never repoint an existing
+binding or trust a pin obtained from the profile download itself.
+
 ## Image
 
 - Repository: `ghcr.io/rhanka/sentropic-apps-remote`, deployed by digest only.

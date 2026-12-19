@@ -50,6 +50,20 @@ describe('publication security', () => {
     for (const value of [0, -1, Infinity, NaN, 1.5]) expect(() => world({ maxFiles: value })).toThrow(/invalid/);
   });
 
+  it('should admit two 32 MiB files and reject either byte limit plus one', async () => {
+    const { service } = world();
+    const bytes = new Uint8Array(32 * 1024 * 1024 + 1);
+    const file = { ...INPUT.files[0]!, bytes: bytes.subarray(0, -1) };
+    const fullRelease = [file, { ...file, path: 'second.html' }];
+
+    await expect(service.publish({ ...INPUT, files: [{ ...file, bytes }] }))
+      .rejects.toThrow('invalid publication file byte budget');
+    await expect(service.publish({ ...INPUT, files: [...fullRelease,
+      { ...file, path: 'extra.html', bytes: new Uint8Array(1) }] }))
+      .rejects.toThrow('invalid publication total byte budget');
+    await expect(service.publish({ ...INPUT, files: fullRelease })).resolves.toHaveProperty('releaseId');
+  });
+
   it.each(['../x', '/x', 'x/../y', 'x//y', './x', 'x/', 'x\\y', '%2e%2e/x',
     'a%2fb', 'x?query', 'x#fragment', 'x\u0000', 'https://host/x', 'x'.repeat(1025)])(
     'should refuse unsafe path %s before any external effect', async (path) => {
