@@ -9,7 +9,7 @@
 // stay under the §7.1 wire guard checked by the frame codec.
 import { jcsCanonicalize } from '../sessions/relay-wire.js';
 import { sanitizeTrunkLabel } from './labels.js';
-import { trunkRecordMaxEncodedBytes } from './wire.js';
+import { TRUNK_SX_DECISIONS, trunkRecordMaxEncodedBytes } from './wire.js';
 
 export type TrunkSchemaErrorCode =
   | 'trunk_schema_not_object'
@@ -662,7 +662,7 @@ const RECORD_SCHEMAS: Record<string, TypeSchema> = {
   },
   'sx.permission': {
     channels: isCh2Plus,
-    required: { sid, requestId: asciiId(64), decision: field(isEnum('allow', 'allow-once', 'allow-always', 'deny')), argsDigest: hex64 },
+    required: { sid, requestId: asciiId(64), decision: field(isEnum(...TRUNK_SX_DECISIONS)), argsDigest: hex64 },
   },
 };
 
