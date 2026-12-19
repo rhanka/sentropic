@@ -37,6 +37,15 @@ export interface RequestMagicLinkResult {
   success?: boolean;
 }
 
+export interface CompleteFederationChallengeInput {
+  email: string;
+  verificationToken: string;
+}
+
+export interface CompleteFederationChallengeResult {
+  location: string;
+}
+
 export interface VerifyMagicLinkInput {
   token: string;
 }
@@ -98,6 +107,10 @@ export interface AuthUiTransport {
   requestEmailCode(input: RequestEmailCodeInput): Promise<AuthUiResult<RequestEmailCodeResult>>;
   verifyEmailCode(input: VerifyEmailCodeInput): Promise<AuthUiResult<VerifyEmailCodeResult>>;
   requestMagicLink?(input: RequestMagicLinkInput): Promise<AuthUiResult<RequestMagicLinkResult>>;
+  /** Finishes a federation email challenge (provider without a verified email). */
+  completeFederationChallenge?(
+    input: CompleteFederationChallengeInput,
+  ): Promise<AuthUiResult<CompleteFederationChallengeResult>>;
   verifyMagicLink(input: VerifyMagicLinkInput): Promise<AuthUiResult<AuthUiSession>>;
   createPasskeyRegistrationOptions(
     input: CreatePasskeyRegistrationOptionsInput,

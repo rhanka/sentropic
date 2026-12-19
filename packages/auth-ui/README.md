@@ -81,7 +81,9 @@ No base stylesheet import is required: DS Svelte components ship scoped styles a
 | `@sentropic/auth-ui/components/AuthDevicePair.svelte` | Approves a device-code pairing (`approveDevicePairing` contract) |
 | `@sentropic/auth-ui/components/OAuthConsent.svelte` | OAuth2 consent screen (since 0.3.0) |
 
-All five components accept a `labels?: Partial<AuthUiLabels>` prop so hosts can override copy without forking. Each takes a `transport: AuthUiTransport` and one or more host callbacks (`onLoggedIn`, `onRegistered`, `onVerified`, `onPaired`, `onUnauthorized`, `onError`). Visual customisation flows through CSS custom properties (`--auth-primary`, `--auth-bg`, `--auth-text`, `--auth-radius`, `--auth-font-family`, …) and slots (`no-account`, `register-new-device`, `back-to-login`, `back-to-devices`, `pair-cta`, `add-device`, `login-link`, `cancel`).
+All five components accept a `labels?: Partial<AuthUiLabels>` prop so hosts can override copy without forking. Each takes a `transport: AuthUiTransport` and one or more host callbacks (`onLoggedIn`, `onRegistered`, `onVerified`, `onPaired`, `onUnauthorized`, `onError`). Visual customisation flows through CSS custom properties (`--auth-primary`, `--auth-bg`, `--auth-text`, `--auth-radius`, `--auth-font-family`, …) and slots (`register-new-device`, `back-to-login`, `back-to-devices`, `pair-cta`, `add-device`, `login-link`, `cancel`).
+
+`AuthLogin` renders the design-system `<st-login-screen>` for the passkey screen. Hosts that mount it install the optional peer `@sentropic/design-system-elements` (`^0.24.0`) and pass `registerHref` (default `/auth/register`) and `locale`. The element reads the `--st-*` theme tokens of the surrounding `ThemeProvider`.
 
 ## Transport boundary
 
@@ -167,7 +169,7 @@ See `tests/example-admin-fetch-transport.test.ts` for a full walkthrough.
 
 ## Brand assets, FR labels, post-login redirects
 
-- **Brand assets**: pass slot content (`no-account`, `register-new-device`, …) for app-specific link shapes (SvelteKit `<a>`, plain anchor, modal trigger). Use CSS variables for primary color, radius, fonts.
+- **Brand assets**: pass slot content (`register-new-device`, …) for app-specific link shapes (SvelteKit `<a>`, plain anchor, modal trigger). Use CSS variables for primary color, radius, fonts.
 - **French labels**: `createFrenchAuthUiLabels(overrides?)` ships a complete FR baseline; partial overrides keep the unchanged keys.
 - **Post-login redirects**: never built into the components — call `goto(returnUrl)` / `location.assign(...)` from `onLoggedIn` / `onRegistered` / `onVerified` / `onRedirect`. `AuthMagicLinkVerify` exposes `redirectDelayMs` (defaults to 1000 ms) so the success screen has time to render before the host redirect fires.
 
