@@ -28,8 +28,8 @@ export type PrepareBrowserUpgrade = (request: Request) => Promise<BrowserUpgrade
 
 export interface TrunkConnection {
   // The trunk adapter owns its link-wide envelope sequencing and supplies the
-  // measured JCS byte length for catalogue records after wire validation.
-  receive(record: TrunkRecord, encodedCatalogueBytes?: number): void;
+  // measured JCS byte length for catalogue and structured records after wire validation.
+  receive(record: TrunkRecord, encodedBytes?: number): void;
   disconnect(): void;
 }
 export interface TrunkServer {
@@ -54,6 +54,7 @@ interface Options<Router> {
   durableAudit?: boolean;
   auditTimeoutMs?: number;
   termInBatchMs?: number;
+  chatDiscoveryMs?: number;
   v1ExpiresAtMs?: number;
   controlState?: ControlStateStore;
   onAuditUnavailable?: () => void;
@@ -98,6 +99,7 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     durableAudit: options.durableAudit,
     auditTimeoutMs: options.auditTimeoutMs,
     termInBatchMs: options.termInBatchMs,
+    chatDiscoveryMs: options.chatDiscoveryMs,
     v1ExpiresAtMs: options.v1ExpiresAtMs,
     controlState: options.controlState,
     onAuditUnavailable: options.onAuditUnavailable,
@@ -141,6 +143,8 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     remoteMounts.trunk);
   return {
     isAccepting: () => broker.isAccepting(),
+    resolveChatView: broker.resolveChatView.bind(broker),
+    watchChat: broker.watchChat.bind(broker),
     /** §4.3.2: the 1 s deadline sweep, driven by the composition root. */
     sweep: () => broker.sweep(),
     isAuditHealthy: () => broker.isAuditHealthy(),

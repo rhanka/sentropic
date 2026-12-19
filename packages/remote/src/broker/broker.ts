@@ -19,6 +19,8 @@ import type {
   StepUpGatePort,
 } from '../ports/remote.ts';
 import type { ControlStateStore } from '../server/control-state-store.ts';
+import { ChatWatch } from './chat-watch.ts';
+import type { ChatSink, ChatCheckpoint } from './chat-watch.ts';
 import { BrowserCatalogue } from './catalogue.ts';
 import { base64Bytes, CreditLedger, inputBytes, inputRecords, ordinal, recordBytes, windowBytes, windowRecords } from './flow.ts';
 import { BrokerOperationAuthorizer, WriteAheadAuditGate } from './operation-authorizer.ts';
@@ -54,6 +56,7 @@ export interface RemoteBrokerOptions {
   readonly durableAudit?: boolean;
   readonly auditTimeoutMs?: number;
   readonly termInBatchMs?: number;
+  readonly chatDiscoveryMs?: number;
   readonly v1ExpiresAtMs?: number;
   readonly controlState?: ControlStateStore;
   readonly onAuditUnavailable?: () => void;
@@ -207,7 +210,17 @@ interface Link {
   catalogueReady: boolean;
 }
 
+/** Server-internal snapshot. Re-resolve the reference before each delivery or effect. */
+export interface ChatView extends CatalogueAttachment, Identity {
+  readonly chatViewRef: string;
+  readonly connectionId: string;
+  readonly channelId: string;
+  readonly ch: number;
+  readonly sid: string;
+}
+
 interface Mapping {
+  chat?: { view: ChatView; socket: Browser['socket']; watch?: ChatWatch };
   link: Link;
   ch: number;
   credit: CreditLedger;
@@ -239,6 +252,7 @@ interface Sync {
 }
 
 interface Channel {
+  readonly channelId: string;
   browser: Browser;
   node: Node;
   ch: number;
@@ -355,6 +369,7 @@ export class RemoteBroker {
   readonly #browsers = new Map<string, Browser>();
   readonly #losses = new Map<string, LossOrLeaseExpired>();
   readonly #clock: BrokerClock;
+  readonly #chatDiscoveryMs: number;
   readonly #audit: BrokerAudit;
   readonly #stepUpGate?: StepUpGatePort;
   readonly #canMutate?: () => boolean | Promise<boolean>;
@@ -389,6 +404,7 @@ export class RemoteBroker {
 
   constructor(clock: BrokerClock, audit: BrokerAudit, options?: RemoteBrokerOptions) {
     this.#clock = clock;
+    this.#chatDiscoveryMs = options?.chatDiscoveryMs ?? 2_000;
     this.#audit = audit;
     // MAJOR-7 (server item 12): a step-up gate without durable write-ahead
     // audit would forward acquires without consuming the proof and inputs
@@ -1200,6 +1216,43 @@ export class RemoteBroker {
       browser.session.siteSessionId === siteSessionId;
   }
 
+  /** The HTTP caller supplies the independently authenticated site session. */
+  resolveChatView(session: BrowserSession, chatViewRef: string, sid?: string): ChatView | undefined {
+    if (!this.#accepting || !Number.isFinite(session.expiresAt) || session.expiresAt <= this.#clock.now() ||
+        typeof chatViewRef !== 'string' || chatViewRef.length !== 32) return;
+    for (const browser of this.#browsers.values()) {
+      if (!this.isConnectionLive(browser.id, session.siteSessionId) || !sameScope(session, browser.session)) continue;
+      for (const channel of browser.channels.values()) {
+        const view = channel.mapping?.chat?.view;
+        if (view?.chatViewRef === chatViewRef && (sid === undefined || sid === view.sid) &&
+            this.#chatLive(channel, view)) return view;
+      }
+    }
+  }
+
+  /** Called once on bootstrap. Only the authenticated projection supplies a checkpoint. */
+  watchChat(view: ChatView, sink: ChatSink, checkpoint?: ChatCheckpoint): boolean {
+    const channel = this.#browsers.get(view.connectionId)?.channels.get(view.ch);
+    const mapping = channel?.mapping;
+    if (!channel || !mapping?.chat || mapping.chat.watch || !this.#chatLive(channel, view)) return false;
+    const watch = new ChatWatch(mapping.ch, channel.sid, sink,
+      () => this.#chatLive(channel, view), frame => this.#sendTrunk(mapping.link, frame), checkpoint);
+    mapping.chat.watch = watch;
+    return watch.start(this.#clock, this.#chatDiscoveryMs);
+  }
+
+  #chatLive(channel: Channel, view: ChatView): boolean {
+    const { browser, mapping, node, identity, sid } = channel;
+    return this.#accepting && channel.browserReady && !!browser.socket && !!identity &&
+      !!mapping?.opened && mapping.chat?.view === view && mapping.chat.socket === browser.socket &&
+      node.link === mapping.link && mapping.link.catalogueReady && mapping.link.channels.get(mapping.ch) === channel &&
+      browser.channels.get(view.ch) === channel && browser.id === view.connectionId &&
+      sameScope(browser.session, node.attachment) && sameTerminal(channel, view) &&
+      identity.shareRevision === view.shareRevision &&
+      this.#shareRevisionOf(node.attachment, sid, view.generation, view.incarnation) === view.shareRevision &&
+      this.#observeOpen(browser, node.attachment, sid, identity).ok;
+  }
+
   /** Redeems a start ticket (§2.4 phase 2). */
   redeemStartTicket(startTicket: unknown): RedeemedTicket {
     const redeemed: RedeemedTicket =
@@ -1271,7 +1324,7 @@ export class RemoteBroker {
     }
 
     const channel: Channel = previous ?? {
-      browser, node, ch, sid, credit: new CreditLedger(), delivered: copyCursor(afterSeq, receivedSegBytes),
+      channelId: randomBytes(16).toString('base64url'), browser, node, ch, sid, credit: new CreditLedger(), delivered: copyCursor(afterSeq, receivedSegBytes),
       browserReady: true, epochFloor: 0,
       size: record.t === 'term.open' ? { cols: record.cols, rows: record.rows } : { cols: 80, rows: 24 },
       acquireOnOpen: record.t === 'term.open' && record.mode === 'control',
@@ -1376,6 +1429,10 @@ export class RemoteBroker {
       this.#remove(channel);
       return;
     }
+    if (record.t === 'sx.event') {
+      if (!mapping.chat?.watch?.receive(record, encodedBytes)) this.#dropLink(link, 'protocol-error');
+      return;
+    }
     if (record.t === 'term.opened') return this.#opened(channel, mapping, record);
     if (record.t === 'term.gap') {
       mapping.opened = false;
@@ -1433,7 +1490,13 @@ export class RemoteBroker {
       this.#remove(channel);
       return;
     }
-    if (channel.identity && !sameTerminal(channel, record)) {
+    // An old peer can omit the echoed revision. The original open must still match the live row.
+    const revision = this.#shareRevisionOf(channel.node.attachment, channel.sid, generation, record.incarnation);
+    if (!record.size || !ordinal(record.size.cols, 1) || !ordinal(record.size.rows, 1)) {
+      return this.#dropLink(mapping.link, 'protocol-error');
+    }
+    if (channel.identity && (!sameTerminal(channel, record) || channel.identity.shareRevision !== revision ||
+        (record.shareRevision !== undefined && record.shareRevision !== revision))) {
       this.#forgetLease(channel, 'released', false);
       this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid });
       this.#remove(channel);
@@ -1461,12 +1524,26 @@ export class RemoteBroker {
     channel.identity = {
       generation,
       incarnation: record.incarnation,
-      shareRevision: this.#shareRevisionOf(channel.node.attachment, channel.sid, generation, record.incarnation),
+      shareRevision: revision,
     };
     channel.epochFloor = Math.max(channel.epochFloor, record.controllerEpoch);
-    channel.size = { ...record.size };
+    const { status, latestSeq, gap, modePrefix, controllerEpoch, holderKind, size } = record;
+    channel.size = { cols: size.cols, rows: size.rows };
     mapping.opened = true;
-    if (!this.#sendChannel(channel, { ...record, generation, ch: channel.ch })) return;
+    // A PTY gap can re-open the same allocation. A new mapping always gets a fresh reference.
+    mapping.chat ??= {
+      socket: channel.browser.socket,
+      view: Object.freeze({
+        ...channel.node.attachment, ...channel.identity, sid: channel.sid, ch: channel.ch,
+        connectionId: channel.browser.id, channelId: channel.channelId,
+        chatViewRef: randomBytes(24).toString('base64url'),
+      }),
+    };
+    if (!this.#sendChannel(channel, {
+      t: 'term.opened', ch: channel.ch, sid: channel.sid, generation, incarnation: record.incarnation,
+      status, latestSeq, gap, modePrefix, controllerEpoch, holderKind, size: { ...channel.size },
+      chatViewRef: mapping.chat.view.chatViewRef,
+    })) return;
     const lease = channel.lease;
     const resume = channel.resume;
     channel.resume = undefined;
@@ -2953,6 +3030,7 @@ export class RemoteBroker {
     channel.pendingCtlOpId = undefined;
     channel.pendingCtlFence = undefined;
     if (!mapping) return;
+    mapping.chat?.watch?.close(mapping.link.node.link === mapping.link ? 'closed' : 'parked');
     mapping.link.channels.delete(mapping.ch);
     if (close) this.#sendTrunk(mapping.link, { t: 'term.close', ch: mapping.ch, sid: channel.sid });
   }
@@ -3001,6 +3079,7 @@ export class RemoteBroker {
     this.#audit.record(reason === 'protocol-error' ? reason : 'link-disconnected', 1, { connectionId: browser.id });
     for (const channel of browser.channels.values()) {
       channel.browserReady = false;
+      if (channel.lease) channel.mapping?.chat?.watch?.close('parked');
       if (channel.lease) this.#suspend(channel.lease);
       else this.#remove(channel);
     }
@@ -3154,6 +3233,7 @@ export class RemoteBroker {
     const node = link.node;
     this.#readModel.invalidate(node.attachment);
     link.catalogueReady = false;
+    for (const channel of node.channels) channel.mapping?.chat?.watch?.close('closed');
     this.#audit.record('catalogue-invalidated', 1, {
       nodeId: node.attachment.nodeId,
       reason: record.code,
@@ -3211,6 +3291,10 @@ export class RemoteBroker {
         if (!sids.has(removed)) this.revokeShare(removed);
       }
       node.lastSids = sids;
+      for (const channel of node.channels) {
+        const chat = channel.mapping?.chat;
+        if (chat?.watch && !this.#chatLive(channel, chat.view)) chat.watch.close('closed');
+      }
     }
     for (const browser of this.#browsers.values()) {
       if (sameScope(browser.session, node.attachment)) this.#publish(browser);
