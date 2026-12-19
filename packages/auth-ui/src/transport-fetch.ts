@@ -3,6 +3,8 @@ import type {
   ApproveDevicePairingInput,
   ApproveDevicePairingResult,
   AuthUiTransport,
+  CompleteFederationChallengeInput,
+  CompleteFederationChallengeResult,
   CreatePasskeyAuthenticationOptionsInput,
   CreatePasskeyAuthenticationOptionsResult,
   CreatePasskeyRegistrationOptionsInput,
@@ -143,6 +145,8 @@ export const createDefaultFetchTransport = (
       request<RequestEmailCodeResult>('/email/verify-request', { method: 'POST', body: input }),
     verifyEmailCode: (input: VerifyEmailCodeInput) =>
       request<VerifyEmailCodeResult>('/email/verify-code', { method: 'POST', body: input }),
+    completeFederationChallenge: (input: CompleteFederationChallengeInput) =>
+      request<CompleteFederationChallengeResult>('/federation/challenge/complete', { method: 'POST', body: input }),
     requestMagicLink: (input: RequestMagicLinkInput) =>
       request<RequestMagicLinkResult>('/magic-link/request', { method: 'POST', body: input }),
     verifyMagicLink: (input: VerifyMagicLinkInput) =>
