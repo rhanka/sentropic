@@ -36,7 +36,7 @@ it('takes only display fields from actual provider decoders', () => {
   expect(isSxRecord({ ...start, payload: { ...start.payload, data: tool.data } })).toBe(false);
 });
 
-it('keeps workstation choices on the command wire without submitting or launching a tool', () => {
+it('keeps workstation choices and form answers on the command wire without submitting or launching a tool', () => {
   const submit = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected HTTP submit'));
   const launch = vi.spyOn(turns, 'runSessionTurn').mockRejectedValue(new Error('Unexpected second turn'));
   const dispatch = vi.spyOn(tools, 'executeSessionTurnShell').mockRejectedValue(new Error('Unexpected tool'));
@@ -44,8 +44,9 @@ it('keeps workstation choices on the command wire without submitting or launchin
     const { appToNode } = sxWireVectors();
     const commands = appToNode.slice(1).map(command => decodeTrunkFrame(encodeTrunkFrame(command)));
     expect(commands.every(isSxRecord)).toBe(true);
-    expect(commands.map(c => c.t)).toEqual(['sx.input', 'sx.permission', 'sx.permission']);
-    expect(commands.slice(1).map(c => c.decision)).toEqual(['allow', 'deny']);
+    expect(commands.map(c => c.t)).toEqual(['sx.input', 'sx.permission', 'sx.answer', 'sx.answer']);
+    // Only opaque offer references travel. The workstation alone maps them to native replies.
+    expect(commands.some(c => 'decision' in c)).toBe(false);
     expect(submit).not.toHaveBeenCalled();
     expect(launch).not.toHaveBeenCalled();
     expect(dispatch).not.toHaveBeenCalled();

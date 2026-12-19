@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { StreamEvent } from '@sentropic/llm-mesh';
-import { validateTrunkRecord, isSxRecord, trunkRecordJcsBytes, type SxEvent } from '../../src/trunk/index.js';
+import { isSxRecord, trunkRecordJcsBytes, type SxEvent } from '../../src/trunk/index.js';
 
 const base = { v: 1, sid: 'session', ch: 2, s: 1 } as const;
 const event = <K extends SxEvent['kind']>(kind: K, data: unknown, turnId = 'assistant') => ({
@@ -57,44 +57,58 @@ it('rejects excess depth, invalid identifiers, authority and raw provider fields
   ]) expect(isSxRecord(candidate)).toBe(false);
 });
 
-it('requires a byte count for a truncated preview and complete actionable detail', () => {
+it('requires a byte count for a truncated preview and complete actionable choices', () => {
   const preview = (originalBytes: number) => event('content_delta', { delta: 'é', truncated: true, originalBytes });
   expect(isSxRecord(preview(3))).toBe(true);
   expect(isSxRecord(preview(2))).toBe(false);
+  const once = { choiceId: 'c', label: 'Allow once', effect: 'allow', lifetime: 'once' };
   const approval = {
-    displayId: 'a', toolCallId: 'c', toolName: 'read', argsDigest: 'a'.repeat(64),
-    target: 'file', detail: 'read file', scope: 'session', expiresAt: 123,
+    displayId: 'a', offerRevision: 'o', toolCallId: 'c', toolName: 'read', argsDigest: 'a'.repeat(64),
+    target: 'file', detail: 'read file', expiresAt: 123, choices: [once],
   };
   const required = (extra: object) => status('approval_required', { ...approval, ...extra });
   expect(isSxRecord(required({}))).toBe(true);
   expect(isSxRecord(required({ requestId: 'r' }))).toBe(true);
+  expect(isSxRecord(required({ reason: 'secret-field', choices: [] }))).toBe(true);
   for (const patch of [{ requestId: '' }, { detail: '' }, { target: ' ' }, { argsDigest: 'A'.repeat(64) },
-    { expiresAt: 0 }, { truncated: true }, { args: {} }]) expect(isSxRecord(required(patch))).toBe(false);
+    { expiresAt: 0 }, { truncated: true }, { args: {} }, { offerRevision: undefined }, { scope: 'session' },
+    { choices: [] }, { reason: 'secret-field' }, { reason: 'Secret', choices: [] },
+    { choices: [{ ...once, lifetime: 'session' }] }, { choices: [{ ...once, effect: 'allow-always' }] },
+    { choices: Array.from({ length: 17 }, (_, i) => ({ ...once, choiceId: 'c' + i })) },
+  ]) expect(isSxRecord(required(patch)), JSON.stringify(patch)).toBe(false);
 });
 
-it('round-trips both directions and rejects every negative shared vector', async () => {
+it('round-trips the v2 vectors in both directions and rejects every negative vector', async () => {
   const { sxWireVectors, isSxWatch, encodeTrunkFrame, decodeTrunkFrame, trunkRecordDirection } =
     await import('../../src/trunk/index.js');
-  const { appToNode, nodeToApp, invalid } = sxWireVectors();
+  const { appToNode, nodeToApp, boundary, invalid } = sxWireVectors();
   for (const stream of [appToNode, nodeToApp]) {
-    stream.forEach((frame, s) => {
+    stream.forEach((frame, index) => {
       const decoded = decodeTrunkFrame(encodeTrunkFrame(frame));
       expect(decoded).toEqual(frame);
-      expect(decoded.s).toBe(s);
+      expect(decoded.s).toBe(index + 1);
       expect(trunkRecordDirection(frame.t)).toBe(stream === appToNode ? 'app-to-node' : 'node-to-app');
       expect(isSxWatch(decoded) || isSxRecord(decoded)).toBe(true);
     });
   }
-  for (const bad of invalid) expect(isSxWatch(bad) || isSxRecord(bad)).toBe(false);
+  // Pinned with tests/remote/sx-packed.mjs, which repeats them against the installed archive.
+  const lengths = (stream: unknown[]) => stream.map(r => trunkRecordJcsBytes(r).length).join(' ');
+  expect(lengths(appToNode)).toBe('177 124 190 244 108');
+  expect(lengths(nodeToApp)).toBe('528 268 162 164 203 836 273 259 199 650 244 246 822 452 299 165');
+  expect(boundary.map(r => r.t === 'sx.event' ? new TextEncoder().encode(JSON.stringify(r.payload)).length
+    : trunkRecordJcsBytes(r).length)).toEqual([8192, 8192, 24576]);
+  for (const record of boundary) expect(isSxRecord(record)).toBe(true);
+  invalid.forEach((bad, index) => expect(isSxWatch(bad) || isSxRecord(bad), String(index)).toBe(false));
 });
 
-it('recognizes only a one-shot allow or deny across the envelope, profile and resolution', () => {
-  for (const decision of ['allow', 'deny', 'allow-once', 'allow-always', 'always', 'expired', 'cancelled']) {
-    const command = { ...base, t: 'sx.permission', requestId: 'request', argsDigest: 'a'.repeat(64), decision };
-    const accepted = decision === 'allow' || decision === 'deny';
-    expect(validateTrunkRecord(command).ok, decision).toBe(accepted);
-    expect(isSxRecord(command), decision).toBe(accepted);
-    expect(isSxRecord(status('approval_resolved', { displayId: 'a', outcome: decision })), decision)
-      .toBe(accepted || decision === 'expired' || decision === 'cancelled');
-  }
+it('accepts only a member of the current offer, including the Gemini re-offer and the form vectors', async () => {
+  const { sxWireVectors, acceptsSxPermission, acceptsSxAnswer } = await import('../../src/trunk/index.js');
+  const { membership: { offers, accepted, rejected } } = sxWireVectors();
+  const check = ([key, command]: [keyof typeof offers, unknown]) => key === 'question'
+    ? acceptsSxAnswer(command, offers.question) : acceptsSxPermission(command, offers[key]);
+  accepted.forEach((c, i) => expect(check(c), 'accepted ' + i).toBe(true));
+  rejected.forEach((c, i) => expect(check(c), 'rejected ' + i).toBe(false));
+  // Observers and local-only offers carry no handle, so nothing can answer them.
+  const { requestId: _r, ...observed } = offers.approval;
+  expect(acceptsSxPermission(accepted[0][1], observed)).toBe(false);
 });
