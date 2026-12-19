@@ -65,4 +65,34 @@ export const liveGitSlocWatermarks = controlSchema.table(
   }),
 );
 
-export { index };
+export const liveGitSlocPrs = controlSchema.table(
+  'live_git_sloc_prs',
+  {
+    tenantId: text('tenant_id').notNull(),
+    cloneId: text('clone_id').notNull(),
+    generationId: text('generation_id').notNull(),
+    repoOwner: text('repo_owner').notNull(),
+    repoName: text('repo_name').notNull(),
+    prNumber: integer('pr_number').notNull(),
+    headOid: text('head_oid').notNull(),
+    rulesVersion: text('rules_version').notNull(),
+    baseOid: text('base_oid'),
+    mergeOid: text('merge_oid'),
+    state: text('state').notNull(),
+    isDraft: boolean('is_draft').notNull().default(false),
+    mergeStrategy: text('merge_strategy'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+    mergedAt: timestamp('merged_at', { withTimezone: true }),
+    attributionStatus: text('attribution_status').notNull(),
+    derivation: text('derivation').notNull(),
+    byClass: jsonb('by_class'),
+    reclassifiedFiles: integer('reclassified_files').notNull().default(0),
+    coverageState: text('coverage_state').notNull(),
+    coverageReason: text('coverage_reason'),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.tenantId, t.cloneId, t.generationId, t.repoOwner, t.repoName, t.prNumber, t.headOid, t.rulesVersion] }),
+    stateIdx: index('live_git_sloc_prs_state_idx').on(t.tenantId, t.cloneId, t.generationId, t.state, t.updatedAt, t.prNumber),
+    stateCheck: check('live_git_sloc_prs_state_check', sql`${t.state} IN ('open', 'closed', 'merged')`),
+  }),
+);
