@@ -41,12 +41,14 @@ test('should carry server-derived step-up input through the published types and 
   const purposeLabel = (purpose: StepUpPurpose): string => {
     switch (purpose) {
       case 'operate-acquire': return 'acquire';
+      case 'enrol-revoke': return 'revoke';
       case 'enrol-deny': return 'deny';
       case 'enrol-approve': return 'approve';
       case 'anomaly-step-up': return 'anomaly';
     }
   };
   assert.equal(purposeLabel('operate-acquire'), 'acquire');
+  assert.equal(purposeLabel('enrol-revoke'), 'revoke');
   assert.equal(purposeLabel('enrol-deny'), 'deny');
   assert.equal(purposeLabel('enrol-approve'), 'approve');
   assert.equal(purposeLabel('anomaly-step-up'), 'anomaly');
