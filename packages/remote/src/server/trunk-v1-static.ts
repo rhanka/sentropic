@@ -1,6 +1,7 @@
 import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto';
 import { encodeTrunkFrame, isSxRecord, isSxWatch, trunkRecordDirection, trunkRecordJcsBytes } from '#cluster-mesh/trunk';
 import type { KeyObject } from 'node:crypto';
+import { isRemoteDecision } from '../chat/decisions.ts';
 import type { BrokerAudit } from '../audit/broker.ts';
 import type { BrokerClock, BrokerSocket, TrunkFrame, TrunkRecord } from '../broker/protocol.ts';
 import { systemClock } from '../broker/protocol.ts';
@@ -398,6 +399,7 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
   function emit(link: Link, record: Record<string, unknown>): boolean {
     if (link.closed) return false;
     if (structured(record.t)) {
+      if (record.t === 'sx.permission' && !isRemoteDecision(record.decision)) return false;
       const frame = { ...record, v: 1, s: link.outbound.last + 1 };
       if (!link.live || trunkRecordDirection(record.t) !== 'app-to-node' ||
           !(isSxWatch(frame) || isSxRecord(frame))) return false;

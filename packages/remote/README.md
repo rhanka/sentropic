@@ -58,7 +58,7 @@ the PTY input queue, the connection's step-up grant and the durable audit gate.
 | Path | JSON body | Workstation record |
 | --- | --- | --- |
 | `/sessions/:sessionId/messages` | Literal `content`, optional `clientCapabilities.serverToolApproval` boolean | `sx.input` with the key as `inputId` |
-| `/messages/:messageId/approvals/:approvalId` | `argsDigest` and `decision` of `allow-once`, `allow-always` or `deny` | `sx.permission` with a private, single-use request alias |
+| `/messages/:messageId/approvals/:approvalId` | `argsDigest` and `decision` of `allow-once` or `deny` | `sx.permission` with `allow` (one use) or `deny` and a private, single-use request alias |
 
 Send preserves whitespace and Unicode. Blank text, control characters and
 multiline input are unsupported. The HTTP body is limited to 16 KiB. Remote

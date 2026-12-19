@@ -382,7 +382,7 @@ function chatPeer() {
   return { peer, socket: admissions[0]!.socket, received };
 }
 
-test('M4 vectors preserve both sequences, three decisions and exact encoded credit', () => {
+test('M4 vectors preserve both sequences, both decisions and exact encoded credit', () => {
   const { peer, socket, received } = chatPeer();
   const { appToNode, nodeToApp, invalid } = sxWireVectors();
   let outbound = Number(peer.last('state.active').s);
