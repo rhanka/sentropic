@@ -246,7 +246,7 @@
     "tests/sat-fault-harness.test.ts": "1716d90efc925adec6aca28286a5bcb88967513aa2cfc30b038bb2d225e12dea",
     "tests/server-composition.test.ts": "545eec6a186e79b61e7f8daef27f2444fc116fae4b7747b06c0e26b32ce01ee2",
     "tests/site-login-live.test.ts": "1a01f33491309442efd5f5697b114a6fd8da82cab30355c32774916ed28a3044",
-    "tests/step-up-and-authorizer.test.ts": "bfc9d71f39f4f0bf542c22ba9b5024a0eefd5a71326e58327373e72bbc29f32b",
+    "tests/step-up-and-authorizer.test.ts": "03e6c6efd390de1f34236c5e0bd3143ca5a4473c56a779aad48e8d0a33534740",
     "tests/step-up-gate.test.ts": "0a02933176d34cd0366e256e512b4bfdd04d46a66afe99f7d5662e3fb91fa262",
     "tests/step-up-pg.test.ts": "d4a1073d2aed6b356f0784228fd90e6e0aac59bafab95eacb4df9a1730cf6178",
     "tests/terminal-ui.test.ts": "67f43a5afa3e9ba778dec9c475a79553290606738e529c21975e82695b815587",
