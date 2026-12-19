@@ -73,6 +73,10 @@ Read-only MCP clients can list declarations and check status.
 | GET /declarations | git:live:read | git_live_declarations_list |
 | POST /declarations/:declarationId/withdraw | git:live:write | git_live_withdraw |
 | GET /status | git:live:read | git_live_status |
+| GET /sloc/summary | git:live:read | git_live_sloc_summary |
+| GET /sloc/series | git:live:read | git_live_sloc_series |
+| GET /sloc/prs | git:live:read | git_live_sloc_prs |
+| GET /sloc/prs/:prNumber | git:live:read | git_live_sloc_pr_detail |
 
 Permanent committed-code SLOC series are governed by
 [Amendment D06-bis](#permanent-sloc-series-amendment-d06-bis).
