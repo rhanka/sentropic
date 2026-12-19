@@ -207,6 +207,40 @@ export function isSxRecord(record: unknown): record is SxRecord {
   return validateTrunkRecord(record).ok;
 }
 
+/** Membership of one command in the live offer it answers. The workstation still maps the choice natively. */
+export function acceptsSxPermission(command: unknown, approval: SxApproval): command is SxPermission {
+  return isSxRecord(command) && command.t === 'sx.permission' && approval.requestId !== undefined &&
+    command.requestId === approval.requestId && command.offerRevision === approval.offerRevision &&
+    command.argsDigest === approval.argsDigest && approval.choices.some(c => c.choiceId === command.choiceId);
+}
+
+function fieldAnswer(f: SxFormField, a: SxAnswerEntry): boolean {
+  if (a.type === 'skip') return !f.required;
+  if (f.type === 'text') return a.type === 'text';
+  if (f.type === 'boolean') return a.type === 'value' && typeof a.value === 'boolean';
+  if (f.type === 'number') return a.type === 'value' && typeof a.value === 'number';
+  if (a.type !== 'selection' || (a.other !== undefined && f.allowOther !== true)) return false;
+  const ids = f.options?.map(o => o.optionId) ?? [];
+  const n = a.optionIds.length + (a.other === undefined ? 0 : 1);
+  return a.optionIds.every(o => ids.includes(o)) && n >= (f.minSelected ?? (f.required ? 1 : 0)) &&
+    n <= (f.maxSelected ?? ids.length + (f.allowOther ? 1 : 0));
+}
+
+/** Validate the action and ordered answers against the live form. Required fields need an answer, never a skip. */
+export function acceptsSxAnswer(command: unknown, question: SxQuestion): command is SxAnswer {
+  if (!isSxRecord(command) || command.t !== 'sx.answer' || question.requestId === undefined ||
+    command.requestId !== question.requestId || command.offerRevision !== question.offerRevision ||
+    !question.actions.includes(command.action)) return false;
+  if (command.action !== 'submit') return true;
+  let next = 0;
+  for (const a of command.answers) {
+    const at = question.fields.findIndex(f => f.fieldId === a.fieldId);
+    if (at < next || !fieldAnswer(question.fields[at], a)) return false;
+    next = at + 1;
+  }
+  return question.fields.every(f => !f.required || command.answers.some(a => a.fieldId === f.fieldId));
+}
+
 /** v2 announces the structured reply profile. A v1 peer that ignores it never receives a v2 reply. */
 export type SxWatch = SxEnvelope & {
   t: 'x-sx-watch-v2'; producer: string | null; afterCliSeq: number;
