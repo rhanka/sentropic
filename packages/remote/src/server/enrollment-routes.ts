@@ -3,8 +3,10 @@ import { bodyLimit } from 'hono/body-limit';
 import {
   createEnrolmentRouter as createRouter, parseCeremonyOpenRequest, parseCeremonyPollRequest,
   ENROLMENT_WIRE_ROUTES as paths, parseRefreshChallengeRequest, parseRefreshRequest, parseEnrolmentStatusRequest,
+  ANOMALY_STEP_UP_PURPOSE as verify, anomalyStepUpTargetId, ENROL_REVOKE_PURPOSE as revoke,
   ENROL_APPROVE_PURPOSE as approve, ENROL_DENY_PURPOSE as deny,
 } from '@sentropic/cluster-mesh/node-enrolment';
+import type { BrowserSession } from '../broker/protocol.ts';
 import type { LiveAuth } from '../auth/site-login-live.ts';
 import { remoteMounts, type StepUpGatePort } from '../ports/remote.ts';
 import { stepUpDonePath } from './control-routes.ts';
@@ -76,6 +78,65 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
     });
   }
 
+  async function consume(owner: BrowserSession, assurance: { acr: string; amr: readonly string[] },
+    purpose: typeof approve | typeof deny | typeof verify | typeof revoke, targetId: string) {
+    const live = auth.handle.peekStepUpProof(owner.siteSessionId);
+    if (!live || live.purpose !== purpose || live.targetId !== targetId) return json(403, 'step-up-required');
+    const { tokenIssuedAt, ...proof } = live;
+    if (!tokenIssuedAt || !Number.isSafeInteger(tokenIssuedAt)) return json(403, 'step-up-invalid');
+    const grant = await gate.consumeStepUpProof({
+      ...owner, purpose, targetId, binding: { kind: 'connection', value: targetId },
+    });
+    if (!grant.ok || grant.jti !== proof.jti.toLowerCase()) return json(403, 'step-up-refused');
+    const registered = await authority.registerMintedStepUpProof({
+      proof, assurance, issuedAt: new Date(tokenIssuedAt * 1000).toISOString(),
+    });
+    return registered.ok ? proof : json(403, registered.code);
+  }
+
+  const beginVerify = '/api/v1/enrollment/start-verify';
+  const beginRevoke = '/api/v1/enrollment/start-revoke';
+  for (const path of [paths.stepUpView, paths.stepUpConfirm, paths.revoke, beginVerify, beginRevoke]) {
+    app.post(path, bounded, async c => {
+      const request = c.req.raw;
+      if (request.headers.get('origin') !== publicOrigin) return json(403, 'origin-refused');
+      const owner = await siteLogin.verifyOwnerSession(request);
+      const claims = owner && auth.claims.get(owner.siteSessionId);
+      if (!owner || !claims) return json(401, 'session-required');
+      const { userId, siteSessionId, acr, amr } = claims;
+      const session = { userId, siteSessionId, assurance: { acr, amr } };
+      const starting = path === beginVerify || path === beginRevoke;
+      const body = starting ? await c.req.parseBody({ all: true }).catch(() => null)
+        : await c.req.json().catch(() => null);
+      const ref = body?.enrolmentRef;
+      if (typeof ref !== 'string' || !validRef.test(ref) || Object.keys(body).some(k => k !== 'enrolmentRef')) {
+        return json(400, 'invalid-request');
+      }
+      await enrollment.initialize();
+      return enrollment.withOwnerRecord(ref, async () => {
+        const purpose = path === paths.revoke || path === beginRevoke ? revoke : verify;
+        let targetId = ref;
+        if (purpose === verify) {
+          const view = await authority.stepUpConfirmationView({ enrolmentRef: ref, session });
+          if (!view.ok) return json(403, view.code);
+          if (path === paths.stepUpView) return Response.json(view.value);
+          targetId = anomalyStepUpTargetId(ref, view.value.stepUpChallengeId);
+        }
+        if (starting) return auth.ceremony.beginStepUp(request, { purpose, targetId, returnTo: stepUpDonePath });
+        const proof = await consume(owner, session.assurance, purpose, targetId);
+        if (proof instanceof Response) return proof;
+        const input = { enrolmentRef: ref, session, proof };
+        const result = purpose === verify ? await authority.confirmAnomalyStepUp(input)
+          : await authority.revokeRecord({ ...input, actorUserId: userId });
+        if (!result.ok) {
+          if (result.code === 'audit-unavailable') throw new Error('Enrollment audit unavailable');
+          return json(403, result.code);
+        }
+        return Response.json('cleared' in result.value ? result.value : { revoked: true, enrolmentRef: ref });
+      });
+    });
+  }
+
   app.post('/api/v1/enrollment/:action', bounded, async c => {
     const request = c.req.raw;
     if (request.headers.get('origin') !== publicOrigin) return json(403, 'origin-refused');
@@ -112,19 +173,8 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
       if (action.startsWith('start-')) {
         return auth.ceremony.beginStepUp(request, { purpose, targetId, returnTo: stepUpDonePath });
       }
-      const live = auth.handle.peekStepUpProof(siteSessionId);
-      if (!live || live.purpose !== purpose || live.targetId !== targetId) return json(403, 'step-up-required');
-      const { tokenIssuedAt, ...proof } = live;
-      if (!tokenIssuedAt || !Number.isSafeInteger(tokenIssuedAt)) return json(403, 'step-up-invalid');
-      const grant = await gate.consumeStepUpProof({
-        ...owner, meshId, tenantId,
-        purpose, targetId, binding: { kind: 'connection', value: ceremonyRef },
-      });
-      if (!grant.ok || grant.jti !== proof.jti.toLowerCase()) return json(403, 'step-up-refused');
-      const registered = await authority.registerMintedStepUpProof({
-        proof, assurance: session.assurance, issuedAt: new Date(tokenIssuedAt * 1000).toISOString(),
-      });
-      if (!registered.ok) return json(403, registered.code);
+      const proof = await consume(owner, session.assurance, purpose, targetId);
+      if (proof instanceof Response) return proof;
       const result = purpose === approve
         ? await authority.approveCeremony({ ...input, proof })
         : await authority.denyCeremony({ ...input, proof });
