@@ -4,6 +4,13 @@
 
 - Add storage-neutral `LiveSlocStorePort` and SQLite `LiveSqliteSlocStore` companion tables (`cm_live_sloc_*`) for Git Live SLOC projections without changing `LIVE_GENERATION_DESCRIPTOR_DIGEST`.
 
+## 0.31.5
+
+- Engram peer pinned to 0.33.0 (`>=0.33.0 <0.34.0`, development pin
+  `0.33.0`): the catalog range, the cold-workspace peer tools, the
+  post-publication qualification tuple and the recorded install universes
+  follow the published 0.33.0. No runtime API change in cluster-mesh.
+
 ## 0.31.4
 
 - Encode and verify canonical graph bytes with portable SHA-256 and a 256 KiB limit.
