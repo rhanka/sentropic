@@ -22,11 +22,11 @@ body {
   min-inline-size: 0;
   block-size: 50dvh;
   overflow: hidden;
-  padding: var(--st-spacing-2);
   background: var(--st-semantic-surface-inverse);
   color: var(--st-semantic-text-inverse);
 }
-#terminal-output .xterm { height: 100%; }
+#terminal-output .xterm { height: 100%; padding: var(--st-spacing-2); }
+#terminal-output .xterm-viewport { background: var(--st-semantic-surface-inverse); }
 @media (max-width: 48rem) {
   #terminal-output { block-size: 38dvh; }
 }
