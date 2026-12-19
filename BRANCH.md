@@ -1,57 +1,57 @@
-# feat(llm-mesh): add Mistral 5 Flash and Nano to the catalog
+# feat(artifacts): raise the per-file publication cap to 32 MiB
 
 ## Objective
-- [x] Declare `mistral-5-flash` and `mistral-5-nano` (provider `mistral`) with the dated aliases `mistral-5-0-flash` and `mistral-5-0-nano`.
+- [x] Allow 32 MiB per file in Pages publication within the 64 MiB release ceiling.
 
 ## Scope / Guardrails
-- [x] Follow the existing Mistral catalog and alias patterns. Leave unknown capabilities omitted and mark them UNVERIFIED. No provider network calls.
+- [x] Use worktree `tmp/feat-artifacts-32mib-file` and `API_PORT=9597 UI_PORT=5897 MAILDEV_UI_PORT=1597 ENV=test-artifacts-32`.
+- [x] Keep existing upload, storage, and serving architecture.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
+  - `packages/artifacts/**`
   - `package-lock.json`
-  - `api/package-lock.json`
-  - `api/tests/api/models.test.ts`
-  - `api/tests/unit/mistral-provider.test.ts`
-  - `api/tests/unit/llm-runtime-stream.test.ts`
-  - `packages/llm-mesh/package.json`
-  - `packages/llm-mesh/CHANGELOG.md`
-  - `packages/llm-mesh/src/catalog.ts`
-  - `packages/llm-mesh/src/providers.ts`
-  - `packages/llm-mesh/src/routing-targets.ts`
-  - `packages/llm-mesh/src/generated-model-council.ts`
-  - `packages/llm-mesh/tests/routing-targets.test.ts`
-  - `packages/llm-mesh/tests/equivalence-council.test.ts`
-  - `packages/llm-mesh/tests/decision-public-surface.test.ts`
-  - `packages/llm-mesh/tests/transport/mistral-runtime-client.test.ts`
-  - `packages/llm-gateway/tests/target.test.ts`
-  - `scripts/llm-model-equivalences/council.source.json`
-  - `packages/cluster-mesh/tests/fixtures/train.ts`
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
+  - `api/package-lock.json`
+  - `api/src/services/mcp/cluster-registry.ts`
+  - `api/tests/api/app-mcp-installed.test.ts`
+  - `api/tests/api/app-mcp-registry.test.ts`
+  - `api/tests/api/mcp-workspaces-list-dispatch.test.ts`
+  - `api/src/services/artifacts/live/**`
+  - `api/tests/unit/artifacts-live/supervisor-staging.test.ts`
+  - `spec/SPEC_EVOL_PAGES_TRI_FRAMEWORK_DEMO.md`
+  - `spec/SPEC_EVOL_V8_ARTIFACT_DELIVERY.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
-  - `packages/llm-mesh/src/node/**`
+  - `plan/NN-BRANCH_*.md`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `.github/workflows/**`
   - `api/drizzle/*.sql`
+  - `.github/workflows/**`
+- **Exception process**:
+  - [x] Record reason, impact and rollback in the feedback loop before touching conditional paths.
 
 ## Feedback Loop
-- [x] The three cluster-mesh train fixtures follow the llm-mesh 0.38.19 bump. The final version is set at merge time after the #1264 and #1265 queue order is decided.
+- [x] Owner approved 32 MiB per file on December 18 while retaining 64 MiB per release.
 
 ## AI Flaky tests
-- [x] No exceptions.
+- [x] Deterministic byte boundary and build contract tests.
 
 ## Orchestration Mode (AI-selected)
-- [x] Mono-branch.
+- [x] Single branch for package and build-side checks.
 
-## UAT Management
-- [x] Verify catalog, routing and alias resolution with unit tests. No UI or CLI changes.
+## UAT Management (in orchestration context)
+- [x] Exercise publication through package and API tests.
 
 ## Plan / Todo (lot-based)
-- [x] Add the catalog profiles, provider registries, faithful routes, dated aliases and council exclusions.
-- [x] Pin the profiles, routes, aliases and council exclusions in llm-mesh and API tests.
-- [x] Bump llm-mesh to 0.38.19 provisionally and refresh the workspace locks and cluster-mesh train fixtures.
-- [ ] Refresh the selected lock integrity from this PR's guarded llm-mesh candidate.
+- [x] Lot 1 — Raise the package ceiling, align schemas and publication docs, and bump to 0.2.34.
+  - [x] Cover exact limits in `publication-security.test.ts` and `build-output.test.ts`.
+  - [x] Update ceiling fixtures in `build-receipt.test.ts`, `files-parity-lot1.test.ts`, and `files-parity-lot2.test.ts`.
+- [x] Lot 2 — Align the trusted build, snapshot and verification limits.
+  - [ ] Exercise `supervisor-staging.test.ts`, `supervisor-transfer.test.ts`, and `bootstrap-server.test.ts` in CI.
+- [x] Refresh MCP version and APP-P1 compatibility pins and update the candidate test for two maximum-size files.
+- [x] Pin the packed Artifacts 0.2.34 candidate in the Cluster Mesh selected tuple.
+- [ ] Final validation — Verify the artifacts suite, five protected checks, and memory audit in the PR.
