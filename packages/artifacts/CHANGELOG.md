@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.34
+## 0.2.35
 
 - Add `./server/publication-live`: signed single-use completions of an isolated executor, the
   git.live participant of the guarded publication unit (release index, baseline, binding, events
@@ -16,6 +16,10 @@
 - `LiveTransaction.client` (optional): the connection of a Postgres live transaction, so an authority
   that reads the same database under the artifact's lock takes no second one. No migration.
 - Stays in `0.2.x` (cluster-mesh peer `>=0.2.0 <0.3.0`).
+
+## 0.2.34
+
+- Raise the publication ceiling to 32 MiB per file and retain the 64 MiB release ceiling.
 
 ## 0.2.33
 

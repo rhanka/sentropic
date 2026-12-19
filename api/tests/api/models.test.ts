@@ -86,6 +86,8 @@ describe('llm-mesh model projections', () => {
     expect(modelsByProvider('mistral')).toEqual([
       'deepseek-v4-1-flash-1017',
       'magistral-medium-2509',
+      'mistral-5-flash',
+      'mistral-5-nano',
       'mistral-large-4',
       'mistral-medium-3.5',
       'mistral-small-2603',
@@ -107,7 +109,7 @@ describe('llm-mesh model projections', () => {
       'muse-wonder-1.0',
       'muse-wonder-full-1.0',
     ]);
-    expect(data.models).toHaveLength(47);
+    expect(data.models).toHaveLength(49);
 
     expect(data.defaults).toBeDefined();
     expect(typeof data.defaults.provider_id).toBe('string');
