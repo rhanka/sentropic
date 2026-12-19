@@ -56,3 +56,39 @@ corresponding app can execute requests. Filter with `available`, `degraded`,
 `unsupported` or `all`. Pages default to 20 items and allow 1 through 100.
 Pass the opaque `nextCursor` unchanged to continue in app instance ID order.
 The catalog has a null generation pin.
+
+## Hosted Git Live
+
+Only `LIVE_GIT_ENABLED=1` enables declaration writes and lists. Other settings
+return HTTP 501 with `live_git_storage_disabled` after authorization.
+Use a product token for HTTP, and `mcp:tools:invoke` plus `git:live:read` or
+`git:live:write` on the generic MCP audience. Workspace-scoped MCP sessions
+require declarations and mutations to target their bound `workspaceRef`.
+Read-only MCP clients can list declarations and check status.
+
+| HTTP under `/api/v1/git/v1` | Product scope | MCP tool |
+| --- | --- | --- |
+| POST /declarations | git:live:write | git_live_declare |
+| PATCH /declarations/:declarationId | git:live:write | git_live_revise |
+| GET /declarations | git:live:read | git_live_declarations_list |
+| POST /declarations/:declarationId/withdraw | git:live:write | git_live_withdraw |
+| GET /status | git:live:read | git_live_status |
+
+Identify a worktree by declaration, clone and worktree IDs. The server derives
+the tenant, principal and binding issuer. Start at declaration revision 1.
+Provide a fingerprint or include `missing_history` in `identityUncertainty`.
+Supply an initial binding revision of 1 for a code workspace. A patch that
+names a workspace requires an increased binding revision even if the ID
+is unchanged. The owner or an editor or admin of the previous workspace can
+revise or withdraw. A proposed binding requires editor or admin access too.
+Withdrawal requires the current revision and all four purge acknowledgements.
+
+Lists show owned declarations and those in visible code workspaces where the
+caller is a member. The default limit is 20, with a maximum of 100. Keep the
+same filters and pass `nextCursor` to continue in descending update time and
+ascending declaration key order. Withdrawn rows require `includeWithdrawn=true`.
+
+Status requires viewer access or higher and a workspace ID. Use `stp git init`
+if the server reports `WORKSPACE_NOT_DECLARED`. Until Engram supplies hosted
+index facts, a declared workspace returns HTTP 200 with `status: "unsupported"`
+and `gl6_storage_pending`. Null counts mean unknown. No private content is read.
