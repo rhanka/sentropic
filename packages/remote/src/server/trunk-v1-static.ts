@@ -852,12 +852,39 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
     if (!preAuth.has(link) || link.challenge || !link.expectedImageSha256) {
       return refuse(link, 'protocol-error', 'sync-state-invalid');
     }
-    if (record.ch !== 0 ||
+    if (link.checking || record.ch !== 0 ||
         record.syncGeneration !== 1 ||
         record.stateRevision !== 0 ||
         record.imageSha256 !== link.expectedImageSha256) {
       return refuse(link, 'protocol-error', 'sync-state-invalid');
     }
+    revalidate(link, () => activate(link));
+  }
+
+  // Re-read before activation and on each sweep. A key, service or usage
+  // change invalidates the link, including a concurrent rotation during sync.
+  function revalidate(link: Link, accepted?: () => void) {
+    if (link.closed || link.checking || !link.attachment || !link.approval) return;
+    const { nodeId, enrolmentRef: ref } = link.attachment;
+    const previous = link.approval;
+    const finish = (key: ApprovedKey | undefined) => {
+      link.checking = false;
+      if (link.closed || link.probing || link.awaitingKillBye) return;
+      if (!key || !key.publicKey.equals(previous.publicKey) || key.operate !== previous.operate ||
+          key.expiresAt < previous.expiresAt || clock.now() >= previous.expiresAt ||
+          controlState.isKeyRevoked(link.fingerprint!)) {
+        return refuse(link, 'auth-refused', 'public-key-revoked');
+      }
+      accepted?.();
+    };
+    link.checking = true;
+    const result = config.lookup(nodeId, ref);
+    if (result instanceof Promise) {
+      void result.then(finish, () => finish(undefined)).catch(() => shutdown(link, 'protocol-error', WS_POLICY_VIOLATION));
+    } else finish(result);
+  }
+
+  function activate(link: Link) {
     if (hardExpired || clock.now() >= config.v1ExpiresAtMs) {
       return refuse(link, 'timebox-expired', 'v1-timebox-expired');
     }
@@ -1000,7 +1027,10 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
       const persist = options.persist !== false;
       const persistPromise: Promise<unknown> = persist ? controlState.restrict('killed', {
         reason: options.reason ?? 'killed',
-        ...(options.revokeKey ? { revokeKeyFingerprint: keyFingerprint } : {}),
+        ...(options.revokeKey ? {
+          revokeKeyFingerprint: keyFingerprint,
+          revokeAdditionalKeys: [...live, ...probing].map(link => link.fingerprint!),
+        } : {}),
       }) : Promise.resolve();
       // A synchronous throw in the emit section below must not leave this
       // rejection unhandled on its way to the finally fence.
@@ -1195,6 +1225,7 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
     enforceHardExpiry,
     sweep() {
       if (clock.now() >= config.v1ExpiresAtMs) enforceHardExpiry();
+      else for (const link of live) revalidate(link);
     },
 
     closeTrunk(reason: 'superseded' | 'unconfirmed') {
