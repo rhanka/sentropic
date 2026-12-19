@@ -42,6 +42,8 @@ import {
 } from './server/step-up.ts';
 import type { StepUpJtiStore, StepUpProofSource } from './server/step-up.ts';
 import type { ConsumedStepUpJtiRecord } from './ports/remote.ts';
+import { mountEnrollment, approvalPath } from './server/enrollment-routes.ts';
+import { createEnrollmentStore } from './server/enrollment-store.ts';
 import { createStaticTrunkAdapter } from './server/trunk-v1-static.ts';
 import type { StaticTrunkAdapter } from './server/trunk-v1-static.ts';
 
@@ -357,7 +359,7 @@ function mountStaticUi(app: Hono, uiDistDir: string, publicOrigin: string, siteL
     if (pathname.startsWith('/auth/') || pathname === '/auth' || pathname.startsWith('/api/')) {
       return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
     }
-    const relativePath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/u, '');
+    const relativePath = pathname === '/' || pathname === approvalPath ? 'index.html' : pathname.replace(/^\/+/u, '');
     const target = resolve(rootDir, relativePath);
     if (target !== rootDir && !target.startsWith(rootDir + sep)) {
       return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
@@ -375,7 +377,8 @@ function mountStaticUi(app: Hono, uiDistDir: string, publicOrigin: string, siteL
       const ranges = parseAccept(context.req.header('accept') ?? '*/*');
       const quality = (type: string) => ranges.find((range) => range.type.toLowerCase() === type)?.q;
       if (!(quality('text/html') ?? quality('text/*') ?? quality('*/*'))) return new Response(null, { status: 401, headers });
-      headers.set('Location', '/auth/login');
+      const returnTo = approvalPath + new URL(context.req.url).search;
+      headers.set('Location', pathname === approvalPath ? '/auth/login?return_to=' + encodeURIComponent(returnTo) : '/auth/login');
       return new Response(null, { status: 302, headers });
     }
     return new Response(new Uint8Array(body), {
@@ -867,6 +870,10 @@ export function createMondayRemoteRuntime(
     log,
   });
 
+  const enrollment = dbConnectionString && liveAuth
+    ? createEnrollmentStore(config, dbConnectionString, auditSink, () => clock.now(), log) : undefined;
+  if (enrollment && liveAuth) mountEnrollment(app, enrollment, config.base.publicOrigin, siteLogin, liveAuth, stepUpGate);
+
   // Mount popup step-up HTML and 2FA-gated recovery routes before auth wildcard fallback.
   mountControlRoutes(app, {
     origin: config.base.publicOrigin,
@@ -964,6 +971,7 @@ export function createMondayRemoteRuntime(
       // §4.3.9 boot claim BEFORE any trunk link or operation is accepted. An
       // unreachable database keeps the trunk closed: static UI, login and the
       // emergency plane only.
+      await enrollment?.initialize().catch(() => log('Remote enrollment database unavailable'));
       const claim = await brokerGeneration.claim();
       if (claim.kind === 'unavailable') {
         log('broker generation claim unavailable: no /trunk/v1 handshake is accepted');
@@ -1043,6 +1051,7 @@ export function createMondayRemoteRuntime(
         }
         reconciler.stop();
         await reconciler.close().catch(() => undefined);
+        await enrollment?.close();
         await auditSink.close?.();
         await jtiStore.close?.();
         await controlState.close?.();
