@@ -44,8 +44,8 @@
 ## Plan / Todo (lot-based)
 - [x] Apply workspace and pair storage twice and cover backup counts in migration-job-pg.test.ts.
 - [x] Serialize each decision with its active enrollment in workspace-decisions.ts.
-- [ ] Check scoped creation, explicit owner links and cancellation in fixtures/enrollment-pg.ts.
-- [ ] Check one-to-one run reservations, retries and conflicts with the migrated app role.
+- [x] Check scoped creation, explicit owner links and cancellation in fixtures/enrollment-pg.ts.
+- [x] Check one-to-one run reservations, retries and conflicts with the migrated app role.
 - [x] Keep these site operations private pending the V6 request and consent contracts.
 - [x] Exercise signed status, challenge, refresh and replay in migration-job-pg.test.ts via fixtures/enrollment-pg.ts.
 - [x] Bind lease deadlines to live service approval in enrollment-store.ts and trunk-v1.ts.
