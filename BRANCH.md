@@ -1,48 +1,42 @@
-# feat(auth): align the IdP and /auth/login on the design-system login screen
+# Feature: /pages namespace contract and mesh composition (Pages PR 02)
 
 ## Objective
-- [x] Render the design-system `<st-login-screen>` (Elements 0.24.1 `./login`) on the IdP and the sentropic `/auth/login` passkey screen, keeping every auth behaviour.
+- [x] Declare `/pages` in the closed `@sentropic/contracts` namespace tuple and ship `createPagesNamespaceModule` behind `@sentropic/cluster-mesh/compose/pages`, with no Pages implementation imported by cluster-mesh.
 
 ## Scope / Guardrails
-- [x] Svelte 0.74.0 does not export `LoginScreen`, so the hosts use Elements 0.24.1 `<st-login-screen>`.
-- [x] Both CSPs already allow `style-src 'unsafe-inline'` (IdP `apps/auth-idp/idp-app.ts`, static UI without CSP). No CSP change.
-- [x] Keep the entropic theme, FR/EN labels, WebAuthn, `login_hint`, federation, lost-device and magic-link flows.
-- [x] Make-only, ports 9951/6151/1951, `ENV=test-login-ds`.
+- [x] `@sentropic/contracts` 0.3.2 → 0.3.3: `/pages` appended after `/code-git`; the frozen 0.3.0 tuple and the `/code-git` R-C fixture digest stay byte-identical.
+- [x] `@sentropic/cluster-mesh` 0.31.5 → 0.31.6: `./compose/pages` export, `disabledNamespaceModule('/pages')`, contracts floor `^0.3.3`.
+- [x] Versions checked against the registry (curl, `Cache-Control: no-cache`): contracts latest 0.3.2, cluster-mesh latest 0.31.5.
+- [x] No API registry mount for `/pages` (deferred to a later Pages PR).
+- [x] Make-only, ports 9631/5931/1631, `ENV=test-pages-pr02`, `DOCKER_CONTEXT=kiri`.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/auth-ui/src/**`
-  - `packages/auth-ui/package.json`
-  - `packages/auth-ui/tests/**`
-  - `packages/auth-ui/README.md`
-  - `packages/cluster-mesh/ui/LoginScreen.svelte`
-  - `packages/cluster-mesh/ui/auth-flow.ts`
-  - `packages/cluster-mesh/tests/ui/auth-flow.spec.ts`
-  - `api/src/services/auth/federation/registry.ts`
-  - `api/src/routes/namespaces/auth/federation.ts`
-  - `api/src/routes/namespaces/auth.ts`
-  - `api/tests/unit/auth/federation-providers-list.test.ts`
-  - `ui/src/lib/services/cm-identity-screens.ts`
-  - `ui/src/routes/+layout.svelte`
-  - `ui/src/routes/auth/federation/**`
-  - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
-  - `apps/auth-idp/web/**`
-  - `apps/auth-idp/screen-smoke.ts`
-  - `ui/package.json`
+  - `packages/contracts/package.json`
+  - `packages/contracts/src/cluster-mesh-namespace.ts`
+  - `packages/cluster-mesh/package.json`
+  - `packages/cluster-mesh/CHANGELOG.md`
+  - `packages/cluster-mesh/src/compose/pages.ts`
+  - `packages/cluster-mesh/src/compose/disabled.ts`
+  - `packages/cluster-mesh/src/memory/host-entry.ts`
+  - `packages/cluster-mesh/tests/**`
   - `package-lock.json`
-  - `e2e/tests/02-auth-login-ds.spec.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
+  - `api/**`
+  - `ui/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `.github/workflows/**`
+  - `scripts/ci/**`
 - **Exception process**:
-  - [x] BRLDS-EX1 — `docker-compose.ci.yml` (auth-idp) and `docker-compose.test.yml` (api) set an inert GitHub federation client. Rationale: the IdP screen smoke and the login e2e must cover a configured non-Google provider (review round 2). Impact: test stacks only, GitHub is never contacted. Rollback: delete the two env lines in each file.
+  - [x] None declared.
 
 ## Feedback Loop
-- [x] attention: Pages, Immo and Remote stay out of scope. Remote waits for Elements 0.24.1.
+- [x] attention: target-design review `.tmp/rv/pages-cm-target/` is out of scope for this PR (owner order 19/12).
+- [x] acknowledge: the `/code-git` N fixtures pin the 0.3.1 30-namespace set so the published R-C digest does not move.
 
 ## AI Flaky tests
 - [x] None expected. No AI path is touched.
@@ -51,16 +45,10 @@
 - [x] Mono-branch. One builder, one test cycle.
 
 ## UAT Management (in orchestration context)
-- [x] Screenshots under `tmp/login-ds-shots/` for light/dark at 1440 and 390 px. Owner UAT after CI.
+- [x] No UI change. No UAT.
 
 ## Plan / Todo (lot-based)
-- [x] Lot 1 — auth-ui 0.9.4 renders `<st-login-screen>` in `AuthLogin` with an optional Elements peer.
-- [x] Lot 1 gate — `make test-auth-ui` 64/64 and the selected fixture aligned on auth-ui 0.9.4.
-- [x] Lot 2 — IdP web and the sentropic UI install Elements 0.24.0 and pass the sign-up link.
-- [x] Lot 2 gate — `make build-idp-web` and `make typecheck-idp-web` pass.
-- [x] Lot 3 — E2E check that the DS screen renders and the passkey button calls the login options handler.
-- [x] Lot 4 — Screenshots, PR, CI green.
-- [x] Lot 5 — Federation buttons follow the server configuration (`GET /api/v1/auth/federation/providers`) on the IdP and the sentropic `/auth/login`; Google is optional and no button shows when nothing is configured.
-- [x] Lot 6 — Review round 2: per-host federation callback with blank overrides ignored, lost-device and sign-up links active during a pending passkey request.
-- [x] Lot 6 — `/auth/federation/verify-email` on the IdP and sentropic hosts (auth-ui `AuthFederationVerifyEmail`), IdP register follows the configured providers.
-- [x] Lot 6 — Elements 0.24.1 on both hosts (constructable stylesheet), smoke and e2e require the provider list and cover an inert GitHub provider.
+- [x] Lot 1 — `/pages` contract key and `compose/pages` module with unit and packed-consumer tests.
+- [x] Lot 2 — Merge origin/main (cluster-mesh 0.31.5, contracts 0.3.2) and reallocate to contracts 0.3.3 and cluster-mesh 0.31.6.
+- [x] Lot 2 gate — `make test-cluster-mesh SCOPE=tests/namespace-module-contract` 10/10, `SCOPE=tests/compose` 23/23, `make pack-contracts` pass.
+- [ ] Lot 3 — PR CI green (validate-cluster-mesh lazy, ci-gate).
