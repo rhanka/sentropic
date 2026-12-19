@@ -26,6 +26,7 @@
   - `api/drizzle/control/0027_live_git_sloc_prs.sql`
   - `api/drizzle/control/meta/_journal.json`
   - `api/src/services/cluster-mesh/live-sloc-*.ts`
+  - `api/src/services/product/git-reads.ts`
   - `api/src/services/product/git-sloc*.ts`
   - `api/src/routes/namespaces/product-git.ts`
   - `api/src/services/mcp/product-git-schemas.ts`
