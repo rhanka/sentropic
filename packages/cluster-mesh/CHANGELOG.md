@@ -1,5 +1,209 @@
 # Changelog
 
+## 0.31.5
+
+- Engram peer pinned to 0.33.0 (`>=0.33.0 <0.34.0`, development pin
+  `0.33.0`): the catalog range, the cold-workspace peer tools, the
+  post-publication qualification tuple and the recorded install universes
+  follow the published 0.33.0. No runtime API change in cluster-mesh.
+
+## 0.31.4
+
+- Encode and verify canonical graph bytes with portable SHA-256 and a 256 KiB limit.
+
+## 0.31.3
+
+- Export the linked graph v1 directory checks and block types from `./graph/contract`.
+
+## 0.31.2
+
+- Namespace upgrade bridge (`./hono/upgrade-bridge`, `./hono/mounts`): one
+  Node `'upgrade'` listener resolves the request path through the same mount
+  map the HTTP routers use, so a namespace that answers `/apps/auth` also
+  answers upgrades under `/apps` and a host that overrides the mount moves
+  both seams together. Unknown paths, disabled namespaces and a draining
+  instance (`accept` returning `false`) are refused before any dial, and the
+  namespace's own upgrade surface is handed the Node upgrade triple. Namespace
+  modules may declare `createUpgrade`, and the runtime generation is forwarded
+  to both factories, so a namespace serves the generation that owns it.
+- Upgrade drain reaches admissions already in flight: the bridge takes an
+  optional `signal` that aborts when the owning generation drains, and hands the
+  namespace that `signal` and an `accepting()` check with the Node triple, so an
+  asynchronous admission is cancelled instead of completing on a draining
+  instance. The bridge also owns the socket errors Node stops handling once
+  `'upgrade'` fires: a client reset during admission no longer raises an
+  uncaught exception.
+- The HTTP plugin hands the runtime generation to a namespace only when the host
+  exposes one: a host that predates it keeps mounting its namespaces.
+- Remote-control composition (`./compose/remote`): prepare the `/apps`
+  remote-control feature as a first-party in-process module on the mutualized
+  instance. A disabled feature mounts neither routes nor upgrades and never
+  invokes the host factory; an enabled one is built from the same route surface
+  as its dedicated deployment, `/apps` mounted at `/`, so the public URLs are
+  preserved. `disabledNamespaceModule` also accepts `/apps`.
+- The `@sentropic/contracts` floor moves to `^0.3.2`, the release that declares
+  the namespace upgrade seam (`ClusterMeshNamespaceUpgrade`, `createUpgrade`).
+
+## 0.31.1
+
+- SQLite refusals name the Node.js releases that meet the default minimum and
+  report the requested SQLite version when a caller sets a stricter minimum.
+
+- GL4 SQLite hardening, content protection and Q0 indicative harness (plan/09 rows 21, 24, 23):
+  - L4b-S (Row 21): Enforce content protection on real SQLite (`protected-payload.ts`,
+    `private-lifecycle.ts`, `sqlite.ts`): pre-persistence secret/path exclusion before sealing,
+    blind-indexed encrypted derived search, visible capture instability, sanitized diagnostics,
+    `PRAGMA temp_store = MEMORY` + `PRAGMA secure_delete = ON`, `VACUUM INTO` backups with keys
+    strictly outside SQLite, and double-layer cryptographic erasure on purge preserving committed
+    history. Replaced GL2's in-DB `cm_gen_private_keys` table with the external
+    `SqlitePrivateKeyProvider` seam (Row 22 L4b-H dependency in `rhanka/h2a`; no
+    content-decryption key is stored in SQLite or its backups — the leased-pin HMAC
+    secret in `cm_gen_incarnations.token_secret` (Row 16) remains in SQLite, so backups
+    of that table stay sensitive; moving it behind the provider seam is a Row 16 follow-up).
+  - L3b-S (Row 24): Add D-9 A SQLite engine predicate (`evaluateSqliteEnginePredicate`,
+    `SQLITE_QUALIFIED_BACKPORT_VERSIONS`, `ADVERTISED_SQLITE_NODE_LINES`,
+    `probeCurrentNodeSqliteLine`), procfs inter-process writer exclusivity probe
+    (`inspectSqliteWriterExclusivity`), atomic single-transaction SQLite bootstrap, and
+    qualification record (`docs/operations/live-storage-sqlite.md`).
+  - Q0 (Row 23): Build backend-neutral indicative measurement harness (`storage/qualification.ts`),
+    L0-aligned deterministic fixture (`qualification-fixture.ts`), routine-tier SQLite tests
+    (`qualification-q0.spec.ts`), and protocol record (`spec/QUALIFICATION_MODULE_STORAGE_Q0.md`)
+    with process inventory, literal RSS baseline, and explicit `verdict: none` (class D full
+    100,001 + 1,501 run reserved for conductor).
+  - GL4-FIX1 review corrections (DeepSeek GL4 review): the private-key provider is now
+    fail-closed (no fabricated ephemeral default; minting over sealed rows refused);
+    shipped asset `001` is restored byte-identically and forward asset `003` drops the
+    legacy `cm_gen_private_keys` table on upgraded databases (backups refuse while that
+    table is present); the GL3 private derived-index shape is rebuilt forward with
+    plaintext terms purged; sealed private values are AAD-bound to their row;
+    diagnostics accept closed codes only; `temp_store`/`secure_delete` apply at engine
+    open before bootstrap and migrations; Q0 case budgets scale by tier (routine 60 s
+    unchanged, opt-in qualification tier 1 h).
+
+- GL3 engram live adapter (`./engram-live`, plan/09 rows 18–20: L3a-L1, P1-S, L3a-L2):
+  - L3a-L1: Add live generation descriptor (`descriptor.ts`), canonical binary-safe batch codecs
+    and 4 MiB guard (`codecs.ts`), S-L6a hardened declaration registry with exact identity
+    triangle, predecessor-revision predicates and atomic unregister (`declarations.ts`),
+    fenced live storage adapter covering all 7 write classes, m12 terminal progress compaction
+    and Rule 2.5 bounded rebase preserving leased pins (`adapter.ts`), and SQLite live
+    composition binding (`sqlite.ts`, `index.ts`).
+  - P1-S: Add typed PR mapping receipts (`deliverPrSyncBatch`, `getPrMetadataCursor`,
+    `listPrObjectJobs`) strictly separating metadata cursors from private object-acquisition
+    jobs, rejecting mismatched acquired OIDs and fabricated complete attribution on null bases.
+  - L3a-L2: Add bounded pinned readers over `leased-snapshots-v2` (200 facts / 1 MiB,
+    multi-repository vector continuation, Q2-A authenticated reopening, deterministic
+    stale-boundary restart; `readers.ts`), AES-256-GCM host-key protected payloads with zero
+    plaintext fallback (`protected-payload.ts`), latest-only private lifecycle and unregister
+    physical purge preserving committed history (`private-lifecycle.ts`), and committed-only
+    remote transfer with Q6-A email handling and rebind invalidation without redirection
+    (`transfer.ts`).
+
+- GL2 durable SQLite (`./storage/sqlite`, plan/09 rows 15–17: S1b, S2g, S3):
+  - S1b: Add durable SQLite journal lanes (`journal.ts`) and writer fences (`fences.ts`) with
+    restart-durable watermarks, contiguous replay, fenced checkpoints, poison/retry/resync,
+    post-lock-wait and commit-time fence verification, and durable profile advertisement.
+  - S2g: Add durable SQLite indexed generation backend (`generations.ts`, `001-generations.sql`),
+    leased pins v1/v2 with authenticated boundary reopening (`pins.ts`), and coordinated
+    single-writer aged/weighted hot-vs-historical scheduler (`scheduler.ts`).
+  - S3: Add durable SQLite visibility barriers and coverage hierarchy (`barriers.ts`), physical
+    disposal (`purge.ts`, `PRAGMA secure_delete = ON`, WAL truncate, `VACUUM`, temp-file
+    scrubbing), L6b m12 terminal progress compaction retaining idempotence receipts, and
+    manifest-driven SQLite schema migrations (`migrations.ts`, `002-lifecycle.sql`,
+    `manifest.json`) with bootstrap, upgrade, drift detection, and interrupted-migration
+    reconciliation.
+
+- K5b-1 & K5b-2 (`./storage`, rows 14b-1 and 14b-2, L3a v4.2 AMEND-L3A-1..5):
+  - Add generation-family catalogue (`GENERATION_FAMILY_CATALOGUE`, `matchesGenerationClaim`),
+    `StorageDeniedReason` runtime vocabulary (`STORAGE_DENIED_REASONS`, `isStorageDeniedReason`),
+    generation descriptor validation & digest (`validateGenerationDescriptorConfig`,
+    `generationDescriptorDigest`), Q1-A mutable visibility tombstones, and Q2-A
+    `leased-snapshots-v2` authenticated boundary reopening contracts.
+  - Wire indexed generation runtime (`generations-indexed.ts`), `createKernel` composition
+    validation (`GenerationCompositionOptions`), exact-claim negotiation (`generationsExact`,
+    `leasedSnapshotsV1`, `leasedSnapshotsV2`, `CONSUMER_CLAIM_REQUIREMENTS`,
+    `satisfiesClaimRequirements`), and reference indexed backend with the full shared and
+    discriminating K5b corpus (`generation-pin-survives-rebase`, E0-1..E0-8, B8, B9, B10,
+    B11, B13, R6-N02..N11, M8, CTD-1). Legacy `src/storage/generations.ts` is preserved
+    byte-identical.
+
+## 0.31.0
+
+- h2a memory host adapter: the host binding registry is process-global, in a
+  versioned `Symbol.for('sentropic.h2a-memory-host.host-bindings/v1')` slot, so
+  two installed copies of the package see each other's registration. The
+  registry fields are frozen. Inherited fields and non-callable openers cause
+  `memory_host_binding_invalid` and leave the registration unchanged.
+- h2a memory host adapter: a call whose `_meta` is not a record is refused with
+  `memory_session_carrier_invalid` by `resolveSession`, `callTool` and `ingest`,
+  instead of throwing an uncoded `TypeError`.
+- `engines.node` is `>=24.15.0 <25.0.0 || >=25.9.0`: the Node releases whose
+  bundled SQLite reaches the `3.51.3` floor the ownership engine refuses below
+  (first available in Node 24.15.0 and Node 25.9.0). The open refusal now names
+  those releases. Upgrade older runtimes before adopting 0.31.0. Consumers
+  pinned to `^0.30.x` retain their previous Node compatibility range.
+
+## 0.30.26
+
+- Access port: `verifyAuthority` also requires the verified mandate's `scope` to
+  be the port's workspace. A validly signed mandate of another workspace no
+  longer authorizes a citation ingest or a Point 6A write here.
+- Citation ingest: `/v1/session-front/ingest` with a citation body records
+  nothing for a workspace that has not opted in and answers
+  `403 memory_workspace_not_enrolled`, the refusal the journal and the host
+  adapter already give. `MemoryAccessPortOptions` therefore requires
+  `isEnrolled`, and the port refuses to construct without it.
+- `H2A_MEMORY_REGISTRY_ENTRY` publisher version follows the package.
+
+## 0.30.25
+
+- h2a memory host adapter (MEM-C1, package root): `createH2AMemoryHostAdapterV1`
+  returns `{ contract, entry, builtin, resolveSession, callTool, ingest }` for a
+  host bound with `registerH2AMemoryHostBindingV1`, and
+  `composeH2AMemoryRegistrationV1` the `{ entry, builtin, service }` a central
+  registers, with `service(principalRef)` fixed to one verified principal. Every
+  operation resolves membership, the closed session carrier, the durable
+  enrollment and the signed mandate again. No endpoint is added.
+- `H2A_MEMORY_REGISTRY_ENTRY`: the registry descriptor of the memory provider,
+  with `contracts/memory-mcp.manifest.json` as its pinned asset.
+- `MemoryService`: `scope`, `authorize`, `ingest` and `callTool`. A citation body
+  given to `ingest` needs a mandate of this workspace and cites the caller's own
+  session.
+- Governed runtime: `invalidateProjections` lets the host's `coverage.verify` run
+  the engine's invalidation cascade, so a forget can report `complete`.
+- Governed store: a withdrawn candidate can no longer be admitted. Engram 0.29.2
+  kept it pending in memory until the next open, and an admission in between made
+  it a record again; the neutral handle now refuses that commit.
+- The `journalCursor` of a journaled commit is its decimal position in the causal
+  journal instead of an opaque `cursor-…` string.
+
+## 0.30.24
+
+- Memory service (MEM-C1, `./compose/memory`): `createMemoryService` composes the
+  complete `/memory` service of one workspace on a durable session-db
+  (`openPostgresSessionDb`, `openSqliteSessionDb`): the access port with its
+  production store and sealed session turns, the published Engram session front,
+  the caller directory, the workspace opt-in and, when the host supplies its
+  governed definition on the same PostgreSQL schema, the memory tools.
+- Session journal: `/v1/session-front/ingest` also takes a published
+  `engram.session-event/v1` envelope and delivers it once through
+  `createEngramSessionJournalPort`. The session entry and the cited turn commit
+  first; a workspace that has not opted in answers `403 memory_journal_disabled`,
+  a storage fault the existing degraded response. The citation body, the
+  namespace paths and the receiver route table are unchanged.
+- Workspace enrollment: a durable, audited and idempotent opt-in that requires
+  `memory:lifecycle` on that workspace; no decision means not enrolled.
+- Session-db session entries (row 27b, B1-min): `createSessionDbEntries` with
+  `noteSessionEntry`, `getSessionEntry` and `listSessionEntries`, one fenced
+  kernel transaction per note, first caller wins, identical notes replay.
+- Module catalogue: `engram-memory/session-front`
+  (`@sentropic/engram/session-front-contracts`).
+- Access port: a transient session-db fault is the retriable degraded response
+  instead of a permanent session-db refusal.
+- Governed store: a store holding a withdrawn candidate opens again. Engram 0.29.2
+  leaves the stored control pending after a withdrawal and then refused the whole
+  store with `JOURNAL_CORRUPT`; the neutral handle now reads that control as
+  withdrawn when, and only when, its fold state says so.
+
 ## 0.30.18
 
 - S5a workspace-store probe (`./workspace-store`, lot E0p): add `runS5aProbeV1`

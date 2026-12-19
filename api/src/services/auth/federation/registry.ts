@@ -13,6 +13,23 @@ import type { FederationProvider } from './types';
  * "not supported".
  */
 
+/**
+ * The IdP and the product API share one Secret, so a `*_OAUTH_REDIRECT_URI` override reaches both
+ * hosts, and the bundler writes an unset override as an empty string. The callback must land on the
+ * host that set the flow cookie, so an override is honoured only when it targets the requesting host
+ * (same `host`; the scheme may differ behind a plain-HTTP proxy hop). A blank, malformed or
+ * other-host override falls back to this host's own callback.
+ */
+export const hostRedirectUri = (override: string | undefined, defaultRedirectUri: string): string => {
+  const value = override?.trim();
+  if (!value) return defaultRedirectUri;
+  try {
+    return new URL(value).host === new URL(defaultRedirectUri).host ? value : defaultRedirectUri;
+  } catch {
+    return defaultRedirectUri;
+  }
+};
+
 type FederationProviderFactory = (ctx: {
   defaultRedirectUri: string;
 }) => FederationProvider | null;
@@ -24,14 +41,14 @@ const REGISTRY: Record<string, FederationProviderFactory> = {
     const keyId = env.APPLE_KEY_ID;
     const privateKeyPem = env.APPLE_PRIVATE_KEY;
     if (!clientId || !teamId || !keyId || !privateKeyPem) return null;
-    const redirectUri = env.APPLE_OAUTH_REDIRECT_URI ?? defaultRedirectUri;
+    const redirectUri = hostRedirectUri(env.APPLE_OAUTH_REDIRECT_URI, defaultRedirectUri);
     return createAppleProvider({ clientId, keyId, privateKeyPem, redirectUri, teamId });
   },
   facebook: ({ defaultRedirectUri }) => {
     const clientId = env.FACEBOOK_OAUTH_CLIENT_ID;
     const clientSecret = env.FACEBOOK_OAUTH_CLIENT_SECRET;
     if (!clientId || !clientSecret) return null;
-    const redirectUri = env.FACEBOOK_OAUTH_REDIRECT_URI ?? defaultRedirectUri;
+    const redirectUri = hostRedirectUri(env.FACEBOOK_OAUTH_REDIRECT_URI, defaultRedirectUri);
     return createFacebookProvider({ clientId, clientSecret, redirectUri });
   },
   github: ({ defaultRedirectUri }) => {
@@ -39,7 +56,7 @@ const REGISTRY: Record<string, FederationProviderFactory> = {
     const clientSecret = env.GITHUB_OAUTH_CLIENT_SECRET;
     // Feature-flag: absent client credentials → provider not configured (never a crash).
     if (!clientId || !clientSecret) return null;
-    const redirectUri = env.GITHUB_OAUTH_REDIRECT_URI ?? defaultRedirectUri;
+    const redirectUri = hostRedirectUri(env.GITHUB_OAUTH_REDIRECT_URI, defaultRedirectUri);
     return createGithubProvider({ clientId, clientSecret, redirectUri });
   },
   google: ({ defaultRedirectUri }) => {
@@ -47,14 +64,14 @@ const REGISTRY: Record<string, FederationProviderFactory> = {
     const clientSecret = env.GOOGLE_OAUTH_CLIENT_SECRET;
     // Feature-flag: absent client credentials → provider not configured (never a crash).
     if (!clientId || !clientSecret) return null;
-    const redirectUri = env.GOOGLE_OAUTH_REDIRECT_URI ?? defaultRedirectUri;
+    const redirectUri = hostRedirectUri(env.GOOGLE_OAUTH_REDIRECT_URI, defaultRedirectUri);
     return createGoogleProvider({ clientId, clientSecret, redirectUri });
   },
   microsoft: ({ defaultRedirectUri }) => {
     const clientId = env.MICROSOFT_OAUTH_CLIENT_ID;
     const clientSecret = env.MICROSOFT_OAUTH_CLIENT_SECRET;
     if (!clientId || !clientSecret) return null;
-    const redirectUri = env.MICROSOFT_OAUTH_REDIRECT_URI ?? defaultRedirectUri;
+    const redirectUri = hostRedirectUri(env.MICROSOFT_OAUTH_REDIRECT_URI, defaultRedirectUri);
     return createMicrosoftProvider({
       clientId,
       clientSecret,
@@ -80,3 +97,28 @@ export const resolveFederationProvider = (
   const factory = REGISTRY[providerId];
   return factory ? factory(ctx) : null;
 };
+
+/** Display order and labels of the sign-in buttons; ids match the registry keys. */
+const PROVIDER_LABELS: ReadonlyArray<readonly [id: string, label: string]> = [
+  ['google', 'Google'],
+  ['microsoft', 'Microsoft'],
+  ['github', 'GitHub'],
+  ['apple', 'Apple'],
+  ['facebook', 'Facebook'],
+];
+
+/**
+ * The providers whose credentials are configured, in display order. Login screens render one button
+ * per entry, so enabling a provider is an env change only. A factory that throws counts as not
+ * configured: the list never exposes a provider whose start route would fail.
+ */
+export const listConfiguredFederationProviders = (
+  defaultRedirectUriFor: (providerId: string) => string
+): Array<{ id: string; label: string }> =>
+  PROVIDER_LABELS.filter(([id]) => {
+    try {
+      return resolveFederationProvider(id, { defaultRedirectUri: defaultRedirectUriFor(id) }) !== null;
+    } catch {
+      return false;
+    }
+  }).map(([id, label]) => ({ id, label }));

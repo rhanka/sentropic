@@ -1,0 +1,13 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: sentropic-apps-remote-prod
+resources:
+  - ../../base
+# An applied ConfigMap is immutable. Its name carries a hash of its content and
+# Kustomize rewrites the Deployment reference with it, so new values are a new
+# object and a new pod template, never an update in place.
+configMapGenerator:
+  - name: remote-config
+    envs: [config.env]
+    options:
+      immutable: true

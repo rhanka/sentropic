@@ -197,6 +197,21 @@ describe('N15 platform quotas', () => {
     expect(refused.status).toBe(429);
   });
 
+  it('should enforce each inviter cap during parallel issues for the same client', async () => {
+    const inviters = [await inviter('burst-a@example.com'), await inviter('burst-b@example.com'),
+      await inviter('burst-c@example.com')];
+    const batches = await Promise.all(inviters.map((sub, index) =>
+      Promise.all(Array.from({ length: 11 }, (_, i) =>
+        post(token, bodyFor(sub, addr(`burst-${index}-${i}`)), randomUUID())))));
+    for (const outcomes of batches) {
+      expect(outcomes.map((r) => r.status).sort((a, b) => a - b)).toEqual([...Array(10).fill(202), 429]);
+    }
+    const offers = await cmQuery<{ count: number }>(
+      'SELECT count(*)::int AS count FROM public.invite_offers WHERE issuer_sub = ANY($1) GROUP BY issuer_sub',
+      [inviters]);
+    expect(offers.map((row) => row.count)).toEqual([10, 10, 10]);
+  });
+
   it('RED: the 101st issue per client and hour is refused and keys hold no address', async () => {
     const bucket = Math.floor(Date.now() / 3_600_000) * 3_600_000;
     await cmQuery(`INSERT INTO public.invite_limits (scope_key, window_start, count)

@@ -20,6 +20,8 @@ const config = {
     // tsconfig paths). The DS deps are also `dedupe`d in vite.config.ts.
     alias: {
       '@simplewebauthn/browser': './node_modules/@simplewebauthn/browser',
+      // Exact subpath: the alias must target the built entry, not the package directory.
+      '@sentropic/design-system-elements/login': './node_modules/@sentropic/design-system-elements/dist/login.js',
       '@sentropic/design-system-svelte': './node_modules/@sentropic/design-system-svelte',
       '@sentropic/design-system-themes': './node_modules/@sentropic/design-system-themes'
     },
