@@ -310,6 +310,7 @@ export {
   type StageCommittedTransferInput,
 } from './transfer.js';
 
+export { LiveSqliteSlocStore } from './sloc-sqlite.js';
 export type {
   LiveSlocBucketRecord, LiveSlocCommitRecord, LiveSlocPrDetailQuery, LiveSlocPrRecord,
   LiveSlocPrsPage, LiveSlocPrsQuery, LiveSlocSeriesPage, LiveSlocSeriesQuery, LiveSlocStorePort,
