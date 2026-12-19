@@ -3,7 +3,7 @@
 ## 0.32.0
 
 - Add the structured session profile, watch and conformance vectors to `./trunk`.
-- Accept only one-use `allow` or `deny` in `sx.permission`. Both framing and schema validation refuse `allow-once` and `allow-always`.
+- Structured profile v2: `x-sx-watch-v2`, `sx.permission` by opaque `choiceId` and `offerRevision`, new `sx.answer`, CLI-supplied choices and forms, resolutions keyed by offer revision, delivery persistence receipts, and `acceptsSxPermission`/`acceptsSxAnswer` membership checks. No fixed decision is accepted on the wire.
 
 ## 0.31.5
 
