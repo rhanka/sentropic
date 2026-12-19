@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { satisfiesRange } from '../../src/modules/semver.js';
-import { enabled, fixtureDir, nodeJson, TSC_CASES, tsc, trainVersion } from './helpers.js';
+import { enabled, fixtureDir, nodeJson, runNode, TSC_CASES, tsc, trainVersion } from './helpers.js';
 
 // The candidate's @sentropic/contracts floor is a same-PR release: the packed tarballs are the
 // only artifacts that can answer which contracts version an installed mesh resolves. This fixture
@@ -136,6 +136,13 @@ console.log(JSON.stringify({
 `;
 
 describe.skipIf(!enabled)('packed candidate remote consumer', () => {
+  it('should round-trip the shared trunk vectors, approvals and receipts from the installed archive', () => {
+    expect(manifest(MESH).exports?.['./trunk']).toEqual({ types: './dist/trunk/index.d.ts', import: './dist/trunk/index.js' });
+    const source = readFileSync(new URL('../remote/sx-packed.mjs', import.meta.url), 'utf8');
+    const probe = runNode(fixtureDir(FIXTURE), source);
+    expect(probe.status, probe.stdout + probe.stderr).toBe(0);
+  });
+
   it('should install the packed candidate and the same-PR contracts release', () => {
     expect(manifest(MESH).version).toBe(trainVersion('cluster-mesh'));
     expect(manifest(CONTRACTS).version).toBe(trainVersion('contracts'));

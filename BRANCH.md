@@ -53,7 +53,7 @@
 ## Plan / Todo (lot-based)
 - [x] Integrate origin/main 59c70f8fe and retain the 0.38.19 llm-mesh fixture.
 - [x] Align the generic codec and schema with the three explicit choices. Document the h2a boundary and link sequencer.
-- [ ] Execute the packed vectors in the existing lazy qualification lane.
+- [x] Execute the packed vectors in the existing lazy qualification lane via tests/packaging/remote-consumer.spec.ts.
 - [x] Baseline verified on feat/rcc-mesh. Use Make with 9961, 6161, 1961 and ENV=test-rcc-mesh.
 - [x] M1a Bump mesh and align package fixtures.
 - [x] M1b Export turn, input and permission refinements.

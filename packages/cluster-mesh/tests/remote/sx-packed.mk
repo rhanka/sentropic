@@ -1,7 +1,7 @@
-# Include with the root Makefile after pack-cluster-mesh PACK_DESTINATION=tmp/rcc-pack.
+# Local shortcut after pack-cluster-mesh. CI runs this probe in packaging/remote-consumer.spec.ts.
 .PHONY: test-sx-packed
 test-sx-packed:
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp \
+	@docker run --rm --init -u "$$(id -u):$$(id -g)" -e HOME=/tmp \
 		$(LOCKED_INSTALL_MOUNTS) \
 		-v "$(abspath $(or $(PACK_DESTINATION),tmp/rcc-pack)):/archives:ro" \
 		-v "$(CURDIR)/packages/cluster-mesh/tests/remote/sx-packed.mjs:/test.mjs:ro" \

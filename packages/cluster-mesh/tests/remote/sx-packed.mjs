@@ -26,7 +26,10 @@ for (const [direction, stream] of [['app-to-node', appToNode], ['node-to-app', n
     : [439, 235, 162, 164, 203, 199, 162]);
   console.log(direction, lengths);
 }
-for (const bad of invalid) assert(!isSxWatch(bad) && !isSxRecord(bad));
+for (const bad of invalid) {
+  assert(!isSxWatch(bad) && !isSxRecord(bad));
+  if (bad.t === 'sx.permission') assert(!validateTrunkRecord(bad).ok);
+}
 const terminal = { v: 1, t: 'term.out', ch: 2, s: 7, sid: 'session', incarnation: 1,
   firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: 'aGk=' };
 assert(validateTrunkRecord(terminal).ok);
