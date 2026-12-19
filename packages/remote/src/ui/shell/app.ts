@@ -123,9 +123,8 @@ export async function bootstrapRemoteShell(
     }
     // Transient failure: inert message plus a manual re-probe, never an automatic redirect.
     const labels = sessionUnavailableLabels(doc);
-    const container = Object.assign(doc.createElement('div'), { className: 'remote-shell' });
-    const panel = Object.assign(doc.createElement('section'), { className: 'remote-ui' });
-    const card = Object.assign(doc.createElement('div'), { className: 'remote-confirm' });
+    const container = Object.assign(doc.createElement('main'), { className: 'st-appShell' });
+    const card = Object.assign(doc.createElement('section'), { className: 'st-empty-state' });
     const message = Object.assign(doc.createElement('p'), { textContent: labels.message });
     message.setAttribute('role', 'alert');
     card.append(message);
@@ -133,8 +132,7 @@ export async function bootstrapRemoteShell(
       retry.disabled = true;
       void probeSession(fetchFn).then(settle);
     });
-    panel.append(card);
-    container.append(panel);
+    container.append(card);
     root.replaceChildren(container);
   };
   settle(await probeSession(fetchFn));
@@ -154,16 +152,20 @@ function mountRemoteShell(
   options: BootstrapRemoteShellOptions,
 ): { dispose(): void } {
   const doc = root.ownerDocument;
-  const container = Object.assign(doc.createElement('div'), { className: 'remote-shell' });
-  const header = Object.assign(doc.createElement('header'), { className: 'remote-shell-header' });
-  const meta = Object.assign(doc.createElement('div'), { className: 'remote-actions' });
-  const pulse = Object.assign(doc.createElement('span'), { className: 'remote-badge remote-badge-live', textContent: stateLabels.connecting });
-  meta.append(
-    Object.assign(doc.createElement('strong'), { textContent: 'Sentropic Remote' }),
-    Object.assign(doc.createElement('span'), { className: 'remote-badge', textContent: session.tenantId }),
-    pulse,
+  const container = Object.assign(doc.createElement('div'), { className: 'st-appShell st-appShell--workspace' });
+  const chrome = Object.assign(doc.createElement('div'), { className: 'st-appShell__topChrome' });
+  const header = Object.assign(doc.createElement('header'), { className: 'st-appChrome st-appChrome__header st-appHeader' });
+  const bar = Object.assign(doc.createElement('div'), { className: 'st-appHeader__bar' });
+  const brand = Object.assign(doc.createElement('span'), { className: 'st-appChrome__brandCopy' });
+  brand.append(
+    Object.assign(doc.createElement('strong'), { className: 'st-appChrome__brandName', textContent: 'Sentropic' }),
+    Object.assign(doc.createElement('span'), { className: 'st-appChrome__brandProduct', textContent: 'Remote' }),
   );
-  const actions = Object.assign(doc.createElement('div'), { className: 'remote-actions' });
+  const actions = Object.assign(doc.createElement('div'), { className: 'st-appHeader__actions' });
+  const meta = Object.assign(doc.createElement('div'), { className: 'st-panelSection__body' });
+  const pulse = Object.assign(doc.createElement('span'), { className: 'st-badge st-badge--neutral', textContent: stateLabels.connecting });
+  pulse.setAttribute('role', 'status');
+  meta.append(doc.createTextNode(session.tenantId + ' '), pulse);
   const status = doc.createElement('p');
   status.setAttribute('role', 'status');
   // Latch banners (killed / quarantined / recovery-required) and the recovery dialog live here.
@@ -173,8 +175,11 @@ function mountRemoteShell(
   const killFacts = Object.assign(doc.createElement('div'), { className: 'remote-kill-facts' });
   killFacts.hidden = true;
   const workspace = doc.createElement('div');
-  header.append(meta, actions);
-  container.append(header);
+  bar.append(brand, actions);
+  header.append(bar);
+  chrome.append(header, meta);
+  // mountRemote supplies the AppShell body, including the main-panel slot.
+  container.append(chrome);
   root.replaceChildren(container);
 
   let disposed = false;
@@ -227,7 +232,7 @@ function mountRemoteShell(
       status.textContent = 'Échec de la déconnexion. Réessaie.';
     });
   });
-  const killConfirm = confirmation(container, 'Confirm stop all', 'Cancel', () => {
+  const killConfirm = confirmation(chrome, 'Confirm stop all', 'Cancel', () => {
     const revokeKey = killConfirm.dangerChecked();
     killInFlight = true;
     stopAll.disabled = true;
@@ -453,7 +458,7 @@ function mountRemoteShell(
   // One persistent second-gesture button, rendered outside the replaced banner children so a
   // conn.state re-render never wipes it. The gesture reopens a fresh popup with the held
   // ticket — it never mints a second challenge.
-  const recoveryFallback = action(container, STEP_UP_CONTINUE_LABEL, () => { reopenRecovery(); });
+  const recoveryFallback = action(chrome, STEP_UP_CONTINUE_LABEL, () => { reopenRecovery(); });
   recoveryFallback.hidden = true;
 
   function offerRecoveryFallback(_op: RecoveryOp) {
@@ -661,7 +666,8 @@ function mountRemoteShell(
     await poll();
   }
 
-  container.append(status, latchBanner, killFacts, workspace);
+  chrome.append(status, latchBanner, killFacts);
+  container.append(workspace);
 
   const stepUp = options.stepUp ?? createBrowserStepUpClient({
     schedule: options.schedule,

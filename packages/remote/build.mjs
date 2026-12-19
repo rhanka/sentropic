@@ -40,6 +40,8 @@ const result = await build({
 });
 for (const file of result.outputFiles) assertNoInlineStyle(file.text);
 await Promise.all([
+  // The published stylesheet is framework-neutral; no React code enters the bundle.
+  writeAtomic(new URL('design-system.css', distAssets), await readFile(require.resolve('@sentropic/design-system-react/styles.css'))),
   writeAtomic(new URL('entropic.css', distAssets), await readFile(require.resolve('@sentropic/design-system-themes/css/entropic.css'))),
   writeAtomic(new URL('inter-license.txt', distAssets), await readFile(require.resolve('@fontsource-variable/inter/LICENSE'))),
   writeAtomic(new URL('inter.woff2', distAssets), await readFile(require.resolve('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2'))),

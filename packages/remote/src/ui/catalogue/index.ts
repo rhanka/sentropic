@@ -46,20 +46,24 @@ const defaultSchedule = (delayMs: number, callback: () => void) => {
   return () => clearTimeout(timer);
 };
 
-// Load remote.css with the browser entry that mounts this view.
 export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const doc = root.ownerDocument;
-  const shell = doc.createElement('div');
-  shell.className = 'remote-ui';
-  const list = doc.createElement('section');
-  list.className = 'remote-catalogue';
+  const list = doc.createElement('aside');
+  list.className = 'st-appShell__navigationPanel st-panelStack';
+  list.setAttribute('aria-labelledby', 'session-list-heading');
   const title = doc.createElement('h1');
+  title.id = 'session-list-heading';
+  title.className = 'st-panelSection__heading st-panelSection__title--primary';
   title.textContent = 'Sessions';
   const status = doc.createElement('p');
   status.setAttribute('role', 'status');
   const nodes = doc.createElement('div');
+  nodes.className = 'st-panelSection__body st-panelSection__body--scrollOwner';
+  const mainPanel = doc.createElement('main');
+  mainPanel.className = 'st-appShell__main';
+  mainPanel.id = 'main-panel';
   const detail = doc.createElement('div');
-  detail.className = 'remote-detail';
+  detail.id = 'terminal-panel';
   detail.hidden = true;
   const reconnect = action(list, 'Reconnect', () => {
     connectSocket(true, Boolean(options.autoReconnect && active));
@@ -67,8 +71,9 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   reconnect.hidden = true;
   list.prepend(title, status);
   list.append(nodes);
-  shell.append(list, detail);
-  root.replaceChildren(shell);
+  mainPanel.append(detail);
+  root.classList.add('st-appShell__body');
+  root.replaceChildren(list, mainPanel);
 
   let connection: BrowserTransport | undefined;
   let active: ReturnType<typeof openTerminal> | undefined;
@@ -88,7 +93,6 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const isWide = () => wideQuery ? wideQuery.matches : (win?.innerWidth ?? 0) >= 768;
   const syncPane = () => {
     list.hidden = Boolean(active) && !isWide();
-    shell.classList.toggle('remote-ui-split', Boolean(active));
   };
   wideQuery?.addEventListener('change', syncPane);
   win?.addEventListener('resize', syncPane);
@@ -284,7 +288,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       win?.removeEventListener('resize', syncPane);
       retireConnection();
       options.onConnectionState?.('closed');
-      shell.remove();
+      root.replaceChildren();
     },
   };
 }
