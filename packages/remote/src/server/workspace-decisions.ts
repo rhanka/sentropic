@@ -8,6 +8,13 @@ export type ActiveNodeTransaction = <T>(source: CatalogueAttachment, act: (tx: S
 type Choice = { decision: 'cancel' | 'create' } | { decision: 'link'; workspaceId: string };
 export type WorkspaceRequest = { requestId: string; localWorkspaceId: string };
 
+export type Reservation = {
+  requestId: string;
+  bindingId: string;
+  bindingVersion: number;
+  runId: string;
+};
+
 function check({ requestId, localWorkspaceId }: WorkspaceRequest) {
   if (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/u.test(requestId) ||
       typeof localWorkspaceId !== 'string' || !/^ws:[0-9a-f]{64}$/u.test(localWorkspaceId)) {
@@ -76,6 +83,42 @@ export function workspaceDecisions(active: ActiveNodeTransaction, now: () => num
           [decision, userId, at, workspace, workspace ? randomUUID() : null, ...key]);
         if (!receipt) throw new Error('Workspace decision conflict');
         return receipt;
+      });
+    },
+
+    // A reservation has no view, share or control rights.
+    async reserve(source: CatalogueAttachment, input: Reservation) {
+      const { requestId, bindingId, bindingVersion, runId } = input;
+      if (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/u.test(requestId) ||
+          typeof bindingId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(bindingId) ||
+          !Number.isSafeInteger(bindingVersion) || bindingVersion < 1 ||
+          typeof runId !== 'string' || !/^run_[A-Za-z0-9_-]{43}$/u.test(runId)) {
+        throw new Error('Invalid reservation');
+      }
+      return active(source, async tx => {
+        const { meshId, tenantId, userId, enrolmentRef } = source;
+        const [binding] = await tx.all('select d.workspace_id from remote.workspace_decisions d ' +
+          'join remote.cme_workspaces w on w.workspace_id=d.workspace_id ' +
+          'where w.mesh_id=? and w.tenant_id=? and w.user_id=? and d.enrolment_ref=? ' +
+          'and d.binding_id=? and d.version=? and d.decided_by=w.user_id for share of w',
+          [meshId, tenantId, userId, enrolmentRef, bindingId, bindingVersion]);
+        if (!binding) throw new Error('Workspace binding required');
+        const at = new Date(now());
+        await tx.run('insert into remote.private_run_pairs ' +
+          '(pair_id,binding_id,binding_version,run_id,site_thread_id,reserved_at) values (?,?,?,?,?,?) ' +
+          'on conflict (binding_id,run_id) do nothing', [randomUUID(), bindingId, bindingVersion, runId, randomUUID(), at]);
+        const [pair] = await tx.all('select pair_id as "pairId",site_thread_id as "siteThreadId",version ' +
+          'from remote.private_run_pairs where binding_id=? and binding_version=? and run_id=?',
+          [bindingId, bindingVersion, runId]);
+        if (!pair) throw new Error('Stale reservation');
+        const key = [enrolmentRef, requestId, pair.pairId];
+        await tx.run('insert into remote.pair_requests (enrolment_ref,request_id,pair_id,requested_at) ' +
+          'values (?,?,?,?) on conflict do nothing', [...key, at]);
+        const [receipt] = await tx.all('select 1 from remote.pair_requests ' +
+          'where enrolment_ref=? and request_id=? and pair_id=?', key);
+        if (!receipt) throw new Error('Reservation conflict');
+        return { requestId, bindingId, bindingVersion, runId, workspaceId: binding.workspace_id,
+          pairId: pair.pairId, siteThreadId: pair.siteThreadId, pairVersion: pair.version };
       });
     },
   };
