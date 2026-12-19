@@ -8,6 +8,8 @@ import { validateTrunkRecord } from '../../src/trunk/records.js';
 import {
   TRUNK_DAY1_RECORD_MAX_BYTES,
   TRUNK_RECORD_MAX_BYTES,
+  decodeTrunkFrame,
+  encodeTrunkFrame,
   trunkRecordJcsBytes,
   trunkRecordMaxEncodedBytes,
 } from '../../src/trunk/wire.js';
@@ -273,12 +275,24 @@ const CORPUS: Record<string, Record<string, unknown>> = {
   'sx.permission': rec('sx.permission', 2, {
     sid: 'sess-1',
     requestId: 'req-1',
-    decision: 'allow',
+    decision: 'allow-once',
     argsDigest: IMAGE_SHA,
   }),
 };
 
 describe('trunk record schemas', () => {
+  it('rejects ambiguous allow in the schema and on either side of the codec', () => {
+    const legacy = { ...CORPUS['sx.permission'], decision: 'allow' };
+    expect(refusedCode(legacy)).toBe('trunk_schema_bad_field');
+    expect(() => encodeTrunkFrame(legacy)).toThrow('invalid sx.permission decision');
+    // Feed a canonical frame from an old sender without using the current encoder.
+    const bytes = trunkRecordJcsBytes(legacy);
+    const frame = new Uint8Array(4 + bytes.length);
+    new DataView(frame.buffer).setUint32(0, bytes.length);
+    frame.set(bytes, 4);
+    expect(() => decodeTrunkFrame(frame)).toThrow('invalid sx.permission decision');
+  });
+
   it('accepts every §7.2 day-1 record at its home channel', () => {
     for (const [type, record] of Object.entries(CORPUS)) {
       expect(validateTrunkRecord(record), type).toEqual({ ok: true });
