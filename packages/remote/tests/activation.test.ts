@@ -234,7 +234,7 @@ test('should name credential files by key when both HTTP references share one Se
 test('should expose the frozen root, enrolment, login and trunk mount contract', () => {
   assert.deepEqual(remoteMounts, {
     clusterMesh: { path: '/', mounts: { '/apps': '/' } },
-    enrolment: '/enrolment/v1',
+    enrollment: '/enrolment/v1',
     siteLogin: { path: '/auth', stepUp: { method: 'POST', path: '/auth/step-up' } },
     trunk: '/trunk/v1',
   });
