@@ -4,7 +4,7 @@
 - [x] Integrate origin/main through 59c70f8fe without changing upstream work.
 - [x] Enforce one-shot permission decisions on the shared trunk.
 - [x] Retire unauthorized subscriptions and prevent further grants.
-- [ ] Resume the authorized SSE reader without loss during reconnect.
+- [x] Resume the authorized SSE reader without loss during reconnect.
 
 ## Scope / Guardrails
 - [x] Preserve the original projection checklist on PR 1276 and restore the base plan on completion.
