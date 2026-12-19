@@ -28,7 +28,8 @@ describe('live-host candidate digest (A-LIVE 8.3)', () => {
     expect(() => candidateDigest([])).toThrow('candidate_invalid');
     const big = { path: 'big', bytes: new Uint8Array(CANDIDATE_LIMITS.fileBytes + 1) };
     expect(() => candidateDigest([big])).toThrow('candidate_invalid');
-    const full = Array.from({ length: 4 }, (_, i) => ({ path: `p${i}`, bytes: new Uint8Array(CANDIDATE_LIMITS.fileBytes) }));
+    const bytes = big.bytes.subarray(0, -1);
+    const full = [{ path: 'p0', bytes }, { path: 'p1', bytes }];
     expect(() => candidateDigest(full)).not.toThrow();
     expect(() => candidateDigest([...full, file('one-more', 'x')])).toThrow('candidate_invalid');
   });
