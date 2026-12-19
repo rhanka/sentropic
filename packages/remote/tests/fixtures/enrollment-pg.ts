@@ -66,7 +66,7 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
   const approved = await poll({ ceremonyRef, pollNonce: pending.pollNonce });
   assert.equal(approved.status, 'enrolled');
   assert.match(approved.enrolmentRef, /^er_[A-Za-z0-9_-]+$/u);
-  const peer = (ref: string) => ({ ...live, privateKey: key.privateKey, config: { ...config, nodeId, enrolmentRef: ref } });
+  const peer = (ref: string) => ({ ...live, privateKey: key.privateKey, config: { ...config, nodeId, enrollmentRef: ref } });
   await workstation(t, peer('er_unknown'), [], 'err');
   await workstation(t, live, []);
   const active = await workstation(t, peer(approved.enrolmentRef), []);

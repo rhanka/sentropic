@@ -8,9 +8,9 @@ import type { BrokerClock, BrokerSocket, BrowserFrame, TrunkFrame } from '../src
 import { withKillDeadline } from '../src/main.ts';
 import { computeKeyFingerprint, InMemoryControlStateStore } from '../src/server/control-state-store.ts';
 import { canonicalBytes, encodeRecord, FrameDecoder } from '../src/server/jcs-wire.ts';
-import { createStaticTrunkAdapter } from '../src/server/trunk-v1-static.ts';
-import type { StaticPinnedNodeConfig } from '../src/server/trunk-v1-static.ts';
-import type { StaticTrunkAdapter, UpgradeSocket } from '../src/server/trunk-v1-static.ts';
+import { createTrunkAdapter } from '../src/server/trunk-v1.ts';
+import type { TrunkConfig } from '../src/server/trunk-v1.ts';
+import type { TrunkAdapter, UpgradeSocket } from '../src/server/trunk-v1.ts';
 import { Clock, Socket } from './fixtures/broker/scenario.ts';
 
 /**
@@ -119,7 +119,7 @@ class WirePeer implements UpgradeSocket {
   }
 }
 
-function harness(extra: Partial<StaticPinnedNodeConfig> = {}) {
+function harness(extra: Partial<TrunkConfig> = {}) {
   const clock = new Clock();
   clock.advance(startTimeMs);
   const events: string[] = [];
@@ -131,12 +131,12 @@ function harness(extra: Partial<StaticPinnedNodeConfig> = {}) {
     record: (event: string) => { events.push(event); },
     flush: () => Promise.resolve(),
   } as unknown as BrokerAudit;
-  const adapter = createStaticTrunkAdapter({
+  const adapter = createTrunkAdapter({
     meshId: 'remote-preprod',
     endpoint: 'wss://preprod.remote.sent-tech.ca/trunk/v1',
     tenantId: 'sentropic',
     userId: 'owner',
-    lookup: approvedKey({ nodeId: 'workstation-1', enrolmentRef: 'remote-pinned-node', publicKey: keys.publicKey }),
+    lookup: approvedKey({ nodeId: 'workstation-1', enrollmentRef: 'remote-pinned-node', publicKey: keys.publicKey }),
     publicKey: keys.publicKey,
     v1ExpiresAtMs: timeboxEndMs,
     clock,
@@ -166,7 +166,7 @@ function harness(extra: Partial<StaticPinnedNodeConfig> = {}) {
   return { adapter, clock, events, admissions, received, controlState, fenceLog };
 }
 
-function dial(adapter: StaticTrunkAdapter, peer = new WirePeer()) {
+function dial(adapter: TrunkAdapter, peer = new WirePeer()) {
   const accepted = adapter.dial(
     new Request('https://preprod.remote.sent-tech.ca/trunk/v1', { headers: upgradeHeaders }),
     peer,
@@ -174,7 +174,7 @@ function dial(adapter: StaticTrunkAdapter, peer = new WirePeer()) {
   return { peer, accepted };
 }
 
-function completeH2aHandshake(adapter: StaticTrunkAdapter, peer = new WirePeer()) {
+function completeH2aHandshake(adapter: TrunkAdapter, peer = new WirePeer()) {
   const { accepted } = dial(adapter, peer);
   assert.ok(accepted, 'expected trunk dial to accept');
   const hello = peer.last('hello');
@@ -753,12 +753,12 @@ function composedHarness() {
     controlState,
     barrierComplete: () => true,
   });
-  const adapter = createStaticTrunkAdapter({
+  const adapter = createTrunkAdapter({
     meshId: 'remote-preprod',
     endpoint: 'wss://preprod.remote.sent-tech.ca/trunk/v1',
     tenantId: 'sentropic',
     userId: 'owner',
-    lookup: approvedKey({ nodeId: 'workstation-1', enrolmentRef: 'remote-pinned-node', publicKey: keys.publicKey }),
+    lookup: approvedKey({ nodeId: 'workstation-1', enrollmentRef: 'remote-pinned-node', publicKey: keys.publicKey }),
     publicKey: keys.publicKey,
     v1ExpiresAtMs: timeboxEndMs,
     clock,

@@ -33,7 +33,7 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   t.after(() => socket.terminate());
   const decoder = new FrameDecoder();
   const received = inbox('the workstation');
-  const { nodeId, enrolmentRef } = live.config;
+  const { nodeId, enrollmentRef: enrolmentRef } = live.config;
   let seq = 0;
   let epoch = 0;
   const send = (frame: Wire) => socket.send(encodeRecord({ v: 1, s: ++seq, ...frame }, 32_768), { binary: true });

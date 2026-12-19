@@ -35,7 +35,7 @@ export interface TrunkAuthority {
   readonly authorityExpiresAtMs: number;
 }
 
-export interface StaticPinnedNodeConfig {
+export interface TrunkConfig {
   readonly meshId: 'remote-preprod' | 'remote-prod';
   readonly endpoint: string;
   readonly tenantId: 'sentropic';
@@ -70,7 +70,7 @@ export interface TrunkConnection {
   disconnect(): void;
 }
 
-export interface StaticTrunkConnection {
+export interface TrunkTransport {
   readonly attachment?: CatalogueAttachment;
   readonly socket: BrokerSocket<TrunkFrame>;
   /** r4 §4.3.9: the fresh per-trunk identity carried by `ready` and `authority.renew`. */
@@ -86,9 +86,9 @@ export interface UpgradeSocket {
   onClose(listener: () => void): void;
 }
 
-export interface StaticTrunkAdapter extends TrunkUpgradePort<TrunkServer> {
+export interface TrunkAdapter extends TrunkUpgradePort<TrunkServer> {
   readonly keyFingerprint: string;
-  dial(request: Request, transport: UpgradeSocket): StaticTrunkConnection | undefined;
+  dial(request: Request, transport: UpgradeSocket): TrunkTransport | undefined;
   /**
    * §4.3.3 r4: `kill { killId }` → matching explicit `bye { reason: 'killed', killId }`
    * on the same authenticated link (1.5 s cap). EOF, close, timeout and unmatched
@@ -227,7 +227,7 @@ interface IssuedChallenge {
  * Every server-issued field comes from the server's challenge, never the client echo.
  */
 function buildSignedAuthPayload(
-  config: StaticPinnedNodeConfig,
+  config: TrunkConfig,
   issued: IssuedChallenge,
   record: Record<string, unknown>,
 ): Record<string, unknown> | undefined {
@@ -315,7 +315,7 @@ interface Link {
   closed: boolean;
 }
 
-export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): StaticTrunkAdapter {
+export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   const clock = config.clock ?? systemClock;
   const { audit } = config;
   const keyFingerprint = computeKeyFingerprint(config.publicKey);
@@ -526,7 +526,7 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
 
   /**
    * r4 M4 — fence BEFORE probe. After a second link `L2` authenticates with the
-   * pinned key while `L1` is open, and synchronously before the first `await`:
+   * same key while `L1` is open, and synchronously before the first `await`:
    * set the local quarantine latch (starting durable persistence, independently
    * of the probe), stop native authority renewal, detach every prior link from
    * the broker and emit the diagnostic probe — then advance the authorization

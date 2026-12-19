@@ -57,10 +57,10 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     const expiry = new Date(now() + days * 86_400_000).toISOString();
     // A duplicate reference or live tuple never changes a prior decision.
     await store.insertEnrolment({
-      meshId, tenantId, userId, endpoint, nodeId: config.nodeId, enrolmentRef: config.enrolmentRef,
+      meshId, tenantId, userId, endpoint, nodeId: config.nodeId, enrolmentRef: config.enrollmentRef,
       publicKey: key, fingerprint: fingerprint(Buffer.from(key, 'base64')), deviceName: config.nodeId,
       usages: ['sessions.observe', 'sessions.operate'], workspaceScope: 'personal', instances: [],
-      approval: { client: 'remote', acr: 'provisioned', amr: [], authTime: at, jti: config.enrolmentRef },
+      approval: { client: 'remote', acr: 'provisioned', amr: [], authTime: at, jti: config.enrollmentRef },
       approvedAt: at, lastRefreshedAt: at, hardExpiresAt: expiry, refreshExpiresAt: expiry,
       linkAuthExpiresAt: expiry, status: 'live', stepUpRequired: false,
     });
