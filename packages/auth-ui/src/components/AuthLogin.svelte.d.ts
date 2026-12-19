@@ -32,11 +32,15 @@ export interface AuthLoginProps {
   oauthContinuation?: string;
   /** Relative `returnUrl` parameter forwarded when no `continue` is present. */
   returnUrl?: string;
+  /** Sign-up link of the design-system login screen. Defaults to `/auth/register`. */
+  registerHref?: string;
+  /** Screen language. Defaults to the document language. */
+  locale?: 'fr' | 'en';
 }
 
 declare class AuthLogin extends SvelteComponent<
   AuthLoginProps,
   Record<string, never>,
-  { 'no-account': Record<string, never>; 'register-new-device': Record<string, never> }
+  { 'register-new-device': Record<string, never> }
 > {}
 export default AuthLogin;
