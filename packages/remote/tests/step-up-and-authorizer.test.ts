@@ -1637,7 +1637,10 @@ test('HTTP to the controlled trunk and back through native delivery, SSE, bootst
     h.trunk.receive(frame, trunkRecordJcsBytes(frame).length);
   }
   send(sxWireVectors().nodeToApp[0].payload);
-  const reader = (await app.request(base + 'stream', { headers })).body!.getReader();
+  const { cursor } = await bootstrap();
+  const stream = await app.request(base + 'stream', { headers: { ...headers, 'Last-Event-ID': cursor } });
+  assert.equal(stream.status, 200);
+  const reader = stream.body!.getReader();
   const next = async () => new TextDecoder().decode((await reader.read()).value);
   assert.match(await next(), /stream_ready/);
   const inputId = '1:8ac03eba-41d1-4541-92c7-68f1cd409b35';
