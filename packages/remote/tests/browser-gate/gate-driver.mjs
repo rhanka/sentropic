@@ -12,6 +12,7 @@ import { strict as assert } from 'node:assert';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { checkLogin } from './login-check.mjs';
 
 const control = 'http://127.0.0.1:7443/';
 const artifacts = join(process.env.REMOTE_JOB_RUN_DIR, 'gate');
@@ -186,6 +187,7 @@ async function signIn(page) {
   await page.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
   await page.getByRole('button', { name: 'Sign in with passkey' }).waitFor({ timeout: 30_000 });
   assert.equal(new URL(page.url()).origin, issuerOrigin, 'sign-in happens on the provider origin');
+  await checkLogin(browser, page.url(), artifacts);
   await page.getByRole('button', { name: 'Sign in with passkey' }).click();
   await page.getByRole('button', { name: shells.main.name, exact: true }).waitFor({ timeout: 30_000 });
   assert.equal(page.url(), `${origin}/`);
