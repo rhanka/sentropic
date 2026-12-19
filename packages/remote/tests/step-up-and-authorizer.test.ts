@@ -1608,6 +1608,19 @@ async function controlledChat() {
   return { h, clock, ch, app, ref };
 }
 
+test('the broker refuses persistent permissions even from a current controller', async () => {
+  const { h, ref } = await controlledChat();
+  const view = h.broker.resolveChatView(h.session, ref, 'sess-1')!;
+  assert.ok(view);
+  const status = await h.broker.mutateChat(h.session, view, {
+    payload: { t: 'sx.permission', requestId: 'native-alias', argsDigest: 'b'.repeat(64), decision: 'allow-always' },
+    epoch: 1, byteCount: 180, current: () => true, dispatch: () => assert.fail('unexpected dispatch'),
+  });
+  assert.equal(status, 409);
+  assert.equal(h.auditRows.some(row => row.event.startsWith('sx-')), false);
+  assert.equal(h.trunkFrames.some(frame => frame.t === 'sx.permission'), false);
+});
+
 test('HTTP to the controlled trunk and back through native delivery, SSE, bootstrap and audit', async () => {
   const { h, clock, ch, app, ref } = await controlledChat();
   const base = '/api/v1/chat/sessions/sess-1/';
@@ -1642,9 +1655,11 @@ test('HTTP to the controlled trunk and back through native delivery, SSE, bootst
   assert.doesNotMatch(await next(), /native-alias/);
   const approvalId = (await bootstrap()).events.at(-1).data.approvalId;
   const path = '/api/v1/chat/messages/turn/approvals/' + approvalId;
-  assert.equal((await post(path, 'permission-key', { decision: 'allow-always', argsDigest })).status, 202);
+  assert.equal((await post(path, 'permission-key', { decision: 'allow-always', argsDigest })).status, 400);
+  assert.equal(h.trunkFrames.some(f => f.t === 'sx.permission'), false);
+  assert.equal((await post(path, 'permission-key', { decision: 'allow-once', argsDigest })).status, 202);
   assert.deepEqual(h.trunkFrames.filter(f => f.t === 'sx.permission'), [{
-    t: 'sx.permission', ch, sid: 'sess-1', decision: 'allow-always', requestId: 'native-alias', argsDigest,
+    t: 'sx.permission', ch, sid: 'sess-1', decision: 'allow-once', requestId: 'native-alias', argsDigest,
   }]);
   send({ turnId: 'view:result', sequence: 1, data: { status: 'delivery',
     metadata: { requestId: request.requestId, disposition: 'refused', reason: 'unsupported' } } });
@@ -1661,7 +1676,7 @@ import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
 
 for (const [label, decision] of [
-  ['Allow once', 'allow-once'], ['Allow always', 'allow-always'], ['Deny', 'deny'],
+  ['Allow once', 'allow-once'], ['Deny', 'deny'],
 ]) test('mobile UI through HTTP, the controlled broker and native receipts for ' + decision, async t => {
   const { h, app, ref, ch } = await controlledChat();
   const f = browserFixture();

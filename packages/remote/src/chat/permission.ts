@@ -1,16 +1,16 @@
 import type { CommandRequest } from '../server/chat-command-routes.ts';
+import { isRemoteDecision } from './decisions.ts';
 import type { Plan } from './commands.ts';
 import { refuse, type CommandStore, type Reply, type Reservation } from './reservations.ts';
 
 export function validDecision({ decision, argsDigest, ...rest }: CommandRequest['body']) {
-  return Object.keys(rest).length === 0 && (decision === 'allow-once' || decision === 'allow-always' ||
-    decision === 'deny') && typeof argsDigest === 'string' && /^[a-f0-9]{64}$/.test(argsDigest);
+  return Object.keys(rest).length === 0 && isRemoteDecision(decision) &&
+    typeof argsDigest === 'string' && /^[a-f0-9]{64}$/.test(argsDigest);
 }
 
 export function permission(req: CommandRequest, store: CommandStore, row: Reservation, now: () => number): Plan | Reply {
   const { feed, body: { decision, argsDigest }, approval } = req;
-  if (!approval || typeof argsDigest !== 'string' ||
-      (decision !== 'allow-once' && decision !== 'allow-always' && decision !== 'deny')) {
+  if (!approval || typeof argsDigest !== 'string' || !isRemoteDecision(decision)) {
     return refuse(400, 'invalid-decision');
   }
   const { approvalId, messageId } = approval;

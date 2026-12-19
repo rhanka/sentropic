@@ -1,8 +1,8 @@
+import { isRemoteDecision } from '../../chat/decisions.ts';
 import type { TerminalState } from '../terminal/view.ts';
 import type { Permission, Projection } from './model.ts';
 import { sessionPath, type Fields } from './reader.ts';
 
-export const decisions = ['allow-once', 'allow-always', 'deny'] as const;
 const qualified = 'installed-qualified';
 interface Context { model: Projection; controller: TerminalState; live: boolean }
 
@@ -101,7 +101,7 @@ export function commands(sid: string, fetcher: typeof fetch, context: () => Cont
       void dispatch(sessionPath(sid) + '/messages', { content: message, clientCapabilities: { serverToolApproval: true } });
     },
     choose(card: Permission, decision: string) {
-      if (blocked(card) || !decisions.some(value => value === decision)) return;
+      if (blocked(card) || !isRemoteDecision(decision)) return;
       for (const [id, message] of context().model.messages) {
         if (!message.blocks.includes(card)) continue;
         const path = '/api/v1/chat/messages/' + encodeURIComponent(id.slice('assistant:'.length)) +
