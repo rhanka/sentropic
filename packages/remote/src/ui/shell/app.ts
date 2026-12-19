@@ -1,3 +1,4 @@
+import { reviewWorkstations } from './workstations.ts';
 import { enrollmentPage } from './enrollment.ts';
 import { mountRemote } from '../catalogue/index.ts';
 import type { ConnectionState, ConnState } from '../catalogue/index.ts';
@@ -288,6 +289,13 @@ function mountRemoteShell(
     });
   }
 
+  let review: ReturnType<typeof reviewWorkstations> | undefined;
+  const workstations = action(actions, 'Workstations', () => {
+    if (compact?.matches) setDrawer(false);
+    review?.dispose();
+    review = reviewWorkstations(chrome, fetchFn);
+  });
+
   function endSession() {
     if (disposed || signedOut) return;
     signedOut = true;
@@ -295,6 +303,7 @@ function mountRemoteShell(
     cancelAuthReprobe();
     killConfirm.hide();
     cancelRecovery();
+    review?.dispose();
     enrollment?.dispose();
     remote?.dispose();
     remote = undefined;
@@ -332,6 +341,7 @@ function mountRemoteShell(
     doc.documentElement.lang = language.value;
     language.setAttribute('aria-label', fr ? 'Langue' : 'Language');
     menu.setAttribute('aria-label', fr ? 'Compte et commandes' : 'Account and controls');
+    workstations.textContent = fr ? 'Postes' : 'Workstations';
     stopAll.textContent = fr ? 'Arrêter tout contrôle à distance' : 'Stop all remote control';
     signOut.textContent = fr ? 'Se déconnecter' : 'Sign out';
     updateBadge(connectionState);
@@ -815,6 +825,7 @@ function mountRemoteShell(
       cancelAuthReprobe();
       killConfirm.hide();
       cancelRecovery();
+      review?.dispose();
       enrollment?.dispose();
       remote?.dispose();
       remote = undefined;
