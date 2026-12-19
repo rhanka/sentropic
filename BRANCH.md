@@ -53,4 +53,5 @@
 - [x] Record Remote files changed since relocation in equivalence.json.
 - [x] Check the enrollment schema on startup, preserve emergency access, and prevent caching of codes.
 - [x] Exercise the CLI, edge rules and passkey popup together in the Chromium gate.
+- [x] Match mesh key revocations by fingerprint and verify the seed stays revoked after restart.
 - [ ] Verify type checks, tests, PR checks and review.

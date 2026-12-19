@@ -3,6 +3,7 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { TestContext } from 'node:test';
 import type pg from 'pg';
+import { createEnrollmentStore } from '../../src/server/enrollment-store.ts';
 import { canonicalBytes } from '../../src/server/jcs-wire.ts';
 import { liveRuntime } from './live/runtime.ts';
 import { workstation } from './live/peers.ts';
@@ -85,11 +86,27 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
   assert.equal((await poll(denied)).status, 'denied');
   const trace = await db.query("select payload from audit.events where event='enrollment' order by id");
   for (const outcome of ['approved', 'denied']) {
-    assert.ok(trace.rows.some(({ payload }) => payload.decision.endsWith('.' + outcome) &&
+    assert.ok(trace.rows.some(({ payload }) => payload.decision === outcome &&
       payload.userId === config.ownerUserId && payload.fingerprint === fingerprint && Date.parse(payload.occurredAt)));
   }
+  // A mesh revocation can predate canonical public key encoding.
+  const alternateEncoding = Buffer.from(publicKey, 'base64').toString('base64url');
+  await db.query('insert into remote.cme_revoked_public_keys (public_key, fingerprint, revoked_at, reason) values ($1,$2,$3,$4)',
+    [alternateEncoding, fingerprint, new Date(clock.now()).toISOString(), 'owner']);
+  await workstation(t, peer(approved.enrolmentRef), [], 'err');
+  await db.query('delete from remote.cme_revoked_public_keys where fingerprint=$1', [fingerprint]);
   await db.query("update remote.cme_enrolments set status='revoked' where node_id=$1", [nodeId]);
   await workstation(t, peer(approved.enrolmentRef), [], 'err');
+  await db.query("update remote.cme_enrolments set status='revoked' where node_id=$1", [config.nodeId]);
+  const restarted = createEnrollmentStore(config, database.app,
+    { isReady: () => true, append: async () => {} }, clock.now, () => {});
+  try {
+    await restarted.initialize();
+    assert.equal(await restarted.lookup(config.nodeId, config.enrollmentRef), undefined);
+    await workstation(t, live, [], 'err');
+  } finally {
+    await restarted.close();
+  }
   const expired = await (await open()).json();
   clock.advance(600001);
   assert.equal((await poll(expired)).status, 'expired');

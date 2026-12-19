@@ -41,7 +41,7 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     store, config: security, binding: { meshId, endpoint }, siteClient: 'remote',
     ownerClientId: oidcClientId, now: () => new Date(now()),
     audit: { append: async event => {
-      const receipt = { event: 'enrollment' as const, count: 1, decision: event.kind,
+      const receipt = { event: 'enrollment' as const, count: 1, decision: event.kind.slice(event.kind.indexOf('.') + 1),
         ...(event.actor === 'user' ? { userId } : {}), fingerprint: event.fingerprint,
         occurredAt: new Date(now()).toISOString() };
       await audit.append(receipt);
@@ -89,7 +89,7 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
          and mesh_id=$3 and endpoint=$4 and tenant_id=$5 and user_id=$6
          and status='live' and step_up_required=0 and 'remote'=any(accepted_services)
          and usages::jsonb ? 'sessions.observe'
-         and not exists (select 1 from remote.cme_revoked_public_keys b where b.public_key=e.public_key)`,
+         and not exists (select 1 from remote.cme_revoked_public_keys b where b.public_key=e.public_key or b.fingerprint=e.fingerprint)`,
       [ref, nodeId, meshId, endpoint, tenantId, userId]);
     if (!row) return;
     const expiresAt = Math.min(Date.parse(row.hard_expires_at), Date.parse(row.refresh_expires_at));
