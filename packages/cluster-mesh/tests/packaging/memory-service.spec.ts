@@ -85,7 +85,7 @@ describe.skipIf(!enabled)('packed memory service with the installed Engram peer'
   it('should journal once across a restart from the packed compose/memory subpath', () => {
     const dir = fixtureDir('latest');
     const engram = JSON.parse(readFileSync(join(dir, 'node_modules/@sentropic/engram/package.json'), 'utf8')) as { version: string };
-    expect(engram.version).toMatch(/^0\.29\./u);
+    expect(engram.version).toMatch(/^0\.33\./u);
     const run = runNode(dir, SERVICE_PROBE);
     expect(run.status, run.stderr).toBe(0);
     const report = JSON.parse(run.stdout.trim().split('\n').pop()!) as Record<string, { body: Record<string, unknown> }>;
