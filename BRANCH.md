@@ -39,6 +39,7 @@
   - [x] Document reason, impact and rollback before any exception.
 
 ## Feedback Loop
+- [x] Aligned the local adapter with DS #497 commit 0ef20b683. Send sessions and submit intents and expose only display fields on controlled permission blocks.
 - [x] React to mixed-version discovery timeout immediately and recover on late qualified capabilities while retaining the same terminal.
 - [x] The conductor cancelled the earlier run 50400500114 during queue saturation. Its Remote job never started.
 - [x] BR1279-EX3 The local edge returned 404 for chat bootstrap. Stage only the chat prefix in the platform request. No deployment or cluster change. Remove this prefix to revert to terminal-only routing.
@@ -90,6 +91,6 @@
 - [x] U8 Preserve panes and keyboard ownership in browser-gate and live-shell-ui.test.ts.
 - [x] U8e Clear drafts, terminal output, chat content and approval aliases on opt-out.
 - [x] U8f Verify release then close on the terminal channel independently of catalogue credit.
-- [x] Typecheck, lint, build and test standalone, workspace and packed installs. Each passed 598 tests with 39 skipped. Dedicated PostgreSQL passed 45/45, manifests 70/70 and pipeline 32/32.
+- [x] Typecheck, lint, build and test standalone, workspace and packed installs. Each passed 600 tests with 39 skipped. Dedicated PostgreSQL passed 45/45, manifests 70/70 and pipeline 32/32.
 - [x] Candidate browser, startup, restart and strict interop gates passed. All 20 legacy client cases passed against the same broker and packed dependencies.
 - [ ] Qualify the published Elements entry and opted-in native providers in G1 when available.

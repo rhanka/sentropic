@@ -39,8 +39,8 @@ export function controls(parent: HTMLElement, commands: Commands) {
   function emit(node: HTMLElement, type: string, detail: object) {
     node.dispatchEvent(new doc.defaultView!.CustomEvent(type, { bubbles: true, composed: true, detail }));
   }
-  const submit = (source: string) => emit(composer, 'st-submit', { message: input.value, source });
-  const send = action(composer, '', () => submit('button'), 'primary');
+  const submit = (source: 'submit' | 'keyboard') => emit(composer, 'st-submit', { message: input.value, source });
+  const send = action(composer, '', () => submit('submit'), 'primary');
   composer.append(hint);
   let composing = false;
   input.addEventListener('compositionstart', () => { composing = true; });
@@ -69,17 +69,19 @@ export function controls(parent: HTMLElement, commands: Commands) {
     send.textContent = fr() ? 'Envoyer le message' : 'Send message';
     send.disabled = !!reason || !input.value.trim();
     hint.textContent = [...new Set([label(commands.outcome), label(reason)])].filter(Boolean).join(' ');
-    Object.assign(composer, { value: input.value, busy, disabled: !!reason, sendLabel: send.textContent });
+    Object.assign(composer, { value: input.value, busy, disabled: !!reason, sendLabel: send.textContent,
+      placeholder: input.placeholder, inputAriaLabel: input.placeholder, error: hint.textContent || undefined });
   }
 
   function permission(node: HTMLElement, card: Permission) {
     const reason = commands.blocked(card);
-    const choices = decisions.map(value => ({ value, label: label(value) }));
+    const choices = decisions.map((value, i) => ({ value, label: label(value),
+      variant: (['primary', 'secondary', 'ghost'] as const)[i] }));
     if (!node.childElementCount) {
       node.append(doc.createElement('strong'), doc.createElement('pre'), doc.createElement('p'));
-      for (const value of decisions) action(node, '', () => {
+      for (const { value, variant } of choices) action(node, '', () => {
         emit(node, 'st-permission-choice', { approvalId: card.approvalId, toolCallId: card.toolCallId, value });
-      }, value === 'allow-once' ? 'primary' : 'secondary');
+      }, variant);
       node.addEventListener('st-permission-choice', event => {
         const { approvalId, toolCallId, value } = (event as CustomEvent).detail;
         if (node.isConnected && approvalId === card.approvalId && toolCallId === card.toolCallId) commands.choose(card, value);
@@ -93,9 +95,12 @@ export function controls(parent: HTMLElement, commands: Commands) {
       button.disabled = !!reason;
       button.hidden = !!card.value;
     });
-    Object.assign(node, { choices, controlled: true, cancelValue: null, disabled: !!reason, pending: reason === 'pending',
-      toolName: card.toolName, detail: card.detail, scope: card.scope, target: card.target,
-      approvalId: card.approvalId, toolCallId: card.toolCallId, value: card.value, expiresAt: card.expiresAt });
+    const properties = { choices, controlled: true, cancelValue: null, disabled: !!reason, pending: reason === 'pending',
+      toolName: card.toolName, reason: card.target, detail: card.detail, scope: card.scope,
+      error: card.value || reason === 'pending' ? undefined : label(reason) || undefined,
+      approvalId: card.approvalId, toolCallId: card.toolCallId, value: card.value, expiresAt: card.expiresAt };
+    Object.assign(node, properties);
+    return properties;
   }
   return { render, permission, focus() { input.focus(); } };
 }

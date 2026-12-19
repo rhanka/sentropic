@@ -92,7 +92,7 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
     }
     groups.set(nodeId, group);
     const activeId = [...targets].find(([, t]) => t.nodeId === activeTarget?.nodeId && t.row.sid === activeTarget.sid)?.[0];
-    Object.assign(parent, { groups: [...groups.values()], activeId, locale: fr ? 'fr' : 'en' });
+    Object.assign(parent, { groups: [...groups.values()], activeId, controlled: true, locale: fr ? 'fr' : 'en' });
     const previous = published.get(nodeId);
     const focused = previous && [...previous.buttons].find(([, button]) => button === document.activeElement)?.[0];
     if (previous) previous.section.replaceWith(section);

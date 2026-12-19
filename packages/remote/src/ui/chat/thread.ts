@@ -1,9 +1,10 @@
 import { action } from '../session-controls/view.ts';
-import type { Block, Message, Permission, Projection, Tool } from './model.ts';
+import type { controls } from './controls.ts';
+import type { Block, Message, Projection, Tool } from './model.ts';
 
-export function thread(parent: HTMLElement, permission: (node: HTMLElement, block: Permission) => void) {
+export function thread(parent: HTMLElement, permission: ReturnType<typeof controls>['permission']) {
   const doc = parent.ownerDocument;
-  const log = Object.assign(doc.createElement('st-chat-thread'), { slot: 'thread', autoScroll: true, tabIndex: 0 });
+  const log = Object.assign(doc.createElement('st-chat-thread'), { slot: 'thread', autoScroll: true, label: 'Conversation', tabIndex: 0 });
   log.setAttribute('role', 'log');
   log.setAttribute('aria-label', 'Conversation');
   parent.append(log);
@@ -19,6 +20,7 @@ export function thread(parent: HTMLElement, permission: (node: HTMLElement, bloc
     if (log.autoScroll) jump.hidden = true;
   });
 
+  let nextId = 0;
   const nodes = new Map<string, { node: HTMLElement; message: Message }>();
   const cards = new WeakMap<Block, HTMLElement>();
   function tool(node: HTMLElement, block: Tool, fr: boolean) {
@@ -43,7 +45,7 @@ export function thread(parent: HTMLElement, permission: (node: HTMLElement, bloc
     body.firstElementChild!.textContent = block.args;
     const output = body.lastElementChild! as HTMLElement;
     output.hidden = block.result === undefined;
-    Object.assign(output, { output: block.result, copyable: false, textContent: block.result ?? '' });
+    Object.assign(output, { output: block.result, copyable: false, truncated: !!block.truncated, locale: fr ? 'fr' : 'en', textContent: block.result ?? '' });
     note.textContent = block.truncated ? preview(fr) : '';
     Object.assign(node, block);
   }
@@ -62,12 +64,19 @@ export function thread(parent: HTMLElement, permission: (node: HTMLElement, bloc
       let node = nodes.get(id)?.node;
       if (!node) {
         node = doc.createElement('st-chat-message');
+        node.id = 'remote-message-' + ++nextId;
+        // The unregistered adapter keeps the chat role separate from the ARIA role.
+        node.setAttribute('role', 'article');
+        if (!doc.defaultView!.customElements.get('st-chat-message')) {
+          Object.defineProperty(node, 'role', { configurable: true, writable: true, value: message.role });
+        }
         node.append(doc.createElement('strong'), doc.createElement('small'));
         log.append(node);
         nodes.set(id, { node, message });
       }
-      Object.assign(node, { variant: 'code', blocks: message.blocks, status: message.status });
-      node.setAttribute('role', 'article');
+      const status = message.role === 'user' || message.status === 'stop' ? 'completed' :
+        message.status ? 'failed' : 'processing';
+      const blocks = [];
       node.dataset.author = message.role;
       node.firstElementChild!.textContent = message.role === 'user' ? (fr ? 'Toi' : 'You') : 'Assistant';
       node.lastElementChild!.textContent = message.status && message.status !== 'stop' ? message.status : '';
@@ -79,13 +88,18 @@ export function thread(parent: HTMLElement, permission: (node: HTMLElement, bloc
           cards.set(block, card);
           node.insertBefore(card, node.lastElementChild);
         }
-        if (block.type === 'permission') permission(card, block);
-        else if (block.type === 'tool-call') tool(card, block, fr);
+        if (block.type === 'permission') {
+          blocks.push({ type: block.type, ...permission(card, block) });
+          continue;
+        }
+        blocks.push(block);
+        if (block.type === 'tool-call') tool(card, block, fr);
         else {
           const text = block.text + (block.truncated ? '\n' + preview(fr) : '');
           if (card.textContent !== text) card.textContent = text;
         }
       }
+      Object.assign(node, { role: message.role, variant: 'code', blocks, status });
     }
     if (log.autoScroll) log.scrollTop = log.scrollHeight;
     else if (changed) jump.hidden = false;

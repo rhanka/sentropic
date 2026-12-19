@@ -62,6 +62,8 @@ test('mobile chat keeps literal drafts through panes and only clears on the nati
   const message = '  café 👋  ';
   edit(message);
   const send = button(root, 'Send message');
+  const sources: string[] = [];
+  root.addEventListener('st-submit', event => sources.push((event as CustomEvent).detail.source));
   assert.ok(send.disabled);
   grant();
   assert.ok(!send.disabled);
@@ -81,6 +83,7 @@ test('mobile chat keeps literal drafts through panes and only clears on the nati
   send.click();
   await paint();
   assert.equal(posts.length, 1);
+  assert.deepEqual(sources, ['submit']);
   const [{ headers, data }] = posts;
   assert.deepEqual(data, { content: message, clientCapabilities: { serverToolApproval: true } });
   assert.equal(headers.get('x-remote-view'), view);
@@ -114,6 +117,17 @@ for (const [label, decision] of [
   assert.equal(f.root.querySelector('st-chat-permission-request'), null);
   f.emit(approval);
   await f.paint();
+  const message = f.root.querySelector('st-chat-message') as any;
+  assert.ok(message.id);
+  assert.equal(message.role, 'assistant');
+  assert.equal(message.getAttribute('role'), 'article');
+  assert.equal(message.status, 'processing');
+  const block = message.blocks.at(-1);
+  assert.equal(block.controlled, true);
+  assert.equal(block.cancelValue, null);
+  assert.equal(block.reason, approval.target);
+  assert.equal('argsDigest' in block, false);
+  assert.deepEqual(block.choices.map((option: any) => option.value), ['allow-once', 'allow-always', 'deny']);
   const choice = button(f.root, label);
   choice.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   assert.equal(f.posts.length, 0);
@@ -177,7 +191,7 @@ test('pane and session intents preserve the selection and Escape never answers a
   assert.equal(list.hidden, true);
   assert.equal(f.posts.length, 0);
   assert.equal(f.input.value, 'same session');
-  assert.deepEqual(intents, ['side-pane']);
+  assert.deepEqual(intents, ['sessions']);
   assert.equal(f.root.querySelector('#terminal-panel'), initial);
   assert.equal(f.socket.sent.filter(x => x.t === 'term.open').length, 1);
 });
