@@ -162,6 +162,17 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     });
   }
 
+  async function ownerWorkstations() {
+    await initialize();
+    return adapter.all(
+      'select enrolment_ref as "enrolmentRef", device_name as "deviceName", fingerprint, ' +
+      `step_up_challenge_id as "challengeId", step_up_snapshot::jsonb->'clientMeta' as "clientMeta" ` +
+      'from remote.cme_enrolments where mesh_id=? and endpoint=? and tenant_id=? and user_id=? ' +
+      "and status in ('live','step-up-required') and 'remote'=any(accepted_services) " +
+      "and approval::jsonb->>'acr' <> 'provisioned' order by approved_at desc",
+      [meshId, endpoint, tenantId, userId]);
+  }
+
   function withOwnerRecord(ref: string, act: () => Promise<Response>) {
     return adapter.withTransaction(async tx => {
       const rows = await tx.all(
@@ -180,7 +191,7 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     });
   }
 
-  return { authority, ownerUserId: userId, withOwnerRecord, withRenewableKey, acceptRemote, initialize, schemaCompatible, lookup, serialized,
+  return { authority, ownerUserId: userId, ownerWorkstations, withOwnerRecord, withRenewableKey, acceptRemote, initialize, schemaCompatible, lookup, serialized,
     async close() { authority.stop(); await pool.end(); } };
 }
 

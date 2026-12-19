@@ -116,7 +116,8 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
       const body = starting ? await c.req.parseBody({ all: true }).catch(() => null)
         : await c.req.json().catch(() => null);
       const ref = body?.enrolmentRef;
-      if (typeof ref !== 'string' || !validRef.test(ref) || Object.keys(body).some(k => k !== 'enrolmentRef')) {
+      if (typeof ref !== 'string' || !validRef.test(ref) ||
+          Object.keys(body).some(k => k !== 'enrolmentRef' && !(path === beginVerify && k === 'challengeId'))) {
         return json(400, 'invalid-request');
       }
       await enrollment.initialize();
@@ -127,6 +128,7 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
           const view = await authority.stepUpConfirmationView({ enrolmentRef: ref, session });
           if (!view.ok) return json(403, view.code);
           if (path === paths.stepUpView) return Response.json(view.value);
+          if (starting && body.challengeId !== view.value.stepUpChallengeId) return json(409, 'challenge-changed');
           targetId = anomalyStepUpTargetId(ref, view.value.stepUpChallengeId);
         }
         if (starting) return auth.ceremony.beginStepUp(request, { purpose, targetId, returnTo: stepUpDonePath });
@@ -153,6 +155,7 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
     const { userId, siteSessionId, acr, amr } = claims;
     const session = { userId, siteSessionId, assurance: { acr, amr } };
     const action = c.req.param('action');
+    if (action === 'workstations') return Response.json(await enrollment.ownerWorkstations());
     const form = await c.req.parseBody({ all: true }).catch(() => null);
     const ceremonyRef = form?.ceremonyRef;
     const code = form?.code;
