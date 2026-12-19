@@ -21,6 +21,7 @@
   - `packages/cluster-mesh/src/memory/host-entry.ts`
   - `packages/cluster-mesh/src/modules/catalog.ts`
   - `packages/cluster-mesh/tests/live-sloc-*.spec.ts`
+  - `packages/cluster-mesh/tests/modules/registry.spec.ts`
   - `packages/cluster-mesh/tests/fixtures/engram-live-contract-probe.json`
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
   - `package-lock.json`
