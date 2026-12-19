@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import { ArtifactOperationError } from '../server/failures.js';
-import { liveIdentityKey, normalizeRedriveLimit, type LiveIdentity, type LiveInvitationLedger, type LiveStore,
+import { liveIdentityKey, liveLockKey, normalizeRedriveLimit, type LiveIdentity, type LiveInvitationLedger, type LiveStore,
   type LiveTransaction } from '../server/live-store.js';
 
 const INVITATION_COLUMNS = `storage_scope_id,artifact_id,binding_generation,live_session_id,invitation_id,principal_id,
@@ -69,12 +69,15 @@ export function createPostgresLiveStore(pool: Pool): LiveStore {
     const values = [identity.storageScopeId, identity.artifactId, identity.bindingGeneration];
     try {
       await client.query('BEGIN');
-      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
-        [JSON.stringify(['live', identity.storageScopeId, identity.artifactId])]);
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [liveLockKey(identity)]);
       const before = await client.query(`SELECT record FROM artifacts.live_drafts
         WHERE storage_scope_id=$1 AND artifact_id=$2 AND binding_generation=$3 FOR UPDATE`, values);
       const tx: LiveTransaction = {
         record: before.rows[0]?.record,
+        client: { async query(text, params) {
+          const result = await client.query(text, [...params]);
+          return { rows: result.rows, rowCount: result.rowCount ?? 0 };
+        } },
         invitations: postgresInvitations(client, identity),
         async getObject(ref) {
           const result = await client.query(`SELECT envelope FROM artifacts.live_draft_objects
