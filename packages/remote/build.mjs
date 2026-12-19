@@ -19,6 +19,7 @@ async function writeAtomic(dest, content) {
 
 await mkdir(distUi, { recursive: true });
 await mkdir(distAssets, { recursive: true });
+await rm(new URL('remote.css', distAssets), { force: true });
 // The legacy outcome return page was removed from the bundle: never ship stale artifacts.
 await rm(new URL('./dist/ui/step-up-return.html', import.meta.url), { force: true });
 await rm(new URL('./dist/ui/assets/step-up-return.js', import.meta.url), { force: true });
@@ -40,6 +41,9 @@ const result = await build({
 });
 for (const file of result.outputFiles) assertNoInlineStyle(file.text);
 await Promise.all([
+  // The published stylesheet is framework-neutral; no React code enters the bundle.
+  writeAtomic(new URL('SENT-logo-squared.svg', distAssets), await readFile(new URL('./src/ui/shell/SENT-logo-squared.svg', import.meta.url))),
+  writeAtomic(new URL('design-system.css', distAssets), await readFile(require.resolve('@sentropic/design-system-react/styles.css'))),
   writeAtomic(new URL('entropic.css', distAssets), await readFile(require.resolve('@sentropic/design-system-themes/css/entropic.css'))),
   writeAtomic(new URL('inter-license.txt', distAssets), await readFile(require.resolve('@fontsource-variable/inter/LICENSE'))),
   writeAtomic(new URL('inter.woff2', distAssets), await readFile(require.resolve('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2'))),
@@ -47,6 +51,6 @@ await Promise.all([
   writeAtomic(new URL('./dist/ui/index.html', import.meta.url), await readFile(new URL('./src/ui/shell/index.html', import.meta.url))),
   writeAtomic(new URL('./dist/ui/auth/step-up/blank.html', import.meta.url), await readFile(new URL('./src/ui/step-up/blank.html', import.meta.url))),
   writeAtomic(new URL('./dist/ui/auth/step-up/done.html', import.meta.url), await readFile(new URL('./src/ui/step-up/done.html', import.meta.url))),
-  writeAtomic(new URL('./dist/ui/assets/remote.css', import.meta.url), await readFile(new URL('./src/ui/catalogue/remote.css', import.meta.url))),
+  writeAtomic(new URL('base.css', distAssets), await readFile(new URL('./src/ui/shell/base.css', import.meta.url))),
   writeAtomic(new URL('./dist/ui/assets/xterm.css', import.meta.url), await readFile(require.resolve('@xterm/xterm/css/xterm.css'))),
 ]);

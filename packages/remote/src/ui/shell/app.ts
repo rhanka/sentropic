@@ -36,8 +36,9 @@ export interface BootstrapRemoteShellOptions {
   readonly schedule?: (delayMs: number, callback: () => void) => () => void;
 }
 
-const stateLabels: Record<ConnectionState, string> = {
-  connecting: 'Connecting…', live: '● live', reconnecting: 'Reconnecting…', closed: 'Disconnected',
+const stateLabels = {
+  en: { connecting: 'Connecting…', live: '● live', reconnecting: 'Reconnecting…', closed: 'Disconnected', stopped: 'Stopped' },
+  fr: { connecting: 'Connexion…', live: '● en ligne', reconnecting: 'Reconnexion…', closed: 'Déconnecté', stopped: 'Arrêté' },
 };
 
 const defaultSchedule = (delayMs: number, callback: () => void) => {
@@ -52,6 +53,9 @@ const RECOVERY_RETRY_DEFAULT_MS = 2_000;
 // Floor for the 202 retry delay: a `retryAfterMs: 0` (or any sub-floor value) must not turn the
 // poll into an immediate re-POST hammering an endpoint whose every call is a consumption attempt.
 const RECOVERY_RETRY_FLOOR_MS = 1_000;
+// After a server auth close the catalogue waits for `resumeReconnect()`: a transient probe
+// failure re-probes on this bounded backoff, then only the manual Reconnect control re-probes.
+export const AUTH_REPROBE_DELAYS_MS: readonly number[] = [2_000, 5_000, 15_000];
 
 function isSessionInfo(value: unknown): value is RemoteShellSessionInfo {
   if (!value || typeof value !== 'object') return false;
@@ -61,20 +65,46 @@ function isSessionInfo(value: unknown): value is RemoteShellSessionInfo {
     (item.siteSessionId === undefined || typeof item.siteSessionId === 'string');
 }
 
+// One automatic login redirect per page load (per window): a probe outcome can never loop.
+const loginRedirected = new WeakSet<object>();
+
 function redirectToLogin(root: HTMLElement) {
   root.replaceChildren();
-  root.ownerDocument.defaultView?.location.replace('/auth/login');
+  const win = root.ownerDocument.defaultView;
+  if (!win || loginRedirected.has(win)) return;
+  loginRedirected.add(win);
+  win.location.replace('/auth/login');
 }
 
-async function probeSession(fetchFn: typeof fetch): Promise<RemoteShellSessionInfo | null> {
+export const sessionUnavailableCopy = {
+  fr: { message: 'Impossible de vérifier ta session pour le moment. Réessaie dans un instant.', retry: 'Réessayer' },
+  en: { message: 'Your session cannot be verified right now. Try again in a moment.', retry: 'Try again' },
+} as const;
+
+function sessionUnavailableLabels(doc: Document) {
+  return sessionUnavailableCopy[doc.documentElement.lang === 'en' ? 'en' : 'fr'];
+}
+
+/**
+ * `unauthenticated` only on a definite 401 from `/auth/session`; any network error, 5xx or
+ * malformed answer is `unavailable` and must never trigger a login redirect: the server serves
+ * the shell only to a verified owner session, so redirecting on a transient failure would loop.
+ */
+type SessionProbe =
+  | { readonly kind: 'ok'; readonly session: RemoteShellSessionInfo }
+  | { readonly kind: 'unauthenticated' }
+  | { readonly kind: 'unavailable' };
+
+async function probeSession(fetchFn: typeof fetch): Promise<SessionProbe> {
   try {
     const response = await fetchFn('/auth/session', { credentials: 'same-origin' });
+    if (response.status === 401) return { kind: 'unauthenticated' };
     if (response.status === 200) {
       const payload: unknown = await response.json();
-      if (isSessionInfo(payload)) return payload;
+      if (isSessionInfo(payload)) return { kind: 'ok', session: payload };
     }
-  } catch { /* fail closed */ }
-  return null;
+  } catch { /* transient: never redirect */ }
+  return { kind: 'unavailable' };
 }
 
 export async function bootstrapRemoteShell(
@@ -82,34 +112,125 @@ export async function bootstrapRemoteShell(
   options: BootstrapRemoteShellOptions = {},
 ): Promise<{ dispose(): void }> {
   const fetchFn = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
-  const session = await probeSession(fetchFn);
-  if (!session) {
-    redirectToLogin(root);
-    return { dispose() { root.replaceChildren(); } };
-  }
-
   const doc = root.ownerDocument;
-  const container = Object.assign(doc.createElement('div'), { className: 'remote-shell' });
-  const header = Object.assign(doc.createElement('header'), { className: 'remote-shell-header' });
-  const meta = Object.assign(doc.createElement('div'), { className: 'remote-actions' });
-  const pulse = Object.assign(doc.createElement('span'), { className: 'remote-badge remote-badge-live', textContent: stateLabels.connecting });
-  meta.append(
-    Object.assign(doc.createElement('strong'), { textContent: 'Sentropic Remote' }),
-    Object.assign(doc.createElement('span'), { className: 'remote-badge', textContent: session.tenantId }),
-    pulse,
+  let disposed = false;
+  let mounted: { dispose(): void } | undefined;
+  const settle = (probe: SessionProbe, focusRetry = false) => {
+    if (disposed) return;
+    if (probe.kind === 'ok') {
+      mounted = mountRemoteShell(root, probe.session, fetchFn, options);
+      return;
+    }
+    if (probe.kind === 'unauthenticated') {
+      redirectToLogin(root);
+      return;
+    }
+    // Transient failure: inert message plus a manual re-probe, never an automatic redirect.
+    const labels = sessionUnavailableLabels(doc);
+    const container = Object.assign(doc.createElement('main'), { className: 'st-appShell' });
+    const card = Object.assign(doc.createElement('section'), { className: 'st-empty-state' });
+    const message = Object.assign(doc.createElement('p'), { textContent: labels.message });
+    message.setAttribute('role', 'alert');
+    card.append(message);
+    const retry = action(card, labels.retry, () => {
+      retry.disabled = true;
+      void probeSession(fetchFn).then((next) => settle(next, true));
+    });
+    container.append(card);
+    root.replaceChildren(container);
+    if (focusRetry) retry.focus();
+  };
+  settle(await probeSession(fetchFn));
+  return {
+    dispose() {
+      disposed = true;
+      if (mounted) mounted.dispose();
+      else root.replaceChildren();
+    },
+  };
+}
+
+function mountRemoteShell(
+  root: HTMLElement,
+  session: RemoteShellSessionInfo,
+  fetchFn: typeof fetch,
+  options: BootstrapRemoteShellOptions,
+): { dispose(): void } {
+  const doc = root.ownerDocument;
+  const container = Object.assign(doc.createElement('div'), { className: 'st-appShell st-appShell--workspace' });
+  container.dataset.panelCollapse = 'accordion';
+  const chrome = Object.assign(doc.createElement('div'), { className: 'st-appShell__topChrome' });
+  const header = Object.assign(doc.createElement('header'), { className: 'st-appChrome st-appChrome__header st-appHeader' });
+  const bar = Object.assign(doc.createElement('div'), { className: 'st-appHeader__bar' });
+  const logo = Object.assign(doc.createElement('img'), {
+    className: 'st-appChrome__brandMark', src: '/assets/SENT-logo-squared.svg', alt: '',
+  });
+  const identity = Object.assign(doc.createElement('span'), { className: 'st-appChrome__brand' });
+  const brand = Object.assign(doc.createElement('span'), { className: 'st-appChrome__brandCopy' });
+  brand.append(
+    Object.assign(doc.createElement('strong'), { className: 'st-appChrome__brandName', textContent: 'Sentropic' }),
+    Object.assign(doc.createElement('span'), { className: 'st-appChrome__brandProduct', textContent: 'Remote' }),
   );
-  const actions = Object.assign(doc.createElement('div'), { className: 'remote-actions' });
+  identity.append(logo, brand);
+  const tools = Object.assign(doc.createElement('div'), { className: 'st-appHeader__actions' });
+  const language = Object.assign(doc.createElement('select'), { className: 'st-languageToggle__select' });
+  for (const code of ['en', 'fr']) {
+    language.append(Object.assign(doc.createElement('option'), { value: code, textContent: code.toUpperCase() }));
+  }
+  language.value = doc.documentElement.lang === 'fr' ? 'fr' : 'en';
+  const actions = Object.assign(doc.createElement('div'), { id: 'account-actions' });
+  const account = Object.assign(doc.createElement('span'), { className: 'st-identityMenu__meta' });
+  account.append(
+    Object.assign(doc.createElement('strong'), { className: 'st-identityMenu__name', textContent: session.email }),
+    Object.assign(doc.createElement('span'), { className: 'st-identityMenu__email', textContent: session.tenantId }),
+  );
+  account.title = session.email;
+  const pulse = Object.assign(doc.createElement('span'), { className: 'st-badge st-badge--neutral', textContent: stateLabels.en.connecting });
+  pulse.setAttribute('role', 'status');
   const status = doc.createElement('p');
   status.setAttribute('role', 'status');
   // Latch banners (killed / quarantined / recovery-required) and the recovery dialog live here.
-  const latchBanner = Object.assign(doc.createElement('section'), { className: 'remote-latch-banner' });
+  const latchBanner = Object.assign(doc.createElement('section'), { className: 'st-card remote-latch-banner' });
   latchBanner.hidden = true;
   // The three kill facts (fenced / persisted / workstationAcked) render separately.
-  const killFacts = Object.assign(doc.createElement('div'), { className: 'remote-kill-facts' });
+  const killFacts = Object.assign(doc.createElement('div'), { className: 'st-card remote-kill-facts' });
   killFacts.hidden = true;
   const workspace = doc.createElement('div');
-  header.append(meta, actions);
-  container.append(header);
+  const utility = Object.assign(doc.createElement('div'), { className: 'st-appHeader__burger' });
+  utility.append(tools);
+  bar.append(identity, utility);
+  header.append(bar);
+  chrome.append(header);
+  tools.append(language);
+  const menu = action(tools, '☰', () => setDrawer(actions.hidden));
+  menu.className = 'st-appChrome__burgerTrigger';
+  menu.setAttribute('aria-controls', actions.id);
+  function setDrawer(expanded: boolean) {
+    menu.setAttribute('aria-expanded', String(expanded));
+    actions.hidden = !expanded;
+  }
+  const compact = doc.defaultView?.matchMedia('(max-width: 768px)');
+  function placeActions() {
+    actions.className = compact?.matches ? 'st-appChrome__drawer' : 'st-appHeader__actions';
+    if (compact?.matches) {
+      actions.prepend(account);
+      header.append(actions);
+    } else {
+      // Let the DS identity text truncate before either action leaves the viewport.
+      bar.append(account, actions);
+    }
+    setDrawer(!compact?.matches);
+  }
+  placeActions();
+  compact?.addEventListener('change', placeActions);
+  header.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && compact?.matches && !actions.hidden) {
+      setDrawer(false);
+      menu.focus();
+    }
+  });
+  // mountRemote supplies the AppShell body, including the main-panel slot.
+  container.append(chrome);
   root.replaceChildren(container);
 
   let disposed = false;
@@ -117,6 +238,7 @@ export async function bootstrapRemoteShell(
   let killInFlight = false;
   let killed = false;
   let probeSeq = 0;
+  let authReprobeCancel: (() => void) | undefined;
   let remote: ReturnType<typeof mountRemote> | undefined;
   let connHint: ConnState | undefined;
   // Recovery ceremony state: one pending recovery per connection, cleared by any restrictive latch.
@@ -133,9 +255,42 @@ export async function bootstrapRemoteShell(
   let recoveryFetchInFlight = false;
   const schedule = options.schedule ?? defaultSchedule;
 
+  function cancelAuthReprobe() {
+    authReprobeCancel?.();
+    authReprobeCancel = undefined;
+  }
+  function reprobeSession(authClose: boolean, attempt: number) {
+    const seq = ++probeSeq;
+    void probeSession(fetchFn).then((probe) => {
+      if (disposed || signedOut) return;
+      if (probe.kind === 'unauthenticated') {
+        endSession();
+        return;
+      }
+      if (probe.kind === 'unavailable') {
+        // Transient: keep the session and never redirect. After an auth close nothing else
+        // reconnects, so re-probe on a bounded backoff; past it, manual Reconnect only.
+        status.textContent = sessionUnavailableLabels(doc).message;
+        if (authClose && seq === probeSeq && attempt < AUTH_REPROBE_DELAYS_MS.length) {
+          authReprobeCancel = schedule(AUTH_REPROBE_DELAYS_MS[attempt], () => {
+            authReprobeCancel = undefined;
+            reprobeSession(true, attempt + 1);
+          });
+        }
+        return;
+      }
+      if (authClose && seq === probeSeq) {
+        if (status.textContent === sessionUnavailableLabels(doc).message) status.textContent = '';
+        remote?.resumeReconnect();
+      }
+    });
+  }
+
   function endSession() {
     if (disposed || signedOut) return;
     signedOut = true;
+    compact?.removeEventListener('change', placeActions);
+    cancelAuthReprobe();
     killConfirm.hide();
     cancelRecovery();
     remote?.dispose();
@@ -143,8 +298,9 @@ export async function bootstrapRemoteShell(
     redirectToLogin(root);
   }
   const stopAll = action(actions, 'Stop all remote control', () => {
+    if (compact?.matches) setDrawer(false);
     killConfirm.show(killConfirmCopy);
-  });
+  }, 'danger');
   const signOut = action(actions, 'Sign out', () => {
     signOut.disabled = true;
     status.textContent = '';
@@ -162,7 +318,25 @@ export async function bootstrapRemoteShell(
       status.textContent = 'Échec de la déconnexion. Réessaie.';
     });
   });
-  const killConfirm = confirmation(container, 'Confirm stop all', 'Cancel', () => {
+  let connectionState: ConnectionState | 'stopped' = 'connecting';
+  function updateBadge(next: typeof connectionState) {
+    connectionState = next;
+    pulse.textContent = stateLabels[language.value === 'fr' ? 'fr' : 'en'][next];
+    pulse.className = 'st-badge st-badge--' + (next === 'live' ? 'success' : 'neutral');
+  }
+  function localizeShell() {
+    const fr = language.value === 'fr';
+    doc.documentElement.lang = language.value;
+    language.setAttribute('aria-label', fr ? 'Langue' : 'Language');
+    menu.setAttribute('aria-label', fr ? 'Compte et commandes' : 'Account and controls');
+    stopAll.textContent = fr ? 'Arrêter tout contrôle à distance' : 'Stop all remote control';
+    signOut.textContent = fr ? 'Se déconnecter' : 'Sign out';
+    updateBadge(connectionState);
+    remote?.localize();
+  }
+  language.addEventListener('change', localizeShell);
+  localizeShell();
+  const killConfirm = confirmation(chrome, 'Confirm stop all', 'Cancel', () => {
     const revokeKey = killConfirm.dangerChecked();
     killInFlight = true;
     stopAll.disabled = true;
@@ -186,7 +360,7 @@ export async function bootstrapRemoteShell(
       }
       killed = true;
       renderKillFacts(result, revokeKey);
-      pulse.textContent = 'Stopped';
+      updateBadge('stopped');
       // r4 three stop facts: the status line is derived from the facts only.
       status.textContent = killStatusCopy(result);
     }, () => {
@@ -215,7 +389,7 @@ export async function bootstrapRemoteShell(
     }
     if (!result.persisted) {
       const danger = doc.createElement('p');
-      danger.className = 'remote-banner-danger';
+      danger.className = 'st-field__error';
       danger.textContent = latchBannerCopy.persistedPending;
       killFacts.append(danger);
     }
@@ -250,7 +424,7 @@ export async function bootstrapRemoteShell(
     }
     if (!hint.persisted) {
       const danger = doc.createElement('p');
-      danger.className = 'remote-banner-danger';
+      danger.className = 'st-field__error';
       danger.textContent = latchBannerCopy.persistedPending;
       latchBanner.append(danger);
     }
@@ -293,7 +467,7 @@ export async function bootstrapRemoteShell(
       }
       killed = true;
       renderKillFacts(result, revokeKey);
-      pulse.textContent = 'Stopped';
+      updateBadge('stopped');
       status.textContent = killStatusCopy(result);
     }, () => {
       if (!disposed && !signedOut) status.textContent = 'Stop all request failed';
@@ -388,7 +562,7 @@ export async function bootstrapRemoteShell(
   // One persistent second-gesture button, rendered outside the replaced banner children so a
   // conn.state re-render never wipes it. The gesture reopens a fresh popup with the held
   // ticket — it never mints a second challenge.
-  const recoveryFallback = action(container, STEP_UP_CONTINUE_LABEL, () => { reopenRecovery(); });
+  const recoveryFallback = action(chrome, STEP_UP_CONTINUE_LABEL, () => { reopenRecovery(); });
   recoveryFallback.hidden = true;
 
   function offerRecoveryFallback(_op: RecoveryOp) {
@@ -596,14 +770,15 @@ export async function bootstrapRemoteShell(
     await poll();
   }
 
-  container.append(status, latchBanner, killFacts, workspace);
+  chrome.append(status, latchBanner, killFacts);
+  container.append(workspace);
 
   const stepUp = options.stepUp ?? createBrowserStepUpClient({
     schedule: options.schedule,
     window: doc.defaultView ?? undefined,
   });
   remote = mountRemote(workspace, {
-    connect: options.connect, terminal: options.terminal, stopIfIncarnation: options.stopIfIncarnation,
+    connectionBadge: pulse, connect: options.connect, terminal: options.terminal, stopIfIncarnation: options.stopIfIncarnation,
     stepUp, autoReconnect: true, schedule: options.schedule,
     onRecoverChallenge,
     onRestrictiveTransition() {
@@ -612,30 +787,24 @@ export async function bootstrapRemoteShell(
       status.textContent = stepUpMessages.restricted;
     },
     onConnectionState(next, detail) {
-      pulse.textContent = stateLabels[next];
+      updateBadge(next);
       if (detail?.connState) renderConnState(detail.connState);
       if (next === 'reconnecting' || next === 'closed') {
         killConfirm.hide();
         if (!killInFlight && !killed) stopAll.disabled = false;
       }
+      if (next === 'live') cancelAuthReprobe();
       if (next === 'reconnecting' || detail?.authClose) {
-        const seq = ++probeSeq;
-        void probeSession(fetchFn).then((nextSession) => {
-          if (disposed || signedOut) return;
-          if (!nextSession) {
-            endSession();
-            return;
-          }
-          if (detail?.authClose && seq === probeSeq) {
-            remote?.resumeReconnect();
-          }
-        });
+        cancelAuthReprobe();
+        reprobeSession(Boolean(detail?.authClose), 0);
       }
     },
   });
   return {
     dispose() {
       disposed = true;
+      compact?.removeEventListener('change', placeActions);
+      cancelAuthReprobe();
       killConfirm.hide();
       cancelRecovery();
       remote?.dispose();
@@ -648,5 +817,8 @@ export async function bootstrapRemoteShell(
 
 if (typeof document !== 'undefined') {
   const mountPoint = document.getElementById('remote-root');
-  if (mountPoint) void bootstrapRemoteShell(mountPoint);
+  if (mountPoint) {
+    if (document.defaultView?.navigator.language.startsWith('fr')) document.documentElement.lang = 'fr';
+    void bootstrapRemoteShell(mountPoint);
+  }
 }
