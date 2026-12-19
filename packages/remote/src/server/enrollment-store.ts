@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { KeyObject } from 'node:crypto';
 import pg from 'pg';
+import { workspaceDecisions, type ActiveNodeTransaction } from './workspace-decisions.ts';
 import {
   createEnrolmentStore as createStore, createPostgresEnrolmentAdapter as postgres,
   DEFAULT_ENROLMENT_SECURITY_CONFIG as defaults, EnrolmentAuthority as Authority,
@@ -140,7 +141,20 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     });
   }
 
-  return { authority, withRenewableKey, acceptRemote, initialize, schemaCompatible, lookup, serialized,
+  const active: ActiveNodeTransaction = (source, act) => adapter.withTransaction(async tx => {
+    if (source.meshId !== meshId || source.tenantId !== tenantId || source.userId !== userId) {
+      throw new Error('Wrong workspace authority');
+    }
+    const { nodeId, enrolmentRef } = source;
+    await tx.all('select enrolment_ref from remote.cme_enrolments where enrolment_ref=? for update', [enrolmentRef]);
+    return context.run(tx, async () => {
+      if (!await lookup(nodeId, enrolmentRef)) throw new Error('Inactive workstation');
+      return act(tx);
+    });
+  });
+
+  return { workspaces: workspaceDecisions(active, now),
+    authority, withRenewableKey, acceptRemote, initialize, schemaCompatible, lookup, serialized,
     async close() { authority.stop(); await pool.end(); } };
 }
 
