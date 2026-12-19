@@ -43,7 +43,8 @@
 
 ## Plan / Todo (lot-based)
 - [x] List owner workstations and reject a changed anomaly during review in enrollment-pg.ts.
-- [ ] Offer per-device verification and revocation in the signed-in shell.
+- [x] Offer per-device verification and revocation in the signed-in shell.
+- [ ] Check the account dialog with enrollment-ui.test.ts.
 - [x] Bind revocation proofs and preserve the verified issue time in auth-hono. Cover site-login-step-up.spec.ts.
 - [ ] Update the selected packaging fixture for the new auth-hono archive under BR1281-EX1.
 - [x] Disconnect the affected trunk on an anomaly hold or owner revocation and check both in enrollment-pg.ts.
