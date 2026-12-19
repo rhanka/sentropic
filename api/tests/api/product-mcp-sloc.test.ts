@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { createProductGit } from '../../src/routes/namespaces/product-git';
-import { productBackendStates } from '../../src/services/product/backends';
+import { productBackendStates } from '../../src/services/product/doctor';
 import { PRODUCT_API_VERSION } from '../../src/services/product/envelope';
 import { freshnessUnsupported } from '../../src/services/product/freshness';
 import {
@@ -27,7 +27,7 @@ const basePorts = () => ({
   tenant: async (_sub: string, tid: string) => tid,
   role: async () => 'viewer',
   cursorSecret: 'mcp-sloc-cursor-secret-0123456789',
-  now: () => '2026-12-18T12:00:00.000Z',
+  now: () => new Date('2026-12-18T12:00:00.000Z'),
 });
 
 describe('SLOC-5 product MCP SLOC tools', () => {
