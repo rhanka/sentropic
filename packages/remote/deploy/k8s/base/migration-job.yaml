@@ -134,7 +134,7 @@ spec:
               # dependency order — the step-up / control-state migration first
               # (carried verbatim from feat/remote-monday-server), then the
               # extended audit schema whose reconciler reads the control row.
-              for script in /sql/step-up-schema.sql /sql/audit-schema.sql; do
+              for script in /sql/step-up-schema.sql /sql/audit-schema.sql /sql/enrollment.sql; do
                 printf 'applying %s\n' "$$script"
                 psql "$$migration_url" -v ON_ERROR_STOP=1 -q -f "$$script"
               done

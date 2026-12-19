@@ -530,7 +530,7 @@ test('the migration Job is the single executable owner of both reviewed SQL file
   // which the audit reconciler reads.
   const generator = read('../sql/kustomization.yaml') as unknown as { configMapGenerator: unknown };
   assert.deepEqual(generator.configMapGenerator,
-    [{ name: 'remote-sql', files: ['step-up-schema.sql', 'audit-schema.sql'] }]);
+    [{ name: 'remote-sql', files: ['step-up-schema.sql', 'audit-schema.sql', 'enrollment.sql'] }]);
 
   // The Job applies both mounted files in the same order and names the server
   // branch as the content owner of the step-up file, so first provisioning
