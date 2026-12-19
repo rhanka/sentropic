@@ -31,6 +31,14 @@ const compileMagicLinkComponents = async (): Promise<{
     conditions: ['svelte', 'node'],
     plugins: [
       {
+        // The <st-login-screen> registration is browser-only; SSR renders the tag alone.
+        name: 'stub-design-system-elements',
+        setup(builder) {
+          builder.onResolve({ filter: /^@sentropic\/design-system-elements\// }, ({ path }) => ({ path, namespace: 'stub' }));
+          builder.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: '', loader: 'js' }));
+        },
+      },
+      {
         name: 'svelte-server',
         setup(builder) {
           builder.onLoad({ filter: /\.svelte$/ }, async ({ path }) => ({
