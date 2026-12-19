@@ -64,5 +64,6 @@
 - [ ] Check lazy packaging in CI.
 - [x] Bind enrollment, owner proofs and the broker to the configured cluster and OIDC origin.
 - [x] Validate configured production, enterprise and explicit qualification profiles in activation.test.ts.
+- [x] Store explicit Remote acceptance in the approval transaction and restrict the provisioned key to qualification.
 - [ ] Exercise separate workstation decisions and explicit Remote acceptance in migration-job-pg.test.ts and enrollment-ui.test.ts.
 - [ ] Verify type checks, tests, PR checks and review.

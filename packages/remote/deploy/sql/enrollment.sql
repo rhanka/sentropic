@@ -97,7 +97,8 @@ ALTER TABLE cme_minted_step_up_proofs ADD COLUMN tenant_id TEXT NOT NULL DEFAULT
 end
 $migration$;
 
-alter table cme_enrolments add column if not exists accepted_services text[] not null default array['remote'];
+alter table cme_enrolments add column if not exists accepted_services text[] not null default '{}';
+alter table cme_enrolments alter column accepted_services set default '{}';
 grant select on cme_schema_meta to remote_app;
 grant select, insert, update, delete on
   cme_enrolments,

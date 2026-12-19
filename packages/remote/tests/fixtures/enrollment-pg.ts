@@ -56,7 +56,8 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
   assert.deepEqual(await poll(challenge), { status: 'unknown' });
   const post = (action: string, input = challenge, headers = {}) =>
     request('/api/v1/enrollment/' + action, { method: 'POST', headers,
-      body: new URLSearchParams({ ceremonyRef: input.ceremonyRef, code: input.code }) });
+      body: new URLSearchParams({ ceremonyRef: input.ceremonyRef, code: input.code,
+        ...(action.endsWith('approve') ? { service: 'remote' } : {}) }) });
   assert.equal((await post('view', challenge, { origin: 'https://other.example' })).status, 403);
   assert.equal((await post('view', { ...challenge, code: 'WRONG' })).status, 403);
   assert.deepEqual(await (await post('view')).json(), { publicOrigin, deviceName: 'h2a-desktop', fingerprint });

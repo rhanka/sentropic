@@ -2,7 +2,7 @@ const labels = {
   en: {
     title: 'Enroll this workstation', code: '10-character code from h2a', check: 'Review request',
     details: ['Workstation', 'Site', 'Key fingerprint'], home: 'Back to Remote',
-    review: 'Compare the fingerprint with your terminal. Approval allows Remote to observe shared sessions.',
+    review: 'Compare the fingerprint with your terminal. Approve Remote for this workstation only. It can read sessions you choose to share.',
     approve: 'Approve with passkey', deny: 'Deny with passkey', waiting: 'Complete authentication in the new tab.',
     invalid: 'Check the code in your terminal and try again.', failed: 'Request failed. Try again.',
     expired: 'Request expired or unavailable. Start enrollment again.', approved: 'Workstation enrolled.',
@@ -11,7 +11,7 @@ const labels = {
   fr: {
     title: 'Inscrire ce poste', code: 'Code à 10 caractères affiché par h2a', check: 'Examiner la demande',
     details: ['Poste', 'Site', 'Empreinte de la clé'], home: 'Retour à Remote',
-    review: 'Compare l’empreinte avec celle du terminal. L’approbation permet à Remote de consulter les sessions partagées.',
+    review: 'Compare l’empreinte avec celle du terminal. Autorise Remote pour ce poste uniquement. Il pourra lire les sessions que tu choisis de partager.',
     approve: 'Approuver avec une clé d’accès', deny: 'Refuser avec une clé d’accès',
     waiting: 'Termine l’authentification dans le nouvel onglet.',
     invalid: 'Vérifie le code dans le terminal et réessaie.', failed: 'Échec de la demande. Réessaie.',
@@ -49,9 +49,10 @@ export function enrollmentPage(root: HTMLElement, ceremonyRef: string, send: typ
   const decision = Object.assign(el('form', 'st-filterBar'), { method: 'post', target: '_blank', rel: 'noopener' });
   const hidden = (name: string, value: string) => Object.assign(doc.createElement('input'), { type: 'hidden', name, value });
   const token = hidden('code', '');
+  const service = hidden('service', 'remote');
   const approve = el('button', 'st-button st-button--md st-button--primary');
   const deny = el('button', 'st-button st-button--md st-button--danger');
-  decision.append(hidden('ceremonyRef', ceremonyRef), token, approve, deny);
+  decision.append(hidden('ceremonyRef', ceremonyRef), token, service, approve, deny);
   review.append(details, message, decision);
   const status = el('p', 'st-empty-state__message');
   status.setAttribute('role', 'status');
@@ -88,7 +89,7 @@ export function enrollmentPage(root: HTMLElement, ceremonyRef: string, send: typ
     try {
       const response = await send(api + action, {
         method: 'POST', credentials: 'same-origin', signal, redirect: 'error',
-        body: new URLSearchParams({ ceremonyRef, code: token.value }),
+        body: new URLSearchParams({ ceremonyRef, code: token.value, ...(action === 'approve' ? { service: 'remote' } : {}) }),
       });
       if (response.status === 410) return update('expired');
       const body = await response.json();
@@ -116,6 +117,7 @@ export function enrollmentPage(root: HTMLElement, ceremonyRef: string, send: typ
   decision.onsubmit = event => {
     if (event.submitter !== approve && event.submitter !== deny) return event.preventDefault();
     const action = event.submitter === approve ? 'approve' : 'deny';
+    service.disabled = action !== 'approve';
     decision.action = api + 'start-' + action;
     update('waiting');
     void submit(action, Date.now() + 300000);
