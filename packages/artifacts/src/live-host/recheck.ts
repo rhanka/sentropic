@@ -40,8 +40,17 @@ function pending(view: HostRecheckView, jobId: string, generation: number) {
     && binding.generation === generation && job.bindingGeneration === generation
     && binding.pendingCommitSha === job.commitSha ? job : undefined;
 }
+/** The §8.3 facts every sealed completion carries, whichever executor produced it. */
+export type CompletionFacts = Pick<HandoffClaims, 'scopeId' | 'artifactId' | 'jobId' | 'kind' | 'runId' | 'attempt'
+  | 'generation' | 'commitSha' | 'expectedReleaseId'>;
 /** Every §8.3 final recheck, in order; null admits. acceptHandoff applies it; the host only supplies the view. */
 export function publicationRecheck(view: HostRecheckView, claims: HandoffClaims): RecheckRefusal | null {
+  return completionRecheck(view, claims)
+    ?? (view.imageAllowlist.includes(claims.tuple.builderImageDigest) ? null : 'image_not_allowed');
+}
+/** The same rechecks without the builder image, which an isolate build does not have: its executor identity is the
+ * provenance admitted with the completion signature. */
+export function completionRecheck(view: HostRecheckView, claims: CompletionFacts): RecheckRefusal | null {
   if (claims.scopeId !== view.scopeId || claims.artifactId !== view.binding.artifactId) return 'scope_mismatch';
   if (view.killSwitch || view.binding.state === 'paused') return 'publication_paused';
   if (claims.generation !== view.binding.generation) return 'generation_mismatch';
@@ -54,7 +63,6 @@ export function publicationRecheck(view: HostRecheckView, claims: HandoffClaims)
   }
   if (view.headReachable !== true) return 'head_unreachable';
   if (claims.expectedReleaseId !== job.expectedCurrentReleaseId || view.currentReleaseId !== job.expectedCurrentReleaseId) return 'release_conflict';
-  if (!view.imageAllowlist.includes(claims.tuple.builderImageDigest)) return 'image_not_allowed';
   return null;
 }
 /** Host side of the builder's job resolution: only the binding's pending job at its generation, never a caller SHA.
