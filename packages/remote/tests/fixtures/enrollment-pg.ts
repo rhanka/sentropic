@@ -1,0 +1,87 @@
+import assert from 'node:assert/strict';
+import { generateKeyPairSync, sign } from 'node:crypto';
+import { resolve } from 'node:path';
+import type { TestContext } from 'node:test';
+import type pg from 'pg';
+import { canonicalBytes } from '../../src/server/jcs-wire.ts';
+import { liveRuntime } from './live/runtime.ts';
+import { workstation } from './live/peers.ts';
+
+export async function exerciseEnrollment(t: TestContext, db: pg.Client, database: { app: string; writer: string }) {
+  const live = await liveRuntime(t, { REMOTE_UI_DIST_DIR: resolve('src/ui/shell') }, database);
+  const { config, publicPort, request, clock, provider } = live;
+  const { meshId, endpoint, publicOrigin } = config.base;
+  const key = generateKeyPairSync('ed25519');
+  const publicKey = key.publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64');
+  const nodeId = 'desktop';
+  const signed = (step: string, body: Record<string, unknown>, invalid = false) => {
+    const sig = sign(null, canonicalBytes({ action: 'enrol.ceremony-' + step, ...body }),
+      invalid ? live.privateKey : key.privateKey).toString('base64');
+    return fetch('http://127.0.0.1:' + publicPort + '/enrolment/v1/ceremony/' + step, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, sig }),
+    });
+  };
+  const open = (bad = false) => signed('open', {
+    meshId, endpoint, userId: config.ownerUserId, tenantId: config.tenantId, nodeId, publicKey,
+    deviceName: 'h2a-desktop', clientMeta: { clientVersion: '1.0', platform: 'linux', arch: 'x64' },
+    usages: ['sessions.observe'], instances: [], workspaceScope: 'personal',
+  }, bad);
+  const poll = async ({ ceremonyRef, pollNonce }, invalid = false) =>
+    (await signed('poll', { ceremonyRef, pollNonce }, invalid)).json();
+  assert.equal((await open(true)).status, 401);
+  const challenge = await (await open()).json();
+  const { ceremonyRef, code, fingerprint } = challenge;
+  assert.match(code, /^[A-Z2-7]{10}$/u);
+  assert.match(fingerprint, /^([A-Z2-7]{4}-){3}[A-Z2-7]{4}$/u);
+  assert.equal(Date.parse(challenge.expiresAt), clock.now() + 600000);
+  const path = '/enrolment/approve?ceremonyRef=' + ceremonyRef;
+  assert.equal(challenge.approvalUrl, publicOrigin + path);
+  const shell = await request(path);
+  assert.equal(shell.status, 200);
+  assert.match(shell.headers.get('content-security-policy')!, /style-src 'self'/u);
+  assert.doesNotMatch(await shell.text(), /style=|<style|https?:\/\//iu);
+  assert.deepEqual(await poll(challenge, true), { status: 'unknown' });
+  const replies = await Promise.all([poll(challenge), poll(challenge)]);
+  const pending = replies.find(r => r.status === 'pending');
+  assert.ok(pending?.pollNonce && pending.pollNonce !== challenge.pollNonce);
+  assert.deepEqual(replies.find(r => r !== pending), { status: 'unknown' });
+  assert.deepEqual(await poll(challenge), { status: 'unknown' });
+  const post = (action: string, input = challenge, headers = {}) =>
+    request('/api/v1/enrollment/' + action, { method: 'POST', headers,
+      body: new URLSearchParams({ ceremonyRef: input.ceremonyRef, code: input.code }) });
+  assert.equal((await post('view', challenge, { origin: 'https://other.example' })).status, 403);
+  assert.equal((await post('view', { ...challenge, code: 'WRONG' })).status, 403);
+  assert.deepEqual(await (await post('view')).json(), { publicOrigin, deviceName: 'h2a-desktop', fingerprint });
+  const decide = async (action: string, input = challenge) => {
+    assert.equal((await post(action, input)).status, 403);
+    const start = await post('start-' + action, input);
+    assert.equal(start.status, 303);
+    assert.equal((await request(provider.approve(start.headers.get('location')!, clock.now()))).status, 303);
+    assert.equal((await post(action === 'approve' ? 'deny' : 'approve', input)).status, 403);
+    const decision = await post(action, input);
+    assert.equal(decision.status, 200, await decision.text());
+    assert.equal((await post(action, input)).status, 410);
+  };
+  await decide('approve');
+  const approved = await poll({ ceremonyRef, pollNonce: pending.pollNonce });
+  assert.equal(approved.status, 'enrolled');
+  assert.match(approved.enrolmentRef, /^er_[A-Za-z0-9_-]+$/u);
+  const peer = (ref: string) => ({ ...live, privateKey: key.privateKey, config: { ...config, nodeId, enrolmentRef: ref } });
+  await workstation(t, peer('er_unknown'), [], 'err');
+  await workstation(t, live, []);
+  await workstation(t, peer(approved.enrolmentRef), []);
+  const denied = await (await open()).json();
+  await decide('deny', denied);
+  assert.equal((await poll(denied)).status, 'denied');
+  const trace = await db.query("select payload from audit.events where event='enrollment' order by id");
+  for (const outcome of ['approved', 'denied']) {
+    assert.ok(trace.rows.some(({ payload }) => payload.decision.endsWith('.' + outcome) &&
+      payload.userId === config.ownerUserId && payload.fingerprint === fingerprint && Date.parse(payload.occurredAt)));
+  }
+  const expired = await (await open()).json();
+  clock.advance(600001);
+  assert.equal((await poll(expired)).status, 'expired');
+  assert.equal((await post('view', expired)).status, 410);
+  await db.query("update remote.cme_enrolments set status='revoked' where node_id=$1", [nodeId]);
+  await workstation(t, peer(approved.enrolmentRef), [], 'err');
+}

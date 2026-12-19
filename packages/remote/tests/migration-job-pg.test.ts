@@ -1,3 +1,4 @@
+import { exerciseEnrollment } from './fixtures/enrollment-pg.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -472,4 +473,8 @@ test('positive control: a valid caller after the barrier inserts only uncertain 
     });
   });
   assert.equal(await reconciledCount(), 1);
+});
+test('signed enrollment through the Remote listener, site login and trunk', { skip }, async t => {
+  await setup();
+  await inspect(client => exerciseEnrollment(t, client, { app: url(app), writer: url(writer) }));
 });
