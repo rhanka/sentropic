@@ -267,6 +267,7 @@ test('should publish a tested tree only from successful builds and never past a 
     'publish-events', 'publish-contracts', 'publish-artifacts']);
   const dispatch = (name, testedTree, overrides = {}) => evaluateSelection(ci.jobs[name].if, key => {
     if (key === 'github.ref') return 'refs/heads/main';
+    if (key === 'github.event_name') return 'push';
     if (key === 'needs.changes.outputs.tested_tree') return testedTree;
     if (key.startsWith('needs.changes.outputs.')) return 'true';
     if (key.startsWith('inputs.')) return 'none';

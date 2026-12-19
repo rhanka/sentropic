@@ -418,7 +418,7 @@ export function runNpmPack(packageDir, destination, { ignoreScripts = false, npm
 }
 
 // ---------------------------------------------------------------- context & classification
-const EVENTS = new Set(['pull_request', 'push', 'workflow_dispatch']);
+const EVENTS = new Set(['pull_request', 'merge_group', 'push', 'workflow_dispatch']);
 const parseJsonList = (raw, field) => {
   if (typeof raw !== 'string' || raw.trim() === '') throw new GuardError(`CI context is missing "${field}"`);
   let list;

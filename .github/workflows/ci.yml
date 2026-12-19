@@ -3,6 +3,8 @@ name: CI
 on:
   push:
     branches: [main]
+  merge_group:
+    types: [checks_requested]
   pull_request:
     # BR861-EX1 and BR-E2-EX1: integration topics qualify without publishing.
     branches: [main, feat/immo-861-integration, feat/engram-e2-integration, feat/live-stt-l1c, feat/remote-r1-mesh]
@@ -55,7 +57,7 @@ permissions:
 
 env:
   REGISTRY: ${{ inputs.decision_fixtures_only != true && 'ghcr.io/rhanka' || 'local' }}
-  ADMIN_EMAIL: ${{ inputs.decision_fixtures_only != true && secrets.ADMIN_EMAIL || 'decision-test@example.test' }}
+  ADMIN_EMAIL: ${{ github.event_name != 'merge_group' && inputs.decision_fixtures_only != true && secrets.ADMIN_EMAIL || 'decision-test@example.test' }}
   CI_IMAGE_CACHE: ${{ inputs.image_cache_mode == 'cold' && '0' || '1' }}
 
 # BR76-EX1 — capacity reservation: cancel only superseded PR attempts; main
@@ -120,17 +122,18 @@ jobs:
 
   enforce-package-bump:
     runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    env:
+      BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha }}
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha }}
       - name: Check version bump for packages with src changes
         env:
-          BASE: ${{ github.base_ref }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.base_ref || github.event.merge_group.base_ref }}
         run: |
           set -eu
           git fetch origin "$BASE" >/dev/null 2>&1
@@ -176,9 +179,6 @@ jobs:
       # BR83-EX1: every changed public package must own a consumer contract —
       # a changed package without a boundary entry cannot take any fast path.
       - name: Check consumer-contract coverage for changed packages
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -eu
           export MERGE_BASE="$(git merge-base "$BASE_SHA" "$HEAD_SHA")"
@@ -374,6 +374,8 @@ jobs:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         id: filter
         with:
+          base: ${{ github.event.merge_group.base_sha }}
+          ref: ${{ github.event.merge_group.head_sha }}
           filters: |
             engram_e2:
               - 'packages/cluster-mesh/**'
@@ -770,6 +772,8 @@ jobs:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         id: publishable_files
         with:
+          base: ${{ github.event.merge_group.base_sha }}
+          ref: ${{ github.event.merge_group.head_sha }}
           list-files: json
           filters: |
             publishable_package_files:
@@ -865,7 +869,7 @@ jobs:
             "testedTree": "${{ steps.tested_tree_capture.outcome == 'success' && 'tested-tree.json' || '' }}",
             "ref": "${{ github.ref }}", "inputs": {"bootstrap_publish_target": "${{ inputs.bootstrap_publish_target || 'none' }}", "capacity_publish_dry_run": ${{ inputs.capacity_publish_dry_run || false }}},
             "identity": {"runId": "${{ github.run_id }}", "attempt": "${{ github.run_attempt }}",
-            "headSha": "${{ github.event.pull_request.head.sha || github.sha }}"}}
+            "headSha": "${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha || github.sha }}"}}
         run: |
           # BR92-EX3: identify the tree this run actually checks out (the PR merge ref on pull_request).
           export CHECKOUT_TREE="$(git rev-parse 'HEAD^{tree}')"
@@ -920,7 +924,8 @@ jobs:
       CI_MANIFEST_EVENT: ${{ github.event_name }}
       CI_MANIFEST_BOOTSTRAP_TARGET: ${{ inputs.bootstrap_publish_target || 'none' }}
       CI_MANIFEST_BEFORE_SHA: ${{ github.event.before }}
-      CI_MANIFEST_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      # GITHUB_SHA is the queued head on merge_group and the merge ref on PRs.
+      CI_MANIFEST_BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
@@ -1111,15 +1116,15 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha || github.sha }}
       - name: Setup Docker
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Qualify compatibility classification, consumer selection, and installed tuples
         run: make test-ci-compatibility test-ci-consumer-contracts test-ci-installed-tuple ENV=test-ci-contracts
       - name: Verify the live dispatch selects every required consumer
         env:
-          VERIFY_BASE: ${{ github.event.pull_request.base.sha || github.event.before || format('origin/{0}', github.event.repository.default_branch) }}
-          VERIFY_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          VERIFY_BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before || format('origin/{0}', github.event.repository.default_branch) }}
+          VERIFY_HEAD: ${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha || github.sha }}
           VERIFY_CHANGES_JSON: ${{ toJSON(needs.changes.outputs) }}
           VERIFY_EVENT: ${{ github.event_name }}
           VERIFY_REF: ${{ github.ref }}
@@ -1609,7 +1614,7 @@ jobs:
       - name: Qualify standalone client runtime against published peers
         env:
           CANDIDATE_TARBALL: ${{ steps.pack.outputs.tarball }}
-        run: make qualify-published-install TARBALL="$CANDIDATE_TARBALL" PEERS=svelte@5.55.7,@sentropic/chat-ui@0.34.1 REPORT_DIR=tmp/chat-core-package/qualification QUALIFY_HEAD_SHA=${{ github.event.pull_request.head.sha || github.sha }} ENV=test-ci-chat-core
+        run: make qualify-published-install TARBALL="$CANDIDATE_TARBALL" PEERS=svelte@5.55.7,@sentropic/chat-ui@0.34.1 REPORT_DIR=tmp/chat-core-package/qualification QUALIFY_HEAD_SHA=${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha || github.sha }} ENV=test-ci-chat-core
       - name: Retain Chat Core qualification evidence
         uses: actions/upload-artifact@v7
         with:
@@ -2809,7 +2814,8 @@ jobs:
     permissions:
       contents: read
     needs: [changes, build-api-image, build-api-tool-image]
-    if: needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true')
+    # This check reads a production backup using cluster credentials.
+    if: github.event_name != 'merge_group' && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true')
     env:
       API_TEST_CI: '1'
       API_TEST_SUT: '1'
@@ -2867,7 +2873,7 @@ jobs:
     # only on a tested tree (same-tree PR run recorded by changes), a failed never.
     needs: [changes, build-ui, typecheck-lint-api, typecheck-lint-ui, security-sast-sca, test-ui, build-ui-static, test-e2e, e2e-vscode, security-container, security-iac]
     if: >-
-      !cancelled() &&
+      github.event_name != 'merge_group' && !cancelled() &&
       github.ref == 'refs/heads/main' &&
       (needs.changes.outputs.ui == 'true' || needs.changes.outputs.global == 'true') &&
       needs.changes.result == 'success' &&
@@ -2912,7 +2918,7 @@ jobs:
     # test barrier counts only on a tested tree (recorded by changes), a failed never.
     needs: [changes, build-api-image, build-e2e, api-image-guards, api-tool-qualification, typecheck-lint-api, typecheck-lint-ui, security-sast-sca, test-ui, build-ui-static, test-api-unit-integration, test-api-sut, test-api-ai, test-e2e, e2e-vscode, smoke-idp-screens, test-smoke-restore, security-container, security-iac]
     if: >-
-      !cancelled() &&
+      github.event_name != 'merge_group' && !cancelled() &&
       github.ref == 'refs/heads/main' &&
       (needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true') &&
       needs.changes.result == 'success' &&
@@ -2975,7 +2981,7 @@ jobs:
       publication_name: ${{ steps.record.outputs.name }}
       publication_version: ${{ steps.record.outputs.version }}
     if: >-
-      !cancelled() &&
+      github.event_name != 'merge_group' && !cancelled() &&
       needs.changes.result == 'success' &&
       (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true) &&
       needs.changes.outputs.llm_mesh_publish == 'true' &&
@@ -3037,7 +3043,7 @@ jobs:
       publication_name: ${{ steps.record.outputs.name }}
       publication_version: ${{ steps.record.outputs.version }}
     if: >-
-      !cancelled() &&
+      github.event_name != 'merge_group' && !cancelled() &&
       needs.changes.result == 'success' &&
       (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true) &&
       needs.changes.outputs.llm_gateway_publish == 'true' &&
@@ -3084,7 +3090,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [changes, validate-chat-ui]
     if: >-
-      !cancelled() && needs.changes.result == 'success' && (needs.validate-chat-ui.result == 'success' || (needs.validate-chat-ui.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.chat_ui_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
+      github.event_name != 'merge_group' && !cancelled() && needs.changes.result == 'success' && (needs.validate-chat-ui.result == 'success' || (needs.validate-chat-ui.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.chat_ui_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
     permissions:
       contents: read
       id-token: write
@@ -3107,7 +3113,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [changes, validate-cited-source-viewer]
     if: >-
-      !cancelled() && needs.changes.result == 'success' && (needs.validate-cited-source-viewer.result == 'success' || (needs.validate-cited-source-viewer.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.cited_source_viewer_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
+      github.event_name != 'merge_group' && !cancelled() && needs.changes.result == 'success' && (needs.validate-cited-source-viewer.result == 'success' || (needs.validate-cited-source-viewer.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.cited_source_viewer_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
     permissions:
       contents: read
       id-token: write
@@ -3130,7 +3136,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [changes, validate-cowork-bridge]
     if: >-
-      !cancelled() && needs.changes.result == 'success' && (needs.validate-cowork-bridge.result == 'success' || (needs.validate-cowork-bridge.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.cowork_bridge_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
+      github.event_name != 'merge_group' && !cancelled() && needs.changes.result == 'success' && (needs.validate-cowork-bridge.result == 'success' || (needs.validate-cowork-bridge.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.cowork_bridge_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
     permissions:
       contents: read
       id-token: write
@@ -3153,7 +3159,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [changes, validate-oauth-verify]
     if: >-
-      !cancelled() && needs.changes.result == 'success' && (needs.validate-oauth-verify.result == 'success' || (needs.validate-oauth-verify.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.oauth_verify_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
+      github.event_name != 'merge_group' && !cancelled() && needs.changes.result == 'success' && (needs.validate-oauth-verify.result == 'success' || (needs.validate-oauth-verify.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.oauth_verify_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
     permissions:
       contents: read
       id-token: write
@@ -3178,7 +3184,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [changes, validate-mcp-auth, publish-oauth-verify]
     if: >-
-      always() && !cancelled() && needs.changes.result == 'success' &&
+      always() && github.event_name != 'merge_group' && !cancelled() && needs.changes.result == 'success' &&
       needs.changes.outputs.mcp_auth_publish == 'true' &&
       (needs.validate-mcp-auth.result == 'success' || (needs.validate-mcp-auth.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) &&
       (needs.publish-oauth-verify.result == 'success' || needs.publish-oauth-verify.result == 'skipped') &&
@@ -3241,7 +3247,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [changes, validate-mcp-platform]
     if: >-
-      !cancelled() && needs.changes.result == 'success' && (needs.validate-mcp-platform.result == 'success' || (needs.validate-mcp-platform.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.mcp_platform_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
+      github.event_name != 'merge_group' && !cancelled() && needs.changes.result == 'success' && (needs.validate-mcp-platform.result == 'success' || (needs.validate-mcp-platform.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.mcp_platform_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
     permissions:
       contents: read
       id-token: write
@@ -3264,7 +3270,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [changes, validate-artifacts, publish-mcp-platform]
     if: >-
-      !cancelled() && needs.changes.result == 'success' && (needs.validate-artifacts.result == 'success' || (needs.validate-artifacts.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) &&
+      github.event_name != 'merge_group' && !cancelled() && needs.changes.result == 'success' && (needs.validate-artifacts.result == 'success' || (needs.validate-artifacts.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) &&
       (needs.publish-mcp-platform.result == 'success' || (needs.publish-mcp-platform.result == 'skipped' && needs.changes.outputs.mcp_platform_publish != 'true')) &&
       (needs.changes.outputs.artifacts_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
     permissions:
@@ -3289,7 +3295,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [changes, validate-auth-hono]
     if: >-
-      !cancelled() && needs.changes.result == 'success' && (needs.validate-auth-hono.result == 'success' || (needs.validate-auth-hono.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.auth_hono_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
+      github.event_name != 'merge_group' && !cancelled() && needs.changes.result == 'success' && (needs.validate-auth-hono.result == 'success' || (needs.validate-auth-hono.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.auth_hono_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
     permissions:
       contents: read
       id-token: write
@@ -3312,7 +3318,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [changes, validate-auth-client]
     if: >-
-      !cancelled() && needs.changes.result == 'success' && (needs.validate-auth-client.result == 'success' || (needs.validate-auth-client.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.auth_client_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
+      github.event_name != 'merge_group' && !cancelled() && needs.changes.result == 'success' && (needs.validate-auth-client.result == 'success' || (needs.validate-auth-client.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.auth_client_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
     permissions:
       contents: read
       id-token: write
@@ -3335,7 +3341,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [changes, validate-auth-ui]
     if: >-
-      !cancelled() && needs.changes.result == 'success' && (needs.validate-auth-ui.result == 'success' || (needs.validate-auth-ui.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.auth_ui_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
+      github.event_name != 'merge_group' && !cancelled() && needs.changes.result == 'success' && (needs.validate-auth-ui.result == 'success' || (needs.validate-auth-ui.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.auth_ui_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
     permissions:
       contents: read
       id-token: write
@@ -3358,7 +3364,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [changes, validate-cowork-desktop]
     if: >-
-      !cancelled() && needs.changes.result == 'success' && (needs.validate-cowork-desktop.result == 'success' || (needs.validate-cowork-desktop.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.cowork_desktop_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
+      github.event_name != 'merge_group' && !cancelled() && needs.changes.result == 'success' && (needs.validate-cowork-desktop.result == 'success' || (needs.validate-cowork-desktop.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.cowork_desktop_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
     permissions:
       contents: read
       id-token: write
@@ -3381,7 +3387,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [changes, validate-contracts]
     if: >-
-      !cancelled() && needs.changes.result == 'success' && (needs.validate-contracts.result == 'success' || (needs.validate-contracts.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.contracts_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
+      github.event_name != 'merge_group' && !cancelled() && needs.changes.result == 'success' && (needs.validate-contracts.result == 'success' || (needs.validate-contracts.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.contracts_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
     permissions:
       contents: read
       id-token: write
@@ -3404,7 +3410,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [changes, validate-events]
     if: >-
-      !cancelled() && needs.changes.result == 'success' && (needs.validate-events.result == 'success' || (needs.validate-events.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.events_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
+      github.event_name != 'merge_group' && !cancelled() && needs.changes.result == 'success' && (needs.validate-events.result == 'success' || (needs.validate-events.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.events_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
     permissions:
       contents: read
       id-token: write
@@ -3427,7 +3433,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [changes, validate-chat-core]
     if: >-
-      !cancelled() && needs.changes.result == 'success' && (needs.validate-chat-core.result == 'success' || (needs.validate-chat-core.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.chat_core_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
+      github.event_name != 'merge_group' && !cancelled() && needs.changes.result == 'success' && (needs.validate-chat-core.result == 'success' || (needs.validate-chat-core.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.chat_core_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
     permissions:
       contents: read
       id-token: write
@@ -3450,7 +3456,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [changes, validate-chat-server]
     if: >-
-      !cancelled() && needs.changes.result == 'success' && (needs.validate-chat-server.result == 'success' || (needs.validate-chat-server.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.chat_server_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
+      github.event_name != 'merge_group' && !cancelled() && needs.changes.result == 'success' && (needs.validate-chat-server.result == 'success' || (needs.validate-chat-server.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.chat_server_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
     permissions:
       contents: read
       id-token: write
@@ -3473,7 +3479,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [changes, validate-comments]
     if: >-
-      !cancelled() && needs.changes.result == 'success' && (needs.validate-comments.result == 'success' || (needs.validate-comments.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.comments_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
+      github.event_name != 'merge_group' && !cancelled() && needs.changes.result == 'success' && (needs.validate-comments.result == 'success' || (needs.validate-comments.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.comments_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
     permissions:
       contents: read
       id-token: write
@@ -3496,7 +3502,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [changes, validate-flow]
     if: >-
-      !cancelled() && needs.changes.result == 'success' && (needs.validate-flow.result == 'success' || (needs.validate-flow.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.flow_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
+      github.event_name != 'merge_group' && !cancelled() && needs.changes.result == 'success' && (needs.validate-flow.result == 'success' || (needs.validate-flow.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.flow_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
     permissions:
       contents: read
       id-token: write
@@ -3519,7 +3525,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [changes, validate-harness]
     if: >-
-      !cancelled() && needs.changes.result == 'success' && (needs.validate-harness.result == 'success' || (needs.validate-harness.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.harness_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
+      github.event_name != 'merge_group' && !cancelled() && needs.changes.result == 'success' && (needs.validate-harness.result == 'success' || (needs.validate-harness.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.harness_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
     permissions:
       contents: read
       id-token: write
@@ -3543,7 +3549,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [changes, validate-local-scheduler]
     if: >-
-      false && !cancelled() && needs.changes.result == 'success' && (needs.validate-local-scheduler.result == 'success' || (needs.validate-local-scheduler.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.local_scheduler_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
+      github.event_name != 'merge_group' && false && !cancelled() && needs.changes.result == 'success' && (needs.validate-local-scheduler.result == 'success' || (needs.validate-local-scheduler.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.local_scheduler_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
     permissions:
       contents: read
       id-token: write
@@ -3576,7 +3582,7 @@ jobs:
       publication_name: ${{ steps.record.outputs.name }}
       publication_version: ${{ steps.record.outputs.version }}
     if: >-
-      !cancelled() &&
+      github.event_name != 'merge_group' && !cancelled() &&
       needs.changes.result == 'success' &&
       (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true) &&
       needs.changes.outputs.cluster_mesh_publish == 'true' &&
@@ -3724,7 +3730,7 @@ jobs:
     # publisher join only when supplied; a missing lock entry never blocks here.
     needs: [changes, publish-api-image, publish-ui-image, publish-llm-mesh, publish-llm-gateway, publish-cluster-mesh]
     if: >-
-      always() && !cancelled() && inputs.decision_fixtures_only != true && inputs.capacity_publish_dry_run != true
+      always() && github.event_name != 'merge_group' && !cancelled() && inputs.decision_fixtures_only != true && inputs.capacity_publish_dry_run != true
       && needs.changes.result == 'success' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
@@ -3901,7 +3907,7 @@ jobs:
     # dry run, which keeps its existing scheduling behavior). The train-lock signal
     # reaches this gate through the receipt verdict, never as a direct chain edge.
     if: >-
-      always() && github.ref == 'refs/heads/main' && !cancelled()
+      always() && github.event_name != 'merge_group' && github.ref == 'refs/heads/main' && !cancelled()
       && inputs.decision_fixtures_only != true
       && needs.publish-api-image.result != 'failure'
       && needs.publish-ui-image.result != 'failure'
@@ -4066,7 +4072,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [ci-gate, ci-capacity-receipts, validate-publishable-manifests,
       qualify-engram-e2, memory-l5-qualification, verify-train-lock-integrity]
-    if: always() && !cancelled() && inputs.decision_fixtures_only != true && needs.ci-gate.result == 'success'
+    if: always() && !cancelled() && github.event_name != 'merge_group' && inputs.decision_fixtures_only != true && needs.ci-gate.result == 'success'
     permissions:
       actions: write
     steps:

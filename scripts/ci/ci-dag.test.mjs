@@ -89,6 +89,7 @@ function publisherDispatch(name, changes, overrides = {}) {
     && job.needs.some(parent => results[parent] !== 'success')) return false;
   return evaluateSelection(job.if, key => {
     if (key === 'github.ref') return 'refs/heads/main';
+    if (key === 'github.event_name') return 'push';
     if (key.startsWith('needs.changes.outputs.')) return changes[key.slice(22)] ?? 'false';
     const parent = key.match(/^needs\.([\w-]+)\.result$/)?.[1];
     if (parent) return results[parent];
