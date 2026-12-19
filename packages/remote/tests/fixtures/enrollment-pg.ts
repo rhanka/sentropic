@@ -140,6 +140,55 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
   const peer = (ref: string) => ({ ...live, privateKey: key.privateKey, config: { ...config, nodeId, enrollmentRef: ref } });
   await workstation(t, peer('er_unknown'), [], 'err');
   await workstation(t, live, []);
+  const scoped = createEnrollmentStore(config, database.app,
+    { isReady: () => true, append: async () => {} }, clock.now, () => {});
+  const source = { ...binding, userId: config.ownerUserId };
+  const owner = { ...source, siteSessionId: 'owner-session', expiresAt: clock.now() + 60000 };
+  const proposal = { requestId: 'request-a', localWorkspaceId: 'ws:' + 'a'.repeat(64) };
+  const otherWorkspace = { requestId: 'request-b', localWorkspaceId: 'ws:' + 'b'.repeat(64) };
+  const { propose, decide: choose, reserve } = scoped.workspaces;
+  try {
+    await scoped.initialize();
+    await assert.rejects(propose({ ...source, tenantId: 'foreign' }, proposal), /Wrong workspace/);
+    await assert.rejects(propose(source, { ...proposal, localWorkspaceId: '/home/project' }), /Invalid/);
+    await assert.rejects(choose(source, owner, proposal, { decision: 'create' }), /proposal required/);
+    assert.equal((await propose(source, proposal)).decision, null);
+    await assert.rejects(propose(source, { ...otherWorkspace, requestId: proposal.requestId }), /conflict/);
+    for (const invalid of [{ ...owner, userId: 'foreign' }, { ...owner, expiresAt: clock.now() }]) {
+      await assert.rejects(choose(source, invalid, proposal, { decision: 'create' }), /owner required/);
+    }
+    const created = await choose(source, owner, proposal, { decision: 'create' });
+    assert.equal(typeof created.bindingId, 'string');
+    assert.deepEqual(await choose(source, owner, proposal, { decision: 'create' }), created);
+    await propose(source, otherWorkspace);
+    assert.equal((await choose(source, owner, otherWorkspace, { decision: 'cancel' })).bindingId, null);
+    await assert.rejects(choose(source, owner, otherWorkspace, { decision: 'create' }), /already decided/);
+    assert.deepEqual(await propose(source, proposal), created);
+    const retry = { ...otherWorkspace, requestId: 'request-c' };
+    await propose(source, retry);
+    const link = (workspaceId: string) => choose(source, owner, retry, { decision: 'link', workspaceId });
+    await assert.rejects(link('foreign'), /owner required/);
+    const linked = await link('personal:' + source.userId);
+    assert.equal(linked.workspaceId, 'personal:' + source.userId);
+    assert.notEqual(linked.bindingId, created.bindingId);
+    const reservation = { requestId: 'pair-a', bindingId: String(created.bindingId),
+      bindingVersion: 1, runId: 'run_' + 'a'.repeat(43) };
+    await assert.rejects(reserve(source, { ...reservation, runId: 'desktop' }), /Invalid/);
+    await assert.rejects(reserve(source, { ...reservation, bindingVersion: 2 }), /binding required/);
+    const [one, two] = await Promise.all([reserve(source, reservation), reserve(source, reservation)]);
+    assert.deepEqual(one, two);
+    assert.equal(one.workspaceId, created.workspaceId);
+    assert.equal(typeof one.siteThreadId, 'string');
+    assert.deepEqual(await reserve(source, { ...reservation, requestId: 'pair-b' }), { ...one, requestId: 'pair-b' });
+    const otherRun = { ...reservation, runId: 'run_' + 'b'.repeat(43) };
+    await assert.rejects(reserve(source, otherRun), /conflict/);
+    assert.equal((await db.query('select 1 from remote.private_run_pairs')).rowCount, 1);
+    const next = await reserve(source, { ...otherRun, requestId: 'pair-c' });
+    assert.notEqual(next.siteThreadId, one.siteThreadId);
+    assert.notEqual(next.pairId, one.pairId);
+  } finally {
+    await scoped.close();
+  }
   const active = await workstation(t, peer(approved.enrolmentRef), []);
   const sql = 'update remote.cme_enrolments set accepted_services=$1 where node_id=$2';
   await db.query(sql, [['pages'], nodeId]);
@@ -151,6 +200,7 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
     { isReady: () => true, append: async () => {} }, clock.now, () => {});
   try {
     await normal.initialize();
+    await assert.rejects(normal.workspaces.propose(source, proposal), /Inactive workstation/);
     assert.equal((await normal.authority.enrolmentStatus(first)).status, 'unknown', 'a second process rejects replay');
     assert.equal(await normal.lookup(config.nodeId, config.enrollmentRef), undefined);
     assert.equal(await normal.lookup(nodeId, approved.enrolmentRef), undefined);
