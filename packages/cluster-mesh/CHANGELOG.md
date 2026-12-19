@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.32.0
+
+- Add the structured session profile, watch and conformance vectors to `./trunk`.
+- Accept only one-use `allow` or `deny` in `sx.permission`. Both framing and schema validation refuse `allow-once` and `allow-always`.
+
 ## 0.31.5
 
 - Engram peer pinned to 0.33.0 (`>=0.33.0 <0.34.0`, development pin
