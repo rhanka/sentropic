@@ -88,6 +88,7 @@ export interface UpgradeSocket {
 
 export interface TrunkAdapter extends TrunkUpgradePort<TrunkServer> {
   readonly keyFingerprint: string;
+  disconnectEnrollment(ref: string): void;
   dial(request: Request, transport: UpgradeSocket): TrunkTransport | undefined;
   /**
    * §4.3.3 r4: `kill { killId }` → matching explicit `bye { reason: 'killed', killId }`
@@ -1238,6 +1239,12 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     sweep() {
       if (clock.now() >= config.v1ExpiresAtMs) enforceHardExpiry();
       else for (const link of live) revalidate(link);
+    },
+
+    disconnectEnrollment(ref: string) {
+      for (const link of [...live, ...preAuth, ...probing]) {
+        if (link.attachment?.enrolmentRef === ref) refuse(link, 'auth-refused', 'public-key-revoked');
+      }
     },
 
     closeTrunk(reason: 'superseded' | 'unconfirmed') {
