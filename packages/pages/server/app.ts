@@ -176,6 +176,8 @@ export function createPagesServer({ env = process.env, s3Fetch = fetch, log = co
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Permissions-Policy', permissionsPolicy);
+    // An ordinary cached script must never satisfy a service worker script request.
+    if (rawId) res.setHeader('Vary', 'Service-Worker, Sec-Fetch-Dest');
     if (rawId || isSite) res.setHeader('Content-Security-Policy', rawId ? rawCsp(site) : shell.csp(isPage ? path.slice(3) : undefined));
 
     let result: Response;

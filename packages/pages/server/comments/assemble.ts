@@ -38,6 +38,8 @@ export interface AssembledThread {
   readonly threadId: string;
   readonly sectionKey: string;
   readonly annotationId: string;
+  /** Release the annotation anchor was rendered against, when the head carries one. */
+  readonly releaseId: string | null;
   readonly annotationHash: string;
   readonly structureHash: string;
   readonly rows: readonly AssembledRow[];
@@ -61,6 +63,11 @@ function sectionOf(annotation: AnnotationHead | null, ownPage: ReturnType<typeof
   const anchor = annotation.visualAnchors[0]?.anchor;
   if (!anchor || anchor.kind !== 'ui' || typeof anchor.surfaceKey !== 'string' || !deepEqual(anchor.resource, ownPage)) return null;
   return anchor.surfaceKey;
+}
+
+function renderVersionOf(annotation: AnnotationHead): string | null {
+  const version = (annotation.visualAnchors[0]?.anchor as { renderVersion?: unknown } | undefined)?.renderVersion;
+  return typeof version === 'string' ? version : null;
 }
 
 function visibleThreads(records: readonly CommentsHead[], ctx: D12Ctx): VisibleThread[] {
@@ -98,6 +105,7 @@ function assembleWithComments(visible: readonly VisibleThread[], comments: reado
       text: comment.body.text, sectionKey, annotationHash: annotation.hash, structureHash: thread.hash,
     }));
     assembled.push({ threadId: thread.threadId, sectionKey, annotationId: annotation.annotationId,
+      releaseId: renderVersionOf(annotation),
       annotationHash: annotation.hash, structureHash: thread.hash, rows });
   }
   return assembled;

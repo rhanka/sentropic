@@ -1,8 +1,9 @@
 import type { Asset } from './pages.ts';
 
-export const maxFileBytes = 4 * 1024 * 1024;
+// @sentropic/artifacts 0.2.34 caps profiles at 32 MiB per file and 64 MiB per release.
+export const maxFileBytes = 32 * 1024 * 1024;
 export const maxFiles = 120;
-export const maxReleaseBytes = 16 * 1024 * 1024;
+export const maxReleaseBytes = 64 * 1024 * 1024;
 export const reservedFirstSegments = ['api', '__artifacts', '__reader', 'livez', 'health', '_reader'] as const;
 const reserved = new Set<string>(reservedFirstSegments);
 
@@ -35,10 +36,10 @@ export function bundleError(assets: readonly Asset[], requireEntry: boolean): st
     if (paths.has(path)) return 'File paths must be unique.';
     paths.add(path);
     if (!mime || assetMime(path) !== mime) return 'File type is outside pages-site.v2.';
-    if (!Number.isSafeInteger(size) || size < 0 || size > maxFileBytes) return 'A file can be up to 4 MiB.';
+    if (!Number.isSafeInteger(size) || size < 0 || size > maxFileBytes) return 'A file can be up to 32 MiB.';
     bytes += size;
   }
-  if (bytes > maxReleaseBytes) return 'A release can be up to 16 MiB.';
+  if (bytes > maxReleaseBytes) return 'A release can be up to 64 MiB.';
   if (requireEntry && !paths.has('index.html')) return 'Add index.html before publishing.';
   return '';
 }

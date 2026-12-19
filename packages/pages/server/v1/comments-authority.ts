@@ -9,14 +9,20 @@ import { principalOf } from './sharing.ts';
 export function createArtifactCommentsAuthority({ pool, storageScopeId, directory }: PagesReaderOptions,
   reader: ReturnType<typeof createPagesReader>) {
   const current = new AsyncLocalStorage<{ principal: string; actor: SiteActor; pageId: string;
-    releaseId: string; resource: ReturnType<typeof pageResource>; active: boolean }>();
+    releaseId: string; resource: ReturnType<typeof pageResource>; active: boolean; trusted: boolean }>();
 
-  async function access(actor: SiteActor, pageId: string, releaseId?: string) {
-    if (!actor.emailVerified || !actor.sessionId || !await reader.sessions.active(actor.sessionId, actor)) return;
+  // trusted: MCP publisher read path (no browser session, no reader consent). Only the
+  // artifact owner passes; select() still applies directory approval, ACL and release state.
+  async function access(actor: SiteActor, pageId: string, releaseId?: string, trusted = false) {
+    // emailVerified stays mandatory on both paths: MCP actors carry it from the token claim.
+    if (!actor.emailVerified) return;
+    if (!trusted && (!actor.sessionId || !await reader.sessions.active(actor.sessionId, actor))) return;
     const principal = principalOf(actor);
     const selection = await reader.select(releaseId ?? pageId, principal);
     if (selection?.artifactId !== pageId || (releaseId && selection.releaseId !== releaseId)) return;
-    const consented = (await reader.evaluateGate(pageId, principal)).allowed;
+    // Trusted reads are owner-only: no session, no consent, but the owner check lives here, not in the caller.
+    if (trusted && selection.acl.ownerId !== principal) return;
+    const consented = trusted || (await reader.evaluateGate(pageId, principal)).allowed;
     let canComment = selection.acl.ownerId === principal;
     if (!canComment && consented) {
       const role = await pool.query(
@@ -30,7 +36,7 @@ export function createArtifactCommentsAuthority({ pool, storageScopeId, director
   async function fresh(principal: string) {
     const page = current.getStore();
     if (!page?.active || page.principal !== principal) return;
-    const verdict = await access(page.actor, page.pageId, page.releaseId);
+    const verdict = await access(page.actor, page.pageId, page.releaseId, page.trusted);
     if (verdict?.consented) return { verdict, page };
   }
 
@@ -62,20 +68,24 @@ export function createArtifactCommentsAuthority({ pool, storageScopeId, director
         [principal, (await directory.describePrincipal(storageScopeId, principal))?.displayName ?? 'Membre'] as const));
       return Object.fromEntries(people);
     },
-    async open(actor: SiteActor, pageId: string, requestedRelease?: string) {
-      const verdict = await access(actor, pageId, requestedRelease);
-      if (!verdict) return null;
-      const { selection, consented, canComment } = verdict;
-      const ctx = { scope: { tenantId: storageScopeId, workspaceId: `personal:${selection.acl.ownerId}` },
-        pageId, releaseId: selection.releaseId };
-      const resource = pageResource(ctx);
-      const principal = principalOf(actor);
-      return { ...ctx, resource, principal, consented, canComment,
-        withContext: async <T>(run: () => Promise<T>) => {
-          const request = { principal, actor, pageId, releaseId: selection.releaseId, resource, active: consented };
-          try { return await current.run(request, run); } finally { request.active = false; }
-        },
-      };
-    },
+    open: (actor: SiteActor, pageId: string, requestedRelease?: string) => open(actor, pageId, requestedRelease, false),
+    // Read-only page context for the artifact owner (MCP publisher read path).
+    openTrusted: (actor: SiteActor, pageId: string) => open(actor, pageId, undefined, true),
   };
+
+  async function open(actor: SiteActor, pageId: string, requestedRelease: string | undefined, trusted: boolean) {
+    const verdict = await access(actor, pageId, requestedRelease, trusted);
+    if (!verdict) return null;
+    const { selection, consented, canComment } = verdict;
+    const ctx = { scope: { tenantId: storageScopeId, workspaceId: `personal:${selection.acl.ownerId}` },
+      pageId, releaseId: selection.releaseId };
+    const resource = pageResource(ctx);
+    const principal = principalOf(actor);
+    return { ...ctx, resource, principal, consented, canComment,
+      withContext: async <T>(run: () => Promise<T>) => {
+        const request = { principal, actor, pageId, releaseId: selection.releaseId, resource, active: consented, trusted };
+        try { return await current.run(request, run); } finally { request.active = false; }
+      },
+    };
+  }
 }
