@@ -309,3 +309,11 @@ export {
   type LiveTransferStatus,
   type StageCommittedTransferInput,
 } from './transfer.js';
+
+export type {
+  LiveSlocBucketRecord, LiveSlocCommitRecord, LiveSlocPrDetailQuery, LiveSlocPrRecord,
+  LiveSlocPrsPage, LiveSlocPrsQuery, LiveSlocSeriesPage, LiveSlocSeriesQuery, LiveSlocStorePort,
+  LiveSlocSummaryQuery, LiveSlocSummaryResult, LiveSlocWatermarkRecord, SlocBasis, SlocByClass,
+  SlocClass, SlocClassDelta, SlocClassTotals, SlocCoverageState, SlocGranularity,
+  SlocPrDerivation, SlocPrState, WriteGenerationSlocInput,
+} from './sloc-port.js';
