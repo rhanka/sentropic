@@ -1,28 +1,53 @@
 import type { SessionTurnEvent } from '../sessions/turn.js';
-import { validateTrunkRecord } from './records.js';
-import { TRUNK_SX_DECISIONS } from './wire.js';
+import { SX_FORM_ACTIONS, validateTrunkRecord } from './records.js';
 
 export type SxEnvelope = { v: 1; ch: number; s: number; sid: string };
-export type SxDecision = typeof TRUNK_SX_DECISIONS[number];
+/** Structured profile v2 commands. Opaque IDs are request-local and map to native replies only on the workstation. */
 export type SxInput = SxEnvelope & { t: 'sx.input'; inputId: string; text: string };
 export type SxPermission = SxEnvelope & {
-  t: 'sx.permission'; requestId: string; decision: SxDecision; argsDigest: string;
+  t: 'sx.permission'; requestId: string; offerRevision: string; choiceId: string; argsDigest: string;
 };
+export type SxFormAction = typeof SX_FORM_ACTIONS[number];
+export type SxAnswerEntry = { fieldId: string } & (
+  | { type: 'selection'; optionIds: string[]; other?: string }
+  | { type: 'text'; text: string }
+  | { type: 'value'; value: boolean | number }
+  | { type: 'skip' });
+export type SxAnswer = SxEnvelope & { t: 'sx.answer'; requestId: string; offerRevision: string } & (
+  | { action: 'submit'; answers: SxAnswerEntry[] }
+  | { action: Exclude<SxFormAction, 'submit'>; answers?: never });
 export type SxPreview = { truncated: true; originalBytes: number } | { truncated?: never; originalBytes?: never };
 export type SxTurn = Pick<SessionTurnEvent, 'turnId' | 'sequence'>;
 export type SxQualification = 'unavailable' | 'contract-only' | 'installed-qualified';
 export type SxCapabilities = {
   revision: number; readyForInput: boolean; liveBoundary: number; reason?: string;
-  ptyBytes: SxQualification; structuredDeltas: SxQualification; completePermissionContext: SxQualification;
-  literalInput: SxQualification; permissionResponse: SxQualification;
+  ptyBytes: SxQualification; structuredDeltas: SxQualification; literalInput: SxQualification;
+  completePermissionContext: SxQualification; permissionResponse: SxQualification;
+  completeQuestionContext: SxQualification; questionResponse: SxQualification;
 };
-export type SxApproval = {
-  displayId: string; requestId?: string; toolCallId: string; toolName: string; argsDigest: string;
-  scope: string; expiresAt: number; detail: string; target: string;
+export type SxEffect = 'allow' | 'deny' | 'interrupt';
+export type SxLifetime = 'once' | 'turn' | 'session' | 'persistent';
+/** One native choice in native order. Reusable lifetimes name their scope; persistent ones their destination. */
+export type SxChoice = {
+  choiceId: string; label: string; effect: SxEffect; lifetime: SxLifetime; scope?: string; destination?: string;
 };
-export type SxDelivery = {
-  disposition: 'applied' | 'refused' | 'uncertain'; reason: string;
-} & ({ inputId: string; requestId?: never } | { requestId: string; inputId?: never });
+/** Observers and local-only requests carry no requestId. A local-only request carries a reason and no choices. */
+type SxOffer = { displayId: string; offerRevision: string; expiresAt: number } &
+  ({ requestId?: string; reason?: never } | { requestId?: never; reason: string });
+export type SxApproval = SxOffer & {
+  toolCallId: string; toolName: string; argsDigest: string; detail: string; target: string; choices: SxChoice[];
+};
+export type SxFormOption = { optionId: string; label: string; description?: string };
+export type SxFormField = {
+  fieldId: string; type: 'selection' | 'text' | 'boolean' | 'number'; prompt: string; required: boolean;
+  header?: string; description?: string; options?: SxFormOption[]; minSelected?: number; maxSelected?: number;
+  allowOther?: boolean; defaultOptionIds?: string[];
+};
+export type SxQuestion = SxOffer & { isBlocking: boolean; actions: SxFormAction[]; fields: SxFormField[] };
+export type SxPersistence = 'saved' | 'not_saved' | 'uncertain' | 'not_applicable';
+export type SxDelivery = { disposition: 'applied' | 'refused' | 'uncertain'; reason: string } & (
+  | { inputId: string; requestId?: never; persistence?: never; policyReceiptRef?: never }
+  | { requestId: string; inputId?: never; persistence?: SxPersistence; policyReceiptRef?: string });
 export type SxStatus =
   | { status: 'capabilities'; metadata: SxCapabilities }
   | { status: 'gap'; metadata: { reason: string; liveBoundary: number } }
@@ -30,7 +55,11 @@ export type SxStatus =
   | { status: 'started'; metadata: Record<string, never> }
   | { status: 'user_message'; metadata: { messageId: string; text: string; inputId?: string } & SxPreview }
   | { status: 'approval_required'; metadata: SxApproval }
-  | { status: 'approval_resolved'; metadata: { displayId: string; outcome: SxDecision | 'expired' | 'cancelled' } };
+  | { status: 'approval_resolved'; metadata: {
+    displayId: string; offerRevision: string; outcome: 'answered' | 'expired' | 'cancelled'; choiceId?: string } }
+  | { status: 'question_required'; metadata: SxQuestion }
+  | { status: 'question_resolved'; metadata: {
+    displayId: string; offerRevision: string; outcome: 'submitted' | 'skipped' | 'declined' | 'cancelled' | 'expired' } };
 export type SxData = {
   status: SxStatus;
   content_delta: { delta: string } & SxPreview;
@@ -45,7 +74,7 @@ export type SxEvent<K extends keyof SxData = keyof SxData> = {
     t: 'sx.event'; producer: string; cliSeq: number; kind: P; payload: SxTurn & { data: SxData[P] };
   }
 }[K];
-export type SxRecord = SxEvent | SxInput | SxPermission;
+export type SxRecord = SxEvent | SxInput | SxPermission | SxAnswer;
 
 type Fields = Record<string, unknown>;
 const object = (x: unknown): x is Fields => typeof x === 'object' && x !== null &&
