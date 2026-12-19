@@ -29,6 +29,7 @@ import { productChatModule } from './routes/namespaces/chat';
 import { productTrackModule, TRACK_READ_PATHS } from './routes/namespaces/track';
 import { productPaneModule } from './routes/pane';
 import { PRODUCT_BASE_PATH, createProductRouter } from './routes/namespaces/product';
+import { PRODUCT_GIT_PATH, createProductGitRouter } from './routes/namespaces/product-git';
 import { productRouterPorts } from './routes/namespaces/product-ports';
 import { createProductDiscoveryRouter, resolveClusterDiscoveryConfig } from './routes/namespaces/product-discovery';
 import { registerProductHealth } from './services/product/server-snapshot';
@@ -531,6 +532,7 @@ app.route('/api/v1/cluster-mesh/qualification', clusterMeshLiveQualificationRout
 app.route('/api/v1/ops', createOpsJobFailuresRouter());
 // CLI5 Interfaces 2 & 3: member doctor and app catalog on Audience #1 (`product:read`).
 app.route(PRODUCT_BASE_PATH, createProductRouter(productRouterPorts()));
+app.route(PRODUCT_GIT_PATH, createProductGitRouter(productRouterPorts()));
 // Platform invitation route (r5 N11): dispatch rule plus service guard and
 // default-deny product binding, mounted directly like the builder route.
 app.route(INVITATIONS_BASE_PATH, createProductInvitationsRouter());
