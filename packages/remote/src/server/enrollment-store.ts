@@ -18,7 +18,8 @@ export interface ApprovedKey {
 }
 
 export function createEnrollmentStore(config: MondayServerConfig, connectionString: string,
-  audit: AuditSinkPort<BrokerReceipt>, now: () => number, log: (message: string) => void) {
+  audit: AuditSinkPort<BrokerReceipt>, now: () => number, log: (message: string) => void,
+  refreshNonceKey?: Uint8Array) {
   const { meshId, endpoint, oidcClientId, maxStepUpProofAge, maxEnrolmentAgeDays: days } = config.base;
   const { tenantId, ownerUserId: userId } = config;
   const pool = new pg.Pool({ connectionString, max: 6, connectionTimeoutMillis: 2000,
@@ -38,7 +39,7 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     run: (...args) => (context.getStore() ?? adapter).run(...args),
   }, { config: security });
   const authority = new Authority({
-    store, config: security, binding: { meshId, endpoint }, siteClient: 'remote',
+    store, refreshNonceKey, config: security, binding: { meshId, endpoint }, siteClient: 'remote',
     ownerClientId: oidcClientId, now: () => new Date(now()),
     audit: { append: async event => {
       const receipt = { event: 'enrollment' as const, count: 1, decision: event.kind.slice(event.kind.indexOf('.') + 1),
@@ -95,22 +96,41 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     if (inserted.ok) await acceptRemote(tx, config.enrollmentRef);
   }
 
-  async function lookup(nodeId: string, ref: string): Promise<ApprovedKey | undefined> {
-    const { rows: [row] } = await pool.query(
-      `select public_key, fingerprint, usages::jsonb ? 'sessions.operate' as operate, hard_expires_at, refresh_expires_at
-       from remote.cme_enrolments e where enrolment_ref=$1 and node_id=$2
-         and mesh_id=$3 and endpoint=$4 and tenant_id=$5 and user_id=$6
-         and ($7 or approval::jsonb->>'acr' <> 'provisioned')
+  async function approvedKey(nodeId: string, ref: string, renewing: boolean): Promise<ApprovedKey | undefined> {
+    const [row] = await (context.getStore() ?? adapter).all(
+      `select public_key, fingerprint, jsonb_exists(usages::jsonb,'sessions.operate') as operate,
+          approved_at, hard_expires_at, refresh_expires_at, link_auth_expires_at
+       from remote.cme_enrolments e where enrolment_ref=? and node_id=?
+         and mesh_id=? and endpoint=? and tenant_id=? and user_id=?
+         and (? or approval::jsonb->>'acr' <> 'provisioned')
          and status='live' and step_up_required=0 and 'remote'=any(accepted_services)
-         and usages::jsonb ? 'sessions.observe'
+         and jsonb_exists(usages::jsonb,'sessions.observe')
          and not exists (select 1 from remote.cme_revoked_public_keys b where b.public_key=e.public_key or b.fingerprint=e.fingerprint)`,
       [ref, nodeId, meshId, endpoint, tenantId, userId, config.base.profile === 'qualification']);
-    if (!row) return;
-    const expiresAt = Math.min(Date.parse(row.hard_expires_at), Date.parse(row.refresh_expires_at));
+    if (!row || typeof row.public_key !== 'string' || typeof row.approved_at !== 'string' ||
+        typeof row.hard_expires_at !== 'string' || typeof row.refresh_expires_at !== 'string' ||
+        typeof row.link_auth_expires_at !== 'string') return;
+    const expiresAt = Math.min(config.v1ExpiresAtMs, Date.parse(row.approved_at) + days * 86_400_000,
+      Date.parse(row.hard_expires_at), Date.parse(row.refresh_expires_at),
+      renewing ? Infinity : Date.parse(row.link_auth_expires_at));
     const raw = Buffer.from(row.public_key, 'base64');
     if (now() < expiresAt && raw.length === 32 && fingerprint(raw) === row.fingerprint) {
       return { publicKey: publicKeyObject(raw), expiresAt, operate: row.operate === true };
     }
+  }
+
+  const lookup = (nodeId: string, ref: string) => approvedKey(nodeId, ref, false);
+
+  // Only the link deadline may lapse before a refresh. Lock service acceptance
+  // across the check and the mesh transaction that consumes the signed nonce.
+  function withRenewableKey(nodeId: string, ref: string, act: () => Promise<Response>) {
+    return adapter.withTransaction(async tx => {
+      await tx.all('select enrolment_ref from remote.cme_enrolments where enrolment_ref=? for update', [ref]);
+      return context.run(tx, async () => {
+        if (!await approvedKey(nodeId, ref, true)) return Response.json({ code: 'refresh-refused' }, { status: 403 });
+        return act();
+      });
+    });
   }
 
   function serialized<T>(ref: string, act: (tx: Session) => Promise<T>) {
@@ -120,7 +140,7 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     });
   }
 
-  return { authority, acceptRemote, initialize, schemaCompatible, lookup, serialized,
+  return { authority, withRenewableKey, acceptRemote, initialize, schemaCompatible, lookup, serialized,
     async close() { authority.stop(); await pool.end(); } };
 }
 
