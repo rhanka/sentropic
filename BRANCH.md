@@ -1,72 +1,65 @@
-# feat(remote): share structured trunk records and cursor-aware chat SSE
+# feat(cluster-mesh): verify canonical linked graph bytes
 
 ## Objective
-- [x] Define the workstation chat wire profile and reusable vectors for Remote and h2a.
+- [x] Bind graph blocks and manifests to the exact safe UTF-8 bytes for GRAPH-EMBED M18.
 
 ## Scope / Guardrails
-- [x] No persistence, API execution, publication, deployment or new feature switches.
-- [x] Keep terminal credit independent and require direction and an authorized open channel.
+- [x] Use synthetic records and structural Engram pins only. Keep codecs and the reader for subsequent lots.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `package-lock.json`
-  - `packages/cluster-mesh/src/trunk/**`
-  - `packages/cluster-mesh/src/memory/host-entry.ts`
-  - `packages/cluster-mesh/src/modules/catalog.ts`
-  - `packages/cluster-mesh/tests/modules/registry.spec.ts`
-  - `packages/cluster-mesh/tests/remote/**`
-  - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
+  - `deploy/ci/pages-prod/operator.mjs`
+  - `scripts/ci/pages-prod.test.mjs`
+  - `Makefile`
+  - `packages/cluster-mesh/src/graph/**`
+  - `packages/cluster-mesh/src/compile/contract/**`
+  - `packages/cluster-mesh/src/shared/canonical.ts`
+  - `packages/cluster-mesh/tests/graph/**`
   - `packages/cluster-mesh/package.json`
   - `packages/cluster-mesh/CHANGELOG.md`
-  - `packages/chat-server/src/index.ts`
-  - `packages/chat-server/tests/**`
-  - `packages/chat-server/package.json`
-  - `packages/chat-server/CHANGELOG.md`
-  - `spec/SPEC_EVOL_REMOTE_FASTLANE.md`
+  - `packages/cluster-mesh/src/memory/host-entry.ts`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
+  - `package-lock.json`
 - **Forbidden Paths (must not change in this branch)**:
-  - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `.github/workflows/**`
 - **Exception process**:
-  - [x] Record reason, impact and rollback before changing scope.
+  - [x] Record reason, impact and rollback before exceptions.
+
+## Pages rollout exception for PR 1263
+- [x] BR1263-EX1 — Allow Makefile to expose a sequenced rollout, offline recovery and local tests. Existing deploy cannot hold IdP through API migrations. Impact is limited to explicit new targets and their validation. Revert the targets and helpers to withdraw the procedure and keep production on hold.
+
+## fix(prod): adapt Pages operator to live export lock and absent artifact-content
+- [x] Keep the exporter precheck and leave image updates to the platform admin.
+- [x] Allow an absent artifact-content deployment during rollback and resume. Still block on replicas, lingering pods or other kubectl errors.
+- [x] Run `make test-pages-prod API_PORT=9995 UI_PORT=6195 MAILDEV_UI_PORT=1995 ENV=test-prod-fix` without cluster access.
+- [x] BR1266-EX1 — Run test-pages-prod at nice 19 in local and CI runs. The Makefile change selects full integration for the mixed operator and test change required by consumer-contracts. Remove the nice prefix to revert.
+
+## fix(prod): accept the live pg/ backup prefix in the Pages operator
+- [x] BR1267-EX1 — Set `KUBECONFIG=/dev/null` for the offline Pages tests so they never inherit a live kubeconfig. The Makefile change selects full CI for the operator and test pair required by consumer-contracts. Remove the assignment to revert.
+- [x] Accept only `app/` and `pg/` with the existing timestamp and suffix. Keep all other backup checks intact.
+- [x] Cover both prefixes, reject unknown, traversal and missing prefixes, and verify the exact upload key in `scripts/ci/pages-prod.test.mjs`.
+- [x] Run `make test-pages-prod API_PORT=9996 UI_PORT=6196 MAILDEV_UI_PORT=1996 ENV=test-prod-fix2` without cluster access.
 
 ## Feedback Loop
-- [x] BR1277-EX2. The transport CI caught an unlocked archive install. Use the frozen consumer resolver and verify the lockfile gate.
-- [x] BR1277-EX1. The 0.32.0 bump otherwise refuses the packaged Comments module. Move only its upper bound and rejection test to 0.33.0. Revert both with the version bump.
-- [x] Register the new exports and SessionTurnEvent type closure. Validate detached profile checks with both trunk ownership inventories.
-- [x] Use allow-once, allow-always and deny. Legacy peers without a watch remain terminal-only.
+- [x] Stack 0.31.4 on #1256 (61119d4e6). Both PRs target main to run CI. Merge #1256 first. Leave merging to the conductor.
 
 ## AI Flaky tests
-- [x] No provider calls or flaky exclusions.
+- [x] Offline vectors only.
 
 ## Orchestration Mode (AI-selected)
-- [x] Multi-branch. Independent shared library lane for transport, projection and commands.
+- [x] Multi-branch. Run M2 then M18 serially on 9192/5392/1192 with ENV=test-graph-m2.
 
 ## UAT Management (in orchestration context)
-- [x] Package checks here. Integrated browser and native delivery belong to G1.
+- [x] Package only. No interactive UI changes.
 
 ## Plan / Todo (lot-based)
-- [x] Baseline verified on feat/rcc-mesh. Use Make with 9961, 6161, 1961 and ENV=test-rcc-mesh.
-- [x] M1a Bump mesh and align package fixtures.
-- [x] M1b Export turn, input and permission refinements.
-- [x] M2a Close status, approval and receipt metadata.
-- [x] M2b Test boundaries and rejection in tests/remote/sx.spec.ts.
-- [x] M3 Validate watch direction, binding and monotone credit in tests/remote/sx-watch.spec.ts.
-- [x] M4a Share positive and negative vectors and document consumption.
-- [x] M4b Verify packed codec and unchanged terminal vectors.
-- [x] T1 Export chat-server SSE with cursor and test exact bytes in tests/sse.spec.ts.
-- [x] X0 fixtures exercise both llm-mesh decoders, reject native fields and check for HTTP, turn or shell dispatch in tests/remote/sx-consumer.spec.ts.
-- [x] X0 Run decoder, history, projection and turn regression suites plus consumer fixtures.
-- [ ] Gates Verify package checks, manifests, CI and review before handoff.
-- [x] Confirm allow-once, allow-always and deny through packed approvals, native delivery, resolution and gap frames.
-- [x] Run `make -f Makefile -f packages/cluster-mesh/tests/remote/sx-packed.mk test-sx-packed PACK_DESTINATION=tmp/rcc-final API_PORT=9961 UI_PORT=6161 MAILDEV_UI_PORT=1961 ENV=test-rcc-mesh` after packing there.
-- [x] Verify independent install of both archives with llm-mesh 0.38.18, TypeScript and SSE output.
-- [x] Verify cluster-mesh 0.32.0 SHA-256 `f482ad7411d5f2923247f2481075a290472a6c5a9c4de6154e4661b38fc59ff4`.
-- [x] Verify chat-server 0.5.0 SHA-256 `637fb9e8a8dea94ad5fd30789942aea1ec7ba39eec9cd627173796ad7b6fd00b`.
-- [x] Pass 2270 llm-mesh, 796 chat-core, 558 chat-ui, 32 chat-server and 104 PostgreSQL API session-turn tests. Use one worker per suite, Docker init for subprocess handling and threads for the chat suites.
-- [x] Keep this branch independent of sibling merges. Release and integrated native qualification remain with the conductor.
-- [x] Pass cluster-mesh lint, typecheck and the full default suite with 3333 passed, 382 skipped and two todo. Use tmpfs for SQLite.
-- [x] Pass chat-server typecheck and the cluster-mesh candidate build, verification and isolated CI installation with identical SHA-256.
+- [x] Exercise Node SHA-256, byte limits and canonical refusals in tests/graph/bytes.spec.ts.
+- [x] Share the canonical encoder and digest with compile and rerun tests/compile and tests/graph.
+- [x] Compare the same vectors in sandboxed Chromium via tests/graph/opaque.mk and opaque.mjs.
+- [x] Align the host version and packaging fixtures for 0.31.4. Run package tests, type checks, lint and build.
+- [x] Confirm Chromium 153.0.8010.12 reported null origin and about:srcdoc without Web Crypto. Both byte vectors and all 17 refusals matched Node.
+- [x] Reproduce with `nice -n 19 make -f Makefile -f packages/cluster-mesh/tests/graph/opaque.mk test-graph-opaque API_PORT=9192 UI_PORT=5392 MAILDEV_UI_PORT=1192 ENV=test-graph-m2`.
