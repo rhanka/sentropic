@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { validateBuildOutput, type BuildOutputEntry } from '../src/server/build-output.js';
 import { ArtifactOperationError, classifyArtifactFailure } from '../src/server/failures.js';
 
-// A-LIVE §8.3 / §10 lot 2 boundary fixtures: 255/256 files, 16 MiB±1 per file, 64 MiB±1 in total.
+// A-LIVE §8.3 / §10 lot 2 boundary fixtures: 255/256 files, 32 MiB±1 per file, 64 MiB±1 in total.
 const MiB = 1024 * 1024;
 const file = (path: string, bytes = 1): BuildOutputEntry => ({ path, kind: 'file', bytes });
 const files = (count: number, bytes = 1) => [file('index.html', bytes),
@@ -23,14 +23,14 @@ describe('GB1 candidate output ceilings', () => {
     refusal(files(256), 'dist_over_limits');
   });
 
-  it('should admit a 16 MiB file and refuse 16 MiB + 1', () => {
-    expect(validateBuildOutput([file('index.html', 16 * MiB)])).toEqual([
-      { path: 'index.html', bytes: 16 * MiB, mimeType: 'text/html' }]);
-    refusal([file('index.html', 16 * MiB + 1)], 'dist_over_limits');
+  it('should admit a 32 MiB file and refuse 32 MiB + 1', () => {
+    expect(validateBuildOutput([file('index.html', 32 * MiB)])).toEqual([
+      { path: 'index.html', bytes: 32 * MiB, mimeType: 'text/html' }]);
+    refusal([file('index.html', 32 * MiB + 1)], 'dist_over_limits');
   });
 
   it('should admit 64 MiB in total and refuse 64 MiB + 1', () => {
-    const full = files(4, 16 * MiB);
+    const full = files(2, 32 * MiB);
     expect(validateBuildOutput(full).reduce((sum, entry) => sum + entry.bytes, 0)).toBe(64 * MiB);
     refusal([...full, file('assets/extra.css', 1)], 'dist_over_limits');
   });
