@@ -16,6 +16,7 @@
   - `packages/cluster-mesh/CHANGELOG.md`
   - `packages/cluster-mesh/src/live/**`
   - `packages/cluster-mesh/src/memory/host-entry.ts`
+  - `packages/cluster-mesh/src/modules/catalog.ts`
   - `packages/cluster-mesh/tests/live-sloc-*.spec.ts`
   - `packages/cluster-mesh/tests/fixtures/engram-live-contract-probe.json`
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
@@ -52,6 +53,7 @@
   - `.github/workflows/**`
 - **Exception process**:
   - [ ] Record reason, impact and rollback before touching any conditional or forbidden path.
+  - [x] SLOC-CI-EX1 permits `Makefile`, `.dockerignore` and `api/Dockerfile` to include `spec/CLI5_PRODUCT.md` in the CI toolbox and its cache key. The production image does not copy the spec. Revert the three build changes together if the spec test moves out of the toolbox.
 
 ## Feedback Loop
 - [ ] Blocked on upstream `@sentropic/agent-stats-core@0.4.0` (`./sloc`, `monthStartIso`) and `@sentropic/engram-live@0.2.0-pre.2` (`mergedAt`, probe result) for SLOC-2a/2b/2d/2e/3c; continuing with all independent sentropic increments.
