@@ -45,6 +45,7 @@
 - [ ] On preprod, compare the CLI fingerprint and code, confirm with a passkey and check remote up. Repeat with denial.
 
 ## Plan / Todo (lot-based)
+- [x] Keep the 0.19.4 archive pin with Artifacts 0.2.34 and Cluster Mesh 0.31.5 from #1285.
 - [x] Integrate #1285 with the profile export and preserve owner verification instructions.
 - [x] List owner workstations and reject a changed anomaly during review in enrollment-pg.ts.
 - [x] Offer per-device verification and revocation in the signed-in shell.
@@ -62,6 +63,7 @@
 - [x] Bind lease deadlines to live service approval in enrollment-store.ts and trunk-v1.ts.
 - [x] Verify the refresh key projection in credential-projection.test.ts.
 - [ ] Verify type checking, relocation and database gates with the deployment routes.
+- [x] Integrate #1281 at 118fafff6 with the tested Cluster Mesh 0.31.5 packaging fixture.
 - [x] Check the enterprise vector, pin and invalid metadata in activation.test.ts.
 - [x] Export the profile without credentials or automatic endpoint discovery.
 - [x] Match h2a #1182 at 099f1560b for identifiers, account bindings and preprod markers.
@@ -87,10 +89,13 @@
 - [x] Preserve Origin on the same-site passkey form POST in Chromium.
 - [x] Integrate main through 59c70f8fe and preserve the Remote plan.
 - [x] Pin the selected fixture to auth-hono 0.19.3 and the packed sibling integrity from job 155627244344.
-- [ ] Check lazy packaging in CI.
+- [x] Check lazy packaging in CI on c3de4a8ca.
+- [x] Integrate main through c2fb81fe0, retaining artifacts 0.2.34 and auth-hono 0.19.3 in the selected fixture.
 - [x] Bind enrollment, owner proofs and the broker to the configured cluster and OIDC origin.
 - [x] Validate configured production, enterprise and explicit qualification profiles in activation.test.ts.
 - [x] Store explicit Remote acceptance in the approval transaction and restrict the provisioned key to qualification.
 - [x] Exercise separate workstation decisions and explicit Remote acceptance in migration-job-pg.test.ts and enrollment-ui.test.ts.
 - [x] Document profile selection, one signed request per workstation, passkey scope and service limits.
-- [ ] Verify type checks, tests, PR checks and review.
+- [x] Validate the Remote candidate, lazy packaging and ci-gate on d44919bd4.
+- [x] Integrate c48ac7127 with its Cluster Mesh 0.31.5 fixture and retain the Remote plan.
+- [ ] Verify final PR checks and review.
