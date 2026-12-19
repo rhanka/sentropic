@@ -89,7 +89,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   bar.append(caption, feedback, toolbar, tabs);
   mainPanel.append(empty.panel, bar, conversation, detail);
   const workspace = Object.assign(doc.createElement('st-chat-code-workspace'), {
-    layout: 'embedded', mainId: mainPanel.id, compactBreakpoint: 768, className: 'st-appShell__body',
+    layout: 'embedded', controlled: true, mainId: mainPanel.id, compactBreakpoint: 768, className: 'st-appShell__body',
   });
   list.slot = 'side-pane';
   empty.panel.slot = 'empty';
@@ -154,18 +154,18 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   function intent(type: string, detail: object) {
     workspace.dispatchEvent(new doc.defaultView!.CustomEvent(type, { detail, bubbles: true, composed: true }));
   }
-  const sessions = action(tabs, 'Sessions', () => intent('st-pane-change', { pane: 'side-pane', open: true }));
-  const dismiss = action(header, '', () => intent('st-pane-change', { pane: 'side-pane', open: false }), 'ghost');
+  const sessions = action(tabs, 'Sessions', () => intent('st-pane-change', { pane: 'sessions', open: true }));
+  const dismiss = action(header, '', () => intent('st-pane-change', { pane: 'sessions', open: false }), 'ghost');
   const toggle = action(tabs, 'Terminal', () => intent('st-pane-change', { pane: 'terminal', open: detail.hidden }));
   workspace.addEventListener('st-pane-change', event => {
     const change = (event as CustomEvent).detail;
     if (!active || typeof change?.open !== 'boolean') return;
-    if (change.pane === 'side-pane') {
+    if (change.pane === 'sessions') {
       drawer = change.open;
       syncPane();
       (drawer ? list.querySelector<HTMLElement>('[aria-current]') ?? dismiss : sessions).focus();
     } else if (change.pane === 'terminal' || change.pane === 'conversation') {
-      const show = change.pane === 'terminal' && change.open;
+      const show = change.pane === 'terminal' ? change.open : !change.open;
       pane = show ? isWide() && (win?.innerWidth ?? 0) >= 1200 ? undefined : 'terminal' : 'conversation';
       syncPane();
     }
