@@ -112,5 +112,24 @@ export function sxWireVectors() {
     { ...nodeToApp[0], cliSeq: 0 },
   ];
 
-  return { appToNode, nodeToApp, boundary, invalid };
+  // Schema-valid commands checked against the live offers. A new offer revision retires every old choice.
+  const reoffered: SxApproval = { ...approval, offerRevision: 'o1b', choices: [approval.choices[0], approval.choices[2]] };
+  const offers = { approval, question, reoffered };
+  type Case = [keyof typeof offers, unknown];
+  const membership: { offers: typeof offers; accepted: Case[]; rejected: Case[] } = { offers,
+    accepted: [['approval', permission], ['question', answer], ['question', cancel],
+      ['reoffered', { ...permission, offerRevision: 'o1b' }]],
+    rejected: [
+      ['reoffered', { ...permission, choiceId: 'c2', offerRevision: 'o1b' }], ['reoffered', permission],
+      ['approval', { ...permission, choiceId: 'c9' }], ['approval', { ...permission, argsDigest: 'b'.repeat(64) }],
+      ['approval', { ...permission, requestId: 'r9' }], ['approval', answer],
+      ['question', { ...cancel, action: 'skip' }], ['question', { ...answer, answers: [answer.answers![1]] }],
+      ['question', { ...answer, answers: [...answer.answers!].reverse() }],
+      ['question', { ...answer, answers: [{ fieldId: 'f1', type: 'skip' }] }],
+      ['question', { ...answer, answers: [{ fieldId: 'f1', type: 'selection', optionIds: ['o1', 'o2'] }] }],
+      ['question', { ...answer, answers: [answer.answers![0], { fieldId: 'f9', type: 'skip' }] }],
+      ['question', { ...answer, answers: [{ fieldId: 'f1', type: 'selection', optionIds: ['o1'], other: 'x' }] }],
+    ],
+  };
+  return { appToNode, nodeToApp, boundary, invalid, membership };
 }
