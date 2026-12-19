@@ -1,0 +1,32 @@
+@font-face {
+  font-family: Inter;
+  src: url('/assets/inter.woff2') format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body, h1, h2, p, ul { margin: 0; }
+ul { list-style: none; padding: 0; }
+button, input, select { font: inherit; }
+button { border: 0; }
+body {
+  font: 1rem/1.5 var(--st-font-sans);
+  color: var(--st-semantic-text-primary);
+  background: var(--st-semantic-surface-default);
+}
+
+/* FitAddon needs a sized host before xterm opens. */
+#terminal-output {
+  min-inline-size: 0;
+  block-size: 50dvh;
+  overflow: hidden;
+  background: var(--st-semantic-surface-inverse);
+  color: var(--st-semantic-text-inverse);
+}
+#terminal-output .xterm { height: 100%; padding: var(--st-spacing-2); }
+#terminal-output .xterm-viewport { background: var(--st-semantic-surface-inverse); }
+@media (max-width: 48rem) {
+  #terminal-output { block-size: 38dvh; }
+}
