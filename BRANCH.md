@@ -1,6 +1,7 @@
-# feat(remote): store individual workspace decisions and private run reservations
+# feat(remote): verify pair confirmations and fence first sends by writer lease
 
 ## Objective
+- [x] Keep site confirmation separate from transport, enrollment and the per-effect lease.
 - [x] Persist one workspace decision at a time and reserve a private thread for an opaque h2a #1185 run.
 - [x] Require an owner passkey bound to one anomaly snapshot or one enrollment revocation.
 - [x] Extend #1281 with the existing Cluster Mesh signed status and refresh protocol.
@@ -46,6 +47,10 @@
 - [ ] On preprod, compare the CLI fingerprint and code, confirm with a passkey and check remote up. Repeat with denial.
 
 ## Plan / Todo (lot-based)
+- [x] Record one scoped decision per reserved request in the rollout database and include it in migration-job-pg.test.ts.
+- [ ] Exercise agreement, conflict, replay, read-only policy and writer expiry in fixtures/enrollment-pg.ts.
+- [ ] Apply the site checks to h2a #1149 share revisions and #1151 grant and lease deadlines.
+- [ ] Run type checks, database, manifest and Remote suites.
 - [x] Expose one pending workspace at a time to the signed-in owner and test create, link, cancel, origin and hold checks in enrollment-pg.ts.
 - [x] Preserve per-workstation recovery and workspace checks in the same enrollment store.
 - [x] Apply workspace and pair storage twice and cover backup counts in migration-job-pg.test.ts.

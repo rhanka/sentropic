@@ -90,6 +90,7 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
   async function schemaCompatible() {
     await initialize();
     await pool.query('select accepted_services from remote.cme_enrolments limit 0');
+    await pool.query('select confirmation_digest,outcome from remote.pair_decisions limit 0');
     await pool.query('select enrolment_ref,decision from remote.workspace_decisions limit 0');
     await pool.query('select digest, expires_at from remote.status_replays limit 0');
     return true;
