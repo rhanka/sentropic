@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { StreamEvent } from '@sentropic/llm-mesh';
-import { isSxRecord, trunkRecordJcsBytes, type SxEvent } from '../../src/trunk/index.js';
+import { validateTrunkRecord, isSxRecord, trunkRecordJcsBytes, type SxEvent } from '../../src/trunk/index.js';
 
 const base = { v: 1, sid: 'session', ch: 2, s: 1 } as const;
 const event = <K extends SxEvent['kind']>(kind: K, data: unknown, turnId = 'assistant') => ({
@@ -87,4 +87,15 @@ it('round-trips both directions and rejects every negative shared vector', async
     });
   }
   for (const bad of invalid) expect(isSxWatch(bad) || isSxRecord(bad)).toBe(false);
+});
+
+it('accepts the same three explicit decisions in the envelope, command and native resolution', () => {
+  for (const decision of ['allow', 'deny', 'allow-once', 'allow-always', 'always', 'expired', 'cancelled']) {
+    const command = { ...base, t: 'sx.permission', requestId: 'request', argsDigest: 'a'.repeat(64), decision };
+    const accepted = decision === 'allow-once' || decision === 'allow-always' || decision === 'deny';
+    expect(validateTrunkRecord(command).ok, decision).toBe(accepted);
+    expect(isSxRecord(command), decision).toBe(accepted);
+    expect(isSxRecord(status('approval_resolved', { displayId: 'a', outcome: decision })), decision)
+      .toBe(accepted || decision === 'expired' || decision === 'cancelled');
+  }
 });
