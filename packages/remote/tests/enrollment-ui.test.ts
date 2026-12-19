@@ -24,6 +24,7 @@ for (const decision of ['approve', 'deny', 'expired', 'missing proof']) {
       if (String(url).endsWith('/view')) return Response.json({
         deviceName: '<img src=x>', publicOrigin: 'https://remote.example', fingerprint: 'ABCD-EFGH-IJKL-MNOP',
       });
+      assert.deepEqual((init?.body as URLSearchParams).getAll('service'), decision === 'deny' ? [] : ['remote']);
       if (decision === 'missing proof') return Response.json({ code: 'step-up-required' }, { status: 403 });
       return Response.json({ status: decision === 'approve' ? 'approved' : 'denied' });
     };
@@ -50,6 +51,7 @@ for (const decision of ['approve', 'deny', 'expired', 'missing proof']) {
     const language = root.querySelector('select')!;
     language.value = 'fr';
     language.dispatchEvent(new window.Event('change'));
+    assert.match(root.textContent!, /Remote pour ce poste uniquement/u);
     assert.match(root.textContent!, /Empreinte de la clé/u);
     const submitter = button(root, decision === 'deny' ? 'Refuser avec une clé d’accès' : 'Approuver avec une clé d’accès');
     const form = submitter.form!;

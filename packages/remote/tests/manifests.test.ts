@@ -100,6 +100,7 @@ function assertWorkload(docs: Manifest[], tier: keyof typeof tiers, namespace: s
   for (const key of Object.keys(merged)) {
     assert.ok(!/^REMOTE_[A-Z0-9_]*_(?:SECRET|KEY|URL|CREDENTIAL)$/u.test(key), key + ' must be projected by reference');
   }
+  assert.equal(merged.REMOTE_CLUSTER_PROFILE, tier === 'preprod' ? 'qualification' : 'production');
   assert.equal(merged.REMOTE_TENANT_ID, 'sentropic');
   assert.equal(merged.REMOTE_OIDC_ISSUER, tiers[tier].issuer);
   assert.equal(merged.REMOTE_OIDC_CLIENT_ID, 'remote');
