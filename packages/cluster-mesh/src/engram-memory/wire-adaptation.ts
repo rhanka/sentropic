@@ -4,7 +4,7 @@
 // helpers translate both ways at the neutral-handle boundary; validation,
 // allocation, durability and authority remain in the real kernel.
 
-import { isCanonicalU64, isMemoryLexicalTombstone, MemoryCanonicalJsonError, memoryJcs, type MemoryEncodedValue } from './codec.js';
+import { isCanonicalU64, isMemoryLexicalTombstone, MemoryCanonicalJsonError, memoryJcs, memoryStateKey, type MemoryEncodedValue } from './codec.js';
 import { isMemoryAdmissionOutcome, isMemoryCaptureProof } from './validation.js';
 import { StorageInvalidCommandError } from '../storage/errors.js';
 import type { U64AtomicUnit } from '../storage/atomic.js';
@@ -112,6 +112,37 @@ export const translateMemoryAggregateRead = (
     return memoryJcs(captureProofToWire(parsed));
   }
   return memoryJcs(parsed['proof']);
+};
+
+/** Read direction of a candidate control. Engram 0.29.2 withdraws a candidate in
+ * the journal and its fold state but leaves the stored control pending; the next
+ * open then finds a pending control without envelope and refuses the whole store.
+ * The fold state, which that open holds to the journal, says the control is
+ * closed. Any other disagreement is passed through for Engram to refuse. */
+export const settleWithdrawnControlRead = async (
+  key: string, value: MemoryEncodedValue, readStored: (key: string) => Promise<EncodedValue | null>,
+): Promise<MemoryEncodedValue> => {
+  if (!key.startsWith('["memory-pending-control-v1",')) return value;
+  const control = parseStored(value.data);
+  if (control['state'] !== 'pending' || typeof control['candidate_id'] !== 'string') return value;
+  const state = await readStored(memoryStateKey('candidate', control['candidate_id']));
+  return state !== null && parseStored(state.data)['state'] === 'withdrawn' ? memoryJcs({ ...control, state: 'withdrawn' }) : value;
+};
+
+/** Write direction of the same defect: until its next open, the engine still holds
+ * a withdrawn candidate as pending and would admit it. An admission outcome is
+ * refused once the stored fold state of its candidate is closed, with the answer
+ * a reopened engine gives: no such candidate. A missing state stays the kernel's to refuse. */
+export const assertAdmissionOfPending = async (
+  updates: readonly { readonly key: string }[], readStored: (key: string) => Promise<EncodedValue | null>,
+): Promise<void> => {
+  for (const { key } of updates) {
+    if (!isMemoryOutcomeKey(key)) continue;
+    const state = await readStored(memoryStateKey('candidate', (JSON.parse(key) as string[])[1]!));
+    if (state !== null && parseStored(state.data)['state'] !== 'pending') {
+      throw Object.assign(new Error('the candidate is no longer pending'), { code: 'not-found' });
+    }
+  }
 };
 
 /** Journal append bytes: carry the intent hash in stored bytes only. */

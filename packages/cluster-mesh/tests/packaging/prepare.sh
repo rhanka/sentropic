@@ -122,7 +122,8 @@ if [ -n "$receipt" ]; then cp "$receipt" "$auth_ui_tgz"; fi
 
 # The candidate's @sentropic/contracts floor is a same-PR release, so no committed lock carries its
 # metadata yet. Authorize the packed contracts archive for every fixture that installs the candidate,
-# and prove which release the installed mesh resolves (tests/packaging/pages-consumer.spec.ts).
+# and prove which release the installed mesh resolves (tests/packaging/remote-consumer.spec.ts and
+# tests/packaging/pages-consumer.spec.ts).
 # Prefer a verified sibling receipt or candidate closure archive before requiring a local build.
 receipt="$(node "$here/siblings.mjs" candidate "$siblings" @sentropic/contracts "$(train_version contracts)")"
 if [ -n "${CLUSTER_MESH_CANDIDATES:-}" ] || [ -z "$receipt" ]; then
@@ -181,11 +182,13 @@ oauth_verify_spec="$(src @sentropic/oauth-verify "$OAUTH_VERIFY")"
 export CM_OAUTH_VERIFY_SPEC="$oauth_verify_spec"
 selected_oauth_verify=""
 case "$oauth_verify_spec" in file:*) selected_oauth_verify="@sentropic/oauth-verify=$oauth_verify_spec" ;; esac
+export CM_CONTRACTS_SPEC="$contracts_spec"
 # Archive manifests authorize transitive workspace/sibling candidates for every frozen install.
 node --input-type=module -e '
   import fs from "node:fs";
   const overrides = { "@sentropic/mcp-platform": "file:" + process.argv[2] };
   if (process.argv[3].startsWith("file:")) overrides["@sentropic/oauth-verify"] = process.argv[3];
+  if (process.env.CM_CONTRACTS_SPEC.startsWith("file:")) overrides["@sentropic/contracts"] = process.env.CM_CONTRACTS_SPEC;
   for (const dir of [process.argv[1], process.argv[1] + "/src"]) {
     fs.writeFileSync(dir + "/package.json", JSON.stringify({ private: true, overrides }));
   }
@@ -211,6 +214,9 @@ consumer() {
       [platform]: platformSpec };
     if ((process.env.CM_OAUTH_VERIFY_SPEC ?? "").startsWith("file:")) {
       overrides["@sentropic/oauth-verify"] = process.env.CM_OAUTH_VERIFY_SPEC;
+    }
+    if (process.env.CM_CONTRACTS_SPEC.startsWith("file:")) {
+      overrides["@sentropic/contracts"] = process.env.CM_CONTRACTS_SPEC;
     }
     if (Object.keys(overrides).length) pkg.overrides = overrides; else delete pkg.overrides;
     fs.writeFileSync(path, JSON.stringify(pkg, null, 2) + "\n");' "$dir" "$platform_tgz" "$@"
@@ -266,6 +272,11 @@ fixture bare
 (cd "$work/bare" && node "$source_root/scripts/ci/locked-consumer.mjs" $quiet "$tgz" "$contracts_tgz" >/dev/null)
 
 # Isolated candidate consumer: the packed candidate plus the packed contracts release, nothing else.
+# Proves the contracts release the installed mesh resolves, the public compose/remote and hono seam
+# subpaths and their runtime exports (remote-consumer.spec.ts).
+consumer "$work/remote-consumer" "@sentropic/cluster-mesh=file:$tgz" "@sentropic/contracts=$contracts_spec"
+(cd "$work/remote-consumer" && node "$source_root/scripts/ci/locked-consumer.mjs" $quiet >/dev/null)
+tuple remote-consumer
 # Proves the contracts release the installed mesh resolves, the public compose/pages subpath and its
 # runtime export (pages-consumer.spec.ts).
 consumer "$work/pages-consumer" "@sentropic/cluster-mesh=file:$tgz" "@sentropic/contracts=$contracts_spec"

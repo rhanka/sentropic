@@ -1,0 +1,23 @@
+# The reviewed SQL is the only copy: the migration Job mounts this ConfigMap
+# instead of carrying an inlined script that could drift from the files.
+#
+# Kustomize only loads files below its own kustomization directory, so the
+# generator lives here rather than in `k8s/base`. `make render-remote-manifests`
+# builds this directory too, and the overlay consumes it as a resource.
+#
+# The migration Job is the single executable owner of first application: it
+# applies every reviewed file below in dependency order. The step-up /
+# control-state migration (`remote.step_up_jti`, `remote.v1_control_state`,
+# the restricted maintenance functions and their grants) is carried verbatim
+# from the server branch `feat/remote-monday-server` — its content stays
+# server-owned, this tree only resolves the merge — and runs first because
+# the audit reconciler reads `remote.v1_control_state`. The audit schema is
+# this branch's own file, resolved to the extended r4 version (write-ahead
+# intent/outcome pairs and the two-argument reconciler).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+configMapGenerator:
+  - name: remote-sql
+    files:
+      - step-up-schema.sql
+      - audit-schema.sql

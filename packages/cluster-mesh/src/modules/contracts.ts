@@ -25,6 +25,7 @@ export const CLUSTER_MESH_PROVIDER_MODULE_IDS = [
   'mcp/artifacts',
   'mcp/memory',
   'engram-memory/substrate',
+  'engram-memory/session-front',
   'memory',
   'comments',
   'notifications',

@@ -166,6 +166,9 @@ export interface AuthUiLabels {
   // BR-39e Lot 6 (D17) — social/enterprise federation.
   federationDividerLabel: string;
   federationContinueWith: string;
+  federationVerifyTitle: string;
+  federationVerifySubtitle: string;
+  federationVerifyMissing: string;
   identitiesTitle: string;
   identitiesSubtitle: string;
   identitiesEmpty: string;

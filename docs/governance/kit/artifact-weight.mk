@@ -12,14 +12,20 @@ check-artifact-budget: ## Build and enforce dossier artifact budgets, including 
 build-artifact-budget: prepare-artifact-main ## Test data boundaries and build baseline, typical and full-governance fixtures
 	@$(ARTIFACT_RUN) -e ARTIFACT_COMMIT="$$(git rev-parse HEAD)" $(ARTIFACT_NODE_IMAGE) sh -ec 'trap "rm -rf node_modules" EXIT; npm ci --force --no-audit --no-fund >/dev/null; node --test scripts/artifact-input.test.mjs scripts/portable.test.mjs scripts/artifact-budget.test.mjs; node scripts/build-artifact-fixture.mjs baseline; node scripts/build-artifact-fixture.mjs typical; node scripts/build-artifact-fixture.mjs governance; node scripts/check-governance-equivalence.mjs; mkdir -p .cache; node scripts/check-geometry.mjs; node scripts/check-routing-budget.mjs'
 
+# Both renderers use the patched install. Apply the exact Vite patch to the reference in memory.
+ARTIFACT_LOCK_COMPARE := map(del(.packages["node_modules/dompurify"] | .version, .resolved, .integrity)) | \
+	.[1].packages[""].devDependencies.vite = "7.3.8" | \
+	.[1].packages["node_modules/vite"] += {version: "7.3.8", \
+		resolved: "https://registry.npmjs.org/vite/-/vite-7.3.8.tgz", integrity: $$integrity} | \
+	.[0] == .[1]
+
 .PHONY: prepare-artifact-main
 prepare-artifact-main: ## Extract the immutable main renderer for direct figure/route comparison
 	@git cat-file -e "$(ARTIFACT_MAIN_REF)^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$(ARTIFACT_MAIN_REF)"
 	@mkdir -p docs/governance/kit/.cache/artifact-weight/main-source
 	@git archive "$(ARTIFACT_MAIN_REF)" docs/governance/kit | tar -x -C docs/governance/kit/.cache/artifact-weight/main-source
 	@git rev-parse "$(ARTIFACT_MAIN_REF)^{commit}" > docs/governance/kit/.cache/artifact-weight/main-source/commit.txt
-	# Both renderers share the current install. Permit the DOMPurify security update while checking the rest of the graph.
-	@jq -es 'map(del(.packages["node_modules/dompurify"] | .version, .resolved, .integrity)) | .[0] == .[1]' \
+	@jq -es --arg integrity "$(VITE_738_INTEGRITY)" '$(ARTIFACT_LOCK_COMPARE)' \
 		docs/governance/kit/package-lock.json docs/governance/kit/.cache/artifact-weight/main-source/docs/governance/kit/package-lock.json >/dev/null
 
 probe-artifact-budget: ## Verify offline interactions and include cold startup requests in size accounting

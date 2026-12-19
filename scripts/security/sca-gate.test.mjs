@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { inRange, lockDirs, lockPartition, parseRegister, registerMatch, auditFindings, advisoryFindings, routeAdvisoryErrors, clean, cmp, MODES, walkLocks, issueLine, errorAnnotation, manifestWarning } from './sca-gate.mjs';
+import { inRange, lockDirs, lockPartition, parseRegister, registerMatch, auditFindings, advisoryFindings, routeAdvisoryErrors, clean, cmp, MODES, walkLocks, catalogProfiles, issueLine, errorAnnotation, manifestWarning } from './sca-gate.mjs';
 
 test('should evaluate advisory ranges', () => {
   assert.equal(inRange('1.19.17', '< 1.19.18'), true);
@@ -114,12 +114,33 @@ test('should surface fetch failures and paginate full pages', async () => {
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const EXPECTED_COVERED = ['.', 'api', 'apps/auth-idp/web', 'apps/sandbox-node/k8s/build-tools', 'e2e', 'e2e/npm-toolchain', 'packages/llm-mesh/seat-tools',
-  'spec/ci-cd-ten-minutes/dossier', 'tools/scw-tem-mock', 'ui'];
+  'packages/remote', 'spec/ci-cd-ten-minutes/dossier', 'tools/scw-tem-mock', 'ui'];
 
 test('should pin the real covered lock set and have no manifest-less covered lock', () => {
   const { covered } = lockPartition(walkLocks(repoRoot));
   assert.deepEqual(covered, EXPECTED_COVERED);
   assert.deepEqual(covered.filter(d => !existsSync(path.join(repoRoot, d, 'package.json'))), []);
+});
+
+test('should exclude GHSA-p4f5-76q4-ffq7 from Vite locks including dev, docs and CI tools', () => {
+  const affected = [
+    '>=4.0.0, <6.4.6', '>=7.0.0, <7.3.8', '>=8.0.0, <8.1.7',
+    '>=8.2.0, <8.2.5', '>=8.3.0, <8.3.7',
+  ];
+  const check = (source, lock) => {
+    for (const [location, pkg] of Object.entries(lock.packages)) {
+      if (!/(^|\/)node_modules\/vite$/.test(location)) continue;
+      assert.ok(!affected.some(range => inRange(pkg.version, range)),
+        `${source} resolves ${location} to vulnerable Vite ${pkg.version}`);
+    }
+  };
+  // The runtime audit omits dev dependencies and skips the documentation kit.
+  for (const file of walkLocks(repoRoot)) {
+    // prepare-artifact-main extracts an immutable historical renderer for comparison only.
+    if (file.startsWith('docs/governance/kit/.cache/artifact-weight/main-source/')) continue;
+    check(file, JSON.parse(readFileSync(path.join(repoRoot, file), 'utf8')));
+  }
+  for (const { catalog, key, lock } of catalogProfiles(repoRoot)) check(`${catalog}:${key}`, lock);
 });
 
 test('should clean every field of annotation and issue templates', () => {

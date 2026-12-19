@@ -573,6 +573,54 @@ lock-vite-737-824: ## Bump vite 7.3.6->7.3.7 and 8.2.2->8.2.4 in root + api lock
 	@! grep -q 'vite-7.3.6.tgz' package-lock.json || (echo "❌ stale vite 7.3.6 reference remains" && exit 1)
 	@! grep -q 'vite-8.2.2.tgz' package-lock.json api/package-lock.json || (echo "❌ stale vite 8.2.2 reference remains" && exit 1)
 	@echo "✅ vite 7.3.7 / 8.2.4 in root + api locks"
+# GHSA-p4f5-76q4-ffq7 (network-exposed dev server permits remote code execution)
+# affects >=7.0.0 <7.3.8 and is patched in 7.3.8, so npm audit reports it as
+# CRITICAL on every vite 7.3.7 site: the root, ui and dossier locks plus the
+# vite@7 tool catalog profile. 7.3.8 carries byte-identical metadata (deps,
+# peers, engines, bin), so each lock delta is exactly version/resolved/integrity.
+# The nested API and catalog Vite 8 copies require their own update to 8.4.4.
+VITE_738_INTEGRITY := sha512-3tTi78MAKhVk9h+YZVXMQ8POmneJuE97QUPAWtJghHzhH7BAyiqQOC2KZh1DWOsu/USB2cRXhznPByaabvYXfw==
+.PHONY: lock-vite-7-3-8
+lock-vite-7-3-8: ## Bump vite 7.3.7 -> 7.3.8 (GHSA-p4f5-76q4-ffq7) in root, ui, dossier and tool-catalog locks (pinned, no stack)
+	@echo "🔒 Bumping vite to 7.3.8 in package-lock.json + ui/package-lock.json + the dossier lock + scripts/ci/tool-locks.json..."
+	sed -i '/"node_modules\/vite": {/,/^    },/ { s/"version": "7\.3\.7"/"version": "7.3.8"/; s|vite-7\.3\.7\.tgz|vite-7.3.8.tgz|; s|$(VITE_737_INTEGRITY)|$(VITE_738_INTEGRITY)|; }' package-lock.json ui/package-lock.json
+	sed -i 's|"node_modules/vite":{"version":"7.3.7","resolved":"https://registry.npmjs.org/vite/-/vite-7.3.7.tgz"|"node_modules/vite":{"version":"7.3.8","resolved":"https://registry.npmjs.org/vite/-/vite-7.3.8.tgz"|; s|$(VITE_737_INTEGRITY)|$(VITE_738_INTEGRITY)|; s|"vite":"7\.3\.7"|"vite":"7.3.8"|' spec/ci-cd-ten-minutes/dossier/package-lock.json
+	sed -i 's|"version":"7\.3\.7","resolved":"https://registry\.npmjs\.org/vite/-/vite-7\.3\.7\.tgz","integrity":"$(VITE_737_INTEGRITY)"|"version":"7.3.8","resolved":"https://registry.npmjs.org/vite/-/vite-7.3.8.tgz","integrity":"$(VITE_738_INTEGRITY)"|g; s|"vite":"7\.3\.7"|"vite":"7.3.8"|g; s|vite@7\.3\.7 vitest@4\.1\.12|vite@7.3.8 vitest@4.1.12|g' scripts/ci/tool-locks.json
+	@for f in package-lock.json ui/package-lock.json; do test $$(sed -n '/"node_modules\/vite": {/,/^    },/p' $$f | grep -c '"version": "7.3.8"') -eq 1 || (echo "❌ vite 7.3.8 missing in $$f" && exit 1); done
+	@test $$(grep -c '"node_modules/vite":{"version":"7.3.8"' spec/ci-cd-ten-minutes/dossier/package-lock.json) -eq 1 || (echo "❌ vite 7.3.8 missing in the dossier lock" && exit 1)
+	@test $$(grep -o '"node_modules/vite":{"version":"7.3.8"' scripts/ci/tool-locks.json | wc -l) -eq 1 || (echo "❌ vite 7.3.8 missing in tool-locks.json" && exit 1)
+	@test $$(grep -o 'vite@7\.3\.8 vitest@4\.1\.12' scripts/ci/tool-locks.json | wc -l) -eq 1 || (echo "❌ the vite@7 tool profile key was not renamed" && exit 1)
+	@! grep -q 'vite-7\.3\.7\.tgz' package-lock.json ui/package-lock.json spec/ci-cd-ten-minutes/dossier/package-lock.json scripts/ci/tool-locks.json || (echo "❌ stale vite 7.3.7 reference remains" && exit 1)
+	@echo "✅ vite 7.3.8 in root, ui, dossier and tool-catalog locks"
+# docs/governance/kit is a self-contained sub-project (not a root workspace
+# member), so lock-vite-7-3-8 does not reach it. sca-gate.mjs skips it through
+# its docs/ filter, but the pin still sits inside >=7.0.0 <7.3.8. 7.3.8 carries
+# byte-identical metadata, so the lock delta is version/resolved/integrity.
+.PHONY: lock-vite-kit-7-3-8
+lock-vite-kit-7-3-8: ## Bump vite 7.3.7 -> 7.3.8 (GHSA-p4f5-76q4-ffq7) in the governance kit pin + lock (pinned, no stack)
+	@echo "🔒 Bumping vite to 7.3.8 in docs/governance/kit/package.json + its lock..."
+	sed -i 's|"vite": "7\.3\.7"|"vite": "7.3.8"|' docs/governance/kit/package.json
+	sed -i 's|"vite": "7\.3\.7"|"vite": "7.3.8"|; /"node_modules\/vite": {/,/^    },/ { s/"version": "7\.3\.7"/"version": "7.3.8"/; s|vite-7\.3\.7\.tgz|vite-7.3.8.tgz|; s|$(VITE_737_INTEGRITY)|$(VITE_738_INTEGRITY)|; }' docs/governance/kit/package-lock.json
+	@test $$(grep -c '"vite": "7.3.8"' docs/governance/kit/package.json) -eq 1 || (echo "❌ vite 7.3.8 pin missing in docs/governance/kit/package.json" && exit 1)
+	@test $$(grep -c '"vite": "7.3.8"' docs/governance/kit/package-lock.json) -eq 1 || (echo "❌ vite 7.3.8 pin missing in the kit lock root" && exit 1)
+	@test $$(sed -n '/"node_modules\/vite": {/,/^    },/p' docs/governance/kit/package-lock.json | grep -c '"version": "7.3.8"') -eq 1 || (echo "❌ vite 7.3.8 missing in docs/governance/kit/package-lock.json" && exit 1)
+	@! grep -q 'vite-7\.3\.7\.tgz' docs/governance/kit/package-lock.json || (echo "❌ stale vite 7.3.7 reference remains" && exit 1)
+	@echo "✅ vite 7.3.8 in the governance kit pin + lock"
+# GHSA-p4f5-76q4-ffq7 also covers the vite 8 line (>=8.0.0 <8.1.7, >=8.2.0
+# <8.2.5, >=8.3.0 <8.3.7, patched 8.4.4). Three catalog profiles exact-pin
+# vite@8.0.16 and five resolve vite 8.3.5 through vitest@4.1.0/4.1.5. Those
+# bumps are not a 3-field delta (8.4.4 pulls rolldown ~1.5.0 + its native
+# bindings), so the pin moves here and the eight profiles are re-solved by
+# `make lock-ci-tools LOCK_PROFILES="vite@8.4.4 vitest@4.1.0 vitest@4.1.5"`.
+.PHONY: lock-vite-8-catalog
+lock-vite-8-catalog: ## Repin the three vite 8 catalog profiles 8.0.16 -> 8.4.4 ahead of a lock-ci-tools renewal (GHSA-p4f5-76q4-ffq7)
+	@test -z "$${CI:-}" || { echo 'Lock authoring is forbidden in CI'; exit 1; }
+	@echo "🔒 Repinning vite@8.0.16 -> vite@8.4.4 in scripts/ci/tool-locks.json..."
+	sed -i 's|vite@8\.0\.16|vite@8.4.4|g; s|"vite":"8\.0\.16"|"vite":"8.4.4"|g' scripts/ci/tool-locks.json
+	@test $$(grep -o 'vite@8\.4\.4' scripts/ci/tool-locks.json | wc -l) -eq 3 || (echo "❌ the three vite 8 profile keys were not renamed" && exit 1)
+	@test $$(grep -o '"vite":"8\.4\.4"' scripts/ci/tool-locks.json | wc -l) -eq 6 || (echo "❌ the three vite 8 manifests were not repinned (manifest + lock root)" && exit 1)
+	@! grep -q 'vite@8\.0\.16' scripts/ci/tool-locks.json || (echo "❌ stale vite@8.0.16 profile key remains" && exit 1)
+	@echo "✅ vite 8 catalog profiles repinned; renew them with make lock-ci-tools LOCK_PROFILES=\"vite@8.4.4 vitest@4.1.0 vitest@4.1.5\""
 HONO_4_13_17_INTEGRITY := sha512-vZIcbkvjOR5hHRWERbGkr8fGfF0GGM1ooYkuH448iO3b2AdVEr3AXZSw4Z3Kn+1L5z0CVoVeyV29VGYmFh05kQ==
 HONO_4_13_0_INTEGRITY := sha512-jhunvfHWxd7J5EFfSgH4xsYJzSe/lfqbUCxiyyeaQasUsXeEHXtzVid+7EOGByc5JnFa23SSFL3Y2RV/z1T+eQ==
 HONO_4_13_9_INTEGRITY := sha512-7dMkQmZoC4E6F7AtaQSPhlWAdnBti+j7rreMZl8QB4jFiEhP9TWbGWUMi8WYzBCgmgulxuvLQupKqo+Co6Omyg==
@@ -1124,7 +1172,7 @@ publishable-manifests-inventory: ## Internal step of check-publishable-manifests
 
 test-publishable-manifests: ## Run publishable manifest guard fixture tests in Docker
 	@$(if $(filter test-e2-int test-mem-batch1 test-mem-e11 test-llm-judge,$(ENV)),$(CM_RUN),docker run --rm) -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR):/workspace:ro" -w /workspace $(if $(filter test-e2-int test-mem-batch1 test-mem-e11 test-llm-judge,$(ENV)),$(CM_RUN_IMAGE),$(MANIFEST_GUARD_IMAGE)) \
-		sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund semver@7.7.2 yaml@2.8.1 >/dev/null; export MANIFEST_GUARD_TOOL_DIR="$$tool_dir" CI_EXPECTED_TOOL_DIR="$$tool_dir"; node --test $(or $(SCOPE),scripts/ci/publishable-manifests.test.mjs scripts/ci/publishable-classification.test.mjs scripts/ci/publishable-pack.test.mjs scripts/ci/publishable-ci-wiring.test.mjs scripts/ci/cluster-mesh-publish-decision.test.mjs scripts/ci/eradicated-packages.test.mjs scripts/ci/oauth-service-client-job.test.mjs scripts/ci/cm-account-approve-job.test.mjs scripts/ci/cors-deploy-config.test.mjs)'
+		sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund semver@7.7.2 yaml@2.8.1 >/dev/null; export MANIFEST_GUARD_TOOL_DIR="$$tool_dir" CI_EXPECTED_TOOL_DIR="$$tool_dir"; node --test $(or $(SCOPE),scripts/ci/publishable-manifests.test.mjs scripts/ci/publishable-classification.test.mjs scripts/ci/publishable-pack.test.mjs scripts/ci/publishable-ci-wiring.test.mjs scripts/ci/cluster-mesh-publish-decision.test.mjs scripts/ci/eradicated-packages.test.mjs scripts/ci/oauth-service-client-job.test.mjs scripts/ci/oauth-register-client-job.test.mjs scripts/ci/oauth-remote-job.test.mjs scripts/ci/cm-account-approve-job.test.mjs scripts/ci/cors-deploy-config.test.mjs)'
 
 .PHONY: check-eradicated-packages
 check-eradicated-packages: ## Fail if cli, build-cli or focus return as sentropic workspace packages (owned by h2a)
@@ -1319,7 +1367,7 @@ lint-llm-mesh lint-llm-gateway lint-cluster-mesh: lint-%: ## Lint a root-owned m
 .PHONY: typecheck-cluster-mesh test-cluster-mesh build-cluster-mesh pack-cluster-mesh publish-cluster-mesh publish-cluster-mesh-token
 # BRE-EX1: provider leaves need the optional peers' dists at dev time; link them inside the container and remove the links on
 # exit, interrupt or termination (INT/TERM exit through the EXIT trap; `docker run --init` forwards signals to the shell).
-CLUSTER_MESH_PEER_TOOLS := hono@4.13.17 jose@5.10.0 zod@4.6.7 @hono/zod-validator@0.7.5 @simplewebauthn/server@13.2.2 semver@7.7.2 @sentropic/engram@0.29.2 engram-substrate-receipt@npm:@sentropic/engram@0.21.3
+CLUSTER_MESH_PEER_TOOLS := hono@4.13.17 jose@5.10.0 zod@4.6.7 @hono/zod-validator@0.7.5 @simplewebauthn/server@13.2.2 semver@7.7.2 @sentropic/engram@0.33.0 @sentropic/engram-live@0.2.0-pre.1 engram-substrate-receipt@npm:@sentropic/engram@0.21.3
 typecheck-cluster-mesh: ## Run self-contained cold @sentropic/cluster-mesh type checks
 	@$(MAKE) cluster-mesh-workspace CM_ACTION=typecheck ENV=$(ENV)
 
@@ -1355,7 +1403,7 @@ ci-package-qualification: ci-package-verify
 	    case "$(PACKAGE_LANE)" in \
 	      installed) target=cluster-mesh-comments-installed ;; \
 	      major) target=cluster-mesh-pg-major-upgrade ;; \
-	      install) exec $(MAKE) qualify-published-install TARBALL="$$tarball" SIBLING_ARCHIVES_FILE=tmp/ci-manifest-guard/siblings/cluster-mesh/receipts.json PEERS=@sentropic/llm-mesh@0.38.13,@sentropic/llm-gateway@0.26.1,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.29.2,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75 REPORT_DIR=tmp/ci-manifest-guard/qualify-cluster-mesh ENV=$(ENV) ;; \
+	      install) exec $(MAKE) qualify-published-install TARBALL="$$tarball" SIBLING_ARCHIVES_FILE=tmp/ci-manifest-guard/siblings/cluster-mesh/receipts.json PEERS=@sentropic/llm-mesh@0.38.13,@sentropic/llm-gateway@0.26.1,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.33.0,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75 REPORT_DIR=tmp/ci-manifest-guard/qualify-cluster-mesh ENV=$(ENV) ;; \
 	    esac; \
 	    $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk "$$target" CM_COMMENTS_TARBALL="$$tarball" SIBLING_ARCHIVES_FILE=tmp/ci-manifest-guard/siblings/cluster-mesh/receipts.json CM_COMMENTS_REPORT=tmp/ci-manifest-guard/qualify-cluster-mesh/$(PACKAGE_LANE) ENV=$(ENV) ;; \
 	  *) echo 'Unknown package qualification lane' >&2; exit 1 ;; \
@@ -1691,18 +1739,72 @@ verify-llm-mesh-cloud-code-oauth: build-llm-mesh ## Verify source and dist again
 # secret-safe path (envFrom temp Secret, never CLI literals). Impact: one
 # additive target; no existing target touched. Rollback: delete this target;
 # the versioned Job yaml stays valid for direct kubectl apply.
-# Usage: make oauth-register-client-job SECRET_FILE=<0600 OAUTH_CLIENT_* env file> [NAMESPACE=sentropic] ENV=<env>
-OAUTH_REGISTER_JOB_NAMESPACE ?= sentropic
+# BROJIMG-EX1 (fix/oauth-register-job-image): the target no longer applies the
+# `:main` image pinned in the yaml — that image expected an oauth_clients column
+# the prod DB did not have yet, and the Job failed in prod. Reason: register with
+# the image the namespace actually runs, so the script matches that tier's schema.
+# Impact: this one target (the tracked yaml, the Job name and the temporary Secret
+# name are unchanged), plus one entry for `scripts/ci/oauth-register-client-job.test.mjs`
+# in the `test-publishable-manifests` scope list; the namespace loses its `sentropic`
+# default so production is never implied. Rollback: restore `kubectl -n "$$NS" apply -f
+# deploy/k8s/base/36-oauth-register-client-job.yaml` and the namespace default.
+# Usage: make oauth-register-client-job SECRET_FILE=<0600 OAUTH_CLIENT_* env file> OAUTH_REGISTER_JOB_NAMESPACE=<ns> [OAUTH_REGISTER_JOB_IMAGE=<image>] [KUBECONFIG=<file>] ENV=<env>
+OAUTH_REGISTER_JOB_NAMESPACE ?=
+OAUTH_REGISTER_JOB_IMAGE ?=
+# The two values reach the recipe through the environment: the recipe never
+# interpolates them, so a quote or a `$` in either cannot break out of the shell
+# word. It then validates both shapes before its first kubectl write.
+export OAUTH_REGISTER_JOB_NAMESPACE
+export OAUTH_REGISTER_JOB_IMAGE
+# KUBECONFIG and SECRET_FILE arrive from `-include .env` as plain Make variables, which
+# make never exports: kubectl would then fall back to ~/.kube/config (the retired cluster)
+# and SECRET_FILE would arrive empty. Export both on the target itself; `$(value ...)`
+# keeps the raw text, so a `$` in a path is never expanded a second time.
+oauth-register-client-job: export KUBECONFIG := $(value KUBECONFIG)
+oauth-register-client-job: export SECRET_FILE := $(value SECRET_FILE)
 .PHONY: oauth-register-client-job
 oauth-register-client-job: require-kubeconfig ## Register one oauth_clients row via the versioned Job (SECRET_FILE required)
-	@set -eu; NS="$(OAUTH_REGISTER_JOB_NAMESPACE)"; \
+	@set -euo pipefail; NS="$${OAUTH_REGISTER_JOB_NAMESPACE:-}"; IMG="$${OAUTH_REGISTER_JOB_IMAGE:-}"; FILE="$${SECRET_FILE:-}"; \
+	test -n "$$NS" || { echo "ERROR: OAUTH_REGISTER_JOB_NAMESPACE is required (there is no default: production is never implied)"; exit 1; }; \
+	[[ "$$NS" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$$ ]] || { echo "ERROR: OAUTH_REGISTER_JOB_NAMESPACE must be one lowercase DNS label (a-z, 0-9, '-' not at the edges)"; exit 1; }; \
+	test -s "$$FILE" || { echo "ERROR: SECRET_FILE is missing or empty (0600 file with OAUTH_CLIENT_* vars)"; exit 1; }; \
+	if test -n "$$IMG"; then [[ "$$IMG" =~ ^[A-Za-z0-9][A-Za-z0-9._/@:-]*$$ ]] || { echo "ERROR: OAUTH_REGISTER_JOB_IMAGE must be one image reference (no space, no shell metacharacter)"; exit 1; }; fi; \
+	test -n "$$IMG" || IMG="$$(kubectl -n "$$NS" get deployment/api -o jsonpath='{.spec.template.spec.containers[?(@.name=="api")].image}')"; \
+	test -n "$$IMG" || { echo "ERROR: cannot resolve the api image in $$NS; set OAUTH_REGISTER_JOB_IMAGE"; exit 1; }; \
+	[[ "$$IMG" =~ ^[A-Za-z0-9][A-Za-z0-9._/@:-]*$$ ]] || { echo "ERROR: the api image of $$NS is not one image reference; set OAUTH_REGISTER_JOB_IMAGE"; exit 1; }; \
+	echo "Registering in namespace $$NS with image $$IMG"; \
 	trap 'kubectl -n "$$NS" delete job/oauth-register-client >/dev/null 2>&1 || true; kubectl -n "$$NS" delete secret/oauth-client-registration >/dev/null 2>&1 || true' EXIT; \
-	test -s "$(SECRET_FILE)" || { echo "ERROR: SECRET_FILE is missing or empty (0600 file with OAUTH_CLIENT_* vars)"; exit 1; }; \
 	kubectl -n "$$NS" delete job/oauth-register-client >/dev/null 2>&1 || true; \
-	kubectl -n "$$NS" create secret generic oauth-client-registration --from-env-file="$(SECRET_FILE)" --dry-run=client -o yaml | kubectl -n "$$NS" apply -f -; \
-	kubectl -n "$$NS" apply -f deploy/k8s/base/36-oauth-register-client-job.yaml; \
-	kubectl -n "$$NS" wait --for=condition=complete job/oauth-register-client --timeout=120s; \
+	kubectl -n "$$NS" create secret generic oauth-client-registration --from-env-file="$$FILE" --dry-run=client -o yaml | kubectl -n "$$NS" apply -f -; \
+	kubectl set image --local -f deploy/k8s/base/36-oauth-register-client-job.yaml register="$$IMG" -o yaml | kubectl -n "$$NS" apply -f -; \
+	if ! kubectl -n "$$NS" wait --for=condition=complete job/oauth-register-client --timeout=120s; then \
+		kubectl -n "$$NS" logs job/oauth-register-client || true; echo "ERROR: oauth client registration failed"; exit 1; \
+	fi; \
 	kubectl -n "$$NS" logs job/oauth-register-client
+
+# BR09-EX1. No registration Secret, tier fallback or mutable image tag.
+.PHONY: oauth-remote-job
+oauth-remote-job: export KUBECONFIG := $(value KUBECONFIG)
+oauth-remote-job: export OAUTH_REMOTE_ACTION := $(value OAUTH_REMOTE_ACTION)
+oauth-remote-job: export DRY_RUN := $(value DRY_RUN)
+oauth-remote-job: require-kubeconfig ## Capture, disable, revoke or verify Remote OAuth (DRY_RUN=1 previews, 0 commits)
+	@set -euo pipefail; NS="$$OAUTH_REGISTER_JOB_NAMESPACE"; IMG="$$OAUTH_REGISTER_JOB_IMAGE"; ACTION="$$OAUTH_REMOTE_ACTION"; \
+	case "$$NS" in sentropic-preprod|sentropic) ;; *) echo 'Specify the exact IdP namespace'; exit 1;; esac; \
+	MODE=''; \
+	case "$$ACTION:$${DRY_RUN:-}" in \
+	  capture:|verify:|disable:|revoke:) ;; \
+	  disable:1|revoke:1) MODE=', "--dry-run"' ;; \
+	  disable:0|revoke:0) MODE=', "--commit"' ;; \
+	  *) echo 'Invalid Remote action or DRY_RUN (1 previews, 0 commits)'; exit 1;; esac; \
+	[[ "$$IMG" =~ ^ghcr\.io/rhanka/sentropic-api@sha256:[0-9a-f]{64}$$ ]] || { echo 'Specify an immutable sentropic-api digest'; exit 1; }; \
+	echo "Remote OAuth $$ACTION$$MODE in $$NS using $$IMG"; \
+	sed "s/\"ACTION\"/\"$$ACTION\"$$MODE/" deploy/k8s/base/39-oauth-remote-job.yaml | \
+	  kubectl set image --local -f - remote="$$IMG" -o yaml | kubectl -n "$$NS" create -f -; \
+	trap 'kubectl -n "$$NS" delete job/oauth-remote --ignore-not-found' EXIT; \
+	if ! kubectl -n "$$NS" wait --for=condition=complete job/oauth-remote --timeout=120s; then \
+	  kubectl -n "$$NS" logs job/oauth-remote || true; exit 1; \
+	fi; \
+	kubectl -n "$$NS" logs job/oauth-remote
 
 # BRSVC-EX1 (feat/oauth-service-client-provisioner): governed one-off client_credentials
 # service client provisioning Job. Reason: service_clients rows had no governed path.
@@ -2571,8 +2673,14 @@ test-artifact-content: ## Qualify content process behavior, types and lint on th
 APP_CLUSTER_MESH_ARGS ?= --no-file-parallelism
 test-app-cluster-mesh: test-artifact-content ## Retain the app topic host, reader and catalogue receiving gates
 	@$(MAKE) test-api-endpoints SCOPE="tests/services/catalog tests/services/catalog-characterization.spec.ts tests/api/cluster-mesh-catalog.test.ts tests/api/catalog-auth-context.test.ts tests/api/artifacts-host-credentials.test.ts tests/api/app-mcp-registry.test.ts tests/api/app-mcp-installed.test.ts tests/api/app-artifacts-transport.test.ts tests/api/artifacts-reader-activation.test.ts tests/api/artifacts-host-activation-store.test.ts tests/api/artifacts-host-publication.test.ts tests/api/artifacts-host-migrations.test.ts tests/api/artifacts-host-recovery.test.ts tests/api/cluster-mesh-resources.test.ts tests/api/cluster-mesh-namespace-inventory.test.ts tests/api/cluster-mesh-session.test.ts tests/unit/auth/session-manager.test.ts" API_TEST_WORKERS=1 API_TEST_ARGS="$(APP_CLUSTER_MESH_ARGS)" ENV=$(ENV)
+
+.PHONY: test-pages-prod
+test-pages-prod: ## Check the sequenced operator without cluster access
+	@case "$(ENV)" in test-*) ;; *) exit 1 ;; esac
+	@KUBECONFIG=/dev/null nice -n 19 node --test --test-concurrency=1 scripts/ci/pages-prod.test.mjs
+
 .PHONY: test-idp-sync-selftest
-test-idp-sync-selftest: ## Build and check the IdP sync bundles locally without cluster access (BR45-EX1)
+test-idp-sync-selftest: test-pages-prod ## Build and check the IdP sync bundles locally without cluster access (BR45-EX1)
 	@case "$(ENV)" in test-*) ;; *) echo "ERROR: use ENV=test-*"; exit 1 ;; esac
 	@set -eu; rendered="$$(mktemp -d)"; trap 'rm -rf "$$rendered"' EXIT; \
 	for tier in prod preprod; do \
@@ -2713,7 +2821,7 @@ install-internal-packages: ## Install workspace deps and link internal packages 
 
 .PHONY: build-contracts
 build-contracts: install-internal-packages ## Build @sentropic/contracts dist package (standalone, no @sentropic deps)
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR):/workspace" -w /workspace/packages/contracts $(LLM_MESH_NODE_IMAGE) sh -lc 'rm -rf dist && npm run build'
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR):/workspace" -w /workspace/packages/contracts $(LLM_MESH_NODE_IMAGE) sh -lc 'rm -rf dist && npm run build && npm run verify:dist'
 
 .PHONY: build-events
 build-events: build-contracts ## Build @sentropic/events dist package (depends on contracts dist)
@@ -3104,12 +3212,12 @@ test-chat-ui: ## Run @sentropic/chat-ui tests
 .PHONY: test-chat-ui-dom
 test-chat-ui-dom: ## Run @sentropic/chat-ui DOM/ARIA tests (jsdom, Svelte 5, BR-A0b-EX1 + BR-CONV-EX1)
 	@docker run --rm -v "$(CURDIR):/workspace" -w /workspace/packages/chat-ui $(LLM_MESH_NODE_IMAGE) sh -lc 'rm -rf node_modules'
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/chat-ui $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund vitest@4.1.12 typescript@5.4.5 hono@4.13.17 @types/node esbuild@0.28.2 svelte@5.55.7 vite@8.0.16 @sveltejs/vite-plugin-svelte@7.1.2 @testing-library/svelte@5.3.1 jsdom@29.1.1 "@lucide/svelte@0.562.0" "svelte-streamdown@3.0.1" "svelte-preprocess@6.0.3" "@sentropic/design-system-svelte@0.56.0" "@sentropic/chat-core@0.3.0" >/dev/null; mkdir -p node_modules/@sveltejs node_modules/@testing-library node_modules/@lucide node_modules/@sentropic; ln -sfn "$$tool_dir/node_modules/@sentropic/design-system-svelte" node_modules/@sentropic/design-system-svelte; ln -sfn "$$tool_dir/node_modules/vitest" node_modules/vitest; ln -sfn "$$tool_dir/node_modules/svelte" node_modules/svelte; ln -sfn "$$tool_dir/node_modules/vite" node_modules/vite; ln -sfn "$$tool_dir/node_modules/esbuild" node_modules/esbuild; ln -sfn "$$tool_dir/node_modules/jsdom" node_modules/jsdom; ln -sfn "$$tool_dir/node_modules/@sveltejs/vite-plugin-svelte" node_modules/@sveltejs/vite-plugin-svelte; ln -sfn "$$tool_dir/node_modules/@sveltejs/acorn-typescript" node_modules/@sveltejs/acorn-typescript; ln -sfn "$$tool_dir/node_modules/@testing-library/svelte" node_modules/@testing-library/svelte; ln -sfn "$$tool_dir/node_modules/@testing-library/dom" node_modules/@testing-library/dom; ln -sfn "$$tool_dir/node_modules/@testing-library/svelte-core" node_modules/@testing-library/svelte-core; ln -sfn "$$tool_dir/node_modules/@lucide/svelte" node_modules/@lucide/svelte; ln -sfn "$$tool_dir/node_modules/svelte-streamdown" node_modules/svelte-streamdown; ln -sfn "$$tool_dir/node_modules/svelte-preprocess" node_modules/svelte-preprocess; mkdir -p node_modules/@sentropic; ln -sfn "$$tool_dir/node_modules/@sentropic/chat-core" node_modules/@sentropic/chat-core; mkdir -p "$$tool_dir/node_modules/@sentropic"; ln -sfn /workspace/packages/chat-ui "$$tool_dir/node_modules/@sentropic/chat-ui"; ln -sfn "$$tool_dir/node_modules/hono" node_modules/hono; ln -sfn /workspace/packages/chat-ui/node_modules /workspace/packages/chat-server/node_modules; trap "rm -rf node_modules /workspace/packages/chat-server/node_modules" EXIT; "$$tool_dir/node_modules/.bin/vitest" run --config vitest.dom.config.ts $(SCOPE)'
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/chat-ui $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund vitest@4.1.12 typescript@5.4.5 hono@4.13.17 @types/node esbuild@0.28.2 svelte@5.55.7 vite@8.4.4 @sveltejs/vite-plugin-svelte@7.1.2 @testing-library/svelte@5.3.1 jsdom@29.1.1 "@lucide/svelte@0.562.0" "svelte-streamdown@3.0.1" "svelte-preprocess@6.0.3" "@sentropic/design-system-svelte@0.56.0" "@sentropic/chat-core@0.3.0" >/dev/null; mkdir -p node_modules/@sveltejs node_modules/@testing-library node_modules/@lucide node_modules/@sentropic; ln -sfn "$$tool_dir/node_modules/@sentropic/design-system-svelte" node_modules/@sentropic/design-system-svelte; ln -sfn "$$tool_dir/node_modules/vitest" node_modules/vitest; ln -sfn "$$tool_dir/node_modules/svelte" node_modules/svelte; ln -sfn "$$tool_dir/node_modules/vite" node_modules/vite; ln -sfn "$$tool_dir/node_modules/esbuild" node_modules/esbuild; ln -sfn "$$tool_dir/node_modules/jsdom" node_modules/jsdom; ln -sfn "$$tool_dir/node_modules/@sveltejs/vite-plugin-svelte" node_modules/@sveltejs/vite-plugin-svelte; ln -sfn "$$tool_dir/node_modules/@sveltejs/acorn-typescript" node_modules/@sveltejs/acorn-typescript; ln -sfn "$$tool_dir/node_modules/@testing-library/svelte" node_modules/@testing-library/svelte; ln -sfn "$$tool_dir/node_modules/@testing-library/dom" node_modules/@testing-library/dom; ln -sfn "$$tool_dir/node_modules/@testing-library/svelte-core" node_modules/@testing-library/svelte-core; ln -sfn "$$tool_dir/node_modules/@lucide/svelte" node_modules/@lucide/svelte; ln -sfn "$$tool_dir/node_modules/svelte-streamdown" node_modules/svelte-streamdown; ln -sfn "$$tool_dir/node_modules/svelte-preprocess" node_modules/svelte-preprocess; mkdir -p node_modules/@sentropic; ln -sfn "$$tool_dir/node_modules/@sentropic/chat-core" node_modules/@sentropic/chat-core; mkdir -p "$$tool_dir/node_modules/@sentropic"; ln -sfn /workspace/packages/chat-ui "$$tool_dir/node_modules/@sentropic/chat-ui"; ln -sfn "$$tool_dir/node_modules/hono" node_modules/hono; ln -sfn /workspace/packages/chat-ui/node_modules /workspace/packages/chat-server/node_modules; trap "rm -rf node_modules /workspace/packages/chat-server/node_modules" EXIT; "$$tool_dir/node_modules/.bin/vitest" run --config vitest.dom.config.ts $(SCOPE)'
 
 .PHONY: test-chat-ui-dom-legacy
 test-chat-ui-dom-legacy: ## Run @sentropic/chat-ui DOM/ARIA tests on the legacy ^0.34.0 DS graph (BR01-EX1)
 	@docker run --rm -v "$(CURDIR):/workspace" -w /workspace/packages/chat-ui $(LLM_MESH_NODE_IMAGE) sh -lc 'rm -rf node_modules'
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/chat-ui $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund vitest@4.1.12 typescript@5.4.5 hono@4.13.17 @types/node esbuild@0.28.2 svelte@5.55.7 vite@8.0.16 @sveltejs/vite-plugin-svelte@7.1.2 @testing-library/svelte@5.3.1 jsdom@29.1.1 "@lucide/svelte@0.562.0" "svelte-streamdown@3.0.1" "svelte-preprocess@6.0.3" "@sentropic/design-system-svelte@^0.34.0" "@sentropic/chat-core@0.3.0" >/dev/null; mkdir -p node_modules/@sveltejs node_modules/@testing-library node_modules/@lucide node_modules/@sentropic; ln -sfn "$$tool_dir/node_modules/@sentropic/design-system-svelte" node_modules/@sentropic/design-system-svelte; ln -sfn "$$tool_dir/node_modules/vitest" node_modules/vitest; ln -sfn "$$tool_dir/node_modules/svelte" node_modules/svelte; ln -sfn "$$tool_dir/node_modules/vite" node_modules/vite; ln -sfn "$$tool_dir/node_modules/esbuild" node_modules/esbuild; ln -sfn "$$tool_dir/node_modules/jsdom" node_modules/jsdom; ln -sfn "$$tool_dir/node_modules/@sveltejs/vite-plugin-svelte" node_modules/@sveltejs/vite-plugin-svelte; ln -sfn "$$tool_dir/node_modules/@sveltejs/acorn-typescript" node_modules/@sveltejs/acorn-typescript; ln -sfn "$$tool_dir/node_modules/@testing-library/svelte" node_modules/@testing-library/svelte; ln -sfn "$$tool_dir/node_modules/@testing-library/dom" node_modules/@testing-library/dom; ln -sfn "$$tool_dir/node_modules/@testing-library/svelte-core" node_modules/@testing-library/svelte-core; ln -sfn "$$tool_dir/node_modules/@lucide/svelte" node_modules/@lucide/svelte; ln -sfn "$$tool_dir/node_modules/svelte-streamdown" node_modules/svelte-streamdown; ln -sfn "$$tool_dir/node_modules/svelte-preprocess" node_modules/svelte-preprocess; mkdir -p node_modules/@sentropic; ln -sfn "$$tool_dir/node_modules/@sentropic/chat-core" node_modules/@sentropic/chat-core; mkdir -p "$$tool_dir/node_modules/@sentropic"; ln -sfn /workspace/packages/chat-ui "$$tool_dir/node_modules/@sentropic/chat-ui"; ln -sfn "$$tool_dir/node_modules/hono" node_modules/hono; ln -sfn /workspace/packages/chat-ui/node_modules /workspace/packages/chat-server/node_modules; trap "rm -rf node_modules /workspace/packages/chat-server/node_modules" EXIT; "$$tool_dir/node_modules/.bin/vitest" run --config vitest.dom.config.ts $(SCOPE)'
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/chat-ui $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund vitest@4.1.12 typescript@5.4.5 hono@4.13.17 @types/node esbuild@0.28.2 svelte@5.55.7 vite@8.4.4 @sveltejs/vite-plugin-svelte@7.1.2 @testing-library/svelte@5.3.1 jsdom@29.1.1 "@lucide/svelte@0.562.0" "svelte-streamdown@3.0.1" "svelte-preprocess@6.0.3" "@sentropic/design-system-svelte@^0.34.0" "@sentropic/chat-core@0.3.0" >/dev/null; mkdir -p node_modules/@sveltejs node_modules/@testing-library node_modules/@lucide node_modules/@sentropic; ln -sfn "$$tool_dir/node_modules/@sentropic/design-system-svelte" node_modules/@sentropic/design-system-svelte; ln -sfn "$$tool_dir/node_modules/vitest" node_modules/vitest; ln -sfn "$$tool_dir/node_modules/svelte" node_modules/svelte; ln -sfn "$$tool_dir/node_modules/vite" node_modules/vite; ln -sfn "$$tool_dir/node_modules/esbuild" node_modules/esbuild; ln -sfn "$$tool_dir/node_modules/jsdom" node_modules/jsdom; ln -sfn "$$tool_dir/node_modules/@sveltejs/vite-plugin-svelte" node_modules/@sveltejs/vite-plugin-svelte; ln -sfn "$$tool_dir/node_modules/@sveltejs/acorn-typescript" node_modules/@sveltejs/acorn-typescript; ln -sfn "$$tool_dir/node_modules/@testing-library/svelte" node_modules/@testing-library/svelte; ln -sfn "$$tool_dir/node_modules/@testing-library/dom" node_modules/@testing-library/dom; ln -sfn "$$tool_dir/node_modules/@testing-library/svelte-core" node_modules/@testing-library/svelte-core; ln -sfn "$$tool_dir/node_modules/@lucide/svelte" node_modules/@lucide/svelte; ln -sfn "$$tool_dir/node_modules/svelte-streamdown" node_modules/svelte-streamdown; ln -sfn "$$tool_dir/node_modules/svelte-preprocess" node_modules/svelte-preprocess; mkdir -p node_modules/@sentropic; ln -sfn "$$tool_dir/node_modules/@sentropic/chat-core" node_modules/@sentropic/chat-core; mkdir -p "$$tool_dir/node_modules/@sentropic"; ln -sfn /workspace/packages/chat-ui "$$tool_dir/node_modules/@sentropic/chat-ui"; ln -sfn "$$tool_dir/node_modules/hono" node_modules/hono; ln -sfn /workspace/packages/chat-ui/node_modules /workspace/packages/chat-server/node_modules; trap "rm -rf node_modules /workspace/packages/chat-server/node_modules" EXIT; "$$tool_dir/node_modules/.bin/vitest" run --config vitest.dom.config.ts $(SCOPE)'
 
 .PHONY: test-chat-server
 test-chat-server: ## Run @sentropic/chat-server tests
@@ -3135,7 +3243,7 @@ test-auth-client: build-auth-hono ## Run @sentropic/auth-client tests (needs aut
 
 .PHONY: test-auth-ui
 # Reuse the committed renderer graph; the browser-transport graph stays independently locked.
-AUTH_UI_RENDER_LINKS = render_dir="$$(mktemp -d)"; node /workspace/scripts/ci/locked-tools.mjs --prefix "$$render_dir" --ignore-scripts --no-audit --no-fund @sentropic/design-system-svelte@^0.34.33 @sveltejs/vite-plugin-svelte@6.2.4 @types/node jsdom@29.1.1 svelte@5.56.4 typescript@5.4.5 vite@7.3.7 vitest@4.1.12 >/dev/null; ln -sfn "$$render_dir/node_modules/svelte" node_modules/svelte; ln -sfn "$$render_dir/node_modules/esbuild" node_modules/esbuild; mkdir -p node_modules/@sentropic; ln -sfn "$$render_dir/node_modules/@sentropic/design-system-svelte" node_modules/@sentropic/design-system-svelte;
+AUTH_UI_RENDER_LINKS = render_dir="$$(mktemp -d)"; node /workspace/scripts/ci/locked-tools.mjs --prefix "$$render_dir" --ignore-scripts --no-audit --no-fund @sentropic/design-system-svelte@^0.34.33 @sveltejs/vite-plugin-svelte@6.2.4 @types/node jsdom@29.1.1 svelte@5.56.4 typescript@5.4.5 vite@7.3.8 vitest@4.1.12 >/dev/null; ln -sfn "$$render_dir/node_modules/svelte" node_modules/svelte; ln -sfn "$$render_dir/node_modules/esbuild" node_modules/esbuild; mkdir -p node_modules/@sentropic; ln -sfn "$$render_dir/node_modules/@sentropic/design-system-svelte" node_modules/@sentropic/design-system-svelte;
 test-auth-ui: ## Run @sentropic/auth-ui tests
 	@docker run --rm -v "$(CURDIR):/workspace" -w /workspace/packages/auth-ui $(LLM_MESH_NODE_IMAGE) sh -lc 'rm -rf node_modules'
 	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/auth-ui $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; scope="$(SCOPE)"; scope="$${scope#packages/auth-ui/}"; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund vitest@4.1.12 typescript@5.4.5 @types/node @simplewebauthn/browser@13.2.2 >/dev/null; mkdir -p node_modules; ln -sfn "$$tool_dir/node_modules/@simplewebauthn" node_modules/@simplewebauthn; ln -sfn "$$tool_dir/node_modules/vitest" node_modules/vitest; $(AUTH_UI_RENDER_LINKS) trap "rm -rf node_modules" EXIT; if [ -n "$$scope" ]; then "$$tool_dir/node_modules/.bin/vitest" run "$$scope" --environment node; else "$$tool_dir/node_modules/.bin/vitest" run tests --environment node; fi'
@@ -4324,6 +4432,24 @@ require-kubeconfig: ## Fail when KUBECONFIG is empty (dependency of every kubect
 
 .PHONY: k8s-deploy k8s-deploy-preprod k8s-db-restore-preprod k8s-undeploy k8s-bundle-secret k8s-status k8s-debug k8s-logs k8s-smoke k8s-api-netcheck k8s-email-smoke gh-k8s-secret gh-k8s-secret-check gh-k8s-rerun-deploy gh-k8s-watch
 
+.PHONY: test-pages-prod-recovery
+test-pages-prod-recovery: ## Rehearse against disposable PostgreSQL with no cluster access
+	@set -euo pipefail; test "$(ENV)" = test-prod-as; test "$(COMPOSE_PROJECT_NAME)" = "$(ENV)"; \
+	pg() { $(DOCKER_COMPOSE) -f docker-compose.yml exec -T postgres "$$@"; }; \
+	$(DOCKER_COMPOSE) -f docker-compose.yml up -d --wait postgres; \
+	db="pages_rehearsal_$$$$"; log=$$(mktemp); \
+	pg createdb -U app "$$db"; trap 'pg dropdb -U app "$$db"; rm -f "$$log"' EXIT; \
+	psql_test() { pg psql -XAtq --set ON_ERROR_STOP=on -U app -d "$$db" "$$@"; }; \
+	rc=0; node deploy/ci/pages-prod/rehearse.mjs | psql_test -f - >"$$log" 2>&1 || rc=$$?; \
+	cat "$$log"; test "$$rc" = 3; grep -q 'ERROR:  Resume refused: receipt or slot already active' "$$log"; \
+	test "$$(psql_test -c 'SELECT count(*) FROM public.__drizzle_control_migrations WHERE asset_id IS NOT NULL')" = 15; \
+	echo 'PASS repeat refused and 15 active assets preserved'
+
+# BR1263-EX1. Private tenant KUBECONFIG inherited by name only.
+.PHONY: k8s-deploy-pages-sequenced k8s-pages-image-rollback k8s-pages-image-resume
+k8s-deploy-pages-sequenced k8s-pages-image-rollback k8s-pages-image-resume: require-kubeconfig
+	@node deploy/ci/pages-prod/operator.mjs $(if $(filter k8s-deploy-pages-sequenced,$@),deploy,$(patsubst k8s-pages-image-%,%,$@))
+
 k8s-deploy: require-kubeconfig ## Apply the prod-a4 overlay (kustomize) on the poc cluster — ingress is part of the overlay
 	# BR-55a: one kustomize apply (base + overlays/prod-a4, T3 A4 cutover). The standalone IdP
 	# (auth.sent-tech.ca) runs from the SAME api image; the api owns migrations on the
@@ -4863,12 +4989,12 @@ test-cited-source-viewer: ## Run @sentropic/cited-source-viewer pure tests (node
 #     markers (`foo?`) from lang="ts" components, so the DS dist .svelte files compile into
 #     invalid JS under vite/vitest (CJS build unaffected). Fixed upstream by 5.56.x; still
 #     within the workspace override range ^5.55.7.
-#   - vite@7.3.7 + @sveltejs/vite-plugin-svelte@6.2.4: vitest 4.1.12 peers vite ^6||^7||^8 (a
+#   - vite@7.3.8 + @sveltejs/vite-plugin-svelte@6.2.4: vitest 4.1.12 peers vite ^6||^7||^8 (a
 #     top-level vite@8 gets shadowed by a nested vite@7 copy anyway), so pin ONE vite 7 and
 #     the plugin major that peers with it (plugin 7.x peers vite ^8 only).
 test-cited-source-viewer-dom: ## Run @sentropic/cited-source-viewer frame tests (jsdom, Svelte 5 + real DS components)
 	@docker run --rm -v "$(CURDIR):/workspace" -w /workspace/packages/cited-source-viewer $(LLM_MESH_NODE_IMAGE) sh -lc 'rm -rf node_modules'
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/cited-source-viewer $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund vitest@4.1.12 typescript@5.4.5 @types/node svelte@5.56.4 vite@7.3.7 @sveltejs/vite-plugin-svelte@6.2.4 jsdom@29.1.1 "@sentropic/design-system-svelte@^0.34.33" >/dev/null; mkdir -p node_modules/@sveltejs node_modules/@sentropic node_modules/@lucide; ln -sfn "$$tool_dir/node_modules/vitest" node_modules/vitest; ln -sfn "$$tool_dir/node_modules/svelte" node_modules/svelte; ln -sfn "$$tool_dir/node_modules/vite" node_modules/vite; ln -sfn "$$tool_dir/node_modules/jsdom" node_modules/jsdom; ln -sfn "$$tool_dir/node_modules/@sveltejs/vite-plugin-svelte" node_modules/@sveltejs/vite-plugin-svelte; ln -sfn "$$tool_dir/node_modules/@sentropic/design-system-svelte" node_modules/@sentropic/design-system-svelte; ln -sfn "$$tool_dir/node_modules/@sentropic/design-system-themes" node_modules/@sentropic/design-system-themes; ln -sfn "$$tool_dir/node_modules/@lucide/svelte" node_modules/@lucide/svelte; trap "rm -rf node_modules" EXIT; "$$tool_dir/node_modules/.bin/vitest" run --config vitest.dom.config.ts'
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/cited-source-viewer $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund vitest@4.1.12 typescript@5.4.5 @types/node svelte@5.56.4 vite@7.3.8 @sveltejs/vite-plugin-svelte@6.2.4 jsdom@29.1.1 "@sentropic/design-system-svelte@^0.34.33" >/dev/null; mkdir -p node_modules/@sveltejs node_modules/@sentropic node_modules/@lucide; ln -sfn "$$tool_dir/node_modules/vitest" node_modules/vitest; ln -sfn "$$tool_dir/node_modules/svelte" node_modules/svelte; ln -sfn "$$tool_dir/node_modules/vite" node_modules/vite; ln -sfn "$$tool_dir/node_modules/jsdom" node_modules/jsdom; ln -sfn "$$tool_dir/node_modules/@sveltejs/vite-plugin-svelte" node_modules/@sveltejs/vite-plugin-svelte; ln -sfn "$$tool_dir/node_modules/@sentropic/design-system-svelte" node_modules/@sentropic/design-system-svelte; ln -sfn "$$tool_dir/node_modules/@sentropic/design-system-themes" node_modules/@sentropic/design-system-themes; ln -sfn "$$tool_dir/node_modules/@lucide/svelte" node_modules/@lucide/svelte; trap "rm -rf node_modules" EXIT; "$$tool_dir/node_modules/.bin/vitest" run --config vitest.dom.config.ts'
 
 # BR-CSVP-EX1: build-cited-source-viewer produces the PUBLISHABLE dist via svelte-package
 # (transpiled .ts -> .js + .d.ts, copied plain-JS .svelte, copied hand-written .svelte.d.ts).

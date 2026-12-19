@@ -8,10 +8,10 @@ import { composeEngramMemoryDefinition } from './memory-compose.js';
 import type { EngramMemoryDefinitionOptions, EngramMemoryRuntime } from './memory-definition.js';
 export type { EngramMemoryDefinitionOptions, EngramMemoryRuntime } from './memory-definition.js';
 export {
-  createEngramMemorySessionBindingActivation, registerEngramMemoryTools,
+  callEngramMemoryTool, createEngramMemorySessionBindingActivation, registerEngramMemoryTools,
   ENGRAM_MEMORY_SESSION_BINDING_ACTIVATION_BRAND,
   type EngramMemorySessionBindingActivation, type EngramMemorySessionEntriesReaderV1,
-  type EngramMemorySessionOwnershipCheckV1, type EngramMemoryTransportDefinition,
+  type EngramMemorySessionOwnershipCheckV1, type EngramMemoryToolCall, type EngramMemoryTransportDefinition,
 } from './memory-transport.js';
 export { createEngramMemoryWireManifest } from './memory-manifest.js';
 

@@ -15,7 +15,7 @@ export const ARTIFACTS_PACKAGE = '@sentropic/artifacts';
 /** Artifacts 0.1.3 admits the platform 0.4 family used by native wrapping. */
 export const ARTIFACTS_RANGE = '>=0.2.0 <0.3.0';
 export const ENGRAM_MEMORY_PACKAGE = '@sentropic/engram';
-export const ENGRAM_MEMORY_RANGE = '>=0.29.2 <0.30.0';
+export const ENGRAM_MEMORY_RANGE = '>=0.33.0 <0.34.0';
 export const LLM_MESH_RANGE = '0.19.2 || >=0.22.0 <0.39.0';
 export const LLM_MESH_SPEECH_RANGE = '>=0.28.0 <0.39.0';
 export const LLM_GATEWAY_RANGE = '>=0.19.0 <0.28.0';
@@ -120,6 +120,11 @@ export const PROVIDER_CATALOG: Readonly<Record<ClusterMeshProviderModuleId, Prov
     subpath: './memory-substrate', range: ENGRAM_MEMORY_RANGE, meshCoherence: false, authPeers: [],
     requiredMembers: ['openModuleStorageCanonicalMemoryStoreV1', 'createMemoryPortV2'],
   },
+  'engram-memory/session-front': {
+    id: 'engram-memory/session-front', owner: 'engram', packageName: ENGRAM_MEMORY_PACKAGE,
+    subpath: './session-front-contracts', range: ENGRAM_MEMORY_RANGE, meshCoherence: false, authPeers: [],
+    requiredMembers: ['createEngramSessionIngestFront', 'createEngramSessionJournalPort', 'validateRawSessionEventEnvelope'],
+  },
   // Graduated from GATED_OWNERS in 6A-S1c: the R12 /memory access port and its
   // Point 6A write gate ship as the ./memory leaf of this package.
   memory: {
@@ -127,7 +132,7 @@ export const PROVIDER_CATALOG: Readonly<Record<ClusterMeshProviderModuleId, Prov
     range: MEMORY_MODULE_RANGE, meshCoherence: false, authPeers: [],
     requiredMembers: ['createMemoryAccessPort', 'guardTrackControlledWrite'], namespace: '/memory',
   },
-  comments: { id: 'comments', owner: 'comments', packageName: '@sentropic/cluster-mesh', subpath: './comments', range: '>=0.21.0 <0.31.0',
+  comments: { id: 'comments', owner: 'comments', packageName: '@sentropic/cluster-mesh', subpath: './comments', range: '>=0.21.0 <0.32.0',
     requiredMembers: ['createCommentsModule', 'createCommentsPostgresStorage'], namespace: '/comments', meshCoherence: false,
     authPeers: [{ packageName: '@sentropic/comments', subpath: '.', range: COMMENTS_RANGE, requiredMembers: ['createAnnotationRevision', 'validateCapacityDescriptor', 'hashRecord'] }] },
   notifications: { id: 'notifications', owner: 'notifications', packageName: '@sentropic/cluster-mesh', subpath: './notifications',

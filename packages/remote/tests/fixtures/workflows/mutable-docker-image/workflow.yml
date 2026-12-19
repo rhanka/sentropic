@@ -1,0 +1,6 @@
+on: workflow_dispatch
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: docker run --rm node:22 node --version
