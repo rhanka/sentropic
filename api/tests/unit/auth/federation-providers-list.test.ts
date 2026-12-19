@@ -22,7 +22,7 @@ vi.mock('../../../src/routes/auth/oauth', () => ({
 vi.mock('../../../src/services/session-manager', () => ({ validateSession: vi.fn() }));
 vi.mock('@sentropic/auth-hono', () => ({ createAuthSessionService: () => ({ createSession: vi.fn() }) }));
 
-const { listConfiguredFederationProviders } = await import('../../../src/services/auth/federation/registry');
+const { hostRedirectUri, listConfiguredFederationProviders } = await import('../../../src/services/auth/federation/registry');
 const { createFederationRouter } = await import('../../../src/routes/namespaces/auth/federation');
 const router = createFederationRouter('/api/v1/oauth/authorize');
 const callback = (id: string) => `https://idp.example/api/v1/auth/federation/${id}/callback`;
@@ -66,5 +66,30 @@ describe('configured federation provider list', () => {
     Object.assign(mocks.env, { GOOGLE_OAUTH_CLIENT_ID: 'g', GOOGLE_OAUTH_CLIENT_SECRET: 'g-secret' });
     mocks.federationWired = false;
     expect(await (await router.request('/providers')).json()).toEqual({ providers: [] });
+  });
+});
+
+describe('per-host federation callback', () => {
+  const productCallback = 'https://app.example/api/v1/auth/federation/google/callback';
+
+  it('uses the host callback when the shared override is unset or blank', () => {
+    expect(hostRedirectUri(undefined, productCallback)).toBe(productCallback);
+    expect(hostRedirectUri('', productCallback)).toBe(productCallback);
+    expect(hostRedirectUri('   ', productCallback)).toBe(productCallback);
+  });
+
+  it('ignores an override that targets the other host or is malformed', () => {
+    expect(hostRedirectUri(callback('google'), productCallback)).toBe(productCallback);
+    expect(hostRedirectUri('not a url', productCallback)).toBe(productCallback);
+  });
+
+  it('honours an override aimed at the requesting host, scheme included', () => {
+    const override = 'https://app.example/api/v1/auth/federation/google/callback?x=1';
+    expect(hostRedirectUri(override, productCallback.replace('https:', 'http:'))).toBe(override);
+  });
+
+  it('keeps listing a provider whose shared override is blank', () => {
+    Object.assign(mocks.env, { GOOGLE_OAUTH_CLIENT_ID: 'g', GOOGLE_OAUTH_CLIENT_SECRET: 's', GOOGLE_OAUTH_REDIRECT_URI: '' });
+    expect(listConfiguredFederationProviders(callback)).toEqual([{ id: 'google', label: 'Google' }]);
   });
 });
