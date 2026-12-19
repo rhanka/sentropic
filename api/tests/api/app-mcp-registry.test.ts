@@ -20,7 +20,7 @@ function fixture() {
   };
   return { artifacts, execute, createInvocation, selection: ['sentropic.artifacts'],
     configurations: { 'sentropic.artifacts': {} }, bindings: {}, compatibility: {
-      'sentropic.artifacts': { manifestDigest: '45992082d6c9f5e38e28628031325766e550c3ddbc72e39d588d417ef29303d2' },
+      'sentropic.artifacts': { manifestDigest: 'a8e1213c52441f40112766f946ede9f23178d649da9dfbe5674b40a42b859a62' },
     } };
 }
 
@@ -116,11 +116,11 @@ describe('app MCP registry compilation', () => {
     const manifest = createArtifactsManifest({ ...input.artifacts, invocationScope: 'mcp:tools:invoke' });
     expect(manifest.version).toBe('0.2.35');
     expect(computeManifestDigest(manifest)).toBe(APP_P1_MANIFEST_DIGEST);
-    expect(APP_P1_MANIFEST_DIGEST).toBe('45992082d6c9f5e38e28628031325766e550c3ddbc72e39d588d417ef29303d2');
+    expect(APP_P1_MANIFEST_DIGEST).toBe('a8e1213c52441f40112766f946ede9f23178d649da9dfbe5674b40a42b859a62');
     // Provider identity belongs to the canonical manifest, so restoring the superseded
     // version must reproduce the digest it replaced: every other field is unchanged.
-    expect(computeManifestDigest({ ...manifest, version: '0.2.33' }))
-      .toBe('a72a7a628cadf8041123d527ef499d1fde59f5e2e83cda3253d368538da39402');
+    expect(computeManifestDigest({ ...manifest, version: '0.2.34' }))
+      .toBe('45992082d6c9f5e38e28628031325766e550c3ddbc72e39d588d417ef29303d2');
   });
 
   it('should refuse the superseded artifacts 0.2.8 compatibility receipt', async () => {
