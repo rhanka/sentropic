@@ -1,3 +1,4 @@
+import { approvedKey } from './fixtures/approved-key.ts';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -197,6 +198,7 @@ test('should fail /readyz and /startupz 503 when auth backends are placeholders 
 
   // 1. Default placeholder siteLoginBackend & stepUpProofSource -> 503.
   const rtPlaceholder = createMondayRemoteRuntime(config, {
+    lookupApprovedKey: approvedKey(config),
     readCredential: readFakeCredential,
     clock,
     auditSink: makePgAudit(),
@@ -213,6 +215,7 @@ test('should fail /readyz and /startupz 503 when auth backends are placeholders 
   // 2. Non-probing AuditHttpSink -> startupz 503; R3-X1: /readyz stays 200 so
   // the pod is never removed from the Service on an audit failure.
   const rtHttpAudit = createMondayRemoteRuntime(config, {
+    lookupApprovedKey: approvedKey(config),
     readCredential: readFakeCredential,
     clock,
     siteLoginBackend: readySiteLoginBackend,
@@ -266,6 +269,7 @@ test('should boot dual listeners with AuditPgSink fail-closed, strict UI CSP, po
     now: () => clock.now(),
   });
   const runtime = createMondayRemoteRuntime(config, {
+    lookupApprovedKey: approvedKey(config),
     readCredential: readFakeCredential,
     clock,
     siteLoginBackend: readySiteLoginBackend,
@@ -371,6 +375,7 @@ test('should fail closed on real /trunk/v1 and /ws/v1 dials past REMOTE_V1_EXPIR
     },
   });
   const runtime = createMondayRemoteRuntime(config, {
+    lookupApprovedKey: approvedKey(config),
     readCredential: readFakeCredential,
     clock,
     siteLoginBackend: readySiteLoginBackend,
@@ -458,6 +463,7 @@ test('should flip /readyz to 503 immediately on write-ahead audit outage and rec
     now: () => clock.now(),
   });
   const runtime = createMondayRemoteRuntime(config, {
+    lookupApprovedKey: approvedKey(config),
     readCredential: readFakeCredential,
     clock,
     siteLoginBackend: {
@@ -730,6 +736,7 @@ test('r4 §3.5 D6: /healthz/control carries the full r4 control-plane fields (de
     sample: () => ({ bootTimeMs: 1_000, utcMs: clock.now(), utcErrorBoundMs: 10 }),
   };
   const makeRuntime = (controlStateStore: InMemoryControlStateStore) => createMondayRemoteRuntime(config, {
+    lookupApprovedKey: approvedKey(config),
     readCredential: readFakeCredential,
     clock,
     siteLoginBackend: readySiteLoginBackend,
@@ -893,6 +900,7 @@ async function runtimeWithFakeGeneration(
     readCredential: readFakeCredential, now: () => nowMs,
   });
   const deps: MondayRuntimeDeps = {
+    lookupApprovedKey: approvedKey(config),
     readCredential: readFakeCredential, clock, qualifiedClock,
     auditSink: new AuditPgSink<BrokerReceipt>({ now: () => clock.now(), pool: okPool }),
     stepUpJtiStore: new PgStepUpJtiStore({ now: () => clock.now(), pool: okPool }),

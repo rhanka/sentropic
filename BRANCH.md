@@ -42,6 +42,7 @@
 - [x] Apply the enrollment schema through the Remote migration job.
 - [x] Compare enrollment-schema.test.ts against the exported mesh migrations and preserve scoped test selection.
 - [x] Bootstrap the owner and persist the provisioned key without overwriting revocation. Verify backup counts for mesh tables.
+- [x] Resolve the signed trunk identity from PostgreSQL and enforce the granted usage.
 - [ ] Seed the provisioned key once and check service acceptance and revocation at trunk admission.
 - [x] Bind signed open and poll to the production origin. Trace fresh owner decisions.
 - [ ] Render the bilingual review in the authenticated shell.

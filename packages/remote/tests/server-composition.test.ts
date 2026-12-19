@@ -1,3 +1,4 @@
+import { approvedKey } from './fixtures/approved-key.ts';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { test } from 'node:test';
@@ -74,8 +75,7 @@ function createHarness(): Harness {
     endpoint,
     tenantId: 'sentropic',
     userId: ownerUserId,
-    nodeId,
-    enrolmentRef,
+    lookup: approvedKey({ nodeId, enrolmentRef, publicKey: keys.publicKey }),
     publicKey: keys.publicKey,
     v1ExpiresAtMs: Date.now() + 7 * 86_400_000,
     audit,

@@ -410,6 +410,7 @@ export interface MondayRuntimeDeps {
   readonly stepUpProofSource?: StepUpProofSource;
   readonly stepUpJtiStore?: StepUpJtiStore;
   readonly stepUpGate?: StepUpGatePort;
+  readonly lookupApprovedKey?: Parameters<typeof createStaticTrunkAdapter>[0]['lookup'];
   readonly controlStateStore?: ControlStateStore;
   readonly brokerGeneration?: BrokerGeneration;
   /** Test seam: pool for the internally created broker generation. */
@@ -696,13 +697,14 @@ export function createMondayRemoteRuntime(
   const csp = buildContentSecurityPolicy(config.base.publicOrigin);
   let server!: ReturnType<typeof createRemoteServer>;
 
+  const enrollment = dbConnectionString && liveAuth
+    ? createEnrollmentStore(config, dbConnectionString, auditSink, () => clock.now(), log) : undefined;
   const trunk = createStaticTrunkAdapter({
     meshId: config.base.meshId,
     endpoint: config.base.endpoint,
     tenantId: config.tenantId,
     userId: config.ownerUserId,
-    nodeId: config.nodeId,
-    enrolmentRef: config.enrolmentRef,
+    lookup: enrollment?.lookup ?? deps.lookupApprovedKey ?? (() => undefined),
     publicKey: config.publicKey,
     v1ExpiresAtMs: config.v1ExpiresAtMs,
     clock,
@@ -870,8 +872,6 @@ export function createMondayRemoteRuntime(
     log,
   });
 
-  const enrollment = dbConnectionString && liveAuth
-    ? createEnrollmentStore(config, dbConnectionString, auditSink, () => clock.now(), log) : undefined;
   if (enrollment && liveAuth) mountEnrollment(app, enrollment, config.base.publicOrigin, siteLogin, liveAuth, stepUpGate);
 
   // Mount popup step-up HTML and 2FA-gated recovery routes before auth wildcard fallback.

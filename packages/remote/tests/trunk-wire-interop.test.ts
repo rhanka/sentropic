@@ -1,3 +1,4 @@
+import { approvedKey } from './fixtures/approved-key.ts';
 import assert from 'node:assert/strict';
 import { createHash, createPrivateKey, generateKeyPairSync, sign } from 'node:crypto';
 import { test } from 'node:test';
@@ -135,8 +136,7 @@ function harness(extra: Partial<StaticPinnedNodeConfig> = {}) {
     endpoint: 'wss://preprod.remote.sent-tech.ca/trunk/v1',
     tenantId: 'sentropic',
     userId: 'owner',
-    nodeId: 'workstation-1',
-    enrolmentRef: 'remote-pinned-node',
+    lookup: approvedKey({ nodeId: 'workstation-1', enrolmentRef: 'remote-pinned-node', publicKey: keys.publicKey }),
     publicKey: keys.publicKey,
     v1ExpiresAtMs: timeboxEndMs,
     clock,
@@ -367,7 +367,7 @@ test('should quarantine duplicate workstation key and burn keyId when the prior 
   // Reconnect with the burned key is rejected before ready.
   const l3 = new WirePeer();
   dial(adapter, l3);
-  assert.equal(l3.last('err').code, 'public-key-revoked');
+  assert.equal(l3.last('err').code, 'node-quarantined');
   assert.equal(l3.closeCodes[0], 1008);
   clock.advance(2_000);
 });
@@ -758,8 +758,7 @@ function composedHarness() {
     endpoint: 'wss://preprod.remote.sent-tech.ca/trunk/v1',
     tenantId: 'sentropic',
     userId: 'owner',
-    nodeId: 'workstation-1',
-    enrolmentRef: 'remote-pinned-node',
+    lookup: approvedKey({ nodeId: 'workstation-1', enrolmentRef: 'remote-pinned-node', publicKey: keys.publicKey }),
     publicKey: keys.publicKey,
     v1ExpiresAtMs: timeboxEndMs,
     clock,

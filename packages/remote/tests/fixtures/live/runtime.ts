@@ -1,3 +1,4 @@
+import { approvedKey } from '../approved-key.ts';
 // The shipped composition with the live auth stack, for one browser: every tab
 // shares its cookie jar. `peers.ts` holds the workstation and the tabs.
 import assert from 'node:assert/strict';
@@ -34,6 +35,7 @@ export async function liveRuntime(t: TestContext, env: Record<string, string> = 
   const consumed = new Set<string>();
   const consumeOnce = async (jti: string) => !consumed.has(jti) && Boolean(consumed.add(jti));
   const runtime = provider.serving(() => createMondayRemoteRuntime(config, {
+    lookupApprovedKey: approvedKey(config),
     useLiveAuth: true, readCredential, clock, host: '127.0.0.1', log: () => {}, termInBatchMs: 0,
     auditSink: { isReady: () => true, append: async (_receipt: BrokerReceipt) => {} },
     stepUpJtiStore: { consumeOnce, markConsumed: consumeOnce, isReady: () => true },
