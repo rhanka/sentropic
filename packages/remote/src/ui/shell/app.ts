@@ -180,7 +180,7 @@ function mountRemoteShell(
     Object.assign(doc.createElement('strong'), { className: 'st-identityMenu__name', textContent: session.email }),
     Object.assign(doc.createElement('span'), { className: 'st-identityMenu__email', textContent: session.tenantId }),
   );
-  actions.append(account);
+  account.title = session.email;
   const pulse = Object.assign(doc.createElement('span'), { className: 'st-badge st-badge--neutral', textContent: stateLabels.en.connecting });
   pulse.setAttribute('role', 'status');
   const status = doc.createElement('p');
@@ -192,7 +192,9 @@ function mountRemoteShell(
   const killFacts = Object.assign(doc.createElement('div'), { className: 'st-card remote-kill-facts' });
   killFacts.hidden = true;
   const workspace = doc.createElement('div');
-  bar.append(identity, tools);
+  const utility = Object.assign(doc.createElement('div'), { className: 'st-appHeader__burger' });
+  utility.append(tools);
+  bar.append(identity, utility);
   header.append(bar);
   chrome.append(header);
   tools.append(language);
@@ -206,7 +208,13 @@ function mountRemoteShell(
   const compact = doc.defaultView?.matchMedia('(max-width: 768px)');
   function placeActions() {
     actions.className = compact?.matches ? 'st-appChrome__drawer' : 'st-appHeader__actions';
-    (compact?.matches ? header : tools).append(actions);
+    if (compact?.matches) {
+      actions.prepend(account);
+      header.append(actions);
+    } else {
+      // Let the DS identity text truncate before either action leaves the viewport.
+      bar.append(account, actions);
+    }
     setDrawer(!compact?.matches);
   }
   placeActions();

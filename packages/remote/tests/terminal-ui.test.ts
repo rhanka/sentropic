@@ -36,6 +36,7 @@ test('should replay output, guard paste and stop, and fence input loss at 390 px
   assert.ok(keyBar);
   assert.equal(keyBar.getAttribute('aria-disabled'), 'true');
   assert.ok(keyBar.querySelectorAll('button').length >= 10);
+  assert.equal(keyBar.querySelectorAll('button:not(.st-button)').length, 0);
   assert.equal(button(fixture.root, 'Esc').disabled, true);
   button(fixture.root, 'Take control').click();
   socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
