@@ -294,7 +294,7 @@ test('the platform request stages the complete required edge rule list for the k
   assert.equal(requests.length, 1, 'exactly one platform request is staged');
   const request = readFileSync(new URL(requests[0], requestDir), 'utf8');
   for (const path of ['/trunk/v1', '/ws/v1', '/auth/', '/api/v1/kill',
-    '/api/v1/reactivate', '/api/v1/quarantine/recover', '/enrolment/v1/']) {
+    '/api/v1/reactivate', '/api/v1/quarantine/recover', '/enrolment/v1/', '/enrolment/approve', '/api/v1/enrollment/']) {
     assert.ok(request.includes('`' + path + '`'), 'the request must stage an exact-host rule for ' + path);
   }
   assert.ok(request.includes('Path(`/`)'), 'the request must stage the browser shell entry');
