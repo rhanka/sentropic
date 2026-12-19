@@ -50,4 +50,5 @@
 - [x] Exercise signed enrollment and the trunk in migration-job-pg.test.ts with fixtures/enrollment-pg.ts.
 - [x] Exercise enrollment-ui.test.ts, including bilingual controls, missing proof, expiry, escaping and CSP.
 - [x] Document the migration, seed and public routes for stp-apps.
+- [x] Record Remote files changed since relocation in equivalence.json.
 - [ ] Verify type checks, tests, PR checks and review.
