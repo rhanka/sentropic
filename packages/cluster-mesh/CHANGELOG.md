@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.32.0
+
+- Add storage-neutral `LiveSlocStorePort` and SQLite `LiveSqliteSlocStore` companion tables (`cm_live_sloc_*`) for Git Live SLOC projections without changing `LIVE_GENERATION_DESCRIPTOR_DIGEST`.
+
 ## 0.31.4
 
 - Encode and verify canonical graph bytes with portable SHA-256 and a 256 KiB limit.
