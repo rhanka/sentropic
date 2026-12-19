@@ -217,7 +217,7 @@ describe.skipIf(!enabled)('packed declarations and bundlers', () => {
       "    trustRoot,",
       "    storeId: 'store-x', fenceId: 'fence-x', tenantId: 'tenant-x', workspaceId: 'workspace-x',",
       "    clock: () => '2026-11-14T20:00:00.000Z',",
-      "    audit: () => {}, drainUnit: async () => {},",
+      "    audit: () => {}, drainUnit: async () => {}, isEnrolled: async () => true,",
       "  });",
       "  const fresh = port.status();",
       "  const status = await port.refreshHealth();",
@@ -241,8 +241,8 @@ describe.skipIf(!enabled)('packed declarations and bundlers', () => {
       // The mandate carrier is signed over the RFC 8785 JCS bytes of the
       // envelope view; for this ASCII-only literal, sorted-key JSON.stringify
       // is the JCS bytes.
-      "  const actor = { instance: 'pkg:principal', role: 'PRINCIPAL', scope: 'workspace:pkg' };",
-      "  const mandate = { expiresAt: '2099-01-01T00:00:00.000Z', id: 'mandate:pkg-1', instance: 'pkg:worker', kind: 'MANDATE', rights: ['memory:read', 'memory:capture'], role: 'AGENTS', scope: 'workspace:pkg' };",
+      "  const actor = { instance: 'pkg:principal', role: 'PRINCIPAL', scope: 'workspace-x' };",
+      "  const mandate = { expiresAt: '2099-01-01T00:00:00.000Z', id: 'mandate:pkg-1', instance: 'pkg:worker', kind: 'MANDATE', rights: ['memory:read', 'memory:capture'], role: 'AGENTS', scope: 'workspace-x' };",
       "  const view = { actor, artifactKind: 'MANDATE', body: mandate, createdAt: '2026-12-01T00:00:00.000Z', id: 'envelope:pkg-1', protocol: 'sentropic.h2a', type: 'event', version: '0.1' };",
       "  const bytes = JSON.stringify(view);",
       "  const value = sign(null, Buffer.from(bytes, 'utf8'), privateKey).toString('base64');",

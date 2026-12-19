@@ -2,8 +2,9 @@
 // is checked, failed opens release resources and select no fallback, and
 // composition refuses while durable profiles are unavailable.
 
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { SQLITE_MIN_ENGINE } from '../../src/storage/sqlite/engine.js';
+import { SQLITE_MIN_ENGINE, SQLITE_MIN_NODE_RELEASES, engineRefusalMessage } from '../../src/storage/sqlite/engine.js';
 import {
   MEMORY_SQLITE_ENGINE_FLOOR,
   MEMORY_SQLITE_QUALIFICATION,
@@ -78,5 +79,17 @@ describe('memory SQLite driver injection', () => {
       synchronous: 'FULL',
       lockingMode: 'EXCLUSIVE',
     });
+  });
+
+  it('should declare the Node ranges that ship the engine floor', () => {
+    // Node's own release data (deps/sqlite/sqlite3.h): v24.14.1 bundles 3.51.2 and
+    // v24.15.0 the floor 3.51.3; on the 25 line v25.8.0 bundles 3.51.2 and v25.9.0
+    // the floor. A weaker range would declare support for engines the guard refuses.
+    expect(SQLITE_MIN_NODE_RELEASES).toEqual(['24.15.0', '25.9.0']);
+    const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {
+      engines?: { node?: string };
+    };
+    expect(manifest.engines?.node).toBe('>=24.15.0 <25.0.0 || >=25.9.0');
+    expect(engineRefusalMessage('3.46.1')).toBe('refused engine 3.46.1: minimum is 3.51.3 (Node.js 24.15.0 or 25.9.0)');
   });
 });

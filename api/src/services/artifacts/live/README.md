@@ -92,7 +92,7 @@ node:http so no undici 300 s headers timeout cuts a command; each command is bou
   every 60 s outside DORMANT.
 - `snapshot { root: 'output' | 'dependencies', cursor }` →
   `{ entries: [{ path, type, mode, size, offset, data }], next }`. Output accepts
-  regular files only, requires `index.html` and enforces 255 files / 16 MiB /
+  regular files only, requires `index.html` and enforces 255 files / 32 MiB /
   64 MiB. The candidate digest is `candidateDigest` from
   `@sentropic/artifacts/live-host`, the one digest the builder handoff and the
   host verifier also use; it is computed and sealed on the trusted side after the

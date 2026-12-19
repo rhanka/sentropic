@@ -42,9 +42,7 @@ import type { StreamSequencer } from './stream-sequencer-port.js';
 /**
  * Context-budget occupancy zone. Mirrors the union previously declared
  * in `chat-service.ts` (`type ContextBudgetZone = 'normal' | 'soft' |
- * 'hard'`). Resolution policy stays caller-side (`resolveBudgetZone`
- * lives in `chat-service.ts`) because it depends on the api-side
- * threshold constants; chat-core only consumes the resolved label.
+ * 'hard'`). Defaults match the hosted API.
  */
 export type ContextBudgetZone = 'normal' | 'soft' | 'hard';
 
@@ -158,3 +156,58 @@ export const writeContextBudgetStatus = async (
     lastBudgetAnnouncedPct: snapshot.occupancyPct,
   };
 };
+
+export const estimateTokenCountFromChars = (chars: number) => Math.max(1, Math.ceil(chars / 4));
+export const resolveBudgetZone = (pct: number, soft = 85, hard = 92): ContextBudgetZone =>
+  pct >= hard ? 'hard' : pct >= soft ? 'soft' : 'normal';
+
+export function budgetSnapshot(estimatedTokens: number, maxTokens: number, soft = 85, hard = 92) {
+  const occupancyPct = Math.min(100, Math.max(0, Math.round(estimatedTokens / maxTokens * 100)));
+  return { estimatedTokens, maxTokens, occupancyPct, zone: resolveBudgetZone(occupancyPct, soft, hard) };
+}
+
+export function estimateHostedBudget(input: {
+  messages: readonly { role: string; content: unknown }[]; tools?: unknown; rawInput?: unknown[] | null;
+}, maxTokens: number, serialize: (value: unknown) => string): ContextBudgetSnapshot {
+  const messages = input.messages.reduce((n, m) => n + `${m.role}:${serialize(m.content)}`.length, 0);
+  const tools = input.tools ? serialize(input.tools).length : 0;
+  const raw = Array.isArray(input.rawInput)
+    ? input.rawInput.reduce<number>((n, item) => n + serialize(item).length, 0) : 0;
+  return budgetSnapshot(estimateTokenCountFromChars(messages + tools + raw), maxTokens);
+}
+
+export const summaryTokens = 700;
+const retainedTail = (length: number) => length > 8 ? 8 : Math.min(2, length);
+
+export function injectSummary(prompt: string, summary: string) {
+  const begin = '[CONTEXT_COMPACT_SUMMARY_BEGIN]', end = '[CONTEXT_COMPACT_SUMMARY_END]';
+  const i = prompt.indexOf(begin), j = prompt.indexOf(end);
+  const clean = i < 0 || j < i ? prompt.trim()
+    : [prompt.slice(0, i).trim(), prompt.slice(j + end.length).trim()].join('\n\n').trim();
+  return summary.trim() ? [clean, '', begin,
+    'Conversation context summary (auto-generated for context budget compaction):',
+    summary.trim(), end].join('\n').trim() : clean;
+}
+
+function summaryPrompt(messages: readonly { role: string; content: unknown }[],
+  serialize: (value: unknown) => string, instructions = '') {
+  const input = messages.map(({ role, content }, i) =>
+    `#${i + 1} ${String(role || 'unknown').toUpperCase()}\n${serialize(content).slice(0, 32000)}`).join('\n\n');
+  return [
+    'Summarize the conversation history for continuity.',
+    '- Keep key user goals, constraints, and unresolved questions.',
+    '- Keep factual tool outputs/evidence already established.',
+    '- Keep language concise, neutral, and faithful.',
+    '- Return plain markdown bullet points (max 12 bullets).',
+    instructions, input,
+  ].join('\n');
+}
+
+export async function compactContext<T extends { role: string; content: unknown }>(
+  messages: readonly T[], serialize: (value: unknown) => string, summarize: (prompt: string) => Promise<string>,
+  cut = messages.length - retainedTail(messages.length), instructions = '',
+) {
+  if (cut <= 0) return;
+  const prompt = summaryPrompt(messages.slice(0, cut), serialize, instructions);
+  return { summary: (await summarize(prompt)).trim(), tail: messages.slice(cut), summarizedCount: cut };
+}

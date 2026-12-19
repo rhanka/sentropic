@@ -1,0 +1,145 @@
+import type { CatalogueRecord, CatalogueRow } from '../../catalogue/read-model.ts';
+import { action } from '../session-controls/view.ts';
+
+export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: CatalogueRow) => void) {
+  const document = parent.ownerDocument;
+  const published = new Map<string, { section: HTMLElement; buttons: Map<string, HTMLButtonElement>; rows: Map<string, CatalogueRow>; omitted: number }>();
+  const pending = new Map<string, { id: string; part: number; rows: Map<string, CatalogueRow> }>();
+  let activeTarget: { nodeId: string; sid: string } | undefined;
+  let seq = 0;
+
+  function publish(nodeId: string, rows: Map<string, CatalogueRow>, omitted: number) {
+    const section = document.createElement('section');
+    const fr = document.documentElement.lang === 'fr';
+    const buttons = new Map<string, HTMLButtonElement>();
+    section.className = 'st-navSection';
+    const header = Object.assign(document.createElement('div'), { className: 'st-navSection__header' });
+    const label = Object.assign(document.createElement('h2'), {
+      className: 'st-overline st-navItem__title', textContent: nodeId, title: nodeId,
+    });
+    const count = Object.assign(document.createElement('span'), {
+      className: 'st-navSection__count st-badge st-badge--neutral', textContent: String(rows.size),
+    });
+    header.append(label, count);
+    section.append(header);
+    if (rows.size) {
+      const list = document.createElement('ul');
+      list.className = 'st-selectableList';
+      list.setAttribute('aria-label', nodeId);
+      for (const row of rows.values()) {
+        const item = Object.assign(document.createElement('li'), { className: 'st-navItem st-navItem--depth0' });
+        const name = row.name || (fr ? 'Session sans nom' : 'Unnamed session');
+        const target = row.operable ? action(item, name, () => open(nodeId, row)) : document.createElement('div');
+        target.className = 'st-selectableRow st-selectableRow--accentBar';
+        if (row.operable) {
+          buttons.set(row.sid, target as HTMLButtonElement);
+          target.setAttribute('aria-label', name);
+          target.setAttribute('aria-controls', 'terminal-panel');
+          if (activeTarget?.nodeId === nodeId && activeTarget.sid === row.sid) {
+            target.setAttribute('aria-current', 'true');
+            target.classList.add('st-selectableRow--selected');
+          }
+        } else {
+          target.classList.add('st-selectableRow--disabled');
+          item.append(target);
+        }
+        const content = Object.assign(document.createElement('span'), { className: 'st-selectableRow__content' });
+        const caption = [row.cliHost, row.workspaceLabel, row.operable ? undefined : row.workStatus].filter(Boolean).join(' · ');
+        const state = row.operable ? row.workStatus : fr ? 'Terminal indisponible' : 'Terminal unavailable';
+        const tone = row.operable && /^(working|running|busy|active|au travail)$/i.test(state) ? 'info' : 'neutral';
+        content.append(
+          Object.assign(document.createElement('span'), { className: 'st-navItem__title', textContent: name }),
+          Object.assign(document.createElement('span'), { className: 'st-navItem__caption st-selectableRow__caption', textContent: caption }),
+        );
+        const badge = Object.assign(document.createElement('span'), { className: 'st-badge st-badge--' + tone, textContent: state });
+        target.title = [name, caption, state].filter(Boolean).join(' · ');
+        target.setAttribute('aria-description', [caption, state].filter(Boolean).join(' · '));
+        target.replaceChildren(content, badge);
+        list.append(item);
+      }
+      section.append(list);
+    } else {
+      section.append(document.createTextNode(fr ? 'Aucune session' : 'No sessions'));
+    }
+    if (omitted) {
+      const note = document.createElement('p');
+      note.textContent = omitted + (fr
+        ? omitted === 1 ? ' session omise' : ' sessions omises'
+        : omitted === 1 ? ' session omitted' : ' sessions omitted');
+      section.append(note);
+    }
+    const previous = published.get(nodeId);
+    const focused = previous && [...previous.buttons].find(([, button]) => button === document.activeElement)?.[0];
+    if (previous) previous.section.replaceWith(section);
+    else parent.append(section);
+    published.set(nodeId, { section, rows, omitted, buttons });
+    if (focused) buttons.get(focused)?.focus({ preventScroll: true });
+  }
+
+  return {
+    receive(record: CatalogueRecord) {
+      const { nodeId } = record;
+      if (record.catSeq !== ++seq) return false;
+      switch (record.t) {
+        case 'cat.snapshot.part': {
+          const stage = record.part === 0
+            ? { id: record.snapId, part: 0, rows: new Map<string, CatalogueRow>() }
+            : pending.get(nodeId);
+          if (!stage || stage.id !== record.snapId || record.part !== stage.part || stage.part >= 32 ||
+              !Array.isArray(record.rows) || !record.rows.length || stage.rows.size + record.rows.length > 512) return false;
+          for (const row of record.rows) {
+            if (typeof row?.sid !== 'string' || stage.rows.has(row.sid)) return false;
+            stage.rows.set(row.sid, row);
+          }
+          stage.part++;
+          pending.set(nodeId, stage);
+          return true;
+        }
+        case 'cat.snapshot.end': {
+          const stage = pending.get(nodeId);
+          const rows = stage?.rows ?? new Map<string, CatalogueRow>();
+          if (record.partCount !== (stage?.part ?? 0) || (stage && stage.id !== record.snapId) ||
+              record.totalRows !== rows.size || !Number.isSafeInteger(record.truncatedRows) || record.truncatedRows < 0) return false;
+          pending.delete(nodeId);
+          publish(nodeId, rows, record.truncatedRows);
+          return true;
+        }
+        case 'cat.delta': {
+          const slice = published.get(nodeId);
+          if (!slice || pending.has(nodeId) || !Array.isArray(record.removes) || !Array.isArray(record.upserts)) return false;
+          const rows = new Map(slice.rows);
+          for (const id of record.removes) rows.delete(id);
+          for (const row of record.upserts) {
+            if (typeof row?.sid !== 'string') return false;
+            rows.set(row.sid, row);
+          }
+          if (rows.size > 512) return false;
+          publish(nodeId, rows, slice.omitted);
+          return true;
+        }
+      }
+    },
+    setActive(next?: { nodeId: string; sid: string }) {
+      const prev = activeTarget;
+      activeTarget = next;
+      for (const id of new Set([prev?.nodeId, next?.nodeId])) {
+        if (!id) continue;
+        const slice = published.get(id);
+        if (slice) publish(id, slice.rows, slice.omitted);
+      }
+    },
+    get linked() { return published.size > 0; },
+    get available() { return [...published.values()].some((slice) => slice.buttons.size > 0); },
+    button(nodeId: string, sid: string) { return published.get(nodeId)?.buttons.get(sid); },
+    localize() {
+      for (const [id, slice] of published) publish(id, slice.rows, slice.omitted);
+    },
+    clear(preserveActive = false) {
+      if (!preserveActive) activeTarget = undefined;
+      published.clear();
+      pending.clear();
+      seq = 0;
+      parent.replaceChildren();
+    },
+  };
+}

@@ -20,6 +20,9 @@ import type { IdempotencyStore } from './idempotency.js';
 import { parseSourceRef, type SourceRef, type SourceStore } from './sources.js';
 import { publicationLimits, validatePublicationFiles, type PublicationLimits } from './publication-limits.js';
 import type { ArtifactAcl, ArtifactMetadata } from './access.js';
+import type {
+  BlobRange, BlobVersionStore, OpenedBlobBody, VersionedReferenceDocument, VersionedReferenceEntry,
+} from '../content/versioned-ref.js';
 import { ArtifactOperationError } from './failures.js';
 import type { ArtifactState, ReleaseState } from './lifecycle.js';
 import { createPostgresDeletionClaimStore, type RefcountStore } from './gc.js';
@@ -83,6 +86,13 @@ export interface PublicationBlobStore {
    * the content handler falls back to getBlob + in-memory slicing.
    */
   getBlobRange?(key: string, start: number, endInclusive: number): Promise<Uint8Array | undefined>;
+  /**
+   * N4 — single-pass read of one object (whole, or one inclusive range) that
+   * never materializes it. `byteLength` is the length of the whole object.
+   * Absent means the store cannot stream, so the content handler refuses the
+   * compatibility read instead of falling back to a whole-body read.
+   */
+  openBlobBody?(key: string, range?: BlobRange): Promise<OpenedBlobBody>;
   /** List keys under a prefix (orphan enumeration for crash recovery/GC). */
   listKeys(prefix: string): Promise<string[]>;
   /**
@@ -93,6 +103,34 @@ export interface PublicationBlobStore {
   listKeysPaged?(prefix: string, page: BlobKeyPage): Promise<BlobKeyPageResult>;
   /** Delete a key (strict: unknown keys fail so callers notice). */
   deleteBlob(key: string, transaction?: import('./commit/types.js').FinalizeTxClient): Promise<void>;
+}
+
+/**
+ * Create-only store of the verified references of one release (owner decision
+ * 2026-12-11). Written before a release becomes visible; never overwritten.
+ */
+export interface ReleaseReferencesStore {
+  /** `false` means the release already has stored references: never replaced. */
+  create(document: VersionedReferenceDocument): Promise<boolean>;
+  /**
+   * Compensation for a sidecar whose release provably never committed
+   * (guard denial, `not_committed` outcome, or a lost current-pointer race):
+   * publication stores references before authorization, so a denied attempt
+   * would otherwise orphan one. Never call this for a committed or
+   * `unknown`-state release. Absent means the store cannot delete: at most
+   * one orphan sidecar per denied attempt then remains, keyed by a
+   * never-visible release id under the scope's `releases/<id>/` prefix,
+   * enumerable by listing that prefix.
+   */
+  delete?(releaseId: string): Promise<void>;
+  /**
+   * N4 — get-or-create the pinned-publication cutover of the storage scope
+   * and return the authoritative recorded instant. Create-only: the first
+   * marker wins and is returned to every later caller, so concurrent first
+   * publications and skewed clocks publish at or after the boundary instead
+   * of moving it. An unreadable recorded marker fails closed.
+   */
+  ensureCutover(cutoverAt: string): Promise<string>;
 }
 
 /** Derive the `sha256:<hex>` digest from a digest-addressed blob key. */
@@ -218,7 +256,7 @@ interface PreparedPublication {
 }
 
 /** Validate-free preparation shared by the split and finalized paths. */
-function preparePublication(input: PublishInput): PreparedPublication {
+function preparePublication(input: PublishInput, pinned = false): PreparedPublication {
   const entries = input.files.map((file) => {
     const hex = shaHex(file.bytes);
     return {
@@ -233,6 +271,9 @@ function preparePublication(input: PublishInput): PreparedPublication {
     storageScopeId: input.storageScopeId,
     ownerId: input.ownerId,
     profile: input.profile,
+    // Durable per-release publication-mode evidence, sealed by the digest:
+    // a pinned release stays pinned even if its sidecar and marker are lost.
+    ...(pinned ? { publicationMode: 'pinned' } : {}),
     files: entries.map((e) => e.entry),
   };
   const digest = manifestDigest(body);
@@ -351,34 +392,79 @@ export function createPublicationService(deps: {
   limits?: Partial<PublicationLimits>;
   /** Bounded in-flight blob read-backs per publish; default 6, clamped to 8. */
   blobConcurrency?: number;
+  /** Versioned writer: every published blob is pinned and verified by read-back. */
+  versions?: BlobVersionStore;
+  /** Required with `versions`: stores the verified references before the release commits. */
+  references?: ReleaseReferencesStore;
 }): PublicationService {
   const limits = publicationLimits(deps.limits);
   const blobConcurrency = resolveBlobConcurrency(deps.blobConcurrency);
+  if ((deps.versions === undefined) !== (deps.references === undefined)) {
+    throw new Error('pinned publication needs both a versioned blob writer and a references store');
+  }
+
+  /** One staged PUT: pinned through the versioned writer when configured. */
+  async function putStaged(pins: Map<string, VersionedReferenceEntry> | undefined, staged: StagedBlob): Promise<void> {
+    if (deps.versions === undefined || pins === undefined) {
+      await deps.blobs.putBlob(staged.key, staged.bytes);
+      return;
+    }
+    const ref = await deps.versions.putVerifiedBlob(staged.key, staged.bytes);
+    pins.set(staged.entry.path, { versionId: ref.versionId, sha256: ref.sha256, byteLength: ref.byteLength });
+  }
+
+  /** Authoritative cutover, established once per process before any pinned blob. */
+  let recordedCutover: string | undefined;
+  async function ensureCutover(nowMs: number): Promise<number> {
+    recordedCutover ??= await deps.references!.ensureCutover(new Date(nowMs).toISOString());
+    const at = Date.parse(recordedCutover);
+    if (!Number.isFinite(at)) throw new Error('recorded cutover marker is unreadable');
+    // Enforce the boundary on this release: a skewed or losing clock never
+    // publishes before the marker, and equality is pinned-era.
+    return Math.max(nowMs, at);
+  }
+
+  /** The sidecar is written before the release: no visible release without refs. */
+  async function writeReferences(releaseId: string, pins: Map<string, VersionedReferenceEntry> | undefined): Promise<void> {
+    if (deps.references === undefined) return;
+    if (pins === undefined || pins.size === 0) throw new Error('pinned publication produced no verified references');
+    const created = await deps.references.create({ releaseId, refs: Object.fromEntries(pins) });
+    if (!created) throw new Error(`verified references for release ${releaseId} already exist`);
+  }
+
   async function commitOnce(input: PublishInput, prepared: PreparedPublication, sources?: SourceStore): Promise<PublishResult> {
     const releaseId = crypto.randomUUID();
     const { entries, digest, manifest } = prepared;
+    const createdAt = new Date(deps.references === undefined ? Date.now()
+      : await ensureCutover(Date.now())).toISOString();
     const intent = await deps.intents.record('commit-release', {
       artifactId: input.artifactId,
       releaseId,
       manifestDigest: digest,
       blobKeys: entries.map((e) => e.key),
     });
-    for (const { key, bytes } of entries) {
-      await deps.blobs.putBlob(key, bytes);
+    const pins = deps.versions === undefined ? undefined : new Map<string, VersionedReferenceEntry>();
+    for (const staged of entries) {
+      await putStaged(pins, staged);
     }
-    await verifyStagedBlobs(deps.blobs, entries, { concurrency: blobConcurrency });
+    // The versioned writer verified each destination version by one streaming
+    // pass; the byte-array read-back only runs on the legacy store.
+    if (deps.versions === undefined) await verifyStagedBlobs(deps.blobs, entries, { concurrency: blobConcurrency });
+    await writeReferences(releaseId, pins);
     await deps.state.putRelease({
       releaseId,
       artifactId: input.artifactId,
       manifestDigest: digest,
       manifest,
       state: 'ready',
-      createdAt: new Date().toISOString(),
+      createdAt,
     });
     const expected = (await deps.state.getCurrentReleaseId(input.artifactId)) ?? null;
     const won = await deps.state.compareAndSwapCurrent(input.artifactId, expected, releaseId);
     if (!won) {
       await deps.intents.markFailed(intent.intentId, 'commit race lost: explicit conflict');
+      // The loser never became visible: compensate its pre-commit sidecar.
+      await deps.references?.delete?.(releaseId).catch(() => undefined);
       throw new Error(`publication conflict for ${input.artifactId}: concurrent commit won`);
     }
     if (input.source !== undefined) await sources!.putSource(input.artifactId, input.source);
@@ -393,7 +479,7 @@ export function createPublicationService(deps: {
       const source = input.source === undefined ? undefined : parseSourceRef(input.source);
       if (source !== undefined && sources === undefined) throw new Error('invalid publication: missing source store');
       input = { ...input, source, files: input.files.map((file) => ({ ...file, bytes: new Uint8Array(file.bytes) })) };
-      const prepared = preparePublication(input);
+      const prepared = preparePublication(input, deps.versions !== undefined);
       const requestHash = createHash('sha256').update(JSON.stringify([prepared.digest, source ?? null])).digest('hex');
       if (input.idempotencyKey !== undefined && deps.idempotency !== undefined) {
         const { result } = await deps.idempotency.execute(
@@ -557,7 +643,22 @@ export function createPostgresPublicationUnitWriter(client: FinalizeTxClient): P
   };
 }
 
+/**
+ * CMF-3R — one additional writer of the finalization unit. Every hook receives the coordinator's leased client and
+ * nothing else: a participant opens no connection and never commits, so its rows and the release share one COMMIT.
+ * A same-key replay returns the stored outcome without running any hook.
+ */
+export interface PublicationParticipant {
+  /** `binding-identity` class, before the artifact row is locked. */
+  lockIdentity(client: FinalizeTxClient): Promise<void>;
+  /** `artifact-lifecycle` class, right after the artifact row is locked. */
+  lockObject(client: FinalizeTxClient): Promise<void>;
+  /** Last provisional step: rechecks the locked rows, then writes. A throw rolls the whole unit back. */
+  commit(client: FinalizeTxClient, unit: { releaseId: string; manifestDigest: string; previousReleaseId: string | null }): Promise<void>;
+}
+
 export interface GuardedPublishInput extends PublishInput {
+  readonly participant?: PublicationParticipant;
   readonly expectedCurrentReleaseId?: string | null;
   readonly metadata?: ArtifactMetadata;
   readonly operation?: 'publish' | 'revert';
@@ -589,6 +690,13 @@ export interface GuardedPublicationDeps {
   /** Per-publish blob-staging budget in ms; one shared deadline for every concurrent blob operation. */
   readonly blobDeadlineMs?: number;
   /**
+   * M3 — versioned publication: every staged blob is pinned and verified by one
+   * streaming read-back, and its verified references are stored create-only
+   * before the release commits. Both stores are configured together.
+   */
+  readonly versions?: BlobVersionStore;
+  readonly references?: ReleaseReferencesStore;
+  /**
    * CMF-S2 — DB placement promotion. Decides, per staged blob size, whether
    * the finalized `artifacts.blobs` row reads 'db' (bytes in `blob_bytes`)
    * instead of the default 'object'. Absent = 'object' (current behavior).
@@ -615,6 +723,37 @@ export function createGuardedPublicationService(deps: GuardedPublicationDeps): G
   if (blobDeadlineMs !== undefined && (!Number.isSafeInteger(blobDeadlineMs) || blobDeadlineMs < 1)) {
     throw new Error('invalid blob deadline');
   }
+  if ((deps.versions === undefined) !== (deps.references === undefined)) {
+    throw new Error('pinned publication needs both a versioned blob writer and a references store');
+  }
+
+  /** One staged PUT: pinned through the versioned writer when configured. */
+  async function putStaged(pins: Map<string, VersionedReferenceEntry> | undefined, staged: StagedBlob): Promise<void> {
+    if (deps.versions === undefined || pins === undefined) {
+      await deps.blobs.putBlob(staged.key, staged.bytes);
+      return;
+    }
+    const ref = await deps.versions.putVerifiedBlob(staged.key, staged.bytes);
+    pins.set(staged.entry.path, { versionId: ref.versionId, sha256: ref.sha256, byteLength: ref.byteLength });
+  }
+
+  /** Authoritative cutover, established once per process before any pinned blob. */
+  let recordedCutover: string | undefined;
+  async function ensureCutover(nowMs: number): Promise<number> {
+    recordedCutover ??= await deps.references!.ensureCutover(new Date(nowMs).toISOString());
+    const at = Date.parse(recordedCutover);
+    if (!Number.isFinite(at)) throw new Error('recorded cutover marker is unreadable');
+    return Math.max(nowMs, at);
+  }
+
+  /** The sidecar is written before the release: no visible release without refs. */
+  async function writeReferences(releaseId: string, pins: Map<string, VersionedReferenceEntry> | undefined): Promise<void> {
+    if (deps.references === undefined) return;
+    if (pins === undefined || pins.size === 0) throw new Error('pinned publication produced no verified references');
+    const created = await deps.references.create({ releaseId, refs: Object.fromEntries(pins) });
+    if (!created) throw new Error(`verified references for release ${releaseId} already exist`);
+  }
+
   const guard = (client: () => FinalizeTxClient, authorizeCommit?: AuthorizeCommit): AuthorizeCommit => async (context, transaction) => {
     const { state, acl } = await deps.createUnitWriter(client()).readAuthorization(context.artifactId);
     const verdict = decidePublishAuthorization({ lifecycleState: state, acl, actorId: context.actorId });
@@ -659,13 +798,16 @@ export function createGuardedPublicationService(deps: GuardedPublicationDeps): G
     },
     async publishFinalized(input: GuardedPublishInput): Promise<FinalizeResult> {
       validatePublicationFiles(input.files, limits);
-      const prepared = preparePublication(input);
+      const prepared = preparePublication(input, deps.versions !== undefined);
       const { internalKey, commandHash, codecVersion } = input.identity;
       const callerKey = input.callerKey ?? internalKey;
       const releaseId = crypto.randomUUID();
       const invocationId = input.invocationId ?? crypto.randomUUID();
       const attemptId = input.attemptId ?? releaseId;
       const nowMs = Date.now();
+      // Establish the authoritative cutover before any pinned blob and clamp
+      // this release to it: equality is pinned-era, never historical.
+      const createdAtMs = deps.references === undefined ? nowMs : await ensureCutover(nowMs);
       const intent = await deps.intents.record('commit-release', {
         artifactId: input.artifactId,
         releaseId,
@@ -678,6 +820,7 @@ export function createGuardedPublicationService(deps: GuardedPublicationDeps): G
         cleanupDeadlineMs: nowMs + cleanupWindowMs,
       });
       const pinned: string[] = [];
+      const refsByPath = deps.versions === undefined ? undefined : new Map<string, VersionedReferenceEntry>();
       const pinReason = `preparation:${releaseId}`;
       let preservePins = false;
       try {
@@ -698,15 +841,20 @@ export function createGuardedPublicationService(deps: GuardedPublicationDeps): G
             throw new Error('preparation abandoned before blob PUT');
           }
         },
-      }, async ({ key, bytes }) => {
-        await deps.blobs.putBlob(key, bytes);
+      }, async (staged) => {
+        await putStaged(refsByPath, staged);
       });
       await deps.coordinator.testObserver?.arrive('after_blob_put_before_verify', invocationId);
       await deps.coordinator.testObserver?.arrive('before_blob_readback', invocationId);
-      await verifyStagedBlobs(deps.blobs, prepared.entries, {
-        concurrency: blobConcurrency,
-        ...(deadlineAt === undefined ? {} : { deadlineAt }),
-      });
+      // The versioned writer already verified each exact destination version by
+      // one streaming pass; the byte-array read-back stays on the legacy store.
+      if (deps.versions === undefined) {
+        await verifyStagedBlobs(deps.blobs, prepared.entries, {
+          concurrency: blobConcurrency,
+          ...(deadlineAt === undefined ? {} : { deadlineAt }),
+        });
+      }
+      await writeReferences(releaseId, refsByPath);
       const addedRefs: string[] = [];
       const source = input.source === undefined ? undefined : parseSourceRef(input.source);
       let finalizationClient: FinalizeTxClient | undefined;
@@ -726,11 +874,14 @@ export function createGuardedPublicationService(deps: GuardedPublicationDeps): G
         bindingName: null,
         policyRevision: input.policyRevision,
         quotaBytes: prepared.entries.reduce((total, entry) => total + entry.bytes.byteLength, 0),
-        locks: { ...deps.locks, 'artifact-lifecycle': [
-          async (client) => { finalizationClient = client;
-            current = await deps.createUnitWriter(client).lockCurrent(input.artifactId); },
-          ...(deps.locks?.['artifact-lifecycle'] ?? []),
-        ] },
+        locks: { ...deps.locks,
+          ...(input.participant === undefined ? {} : { 'binding-identity': [(client: FinalizeTxClient) => input.participant!.lockIdentity(client)] }),
+          'artifact-lifecycle': [
+            async (client) => { finalizationClient = client;
+              current = await deps.createUnitWriter(client).lockCurrent(input.artifactId);
+              await input.participant?.lockObject(client); },
+            ...(deps.locks?.['artifact-lifecycle'] ?? []),
+          ] },
         assertPrecondition: () => {
           if (input.expectedCurrentReleaseId !== undefined && current.currentReleaseId !== input.expectedCurrentReleaseId) {
             throw new ArtifactOperationError('pointer_conflict', { conflict: { ...current,
@@ -747,7 +898,7 @@ export function createGuardedPublicationService(deps: GuardedPublicationDeps): G
             manifestDigest: prepared.digest,
             manifest: prepared.manifest,
             state: 'ready',
-            createdAt: new Date(nowMs).toISOString(),
+            createdAt: new Date(createdAtMs).toISOString(),
           });
           for (const staged of prepared.entries) {
             const placement = deps.placementForSize?.(staged.entry.size) ?? 'object';
@@ -758,6 +909,7 @@ export function createGuardedPublicationService(deps: GuardedPublicationDeps): G
           await unit.promoteCurrentLatestWins(input.artifactId, releaseId);
           receiptData.metadata = await unit.updateMetadata(input.artifactId, input.metadata ?? {});
           if (source !== undefined) await unit.putSource(input.artifactId, source);
+          await input.participant?.commit(client, { releaseId, manifestDigest: prepared.digest, previousReleaseId: current.currentReleaseId });
         },
         guard: guard(() => {
           if (finalizationClient === undefined) throw new Error('publication guard needs the finalization client');
@@ -787,6 +939,10 @@ export function createGuardedPublicationService(deps: GuardedPublicationDeps): G
             /* already rolled back or never added */
           }
         }
+        // The sidecar was written before authorization; this release
+        // provably never committed, so compensate it too. An `unknown`
+        // outcome keeps the sidecar: the release may be visible.
+        await deps.references?.delete?.(releaseId).catch(() => undefined);
       }
       return outcome;
       } finally {

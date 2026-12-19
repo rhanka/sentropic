@@ -9,20 +9,20 @@ export class NamespaceRegistrationError extends Error {
   }
 }
 
-export interface NamespaceRegistry<TRouter, TContextPort, TReceiptPort> {
+export interface NamespaceRegistry<TRouter, TContextPort, TReceiptPort, TSocket = unknown> {
   get(
     namespace: ClusterMeshNamespace,
-  ): ClusterMeshNamespaceModule<TRouter, TContextPort, TReceiptPort> | undefined;
-  list(): readonly ClusterMeshNamespaceModule<TRouter, TContextPort, TReceiptPort>[];
-  enabled(): readonly ClusterMeshNamespaceModule<TRouter, TContextPort, TReceiptPort>[];
+  ): ClusterMeshNamespaceModule<TRouter, TContextPort, TReceiptPort, TSocket> | undefined;
+  list(): readonly ClusterMeshNamespaceModule<TRouter, TContextPort, TReceiptPort, TSocket>[];
+  enabled(): readonly ClusterMeshNamespaceModule<TRouter, TContextPort, TReceiptPort, TSocket>[];
 }
 
-export function createNamespaceRegistry<TRouter, TContextPort, TReceiptPort>(
-  modules: readonly ClusterMeshNamespaceModule<TRouter, TContextPort, TReceiptPort>[],
-): NamespaceRegistry<TRouter, TContextPort, TReceiptPort> {
+export function createNamespaceRegistry<TRouter, TContextPort, TReceiptPort, TSocket = unknown>(
+  modules: readonly ClusterMeshNamespaceModule<TRouter, TContextPort, TReceiptPort, TSocket>[],
+): NamespaceRegistry<TRouter, TContextPort, TReceiptPort, TSocket> {
   const entries = new Map<
     ClusterMeshNamespace,
-    ClusterMeshNamespaceModule<TRouter, TContextPort, TReceiptPort>
+    ClusterMeshNamespaceModule<TRouter, TContextPort, TReceiptPort, TSocket>
   >();
   for (const module of modules) {
     if (entries.has(module.namespace)) throw new NamespaceRegistrationError(module.namespace);

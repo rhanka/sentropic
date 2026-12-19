@@ -1,5 +1,5 @@
 /**
- * BR14a Lot 5 — @sentropic/chat-ui/stores/localTools contract tests.
+ * BR14a Lot 5 — @sentropic/chat-core/runtime/stores/localTools contract tests.
  *
  * These tests exercise the package-owned UI-generic core (definitions,
  * runtime detection, execute/permission/permission-policy flows) via
@@ -53,7 +53,7 @@ const useAdapter = (adapter: LocalToolsAdapter | null) => {
   setLocalToolsAdapter(adapter);
 };
 
-describe('@sentropic/chat-ui local tools store', () => {
+describe('@sentropic/chat-core local tools store', () => {
   beforeEach(() => {
     setLocalToolsAdapter(null);
     clearRegisteredLocalTools();
@@ -63,6 +63,41 @@ describe('@sentropic/chat-ui local tools store', () => {
   afterEach(() => {
     setLocalToolsAdapter(null);
     clearRegisteredLocalTools();
+  });
+
+  it('subscribes synchronously and preserves notification order across nested updates', () => {
+    const { subscribe, set, update } = localToolsStore;
+    const events: string[] = [];
+    const stop = subscribe(({ available }) => {
+      events.push(available ? 'on' : 'off');
+      if (available) update((state) => ({ ...state, available: false }));
+    }, () => events.push('invalidate'));
+    const second = subscribe(({ available }) => events.push(available ? 'second on' : 'second off'));
+    expect(events).toEqual(['off', 'second off']);
+
+    set({ ...get(localToolsStore), available: true });
+    expect(events.slice(2)).toEqual(['invalidate', 'on', 'invalidate', 'second on', 'off', 'second off']);
+    stop();
+    second();
+    events.length = 0;
+    update((state) => ({ ...state, available: true }));
+    expect(events).toEqual([]);
+    expect(get(localToolsStore).available).toBe(true);
+  });
+
+  it('tracks duplicate subscriptions independently and notifies for in-place edits', () => {
+    const run = vi.fn();
+    const stopFirst = localToolsStore.subscribe(run);
+    const stopSecond = localToolsStore.subscribe(run);
+    stopFirst();
+    stopFirst();
+    localToolsStore.update((state) => {
+      state.available = true;
+      return state;
+    });
+    stopSecond();
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ available: true }));
   });
 
   it('exposes Chrome-mode definitions when no runtime is configured', () => {

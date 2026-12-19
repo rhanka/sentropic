@@ -3,6 +3,7 @@ import type { DraftSnapshot, LivePorts, SourceSnapshot } from './ports';
 import type { LiveAttempt, LiveRuntime } from './records';
 import { artifactEnvironment, BUILD_RECIPE, buildEnvironment, LIVE_RECIPE, liveViteConfig, PREBUNDLE_RECIPE } from './recipes';
 import type { BuilderPlacement } from './placement';
+import { OUTPUT_LIMITS } from './supervisor-transfer';
 
 /** GB4's bounded trusted transport; repository processes cannot invoke this interface.
  * It enforces monotonic session/lease/route fences and whole-process-tree cancellation.
@@ -26,7 +27,7 @@ export interface QualifiedSupervisor {
   build(runtime: LiveRuntime, attempt: LiveAttempt, command: typeof BUILD_RECIPE,
     env: ReturnType<typeof buildEnvironment>): Promise<{ candidateDigest: string }>;
   /** Trusted stable snapshot verifier, outside repository code; links/special files and limit overflow refuse. */
-  verify(runtime: LiveRuntime, attempt: LiveAttempt, limits: { files: 255; fileBytes: 16777216; totalBytes: 67108864 }): Promise<void>;
+  verify(runtime: LiveRuntime, attempt: LiveAttempt, limits: typeof OUTPUT_LIMITS): Promise<void>;
   /** Liveness lease (A-LIVE Amendment 1 §3, W8 port): fenced, side-effect free; the controller sends it at least every
    * 60 s outside DORMANT. */
   renew(runtime: LiveRuntime): Promise<void>;
@@ -55,7 +56,7 @@ export function createLiveWorker(supervisor: QualifiedSupervisor, placement: Bui
       await supervisor.terminate(runtime);
       return candidate;
     },
-    verify: (runtime, attempt) => supervisor.verify(runtime, attempt, { files: 255, fileBytes: 16777216, totalBytes: 67108864 }),
+    verify: (runtime, attempt) => supervisor.verify(runtime, attempt, OUTPUT_LIMITS),
     renew: runtime => supervisor.renew(runtime),
   };
 }

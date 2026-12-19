@@ -13,3 +13,9 @@ export async function loadEngramMemorySubstrate(
 ): Promise<typeof import('@sentropic/engram/memory-substrate')> {
   return await modules.load('engram-memory/substrate') as typeof import('@sentropic/engram/memory-substrate');
 }
+
+export async function loadEngramSessionFront(
+  modules: ClusterMeshModules,
+): Promise<typeof import('@sentropic/engram/session-front-contracts')> {
+  return await modules.load('engram-memory/session-front') as typeof import('@sentropic/engram/session-front-contracts');
+}

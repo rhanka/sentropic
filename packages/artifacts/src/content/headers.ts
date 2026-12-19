@@ -27,6 +27,7 @@ const SAFE_HTML_CSP = [
   "base-uri 'none'",
   "form-action 'none'",
   "frame-ancestors 'none'",
+  "worker-src 'none'",
 ].join('; ');
 
 /**
@@ -101,6 +102,8 @@ export function contentHeaders(input: ContentHeaderInput): Record<string, string
     'x-content-type-options': 'nosniff',
     'cross-origin-resource-policy': 'same-origin',
     'cache-control': cacheable ? `private, max-age=${input.assetCacheSeconds}` : 'no-store',
+    // A cached ordinary script must never satisfy a service worker script request.
+    ...(cacheable ? { vary: 'Service-Worker, Sec-Fetch-Dest' } : {}),
     'x-frame-options': 'DENY',
     'referrer-policy': 'no-referrer',
     ...(csp === undefined ? {} : { 'content-security-policy': csp }),

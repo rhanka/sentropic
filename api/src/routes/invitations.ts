@@ -6,7 +6,7 @@ import { assertPlatformInviterEntitled } from '../services/identity/cm-invite-au
 import { issuePlatformInvitation } from '../services/identity/cm-invite-store';
 import { INVITE_READ_MINUTE_CAP, readPlatformInvitation } from '../services/identity/cm-invite-status';
 import { INVITE_REVOKE_HOUR_CAP, revokePlatformInvitation } from '../services/identity/cm-invite-revoke';
-import { reserveInviteQuota } from '../services/identity/cm-invite-quotas';
+import { hashInviteAddress, reserveInviteQuota } from '../services/identity/cm-invite-quotas';
 import { InviteHttpError, parseIdempotencyKey, parseInviteBody } from '../services/identity/cm-invite-validation';
 import { runCmIdentityRead, runCmIdentityWrite, withSerializationRetry } from '../services/identity/cm-transaction';
 import { getSentropicOAuthPorts, resolveOAuthServiceIssuer, resolveOAuthServiceResource } from './auth/oauth';
@@ -190,6 +190,14 @@ async function handlePostInvitation(c: Context): Promise<Response> {
         advanceRevision: (userId, at) => tx.advanceSubjectRevision(userId, at, false),
       }, { issuerIss: issuer, issuerSub: accountId, clientId: client.clientId,
         email: body.email, locale: body.locale, idemKey, nowMs: Date.now() });
+    }, {
+      // The pair quota is covered by both the inviter and recipient keys.
+      // Keep keys independent of time buckets while requests wait to begin.
+      admissionKeys: [
+        `invite:client:${client.clientId}`,
+        `invite:inviter:${body.inviterSub}`,
+        `invite:recipient:${hashInviteAddress(body.email)}`,
+      ],
     }));
     return c.json(result, 202, { 'Cache-Control': 'no-store' });
   } catch (error) {

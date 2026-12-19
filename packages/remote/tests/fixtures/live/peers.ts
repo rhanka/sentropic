@@ -1,0 +1,99 @@
+// The two counterparties of a live runtime: the pinned workstation on its trunk
+// and the tabs of one browser.
+import assert from 'node:assert/strict';
+import { createHash, sign } from 'node:crypto';
+import type { TestContext } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { WebSocket } from 'ws';
+import { canonicalBytes, encodeRecord, FrameDecoder } from '../../../src/server/jcs-wire.ts';
+import type { LiveRuntime } from './runtime.ts';
+
+type Wire = Record<string, unknown>;
+const identity = { generation: 1, incarnation: 'inc-1' };
+
+/** Frames in arrival order; `next` consumes up to the first match, within 5 s. */
+function inbox(label: string) {
+  const frames: Wire[] = [];
+  return {
+    push: (frame: Wire) => { frames.push(frame); },
+    async next(t: string, matches: (frame: Wire) => boolean = () => true): Promise<Wire> {
+      for (const deadline = Date.now() + 5_000; Date.now() < deadline; await sleep(5)) {
+        const at = frames.findIndex((frame) => frame.t === t && matches(frame));
+        if (at >= 0) return frames.splice(0, at + 1).at(-1)!;
+      }
+      throw new Error(`${label} never received ${t}; unread: ${JSON.stringify(frames)}`);
+    },
+    count: (t: string) => frames.filter((frame) => frame.t === t).length,
+  };
+}
+
+/** Dials the trunk, shares `sids` and grants every acquire. */
+export async function workstation(t: TestContext, live: LiveRuntime, sids: readonly string[]) {
+  const socket = new WebSocket(`ws://127.0.0.1:${live.publicPort}/trunk/v1`);
+  t.after(() => socket.terminate());
+  const decoder = new FrameDecoder();
+  const received = inbox('the workstation');
+  const { nodeId, enrolmentRef } = live.config;
+  let seq = 0;
+  let epoch = 0;
+  const send = (frame: Wire) => socket.send(encodeRecord({ v: 1, s: ++seq, ...frame }, 32_768), { binary: true });
+  const answer = (frame: Wire) => {
+    const { ch, sid } = frame;
+    if (frame.t === 'hello') {
+      const auth = { nodeId, enrolmentRef, protocolVersions: [1, 2], clientTime: frame.serverTime };
+      const { nonce, meshId, endpoint, tenantId, serverTime } = frame;
+      const signature = sign(null, canonicalBytes({ nonce, meshId, endpoint, tenantId, serverTime, ...auth }), live.privateKey);
+      send({ t: 'auth', ch: 0, ...auth, signature: signature.toString('base64') });
+    } else if (frame.t === 'state.begin') {
+      send({ t: 'state.applied', ch: 0, syncGeneration: 1, stateRevision: 0, imageSha256: createHash('sha256').update(canonicalBytes(frame)).digest('hex') });
+    } else if (frame.t === 'ping') {
+      send({ t: 'pong', ch: 0, at: frame.at, ...(frame.probeId === undefined ? {} : { probeId: frame.probeId }) });
+    } else if (frame.t === 'credit' && ch === 1 && seq === 2) {
+      const rows = sids.map((id) => ({ sid: id, name: id, workStatus: 'idle', cliHost: 'claude', operable: true, ...identity }));
+      send({ t: 'cat.snapshot.part', ch, catSeq: 1, nodeId, snapId: 's1', part: 0, rows });
+      send({ t: 'cat.snapshot.end', ch, catSeq: 2, nodeId, snapId: 's1', partCount: 1, totalRows: rows.length, truncatedRows: 0 });
+    } else if (frame.t === 'term.open') {
+      send({ t: 'term.opened', ch, sid, ...identity, status: 'running', latestSeq: 0, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none', size: { cols: 80, rows: 24 } });
+    } else if (frame.t === 'term.ctl' && frame.action === 'acquire') {
+      send({ t: 'term.ctl.state', ch, sid, ...identity, state: 'granted', epoch: ++epoch });
+    }
+  };
+  socket.on('message', (data) => {
+    for (const frame of decoder.push(new Uint8Array(data as Buffer))) { received.push(frame); answer(frame); }
+  });
+  await received.next('state.active');
+  return received;
+}
+
+/** One browser tab with `sid` open for observation, ready to ask for control. */
+export async function tab(t: TestContext, live: LiveRuntime, sid: string) {
+  const socket = new WebSocket(`ws://127.0.0.1:${live.publicPort}/ws/v1`, { headers: live.headers() });
+  t.after(() => socket.terminate());
+  const received = inbox(`the tab on ${sid}`);
+  socket.on('message', (data) => received.push(JSON.parse(String(data)) as Wire));
+  await new Promise<void>((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
+  let seq = 0;
+  const send = (frame: Wire) => socket.send(JSON.stringify({ v: 1, s: ++seq, ...frame }));
+  send({ t: 'credit', ch: 1, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
+  await received.next('cat.snapshot.end');
+  send({ t: 'term.open', ch: 2, sid, nodeId: live.config.nodeId, mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
+  await received.next('term.opened');
+  const acquire = (acquireChallengeId?: unknown) => {
+    send({ t: 'term.ctl', ch: 2, sid, ...identity, action: 'acquire', ...(acquireChallengeId ? { acquireChallengeId } : {}) });
+  };
+  return {
+    received,
+    acquire,
+    /** Asks for control and starts the ceremony, up to the provider's prompt. */
+    async startCeremony() {
+      acquire();
+      const challenge = await received.next('term.ctl.state');
+      assert.equal(challenge.state, 'refused-step-up-required');
+      const start = await live.request('/auth/step-up/start', { method: 'POST', body: new URLSearchParams({ startTicket: String(challenge.startTicket) }) });
+      assert.equal(start.status, 303, 'the ceremony starts');
+      return { id: challenge.acquireChallengeId, location: start.headers.get('location')! };
+    },
+    /** Retries the held challenge and answers the broker's verdict. */
+    async retry(id: unknown) { acquire(id); return received.next('term.ctl.state'); },
+  };
+}
