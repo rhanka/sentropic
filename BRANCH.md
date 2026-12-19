@@ -11,6 +11,9 @@
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
+  - `.dockerignore`
+  - `api/Dockerfile`
+  - `Makefile` (SLOC-CI-EX1, toolbox cache key only)
   - `spec/CLI5_PRODUCT.md`
   - `packages/cluster-mesh/package.json`
   - `packages/cluster-mesh/CHANGELOG.md`
@@ -46,7 +49,6 @@
   - `ui/src/routes/workspaces/[id]/sloc/+page.svelte`
   - `ui/tests/git-live-sloc-ui-*.test.ts`
 - **Forbidden Paths (must not change in this branch)**:
-  - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
@@ -83,4 +85,5 @@
   - [x] SLOC-7c/7d `PostgresLiveSlocStore`, multi-repo rollup, and Phase B optional port hook.
 - [x] **Lot 5 — UI SLOC View & Final Qualification (SLOC-8a, SLOC-8b)**
   - [x] SLOC-8a/8b `/workspaces/[id]/sloc` page, auth guard, PR table and detail drawer.
-  - [x] Typecheck, lint, scoped tests, push draft PR, watch CI green, mark ready for review.
+  - [x] Fix comments compatibility with cluster-mesh 0.32 and package the D06-bis spec in the CI toolbox.
+  - [ ] Qualify the updated head in CI.

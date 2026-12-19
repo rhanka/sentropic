@@ -90,7 +90,8 @@ scripts/ci/*
 !scripts/ci/locked-tools.mjs
 !scripts/ci/tool-locks.json
 tools/
-spec/
+spec/*
+!spec/CLI5_PRODUCT.md
 plan/
 docs/
 rules/
