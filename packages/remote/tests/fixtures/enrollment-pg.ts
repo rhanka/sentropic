@@ -44,6 +44,8 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
   assert.equal(guest.headers.get('location'), '/auth/login?return_to=' + encodeURIComponent(path));
   const shell = await request(path);
   assert.equal(shell.status, 200);
+  assert.equal(shell.headers.get('referrer-policy'), 'same-origin');
+  assert.equal((await request('/')).headers.get('referrer-policy'), 'no-referrer');
   assert.match(shell.headers.get('content-security-policy')!, /style-src 'self'/u);
   assert.doesNotMatch(await shell.text(), /style=|<style|https?:\/\//iu);
   assert.deepEqual(await poll(challenge, true), { status: 'unknown' });

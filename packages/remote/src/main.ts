@@ -387,7 +387,8 @@ function mountStaticUi(app: Hono, uiDistDir: string, publicOrigin: string, siteL
         'Content-Type': contentTypes[ext] ?? 'application/octet-stream',
         'Content-Security-Policy': csp,
         'X-Content-Type-Options': 'nosniff',
-        'Referrer-Policy': 'no-referrer',
+        // Like the step-up popup, keep Origin on the local form POST in Chromium.
+        'Referrer-Policy': pathname === approvalPath ? 'same-origin' : 'no-referrer',
         'Cache-Control': ext === '.html' ? 'no-store' : 'public, max-age=300',
       },
     });
