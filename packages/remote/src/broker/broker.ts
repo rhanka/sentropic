@@ -1255,7 +1255,9 @@ export class RemoteBroker {
   watchChat(view: ChatView, sink: ChatSink, checkpoint?: ChatCheckpoint): boolean {
     const channel = this.#browsers.get(view.connectionId)?.channels.get(view.ch);
     const mapping = channel?.mapping;
-    if (!channel || !mapping?.chat || mapping.chat.watch || !this.#chatLive(channel, view)) return false;
+    if (!channel || !mapping?.chat || !this.#chatLive(channel, view)) return false;
+    // Keep a retired receiver for in-flight records until a fresh authorized bootstrap.
+    if (mapping.chat.watch && !mapping.chat.watch.closed) return false;
     const watch = new ChatWatch(mapping.ch, channel.sid, sink,
       () => this.#chatLive(channel, view), frame => this.#sendTrunk(mapping.link, frame), checkpoint);
     mapping.chat.watch = watch;
