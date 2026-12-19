@@ -50,6 +50,7 @@
     "src/server/control-state-store.ts",
     "src/server/enrollment-routes.ts",
     "src/server/enrollment-store.ts",
+    "src/server/pair-authority.ts",
     "src/server/workspace-decisions.ts",
     "src/server/feature.ts",
     "src/server/mesh-host.ts",
