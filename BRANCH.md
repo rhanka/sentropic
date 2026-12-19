@@ -11,9 +11,9 @@
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `.dockerignore`
-  - `api/Dockerfile`
-  - `Makefile` (SLOC-CI-EX1, toolbox cache key only)
+  - `.dockerignore` (restore the production build context rules)
+  - `api/Dockerfile` (restore the toolbox build inputs)
+  - `Makefile` (SLOC-CI-EX1, API unit test mount only)
   - `spec/CLI5_PRODUCT.md`
   - `packages/cluster-mesh/package.json`
   - `packages/cluster-mesh/CHANGELOG.md`
@@ -56,7 +56,7 @@
   - `.github/workflows/**`
 - **Exception process**:
   - [ ] Record reason, impact and rollback before touching any conditional or forbidden path.
-  - [x] SLOC-CI-EX1 permits `Makefile`, `.dockerignore` and `api/Dockerfile` to include `spec/CLI5_PRODUCT.md` in the CI toolbox and its cache key. The production image does not copy the spec. Revert the three build changes together if the spec test moves out of the toolbox.
+  - [x] SLOC-CI-EX1 permits a read-only mount of `spec/CLI5_PRODUCT.md` in the CI API unit test command. The toolbox and production image builds stay independent of the spec. Remove the mount if the spec test moves out of the API unit suite.
 
 ## Feedback Loop
 - [ ] Blocked on upstream `@sentropic/agent-stats-core@0.4.0` (`./sloc`, `monthStartIso`) and `@sentropic/engram-live@0.2.0-pre.2` (`mergedAt`, probe result) for SLOC-2a/2b/2d/2e/3c; continuing with all independent sentropic increments.
@@ -86,5 +86,5 @@
   - [x] SLOC-7c/7d `PostgresLiveSlocStore`, multi-repo rollup, and Phase B optional port hook.
 - [x] **Lot 5 — UI SLOC View & Final Qualification (SLOC-8a, SLOC-8b)**
   - [x] SLOC-8a/8b `/workspaces/[id]/sloc` page, auth guard, PR table and detail drawer.
-  - [x] Fix comments compatibility with cluster-mesh 0.32 and package the D06-bis spec in the CI toolbox.
+  - [x] Fix comments compatibility with cluster-mesh 0.32 and mount the D06-bis spec for CI API unit tests.
   - [ ] Qualify the updated head in CI.
