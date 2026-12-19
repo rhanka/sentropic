@@ -21,7 +21,7 @@ const labels: Record<string, [string, string]> = {
   invalid: ['Use one line of plain text up to 8 KiB.', 'Utilise une ligne de texte de 8 Kio maximum.'],
   expired: ['Request expired.', 'Demande expirée.'],
   cancelled: ['Cancelled', 'Annulée'],
-  'allow-once': ['Allow once', 'Autoriser une fois'],
+  allow: ['Allow once', 'Autoriser une fois'],
   deny: ['Deny', 'Refuser'],
 };
 export function controls(parent: HTMLElement, commands: Commands) {

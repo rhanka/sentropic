@@ -257,11 +257,11 @@
     "tests/sat-fault-harness.test.ts": "1716d90efc925adec6aca28286a5bcb88967513aa2cfc30b038bb2d225e12dea",
     "tests/server-composition.test.ts": "545eec6a186e79b61e7f8daef27f2444fc116fae4b7747b06c0e26b32ce01ee2",
     "tests/site-login-live.test.ts": "1a01f33491309442efd5f5697b114a6fd8da82cab30355c32774916ed28a3044",
-    "tests/step-up-and-authorizer.test.ts": "efa9a50d28c17cb0c43ca235fd6c33a126c804ba03c8c8498274c8a4ecdd791f",
+    "tests/step-up-and-authorizer.test.ts": "d2f7625df28a07f7145eb12bdb628e02abf5937499206e7cf394359f803d4d8e",
     "tests/step-up-gate.test.ts": "0a02933176d34cd0366e256e512b4bfdd04d46a66afe99f7d5662e3fb91fa262",
     "tests/step-up-pg.test.ts": "d4a1073d2aed6b356f0784228fd90e6e0aac59bafab95eacb4df9a1730cf6178",
     "tests/terminal-ui.test.ts": "b88f8e1d7cd6025eec66be025f7f376e8eeedd7a1e90a0e132f0ce8ba33f2d75",
-    "tests/trunk-v1-static.test.ts": "99933530082d8ac26ba7fe00e51f859a91fffaf979bed8af60bd048660c42579",
+    "tests/trunk-v1-static.test.ts": "5194203427674dc9f9dcc750addf565b3e6184eabbba2db67e727f98558c709b",
     "tests/trunk-wire-interop.test.ts": "f61e2210b69a1f157e12fb4ea0facfac0fce8c25a395d62bba35d45851b6bfa4",
     "tsconfig.json": "9f76fb6a13bbc24cdb727ca6190d793c9afe8dbd1b827c563976e40184da0177"
   }
