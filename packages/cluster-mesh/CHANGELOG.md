@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.32.0
+
+- Add storage-neutral `LiveSlocStorePort` and SQLite `LiveSqliteSlocStore` companion tables (`cm_live_sloc_*`) for Git Live SLOC projections without changing `LIVE_GENERATION_DESCRIPTOR_DIGEST`.
+
 ## 0.31.5
 
 - Engram peer pinned to 0.33.0 (`>=0.33.0 <0.34.0`, development pin

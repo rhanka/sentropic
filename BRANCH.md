@@ -1,60 +1,91 @@
-# chore(cluster-mesh): pin the Engram peer to 0.33.0
+# feat(git-live): permanent SLOC series per PR, day, week and month
 
 ## Objective
-- [x] Move `@sentropic/cluster-mesh` from `@sentropic/engram` 0.29.2 to the published 0.33.0 (exact development pin, peer `>=0.33.0 <0.34.0`) and release it as 0.31.5.
+- [ ] Implement sentropic-side permanent Git Live SLOC increments (DESIGN-r4) on top of PR #1251 without duplicating `@sentropic/agent-stats-core/sloc` rules.
 
 ## Scope / Guardrails
-- [x] Keep every recorded install universe, lock, fixture and qualification artifact coherent with 0.33.0, through make targets only.
-- [x] No Engram edit; no cluster-mesh runtime change; synthetic data only.
-- [x] Leave the stale root override `@sentropic/engram@0.29.1` untouched (it matches no installed node).
+- [ ] Ports: `API_PORT=9621 UI_PORT=5921 MAILDEV_UI_PORT=1621 ENV=test-gitlive-sloc`.
+- [ ] Make-only workflow with `DOCKER_CONTEXT=kiri`, atomic commits under 150 lines, no attribution trailers.
+- [ ] Do not duplicate `@sentropic/agent-stats-core/sloc` rules; report missing upstream exports cleanly.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `Makefile`
+  - `.dockerignore` (restore the production build context rules)
+  - `api/Dockerfile` (restore the toolbox build inputs)
+  - `Makefile` (SLOC-CI-EX1, API unit test mount only)
+  - `api/package-lock.json` (cluster-mesh workspace version after main integration)
+  - `spec/CLI5_PRODUCT.md`
   - `packages/cluster-mesh/package.json`
   - `packages/cluster-mesh/CHANGELOG.md`
-  - `packages/cluster-mesh/src/modules/catalog.ts`
+  - `packages/cluster-mesh/src/live/**`
   - `packages/cluster-mesh/src/memory/host-entry.ts`
-  - `packages/cluster-mesh/tests/mcp-memory.spec.ts`
-  - `packages/cluster-mesh/tests/engram-memory/intent-carriage.spec.ts`
-  - `packages/cluster-mesh/tests/engram-memory/dreaming-local.spec.ts`
-  - `packages/cluster-mesh/tests/engram-memory/closing-host.ts`
-  - `packages/cluster-mesh/tests/engram-memory/qualification.mk`
-  - `packages/cluster-mesh/tests/storage/cold-workspace.sh`
+  - `packages/cluster-mesh/src/modules/catalog.ts`
+  - `packages/cluster-mesh/tests/live-sloc-*.spec.ts`
+  - `packages/cluster-mesh/tests/modules/registry.spec.ts`
+  - `packages/cluster-mesh/tests/fixtures/engram-live-contract-probe.json`
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
-  - `tools/memory-mcp-l5/artifacts/**`
+  - `package-lock.json`
+  - `api/src/db/live-sloc-schema.ts`
+  - `api/src/db/control-schema.ts`
+  - `api/drizzle/control/0026_live_git_sloc_buckets.sql`
+  - `api/drizzle/control/0027_live_git_sloc_prs.sql`
+  - `api/drizzle/control/meta/_journal.json`
+  - `api/src/services/cluster-mesh/live-sloc-*.ts`
+  - `api/src/services/product/git-reads.ts`
+  - `api/src/services/product/git-sloc*.ts`
+  - `api/src/routes/namespaces/product-git.ts`
+  - `api/src/services/mcp/product-git-schemas.ts`
+  - `api/src/services/mcp/product-provider.ts`
+  - `api/src/services/mcp/client-policy.ts`
+  - `api/tests/unit/cli5-product-spec.test.ts`
+  - `api/tests/unit/hosted-git-sloc-service.test.ts`
+  - `api/tests/unit/live-sloc-*.test.ts`
+  - `api/tests/api/hosted-git-sloc-*.test.ts`
+  - `api/tests/api/product-mcp-sloc.test.ts`
+  - `api/tests/api/product-mcp-provider.test.ts`
+  - `api/tests/api/cluster-mesh-catalog.test.ts`
+  - `ui/src/lib/git-sloc-client.ts`
+  - `ui/src/lib/components/SlocPr*.svelte`
+  - `ui/src/routes/+layout.svelte`
+  - `ui/src/routes/workspaces/[id]/sloc/+page.svelte`
+  - `ui/tests/git-live-sloc-ui-*.test.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `docker-compose*.yml`
   - `.cursor/rules/**`
-  - `plan/NN-BRANCH_*.md`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `.github/workflows/**` — used by `BR24-EX2`
-  - `scripts/ci/**` — used by `BR24-EX1`
-  - `package-lock.json`, `api/package-lock.json` — used by `BR24-EX3`
+  - `.github/workflows/**`
 - **Exception process**:
-  - [x] Record reason, impact and rollback before exceptions.
+  - [ ] Record reason, impact and rollback before touching any conditional or forbidden path.
+  - [x] SLOC-CI-EX1 permits a read-only mount of `spec/CLI5_PRODUCT.md` in the CI API unit test command. The toolbox and production image builds stay independent of the spec. Remove the mount if the spec test moves out of the API unit suite.
 
 ## Feedback Loop
-- [x] BR24-EX1 — `scripts/ci` recorded install universe follows the 0.33.0 peer. Reason: the four shallow cluster-mesh tool profiles in `scripts/ci/tool-locks.json` key on `@sentropic/engram@0.29.2`, and the wiring and lockfile tests assert the 0.29.2 tuple and root record. Impact: CI tool catalog (renewed by `make lock-ci-tools`) and test assertions only. Rollback: revert the commits carrying this exception.
-- [x] BR24-EX2 — `.github/workflows/ci.yml` post-publication PEERS tuple requests `@sentropic/engram@0.33.0`, which the new peer floor requires. Impact: release-train qualification tuple only, mirrored in `scripts/ci/publishable-ci-wiring.test.mjs`. Rollback: revert the commit carrying this exception.
-- [x] BR24-EX3 — root and api locks re-authored by `make lock-root` and `make lock-api`. Engram 0.33.0 nests under `packages/cluster-mesh/node_modules` because `packages/remote` installs the published cluster-mesh 0.30.18 with the 0.29 peer. Impact: recorded locks only. Rollback: revert the lock commits.
-- [ ] `attention`: the P1 pre-candidate manifest needs `make memory-l5-pack` after the lock commit (it binds HEAD and the committed lock), then the new digest goes into `qualification.mk`.
+- [ ] Blocked on upstream `@sentropic/agent-stats-core@0.4.0` (`./sloc`, `monthStartIso`) and `@sentropic/engram-live@0.2.0-pre.2` (`mergedAt`, probe result) for SLOC-2a/2b/2d/2e/3c; continuing with all independent sentropic increments.
 
 ## AI Flaky tests
-- [x] Not applicable (no AI test in scope).
+- [ ] None in scope (deterministic unit, API, SQLite, Postgres, and UI tests only).
 
 ## Orchestration Mode (AI-selected)
-- [x] Mono-branch + cherry-pick. Single dependency move, one test cycle with `ENV=lot24-engram-033`.
+- [x] Single-branch atomic commits on `feat/gitlive-sloc`, PR targeting `main`.
 
 ## UAT Management (in orchestration context)
-- [x] Package only. No UI change.
+- [ ] Phase A hosted routes return honest `gl6_storage_pending`; UI renders pending banner and Phase B tests qualify storage directly.
 
 ## Plan / Todo (lot-based)
-- [x] Pin the peer and development dependency, catalog range, cold-workspace tools, PEERS tuples and pin assertions to 0.33.0.
-- [x] Bump cluster-mesh to 0.31.5 with host entry, changelog and selected fixture alignment.
-- [x] Rename and renew the four engram tool profiles with `make lock-ci-tools LOCK_PROFILES="@sentropic/engram@0.33.0"`.
-- [x] Re-author the root and api locks with `make lock-root` and `make lock-api`.
-- [x] Run `make test-ci-lockfile-installs`, `make test-publishable-manifests SCOPE=scripts/ci/publishable-ci-wiring.test.mjs`.
-- [x] Run `make typecheck-cluster-mesh`, `make lint-cluster-mesh`, `make test-cluster-mesh` with `ENV=lot24-engram-033`.
-- [ ] Regenerate the P1 pre-candidate manifest with `make memory-l5-pack STAGE=pre-candidate` after the lock commit and update `qualification.mk`.
+- [x] **Lot 1 — Spec & Contract Probe (SLOC-0, SLOC-2s)**
+  - [x] SLOC-0 D06-bis amendment in `spec/CLI5_PRODUCT.md` and unit test.
+  - [x] SLOC-2s real `@sentropic/engram-live@0.2.0-pre.1` contract probe and fixture.
+- [x] **Lot 2 — Storage Port & SQLite Companion Tables (SLOC-3a, SLOC-3b)**
+  - [x] SLOC-3a `LiveSlocStorePort` preserving `LIVE_GENERATION_DESCRIPTOR_DIGEST`.
+  - [x] SLOC-3b `LiveSqliteSlocStore` companion tables on `kernel.engine.db` with generation-pinned reads and `@sentropic/cluster-mesh` version bump.
+- [x] **Lot 3 — Hosted HTTP & MCP Surfaces (SLOC-4a, SLOC-4b, SLOC-5)**
+  - [x] SLOC-4a SLOC Zod input schemas and Phase A service.
+  - [x] SLOC-4b Mount `/api/v1/git/v1/sloc/*` routes with `git:live:read` and `workspaceRef` pinning.
+  - [x] SLOC-5 Register `git_live_sloc_*` MCP tools on `sentropic.product` and update route table.
+- [x] **Lot 4 — Hosted GL6 Postgres Schema, Store & Rollup (SLOC-7a..7d)**
+  - [x] SLOC-7a/7b Control schema and SQL migrations for `control.live_git_sloc_*`.
+  - [x] SLOC-7c/7d `PostgresLiveSlocStore`, multi-repo rollup, and Phase B optional port hook.
+- [x] **Lot 5 — UI SLOC View & Final Qualification (SLOC-8a, SLOC-8b)**
+  - [x] SLOC-8a/8b `/workspaces/[id]/sloc` page, auth guard, PR table and detail drawer.
+  - [x] Fix comments compatibility with cluster-mesh 0.32 and mount the D06-bis spec for CI API unit tests.
+  - [ ] Qualify the updated head in CI.
