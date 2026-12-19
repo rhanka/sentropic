@@ -1,3 +1,7 @@
+import {
+  signEnrolmentStatusRequest, signRefreshRequest, parseEnrolmentStatusOutcome,
+  parseRefreshChallengeOutcome, parseRefreshOutcome,
+} from '@sentropic/cluster-mesh/node-enrolment';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { resolve } from 'node:path';
@@ -101,12 +105,46 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
     'select node_id, accepted_services, usages::jsonb as usages from remote.cme_enrolments where node_id=any($1)',
     [[nodeId, 'laptop']]);
   assert.deepEqual(grants.rows, [{ node_id: nodeId, accepted_services: ['remote'], usages: ['sessions.observe'] }]);
+  const postNode = (path: string, body: unknown, headers = {}) =>
+    fetch('http://127.0.0.1:' + publicPort + '/enrolment/v1/' + path, {
+      method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+    });
+  const binding = { meshId, endpoint, tenantId: config.tenantId, nodeId, enrolmentRef: approved.enrolmentRef };
+  const clientTime = new Date(clock.now()).toISOString();
+  const statusRequest = (nonce: string, signer = key) =>
+    signEnrolmentStatusRequest({ ...binding, nonce, clientTime }, signer.privateKey);
+  const status = async (payload: unknown) => {
+    const reply = await postNode('status', payload);
+    assert.equal(reply.status, 200);
+    assert.equal(reply.headers.get('cache-control'), 'no-store');
+    return parseEnrolmentStatusOutcome(await reply.json())?.status;
+  };
+  const first = statusRequest('status-00000000001');
+  for (const headers of [{ authorization: 'Bearer invalid' }, { cookie: 'test=1' }, { origin: publicOrigin }]) {
+    assert.equal((await postNode('status', first, headers)).status, 400);
+  }
+  assert.equal(await status(statusRequest('status-00000000001', laptop)), 'unknown');
+  assert.equal(await status(first), 'active');
+  assert.equal(await status(first), 'unknown');
+  const lease = parseRefreshChallengeOutcome(await (await postNode('refresh/challenge', binding)).json());
+  assert.ok(lease);
+  const renewal = { ...binding, clientTime, refreshNonce: lease.refreshNonce,
+    clientMeta: { clientVersion: '1.0', platform: 'linux', arch: 'x64' } };
+  assert.equal((await postNode('refresh', signRefreshRequest(renewal, laptop.privateKey))).status, 401);
+  const signedRenewal = signRefreshRequest(renewal, key.privateKey);
+  const renewed = parseRefreshOutcome(await (await postNode('refresh', signedRenewal)).json());
+  assert.ok(renewed);
+  assert.equal(renewed.hardExpiresAt, approved.hardExpiresAt);
+  assert.equal(renewed.stepUpRequired, false);
+  assert.equal((await postNode('refresh', signedRenewal)).status, 401);
   const peer = (ref: string) => ({ ...live, privateKey: key.privateKey, config: { ...config, nodeId, enrollmentRef: ref } });
   await workstation(t, peer('er_unknown'), [], 'err');
   await workstation(t, live, []);
   const active = await workstation(t, peer(approved.enrolmentRef), []);
   const sql = 'update remote.cme_enrolments set accepted_services=$1 where node_id=$2';
   await db.query(sql, [['pages'], nodeId]);
+  assert.equal(await status(statusRequest('status-00000000002')), 'unknown');
+  assert.equal((await postNode('refresh', signedRenewal)).status, 403);
   assert.equal((await active.next('err')).code, 'public-key-revoked');
   await workstation(t, peer(approved.enrolmentRef), [], 'err');
   const normal = createEnrollmentStore({ ...config, base: { ...config.base, profile: 'enterprise' } }, database.app,
