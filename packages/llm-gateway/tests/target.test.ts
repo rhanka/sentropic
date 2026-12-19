@@ -202,6 +202,22 @@ describe('launch-alias target-map', () => {
       model: 'deepseek-v4-1-flash-1017',
     });
   });
+
+  it('routes the Mistral 5 dated aliases and wire ids to the Mistral provider', () => {
+    // Same no-table contract as the flash aliases: the dated aliases resolve
+    // through the mesh re-export under the default (strict) resolver.
+    const canonical = createCanonicalTargetResolver();
+    const candidates = createCanonicalTargetCandidatesResolver();
+    for (const [alias, model] of [
+      ['mistral-5-0-flash', 'mistral-5-flash'],
+      ['mistral-5-0-nano', 'mistral-5-nano'],
+    ] as const) {
+      const target = { providerId: 'mistral', transportProviderId: 'mistral-vibe', model };
+      expect(canonical(alias), alias).toEqual(target);
+      expect(candidates(alias), alias).toEqual([target]);
+      expect(canonical(model), model).toEqual(target);
+    }
+  });
 });
 
 describe('defineLaunchAliases', () => {

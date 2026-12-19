@@ -804,6 +804,31 @@ export const modelProfiles = [
     defaultTaskHints: ['chat', 'structured'],
     capabilities: modelCapabilities('mistral', 'advanced'),
   },
+  // Mistral 5 Flash and Mistral 5 Nano (owner request 2026-12-18): native
+  // Mistral 5 fast tiers listed by api.mistral.ai/v1/models under
+  // `mistral-5-flash` / `mistral-5-nano`, with the dated aliases
+  // `mistral-5-0-flash` / `mistral-5-0-nano` (routing-targets.ts). No model
+  // card verified at declaration time: the reasoning tier follows the
+  // small-tier `mistral-small-2603` pattern (`standard`, chat hint); vision,
+  // context window, max output and the effort ladder stay unknown (omitted,
+  // never guessed). Same `mistral-vibe` account transport as the native
+  // fleet or a direct MISTRAL_API_KEY.
+  {
+    providerId: 'mistral',
+    modelId: 'mistral-5-flash',
+    label: 'Mistral 5 Flash',
+    reasoningTier: 'standard',
+    defaultTaskHints: ['chat'],
+    capabilities: modelCapabilities('mistral', 'standard'),
+  },
+  {
+    providerId: 'mistral',
+    modelId: 'mistral-5-nano',
+    label: 'Mistral 5 Nano',
+    reasoningTier: 'standard',
+    defaultTaskHints: ['chat'],
+    capabilities: modelCapabilities('mistral', 'standard'),
+  },
   {
     providerId: 'cohere',
     modelId: 'command-a-03-2025',
