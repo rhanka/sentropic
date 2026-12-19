@@ -113,6 +113,23 @@ const main = async (): Promise<void> => {
     await page.locator('st-login-screen').waitFor({ state: 'visible', timeout: 5000 });
     console.log('SCREEN-SMOKE: /authorize -> served /auth/login screen mounted (auth-ui) OK');
 
+    // 1a. Federation buttons follow the server configuration only: one per listed provider and
+    //     no Google button unless Google is configured.
+    const listResponse = await page.request.get(`${IDP_BASE_URL}/api/v1/auth/federation/providers`);
+    const listed = listResponse.ok()
+      ? ((await listResponse.json()) as { providers: Array<{ id: string; label: string }> }).providers
+      : [];
+    for (const provider of listed) {
+      await page
+        .getByRole('button', { name: new RegExp(provider.label, 'i') })
+        .waitFor({ state: 'visible', timeout: 5000 });
+    }
+    if (!listed.some((provider) => provider.id === 'google')
+      && (await page.getByRole('button', { name: /google/i }).count()) > 0) {
+      fail('login screen shows a Google button while Google is not configured');
+    }
+    console.log(`SCREEN-SMOKE: federation buttons match the configured providers (${listed.length}) OK`);
+
     // 1b. Register link forwards `continue` (and `login_hint` when present), and
     //     register's login link forwards it back.
     const registerLink = page.getByRole('link', { name: /s'inscrire|sign up/i });
