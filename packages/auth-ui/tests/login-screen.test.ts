@@ -10,7 +10,8 @@ import { compile } from 'svelte/compiler';
 import { createFrenchAuthUiLabels } from '../src/labels.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-type Mounted = { mount: (props: Record<string, unknown>) => HTMLElement; flush: () => void };
+type Mount = (props: Record<string, unknown>) => HTMLElement;
+type Mounted = { mount: Mount; mountVerify: Mount; flush: () => void };
 let client: Mounted;
 
 // jsdom ships with the locked renderer graph that provides svelte.
@@ -24,13 +25,16 @@ const compileClient = async (): Promise<Mounted> => {
     stdin: {
       contents: `import { mount, flushSync } from 'svelte';
         import AuthLogin from './src/components/AuthLogin.svelte';
-        export const mountLogin = props => {
+        import AuthFederationVerifyEmail from './src/components/AuthFederationVerifyEmail.svelte';
+        const mountIn = component => props => {
           const target = document.createElement('div');
           document.body.append(target);
-          mount(AuthLogin, { target, props });
+          mount(component, { target, props });
           flushSync();
           return target;
         };
+        export const mountLogin = mountIn(AuthLogin);
+        export const mountVerify = mountIn(AuthFederationVerifyEmail);
         export const flush = () => flushSync();`,
       resolveDir: root,
     },
@@ -74,7 +78,7 @@ const compileClient = async (): Promise<Mounted> => {
   const mod = await import(
     /* @vite-ignore */ `data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`
   );
-  return { mount: mod.mountLogin, flush: mod.flush };
+  return { mount: mod.mountLogin, mountVerify: mod.mountVerify, flush: mod.flush };
 };
 
 beforeAll(async () => {
@@ -159,5 +163,39 @@ describe('AuthLogin design-system login screen', () => {
     screen.dispatchEvent(new CustomEvent('st-lost-device', { bubbles: true, composed: true, cancelable: true }));
     client.flush();
     expect(target.textContent).toContain("Perte d'appareil");
+  });
+});
+
+describe('AuthFederationVerifyEmail', () => {
+  const fill = (input: HTMLInputElement, value: string) => {
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const submit = (target: HTMLElement) =>
+    target.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+
+  it('should prove an email with a code and complete the federation challenge', async () => {
+    const transport = {
+      requestEmailCode: vi.fn().mockResolvedValue({ ok: true, value: { delivery: 'email' } }),
+      verifyEmailCode: vi.fn().mockResolvedValue({ ok: true, value: { verificationToken: 'evt_1' } }),
+      completeFederationChallenge: vi.fn().mockResolvedValue({ ok: true, value: { location: 'https://app.example/' } }),
+    };
+    const onCompleted = vi.fn();
+    const target = client.mountVerify({ transport, labels: createFrenchAuthUiLabels(), providerLabel: 'Facebook', onCompleted });
+
+    expect(target.textContent).toContain("Facebook n'a pas transmis d'e-mail vérifié");
+    fill(target.querySelector('#auth-ui-federation-email') as HTMLInputElement, ' User@Example.com ');
+    submit(target);
+    await vi.waitFor(() => {
+      client.flush();
+      expect(target.querySelector('#auth-ui-federation-code')).not.toBeNull();
+    });
+    fill(target.querySelector('#auth-ui-federation-code') as HTMLInputElement, '123456');
+    submit(target);
+    await vi.waitFor(() => expect(onCompleted).toHaveBeenCalledWith('https://app.example/'));
+
+    expect(transport.requestEmailCode).toHaveBeenCalledWith({ email: 'user@example.com' });
+    expect(transport.verifyEmailCode).toHaveBeenCalledWith({ email: 'user@example.com', code: '123456' });
+    expect(transport.completeFederationChallenge).toHaveBeenCalledWith({ email: 'user@example.com', verificationToken: 'evt_1' });
   });
 });
