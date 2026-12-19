@@ -3,16 +3,16 @@
   "changedFile": {
     "supportsRootParentIndexMinusOne": true,
     "supportsMergeParentIndexZero": true,
-    "hasIsBinaryFlag": true
+    "binarySignalledByNullNumstat": true
   },
   "trackedRef": {
-    "refKinds": ["head", "local-branch", "remote-branch", "tag"],
+    "refKinds": ["local-branch", "other", "pr-head", "remote-branch", "tag"],
     "hasIsDefaultBranchFlag": false
   },
   "branchComparison": {
-    "comparisonKinds": ["current-diff", "historical-branch", "merge-impact"],
-    "baseSources": ["default-base", "explicit", "pr-base"],
-    "hasPerFileNumstatDiffs": true,
+    "comparisonKinds": ["contribution", "current-diff", "merge-parent"],
+    "baseSources": ["default-base", "override", "pr-base"],
+    "hasPerFileNumstatChanges": true,
     "sloc2c2Required": false
   },
   "prObservation": {
