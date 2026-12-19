@@ -125,3 +125,38 @@ test('revocation retires the watch immediately, before a timeout or further even
   send(events[0]);
   assert.deepEqual(states, ['closed']);
 });
+
+test('an expired HTTP owner retires the watch even if the terminal remains authorized', async t => {
+  const { service, view, clock, node, send } = await reader(t);
+  const session = { ...owner, expiresAt: 10 };
+  const { feed } = service.chatViews.open(session, view, clock.now())!;
+  assert.ok(service.startChat(session, view, feed));
+  send(events[0]);
+  clock.advance(10);
+  assert.equal(service.resolveChatView(session, view.chatViewRef), undefined);
+  send(events[1]);
+  send(events[2]); // In flight after retirement.
+  await Promise.resolve();
+  assert.equal(feed.closed, true);
+  assert.deepEqual(feed.snapshot(clock.now(), true), []);
+  assert.equal(service.chatViews.get(view), undefined);
+  assert.equal(node.socket.all('x-sx-watch').length, 1);
+  assert.equal(node.socket.closed, undefined);
+  assert.equal(service.resolveChatView(owner, view.chatViewRef), view);
+  const fresh = service.chatViews.open(owner, view, clock.now())!;
+  assert.ok(service.startChat(owner, view, fresh.feed));
+  assert.equal(node.socket.all('x-sx-watch').length, 2);
+});
+
+test('a deferred drain cannot renew structured credit after HTTP authorization expires', async t => {
+  const { service, view, clock, node, send } = await reader(t);
+  const session = { ...owner, expiresAt: 10 };
+  const { feed } = service.chatViews.open(session, view, clock.now())!;
+  assert.ok(service.startChat(session, view, feed));
+  send(events[0]);
+  clock.advance(10);
+  feed.drain(1);
+  await Promise.resolve();
+  assert.equal(node.socket.all('x-sx-watch').length, 1);
+  assert.equal(feed.closed, true);
+});

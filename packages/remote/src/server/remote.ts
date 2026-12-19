@@ -155,13 +155,8 @@ export function createRemoteServer<Router>(options: Options<Router>) {
       feed.controllerEpoch = () => broker.chatControllerEpoch(view);
       const { producer, cliSeq } = feed.store.head;
       return broker.watchChat(view, {
-        onEvent(event) {
-          if (broker.resolveChatView(session, view.chatViewRef, view.sid) !== view) {
-            chatViews.remove(view);
-            return;
-          }
-          return feed.accept(event, clock.now());
-        },
+        authorized: () => !feed.closed && broker.resolveChatView(session, view.chatViewRef, view.sid) === view,
+        onEvent: event => feed.accept(event, clock.now()),
         onUnavailable: () => feed.unavailable("unsupported"),
         onClose(reason) {
           if (reason === "parked") chatViews.park(view, clock.now());
