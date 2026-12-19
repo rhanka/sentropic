@@ -48,7 +48,7 @@
 - [x] Offer per-device verification and revocation in the signed-in shell.
 - [x] Check the account dialog with enrollment-ui.test.ts.
 - [x] Bind revocation proofs and preserve the verified issue time in auth-hono. Cover site-login-step-up.spec.ts.
-- [ ] Update the selected packaging fixture for the new auth-hono archive under BR1281-EX2.
+- [x] Update the selected packaging fixture for the new auth-hono archive under BR1281-EX2.
 - [x] Disconnect the affected trunk on an anomaly hold or owner revocation and check both in enrollment-pg.ts.
 - [x] Mount owner-only verification and revocation under the shared mesh routes.
 - [x] Exercise step-up and revocation with live site-login and PostgreSQL in fixtures/enrollment-pg.ts.
