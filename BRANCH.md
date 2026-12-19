@@ -2,7 +2,7 @@
 
 ## Objective
 - [x] Persist one workspace decision at a time and reserve a private thread for an opaque h2a #1185 run.
-- [ ] Extend #1281 with the existing Cluster Mesh signed status and refresh protocol.
+- [x] Extend #1281 with the existing Cluster Mesh signed status and refresh protocol.
 - [x] Match h2a #1159 and #1160 using the shared signed ceremony and the dedicated Remote origin.
 
 ## Scope / Guardrails
@@ -47,6 +47,7 @@
 - [x] Check scoped creation, explicit owner links and cancellation in fixtures/enrollment-pg.ts.
 - [x] Check one-to-one run reservations, retries and conflicts with the migrated app role.
 - [x] Keep these site operations private pending the V6 request and consent contracts.
+- [x] Reject a signed status replay across processes and restrict opening to the mapped account.
 - [x] Exercise signed status, challenge, refresh and replay in migration-job-pg.test.ts via fixtures/enrollment-pg.ts.
 - [x] Bind lease deadlines to live service approval in enrollment-store.ts and trunk-v1.ts.
 - [x] Verify the refresh key projection in credential-projection.test.ts.
