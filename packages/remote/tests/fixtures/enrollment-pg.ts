@@ -36,7 +36,7 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
   const poll = async ({ ceremonyRef, pollNonce }: { ceremonyRef: string; pollNonce: string }, invalid = false, signer = key) =>
     (await signed('poll', { ceremonyRef, pollNonce }, invalid, signer)).json();
   assert.equal((await open(true)).status, 401);
-  for (const change of [{ usages: ['sessions.operate'] }, { workspaceScope: 'all' }, { tenantId: 'other' }]) {
+  for (const change of [{ usages: ['sessions.operate'] }, { workspaceScope: 'all' }, { tenantId: 'other' }, { userId: 'other' }]) {
     assert.equal((await open(false, key, nodeId, change)).status, 400);
   }
   // The swarm fans out one signed request per workstation, with no shared grant.
@@ -151,6 +151,7 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
     { isReady: () => true, append: async () => {} }, clock.now, () => {});
   try {
     await normal.initialize();
+    assert.equal((await normal.authority.enrolmentStatus(first)).status, 'unknown', 'a second process rejects replay');
     assert.equal(await normal.lookup(config.nodeId, config.enrollmentRef), undefined);
     assert.equal(await normal.lookup(nodeId, approved.enrolmentRef), undefined);
   } finally {
