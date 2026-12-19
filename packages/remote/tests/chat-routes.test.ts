@@ -119,7 +119,7 @@ test('reject permanent approval without reserving the key or consuming the alias
   assert.equal((await post(choice, {}, path)).status, 202);
 });
 
-for (const decision of ['allow-once', 'deny']) {
+for (const [decision, wire] of [['allow-once', 'allow'], ['deny', 'deny']]) {
   test('bind ' + decision + ' to one complete request and consume its alias once', async () => {
     const { feed, status, post, writes } = setup();
     status('approval_required', request, 'turn');
@@ -136,7 +136,7 @@ for (const decision of ['allow-once', 'deny']) {
     assert.equal((await post({ ...choice, decision: decision === 'deny' ? 'allow-once' : 'deny' }, {}, path)).status, 409);
     assert.equal((await post(choice, { 'Idempotency-Key': 'second' }, path)).status, 409);
     assert.equal(feed.pending(0)[0].approvalId, undefined);
-    assert.deepEqual(writes, [{ ch: 13, t: 'sx.permission', decision, argsDigest: request.argsDigest,
+    assert.deepEqual(writes, [{ ch: 13, t: 'sx.permission', decision: wire, argsDigest: request.argsDigest,
       requestId: request.requestId }]);
   });
 }

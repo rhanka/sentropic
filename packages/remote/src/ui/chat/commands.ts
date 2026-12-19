@@ -1,4 +1,4 @@
-import { isRemoteDecision } from '../../chat/decisions.ts';
+import { fromHttpDecision, isRemoteDecision } from '../../chat/decisions.ts';
 import type { TerminalState } from '../terminal/view.ts';
 import type { Permission, Projection } from './model.ts';
 import { sessionPath, type Fields } from './reader.ts';
@@ -49,7 +49,8 @@ export function commands(sid: string, fetcher: typeof fetch, context: () => Cont
   async function dispatch(path: string, body: Fields, approval?: Permission) {
     const { controller, model } = context();
     const key = controller.epoch + ':' + crypto.randomUUID();
-    current = { key, approval, alias: approval?.approvalId, decision: body.decision as string, content: approval ? undefined : draft };
+    current = { key, approval, alias: approval?.approvalId, decision: fromHttpDecision(body.decision),
+      content: approval ? undefined : draft };
     outcome = 'pending';
     const operation = request = new AbortController();
     deadline = setTimeout(() => finish('uncertain'), 30000);
@@ -106,7 +107,7 @@ export function commands(sid: string, fetcher: typeof fetch, context: () => Cont
         if (!message.blocks.includes(card)) continue;
         const path = '/api/v1/chat/messages/' + encodeURIComponent(id.slice('assistant:'.length)) +
           '/approvals/' + encodeURIComponent(card.approvalId!);
-        void dispatch(path, { decision, argsDigest: card.argsDigest }, card);
+        void dispatch(path, { decision: decision === 'allow' ? 'allow-once' : 'deny', argsDigest: card.argsDigest }, card);
         return;
       }
     },

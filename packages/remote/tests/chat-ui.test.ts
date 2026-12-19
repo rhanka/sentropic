@@ -107,8 +107,8 @@ test('a definite refusal keeps an editable draft', async t => {
   assert.match(f.root.textContent!, /Request refused/);
 });
 
-for (const [label, decision] of [
-  ['Allow once', 'allow-once'], ['Deny', 'deny'],
+for (const [label, decision, http] of [
+  ['Allow once', 'allow', 'allow-once'], ['Deny', 'deny', 'deny'],
 ]) test('dispatches only one controlled ' + decision + ' for the current native request', async t => {
   const f = await fixture(t);
   f.grant();
@@ -127,7 +127,7 @@ for (const [label, decision] of [
   assert.equal(block.cancelValue, null);
   assert.equal(block.reason, approval.target);
   assert.equal('argsDigest' in block, false);
-  assert.deepEqual(block.choices.map((option: any) => option.value), ['allow-once', 'deny']);
+  assert.deepEqual(block.choices.map((option: any) => option.value), ['allow', 'deny']);
   const card = f.root.querySelector('st-chat-permission-request')!;
   assert.deepEqual(Array.from(card.querySelectorAll('button'), b => b.textContent), ['Allow once', 'Deny']);
   card.dispatchEvent(new f.window.CustomEvent('st-permission-choice', {
@@ -141,7 +141,7 @@ for (const [label, decision] of [
   choice.click();
   button(f.root, decision === 'deny' ? 'Allow once' : 'Deny').click();
   assert.equal(f.posts.length, 1);
-  assert.deepEqual(f.posts[0].data, { decision, argsDigest: approval.argsDigest });
+  assert.deepEqual(f.posts[0].data, { decision: http, argsDigest: approval.argsDigest });
   assert.equal(f.posts[0].path, '/api/v1/chat/messages/turn/approvals/alias');
   assert.equal((choice.parentElement as any).value, undefined);
   f.emit({ state: 'approval_resolved', displayId: approval.displayId, outcome: decision });
