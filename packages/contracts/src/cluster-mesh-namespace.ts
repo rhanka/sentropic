@@ -49,6 +49,15 @@ export const CLUSTER_MESH_NAMESPACES = Object.freeze([
   PAGES_NAMESPACE,
 ] as const);
 
+/**
+ * Closed 0.3.1 set as the `/code-git` R-C fixtures captured it (before `/pages`), so the
+ * pinned fixture digest stays byte-identical when a later namespace is appended.
+ */
+const CODE_GIT_FIXTURE_NAMESPACES = Object.freeze([
+  ...CLUSTER_MESH_NAMESPACES_V0_3_0,
+  CODE_GIT_NAMESPACE,
+] as const);
+
 export type ClusterMeshNamespace = (typeof CLUSTER_MESH_NAMESPACES)[number];
 export type LegacyClusterMeshNamespaceV030 = (typeof CLUSTER_MESH_NAMESPACES_V0_3_0)[number];
 
@@ -390,7 +399,7 @@ export const CODE_GIT_N_N1_NEGOTIATION_FIXTURES: readonly CodeGitNegotiationFixt
       request: Object.freeze({
         namespace: CODE_GIT_NAMESPACE,
         clientVersion: CODE_GIT_CONTRACT_VERSION,
-        supportedNamespaces: CLUSTER_MESH_NAMESPACES,
+        supportedNamespaces: CODE_GIT_FIXTURE_NAMESPACES,
         requiredCapabilities: CODE_GIT_CAPABILITIES,
         advertisedCapabilities: CODE_GIT_CAPABILITIES,
       }),
@@ -409,7 +418,7 @@ export const CODE_GIT_N_N1_NEGOTIATION_FIXTURES: readonly CodeGitNegotiationFixt
       request: Object.freeze({
         namespace: CODE_GIT_NAMESPACE,
         clientVersion: CLUSTER_MESH_NAMESPACE_CONTRACT_VERSION,
-        supportedNamespaces: CLUSTER_MESH_NAMESPACES,
+        supportedNamespaces: CODE_GIT_FIXTURE_NAMESPACES,
         requiredCapabilities: CODE_GIT_CORE_CAPABILITIES,
         advertisedCapabilities: CODE_GIT_CORE_CAPABILITIES,
       }),
