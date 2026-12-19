@@ -8,7 +8,7 @@ export function sxWireVectors() {
   const input: SxInput = { ...base, t: 'sx.input', s: 1, inputId: '1-key', text: '  hé 🌐\n' };
   const permission = (decision: SxDecision, s: number): SxPermission =>
     ({ ...base, t: 'sx.permission', s, requestId: 'r' + s, argsDigest: 'a'.repeat(64), decision });
-  const appToNode = [watch, input, permission('allow-once', 2), permission('allow-always', 3), permission('deny', 4)];
+  const appToNode = [watch, input, permission('allow', 2), permission('deny', 3)];
   const source = { ...base, t: 'sx.event', producer: 'cli' } as const;
   const qualified = 'installed-qualified';
   const nodeToApp = [
@@ -28,7 +28,8 @@ export function sxWireVectors() {
   ] satisfies SxEvent[];
   const invalid: unknown[] = [
     { ...watch, ch: 1 }, { ...watch, afterCliSeq: 1 }, { ...watch, extra: true },
-    { ...input, text: 'x'.repeat(8192) }, { ...permission('deny', 2), decision: 'allow' },
+    { ...input, text: 'x'.repeat(8192) },
+    { ...permission('deny', 2), decision: 'allow-once' }, { ...permission('deny', 2), decision: 'allow-always' },
     { ...permission('deny', 2), argsDigest: 'A'.repeat(64) }, { ...nodeToApp[0], cliSeq: 0 },
     { ...nodeToApp[2], payload: { ...nodeToApp[2].payload, data: { delta: 'x', metadata: {} } } },
   ];

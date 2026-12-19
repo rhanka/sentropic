@@ -275,14 +275,14 @@ const CORPUS: Record<string, Record<string, unknown>> = {
   'sx.permission': rec('sx.permission', 2, {
     sid: 'sess-1',
     requestId: 'req-1',
-    decision: 'allow-once',
+    decision: 'allow',
     argsDigest: IMAGE_SHA,
   }),
 };
 
 describe('trunk record schemas', () => {
-  it('rejects ambiguous allow in the schema and on either side of the codec', () => {
-    const legacy = { ...CORPUS['sx.permission'], decision: 'allow' };
+  it.each(['allow-once', 'allow-always'])('rejects %s in the schema and on either side of the codec', decision => {
+    const legacy = { ...CORPUS['sx.permission'], decision };
     expect(refusedCode(legacy)).toBe('trunk_schema_bad_field');
     expect(() => encodeTrunkFrame(legacy)).toThrow('invalid sx.permission decision');
     // Feed a canonical frame from an old sender without using the current encoder.
