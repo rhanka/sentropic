@@ -17,7 +17,7 @@ export class ChatFeed {
   #capabilities?: Entry;
   #closed = false;
   #reason = 'connecting';
-  #wake?: () => void;
+  #reader?: { wake(): void; close(): void };
   readonly #drains = new Map<number, () => void>();
   controllerEpoch?: () => number | undefined;
   onDelivery?: (metadata: Fields) => void;
@@ -41,10 +41,14 @@ export class ChatFeed {
     return events;
   }
 
-  listen(wake?: () => void) {
-    if (wake && this.#wake) return false;
-    this.#wake = wake;
-    return true;
+  listen(wake: () => void, close: () => void) {
+    // A reconnect may arrive before the old HTTP request reports its abort.
+    this.#reader?.close();
+    const reader = { wake, close };
+    this.#reader = reader;
+    return () => {
+      if (this.#reader === reader) this.#reader = undefined;
+    };
   }
 
   pending(now: number): Pending[] {
@@ -100,13 +104,13 @@ export class ChatFeed {
     this.#pending.clear();
     this.#capabilities = undefined;
     if (reason !== 'unsupported' || this.store.head.producer) this.store.clear();
-    this.#wake?.();
+    this.#reader?.wake();
   }
 
   close() {
     this.#closed = true;
     this.unavailable('closed');
-    this.#wake = undefined;
+    this.#reader = undefined;
   }
 
   receive(source: SourceEvent, now: number) {
@@ -128,7 +132,7 @@ export class ChatFeed {
       if (row.cliSeq <= this.#replayThrough) {
         event.data.readyForInput = false;
         event.data.literalInput = event.data.permissionResponse = 'unavailable';
-        this.#wake?.();
+        this.#reader?.wake();
         return;
       }
       if (revision !== this.capabilities?.revision || event.data.structuredDeltas !== 'installed-qualified' ||
@@ -153,6 +157,6 @@ export class ChatFeed {
       for (const [id, item] of this.#pending) if (item.entry.event.streamId === event.streamId) this.#pending.delete(id);
     }
     this.pending(now);
-    this.#wake?.();
+    this.#reader?.wake();
   }
 }
