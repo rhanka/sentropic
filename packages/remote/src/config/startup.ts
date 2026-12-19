@@ -349,7 +349,7 @@ export function readRemoteConfig(env: Environment, options: StartupOptions = {})
   const publicOrigin = required(env, 'REMOTE_PUBLIC_ORIGIN');
   const origin = httpsUrl(publicOrigin, 'REMOTE_PUBLIC_ORIGIN');
   if (origin.origin !== publicOrigin) invalid('REMOTE_PUBLIC_ORIGIN', 'must be a bare HTTPS origin');
-  const preprod = /preprod/iu;
+  const preprod = /(?:^|[._-])preprod(?:[._-]|$)/iu;
   if (profile !== 'qualification' && (preprod.test(meshId) || preprod.test(origin.hostname))) {
     invalid('REMOTE_CLUSTER_PROFILE', 'preproduction requires explicit qualification');
   }

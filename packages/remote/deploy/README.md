@@ -83,7 +83,7 @@ make -f packages/remote/Makefile export-remote-profile DOCKER_CONTEXT=kiri API_P
 On success, distribute the file unchanged. Send the SHA-256 value from standard
 error through a separate trusted channel. It covers the trailing newline.
 Increase the revision for each update. A changed cluster, origin, mesh, tenant,
-issuer, profile kind or trunk requires a new binding. Never repoint an existing
+issuer, subject mapping, client ID, audience, profile kind or trunk requires a new binding. Never repoint an existing
 binding or trust a pin obtained from the profile download itself.
 
 ## Image
