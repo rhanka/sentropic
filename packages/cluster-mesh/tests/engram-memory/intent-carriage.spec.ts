@@ -10,7 +10,7 @@ describe('installed Engram producer intent carriage', () => {
   it('should persist producer bytes and let Engram accept replay and refuse a tampered digest', async () => {
     const installed = JSON.parse(readFileSync(new URL('../package.json',
       import.meta.resolve('@sentropic/engram/memory-substrate')), 'utf8'));
-    expect(installed.version).toBe('0.29.2');
+    expect(installed.version).toBe('0.33.0');
     const h = receiptHydrationHost();
     const store = valueOf(await openModuleStorageCanonicalMemoryStoreV1({
       handle: h.handle, grant: h.grant, scope_binding: h.scopeBinding,
@@ -54,11 +54,11 @@ describe('installed Engram producer intent carriage', () => {
 });
 
 describe('PIN-E1 session-front-contracts consumer guard', () => {
-  it('should resolve and dynamically import @sentropic/engram/session-front-contracts at 0.29.2 with R-E2 journal wrapper', async () => {
+  it('should resolve and dynamically import @sentropic/engram/session-front-contracts at 0.33.0 with R-E2 journal wrapper', async () => {
     const resolved = import.meta.resolve('@sentropic/engram/session-front-contracts');
     expect(resolved).toContain('node_modules/@sentropic/engram/');
     const installed = JSON.parse(readFileSync(new URL('../package.json', resolved), 'utf8'));
-    expect(installed.version).toBe('0.29.2');
+    expect(installed.version).toBe('0.33.0');
 
     const contracts = await import('@sentropic/engram/session-front-contracts');
     expect(typeof contracts.createEngramSessionIngestFront).toBe('function');
