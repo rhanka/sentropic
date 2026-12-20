@@ -65,6 +65,21 @@ describe('C6.1 reducer (from h2a #1199/#1204, F-2/F-3)', () => {
     expect(result.supersededKeys).toStrictEqual([decisionAnswerDedupeKey(bound)]);
   });
 
+  it('a late replay of an unedited comment does not supersede a newer deposited edit (Helium M3)', () => {
+    const original = comment('c-1', T0, { body: 'D1 A · D2 B' });
+    const edit = comment('c-1', T0, { editedAt: iso(T0 + 400_000), body: 'D1 B · D2 B' });
+    // The edit is delivered first.
+    const deliveredEdit = delivered(edit);
+    // Then a late replay of the original (unedited) comment arrives — it must NOT supersede the newer edit.
+    const replay = reduceDecisionAnswer(
+      { comment: original, decisions: bindDecisions(ledger(), original) },
+      [deliveredEdit],
+    );
+    expect(replay.supersedes).toBeNull();
+    expect(replay.notice).toBeNull();
+    expect(replay.supersededKeys).toStrictEqual([]);
+  });
+
   it('an unrelated code does not supersede; a superseded entry is never superseded again', () => {
     const bound = comment('c-1', T0, { body: 'D1 A' });
     const unrelated = comment('c-3', T0 + 70_000, { body: 'D2 A' });
