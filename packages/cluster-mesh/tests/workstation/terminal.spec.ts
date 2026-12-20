@@ -12,42 +12,31 @@ import {
   type HeadlessCtor,
 } from '../../src/workstation/terminal/index.js';
 
+function makeCell(ch = ' ') {
+  return {
+    getWidth: () => 1, getChars: () => ch, getFgColor: () => 0, getBgColor: () => 0,
+    isBold: () => 0, isItalic: () => 0, isDim: () => 0, isUnderline: () => 0,
+    isBlink: () => 0, isInverse: () => 0, isInvisible: () => 0, isStrikethrough: () => 0,
+    isOverline: () => 0, isFgRGB: () => false, isBgRGB: () => false,
+    isFgPalette: () => false, isBgPalette: () => false, isBgDefault: () => true, isAttributeDefault: () => true,
+  };
+}
+
 function createFakeHeadless(lines: string[]): HeadlessCtor {
   return class FakeHeadless {
     readonly cols: number;
     readonly rows: number;
     readonly buffer: {
-      readonly active: {
-        readonly type: 'normal' | 'alternate';
-        readonly viewportY: number;
-        readonly baseY: number;
-        readonly cursorX: number;
-        readonly cursorY: number;
-        readonly length: number;
-        getLine(y: number): {
-          readonly isWrapped: boolean;
-          translateToString(trim?: boolean): string;
-          getCell(x: number): undefined;
-        } | undefined;
-      };
+      readonly active: ReturnType<typeof makeBuf>;
+      readonly normal: ReturnType<typeof makeBuf>;
+      readonly alternate: ReturnType<typeof makeBuf>;
     };
     constructor(opts: { cols: number; rows: number }) {
       this.cols = opts.cols;
       this.rows = opts.rows;
-      this.buffer = {
-        active: {
-          type: 'normal',
-          viewportY: 0,
-          baseY: 0,
-          cursorX: 0,
-          cursorY: 0,
-          length: lines.length,
-          getLine: (y: number) =>
-            lines[y] === undefined
-              ? undefined
-              : { isWrapped: false, translateToString: () => lines[y]!, getCell: () => undefined },
-        },
-      };
+      const normal = makeBuf('normal', lines);
+      const alternate = makeBuf('alternate', []);
+      this.buffer = { active: normal, normal, alternate };
     }
     write(_data: string, cb?: () => void) { cb?.(); }
     resize() {}
@@ -55,12 +44,28 @@ function createFakeHeadless(lines: string[]): HeadlessCtor {
   };
 }
 
+function makeBuf(type: 'normal' | 'alternate', lines: string[]) {
+  return {
+    type, viewportY: 0, baseY: 0, cursorX: 0, cursorY: 0, length: lines.length,
+    getNullCell: () => makeCell(''),
+    getLine: (y: number) =>
+      lines[y] === undefined
+        ? undefined
+        : {
+            isWrapped: false,
+            translateToString: () => lines[y]!,
+            getCell: (x: number) => (x < lines[y]!.length ? makeCell(lines[y]![x]!) : makeCell('')),
+          },
+  };
+}
+
 describe('workstation/terminal screen-shadow, cli-question, reply-filter, reclaim', () => {
   it('enforces injected HeadlessCtor and boundedTerminalPaint', async () => {
     const fake = createFakeHeadless(['hello world']);
     const frame = await frameFromRetained('hello world', 1, 80, 24, undefined, fake);
-    expect(frame?.rows[0]).toBeDefined();
-    expect(boundedTerminalPaint({ frame: frame!, latestSeq: 1 })?.seq).toBe(1);
+    expect(frame?.normal[0]).toContain('hello world');
+    expect(boundedTerminalPaint({ frame: frame!, latestSeq: 1 })).toBeUndefined();
+    expect(boundedTerminalPaint({ frame: { ...frame!, coverage: 'complete' }, latestSeq: 1 })?.seq).toBe(1);
     registerHeadlessTerminalCtor(fake);
     expect(await loadHeadlessTerminal()).toBe(fake);
   });

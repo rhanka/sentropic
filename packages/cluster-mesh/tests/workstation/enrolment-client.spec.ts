@@ -119,6 +119,7 @@ describe('workstation/enrolment-client ceremony and unsigned status gate', () =>
         }
         return new Response(JSON.stringify({
           status: 'enrolled',
+          pollNonce: 'nonce-2',
           enrolmentRef: 'enr-1',
           hardExpiresAt: '2027-03-19T22:00:00.000Z',
           refreshExpiresAt: '2026-12-26T22:00:00.000Z',
