@@ -139,10 +139,10 @@ describe('lane-pilot scope runner, N3 reaper, supervisor, and doctor', () => {
     });
     const deps = {
       gateStore: fakeGateStore(), gateDir: join(root, 'gate'),
-      gateDeps: { now: (() => { let t = 0; return () => (t += 100); })(), memAvailableKiB: () => 32 * 1024 * 1024, psiSomeAvg10: () => 0, acquireStartSpacing: async () => {} },
+      gateDeps: { pollMs: 10, now: (() => { let t = 0; return () => (t += 100); })(), memAvailableKiB: () => 32 * 1024 * 1024, psiSomeAvg10: () => 0, acquireStartSpacing: async () => {} },
       admissionProbes: { freeDiskBytes: () => 100 * 1024 ** 3, composeProjects: () => [], scopeUnits: () => [] },
       useScopeWrapper: false,
-      spawnImpl: fakeSpawn((child) => { setTimeout(() => { child.stdout.write('{"model":"gemini-helium-high"}\n'); child.emit('exit', 0); }, 40); }),
+      spawnImpl: fakeSpawn((child) => { setTimeout(() => { child.stdout.write('{"model":"gemini-helium-high"}\n'); child.emit('exit', 0); }, 80); }),
     };
     const [r1, r2] = await Promise.all([
       executeSupervisedLane(makePlan('r1', gitA, join(root, 'a')), deps),
@@ -158,7 +158,9 @@ describe('lane-pilot scope runner, N3 reaper, supervisor, and doctor', () => {
   });
 
   it.skipIf(!HAS_GIT)('AT-M2: detached systemd-run spawn failure returns failed and unlocks the worktree immediately', async () => {
-    const root = tmp(), stateDir = join(root, 'state');
+    const root = mkdtempSync(join(process.cwd(), '.tmp-lp-sup-'));
+    temps.push(root);
+    const stateDir = join(root, 'state');
     const git = initGit(root);
     const pilot = createLanePilot({
       policy: { ...DEFAULT_WORKSTATION_POLICY, stateDir },

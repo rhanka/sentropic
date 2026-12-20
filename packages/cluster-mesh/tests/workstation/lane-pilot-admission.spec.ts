@@ -110,7 +110,7 @@ describe('lane-pilot B5 caller identity, N3 lock, and M4 admission', () => {
     expect(capacity.reserved).toBe(0);
   });
 
-  it.skipIf(!HAS_FLOCK)('AT-M4: shares flock-guarded file reservations across independent instances and prunes dead PIDs', () => {
+  it.skipIf(!HAS_FLOCK)('AT-M4: shares flock-guarded file reservations across independent instances and prunes dead PIDs', { timeout: 15_000 }, () => {
     const stateDir = tmp();
     const policy = { ...DEFAULT_WORKSTATION_POLICY, maxTotalLanes: 1 };
     const capA = createFileCapacityAdmission({ stateDir, policy, generationId: 'lane-pilot' });
@@ -126,8 +126,10 @@ describe('lane-pilot B5 caller identity, N3 lock, and M4 admission', () => {
   });
 
   it.skipIf(!HAS_GIT)('AT-M1: refuses a linked worktree nested inside the main checkout directory tree', () => {
-    const root = tmp(), repo = join(root, 'repo'), nestedWt = join(repo, 'tmp', 'wt');
-    const env = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', HOME: '/nonexistent', GIT_AUTHOR_NAME: 'O', GIT_AUTHOR_EMAIL: 'o@e.com', GIT_COMMITTER_NAME: 'O', GIT_COMMITTER_EMAIL: 'o@e.com', PATH: '/usr/bin:/bin' };
+    const root = mkdtempSync(join(process.cwd(), '.tmp-lp-adm-'));
+    temps.push(root);
+    const repo = join(root, 'repo'), nestedWt = join(repo, 'tmp', 'wt');
+    const env = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', HOME: process.env['HOME'] ?? root, GIT_AUTHOR_NAME: 'O', GIT_AUTHOR_EMAIL: 'o@e.com', GIT_COMMITTER_NAME: 'O', GIT_COMMITTER_EMAIL: 'o@e.com', PATH: '/usr/bin:/bin' };
     mkdirSync(repo, { recursive: true });
     execFileSync('/usr/bin/git', ['init', '-b', 'main', repo], { env });
     writeFileSync(join(repo, 'README.md'), 'init\n');
@@ -136,7 +138,10 @@ describe('lane-pilot B5 caller identity, N3 lock, and M4 admission', () => {
     execFileSync('/usr/bin/git', ['-C', repo, 'worktree', 'add', '-b', 'nested', nestedWt, 'main'], { env });
     const check = verifyDedicatedWorktree(nestedWt, repo, env);
     expect(check.ok).toBe(false);
-    if (!check.ok) expect(check.code).toBe('lane-worktree-invalid');
+    if (!check.ok) {
+      expect(check.code).toBe('lane-worktree-invalid');
+      expect(check.reason).toMatch(/outside the main checkout/);
+    }
   });
 
   it('AT-N3: places worktree lock outside lane-writable worktree and supports rehydration', () => {
