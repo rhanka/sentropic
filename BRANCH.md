@@ -123,5 +123,5 @@ Add the `@sentropic/cluster-mesh@0.33.0` workstation subpaths, reconcile SG-8 `c
   - [x] Rename `H2aHarnessHooksPort` to `HarnessHooksPort` and mark every `process-pilot` export `@experimental` (declarations without consumer).
   - [x] Add `enrolment-client` first-rewrite / do-not-consume notice to `packages/cluster-mesh/README.md` and `BRANCH.md`.
   - [x] Update `BRANCH.md` count line with current head SHA, factual figures only, and cumulative milestone proof method.
-  - [ ] Run `workstation`, `trunk`, and `node-enrolment/wire` test suites on Node 22 in CI (`.github/workflows/ci.yml`) and switch `sg8-conformance.spec.ts` to `node-enrolment/wire`.
+  - [x] Run `workstation`, `trunk`, and `node-enrolment/wire` test suites on Node 22 in CI (`.github/workflows/ci.yml`) and switch `sg8-conformance.spec.ts` to `node-enrolment/wire`.
   - [ ] Verify locally, push once, update PR #1296 body, and monitor CI to green.
