@@ -57,7 +57,7 @@ const rootClaims = [remoteMounts.siteLogin.path, '/ws/v1', remoteMounts.trunk] a
  * mounts Remote on its own origin passes it as `claims`. The exact root is one
  * path, not a prefix: `/index.html` or any other path stays unclaimed.
  */
-export const dedicatedOriginClaims = ['/', '/assets', '/api/v1'] as const;
+export const dedicatedOriginClaims = ['/', '/assets', '/api/v1', '/enrolment/approve', '/enrolment/v1/ceremony'] as const;
 
 function refuseUpgrade(socket: RemoteMeshUpgradeSocket, status: 403 | 503): void {
   const raw = socket.socket;
