@@ -132,7 +132,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
       - name: Check version bump for packages with src changes
         env:
-          BASE: ${{ github.base_ref || github.event.merge_group.head_ref }}
+          BASE: ${{ github.base_ref || github.event.merge_group.base_ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: |
@@ -345,6 +345,10 @@ jobs:
       matched_filters: ${{ steps.filter.outputs.changes }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          # BRCIQ-EX4: full history so the dorny/paths-filter base..ref diff resolves
+          # under merge_group, where base_sha is the queue base, not the checkout ref.
+          fetch-depth: 0
       # Enforces the "Keep `api` and `ui` in sync with API_VERSION / UI_VERSION"
       # note below. That invariant was a comment, so nothing caught a drift: a
       # path feeding the content-sha but missing from the filter skips publish

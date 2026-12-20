@@ -15,6 +15,7 @@
   - `BRANCH.md`
   - `.github/workflows/ci.yml`
   - `scripts/ci/publishable-manifests.mjs` (BRCIQ-EX2)
+  - `scripts/ci/publishable-manifests.test.mjs` (BRCIQ-EX4, fix round 20/12: EVENTS accepts merge_group assertion)
   - `scripts/ci/ci-merge-queue.test.mjs` (new static regression test)
   - `scripts/ci/ci-static.mk` (BRCIQ-EX3, run the new test in the existing target)
   - `scripts/ci/ci-expected-results.test.mjs` (BRCIQ-EX3, concurrency assertion)
@@ -32,6 +33,7 @@
   - [x] BRCIQ-EX1 — `.github/workflows/ci.yml` (declared here as Allowed Path; recorded as the branch exception because workflows are conditional by default). Rationale: the merge queue cannot run required checks unless the workflow declares the `merge_group` trigger and reads merge_group SHAs; without it the conductor's ruleset change would deadlock every merge. Impact: ci.yml gains a `merge_group` trigger and merge_group-aware base/head expressions; push and pull_request behaviour is unchanged (expressions fall back to the existing pull_request/push values). Rollback: revert the ci.yml diff; the trigger and expressions are additive and no other file depends on them.
   - [x] BRCIQ-EX2 — `scripts/ci/publishable-manifests.mjs` (conditional path). Rationale: `validate-publishable-manifests` passes `CI_MANIFEST_EVENT: ${{ github.event_name }}`, which is `merge_group` on a merge queue run; the guard's EVENTS allow-list rejects unknown events fail-closed, so the required check would fail on every merge_group run without this one-word addition. Impact: `merge_group` is accepted as a CI event name; no classification behaviour changes. Rollback: remove `merge_group` from the EVENTS set (single line).
   - [x] BRCIQ-EX3 — `scripts/ci/ci-static.mk` + three existing `scripts/ci/*.test.mjs` (conditional paths). Rationale: the new static regression test must run in the pipeline, and three existing tests assert the exact expressions this branch changes (concurrency group, E2 SELECTED, VERIFY_BASE); leaving them unchanged would fail CI. Impact: `test-ci-static` also runs `ci-merge-queue.test.mjs`; the three assertions are updated to the new merge_group-aware expressions and keep their original intent. Rollback: revert the four file diffs.
+  - [x] BRCIQ-EX4 — `scripts/ci/publishable-manifests.test.mjs` (declared in Allowed Paths; recorded as the branch exception because test helpers are conditional by default). Rationale: Helium review finding 2 requires an assertion that the guard's EVENTS allow-list accepts `merge_group` (publishable-manifests.mjs:421) and still rejects unknown events; without it the BRCIQ-EX2 one-word addition is unpinned and can regress silently. Impact: one additive test in the existing fixture file; no production code changes. Rollback: delete the appended test and restore the import line.
 
 ## Feedback Loop
 - [ ] none yet
@@ -58,8 +60,8 @@
 - [x] Lot 1 — merge_group trigger and merge_group-aware expressions in ci.yml
   - [x] Add `merge_group: types: [checks_requested]` to the `on:` block.
   - [x] Concurrency: group on `github.event.merge_group.head_ref || github.ref` so merge_group runs neither cancel each other nor PR runs; keep `cancel-in-progress` true only for pull_request.
-  - [x] `enforce-package-bump`: run on pull_request OR merge_group; base/head SHAs from `github.event.pull_request.* || github.event.merge_group.*`; `BASE` ref from `github.base_ref || github.event.merge_group.head_ref`.
-  - [x] `changes`: pass `base`/`ref` to both dorny/paths-filter steps (`github.event.pull_request.base.sha || github.event.merge_group.base_sha` / `...head.sha || ...head_sha`); make the engram-e2 SELECTED expression pull_request-only and the CI_SELECTION_CONTEXT headSha merge_group-aware.
+  - [x] `enforce-package-bump`: run on pull_request OR merge_group; base/head SHAs from `github.event.pull_request.* || github.event.merge_group.*`; `BASE` ref from `github.base_ref || github.event.merge_group.base_ref` (fix round 20/12: base_ref = refs/heads/main, never the gh-readonly-queue head_ref).
+  - [x] `changes`: pass `base`/`ref` to both dorny/paths-filter steps (`github.event.pull_request.base.sha || github.event.merge_group.base_sha` / `...head.sha || ...head_sha`); checkout with `fetch-depth: 0` so the base..head diff resolves under merge_group (fix round 20/12, Helium caveat); make the engram-e2 SELECTED expression pull_request-only and the CI_SELECTION_CONTEXT headSha merge_group-aware.
   - [x] `validate-publishable-manifests`: `CI_MANIFEST_BASE_SHA` falls back to `github.event.merge_group.base_sha`.
   - [x] `consumer-contracts`: VERIFY_BASE/VERIFY_HEAD and checkout ref fall back to merge_group SHAs.
   - [x] `qualify-engram-e2` stays pull_request-only (topic branch qualification, not a required check).
@@ -70,6 +72,14 @@
 - [x] Lot 2 — Static regression test
   - [x] New `scripts/ci/ci-merge-queue.test.mjs` (node:test, same pattern as `ci-static.test.mjs`): asserts the `merge_group` trigger with `checks_requested` exists in ci.yml and no-coauthor-trailer.yml, the merge_group-aware concurrency group, enforce-package-bump base/head, both changes path filters, validate-publishable-manifests and consumer-contracts base/head, and that ci-gate stays fail closed.
   - [x] Wired into the existing `test-ci-static` target (scripts/ci/ci-static.mk) so it runs in `validate-ci-capacity-metrics`; updated the three existing assertions that pin the changed expressions (ci-expected-results, publishable-ci-wiring, ci-performance-report).
+
+- [x] Lot 2b — Fix round 20/12 (Helium review CHANGES REQUESTED, /home/antoinefa/src/sentropic/.tmp/rv/pr1295/REVIEW-helium.md)
+  - [x] Finding 1: `enforce-package-bump` BASE now reads `github.event.merge_group.base_ref` (refs/heads/main), not the gh-readonly-queue `head_ref`; the test pins base_ref and asserts head_ref never appears in the job.
+  - [x] Finding 2a: `workflowExpected(ci, { event: 'merge_group', ref: 'refs/heads/gh-readonly-queue/main/pr-1295-abc123', ... })` asserts enforce-package-bump + validate-publishable-manifests selected, qualify-engram-e2 unselected, zero publish/deploy jobs selected.
+  - [x] Finding 2b: ci-gate fail-closed asserted through `evaluateExpected` on the merge_group expected set (skipped/failed/cancelled/missing of each required check rejected).
+  - [x] Finding 2c: `publishable-manifests.test.mjs` asserts `normalizeContext` accepts `merge_group` (and the other EVENTS) and rejects unknown events.
+  - [x] Finding 2d: `validate-chat-core` QUALIFY_HEAD_SHA asserted merge_group-aware in ci-merge-queue.test.mjs.
+  - [x] Caveat: `changes` checkout now uses `fetch-depth: 0` so the dorny/paths-filter base_sha..head_sha diff resolves under merge_group; asserted in ci-merge-queue.test.mjs.
 
 - [ ] Lot 3 — Commits, push, PR
   - [ ] Atomic commits (<150 lines each) with BRANCH.md checkboxes updated in each commit; `make scope-check` before every commit.
