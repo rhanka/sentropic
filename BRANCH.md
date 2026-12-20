@@ -73,9 +73,9 @@ Add `@sentropic/cluster-mesh/workstation/lane-pilot` and the `cluster-mesh-lane`
   - [x] Implement `cage-mounts.ts` (`--tmpfs $HOME` + RO allowlist, N1 per-lane copy-in CLI state & ephemeral caches, B4 RO commonGitDir + private gitdir mounts).
 
 - [ ] **Lot 3 — Out-of-cage git audit & CLI profiles (A.7-A.9, B2, B4, M3)**
-  - [ ] Implement `git-audit.ts` (lane-private `clone --shared`, safe alternate-object audit without `<wt>/.git` or lane config, author/trailer/extension+shebang Python checks, `refs/lanes/<runId>` promotion).
-  - [ ] Implement `profiles/agy.ts` (Helium pins, safety argv, `trustedWorkspaces`, M3 pipe-only auth/403/ToS/denial detection, `quota-block` trip, deduped notice).
-  - [ ] Implement `profiles/vibe.ts` (Mistral 5 Flash pins, verified argv, `0400` MCP-disabled `config.toml`, `/proc` cmdline check, `MISTRAL_API_KEY` envFile loader).
+  - [x] Implement `git-audit.ts` (lane-private `clone --shared`, safe alternate-object audit without `<wt>/.git` or lane config, author/trailer/extension+shebang Python checks, `refs/lanes/<runId>` promotion).
+  - [x] Implement `profiles/agy.ts` (Helium pins, safety argv, `trustedWorkspaces`, M3 pipe-only auth/403/ToS/denial detection, `quota-block` trip, deduped notice).
+  - [x] Implement `profiles/vibe.ts` (Mistral 5 Flash pins, verified argv, `0400` MCP-disabled `config.toml`, `/proc` cmdline check, `MISTRAL_API_KEY` envFile loader).
 
 - [ ] **Lot 4 — Scope lifecycle, supervisor, runtime pin, CLI, package bump (A.10-A.12, N2, N3)**
   - [ ] Implement `scope-runner.ts` (transient supervisor user service, `h2a-agents-lanes.slice` lane scope, orphan reaper) and `teardown.ts` (compose down -v).
