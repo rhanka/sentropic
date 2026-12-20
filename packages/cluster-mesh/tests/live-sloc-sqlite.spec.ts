@@ -24,8 +24,8 @@ const bucket = (bucketStart: string, prodAdded: number): LiveSlocBucketRecord =>
   basis: 'default_branch', granularity: 'day', bucketStart, commitCount: 1, prCount: 0,
   byClass: byClass(prodAdded), coverageState: 'current', coverageReason: null, updatedAt: '2026-12-18T10:00:00.000Z',
 });
-const pr = (prNumber: number, prodAdded: number | null): LiveSlocPrRecord => ({
-  repoOwner: 'rhanka', repoName: 'sentropic', prNumber, headOid: 'a'.repeat(40),
+const pr = (prNumber: number, prodAdded: number | null, headOid = 'a'.repeat(40)): LiveSlocPrRecord => ({
+  repoOwner: 'rhanka', repoName: 'sentropic', prNumber, headOid,
   baseOid: 'b'.repeat(40), mergeOid: 'c'.repeat(40), state: 'merged', isDraft: false,
   mergeStrategy: 'merge', updatedAt: '2026-12-18T10:00:00.000Z', mergedAt: '2026-12-18T10:00:00.000Z',
   attributionStatus: prodAdded === null ? 'partial' : 'complete',
@@ -119,5 +119,82 @@ describe('SLOC-3b LiveSqliteSlocStore', () => {
     assert.equal(restored.sloc.readSummary({ scope, cloneId: 'clone:bak', rulesVersion, basis: 'default_branch' })?.byClass.prod.added, 42);
     assert.equal(restored.sloc.readPrDetail({ scope, cloneId: 'clone:bak', rulesVersion, prNumber: 7 })?.byClass?.prod.added, 42);
     restored.close();
+  });
+
+  it('replaying_the_same_generation_write_is_idempotent_upsert_not_pk_conflict', () => {
+    const cloneId = 'clone:replay';
+    const input = {
+      scope, cloneId, generationId: 'gen:0000000001', rulesVersion, mode: 'full_reproject' as const,
+      defaultTipOid: '1'.repeat(40), maxCommitterUtc: '2026-12-18T10:00:00.000Z',
+      commits: [], buckets: [bucket('2026-12-18', 25)], prs: [pr(42, 25)],
+    };
+    sharedStore.sloc.writeGenerationSloc(input);
+    assert.doesNotThrow(() => sharedStore.sloc.writeGenerationSloc(input));
+    const summary = sharedStore.sloc.readSummary({ scope, cloneId, rulesVersion, basis: 'default_branch' });
+    assert.equal(summary?.byClass.prod.added, 25);
+    assert.equal(summary?.prCounts.merged, 1);
+  });
+
+  it('head_oid_change_across_generations_never_duplicates_the_pr', () => {
+    const cloneId = 'clone:headchange';
+    sharedStore.sloc.writeGenerationSloc({
+      scope, cloneId, generationId: 'gen:0000000001', rulesVersion, mode: 'full_reproject',
+      defaultTipOid: '1'.repeat(40), maxCommitterUtc: '2026-12-18T10:00:00.000Z',
+      commits: [], buckets: [], prs: [pr(42, 25, 'a'.repeat(40))],
+    });
+    sharedStore.sloc.writeGenerationSloc({
+      scope, cloneId, generationId: 'gen:0000000002', rulesVersion, mode: 'incremental',
+      defaultTipOid: '2'.repeat(40), maxCommitterUtc: '2026-12-18T11:00:00.000Z',
+      commits: [], buckets: [], prs: [pr(42, 30, 'd'.repeat(40))],
+    });
+    const page = sharedStore.sloc.readPrs({ scope, cloneId, rulesVersion, limit: 10 });
+    assert.equal(page.items.length, 1);
+    assert.equal(page.items[0]?.headOid, 'd'.repeat(40));
+    assert.equal(page.items[0]?.byClass?.prod.added, 30);
+    const summary = sharedStore.sloc.readSummary({ scope, cloneId, rulesVersion, basis: 'default_branch' });
+    assert.equal(summary?.prCounts.merged, 1);
+  });
+
+  it('readSummary_honours_from_to_window_filters', () => {
+    const cloneId = 'clone:window';
+    sharedStore.sloc.writeGenerationSloc({
+      scope, cloneId, generationId: 'gen:0000000001', rulesVersion, mode: 'full_reproject',
+      defaultTipOid: '1'.repeat(40), maxCommitterUtc: '2026-12-18T10:00:00.000Z',
+      commits: [],
+      buckets: [bucket('2026-12-01', 10), bucket('2026-12-15', 20), bucket('2026-12-31', 40)],
+      prs: [],
+    });
+    const ranged = sharedStore.sloc.readSummary({
+      scope, cloneId, rulesVersion, basis: 'default_branch', from: '2026-12-10', to: '2026-12-20',
+    });
+    assert.equal(ranged?.byClass.prod.added, 20);
+    assert.equal(ranged?.commitCount, 1);
+    const all = sharedStore.sloc.readSummary({ scope, cloneId, rulesVersion, basis: 'default_branch' });
+    assert.equal(all?.byClass.prod.added, 70);
+  });
+
+  it('orders_generations_by_write_sequence_not_lexicographic_id', () => {
+    const cloneId = 'clone:genorder';
+    // 'gen:zzz...' sorts after 'gen:aaa...' lexicographically but is written FIRST (seq 1).
+    sharedStore.sloc.writeGenerationSloc({
+      scope, cloneId, generationId: 'gen:zzzzzzzzzzzzzzzzzzzz', rulesVersion, mode: 'full_reproject',
+      defaultTipOid: '1'.repeat(40), maxCommitterUtc: '2026-12-17T10:00:00.000Z',
+      commits: [], buckets: [bucket('2026-12-17', 10)], prs: [pr(42, 10)],
+    });
+    sharedStore.sloc.writeGenerationSloc({
+      scope, cloneId, generationId: 'gen:aaaaaaaaaaaaaaaaaaaa', rulesVersion, mode: 'incremental',
+      defaultTipOid: '2'.repeat(40), maxCommitterUtc: '2026-12-18T10:00:00.000Z',
+      commits: [], buckets: [bucket('2026-12-18', 20)], prs: [pr(42, 20)],
+    });
+    const series = sharedStore.sloc.readSeries({ scope, cloneId, rulesVersion, basis: 'default_branch', granularity: 'day', limit: 10 });
+    assert.deepEqual(series.items.map((b) => [b.bucketStart, b.byClass.prod.added]), [['2026-12-17', 10], ['2026-12-18', 20]]);
+    const prs = sharedStore.sloc.readPrs({ scope, cloneId, rulesVersion, limit: 10 });
+    assert.equal(prs.items.length, 1);
+    assert.equal(prs.items[0]?.byClass?.prod.added, 20);
+    const pinnedOld = sharedStore.sloc.readSeries({
+      scope, cloneId, rulesVersion, basis: 'default_branch', granularity: 'day',
+      pinnedGenerationId: 'gen:zzzzzzzzzzzzzzzzzzzz', limit: 10,
+    });
+    assert.deepEqual(pinnedOld.items.map((b) => b.bucketStart), ['2026-12-17']);
   });
 });
