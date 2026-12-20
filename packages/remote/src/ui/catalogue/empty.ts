@@ -1,17 +1,17 @@
 import { action } from '../session-controls/view.ts';
 
-const commands = 'h2a remote enroll\nh2a remote up';
+const commands = 'h2a cluster enroll\n/h2a:rc';
 const labels = {
   en: {
     title: 'Connect a workstation',
-    message: 'Run these commands in a terminal on the workstation. Complete enrollment before starting the connection.',
+    message: 'Run the first command in a terminal on the workstation, then type the second in your Claude session.',
     copy: 'Copy commands', copied: 'Commands copied', failed: 'Select the commands and copy them manually.',
     select: 'Select a session', open: 'Choose a session from the list to view its live terminal.',
     waiting: 'No sessions available', start: 'Start an h2a session on your connected workstation.',
   },
   fr: {
     title: 'Connecter un poste de travail',
-    message: 'Exécute ces commandes dans un terminal sur le poste. Termine l’inscription avant de lancer la connexion.',
+    message: 'Exécute la première commande dans un terminal sur le poste, puis tape la seconde dans ta session Claude.',
     copy: 'Copier les commandes', copied: 'Commandes copiées', failed: 'Sélectionne les commandes et copie-les manuellement.',
     select: 'Sélectionner une session', open: 'Choisis une session dans la liste pour afficher son terminal en direct.',
     waiting: 'Aucune session disponible', start: 'Démarre une session h2a sur ton poste connecté.',
