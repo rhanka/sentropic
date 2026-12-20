@@ -284,8 +284,6 @@ jobs:
       global: ${{ steps.filter.outputs.global }}
       idp_sync: ${{ steps.filter.outputs.idp_sync }}
       api: ${{ steps.filter.outputs.api }}
-      scheduler: ${{ steps.filter.outputs.scheduler }}
-      workers: ${{ steps.filter.outputs.workers }}
       ui: ${{ steps.filter.outputs.ui }}
       ai: ${{ steps.filter.outputs.ai }}
       llm_mesh: ${{ steps.filter.outputs.llm_mesh }}
@@ -342,7 +340,7 @@ jobs:
       package_candidates: ${{ steps.filter.outputs.package_candidates }}
       # Publishable manifest guard context (spec section 6): JSON lists, never booleans.
       package_files: ${{ steps.publishable_files.outputs.publishable_package_files_files }}
-      matched_filters: ${{ steps.filter.outputs.changes }}
+      matched_filters: ${{ steps.publish_filters.outputs.changes }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -380,7 +378,7 @@ jobs:
             echo "lock-sync ok: ${slug}@${manifest}"
           done
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
-        id: filter
+        id: publish_filters
         with:
           # BRCIQ-EX1: merge_group provides base_sha/head_sha instead of pull_request base/head.
           base: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
@@ -400,379 +398,6 @@ jobs:
               - '.github/workflows/idp-identity-sync.yml'
               - '.github/workflows/idp-workload-secret.yml'
               - '.github/workflows/ci.yml'
-            global:
-              - 'apps/sandbox-node/**'
-              - 'Makefile'
-              - 'docker-compose.yml'
-              - 'docker-compose.test.yml'
-              - 'docker-compose.ci.yml'
-              - 'tools/**'
-              - 'scripts/test-api-tooling.sh'
-              - 'scripts/ci/image-receipt.mjs'
-              - 'scripts/ci/image-receipt.test.mjs'
-              - 'scripts/ci/image-config.mjs'
-              - 'scripts/ci/compatibility-classifier.mjs'
-              - 'scripts/ci/compatibility-classifier.test.mjs'
-              - 'scripts/ci/live-provider-receipt.mjs'
-              - 'scripts/ci/live-provider-receipt.test.mjs'
-              - 'scripts/ci/consumer-contracts.mjs'
-              - 'scripts/ci/consumer-contracts.test.mjs'
-              - 'scripts/ci/consumer-boundaries.json'
-              - 'scripts/ci/pages-prod.test.mjs'
-              - 'scripts/ci/ci-lockfile-installs.mjs'
-              - 'scripts/ci/ci-lockfile-installs.test.mjs'
-              - 'scripts/ci/resolve-api-image.mjs'
-              - 'scripts/ci/resolve-api-image.test.mjs'
-              - 'scripts/ci/resolve-ui-image.mjs'
-              - 'scripts/ci/resolve-ui-image.test.mjs'
-              - 'scripts/ci/resolve-e2e-image.mjs'
-              - 'scripts/ci/resolve-e2e-image.test.mjs'
-              - 'scripts/ci/ui-image-version.sh'
-              - 'scripts/ci/ui-image-version.test.sh'
-              - 'scripts/ci/ci-affected-set.mjs'
-              - 'scripts/ci/ci-affected-set.test.mjs'
-              - 'scripts/ci/ci-affected-set-graph.mjs'
-              - 'scripts/ci/ci-affected-set-graph.test.mjs'
-              - 'scripts/ci/ci-affected-set-lockfile.mjs'
-              - 'scripts/ci/ci-affected-set-lockfile.test.mjs'
-              - 'scripts/ci/ci-affected-set-fixtures.mjs'
-              - 'scripts/publish-api-image.sh'
-              - 'scripts/test-api-tag-guard.sh'
-              - 'scripts/resolve-api-image.sh'
-              - 'scripts/test-api-image-canonical.sh'
-              - 'scripts/test-artifact-content-image.sh'
-              - 'scripts/test-pgbackup-restore-isolation.sh'
-              - 'scripts/check-no-python.mjs'
-              - 'scripts/check-no-python.test.mjs'
-              - 'scripts/no-python-allowlist.json'
-              - '.github/workflows/**'
-              - '.security/vulnerability-register.yaml'
-              - 'ui/Dockerfile'
-              - 'e2e/**'
-              - 'deploy/k8s/**/*.sh'
-              - 'deploy/k8s/**/*.sql'
-              - 'deploy/k8s/**/*.mjs'
-            # Keep `api` and `ui` in sync with the API_VERSION / UI_VERSION content-sha inputs
-            # in the Makefile. Those shas are the immutable image tags that publish-{api,ui}-image
-            # push and that deploy-preprod pins. A path that feeds the sha but is missing here
-            # bumps the pinned tag without ever building it -> ImagePullBackOff on preprod.
-            api:
-              - 'deploy/k8s/overlays/preprod/a4-runtime/**'
-              - 'scripts/ci/locked-tools.mjs'
-              - 'scripts/ci/tool-locks.json'
-              - 'api/**'
-              - 'apps/auth-idp/**'
-              - 'apps/artifact-content/**'
-              - 'apps/llm-gateway/**'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'ui/package.json'
-              - '.dockerignore'
-              - '.security/audit-gate.mjs'
-              - '.security/audit-allowlist.json'
-              - 'packages/artifacts/**'
-              - 'packages/auth-client/**'
-              - 'packages/auth-hono/**'
-              - 'packages/auth-ui/**'
-              - 'packages/chat-core/**'
-              - 'packages/chat-server/**'
-              - 'packages/cluster-mesh/**'
-              - 'packages/comments/**'
-              - 'packages/connector-host/**'
-              - 'packages/contracts/**'
-              - 'packages/events/**'
-              - 'packages/flow/**'
-              - 'packages/llm-gateway/**'
-              - 'packages/llm-mesh/**'
-              - 'packages/mcp-auth/**'
-              - 'packages/mcp-connector-google/**'
-              - 'packages/mcp-platform/**'
-              - 'packages/oauth-verify/**'
-              - 'packages/skills/**'
-              - 'packages/ubo-contracts/**'
-            # Owner request 2026-11-03: the AI test shards (api/tests/ai/**) are
-            # provider-latency-bound integration tests; they run only when
-            # AI-relevant paths change, so non-AI PRs are not blocked by them.
-            # ci-gate still requires every selected AI shard to be green.
-            ai:
-              - 'api/tests/ai/**'
-              - 'api/src/services/tools.ts'
-              - 'api/src/services/tool-service.ts'
-              - 'api/src/services/context-initiative.ts'
-              - 'api/src/services/executive-summary.ts'
-              - 'api/src/services/queue-manager.ts'
-              - 'api/src/services/chat-service.ts'
-              - 'api/src/services/chat/**'
-              - 'api/src/services/comments/**'
-              - 'api/src/services/context-*.ts'
-              - 'api/src/services/document-*.ts'
-              - 'api/src/services/business/initiatives.ts'
-              - 'api/src/services/business/organizations.ts'
-              - 'api/src/services/business/folders.ts'
-              - 'api/src/services/llm-runtime/**'
-              - 'api/src/services/llm-identity/**'
-              - 'api/src/services/llm-metering/**'
-              - 'api/src/services/llm-account-transports.ts'
-              - 'api/src/services/provider-runtime.ts'
-              - 'api/src/routes/namespaces/business/**'
-              - 'api/src/routes/namespaces/workflows-queue.ts'
-              - 'api/src/routes/namespaces/config-product-ai.ts'
-              - 'api/src/config/**'
-              - 'packages/llm-mesh/**'
-              - 'packages/llm-gateway/**'
-            ui:
-              - 'package.json'
-              - 'package-lock.json'
-              - 'api/package.json'
-              - 'packages/**'
-              - '.dockerignore'
-              - '.security/audit-gate.mjs'
-              - '.security/audit-allowlist.json'
-              - 'scripts/ci/locked-tools.mjs'
-              - 'scripts/ci/tool-locks.json'
-              - 'ui/**'
-              - 'packages/chat-ui/**'
-              - 'packages/cowork-desktop/**'
-              - 'packages/cowork-bridge/**'
-              - 'packages/chat-core/src/runtime/**'
-              - 'packages/chat-core/package.json'
-              - 'packages/chat-core/tsconfig.json'
-              # BR83-EX1: the shared AuthProviderGlyph is embedded in UI and IdP
-              # screens, so auth-ui changes select the UI lane (plus IdP checks
-              # through the api filter) with both images and preproduction.
-              - 'packages/auth-ui/**'
-            llm_mesh:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/llm-mesh/**'
-              - '.github/workflows/ci.yml'
-            cluster_mesh:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/cluster-mesh/**'
-              # BR83-EX1: comments is a cluster peer (optional peerDep); retain
-              # peer qualification on comments changes (postgres comments lane).
-              - 'packages/comments/**'
-              - '.github/workflows/ci.yml'
-            cluster_mesh_publish:
-              - 'packages/cluster-mesh/**'
-            llm_gateway:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/llm-gateway/**'
-              - 'packages/llm-mesh/**'
-              # BR83-EX1: the gateway host consumes cluster-mesh; select the
-              # gateway consumer lane (including the host process suite).
-              - 'packages/cluster-mesh/**'
-              - '.github/workflows/ci.yml'
-            llm_mesh_publish:
-              - 'packages/llm-mesh/**'
-            llm_gateway_publish:
-              - 'packages/llm-gateway/**'
-            chat_ui:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/chat-ui/**'
-              - '.github/workflows/ci.yml'
-            chat_ui_publish:
-              - 'packages/chat-ui/**'
-            cited_source_viewer:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/cited-source-viewer/**'
-              - '.github/workflows/ci.yml'
-            cited_source_viewer_publish:
-              - 'packages/cited-source-viewer/**'
-            cowork_bridge:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/cowork-bridge/**'
-              - '.github/workflows/ci.yml'
-            cowork_bridge_publish:
-              - 'packages/cowork-bridge/**'
-            cowork_desktop:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/cowork-desktop/**'
-              - 'packages/cowork-bridge/**'
-              - 'packages/chat-ui/**'
-              - '.github/workflows/ci.yml'
-            cowork_desktop_publish:
-              - 'packages/cowork-desktop/**'
-            oauth_verify:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/oauth-verify/**'
-              - '.github/workflows/ci.yml'
-            oauth_verify_publish:
-              - 'packages/oauth-verify/**'
-            mcp_auth:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/mcp-auth/**'
-              - 'packages/oauth-verify/**'
-              - '.github/workflows/ci.yml'
-            mcp_auth_publish:
-              - 'packages/mcp-auth/**'
-            connector_host:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/connector-host/**'
-              - 'packages/mcp-platform/**'
-              - '.github/workflows/ci.yml'
-            mcp_platform:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/mcp-platform/**'
-              - '.github/workflows/ci.yml'
-            mcp_platform_publish:
-              - 'packages/mcp-platform/**'
-            memory_l5:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/mcp-platform/**'
-              - 'packages/mcp-broker/**'
-              - 'packages/cluster-mesh/**'
-              - 'tools/memory-mcp-l5/**'
-              - '.github/workflows/ci.yml'
-            auth_hono:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/auth-hono/**'
-              - 'packages/oauth-verify/**'
-              - '.github/workflows/ci.yml'
-            auth_hono_publish:
-              - 'packages/auth-hono/**'
-            auth_client:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/auth-client/**'
-              - '.github/workflows/ci.yml'
-            auth_client_publish:
-              - 'packages/auth-client/**'
-            auth_ui:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/auth-ui/**'
-              - '.github/workflows/ci.yml'
-            auth_ui_publish:
-              - 'packages/auth-ui/**'
-            chat_core:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/chat-core/**'
-              - 'packages/chat-ui/**'
-              - 'packages/events/**'
-              - 'packages/contracts/**'
-              - '.github/workflows/ci.yml'
-            chat_core_publish:
-              - 'packages/chat-core/**'
-            chat_server:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/chat-server/**'
-              - '.github/workflows/ci.yml'
-            chat_server_publish:
-              - 'packages/chat-server/**'
-            comments:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/comments/**'
-              - 'packages/contracts/**'
-              - '.github/workflows/ci.yml'
-            comments_publish:
-              - 'packages/comments/**'
-            skills:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/skills/**'
-              - '.github/workflows/ci.yml'
-            events:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/events/**'
-              - 'packages/contracts/**'
-              - '.github/workflows/ci.yml'
-            events_publish:
-              - 'packages/events/**'
-            contracts:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/contracts/**'
-              - '.github/workflows/ci.yml'
-            contracts_publish:
-              - 'packages/contracts/**'
-            flow:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/flow/**'
-              - '.github/workflows/ci.yml'
-            flow_publish:
-              - 'packages/flow/**'
-            artifacts:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/artifacts/**'
-              - 'docs/governance/kit/**'
-              - 'packages/components-svelte/**'
-              - 'packages/design-system-themes/**'
-              - '.github/workflows/ci.yml'
-            artifacts_publish:
-              - 'packages/artifacts/**'
-            harness:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/harness/**'
-              - '.github/workflows/ci.yml'
-            local_scheduler:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/local-scheduler/**'
-              - '.github/workflows/ci.yml'
-            remote:
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/remote/**'
-              - 'packages/cluster-mesh/**'
-              - 'packages/contracts/**'
-              - 'packages/events/**'
-              - 'packages/oauth-verify/**'
-              - 'packages/auth-hono/**'
-              - '.github/workflows/ci.yml'
-            live_speech:
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/live-speech/**'
-            harness_publish:
-              - 'packages/harness/**'
-            local_scheduler_publish:
-              - 'packages/local-scheduler/**'
-            # Dedicated guard filter: never part of global, api/ui/e2e or _publish fanout.
             manifest_guard:
               - 'scripts/ci/**'
             package_candidates:
@@ -784,6 +409,50 @@ jobs:
               - 'scripts/ci/publishable-pack.test.mjs'
               - 'scripts/ci/qualify-published-install.mjs'
               - 'scripts/ci/qualify-published-install.test.mjs'
+            cluster_mesh_publish:
+              - 'packages/cluster-mesh/**'
+            llm_mesh_publish:
+              - 'packages/llm-mesh/**'
+            llm_gateway_publish:
+              - 'packages/llm-gateway/**'
+            chat_ui_publish:
+              - 'packages/chat-ui/**'
+            cited_source_viewer_publish:
+              - 'packages/cited-source-viewer/**'
+            cowork_bridge_publish:
+              - 'packages/cowork-bridge/**'
+            cowork_desktop_publish:
+              - 'packages/cowork-desktop/**'
+            oauth_verify_publish:
+              - 'packages/oauth-verify/**'
+            mcp_auth_publish:
+              - 'packages/mcp-auth/**'
+            mcp_platform_publish:
+              - 'packages/mcp-platform/**'
+            auth_hono_publish:
+              - 'packages/auth-hono/**'
+            auth_client_publish:
+              - 'packages/auth-client/**'
+            auth_ui_publish:
+              - 'packages/auth-ui/**'
+            chat_core_publish:
+              - 'packages/chat-core/**'
+            chat_server_publish:
+              - 'packages/chat-server/**'
+            comments_publish:
+              - 'packages/comments/**'
+            events_publish:
+              - 'packages/events/**'
+            contracts_publish:
+              - 'packages/contracts/**'
+            flow_publish:
+              - 'packages/flow/**'
+            artifacts_publish:
+              - 'packages/artifacts/**'
+            harness_publish:
+              - 'packages/harness/**'
+            local_scheduler_publish:
+              - 'packages/local-scheduler/**'
       # Separate step so only this single filter emits a file list (job-output size limit).
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         id: publishable_files
@@ -794,6 +463,24 @@ jobs:
           filters: |
             publishable_package_files:
               - 'packages/*/**'
+      # Lot 3 (owner decision 19/12, Track 01MA8VM2627DKA09YTE5T9TDR3): the
+      # computed affected set replaces the hand-written change lists. The
+      # workspace graph, lockfile diff and lane mapping run in Node; any
+      # computation error selects every lane (fail closed). The retained
+      # dorny step above keeps only the publish guards and *_publish
+      # filters, passed through unchanged. Step id stays 'filter' so the
+      # Makefile ci-expected-manifest context and every downstream
+      # steps.filter.outputs reference keep working.
+      - name: Compute the affected set and lane selection
+        id: filter
+        env:
+          PUBLISH_FILTERS_JSON: ${{ toJSON(steps.publish_filters.outputs) }}
+        run: |
+          node scripts/ci/ci-affected-set.mjs --lanes \
+            --root . \
+            --base "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}" \
+            --head "${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}" \
+            --passthrough-json "$PUBLISH_FILTERS_JSON"
       - name: Select E2 topic and final integration qualification (BR-E2-EX1)
         id: engram_e2_scope
         env:
