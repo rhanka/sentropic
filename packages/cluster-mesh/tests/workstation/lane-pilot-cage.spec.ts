@@ -86,8 +86,11 @@ describe('lane-pilot B1 sockets, B3 HOME tmpfs, M2 docker, and N1 copy-in', () =
       writeFileSync(join(home, secret), 'SECRET');
     }
     mkdirSync(join(home, '.gemini', 'antigravity-cli', 'log'), { recursive: true });
+    mkdirSync(join(home, '.gemini', 'antigravity-cli', 'brain', 'conv-1'), { recursive: true });
     writeFileSync(join(home, '.gemini', 'antigravity-cli', 'state.json'), '{"ok":true}');
     writeFileSync(join(home, '.gemini', 'antigravity-cli', 'log', 'ignored.log'), 'SKIP');
+    writeFileSync(join(home, '.gemini', 'antigravity-cli', 'brain', 'conv-1', 'huge.txt'), 'SKIP');
+    writeFileSync(join(home, '.gemini', 'antigravity-cli', 'conversation_summaries.db'), 'SKIP');
     const pointer = join(runTmp, 'dot-git-file');
     writeFileSync(pointer, `gitdir: ${laneGitDir}\n`);
 
@@ -106,6 +109,8 @@ describe('lane-pilot B1 sockets, B3 HOME tmpfs, M2 docker, and N1 copy-in', () =
     // N1: host CLI state dir is never bound directly; copy sits in runTmp/state and excludes log/.
     expect(existsSync(join(runTmp, 'state', '.gemini', 'antigravity-cli', 'state.json'))).toBe(true);
     expect(existsSync(join(runTmp, 'state', '.gemini', 'antigravity-cli', 'log'))).toBe(false);
+    expect(existsSync(join(runTmp, 'state', '.gemini', 'antigravity-cli', 'brain'))).toBe(false);
+    expect(existsSync(join(runTmp, 'state', '.gemini', 'antigravity-cli', 'conversation_summaries.db'))).toBe(false);
     // Writing poison inside copy-in leaves host untouched.
     writeFileSync(join(runTmp, 'state', '.gemini', 'antigravity-cli', 'poison'), 'POISON');
     expect(existsSync(join(home, '.gemini', 'antigravity-cli', 'poison'))).toBe(false);

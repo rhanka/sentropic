@@ -24,14 +24,17 @@ const temps: string[] = [];
 afterEach(() => { while (temps.length) rmSync(temps.pop()!, { recursive: true, force: true }); });
 const tmp = () => { const d = mkdtempSync(join(tmpdir(), 'lp-sup-')); temps.push(d); return d; };
 
-const fakeGateStore = (): GateStore => ({
-  takeSlot: (i) => ({ index: i, fd: i }),
-  dropSlot: () => {},
-  listReservations: () => [],
-  putReservation: () => {},
-  dropReservation: () => {},
-  readQuotaBlock: () => undefined,
-});
+const fakeGateStore = (): GateStore => {
+  const rows: Array<{ id: string; pid: number; lane: string; queuedAtMs: number }> = [];
+  return {
+    takeSlot: (i) => ({ index: i, fd: i }),
+    dropSlot: () => {},
+    listReservations: () => [...rows],
+    putReservation: (r) => { rows.push(r); },
+    dropReservation: (id) => { const idx = rows.findIndex((r) => r.id === id); if (idx >= 0) rows.splice(idx, 1); },
+    readQuotaBlock: () => undefined,
+  };
+};
 
 function fakeSpawn(behavior: (child: EventEmitter & { stdout: PassThrough; stderr: PassThrough; stdin: PassThrough; pid: number; kill: () => boolean }) => void) {
   return () => {
