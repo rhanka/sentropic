@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Accept `@sentropic/comments` 0.5.x as an optional peer (`^0.3.0 || ^0.4.0 || ^0.5.0`,
+  catalog `COMMENTS_RANGE` widened to match): the 0.5.0 release adds the
+  browser-safe `./decision-answer` subpath without touching the M1 storage
+  members the comments namespace binds (`createAnnotationRevision`,
+  `validateCapacityDescriptor`, `hashRecord`). Version not bumped here;
+  the next release number is set at merge time.
+
 ## 0.31.5
 
 - Engram peer pinned to 0.33.0 (`>=0.33.0 <0.34.0`, development pin
