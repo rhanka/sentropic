@@ -1,66 +1,109 @@
-# feat(auth): align the IdP and /auth/login on the design-system login screen
+# Feature: Return-Flow Durable Messaging Store & Dossier Registration (Lots S3a–c + S6)
 
 ## Objective
-- [x] Render the design-system `<st-login-screen>` (Elements 0.24.1 `./login`) on the IdP and the sentropic `/auth/login` passkey screen, keeping every auth behaviour.
+Implement durable SQLite and PostgreSQL backends for `@sentropic/cluster-mesh` messaging (behind the existing `ClusterMeshMessagingPort` and `NativeDrainCoordinatorPort` ports, lifting M01 D-A per owner directive) and the server-side dossier-return registration store and tool contract (lots S3a–c + S6).
 
 ## Scope / Guardrails
-- [x] Svelte 0.74.0 does not export `LoginScreen`, so the hosts use Elements 0.24.1 `<st-login-screen>`.
-- [x] Both CSPs already allow `style-src 'unsafe-inline'` (IdP `apps/auth-idp/idp-app.ts`, static UI without CSP). No CSP change.
-- [x] Keep the entropic theme, FR/EN labels, WebAuthn, `login_hint`, federation, lost-device and magic-link flows.
-- [x] Make-only, ports 9951/6151/1951, `ENV=test-login-ds`.
+- Scope limited to `packages/cluster-mesh/**` and `BRANCH.md`.
+- No changes to `packages/pages/**`, PR #1222 files, `packages/comments/**` (PR #1292), or HTTP routers (lot S4).
+- Reuse the existing cluster-mesh SQLite (`openSqliteEngine`, `node:sqlite`) and PostgreSQL (`InjectedPgDriver`, serializable transactions) backend patterns — no new connection layer or dependency.
+- Retention default (14 days, purge on close) is a configurable design default, not an owner decision.
+- Make-only workflow, no direct Docker commands; `DOCKER_CONTEXT=kiri`; test containers with `--init`; tests under `nice -n 19`, at most 2 workers.
+- Clone: `/home/antoinefa/src/sentropic/tmp/clones/rf-s36`, branch `feat/return-flow-messaging-store` from `origin/main` (`9c7a5c869`).
+- Environment mapping: `ENV=test-rf-s36`, `API_PORT=9650`, `UI_PORT=5950`, `MAILDEV_UI_PORT=1650`, `ENV` last in every `make` command.
+- Never `ENV=dev`, never `make clean-all`, never force-push, never rewrite history, no attribution trailer.
+- Atomic commits under 150 lines (lockfile churn excepted); `git add <files>` and `make commit MSG="..."` as separate calls.
+- All new text in English.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/auth-ui/src/**`
-  - `packages/auth-ui/package.json`
-  - `packages/auth-ui/tests/**`
-  - `packages/auth-ui/README.md`
-  - `packages/cluster-mesh/ui/LoginScreen.svelte`
-  - `packages/cluster-mesh/ui/auth-flow.ts`
-  - `packages/cluster-mesh/tests/ui/auth-flow.spec.ts`
-  - `api/src/services/auth/federation/registry.ts`
-  - `api/src/routes/namespaces/auth/federation.ts`
-  - `api/src/routes/namespaces/auth.ts`
-  - `api/tests/unit/auth/federation-providers-list.test.ts`
-  - `ui/src/lib/services/cm-identity-screens.ts`
-  - `ui/src/routes/+layout.svelte`
-  - `ui/src/routes/auth/federation/**`
-  - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
-  - `apps/auth-idp/web/**`
-  - `apps/auth-idp/screen-smoke.ts`
-  - `ui/package.json`
-  - `package-lock.json`
-  - `e2e/tests/02-auth-login-ds.spec.ts`
+  - `packages/cluster-mesh/package.json`
+  - `packages/cluster-mesh/src/messaging/**`
+  - `packages/cluster-mesh/src/dossier-return/**`
+  - `packages/cluster-mesh/tests/messaging-*.spec.ts`
+  - `packages/cluster-mesh/tests/messaging-fixture.ts`
+  - `packages/cluster-mesh/tests/messaging/**`
+  - `packages/cluster-mesh/tests/dossier-return*.spec.ts`
+  - `packages/cluster-mesh/tests/storage/postgres-messaging.spec.ts`
+  - `packages/cluster-mesh/tests/storage/postgres-dossier-return.spec.ts`
+  - `packages/cluster-mesh/design/M01-messaging.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
+  - `packages/pages/**`
+  - `packages/comments/**`
+  - `packages/artifacts/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `.github/workflows/**`
+  - `package-lock.json`
 - **Exception process**:
-  - [x] BRLDS-EX1 — `docker-compose.ci.yml` (auth-idp) and `docker-compose.test.yml` (api) set an inert GitHub federation client. Rationale: the IdP screen smoke and the login e2e must cover a configured non-Google provider (review round 2). Impact: test stacks only, GitHub is never contacted. Rollback: delete the two env lines in each file.
+  - [ ] No exception declared. If one becomes required, declare `BRRF36-EXn` here before touching any conditional/forbidden path, with reason, impact, and rollback.
 
 ## Feedback Loop
-- [x] attention: Pages, Immo and Remote stay out of scope. Remote waits for Elements 0.24.1.
+- [ ] attention: Shared Pages + Remote instance takeover table inventory (8 new tables, created idempotently per SQLite DB or PostgreSQL schema): `cm_msg_messages`, `cm_msg_mailboxes`, `cm_msg_deliveries`, `cm_msg_ack_tombstones`, `cm_msg_drains`, `cm_dossier_mailboxes`, `cm_dossier_registrations`, `cm_dossier_registration_releases`.
+- [ ] attention: Owner lifted M01 D-A (2026-12-19): durable persistence uses cluster-mesh SQLite locally and PostgreSQL in the online cluster — the same backends as the memory module. Retention (14 days max, purge on close) is a configurable design default, not an owner decision.
+- [ ] attention: F2 alignment: `nativeMessageId` helper emits `<commentId>@<editedAt|orig>@<live|archived>` and `sourceId` is per registration (`dossier-return:<registrationId>`), preventing producer deadlock on `invalid_batch` across edits/archives.
+- [ ] attention: F4/F7/F8 alignment: mailboxes are keyed by `(ownerPrincipalId, relay)` with server-minted opaque IDs; requester stores only `{ instance, h2aSessionId }`; `proof` is forced/validated to `'native-required'`; close purges the registration's messages and deliveries (including leased deliveries); health counts expose `{ pending, oldestPendingAt, expiredSinceLastPop, quarantined }` with zero bodies.
+- [ ] attention: F3 (Pages MCP resource audience binding) and HTTP/MCP pop+ack routes belong to lot S4 (next PR); `DossierReturnDrain` and `ReceiptStore` belong to lot S5.
 
 ## AI Flaky tests
-- [x] None expected. No AI path is touched.
+- [ ] No AI flaky tests in scope.
 
 ## Orchestration Mode (AI-selected)
-- [x] Mono-branch. One builder, one test cycle.
+- [x] **Mono-branch + cherry-pick** (single cohesive PR combining S3a–c + S6 in `@sentropic/cluster-mesh`)
+- [ ] **Multi-branch**
+- Rationale: S3a–c and S6 share the same package (`@sentropic/cluster-mesh`), the same SQLite/PostgreSQL backend pair, and S6's close-with-purge directly calls S3's durable messaging purge.
 
 ## UAT Management (in orchestration context)
-- [x] Screenshots under `tmp/login-ds-shots/` for light/dark at 1440 and 390 px. Owner UAT after CI.
+- [x] No UI changes; automated unit and PostgreSQL integration tests serve as lot gates.
 
 ## Plan / Todo (lot-based)
-- [x] Lot 1 — auth-ui 0.9.4 renders `<st-login-screen>` in `AuthLogin` with an optional Elements peer.
-- [x] Lot 1 gate — `make test-auth-ui` 64/64 and the selected fixture aligned on auth-ui 0.9.4.
-- [x] Lot 2 — IdP web and the sentropic UI install Elements 0.24.0 and pass the sign-up link.
-- [x] Lot 2 gate — `make build-idp-web` and `make typecheck-idp-web` pass.
-- [x] Lot 3 — E2E check that the DS screen renders and the passkey button calls the login options handler.
-- [x] Lot 4 — Screenshots, PR, CI green.
-- [x] Lot 5 — Federation buttons follow the server configuration (`GET /api/v1/auth/federation/providers`) on the IdP and the sentropic `/auth/login`; Google is optional and no button shows when nothing is configured.
-- [x] Lot 6 — Review round 2: per-host federation callback with blank overrides ignored, lost-device and sign-up links active during a pending passkey request.
-- [x] Lot 6 — `/auth/federation/verify-email` on the IdP and sentropic hosts (auth-ui `AuthFederationVerifyEmail`), IdP register follows the configured providers.
-- [x] Lot 6 — Elements 0.24.1 on both hosts (constructable stylesheet), smoke and e2e require the provider list and cover an inert GitHub provider.
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Read `rules/MASTER.md`, `rules/workflow.md`, `rules/testing.md`, `REVIEW-opus.md`, `SUPPORT-PASS.md`, `carbon-output.md`, `REVIEW-decision-module-opus.md`.
+  - [x] Confirm clone `/home/antoinefa/src/sentropic/tmp/clones/rf-s36` and branch `feat/return-flow-messaging-store` from `origin/main` `9c7a5c869`.
+  - [x] Inspect `packages/cluster-mesh/src/messaging`, `storage/sqlite`, `storage/postgres`, `engram-memory`, `storage/identity`.
+  - [x] Confirm port allocation `API_PORT=9650 UI_PORT=5950 MAILDEV_UI_PORT=1650 ENV=test-rf-s36` and `DOCKER_CONTEXT=kiri`.
+  - [x] Confirm PR #1222 and PR #1292 file sets do not overlap with this branch.
+  - [x] Record shared Pages + Remote table inventory in Feedback Loop.
+
+- [ ] **Lot 1 — S3a: Durable messaging schema, contracts & shared core**
+  - [ ] Add `src/messaging/durable-contracts.ts` (session abstraction, options, health counts, purge & owner-binding ports).
+  - [ ] Add `src/messaging/durable-schema.ts` (idempotent DDL for `cm_msg_messages`, `cm_msg_mailboxes`, `cm_msg_deliveries`, `cm_msg_ack_tombstones`, `cm_msg_drains` in SQLite and PostgreSQL dialects).
+  - [ ] Add `src/messaging/durable-sql-helpers.ts` (row decoders, byte accounting, expiry/tombstone cleanup helpers).
+  - [ ] Add `src/messaging/durable-messaging-store.ts` (put/pop/subscribe/ack/drain fence/importBatch/health/purge/owner-binding over the session port).
+  - [ ] Add `src/messaging/durable-drain-ops.ts` (acquire/renew/release/importBatch extracted to keep files compact).
+  - [ ] Update `src/messaging/index.ts` (types only — no eager `node:sqlite` or `pg` import in root barrel).
+
+- [ ] **Lot 2 — S3b: SQLite & PostgreSQL messaging backend bindings**
+  - [ ] Add `src/messaging/sqlite.ts` (`openSqliteMessagingStore` using `openSqliteEngine`, `node:sqlite`, `BEGIN IMMEDIATE`).
+  - [ ] Add `src/messaging/postgres.ts` (`createPostgresMessagingStore` using `InjectedPgDriver`, serializable tx with `40001`/`40P01` retry).
+  - [ ] Export `./messaging/sqlite` and `./messaging/postgres` in `packages/cluster-mesh/package.json`.
+
+- [ ] **Lot 3 — S3c: Shared messaging suites across in-memory, SQLite & PostgreSQL**
+  - [ ] Parameterize `tests/messaging-fixture.ts` and `tests/messaging-{core,core-depth,authorization,capacity-expiry,fail-closed,native-drain,handoff}.spec.ts` to run against in-memory and SQLite (and PostgreSQL when `CM_PG_URL` is set).
+  - [ ] Add `tests/messaging-durable.spec.ts` (restart durability, owner-principal fail-closed refusal on pop/ack/subscribe, workstation pop/ack-only port, schema-failure quarantine, health counts with zero bodies, purge incl. leased deliveries).
+  - [ ] Add `tests/storage/postgres-messaging.spec.ts` (enrols shared and durable messaging specs in CI postgres lane).
+
+- [ ] **Lot 4 — S6: Dossier-return registration store, backends & tool contract**
+  - [ ] Add `src/dossier-return/contracts.ts` (types, closed input validation, minimal requester `{ instance, h2aSessionId }`, `proof: 'native-required'`, opaque IDs, 14-day configurable default retention, F2 `nativeMessageId` and `sourceId` helpers).
+  - [ ] Add `src/dossier-return/schema.ts` (idempotent DDL for `cm_dossier_mailboxes`, `cm_dossier_registrations`, `cm_dossier_registration_releases`).
+  - [ ] Add `src/dossier-return/store.ts` (dialect-neutral server-side registration store: register with idempotency on `(artifactId, releaseId, relay)`, republish append, list/get, `hasOpenRegistration`, close with purge).
+  - [ ] Add `src/dossier-return/sqlite.ts` and `src/dossier-return/postgres.ts` (same backend pair as messaging and memory).
+  - [ ] Add `src/dossier-return/tools.ts` (`artifacts_dossier_return_register` and `artifacts_dossier_return_close` MCP tool definitions and fail-closed executors).
+  - [ ] Add `src/dossier-return/index.ts` and export `./dossier-return`, `./dossier-return/sqlite`, `./dossier-return/postgres` in `packages/cluster-mesh/package.json`.
+  - [ ] Add `tests/dossier-return-registration.spec.ts` and `tests/storage/postgres-dossier-return.spec.ts`.
+
+- [ ] **Lot 5 — Docs, version bump & quality gates**
+  - [ ] Update `packages/cluster-mesh/design/M01-messaging.md` noting D-A lifted by owner (2026-12-19) for SQLite/PostgreSQL backends.
+  - [ ] Bump `packages/cluster-mesh/package.json` version (strictly greater than npm published version).
+  - [ ] Run `make typecheck-cluster-mesh`, `make lint-cluster-mesh`, `make build-cluster-mesh` (`DOCKER_CONTEXT=kiri ENV=test-rf-s36`).
+  - [ ] Run `make test-cluster-mesh` on messaging and dossier-return specs (SQLite + in-memory).
+  - [ ] Run `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test` on `tests/storage/postgres-messaging.spec.ts` and `tests/storage/postgres-dossier-return.spec.ts`.
+  - [ ] Run `make scope-check` before every commit.
+
+- [ ] **Lot 6 — Final validation & PR**
+  - [ ] Push `feat/return-flow-messaging-store` and open ready (non-draft) PR using `BRANCH.md` content plus the takeover table inventory.
+  - [ ] Monitor PR CI via `gh` and resolve any branch-caused red jobs.
+  - [ ] Run `make clean-node-modules`, `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-down ENV=test-rf-s36`, and `make down ENV=test-rf-s36`.
