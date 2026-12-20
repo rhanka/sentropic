@@ -1,9 +1,10 @@
 # Changelog
 
-## 0.34.0
+## 0.36.0
 
 - Headless workstation lane pilot (PR-1, `./workstation/lane-pilot`, bin
-  `cluster-mesh-lane`):
+  `cluster-mesh-lane`; skips `0.33.1`, `0.34.0`, and `0.35.0`, reserved by
+  `#1292`, `#1293`, and `#1282`):
   - Native `agy` (Gemini Helium) and `vibe` (Mistral 5 Flash) headless lane
     supervision with policy defaults, model allowlist, and owner-only `0600`
     `workstation.json` loader.

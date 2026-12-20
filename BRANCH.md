@@ -20,8 +20,12 @@ Add `@sentropic/cluster-mesh/workstation/lane-pilot` and the `cluster-mesh-lane`
   - `packages/cluster-mesh/CHANGELOG.md`
   - `packages/cluster-mesh/scripts/install-lane-pilot.sh`
   - `packages/cluster-mesh/src/memory/host-entry.ts`
+  - `packages/cluster-mesh/src/modules/catalog.ts`
   - `packages/cluster-mesh/src/workstation/lane-pilot/**`
   - `packages/cluster-mesh/src/workstation/process-pilot/index.ts`
+  - `packages/cluster-mesh/tests/modules/registry.spec.ts`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
   - `packages/cluster-mesh/tests/workstation/**`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
@@ -37,12 +41,13 @@ Add `@sentropic/cluster-mesh/workstation/lane-pilot` and the `cluster-mesh-lane`
 
 ## Feedback Loop
 - `BRLP-M1-DEFERRED` — `acknowledge`: Owner decision (20/12): « On ne bloque que si on a une capacité proxy via h2a/cluster mesh sinon on reporte ». Verified zero egress/SNI/CONNECT proxy relay exists in either repo: `sentropic` (`packages/cluster-mesh/src/` and `api/src/`) contains only RPC credit evaluators (`sessions/relay-*`, `trunk/credit.ts`) and declarative `egressPolicyRef` strings (`speech/config.ts`, `speech/projection.ts`); `h2a` (`origin/main:packages/`) contains only the `--unshare-net` loopback probe (`packages/h2a-runtime/src/muse-outer.ts:78`). Therefore M1 (TCP loopback isolation / `--unshare-net` + exact-host SNI relay) is **deferred to PR-3 per owner 20/12**. Known residual in PR-1: shared host network namespace (so TCP `127.0.0.1` ports such as CDP 9222/9333 and abstract Unix sockets such as `@/tmp/.X11-unix/X0` remain reachable inside the lane until PR-3).
-- `BRLP-VERSION` — `acknowledge`: Target version is `0.34.0` (next free minor after `0.33.0` on PR #1296; npm registry latest is `0.30.12`). Publish only after `0.33.0` publishes. Re-check against registry/main after #1296 merges and before publish.
+- `BRLP-EX1` — `package-lock.json`: Sync `packages/cluster-mesh` version entry from `0.33.0` to `0.36.0` (required by CI train lock-sync check in `.github/workflows/ci.yml`). Impact: single version string line in root lockfile. Rollback: revert the line.
+- `BRLP-VERSION` — `acknowledge`: Allocated version is `0.36.0` (conductor allocation on 20/12 after `#1296` merged and `0.33.0` published; skips `0.33.1` `#1292`, `0.34.0` `#1293`, and `0.35.0` `#1282`). Catalog `comments` range widened to `>=0.21.0 <0.37.0` with `registry.spec.ts`, `host-entry.ts`, `fixtures/selected`, and root `package-lock.json` aligned.
 - `BRLP-N2-RUNTIME` — `acknowledge`: Host `/usr/bin/node` is `v22.22.1`, while `@sentropic/cluster-mesh` requires `>=24.15.0 <25.0.0 || >=25.9.0`. Host nvm provides `/home/antoinefa/.nvm/versions/node/v24.18.0/bin/node`. PR-1 enforces the Node floor in `runtime-pin.ts` and ships `scripts/install-lane-pilot.sh` to install a pinned launcher referencing Node >= 24.15.0.
 - `BRLP-M2-DOCKER` — `acknowledge`: Docker sockets are hidden by default via `--tmpfs /run` and `DOCKER_CONTEXT`/`DOCKER_HOST` stripped. Opt-in `allowDocker: true` requires the canonical repo root to appear in owner-configured `dockerApprovedRepos` in `workstation.json` (`0600`) and is recorded in `result.json` and `.lane.json` until the PR-3 Docker broker lands.
 - `BRLP-VIBE-FLAGS` — `acknowledge`: Per Opus v2 MINOR, `vibe` 3.2.7 is a Python front-end and `--trust`/`--max-turns` are unverified (`vibe-headless.ts:434-436`). PR-1 emits only verified flags (`--prompt-file`, `--model`, `--thinking`, `--workdir`, `--auto-approve`, `--output streaming`, `--time-limit`).
-- `BRLP-PR-BASE` — `acknowledge`: Branch is stacked on `feat/cluster-mesh-workstation-core` (PR #1296, unmerged). Open draft PR against `feat/cluster-mesh-workstation-core`; retarget to `main` only after #1296 merges.
-- `BRLP-VALIDATION` — `acknowledge`: `typecheck-cluster-mesh`, `lint-cluster-mesh` (0 errors, 0 warnings in `lane-pilot`), `build-cluster-mesh`, and `test-cluster-mesh SCOPE=tests/workstation` (54 passed, 6 skipped for absent `git`/`bwrap` in `node:24-bookworm-slim`) all passed. Real `/usr/bin/git` AT-B2/AT-B4 (including redirected `.git`, python shebang, sibling commit survival), end-to-end supervisor (real `~/.gemini/antigravity-cli` bounded copy-in, receipts, mirror dir, N1 cleanup), and AT-N2 CLI (Node 22 refused exit 75; Node 24.18.0 `doctor` exit 0) passed on host Node 24.18.0. Live `bwrap` namespace test requires unprivileged userns (unavailable inside this builder's nested sandbox; run on workstation/CI Linux runner).
+- `BRLP-PR-BASE` — `acknowledge`: `#1296` merged and `0.33.0` published; PR `#1298` is retargeted to `main` and `origin/main` is merged in. Live `bwrap` namespace test stays listed as a residual for a host Linux runner.
+- `BRLP-VALIDATION` — `acknowledge`: `typecheck-cluster-mesh`, `lint-cluster-mesh` (0 errors, 0 warnings in `lane-pilot`), `build-cluster-mesh`, and `test-cluster-mesh SCOPE=tests/workstation` (54 passed, 6 skipped for absent `git`/`bwrap` in `node:24-bookworm-slim`) all passed. Real `/usr/bin/git` AT-B2/AT-B4 (including redirected `.git`, python shebang, sibling commit survival), end-to-end supervisor (real `~/.gemini/antigravity-cli` bounded copy-in, receipts, mirror dir, N1 cleanup), and AT-N2 CLI (Node 22 refused exit 75; Node 24.18.0 `doctor` exit 0) passed on host Node 24.18.0. Post-merge `0.36.0` re-validation passed: `typecheck-cluster-mesh`, `lint-cluster-mesh`, `build-cluster-mesh`, `tests/workstation` (54 passed, 6 skipped), `tests/modules` (108/108), `tests/engram-memory/h2a-registry-entry.spec.ts` (1/1), and `artifacts-tuple.spec.ts` / `prepare-artifacts.spec.ts` / `siblings.spec.ts` (42 passed, 3 skipped; note parallel `tests/packaging` was stopped due to kiri contention after those passed). Live `bwrap` namespace test remains a residual for a host Linux runner.
 
 ## AI Flaky tests
 - None accepted.
@@ -82,7 +87,7 @@ Add `@sentropic/cluster-mesh/workstation/lane-pilot` and the `cluster-mesh-lane`
   - [x] Implement `scope-runner.ts` (transient supervisor user service, `h2a-agents-lanes.slice` lane scope, orphan reaper) and `teardown.ts` (compose down -v).
   - [x] Implement `supervisor.ts` (post-gate timers, 1 s pipe+CPU idle watchdog, SIGTERM/SIGKILL reap, audits, N1 discard, atomic `result.json` + `.lane.json` + `.done`).
   - [x] Implement `runtime-pin.ts` (Node >= 24.15.0 guard + pinned install plan), `doctor.ts`, and `index.ts` (`LanePilotPort`).
-  - [x] Implement `cli.ts` (`run`, `status`, `doctor`, `_supervise`), `scripts/install-lane-pilot.sh`, export `./workstation/lane-pilot` + bin `cluster-mesh-lane`, bump version to `0.34.0`.
+  - [x] Implement `cli.ts` (`run`, `status`, `doctor`, `_supervise`), `scripts/install-lane-pilot.sh`, export `./workstation/lane-pilot` + bin `cluster-mesh-lane`, bump version to `0.36.0` with ranges and lockfile sync.
 
 - [x] **Lot 5 — Unit & Linux namespace acceptance tests**
   - [x] Add `tests/workstation/lane-pilot-policy.spec.ts` (A.1, N2).
@@ -97,4 +102,5 @@ Add `@sentropic/cluster-mesh/workstation/lane-pilot` and the `cluster-mesh-lane`
 - [x] **Lot 6 — Final validation & draft PR**
   - [x] Run bounded `make typecheck-cluster-mesh`, `make lint-cluster-mesh`, `make build-cluster-mesh`, and `make test-cluster-mesh` (`ENV=test-lane-pilot`).
   - [x] Push `feat/cluster-mesh-lane-pilot` and open draft PR against `feat/cluster-mesh-workstation-core`.
+  - [ ] Merge `origin/main`, bump to `0.36.0` with ranges, re-run affected tests, push, mark PR `#1298` ready, and drive CI green.
   - [x] Run `make clean-node-modules` and `make down ENV=test-lane-pilot`.
