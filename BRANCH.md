@@ -1,66 +1,101 @@
-# Feature: Port Gemini 4 Helium (gemini-4-helium) and Cloud Code alias (gemini-helium) in @sentropic/llm-mesh
+# Feature: Remote V6 cluster-mesh takeover (0.37.0, PR-S-CM2)
 
 ## Objective
-- [x] Add `gemini:gemini-4-helium` (label `Gemini 4 Helium`) to `@sentropic/llm-mesh` (`0.38.20`) so both the direct Gemini API (`createLlmMesh` + `GeminiAdapter`, matching Google's `models/gemini-4-helium`) and the Cloud Code / agy transport (catalogue wire ids `gemini-helium-{low,medium,high,xhigh}`) work seamlessly without removing `gemini-4-hydrogen` or touching Mistral 5 Nano (`0.38.19`).
+- [ ] Deliver PR-S-CM2 of the Remote re-cut in `@sentropic/cluster-mesh@0.37.0`: verbatim move of the h2a auth stack (deleting `#1296` rewrites), `workstation/link` node adapter over `createTrunkLinkOwner` plus `catalogue-watch` move, `workstation/run-proof` with OS evidence reader and Claude/Muse qualification, `workstation/consent` with D5 fix and workspace-link resolver, `workstation/runner` policy, and committed remote-scope proof tooling with `isProductionPath` parity test.
 
 ## Scope / Guardrails
-- [x] Decision (recorded per owner requirement 2026-12-19): canonical catalog profile is `providerId: 'gemini'`, `modelId: 'gemini-4-helium'`, `label: 'Gemini 4 Helium'` (single catalog entry, matching `gemini-4-hydrogen`, `gemini-4-argon`, `gemini-4-carbon`, `gemini-4-neon`). `gemini-helium` becomes a routing alias of `gemini-4-helium` in `routing-targets.ts` (following the `GLM_FLASH_ALIAS` / `DEEPSEEK_FLASH_ALIAS` / `MISTRAL_5_FLASH_DATED_ALIAS` precedent) and the Cloud Code wire base id inside `CloudCodeRuntimeClient` (`CLOUD_CODE_WIRE_MODEL_ALIASES`), so both `gemini-4-helium` and `gemini-helium` (with or without effort suffixes) resolve cleanly on Cloud Code while `gemini:gemini-4-helium` passes `createLlmMesh` + `GeminiAdapter` for direct API keys.
-- [x] Pricing: left unset because no verified Gemini 4 Helium pricing source exists in this repository.
-- [x] No `claude-*` alias row is repointed; `gemini-4-hydrogen` stays intact; Mistral 5 Nano (`0.38.19`) is untouched.
-- [x] Keep version at `0.38.20` (`origin/main` is `0.38.19`).
-- [x] All commands via `make` targets with `DOCKER_CONTEXT=kiri`, `ENV` last; no direct docker/npm/python.
+- [ ] Branch `feat/cluster-mesh-remote-cm2` verified from `origin/main` `67f5ff761a53d026d91578fdc969f7a529ae4648`.
+- [ ] Version allocated by conductor: `@sentropic/cluster-mesh` `0.37.0` (`0.33.1`-`0.36.0` reserved by open PRs).
+- [ ] Source repo `/home/antoinefa/src/h2a` is strictly read-only (`origin/main` `d34082bb40dfdb364c2631a8a50b46ef27f3d09e`).
+- [ ] All commands via `make` targets with `DOCKER_CONTEXT=kiri`, `API_PORT=9731 UI_PORT=6031 MAILDEV_UI_PORT=1731 ENV=test-remote-cm2` (ENV last, never `ENV=dev`).
+- [ ] Atomic commits <= 150 lines except verbatim moves declared as `BRCM2-EXn`.
+- [ ] Zero Python; selective `git add` then separate `make commit MSG="..."`; no attribution trailers; never rebase/force.
+- [ ] 90% cumulative split is indicative per owner foundation; PR body reports measured cumulative and net-new split from committed tooling.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/llm-mesh/src/**`
-  - `packages/llm-mesh/tests/**`
-  - `packages/llm-mesh/package.json`
-  - `packages/llm-mesh/CHANGELOG.md`
-  - `packages/cluster-mesh/tests/fixtures/train.ts`
+  - `packages/cluster-mesh/package.json`
+  - `packages/cluster-mesh/CHANGELOG.md`
+  - `packages/cluster-mesh/README.md`
+  - `packages/cluster-mesh/src/workstation/**`
+  - `packages/cluster-mesh/src/memory/host-entry.ts`
+  - `packages/cluster-mesh/tests/workstation/**`
+  - `packages/cluster-mesh/tests/remote/trunk-operational-inventory.spec.ts`
+  - `packages/cluster-mesh/tests/remote/trunk-ownership-closure.spec.ts`
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
-  - `scripts/llm-model-equivalences/council.source.json`
-  - `api/tests/api/models.test.ts`
-  - `api/tests/unit/llm-runtime-stream.test.ts`
+  - `scripts/remote-scope-count.mjs`
+  - `scripts/remote-scope-manifest.json`
+  - `scripts/remote-scope-exceptions.json`
+  - `scripts/remote-scope-count.test.mjs`
   - `package-lock.json`
-  - `api/package-lock.json`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
+  - `plan/NN-BRANCH_*.md`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `.github/workflows/**`
   - `api/drizzle/*.sql`
 - **Exception process**:
-  - [x] No forbidden or conditional paths touched; no `BRxx-EXn` exception required.
+  - [ ] `BRCM2-EX1`: Verbatim move of h2a auth-token, refresh-lock, enroll-flow, oauth-pkce, publish-errors, publish-config, remote-profile, bind-decision, workspace-binding, and tests from `h2a` `origin/main` `d34082bb40` (>150 lines per move commit). Rationale: binding REVIEW-opus55 mandate requires verbatim moves with tests rather than rewrites; splitting files breaks verbatim fidelity. Impact: new files under `packages/cluster-mesh/src/workstation/enrolment-client/` and `tests/workstation/`; `#1296` rewrites deleted. Rollback: `git revert` the move commit(s).
+  - [ ] `BRCM2-EX2`: Verbatim move of h2a `keyring.ts`, `node-key.ts`, `durable.ts`, and `locks.ts` adapter/source from `h2a` `origin/main` `d34082bb40` (>150 lines). Rationale: preserves exact clause-24 keyring locking, LH-01 takeover, and fail-closed key loss semantics. Impact: replaces `#1296` `node-key.ts` rewrite under `packages/cluster-mesh/src/workstation/enrolment-client/`. Rollback: `git revert` the move commit(s).
+  - [ ] `BRCM2-EX3`: Verbatim move of h2a `catalogue-watch.ts`, `catalogue-plan.ts`, `catalogue.ts`, `exclusions.ts`, `share-allowlist.ts` and `workstation/link` node adapter over `createTrunkLinkOwner` (>150 lines). Rationale: enables PR-H2 to delete h2a trunk-client stack and `types`/`trunk-contract`/`wire-ids` together. Impact: adds `packages/cluster-mesh/src/workstation/link/` and exports `./workstation/link`. Rollback: `git revert` the move commit(s).
+  - [ ] `BRCM2-EX4`: Touch `.github/workflows/ci.yml` to add new `./workstation/*` subpaths (`./workstation/link`, `./workstation/run-proof`, `./workstation/runner`) to the Node 22 verification step added in PR `#1296`. Rationale: keeps Node 22 compatibility mechanically verified for every new workstation subpath. Impact: `.github/workflows/ci.yml` workstation Node 22 matrix list only. Rollback: `git revert` the CI commit.
+  - [ ] `BRCM2-EX5`: Update `package-lock.json` root cluster-mesh version entry and `packages/cluster-mesh/tests/packaging/fixtures/selected/package*.json` if required by version bump `0.37.0`. Rationale: keeps workspace lockfile and packaging fixtures aligned with `packages/cluster-mesh/package.json`. Impact: version metadata only. Rollback: `git revert` the version bump commit.
 
 ## Feedback Loop
-- [x] `clarification`: Owner requirement (2026-12-19 ~19:4x, relayed by cv session): direct Gemini API key probe on `0.38.13` returned `Model not found: gemini:gemini-4-helium`; Google lists `models/gemini-4-helium` next to hydrogen/argon/carbon/neon. Made `gemini-4-helium` the canonical catalog entry and kept `gemini-helium` as both a routing alias and the Cloud Code wire base id.
-- [x] `attention`: Previous PR #1291 CI failure in `security-sast-sca` (run `50548399793`, job `156011394610`) was a transient Docker Hub 502 Bad Gateway pulling `node:24-bookworm-slim` during `make ci-security-join`, unrelated to branch changes.
-- [x] `clarification`: Live Cloud Code / direct API probe cannot run without real credentials in this sandbox if absent; report probe status honestly in the final message.
+- [ ] `acknowledge`: `REVIEW-opus55` D5 fix enforced in `workstation/consent`: flush type-ahead before prompt, treat Enter/default/EOF as deny, approve only when exact displayed confirmation code is typed.
+- [ ] `acknowledge`: `REVIEW-opus55` D4 fix enforced in `scripts/remote-scope-manifest.json`: `workspace-store` excluded from numerator; every move source counted on h2a side until deleted in PR-H2.
+- [ ] `acknowledge`: `REVIEW-opus55` finding #2 fixed: `#1296` `enrolment-client` rewrites (`token-store.ts`, `pkce.ts`, `refresh-lock.ts`, `node-key.ts`) deleted in favor of verbatim h2a moves keyed per issuer/cluster.
+- [ ] `clarification`: `packages/cluster-mesh/src/memory/host-entry.ts` keeps `packageVersion` synced with `package.json` (`0.37.0`); verify no other internal test pins `0.33.0`.
 
 ## AI Flaky tests
-- [x] Deterministic unit tests only; no live AI calls in CI suites.
+- [ ] Deterministic unit/conformance tests only; no live AI calls in PR-S-CM2.
 
 ## Orchestration Mode (AI-selected)
-- [x] Mono-branch on `feat/llm-mesh-gemini-helium` (PR #1291), keeping all changes inside the existing PR.
+- [x] **Mono-branch + cherry-pick** (single builder lane on `feat/cluster-mesh-remote-cm2`)
+- Rationale: all four deliverables share package exports, version bump `0.37.0`, and proof tooling manifest.
 
 ## UAT Management (in orchestration context)
-- [x] Library/catalog lot only; no UI changes.
+- [ ] Library and tooling PR; no browser UI changes. Validation runs via `make typecheck-cluster-mesh`, `make lint-cluster-mesh`, `make test-cluster-mesh`, `make build-cluster-mesh`, `make pack-cluster-mesh`, and `node --test scripts/remote-scope-count.test.mjs`.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Baseline & decision**
-  - [x] Inspect git status, PR #1291 diff, CI failures, and `gemini-4-hydrogen` / alias precedents.
-  - [x] Record `gemini-4-helium` canonical + `gemini-helium` alias/wire decision in `BRANCH.md`.
-- [x] **Lot 1 — Canonical catalog, routing alias, and Cloud Code wire mapping**
-  - [x] Update `packages/llm-mesh/src/catalog.ts`, `providers.ts`, `routing-targets.ts`, `service/local-account-transport-service.ts`, `transport/cloud-code-runtime-client.ts`, `CHANGELOG.md`, and `scripts/llm-model-equivalences/council.source.json`.
-  - [x] Regenerate `packages/llm-mesh/src/generated-model-council.ts` via `make refresh-llm-model-equivalences`.
-- [x] **Lot 2 — Tests on both routes**
-  - [x] Update existing `llm-mesh` and `api` test projections for `gemini-4-helium`.
-  - [x] Add direct Gemini API key test (`createLlmMesh` + `GeminiAdapter` with `gemini:gemini-4-helium`).
-  - [x] Add Cloud Code route tests for both `gemini-4-helium` and `gemini-helium` alias (`gemini-helium-{low,medium,high,xhigh}`).
-- [x] **Lot 3 — Verification, lock integrity, and PR finalization**
-  - [x] Run `check-llm-model-equivalences`, `typecheck-llm-mesh`, `lint-llm-mesh`, `test-llm-mesh` (`138/138`, `2289/2289`), `pack-llm-mesh`, and `test-llm-gateway SCOPE=tests/target.test.ts` on `DOCKER_CONTEXT=kiri`.
-  - [x] Refresh `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json` integrity (`sha512-hrL80Z3qeb7ZFQgaSJ2GNmupdecXvdoQH0wlGn1gzoeCWo0qNwnmnHeWpQf8RsEt+GkJ4XpQyqf4rDp+lE8tWA==`, `sha256=7355e6692c0c5e2058bdd90256049f7889e5f446cfeceeba784f266b4302849e`).
-  - [x] Run `make scope-check`, commit atomically via `make commit`, push to PR #1291, monitor CI, and clean up `node_modules`.
+- [ ] **Lot 0 — Baseline & BRANCH.md**
+  - [ ] Verify branch `feat/cluster-mesh-remote-cm2` at `origin/main` `67f5ff761a`.
+  - [ ] Read `rules/MASTER.md`, `rules/workflow.md`, `carbon-output.md`, `REVIEW-opus55.md`, `REVIEW-helium.md`.
+  - [ ] Write `BRANCH.md` from `plan/BRANCH_TEMPLATE.md` with scope boundaries and `BRCM2-EX1..5`.
+  - [ ] Confirm `DOCKER_CONTEXT=kiri`, `API_PORT=9731 UI_PORT=6031 MAILDEV_UI_PORT=1731 ENV=test-remote-cm2`.
+
+- [ ] **Lot 1 — Auth stack verbatim moves (delete #1296 rewrites)**
+  - [ ] Move `auth-token.ts`, `refresh-lock.ts`, `enroll-flow.ts` + tests from h2a (`BRCM2-EX1`).
+  - [ ] Move `publish-errors.ts`, `publish-config.ts`, `oauth-pkce.ts` (loopback, refresh grant, ID-token validation) (`BRCM2-EX1`).
+  - [ ] Move `remote-profile.ts`, `bind-decision.ts`, `workspace-binding.ts` + tests (`BRCM2-EX1`).
+  - [ ] Move `keyring.ts`, `node-key.ts`, `durable.ts`, `locks.ts` and keep `enrolment-record.ts` for `ceremony.ts` / `status-gate.ts` (`BRCM2-EX2`).
+  - [ ] Delete `#1296` rewrites (`token-store.ts`, `pkce.ts`, old `refresh-lock.ts`, old `node-key.ts`) and rewire `enrolment-client/index.ts`.
+  - [ ] Update `tests/workstation/enrolment-client.spec.ts` and run moved auth tests under Vitest.
+
+- [ ] **Lot 2 — `workstation/link` node adapter + `catalogue-watch` move**
+  - [ ] Add `packages/cluster-mesh/src/workstation/link/` node adapter over `createTrunkLinkOwner` (no second sequencer/owner) + status file helpers.
+  - [ ] Move `catalogue-watch.ts` and minimal pure/local helpers (`catalogue-plan.ts`, `catalogue.ts`, `exclusions.ts`, `share-allowlist.ts`) (`BRCM2-EX3`).
+  - [ ] Add `tests/workstation/link.spec.ts` covering handshake, catalogue emission, reconnect reset, credit/terminal forwarding, and status file.
+  - [ ] Update `tests/remote/trunk-operational-inventory.spec.ts` and `trunk-ownership-closure.spec.ts` for new `trunk/index.ts` edges.
+
+- [ ] **Lot 3 — `run-proof`, OS evidence reader, CLI qualification, consent D5, workspace-link, runner**
+  - [ ] Add `packages/cluster-mesh/src/workstation/run-proof/` (10-field tuple verifier, HMAC `runId`, OS `/proc` + macOS `sysctl` reader, Claude V11 + Muse V12 + generic CLI qualification manifests) + `tests/workstation/run-proof.spec.ts`.
+  - [ ] Extend `packages/cluster-mesh/src/workstation/consent/` with D5-safe prompt engine (type-ahead flush, Enter/default deny, displayed code approval), POSIX `/dev/tty` engine, `/h2a:rc` physical-human line recognizer (V14), ANSI banner & token-free URL builder (V15, no QR), and workspace-link resolver + tests.
+  - [ ] Add `packages/cluster-mesh/src/workstation/runner/` (record-driven V8a and consent-scoped V8b controller) + `tests/workstation/runner.spec.ts`.
+
+- [ ] **Lot 4 — Remote-scope proof tooling**
+  - [ ] Add `scripts/remote-scope-manifest.json` (both repos, every move source counted on h2a side, `workspace-store` excluded).
+  - [ ] Add `scripts/remote-scope-exceptions.json` (per-file justification ledger).
+  - [ ] Add `scripts/remote-scope-count.mjs` (cumulative file-state + net-new diff + G0 footnote).
+  - [ ] Add `scripts/remote-scope-count.test.mjs` including `isProductionPath` parity test vs h2a `scripts/check-prod-lines.mjs`.
+
+- [ ] **Lot 5 — Package surface, version `0.37.0`, CI wiring, PR & verification**
+  - [ ] Export `./workstation/link`, `./workstation/run-proof`, `./workstation/runner` in `packages/cluster-mesh/package.json`.
+  - [ ] Bump `packages/cluster-mesh/package.json` `0.33.0` -> `0.37.0`, update `CHANGELOG.md`, `README.md`, `src/memory/host-entry.ts`, `tests/workstation/package-surface.spec.ts`, `tests/workstation/subpath-imports.spec.ts`.
+  - [ ] Update `.github/workflows/ci.yml` Node 22 check list (`BRCM2-EX4`).
+  - [ ] Run `make typecheck-cluster-mesh`, `make lint-cluster-mesh`, `make test-cluster-mesh`, `make build-cluster-mesh`, `make pack-cluster-mesh`, `make check-no-python`, and proof-tooling tests.
+  - [ ] Run `make scope-check`, push branch, open draft PR with measured split, monitor CI green.
