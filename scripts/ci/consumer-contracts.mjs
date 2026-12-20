@@ -27,6 +27,14 @@ export function verifyDispatch({ kind, slugs = [], boundaries = null, workflow =
   expectOmission = false } = {}) {
   const problems = [];
   const verdict = selectConsumers({ kind, slugs, boundaries, ref });
+  // Q4: on pull_request the heavy suites are deferred to the merge queue (see
+  // MERGE_QUEUE_LANES); the workflow deselects them by event there, so requiring
+  // them here would fail every full/ui/shared PR. merge_group and push keep
+  // them mandatory.
+  if (event === 'pull_request') {
+    verdict.required = verdict.required.filter((item) => item.kind !== 'job'
+      || !MERGE_QUEUE_LANES.includes(item.identity));
+  }
   const jobs = workflow ?? (workflowText !== null ? loadYaml().parse(workflowText) : null);
   if (!jobs?.jobs) problems.push('workflow is missing: cannot prove dispatch');
   const context = { changes, event, ref, inputs: {} };
@@ -58,7 +66,11 @@ export function verifyDispatch({ kind, slugs = [], boundaries = null, workflow =
     }
   }
   if (verdict.selection === 'full') {
-    const mandatory = new Set([...INTEGRATION_LANES,
+    // Q4: on pull_request the merge-queue lanes are already deferred out of
+    // verdict.required above; keep the mandatory set aligned so a future
+    // re-derivation cannot silently re-require them on pull_request.
+    const mandatory = new Set([...INTEGRATION_LANES.filter((lane) => event !== 'pull_request'
+        || !MERGE_QUEUE_LANES.includes(lane)),
       ...boundaryValidations(slugs, boundaries).map(item => item.identity)]);
     // Unrelated package validators remain change-scoped; full integration and
     // affected owners are obligations even when dispatch omits or removes them.
@@ -133,6 +145,16 @@ export function loadBoundaries(file) {
 // provider lanes stay change-filter selected and are never implied here.
 export const INTEGRATION_LANES = ['test-api-unit-integration', 'test-api-sut', 'test-ui', 'test-e2e',
   'e2e-vscode', 'smoke-idp-screens'];
+
+// Q4 (owner decision 19/12, dossier q-e2e-lourds): the heavy browser, editor
+// and IdP-screen suites leave ordinary pull_request runs; they gate the merge
+// queue (merge_group) and main pushes when app code is affected, and the AI
+// suite additionally runs daily on main (ci-ai-daily.yml). On pull_request the
+// workflow deselects these lanes by event, so they are not required consumers
+// there; the merge_group and push runs of this same verifier still require
+// them at full strength. The deferral is exact (named lanes, one event) and
+// never extends to any other lane or event.
+export const MERGE_QUEUE_LANES = ['test-e2e', 'e2e-vscode', 'smoke-idp-screens'];
 
 const CONSUMER_LANES = {
   api: [{ kind: 'job', identity: 'test-api-unit-integration' }, { kind: 'job', identity: 'test-api-sut' }],
