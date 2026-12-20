@@ -79,7 +79,7 @@ export const DOSSIER_RETURN_REGISTER_TOOL: DossierReturnToolDefinition = Object.
   },
   outputSchema: { type: 'object', additionalProperties: true },
   mutability: 'state-transition',
-  idempotency: { required: false, scope: 'principal' },
+  idempotency: { required: false, scope: 'principal' as const },
   gates: { requiresElicitation: false, requiresHumanConfirmation: false, requiresPrincipalGate: false },
 });
 
@@ -96,7 +96,7 @@ export const DOSSIER_RETURN_CLOSE_TOOL: DossierReturnToolDefinition = Object.fre
   },
   outputSchema: { type: 'object', additionalProperties: true },
   mutability: 'state-transition',
-  idempotency: { required: false, scope: 'principal' },
+  idempotency: { required: false, scope: 'principal' as const },
   gates: { requiresElicitation: false, requiresHumanConfirmation: false, requiresPrincipalGate: false },
 });
 
