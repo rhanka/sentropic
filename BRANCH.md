@@ -35,7 +35,7 @@ Add the `@sentropic/cluster-mesh@0.33.0` workstation subpaths, reconcile SG-8 `c
 
 ## Feedback Loop
 - `BRCM1-EX0` — `acknowledge`: Target version is `0.33.0` (not `0.32.0`, reserved by `#1293`).
-- `BRCM1-EX1` — `acknowledge`: `packages/cluster-mesh/package.json` keeps `engines.node` as `>=24.15.0 <25.0.0 || >=25.9.0` because existing tests `tests/session-archive/surface.spec.ts` and `tests/storage/sqlite-generations.spec.ts` enforce the `node:sqlite` `3.51.3` floor; `./workstation/*`, `./trunk`, and client `./node-enrolment` use only Node 22+ built-ins (no `node:sqlite`), verified on Node 22 separately. `h2a` has no `.npmrc` or `engine-strict`, so Node 22 installs with only an `EBADENGINE` warning.
+- `BRCM1-EX1` — `acknowledge`: `packages/cluster-mesh/package.json` keeps `engines.node` as `>=24.15.0 <25.0.0 || >=25.9.0` because existing tests `tests/session-archive/surface.spec.ts` and `tests/storage/sqlite-generations.spec.ts` enforce the `node:sqlite` `3.51.3` floor; `./workstation/*`, `./trunk`, and `./node-enrolment/wire` use only Node 22+ built-ins (no `node:sqlite`) and all 8 built subpaths imported cleanly on Node `v22.22.1`. (`LLM_MESH_NODE_IMAGE=node:22-bookworm-slim make test-cluster-mesh` hit npm 10 `EBADPLATFORM` on `@esbuild/aix-ppc64@0.28.2` inside `locked-tools.mjs`, unrelated to `cluster-mesh`.) `h2a` has no `.npmrc` or `engine-strict`, so Node 22 installs with only an `EBADENGINE` warning.
 - `BRCM1-EX2` — `acknowledge`: Subpath import-graph boundary guard runs inside `packages/cluster-mesh/tests/workstation/subpath-imports.spec.ts` so it executes automatically in `validate-cluster-mesh` `source` lane without touching `.github/workflows/ci.yml` (avoiding `global` CI fan-out on saturated runners).
 - `BRCM1-EX3` — `acknowledge`: Pure verbatim moves from `h2a` `origin/main` (`62a2e3924`) (`terminal-modes.ts`, `reset-relay.ts`, `session-links.ts`, `screen-shadow.ts`, `terminal-reply-filter.ts`, `cli-question.ts`) are isolated in dedicated `refactor:` commits separate from net-new `feat:` commits so move counts and net-new counts remain auditable.
 
@@ -86,10 +86,10 @@ Add the `@sentropic/cluster-mesh@0.33.0` workstation subpaths, reconcile SG-8 `c
   - [x] Add subpath exports and bump `packages/cluster-mesh/package.json` `0.31.5 -> 0.33.0`, update `CHANGELOG.md`, and add `tests/workstation/package-surface.spec.ts`.
 
 - [ ] **Lot 6 — Final validation & PR**
-  - [ ] Run `make scope-check`.
-  - [ ] Run `make typecheck-cluster-mesh ENV=test-rcm1` and `make build-cluster-mesh ENV=test-rcm1`.
-  - [ ] Run `tests/workstation`, `tests/remote/trunk-records.spec.ts`, `tests/remote/catalogue.spec.ts`, `tests/session-archive/surface.spec.ts`, and `tests/storage/sqlite-generations.spec.ts` bounded (`NODE_OPTIONS=--max-old-space-size=2048`, `nice -n 19`, `--maxWorkers=1`).
-  - [ ] Verify Node 22 compatibility on `./workstation/*`, `./trunk`, and client `./node-enrolment`.
-  - [ ] Run `count.mjs` at pinned SHAs and include both figures (with and without G0) in PR body.
+  - [x] Run `make scope-check`.
+  - [x] Run `make typecheck-cluster-mesh ENV=test-rcm1` and `make build-cluster-mesh ENV=test-rcm1`.
+  - [x] Run `tests/workstation`, `tests/remote/trunk-records.spec.ts`, `tests/remote/catalogue.spec.ts`, `tests/session-archive/surface.spec.ts`, and `tests/storage/sqlite-generations.spec.ts` bounded (`NODE_OPTIONS=--max-old-space-size=2048`, `nice -n 19`, `--maxWorkers=1`).
+  - [x] Verify Node 22 import compatibility on `./workstation/*`, `./trunk`, and `./node-enrolment/wire` (all 8 built subpaths imported on Node `v22.22.1`).
+  - [x] Run `count.mjs` at pinned SHAs and include both figures (with and without G0) in PR body.
   - [ ] Push branch, open ready PR (not draft), monitor CI to green, close findings.
   - [ ] Run `make clean-node-modules ENV=test-rcm1` and `make down ENV=test-rcm1`.
