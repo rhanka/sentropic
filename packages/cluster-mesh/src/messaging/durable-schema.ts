@@ -1,4 +1,15 @@
-import type { MessagingSqlDialect, MessagingTableName } from './durable-contracts.js';
+import type {
+  MessagingSqlDialect,
+  MessagingSqlSession,
+  MessagingTableName,
+} from './durable-contracts.js';
+
+export const MESSAGING_SCHEMA_VERSION = 2;
+
+export interface MessagingSchemaMigration {
+  readonly version: number;
+  readonly statements: (dialect: MessagingSqlDialect, schema: string) => readonly string[];
+}
 
 export const messagingTable = (
   dialect: MessagingSqlDialect,
@@ -9,8 +20,16 @@ export const messagingTable = (
 const intType = (dialect: MessagingSqlDialect): string =>
   dialect === 'postgres' ? 'bigint' : 'INTEGER';
 
-/** Idempotent DDL for durable cluster-mesh messaging (SQLite & PostgreSQL). */
-export const messagingSchemaStatements = (
+export const schemaVersionTableDdl = (dialect: MessagingSqlDialect, schema: string): string => {
+  const t = messagingTable(dialect, dialect === 'postgres' ? schema : null, 'cm_msg_schema_version');
+  return `CREATE TABLE IF NOT EXISTS ${t} (
+    "version" ${intType(dialect)} PRIMARY KEY,
+    "applied_at" text NOT NULL
+  )`;
+};
+
+/** Baseline tables and indexes (v1). */
+const baselineStatements = (
   dialect: MessagingSqlDialect,
   schema: string,
 ): readonly string[] => {
@@ -78,4 +97,70 @@ export const messagingSchemaStatements = (
     `CREATE INDEX IF NOT EXISTS "cm_msg_messages_registration" ON ${t('cm_msg_messages')} ("registration_id") WHERE "registration_id" IS NOT NULL`,
     `CREATE INDEX IF NOT EXISTS "cm_msg_tombstones_acked" ON ${t('cm_msg_ack_tombstones')} ("acked_at_ms", "delivery_id")`,
   ];
+};
+
+/** Additive indexes and drain fence_lease_id column (v2). */
+const v2Statements = (
+  dialect: MessagingSqlDialect,
+  schema: string,
+): readonly string[] => {
+  const t = (name: MessagingTableName): string =>
+    messagingTable(dialect, dialect === 'postgres' ? schema : null, name);
+  const addFenceLeaseId = dialect === 'postgres'
+    ? `ALTER TABLE ${t('cm_msg_drains')} ADD COLUMN IF NOT EXISTS "fence_lease_id" text`
+    : `ALTER TABLE ${t('cm_msg_drains')} ADD COLUMN "fence_lease_id" text`;
+  return [
+    addFenceLeaseId,
+    `CREATE INDEX IF NOT EXISTS "cm_msg_deliveries_lease_subscription" ON ${t('cm_msg_deliveries')} ("lease_subscription_id") WHERE "lease_subscription_id" IS NOT NULL`,
+    `CREATE INDEX IF NOT EXISTS "cm_msg_deliveries_lease_id" ON ${t('cm_msg_deliveries')} ("lease_id") WHERE "lease_id" IS NOT NULL`,
+    `CREATE INDEX IF NOT EXISTS "cm_msg_deliveries_lease_expires" ON ${t('cm_msg_deliveries')} ("lease_expires_at", "delivery_id") WHERE "lease_expires_at" IS NOT NULL`,
+    `CREATE INDEX IF NOT EXISTS "cm_msg_deliveries_expires" ON ${t('cm_msg_deliveries')} ("expires_at", "delivery_id") WHERE "lease_expires_at" IS NULL AND "expires_at" IS NOT NULL`,
+    `CREATE INDEX IF NOT EXISTS "cm_msg_drains_fence_lease_id" ON ${t('cm_msg_drains')} ("fence_lease_id") WHERE "fence_lease_id" IS NOT NULL`,
+  ];
+};
+
+export const MESSAGING_SCHEMA_MIGRATIONS: readonly MessagingSchemaMigration[] = [
+  { version: 1, statements: baselineStatements },
+  { version: 2, statements: v2Statements },
+];
+
+/** All DDL statements across all schema migrations (SQLite & PostgreSQL). */
+export const messagingSchemaStatements = (
+  dialect: MessagingSqlDialect,
+  schema: string,
+): readonly string[] => [
+  schemaVersionTableDdl(dialect, schema),
+  ...MESSAGING_SCHEMA_MIGRATIONS.flatMap((m) => m.statements(dialect, schema)),
+];
+
+/** Applies pending versioned migrations idempotently inside the caller's transaction. */
+export const applyMessagingMigrations = async (
+  session: MessagingSqlSession,
+  dialect: MessagingSqlDialect,
+  schema: string,
+  migrations: readonly MessagingSchemaMigration[] = MESSAGING_SCHEMA_MIGRATIONS,
+  nowIso: string = new Date().toISOString(),
+): Promise<number> => {
+  const versionTable = messagingTable(
+    dialect, dialect === 'postgres' ? schema : null, 'cm_msg_schema_version',
+  );
+  await session.execute({ text: schemaVersionTableDdl(dialect, schema), values: [] });
+  const currentRow = (await session.execute({
+    text: `SELECT COALESCE(MAX("version"), 0) AS v FROM ${versionTable}`,
+    values: [],
+  })).rows[0];
+  let currentVersion = Number(currentRow?.['v'] ?? 0);
+  const ordered = [...migrations].sort((a, b) => a.version - b.version);
+  for (const migration of ordered) {
+    if (migration.version <= currentVersion) continue;
+    for (const ddl of migration.statements(dialect, schema)) {
+      await session.execute({ text: ddl, values: [] });
+    }
+    await session.execute({
+      text: `INSERT INTO ${versionTable} ("version", "applied_at") VALUES ($1, $2) ON CONFLICT ("version") DO NOTHING`,
+      values: [migration.version, nowIso],
+    });
+    currentVersion = migration.version;
+  }
+  return currentVersion;
 };
