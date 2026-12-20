@@ -16,6 +16,10 @@ export const approvalPath = '/enrolment/approve';
 const signed = remoteMounts.enrollment + '/ceremony/';
 const validRef = /^[A-Za-z0-9_-]{1,128}$/u;
 
+const requiredUsages = ['sessions.observe', 'sessions.operate'] as const;
+const hasRequiredUsages = (usages: readonly string[]) =>
+  usages.length === requiredUsages.length && requiredUsages.every(u => usages.includes(u));
+
 export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin: string,
   siteLogin: SiteLoginAdapter, auth: LiveAuth, gate: StepUpGatePort) {
   const { authority, serialized } = enrollment;
@@ -69,7 +73,7 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
         const input = parseCeremonyOpenRequest(body);
         if (!input || input.tenantId !== auth.handle.policy.tenantId || input.userId !== enrollment.ownerUserId ||
             input.workspaceScope !== 'personal' ||
-            input.instances?.length || input.usages.length !== 1 || input.usages[0] !== 'sessions.observe') {
+            input.instances?.length || !hasRequiredUsages(input.usages)) {
           return json(400, 'invalid-request');
         }
         await enrollment.initialize();
@@ -108,8 +112,8 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
         return json(403, 'scope-mismatch');
       }
       if (action === 'view') {
-        const { deviceName, fingerprint } = view.value;
-        return Response.json({ deviceName, fingerprint, publicOrigin });
+        const { deviceName, fingerprint, usages } = view.value;
+        return Response.json({ deviceName, fingerprint, usages, publicOrigin });
       }
       const purpose = action === 'approve' || action === 'start-approve' ? approve
         : action === 'deny' || action === 'start-deny' ? deny : undefined;

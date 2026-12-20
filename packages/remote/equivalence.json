@@ -176,6 +176,7 @@
     "tests/step-up-recovery-ui.test.ts",
     "tests/step-up-ui.test.ts",
     "tests/terminal-csp.test.ts",
+    "tests/terminal-ui.test.ts",
     "tests/test-script-recursion.test.ts",
     "tests/trunk-v1.test.ts",
     "tests/trunk-wire-interop.test.ts",
@@ -236,7 +237,6 @@
     "tests/step-up-and-authorizer.test.ts": "eb26414f8fecb94b178348195b5ace41fca1b4942fb35fb48ba4df336d6e05b6",
     "tests/step-up-gate.test.ts": "0a02933176d34cd0366e256e512b4bfdd04d46a66afe99f7d5662e3fb91fa262",
     "tests/step-up-pg.test.ts": "d4a1073d2aed6b356f0784228fd90e6e0aac59bafab95eacb4df9a1730cf6178",
-    "tests/terminal-ui.test.ts": "67f43a5afa3e9ba778dec9c475a79553290606738e529c21975e82695b815587",
     "tsconfig.json": "9f76fb6a13bbc24cdb727ca6190d793c9afe8dbd1b827c563976e40184da0177"
   }
 }

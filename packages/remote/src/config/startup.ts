@@ -27,6 +27,7 @@ const configKeys = new Set([
   'REMOTE_OIDC_CLIENT_ID',
   'REMOTE_OIDC_REDIRECT_URI',
   'REMOTE_MAX_ENROLMENT_AGE_DAYS',
+  'REMOTE_ENROLMENT_USAGES_ENABLED',
   'REMOTE_MAX_STEP_UP_PROOF_AGE',
   'REMOTE_EDGE_CLIENT_IP_MODE',
   'REMOTE_AUDIT_BACKEND',
@@ -93,6 +94,8 @@ export interface AuditHttpBinding extends AuditBindingBase {
 
 export type AuditBinding = AuditPostgresBinding | AuditHttpBinding;
 
+export type RemoteEnrolmentUsage = 'sessions.observe' | 'sessions.operate';
+
 export interface RemoteConfig extends RemoteAuthorityBinding {
   readonly profile: 'production' | 'enterprise' | 'qualification';
   readonly tenantId: string;
@@ -105,6 +108,7 @@ export interface RemoteConfig extends RemoteAuthorityBinding {
   readonly v1ExpiresAt: string;
   readonly v1ExpiresAtMs: number;
   readonly maxEnrolmentAgeDays: number;
+  readonly enrolmentUsagesEnabled: readonly RemoteEnrolmentUsage[];
   readonly maxStepUpProofAge: number;
   readonly edgeClientIpMode: 'unavailable';
   readonly audit: AuditBinding;
@@ -206,6 +210,18 @@ export function credentialFile(
   key: (typeof secretReferenceKeys)[number] | (typeof optionalSecretReferenceKeys)[number],
 ): string {
   return credentialDirectory + '/' + key.slice(0, -'_REF'.length);
+}
+
+const allowedEnrolmentUsages = new Set<string>(['sessions.observe', 'sessions.operate']);
+
+function readEnrolmentUsagesEnabled(env: Environment): readonly RemoteEnrolmentUsage[] {
+  const items = readCsvList(env, 'REMOTE_ENROLMENT_USAGES_ENABLED') ?? ['sessions.observe', 'sessions.operate'];
+  const unique = new Set(items);
+  if (unique.size !== items.length || !unique.has('sessions.observe') ||
+      items.some((item) => !allowedEnrolmentUsages.has(item))) {
+    invalid('REMOTE_ENROLMENT_USAGES_ENABLED', 'must include sessions.observe and list unique values from sessions.observe,sessions.operate');
+  }
+  return Object.freeze([...items] as RemoteEnrolmentUsage[]);
 }
 
 const clusterIdentifier = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
@@ -384,6 +400,7 @@ export function readRemoteConfig(env: Environment, options: StartupOptions = {})
   const { ownerUserId, pinnedNodeId: pinnedNode } = readMondayScope(env);
   const { v1ExpiresAt, v1ExpiresAtMs } = readV1Timebox(env, options.now ?? Date.now());
   const maxStepUpProofAge = readMaxStepUpProofAge(env);
+  const enrolmentUsagesEnabled = readEnrolmentUsagesEnabled(env);
 
   const ownKeys = audit.backend === 'postgres'
     ? new Set<string>(['REMOTE_AUDIT_DB_URL_REF'])
@@ -429,6 +446,7 @@ export function readRemoteConfig(env: Environment, options: StartupOptions = {})
     v1ExpiresAt,
     v1ExpiresAtMs,
     maxEnrolmentAgeDays,
+    enrolmentUsagesEnabled,
     maxStepUpProofAge,
     edgeClientIpMode,
     audit,
