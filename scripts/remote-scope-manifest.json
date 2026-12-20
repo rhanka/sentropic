@@ -1,0 +1,74 @@
+{
+  "schema": "sentropic.remote-scope-manifest.v1",
+  "ownerRule": "Sentropic architectural authority; 90% cumulative split is indicative at M1 shown (never a blocking gate).",
+  "pins": {
+    "sentropicBaseSha": "67f5ff761a53d026d91578fdc969f7a529ae4648",
+    "h2aSha": "d34082bb40dfdb364c2631a8a50b46ef27f3d09e"
+  },
+  "sentropic": {
+    "includePrefixes": [
+      "packages/remote/src/",
+      "packages/cluster-mesh/src/trunk/",
+      "packages/cluster-mesh/src/node-enrolment/",
+      "packages/cluster-mesh/src/replay-guard/",
+      "packages/cluster-mesh/src/workstation/"
+    ],
+    "excludePrefixes": [
+      "packages/cluster-mesh/src/workspace-store/",
+      "packages/cluster-mesh/src/loaders/workspace-store/"
+    ],
+    "excludeNotes": {
+      "workspace-store": "Excluded per REVIEW-opus55 D4: npm-store hashing/leasing is not Remote."
+    }
+  },
+  "h2a": {
+    "includePrefixes": [
+      "packages/h2a/src/runtime/remote-agent/",
+      "packages/h2a-runtime/src/sentropic/",
+      "packages/h2a/src/runtime/native-terminal/screen-shadow.ts",
+      "packages/h2a/src/runtime/native-terminal/cli-question.ts",
+      "packages/h2a/src/runtime/native-terminal/modal-detectors.ts",
+      "packages/h2a/src/runtime/native-terminal/terminal-modes.ts",
+      "packages/h2a/src/runtime/native-terminal/reset-relay.ts",
+      "packages/h2a/src/runtime/native-terminal/session-links.ts",
+      "packages/h2a/src/runtime/identity/durable.ts"
+    ],
+    "excludePrefixes": [],
+    "moveSourcesCountedOnH2a": [
+      "packages/h2a-runtime/src/sentropic/auth-token.ts",
+      "packages/h2a-runtime/src/sentropic/oauth-pkce.ts",
+      "packages/h2a-runtime/src/sentropic/refresh-lock.ts",
+      "packages/h2a-runtime/src/sentropic/enroll-flow.ts",
+      "packages/h2a-runtime/src/sentropic/publish-errors.ts",
+      "packages/h2a-runtime/src/sentropic/publish-config.ts",
+      "packages/h2a-runtime/src/sentropic/remote-profile.ts",
+      "packages/h2a-runtime/src/sentropic/bind-decision.ts",
+      "packages/h2a-runtime/src/sentropic/workspace-binding.ts",
+      "packages/h2a/src/runtime/remote-agent/keyring.ts",
+      "packages/h2a/src/runtime/remote-agent/node-key.ts",
+      "packages/h2a/src/runtime/remote-agent/key-fingerprint.ts",
+      "packages/h2a/src/runtime/remote-agent/wire-ids.ts",
+      "packages/h2a/src/runtime/remote-agent/authority-ids.ts",
+      "packages/h2a/src/runtime/remote-agent/catalogue-plan.ts",
+      "packages/h2a/src/runtime/remote-agent/catalogue.ts",
+      "packages/h2a/src/runtime/remote-agent/catalogue-watch.ts",
+      "packages/h2a/src/runtime/remote-agent/exclusions.ts",
+      "packages/h2a/src/runtime/remote-agent/share-allowlist.ts",
+      "packages/h2a/src/runtime/remote-agent/run-proof.ts",
+      "packages/h2a/src/runtime/native-terminal/screen-shadow.ts",
+      "packages/h2a/src/runtime/native-terminal/cli-question.ts",
+      "packages/h2a/src/runtime/native-terminal/modal-detectors.ts",
+      "packages/h2a/src/runtime/native-terminal/terminal-modes.ts",
+      "packages/h2a/src/runtime/native-terminal/reset-relay.ts",
+      "packages/h2a/src/runtime/native-terminal/session-links.ts",
+      "packages/h2a/src/runtime/identity/durable.ts"
+    ]
+  },
+  "g0ExcludedTooling": [
+    ".github/workflows/ci.yml",
+    "scripts/remote-scope-count.mjs",
+    "scripts/remote-scope-manifest.json",
+    "scripts/remote-scope-exceptions.json",
+    "scripts/check-prod-lines.mjs"
+  ]
+}
