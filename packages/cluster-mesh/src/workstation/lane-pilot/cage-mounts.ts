@@ -34,16 +34,30 @@ const isUnder = (parent: string, child: string): boolean => {
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 };
 
-function copyDirSafe(src: string, dst: string): void {
+const SKIP_STATE_DIRS = new Set([
+  'log', 'logs', 'brain', 'conversations', 'presence', 'annotations', 'implicit', 'cache', 'caches',
+  'crashes', 'daemon', 'media_cas', 'persistent_terminals', 'plugin_data', 'scratch', 'updater',
+  'knowledge', 'mcp', 'bin', 'builtin',
+]);
+const SKIP_STATE_FILE_RE = /(?:\.(?:sock|lock|tmp|db|db-wal|db-shm|pb)|\.bak.*|^history\.jsonl|^last_check\.timestamp)$/i;
+const MAX_COPY_FILE_BYTES = 1_048_576;
+const MAX_COPY_TOTAL_BYTES = 8_388_608;
+const MAX_COPY_DEPTH = 3;
+
+function copyDirSafe(src: string, dst: string, depth = 0, budget = { left: MAX_COPY_TOTAL_BYTES }): void {
+  if (depth > MAX_COPY_DEPTH || budget.left <= 0) return;
   const st = lstatSync(src, { throwIfNoEntry: false });
   if (!st || st.isSymbolicLink() || !st.isDirectory()) return;
   mkdirSync(dst, { recursive: true, mode: 0o700 });
   for (const name of readdirSync(src)) {
-    if (name === 'log' || name.endsWith('.sock') || name.endsWith('.lock')) continue;
+    if (SKIP_STATE_DIRS.has(name) || SKIP_STATE_FILE_RE.test(name) || budget.left <= 0) continue;
     const from = join(src, name), to = join(dst, name), entry = lstatSync(from, { throwIfNoEntry: false });
     if (!entry || entry.isSymbolicLink()) continue;
-    if (entry.isDirectory()) copyDirSafe(from, to);
-    else if (entry.isFile()) copyFileSync(from, to);
+    if (entry.isDirectory()) copyDirSafe(from, to, depth + 1, budget);
+    else if (entry.isFile() && entry.size <= MAX_COPY_FILE_BYTES && entry.size <= budget.left) {
+      copyFileSync(from, to);
+      budget.left -= entry.size;
+    }
   }
 }
 
