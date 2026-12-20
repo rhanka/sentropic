@@ -84,7 +84,9 @@ test('should retain every API shard and all artifact lanes in the actual workflo
   const workflow = YAML.parse(fs.readFileSync('.github/workflows/ci.yml', 'utf8'));
   const matrix = workflow.jobs['test-api-unit-integration'].strategy.matrix.include;
   const base = workflow.jobs['consumer-contracts'].steps.find(step => step.env?.VERIFY_BASE).env.VERIFY_BASE;
-  assert.match(base, /github\.event\.pull_request\.base\.sha \|\| github\.event\.before/);
+  // BRCIQ-EX1: the merge_group base sits between the pull_request base and the
+  // push before-sha fallbacks.
+  assert.match(base, /github\.event\.pull_request\.base\.sha \|\| github\.event\.merge_group\.base_sha \|\| github\.event\.before/);
   assert.match(base, /format\('origin\/\{0\}', github\.event\.repository\.default_branch\)/);
   assert.deepEqual(matrix.filter(row => row.suite === 'unit').map(row => row.unit_shard), [1, 2, 3, 4]);
   const endpoints = matrix.filter(row => row.suite === 'endpoints').map(row => row.endpoints_shard);
