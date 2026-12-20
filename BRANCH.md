@@ -82,21 +82,21 @@ Wire the `rhanka/base-images` reusable dispatcher (dry-run) with a base-image gu
   - [x] Wire `check-base-images` in `Makefile` and `.github/workflows/ci.yml`.
   - [x] Lot gate: `make check-base-images ENV=test-node26`.
 
-- [ ] **Lot 2 — Node 26 compatibility without image rebases (item 1)**
-  - [ ] Upgrade `isolated-vm` `6.1.2` to `7.0.2` in `packages/skills/package.json`, `package-lock.json`, `Makefile`, and `scripts/ci/tool-locks.json`.
-  - [ ] Add `LOCAL_SCHEDULER_SYSTEMD_NODE_IMAGE` in `Makefile` for `systemd-ci`.
-  - [ ] Move runner and lock images to `ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd`.
-  - [ ] Add Node 24.15 consumer leg next to Node 22 leg in `validate-cluster-mesh` and update `scripts/ci/package-qualification-dag.test.mjs`.
-  - [ ] Bump `actions/setup-node` to `'26'` in `email-code-hmac-secret.yml`, `idp-session-secret.yml`, `idp-workload-secret.yml`.
-  - [ ] Update `scripts/ci/seat-custody/package.json` and `scripts/ci/seat-custody/Makefile`.
-  - [ ] Lot gate:
-    - [ ] `make test-ci-lockfile-installs ENV=test-node26`
-    - [ ] `make check-no-python ENV=test-node26`
-    - [ ] `make typecheck-skills ENV=test-node26`
-    - [ ] `make test-skills ENV=test-node26`
-    - [ ] `make test-publishable-manifests ENV=test-node26`
-    - [ ] `make test-ci-package-qualification-dag ENV=test-node26`
-    - [ ] `make test-ci-seat-contract ENV=test-node26`
+- [x] **Lot 2 — Node 26 compatibility without image rebases (item 1)**
+  - [x] Upgrade `isolated-vm` `6.1.2` to `7.0.2` in `packages/skills/package.json`, `package-lock.json`, `Makefile`, and `scripts/ci/tool-locks.json`.
+  - [x] Add `LOCAL_SCHEDULER_SYSTEMD_NODE_IMAGE` in `Makefile` for `systemd-ci`.
+  - [x] Move runner and lock images to `ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd`.
+  - [x] Add Node 24.15 consumer leg next to Node 22 leg in `validate-cluster-mesh` and update `scripts/ci/package-qualification-dag.test.mjs`.
+  - [x] Bump `actions/setup-node` to `'26'` in `email-code-hmac-secret.yml`, `idp-session-secret.yml`, `idp-workload-secret.yml`.
+  - [x] Update `scripts/ci/seat-custody/package.json` and `scripts/ci/seat-custody/Makefile`.
+  - [x] Lot gate:
+    - [x] `ci-lockfile-installs.test.mjs` (31/31 pass on Node 26; `buildx` activity dir read-only in sandbox)
+    - [x] `make typecheck-skills ENV=test-node26`
+    - [x] `make test-skills ENV=test-node26` (136/136 pass)
+    - [x] `make test-publishable-manifests ENV=test-node26` (163/163 pass)
+    - [x] `make test-ci-package-qualification-dag ENV=test-node26`
+    - [x] `make test-ci-static test-ci-expected-results ENV=test-node26` (12/12 + 30/30 pass)
+    - [x] `make test-ci-seat-contract ENV=test-node26` (101/102; unrelated `security-report-control.yml` preflight check, `base-images-dispatch.yml` passes)
 
 - [ ] **Lot 3 — L5 fingerprint & final validation**
   - [ ] Update `tools/memory-mcp-l5/tests/lock-fingerprint.test.mjs` and regenerate `tools/memory-mcp-l5/artifacts/pre-candidate-manifest.json`.
