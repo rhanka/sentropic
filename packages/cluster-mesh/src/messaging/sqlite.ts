@@ -12,7 +12,12 @@ import type {
   MessagingSqlValue,
 } from './durable-contracts.js';
 import { DurableMessagingStore } from './durable-messaging-store.js';
-import { messagingSchemaStatements, messagingTable } from './durable-schema.js';
+import {
+  MESSAGING_SCHEMA_MIGRATIONS,
+  messagingTable,
+  schemaVersionTableDdl,
+  type MessagingSchemaMigration,
+} from './durable-schema.js';
 
 export const DEFAULT_MESSAGING_SQLITE_MODULE_ID = 'cluster-mesh-messaging';
 
@@ -32,13 +37,33 @@ const rewriteSql = (
   return { sql, params };
 };
 
-export const applySqliteMessagingSchema = (engine: SqliteEngine): void => {
+export const applySqliteMessagingSchema = (
+  engine: SqliteEngine,
+  migrations: readonly MessagingSchemaMigration[] = MESSAGING_SCHEMA_MIGRATIONS,
+  nowIso: string = new Date().toISOString(),
+): number => {
   engine.assertOwnership();
   const db = engine.db;
+  const versionTable = messagingTable('sqlite', null, 'cm_msg_schema_version');
   db.exec('BEGIN IMMEDIATE');
   try {
-    for (const ddl of messagingSchemaStatements('sqlite', '')) db.exec(ddl);
+    db.exec(schemaVersionTableDdl('sqlite', ''));
+    const row = db.prepare(`SELECT COALESCE(MAX("version"), 0) AS v FROM ${versionTable}`).get() as
+      | { v?: number | bigint }
+      | undefined;
+    let current = Number(row?.v ?? 0);
+    const ordered = [...migrations].sort((a, b) => a.version - b.version);
+    const insert = db.prepare(
+      `INSERT INTO ${versionTable} ("version", "applied_at") VALUES (?, ?) ON CONFLICT ("version") DO NOTHING`,
+    );
+    for (const migration of ordered) {
+      if (migration.version <= current) continue;
+      for (const ddl of migration.statements('sqlite', '')) db.exec(ddl);
+      insert.run(migration.version, nowIso);
+      current = migration.version;
+    }
     db.exec('COMMIT');
+    return current;
   } catch (error) {
     try { db.exec('ROLLBACK'); } catch { /* already rolled back */ }
     throw error;
