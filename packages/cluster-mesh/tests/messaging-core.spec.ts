@@ -1,18 +1,22 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { MessageDelivery } from '../src/index.js';
-import { messagingFixture, productContext, putRequest } from './messaging-fixture.js';
+import { productContext, putRequest } from './messaging-fixture.js';
+import {
+  activeMessagingBackends, closeAllMessagingFixtures, openMessagingFixture,
+  type OpenMessagingFixture,
+} from './messaging-durable-fixture.js';
 
-const delivery = async (
-  store: ReturnType<typeof messagingFixture>['store'],
-): Promise<MessageDelivery> => {
+const delivery = async (store: OpenMessagingFixture['store']): Promise<MessageDelivery> => {
   const result = await store.pop({ context: productContext, mailboxId: 'mailbox-1' });
   if (!result.ok || result.outcome !== 'delivery') throw new Error('Expected a delivery');
   return result.delivery;
 };
 
-describe('bounded-local messaging core', () => {
+afterEach(async () => { await closeAllMessagingFixtures(); });
+
+describe.each(activeMessagingBackends())('messaging core (%s)', (backend) => {
   it('puts, pops, and idempotently acknowledges a store-authored delivery', async () => {
-    const { store, routeCalls } = messagingFixture();
+    const { store, routeCalls } = await openMessagingFixture(backend);
     const accepted = await store.put(putRequest('put-1'));
     expect(accepted).toEqual({
       ok: true, outcome: 'accepted', messageId: 'message-1', mailboxIds: ['mailbox-1'],
@@ -46,7 +50,7 @@ describe('bounded-local messaging core', () => {
   });
 
   it('redelivers after visibility expiry and rejects the stale lease', async () => {
-    const fixture = messagingFixture();
+    const fixture = await openMessagingFixture(backend);
     await fixture.store.put(putRequest('put-redelivery'));
     const first = await delivery(fixture.store);
     await expect(fixture.store.pop({ context: productContext, mailboxId: 'mailbox-1' }))

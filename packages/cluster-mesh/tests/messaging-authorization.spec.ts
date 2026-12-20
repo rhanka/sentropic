@@ -1,9 +1,14 @@
-import { describe, expect, it } from 'vitest';
-import { allow, denyAction, messagingFixture, productContext, putRequest } from './messaging-fixture.js';
+import { afterEach, describe, expect, it } from 'vitest';
+import { allow, denyAction, productContext, putRequest } from './messaging-fixture.js';
+import {
+  activeMessagingBackends, closeAllMessagingFixtures, openMessagingFixture,
+} from './messaging-durable-fixture.js';
 
-describe('messaging product authorization and routing', () => {
+afterEach(async () => { await closeAllMessagingFixtures(); });
+
+describe.each(activeMessagingBackends())('messaging product authorization and routing (%s)', (backend) => {
   it('snapshots sorted topic fan-out and replays the original route set', async () => {
-    const fixture = messagingFixture();
+    const fixture = await openMessagingFixture(backend);
     const request = putRequest('topic-1', {
       destination: { kind: 'topic', topicId: 'topic-1' },
     });
@@ -26,7 +31,7 @@ describe('messaging product authorization and routing', () => {
 
   it('rejects topic fan-out atomically when one concrete route is forbidden', async () => {
     let denied = true;
-    const fixture = messagingFixture({
+    const fixture = await openMessagingFixture(backend, {
       authorize: async (call) => denied && call.action === 'message:route'
         && call.resource.kind === 'mailbox' && call.resource.mailboxId === 'mailbox-b'
         ? { ok: false, reason: 'forbidden' }
@@ -45,7 +50,7 @@ describe('messaging product authorization and routing', () => {
   });
 
   it('reauthorizes every subscription push before creating its lease', async () => {
-    const fixture = messagingFixture();
+    const fixture = await openMessagingFixture(backend);
     const subscribed = await fixture.store.subscribe({
       context: productContext, mailboxId: 'mailbox-1', maxInFlight: 1,
     });
@@ -72,10 +77,14 @@ describe('messaging product authorization and routing', () => {
   });
 
   it('fails closed on unavailable and stale-revision authorization decisions', async () => {
-    const unavailable = messagingFixture({ authorize: async () => { throw new Error('down'); } });
+    const unavailable = await openMessagingFixture(backend, {
+      authorize: async () => { throw new Error('down'); },
+    });
     await expect(unavailable.store.put(putRequest('down')))
       .resolves.toEqual({ ok: false, reason: 'unavailable' });
-    const stale = messagingFixture({ authorize: async () => allow('stale-revision') });
+    const stale = await openMessagingFixture(backend, {
+      authorize: async () => allow('stale-revision'),
+    });
     await expect(stale.store.subscribe({ context: productContext, mailboxId: 'mailbox-1' }))
       .resolves.toEqual({ ok: false, reason: 'unavailable' });
   });
