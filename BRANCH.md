@@ -13,7 +13,7 @@
   - `BRANCH.md`
   - `packages/remote/**`
   - `api/src/services/cluster-mesh/workspace-authority.ts`
-  - `api/src/services/cluster-mesh/workspace-authority.test.ts`
+  - `api/tests/unit/remote-workspace-authority.test.ts`
   - `packages/auth-hono/src/site-login/**`
   - `packages/auth-hono/tests/site-login-step-up.spec.ts`
   - `packages/auth-hono/package.json`
