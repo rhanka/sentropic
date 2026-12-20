@@ -204,7 +204,7 @@ async function enroll(page) {
       publicKey: key.publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64'),
       deviceName: name, endpoint: 'wss://' + remote + '/trunk/v1',
       clientMeta: { clientVersion: '1.0', platform: process.platform, arch: process.arch },
-      workspaceScope: 'personal', usages: ['sessions.observe'], instances: [],
+      workspaceScope: 'personal', usages: ['sessions.observe', 'sessions.operate'], instances: [],
     });
     const { ceremonyRef, pollNonce, code, fingerprint, approvalUrl } = challenge;
     assert.equal(approvalUrl, origin + '/enrolment/approve?ceremonyRef=' + ceremonyRef);
@@ -212,7 +212,7 @@ async function enroll(page) {
     await page.locator('#workstation-code').fill(code);
     await page.getByRole('button', { name: 'Review request' }).click();
     await page.getByText(fingerprint, { exact: true }).waitFor();
-    assert.deepEqual(await page.locator('dd').allTextContents(), [name, origin, fingerprint]);
+    assert.deepEqual(await page.locator('dd').allTextContents(), [name, origin, fingerprint, 'View and control']);
     const opened = page.context().waitForEvent('page', { timeout: 15000 });
     await page.getByRole('button', { name: 'Approve with passkey' }).click();
     const popup = await opened;
