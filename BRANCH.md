@@ -87,4 +87,5 @@
 - [x] Integrate main through 9c7a5c869, retaining auth-hono 0.19.3 and the CI-packed auth-ui 0.9.4 pin in the selected fixture.
 - [x] Cross-review by Mistral 5 Flash of #1281 and its stack on 87a797284: no findings.
 - [x] Use the canonical `h2a remote enroll` spelling in the Remote empty state, its copy action and its test (owner request, h2a rc.10 verb).
+- [x] Show the V6 commands already decided by the owner, `h2a cluster enroll` then `/h2a:rc`, with FR/EN guidance and the matching test.
 - [ ] Verify final PR checks and review.

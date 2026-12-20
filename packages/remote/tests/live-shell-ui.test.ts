@@ -629,7 +629,7 @@ test('AppChrome switches the setup instructions and copies both workstation comm
   assert.equal(main.querySelector('code'), null);
   const [socket] = fixture.sockets;
   socket.ready();
-  const commands = 'h2a remote enroll\nh2a remote up';
+  const commands = 'h2a cluster enroll\n/h2a:rc';
   assert.equal(main.querySelector('.st-codeSnippet code')?.textContent, commands);
   assert.equal(main.querySelector('.st-empty-state__title')?.textContent, 'Connect a workstation');
   assert.doesNotMatch(root.textContent!, /Waiting for sessions/);
