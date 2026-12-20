@@ -94,4 +94,5 @@
 - [x] Verify observe+operate enrollment and the trunk write check in unit and PostgreSQL tests.
 - [x] Scope enrollment-ui assertions to booleans inside the card and restore English labels before clicking raw-key chips.
 - [x] Serve exported client profiles unchanged at `/enrolment/v1/profile` and display the pinned `h2a cluster enroll` command in the authenticated empty state.
+- [x] Integrate main through c07303894 (#1295 merge queue trigger) and preserve the Remote plan.
 - [ ] Verify final PR checks and review.
