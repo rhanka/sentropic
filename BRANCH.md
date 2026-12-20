@@ -106,6 +106,6 @@
   - [x] Align `comments` leaf peer range (`<0.38.0`), `registry.spec.ts` (`0.38.0`), and selected packaging fixture (`0.37.0`) to fix the 3 failing CI checks.
   - [x] Blocker 1: move h2a `local-files/locks.ts` and `local-files/succession-lock.ts` verbatim into `workstation/shared/` with `request-lock-budget.ts` seam and tests; update `BRCM2-EX2` and exception ledger.
   - [x] Blocker 2: move h2a `canonical.ts`, `remote-agent/types.ts`, and `remote-agent/trunk-contract.ts` verbatim into `workstation/link/` (`+ trunk-contract-types.ts` and tests); record exact follow-up sequencing for the remaining trunk-client stack before PR-H2 (no shims).
-  - [ ] Non-blocking: harden `presence-port.ts` with explicit allowlist field plan and add `ProviderEvidence` subset comment in `run-proof.ts`.
+  - [x] Non-blocking: harden `presence-port.ts` with explicit allowlist field plan and add `ProviderEvidence` subset comment in `run-proof.ts`.
   - [ ] Update `scripts/remote-scope-manifest.json` and `scripts/remote-scope-exceptions.json`; re-verify split count.
   - [ ] Run cluster-mesh checks, push, update PR #1300 body, confirm CI green.
