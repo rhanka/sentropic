@@ -1,4 +1,4 @@
-import type { AuthUiLabels, AuthUiSession, AuthUiTransport } from '@sentropic/auth-ui';
+import type { AuthUiFederationProvider, AuthUiLabels, AuthUiSession, AuthUiTransport } from '@sentropic/auth-ui';
 
 export interface IdentityAuthPresentation {
   readonly email?: string;
@@ -15,6 +15,8 @@ export interface IdentityAuthScreenPorts {
   commitSession(session: AuthUiSession): void | Promise<void>;
   navigate(path: string): void | Promise<void>;
   resumeOAuth(continuation: string): void | Promise<void>;
+  /** Configured federation providers; absent or empty renders no provider button. */
+  loadFederationProviders?(): Promise<AuthUiFederationProvider[]>;
 }
 
 /** Presentation is never authority; the server verifies the sealed continuation. */
@@ -41,4 +43,27 @@ export async function completeIdentityAuth(ports: IdentityAuthScreenPorts, sessi
     } catch { /* Invalid presentation returns to the fixed internal page. */ }
   }
   await ports.navigate(target);
+}
+
+const PROVIDER_ID = /^[a-z0-9-]+$/;
+
+/**
+ * Reads `GET …/auth/federation/providers` (the providers whose credentials the server holds) and
+ * builds each start href next to the list URL, so the redirect targets the API origin. Any failure
+ * renders no button: federation is optional.
+ */
+export async function loadFederationProviders(request: () => Promise<Response>,
+  continuation?: string): Promise<AuthUiFederationProvider[]> {
+  try {
+    const response = await request();
+    if (!response.ok) return [];
+    const body = await response.json() as { providers?: unknown };
+    if (!Array.isArray(body?.providers)) return [];
+    const query = continuation ? `?${new URLSearchParams({ continue: continuation })}` : '';
+    return body.providers.filter((entry): entry is { id: string; label: string } =>
+      typeof entry?.id === 'string' && PROVIDER_ID.test(entry.id) && typeof entry?.label === 'string')
+      .map(({ id, label }) => ({ id, label, startHref: new URL(`${id}/start${query}`, response.url).toString() }));
+  } catch {
+    return [];
+  }
 }
