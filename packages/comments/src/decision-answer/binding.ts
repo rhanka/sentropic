@@ -1,0 +1,150 @@
+/**
+ * Decision-dossier return flow, contracts C5 + C6.1: the option binding against
+ * the ledger's release/question map and the pure supersede reducer. Moved from
+ * rhanka/h2a #1199/#1204.
+ *
+ * Pure and browser-safe: imports only the sibling grammar module (no `node:`,
+ * no hono, no zod).
+ */
+
+import { decisionAnswerDedupeKey, type PagesComment } from './envelope.js';
+import { parseResponseLine } from './response-line.js';
+
+/** One dossier question of one release; the question map keeps `trackDecisionId` (W-4/C9). */
+export interface DossierQuestion {
+  code: string;
+  questionId: string;
+  trackDecisionId: string | null;
+  proof: string;
+  options: { code: string; optionId: string }[];
+}
+
+/** The registration's release/question map (C2), reduced to what binding reads. */
+export interface DossierLedger {
+  federation: string;
+  workspaceRef: string;
+  currentReleaseId: string;
+  requester: { instance: string; h2aSessionId: string };
+  releases: { releaseId: string; questions: DossierQuestion[] }[];
+  otherComments?: number;
+}
+
+export type DecisionBinding = 'bound' | 'stale-release' | 'unknown-release' | 'unknown-code' | 'unanswered' | 'archived';
+
+/** One bound (or deliberately unbound) decision inside a `decision-answer` body (C7). */
+export interface DecisionAnswerDecision {
+  code: string;
+  optionCode: string | null;
+  questionId: string | null;
+  optionId: string | null;
+  trackDecisionId: string | null;
+  note: string | null;
+  binding: DecisionBinding;
+  proof: 'claim-ok' | 'native-required';
+}
+
+/**
+ * C5: an option binds only on the ledger's current release (G1 proven by the recorded
+ * fixtures 1–2, where `threadReleaseId === witness.publishedReleaseId`); anything else
+ * carries no option. Strict order: archived → stale/unknown-release → unknown-code →
+ * unanswered → bound. The question map keeps `trackDecisionId` (W-4/C9).
+ */
+export function bindDecisions(ledger: DossierLedger, comment: PagesComment): DecisionAnswerDecision[] {
+  const release = ledger.releases.find(r => r.releaseId === ledger.currentReleaseId);
+  const knownRelease = ledger.releases.some(r => r.releaseId === comment.threadReleaseId);
+  return parseResponseLine(comment.body).map(answer => {
+    const question = release?.questions.find(q => q.code === answer.code);
+    const option = answer.option === null ? undefined : question?.options.find(o => o.code === answer.option);
+    const binding: DecisionBinding = comment.archived === true ? 'archived'
+      : comment.threadReleaseId === null || comment.threadReleaseId !== ledger.currentReleaseId
+        ? (knownRelease ? 'stale-release' : 'unknown-release')
+        : !question || (answer.option !== null && !option) ? 'unknown-code'
+          : answer.option === null ? 'unanswered' : 'bound';
+    const ref = binding === 'bound' || binding === 'unanswered' ? question : undefined;
+    return {
+      code: answer.code,
+      optionCode: answer.option,
+      questionId: ref?.questionId ?? null,
+      optionId: binding === 'bound' ? option!.optionId : null,
+      trackDecisionId: ref?.trackDecisionId ?? null,
+      note: answer.note,
+      binding,
+      proof: ref?.proof === 'claim-ok' ? 'claim-ok' : 'native-required',
+    };
+  });
+}
+
+/** One delivered answer kept by the reducer, keyed by its dedupe key. */
+export interface DeliveredAnswer {
+  dedupeKey: string;
+  comment: PagesComment;
+  decisions: DecisionAnswerDecision[];
+  state: 'deposited' | 'superseded';
+}
+
+export interface SupersedeLink {
+  commentId: string;
+  editedAt: string | null;
+}
+
+export interface ReduceResult {
+  /** `supersedes`/`notice` for the incoming answer (C6.1); null when nothing is superseded. */
+  supersedes: SupersedeLink | null;
+  notice: 'edited' | 'archived' | 'newer-answer' | null;
+  /** Dedupe keys of delivered answers this incoming answer supersedes. */
+  supersededKeys: string[];
+}
+
+const activity = (comment: PagesComment): string => comment.editedAt ?? comment.createdAt;
+
+/**
+ * C6.1 reducer, pure over the already-delivered answers:
+ * - same `commentId` with a newer `editedAt` or `archived: true` ALWAYS supersedes the
+ *   prior entry of that comment, with notice `edited` | `archived` (`archived` wins,
+ *   including on a re-archive — REVIEW-1204 residual carried in S2);
+ * - a different `commentId` on the same decision code supersedes an earlier entry ONLY
+ *   when both decisions are `bound`, with notice `newer-answer`; a non-bound comment
+ *   never supersedes a bound answer (F-3/X1);
+ * - an incoming answer that already carries a same-comment link keeps it (the
+ *   single-`supersedes` field cannot express both links; the receiver rule lives in H-6).
+ */
+export function reduceDecisionAnswer(
+  incoming: { comment: PagesComment; decisions: DecisionAnswerDecision[]; supersedes?: SupersedeLink | null; notice?: 'edited' | 'archived' | 'newer-answer' | null },
+  delivered: readonly DeliveredAnswer[],
+): ReduceResult {
+  const comment = incoming.comment;
+  const boundCodes = new Set(incoming.decisions.filter(d => d.binding === 'bound').map(d => d.code));
+
+  // Same-comment rule first: an edit or archive always supersedes the previous entry
+  // of the same comment, whatever its delivery state.
+  const sameComment = delivered
+    .filter(d => d.state === 'deposited' && d.comment.commentId === comment.commentId && d.dedupeKey !== decisionAnswerDedupeKey(comment))
+    .sort((a, b) => activity(a.comment).localeCompare(activity(b.comment)))
+    .at(-1);
+  if (sameComment) {
+    const notice = comment.archived === true ? 'archived' : 'edited';
+    return {
+      supersedes: incoming.supersedes ?? { commentId: sameComment.comment.commentId, editedAt: sameComment.comment.editedAt },
+      notice: incoming.notice ?? notice,
+      supersededKeys: [sameComment.dedupeKey],
+    };
+  }
+  if (incoming.supersedes) {
+    return { supersedes: incoming.supersedes, notice: incoming.notice ?? null, supersededKeys: [] };
+  }
+
+  // Cross-comment rule: only bound codes take part, and only against bound entries (C6.1, F-3).
+  if (boundCodes.size === 0) return { supersedes: null, notice: null, supersededKeys: [] };
+  const older = delivered
+    .filter(d => d.state === 'deposited' && d.comment.commentId !== comment.commentId
+      && activity(d.comment) <= activity(comment)
+      && d.decisions.some(dec => dec.binding === 'bound' && boundCodes.has(dec.code)))
+    .sort((a, b) => activity(a.comment).localeCompare(activity(b.comment)))
+    .at(-1);
+  if (!older) return { supersedes: null, notice: null, supersededKeys: [] };
+  return {
+    supersedes: { commentId: older.comment.commentId, editedAt: older.comment.editedAt },
+    notice: 'newer-answer',
+    supersededKeys: [older.dedupeKey],
+  };
+}
