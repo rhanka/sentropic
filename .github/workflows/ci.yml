@@ -91,7 +91,7 @@ jobs:
       UI_PORT: '5198'
       MAILDEV_UI_PORT: '1098'
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.sha }}
       - name: Verify exact dispatched head
@@ -126,7 +126,7 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
@@ -220,7 +220,7 @@ jobs:
       E2_PR_URL: ${{ github.event.pull_request.html_url }}
       E2_LOCK: /tmp/sentropic-docker.lock
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha }}
@@ -334,6 +334,7 @@ jobs:
       artifacts_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.artifacts_publish }}
       harness: ${{ steps.filter.outputs.harness }}
       local_scheduler: ${{ steps.filter.outputs.local_scheduler }}
+      pages: ${{ steps.filter.outputs.pages }}
       remote: ${{ steps.filter.outputs.remote }}
       live_speech: ${{ steps.filter.outputs.live_speech }}
       harness_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.harness_publish }}
@@ -747,6 +748,12 @@ jobs:
               - 'package-lock.json'
               - 'packages/local-scheduler/**'
               - '.github/workflows/ci.yml'
+            pages:
+              - 'Makefile'
+              - 'package.json'
+              - 'package-lock.json'
+              - 'packages/pages/**'
+              - '.github/workflows/ci.yml'
             remote:
               - 'package.json'
               - 'package-lock.json'
@@ -980,11 +987,11 @@ jobs:
     runs-on: ubuntu-latest
     needs: [changes]
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         if: needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true'
       - name: Setup Docker
         if: needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true'
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - uses: crazy-max/ghaction-github-runtime@3cb05d89e1f492524af3d41a1c98c83bc3025124 # v3
         if: needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true'
       - name: Build and save exact E2E candidate
@@ -1005,11 +1012,11 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.tested_tree != 'true'
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         if: needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true'
       - name: Setup Docker
         if: needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true'
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck and lint UI with one preparation
         if: needs.changes.outputs.ui == 'true' || needs.changes.outputs.global == 'true'
         run: make typecheck-ui lint-ui ENV=test-ci-static-ui
@@ -1025,7 +1032,7 @@ jobs:
           - lane: typecheck
           - lane: lint
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/download-artifact@v7
         with:
           name: api-tool-image
@@ -1047,7 +1054,7 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Typecheck IdP screens front
         run: make typecheck-idp-web ENV=test-ci-idp-web-static
       - name: Build IdP screens front
@@ -1058,7 +1065,7 @@ jobs:
     needs: [changes, api-static, idp-web-static]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true'
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Qualify standalone sandbox-node amendments
         run: make -f Makefile -f apps/sandbox-node/checks.mk check-sandbox-node ENV=test-ci-sandbox-node
       - name: Require every selected API static program
@@ -1070,7 +1077,7 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.idp_sync == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Gate rendered bundles and run controls
         run: make test-idp-sync-selftest ENV=test-idp-sync
       - name: Gate default-closed artifact content overlays
@@ -1351,9 +1358,9 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.chat_ui == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Chat UI
         run: make typecheck-chat-ui ENV=test-ci-chat-ui
       - name: Test Chat UI
@@ -1389,9 +1396,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.cited_source_viewer == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Cited Source Viewer
         run: make typecheck-cited-source-viewer
       - name: Test Cited Source Viewer
@@ -1412,9 +1419,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.cowork_bridge == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Cowork Bridge
         run: make typecheck-cowork-bridge
       - name: Test Cowork Bridge
@@ -1433,9 +1440,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.oauth_verify == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck OAuth Verify
         run: make typecheck-oauth-verify
       - name: Test OAuth Verify
@@ -1454,9 +1461,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.mcp_auth == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck MCP Auth
         run: make typecheck-mcp-auth
       - name: Test MCP Auth
@@ -1496,9 +1503,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.mcp_platform == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck MCP Platform
         run: make typecheck-mcp-platform
       - name: Test MCP Platform
@@ -1519,9 +1526,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.connector_host == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Connector Host
         run: make typecheck-connector-host
       - name: Test Connector Host
@@ -1534,9 +1541,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.memory_l5 == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Memory L5 Lot Gate (digest-pinned Node 24)
         env:
           MEMORY_L5_NODE_IMAGE: node:24-bookworm-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
@@ -1547,9 +1554,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.auth_hono == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Auth Hono
         run: make typecheck-auth-hono
       - name: Test Auth Hono
@@ -1568,9 +1575,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.auth_client == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Auth Client
         run: make typecheck-auth-client
       - name: Test Auth Client
@@ -1589,9 +1596,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.auth_ui == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Auth UI
         run: make typecheck-auth-ui
       - name: Test Auth UI
@@ -1610,9 +1617,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.cowork_desktop == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Cowork Desktop
         run: make typecheck-cowork-desktop
       - name: Test Cowork Desktop
@@ -1631,9 +1638,9 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.contracts == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Contracts
         run: make typecheck-contracts
       - name: Build Contracts
@@ -1650,9 +1657,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.events == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Events
         run: make typecheck-events
       - name: Build Events
@@ -1669,9 +1676,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.chat_core == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Chat Core
         run: make typecheck-chat-core ENV=test-ci-chat-core
       - name: Build Chat Core
@@ -1698,9 +1705,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.chat_server == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Chat Server
         run: make typecheck-chat-server
       - name: Test Chat Server
@@ -1719,9 +1726,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.comments == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Comments
         run: make typecheck-comments
       - name: Test Comments
@@ -1740,9 +1747,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.skills == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Skills
         run: make typecheck-skills
       - name: Test Skills
@@ -1759,9 +1766,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.flow == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Flow
         run: make typecheck-flow
       - name: Build Flow
@@ -1787,9 +1794,9 @@ jobs:
           - lane: integration
           - lane: activation
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Check dossier artifact size budget
         if: matrix.lane == 'budget'
         run: make check-artifact-budget ENV=test-ci-artifact-budget
@@ -1837,7 +1844,7 @@ jobs:
     needs: [changes, artifacts-qualification]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.artifacts == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Require every artifact qualification shard
         run: make ci-artifacts-join CI_ARTIFACT_RESULT=${{ needs.artifacts-qualification.result }} ENV=test-ci-artifacts
 
@@ -1846,9 +1853,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.harness == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Harness
         run: make typecheck-harness
       - name: Test Harness
@@ -1867,9 +1874,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.local_scheduler == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Local Scheduler
         run: make typecheck-local-scheduler ENV=test-ci-local-scheduler
       - name: Test Local Scheduler
@@ -1890,11 +1897,27 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.live_speech == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Test Live Speech
         run: make test-live-speech ENV=test-ci-live-speech
+
+  # Pages gates (PR03 fold of the M1c CI lane, static only): the package had
+  # no CI member, so its build/typecheck/lint/test gates were ad-hoc. The
+  # workspace-topology and disposable-database lanes stay with PR04.
+  validate-pages:
+    runs-on: ubuntu-latest
+    needs: [changes]
+    if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.pages == 'true' || needs.changes.outputs.global == 'true')
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Setup Docker
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Typecheck, lint and test Pages
+        run: make typecheck-pages lint-pages test-pages ENV=test-ci-pages
 
   # Remote gates: the package carries its own Makefile. One suite runs on the
   # three installation topologies (package lock, root workspace lock, packed
@@ -1935,11 +1958,11 @@ jobs:
     runs-on: ubuntu-latest
     needs: [changes]
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         if: needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true'
       - name: Setup Docker
         if: needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true'
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - uses: crazy-max/ghaction-github-runtime@3cb05d89e1f492524af3d41a1c98c83bc3025124 # v3
         if: needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true'
       - name: Build API image
@@ -1968,9 +1991,9 @@ jobs:
     needs: [changes, build-api-image]
     if: needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true'
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - uses: actions/download-artifact@v7
         with:
           name: api-image
@@ -1998,9 +2021,9 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Test toolbox image references, cache fallback and hash inputs
         run: make test-ci-api-tooling ENV=test-ci-api
       - name: Qualify measured unit membership, dependency gates and archive validation
@@ -2019,9 +2042,9 @@ jobs:
     outputs:
       deps_missing: ${{ steps.toolbox-deps-registry.outputs.hit == 'false' }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Compute complete toolbox cache identity
         id: toolbox-key
         run: make -s api-tool-cache-key ENV=test-ci-api >> "$GITHUB_OUTPUT"
@@ -2094,9 +2117,9 @@ jobs:
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       (needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Download verified CI toolbox
         if: env.CI_IMAGE_CACHE == '1'
         uses: actions/download-artifact@v7
@@ -2184,9 +2207,9 @@ jobs:
           # BR83-EX1: consumer-owned candidate contracts (api/tests/contracts/).
           - suite: contracts
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Download CI toolbox
         uses: actions/download-artifact@v7
         with:
@@ -2243,9 +2266,9 @@ jobs:
           - suite: smoke
           - suite: limit
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - uses: actions/download-artifact@v7
         with:
           name: api-tool-image
@@ -2291,9 +2314,9 @@ jobs:
           - ai_specs: "initiative-generation-async,executive-summary-sync"
           - ai_specs: "chat-tools,company-enrichment-sync,documents-tool,initiative-generation-sync"
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Download CI toolbox
         uses: actions/download-artifact@v7
         with:
@@ -3066,9 +3089,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Download the qualified package candidates
         if: inputs.capacity_publish_dry_run != true
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
@@ -3129,9 +3152,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3166,9 +3189,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3189,9 +3212,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3212,9 +3235,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3235,9 +3258,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3264,9 +3287,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3323,9 +3346,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3348,9 +3371,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3371,9 +3394,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3394,9 +3417,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3417,9 +3440,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3440,9 +3463,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3463,9 +3486,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3486,9 +3509,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3509,9 +3532,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3532,9 +3555,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3555,9 +3578,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3578,9 +3601,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3601,9 +3624,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3625,9 +3648,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3673,9 +3696,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3773,9 +3796,9 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       # A package whose publish job succeeded in this run must be on the registry (retried); the other is notice-only.
       - name: Check train lock integrity against the registry
         env:
@@ -3857,9 +3880,9 @@ jobs:
             contracts|events|chat-core|chat-server|comments|chat-ui|oauth-verify|mcp-auth|mcp-platform|auth-client|auth-ui|flow|cowork-bridge|cowork-desktop|harness|llm-gateway|cluster-mesh|cited-source-viewer|artifacts|local-scheduler) ;;
             *) echo "::error title=Bootstrap publish::target '${BOOTSTRAP_TARGET}' is not one explicit declared package (no 'all' bootstrap)"; exit 1 ;;
           esac
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Write NPM_TOKEN to file
         run: |
           mkdir -p /tmp/sentropic-secrets
@@ -3986,7 +4009,7 @@ jobs:
         && (inputs.capacity_publish_dry_run == true || (needs.publish-api-image.result == 'skipped'
           && needs.publish-ui-image.result == 'skipped'))))
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Decode the preprod kubeconfig from secret
         env:
           KUBE_CONFIG_DATA_PREPROD: ${{ secrets.KUBE_CONFIG_DATA_PREPROD }}
@@ -4078,6 +4101,7 @@ jobs:
       - validate-harness
       - validate-local-scheduler
       - validate-live-speech
+      - validate-pages
       - validate-remote
       - build-api-image
       - api-image-guards
@@ -4115,7 +4139,7 @@ jobs:
         run: |
           echo "::error::Fixture-only run is not merge evidence"
           exit 1
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/download-artifact@v4
         with:
           name: ci-expected-${{ github.run_id }}-${{ needs.changes.outputs.expected_attempt }}
@@ -4197,7 +4221,7 @@ jobs:
       publish-chat-server, publish-comments, publish-flow, publish-harness, publish-local-scheduler,
       bootstrap-publish]
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/download-artifact@v4
         with:
           name: ci-expected-${{ github.run_id }}-${{ needs.changes.outputs.expected_attempt }}

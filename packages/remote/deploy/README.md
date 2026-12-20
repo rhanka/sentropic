@@ -64,6 +64,54 @@ Each session stays private until shared. Enrollment grants neither writing nor
 workspace links. Confirm each new workspace individually before sharing with
 `/h2a:rc`. The client owns that command and QR flow.
 
+## Workstation renewal
+
+Project a separate, stable 32-byte key (canonical base64) in
+`REMOTE_REFRESH_NONCE_KEY` across replicas. The migration Job grants the app
+access to the shared nonce ledger. The edge must forward the following JSON
+POST routes under `/enrolment/v1/` without browser credentials or caching.
+
+- `status` uses the signed Cluster Mesh status request and its single-use nonce.
+- `refresh/challenge` takes the pinned mesh, endpoint, tenant, node and enrollment
+  tuple. The response alone grants no access.
+- `refresh` consumes the bound challenge with the node signature. It cannot
+  extend the hard enrollment limit or the deployment timebox.
+
+The status response is unsigned and carries no permissions. It cannot authorize a workspace,
+activate a pair or grant control. A hold requires fresh human verification.
+Open a new trunk after renewal to use the updated link deadline. Previously
+issued authority remains bounded by the original connection deadline.
+
+## Workstation profile distribution
+
+For h2a #1182, export a version 1 profile from the approved configuration.
+Pass a JSON object on standard input with two members.
+
+- `site` contains the non-secret environment map for `readRemoteConfig`, including
+  Secret reference names. Omit server process options and all credential values.
+- `client` contains `clusterId`, integer `revision`, UTC `expiresAt` with milliseconds,
+  `oauthClientId`, HTTPS `audience` and an array of OAuth `scopes`. Use the cluster's
+  registered workstation PKCE client. It must share the browser client's issuer
+  and subject mapping (`sub`) and have its own client ID. Keep Pages separate.
+
+```sh
+make -f packages/remote/Makefile export-remote-profile DOCKER_CONTEXT=kiri API_PORT=9611 UI_PORT=5911 MAILDEV_UI_PORT=1611 ENV=test-remote-enroll < registration.json > remote-profile.json
+```
+
+On success, mount the file at `REMOTE_CLIENT_PROFILE_PATH`. The site verifies its
+binding fields at startup and serves the exact bytes unchanged (including the
+trailing newline) at `GET /enrolment/v1/profile`. The passkey-authenticated
+Remote empty state fetches `GET /api/v1/enrollment/command` and serves as the
+separate trusted channel carrying the SHA-256 pin (WebAuthn binds the session to
+the site origin):
+
+- Qualification (`--preprod`): `h2a cluster enroll --preprod <clusterId> --profile <publicOrigin>/enrolment/v1/profile --sha256 <64 hex>`
+- Production or enterprise: `h2a cluster enroll --profile <publicOrigin>/enrolment/v1/profile --sha256 <64 hex>`
+
+Increase the revision for each update. A changed cluster, origin, mesh, tenant,
+issuer, subject mapping, client ID, audience, profile kind or trunk requires a new binding. Never repoint an existing
+binding or trust a pin obtained from the profile download itself.
+
 ## Image
 
 - Repository: `ghcr.io/rhanka/sentropic-apps-remote`, deployed by digest only.
