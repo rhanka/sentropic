@@ -36,7 +36,7 @@ Replace the hand-written `changes` path lists in `.github/workflows/ci.yml` with
   - [x] BRCP0-EX1 — `.github/workflows/**` and `scripts/ci/**`. Rationale: owner decision 19/12 (Track 01MA8VM2627DKA09YTE5T9TDR3) mandates replacing the hand-written `changes` path lists with a computed affected set implemented as a unit-tested Node script under `scripts/ci/` and wired into `.github/workflows/ci.yml`; both paths are conditional by default and cannot be avoided for this decision. Impact: ci.yml `changes` job gains a computed-selection step; `scripts/ci/` gains the `ci-affected-set*` modules (graph, lockfile diff, selection/CLI, fixtures, three test suites); no other workflow or script changes. Rollback: revert the PR.
 
 ## Feedback Loop
-- [ ] Dependency: PR #1295 (`ci/merge-queue-trigger`) is OPEN and green (ci-gate SUCCESS, MERGEABLE) as of branch start. Per owner instruction: build the graph script and tests first (independent); when #1295 merges to main, merge origin/main into this branch (merge commit, never rebase/force) and build the ci.yml merge_group wiring on it.
+- [x] Dependency: PR #1295 (`ci/merge-queue-trigger`) MERGED to main on 20/12 (merge commit `c07303894`). origin/main merged into this branch (merge commit, never rebase/force); the Phase 0 BRANCH.md is kept, as in merge `766c4b4cb`. Lot 3 (ci.yml merge_group wiring of the computed affected set) can now build on the merged merge_group trigger.
 
 ## AI Flaky tests
 - [x] None expected. CI-only change; the new test is a pure Node unit suite (node:test) over fixture workspaces.
@@ -87,7 +87,7 @@ Replace the hand-written `changes` path lists in `.github/workflows/ci.yml` with
   - [ ] Q1 correction kept: no image build/scan/restore job removed or weakened; image jobs keep their current triggers.
 
 - [ ] **Lot 3 — ci.yml wiring (after PR #1295 merges)**
-  - [ ] Merge origin/main into this branch (merge commit) once #1295 is merged.
+  - [x] Merge origin/main into this branch (merge commit) once #1295 is merged. Done 20/12: origin/main (`c07303894`, PR #1295 merged) merged in; Phase 0 BRANCH.md kept.
   - [ ] `changes` job: run `scripts/ci/ci-affected-set.mjs` with base/head SHAs (pull_request and merge_group aware, reusing #1295 expressions); emit the same output keys the workflow consumes (`global`, `api`, `ui`, per-package lanes, `matched_filters`).
   - [ ] Keep required check names (`changes`, `enforce-package-bump`, `validate-publishable-manifests`, `ci-gate`, `scan / scan-commits`) reporting on pull_request AND merge_group.
   - [ ] ci-gate stays fail closed: a skipped job counts as success only when the computed affected set excludes it explicitly (existing `evaluateExpected` selected/required semantics preserved).
