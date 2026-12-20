@@ -10,7 +10,7 @@ import {
   type MessagingProductAuthorizationPort,
   type NativeDrainCoordinatorPort,
 } from '../src/index.js';
-import type { DurableMessagingPort } from '../src/messaging/durable-contracts.js';
+import type { DurableMessagingOptions, DurableMessagingPort } from '../src/messaging/durable-contracts.js';
 import { openSqliteMessagingStore } from '../src/messaging/sqlite.js';
 import { createPostgresMessagingStore } from '../src/messaging/postgres.js';
 import { pgEnabled, testPgDriver } from './storage/pg-driver.js';
@@ -47,7 +47,7 @@ export const closeAllMessagingFixtures = async (): Promise<void> => {
 export async function openMessagingFixture(
   backend: MessagingBackend,
   input: {
-    readonly options?: Partial<BoundedLocalMessagingOptions>;
+    readonly options?: Partial<DurableMessagingOptions>;
     readonly authorize?: AuthorizationHandler;
     readonly routes?: RouteHandler;
   } = {},
@@ -61,7 +61,7 @@ export async function openMessagingFixture(
   }));
   let resolve: RouteHandler = input.routes ?? (async () => ['mailbox-b', 'mailbox-a', 'mailbox-a']);
 
-  const options: BoundedLocalMessagingOptions = {
+  const options: DurableMessagingOptions = {
     maxMessages: 20, maxBytes: 100_000, maxMessageBytes: 10_000,
     maxSubscriptions: 4, defaultVisibilityTimeoutMs: 100,
     maxVisibilityTimeoutMs: 1_000, ackTombstoneTtlMs: 1_000,
