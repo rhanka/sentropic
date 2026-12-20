@@ -1,0 +1,65 @@
+{
+  "schema": "sentropic.remote-scope-exceptions.v1",
+  "entries": [
+    {
+      "repo": "sentropic",
+      "path": "packages/cluster-mesh/src/workstation/shared/locks.ts",
+      "classification": "local-adaptation",
+      "rationale": "Re-entrant O_CREAT|O_EXCL file lock adapter replacing h2a's 1,304-line succession-lock.ts + handover/mutation.js dependency for keyring, exclusions, and share-allowlist."
+    },
+    {
+      "repo": "sentropic",
+      "path": "packages/cluster-mesh/src/workstation/shared/key-fingerprint.ts",
+      "classification": "dedup-delegate",
+      "rationale": "Delegates formatWET2Fingerprint to existing enrolmentFingerprint in node-enrolment/types.ts to avoid duplicate clause-24 formatting logic."
+    },
+    {
+      "repo": "sentropic",
+      "path": "packages/cluster-mesh/src/workstation/link/presence-port.ts",
+      "classification": "host-seam",
+      "rationale": "Host-injected presence reader and launch classifier seam avoiding import of h2a's 987-line local-files/presence.ts and 1,006-line mirror/sanitize.ts."
+    },
+    {
+      "repo": "sentropic",
+      "path": "packages/cluster-mesh/src/workstation/enrolment-client/durable-workspace-id.ts",
+      "classification": "verbatim-extract",
+      "rationale": "Exact extract of normalizeRootCommits and computeDurableWorkspaceId from h2a conductor-launch.ts needed by workspace-binding.ts."
+    },
+    {
+      "repo": "sentropic",
+      "path": "packages/cluster-mesh/src/workstation/consent/tty-posix.ts",
+      "classification": "node-only-adapter",
+      "rationale": "Isolated POSIX /dev/tty opener so ./workstation/consent remains browser-safe and pure."
+    },
+    {
+      "repo": "sentropic",
+      "path": "packages/cluster-mesh/src/workspace-store/",
+      "classification": "excluded-out-of-scope",
+      "rationale": "REVIEW-opus55 D4: npm-store hashing/leasing is not part of Remote and is excluded from the sentropic numerator."
+    },
+    {
+      "repo": "h2a",
+      "path": "packages/h2a/src/runtime/local-files/presence.ts",
+      "classification": "h2a-local-retained",
+      "rationale": "Host-local filesystem presence scanner injected into cluster-mesh via registerPresenceReader in PR-H2."
+    },
+    {
+      "repo": "h2a",
+      "path": "packages/h2a/src/runtime/mirror/sanitize.ts",
+      "classification": "h2a-local-retained",
+      "rationale": "Host-local presence mirror sanitizer retained in h2a until PR-H4 cleanup."
+    },
+    {
+      "repo": "h2a",
+      "path": "packages/h2a/src/runtime/remote-agent/trunk-client.ts",
+      "classification": "pending-deletion-pr-h2",
+      "rationale": "Counted on h2a side until PR-H2 switches to @sentropic/cluster-mesh/workstation/link and deletes trunk-client.ts + types/trunk-contract/wire-ids."
+    },
+    {
+      "repo": "h2a",
+      "path": "packages/h2a-runtime/src/sentropic/auth-token.ts",
+      "classification": "pending-deletion-pr-h2",
+      "rationale": "Moved verbatim into cluster-mesh in PR-S-CM2; still counted on h2a side until deleted in PR-H2."
+    }
+  ]
+}
