@@ -15,7 +15,7 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -45,8 +45,15 @@ export interface Q0PreparedCorpus {
 }
 
 const detectGitExecutable = (): string | null => {
-  const probe = spawnSync('git', ['--version'], { encoding: 'utf8' });
-  return probe.status === 0 ? 'git' : null;
+  const probe = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' });
+  if (probe.status !== 0) return null;
+  const candidate = probe.stdout.trim();
+  if (!candidate) return null;
+  try {
+    return realpathSync(candidate);
+  } catch {
+    return null;
+  }
 };
 
 const deterministicHexOid = (label: string): string =>
