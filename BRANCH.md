@@ -73,4 +73,8 @@
 - [x] Integrate main through 871939035, retaining artifacts 0.2.35 and auth-hono 0.19.3 in the selected fixture.
 - [x] Integrate main through 9c7a5c869, retaining auth-hono 0.19.3 and the CI-packed auth-ui 0.9.4 pin in the selected fixture.
 - [x] Cross-review by Mistral 5 Flash of #1281 and its stack on 87a797284: no findings.
+- [x] Replace semantic prompt-bar quick chips with raw keys sending single digits without Enter (verified against all five CLI menus).
+- [ ] Configure enabled enrollment usages from config and accept observe+operate in open route.
+- [ ] Display requested view and control permissions on the approval page and enforce uppercase code input.
+- [ ] Verify observe+operate enrollment and the trunk write check in unit and PostgreSQL tests.
 - [ ] Verify final PR checks and review.
