@@ -30,6 +30,13 @@ export interface TrunkCatalogueSourceRow {
   startedAt: string;
   instanceId?: string;
   instanceStatus?: 'live' | 'revoked';
+  lastHeartbeat?: string;
+  operable?: boolean;
+  excluded?: boolean;
+  generation?: string;
+  incarnation?: string;
+  shareRevision?: string;
+  workspaceId?: string;
 }
 
 export interface TrunkCatalogueSlice {
