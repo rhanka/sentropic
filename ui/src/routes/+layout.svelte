@@ -62,6 +62,7 @@
     '/folders',
     '/folder',
     '/initiative',
+    '/workspaces',
     '/matrix',
     '/dashboard',
     '/dashboard-tmp',
@@ -83,7 +84,8 @@
       path.startsWith('/organizations/') ||
       path.startsWith('/folders/') ||
       path.startsWith('/folder/') ||
-      path.startsWith('/initiative/')
+      path.startsWith('/initiative/') ||
+      path.startsWith('/workspaces/')
     ) {
       return true;
     }
