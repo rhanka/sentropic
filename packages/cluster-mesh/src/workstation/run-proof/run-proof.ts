@@ -5,6 +5,12 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { types } from "node:util";
 export interface AgentProcessIdentity { readonly bootId: string; readonly pidNamespace: string; readonly pid: number; readonly startTime: number; }
+/**
+ * Minimal structural subset of h2a `provider-evidence.ts`
+ * (`ReturnType<typeof observe>`): only `launchId` and `agentProcessIdentity`
+ * are read here via `Pick`, so callers must not assume full field parity with
+ * h2a's richer evidence record.
+ */
 export interface ProviderEvidence { readonly launchId: string; readonly agentProcessIdentity: AgentProcessIdentity; }
 import type { RemoteNativeInventoryReader } from "../link/catalogue-watch.js";
 import { nativeCatalogueSid } from "../shared/wire-ids.js";
