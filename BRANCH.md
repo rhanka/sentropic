@@ -28,6 +28,7 @@ Implement durable SQLite and PostgreSQL backends for `@sentropic/cluster-mesh` m
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
   - `packages/cluster-mesh/tests/messaging-*.spec.ts`
   - `packages/cluster-mesh/tests/messaging-fixture.ts`
+  - `packages/cluster-mesh/tests/messaging-durable-fixture.ts`
   - `packages/cluster-mesh/tests/messaging/**`
   - `packages/cluster-mesh/tests/dossier-return*.spec.ts`
   - `packages/cluster-mesh/tests/storage/postgres-messaging.spec.ts`
@@ -43,11 +44,13 @@ Implement durable SQLite and PostgreSQL backends for `@sentropic/cluster-mesh` m
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `.github/workflows/**`
   - `package-lock.json`
+  - `api/package-lock.json`
 - **Exception process**:
   - [x] BR36-EX1 — Allow conditional path `package-lock.json`: refreshed via `make lock-root` (`packages/cluster-mesh` `0.31.5` -> `0.32.0`, 1-line diff) to satisfy the CI release-train lock-sync check in `changes`. Impact: root workspace lockfile matches `packages/cluster-mesh/package.json`; no dependency graph changes. Rollback: revert this commit (alongside the version bump if reverted).
+  - [x] BR36-EX2 — Allow conditional path `api/package-lock.json`: refreshed via `make lock-api` (`@sentropic/cluster-mesh` `0.31.5` -> `0.32.0` and `@sentropic/auth-hono` `0.19.2` -> `0.19.3`, 2-line diff) to match `packages/cluster-mesh/package.json`, `packages/auth-hono/package.json`, and root `package-lock.json`. Impact: zero dependency graph changes. Rollback: revert the lock sync commit.
 
 ## Feedback Loop
-- [ ] attention: Shared Pages + Remote instance takeover table inventory (8 new tables, created idempotently per SQLite DB or PostgreSQL schema): `cm_msg_messages`, `cm_msg_mailboxes`, `cm_msg_deliveries`, `cm_msg_ack_tombstones`, `cm_msg_drains`, `cm_dossier_mailboxes`, `cm_dossier_registrations`, `cm_dossier_registration_releases`.
+- [ ] attention: Shared Pages + Remote instance takeover table inventory (9 new tables, created idempotently per SQLite DB or PostgreSQL schema): `cm_msg_schema_version`, `cm_msg_messages`, `cm_msg_mailboxes`, `cm_msg_deliveries`, `cm_msg_ack_tombstones`, `cm_msg_drains`, `cm_dossier_mailboxes`, `cm_dossier_registrations`, `cm_dossier_registration_releases`.
 - [ ] attention: Owner lifted M01 D-A (2026-12-19): durable persistence uses cluster-mesh SQLite locally and PostgreSQL in the online cluster — the same backends as the memory module. Retention (14 days max, purge on close) is a configurable design default, not an owner decision.
 - [ ] attention: F2 alignment: `nativeMessageId` helper emits `<commentId>@<editedAt|orig>@<live|archived>` and `sourceId` is per registration (`dossier-return:<registrationId>`), preventing producer deadlock on `invalid_batch` across edits/archives.
 - [ ] attention: F4/F7/F8 alignment: mailboxes are keyed by `(ownerPrincipalId, relay)` with server-minted opaque IDs; requester stores only `{ instance, h2aSessionId }`; `proof` is forced/validated to `'native-required'`; close purges the registration's messages and deliveries (including leased deliveries); health counts expose `{ pending, oldestPendingAt, expiredSinceLastPop, quarantined }` with zero bodies.
@@ -112,3 +115,11 @@ Implement durable SQLite and PostgreSQL backends for `@sentropic/cluster-mesh` m
   - [x] Push `feat/return-flow-messaging-store` and open ready (non-draft) PR (#1293) using `BRANCH.md` content plus the takeover table inventory.
   - [ ] Monitor PR CI via `gh` and resolve any branch-caused red jobs.
   - [ ] Run `make clean-node-modules`, `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-down ENV=test-rf-s36`, and `make down ENV=test-rf-s36`.
+
+- [x] **Lot 7 — Review fix round (Mistral CHANGES REQUESTED)**
+  - [x] Add `cm_msg_schema_version` table and versioned migrations (`applyMessagingMigrations`, `MESSAGING_SCHEMA_VERSION = 2`) with additive `fence_lease_id` column and missing indexes (`lease_subscription_id`, `lease_id`, `lease_expires_at`, `expires_at`, `fence_lease_id`).
+  - [x] Bound `cleanupDurableState` with `LIMIT` + set-based deletes and add `DurableCleanupScheduler` throttling (`cleanupBatchSize` / `cleanupIntervalMs`); remove N+1 purge loops and full-table `cm_msg_drains` scan.
+  - [x] Wire `retentionMs` as storage `expires_at` ceiling without mutating wire payload; document `purgeRegistration` trust boundary in `durable-contracts.ts`.
+  - [x] Add `tests/messaging-durable-evolution.spec.ts` and `tests/messaging-durable-cleanup.spec.ts`, enrolled in `tests/storage/postgres-messaging.spec.ts`.
+  - [x] Sync `api/package-lock.json` via `make lock-api` (`@sentropic/cluster-mesh` `0.32.0`, `@sentropic/auth-hono` `0.19.3`, `BR36-EX2`).
+  - [x] Check PR #1296 status before pushing: still open on 2026-12-20, so keep `0.32.0` until #1296 merges.
