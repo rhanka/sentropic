@@ -20,8 +20,14 @@ Add the `@sentropic/cluster-mesh@0.33.0` workstation subpaths, reconcile SG-8 `c
   - `packages/cluster-mesh/CHANGELOG.md`
   - `packages/cluster-mesh/src/trunk/catalogue.ts`
   - `packages/cluster-mesh/src/trunk/records.ts`
+  - `packages/cluster-mesh/src/memory/host-entry.ts`
+  - `packages/cluster-mesh/src/modules/catalog.ts`
   - `packages/cluster-mesh/src/workstation/**`
   - `packages/cluster-mesh/tests/workstation/**`
+  - `packages/cluster-mesh/tests/modules/registry.spec.ts`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
+  - `packages/cluster-mesh/tests/remote/trunk-operational-inventory.spec.ts`
+  - `packages/cluster-mesh/tests/remote/trunk-ownership-closure.spec.ts`
   - `scripts/ci/package-qualification-dag.test.mjs`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
@@ -108,4 +114,5 @@ Add the `@sentropic/cluster-mesh@0.33.0` workstation subpaths, reconcile SG-8 `c
   - [x] Add real `h2a` `toWireRow` JSON fixture with provenance SHA to `tests/workstation/sg8-conformance.spec.ts`.
   - [x] Add Node 22 import smoke step on `validate-cluster-mesh` `matrix.lane == 'source'` (`BRCM1-EX6`) and update `scripts/ci/package-qualification-dag.test.mjs`.
   - [x] Run bounded local tests (`sg8-conformance`, `test-ci-package-qualification-dag`, `test-ci-expected-results`, `test-ci-unit-graph`, `test-ci-consumer-contracts`, `test-ci-compatibility`, `test-publishable-manifests`, `test-ci-dag`, `test-ci-static`, `make scope-check`).
+  - [x] Fix `validate-cluster-mesh` CI findings (`host-entry.ts` `0.33.0`, `catalog.ts` `<0.34.0`, `fixtures/selected` `0.33.0`, `catalogue-privacy` -> `trunk/index.js` + pinned trunk consumers & latent `ENTRY_POINTS` double-prefix fix).
   - [ ] Push atomic commits (<150 lines each), update PR #1296 body, and monitor CI to green.
