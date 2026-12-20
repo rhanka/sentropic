@@ -9,8 +9,10 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   DEFAULT_WORKSTATION_POLICY,
   LANE_SLICE,
+  acquireExternalWorktreeLock,
   buildLaneScopeArgs,
   buildSupervisorServiceArgs,
+  createFileCapacityAdmission,
   createLanePilot,
   executeSupervisedLane,
   reapOrphanedLanes,
@@ -62,6 +64,10 @@ function initGit(root: string): { commonGitDir: string; wt: string; baseSha: str
 
 const HAS_GIT = (() => {
   const probe = spawnSync('/usr/bin/git', ['--version'], { stdio: 'ignore' });
+  return !probe.error && probe.status === 0;
+})();
+const HAS_FLOCK = (() => {
+  const probe = spawnSync('flock', ['--version'], { stdio: 'ignore' });
   return !probe.error && probe.status === 0;
 })();
 
@@ -116,6 +122,62 @@ describe('lane-pilot scope runner, N3 reaper, supervisor, and doctor', () => {
     expect(existsSync(runTmp)).toBe(false);
     expect(readFileSync(join(mirrorDir, 'l1.done'), 'utf8')).toBe('done\n');
     expect(JSON.parse(readFileSync(join(mirrorDir, 'l1.result.json'), 'utf8')).state).toBe('done');
+  });
+
+  it.skipIf(!HAS_GIT || !HAS_FLOCK)('AT-M4: two concurrent executeSupervisedLane runs cannot both pass admission at maxTotalLanes - 1', async () => {
+    const root = tmp(), stateDir = join(root, 'state');
+    const gitA = initGit(join(root, 'a')), gitB = initGit(join(root, 'b'));
+    const policy = { ...DEFAULT_WORKSTATION_POLICY, stateDir, maxTotalLanes: 2 };
+    const pre = createFileCapacityAdmission({ stateDir, policy, generationId: 'lane-pilot' });
+    expect(pre.reserveBeforeSpawn({ reservationId: 'pre-existing', subjectRef: 'c:pre' }).ok).toBe(true);
+    const makePlan = (runId: string, git: ReturnType<typeof initGit>, wtRoot: string) => ({
+      runId, policy, stateDir,
+      worktree: { worktree: git.wt, repoRoot: join(wtRoot, 'repo'), commonGitDir: git.commonGitDir, linkedGitDir: join(git.commonGitDir, 'worktrees', 'wt'), branch: 'lane-1', baseSha: git.baseSha },
+      model: 'gemini-helium-high', runTmp: join(stateDir, 'tmp', runId),
+      resultPath: join(stateDir, 'runs', `${runId}.result.json`), manifestPath: join(stateDir, 'runs', `${runId}.lane.json`), doneFile: join(stateDir, 'runs', `${runId}.done`),
+      req: { laneName: runId, conductor: 'c', profile: 'agy' as const, role: 'build' as const, worktree: git.wt, authorizedRepoRoot: join(wtRoot, 'repo'), idleTimeoutMs: 500, harness: { prompt: 'work' } },
+    });
+    const deps = {
+      gateStore: fakeGateStore(), gateDir: join(root, 'gate'),
+      gateDeps: { now: (() => { let t = 0; return () => (t += 100); })(), memAvailableKiB: () => 32 * 1024 * 1024, psiSomeAvg10: () => 0, acquireStartSpacing: async () => {} },
+      admissionProbes: { freeDiskBytes: () => 100 * 1024 ** 3, composeProjects: () => [], scopeUnits: () => [] },
+      useScopeWrapper: false,
+      spawnImpl: fakeSpawn((child) => { setTimeout(() => { child.stdout.write('{"model":"gemini-helium-high"}\n'); child.emit('exit', 0); }, 40); }),
+    };
+    const [r1, r2] = await Promise.all([
+      executeSupervisedLane(makePlan('r1', gitA, join(root, 'a')), deps),
+      executeSupervisedLane(makePlan('r2', gitB, join(root, 'b')), deps),
+    ]);
+    const states = [r1, r2].map((r) => r.state).sort();
+    expect(states).toEqual(['done', 'failed']);
+    const failed = [r1, r2].find((r) => r.state === 'failed');
+    expect(failed?.code).toBe('lane-admission-lanes');
+    expect(pre.reserved).toBe(1);
+    pre.release('pre-existing');
+    expect(pre.reserved).toBe(0);
+  });
+
+  it.skipIf(!HAS_GIT)('AT-M2: detached systemd-run spawn failure returns failed and unlocks the worktree immediately', async () => {
+    const root = tmp(), stateDir = join(root, 'state');
+    const git = initGit(root);
+    const pilot = createLanePilot({
+      policy: { ...DEFAULT_WORKSTATION_POLICY, stateDir },
+      doctorDeps: { nodeVersion: '24.18.0' },
+      ipcSocket: { fake: true },
+      peerCredReader: () => ({ pid: 1001, uid: 1000, gid: 1000 }),
+      readCgroup: () => '0::/user.slice/h2a-agents.slice/h2a-cond.scope\n',
+      admissionProbes: { freeDiskBytes: () => 100 * 1024 ** 3, composeProjects: () => [], scopeUnits: () => [] },
+      systemdRunBin: join(root, 'missing-systemd-run'),
+    });
+    const receipt = await pilot.launchHeadlessLane({
+      laneName: 'l-det', conductor: 'c', profile: 'agy', role: 'build',
+      worktree: git.wt, authorizedRepoRoot: join(root, 'repo'), foreground: false, harness: { prompt: 'hi' },
+    });
+    expect(receipt.state).toBe('failed');
+    expect(receipt.code).toBe('lane-cage-unavailable');
+    const relock = acquireExternalWorktreeLock(stateDir, git.wt, 4242, () => true);
+    expect(relock.ok).toBe(true);
+    if (relock.ok) relock.handle.release();
   });
 
   it('tears down compose projects and runs doctor/status port checks', async () => {
