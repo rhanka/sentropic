@@ -8,7 +8,7 @@
 - [x] No migration in `api/drizzle/*.sql`.
 - [x] Make-only workflow, ports `API_PORT=9621 UI_PORT=5921 MAILDEV_UI_PORT=1621`, `ENV=test-pages-m1` passed last.
 - [x] Relocated files stay byte-identical to the source commit; `package.json`, `package-lock.json` and `Makefile` are wiring-adapted.
-- [x] Source commit: sentropic-apps `176512a` at relocation, re-synced to sentropic-apps `0e48404` (182/182 relocated files match by SHA-256).
+- [x] Source commit: sentropic-apps `176512a` at relocation, re-synced to `0e48404` and `f105a3a` (182/182 relocated files match by SHA-256).
 - [x] PR 04 items stay deferred: equivalence guard test, workspace and jose topology lane, disposable-DB lane, workspace-artifacts topology.
 - [x] All new text in English.
 
@@ -20,6 +20,7 @@
   - `package-lock.json`
   - `scripts/ci/api-tool-deps-key.mjs`
   - `scripts/ci/api-tool-deps-key.test.mjs`
+  - `scripts/ci/ci-expected-results.test.mjs`
   - `scripts/ci/ci-lockfile-installs.mjs`
   - `scripts/ci/ci-lockfile-installs.test.mjs`
   - `scripts/ci/consumer-boundaries.json`
@@ -38,7 +39,7 @@
   - [x] BR03-EX2 — `.github/workflows/ci.yml`: `pages` change filter, `validate-pages` job, `ci-gate` need. Rationale: the package had no CI member (PR 04 fold allowed by the split ruling). Impact: one static lane. Rollback: delete the filter, job and need.
 
 ## Feedback Loop
-- [x] attention: sentropic-apps PRs #113 and #114 (open on 2026-12-19) change `server/v1/comments-authority.ts`, `tests/artifact-comments-list.test.ts` and `tests/comments-listings.test.ts`; not in this PR, relayed to the sentropic conductor for stp-apps.
+- [x] attention: sentropic-apps PR #113 (`f105a3a`) is merged and re-synced here; PRs #114 and #115 (open on 2026-12-19) are not in this PR and relayed to the sentropic conductor for stp-apps.
 - [x] acknowledge: `@sentropic/oauth-verify` 0.1.1 is on npm (registry check 2026-12-19).
 
 ## AI Flaky tests
@@ -65,5 +66,6 @@
 - [x] **Lot 2 — Merge-ready**
   - [x] Merge origin/main, keep both `pages` and `remote` inventories.
   - [x] Re-sync 30 relocated files to sentropic-apps@0e48404, pin artifacts 0.2.34.
-  - [ ] Lot gate: `make build-pages typecheck-pages lint-pages test-pages ENV=test-pages-m1`.
+  - [x] Re-sync 3 relocated files to sentropic-apps@f105a3a (#113) and update README equivalence notes.
+  - [x] Lot gate: `make build-pages typecheck-pages lint-pages test-pages ENV=test-pages-m1` (48 files: 309 passed, 0 failed, 23 skipped; `v0-server` with local `PAGES_TEST_APPARMOR=unconfined`).
   - [ ] PR CI green.
