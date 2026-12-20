@@ -23,6 +23,10 @@
     "./artifact-hono": {
       "types": "./dist/artifact-hono.d.ts",
       "import": "./dist/artifact-hono.js"
+    },
+    "./decision-answer": {
+      "types": "./dist/decision-answer/index.d.ts",
+      "import": "./dist/decision-answer/index.js"
     }
   },
   "files": [
