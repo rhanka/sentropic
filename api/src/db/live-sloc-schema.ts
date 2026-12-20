@@ -1,4 +1,4 @@
-import { boolean, check, index, integer, jsonb, pgSchema, primaryKey, text, timestamp } from 'drizzle-orm/pg-core';
+import { bigint, boolean, check, index, integer, jsonb, pgSchema, primaryKey, text, timestamp, unique } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 
 const controlSchema = pgSchema('control');
@@ -65,6 +65,21 @@ export const liveGitSlocWatermarks = controlSchema.table(
   }),
 );
 
+export const liveGitSlocGenerations = controlSchema.table(
+  'live_git_sloc_generations',
+  {
+    tenantId: text('tenant_id').notNull(),
+    cloneId: text('clone_id').notNull(),
+    rulesVersion: text('rules_version').notNull(),
+    generationId: text('generation_id').notNull(),
+    seq: bigint('seq', { mode: 'number' }).notNull(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.tenantId, t.cloneId, t.rulesVersion, t.generationId] }),
+    seqUnique: unique('live_git_sloc_generations_seq_unique').on(t.tenantId, t.cloneId, t.rulesVersion, t.seq),
+  }),
+);
+
 export const liveGitSlocPrs = controlSchema.table(
   'live_git_sloc_prs',
   {
@@ -92,7 +107,7 @@ export const liveGitSlocPrs = controlSchema.table(
   },
   (t) => ({
     pk: primaryKey({ columns: [t.tenantId, t.cloneId, t.generationId, t.repoOwner, t.repoName, t.prNumber, t.headOid, t.rulesVersion] }),
-    stateIdx: index('live_git_sloc_prs_state_idx').on(t.tenantId, t.cloneId, t.generationId, t.state, t.updatedAt, t.prNumber),
+    stateIdx: index('live_git_sloc_prs_state_idx').on(t.tenantId, t.cloneId, t.generationId, t.state, t.updatedAt.desc(), t.prNumber.asc()),
     stateCheck: check('live_git_sloc_prs_state_check', sql`${t.state} IN ('open', 'closed', 'merged')`),
   }),
 );
