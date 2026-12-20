@@ -423,4 +423,14 @@ test('G1 threadReleaseId equals the releaseId returned by the artifacts publish 
   assert.equal(read.rows[0].body, 'on-second-release');
   assert.equal(read.rows[0].threadReleaseId, publishedReleaseId);
   assert.notEqual(read.rows[0].threadReleaseId, first.releaseId);
+
+  // The real MCP path end to end, with a token shaped like an IdP access token: no email, no email_verified.
+  const token = await idp.accessToken({ sub: 'owner', aud: site + '/api/v1/mcp/apps/pages', scope: 'pages:artifacts:read', client_id: 'h2a' });
+  const mcp = await call('/api/v1/mcp/apps/pages', {
+    method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'artifacts_comments_list', arguments: { artifactId } } }) });
+  assert.equal(mcp.status, 200, mcp.body);
+  const listed = (JSON.parse(mcp.body) as { result: { isError: boolean; structuredContent: { items: { body: string; threadReleaseId: string }[] } } }).result;
+  assert.equal(listed.isError, false, JSON.stringify(listed));
+  assert.deepEqual(listed.structuredContent.items.map((item) => [item.body, item.threadReleaseId]), [['on-second-release', publishedReleaseId]]);
 });
