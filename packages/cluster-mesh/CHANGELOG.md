@@ -1,15 +1,46 @@
 # Changelog
 
-## 0.31.6
+## 0.33.1
 
 - Accept `@sentropic/comments` 0.5.x as an optional peer (`^0.3.0 || ^0.4.0 || ^0.5.0`,
   catalog `COMMENTS_RANGE` widened to match): the 0.5.0 release adds the
   browser-safe `./decision-answer` subpath without touching the M1 storage
   members the comments namespace binds (`createAnnotationRevision`,
   `validateCapacityDescriptor`, `hashRecord`). Patch release required by the
-  enforce-package-bump gate (src/modules/catalog.ts changed); PR #1293
-  (rf-s36) keeps its own 0.32.0 minor bump and rebases on main if it
-  merges second.
+  enforce-package-bump gate (src/modules/catalog.ts changed); rebased on top of
+  0.33.0 (PR #1296). PR #1293 (rf-s36) keeps its own 0.32.0 minor bump and
+  rebases on main if it merges second.
+
+## 0.33.0
+
+- Remote V6 workstation core (PR-S-CM1; skips `0.32.0`, reserved by `#1293`):
+  - SG-8 trunk wire reconciliation: `catRow` and `TrunkCatalogueSourceRow` accept
+    optional `lastHeartbeat`, `operable`, `excluded`, `generation`, `incarnation`,
+    `shareRevision`, and Sentropic `workspaceId` (rejecting local `ws:` prefixes)
+    while keeping strict `trunk_schema_unknown_field` rejection.
+  - Added `./workstation/consent` (`resolveRemoteControlEnabled` default-on flag
+    resolver and canonical `h2a cluster enroll` CLI option schema).
+  - Added `./workstation/catalogue-privacy` (V9 private-by-default catalogue
+    filter, share allowlist/revocation/exclusions/serving-state policy, local
+    path and `ws:` stripping).
+  - Added `./workstation/profile` (HTTPS-only pinned SHA-256 / Ed25519 profile
+    verifier, no-redirect 16 KiB fetcher, revision immutability, atomic `0600`
+    store).
+  - Added `./workstation/enrolment-client` (S256 PKCE helpers, `0600` token
+    store, refresh lock, Ed25519 node-key/record store, ceremony open/poll over
+    `./node-enrolment/wire`, and unsigned `EnrolmentStatusOutcome` gate).
+  - Added `./workstation/terminal` (moved pure `terminal-modes`, `reset-relay`,
+    `session-links`, `screen-shadow`, `terminal-reply-filter`, extracted pure
+    `modal-detectors`, `cli-question`, and `control-reclaim` with injected
+    `HeadlessCtor` and zero `@xterm/headless` or OS built-in dependencies).
+  - Added `./workstation/process-pilot` FOUNDATION Point 3 port declarations.
+  - Added transitive subpath import-graph boundary tests (`browser-safe` vs
+    `node-only`; bans `hono`, `pg`, `node:sqlite`, `@playwright/*`, `happy-dom`,
+    `xterm`, `@xterm/*`).
+  - Note on Node engines: root `engines.node` remains
+    `>=24.15.0 <25.0.0 || >=25.9.0` for the `node:sqlite` `3.51.3` floor;
+    `./workstation/*`, `./trunk`, and `./node-enrolment/wire` use only Node 22+
+    built-ins and are verified on Node 22.
 
 ## 0.31.5
 
