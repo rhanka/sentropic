@@ -80,6 +80,48 @@ describe('C6.1 reducer (from h2a #1199/#1204, F-2/F-3)', () => {
     expect(replay.supersededKeys).toStrictEqual([]);
   });
 
+  it('a same-timestamp archive (editedAt unchanged, live → archived) supersedes with notice archived (Helium round-2 blocking)', () => {
+    // Real Pages archives without bumping editedAt (recorded fixture 2: editedAt null, archived true).
+    const original = comment('c-1', T0, { body: 'D1 A · D2 B' });
+    const archived = comment('c-1', T0, { archived: true }); // same createdAt, editedAt still null
+    expect(decisionAnswerDedupeKey(original)).not.toBe(decisionAnswerDedupeKey(archived));
+    const result = reduceDecisionAnswer(
+      { comment: archived, decisions: bindDecisions(ledger(), archived) },
+      [delivered(original)],
+    );
+    expect(result.supersedes).toStrictEqual({ commentId: 'c-1', editedAt: null });
+    expect(result.notice).toBe('archived');
+    expect(result.supersededKeys).toStrictEqual([decisionAnswerDedupeKey(original)]);
+  });
+
+  it('a same-timestamp archive with editedAt set (T1 → T1, live → archived) also supersedes', () => {
+    const t1 = iso(T0 + 400_000);
+    const original = comment('c-1', T0, { editedAt: t1, body: 'D1 A' });
+    const archived = comment('c-1', T0, { editedAt: t1, archived: true });
+    const result = reduceDecisionAnswer(
+      { comment: archived, decisions: bindDecisions(ledger(), archived) },
+      [delivered(original)],
+    );
+    expect(result.supersedes).toStrictEqual({ commentId: 'c-1', editedAt: t1 });
+    expect(result.notice).toBe('archived');
+    expect(result.supersededKeys).toStrictEqual([decisionAnswerDedupeKey(original)]);
+  });
+
+  it('a stale replay does not fall through to the cross-comment rule (Helium minor 2)', () => {
+    // c-0 (D1 A) is deposited. c-1 is edited to D2 B and delivered. Then a late
+    // replay of the ORIGINAL unedited c-1 (D1 A) arrives — it must not supersede c-0.
+    const c0 = comment('c-0', T0, { body: 'D1 A' });
+    const c1Original = comment('c-1', T0 + 10_000, { body: 'D1 A' });
+    const c1Edit = comment('c-1', T0 + 10_000, { editedAt: iso(T0 + 400_000), body: 'D2 B' });
+    const replay = reduceDecisionAnswer(
+      { comment: c1Original, decisions: bindDecisions(ledger(), c1Original) },
+      [delivered(c0), delivered(c1Edit)],
+    );
+    expect(replay.supersedes).toBeNull();
+    expect(replay.notice).toBeNull();
+    expect(replay.supersededKeys).toStrictEqual([]);
+  });
+
   it('an unrelated code does not supersede; a superseded entry is never superseded again', () => {
     const bound = comment('c-1', T0, { body: 'D1 A' });
     const unrelated = comment('c-3', T0 + 70_000, { body: 'D2 A' });
