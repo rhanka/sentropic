@@ -39,7 +39,7 @@ Implement durable SQLite and PostgreSQL backends for `@sentropic/cluster-mesh` m
   - `.github/workflows/**`
   - `package-lock.json`
 - **Exception process**:
-  - [ ] No exception declared. If one becomes required, declare `BRRF36-EXn` here before touching any conditional/forbidden path, with reason, impact, and rollback.
+  - [x] BR36-EX1 — Allow conditional path `package-lock.json`: refreshed via `make lock-root` (`packages/cluster-mesh` `0.31.5` -> `0.32.0`, 1-line diff) to satisfy the CI release-train lock-sync check in `changes`. Impact: root workspace lockfile matches `packages/cluster-mesh/package.json`; no dependency graph changes. Rollback: revert this commit (alongside the version bump if reverted).
 
 ## Feedback Loop
 - [ ] attention: Shared Pages + Remote instance takeover table inventory (8 new tables, created idempotently per SQLite DB or PostgreSQL schema): `cm_msg_messages`, `cm_msg_mailboxes`, `cm_msg_deliveries`, `cm_msg_ack_tombstones`, `cm_msg_drains`, `cm_dossier_mailboxes`, `cm_dossier_registrations`, `cm_dossier_registration_releases`.
@@ -104,6 +104,6 @@ Implement durable SQLite and PostgreSQL backends for `@sentropic/cluster-mesh` m
   - [x] Run `make scope-check` before every commit.
 
 - [ ] **Lot 6 — Final validation & PR**
-  - [ ] Push `feat/return-flow-messaging-store` and open ready (non-draft) PR using `BRANCH.md` content plus the takeover table inventory.
+  - [x] Push `feat/return-flow-messaging-store` and open ready (non-draft) PR (#1293) using `BRANCH.md` content plus the takeover table inventory.
   - [ ] Monitor PR CI via `gh` and resolve any branch-caused red jobs.
   - [ ] Run `make clean-node-modules`, `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-down ENV=test-rf-s36`, and `make down ENV=test-rf-s36`.
