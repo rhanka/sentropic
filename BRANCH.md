@@ -59,9 +59,9 @@
   - [x] Keep `validate-remote` running on main pushes even when `tested_tree == 'true'`, and save/upload `remote-image` artifact on main pushes without altering the 13 `packages/remote/Makefile` steps.
   - [x] Add main-only `publish-remote-image` job (`packages: write`, `concurrency: remote-image-publication`, `make ci-load-image`, `make docker-login`, `node scripts/ci/publish-remote-image.mjs`, upload `ghcr-remote-publication`).
   - [x] Minimally wire `publish-remote-image` into `release-receipts`, `ci-capacity-receipts`, and `remote-image` into `delete-transport-artifacts`.
-- [ ] **Lot 4 — Tests & verification**
-  - [ ] Add `scripts/ci/publish-remote-image.test.mjs` covering publisher behavior (immutable refusal, config/archive/manifest digest equality, anonymous pull check, main-only guard) and `ci.yml` static wiring (main-only, no PR publish, tested-vs-pushed digest equality, `release-receipts` wiring).
-  - [ ] Update `scripts/ci/ci-dag.test.mjs`, `scripts/ci/release-receipt.test.mjs`, and `scripts/ci/ci-static.mk`.
+- [x] **Lot 4 — Tests & verification**
+  - [x] Add `scripts/ci/publish-remote-image.test.mjs` covering publisher behavior (immutable refusal, config/archive/manifest digest equality, anonymous pull check, main-only guard) and `ci.yml` static wiring (main-only, no PR publish, tested-vs-pushed digest equality, `release-receipts` wiring).
+  - [x] Update `scripts/ci/ci-dag.test.mjs`, `scripts/ci/release-receipt.test.mjs`, and `scripts/ci/ci-static.mk`.
   - [ ] Run `make test-ci-static`, `make test-ci-release-receipts`, `make test-ci-dag`, `make test-ci-tested-tree`, `make test-ci-expected-results`, `make test-ghcr-images`, `make test-ci-image-receipts`, and `make -f packages/remote/Makefile test-remote-pipeline` (repo workflow test).
 - [ ] **Lot 5 — PR & CI green**
   - [ ] Open PR to `main` using `BRANCH.md` body and drive CI green.
