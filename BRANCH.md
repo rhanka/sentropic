@@ -141,6 +141,6 @@ Implement durable SQLite and PostgreSQL backends for `@sentropic/cluster-mesh` m
   - [x] Resolve conflicts keeping both sides: BRANCH.md (keep this branch's plan), lockfiles (regenerate), CHANGELOG.md (both 0.39.0 and 0.35.0 entries), package.json (0.39.0), host-entry.ts (publisher 0.39.0), catalog.ts (comments range `>=0.21.0 <0.40.0`), registry.spec.ts (next unqualified minor `0.40.0`), packaging fixtures (0.39.0 tgz pins), package-surface.spec.ts (main's version-agnostic form).
   - [x] Re-version `packages/cluster-mesh/package.json` to `0.39.0` (allocation: #1298=0.36.0, #1300=0.37.0, #1292=0.38.0, #1293=0.39.0).
   - [x] Add `CHANGELOG.md` 0.39.0 entry (supersedes the 0.34.0 entry from Lot 8).
-  - [ ] Regenerate root `package-lock.json` and `api/package-lock.json` via `make lock-root` / `make lock-api`.
-  - [ ] Run publish-related checks bounded (typecheck, build, messaging/dossier-return tests).
+  - [x] Regenerate root `package-lock.json` and `api/package-lock.json` via `make lock-root` / `make lock-api` (both report "up to date" — lockfiles already in sync at 0.39.0 from merge resolution).
+  - [x] Run publish-related checks bounded: `make typecheck-cluster-mesh`, `make lint-cluster-mesh` (0 errors), `make build-cluster-mesh`, `make test-cluster-mesh SCOPE=tests/messaging` (66 passed), `SCOPE=tests/dossier-return` (4 passed), `SCOPE=tests/modules` (108 passed), `SCOPE=tests/workstation` (32 passed).
   - [ ] Push once, watch CI fully green.
