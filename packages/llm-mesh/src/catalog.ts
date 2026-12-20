@@ -550,15 +550,18 @@ export const modelProfiles = [
       },
     },
   },
-  // Gemini Helium (owner request 2026-12-19): Cloud Code catalogue id
-  // `gemini-helium`, served on the effort-suffixed wire ids
+  // Gemini 4 Helium (owner request 2026-12-19): direct Gemini API lists
+  // `models/gemini-4-helium` (next to hydrogen/argon/carbon/neon); Cloud Code
+  // `fetchAvailableModels` serves it on the effort-suffixed wire ids
   // `gemini-helium-{low,medium,high,xhigh}` (agy label "Gemini Helium
-  // (Medium)"). Context window and max output follow the account
+  // (Medium)"). `gemini-helium` stays a routing alias and the Cloud Code wire
+  // base id. Context window and max output follow the account
   // fetchAvailableModels entry (maxTokens 1048576, maxOutputTokens 262144).
+  // Pricing is unset (no verified price source in this repository).
   {
     providerId: 'gemini',
-    modelId: 'gemini-helium',
-    label: 'Gemini Helium',
+    modelId: 'gemini-4-helium',
+    label: 'Gemini 4 Helium',
     reasoningTier: 'advanced',
     defaultTaskHints: ['chat', 'structured', 'summary'],
     capabilities: {
