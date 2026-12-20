@@ -93,9 +93,11 @@ pack-remote-candidates: check-remote-env
 # that resolution before the build. The suite then reads the committed manifests
 # (exact registry pins) over the resolved tree, and the mesh host runs on the
 # packaged `./hono/upgrade-bridge` export, whose types are checked first.
+# Match the image for tarballs already pinned by the standalone lock. Rewriting
+# those URLs to the solver's registry loses Remote-only versions (Elements dependencies).
 .PHONY: test-remote-packed
 test-remote-packed: pack-remote-candidates
-	@$(REMOTE_REPO_RUN) --mount "type=bind,source=$(REMOTE_CANDIDATES_DIR),target=/candidates,readonly" $(REMOTE_NODE_IMAGE) sh -ec ' \
+	@$(REMOTE_REPO_RUN) -e npm_config_replace_registry_host=never --mount "type=bind,source=$(REMOTE_CANDIDATES_DIR),target=/candidates,readonly" $(REMOTE_NODE_IMAGE) sh -ec ' \
 		pkg=/repo/packages/remote; tar -C "$$pkg" --exclude=./node_modules -cf - . | tar -C /work -xf -; \
 		node /repo/scripts/ci/locked-consumer.mjs --loglevel=error /candidates/*.tgz; \
 		node scripts/verify-packed-consumer.mjs /work /candidates/*.tgz; \
@@ -253,6 +255,14 @@ test-remote-image: check-env
 # real, so it takes about six minutes. The image ships the browsers but no
 # playwright package: the lock pins the release that matches its Chromium.
 REMOTE_BROWSER_IMAGE ?= mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe
+# Exercise the issuer screen and the candidate's static assets without a database.
+.PHONY: test-remote-login
+test-remote-login: check-remote-env
+	@mkdir -p "$(REMOTE_REPO_DIR)/tmp/remote-login-shots"
+	@$(subst run --rm,run --init --rm,$(REMOTE_GATE_RUN)) \
+		--mount "type=bind,source=$(REMOTE_REPO_DIR)/tmp/remote-login-shots,target=/shots" $(REMOTE_BROWSER_IMAGE) \
+		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); node build.mjs; nice -n 19 node --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/browser-gate/login.browser.ts'
+
 .PHONY: test-remote-browser
 test-remote-browser: check-env
 	@$(REMOTE_CANDIDATE_GATE) REMOTE_TOOLS_IMAGE="$(REMOTE_BROWSER_IMAGE)" sh "$(REMOTE_PACKAGE_DIR)/scripts/candidate-gate.sh" browser
