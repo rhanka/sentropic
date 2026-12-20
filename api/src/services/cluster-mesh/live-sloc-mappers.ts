@@ -6,6 +6,24 @@ export const COV_RANK: Record<SlocCoverageState, number> = {
   current: 0, pending: 1, partial: 2, stale: 3, unavailable: 4,
 };
 
+const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+// Normalizes a date-only YYYY-MM-DD lower bound to UTC midnight.
+export const normalizeFromBound = (from?: string): string | null => {
+  if (!from) return null;
+  return DATE_ONLY_RE.test(from) ? `${from}T00:00:00.000Z` : from;
+};
+
+// Uses an exclusive next-day UTC upper bound for date-only YYYY-MM-DD strings so
+// PRs updated after 00:00:00 on the final day are kept; full timestamps stay inclusive.
+export const normalizeToBound = (to?: string): { exclusive: string | null; inclusive: string | null } => {
+  if (!to) return { exclusive: null, inclusive: null };
+  if (!DATE_ONLY_RE.test(to)) return { exclusive: null, inclusive: to };
+  const ms = Date.parse(`${to}T00:00:00.000Z`);
+  if (Number.isNaN(ms)) return { exclusive: null, inclusive: to };
+  return { exclusive: new Date(ms + 86_400_000).toISOString(), inclusive: null };
+};
+
 export const zeroTotals = (): SlocClassTotals => ({ added: 0, deleted: 0, net: 0, churn: 0, files: 0, binary: 0 });
 
 export const emptyByClass = (): SlocByClass => ({

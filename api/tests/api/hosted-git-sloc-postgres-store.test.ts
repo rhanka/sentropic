@@ -152,17 +152,67 @@ describe('SLOC-7c PostgresLiveSlocStore', () => {
   it('readSummary_honours_from_to_window_filters', async () => {
     await store.writeGenerationSloc({
       scope: scopeA, cloneId, generationId: 'gen:0000000001', rulesVersion, mode: 'full_reproject',
-      defaultTipOid: '1'.repeat(40), maxCommitterUtc: '2026-12-18T12:00:00.000Z',
+      defaultTipOid: '1'.repeat(40), maxCommitterUtc: '2026-12-31T23:59:59.000Z',
       commits: [],
       buckets: [bucketRow('2026-12-01', 10), bucketRow('2026-12-15', 20), bucketRow('2026-12-31', 40)],
-      prs: [],
+      prs: [
+        prRow(1, 10, '1'.repeat(40), '2026-12-09T23:59:59.999Z'),
+        prRow(2, 10, '2'.repeat(40), '2026-12-10T00:00:00.000Z'),
+        prRow(3, 10, '3'.repeat(40), '2026-12-20T18:30:00.000Z'),
+        prRow(4, 10, '4'.repeat(40), '2026-12-20T23:59:59.999Z'),
+        prRow(5, 10, '5'.repeat(40), '2026-12-21T00:00:00.000Z'),
+      ],
     });
     const ranged = await store.readSummary({
       scope: scopeA, cloneId, rulesVersion, basis: 'default_branch', from: '2026-12-10', to: '2026-12-20',
     });
     expect(ranged?.byClass.prod.added).toBe(20);
     expect(ranged?.commitCount).toBe(1);
+    expect(ranged?.prCounts.merged).toBe(3);
+    const rangedPrs = await store.readPrs({
+      scope: scopeA, cloneId, rulesVersion, from: '2026-12-10', to: '2026-12-20', limit: 10,
+    });
+    expect(rangedPrs.items.map((p) => p.prNumber)).toEqual([4, 3, 2]);
+    const exactUpper = await store.readPrs({
+      scope: scopeA, cloneId, rulesVersion, from: '2026-12-20T00:00:00.000Z', to: '2026-12-20T18:30:00.000Z', limit: 10,
+    });
+    expect(exactUpper.items.map((p) => p.prNumber)).toEqual([3]);
     const all = await store.readSummary({ scope: scopeA, cloneId, rulesVersion, basis: 'default_branch' });
     expect(all?.byClass.prod.added).toBe(70);
+    expect(all?.prCounts.merged).toBe(5);
+  });
+
+  it('readPrs_breaks_same_generation_head_oid_ties_deterministically', async () => {
+    await store.writeGenerationSloc({
+      scope: scopeA, cloneId, generationId: 'gen:0000000001', rulesVersion, mode: 'full_reproject',
+      defaultTipOid: '1'.repeat(40), maxCommitterUtc: '2026-12-18T12:00:00.000Z',
+      commits: [], buckets: [],
+      prs: [
+        prRow(42, 10, '1'.repeat(40), '2026-12-18T10:00:00.000Z'),
+        prRow(42, 20, '2'.repeat(40), '2026-12-18T11:00:00.000Z'),
+        prRow(42, 30, 'f'.repeat(40), '2026-12-18T11:00:00.000Z'),
+      ],
+    });
+    const page = await store.readPrs({ scope: scopeA, cloneId, rulesVersion, limit: 10 });
+    expect(page.items).toHaveLength(1);
+    expect(page.items[0]?.headOid).toBe('f'.repeat(40));
+    expect(page.items[0]?.byClass?.prod.added).toBe(30);
+    const detail = await store.readPrDetail({ scope: scopeA, cloneId, rulesVersion, prNumber: 42 });
+    expect(detail?.headOid).toBe('f'.repeat(40));
+  });
+
+  it('concurrent_distinct_generation_writes_do_not_collide_on_seq', async () => {
+    const ids = ['gen:concurrent-1', 'gen:concurrent-2', 'gen:concurrent-3', 'gen:concurrent-4'];
+    await Promise.all(ids.map((generationId, idx) => store.writeGenerationSloc({
+      scope: scopeA, cloneId, generationId, rulesVersion, mode: 'incremental',
+      defaultTipOid: String(idx + 1).repeat(40), maxCommitterUtc: '2026-12-18T12:00:00.000Z',
+      commits: [], buckets: [bucketRow(`2026-12-1${idx + 1}`, (idx + 1) * 10)], prs: [],
+    })));
+    const rows = await db.select({ generationId: liveGitSlocGenerations.generationId, seq: liveGitSlocGenerations.seq })
+      .from(liveGitSlocGenerations)
+      .where(eq(liveGitSlocGenerations.tenantId, tenantA));
+    expect(rows).toHaveLength(ids.length);
+    expect(rows.map((r) => r.seq).sort((a, b) => a - b)).toEqual([1, 2, 3, 4]);
+    expect(new Set(rows.map((r) => r.generationId))).toEqual(new Set(ids));
   });
 });

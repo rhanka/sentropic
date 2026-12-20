@@ -9,7 +9,7 @@ import type {
 } from '../../../../packages/cluster-mesh/src/live/sloc-port';
 import { db } from '../../db/client';
 import { liveGitSlocBuckets, liveGitSlocCommits, liveGitSlocGenerations, liveGitSlocPrs, liveGitSlocWatermarks } from '../../db/live-sloc-schema';
-import { addByClass, COV_RANK, emptyByClass, mapPgBucket, mapPgPr, toIso, toOptIso } from './live-sloc-mappers';
+import { addByClass, COV_RANK, emptyByClass, mapPgBucket, mapPgPr, normalizeFromBound, normalizeToBound, toIso, toOptIso } from './live-sloc-mappers';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyPgTx = PgTransaction<NodePgQueryResultHKT, any, any>;
@@ -20,6 +20,10 @@ export class PostgresLiveSlocStore implements LiveSlocStorePort {
   // Generation ids are random (gen-<hex>); ordering must use the allocated write
   // sequence, never lexicographic text comparison.
   private async generationSeq(tx: AnyPgTx, tenantId: string, cloneId: string, rulesVersion: string, generationId: string): Promise<number> {
+    // Serialize seq allocation per (tenant, clone, rules_version) inside the tx so
+    // concurrent writers for distinct generation_ids cannot collide on seq unique.
+    const lockKey = `live-sloc-gen:${JSON.stringify([tenantId, cloneId, rulesVersion])}`;
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}::text, 0))`);
     const [existing] = await tx.select({ seq: liveGitSlocGenerations.seq })
       .from(liveGitSlocGenerations)
       .where(and(eq(liveGitSlocGenerations.tenantId, tenantId), eq(liveGitSlocGenerations.cloneId, cloneId),
@@ -169,19 +173,22 @@ export class PostgresLiveSlocStore implements LiveSlocStorePort {
     const w = await this.resolveWindow(q.scope, q.cloneId, q.rulesVersion, q.pinnedGenerationId);
     if (!w) return { generationId: null, items: [], hasMore: false };
     const st = q.state && q.state !== 'all' ? q.state : null;
+    const fromBound = normalizeFromBound(q.from);
+    const toBound = normalizeToBound(q.to);
     const afterTs = q.after?.updatedAt ?? null;
     const afterPr = q.after?.prNumber ?? 0;
     const { rows } = await this.database.execute(sql`
       WITH latest AS (
-        SELECT p.*, ROW_NUMBER() OVER (PARTITION BY repo_owner, repo_name, pr_number ORDER BY g.seq DESC) AS rn
+        SELECT p.*, ROW_NUMBER() OVER (PARTITION BY repo_owner, repo_name, pr_number ORDER BY g.seq DESC, p.updated_at DESC, p.head_oid DESC) AS rn
         FROM control.live_git_sloc_prs p
         JOIN control.live_git_sloc_generations g
           ON g.tenant_id = p.tenant_id AND g.clone_id = p.clone_id AND g.rules_version = p.rules_version AND g.generation_id = p.generation_id
         WHERE p.tenant_id = ${w.tenantId} AND p.clone_id = ${q.cloneId}
           AND p.rules_version = ${q.rulesVersion} AND g.seq >= ${w.floorSeq} AND g.seq <= ${w.targetSeq}
       ) SELECT * FROM latest WHERE rn = 1 AND (${st}::text IS NULL OR state = ${st})
-        AND (${q.from ?? null}::timestamptz IS NULL OR updated_at >= ${q.from ?? null}::timestamptz)
-        AND (${q.to ?? null}::timestamptz IS NULL OR updated_at <= ${q.to ?? null}::timestamptz)
+        AND (${fromBound}::timestamptz IS NULL OR updated_at >= ${fromBound}::timestamptz)
+        AND (${toBound.exclusive}::timestamptz IS NULL OR updated_at < ${toBound.exclusive}::timestamptz)
+        AND (${toBound.inclusive}::timestamptz IS NULL OR updated_at <= ${toBound.inclusive}::timestamptz)
         AND (${afterTs}::timestamptz IS NULL OR updated_at < ${afterTs}::timestamptz OR (updated_at = ${afterTs}::timestamptz AND pr_number > ${afterPr}))
       ORDER BY updated_at DESC, pr_number ASC LIMIT ${q.limit + 1}`);
     const list = rows as Array<Record<string, unknown>>;
@@ -199,7 +206,7 @@ export class PostgresLiveSlocStore implements LiveSlocStorePort {
         AND p.rules_version = ${q.rulesVersion} AND p.pr_number = ${q.prNumber}
         AND (${q.headOid ?? null}::text IS NULL OR p.head_oid = ${q.headOid ?? null})
         AND g.seq >= ${w.floorSeq} AND g.seq <= ${w.targetSeq}
-      ORDER BY g.seq DESC, p.updated_at DESC LIMIT 1`);
+      ORDER BY g.seq DESC, p.updated_at DESC, p.head_oid DESC LIMIT 1`);
     return rows.length ? mapPgPr(rows[0] as Record<string, unknown>) : null;
   }
 
