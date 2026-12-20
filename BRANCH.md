@@ -70,7 +70,7 @@ Add `@sentropic/cluster-mesh/workstation/lane-pilot` and the `cluster-mesh-lane`
 - [ ] **Lot 2 — Profile gate & cage confinement (A.4-A.6, B1, B3, M2, N1)**
   - [x] Implement `profile-gate.ts` (shared flock slots 6/12, FIFO queue, `quota-block` exit 75, MemAvailable/PSI guard, 13 s `agy-start.lock`).
   - [x] Implement `cage-sockets.ts` (`--tmpfs /run`, RO `/run/systemd/resolve`, `--dev /dev`, namespace flags, env allowlist, M2 docker opt-in).
-  - [ ] Implement `cage-mounts.ts` (`--tmpfs $HOME` + RO allowlist, N1 per-lane copy-in CLI state & ephemeral caches, B4 RO commonGitDir + private gitdir mounts).
+  - [x] Implement `cage-mounts.ts` (`--tmpfs $HOME` + RO allowlist, N1 per-lane copy-in CLI state & ephemeral caches, B4 RO commonGitDir + private gitdir mounts).
 
 - [ ] **Lot 3 — Out-of-cage git audit & CLI profiles (A.7-A.9, B2, B4, M3)**
   - [ ] Implement `git-audit.ts` (lane-private `clone --shared`, safe alternate-object audit without `<wt>/.git` or lane config, author/trailer/extension+shebang Python checks, `refs/lanes/<runId>` promotion).
