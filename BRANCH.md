@@ -1,80 +1,105 @@
-# Feature: Pages PR 03 — M0 evidence and atomic M1 relocation
+# Feature: Node 26 compatibility and base-images dispatcher (PR1)
 
 ## Objective
-- [x] Relocate sentropic-apps `apps/pages` byte-identically into `packages/pages` (milestone M1), wire it into the root workspace, make targets and a static `validate-pages` CI lane.
+Wire the `rhanka/base-images` reusable dispatcher (dry-run) with a base-image guard test, and land Node 26 compatibility without rebasing application images yet (review PR plan items 0 and 1).
 
 ## Scope / Guardrails
-- [x] Scope limited to `packages/pages/**`, its root wiring, the M0 probes and the CI inventories that must list the new package.
-- [x] No migration in `api/drizzle/*.sql`.
-- [x] Make-only workflow, ports `API_PORT=9621 UI_PORT=5921 MAILDEV_UI_PORT=1621`, `ENV=test-pages-m1` passed last.
-- [x] Relocated files stay byte-identical to the source commit; `package.json`, `package-lock.json` and `Makefile` are wiring-adapted.
-- [x] Source commit: sentropic-apps `176512a` at relocation, re-synced to `0e48404` and `f105a3a` (182/182 relocated files match by SHA-256).
-- [x] PR 04 items stay deferred: equivalence guard test, workspace and jose topology lane, disposable-DB lane, workspace-artifacts topology.
-- [x] All new text in English.
+- Scope limited to PR plan items 0 and 1 from `REVIEW-opus55.md`.
+- No application image rebases (`scw-tem-mock`, `auth-idp/web`, `e2e`, `ui`, `api`, `sandbox-node`).
+- Published package `engines` stay unchanged.
+- Make-only workflow, Docker-first, `DOCKER_CONTEXT=kiri`, `ENV=test-node26` last.
+- Ports: `API_PORT=9741 UI_PORT=6041 MAILDEV_UI_PORT=1741`.
+- Atomic commits <=150 lines; selective `git add` then separate `make commit MSG="..."`.
+- Zero Python; zero attribution trailers; never rebase/force.
+- All new text in English.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/pages/**`
-  - `probes/pages-m0/**`
-  - `package-lock.json`
-  - `scripts/ci/api-tool-deps-key.mjs`
-  - `scripts/ci/api-tool-deps-key.test.mjs`
-  - `scripts/ci/ci-expected-results.test.mjs`
-  - `scripts/ci/ci-lockfile-installs.mjs`
+  - `scripts/ci/check-base-images.mjs`
+  - `scripts/ci/check-base-images.test.mjs`
+  - `scripts/ci/base-images-allowlist.json`
   - `scripts/ci/ci-lockfile-installs.test.mjs`
-  - `scripts/ci/consumer-boundaries.json`
-  - `scripts/ci/consumer-contracts.test.mjs`
-  - `scripts/security/sca-gate.test.mjs`
-  - `api/src/index.ts`
-  - `api/src/services/identity/cm-invite-delivery.ts`
-  - `api/tests/unit/invitations-delivery.test.ts`
+  - `scripts/ci/package-qualification-dag.test.mjs`
+  - `scripts/ci/seat-custody/Makefile`
+  - `scripts/ci/seat-custody/package.json`
+  - `scripts/ci/tool-locks.json`
+  - `scripts/publish-api-image.sh`
+  - `.security/ci-lockfile-installs.mk`
+  - `packages/skills/package.json`
+  - `package-lock.json`
+  - `packages/cluster-mesh/packaging.mk`
+  - `packages/local-scheduler/Dockerfile.systemd-ci`
+  - `apps/auth-idp/web/Dockerfile`
+  - `tools/memory-mcp-l5/tests/lock-fingerprint.test.mjs`
+  - `tools/memory-mcp-l5/artifacts/**`
 - **Forbidden Paths (must not change in this branch)**:
-  - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
+  - `api/Dockerfile`
+  - `ui/Dockerfile`
+  - `e2e/Dockerfile`
+  - `tools/scw-tem-mock/Dockerfile`
+  - `apps/sandbox-node/k8s/Dockerfile`
   - `plan/NN-BRANCH_*.md`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `api/drizzle/*.sql` (max 1 file)
+  - `Makefile`
   - `.github/workflows/**`
 - **Exception process**:
-  - [x] BR03-EX1 — `Makefile`: root `build-pages`, `typecheck-pages`, `lint-pages`, `test-pages`, `lock-pages` targets. Rationale: make-only rule, the package needs root gates. Impact: additive targets, no existing target changed. Rollback: delete the Pages target block.
-  - [x] BR03-EX2 — `.github/workflows/ci.yml`: `pages` change filter, `validate-pages` job, `ci-gate` need. Rationale: the package had no CI member (PR 04 fold allowed by the split ruling). Impact: one static lane. Rollback: delete the filter, job and need.
-  - [x] BR03-EX3 — `docker-compose.test.yml`, `api/src/index.ts`, `api/src/services/identity/cm-invite-delivery.ts`, `api/tests/unit/invitations-delivery.test.ts`: suppress background invitation delivery sweep in the test API stack via `INVITE_DELIVERY_AUTOSTART=false` (same pattern as `OUTBOX_DISPATCHER_AUTOSTART`). Rationale: CI run 50581210082 `test-api-unit-integration (endpoints, 6)` failed `invitations-settlement.test.ts:141` (`declined` vs `granted`) because `api-1` runs `NODE_ENV=development` without test-local `INVITE_PRODUCT_BINDINGS_JSON` and its 30s tick declined queued test rows. Impact: test stack only; prod/dev keep autostart enabled. Rollback: revert the commit.
+  - [x] `BRN26-EX1` — `Makefile`: switch runner/lock image variables to `ghcr.io/rhanka/base/node-dev:26`, bump `isolated-vm@6.1.2` to `isolated-vm@7.0.2`, add `LOCAL_SCHEDULER_SYSTEMD_NODE_IMAGE`, add `-u 0:0` on `ci-dossier-tools` chown, and wire `check-base-images`. Rationale: make-only rule and PR1 scope. Impact: matches CI `global` filter. Rollback: `git revert`.
+  - [x] `BRN26-EX2` — `.github/workflows/**`: add `.github/workflows/base-images-dispatch.yml`, wire `check-base-images` in `validate-publishable-manifests`, add the Node 24.15 consumer leg in `validate-cluster-mesh`, and bump `actions/setup-node` to `'26'` in `email-code-hmac-secret.yml`, `idp-session-secret.yml`, `idp-workload-secret.yml`. Rationale: PR1 scope items 0 and 1. Impact: CI workflows only. Rollback: `git revert`.
 
 ## Feedback Loop
-- [x] attention: sentropic-apps PR #113 (`f105a3a`) is merged and re-synced here; PRs #114 and #115 (open on 2026-12-19) are not in this PR and relayed to the sentropic conductor for stp-apps.
-- [x] acknowledge: `@sentropic/oauth-verify` 0.1.1 is on npm (registry check 2026-12-19).
-- [x] acknowledge: origin/main merged PR #1281 (`6a8603b3b`, `feat/remote-node-enrollment-site`) whose `BRANCH.md` remained on `main`; this branch keeps PR 03's `BRANCH.md` and records the #1281 merge below (its `BR1281-EX1` fixture pin is already on `main`).
-- [x] acknowledge: origin/main merged PR #1295 (`c07303894`, `ci/merge-queue-trigger`) whose `BRANCH.md` remained on `main`; this branch keeps PR 03's `BRANCH.md` and records the #1295 merge below (all `merge_group` changes in `.github/workflows/ci.yml` and `scripts/ci/**` are preserved).
+- [x] `BRN26-EX1` (`acknowledge`): `Makefile` authorized by owner task prompt.
+- [x] `BRN26-EX2` (`acknowledge`): `.github/workflows/**` authorized by owner task prompt.
+- [x] `BRN26-PROBE-1` (`acknowledge`): `buffer-equal-constant-time@1.0.1` probed on `ghcr.io/rhanka/base/node-dev:26` (`v26.15.0`): `require("buffer").SlowBuffer` is `undefined`; direct `require("buffer-equal-constant-time")` throws `TypeError: Cannot read properties of undefined (reading 'prototype')` at `index.js:37:35`. Sole dependent in `package-lock.json` and `api/package-lock.json` is `jwa@2.0.1`, which guards behind `'timingSafeEqual' in crypto` and never loads `buffer-equal-constant-time` on Node 26 (`require("google-auth-library")`, `require("jws")`, and `jwa("HS256").verify(...)` all pass). No newer npm release exists (`1.0.1` is latest); no unvetted override added.
+- [x] `BRN26-PROBE-2` (`acknowledge`): `isolated-vm@7.0.2` tested on `ghcr.io/rhanka/base/node-dev:26` (`v26.15.0`) with `--ignore-scripts` and zero Python: prebuilds include `abi137` and `abi147` for both `glibc` and `musl` on `linux-x64`; `evalSync("1+2")` returns `3`.
+- [x] `BRN26-L5-1` (`acknowledge`): `MEMORY_L5_NODE_IMAGE` stays frozen at `node:24-bookworm-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6` per `spec/evidence/memory-mcp-l5/l0-freeze.json` and `tools/memory-mcp-l5/runtime.mjs`. `IDP_SYNC_NODE_IMAGE` stays pinned to `node:24-bookworm-slim` for `deploy/ci/idp-identity-sync/idp-sync.selftest.mjs:333`.
 
 ## AI Flaky tests
-- [x] None. No AI path is touched.
+- [x] None declared.
 
 ## Orchestration Mode (AI-selected)
 - [x] **Mono-branch + cherry-pick**
-- [x] Rationale: one builder, one atomic relocation, one test cycle.
+- [ ] **Multi-branch**
+- Rationale: Single PR1 branch `feat/node26-compat` covering items 0 and 1.
 
 ## UAT Management (in orchestration context)
-- [x] No UAT: inert relocation, no deployment wired.
+- [x] Not applicable (no UI surface changes).
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
-  - [x] Branch, ports and `ENV=test-pages-m1` confirmed.
-  - [x] Scope and exceptions declared.
-- [x] **Lot 1 — M0 evidence and M1 relocation**
-  - [x] M0 probes under `probes/pages-m0/`.
-  - [x] Byte-identical relocation of sentropic-apps@176512a `apps/pages`.
-  - [x] Package metadata, standalone lock, root workspace lock.
-  - [x] Root make targets and the M1c test runner.
-  - [x] Boundary, SCA and lock-install inventories list the package.
-  - [x] Static `validate-pages` CI lane.
-- [x] **Lot 2 — Merge-ready**
-  - [x] Merge origin/main, keep both `pages` and `remote` inventories.
-  - [x] Re-sync 30 relocated files to sentropic-apps@0e48404, pin artifacts 0.2.34.
-  - [x] Re-sync 3 relocated files to sentropic-apps@f105a3a (#113) and update README equivalence notes.
-  - [x] Merge origin/main (`6a8603b3b`, including PR #1281 `feat/remote-node-enrollment-site`) and preserve both intents.
-  - [x] Fix `endpoints, 6` invite delivery race with `INVITE_DELIVERY_AUTOSTART=false` and unit test.
-  - [x] Merge origin/main (`c07303894`, including PR #1295 `ci/merge-queue-trigger`) and preserve both intents.
-  - [x] Lot gate: `make build-pages typecheck-pages lint-pages test-pages ENV=test-pages-m1` (48 files: 309 passed, 0 failed, 23 skipped; `v0-server` with local `PAGES_TEST_APPARMOR=unconfined`).
-  - [ ] PR CI green.
+  - [x] Verify branch `feat/node26-compat` at `origin/main` (`c5d109b613`).
+  - [x] Probe `isolated-vm@7.0.2` and `buffer-equal-constant-time@1.0.1` on `base/node-dev:26` (`v26.15.0`).
+  - [x] Declare `BRN26-EX1` and `BRN26-EX2` scope exceptions.
+  - [x] Confirm `ENV=test-node26`, `API_PORT=9741`, `UI_PORT=6041`, `MAILDEV_UI_PORT=1741`, `DOCKER_CONTEXT=kiri`.
+
+- [x] **Lot 1 — Base-images dispatcher and guard (item 0)**
+  - [x] Add `.github/workflows/base-images-dispatch.yml` (cron `41 6 * * *`, `workflow_dispatch`, `dry-run: true`).
+  - [x] Add `scripts/ci/base-images-allowlist.json`, `scripts/ci/check-base-images.mjs`, `scripts/ci/check-base-images.test.mjs`.
+  - [x] Pin `apps/auth-idp/web/Dockerfile` existing `node:24-alpine` tag to digest (no rebase to Node 26).
+  - [x] Pin `packages/local-scheduler/Dockerfile.systemd-ci` default `NODE_IMAGE` to existing Debian digest.
+  - [x] Wire `check-base-images` in `Makefile` and `.github/workflows/ci.yml`.
+  - [x] Lot gate: `make check-base-images ENV=test-node26`.
+
+- [ ] **Lot 2 — Node 26 compatibility without image rebases (item 1)**
+  - [ ] Upgrade `isolated-vm` `6.1.2` to `7.0.2` in `packages/skills/package.json`, `package-lock.json`, `Makefile`, and `scripts/ci/tool-locks.json`.
+  - [ ] Add `LOCAL_SCHEDULER_SYSTEMD_NODE_IMAGE` in `Makefile` for `systemd-ci`.
+  - [ ] Move runner and lock images to `ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd`.
+  - [ ] Add Node 24.15 consumer leg next to Node 22 leg in `validate-cluster-mesh` and update `scripts/ci/package-qualification-dag.test.mjs`.
+  - [ ] Bump `actions/setup-node` to `'26'` in `email-code-hmac-secret.yml`, `idp-session-secret.yml`, `idp-workload-secret.yml`.
+  - [ ] Update `scripts/ci/seat-custody/package.json` and `scripts/ci/seat-custody/Makefile`.
+  - [ ] Lot gate:
+    - [ ] `make test-ci-lockfile-installs ENV=test-node26`
+    - [ ] `make check-no-python ENV=test-node26`
+    - [ ] `make typecheck-skills ENV=test-node26`
+    - [ ] `make test-skills ENV=test-node26`
+    - [ ] `make test-publishable-manifests ENV=test-node26`
+    - [ ] `make test-ci-package-qualification-dag ENV=test-node26`
+    - [ ] `make test-ci-seat-contract ENV=test-node26`
+
+- [ ] **Lot 3 — L5 fingerprint & final validation**
+  - [ ] Update `tools/memory-mcp-l5/tests/lock-fingerprint.test.mjs` and regenerate `tools/memory-mcp-l5/artifacts/pre-candidate-manifest.json`.
+  - [ ] Run `make check-base-images ENV=test-node26` and `make check-no-python ENV=test-node26`.
+  - [ ] Confirm published package `engines` are unchanged.
+  - [ ] Push branch, open PR to `main`, drive CI to fully green.
