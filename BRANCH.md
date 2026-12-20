@@ -57,9 +57,9 @@ Add the `@sentropic/cluster-mesh@0.33.0` workstation subpaths, reconcile SG-8 `c
   - [x] Confirm ports `API_PORT=9661 UI_PORT=5961 MAILDEV_UI_PORT=1661 ENV=test-rcm1` and `DOCKER_CONTEXT=kiri`.
   - [x] Create `BRANCH.md` from `plan/BRANCH_TEMPLATE.md` with scope boundaries and `BRCM1-EX0..EX3`.
 
-- [ ] **Lot 1 — SG-8 trunk wire reconciliation & conformance**
-  - [ ] Add optional V6 wire fields (`lastHeartbeat`, `operable`, `excluded`, `generation`, `incarnation`, `shareRevision`, `workspaceId`) to `catRow` in `src/trunk/records.ts` and `TrunkCatalogueSourceRow` in `src/trunk/catalogue.ts`.
-  - [ ] Add `tests/workstation/sg8-conformance.spec.ts` verifying JCS catalogue rows/snapshots/deltas, credit grants, `TERM_OUT`/`TERM_IN`, and `enrolmentFingerprint` parity.
+- [x] **Lot 1 — SG-8 trunk wire reconciliation & conformance**
+  - [x] Add optional V6 wire fields (`lastHeartbeat`, `operable`, `excluded`, `generation`, `incarnation`, `shareRevision`, `workspaceId`) to `catRow` in `src/trunk/records.ts` and `TrunkCatalogueSourceRow` in `src/trunk/catalogue.ts`.
+  - [x] Add `tests/workstation/sg8-conformance.spec.ts` verifying JCS catalogue rows/snapshots/deltas, credit grants, `TERM_OUT`/`TERM_IN`, and `enrolmentFingerprint` parity.
 
 - [ ] **Lot 2 — Consent (default-on & CLI options) and catalogue privacy**
   - [ ] Implement `src/workstation/consent/{env.ts, enroll-cli.ts, index.ts}` with `resolveRemoteControlEnabled` and canonical `cluster enroll` option schema.
