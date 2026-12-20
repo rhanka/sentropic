@@ -1,35 +1,28 @@
-# Feature: Cluster-Mesh Workstation Core (PR-S-CM1)
+# Feature: Cluster-Mesh Headless Lane Pilot (PR-1)
 
 ## Objective
-Add the `@sentropic/cluster-mesh@0.33.0` workstation subpaths, reconcile SG-8 `catRow` wire compatibility with conformance vectors, move pure terminal/modal modules from `h2a` with `HeadlessCtor` injection, declare `process-pilot` FOUNDATION Point 3 ports, and add the subpath import-graph boundary guard.
+Add `@sentropic/cluster-mesh/workstation/lane-pilot` and the `cluster-mesh-lane` CLI (`run`, `status`, `doctor`) as the headless mode of the workstation process pilot, implementing Carbon v2 (A.1-A.12) and all binding Opus 5.5 v2 corrections (B1-B5, M2-M4, N1-N3) so swarm and conductors get safe `agy` (Gemini Helium) and `vibe` (Mistral 5 Flash) lanes.
 
 ## Scope / Guardrails
 - Scope limited to `packages/cluster-mesh/**` and `BRANCH.md`.
 - One migration max in `api/drizzle/*.sql` (none required).
 - Make-only workflow, no direct Docker commands, `DOCKER_CONTEXT=kiri`.
-- Branch work in isolated clone `/home/antoinefa/src/sentropic/tmp/clones/rcm1` on `feat/cluster-mesh-workstation-core`.
-- Automated test runs bounded (`--maxWorkers=1`, `NODE_OPTIONS=--max-old-space-size=2048`, `nice -n 19`, `ENV=test-rcm1`, `API_PORT=9661 UI_PORT=5961 MAILDEV_UI_PORT=1661`).
-- In every `make` command, `ENV=test-rcm1` must be passed as the last argument.
-- Never rewrite history, force-push, add AI attribution trailers, or run `make clean-all` / `ENV=dev`.
-- All new text in English.
+- Branch work in isolated clone `/home/antoinefa/src/sentropic/tmp/clones/lane-pilot` on `feat/cluster-mesh-lane-pilot`, stacked on `feat/cluster-mesh-workstation-core` (PR #1296, `0.33.0`).
+- Automated test runs bounded (`--maxWorkers=1`, `NODE_OPTIONS=--max-old-space-size=2048`, `nice -n 19`, `ENV=test-lane-pilot`, `API_PORT=9701 UI_PORT=6001 MAILDEV_UI_PORT=1701`).
+- In every `make` command, `ENV=test-lane-pilot` must be passed as the last argument.
+- Never rewrite history, force-push, add AI attribution trailers, run `make clean-all` / `ENV=dev`, or invoke `systemd-run`/`sudo`/`pkexec` from agent shell.
+- All new text in English; zero Python.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/cluster-mesh/package.json`
-  - `packages/cluster-mesh/README.md`
   - `packages/cluster-mesh/CHANGELOG.md`
-  - `packages/cluster-mesh/src/trunk/catalogue.ts`
-  - `packages/cluster-mesh/src/trunk/records.ts`
+  - `packages/cluster-mesh/scripts/install-lane-pilot.sh`
   - `packages/cluster-mesh/src/memory/host-entry.ts`
-  - `packages/cluster-mesh/src/modules/catalog.ts`
-  - `packages/cluster-mesh/src/workstation/**`
+  - `packages/cluster-mesh/src/workstation/lane-pilot/**`
+  - `packages/cluster-mesh/src/workstation/process-pilot/index.ts`
   - `packages/cluster-mesh/tests/workstation/**`
-  - `packages/cluster-mesh/tests/modules/registry.spec.ts`
-  - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
-  - `packages/cluster-mesh/tests/remote/trunk-operational-inventory.spec.ts`
-  - `packages/cluster-mesh/tests/remote/trunk-ownership-closure.spec.ts`
-  - `scripts/ci/package-qualification-dag.test.mjs`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -40,88 +33,67 @@ Add the `@sentropic/cluster-mesh@0.33.0` workstation subpaths, reconcile SG-8 `c
   - `.github/workflows/**`
   - `package-lock.json`
 - **Exception process**:
-  - Declare exception ID `BRCM1-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
-  - [x] BRCM1-EX5 — Allow conditional path `package-lock.json`: refreshed via `make lock-root` (`packages/cluster-mesh` `0.31.5` -> `0.33.0`, 1-line diff) to satisfy the CI release-train lock-sync check in `changes`. Impact: root lockfile matches `packages/cluster-mesh/package.json` with zero dependency-graph changes. Rollback: revert the lockfile sync commit alongside the version bump.
-  - [x] BRCM1-EX6 — Allow conditional path `.github/workflows/ci.yml` (plus `scripts/ci/package-qualification-dag.test.mjs`): add a Node 22 import + test step on `validate-cluster-mesh` `matrix.lane == 'source'`, importing `./workstation/*`, `./trunk`, and `./node-enrolment/wire` from the packed candidate tarball and running their test suites on Node 22 via `scripts/ci/locked-tools.mjs`. Impact: piggybacks on the existing 7-leg matrix (no extra runner slot, no `Makefile` change); triggers `global` CI fan-out once. Rollback: revert the CI step commit.
+  - Declare exception ID `BRLP-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
 
 ## Feedback Loop
-- `BRCM1-EX0` — `acknowledge`: Target version is `0.33.0` (not `0.32.0`, reserved by `#1293`).
-- `BRCM1-EX1` — `acknowledge`: `packages/cluster-mesh/package.json` keeps `engines.node` as `>=24.15.0 <25.0.0 || >=25.9.0` because existing tests `tests/session-archive/surface.spec.ts` and `tests/storage/sqlite-generations.spec.ts` enforce the `node:sqlite` `3.51.3` floor; `./workstation/*`, `./trunk`, and `./node-enrolment/wire` use only Node 22+ built-ins (no `node:sqlite`) and all 8 built subpaths imported cleanly on Node `v22.22.1`. (`LLM_MESH_NODE_IMAGE=node:22-bookworm-slim make test-cluster-mesh` hit npm 10 `EBADPLATFORM` on `@esbuild/aix-ppc64@0.28.2` inside `locked-tools.mjs`, unrelated to `cluster-mesh`.) `h2a` has no `.npmrc` or `engine-strict`, so Node 22 installs with only an `EBADENGINE` warning.
-- `BRCM1-EX2` — `acknowledge`: Subpath import-graph boundary guard runs inside `packages/cluster-mesh/tests/workstation/subpath-imports.spec.ts` so it executes automatically in `validate-cluster-mesh` `source` lane without adding a separate CI workflow.
-- `BRCM1-EX3` — `acknowledge`: Pure verbatim moves from `h2a` `origin/main` (`62a2e3924`) (`terminal-modes.ts`, `reset-relay.ts`, `session-links.ts`, `screen-shadow.ts`, `terminal-reply-filter.ts`, `cli-question.ts`) are isolated in dedicated `refactor:` commits separate from net-new `feat:` commits so move counts and net-new counts remain auditable.
-- `BRCM1-EX4` — `acknowledge`: Four already-pushed net-new commits exceed the 150-prod-line cap (`ad3fd5ca5` +221 L, `6620b0908` +320 L, `a95f66c50` +333 L, `52c3ea11b` +262 L). Rationale: atomic one-module commits already pushed; history rewrite and force-push are forbidden. Impact: wider per-commit review granularity on those four commits only; every new commit stays under 150 lines. Rollback: revert per commit (`git revert <sha>`).
-- `90%-target-accounting` — `acknowledge`: Measured `workstation` file-state at `25a3202675b4b72b60d0b5c6cccbd528ba6f0423`: `27` files, `3,806` prod L (`+11` `@experimental` JSDoc comment lines vs `3,795` L at `3f117e68d`). Prior PR-S-CM1 breakdown at `4b7b23b75`: **88.1%** net-new excl. G0 / **84.4%** incl. G0 (`1,446` net-new prod L vs `h2a` M1 Cut B `195` / `267` L); total prod add `3,845` L = **95.2%** excl. G0 / **93.5%** incl. G0; cumulative broad (pre-`PR-H1` deletions) = **59.1%** excl. G0 / **59.0%** incl. G0. Proof method: cumulative file-state lines at pinned SHAs per milestone; the 90% is an indicative target (owner 20/12: « 90% n est qu une idee de cible. C eat indicatif »). Reproducible command: `node /home/antoinefa/src/h2a/tmp/h-cond/remote-v6/recut/tools/count.mjs <repo> <sha> <pathspec>` at `sentropic` base `c97c93565ed2142b9d2eda50e4d63c400fe51260`, head `25a3202675b4b72b60d0b5c6cccbd528ba6f0423`, and `h2a` `origin/main` `8d3b4b1ca20e9b34ca30f2ab3bfebe42c9c8891c` (unchanged from `62a2e39241b7482d6364c2a85f2a08a3b24aed43` for counted code paths).
-- `enrolment-client-first-rewrite` — `acknowledge`: `./workstation/enrolment-client` in `0.33.0` is a **first rewrite** (not a verbatim move): its token store is not keyed per issuer/cluster and its PKCE helper lacks loopback receipt, refresh grant, and ID-token validation. `PR-S-CM2` replaces it by verbatim moves of the harness `auth-token` / `oauth-pkce` / `refresh-lock` stack keyed per issuer/cluster. Consumers (including `h2a`) must NOT use these exports yet.
-- `publish-order` — `acknowledge`: `@sentropic/cluster-mesh@0.33.0` MUST be published to npm **before** `h2a` `PR-H1` bumps its `@sentropic/cluster-mesh` dependency pin and deletes the moved modules.
+- `BRLP-M1-DEFERRED` — `acknowledge`: Owner decision (20/12): « On ne bloque que si on a une capacité proxy via h2a/cluster mesh sinon on reporte ». Verified zero egress/SNI/CONNECT proxy relay exists in either repo: `sentropic` (`packages/cluster-mesh/src/` and `api/src/`) contains only RPC credit evaluators (`sessions/relay-*`, `trunk/credit.ts`) and declarative `egressPolicyRef` strings (`speech/config.ts`, `speech/projection.ts`); `h2a` (`origin/main:packages/`) contains only the `--unshare-net` loopback probe (`packages/h2a-runtime/src/muse-outer.ts:78`). Therefore M1 (TCP loopback isolation / `--unshare-net` + exact-host SNI relay) is **deferred to PR-3 per owner 20/12**. Known residual in PR-1: shared host network namespace (so TCP `127.0.0.1` ports such as CDP 9222/9333 and abstract Unix sockets such as `@/tmp/.X11-unix/X0` remain reachable inside the lane until PR-3).
+- `BRLP-VERSION` — `acknowledge`: Target version is `0.34.0` (next free minor after `0.33.0` on PR #1296; npm registry latest is `0.30.12`). Publish only after `0.33.0` publishes. Re-check against registry/main after #1296 merges and before publish.
+- `BRLP-N2-RUNTIME` — `acknowledge`: Host `/usr/bin/node` is `v22.22.1`, while `@sentropic/cluster-mesh` requires `>=24.15.0 <25.0.0 || >=25.9.0`. Host nvm provides `/home/antoinefa/.nvm/versions/node/v24.18.0/bin/node`. PR-1 enforces the Node floor in `runtime-pin.ts` and ships `scripts/install-lane-pilot.sh` to install a pinned launcher referencing Node >= 24.15.0.
+- `BRLP-M2-DOCKER` — `acknowledge`: Docker sockets are hidden by default via `--tmpfs /run` and `DOCKER_CONTEXT`/`DOCKER_HOST` stripped. Opt-in `allowDocker: true` requires the canonical repo root to appear in owner-configured `dockerApprovedRepos` in `workstation.json` (`0600`) and is recorded in `result.json` and `.lane.json` until the PR-3 Docker broker lands.
+- `BRLP-VIBE-FLAGS` — `acknowledge`: Per Opus v2 MINOR, `vibe` 3.2.7 is a Python front-end and `--trust`/`--max-turns` are unverified (`vibe-headless.ts:434-436`). PR-1 emits only verified flags (`--prompt-file`, `--model`, `--thinking`, `--workdir`, `--auto-approve`, `--output streaming`, `--time-limit`).
+- `BRLP-PR-BASE` — `acknowledge`: Branch is stacked on `feat/cluster-mesh-workstation-core` (PR #1296, unmerged). Open draft PR against `feat/cluster-mesh-workstation-core`; retarget to `main` only after #1296 merges.
 
 ## AI Flaky tests
 - None accepted.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick** (single builder clone on `feat/cluster-mesh-workstation-core`)
+- [x] **Mono-branch + cherry-pick** (single builder clone on `feat/cluster-mesh-lane-pilot`)
 - [ ] **Multi-branch**
-- Rationale: Single cohesive package PR (`@sentropic/cluster-mesh@0.33.0`) with strict atomic commits and bounded local tests.
+- Rationale: Single cohesive capability inside `@sentropic/cluster-mesh/workstation/lane-pilot` with strict atomic commits (<150 prod lines each).
 
 ## UAT Management (in orchestration context)
-- Not a UI/web-app PR; qualification is unit/conformance/import-graph/typecheck/build/Node-22 smoke.
+- Not a UI/web-app PR; qualification is unit tests, Linux namespace acceptance tests (`bwrap`), typecheck, lint, and build.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
-  - [x] Read `AGENTS.md`, `rules/MASTER.md`, `rules/workflow.md`, `carbon-output.md`, `REVIEW-helium.md`, and `SUPPORT-PASS-recut.md`.
-  - [x] Confirm clone `/home/antoinefa/src/sentropic/tmp/clones/rcm1` on branch `feat/cluster-mesh-workstation-core` at `c97c93565`.
-  - [x] Confirm ports `API_PORT=9661 UI_PORT=5961 MAILDEV_UI_PORT=1661 ENV=test-rcm1` and `DOCKER_CONTEXT=kiri`.
-  - [x] Create `BRANCH.md` from `plan/BRANCH_TEMPLATE.md` with scope boundaries and `BRCM1-EX0..EX3`.
+  - [x] Read `AGENTS.md`, `rules/MASTER.md`, `rules/workflow.md`, `carbon-v2-output.md`, and `REVIEW-v2-opus55.md`.
+  - [x] Verify branch `feat/cluster-mesh-lane-pilot` stacked on `feat/cluster-mesh-workstation-core` (`dd3dbc09b`).
+  - [x] Confirm ports `API_PORT=9701 UI_PORT=6001 MAILDEV_UI_PORT=1701 ENV=test-lane-pilot` and `DOCKER_CONTEXT=kiri`.
+  - [x] Audit both repos for existing egress proxy/relay capability; record M1 deferral in Feedback Loop.
+  - [x] Initialize `BRANCH.md` from `plan/BRANCH_TEMPLATE.md` with scope boundaries.
 
-- [x] **Lot 1 — SG-8 trunk wire reconciliation & conformance**
-  - [x] Add optional V6 wire fields (`lastHeartbeat`, `operable`, `excluded`, `generation`, `incarnation`, `shareRevision`, `workspaceId`) to `catRow` in `src/trunk/records.ts` and `TrunkCatalogueSourceRow` in `src/trunk/catalogue.ts`.
-  - [x] Add `tests/workstation/sg8-conformance.spec.ts` verifying JCS catalogue rows/snapshots/deltas, credit grants, `TERM_OUT`/`TERM_IN`, and `enrolmentFingerprint` parity.
+- [ ] **Lot 1 — Policy, worktree, caller identity, admission (A.1-A.3, B5, M4, N3 lock)**
+  - [ ] Implement `types.ts` and `policy.ts` (defaults, model allowlist, `0600` config loader, `dockerApprovedRepos`).
+  - [ ] Implement `worktree.ts` (linked worktree check, external lock `<stateDir>/locks/<sha256>.lock` per N3) and `caller-cgroup.ts` (`h2a-agents-lanes.slice` check, `SO_PEERCRED` resolver port per B5).
+  - [ ] Implement `admission.ts` (disk/docker/lane-slice counts excluding conductors, `reserveBeforeSpawn` at scope entry per M4).
 
-- [x] **Lot 2 — Consent (default-on & CLI options) and catalogue privacy**
-  - [x] Implement `src/workstation/consent/{env.ts, enroll-cli.ts, index.ts}` with `resolveRemoteControlEnabled` and canonical `cluster enroll` option schema.
-  - [x] Implement `src/workstation/catalogue-privacy/{types.ts, privacy.ts, index.ts}` (V9 private-by-default filter, share allowlist/revocation/exclusions/serving-state core, `workspaceId` wire projection).
-  - [x] Add `tests/workstation/consent.spec.ts` and `tests/workstation/catalogue-privacy.spec.ts`.
+- [ ] **Lot 2 — Profile gate & cage confinement (A.4-A.6, B1, B3, M2, N1)**
+  - [ ] Implement `profile-gate.ts` (shared flock slots 6/12, FIFO queue, `quota-block` exit 75, MemAvailable/PSI guard, 13 s `agy-start.lock`).
+  - [ ] Implement `cage-sockets.ts` (`--tmpfs /run`, RO `/run/systemd/resolve`, `--dev /dev`, namespace flags, env allowlist, M2 docker opt-in).
+  - [ ] Implement `cage-mounts.ts` (`--tmpfs $HOME` + RO allowlist, N1 per-lane copy-in CLI state & ephemeral caches, B4 RO commonGitDir + private gitdir mounts).
 
-- [x] **Lot 3 — Client profile & enrolment client**
-  - [x] Implement `src/workstation/profile/{schema.ts, fetcher.ts, store.ts, index.ts}` (HTTPS-only pinned SHA-256 pre-parse fetcher, no redirect, 16 KiB cap, origin match, revision immutability, atomic `0600` store).
-  - [x] Implement `src/workstation/enrolment-client/{pkce.ts, token-store.ts, refresh-lock.ts, node-key.ts, ceremony.ts, status-gate.ts, index.ts}` reusing `./node-enrolment/wire`.
-  - [x] Add `tests/workstation/profile.spec.ts` and `tests/workstation/enrolment-client.spec.ts`.
+- [ ] **Lot 3 — Out-of-cage git audit & CLI profiles (A.7-A.9, B2, B4, M3)**
+  - [ ] Implement `git-audit.ts` (lane-private `clone --shared`, safe alternate-object audit without `<wt>/.git` or lane config, author/trailer/extension+shebang Python checks, `refs/lanes/<runId>` promotion).
+  - [ ] Implement `profiles/agy.ts` (Helium pins, safety argv, `trustedWorkspaces`, M3 pipe-only auth/403/ToS/denial detection, `quota-block` trip, deduped notice).
+  - [ ] Implement `profiles/vibe.ts` (Mistral 5 Flash pins, verified argv, `0400` MCP-disabled `config.toml`, `/proc` cmdline check, `MISTRAL_API_KEY` envFile loader).
 
-- [x] **Lot 4 — Pure terminal & modal detector moves (`h2a` -> `cluster-mesh`)**
-  - [x] Move `terminal-modes.ts`, `reset-relay.ts`, `session-links.ts` verbatim from `h2a` `origin/main` (`62a2e3924`).
-  - [x] Move `screen-shadow.ts` with injected `HeadlessCtor` (no `@xterm/headless` import).
-  - [x] Move `terminal-reply-filter.ts` verbatim from `h2a` `origin/main` (`62a2e3924`).
-  - [x] Extract pure `modal-detectors.ts` from `h2a` `onboarding-core.ts` (zero `node:child_process`, `node:fs`, `node:os`, `node:async_hooks`).
-  - [x] Move `cli-question.ts` using `./modal-detectors.js`, structural interfaces, and injected `HeadlessCtor`.
-  - [x] Add `control-reclaim.ts` and `index.ts` re-exporting moved helpers for zero-duplication re-pointing in `h2a`.
-  - [x] Add `tests/workstation/terminal.spec.ts` covering `screen-shadow`, `cli-question`, `terminal-reply-filter`, and `control-reclaim`.
+- [ ] **Lot 4 — Scope lifecycle, supervisor, runtime pin, CLI, package bump (A.10-A.12, N2, N3)**
+  - [ ] Implement `scope-runner.ts` (transient supervisor user service, `h2a-agents-lanes.slice` lane scope, orphan reaper) and `teardown.ts` (compose down -v).
+  - [ ] Implement `supervisor.ts` (post-gate timers, 1 s pipe+CPU idle watchdog, SIGTERM/SIGKILL reap, audits, N1 discard, atomic `result.json` + `.lane.json` + `.done`).
+  - [ ] Implement `runtime-pin.ts` (Node >= 24.15.0 guard + pinned install plan), `doctor.ts`, and `index.ts` (`LanePilotPort`).
+  - [ ] Implement `cli.ts` (`run`, `status`, `doctor`, `_supervise`), `scripts/install-lane-pilot.sh`, export `./workstation/lane-pilot` + bin `cluster-mesh-lane`, bump version to `0.34.0`.
 
-- [x] **Lot 5 — Process-pilot ports, import-graph guard, exports & version `0.33.0`**
-  - [x] Add `src/workstation/process-pilot/index.ts` (FOUNDATION Point 3 port declarations).
-  - [x] Add `tests/workstation/subpath-imports.spec.ts` enforcing browser-safe vs Node-only and banned dependency rules across `./workstation/*`, `./trunk`, and client `./node-enrolment`.
-  - [x] Add subpath exports and bump `packages/cluster-mesh/package.json` `0.31.5 -> 0.33.0`, update `CHANGELOG.md`, and add `tests/workstation/package-surface.spec.ts`.
+- [ ] **Lot 5 — Unit & Linux namespace acceptance tests**
+  - [ ] Add `tests/workstation/lane-pilot-policy.spec.ts` (A.1, N2).
+  - [ ] Add `tests/workstation/lane-pilot-admission.spec.ts` (A.2, A.3, B5, M4, N3 lock).
+  - [ ] Add `tests/workstation/lane-pilot-gate.spec.ts` (A.4).
+  - [ ] Add `tests/workstation/lane-pilot-cage.spec.ts` (A.5, A.6, B1, B3, M2, N1).
+  - [ ] Add `tests/workstation/lane-pilot-git-audit.spec.ts` (A.7, B2, B4).
+  - [ ] Add `tests/workstation/lane-pilot-profiles.spec.ts` (A.8, A.9, M3).
+  - [ ] Add `tests/workstation/lane-pilot-supervisor.spec.ts` (A.10, A.11, A.12, N3 service/reaper, doctor, CLI).
+  - [ ] Update `tests/workstation/package-surface.spec.ts` and `tests/workstation/subpath-imports.spec.ts`.
 
-- [ ] **Lot 6 — Final validation & PR**
-  - [x] Run `make scope-check`.
-  - [x] Run `make typecheck-cluster-mesh ENV=test-rcm1` and `make build-cluster-mesh ENV=test-rcm1`.
-  - [x] Run `tests/workstation`, `tests/remote/trunk-records.spec.ts`, `tests/remote/catalogue.spec.ts`, `tests/session-archive/surface.spec.ts`, and `tests/storage/sqlite-generations.spec.ts` bounded (`NODE_OPTIONS=--max-old-space-size=2048`, `nice -n 19`, `--maxWorkers=1`).
-  - [x] Verify Node 22 import compatibility on `./workstation/*`, `./trunk`, and `./node-enrolment/wire` (all 8 built subpaths imported on Node `v22.22.1`).
-  - [x] Run `count.mjs` at pinned SHAs and include both figures (with and without G0) in PR body.
-  - [ ] Push branch, open ready PR (not draft), monitor CI to green, close findings.
-  - [ ] Run `make clean-node-modules ENV=test-rcm1` and `make down ENV=test-rcm1`.
-
-- [ ] **Lot 7 — Mistral review fix round**
-  - [x] Record `BRCM1-EX4` for the 4 already-pushed commits exceeding 150 prod lines (`ad3fd5ca5`, `6620b0908`, `a95f66c50`, `52c3ea11b`) without history rewrite.
-  - [x] State the 90% accounting plainly (88.1% excl. G0 / 84.4% incl. G0; 90% reached after PR-S-CM2 excl. G0) and publish order (`0.33.0` before `h2a` PR-H1 pin bump).
-  - [x] Sync root `package-lock.json` to `0.33.0` via `make lock-root` (`BRCM1-EX5`).
-  - [x] Add real `h2a` `toWireRow` JSON fixture with provenance SHA to `tests/workstation/sg8-conformance.spec.ts`.
-  - [x] Add Node 22 import smoke step on `validate-cluster-mesh` `matrix.lane == 'source'` (`BRCM1-EX6`) and update `scripts/ci/package-qualification-dag.test.mjs`.
-  - [x] Run bounded local tests (`sg8-conformance`, `test-ci-package-qualification-dag`, `test-ci-expected-results`, `test-ci-unit-graph`, `test-ci-consumer-contracts`, `test-ci-compatibility`, `test-publishable-manifests`, `test-ci-dag`, `test-ci-static`, `make scope-check`).
-  - [x] Fix `validate-cluster-mesh` CI findings (`host-entry.ts` `0.33.0`, `catalog.ts` `<0.34.0`, `fixtures/selected` `0.33.0`, `catalogue-privacy` -> `trunk/index.js` + pinned trunk consumers & latent `ENTRY_POINTS` double-prefix fix).
-  - [ ] Push atomic commits (<150 lines each), update PR #1296 body, and monitor CI to green.
-
-- [ ] **Lot 8 — Fix round 2 (Mistral re-review at `3f117e68d`)**
-  - [x] Rename `H2aHarnessHooksPort` to `HarnessHooksPort` and mark every `process-pilot` export `@experimental` (declarations without consumer).
-  - [x] Add `enrolment-client` first-rewrite / do-not-consume notice to `packages/cluster-mesh/README.md` and `BRANCH.md`.
-  - [x] Update `BRANCH.md` count line with current head SHA, factual figures only, and cumulative milestone proof method.
-  - [x] Run `workstation`, `trunk`, and `node-enrolment/wire` test suites on Node 22 in CI (`.github/workflows/ci.yml`) and switch `sg8-conformance.spec.ts` to `node-enrolment/wire`.
-  - [ ] Verify locally, push once, update PR #1296 body, and monitor CI to green.
+- [ ] **Lot 6 — Final validation & draft PR**
+  - [ ] Run bounded `make typecheck-cluster-mesh`, `make lint-cluster-mesh`, `make build-cluster-mesh`, and `make test-cluster-mesh` (`ENV=test-lane-pilot`).
+  - [ ] Push `feat/cluster-mesh-lane-pilot` and open draft PR against `feat/cluster-mesh-workstation-core`.
+  - [ ] Run `make clean-node-modules` and `make down ENV=test-lane-pilot`.
