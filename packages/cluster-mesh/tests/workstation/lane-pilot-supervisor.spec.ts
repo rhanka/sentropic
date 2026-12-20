@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -57,6 +57,11 @@ function initGit(root: string): { commonGitDir: string; wt: string; baseSha: str
   return { commonGitDir: join(repo, '.git'), wt, baseSha };
 }
 
+const HAS_GIT = (() => {
+  const probe = spawnSync('/usr/bin/git', ['--version'], { stdio: 'ignore' });
+  return !probe.error && probe.status === 0;
+})();
+
 describe('lane-pilot scope runner, N3 reaper, supervisor, and doctor', () => {
   it('AT-N3/B5: builds transient supervisor service and h2a-agents-lanes.slice scope args', () => {
     const svc = buildSupervisorServiceArgs({ runId: 'r1', nodeBin: '/opt/node24', cliPath: '/opt/cli.js', supervisorStatePath: '/s/r1.json' });
@@ -85,7 +90,7 @@ describe('lane-pilot scope runner, N3 reaper, supervisor, and doctor', () => {
     expect(JSON.parse(readFileSync(manifest.resultPath, 'utf8')).code).toBe('lane-supervisor-died');
   });
 
-  it('excludes gate wait from idle watchdog, ignores fake logs (M3), writes receipts + mirror, and cleans runTmp (N1)', async () => {
+  it.skipIf(!HAS_GIT)('excludes gate wait from idle watchdog, ignores fake logs (M3), writes receipts + mirror, and cleans runTmp (N1)', async () => {
     const root = tmp(), stateDir = join(root, 'state'), mirrorDir = join(root, 'mirror'), runTmp = join(root, 'runTmp');
     const git = initGit(root);
     const receipt = await executeSupervisedLane(

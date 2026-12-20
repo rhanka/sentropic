@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -32,9 +32,13 @@ function initRepo(root: string): { repo: string; commonGitDir: string; wt: strin
 }
 
 const policy = { ownerName: 'Owner', ownerEmail: 'owner@example.com' };
+const HAS_GIT = (() => {
+  const probe = spawnSync('/usr/bin/git', ['--version'], { stdio: 'ignore' });
+  return !probe.error && probe.status === 0;
+})();
 
 describe('lane-pilot B2 out-of-cage audit and B4 lane-private gitdir', () => {
-  it('AT-B4: audits clean commit into refs/lanes/<runId> and preserves concurrent sibling commit on main', () => {
+  it.skipIf(!HAS_GIT)('AT-B4: audits clean commit into refs/lanes/<runId> and preserves concurrent sibling commit on main', () => {
     const root = tmp(), runTmp = join(root, 'runTmp'), { repo, commonGitDir, wt, baseSha } = initRepo(root);
     const ctx = prepareLanePrivateGitDir({ commonGitDir, worktree: wt, runTmp, branch: 'lane-1', baseSha });
 
@@ -56,7 +60,7 @@ describe('lane-pilot B2 out-of-cage audit and B4 lane-private gitdir', () => {
     expect(mainAfter).toBe(siblingSha);
   });
 
-  it('AT-B2: catches AI trailer, spoofed author, .py ext, and extensionless python3 shebang', () => {
+  it.skipIf(!HAS_GIT)('AT-B2: catches AI trailer, spoofed author, .py ext, and extensionless python3 shebang', () => {
     const cases = [
       { name: 'trailer', file: 'a.txt', body: 'hi\n', msg: 'feat: x\n\nCo-Authored-By: Bot <b@x.com>', env: gitEnv, expectTag: 'ai-trailer' },
       { name: 'author', file: 'b.txt', body: 'hi\n', msg: 'feat: x', env: { ...gitEnv, GIT_AUTHOR_EMAIL: 'evil@x.com' }, expectTag: 'author-email' },
@@ -78,7 +82,7 @@ describe('lane-pilot B2 out-of-cage audit and B4 lane-private gitdir', () => {
     }
   });
 
-  it('AT-B2: redirected <wt>/.git with log.showSignature + gpg.program never executes attacker command', () => {
+  it.skipIf(!HAS_GIT)('AT-B2: redirected <wt>/.git with log.showSignature + gpg.program never executes attacker command', () => {
     const root = tmp(), runTmp = join(root, 'runTmp'), { commonGitDir, wt, baseSha } = initRepo(root);
     const ctx = prepareLanePrivateGitDir({ commonGitDir, worktree: wt, runTmp, branch: 'lane-1', baseSha });
     const marker = join(root, 'pwned');
@@ -97,7 +101,7 @@ describe('lane-pilot B2 out-of-cage audit and B4 lane-private gitdir', () => {
     expect(readFileSync(join(wt, '.git'), 'utf8')).toContain('evil.git');
   });
 
-  it('AT-B4: detects tampered lane gitdir config and alternates', () => {
+  it.skipIf(!HAS_GIT)('AT-B4: detects tampered lane gitdir config and alternates', () => {
     const root = tmp(), runTmp = join(root, 'runTmp'), { commonGitDir, wt, baseSha } = initRepo(root);
     const ctx = prepareLanePrivateGitDir({ commonGitDir, worktree: wt, runTmp, branch: 'lane-1', baseSha });
     writeFileSync(join(ctx.laneGitDir, 'config'), '[uploadpack]\n\tpackObjectsHook = /bin/true\n', { flag: 'a' });
