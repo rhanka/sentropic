@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -23,6 +23,20 @@ import {
 const temps: string[] = [];
 afterEach(() => { while (temps.length) rmSync(temps.pop()!, { recursive: true, force: true }); });
 const tmp = () => { const d = mkdtempSync(join(tmpdir(), 'lp-adm-')); temps.push(d); return d; };
+const nonTmpRoot = (prefix: string): string => {
+  const home = homedir();
+  for (const base of [process.cwd(), '/dev/shm', home]) {
+    if (/^\/(?:private\/)?(?:tmp|var\/tmp)(?:\/|$)/.test(base)) continue;
+    try {
+      const parent = base === home ? join(home, '.cache') : base;
+      mkdirSync(parent, { recursive: true });
+      const d = mkdtempSync(join(parent, prefix));
+      temps.push(d);
+      return d;
+    } catch { /* try next candidate */ }
+  }
+  throw new Error('no writable non-/tmp directory found');
+};
 const HAS_GIT = (() => { const p = spawnSync('/usr/bin/git', ['--version'], { stdio: 'ignore' }); return !p.error && p.status === 0; })();
 const HAS_FLOCK = (() => { const p = spawnSync('flock', ['--version'], { stdio: 'ignore' }); return !p.error && p.status === 0; })();
 
@@ -126,8 +140,7 @@ describe('lane-pilot B5 caller identity, N3 lock, and M4 admission', () => {
   });
 
   it.skipIf(!HAS_GIT)('AT-M1: refuses a linked worktree nested inside the main checkout directory tree', () => {
-    const root = mkdtempSync(join(process.cwd(), '.tmp-lp-adm-'));
-    temps.push(root);
+    const root = nonTmpRoot('.tmp-lp-adm-');
     const repo = join(root, 'repo'), nestedWt = join(repo, 'tmp', 'wt');
     const env = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', HOME: process.env['HOME'] ?? root, GIT_AUTHOR_NAME: 'O', GIT_AUTHOR_EMAIL: 'o@e.com', GIT_COMMITTER_NAME: 'O', GIT_COMMITTER_EMAIL: 'o@e.com', PATH: '/usr/bin:/bin' };
     mkdirSync(repo, { recursive: true });

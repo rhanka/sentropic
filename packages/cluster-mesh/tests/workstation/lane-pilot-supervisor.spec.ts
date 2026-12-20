@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import type { ChildProcess } from 'node:child_process';
@@ -25,6 +25,20 @@ import {
 const temps: string[] = [];
 afterEach(() => { while (temps.length) rmSync(temps.pop()!, { recursive: true, force: true }); });
 const tmp = () => { const d = mkdtempSync(join(tmpdir(), 'lp-sup-')); temps.push(d); return d; };
+const nonTmpRoot = (prefix: string): string => {
+  const home = homedir();
+  for (const base of [process.cwd(), '/dev/shm', home]) {
+    if (/^\/(?:private\/)?(?:tmp|var\/tmp)(?:\/|$)/.test(base)) continue;
+    try {
+      const parent = base === home ? join(home, '.cache') : base;
+      mkdirSync(parent, { recursive: true });
+      const d = mkdtempSync(join(parent, prefix));
+      temps.push(d);
+      return d;
+    } catch { /* try next candidate */ }
+  }
+  throw new Error('no writable non-/tmp directory found');
+};
 
 const fakeGateStore = (): GateStore => {
   const rows: Array<{ id: string; pid: number; lane: string; queuedAtMs: number }> = [];
@@ -158,8 +172,7 @@ describe('lane-pilot scope runner, N3 reaper, supervisor, and doctor', () => {
   });
 
   it.skipIf(!HAS_GIT)('AT-M2: detached systemd-run spawn failure returns failed and unlocks the worktree immediately', async () => {
-    const root = mkdtempSync(join(process.cwd(), '.tmp-lp-sup-'));
-    temps.push(root);
+    const root = nonTmpRoot('.tmp-lp-sup-');
     const stateDir = join(root, 'state');
     const git = initGit(root);
     const pilot = createLanePilot({
