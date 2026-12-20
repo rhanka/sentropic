@@ -6,6 +6,13 @@ on:
   pull_request:
     # BR861-EX1 and BR-E2-EX1: integration topics qualify without publishing.
     branches: [main, feat/immo-861-integration, feat/engram-e2-integration, feat/live-stt-l1c, feat/remote-r1-mesh]
+    # FIX ROUND 3 (20/12, conductor merge train): the repo has no GitHub merge
+    # queue (ruleset merge_queue rule refused 422), so merge_group never
+    # fires. The heavy suites therefore run on pull_request only when the PR
+    # carries the `merge-train` label (the conductor adds it when the train
+    # reaches the PR); `labeled` re-triggers the run on the label event.
+    # merge_group stays declared for a future org move.
+    types: [opened, synchronize, reopened, labeled]
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
@@ -281,6 +288,11 @@ jobs:
       tested_tree_id: ${{ steps.tested_tree.outputs.tree }}
       tested_attempt: ${{ steps.tested_tree.outputs.attempt }}
       tested_head: ${{ steps.tested_tree.outputs.head }}
+      # FIX ROUND 3 (conductor merge train): 'true' only on pull_request when
+      # the PR carries the `merge-train` label. Empty on every other event,
+      # which every consumer treats as absent (fail closed toward the light
+      # selection on pull_request, full strength on merge_group/push).
+      merge_train: ${{ steps.merge_train.outputs.merge_train }}
       global: ${{ steps.filter.outputs.global }}
       idp_sync: ${{ steps.filter.outputs.idp_sync }}
       api: ${{ steps.filter.outputs.api }}
@@ -493,6 +505,20 @@ jobs:
           # topic qualification stays pull_request-only (base_ref is empty there).
           SELECTED: ${{ (github.event_name == 'pull_request' && (github.base_ref == 'feat/engram-e2-integration' || (github.base_ref == 'main' && github.head_ref == 'feat/engram-e2-integration'))) && steps.filter.outputs.engram_e2 == 'true' }}
         run: echo "selected=$SELECTED" >> "$GITHUB_OUTPUT"
+      # FIX ROUND 3 (conductor merge train): expose the `merge-train` label as
+      # a changes output so the heavy-suite job conditions and the expected
+      # manifest can read it through needs.changes.outputs.merge_train. 'true'
+      # only on pull_request with the label; empty on every other event.
+      - name: Expose the merge-train label (conductor merge train)
+        id: merge_train
+        env:
+          LABELED: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'merge-train') }}
+        run: |
+          if [ "$LABELED" = "true" ]; then
+            echo "merge_train=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "merge_train=" >> "$GITHUB_OUTPUT"
+          fi
       # BR92-EX3: capture only (read-only token). The Make manifest below accepts
       # same-tree pull_request evidence only when every same-tree candidate of
       # this workflow is green on every attempt (no newest-wins) and the reused
@@ -574,6 +600,7 @@ jobs:
         id: ci_expected
         env:
           ENGRAM_E2_SELECTED: ${{ steps.engram_e2_scope.outputs.selected }}
+          MERGE_TRAIN: ${{ steps.merge_train.outputs.merge_train }}
           CI_SELECTION_CONTEXT: >-
             {"changes": ${{ toJSON(steps.filter.outputs) }}, "event": "${{ github.event_name }}",
             "testedTree": "${{ steps.tested_tree_capture.outcome == 'success' && 'tested-tree.json' || '' }}",
@@ -583,7 +610,7 @@ jobs:
         run: |
           # BR92-EX3: identify the tree this run actually checks out (the PR merge ref on pull_request).
           export CHECKOUT_TREE="$(git rev-parse 'HEAD^{tree}')"
-          export CI_SELECTION_CONTEXT="$(node -e 'const context = JSON.parse(process.env.CI_SELECTION_CONTEXT); context.identity.tree = process.env.CHECKOUT_TREE; context.changes.engram_e2 = process.env.ENGRAM_E2_SELECTED; if (context.inputs.capacity_publish_dry_run) for (const key of Object.keys(context.changes)) if (key.endsWith("_publish")) context.changes[key] = "true"; process.stdout.write(JSON.stringify(context));')"
+          export CI_SELECTION_CONTEXT="$(node -e 'const context = JSON.parse(process.env.CI_SELECTION_CONTEXT); context.identity.tree = process.env.CHECKOUT_TREE; context.changes.engram_e2 = process.env.ENGRAM_E2_SELECTED; context.changes.merge_train = process.env.MERGE_TRAIN ?? ""; if (context.inputs.capacity_publish_dry_run) for (const key of Object.keys(context.changes)) if (key.endsWith("_publish")) context.changes[key] = "true"; process.stdout.write(JSON.stringify(context));')"
           make ci-expected-manifest ENV=test-ci-62
       # BR92-EX3: the manifest is the single decision; skipped members record
       # the PR run and job that satisfied them.
@@ -1973,10 +2000,12 @@ jobs:
   test-api-ai:
     runs-on: ubuntu-latest
     needs: [changes, build-api-tool-image]
-    # Q4 (owner decision 19/12, dossier q-e2e-lourds): the AI-dependent suite
-    # leaves ordinary pull_request runs; it still guards merge_group and main
-    # pushes, and ci-ai-daily.yml re-runs it daily on main.
-    if: github.event_name != 'pull_request' && needs.changes.outputs.tested_tree != 'true' && ((needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true') && (needs.changes.outputs.ai == 'true' || needs.changes.outputs.global == 'true'))
+    # Q4 (owner decision 19/12, dossier q-e2e-lourds) + FIX ROUND 3 (20/12,
+    # conductor merge train): the AI-dependent suite leaves ordinary
+    # pull_request runs; it runs on a PR only when the PR carries the
+    # `merge-train` label, still guards merge_group and main pushes, and
+    # ci-ai-daily.yml re-runs it daily on main.
+    if: (github.event_name != 'pull_request' || needs.changes.outputs.merge_train == 'true') && needs.changes.outputs.tested_tree != 'true' && ((needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true') && (needs.changes.outputs.ai == 'true' || needs.changes.outputs.global == 'true'))
     env:
       API_TEST_CI: '1'
       API_TEST_SUT: '0'
@@ -2162,10 +2191,11 @@ jobs:
     permissions:
       contents: read
     needs: [changes, build-api-image, build-ui, build-e2e]
-    # Q4 (owner decision 19/12, dossier q-e2e-lourds): the browser shards leave
-    # ordinary pull_request runs and gate merge_group (and main pushes) when
-    # app code is affected.
-    if: github.event_name != 'pull_request' && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true')
+    # Q4 (owner decision 19/12, dossier q-e2e-lourds) + FIX ROUND 3 (20/12,
+    # conductor merge train): the browser shards leave ordinary pull_request
+    # runs, run on a PR only under the `merge-train` label, and gate
+    # merge_group (and main pushes) when app code is affected.
+    if: (github.event_name != 'pull_request' || needs.changes.outputs.merge_train == 'true') && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true')
     strategy:
       max-parallel: 6
       fail-fast: false
@@ -2247,9 +2277,11 @@ jobs:
     permissions:
       contents: read
     needs: [changes, build-api-image, build-ui, build-e2e]
-    # Q4 (owner decision 19/12, dossier q-e2e-lourds): the editor lane leaves
-    # ordinary pull_request runs and gates merge_group (and main pushes).
-    if: github.event_name != 'pull_request' && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true')
+    # Q4 (owner decision 19/12, dossier q-e2e-lourds) + FIX ROUND 3 (20/12,
+    # conductor merge train): the editor lane leaves ordinary pull_request
+    # runs, runs on a PR only under the `merge-train` label, and gates
+    # merge_group (and main pushes).
+    if: (github.event_name != 'pull_request' || needs.changes.outputs.merge_train == 'true') && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true')
     env:
       E2E_SPEC: tests/vscode/01-vscode-chat-streaming.spec.ts
       OPENVSCODE_PORT: 3115
@@ -2305,9 +2337,11 @@ jobs:
     permissions:
       contents: read
     needs: [changes, build-api-image, build-api-tool-image, build-e2e]
-    # Q4 (owner decision 19/12, dossier q-e2e-lourds): the IdP screen smoke
-    # leaves ordinary pull_request runs and gates merge_group (and main pushes).
-    if: github.event_name != 'pull_request' && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.api == 'true' || needs.changes.outputs.ui == 'true' || needs.changes.outputs.global == 'true')
+    # Q4 (owner decision 19/12, dossier q-e2e-lourds) + FIX ROUND 3 (20/12,
+    # conductor merge train): the IdP screen smoke leaves ordinary
+    # pull_request runs, runs on a PR only under the `merge-train` label, and
+    # gates merge_group (and main pushes).
+    if: (github.event_name != 'pull_request' || needs.changes.outputs.merge_train == 'true') && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.api == 'true' || needs.changes.outputs.ui == 'true' || needs.changes.outputs.global == 'true')
     env:
       DISABLE_RATE_LIMIT: 'true'
       API_PORT: '9491'
@@ -3846,6 +3880,24 @@ jobs:
         env:
           CI_GATE_NEEDS: ${{ toJSON(needs) }}
         run: make ci-expected-results EXPECTED_FILE=tmp/ci-capacity/expected.json EXECUTED_FILE=tmp/ci-capacity/capture.json ENV=test-ci-62
+      # FIX ROUND 3 (conductor merge train): on a pull_request WITHOUT the
+      # `merge-train` label the heavy suites (test-e2e, e2e-vscode,
+      # smoke-idp-screens, test-api-ai) are explicitly excluded by the
+      # affected set, so the verdict above passes. That pass must never be
+      # silent: report clearly that the heavy suites are still pending the
+      # conductor's merge train. With the label present the suites are
+      # selected and the verdict above already requires them green.
+      - name: Report heavy suites pending the merge train (label absent)
+        if: github.event_name == 'pull_request' && needs.changes.outputs.merge_train != 'true'
+        shell: bash
+        run: |
+          {
+            echo '### Merge train: heavy suites pending'
+            echo '- This pull_request run carried no `merge-train` label: the heavy suites (test-e2e, e2e-vscode, smoke-idp-screens, test-api-ai) were explicitly excluded by the computed selection and did not run.'
+            echo '- The conductor adds the `merge-train` label when the serial merge train reaches this PR; that labeled run executes the heavy suites and ci-gate requires them green before merge.'
+            echo '- Do not merge on this light run alone.'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo '::notice title=Merge train::Heavy suites (test-e2e, e2e-vscode, smoke-idp-screens, test-api-ai) are pending the conductor merge train: add the `merge-train` label to run them before merge.'
 
   # Only this job can delete artifacts, after the final verdict and every consumer.
   delete-transport-artifacts:
