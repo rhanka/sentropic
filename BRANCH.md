@@ -30,6 +30,11 @@ Replace the hand-written `changes` path lists in `.github/workflows/ci.yml` with
   - `scripts/ci/publishable-ci-wiring.test.mjs`
   - `scripts/ci/ci-merge-queue.test.mjs`
   - `scripts/ci/ci-merge-train.test.mjs`
+  - `scripts/ci/ci-performance-report.test.mjs`
+  - `scripts/ci/publishable-manifests.mjs`
+  - `scripts/ci/publishable-manifests.test.mjs`
+  - `packages/remote/src/server/trunk-v1.ts`
+  - `packages/remote/tests/trunk-v1.test.ts`
   - `scripts/ci/ci-static.mk`
   - `scripts/ci/consumer-contracts.mjs`
   - `scripts/ci/consumer-contracts.test.mjs`
@@ -54,6 +59,7 @@ Replace the hand-written `changes` path lists in `.github/workflows/ci.yml` with
 - **Exception process**:
   - [x] BRCP0-EX1 — `.github/workflows/**` and `scripts/ci/**`. Rationale: owner decision 19/12 (Track 01MA8VM2627DKA09YTE5T9TDR3) mandates replacing the hand-written `changes` path lists with a computed affected set implemented as a unit-tested Node script under `scripts/ci/` and wired into `.github/workflows/ci.yml`; both paths are conditional by default and cannot be avoided for this decision. Impact: ci.yml `changes` job gains a computed-selection step; `scripts/ci/` gains the `ci-affected-set*` modules (graph, lockfile diff, selection/CLI, lanes, guards, fixtures, test suites); no other workflow or script changes. Rollback: revert the PR.
   - [x] BRCP0-EX2 — `scripts/check-ci-version-filters.sh`, `scripts/check-ci-ai-filters.sh`, `scripts/test-api-image-canonical.sh` and `scripts/test-artifact-content-image.sh`. Rationale: these `scripts/` (root) guards parsed the retired hand-written dorny filter blocks out of ci.yml; with the computed affected set (BRCP0-EX1) they must replay the computed selection instead, and they live outside the `scripts/ci/**` exception. Impact: all four delegate to `scripts/ci/ci-affected-set-guards.mjs` (`--check-version-filters`, `--check-ai-filters`, `--check-script-triggers`) and keep their names, exit codes and Makefile interface unchanged; the AI path inventory stays in check-ci-ai-filters.sh. Extended 20/12 after CI run 50648335921 caught the two canonical-image scripts still parsing the retired blocks (api-image-guards failure). Rollback: revert the PR.
+  - [x] BRCP0-EX3 — `packages/remote/src/server/trunk-v1.ts` and `packages/remote/tests/trunk-v1.test.ts`. Rationale: CI run 50687052705 failed `validate-remote` (`broker-hard-expiry-notice`) on a real timing race when `sweep()` starts async `revalidate()` just before `v1ExpiresAtMs` and the lookup finishes past the deadline before the timebox timer fires, emitting `err public-key-revoked` instead of `enrol.lifecycle hard-expired`. Impact: 4-line boundary guard in `revalidate()`'s `finish()` callback calling `enforceHardExpiry()` when `hardExpired || clock.now() >= config.v1ExpiresAtMs`, plus one unit test; `@sentropic/remote` is private so no version bump is needed. Rollback: revert the commit.
 
 ## Feedback Loop
 - [x] Dependency: PR #1295 (`ci/merge-queue-trigger`) MERGED to main on 20/12 (merge commit `c07303894`). origin/main merged into this branch (merge commit, never rebase/force); the Phase 0 BRANCH.md is kept, as in merge `766c4b4cb`. Lot 3 (ci.yml merge_group wiring of the computed affected set) can now build on the merged merge_group trigger.
@@ -146,3 +152,9 @@ Replace the hand-written `changes` path lists in `.github/workflows/ci.yml` with
   - [x] Main's `scheduler`/`workers` outputs reference undefined dorny filters and are consumed by no job: not ported (inert on main).
   - [x] Re-verified locally after the merge: test-ci-static 65/65, test-ci-expected-results 30/30, test-ci-consumer-contracts 28/28, test-publishable-manifests 163/163, test-ghcr-config-identity 86/86, test-ci-run-metrics 37/37, test-ci-tested-tree 11/11, test-ci-dag 10/10, test-ci-unit-graph 7/7, both guard scripts PASS, ci-capacity-policy PASS (light PR 84, merge-train PR 95, push 96 slots — +1 vs before the merge from the new validate-pages job).
   - [ ] Known pre-existing flake (outside this branch's scope): `packages/cluster-mesh` comments Postgres tests (`comments-long-history.spec.ts`, `comments-export.spec.ts`) intermittently exceed the default 5000 ms vitest timeout under load — reproduced locally on a tree identical to origin/main for `packages/cluster-mesh/**`. First CI execution of the lane since the tests were added (main pushes skipped the lane). Belongs to the cluster-mesh package owner.
+
+- [x] **FIX ROUND 4 — remove PR #1295 merge queue and fix validate-remote expiry race (20/12)**
+  - [x] Remove everything PR #1295 (`c07303894`) added for the GitHub merge queue: `merge_group` trigger/expressions in `.github/workflows/ci.yml`, `scripts/ci/ci-merge-queue.test.mjs`, and its wiring in `ci-static.mk`, `publishable-manifests*`, `ci-expected-results.test.mjs`, `ci-performance-report.test.mjs`, `publishable-ci-wiring.test.mjs`, `consumer-contracts*`, `ci-affected-set-wiring.test.mjs`, `ci-merge-train.test.mjs`, and `ci-ai-daily.yml`.
+  - [x] Fix `validate-remote` `broker-hard-expiry-notice` race in `packages/remote/src/server/trunk-v1.ts` with regression test in `packages/remote/tests/trunk-v1.test.ts` (BRCP0-EX3).
+  - [x] Local verification green: test-ci-static 56/56, test-ci-expected-results 30/30, test-ci-consumer-contracts 28/28, test-publishable-manifests 162/162, test-ci-performance-report 8/8, test-ci-dag 10/10, test-ci-unit-graph 7/7, test-ci-tested-tree 11/11, test-ghcr-config-identity 86/86, check-ci-version-filters PASS, check-ci-ai-filters PASS, ci-capacity-policy PASS, typecheck-remote PASS, test-remote 525/525 (40 skipped requiring DB).
+  - [ ] Push once and confirm CI fully green.
