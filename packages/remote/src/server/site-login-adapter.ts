@@ -20,8 +20,8 @@ export interface SiteLoginAdapterOptions {
   readonly backend?: SiteLoginBackend;
   readonly origin: string;
   readonly cookieName: string;
-  readonly meshId: 'remote-preprod' | 'remote-prod';
-  readonly tenantId: 'sentropic';
+  readonly meshId: string;
+  readonly tenantId: string;
   readonly ownerUserId: string;
   readonly audit: BrokerAudit;
   readonly kill?: (options: { readonly revokeKey: boolean; readonly siteSessionId: string }) =>
