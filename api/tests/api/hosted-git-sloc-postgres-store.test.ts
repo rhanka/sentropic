@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it } from 'vitest';
 import { db } from '../../src/db/client';
-import { liveGitSlocBuckets, liveGitSlocCommits, liveGitSlocPrs, liveGitSlocWatermarks } from '../../src/db/live-sloc-schema';
+import { liveGitSlocBuckets, liveGitSlocCommits, liveGitSlocGenerations, liveGitSlocPrs, liveGitSlocWatermarks } from '../../src/db/live-sloc-schema';
 import { PostgresLiveSlocStore } from '../../src/services/cluster-mesh/live-sloc-postgres-store';
 import { createCursorCodec, CursorGenerationExpired, keysetPage } from '../../src/services/product/cursor';
 import { slocCursorDomain } from '../../src/services/product/git-sloc';
@@ -28,6 +28,7 @@ describe('SLOC-7c PostgresLiveSlocStore', () => {
       await db.delete(liveGitSlocBuckets).where(eq(liveGitSlocBuckets.tenantId, t));
       await db.delete(liveGitSlocPrs).where(eq(liveGitSlocPrs.tenantId, t));
       await db.delete(liveGitSlocWatermarks).where(eq(liveGitSlocWatermarks.tenantId, t));
+      await db.delete(liveGitSlocGenerations).where(eq(liveGitSlocGenerations.tenantId, t));
     }
   });
 
@@ -77,5 +78,91 @@ describe('SLOC-7c PostgresLiveSlocStore', () => {
       limit: 1, cursor: page1.page.nextCursor,
     })).toThrow(CursorGenerationExpired);
     expect(codec.decode(domainB, page1.page.nextCursor!).ok).toBe(false);
+  });
+
+  const prRow = (prNumber: number, prodAdded: number, headOid: string, updatedAt: string) => ({
+    repoOwner: 'rhanka', repoName: 'sentropic', prNumber, headOid,
+    baseOid: 'b'.repeat(40), mergeOid: 'c'.repeat(40), state: 'merged', isDraft: false,
+    mergeStrategy: 'merge', updatedAt, mergedAt: updatedAt,
+    attributionStatus: 'complete', derivation: 'branch_comparison', byClass: byClass(prodAdded),
+    reclassifiedFiles: 0, coverageState: 'current', coverageReason: null,
+  });
+
+  const bucketRow = (bucketStart: string, prodAdded: number) => ({
+    basis: 'default_branch', granularity: 'day', bucketStart, commitCount: 1, prCount: 0,
+    byClass: byClass(prodAdded), coverageState: 'current', coverageReason: null, updatedAt: '2026-12-18T12:00:00.000Z',
+  });
+
+  it('replaying_the_same_generation_write_is_idempotent_upsert', async () => {
+    const input = {
+      scope: scopeA, cloneId, generationId: 'gen:0000000001', rulesVersion, mode: 'full_reproject' as const,
+      defaultTipOid: '1'.repeat(40), maxCommitterUtc: '2026-12-18T12:00:00.000Z',
+      commits: [], buckets: [bucketRow('2026-12-18', 40)], prs: [prRow(99, 40, 'a'.repeat(40), '2026-12-18T12:00:00.000Z')],
+    };
+    await store.writeGenerationSloc(input);
+    await expect(store.writeGenerationSloc(input)).resolves.toMatchObject({ activeGenerationId: 'gen:0000000001' });
+    const summary = await store.readSummary({ scope: scopeA, cloneId, rulesVersion, basis: 'default_branch' });
+    expect(summary?.byClass.prod.added).toBe(40);
+    expect(summary?.prCounts.merged).toBe(1);
+  });
+
+  it('head_oid_change_across_generations_never_duplicates_the_pr', async () => {
+    await store.writeGenerationSloc({
+      scope: scopeA, cloneId, generationId: 'gen:0000000001', rulesVersion, mode: 'full_reproject',
+      defaultTipOid: '1'.repeat(40), maxCommitterUtc: '2026-12-18T12:00:00.000Z',
+      commits: [], buckets: [], prs: [prRow(99, 40, 'a'.repeat(40), '2026-12-18T12:00:00.000Z')],
+    });
+    await store.writeGenerationSloc({
+      scope: scopeA, cloneId, generationId: 'gen:0000000002', rulesVersion, mode: 'incremental',
+      defaultTipOid: '2'.repeat(40), maxCommitterUtc: '2026-12-18T13:00:00.000Z',
+      commits: [], buckets: [], prs: [prRow(99, 55, 'd'.repeat(40), '2026-12-18T13:00:00.000Z')],
+    });
+    const page = await store.readPrs({ scope: scopeA, cloneId, rulesVersion, limit: 10 });
+    expect(page.items).toHaveLength(1);
+    expect(page.items[0]?.headOid).toBe('d'.repeat(40));
+    expect(page.items[0]?.byClass?.prod.added).toBe(55);
+    const summary = await store.readSummary({ scope: scopeA, cloneId, rulesVersion, basis: 'default_branch' });
+    expect(summary?.prCounts.merged).toBe(1);
+  });
+
+  it('orders_generations_by_write_sequence_not_lexicographic_id', async () => {
+    // 'gen:zzz...' sorts after 'gen:aaa...' lexicographically but is written FIRST (seq 1).
+    await store.writeGenerationSloc({
+      scope: scopeA, cloneId, generationId: 'gen:zzzzzzzzzzzzzzzzzzzz', rulesVersion, mode: 'full_reproject',
+      defaultTipOid: '1'.repeat(40), maxCommitterUtc: '2026-12-17T12:00:00.000Z',
+      commits: [], buckets: [bucketRow('2026-12-17', 10)], prs: [prRow(99, 10, 'a'.repeat(40), '2026-12-17T12:00:00.000Z')],
+    });
+    await store.writeGenerationSloc({
+      scope: scopeA, cloneId, generationId: 'gen:aaaaaaaaaaaaaaaaaaaa', rulesVersion, mode: 'incremental',
+      defaultTipOid: '2'.repeat(40), maxCommitterUtc: '2026-12-18T12:00:00.000Z',
+      commits: [], buckets: [bucketRow('2026-12-18', 20)], prs: [prRow(99, 20, 'a'.repeat(40), '2026-12-18T12:00:00.000Z')],
+    });
+    const series = await store.readSeries({ scope: scopeA, cloneId, rulesVersion, basis: 'default_branch', granularity: 'day', limit: 10 });
+    expect(series.items.map((b) => [b.bucketStart, b.byClass.prod.added])).toEqual([['2026-12-17', 10], ['2026-12-18', 20]]);
+    const prs = await store.readPrs({ scope: scopeA, cloneId, rulesVersion, limit: 10 });
+    expect(prs.items).toHaveLength(1);
+    expect(prs.items[0]?.byClass?.prod.added).toBe(20);
+    const pinnedOld = await store.readSeries({
+      scope: scopeA, cloneId, rulesVersion, basis: 'default_branch', granularity: 'day',
+      pinnedGenerationId: 'gen:zzzzzzzzzzzzzzzzzzzz', limit: 10,
+    });
+    expect(pinnedOld.items.map((b) => b.bucketStart)).toEqual(['2026-12-17']);
+  });
+
+  it('readSummary_honours_from_to_window_filters', async () => {
+    await store.writeGenerationSloc({
+      scope: scopeA, cloneId, generationId: 'gen:0000000001', rulesVersion, mode: 'full_reproject',
+      defaultTipOid: '1'.repeat(40), maxCommitterUtc: '2026-12-18T12:00:00.000Z',
+      commits: [],
+      buckets: [bucketRow('2026-12-01', 10), bucketRow('2026-12-15', 20), bucketRow('2026-12-31', 40)],
+      prs: [],
+    });
+    const ranged = await store.readSummary({
+      scope: scopeA, cloneId, rulesVersion, basis: 'default_branch', from: '2026-12-10', to: '2026-12-20',
+    });
+    expect(ranged?.byClass.prod.added).toBe(20);
+    expect(ranged?.commitCount).toBe(1);
+    const all = await store.readSummary({ scope: scopeA, cloneId, rulesVersion, basis: 'default_branch' });
+    expect(all?.byClass.prod.added).toBe(70);
   });
 });
