@@ -78,10 +78,10 @@ Add `@sentropic/cluster-mesh/workstation/lane-pilot` and the `cluster-mesh-lane`
   - [x] Implement `profiles/vibe.ts` (Mistral 5 Flash pins, verified argv, `0400` MCP-disabled `config.toml`, `/proc` cmdline check, `MISTRAL_API_KEY` envFile loader).
 
 - [ ] **Lot 4 — Scope lifecycle, supervisor, runtime pin, CLI, package bump (A.10-A.12, N2, N3)**
-  - [ ] Implement `scope-runner.ts` (transient supervisor user service, `h2a-agents-lanes.slice` lane scope, orphan reaper) and `teardown.ts` (compose down -v).
-  - [ ] Implement `supervisor.ts` (post-gate timers, 1 s pipe+CPU idle watchdog, SIGTERM/SIGKILL reap, audits, N1 discard, atomic `result.json` + `.lane.json` + `.done`).
-  - [ ] Implement `runtime-pin.ts` (Node >= 24.15.0 guard + pinned install plan), `doctor.ts`, and `index.ts` (`LanePilotPort`).
-  - [ ] Implement `cli.ts` (`run`, `status`, `doctor`, `_supervise`), `scripts/install-lane-pilot.sh`, export `./workstation/lane-pilot` + bin `cluster-mesh-lane`, bump version to `0.34.0`.
+  - [x] Implement `scope-runner.ts` (transient supervisor user service, `h2a-agents-lanes.slice` lane scope, orphan reaper) and `teardown.ts` (compose down -v).
+  - [x] Implement `supervisor.ts` (post-gate timers, 1 s pipe+CPU idle watchdog, SIGTERM/SIGKILL reap, audits, N1 discard, atomic `result.json` + `.lane.json` + `.done`).
+  - [x] Implement `runtime-pin.ts` (Node >= 24.15.0 guard + pinned install plan), `doctor.ts`, and `index.ts` (`LanePilotPort`).
+  - [x] Implement `cli.ts` (`run`, `status`, `doctor`, `_supervise`), `scripts/install-lane-pilot.sh`, export `./workstation/lane-pilot` + bin `cluster-mesh-lane`, bump version to `0.34.0`.
 
 - [ ] **Lot 5 — Unit & Linux namespace acceptance tests**
   - [ ] Add `tests/workstation/lane-pilot-policy.spec.ts` (A.1, N2).
