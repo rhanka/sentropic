@@ -12,6 +12,8 @@
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/remote/**`
+  - `api/src/services/cluster-mesh/workspace-authority.ts`
+  - `api/src/services/cluster-mesh/workspace-authority.test.ts`
   - `packages/auth-hono/src/site-login/**`
   - `packages/auth-hono/tests/site-login-step-up.spec.ts`
   - `packages/auth-hono/package.json`
@@ -94,4 +96,5 @@
 - [x] Verify observe+operate enrollment and the trunk write check in unit and PostgreSQL tests.
 - [x] Scope enrollment-ui assertions to booleans inside the card and restore English labels before clicking raw-key chips.
 - [x] Serve exported client profiles unchanged at `/enrolment/v1/profile` and display the pinned `h2a cluster enroll` command in the authenticated empty state.
+- [x] Accept optional `workspaceId` on catalogue rows, verify membership and access via the Sentropic API authority, omit unverified rows, and group sessions by verified Sentropic workspace.
 - [ ] Verify final PR checks and review.
