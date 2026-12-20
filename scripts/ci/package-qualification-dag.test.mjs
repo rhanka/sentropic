@@ -92,7 +92,13 @@ test('should qualify the memory MCP tools once per run from one leg on inputs no
   assert.doesNotMatch(JSON.stringify(memory[0]), /matrix\.lane|strategy\./);
   const names = cluster.steps.map(step => step.name);
   assert.ok(names.indexOf('Qualify the isolated package lane') < names.indexOf(memory[0].name));
-  for (const step of cluster.steps.filter(step => step !== memory[0])) {
+  const node22Steps = cluster.steps.filter(step => step.if === "matrix.lane == 'source'");
+  assert.equal(node22Steps.length, 2, 'setup-node 22 + import smoke run on source leg');
+  assert.equal(node22Steps[0].with?.['node-version'], '22');
+  assert.match(node22Steps[1].run, /\.\/workstation\/terminal/);
+  assert.match(node22Steps[1].run, /\.\/trunk/);
+  assert.match(node22Steps[1].run, /\.\/node-enrolment\/wire/);
+  for (const step of cluster.steps.filter(step => step !== memory[0] && !node22Steps.includes(step))) {
     assert.ok([undefined, 'always()'].includes(step.if), `${step.name ?? step.uses} runs in every leg`);
   }
 });
