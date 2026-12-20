@@ -92,6 +92,14 @@
       "types": "./dist/storage/sqlite/index.d.ts",
       "import": "./dist/storage/sqlite/index.js"
     },
+    "./messaging/sqlite": {
+      "types": "./dist/messaging/sqlite.d.ts",
+      "import": "./dist/messaging/sqlite.js"
+    },
+    "./messaging/postgres": {
+      "types": "./dist/messaging/postgres.d.ts",
+      "import": "./dist/messaging/postgres.js"
+    },
     "./engram-memory": {
       "types": "./dist/engram-memory/contract.d.ts",
       "import": "./dist/engram-memory/contract.js"

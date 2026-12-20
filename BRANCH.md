@@ -68,18 +68,18 @@ Implement durable SQLite and PostgreSQL backends for `@sentropic/cluster-mesh` m
   - [x] Confirm PR #1222 and PR #1292 file sets do not overlap with this branch.
   - [x] Record shared Pages + Remote table inventory in Feedback Loop.
 
-- [ ] **Lot 1 — S3a: Durable messaging schema, contracts & shared core**
-  - [ ] Add `src/messaging/durable-contracts.ts` (session abstraction, options, health counts, purge & owner-binding ports).
-  - [ ] Add `src/messaging/durable-schema.ts` (idempotent DDL for `cm_msg_messages`, `cm_msg_mailboxes`, `cm_msg_deliveries`, `cm_msg_ack_tombstones`, `cm_msg_drains` in SQLite and PostgreSQL dialects).
-  - [ ] Add `src/messaging/durable-sql-helpers.ts` (row decoders, byte accounting, expiry/tombstone cleanup helpers).
-  - [ ] Add `src/messaging/durable-messaging-store.ts` (put/pop/subscribe/ack/drain fence/importBatch/health/purge/owner-binding over the session port).
-  - [ ] Add `src/messaging/durable-drain-ops.ts` (acquire/renew/release/importBatch extracted to keep files compact).
-  - [ ] Update `src/messaging/index.ts` (types only — no eager `node:sqlite` or `pg` import in root barrel).
+- [x] **Lot 1 — S3a: Durable messaging schema, contracts & shared core**
+  - [x] Add `src/messaging/durable-contracts.ts` (session abstraction, options, health counts, purge & owner-binding ports).
+  - [x] Add `src/messaging/durable-schema.ts` (idempotent DDL for `cm_msg_messages`, `cm_msg_mailboxes`, `cm_msg_deliveries`, `cm_msg_ack_tombstones`, `cm_msg_drains` in SQLite and PostgreSQL dialects).
+  - [x] Add `src/messaging/durable-sql-helpers.ts` (row decoders, byte accounting, expiry/tombstone cleanup helpers).
+  - [x] Add `src/messaging/durable-messaging-store.ts` (put/pop/subscribe/ack/drain fence/importBatch/health/purge/owner-binding over the session port).
+  - [x] Add `src/messaging/durable-drain-ops.ts` (acquire/renew/release/importBatch extracted to keep files compact).
+  - [x] Update `src/messaging/index.ts` (types only — no eager `node:sqlite` or `pg` import in root barrel).
 
-- [ ] **Lot 2 — S3b: SQLite & PostgreSQL messaging backend bindings**
-  - [ ] Add `src/messaging/sqlite.ts` (`openSqliteMessagingStore` using `openSqliteEngine`, `node:sqlite`, `BEGIN IMMEDIATE`).
-  - [ ] Add `src/messaging/postgres.ts` (`createPostgresMessagingStore` using `InjectedPgDriver`, serializable tx with `40001`/`40P01` retry).
-  - [ ] Export `./messaging/sqlite` and `./messaging/postgres` in `packages/cluster-mesh/package.json`.
+- [x] **Lot 2 — S3b: SQLite & PostgreSQL messaging backend bindings**
+  - [x] Add `src/messaging/sqlite.ts` (`openSqliteMessagingStore` using `openSqliteEngine`, `node:sqlite`, `BEGIN IMMEDIATE`).
+  - [x] Add `src/messaging/postgres.ts` (`createPostgresMessagingStore` using `InjectedPgDriver`, serializable tx with `40001`/`40P01` retry).
+  - [x] Export `./messaging/sqlite` and `./messaging/postgres` in `packages/cluster-mesh/package.json`.
 
 - [ ] **Lot 3 — S3c: Shared messaging suites across in-memory, SQLite & PostgreSQL**
   - [ ] Parameterize `tests/messaging-fixture.ts` and `tests/messaging-{core,core-depth,authorization,capacity-expiry,fail-closed,native-drain,handoff}.spec.ts` to run against in-memory and SQLite (and PostgreSQL when `CM_PG_URL` is set).
