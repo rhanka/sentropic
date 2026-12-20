@@ -789,6 +789,16 @@ function mountRemoteShell(
     connectionBadge: pulse, connect: options.connect, terminal: options.terminal, stopIfIncarnation: options.stopIfIncarnation,
     stepUp, autoReconnect: true, schedule: options.schedule,
     onRecoverChallenge,
+    onUnlinked() {
+      void fetchFn('/api/v1/enrollment/command', { credentials: 'same-origin' }).then(async (res) => {
+        if (disposed || signedOut || !res.ok) return;
+        const body: unknown = await res.json().catch(() => null);
+        const command = body && typeof body === 'object' ? (body as { command?: unknown }).command : undefined;
+        if (typeof command === 'string' && command.startsWith('h2a cluster enroll ')) {
+          remote?.setEnrollmentCommand(command);
+        }
+      }, () => {});
+    },
     onRestrictiveTransition() {
       // A restrictive transition clears any pending recovery ceremony on this connection.
       cancelRecovery();
