@@ -286,6 +286,7 @@ interface Link {
   checking?: boolean;
   expectedImageSha256?: string;
   bindNonce?: string;
+  cancelApproval?: () => void;
   cancelPreAuth?: () => void;
   cancelPing?: () => void;
   cancelPong?: () => void;
@@ -412,6 +413,8 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   }
 
   function clearLinkTimers(link: Link): void {
+    link.cancelApproval?.();
+    link.cancelApproval = undefined;
     link.cancelPreAuth?.();
     link.cancelPreAuth = undefined;
     link.cancelPing?.();
@@ -802,7 +805,14 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     }
     const trunkId = randomBytes(16).toString('base64url');
     link.trunkId = trunkId;
-    link.authorityExpiresAtMs = authority.authorityExpiresAtMs;
+    const cutoff = Math.min(config.v1ExpiresAtMs, approved.expiresAt);
+    if (cutoff <= clock.now()) return refuse(link, 'auth-refused', 'identity-mismatch');
+    if (cutoff < config.v1ExpiresAtMs) {
+      link.cancelApproval = clock.schedule(cutoff - clock.now(), () => {
+        shutdown(link, 'disconnected', WS_POLICY_VIOLATION);
+      });
+    }
+    link.authorityExpiresAtMs = Math.min(authority.authorityExpiresAtMs, cutoff);
     link.stateGeneration = authority.stateGeneration.toString(10);
     emit(link, {
       t: 'ready',
@@ -812,12 +822,12 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       bindNonce,
       syncGeneration: 1,
       stateSync: 'full',
-      hardExpiresAt: new Date(config.v1ExpiresAtMs).toISOString(),
+      hardExpiresAt: new Date(cutoff).toISOString(),
       brokerGeneration: authority.brokerGeneration.toString(10),
       bootId: authority.bootId,
       stateGeneration: authority.stateGeneration.toString(10),
       trunkId,
-      authorityExpiresAtMs: authority.authorityExpiresAtMs,
+      authorityExpiresAtMs: link.authorityExpiresAtMs,
     });
 
     // Reserve exact sequence for state.begin so AuthoritySyncStager hashes identical JCS bytes.
@@ -1190,7 +1200,9 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       let renewed = 0;
       for (const link of [...live]) {
         if (link.probing || link.authoritySuppressed) continue;
-        if (link.authorityExpiresAtMs !== undefined && authority.authorityExpiresAtMs <= link.authorityExpiresAtMs) {
+        if (!link.approval) continue;
+        const deadline = Math.min(authority.authorityExpiresAtMs, link.approval.expiresAt);
+        if (deadline <= clock.now() || (link.authorityExpiresAtMs !== undefined && deadline <= link.authorityExpiresAtMs)) {
           continue;
         }
         const trunkId = link.trunkId;
@@ -1213,9 +1225,9 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
           bootId: authority.bootId,
           stateGeneration: authority.stateGeneration.toString(10),
           trunkId,
-          authorityExpiresAtMs: authority.authorityExpiresAtMs,
+          authorityExpiresAtMs: deadline,
         })) {
-          link.authorityExpiresAtMs = authority.authorityExpiresAtMs;
+          link.authorityExpiresAtMs = deadline;
           renewed += 1;
         }
       }
