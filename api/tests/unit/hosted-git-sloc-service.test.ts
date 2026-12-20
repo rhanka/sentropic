@@ -89,4 +89,23 @@ describe('SLOC-4a hosted-git-sloc service', () => {
     });
     expect((await slocSeries(caller, 'tenant-1', { workspaceId: 'ws-1', granularity: 'day', cursor: otherTenantCursor }, codec)).status).toBe(400);
   });
+
+  it('rejects_invalid_calendar_dates_without_rollover', () => {
+    // Date.parse silently rolls 2026-02-31 over to 2026-03-03; strict validation must refuse it.
+    expect(gitSlocInputs.slocSeries.safeParse({ granularity: 'day', from: '2026-02-31' }).success).toBe(false);
+    expect(gitSlocInputs.slocSeries.safeParse({ granularity: 'day', to: '2026-02-31' }).success).toBe(false);
+    expect(gitSlocInputs.slocPrs.safeParse({ from: '2026-04-31' }).success).toBe(false);
+    expect(gitSlocInputs.slocPrs.safeParse({ from: '2026-13-01' }).success).toBe(false);
+    expect(gitSlocInputs.slocSeries.safeParse({ granularity: 'day', from: '2024-02-29' }).success).toBe(true);
+    expect(gitSlocInputs.slocSeries.safeParse({ granularity: 'day', from: '2026-02-28' }).success).toBe(true);
+    expect(gitSlocInputs.slocSeries.safeParse({ granularity: 'day', from: '2026-12-18', to: '2026-12-18' }).success).toBe(true);
+  });
+
+  it('maps_summary_window_to_utc_day_range', async () => {
+    const { slocWindowRange } = await import('../../src/services/product/git-sloc-input');
+    const now = new Date('2026-12-18T15:00:00.000Z');
+    expect(slocWindowRange('7d', now)).toEqual({ from: '2026-12-12', to: '2026-12-18' });
+    expect(slocWindowRange('30d', now)).toEqual({ from: '2026-11-19', to: '2026-12-18' });
+    expect(slocWindowRange('all', now)).toEqual({ from: null, to: null });
+  });
 });
