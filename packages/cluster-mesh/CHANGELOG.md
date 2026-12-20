@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.33.1
+## 0.35.1
 
 - Accept `@sentropic/comments` 0.5.x as an optional peer (`^0.3.0 || ^0.4.0 || ^0.5.0`,
   catalog `COMMENTS_RANGE` widened to match): the 0.5.0 release adds the
@@ -8,8 +8,13 @@
   members the comments namespace binds (`createAnnotationRevision`,
   `validateCapacityDescriptor`, `hashRecord`). Patch release required by the
   enforce-package-bump gate (src/modules/catalog.ts changed); rebased on top of
-  0.33.0 (PR #1296). PR #1293 (rf-s36) carries its own 0.34.0 minor bump and
+  0.35.0 (PR #1282). Originally 0.31.6, then 0.33.1 after PR #1296, now 0.35.1
+  after PR #1282. PR #1293 (rf-s36) carries its own 0.34.0 minor bump and
   rebases on main if it merges second.
+
+## 0.35.0
+
+- Add storage-neutral `LiveSlocStorePort` and SQLite `LiveSqliteSlocStore` companion tables (`cm_live_sloc_*`) for Git Live SLOC projections without changing `LIVE_GENERATION_DESCRIPTOR_DIGEST` (skips `0.33.1` reserved by `#1292` and `0.34.0` reserved by `#1293`).
 
 ## 0.33.0
 
