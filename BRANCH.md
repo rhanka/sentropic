@@ -71,14 +71,14 @@ Add the `@sentropic/cluster-mesh@0.33.0` workstation subpaths, reconcile SG-8 `c
   - [x] Implement `src/workstation/enrolment-client/{pkce.ts, token-store.ts, refresh-lock.ts, node-key.ts, ceremony.ts, status-gate.ts, index.ts}` reusing `./node-enrolment/wire`.
   - [x] Add `tests/workstation/profile.spec.ts` and `tests/workstation/enrolment-client.spec.ts`.
 
-- [ ] **Lot 4 — Pure terminal & modal detector moves (`h2a` -> `cluster-mesh`)**
-  - [ ] Move `terminal-modes.ts`, `reset-relay.ts`, `session-links.ts` verbatim from `h2a` `origin/main` (`62a2e3924`).
-  - [ ] Move `screen-shadow.ts` with injected `HeadlessCtor` (no `@xterm/headless` import).
-  - [ ] Move `terminal-reply-filter.ts` verbatim from `h2a` `origin/main` (`62a2e3924`).
-  - [ ] Extract pure `modal-detectors.ts` from `h2a` `onboarding-core.ts` (zero `node:child_process`, `node:fs`, `node:os`, `node:async_hooks`).
-  - [ ] Move `cli-question.ts` using `./modal-detectors.js`, structural interfaces, and injected `HeadlessCtor`.
-  - [ ] Add `control-reclaim.ts` and `index.ts` re-exporting moved helpers for zero-duplication re-pointing in `h2a`.
-  - [ ] Add `tests/workstation/terminal-screen-shadow.spec.ts`, `tests/workstation/terminal-cli-question.spec.ts`, and `tests/workstation/terminal-reply-and-reclaim.spec.ts`.
+- [x] **Lot 4 — Pure terminal & modal detector moves (`h2a` -> `cluster-mesh`)**
+  - [x] Move `terminal-modes.ts`, `reset-relay.ts`, `session-links.ts` verbatim from `h2a` `origin/main` (`62a2e3924`).
+  - [x] Move `screen-shadow.ts` with injected `HeadlessCtor` (no `@xterm/headless` import).
+  - [x] Move `terminal-reply-filter.ts` verbatim from `h2a` `origin/main` (`62a2e3924`).
+  - [x] Extract pure `modal-detectors.ts` from `h2a` `onboarding-core.ts` (zero `node:child_process`, `node:fs`, `node:os`, `node:async_hooks`).
+  - [x] Move `cli-question.ts` using `./modal-detectors.js`, structural interfaces, and injected `HeadlessCtor`.
+  - [x] Add `control-reclaim.ts` and `index.ts` re-exporting moved helpers for zero-duplication re-pointing in `h2a`.
+  - [x] Add `tests/workstation/terminal.spec.ts` covering `screen-shadow`, `cli-question`, `terminal-reply-filter`, and `control-reclaim`.
 
 - [ ] **Lot 5 — Process-pilot ports, import-graph guard, exports & version `0.33.0`**
   - [ ] Add `src/workstation/process-pilot/index.ts` (FOUNDATION Point 3 port declarations).
