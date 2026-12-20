@@ -14,13 +14,31 @@ const ran = (job, conclusion) => ({ job, conclusion });
 const YAML = createRequire(path.join(process.env.CI_EXPECTED_TOOL_DIR, 'package.json'))('yaml');
 const workflow = YAML.parse(fs.readFileSync('.github/workflows/ci.yml', 'utf8'));
 
-test('should select API and E2E gates for global changes on every pull request', () => {
+test('should select API gates on every pull request and the heavy E2E gates on the merge queue', () => {
   assert.doesNotMatch(JSON.stringify(workflow), /decision_fixture_only|feat\/decision-v4-l5/);
-  const expected = workflowExpected(workflow, { changes: { global: 'true' }, event: 'pull_request' });
-  for (const job of ['test-api-unit-integration', 'test-e2e', 'e2e-vscode']) {
-    const members = expected.filter((row) => row.job.startsWith(job));
-    assert.ok(members.length > 0 && members.every((row) => row.selected === true));
+  // Q4 (owner decision 19/12, dossier q-e2e-lourds): the heavy browser,
+  // editor and IdP-screen suites leave ordinary pull_request runs and gate
+  // merge_group (and main pushes) when app code is affected.
+  const heavy = ['test-e2e', 'e2e-vscode', 'smoke-idp-screens', 'test-api-ai'];
+  const pr = workflowExpected(workflow, { changes: { global: 'true' }, event: 'pull_request' });
+  for (const job of ['test-api-unit-integration', 'test-api-sut', 'test-ui']) {
+    const members = pr.filter((row) => row.job.startsWith(job));
+    assert.ok(members.length > 0 && members.every((row) => row.selected === true), `${job} on pull_request`);
   }
+  for (const job of heavy) {
+    const members = pr.filter((row) => row.job.startsWith(job));
+    assert.ok(members.length > 0 && members.every((row) => row.selected === false),
+      `${job} is deferred on pull_request`);
+  }
+  for (const event of ['merge_group', 'push']) {
+    const queue = workflowExpected(workflow, { changes: { global: 'true' }, event,
+      ref: event === 'push' ? 'refs/heads/main' : 'refs/heads/gh-readonly-queue/main/pr-1-abc' });
+    for (const job of [...heavy, 'test-api-unit-integration']) {
+      const members = queue.filter((row) => row.job.startsWith(job));
+      assert.ok(members.length > 0 && members.every((row) => row.selected === true), `${job} on ${event}`);
+    }
+  }
+  const expected = pr;
   assert.equal(expected.find((row) => row.job === 'validate-llm-mesh').selected, true);
   for (const member of workflow.jobs['validate-cluster-mesh'].strategy.matrix.include) {
     const job = `validate-cluster-mesh (${Object.values(member).join(', ')})`;
@@ -428,7 +446,9 @@ exec '${process.execPath}' '${script}' --expected-file "$expected" --executed-fi
     const good = run(needs);
     assert.equal(good.status, 0, good.stderr);
     assert.notEqual(run({ changes: needs.changes }).status, 0);
-    const member = executed.find((row) => row.job.startsWith('test-e2e ('));
+    // Q4: test-e2e is deferred on pull_request, so the missing-member proof
+    // uses a matrix job that stays selected there (test-api-unit-integration).
+    const member = executed.find((row) => row.job.startsWith('test-api-unit-integration ('));
     assert.notEqual(run(needs, executed.filter((row) => row.job !== 'changes')).status, 0);
     assert.notEqual(run(needs, executed.filter((row) => row !== member)).status, 0);
     assert.notEqual(run(needs, executed.map((row) => row === member ? ran(row.job, 'skipped') : row)).status, 0);
@@ -469,7 +489,9 @@ test('should reject missing actual workflow members and always-required skipped 
       assert.equal(evaluateExpected({ expected, executed: skipped }).ok, false);
     }
     assert.equal(evaluateExpected({ expected, executed: [ran('changes', 'success')] }).ok, false);
-    const member = executed.find((row) => row.job.startsWith('test-e2e ('));
+    // Q4: test-e2e is deferred on pull_request; the missing-member proof uses
+    // a matrix job that stays selected there (test-api-unit-integration).
+    const member = executed.find((row) => row.job.startsWith('test-api-unit-integration ('));
     if (member) {
       assert.equal(evaluateExpected({ expected, executed: executed.filter((row) => row !== member) }).ok, false);
       assert.equal(evaluateExpected({ expected, executed: executed.map((row) => row === member ? ran(row.job, 'skipped') : row) }).ok, false);
