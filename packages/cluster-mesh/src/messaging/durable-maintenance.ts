@@ -3,7 +3,9 @@ import type { MailboxId, MessagingProductContext } from './message-contracts.js'
 import type { MessagingProductAuthorizationPort } from './product-authorization.js';
 import { validContext } from './validation.js';
 import type { MailboxHealthResult, MessagingSqlRunner, PurgeMailboxResult, PurgeRegistrationResult } from './durable-contracts.js';
-import { cleanupDurableState, ensureMailbox, isMailboxOwnerAllowed } from './durable-sql-cleanup.js';
+import {
+  cleanupDurableState, deleteOrphanMessages, ensureMailbox, isMailboxOwnerAllowed,
+} from './durable-sql-cleanup.js';
 import { asNumber } from './durable-sql-decoders.js';
 
 export const bindDurableMailboxOwner = async (
@@ -36,6 +38,7 @@ export const readDurableMailboxOwner = (r: MessagingSqlRunner, mailboxId: Mailbo
 export const readDurableMailboxHealth = async (
   r: MessagingSqlRunner, options: ResolvedMessagingOptions, authorization: MessagingProductAuthorizationPort,
   input: { readonly context: MessagingProductContext; readonly mailboxId: MailboxId; readonly resetExpired?: boolean },
+  cleanupBatchSize?: number,
 ): Promise<MailboxHealthResult> => {
   if (!validContext(input.context) || !input.mailboxId) return { ok: false, reason: 'unavailable' };
   const ownerOk = await r.run(true, (s) => isMailboxOwnerAllowed(r, s, input.mailboxId, input.context.principalId));
@@ -44,7 +47,12 @@ export const readDurableMailboxHealth = async (
   if (auth !== 'allowed') return { ok: false, reason: auth === 'forbidden' ? 'forbidden' : 'unavailable' };
   return r.run(false, async (s) => {
     const nowMs = options.now().getTime();
-    if (Number.isFinite(nowMs)) await cleanupDurableState(r, s, nowMs, options.ackTombstoneTtlMs);
+    if (Number.isFinite(nowMs)) {
+      await cleanupDurableState(r, s, nowMs, options.ackTombstoneTtlMs, {
+        mailboxId: input.mailboxId,
+        ...(cleanupBatchSize === undefined ? {} : { limit: cleanupBatchSize }),
+      });
+    }
     const mb = (await s.execute({
       text: `SELECT "expired_since_last_pop","quarantined_count" FROM ${r.table('cm_msg_mailboxes')} WHERE "mailbox_id" = $1`,
       values: [input.mailboxId],
@@ -82,11 +90,7 @@ export const purgeDurableMailbox = async (
     const msgIds = (await s.execute({ text: `SELECT DISTINCT "message_id" FROM ${r.table('cm_msg_deliveries')} WHERE "mailbox_id" = $1`, values: [input.mailboxId] })).rows.map((row) => String(row['message_id']));
     const del = await s.execute({ text: `DELETE FROM ${r.table('cm_msg_deliveries')} WHERE "mailbox_id" = $1`, values: [input.mailboxId] });
     await s.execute({ text: `DELETE FROM ${r.table('cm_msg_ack_tombstones')} WHERE "mailbox_id" = $1`, values: [input.mailboxId] });
-    let purgedMessages = 0;
-    for (const messageId of msgIds) {
-      const rem = (await s.execute({ text: `SELECT COUNT(*) AS c FROM ${r.table('cm_msg_deliveries')} WHERE "message_id" = $1`, values: [messageId] })).rows[0];
-      if (asNumber(rem?.['c'] ?? 0) === 0) purgedMessages += (await s.execute({ text: `DELETE FROM ${r.table('cm_msg_messages')} WHERE "message_id" = $1`, values: [messageId] })).rowCount ?? 0;
-    }
+    const purgedMessages = await deleteOrphanMessages(r, s, msgIds);
     return { purgedDeliveries: del.rowCount ?? 0, purgedMessages };
   });
   onSignal();
@@ -98,14 +102,22 @@ export const purgeDurableRegistration = async (
 ): Promise<PurgeRegistrationResult> => {
   if (!registrationId) return { ok: false, reason: 'unavailable' };
   const res = await r.run(false, async (s) => {
-    const msgIds = (await s.execute({ text: `SELECT "message_id" FROM ${r.table('cm_msg_messages')} WHERE "registration_id" = $1`, values: [registrationId] })).rows.map((row) => String(row['message_id']));
-    let purgedDeliveries = 0; let purgedMessages = 0;
-    for (const messageId of msgIds) {
-      purgedDeliveries += (await s.execute({ text: `DELETE FROM ${r.table('cm_msg_deliveries')} WHERE "message_id" = $1`, values: [messageId] })).rowCount ?? 0;
-      await s.execute({ text: `DELETE FROM ${r.table('cm_msg_ack_tombstones')} WHERE "message_id" = $1`, values: [messageId] });
-      purgedMessages += (await s.execute({ text: `DELETE FROM ${r.table('cm_msg_messages')} WHERE "message_id" = $1`, values: [messageId] })).rowCount ?? 0;
-    }
-    return { purgedDeliveries, purgedMessages };
+    const msgTable = r.table('cm_msg_messages');
+    const del = await s.execute({
+      text: `DELETE FROM ${r.table('cm_msg_deliveries')}
+        WHERE "message_id" IN (SELECT "message_id" FROM ${msgTable} WHERE "registration_id" = $1)`,
+      values: [registrationId],
+    });
+    await s.execute({
+      text: `DELETE FROM ${r.table('cm_msg_ack_tombstones')}
+        WHERE "message_id" IN (SELECT "message_id" FROM ${msgTable} WHERE "registration_id" = $1)`,
+      values: [registrationId],
+    });
+    const msgs = await s.execute({
+      text: `DELETE FROM ${msgTable} WHERE "registration_id" = $1`,
+      values: [registrationId],
+    });
+    return { purgedDeliveries: del.rowCount ?? 0, purgedMessages: msgs.rowCount ?? 0 };
   });
   onSignal();
   return { ok: true, ...res };
