@@ -1,0 +1,159 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { computeLanes, isAiPath, matchesPattern, assertBoundariesCovered,
+  LANE_WORKSPACES, AI_PATTERNS } from './ci-affected-set-lanes.mjs';
+
+const report = (over = {}) => ({ all: false, image: false, areas: [], workspaces: [], files: [], ...over });
+const trueKeys = (lanes) => Object.keys(lanes).filter((key) => lanes[key] === 'true').sort();
+
+test('docs-only change selects no lane', () => {
+  const lanes = computeLanes(report({ files: ['README.md', 'docs/guide.md'] }));
+  assert.deepEqual(trueKeys(lanes), []);
+});
+
+test('global report selects every lane', () => {
+  const lanes = computeLanes(report({ all: true, workspaces: Object.values(LANE_WORKSPACES) }));
+  for (const key of ['global', 'api', 'ui', 'ai', ...Object.keys(LANE_WORKSPACES)]) {
+    assert.equal(lanes[key], 'true', key);
+  }
+});
+
+test('api workspace change selects api and its consumers, not ui', () => {
+  const lanes = computeLanes(report({ workspaces: ['api'], files: ['api/src/index.ts'] }));
+  assert.equal(lanes.api, 'true');
+  assert.equal(lanes.ui, 'false');
+  assert.equal(lanes.global, 'false');
+  assert.equal(lanes.chat_core, 'false');
+});
+
+test('ui workspace change selects ui only', () => {
+  const lanes = computeLanes(report({ workspaces: ['ui'], files: ['ui/src/routes/+page.svelte'] }));
+  assert.equal(lanes.ui, 'true');
+  assert.equal(lanes.api, 'false');
+});
+
+test('package change selects its own lane and transitive consumers', () => {
+  // contracts <- events <- chat-core <- chat-server <- api (graph closure
+  // computed upstream; the lanes module maps the closure to keys).
+  const lanes = computeLanes(report({ workspaces: ['packages/contracts', 'packages/events',
+    'packages/chat-core', 'packages/chat-server', 'api'], files: ['packages/contracts/src/index.ts'] }));
+  assert.equal(lanes.contracts, 'true');
+  assert.equal(lanes.events, 'true');
+  assert.equal(lanes.chat_core, 'true');
+  assert.equal(lanes.chat_server, 'true');
+  assert.equal(lanes.api, 'true');
+  assert.equal(lanes.ui, 'false');
+  assert.equal(lanes.flow, 'false');
+});
+
+test('auth-ui change selects the api lane through the documented glyph edge', () => {
+  const lanes = computeLanes(report({ workspaces: ['packages/auth-ui', 'ui'], files: ['packages/auth-ui/src/glyph.ts'] }));
+  assert.equal(lanes.auth_ui, 'true');
+  assert.equal(lanes.api, 'true');
+  assert.equal(lanes.ui, 'true');
+});
+
+test('skills change selects the api lane through the documented runtime edge', () => {
+  const lanes = computeLanes(report({ workspaces: ['packages/skills'], files: ['packages/skills/src/index.ts'] }));
+  assert.equal(lanes.skills, 'true');
+  assert.equal(lanes.api, 'true');
+});
+
+test('cluster-mesh change selects the llm_gateway lane (gateway host suite)', () => {
+  const lanes = computeLanes(report({ workspaces: ['packages/cluster-mesh'], files: ['packages/cluster-mesh/src/index.ts'] }));
+  assert.equal(lanes.cluster_mesh, 'true');
+  assert.equal(lanes.llm_gateway, 'true');
+});
+
+test('comments change keeps the cluster-mesh peer qualification through the graph', () => {
+  // cluster-mesh declares comments as an optional peer: the graph closure
+  // contains both, so both lanes are selected without a hand-written edge.
+  const lanes = computeLanes(report({ workspaces: ['packages/comments', 'packages/cluster-mesh'],
+    files: ['packages/comments/src/index.ts'] }));
+  assert.equal(lanes.comments, 'true');
+  assert.equal(lanes.cluster_mesh, 'true');
+});
+
+test('mcp-broker change selects the memory_l5 lane', () => {
+  const lanes = computeLanes(report({ workspaces: ['packages/mcp-broker'], files: ['packages/mcp-broker/src/index.ts'] }));
+  assert.equal(lanes.memory_l5, 'true');
+});
+
+test('image input selects api and ui but not global (Q1 correction)', () => {
+  const lanes = computeLanes(report({ image: true, files: ['api/Dockerfile'] }));
+  assert.equal(lanes.api, 'true');
+  assert.equal(lanes.ui, 'true');
+  assert.equal(lanes.global, 'false');
+  assert.equal(lanes.flow, 'false');
+});
+
+test('e2e, tools and non-ci scripts areas select global (fail closed)', () => {
+  for (const area of ['e2e', 'tools', 'scripts']) {
+    const lanes = computeLanes(report({ areas: [area], files: [`${area}/x.ts`] }));
+    assert.equal(lanes.global, 'true', area);
+    assert.equal(lanes.api, 'true', area);
+  }
+});
+
+test('known API host apps select api only; sandbox-node and unknown apps select global', () => {
+  for (const area of ['apps/auth-idp', 'apps/artifact-content']) {
+    const lanes = computeLanes(report({ areas: [area], files: [`${area}/src/index.ts`] }));
+    assert.equal(lanes.api, 'true', area);
+    assert.equal(lanes.global, 'false', area);
+  }
+  for (const area of ['apps/sandbox-node', 'apps', 'apps/future-app']) {
+    const lanes = computeLanes(report({ areas: [area], files: [`${area}/src/index.ts`] }));
+    assert.equal(lanes.global, 'true', area);
+  }
+});
+
+test('deploy/k8s executable inputs select global; other deploy files do not', () => {
+  const exec = computeLanes(report({ areas: ['deploy'], files: ['deploy/k8s/overlays/prod/run.sh'] }));
+  assert.equal(exec.global, 'true');
+  const plain = computeLanes(report({ areas: ['deploy'], files: ['deploy/k8s/overlays/prod/kustomization.yaml'] }));
+  assert.equal(plain.global, 'false');
+  assert.equal(plain.api, 'false');
+});
+
+test('AI patterns match the ported filter list', () => {
+  assert.equal(matchesPattern('api/src/services/chat/postgres.ts', 'api/src/services/chat/**'), true);
+  assert.equal(matchesPattern('api/src/services/chat', 'api/src/services/chat/**'), true);
+  assert.equal(matchesPattern('api/src/services/context-comments.ts', 'api/src/services/context-*.ts'), true);
+  assert.equal(matchesPattern('api/src/services/other.ts', 'api/src/services/context-*.ts'), false);
+  assert.equal(matchesPattern('api/src/config/default-matrix.ts', 'api/src/config/**'), true);
+  assert.equal(isAiPath('api/tests/ai/chat-sync.test.ts'), true);
+  assert.equal(isAiPath('packages/llm-mesh/src/index.ts'), true);
+  assert.equal(isAiPath('api/src/services/database.ts'), false);
+  assert.equal(AI_PATTERNS.length, 25);
+});
+
+test('ai lane follows AI files, AI workspaces or global only', () => {
+  assert.equal(computeLanes(report({ files: ['api/src/services/tools.ts'], workspaces: ['api'] })).ai, 'true');
+  assert.equal(computeLanes(report({ workspaces: ['packages/llm-mesh'] })).ai, 'true');
+  assert.equal(computeLanes(report({ workspaces: ['api'], files: ['api/src/index.ts'] })).ai, 'false');
+  assert.equal(computeLanes(report({ all: true })).ai, 'true');
+});
+
+test('boundaries coverage fails closed on an unmapped validation lane', () => {
+  const lanes = computeLanes(report());
+  const boundaries = { components: [
+    { slug: 'flow', kind: 'library', validation: 'validate-flow' },
+    { slug: 'mcp-connector-slack', kind: 'library', validation: null },
+  ] };
+  assert.equal(assertBoundariesCovered(boundaries, lanes), true);
+  assert.throws(() => assertBoundariesCovered({ components: [
+    { slug: 'future-package', kind: 'library', validation: 'validate-future-package' },
+  ] }, lanes), /unmapped validation lane/);
+  // App components own integration lanes gated on api/ui, not package keys.
+  assert.equal(assertBoundariesCovered({ components: [
+    { slug: 'api', kind: 'app', validation: 'test-api-unit-integration' },
+  ] }, lanes), true);
+});
+
+test('every LANE_WORKSPACES key is emitted by computeLanes', () => {
+  const lanes = computeLanes(report());
+  for (const key of Object.keys(LANE_WORKSPACES)) {
+    assert.ok(key in lanes, key);
+    assert.ok(['true', 'false'].includes(lanes[key]), key);
+  }
+});
