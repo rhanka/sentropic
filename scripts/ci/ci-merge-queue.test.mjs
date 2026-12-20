@@ -55,9 +55,11 @@ test('should run enforce-package-bump on merge_group against the merge_group bas
   assert.ok(!source.includes('github.event.merge_group.head_ref'), 'BASE never reads the queue head_ref');
 });
 
-test('should feed the merge_group base/head to both changes path filters', () => {
+test('should feed the merge_group base/head to the changes path filters and the computed selection', () => {
   const source = jobSource('changes');
-  const filters = [...source.matchAll(/id: (filter|publishable_files)[\s\S]*?(?=\n      - |\n    \w)/g)];
+  // Lot 3: the retained dorny step (publish guards) and the computed
+  // affected-set step both read the merge_group base/head SHAs.
+  const filters = [...source.matchAll(/id: (publish_filters|publishable_files)[\s\S]*?(?=\n      - |\n    \w)/g)];
   assert.equal(filters.length, 2, 'both dorny/paths-filter steps are in the changes job');
   for (const [, id] of filters) {
     const step = filters.find((row) => row[1] === id)[0];
@@ -66,6 +68,12 @@ test('should feed the merge_group base/head to both changes path filters', () =>
     assert.ok(step.includes('ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}'),
       `${id}: ref`);
   }
+  const computed = source.match(/id: filter[\s\S]*?(?=\n      - |\n    \w)/);
+  assert.ok(computed, 'the computed affected-set step keeps the id `filter`');
+  assert.ok(computed[0].includes('github.event.merge_group.base_sha || github.event.before'),
+    'computed step: base falls back to merge_group.base_sha then push before');
+  assert.ok(computed[0].includes('github.event.merge_group.head_sha || github.sha'),
+    'computed step: head falls back to merge_group.head_sha then github.sha');
   assert.ok(source.includes('github.event.merge_group.head_sha || github.sha'),
     'CI_SELECTION_CONTEXT headSha falls back to merge_group.head_sha');
   // The E2 topic qualification reads github.base_ref/github.head_ref, which are
