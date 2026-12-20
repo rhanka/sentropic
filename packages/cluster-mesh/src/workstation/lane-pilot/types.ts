@@ -28,7 +28,7 @@ export interface HeadlessHarnessPatch {
 }
 
 export interface HeadlessLaneRequest {
-  readonly laneName: string; readonly conductor: string; readonly callerPid: number;
+  readonly laneName: string; readonly conductor: string; readonly callerPid?: number;
   readonly profile: HeadlessEngineProfile; readonly role: HeadlessLaneRole;
   readonly worktree: string; readonly authorizedRepoRoot: string;
   readonly model?: string; readonly effort?: LaneEffort;

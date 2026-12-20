@@ -11,7 +11,7 @@ export interface PeerCredentials {
 export type PeerCredReader = (socket: unknown) => PeerCredentials | undefined;
 
 export type CallerCgroupDecision =
-  | { readonly ok: true; readonly callerPid: number; readonly cgroupPath: string; readonly source: 'so-peercred' | 'direct-pid' }
+  | { readonly ok: true; readonly callerPid: number; readonly cgroupPath: string; readonly source: 'so-peercred' }
   | { readonly ok: false; readonly code: 'lane-nested-caller-forbidden'; readonly exitCode: typeof LANE_EXIT_REFUSED; readonly reason: string };
 
 const refuse = (reason: string): CallerCgroupDecision => ({
@@ -37,33 +37,29 @@ function defaultReadCgroup(pid: number): string {
 }
 
 /**
- * B5: identify caller via kernel `SO_PEERCRED` when arriving over a Unix socket (never trusting
- * a self-reported PID in that case), and refuse callers already running inside `h2a-agents-lanes.slice`.
+ * B5: identify caller strictly via kernel `SO_PEERCRED` over a Unix socket (never trusting
+ * a self-reported PID or `process.ppid`), and refuse callers inside `h2a-agents-lanes.slice`.
  * Conductors running inside parent `h2a-agents.slice` are ALLOWED.
+ * Fails closed when no peer-credential reader/socket is wired (CM1a provides the real reader).
  */
 export function verifyCallerCgroup(input: {
-  readonly callerPid: number;
+  readonly callerPid?: number;
   readonly ipcSocket?: unknown;
   readonly peerCredReader?: PeerCredReader;
   readonly readCgroup?: (pid: number) => string;
   readonly expectedUid?: number;
 }): CallerCgroupDecision {
-  let verifiedPid = input.callerPid;
-  let source: 'so-peercred' | 'direct-pid' = 'direct-pid';
-  if (input.ipcSocket !== undefined) {
-    const cred = input.peerCredReader?.(input.ipcSocket);
-    if (!cred || !Number.isSafeInteger(cred.pid) || cred.pid <= 0) {
-      return refuse('IPC caller lacks kernel-verified SO_PEERCRED credentials');
-    }
-    if (input.expectedUid !== undefined && cred.uid !== input.expectedUid) {
-      return refuse(`IPC caller uid ${cred.uid} does not match owner uid ${input.expectedUid}`);
-    }
-    verifiedPid = cred.pid;
-    source = 'so-peercred';
+  if (input.ipcSocket === undefined || !input.peerCredReader) {
+    return refuse('caller identity unattested: SO_PEERCRED/pidfd peer-credential reader not wired');
   }
-  if (!Number.isSafeInteger(verifiedPid) || verifiedPid <= 0) {
-    return refuse('invalid caller PID');
+  const cred = input.peerCredReader(input.ipcSocket);
+  if (!cred || !Number.isSafeInteger(cred.pid) || cred.pid <= 0) {
+    return refuse('IPC caller lacks kernel-verified SO_PEERCRED credentials');
   }
+  if (input.expectedUid !== undefined && cred.uid !== input.expectedUid) {
+    return refuse(`IPC caller uid ${cred.uid} does not match owner uid ${input.expectedUid}`);
+  }
+  const verifiedPid = cred.pid;
   let cgroupText: string;
   try {
     cgroupText = (input.readCgroup ?? defaultReadCgroup)(verifiedPid);
@@ -74,5 +70,5 @@ export function verifyCallerCgroup(input: {
     return refuse(`nested lane launch forbidden: caller pid ${verifiedPid} is inside ${LANE_SLICE}`);
   }
   const cgroupPath = cgroupText.trim().split('\n')[0] ?? '';
-  return { ok: true, callerPid: verifiedPid, cgroupPath, source };
+  return { ok: true, callerPid: verifiedPid, cgroupPath, source: 'so-peercred' };
 }
