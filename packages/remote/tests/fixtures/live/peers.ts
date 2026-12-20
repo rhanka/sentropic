@@ -28,12 +28,12 @@ function inbox(label: string) {
 }
 
 /** Dials the trunk, shares `sids` and grants every acquire. */
-export async function workstation(t: TestContext, live: LiveRuntime, sids: readonly string[]) {
+export async function workstation(t: TestContext, live: LiveRuntime, sids: readonly string[], expected = 'state.active') {
   const socket = new WebSocket(`ws://127.0.0.1:${live.publicPort}/trunk/v1`);
   t.after(() => socket.terminate());
   const decoder = new FrameDecoder();
   const received = inbox('the workstation');
-  const { nodeId, enrolmentRef } = live.config;
+  const { nodeId, enrollmentRef: enrolmentRef } = live.config;
   let seq = 0;
   let epoch = 0;
   const send = (frame: Wire) => socket.send(encodeRecord({ v: 1, s: ++seq, ...frame }, 32_768), { binary: true });
@@ -61,7 +61,7 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   socket.on('message', (data) => {
     for (const frame of decoder.push(new Uint8Array(data as Buffer))) { received.push(frame); answer(frame); }
   });
-  await received.next('state.active');
+  await received.next(expected);
   return received;
 }
 

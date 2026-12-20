@@ -74,8 +74,8 @@ test('should refuse the Monday v1 startup outside its tenant, owner, pinned node
   assert.equal(config.maxStepUpProofAge, 300);
   assert.equal(config.secretRefs.REMOTE_PINNED_NODE_PUBLIC_KEY_REF, 'remote-pinned-node');
 
-  // The tenant is never a second copy of the app or of the owner.
-  for (const tenantId of ['owner', 'remote', 'pages', ' ', '']) {
+  // The deployment must identify a single tenant.
+  for (const tenantId of ['org/other', 'tenant id', 'x'.repeat(129), ' ', '']) {
     assert.throws(() => readMonday({ REMOTE_TENANT_ID: tenantId }), /REMOTE_TENANT_ID/u, tenantId);
   }
   for (const key of ['REMOTE_OWNER_USER_ID', 'REMOTE_PINNED_NODE_ID', 'REMOTE_PINNED_NODE_PUBLIC_KEY_REF', 'REMOTE_V1_EXPIRES_AT']) {
