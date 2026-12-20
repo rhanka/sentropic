@@ -8,7 +8,7 @@ import type {
   LiveSlocSeriesQuery, LiveSlocStorePort, LiveSlocSummaryQuery, LiveSlocSummaryResult,
   LiveSlocWatermarkRecord, SlocCoverageState, WriteGenerationSlocInput,
 } from './sloc-port.js';
-import { COV_RANK, emptyByClass, LIVE_SLOC_SQLITE_DDL, mapBucketRow, mapPrRow, sumTotals } from './sloc-sqlite-schema.js';
+import { COV_RANK, emptyByClass, LIVE_SLOC_SQLITE_DDL, mapBucketRow, mapPrRow, normalizeFromBound, normalizeToBound, sumTotals } from './sloc-sqlite-schema.js';
 const isBusy = (e: unknown): boolean => /busy|locked/i.test((e as Error)?.message ?? '');
 
 export class LiveSqliteSlocStore implements LiveSlocStorePort {
@@ -154,14 +154,18 @@ export class LiveSqliteSlocStore implements LiveSlocStorePort {
     const w = this.#resolveWindow(q.scope, q.cloneId, q.rulesVersion, q.pinnedGenerationId);
     if (!w) return { generationId: null, items: [], hasMore: false };
     const st = q.state && q.state !== 'all' ? q.state : null;
+    const fromBound = normalizeFromBound(q.from);
+    const toBound = normalizeToBound(q.to);
     const rows = this.engine.db.prepare(`WITH latest AS (
-      SELECT p.*, ROW_NUMBER() OVER (PARTITION BY repo_owner, repo_name, pr_number ORDER BY g.seq DESC) AS rn
+      SELECT p.*, ROW_NUMBER() OVER (PARTITION BY repo_owner, repo_name, pr_number ORDER BY g.seq DESC, p.updated_at DESC, p.head_oid DESC) AS rn
       FROM cm_live_sloc_prs p JOIN cm_live_sloc_generations g
         ON g.scope_key = p.scope_key AND g.clone_id = p.clone_id AND g.rules_version = p.rules_version AND g.generation_id = p.generation_id
       WHERE p.scope_key=? AND p.clone_id=? AND p.rules_version=? AND g.seq>=? AND g.seq<=?
-    ) SELECT * FROM latest WHERE rn=1 AND (? IS NULL OR state=?) AND (? IS NULL OR updated_at>=?) AND (? IS NULL OR updated_at<=?)
+    ) SELECT * FROM latest WHERE rn=1 AND (? IS NULL OR state=?)
+      AND (? IS NULL OR updated_at>=?) AND (? IS NULL OR updated_at<?) AND (? IS NULL OR updated_at<=?)
       AND (? IS NULL OR updated_at<? OR (updated_at=? AND pr_number>?)) ORDER BY updated_at DESC, pr_number ASC LIMIT ?`)
-      .all(w.scopeKey, q.cloneId, q.rulesVersion, w.floorSeq, w.targetSeq, st, st, q.from ?? null, q.from ?? null, q.to ?? null, q.to ?? null,
+      .all(w.scopeKey, q.cloneId, q.rulesVersion, w.floorSeq, w.targetSeq, st, st,
+        fromBound, fromBound, toBound.exclusive, toBound.exclusive, toBound.inclusive, toBound.inclusive,
         q.after?.updatedAt ?? null, q.after?.updatedAt ?? null, q.after?.updatedAt ?? null, q.after?.prNumber ?? 0, q.limit + 1) as Array<Record<string, unknown>>;
     return { generationId: w.target, items: rows.slice(0, q.limit).map(mapPrRow), hasMore: rows.length > q.limit };
   }
@@ -173,7 +177,7 @@ export class LiveSqliteSlocStore implements LiveSlocStorePort {
     const row = this.engine.db.prepare(`SELECT p.* FROM cm_live_sloc_prs p JOIN cm_live_sloc_generations g
       ON g.scope_key = p.scope_key AND g.clone_id = p.clone_id AND g.rules_version = p.rules_version AND g.generation_id = p.generation_id
       WHERE p.scope_key=? AND p.clone_id=? AND p.rules_version=? AND p.pr_number=?
-      AND (? IS NULL OR p.head_oid=?) AND g.seq>=? AND g.seq<=? ORDER BY g.seq DESC, p.updated_at DESC LIMIT 1`)
+      AND (? IS NULL OR p.head_oid=?) AND g.seq>=? AND g.seq<=? ORDER BY g.seq DESC, p.updated_at DESC, p.head_oid DESC LIMIT 1`)
       .get(w.scopeKey, q.cloneId, q.rulesVersion, q.prNumber, q.headOid ?? null, q.headOid ?? null, w.floorSeq, w.targetSeq) as Record<string, unknown> | undefined;
     return row ? mapPrRow(row) : null;
   }
