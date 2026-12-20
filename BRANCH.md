@@ -39,11 +39,11 @@
   - `.github/workflows/**`
   - `api/drizzle/*.sql`
 - **Exception process**:
-  - [ ] `BRCM2-EX1`: Verbatim move of h2a auth-token, refresh-lock, enroll-flow, oauth-pkce, publish-errors, publish-config, remote-profile, bind-decision, workspace-binding, and tests from `h2a` `origin/main` `d34082bb40` (>150 lines per move commit). Rationale: binding REVIEW-opus55 mandate requires verbatim moves with tests rather than rewrites; splitting files breaks verbatim fidelity. Impact: new files under `packages/cluster-mesh/src/workstation/enrolment-client/` and `tests/workstation/`; `#1296` rewrites deleted. Rollback: `git revert` the move commit(s).
-  - [ ] `BRCM2-EX2`: Verbatim move of h2a `keyring.ts`, `node-key.ts`, `durable.ts`, and `locks.ts` adapter/source from `h2a` `origin/main` `d34082bb40` (>150 lines). Rationale: preserves exact clause-24 keyring locking, LH-01 takeover, and fail-closed key loss semantics. Impact: replaces `#1296` `node-key.ts` rewrite under `packages/cluster-mesh/src/workstation/enrolment-client/`. Rollback: `git revert` the move commit(s).
-  - [ ] `BRCM2-EX3`: Verbatim move of h2a `catalogue-watch.ts`, `catalogue-plan.ts`, `catalogue.ts`, `exclusions.ts`, `share-allowlist.ts` and `workstation/link` node adapter over `createTrunkLinkOwner` (>150 lines). Rationale: enables PR-H2 to delete h2a trunk-client stack and `types`/`trunk-contract`/`wire-ids` together. Impact: adds `packages/cluster-mesh/src/workstation/link/` and exports `./workstation/link`. Rollback: `git revert` the move commit(s).
-  - [ ] `BRCM2-EX4`: Touch `.github/workflows/ci.yml` to add new `./workstation/*` subpaths (`./workstation/link`, `./workstation/run-proof`, `./workstation/runner`) to the Node 22 verification step added in PR `#1296`. Rationale: keeps Node 22 compatibility mechanically verified for every new workstation subpath. Impact: `.github/workflows/ci.yml` workstation Node 22 matrix list only. Rollback: `git revert` the CI commit.
-  - [ ] `BRCM2-EX5`: Update `package-lock.json` root cluster-mesh version entry and `packages/cluster-mesh/tests/packaging/fixtures/selected/package*.json` if required by version bump `0.37.0`. Rationale: keeps workspace lockfile and packaging fixtures aligned with `packages/cluster-mesh/package.json`. Impact: version metadata only. Rollback: `git revert` the version bump commit.
+  - [x] `BRCM2-EX1`: Verbatim move of h2a auth-token, refresh-lock, enroll-flow, oauth-pkce, publish-errors, publish-config, remote-profile, bind-decision, workspace-binding, and tests from `h2a` `origin/main` `d34082bb40` (>150 lines per move commit). Rationale: binding REVIEW-opus55 mandate requires verbatim moves with tests rather than rewrites; splitting files breaks verbatim fidelity. Impact: new files under `packages/cluster-mesh/src/workstation/enrolment-client/` and `tests/workstation/`; `#1296` rewrites deleted. Rollback: `git revert` the move commit(s).
+  - [x] `BRCM2-EX2`: Verbatim move of h2a `keyring.ts`, `node-key.ts`, `durable.ts`, and `locks.ts` adapter/source from `h2a` `origin/main` `d34082bb40` (>150 lines). Rationale: preserves exact clause-24 keyring locking, LH-01 takeover, and fail-closed key loss semantics. Impact: replaces `#1296` `node-key.ts` rewrite under `packages/cluster-mesh/src/workstation/enrolment-client/`. Rollback: `git revert` the move commit(s).
+  - [x] `BRCM2-EX3`: Verbatim move of h2a `catalogue-watch.ts`, `catalogue-plan.ts`, `catalogue.ts`, `exclusions.ts`, `share-allowlist.ts` and `workstation/link` node adapter over `createTrunkLinkOwner` (>150 lines). Rationale: enables PR-H2 to delete h2a trunk-client stack and `types`/`trunk-contract`/`wire-ids` together. Impact: adds `packages/cluster-mesh/src/workstation/link/` and exports `./workstation/link`. Rollback: `git revert` the move commit(s).
+  - [x] `BRCM2-EX4`: Touch `.github/workflows/ci.yml` to add new `./workstation/*` subpaths (`./workstation/link`, `./workstation/run-proof`, `./workstation/runner`, `./workstation/consent/tty`) to the Node 22 verification step added in PR `#1296`. Rationale: keeps Node 22 compatibility mechanically verified for every new workstation subpath. Impact: `.github/workflows/ci.yml` workstation Node 22 matrix list only. Rollback: `git revert` the CI commit.
+  - [x] `BRCM2-EX5`: Update `package-lock.json` root cluster-mesh version entry (`0.33.0` -> `0.37.0`). Rationale: keeps workspace lockfile aligned with `packages/cluster-mesh/package.json`. Impact: version metadata only. Rollback: `git revert` the version bump commit.
 
 ## Feedback Loop
 - [ ] `acknowledge`: `REVIEW-opus55` D5 fix enforced in `workstation/consent`: flush type-ahead before prompt, treat Enter/default/EOF as deny, approve only when exact displayed confirmation code is typed.
@@ -62,40 +62,40 @@
 - [ ] Library and tooling PR; no browser UI changes. Validation runs via `make typecheck-cluster-mesh`, `make lint-cluster-mesh`, `make test-cluster-mesh`, `make build-cluster-mesh`, `make pack-cluster-mesh`, and `node --test scripts/remote-scope-count.test.mjs`.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 0 — Baseline & BRANCH.md**
-  - [ ] Verify branch `feat/cluster-mesh-remote-cm2` at `origin/main` `67f5ff761a`.
-  - [ ] Read `rules/MASTER.md`, `rules/workflow.md`, `carbon-output.md`, `REVIEW-opus55.md`, `REVIEW-helium.md`.
-  - [ ] Write `BRANCH.md` from `plan/BRANCH_TEMPLATE.md` with scope boundaries and `BRCM2-EX1..5`.
-  - [ ] Confirm `DOCKER_CONTEXT=kiri`, `API_PORT=9731 UI_PORT=6031 MAILDEV_UI_PORT=1731 ENV=test-remote-cm2`.
+- [x] **Lot 0 — Baseline & BRANCH.md**
+  - [x] Verify branch `feat/cluster-mesh-remote-cm2` at `origin/main` `67f5ff761a`.
+  - [x] Read `rules/MASTER.md`, `rules/workflow.md`, `carbon-output.md`, `REVIEW-opus55.md`, `REVIEW-helium.md`.
+  - [x] Write `BRANCH.md` from `plan/BRANCH_TEMPLATE.md` with scope boundaries and `BRCM2-EX1..5`.
+  - [x] Confirm `DOCKER_CONTEXT=kiri`, `API_PORT=9731 UI_PORT=6031 MAILDEV_UI_PORT=1731 ENV=test-remote-cm2`.
 
-- [ ] **Lot 1 — Auth stack verbatim moves (delete #1296 rewrites)**
-  - [ ] Move `auth-token.ts`, `refresh-lock.ts`, `enroll-flow.ts` + tests from h2a (`BRCM2-EX1`).
-  - [ ] Move `publish-errors.ts`, `publish-config.ts`, `oauth-pkce.ts` (loopback, refresh grant, ID-token validation) (`BRCM2-EX1`).
-  - [ ] Move `remote-profile.ts`, `bind-decision.ts`, `workspace-binding.ts` + tests (`BRCM2-EX1`).
-  - [ ] Move `keyring.ts`, `node-key.ts`, `durable.ts`, `locks.ts` and keep `enrolment-record.ts` for `ceremony.ts` / `status-gate.ts` (`BRCM2-EX2`).
-  - [ ] Delete `#1296` rewrites (`token-store.ts`, `pkce.ts`, old `refresh-lock.ts`, old `node-key.ts`) and rewire `enrolment-client/index.ts`.
-  - [ ] Update `tests/workstation/enrolment-client.spec.ts` and run moved auth tests under Vitest.
+- [x] **Lot 1 — Auth stack verbatim moves (delete #1296 rewrites)**
+  - [x] Move `auth-token.ts`, `refresh-lock.ts`, `enroll-flow.ts` + tests from h2a (`BRCM2-EX1`).
+  - [x] Move `publish-errors.ts`, `publish-config.ts`, `oauth-pkce.ts` (loopback, refresh grant, ID-token validation) (`BRCM2-EX1`).
+  - [x] Move `remote-profile.ts`, `bind-decision.ts`, `workspace-binding.ts` + tests (`BRCM2-EX1`).
+  - [x] Move `keyring.ts`, `node-key.ts`, `durable.ts`, `locks.ts` and keep `enrolment-record.ts` for `ceremony.ts` / `status-gate.ts` (`BRCM2-EX2`).
+  - [x] Delete `#1296` rewrites (`token-store.ts`, `pkce.ts`, old `refresh-lock.ts`, old `node-key.ts`) and rewire `enrolment-client/index.ts`.
+  - [x] Update `tests/workstation/enrolment-client.spec.ts` and run moved auth tests under Vitest.
 
-- [ ] **Lot 2 — `workstation/link` node adapter + `catalogue-watch` move**
-  - [ ] Add `packages/cluster-mesh/src/workstation/link/` node adapter over `createTrunkLinkOwner` (no second sequencer/owner) + status file helpers.
-  - [ ] Move `catalogue-watch.ts` and minimal pure/local helpers (`catalogue-plan.ts`, `catalogue.ts`, `exclusions.ts`, `share-allowlist.ts`) (`BRCM2-EX3`).
-  - [ ] Add `tests/workstation/link.spec.ts` covering handshake, catalogue emission, reconnect reset, credit/terminal forwarding, and status file.
-  - [ ] Update `tests/remote/trunk-operational-inventory.spec.ts` and `trunk-ownership-closure.spec.ts` for new `trunk/index.ts` edges.
+- [x] **Lot 2 — `workstation/link` node adapter + `catalogue-watch` move**
+  - [x] Add `packages/cluster-mesh/src/workstation/link/` node adapter over `createTrunkLinkOwner` (no second sequencer/owner) + status file helpers.
+  - [x] Move `catalogue-watch.ts` and minimal pure/local helpers (`catalogue-plan.ts`, `catalogue.ts`, `exclusions.ts`, `share-allowlist.ts`) (`BRCM2-EX3`).
+  - [x] Add `tests/workstation/link.spec.ts` covering handshake, catalogue emission, reconnect reset, credit/terminal forwarding, and status file.
+  - [x] Update `tests/remote/trunk-operational-inventory.spec.ts` and `trunk-ownership-closure.spec.ts` for new `trunk/index.ts` edges.
 
-- [ ] **Lot 3 — `run-proof`, OS evidence reader, CLI qualification, consent D5, workspace-link, runner**
-  - [ ] Add `packages/cluster-mesh/src/workstation/run-proof/` (10-field tuple verifier, HMAC `runId`, OS `/proc` + macOS `sysctl` reader, Claude V11 + Muse V12 + generic CLI qualification manifests) + `tests/workstation/run-proof.spec.ts`.
-  - [ ] Extend `packages/cluster-mesh/src/workstation/consent/` with D5-safe prompt engine (type-ahead flush, Enter/default deny, displayed code approval), POSIX `/dev/tty` engine, `/h2a:rc` physical-human line recognizer (V14), ANSI banner & token-free URL builder (V15, no QR), and workspace-link resolver + tests.
-  - [ ] Add `packages/cluster-mesh/src/workstation/runner/` (record-driven V8a and consent-scoped V8b controller) + `tests/workstation/runner.spec.ts`.
+- [x] **Lot 3 — `run-proof`, OS evidence reader, CLI qualification, consent D5, workspace-link, runner**
+  - [x] Add `packages/cluster-mesh/src/workstation/run-proof/` (10-field tuple verifier, HMAC `runId`, OS `/proc` + macOS `sysctl` reader, Claude V11 + Muse V12 + generic CLI qualification manifests) + `tests/workstation/run-proof.spec.ts`.
+  - [x] Extend `packages/cluster-mesh/src/workstation/consent/` with D5-safe prompt engine (type-ahead flush, Enter/default deny, displayed code approval), POSIX `/dev/tty` engine, `/h2a:rc` physical-human line recognizer (V14), ANSI banner & token-free URL builder (V15, no QR), and workspace-link resolver + tests.
+  - [x] Add `packages/cluster-mesh/src/workstation/runner/` (record-driven V8a and consent-scoped V8b controller) + `tests/workstation/runner.spec.ts`.
 
-- [ ] **Lot 4 — Remote-scope proof tooling**
-  - [ ] Add `scripts/remote-scope-manifest.json` (both repos, every move source counted on h2a side, `workspace-store` excluded).
-  - [ ] Add `scripts/remote-scope-exceptions.json` (per-file justification ledger).
-  - [ ] Add `scripts/remote-scope-count.mjs` (cumulative file-state + net-new diff + G0 footnote).
-  - [ ] Add `scripts/remote-scope-count.test.mjs` including `isProductionPath` parity test vs h2a `scripts/check-prod-lines.mjs`.
+- [x] **Lot 4 — Remote-scope proof tooling**
+  - [x] Add `scripts/remote-scope-manifest.json` (both repos, every move source counted on h2a side, `workspace-store` excluded).
+  - [x] Add `scripts/remote-scope-exceptions.json` (per-file justification ledger).
+  - [x] Add `scripts/remote-scope-count.mjs` (cumulative file-state + net-new diff + G0 footnote).
+  - [x] Add `scripts/remote-scope-count.test.mjs` including `isProductionPath` parity test vs h2a `scripts/check-prod-lines.mjs`.
 
 - [ ] **Lot 5 — Package surface, version `0.37.0`, CI wiring, PR & verification**
-  - [ ] Export `./workstation/link`, `./workstation/run-proof`, `./workstation/runner` in `packages/cluster-mesh/package.json`.
-  - [ ] Bump `packages/cluster-mesh/package.json` `0.33.0` -> `0.37.0`, update `CHANGELOG.md`, `README.md`, `src/memory/host-entry.ts`, `tests/workstation/package-surface.spec.ts`, `tests/workstation/subpath-imports.spec.ts`.
-  - [ ] Update `.github/workflows/ci.yml` Node 22 check list (`BRCM2-EX4`).
+  - [x] Export `./workstation/link`, `./workstation/run-proof`, `./workstation/runner`, `./workstation/consent/tty` in `packages/cluster-mesh/package.json`.
+  - [x] Bump `packages/cluster-mesh/package.json` `0.33.0` -> `0.37.0`, update `CHANGELOG.md`, `README.md`, `src/memory/host-entry.ts`, `tests/workstation/package-surface.spec.ts`, `tests/workstation/subpath-imports.spec.ts`.
+  - [x] Update `.github/workflows/ci.yml` Node 22 check list (`BRCM2-EX4`).
   - [ ] Run `make typecheck-cluster-mesh`, `make lint-cluster-mesh`, `make test-cluster-mesh`, `make build-cluster-mesh`, `make pack-cluster-mesh`, `make check-no-python`, and proof-tooling tests.
   - [ ] Run `make scope-check`, push branch, open draft PR with measured split, monitor CI green.
