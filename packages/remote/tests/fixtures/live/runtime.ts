@@ -22,6 +22,7 @@ export async function liveRuntime(t: TestContext, env: Record<string, string> = 
   const credentials: Record<string, string> = {
     ...(database ? { REMOTE_DB_URL: database.app, REMOTE_AUDIT_DB_URL: database.writer } : {}),
     REMOTE_PINNED_NODE_PUBLIC_KEY: keys.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+    REMOTE_REFRESH_NONCE_KEY: randomBytes(32).toString('base64'),
     REMOTE_SESSION_KEY: randomBytes(32).toString('base64'),
     REMOTE_OIDC_CLIENT_SECRET: randomBytes(24).toString('hex'),
   };

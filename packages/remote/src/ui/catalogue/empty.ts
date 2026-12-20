@@ -1,17 +1,17 @@
 import { action } from '../session-controls/view.ts';
 
-const commands = 'h2a remote enrol\nh2a remote up';
+const defaultCommands = 'h2a cluster enroll\n/h2a:rc';
 const labels = {
   en: {
     title: 'Connect a workstation',
-    message: 'Run these commands in a terminal on the workstation. Complete enrolment before starting the connection.',
+    message: 'Run the first command in a terminal on the workstation, then type the second in your Claude session.',
     copy: 'Copy commands', copied: 'Commands copied', failed: 'Select the commands and copy them manually.',
     select: 'Select a session', open: 'Choose a session from the list to view its live terminal.',
     waiting: 'No sessions available', start: 'Start an h2a session on your connected workstation.',
   },
   fr: {
     title: 'Connecter un poste de travail',
-    message: 'Exécute ces commandes dans un terminal sur le poste. Termine l’inscription avant de lancer la connexion.',
+    message: 'Exécute la première commande dans un terminal sur le poste, puis tape la seconde dans ta session Claude.',
     copy: 'Copier les commandes', copied: 'Commandes copiées', failed: 'Sélectionne les commandes et copie-les manuellement.',
     select: 'Sélectionner une session', open: 'Choisis une session dans la liste pour afficher son terminal en direct.',
     waiting: 'Aucune session disponible', start: 'Démarre une session h2a sur ton poste connecté.',
@@ -25,8 +25,10 @@ export function sessionEmptyState(doc: Document) {
   const message = Object.assign(doc.createElement('p'), { className: 'st-empty-state__message' });
   content.append(title, message);
   panel.append(content);
+  let commands = defaultCommands;
   const snippet = Object.assign(doc.createElement('pre'), { className: 'st-codeSnippet st-typography--align-start', dir: 'ltr' });
-  snippet.append(Object.assign(doc.createElement('code'), { className: 'st-codeSnippet__code', textContent: commands }));
+  const code = Object.assign(doc.createElement('code'), { className: 'st-codeSnippet__code', textContent: commands });
+  snippet.append(code);
   const feedback = Object.assign(doc.createElement('p'), { className: 'st-empty-state__message' });
   feedback.setAttribute('role', 'status');
   const copy = action(panel, '', async () => {
@@ -41,6 +43,10 @@ export function sessionEmptyState(doc: Document) {
 
   return {
     panel,
+    setCommand(command: string) {
+      commands = command + '\n/h2a:rc';
+      code.textContent = commands;
+    },
     update(visible: boolean, linked: boolean, available: boolean) {
       panel.hidden = !visible;
       const text = labels[doc.documentElement.lang === 'fr' ? 'fr' : 'en'];
