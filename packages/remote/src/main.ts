@@ -17,8 +17,9 @@ import { AuditPgSink } from './audit/pg-sink.ts';
 import { createAuditReconciler } from './audit/reconciler.ts';
 import type { AuditReconciler } from './audit/reconciler.ts';
 import type { BrokerClock } from './broker/protocol.ts';
+import type { WorkspaceVerifier } from './broker/broker.ts';
 import { systemClock } from './broker/protocol.ts';
-import { credentialFile, readRemoteConfig } from './config/startup.ts';
+import { credentialDirectory, credentialFile, readRemoteConfig } from './config/startup.ts';
 import { verifyClientProfileBytes, type VerifiedClientProfile } from './config/client-profile.ts';
 import type { RemoteConfig } from './config/startup.ts';
 import { createRemoteHealth } from './health/probes.ts';
@@ -47,6 +48,7 @@ import { mountEnrollment, approvalPath } from './server/enrollment-routes.ts';
 import { createEnrollmentStore } from './server/enrollment-store.ts';
 import { createTrunkAdapter } from './server/trunk-v1.ts';
 import type { TrunkAdapter } from './server/trunk-v1.ts';
+import { createApiWorkspaceVerifier } from './server/workspace-verifier.ts';
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
@@ -70,6 +72,8 @@ const compositionKeys = new Set([
   'REMOTE_HEALTH_PORT',
   'REMOTE_UI_DIST_DIR',
   'REMOTE_CLIENT_PROFILE_PATH',
+  'REMOTE_API_BASE_URL',
+  'REMOTE_API_BEARER_TOKEN_REF',
 ]);
 
 const contentTypes: Readonly<Record<string, string>> = {
@@ -112,6 +116,8 @@ export interface MondayServerConfig {
   readonly healthPort: number;
   readonly uiDistDir: string;
   readonly clientProfilePath?: string;
+  readonly apiBaseUrl?: string;
+  readonly apiBearerTokenRef?: string;
   /** BLOCKER-5: allowlist and secret references for the live auth-hono policy. */
   readonly auth: MondayAuthConfig;
   /** BLOCKER-6: operator-verified UTC error bound, ms, within [1, 250]. */
@@ -320,6 +326,26 @@ export function readMondayServerConfig(
     invalid('REMOTE_COOKIE_NAME', 'must be a __Host- cookie name');
   }
 
+  let apiBaseUrl: string | undefined;
+  if (env.REMOTE_API_BASE_URL !== undefined) {
+    const raw = requiredValue(env, 'REMOTE_API_BASE_URL');
+    const parsed = URL.parse(raw);
+    if (!parsed || (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+        parsed.username || parsed.password || /[\\?#]/u.test(raw)) {
+      invalid('REMOTE_API_BASE_URL', 'must be a canonical HTTP(S) URL without credentials, query, or fragment');
+    }
+    apiBaseUrl = raw;
+  }
+  const apiBearerTokenRef = env.REMOTE_API_BEARER_TOKEN_REF;
+  if (apiBearerTokenRef !== undefined) {
+    if (!secretRefPattern.test(apiBearerTokenRef)) {
+      invalid('REMOTE_API_BEARER_TOKEN_REF', 'must be a lowercase secret reference name');
+    }
+    if (!apiBaseUrl) {
+      invalid('REMOTE_API_BEARER_TOKEN_REF', 'requires REMOTE_API_BASE_URL');
+    }
+  }
+
   return Object.freeze({
     base,
     tenantId: base.tenantId,
@@ -335,6 +361,8 @@ export function readMondayServerConfig(
     healthPort: parsePort(env, 'REMOTE_HEALTH_PORT', defaultHealthPort),
     uiDistDir: env.REMOTE_UI_DIST_DIR ?? resolve(process.cwd(), 'dist/ui'),
     ...(env.REMOTE_CLIENT_PROFILE_PATH ? { clientProfilePath: env.REMOTE_CLIENT_PROFILE_PATH } : {}),
+    ...(apiBaseUrl ? { apiBaseUrl } : {}),
+    ...(apiBearerTokenRef ? { apiBearerTokenRef } : {}),
     auth: readMondayAuthConfig(env, ownerUserId),
     utcErrorBoundMs: readUtcErrorBoundMs(env),
   });
@@ -427,6 +455,8 @@ export interface MondayRuntimeDeps {
   readonly auditTimeoutMs?: number;
   /** §4.3.9: called once when this broker is superseded (the CLI exits 1). */
   readonly onSuperseded?: () => void;
+  /** S3 (Q3): test seam overriding the production API workspace verifier. */
+  readonly verifyWorkspace?: WorkspaceVerifier;
 }
 
 export interface MondayRemoteRuntime {
@@ -921,6 +951,21 @@ export function createMondayRemoteRuntime(
     auditTimeoutMs: deps.auditTimeoutMs,
   });
 
+  const failClosedWorkspaceVerifier: WorkspaceVerifier = async () => null;
+  const apiBearerToken = config.apiBearerTokenRef
+    ? readSecretFile(credentialDirectory + '/REMOTE_API_BEARER_TOKEN', readCredential)
+    : undefined;
+  const verifyWorkspace: WorkspaceVerifier | undefined = deps.verifyWorkspace
+    ?? (config.apiBaseUrl
+      ? createApiWorkspaceVerifier({
+          apiBaseUrl: config.apiBaseUrl,
+          ...(apiBearerToken ? { bearerToken: () => apiBearerToken } : {}),
+        })
+      : (deps.useLiveAuth === true ? failClosedWorkspaceVerifier : undefined));
+  if (deps.useLiveAuth === true && !deps.verifyWorkspace && !config.apiBaseUrl) {
+    log('Remote API workspace verifier unconfigured: catalogue fails closed');
+  }
+
   server = createRemoteServer({
     root: app,
     origin: config.base.publicOrigin,
@@ -936,6 +981,7 @@ export function createMondayRemoteRuntime(
     auditTimeoutMs: deps.auditTimeoutMs ?? 500,
     v1ExpiresAtMs: config.v1ExpiresAtMs,
     controlState,
+    verifyWorkspace,
     isGenerationConfirmed: () => generationConfirmed(),
     clockQualified,
     authorityValid: () => brokerGeneration.authorityValid(),
