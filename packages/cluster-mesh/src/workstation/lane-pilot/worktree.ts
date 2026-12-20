@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 
 export interface VerifiedWorktree {
   readonly worktree: string;
@@ -57,6 +57,10 @@ export function verifyDedicatedWorktree(
     const main = roots[0];
     if (!main || main !== authRoot) return refuse('worktree repo root does not match authorizedRepoRoot');
     if (main === lane || !roots.slice(1).includes(lane)) return refuse('main checkout is forbidden; use a linked worktree');
+    const relToMain = relative(main, lane);
+    if (relToMain === '' || (!relToMain.startsWith('..') && !isAbsolute(relToMain))) {
+      return refuse('linked worktree must be outside the main checkout directory tree');
+    }
     const rev = runGit(lane, ['rev-parse', '--path-format=absolute', '--git-common-dir', '--absolute-git-dir'], env)
       .trim().split('\n').map((s) => realpathSync(s));
     const [commonGitDir, linkedGitDir] = rev;
@@ -70,10 +74,13 @@ export function verifyDedicatedWorktree(
   }
 }
 
-export interface WorktreeLockHandle {
+export interface WorktreeLockRef {
   readonly lockDir: string;
   readonly lockFile: string;
   readonly token: string;
+}
+
+export interface WorktreeLockHandle extends WorktreeLockRef {
   stampSupervisor(supervisorPid: number): void;
   release(): void;
 }
@@ -92,6 +99,32 @@ const isPidAlive = (pid: number): boolean => {
 export function resolveExternalLockPath(stateDir: string, canonicalWorktree: string): string {
   const key = createHash('sha256').update(resolve(canonicalWorktree)).digest('hex');
   return join(stateDir, 'locks', `${key}.lock`);
+}
+
+/** Rehydrate a serialized lock reference inside the detached `_supervise` process (N3). */
+export function rehydrateExternalWorktreeLock(ref: WorktreeLockRef): WorktreeLockHandle {
+  const writeClaim = (data: Record<string, unknown>) => {
+    const tmp = `${ref.lockFile}.${ref.token}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(data)}\n`, { mode: 0o600, flag: 'wx' });
+    renameSync(tmp, ref.lockFile);
+  };
+  return {
+    lockDir: ref.lockDir,
+    lockFile: ref.lockFile,
+    token: ref.token,
+    stampSupervisor(supervisorPid) {
+      try {
+        const cur = JSON.parse(readFileSync(ref.lockFile, 'utf8')) as Record<string, unknown>;
+        if (cur['token'] === ref.token) writeClaim({ ...cur, supervisorPid });
+      } catch { /* keep holderPid fallback */ }
+    },
+    release() {
+      try {
+        const cur = JSON.parse(readFileSync(ref.lockFile, 'utf8')) as { token?: string };
+        if (cur.token === ref.token) rmSync(ref.lockDir, { recursive: true, force: true });
+      } catch { /* already gone */ }
+    },
+  };
 }
 
 export function acquireExternalWorktreeLock(
@@ -121,28 +154,9 @@ export function acquireExternalWorktreeLock(
     rmSync(lockDir, { recursive: true, force: true });
     if (!tryCreate()) return { ok: false, code: 'lane-worktree-occupied', reason: 'concurrent lock contention' };
   }
-  const writeClaim = (data: Record<string, unknown>) => {
-    const tmp = `${lockFile}.${token}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(data)}\n`, { mode: 0o600, flag: 'wx' });
-    renameSync(tmp, lockFile);
-  };
-  writeClaim({ token, worktree: resolve(canonicalWorktree), holderPid, claimedAtMs: Date.now() });
-  return {
-    ok: true,
-    handle: {
-      lockDir, lockFile, token,
-      stampSupervisor(supervisorPid) {
-        try {
-          const cur = JSON.parse(readFileSync(lockFile, 'utf8')) as Record<string, unknown>;
-          if (cur['token'] === token) writeClaim({ ...cur, supervisorPid });
-        } catch { /* keep holderPid fallback */ }
-      },
-      release() {
-        try {
-          const cur = JSON.parse(readFileSync(lockFile, 'utf8')) as { token?: string };
-          if (cur.token === token) rmSync(lockDir, { recursive: true, force: true });
-        } catch { /* already gone */ }
-      },
-    },
-  };
+  const handle = rehydrateExternalWorktreeLock({ lockDir, lockFile, token });
+  const tmp = `${lockFile}.${token}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify({ token, worktree: resolve(canonicalWorktree), holderPid, claimedAtMs: Date.now() })}\n`, { mode: 0o600, flag: 'wx' });
+  renameSync(tmp, lockFile);
+  return { ok: true, handle };
 }
