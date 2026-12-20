@@ -1,6 +1,6 @@
 import { action } from '../session-controls/view.ts';
 
-const commands = 'h2a cluster enroll\n/h2a:rc';
+const defaultCommands = 'h2a cluster enroll\n/h2a:rc';
 const labels = {
   en: {
     title: 'Connect a workstation',
@@ -25,8 +25,10 @@ export function sessionEmptyState(doc: Document) {
   const message = Object.assign(doc.createElement('p'), { className: 'st-empty-state__message' });
   content.append(title, message);
   panel.append(content);
+  let commands = defaultCommands;
   const snippet = Object.assign(doc.createElement('pre'), { className: 'st-codeSnippet st-typography--align-start', dir: 'ltr' });
-  snippet.append(Object.assign(doc.createElement('code'), { className: 'st-codeSnippet__code', textContent: commands }));
+  const code = Object.assign(doc.createElement('code'), { className: 'st-codeSnippet__code', textContent: commands });
+  snippet.append(code);
   const feedback = Object.assign(doc.createElement('p'), { className: 'st-empty-state__message' });
   feedback.setAttribute('role', 'status');
   const copy = action(panel, '', async () => {
@@ -41,6 +43,10 @@ export function sessionEmptyState(doc: Document) {
 
   return {
     panel,
+    setCommand(command: string) {
+      commands = command + '\n/h2a:rc';
+      code.textContent = commands;
+    },
     update(visible: boolean, linked: boolean, available: boolean) {
       panel.hidden = !visible;
       const text = labels[doc.documentElement.lang === 'fr' ? 'fr' : 'en'];

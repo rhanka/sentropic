@@ -93,4 +93,5 @@
 - [x] Display requested view and control permissions on the approval page and enforce uppercase code input.
 - [x] Verify observe+operate enrollment and the trunk write check in unit and PostgreSQL tests.
 - [x] Scope enrollment-ui assertions to booleans inside the card and restore English labels before clicking raw-key chips.
+- [x] Serve exported client profiles unchanged at `/enrolment/v1/profile` and display the pinned `h2a cluster enroll` command in the authenticated empty state.
 - [ ] Verify final PR checks and review.
