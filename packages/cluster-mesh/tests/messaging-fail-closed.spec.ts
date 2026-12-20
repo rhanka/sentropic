@@ -1,11 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { allow, denyAction, productContext, putRequest } from './messaging-fixture.js';
 import {
-  allow, denyAction, messagingFixture, productContext, putRequest,
-} from './messaging-fixture.js';
+  activeMessagingBackends, closeAllMessagingFixtures, openMessagingFixture,
+} from './messaging-durable-fixture.js';
 
-describe('messaging fail-closed boundaries', () => {
+afterEach(async () => { await closeAllMessagingFixtures(); });
+
+describe.each(activeMessagingBackends())('messaging fail-closed boundaries (%s)', (backend) => {
   it('rejects unavailable and empty topic routes before allocating store identity', async () => {
-    const fixture = messagingFixture({ routes: async () => { throw new Error('routing down'); } });
+    const fixture = await openMessagingFixture(backend, {
+      routes: async () => { throw new Error('routing down'); },
+    });
     const request = putRequest('routed', {
       destination: { kind: 'topic', topicId: 'topic-1' },
     });
@@ -23,7 +28,7 @@ describe('messaging fail-closed boundaries', () => {
   });
 
   it('creates no lease when pop, subscribe, or per-push authorization is unavailable', async () => {
-    const fixture = messagingFixture();
+    const fixture = await openMessagingFixture(backend);
     await fixture.store.put(putRequest('protected'));
     fixture.setAuthorization(async () => { throw new Error('authorization down'); });
     await expect(fixture.store.pop({ context: productContext, mailboxId: 'mailbox-1' }))
@@ -51,7 +56,7 @@ describe('messaging fail-closed boundaries', () => {
   });
 
   it('leaves the current lease untouched when acknowledgement is denied or unavailable', async () => {
-    const fixture = messagingFixture();
+    const fixture = await openMessagingFixture(backend);
     await fixture.store.put(putRequest('ack-protected'));
     const popped = await fixture.store.pop({ context: productContext, mailboxId: 'mailbox-1' });
     if (!popped.ok || popped.outcome !== 'delivery') throw new Error('Expected delivery');
@@ -71,16 +76,22 @@ describe('messaging fail-closed boundaries', () => {
     await expect(fixture.store.ack(ack)).resolves.toEqual({ ok: true, outcome: 'acked' });
   });
 
-  it('starts empty after a store restart and makes no cursor durability claim', async () => {
-    const beforeRestart = messagingFixture();
-    await beforeRestart.store.put(putRequest('volatile'));
-    const afterRestart = messagingFixture();
-    await expect(afterRestart.store.pop({ context: productContext, mailboxId: 'mailbox-1' }))
-      .resolves.toEqual({ ok: true, outcome: 'empty' });
-    await expect(afterRestart.store.acquire({
-      sourceId: 'source-1', workerId: 'worker-1', leaseMs: 100,
-    })).resolves.toMatchObject({ ok: true, cursor: null, fence: { generation: 1 } });
-    await expect(afterRestart.store.put(putRequest('after-restart')))
-      .resolves.toMatchObject({ ok: true, messageId: 'message-1' });
+  it('applies each backend restart contract (volatile memory vs durable sqlite/postgres)', async () => {
+    const fixture = await openMessagingFixture(backend);
+    await fixture.store.put(putRequest('restart-check'));
+    if (backend === 'memory') {
+      const afterRestart = await openMessagingFixture('memory');
+      await expect(afterRestart.store.pop({ context: productContext, mailboxId: 'mailbox-1' }))
+        .resolves.toEqual({ ok: true, outcome: 'empty' });
+      await expect(afterRestart.store.acquire({
+        sourceId: 'source-1', workerId: 'worker-1', leaseMs: 100,
+      })).resolves.toMatchObject({ ok: true, cursor: null, fence: { generation: 1 } });
+      await expect(afterRestart.store.put(putRequest('after-restart')))
+        .resolves.toMatchObject({ ok: true, messageId: 'message-1' });
+      return;
+    }
+    await fixture.reopen();
+    await expect(fixture.store.pop({ context: productContext, mailboxId: 'mailbox-1' }))
+      .resolves.toMatchObject({ ok: true, delivery: { message: { idempotencyKey: 'restart-check' } } });
   });
 });
