@@ -39,6 +39,12 @@ export const LIVE_SLOC_SQLITE_DDL = `
     default_tip_oid TEXT, max_committer_utc TEXT, updated_at TEXT NOT NULL,
     PRIMARY KEY (scope_key, clone_id, rules_version)
   );
+  CREATE TABLE IF NOT EXISTS cm_live_sloc_generations (
+    scope_key TEXT NOT NULL, clone_id TEXT NOT NULL, rules_version TEXT NOT NULL,
+    generation_id TEXT NOT NULL, seq INTEGER NOT NULL,
+    PRIMARY KEY (scope_key, clone_id, rules_version, generation_id),
+    UNIQUE (scope_key, clone_id, rules_version, seq)
+  );
 `;
 
 export const COV_RANK: Record<SlocCoverageState, number> = {
