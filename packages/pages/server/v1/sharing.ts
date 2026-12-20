@@ -1,0 +1,229 @@
+import type { Pool, PoolClient } from 'pg';
+import { audienceOf, canManageAccess } from '@sentropic/artifacts/server/access';
+import { createPostgresManagementUnit } from '@sentropic/artifacts/adapters/postgres-management';
+import type { FinalizeTxClient } from '@sentropic/artifacts/server/commit-contract';
+import { ArtifactOperationError } from '@sentropic/artifacts/server/outcome-contract';
+import { maskEmailHint, type PrincipalDirectoryPort } from '@sentropic/artifacts/server/ports';
+import { normalizeEmail } from '../../core/src/email.ts';
+import type { PageAccessChange, PageAccessEntry, ShareRole } from '../../core/src/ports/pages.ts';
+import { userKeyFor } from '../adapters/s3.ts';
+import type { SiteActor, SiteSession } from '../ports.ts';
+import { RequestError } from '../router.ts';
+
+export type PagesSharingOptions = {
+  pool: Pool;
+  storageScopeId: 'pages-preprod' | 'pages-prod';
+  directory: PrincipalDirectoryPort;
+  approved(principalId: string, tx?: FinalizeTxClient): Promise<boolean>;
+  // Exact, normalized, approved matches, up to two. The directory must serialize
+  // this lookup with verified-email updates on the supplied transaction.
+  verifiedEmailMatches(email: string, tx: FinalizeTxClient): Promise<readonly string[]>;
+  countLookup(actorId: string): Promise<void>;
+  policyRevision(tx?: FinalizeTxClient): Promise<string>;
+};
+
+export const principalOf = (actor: SiteSession) => userKeyFor(actor.iss, actor.sub);
+const denied = () => new RequestError(403, 'forbidden');
+const missing = () => new RequestError(404, 'page_not_found');
+const notShareable = () => new RequestError(400, 'person_not_shareable');
+
+export function createPagesManagementUnit(tx: FinalizeTxClient) {
+  const unit = createPostgresManagementUnit(tx);
+  return {
+    ...unit,
+    async setAccess(...args: Parameters<typeof unit.setAccess>) {
+      if (audienceOf(args[1]) !== 'user') {
+        throw new ArtifactOperationError('unauthorized_at_commit', { refusal: {
+          allowed: false, reason: 'denied', publicCode: 'access_denied', status: 403, retriable: false,
+        } });
+      }
+      return unit.setAccess(...args);
+    },
+  };
+}
+
+export async function transaction<T>(pool: Pool, work: (client: PoolClient) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  let destroy = false;
+  try {
+    await client.query('BEGIN');
+    const value = await work(client);
+    destroy = true;
+    await client.query('COMMIT');
+    destroy = false;
+    return value;
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch { destroy = true; }
+    throw error;
+  } finally {
+    client.release(destroy);
+  }
+}
+
+// pg uses a nullable row count for statements without results.
+export const finalizeClient = (client: Pick<PoolClient, 'query'>): FinalizeTxClient => ({
+  async query<T>(sql: string, params: readonly unknown[]) {
+    const result = await client.query(sql, [...params]);
+    return { rows: result.rows as T[], rowCount: result.rowCount ?? 0 };
+  },
+});
+
+export function auditAccess(client: FinalizeTxClient, id: string, actor: string,
+  action: 'invite' | 'redeem' | 'revoke' | 'withdraw' | ShareRole, grantId: string | null = null) {
+  return client.query('INSERT INTO pages_app.access_audit (artifact_id, actor_id, action, grant_id) VALUES ($1,$2,$3,$4)',
+    [id, actor, action, grantId]);
+}
+
+type RoleRow = { grant_id: string; principal_id: string; role: ShareRole };
+type Invitation = { grant_id: string; email: string; role: ShareRole; grantor_id: string };
+
+export function createPagesSharing({ pool, storageScopeId, directory, approved, verifiedEmailMatches,
+  countLookup, policyRevision }: PagesSharingOptions) {
+  async function manager(tx: FinalizeTxClient, id: string, actor: SiteActor, lock = false) {
+    const unit = createPagesManagementUnit(tx);
+    if (lock) await unit.lock(id);
+    const target = await unit.read(id);
+    const principal = principalOf(actor);
+    if (!target || target.acl.storageScopeId !== storageScopeId || target.terminal ||
+        target.state !== 'active' || !actor.emailVerified || !await approved(principal, tx) ||
+        (target.acl.ownerId !== principal && !actor.admin)) throw missing();
+    return { unit, target, principal, owner: target.acl.ownerId === principal };
+  }
+
+  async function namedGrant(tx: FinalizeTxClient, unit: ReturnType<typeof createPostgresManagementUnit>,
+    id: string, actor: string, principal: string, action: 'grant' | 'revoke') {
+    const result = await unit.setAccess(id, principal, action, new Date().toISOString());
+    if (result.changed) await unit.recordEvent({ artifactId: id, actorId: actor, action, audience: 'user',
+      principalId: principal, policyRevision: await policyRevision(tx) });
+    return result.changed;
+  }
+
+  async function setBoundRole(tx: FinalizeTxClient, id: string, principal: string, role: ShareRole, grantId?: string) {
+    return (await tx.query<{ grant_id: string }>(`UPDATE pages_app.access_roles SET role=$3,
+      grant_id=COALESCE($4,grant_id) WHERE artifact_id=$1 AND principal_id=$2 RETURNING grant_id`,
+    [id, principal, role, grantId ?? null])).rows[0].grant_id;
+  }
+
+  return {
+    async lookup(id: string, actor: SiteActor, query: string) {
+      await transaction(pool, (client) => manager(finalizeClient(client), id, actor));
+      await countLookup(principalOf(actor));
+      const search = query.trim();
+      const exactEmail = normalizeEmail(search);
+      if (!exactEmail && (search.length < 2 || search.length > 120 || search.includes('@'))) return [];
+      const candidates = await directory.searchPeople(storageScopeId, exactEmail ?? search, 10);
+      const rows = exactEmail ? candidates.filter(({ email }) => normalizeEmail(email) === exactEmail) : candidates;
+      const projected = rows.map(({ userRef, displayName, email }) =>
+        ({ userRef, displayName, emailHint: email ? maskEmailHint(email) : '' }));
+      return projected.map((person) => ({
+        ...person,
+        ...(projected.some((other) => other !== person && other.displayName === person.displayName &&
+          other.emailHint === person.emailHint) && { requiresEmail: true as const }),
+      }));
+    },
+    async list(id: string, actor: SiteActor): Promise<PageAccessEntry[]> {
+      const { roles, pending } = await transaction(pool, async (client) => {
+        await manager(finalizeClient(client), id, actor, true);
+        const roles = await client.query<RoleRow>('SELECT * FROM pages_app.access_roles WHERE artifact_id=$1 ORDER BY grant_id', [id]);
+        const pending = await client.query<Invitation>(`SELECT * FROM pages_app.invitations
+          WHERE artifact_id=$1 AND expires_at>clock_timestamp() ORDER BY grant_id`, [id]);
+        return { roles: roles.rows, pending: pending.rows };
+      });
+      const bound = await Promise.all(roles.map(async ({ grant_id, principal_id, role }) => {
+        const person = await directory.describePrincipal(storageScopeId, principal_id);
+        return { grantId: grant_id, role, pending: false, displayName: person?.displayName ?? 'Membre',
+          emailHint: person?.email ? maskEmailHint(person.email) : '' };
+      }));
+      return [...bound, ...pending.map(({ grant_id, role, email }) =>
+        ({ grantId: grant_id, role, displayName: '', emailHint: maskEmailHint(email), pending: true }))];
+    },
+    async change(id: string, actor: SiteActor, change: PageAccessChange) {
+      let directoryRecipient: string | undefined;
+      if ('userRef' in change) {
+        await transaction(pool, (client) => manager(finalizeClient(client), id, actor));
+        // The directory's opaque reference is stable. Release the connection
+        // before the directory lookup, then recheck approval in the write unit.
+        directoryRecipient = await directory.resolvePrincipal(storageScopeId, change.userRef);
+      }
+      await transaction(pool, async (client) => {
+        const tx = finalizeClient(client);
+        const email = 'email' in change ? normalizeEmail(change.email) : undefined;
+        const matches = email ? await verifiedEmailMatches(email, tx) : [];
+        const { unit, target, principal, owner } = await manager(tx, id, actor, true);
+        if ('userRef' in change || 'email' in change) {
+          if (!owner) throw denied();
+          const role = change.role ?? 'commenter';
+          if ('email' in change && !email) throw new RequestError(400, 'invalid_email');
+          if (matches.length > 1) throw notShareable();
+          const recipient = 'userRef' in change ? directoryRecipient : matches[0];
+          if (!recipient) {
+            if (!email) throw notShareable();
+            const { rows: [invite] } = await client.query<{ grant_id: string }>(`INSERT INTO pages_app.invitations
+              (artifact_id,email,grantor_id,role,expires_at) VALUES ($1,$2,$3,$4,clock_timestamp()+interval '30 days')
+              ON CONFLICT (artifact_id,email) DO UPDATE SET grant_id=EXCLUDED.grant_id,
+                grantor_id=EXCLUDED.grantor_id,role=EXCLUDED.role,expires_at=EXCLUDED.expires_at
+              WHERE invitations.expires_at<=clock_timestamp() RETURNING grant_id`,
+            [id, email, principal, role]);
+            if (invite) await auditAccess(tx, id, principal, 'invite', invite.grant_id);
+            return;
+          }
+          if (!/^[0-9a-f]{64}$/.test(recipient) || !await approved(recipient, tx)) throw notShareable();
+          if (recipient === principal) return;
+          if (await namedGrant(tx, unit, id, principal, recipient, 'grant')) {
+            const grantId = await setBoundRole(tx, id, recipient, role);
+            await auditAccess(tx, id, principal, role, grantId);
+          }
+          if (email) await client.query('DELETE FROM pages_app.invitations WHERE artifact_id=$1 AND email=$2', [id, email]);
+          return;
+        }
+        const grantId = 'revoke' in change ? change.revoke : change.grantId;
+        const { rows: [bound] } = await client.query<RoleRow>(
+          'SELECT * FROM pages_app.access_roles WHERE artifact_id=$1 AND grant_id=$2', [id, grantId]);
+        const { rows: [pending] } = await client.query<Invitation>(`SELECT * FROM pages_app.invitations
+          WHERE artifact_id=$1 AND grant_id=$2 AND expires_at>clock_timestamp()`, [id, grantId]);
+        if (!bound && !pending) throw missing();
+        if ('revoke' in change) {
+          if (!canManageAccess({ acl: target.acl, actorId: principal, action: 'revoke',
+            principalId: bound?.principal_id ?? 'pending', actorIsAdmin: actor.admin })) throw denied();
+          if (bound) await namedGrant(tx, unit, id, principal, bound.principal_id, 'revoke');
+          if (pending) await client.query('DELETE FROM pages_app.invitations WHERE grant_id=$1', [grantId]);
+          await auditAccess(tx, id, principal, 'revoke', grantId);
+          return;
+        }
+        if (!owner && change.role !== 'viewer') throw denied();
+        if (bound) await setBoundRole(tx, id, bound.principal_id, change.role);
+        if (pending) await client.query('UPDATE pages_app.invitations SET role=$2 WHERE grant_id=$1', [grantId, change.role]);
+        await auditAccess(tx, id, principal, change.role, grantId);
+      });
+    },
+    async redeem(session: SiteSession) {
+      const email = session.emailVerified ? normalizeEmail(session.email) : undefined;
+      if (!email) return;
+      const principal = principalOf(session);
+      const { rows } = await pool.query<{ artifact_id: string }>(`SELECT i.artifact_id FROM pages_app.invitations i
+        JOIN artifacts.artifacts a ON a.id=i.artifact_id
+        WHERE i.email=$1 AND i.expires_at>clock_timestamp() AND a.storage_scope_id=$2 ORDER BY i.artifact_id`, [email, storageScopeId]);
+      for (const { artifact_id: id } of rows) {
+        await transaction(pool, async (client) => {
+          const tx = finalizeClient(client);
+          const matches = await verifiedEmailMatches(email, tx);
+          if (matches.length !== 1 || matches[0] !== principal) return;
+          const unit = createPagesManagementUnit(tx);
+          await unit.lock(id);
+          const target = await unit.read(id);
+          if (!target || target.acl.storageScopeId !== storageScopeId || target.terminal || target.state !== 'active') return;
+          if (!await approved(principal, tx) || principal === target.acl.ownerId ||
+              !await approved(target.acl.ownerId, tx)) return;
+          const { rows: [invite] } = await client.query<Invitation>(`DELETE FROM pages_app.invitations
+            WHERE artifact_id=$1 AND email=$2 AND grantor_id=$3 AND expires_at>clock_timestamp() RETURNING *`,
+          [id, email, target.acl.ownerId]);
+          if (!invite) return;
+          if (await namedGrant(tx, unit, id, invite.grantor_id, principal, 'grant')) {
+            await setBoundRole(tx, id, principal, invite.role, invite.grant_id);
+          }
+          await auditAccess(tx, id, principal, 'redeem', invite.grant_id);
+        });
+      }
+    },
+  };
+}
