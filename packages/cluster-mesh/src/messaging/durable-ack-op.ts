@@ -5,7 +5,8 @@ import { authorizeProduct, type ResolvedMessagingOptions } from './local-support
 import type { MessagingProductAuthorizationPort, MessagingProductResource } from './product-authorization.js';
 import { validContext, validDisposition } from './validation.js';
 import type { MessagingSqlRunner, MessagingSqlSession } from './durable-contracts.js';
-import { isMailboxOwnerAllowed, pruneExpiredTombstones, removeDeliveryAndOrphan } from './durable-sql-cleanup.js';
+import { DurableCleanupScheduler } from './durable-cleanup-scheduler.js';
+import { isMailboxOwnerAllowed, removeDeliveryAndOrphan } from './durable-sql-cleanup.js';
 import { asNumber, decodeDeliveryRow, decodeMessageRow, decodeTombstoneRow, getTotalBytes } from './durable-sql-decoders.js';
 
 export class DurableAckOp {
@@ -14,6 +15,7 @@ export class DurableAckOp {
     private readonly options: ResolvedMessagingOptions,
     private readonly authorization: MessagingProductAuthorizationPort,
     private readonly onSignal: () => void,
+    private readonly cleanup: DurableCleanupScheduler = new DurableCleanupScheduler(),
   ) {}
 
   private nowMs(): number | null {
@@ -55,12 +57,19 @@ export class DurableAckOp {
     const nowMs = this.nowMs();
     if (nowMs === null) return { ok: false, reason: 'unavailable' };
     const r = this.runner;
-    await pruneExpiredTombstones(r, s, nowMs, this.options.ackTombstoneTtlMs);
+    await this.cleanup.maybeRun(r, s, nowMs, this.options.ackTombstoneTtlMs);
     const tombRow = (await s.execute({
       text: `SELECT * FROM ${r.table('cm_msg_ack_tombstones')} WHERE "delivery_id" = $1`, values: [input.deliveryId],
     })).rows[0];
     if (tombRow) {
       const tomb = decodeTombstoneRow(tombRow);
+      if (tomb.ackedAtMs <= nowMs - this.options.ackTombstoneTtlMs) {
+        await s.execute({
+          text: `DELETE FROM ${r.table('cm_msg_ack_tombstones')} WHERE "delivery_id" = $1`,
+          values: [input.deliveryId],
+        });
+        return { ok: false, reason: 'delivery_not_found' };
+      }
       return tomb.leaseId === input.leaseId && tomb.ackIdempotencyKey === input.ackIdempotencyKey
         && canonicalEqual(tomb.disposition, input.disposition)
         ? { ok: true, outcome: 'idempotent_replay' } : { ok: false, reason: 'ack_conflict' };
@@ -83,7 +92,7 @@ export class DurableAckOp {
         text: `UPDATE ${r.table('cm_msg_deliveries')} SET "lease_id"=NULL,"lease_owner_principal_id"=NULL,"lease_acquired_at"=NULL,"lease_expires_at"=NULL,"lease_subscription_id"=NULL WHERE "delivery_id"=$1`,
         values: [delivery.deliveryId],
       });
-      if (msgRow && decodeMessageRow(msgRow).message.expiresAt && Date.parse(decodeMessageRow(msgRow).message.expiresAt!) <= nowMs) {
+      if (delivery.expiresAt && Date.parse(delivery.expiresAt) <= nowMs) {
         await removeDeliveryAndOrphan(r, s, delivery.deliveryId, delivery.messageId);
         await s.execute({ text: `UPDATE ${r.table('cm_msg_mailboxes')} SET "expired_since_last_pop"="expired_since_last_pop"+1 WHERE "mailbox_id"=$1`, values: [delivery.mailboxId] });
       }

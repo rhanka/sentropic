@@ -8,7 +8,7 @@ import type { PutMessageRequest, PutMessageResult } from './message-contracts.js
 import { sameCursor, validContext } from './validation.js';
 import type { MessagingSqlRunner, MessagingSqlSession } from './durable-contracts.js';
 import { asNumber, getMessageCount, getTotalBytes } from './durable-sql-decoders.js';
-import { cleanupDurableState } from './durable-sql-cleanup.js';
+import { DurableCleanupScheduler } from './durable-cleanup-scheduler.js';
 import { mutateDurablePut } from './durable-sql-put.js';
 import { readDurableDrain, type DurableDrainRow } from './durable-drain-fence.js';
 
@@ -30,10 +30,15 @@ const checkFence = (
 };
 
 export const importDurableBatch = async (
-  deps: { readonly runner: MessagingSqlRunner; readonly options: ResolvedMessagingOptions; readonly preparePut: PreparePut; readonly onSignal: () => void },
+  deps: {
+    readonly runner: MessagingSqlRunner; readonly options: ResolvedMessagingOptions;
+    readonly preparePut: PreparePut; readonly onSignal: () => void;
+    readonly retentionMs?: number; readonly cleanup?: DurableCleanupScheduler;
+  },
   input: Parameters<NativeDrainCoordinatorPort['importBatch']>[0],
 ): Promise<NativeDrainImportResult> => {
-  const { runner, options, preparePut, onSignal } = deps;
+  const { runner, options, preparePut, onSignal, retentionMs } = deps;
+  const cleanup = deps.cleanup ?? new DurableCleanupScheduler();
   const nowMs = (): number | null => { const v = options.now().getTime(); return Number.isFinite(v) ? v : null; };
   if (!validContext(input.context)) return { ok: false, reason: 'forbidden' };
   const preCheck = await runner.run(true, async (s) => {
@@ -66,12 +71,16 @@ export const importDurableBatch = async (
     if (now === null) return { ok: false, reason: 'unavailable' } as const;
     const fenceErr = checkFence(await readDurableDrain(runner, s, input.fence.sourceId), input.fence, now, input.expectedCursor, input.batch.sourceEpoch);
     if (fenceErr !== null) return { ok: false, reason: fenceErr } as const;
-    await cleanupDurableState(runner, s, now, options.ackTombstoneTtlMs);
-    const preflight = await preflightDurableBatch(runner, s, options, prepared);
+    const cleaned = await cleanup.maybeRun(runner, s, now, options.ackTombstoneTtlMs);
+    let preflight = await preflightDurableBatch(runner, s, options, prepared);
+    if (preflight === 'capacity_exhausted' && cleaned === null) {
+      await cleanup.maybeRun(runner, s, now, options.ackTombstoneTtlMs, true);
+      preflight = await preflightDurableBatch(runner, s, options, prepared);
+    }
     if (preflight !== null) return { ok: false, reason: preflight } as const;
     let imported = 0;
     for (const item of prepared) {
-      const res = await mutateDurablePut(runner, s, options, item);
+      const res = await mutateDurablePut(runner, s, options, item, null, retentionMs);
       if ('error' in res) return { ok: false, reason: 'unavailable' } as const;
       if (res.outcome === 'accepted') imported += 1;
     }

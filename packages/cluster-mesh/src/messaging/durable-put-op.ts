@@ -12,7 +12,7 @@ import type {
 } from './product-authorization.js';
 import { putFingerprint } from './validation.js';
 import type { MessagingSqlRunner } from './durable-contracts.js';
-import { cleanupDurableState } from './durable-sql-cleanup.js';
+import { DurableCleanupScheduler } from './durable-cleanup-scheduler.js';
 import { decodeMessageRow } from './durable-sql-decoders.js';
 import { mutateDurablePut } from './durable-sql-put.js';
 
@@ -27,6 +27,8 @@ export class DurablePutOp {
     private readonly authorization: MessagingProductAuthorizationPort,
     private readonly routes: MessageTopicRoutePort,
     private readonly onSignal: () => void,
+    private readonly retentionMs?: number,
+    private readonly cleanup: DurableCleanupScheduler = new DurableCleanupScheduler(),
   ) {}
 
   private nowMs(): number | null {
@@ -62,8 +64,17 @@ export class DurablePutOp {
     const mutation = await this.runner.run(false, async (s) => {
       const nowMs = this.nowMs();
       if (nowMs === null) return { error: 'unavailable' } as const;
-      await cleanupDurableState(this.runner, s, nowMs, this.options.ackTombstoneTtlMs);
-      return mutateDurablePut(this.runner, s, this.options, prepared.prepared, registrationId);
+      const cleaned = await this.cleanup.maybeRun(this.runner, s, nowMs, this.options.ackTombstoneTtlMs);
+      const first = await mutateDurablePut(
+        this.runner, s, this.options, prepared.prepared, registrationId, this.retentionMs,
+      );
+      if ('error' in first && first.error === 'capacity_exhausted' && cleaned === null) {
+        await this.cleanup.maybeRun(this.runner, s, nowMs, this.options.ackTombstoneTtlMs, true);
+        return mutateDurablePut(
+          this.runner, s, this.options, prepared.prepared, registrationId, this.retentionMs,
+        );
+      }
+      return first;
     });
     if ('error' in mutation) return { ok: false, reason: mutation.error };
     if (mutation.outcome === 'idempotent_replay') {

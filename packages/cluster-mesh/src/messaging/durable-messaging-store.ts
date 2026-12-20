@@ -11,6 +11,7 @@ import type {
 import type { MessageTopicRoutePort, MessagingProductAuthorizationPort } from './product-authorization.js';
 import { resolveMessagingOptions, type ResolvedMessagingOptions } from './local-support.js';
 import {
+  DEFAULT_CLEANUP_BATCH_SIZE, DEFAULT_CLEANUP_INTERVAL_MS,
   DEFAULT_MESSAGING_RETENTION_MS, type DurableMessagingOptions, type DurableMessagingPort,
   type MailboxHealthResult, type MessagingSqlRunner, type PurgeMailboxResult, type PurgeRegistrationResult,
 } from './durable-contracts.js';
@@ -19,6 +20,7 @@ import { DurableDeliveryOp } from './durable-delivery-op.js';
 import { DurableDrainFenceOps } from './durable-drain-fence.js';
 import { importDurableBatch } from './durable-drain-import.js';
 import { DurablePutOp } from './durable-put-op.js';
+import { DurableCleanupScheduler } from './durable-cleanup-scheduler.js';
 import { DurableSubscriptionOp } from './durable-subscription-op.js';
 import {
   bindDurableMailboxOwner, purgeDurableMailbox, purgeDurableRegistration,
@@ -28,6 +30,7 @@ import {
 export class DurableMessagingStore implements DurableMessagingPort {
   readonly retentionMs: number;
   private readonly options: ResolvedMessagingOptions;
+  private readonly cleanup: DurableCleanupScheduler;
   private readonly puts: DurablePutOp;
   private readonly deliveries: DurableDeliveryOp;
   private readonly acks: DurableAckOp;
@@ -47,10 +50,17 @@ export class DurableMessagingStore implements DurableMessagingPort {
     }
     this.retentionMs = retentionMs;
     this.options = resolveMessagingOptions(input.options);
+    this.cleanup = new DurableCleanupScheduler(
+      input.options.cleanupBatchSize ?? DEFAULT_CLEANUP_BATCH_SIZE,
+      input.options.cleanupIntervalMs ?? DEFAULT_CLEANUP_INTERVAL_MS,
+    );
     this.onSignal = (): void => { this.subscriptions.signal(); };
-    this.puts = new DurablePutOp(input.runner, this.options, input.authorization, input.routes, this.onSignal);
-    this.deliveries = new DurableDeliveryOp(input.runner, this.options, input.authorization);
-    this.acks = new DurableAckOp(input.runner, this.options, input.authorization, this.onSignal);
+    this.puts = new DurablePutOp(
+      input.runner, this.options, input.authorization, input.routes,
+      this.onSignal, this.retentionMs, this.cleanup,
+    );
+    this.deliveries = new DurableDeliveryOp(input.runner, this.options, input.authorization, this.cleanup);
+    this.acks = new DurableAckOp(input.runner, this.options, input.authorization, this.onSignal, this.cleanup);
     this.subscriptions = new DurableSubscriptionOp(
       input.runner, this.options, input.authorization, this.deliveries,
     );
@@ -79,6 +89,7 @@ export class DurableMessagingStore implements DurableMessagingPort {
     return importDurableBatch({
       runner: this.input.runner, options: this.options,
       preparePut: (req) => this.puts.prepare(req), onSignal: this.onSignal,
+      retentionMs: this.retentionMs, cleanup: this.cleanup,
     }, input);
   }
   bindMailboxOwner(mailboxId: MailboxId, ownerPrincipalId: string): Promise<void> {
@@ -90,7 +101,9 @@ export class DurableMessagingStore implements DurableMessagingPort {
   mailboxHealth(input: {
     readonly context: MessagingProductContext; readonly mailboxId: MailboxId; readonly resetExpired?: boolean;
   }): Promise<MailboxHealthResult> {
-    return readDurableMailboxHealth(this.input.runner, this.options, this.input.authorization, input);
+    return readDurableMailboxHealth(
+      this.input.runner, this.options, this.input.authorization, input, this.cleanup.batchSize,
+    );
   }
   purgeMailbox(input: {
     readonly context: MessagingProductContext; readonly mailboxId: MailboxId;
