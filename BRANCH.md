@@ -62,7 +62,7 @@ Add the `@sentropic/cluster-mesh@0.33.0` workstation subpaths, reconcile SG-8 `c
   - [x] Add `tests/workstation/sg8-conformance.spec.ts` verifying JCS catalogue rows/snapshots/deltas, credit grants, `TERM_OUT`/`TERM_IN`, and `enrolmentFingerprint` parity.
 
 - [ ] **Lot 2 — Consent (default-on & CLI options) and catalogue privacy**
-  - [ ] Implement `src/workstation/consent/{env.ts, enroll-cli.ts, index.ts}` with `resolveRemoteControlEnabled` and canonical `cluster enroll` option schema.
+  - [x] Implement `src/workstation/consent/{env.ts, enroll-cli.ts, index.ts}` with `resolveRemoteControlEnabled` and canonical `cluster enroll` option schema.
   - [ ] Implement `src/workstation/catalogue-privacy/{types.ts, privacy.ts, index.ts}` (V9 private-by-default filter, share allowlist/revocation/exclusions/serving-state core, `workspaceId` wire projection).
   - [ ] Add `tests/workstation/consent.spec.ts` and `tests/workstation/catalogue-privacy.spec.ts`.
 
