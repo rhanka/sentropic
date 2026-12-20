@@ -9,14 +9,18 @@ import {
   type SqlValue,
 } from '../storage/postgres/protocol.js';
 import type { MessageTopicRoutePort, MessagingProductAuthorizationPort } from './product-authorization.js';
-import {
-  MESSAGING_TABLES,
-  type DurableMessagingOptions,
-  type MessagingSqlRunner,
-  type MessagingSqlSession,
+import type {
+  DurableMessagingOptions,
+  MessagingSqlRunner,
+  MessagingSqlSession,
 } from './durable-contracts.js';
 import { DurableMessagingStore } from './durable-messaging-store.js';
-import { messagingSchemaStatements, messagingTable } from './durable-schema.js';
+import {
+  applyMessagingMigrations,
+  MESSAGING_SCHEMA_MIGRATIONS,
+  messagingTable,
+  type MessagingSchemaMigration,
+} from './durable-schema.js';
 
 export const MESSAGING_TX_DEADLINE_MS = 5000;
 const SERIALIZATION_CODES = new Set(['40001', '40P01']);
@@ -33,21 +37,25 @@ export const applyPostgresMessagingSchema = async (input: {
   readonly driver: InjectedPgDriver;
   readonly schema: string;
   readonly deadlineMs?: number;
-}): Promise<void> => {
-  const { driver, schema, deadlineMs = MESSAGING_TX_DEADLINE_MS } = input;
+  readonly migrations?: readonly MessagingSchemaMigration[];
+}): Promise<number> => {
+  const {
+    driver, schema, deadlineMs = MESSAGING_TX_DEADLINE_MS,
+    migrations = MESSAGING_SCHEMA_MIGRATIONS,
+  } = input;
   const quoted = quotePgIdentifier(schema);
-  await driver.transaction({ isolation: 'serializable', readOnly: false, deadlineMs }, async (session) => {
+  return driver.transaction({ isolation: 'serializable', readOnly: false, deadlineMs }, async (session) => {
     await session.execute({ text: `CREATE SCHEMA IF NOT EXISTS ${quoted}`, values: [] });
-    const present = await session.execute({
-      text: `SELECT count(*)::int AS n FROM information_schema.tables
-        WHERE table_schema = $1 AND table_name = ANY($2)`,
-      values: [schema, [...MESSAGING_TABLES]],
-    });
-    if (Number(present.rows[0]?.['n']) !== MESSAGING_TABLES.length) {
-      for (const ddl of messagingSchemaStatements('postgres', schema)) {
-        await session.execute({ text: ddl, values: [] });
-      }
-    }
+    const adapted: MessagingSqlSession = {
+      execute: async (statement) => {
+        const result = await session.execute({
+          text: statement.text,
+          values: statement.values as readonly SqlValue[],
+        });
+        return { rows: result.rows, rowCount: result.rowCount ?? null };
+      },
+    };
+    return applyMessagingMigrations(adapted, 'postgres', schema, migrations);
   });
 };
 
@@ -59,7 +67,7 @@ const ensureSchema = (driver: InjectedPgDriver, schema: string, deadlineMs: numb
   }
   let ready = bySchema.get(schema);
   if (!ready) {
-    ready = applyPostgresMessagingSchema({ driver, schema, deadlineMs }).catch((error) => {
+    ready = applyPostgresMessagingSchema({ driver, schema, deadlineMs }).then(() => undefined).catch((error) => {
       bySchema.delete(schema);
       throw error;
     });

@@ -66,12 +66,11 @@ export class DurableDrainFenceOps {
       if (!Number.isSafeInteger(generation)) return { ok: false, reason: 'unavailable' } as const;
       const leaseId = this.options.id('drain-lease');
       if (!leaseId) return { ok: false, reason: 'unavailable' } as const;
-      const fenceRows = (await s.execute({
-        text: `SELECT "fence_json" FROM ${this.runner.table('cm_msg_drains')} WHERE "fence_json" IS NOT NULL`,
-        values: [],
-      })).rows;
-      if (fenceRows.some((row) =>
-        (JSON.parse(String(row['fence_json'])) as NativeDrainFence).leaseId === leaseId)) {
+      const collision = (await s.execute({
+        text: `SELECT 1 AS ok FROM ${this.runner.table('cm_msg_drains')} WHERE "fence_lease_id" = $1 LIMIT 1`,
+        values: [leaseId],
+      })).rows[0];
+      if (collision) {
         return { ok: false, reason: 'unavailable' } as const;
       }
       const fence: NativeDrainFence = {
@@ -82,11 +81,13 @@ export class DurableDrainFenceOps {
       const cursor = drain?.cursor ?? null;
       await s.execute({
         text: `INSERT INTO ${this.runner.table('cm_msg_drains')}
-          ("source_id","generation","fence_json","cursor_json","source_epoch")
-          VALUES ($1,$2,$3,$4,$5)
+          ("source_id","generation","fence_json","fence_lease_id","cursor_json","source_epoch")
+          VALUES ($1,$2,$3,$4,$5,$6)
           ON CONFLICT ("source_id") DO UPDATE SET
-            "generation" = EXCLUDED."generation", "fence_json" = EXCLUDED."fence_json"`,
-        values: [input.sourceId, generation, JSON.stringify(fence),
+            "generation" = EXCLUDED."generation",
+            "fence_json" = EXCLUDED."fence_json",
+            "fence_lease_id" = EXCLUDED."fence_lease_id"`,
+        values: [input.sourceId, generation, JSON.stringify(fence), leaseId,
           cursor === null ? null : JSON.stringify(cursor), drain?.sourceEpoch ?? null],
       });
       return { ok: true, fence, cursor } as const;
@@ -121,7 +122,7 @@ export class DurableDrainFenceOps {
       const drain = await readDurableDrain(this.runner, s, input.fence.sourceId);
       if (!drain?.fence || !sameFence(drain.fence, input.fence)) return false;
       await s.execute({
-        text: `UPDATE ${this.runner.table('cm_msg_drains')} SET "fence_json" = NULL WHERE "source_id" = $1`,
+        text: `UPDATE ${this.runner.table('cm_msg_drains')} SET "fence_json" = NULL, "fence_lease_id" = NULL WHERE "source_id" = $1`,
         values: [input.fence.sourceId],
       });
       return true;
