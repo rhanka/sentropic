@@ -1,6 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { sanitizeTrunkLabel } from '../../trunk/labels.js';
-import type { TrunkCatalogueSourceRow } from '../../trunk/catalogue.js';
+import { sanitizeTrunkLabel, type TrunkCatalogueSourceRow } from '../../trunk/index.js';
 import type {
   ExclusionEntry,
   PrivacyFilterInput,

@@ -1,4 +1,4 @@
-import type { TrunkCatalogueSourceRow } from '../../trunk/catalogue.js';
+import type { TrunkCatalogueSourceRow } from '../../trunk/index.js';
 
 export interface ShareTriple {
   readonly sid: string;
