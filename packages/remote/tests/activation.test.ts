@@ -11,8 +11,26 @@ test('should derive the tier binding and default to 90 days with IP signals unav
   assert.equal(config.meshId, 'remote-preprod');
   assert.equal(config.endpoint, 'wss://preprod.remote.sent-tech.ca/trunk/v1');
   assert.equal(config.maxEnrolmentAgeDays, 90);
+  assert.deepEqual(config.enrolmentUsagesEnabled, ['sessions.observe', 'sessions.operate']);
   assert.equal(config.edgeClientIpMode, 'unavailable');
   assert.equal(config.secretRefs.REMOTE_OIDC_CLIENT_SECRET_REF, 'preprod-oidc');
+});
+
+test('should accept configured enrollment usages and reject invalid or observe-less lists', () => {
+  for (const [value, expected] of [
+    ['sessions.observe', ['sessions.observe']],
+    ['sessions.observe,sessions.operate', ['sessions.observe', 'sessions.operate']],
+    ['sessions.operate,sessions.observe', ['sessions.operate', 'sessions.observe']],
+  ] as const) {
+    assert.deepEqual(readRemoteConfig({
+      ...preprodConfig, REMOTE_ENROLMENT_USAGES_ENABLED: value,
+    }).enrolmentUsagesEnabled, expected);
+  }
+  for (const value of ['', 'sessions.operate', 'sessions.observe,sessions.observe', 'sessions.observe,artifacts.publish']) {
+    assert.throws(() => readRemoteConfig({
+      ...preprodConfig, REMOTE_ENROLMENT_USAGES_ENABLED: value,
+    }), /REMOTE_ENROLMENT_USAGES_ENABLED/);
+  }
 });
 
 test('should accept the inclusive enrolment bounds and reject malformed or out-of-range ages', () => {
