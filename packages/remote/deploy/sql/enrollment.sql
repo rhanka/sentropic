@@ -120,4 +120,9 @@ grant select, insert, update, delete on
   cme_minted_step_up_proofs,
   cme_ceremony_wrong_attempts
 to remote_app;
+CREATE TABLE IF NOT EXISTS status_replays (
+    digest bytea PRIMARY KEY,
+    expires_at timestamptz NOT NULL
+);
+grant select, insert, delete on status_replays to remote_app;
 commit;
