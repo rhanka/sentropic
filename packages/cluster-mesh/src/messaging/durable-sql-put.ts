@@ -13,12 +13,26 @@ export type DurablePutMutation = PutMutationResult | {
   readonly error: 'idempotency_conflict' | 'capacity_exhausted' | 'unavailable';
 };
 
+export const resolveStoredExpiresAt = (
+  enqueuedAt: string,
+  requestedExpiresAt: string | undefined,
+  retentionMs?: number,
+): string | null => {
+  if (retentionMs === undefined) return requestedExpiresAt ?? null;
+  const enqueuedMs = Date.parse(enqueuedAt);
+  if (!Number.isFinite(enqueuedMs)) return requestedExpiresAt ?? null;
+  const ceilingIso = new Date(enqueuedMs + retentionMs).toISOString();
+  if (requestedExpiresAt === undefined) return ceilingIso;
+  return Date.parse(requestedExpiresAt) < enqueuedMs + retentionMs ? requestedExpiresAt : ceilingIso;
+};
+
 export const mutateDurablePut = async (
   r: MessagingSqlRunner,
   s: MessagingSqlSession,
   options: ResolvedMessagingOptions,
   prepared: PreparedPut,
   registrationId: string | null = null,
+  retentionMs?: number,
 ): Promise<DurablePutMutation> => {
   const existing = (await s.execute({
     text: `SELECT "message_id","fingerprint","mailbox_ids_json" FROM ${r.table('cm_msg_messages')}
@@ -67,6 +81,11 @@ export const mutateDurablePut = async (
     allocated.push({ deliveryId, mailboxId, sequence: seq });
   }
 
+  const storedExpiresAt = resolveStoredExpiresAt(
+    prepared.message.enqueuedAt,
+    prepared.message.expiresAt,
+    retentionMs,
+  );
   await s.execute({
     text: `INSERT INTO ${r.table('cm_msg_messages')}
       ("message_id","idempotency_scope","producer_principal_id","destination_kind","destination_id",
@@ -78,7 +97,7 @@ export const mutateDurablePut = async (
       prepared.message.destination.kind === 'mailbox'
         ? prepared.message.destination.mailboxId : prepared.message.destination.topicId,
       prepared.fingerprint, JSON.stringify(prepared.mailboxIds), canonicalJson(prepared.message),
-      prepared.messageBytes, prepared.message.enqueuedAt, prepared.message.expiresAt ?? null,
+      prepared.messageBytes, prepared.message.enqueuedAt, storedExpiresAt,
       registrationId,
     ],
   });
@@ -98,7 +117,7 @@ export const mutateDurablePut = async (
         VALUES ($1,$2,$3,$4,$5,0,NULL,NULL,NULL,NULL,NULL,$6,$7)`,
       values: [
         item.deliveryId, item.mailboxId, item.sequence, prepared.message.messageId,
-        delBytes, prepared.message.enqueuedAt, prepared.message.expiresAt ?? null,
+        delBytes, prepared.message.enqueuedAt, storedExpiresAt,
       ],
     });
   }
