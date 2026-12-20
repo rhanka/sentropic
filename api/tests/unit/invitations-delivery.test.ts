@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { INVITE_SEND_DEADLINE_MS, INVITE_SEND_RETRY_DELAYS_MS } from
+import { INVITE_SEND_DEADLINE_MS, INVITE_SEND_RETRY_DELAYS_MS, isInviteDeliveryAutostartEnabled } from
   '../../src/services/identity/cm-invite-delivery';
 import { inviteDeliveryDisposition } from '../../src/services/identity/cm-invite-rotation';
 import { sendTransactionalEmail } from '../../src/services/scw-tem-client';
@@ -39,5 +39,14 @@ describe('N18 TEM abort signal', () => {
       signal: controller.signal } as unknown as Parameters<typeof sendTransactionalEmail>[0]);
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(init.signal).toBe(controller.signal);
+  });
+});
+
+describe('invite delivery autostart', () => {
+  it('defaults to enabled and disables only when INVITE_DELIVERY_AUTOSTART is false', () => {
+    expect(isInviteDeliveryAutostartEnabled({})).toBe(true);
+    expect(isInviteDeliveryAutostartEnabled({ INVITE_DELIVERY_AUTOSTART: '' })).toBe(true);
+    expect(isInviteDeliveryAutostartEnabled({ INVITE_DELIVERY_AUTOSTART: 'true' })).toBe(true);
+    expect(isInviteDeliveryAutostartEnabled({ INVITE_DELIVERY_AUTOSTART: 'false' })).toBe(false);
   });
 });
