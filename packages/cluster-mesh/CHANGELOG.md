@@ -8,12 +8,12 @@
   members the comments namespace binds (`createAnnotationRevision`,
   `validateCapacityDescriptor`, `hashRecord`). Patch release required by the
   enforce-package-bump gate (src/modules/catalog.ts changed); rebased on top of
-  0.33.0 (PR #1296). PR #1293 (rf-s36) keeps its own 0.32.0 minor bump and
+  0.33.0 (PR #1296). PR #1293 (rf-s36) carries its own 0.34.0 minor bump and
   rebases on main if it merges second.
 
 ## 0.33.0
 
-- Remote V6 workstation core (PR-S-CM1; skips `0.32.0`, reserved by `#1293`):
+- Remote V6 workstation core (PR-S-CM1; skips `0.32.0`, now carried by `#1293` as `0.34.0`):
   - SG-8 trunk wire reconciliation: `catRow` and `TrunkCatalogueSourceRow` accept
     optional `lastHeartbeat`, `operable`, `excluded`, `generation`, `incarnation`,
     `shareRevision`, and Sentropic `workspaceId` (rejecting local `ws:` prefixes)
