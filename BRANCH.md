@@ -116,7 +116,7 @@ Replace the hand-written `changes` path lists in `.github/workflows/ci.yml` with
   - [x] Safety verified: the tested-tree shortcut only ever applies to main pushes (`assessTestedTree` requires event push + ref refs/heads/main) and requires every dropped row to have conclusion success in the PR run — a Q4-skipped heavy suite yields coverage-gap → complete run on the main push; publish-api-image/publish-ui-image gates are main-push only and unchanged. Q1 correction kept: no image build/scan/restore job removed or weakened.
   - [x] Measured effect (ci-capacity-policy): pull_request per-run DAG demand drops 95 → 83 slots; dossier Q4 net saving 4 089 min/week.
 
-- [ ] **Lot 4 — Final validation**
-  - [ ] Run the new unit suite through the repo's make target pattern (nice -n 19, <=2 workers, NODE_OPTIONS=--max-old-space-size=2048, ENV=test-ci-p0).
-  - [ ] `make scope-check` before every commit.
-  - [ ] Open ONE wide ready PR (not draft) with BRANCH.md as body; drive to merge-ready; do NOT merge; do NOT change repository settings.
+- [x] **Lot 4 — Final validation**
+  - [x] Run the new unit suite through the repo's make target pattern (nice -n 19, <=2 workers, NODE_OPTIONS=--max-old-space-size=2048, ENV=test-ci-p0). Done 20/12: all 51 scripts/ci/*.test.mjs suites run locally — 689/690 pass; the single failure (api-unit-shards-cli.test.mjs) requires UNIT_VITEST_TOOL_DIR from the CI Docker image and fails identically on the clean base (pre-existing environment limitation, not a regression). publishable-manifests default SCOPE 163/163; both guard scripts PASS; ci-capacity-policy PASS (pull_request demand 95 → 83 slots after Q4); make scope-check PASS before every commit.
+  - [x] `make scope-check` before every commit.
+  - [ ] Open ONE wide ready PR (not draft) with BRANCH.md as body; drive to merge-ready; do NOT merge; do NOT change repository settings. PR #1297 already open; this branch updates it.
