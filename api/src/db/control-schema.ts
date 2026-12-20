@@ -1316,3 +1316,5 @@ export const opsSeenEvents = controlSchema.table(
 
 export type OpsSeenEventRow = typeof opsSeenEvents.$inferSelect;
 export type OpsSeenEventInsert = typeof opsSeenEvents.$inferInsert;
+
+export * from './live-sloc-schema';
