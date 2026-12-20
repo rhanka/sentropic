@@ -31,6 +31,9 @@ Replace the hand-written `changes` path lists in `.github/workflows/ci.yml` with
   - `scripts/ci/ci-static.mk`
   - `scripts/ci/consumer-contracts.mjs`
   - `scripts/ci/consumer-contracts.test.mjs`
+  - `scripts/ci/ci-expected-results.test.mjs`
+  - `scripts/ci/resolve-api-image.test.mjs`
+  - `scripts/ci/resolve-e2e-image.test.mjs`
   - `scripts/check-ci-version-filters.sh`
   - `scripts/check-ci-ai-filters.sh`
   - `.github/workflows/ci.yml`
@@ -98,12 +101,20 @@ Replace the hand-written `changes` path lists in `.github/workflows/ci.yml` with
   - [x] Local gates: affected-set 23/23, publishable-manifests incl. wiring 162/162, consumer-contracts 25/25; `make scope-check` clean.
   - [ ] Q1 correction kept: no image build/scan/restore job removed or weakened; image jobs keep their current triggers.
 
-- [ ] **Lot 3 — ci.yml wiring (after PR #1295 merges)**
+- [x] **Lot 3 — ci.yml wiring (after PR #1295 merges)**
   - [x] Merge origin/main into this branch (merge commit) once #1295 is merged. Done 20/12: origin/main (`c07303894`, PR #1295 merged) merged in; Phase 0 BRANCH.md kept.
   - [x] `changes` job: run `scripts/ci/ci-affected-set.mjs` with base/head SHAs (pull_request and merge_group aware, reusing #1295 expressions); emit the same output keys the workflow consumes (`global`, `api`, `ui`, per-package lanes, `matched_filters`). Done: the dorny step keeps only the retained publish guards under the new id `publish_filters`; the computed step keeps the id `filter` (zero downstream renames, no fail-open risk in ci-gate's expected manifest) and passes dorny outputs through via `--passthrough-json`; `matched_filters` reads `steps.publish_filters.outputs.changes`.
   - [x] Keep required check names (`changes`, `enforce-package-bump`, `validate-publishable-manifests`, `ci-gate`, `scan / scan-commits`) reporting on pull_request AND merge_group.
   - [x] ci-gate stays fail closed: a skipped job counts as success only when the computed affected set excludes it explicitly (existing `evaluateExpected` selected/required semantics preserved).
   - [x] Static regression test asserting the fail-closed property and required-check presence on both events: `scripts/ci/ci-affected-set-wiring.test.mjs` (5 tests) asserts the required check names on pull_request AND merge_group, the evaluateExpected skip/missing semantics, the end-to-end gate verdict on the real workflow under both events (empty affected set excludes lane-gated jobs explicitly; a skipped test-e2e under full selection fails the gate), that every LANE_WORKSPACES key is emitted by the changes outputs from the computed `filter` step, and that the retired dorny step declares no computed lane. Wired into `make test-ci-static` (ci-static.mk) with all five affected-set suites.
+
+- [x] **Lot 3b — Q4 heavy suites off pull_request (owner decision 19/12, dossier q-e2e-lourds)**
+  - [x] ci.yml: `test-e2e`, `e2e-vscode`, `smoke-idp-screens` and `test-api-ai` get the `github.event_name != 'pull_request' &&` prefix — they leave ordinary PR runs and keep guarding merge_group and main pushes when app code is affected. The expected manifest is event-aware (`CI_SELECTION_CONTEXT.event` → `workflowExpected`), so on pull_request these jobs are explicitly excluded (selected: false) and ci-gate stays green; on merge_group they stay required.
+  - [x] `scripts/ci/consumer-contracts.mjs`: `verifyDispatch` defers the named `MERGE_QUEUE_LANES` (test-e2e, e2e-vscode, smoke-idp-screens) on pull_request only — the workflow deselects them by event there; merge_group and push runs of the same verifier still require them at full strength. New test asserts the deferral on pull_request and the full-strength requirement on merge_group/push, including fail-closed omission rejection on every event.
+  - [x] New `.github/workflows/ci-ai-daily.yml`: scheduled daily (cron 23 5 * * *) + workflow_dispatch, runs the 3 test-api-ai shards on main with the registry-pulled toolbox (pull-only GHCR login, fail closed on registry miss), the deterministic provider receipt and artifact retention — the Q4 daily control for AI-dependent tests.
+  - [x] Test updates: ci-expected-results.test.mjs (PR selects API gates, merge_group/push select the heavy gates; missing-member proofs use test-api-unit-integration, still selected on PRs), publishable-ci-wiring.test.mjs (unknown-kind fail-closed names a still-required lane on pull_request and test-e2e on merge_group), ci-affected-set-wiring.test.mjs (end-to-end gate proof is event-aware: test-ui on pull_request, test-e2e on merge_group), resolve-api-image/resolve-e2e-image tests (replay the computed selection via lanesForFiles instead of the retired dorny blocks — broken since Lot 3, fixed here).
+  - [x] Safety verified: the tested-tree shortcut only ever applies to main pushes (`assessTestedTree` requires event push + ref refs/heads/main) and requires every dropped row to have conclusion success in the PR run — a Q4-skipped heavy suite yields coverage-gap → complete run on the main push; publish-api-image/publish-ui-image gates are main-push only and unchanged. Q1 correction kept: no image build/scan/restore job removed or weakened.
+  - [x] Measured effect (ci-capacity-policy): pull_request per-run DAG demand drops 95 → 83 slots; dossier Q4 net saving 4 089 min/week.
 
 - [ ] **Lot 4 — Final validation**
   - [ ] Run the new unit suite through the repo's make target pattern (nice -n 19, <=2 workers, NODE_OPTIONS=--max-old-space-size=2048, ENV=test-ci-p0).
