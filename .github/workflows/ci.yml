@@ -1950,8 +1950,15 @@ jobs:
         run: make -f packages/remote/Makefile test-remote-image ENV=test-ci-remote
       - name: Drive the candidate image with a real browser
         run: make -f packages/remote/Makefile test-remote-browser ENV=test-ci-remote
+      # Temporary PR/main exception (BR1294-EX1): accept only the 6 exact recorded
+      # workspace-id-pending failures in expected-failures.json; any other failure
+      # stays red. Removal condition: H2A PR-H1 published + interop pin bump ->
+      # back to strict (remove INTEROP_STRICT=0). Publication via
+      # remote-candidate.yml stays INTEROP_STRICT=1. Once PR #1301 deletes
+      # remote-candidate.yml, align validate-remote / publish-remote-image to keep
+      # strict gating on the publication path.
       - name: Hold the trunk of the candidate image with the published h2a client
-        run: make -f packages/remote/Makefile test-remote-interop ENV=test-ci-remote
+        run: make -f packages/remote/Makefile test-remote-interop INTEROP_STRICT=0 ENV=test-ci-remote
 
   # Build API Docker image (independent from API tests)
   build-api-image:
