@@ -70,8 +70,8 @@
   - [x] `scripts/ci/release-receipt-oci-registry.test.mjs`: immutability guard (absent tag passes, identical bytes no-op, different bytes refused, unexpected manifest refused) + `readRemoteManifest` (404→null, digest verification, HTTP errors).
   - [x] `scripts/ci/release-receipt-oci-wiring.test.mjs`: workflow wiring (job exists, needs, main-only, packages: write, artifact downloads, test invocation).
   - [x] Lot gate: `make test-ci-release-receipt-oci ENV=test-ci-capacity` green locally in Docker.
-- [ ] **Lot 4 — Final validation**
-  - [ ] `make scope-check` before every commit.
-  - [ ] Atomic commits (<=150 lines each), selective `git add`, separate `make commit MSG="..."`.
+- [x] **Lot 4 — Final validation**
+  - [x] `make scope-check` before every commit (PASS C2 on all 7 commits; exception ids renamed `BRQ5-EXn` → `BR5-EXn` to match the harness grammar `/^BR\d+[a-z]?-EX\d+$/`).
+  - [x] Atomic commits (7 commits, each ≤150 lines), selective `git add`, separate `make commit MSG="..."`.
   - [ ] Push, open PR to `main` with this BRANCH.md as body, drive CI green.
   - [ ] After merge: confirm the first `release-receipt-<main sha>` tag exists on GHCR; record the one-time package-visibility action for the owner.
