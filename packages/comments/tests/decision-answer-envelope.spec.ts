@@ -122,6 +122,49 @@ describe('C7 closed schema and deterministic id (from h2a #1199)', () => {
     expect(validateDecisionAnswerBody(missing)).not.toStrictEqual([]);
   });
 
+  it('rejects wrong field types and out-of-range values (Helium B2, type-closed C7)', () => {
+    const body = envelopeBody(comment('c-1', T0, { body: 'D1 A · D2 B' }));
+    expect(validateDecisionAnswerBody(body)).toStrictEqual([]);
+
+    // Non-string where a string is required.
+    for (const f of ['federation', 'workspaceRef', 'artifactId', 'ledgerReleaseId', 'dedupeKey'] as const) {
+      expect(validateDecisionAnswerBody({ ...body, [f]: 42 }), f).not.toStrictEqual([]);
+      expect(validateDecisionAnswerBody({ ...body, [f]: null }), f).not.toStrictEqual([]);
+    }
+    expect(validateDecisionAnswerBody({ ...body, requester: { ...body.requester, instance: 42 } })).not.toStrictEqual([]);
+    expect(validateDecisionAnswerBody({ ...body, requester: { ...body.requester, h2aSessionId: null } })).not.toStrictEqual([]);
+
+    // Comment field types.
+    expect(validateDecisionAnswerBody({ ...body, comment: { ...body.comment, commentId: 42 } })).not.toStrictEqual([]);
+    expect(validateDecisionAnswerBody({ ...body, comment: { ...body.comment, body: 42 } })).not.toStrictEqual([]);
+    expect(validateDecisionAnswerBody({ ...body, comment: { ...body.comment, isOwner: 'yes' } })).not.toStrictEqual([]);
+    expect(validateDecisionAnswerBody({ ...body, comment: { ...body.comment, archived: 1 } })).not.toStrictEqual([]);
+    expect(validateDecisionAnswerBody({ ...body, comment: { ...body.comment, threadReleaseId: 42 } })).not.toStrictEqual([]);
+    expect(validateDecisionAnswerBody({ ...body, comment: { ...body.comment, editedAt: 42 } })).not.toStrictEqual([]);
+    expect(validateDecisionAnswerBody({ ...body, comment: { ...body.comment, bodyTruncated: 'yes' } })).not.toStrictEqual([]);
+
+    // otherCommentsSinceLast: non-negative integer.
+    expect(validateDecisionAnswerBody({ ...body, otherCommentsSinceLast: -1 })).not.toStrictEqual([]);
+    expect(validateDecisionAnswerBody({ ...body, otherCommentsSinceLast: 1.5 })).not.toStrictEqual([]);
+    expect(validateDecisionAnswerBody({ ...body, otherCommentsSinceLast: '0' })).not.toStrictEqual([]);
+
+    // Decision field types.
+    expect(validateDecisionAnswerBody({ ...body, decisions: [{ ...body.decisions[0], code: 42 }] })).not.toStrictEqual([]);
+    expect(validateDecisionAnswerBody({ ...body, decisions: [{ ...body.decisions[0], optionCode: 42 }] })).not.toStrictEqual([]);
+    expect(validateDecisionAnswerBody({ ...body, decisions: [{ ...body.decisions[0], note: 42 }] })).not.toStrictEqual([]);
+    expect(validateDecisionAnswerBody({ ...body, decisions: [{ ...body.decisions[0], trackDecisionId: 42 }] })).not.toStrictEqual([]);
+
+    // supersedes field types.
+    expect(validateDecisionAnswerBody({ ...body, supersedes: { commentId: 42, editedAt: null } })).not.toStrictEqual([]);
+    expect(validateDecisionAnswerBody({ ...body, supersedes: { commentId: 'c-0', editedAt: 42 } })).not.toStrictEqual([]);
+
+    // Body over the 8 KiB cap.
+    expect(validateDecisionAnswerBody({ ...body, comment: { ...body.comment, body: 'x'.repeat(9_000) } })).not.toStrictEqual([]);
+
+    // decisions not an array.
+    expect(validateDecisionAnswerBody({ ...body, decisions: 'D1 A' })).not.toStrictEqual([]);
+  });
+
   it('the deterministic id collapses a redelivery and separates an archive notice (F2)', () => {
     const c = comment('c-1', T0, { editedAt: iso(T0 + 30_000), body: 'D1 B' });
     expect(decisionAnswerEnvelopeId(ARTIFACT_ID, c)).toBe(decisionAnswerEnvelopeId(ARTIFACT_ID, { ...c }));
