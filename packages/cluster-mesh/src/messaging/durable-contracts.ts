@@ -17,7 +17,14 @@ import type { NativeDrainCoordinatorPort } from './native-drain-contracts.js';
 /** Configurable design default (NOT an owner decision): 14 days max retention. */
 export const DEFAULT_MESSAGING_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 
+/** Default max rows processed per category in a bounded cleanup pass. */
+export const DEFAULT_CLEANUP_BATCH_SIZE = 100;
+
+/** Default minimum interval between automatic cleanup passes (ms). */
+export const DEFAULT_CLEANUP_INTERVAL_MS = 5_000;
+
 export const MESSAGING_TABLES = [
+  'cm_msg_schema_version',
   'cm_msg_messages',
   'cm_msg_mailboxes',
   'cm_msg_deliveries',
@@ -52,6 +59,10 @@ export interface MessagingSqlRunner {
 export interface DurableMessagingOptions extends BoundedLocalMessagingOptions {
   /** Optional retention ceiling in ms (design default: 14 days). */
   readonly retentionMs?: number;
+  /** Max rows processed per category in a bounded cleanup pass (default: 100). */
+  readonly cleanupBatchSize?: number;
+  /** Minimum interval between automatic cleanup passes in ms (default: 5000). */
+  readonly cleanupIntervalMs?: number;
 }
 
 export interface MailboxHealthCounts {
@@ -87,6 +98,15 @@ export interface DurableMessagingPort
     readonly context: MessagingProductContext;
     readonly mailboxId: MailboxId;
   }): Promise<PurgeMailboxResult>;
+  /**
+   * Deletes all messages, deliveries (including leased ones), and tombstones
+   * tagged with `registrationId`.
+   *
+   * Trust boundary: intentionally performs no owner-principal check itself.
+   * Callers MUST verify ownership before invoking (e.g. `DossierReturnStore.close`
+   * checks `ownerPrincipalId` against the caller) and `registrationId` must be a
+   * server-minted opaque identifier. Never expose directly to untrusted callers.
+   */
   purgeRegistration(registrationId: string): Promise<PurgeRegistrationResult>;
   putWithRegistration(
     input: PutMessageRequest,
