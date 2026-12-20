@@ -1,18 +1,22 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { MessageDelivery } from '../src/index.js';
-import { messagingFixture, productContext, putRequest } from './messaging-fixture.js';
+import { productContext, putRequest } from './messaging-fixture.js';
+import {
+  activeMessagingBackends, closeAllMessagingFixtures, openMessagingFixture,
+  type OpenMessagingFixture,
+} from './messaging-durable-fixture.js';
 
-const pop = async (
-  fixture: ReturnType<typeof messagingFixture>, mailboxId: string,
-): Promise<MessageDelivery> => {
+const pop = async (fixture: OpenMessagingFixture, mailboxId: string): Promise<MessageDelivery> => {
   const result = await fixture.store.pop({ context: productContext, mailboxId });
   if (!result.ok || result.outcome !== 'delivery') throw new Error('Expected delivery');
   return result.delivery;
 };
 
-describe('bounded-local messaging core depth', () => {
+afterEach(async () => { await closeAllMessagingFixtures(); });
+
+describe.each(activeMessagingBackends())('messaging core depth (%s)', (backend) => {
   it('backpressures subscriptions at maxInFlight and close does not acknowledge leases', async () => {
-    const fixture = messagingFixture();
+    const fixture = await openMessagingFixture(backend);
     for (const key of ['one', 'two', 'three']) await fixture.store.put(putRequest(key));
     const subscribed = await fixture.store.subscribe({
       context: productContext, mailboxId: 'mailbox-1', maxInFlight: 2,
@@ -45,7 +49,7 @@ describe('bounded-local messaging core depth', () => {
   });
 
   it('commits topic fan-out atomically in per-mailbox acceptance order', async () => {
-    const fixture = messagingFixture();
+    const fixture = await openMessagingFixture(backend);
     for (const key of ['topic-one', 'topic-two']) {
       await expect(fixture.store.put(putRequest(key, {
         destination: { kind: 'topic', topicId: 'topic-1' },
