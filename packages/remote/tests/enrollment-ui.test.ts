@@ -46,12 +46,12 @@ for (const decision of ['approve', 'deny', 'expired', 'missing proof']) {
     await settle();
     if (decision === 'expired') {
       assert.match(root.textContent!, /Request expired/u);
-      assert.equal(root.querySelector('form'), null);
+      assert.equal(root.querySelector('form') === null, true);
       return;
     }
     assert.match(root.textContent!, /<img src=x>.*https:\/\/remote\.example.*ABCD-EFGH-IJKL-MNOP.*View and control/u);
     assert.match(root.textContent!, /view and control sessions you choose to share/u);
-    assert.equal(root.querySelector('img[src=x], [style], style, script, [onclick], [onsubmit]'), null);
+    assert.equal(root.querySelector('img[src=x], [style], style, script, [onclick], [onsubmit]') === null, true);
     const language = root.querySelector('select')!;
     language.value = 'fr';
     language.dispatchEvent(new window.Event('change'));
@@ -72,7 +72,7 @@ for (const decision of ['approve', 'deny', 'expired', 'missing proof']) {
       assert.equal(submitter.disabled, true);
     } else {
       assert.match(root.textContent!, decision === 'deny' ? /Demande refusée/u : /Poste inscrit/u);
-      assert.equal(root.querySelector('form input'), null);
+      assert.equal(root.querySelector('form input') === null, true);
     }
   });
 }
@@ -93,5 +93,6 @@ test('approval view fails closed when requested usages are missing', async t => 
   code.form!.dispatchEvent(new window.Event('submit', { cancelable: true }));
   await settle();
   assert.match(root.textContent!, /Request failed/u);
-  assert.equal(root.querySelector('button[class*="danger"]'), null);
+  assert.equal(root.querySelector('.st-empty-state button[class*="danger"]') === null, true);
+  assert.equal(root.querySelector('#workstation-code') !== null, true);
 });

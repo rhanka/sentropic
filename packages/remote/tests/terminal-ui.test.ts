@@ -338,6 +338,7 @@ test('should show raw key chips only and send single digits without Enter across
     for (const label of labels) assert.doesNotMatch(label ?? '', /Approve|Deny|Accepter|Refuser/iu);
     assert.deepEqual(labels.slice(0, 3), ['1', '2', '3']);
   }
+  bar.localize(false);
   for (const key of ['1', '2', '3', 'Enter', 'Esc']) button(fixture.root, key).click();
   assert.deepEqual(sent, ['1', '2', '3', '\r', '\x1b']);
   bar.dispose();
