@@ -4,35 +4,40 @@
 - [x] On `main`, after the image publish jobs, publish an immutable OCI artifact to GHCR tagged `release-receipt-<main sha>` carrying `release-receipt.json` with, per image, `configDigest`, `archiveDigest`, the pushed manifest digest, the `tested_tree` qualification, and the api-tool image digest — pullable by main SHA by the sentropic-apps (stp-apps) qualification workflow. Owner decision: Q5 « Les deux (Recommandé) ».
 
 ## Scope / Guardrails
-- [x] Scope limited to `.github/workflows/ci.yml` (one new job + one test invocation line), `scripts/ci/release-receipt-oci.mjs` (new), `scripts/ci/release-receipt-oci.test.mjs` (new), `Makefile` (one new phony test target), `BRANCH.md`.
+- [x] Scope limited to `.github/workflows/ci.yml` (one new job + one test invocation line), `scripts/ci/release-receipt-oci*.mjs` (new: CLI + shape + registry modules and their 3 test files), `Makefile` (one new phony test target), `BRANCH.md`.
 - [x] Reuse the existing `release-receipts` job verdict, the `ghcr-api-e2e-publication` / `ghcr-ui-publication` artifacts, and `scripts/ci/public-image.mjs` anonymous-pull pattern; no duplication of the verdict logic.
 - [x] Image build jobs untouched.
 - [x] Make-only workflow, Docker-first, `ENV` last, never `ENV=dev`; zero Python (Node/shell only); no new container image; only binaries already on GitHub runners (docker, node, curl, jq) — `oras` is NOT installed on the runners and NOT used.
 - [x] All new text in English.
+- [x] Receipt format extensible for the Helium lane (`ci/publish-remote-image`): `images` is an ARRAY of per-image entries (same array-of-publications pattern as `scripts/ci/release-receipt.mjs`), so a `remote` image entry is appended without any schema change. Each module and test file stays under 150 lines (commit-size rule); the previous single-file draft (221 + 203 lines) was split into shape / registry / CLI modules with matching test files.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `scripts/ci/release-receipt-oci.mjs`
-  - `scripts/ci/release-receipt-oci.test.mjs`
+  - `scripts/ci/release-receipt-oci.mjs` (CLI entry point)
+  - `scripts/ci/release-receipt-oci-shape.mjs` (receipt build/validate, array of images)
+  - `scripts/ci/release-receipt-oci-registry.mjs` (GHCR reads, immutability guard, OCI push)
+  - `scripts/ci/release-receipt-oci-shape.test.mjs`
+  - `scripts/ci/release-receipt-oci-registry.test.mjs`
+  - `scripts/ci/release-receipt-oci-wiring.test.mjs`
 - **Forbidden Paths (must not change in this branch)**:
   - `docker-compose*.yml`
   - `.cursor/rules/**`
   - `plan/NN-BRANCH_*.md`
 - **Conditional Paths (allowed only with explicit exception)**:
-  - `.github/workflows/**` — exception `BRQ5-EX1` (declared below)
-  - `scripts/ci/**` — exception `BRQ5-EX1` (declared below)
-  - `Makefile` — exception `BRQ5-EX2` (declared below; default-forbidden path, one additive phony target only)
+  - `.github/workflows/**` — exception `BR5-EX1` (declared below)
+  - `scripts/ci/**` — exception `BR5-EX1` (declared below)
+  - `Makefile` — exception `BR5-EX2` (declared below; default-forbidden path, one additive phony target only)
 - **Exception process**:
-  - [x] `BRQ5-EX1` declared in `## Feedback Loop` before touching any conditional path.
-  - [x] `BRQ5-EX2` declared in `## Feedback Loop` before touching the Makefile.
+  - [x] `BR5-EX1` declared in `## Feedback Loop` before touching any conditional path.
+  - [x] `BR5-EX2` declared in `## Feedback Loop` before touching the Makefile.
 
 ## Feedback Loop
-- [x] `clarification` `BRQ5-EX1` — Conditional Paths `.github/workflows/**` + `scripts/ci/**`.
+- [x] `clarification` `BR5-EX1` — Conditional Paths `.github/workflows/**` + `scripts/ci/**`.
   - Rationale: the Q5 contract requires a new CI job on `main` (`.github/workflows/ci.yml`) and its Node implementation + static tests (`scripts/ci/**`); the task explicitly names both as the change surface.
   - Impact: one additive job `release-receipt-tag` (needs the existing publish jobs, runs only on `refs/heads/main`, publishes only after the existing `release-receipts` verdict passes), one new script pair, one new test invocation line in `validate-ci-capacity-metrics`. No existing job, gate, filter or publish step is modified; image build jobs untouched. The `global` change-filter already covers `.github/workflows/**`, so this branch triggers the full image pipeline on its own PR — intended.
   - Rollback: delete the `release-receipt-tag` job block, the new `scripts/ci/release-receipt-oci*.mjs` files, the Makefile target and the test invocation line; the pre-existing `release-receipts` job and artifact upload are unchanged and keep working.
-- [x] `clarification` `BRQ5-EX2` — Forbidden path `Makefile` (default-forbidden).
+- [x] `clarification` `BR5-EX2` — Forbidden path `Makefile` (default-forbidden).
   - Rationale: repo rule "ALL commands via `make` targets only" requires the new static tests to run behind a Make target, like every other `scripts/ci/*.test.mjs` suite (`test-ci-release-receipts` precedent at Makefile:861).
   - Impact: exactly one additive `.PHONY` target `test-ci-release-receipt-oci` (3 lines) mirroring `test-ci-release-receipts`; no existing target modified.
   - Rollback: delete the 3-line target and its invocation line in `ci.yml`.
@@ -52,14 +57,18 @@
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Verify branch `ci/release-receipt-tag` (done: `git branch --show-current`).
   - [x] Read `rules/MASTER.md`, `rules/workflow.md`, the `release-receipts` job, `scripts/ci/release-receipt.mjs`, `image-receipt.mjs`, `publish-image.mjs`, `public-image.mjs`, `api-tool-registry.mjs`.
-  - [x] Declare exceptions `BRQ5-EX1` / `BRQ5-EX2` in this file before touching conditional/forbidden paths.
-- [x] **Lot 1 — OCI receipt script**
-  - [x] `scripts/ci/release-receipt-oci.mjs`: `build` (assemble `release-receipt.json` from the assess-chain verdict + downloaded `*-image.published.json` + api-tool registry digest) and `push` (immutability guard via registry tag read, scratch-image OCI push via `docker`, post-push digest verification).
+  - [x] Declare exceptions `BR5-EX1` / `BR5-EX2` in this file before touching conditional/forbidden paths.
+- [x] **Lot 1 — OCI receipt script (split into ≤150-line modules)**
+  - [x] `scripts/ci/release-receipt-oci-shape.mjs`: `receiptTag`, `imageEntry`, `buildReceipt` (assembles `release-receipt.json` from the assess-chain verdict + downloaded `*-image.published.json` + api-tool registry digest; `images` is an array), `validateReceipt`.
+  - [x] `scripts/ci/release-receipt-oci-registry.mjs`: `readRemoteManifest` (anonymous GHCR token flow), `immutabilityGuard` (existing tag never overwritten), `pushReceiptArtifact` (scratch-image OCI push via `docker`, post-push digest verification).
+  - [x] `scripts/ci/release-receipt-oci.mjs`: thin CLI entry point wiring `build` and `push` modes.
 - [x] **Lot 2 — Make target + workflow job**
-  - [x] `Makefile`: `test-ci-release-receipt-oci` target.
+  - [x] `Makefile`: `test-ci-release-receipt-oci` target (runs the 3 test files).
   - [x] `ci.yml`: `release-receipt-tag` job after the publish jobs; test invocation in `validate-ci-capacity-metrics`.
-- [x] **Lot 3 — Static tests**
-  - [x] `scripts/ci/release-receipt-oci.test.mjs`: receipt shape (per-image configDigest/archiveDigest/manifest digest, tested_tree, api-tool digest), immutability guard (existing tag with same digest passes, different digest fails, overwrite never attempted), workflow wiring (job exists, needs, main-only, packages: write).
+- [x] **Lot 3 — Static tests (3 files, each ≤150 lines)**
+  - [x] `scripts/ci/release-receipt-oci-shape.test.mjs`: receipt shape (per-image configDigest/archiveDigest/manifest digest, tested_tree, api-tool digest, array extensibility with a `remote` kind), fail-closed validation.
+  - [x] `scripts/ci/release-receipt-oci-registry.test.mjs`: immutability guard (absent tag passes, identical bytes no-op, different bytes refused, unexpected manifest refused) + `readRemoteManifest` (404→null, digest verification, HTTP errors).
+  - [x] `scripts/ci/release-receipt-oci-wiring.test.mjs`: workflow wiring (job exists, needs, main-only, packages: write, artifact downloads, test invocation).
   - [x] Lot gate: `make test-ci-release-receipt-oci ENV=test-ci-capacity` green locally in Docker.
 - [ ] **Lot 4 — Final validation**
   - [ ] `make scope-check` before every commit.
