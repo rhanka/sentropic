@@ -1,10 +1,10 @@
 import { action } from '../session-controls/view.ts';
 
-const commands = 'h2a remote enrol\nh2a remote up';
+const commands = 'h2a remote enroll\nh2a remote up';
 const labels = {
   en: {
     title: 'Connect a workstation',
-    message: 'Run these commands in a terminal on the workstation. Complete enrolment before starting the connection.',
+    message: 'Run these commands in a terminal on the workstation. Complete enrollment before starting the connection.',
     copy: 'Copy commands', copied: 'Commands copied', failed: 'Select the commands and copy them manually.',
     select: 'Select a session', open: 'Choose a session from the list to view its live terminal.',
     waiting: 'No sessions available', start: 'Start an h2a session on your connected workstation.',

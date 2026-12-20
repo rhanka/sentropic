@@ -86,4 +86,5 @@
 - [x] Integrate main through 871939035, retaining artifacts 0.2.35 and auth-hono 0.19.3 in the selected fixture.
 - [x] Integrate main through 9c7a5c869, retaining auth-hono 0.19.3 and the CI-packed auth-ui 0.9.4 pin in the selected fixture.
 - [x] Cross-review by Mistral 5 Flash of #1281 and its stack on 87a797284: no findings.
+- [x] Use the canonical `h2a remote enroll` spelling in the Remote empty state, its copy action and its test (owner request, h2a rc.10 verb).
 - [ ] Verify final PR checks and review.
