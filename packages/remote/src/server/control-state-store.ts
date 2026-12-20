@@ -73,6 +73,7 @@ export interface RestrictOptions {
   readonly reason?: string;
   /** Adds a fingerprint to `revoked_node_fingerprints`; never removes one. */
   readonly revokeKeyFingerprint?: string;
+  readonly revokeAdditionalKeys?: readonly string[];
   /** Records that two authenticated links overlapped (`overlap_observed`). */
   readonly overlapObserved?: boolean;
 }
@@ -378,6 +379,7 @@ export class InMemoryControlStateStore implements ControlStateStore {
   async restrict(latch: ControlLatch, options: RestrictOptions = {}): Promise<RestrictResult> {
     this.#latches[latch] = true;
     if (options.revokeKeyFingerprint) this.#revoked.add(options.revokeKeyFingerprint);
+    for (const key of options.revokeAdditionalKeys ?? []) this.#revoked.add(key);
     if (options.overlapObserved) this.#overlapObserved = true;
     this.#stateGeneration += 1;
     this.#updatedAtMs = this.#now();
@@ -587,6 +589,10 @@ export class PgControlStateStore implements ControlStateStore {
     if (latch === 'recovery_required') binding.recovery = true;
     if (latch === 'quarantined' && options.overlapObserved) binding.overlap = true;
     if (fingerprint && !binding.revoked.includes(fingerprint)) binding.revoked.push(fingerprint);
+    for (const key of options.revokeAdditionalKeys ?? []) {
+      this.#revoked.add(key);
+      if (!binding.revoked.includes(key)) binding.revoked.push(key);
+    }
 
     const persisted = await this.#flush();
     return { fenced: true, persisted, stateGeneration: this.#stateGeneration };

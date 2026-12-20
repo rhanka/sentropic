@@ -1,3 +1,4 @@
+import { enrollmentPage } from './enrollment.ts';
 import { mountRemote } from '../catalogue/index.ts';
 import type { ConnectionState, ConnState } from '../catalogue/index.ts';
 import type { ConnectBrowser } from '../catalogue/transport.ts';
@@ -239,6 +240,7 @@ function mountRemoteShell(
   let killed = false;
   let probeSeq = 0;
   let authReprobeCancel: (() => void) | undefined;
+  let enrollment: ReturnType<typeof enrollmentPage> | undefined;
   let remote: ReturnType<typeof mountRemote> | undefined;
   let connHint: ConnState | undefined;
   // Recovery ceremony state: one pending recovery per connection, cleared by any restrictive latch.
@@ -293,6 +295,7 @@ function mountRemoteShell(
     cancelAuthReprobe();
     killConfirm.hide();
     cancelRecovery();
+    enrollment?.dispose();
     remote?.dispose();
     remote = undefined;
     redirectToLogin(root);
@@ -332,6 +335,7 @@ function mountRemoteShell(
     stopAll.textContent = fr ? 'Arrêter tout contrôle à distance' : 'Stop all remote control';
     signOut.textContent = fr ? 'Se déconnecter' : 'Sign out';
     updateBadge(connectionState);
+    enrollment?.localize();
     remote?.localize();
   }
   language.addEventListener('change', localizeShell);
@@ -777,7 +781,11 @@ function mountRemoteShell(
     schedule: options.schedule,
     window: doc.defaultView ?? undefined,
   });
-  remote = mountRemote(workspace, {
+  if (doc.location?.pathname === '/enrolment/approve') {
+    pulse.hidden = true;
+    const ref = new URLSearchParams(doc.location.search).get('ceremonyRef') ?? '';
+    enrollment = enrollmentPage(workspace, ref, fetchFn);
+  } else remote = mountRemote(workspace, {
     connectionBadge: pulse, connect: options.connect, terminal: options.terminal, stopIfIncarnation: options.stopIfIncarnation,
     stepUp, autoReconnect: true, schedule: options.schedule,
     onRecoverChallenge,
@@ -807,6 +815,7 @@ function mountRemoteShell(
       cancelAuthReprobe();
       killConfirm.hide();
       cancelRecovery();
+      enrollment?.dispose();
       remote?.dispose();
       remote = undefined;
       container.remove();
