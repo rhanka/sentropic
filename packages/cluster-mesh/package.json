@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/cluster-mesh",
-  "version": "0.31.5",
+  "version": "0.32.0",
   "description": "Injectable Cluster Mesh control-plane contracts, namespace modules, and single-instance runtime.",
   "type": "module",
   "license": "MIT",
@@ -99,6 +99,18 @@
     "./messaging/postgres": {
       "types": "./dist/messaging/postgres.d.ts",
       "import": "./dist/messaging/postgres.js"
+    },
+    "./dossier-return": {
+      "types": "./dist/dossier-return/index.d.ts",
+      "import": "./dist/dossier-return/index.js"
+    },
+    "./dossier-return/sqlite": {
+      "types": "./dist/dossier-return/sqlite.d.ts",
+      "import": "./dist/dossier-return/sqlite.js"
+    },
+    "./dossier-return/postgres": {
+      "types": "./dist/dossier-return/postgres.d.ts",
+      "import": "./dist/dossier-return/postgres.js"
     },
     "./engram-memory": {
       "types": "./dist/engram-memory/contract.d.ts",

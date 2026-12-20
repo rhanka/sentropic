@@ -81,19 +81,19 @@ Implement durable SQLite and PostgreSQL backends for `@sentropic/cluster-mesh` m
   - [x] Add `src/messaging/postgres.ts` (`createPostgresMessagingStore` using `InjectedPgDriver`, serializable tx with `40001`/`40P01` retry).
   - [x] Export `./messaging/sqlite` and `./messaging/postgres` in `packages/cluster-mesh/package.json`.
 
-- [ ] **Lot 3 — S3c: Shared messaging suites across in-memory, SQLite & PostgreSQL**
-  - [ ] Parameterize `tests/messaging-fixture.ts` and `tests/messaging-{core,core-depth,authorization,capacity-expiry,fail-closed,native-drain,handoff}.spec.ts` to run against in-memory and SQLite (and PostgreSQL when `CM_PG_URL` is set).
-  - [ ] Add `tests/messaging-durable.spec.ts` (restart durability, owner-principal fail-closed refusal on pop/ack/subscribe, workstation pop/ack-only port, schema-failure quarantine, health counts with zero bodies, purge incl. leased deliveries).
-  - [ ] Add `tests/storage/postgres-messaging.spec.ts` (enrols shared and durable messaging specs in CI postgres lane).
+- [x] **Lot 3 — S3c: Shared messaging suites across in-memory, SQLite & PostgreSQL**
+  - [x] Parameterize `tests/messaging-fixture.ts` and `tests/messaging-{core,core-depth,authorization,capacity-expiry,fail-closed,native-drain,handoff}.spec.ts` to run against in-memory and SQLite (and PostgreSQL when `CM_PG_URL` is set).
+  - [x] Add `tests/messaging-durable.spec.ts` (restart durability, owner-principal fail-closed refusal on pop/ack/subscribe, workstation pop/ack-only port, schema-failure quarantine, health counts with zero bodies, purge incl. leased deliveries).
+  - [x] Add `tests/storage/postgres-messaging.spec.ts` (enrols shared and durable messaging specs in CI postgres lane).
 
-- [ ] **Lot 4 — S6: Dossier-return registration store, backends & tool contract**
-  - [ ] Add `src/dossier-return/contracts.ts` (types, closed input validation, minimal requester `{ instance, h2aSessionId }`, `proof: 'native-required'`, opaque IDs, 14-day configurable default retention, F2 `nativeMessageId` and `sourceId` helpers).
-  - [ ] Add `src/dossier-return/schema.ts` (idempotent DDL for `cm_dossier_mailboxes`, `cm_dossier_registrations`, `cm_dossier_registration_releases`).
-  - [ ] Add `src/dossier-return/store.ts` (dialect-neutral server-side registration store: register with idempotency on `(artifactId, releaseId, relay)`, republish append, list/get, `hasOpenRegistration`, close with purge).
-  - [ ] Add `src/dossier-return/sqlite.ts` and `src/dossier-return/postgres.ts` (same backend pair as messaging and memory).
-  - [ ] Add `src/dossier-return/tools.ts` (`artifacts_dossier_return_register` and `artifacts_dossier_return_close` MCP tool definitions and fail-closed executors).
-  - [ ] Add `src/dossier-return/index.ts` and export `./dossier-return`, `./dossier-return/sqlite`, `./dossier-return/postgres` in `packages/cluster-mesh/package.json`.
-  - [ ] Add `tests/dossier-return-registration.spec.ts` and `tests/storage/postgres-dossier-return.spec.ts`.
+- [x] **Lot 4 — S6: Dossier-return registration store, backends & tool contract**
+  - [x] Add `src/dossier-return/contracts.ts` (types, closed input validation, minimal requester `{ instance, h2aSessionId }`, `proof: 'native-required'`, opaque IDs, 14-day configurable default retention, F2 `nativeMessageId` and `sourceId` helpers).
+  - [x] Add `src/dossier-return/schema.ts` (idempotent DDL for `cm_dossier_mailboxes`, `cm_dossier_registrations`, `cm_dossier_registration_releases`).
+  - [x] Add `src/dossier-return/store.ts` (dialect-neutral server-side registration store: register with idempotency on `(artifactId, releaseId, relay)`, republish append, list/get, `hasOpenRegistration`, close with purge).
+  - [x] Add `src/dossier-return/sqlite.ts` and `src/dossier-return/postgres.ts` (same backend pair as messaging and memory).
+  - [x] Add `src/dossier-return/tools.ts` (`artifacts_dossier_return_register` and `artifacts_dossier_return_close` MCP tool definitions and fail-closed executors).
+  - [x] Add `src/dossier-return/index.ts` and export `./dossier-return`, `./dossier-return/sqlite`, `./dossier-return/postgres` in `packages/cluster-mesh/package.json`.
+  - [x] Add `tests/dossier-return-registration.spec.ts` and `tests/storage/postgres-dossier-return.spec.ts`.
 
 - [ ] **Lot 5 — Docs, version bump & quality gates**
   - [ ] Update `packages/cluster-mesh/design/M01-messaging.md` noting D-A lifted by owner (2026-12-19) for SQLite/PostgreSQL backends.
