@@ -15,6 +15,7 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { canonicalBytes } from '../../src/server/jcs-wire.ts';
 import { chromium, request } from 'playwright';
+import { checkLogin } from './login-check.mjs';
 
 const control = 'http://127.0.0.1:7443/';
 const artifacts = join(process.env.REMOTE_JOB_RUN_DIR, 'gate');
@@ -90,7 +91,7 @@ async function takeControl(page) {
   watch(popup, 'popup');
   // The popup receives the ticket on the Remote origin over the checked-opener
   // handoff, then leaves for the identity provider.
-  await popup.locator('#gate-approve').waitFor({ timeout: 30_000 });
+  await popup.getByRole('button', { name: 'Sign in with passkey' }).waitFor({ timeout: 30_000 });
   assert.equal(new URL(popup.url()).origin, issuerOrigin, 'the passkey is confirmed on the provider origin');
   // The prompt stands until the first retry, 2 s in, learns the challenge is pending.
   await waitStatus(page, [copy.prompt, copy.pending], 15_000);
@@ -99,7 +100,7 @@ async function takeControl(page) {
 
 async function confirmPasskey(popup) {
   const closed = popup.waitForEvent('close', { timeout: 20_000 });
-  await popup.locator('#gate-approve').click();
+  await popup.getByRole('button', { name: 'Sign in with passkey' }).click();
   await closed;
 }
 
@@ -216,7 +217,7 @@ async function enroll(page) {
     const opened = page.context().waitForEvent('page', { timeout: 15000 });
     await page.getByRole('button', { name: 'Approve with passkey' }).click();
     const popup = await opened;
-    await popup.locator('#gate-approve').waitFor();
+    await popup.getByRole('button', { name: 'Sign in with passkey' }).waitFor({ timeout: 30_000 });
     assert.equal(new URL(popup.url()).origin, issuerOrigin);
     await confirmPasskey(popup);
     await page.getByText('Workstation enrolled.', { exact: true }).waitFor();
@@ -228,9 +229,10 @@ async function enroll(page) {
 
 async function signIn(page) {
   await page.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
-  await page.locator('#gate-approve').waitFor({ timeout: 30_000 });
+  await page.getByRole('button', { name: 'Sign in with passkey' }).waitFor({ timeout: 30_000 });
   assert.equal(new URL(page.url()).origin, issuerOrigin, 'sign-in happens on the provider origin');
-  await page.locator('#gate-approve').click();
+  await checkLogin(browser, page.url(), artifacts);
+  await page.getByRole('button', { name: 'Sign in with passkey' }).click();
   await page.getByRole('button', { name: shells.main.name, exact: true }).waitFor({ timeout: 30_000 });
   assert.equal(page.url(), `${origin}/`);
   assert.equal(await page.locator('.st-appShell--workspace').count(), 1);
@@ -321,7 +323,7 @@ async function concurrentTabs(replaced, current) {
 
   // The done page of the current tab has just woken this one up for nothing.
   const callback = popup.waitForResponse((response) => new URL(response.url()).pathname === '/auth/callback', { timeout: 20_000 });
-  await popup.locator('#gate-approve').click();
+  await popup.getByRole('button', { name: 'Sign in with passkey' }).click();
   assert.equal((await callback).status(), 400, 'the replaced ceremony is refused');
   assert.equal(popup.isClosed(), false, 'a refusal never closes as a done page does');
   await assertNoInput(replaced, shells.main);
