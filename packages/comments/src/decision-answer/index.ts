@@ -15,3 +15,26 @@ export {
   parseResponseLine,
   responseLine,
 } from './response-line.js';
+
+export type { PagesComment } from './envelope.js';
+export {
+  BODY_CAP_BYTES,
+  DECISION_ANSWER_CONTENT_TYPE,
+  PAGES_VIA,
+  archiveState,
+  capCommentBody,
+  decisionAnswerDedupeKey,
+  decisionAnswerEnvelopeId,
+  validateDecisionAnswerBody,
+} from './envelope.js';
+
+export type {
+  DecisionAnswerDecision,
+  DecisionBinding,
+  DeliveredAnswer,
+  DossierLedger,
+  DossierQuestion,
+  ReduceResult,
+  SupersedeLink,
+} from './binding.js';
+export { bindDecisions, reduceDecisionAnswer } from './binding.js';
