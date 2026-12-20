@@ -1,13 +1,15 @@
 import { createHash } from 'node:crypto';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
   NativeDrainCursor, NativeDrainFence, NativeMessageBatch, NativeMessageRecord,
 } from '../src/index.js';
+import { allow, denyAction, productContext, putRequest } from './messaging-fixture.js';
 import {
-  allow, denyAction, messagingFixture, productContext, putRequest,
-} from './messaging-fixture.js';
+  activeMessagingBackends, closeAllMessagingFixtures, openMessagingFixture,
+  type OpenMessagingFixture,
+} from './messaging-durable-fixture.js';
 
-type Store = ReturnType<typeof messagingFixture>['store'];
+type Store = OpenMessagingFixture['store'];
 const cursor = (position: string, sourceEpoch = 'epoch-1'): NativeDrainCursor => ({
   sourceId: 'source-1', sourceEpoch, position,
 });
@@ -33,9 +35,11 @@ const acquire = async (
   return result.fence;
 };
 
-describe('bounded-local native drain', () => {
+afterEach(async () => { await closeAllMessagingFixtures(); });
+
+describe.each(activeMessagingBackends())('native drain (%s)', (backend) => {
   it('increments takeover generation and fences a stale valid-looking lease and cursor CAS', async () => {
-    const fixture = messagingFixture();
+    const fixture = await openMessagingFixture(backend);
     const stale = await acquire(fixture.store);
     fixture.advance(101);
     await expect(fixture.store.importBatch({
@@ -60,7 +64,7 @@ describe('bounded-local native drain', () => {
   });
 
   it('replays a pre-advance put idempotently with the native/v1 key and never mutates its source', async () => {
-    const fixture = messagingFixture();
+    const fixture = await openMessagingFixture(backend);
     const native = record('native-1', '1');
     const expectedKey = `native/v1:${createHash('sha256').update(
       '{"nativeMessageId":"native-1","sourceEpoch":"epoch-1","sourceId":"source-1"}',
@@ -90,7 +94,7 @@ describe('bounded-local native drain', () => {
   });
 
   it('keeps the cursor on epoch change, cursor regression, and malformed batches', async () => {
-    const fixture = messagingFixture();
+    const fixture = await openMessagingFixture(backend);
     const fence = await acquire(fixture.store);
     await fixture.store.importBatch({
       context: productContext, fence, expectedCursor: null,
@@ -122,7 +126,7 @@ describe('bounded-local native drain', () => {
   });
 
   it('rejects a complete batch at capacity without advancing or evicting work', async () => {
-    const fixture = messagingFixture({ options: { maxMessages: 1 } });
+    const fixture = await openMessagingFixture(backend, { options: { maxMessages: 1 } });
     await fixture.store.put(putRequest('retained'));
     const fence = await acquire(fixture.store);
     await expect(fixture.store.importBatch({
