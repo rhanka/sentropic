@@ -4381,7 +4381,8 @@ API_TEST_ARGS ?=
 .PHONY: test-api-%
 
 test-api-%: ## Run API tests (usage: make test-api-unit, make test-api-queue, SCOPE=admin make test-api-unit)
-	@$(API_TEST_RUN) $(if $(filter 1,$(API_TEST_CI)),-e API_BASE_URL=$(API_TEST_URL)) $(if $(filter unit endpoints,$*),-e NODE_ENV=test) -e SCOPE="$(SCOPE)" -e VITEST_MAX_WORKERS="$(API_TEST_WORKERS)" -e API_TEST_ARGS="$(API_TEST_ARGS)" api sh -lc ' \
+	@$(API_TEST_RUN) $(if $(and $(filter 1,$(API_TEST_CI)),$(filter unit,$*)),--volume "$(CURDIR)/spec/CLI5_PRODUCT.md:/workspace/spec/CLI5_PRODUCT.md:ro") \
+	  $(if $(filter 1,$(API_TEST_CI)),-e API_BASE_URL=$(API_TEST_URL)) $(if $(filter unit endpoints,$*),-e NODE_ENV=test) -e SCOPE="$(SCOPE)" -e VITEST_MAX_WORKERS="$(API_TEST_WORKERS)" -e API_TEST_ARGS="$(API_TEST_ARGS)" api sh -lc ' \
 	  TEST_TYPE="$*"; \
 	  requested_workers="$${VITEST_MAX_WORKERS:-4}"; \
 	  extra_args="$${API_TEST_ARGS:-}"; \
