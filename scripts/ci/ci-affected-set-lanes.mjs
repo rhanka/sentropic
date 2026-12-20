@@ -27,6 +27,7 @@ export const LANE_WORKSPACES = {
   mcp_platform: 'packages/mcp-platform',
   connector_host: 'packages/connector-host',
   memory_l5: 'packages/mcp-broker',
+  pages: 'packages/pages',
   auth_hono: 'packages/auth-hono',
   auth_client: 'packages/auth-client',
   auth_ui: 'packages/auth-ui',

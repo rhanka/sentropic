@@ -8,6 +8,10 @@ services:
       # dispatcher would race + pre-empt the explicit-dispatch outbox unit tests.
       # Suppress the autostart here; the outbox tests drive the dispatcher directly.
       - OUTBOX_DISPATCHER_AUTOSTART=false
+      # The test api runs NODE_ENV=development without test-local
+      # INVITE_PRODUCT_BINDINGS_JSON, so its 30s background invite sweep would
+      # decline queued rows created by the invitation tests.
+      - INVITE_DELIVERY_AUTOSTART=false
       - ADMIN_EMAIL=e2e-admin@example.com
       - LOCK_TTL_MS=15000  # 15s for E2E tests (default: 60s)
       - WEBAUTHN_RP_ID=localhost
