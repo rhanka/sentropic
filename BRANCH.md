@@ -13,7 +13,10 @@
   - `BRANCH.md`
   - `packages/remote/**`
   - `api/src/services/cluster-mesh/workspace-authority.ts`
+  - `api/src/routes/remote-workspace-verify.ts`
+  - `api/src/app.ts`
   - `api/tests/unit/remote-workspace-authority.test.ts`
+  - `api/tests/unit/remote-workspace-verify-route.test.ts`
   - `packages/auth-hono/src/site-login/**`
   - `packages/auth-hono/tests/site-login-step-up.spec.ts`
   - `packages/auth-hono/package.json`
@@ -97,4 +100,5 @@
 - [x] Scope enrollment-ui assertions to booleans inside the card and restore English labels before clicking raw-key chips.
 - [x] Serve exported client profiles unchanged at `/enrolment/v1/profile` and display the pinned `h2a cluster enroll` command in the authenticated empty state.
 - [x] Accept optional `workspaceId` on catalogue rows, verify membership and access via the Sentropic API authority, omit unverified rows, and group sessions by verified Sentropic workspace.
+- [x] Mount service-authenticated, tenant-bound `GET /api/v1/workspaces/:id/remote-verify` and wire fail-closed `verifyWorkspace` through `createRemoteServer` and `main.ts`.
 - [ ] Verify final PR checks and review.
