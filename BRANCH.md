@@ -22,6 +22,7 @@ Replace the hand-written `changes` path lists in `.github/workflows/ci.yml` with
   - `scripts/ci/ci-affected-set-graph.test.mjs`
   - `scripts/ci/ci-affected-set-lockfile.test.mjs`
   - `scripts/ci/ci-affected-set.test.mjs`
+  - `scripts/ci/publishable-ci-wiring.test.mjs`
   - `.github/workflows/ci.yml`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
@@ -78,6 +79,12 @@ Replace the hand-written `changes` path lists in `.github/workflows/ci.yml` with
   - [x] Fixture: computation error (missing base ref, unparseable JSON, unmapped lock entry) => run all.
   - [x] Fixture: unrelated docs-only change selects nothing (empty affected set, no global).
   - [x] Lot gate: full suite green under the same node invocation CI will use (23/23).
+
+- [x] **Lot 2b — CI repair: consumer-contracts / ci-gate (run 50583062739)**
+  - [x] Root cause: the PR touches `scripts/ci/**` (classified `toolchain` => `root-lock-toolchain` => selection `full`), which mandates the integration lanes; the head commit's `global` change-filter did not list the new `ci-affected-set*` scripts, so the live run selected only `manifest_guard` and the verifier failed closed on 9 unselected required consumers; ci-gate then failed closed on consumer-contracts.
+  - [x] Fix: list the seven `scripts/ci/ci-affected-set*` files in the ci.yml `global` change-filter and update the `publishable-ci-wiring.test.mjs` expectation; verified locally by replaying the verifier with the failed run's context (reproduces the 9 problems) and with `global=true` (passes).
+  - [x] Local gates: affected-set 23/23, publishable-manifests incl. wiring 162/162, consumer-contracts 25/25; `make scope-check` clean.
+  - [ ] Q1 correction kept: no image build/scan/restore job removed or weakened; image jobs keep their current triggers.
 
 - [ ] **Lot 3 — ci.yml wiring (after PR #1295 merges)**
   - [ ] Merge origin/main into this branch (merge commit) once #1295 is merged.

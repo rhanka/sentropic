@@ -154,7 +154,11 @@ test('dedicated manifest_guard filter: only exact image, consumer-policy and loc
     'scripts/ci/resolve-api-image.mjs', 'scripts/ci/resolve-api-image.test.mjs',
     'scripts/ci/resolve-ui-image.mjs', 'scripts/ci/resolve-ui-image.test.mjs',
     'scripts/ci/resolve-e2e-image.mjs', 'scripts/ci/resolve-e2e-image.test.mjs',
-    'scripts/ci/ui-image-version.sh', 'scripts/ci/ui-image-version.test.sh'];
+    'scripts/ci/ui-image-version.sh', 'scripts/ci/ui-image-version.test.sh',
+    'scripts/ci/ci-affected-set.mjs', 'scripts/ci/ci-affected-set.test.mjs',
+    'scripts/ci/ci-affected-set-graph.mjs', 'scripts/ci/ci-affected-set-graph.test.mjs',
+    'scripts/ci/ci-affected-set-lockfile.mjs', 'scripts/ci/ci-affected-set-lockfile.test.mjs',
+    'scripts/ci/ci-affected-set-fixtures.mjs'];
   const apiLockInputs = ['scripts/ci/locked-tools.mjs', 'scripts/ci/tool-locks.json'];
   assert.deepEqual(filters.api.filter(g => g.startsWith('scripts/ci')), apiLockInputs);
   assert.deepEqual(filters.global.filter(g => g.startsWith('scripts/ci')), globalGuards);
