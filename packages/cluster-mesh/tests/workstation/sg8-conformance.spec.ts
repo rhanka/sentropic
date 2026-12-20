@@ -3,12 +3,11 @@
 // credit grants, term.out/term.in framing, and clause-24 enrolmentFingerprint.
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { enrolmentFingerprint } from '../../src/node-enrolment/index.js';
+import { enrolmentFingerprint, jcsCanonicalize } from '../../src/node-enrolment/index.js';
 import {
   buildTrunkCatalogueDeltas,
   buildTrunkCatalogueSnapshot,
   buildTrunkTermOutRecords,
-  jcsCanonicalize,
   validateTrunkRecord,
   type TrunkCatalogueSourceRow,
 } from '../../src/trunk/index.js';
