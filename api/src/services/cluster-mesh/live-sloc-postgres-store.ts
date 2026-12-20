@@ -1,4 +1,6 @@
 import { and, eq, sql } from 'drizzle-orm';
+import type { NodePgQueryResultHKT } from 'drizzle-orm/node-postgres';
+import type { PgTransaction } from 'drizzle-orm/pg-core';
 import type { StorageScope } from '../../../../packages/cluster-mesh/src/storage/contracts';
 import type {
   LiveSlocPrDetailQuery, LiveSlocPrRecord, LiveSlocPrsPage, LiveSlocPrsQuery, LiveSlocSeriesPage,
@@ -9,30 +11,32 @@ import { db } from '../../db/client';
 import { liveGitSlocBuckets, liveGitSlocCommits, liveGitSlocGenerations, liveGitSlocPrs, liveGitSlocWatermarks } from '../../db/live-sloc-schema';
 import { addByClass, COV_RANK, emptyByClass, mapPgBucket, mapPgPr, toIso, toOptIso } from './live-sloc-mappers';
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type AnyPgTx = PgTransaction<NodePgQueryResultHKT, any, any>;
+
 export class PostgresLiveSlocStore implements LiveSlocStorePort {
   constructor(private readonly database = db) {}
 
   // Generation ids are random (gen-<hex>); ordering must use the allocated write
   // sequence, never lexicographic text comparison.
-  private async generationSeq(tx: unknown, tenantId: string, cloneId: string, rulesVersion: string, generationId: string): Promise<number> {
-    const database = tx as typeof db;
-    const [existing] = await database.select({ seq: liveGitSlocGenerations.seq })
+  private async generationSeq(tx: AnyPgTx, tenantId: string, cloneId: string, rulesVersion: string, generationId: string): Promise<number> {
+    const [existing] = await tx.select({ seq: liveGitSlocGenerations.seq })
       .from(liveGitSlocGenerations)
       .where(and(eq(liveGitSlocGenerations.tenantId, tenantId), eq(liveGitSlocGenerations.cloneId, cloneId),
         eq(liveGitSlocGenerations.rulesVersion, rulesVersion), eq(liveGitSlocGenerations.generationId, generationId)));
     if (existing) return existing.seq;
-    const [max] = await database.select({ maxSeq: sql<number>`COALESCE(MAX(${liveGitSlocGenerations.seq}), 0)` })
+    const [max] = await tx.select({ maxSeq: sql<number>`COALESCE(MAX(${liveGitSlocGenerations.seq}), 0)` })
       .from(liveGitSlocGenerations)
       .where(and(eq(liveGitSlocGenerations.tenantId, tenantId), eq(liveGitSlocGenerations.cloneId, cloneId),
         eq(liveGitSlocGenerations.rulesVersion, rulesVersion)));
     const seq = Number(max?.maxSeq ?? 0) + 1;
-    await database.insert(liveGitSlocGenerations)
+    await tx.insert(liveGitSlocGenerations)
       .values({ tenantId, cloneId, rulesVersion, generationId, seq })
       .onConflictDoNothing({
         target: [liveGitSlocGenerations.tenantId, liveGitSlocGenerations.cloneId,
           liveGitSlocGenerations.rulesVersion, liveGitSlocGenerations.generationId],
       });
-    const [row] = await database.select({ seq: liveGitSlocGenerations.seq })
+    const [row] = await tx.select({ seq: liveGitSlocGenerations.seq })
       .from(liveGitSlocGenerations)
       .where(and(eq(liveGitSlocGenerations.tenantId, tenantId), eq(liveGitSlocGenerations.cloneId, cloneId),
         eq(liveGitSlocGenerations.rulesVersion, rulesVersion), eq(liveGitSlocGenerations.generationId, generationId)));
