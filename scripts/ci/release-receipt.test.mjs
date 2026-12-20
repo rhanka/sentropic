@@ -565,7 +565,7 @@ test('chain records remote image configDigest, archiveDigest and manifest digest
   const digest = `sha256:${'3'.repeat(64)}`;
   const outputs = {
     publication_status: 'published', publication_tag: sha,
-    publication_image: `ghcr.io/rhanka/sentropic-remote@${digest}`,
+    publication_image: `ghcr.io/rhanka/sentropic-apps-remote@${digest}`,
     publication_config_digest: configDigest, publication_archive_digest: archiveDigest, publication_digest: digest,
   };
   const ok = assessChain({
@@ -573,19 +573,19 @@ test('chain records remote image configDigest, archiveDigest and manifest digest
     selections: chainSelections({ remote: true }), source: chainSource(),
   });
   assert.equal(ok.ok, true, JSON.stringify(ok.problems));
-  const remote = ok.evidence.publications.find((row) => row.name === 'sentropic-remote');
+  const remote = ok.evidence.publications.find((row) => row.name === 'sentropic-apps-remote');
   assert.equal(remote.ref, sha);
   assert.equal(remote.configDigest, configDigest);
   assert.equal(remote.archiveDigest, archiveDigest);
   assert.equal(remote.digest, digest);
-  assert.equal(remote.image, `ghcr.io/rhanka/sentropic-remote@${digest}`);
+  assert.equal(remote.image, `ghcr.io/rhanka/sentropic-apps-remote@${digest}`);
   const missing = assessChain({
     needs: chainNeeds({ 'publish-remote-image': 'success' }, { 'publish-remote-image': { publication_status: 'published' } }),
     selections: chainSelections({ remote: true }), source: chainSource(),
   });
   assert.equal(missing.ok, false);
   for (const field of ['digest', 'configDigest', 'archiveDigest']) {
-    assert.match(missing.problems.join('\n'), new RegExp(`missing ${field} for sentropic-remote`));
+    assert.match(missing.problems.join('\n'), new RegExp(`missing ${field} for sentropic-apps-remote`));
   }
   const bad = assessChain({
     needs: chainNeeds({ 'publish-remote-image': 'success' }, {
@@ -594,5 +594,5 @@ test('chain records remote image configDigest, archiveDigest and manifest digest
     selections: chainSelections({ remote: true }), source: chainSource(),
   });
   assert.equal(bad.ok, false);
-  assert.match(bad.problems.join('\n'), /invalid configDigest for sentropic-remote/);
+  assert.match(bad.problems.join('\n'), /invalid configDigest for sentropic-apps-remote/);
 });
