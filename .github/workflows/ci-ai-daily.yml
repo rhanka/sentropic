@@ -1,0 +1,86 @@
+name: CI AI daily
+
+# Q4 (owner decision 19/12, dossier q-e2e-lourds): the AI-dependent API suite
+# leaves ordinary pull_request runs (ci.yml test-api-ai keeps guarding
+# merge_group and main pushes) and is re-run here every day on main, so a
+# provider or fixture drift is caught within 24 h without taxing every PR.
+
+on:
+  schedule:
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-ai-daily-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test-api-ai-daily:
+    runs-on: ubuntu-latest
+    # Scheduled runs always target the default branch tip; a manual dispatch
+    # may pick another ref but never a pull_request merge ref.
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      packages: read
+    env:
+      API_TEST_CI: '1'
+      API_TEST_SUT: '0'
+      DISABLE_RATE_LIMIT: 'true'
+      API_PORT: '9491'
+      UI_PORT: '5691'
+      MAILDEV_UI_PORT: '1591'
+    strategy:
+      max-parallel: 3
+      fail-fast: false
+      matrix:
+        include:
+          - ai_specs: "chat-sync,executive-summary-auto,comment-assistant"
+          - ai_specs: "initiative-generation-async,executive-summary-sync"
+          - ai_specs: "chat-tools,company-enrichment-sync,documents-tool,initiative-generation-sync"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Setup Docker
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Log in to GHCR (pull-only toolbox identity)
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pull the prebuilt CI toolbox for this exact content identity
+        # Main pushes publish the toolbox (api-tool-registry-publish); a miss
+        # fails closed instead of building PR code with a write scope.
+        run: make pull-api-tool-registry ENV=test-ci-api
+      - name: Verify toolbox runner and compiler interfaces
+        run: make test-ci-api-tool-runtime ENV=test-ci-api
+      - name: Save CI toolbox
+        run: make save-api-tool ENV=test-ci-api
+      - name: Load CI toolbox
+        run: make load-api-tool ENV=test-ci-api
+      - name: Start API test stack
+        run: make up-api-test-ci ENV=test-ci-api
+      - name: Test API (ai)
+        run: |
+          SPECS=$(echo "${{ matrix.ai_specs }}" | tr ',' ' ' | xargs -I{} echo "tests/ai/{}.test.ts" | tr '\n' ' ')
+          make test-api-ai SCOPE="$SPECS" API_TEST_WORKERS=1 ENV=test-ci-api
+      - name: Show API logs on failure
+        if: failure()
+        run: make logs-api-ci ENV=test-ci-api
+      - name: Require local deterministic provider traffic
+        if: always()
+        run: make ci-provider-receipt CI_PROVIDER_REQUIRE_CALLS=1 ENV=test-ci-api
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: provider-api-daily-${{ strategy.job-index }}
+          path: .tmp/ci-provider/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+      - name: Tear down API test stack
+        if: always()
+        run: make down-api-ci ENV=test-ci-api
