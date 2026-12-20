@@ -1,11 +1,12 @@
+import { approvedKey } from './fixtures/approved-key.ts';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { test } from 'node:test';
 import type { BrokerAudit } from '../src/audit/broker.ts';
 import type { BrokerSocket, TrunkFrame } from '../src/broker/protocol.ts';
 import { canonicalBytes, encodeRecord, FrameDecoder } from '../src/server/jcs-wire.ts';
-import { createStaticTrunkAdapter } from '../src/server/trunk-v1-static.ts';
-import type { StaticTrunkAdapter, StaticTrunkConnection, UpgradeSocket } from '../src/server/trunk-v1-static.ts';
+import { createTrunkAdapter } from '../src/server/trunk-v1.ts';
+import type { TrunkAdapter, TrunkTransport, UpgradeSocket } from '../src/server/trunk-v1.ts';
 import { Clock } from './fixtures/broker/scenario.ts';
 
 const keys = generateKeyPairSync('ed25519');
@@ -46,7 +47,7 @@ class Peer implements UpgradeSocket {
 
 function harness(authority?: () => {
   brokerGeneration: number; bootId: string; stateGeneration: number; trunkId: string; authorityExpiresAtMs: number;
-}) {
+}, operate = true) {
   const clock = new Clock();
   const events: string[] = [];
   const received: { record: unknown; bytes: number | undefined }[] = [];
@@ -55,13 +56,15 @@ function harness(authority?: () => {
     record: (event: string) => { events.push(event); },
     flush: () => Promise.resolve(),
   } as unknown as BrokerAudit;
-  const adapter = createStaticTrunkAdapter({
+  const adapter = createTrunkAdapter({
     meshId: 'remote-preprod',
     endpoint: 'wss://preprod.remote.sent-tech.ca/trunk/v1',
     tenantId: 'sentropic',
     userId: 'owner',
-    nodeId: 'workstation-1',
-    enrolmentRef: 'remote-pinned-node',
+    lookup: (node, ref) => {
+      const found = approvedKey({ nodeId: 'workstation-1', enrollmentRef: 'remote-pinned-node', publicKey: keys.publicKey })(node, ref);
+      return found ? { ...found, operate } : undefined;
+    },
     publicKey: keys.publicKey,
     v1ExpiresAtMs: timeboxEnd,
     clock,
@@ -88,13 +91,13 @@ function harness(authority?: () => {
   return { adapter, clock, events, admissions, received };
 }
 
-function dial(adapter: StaticTrunkAdapter, headers: Record<string, string> = {}, peer = new Peer()) {
-  const accepted: StaticTrunkConnection | undefined =
+function dial(adapter: TrunkAdapter, headers: Record<string, string> = {}, peer = new Peer()) {
+  const accepted: TrunkTransport | undefined =
     adapter.dial(new Request('https://preprod.remote.sent-tech.ca/trunk/v1', { headers: { ...upgrade, ...headers } }), peer);
   return { peer, accepted };
 }
 
-function connected(adapter: StaticTrunkAdapter, headers: Record<string, string> = {}) {
+function connected(adapter: TrunkAdapter, headers: Record<string, string> = {}) {
   const { peer, accepted } = dial(adapter, headers);
   assert.ok(accepted);
   return { peer, server: accepted.socket };
@@ -371,4 +374,15 @@ test('should close a trunk link instead of renewing it under a drifted state gen
   assert.equal(peer.records().at(-1)?.code, 'broker-generation-unconfirmed');
   assert.ok(peer.closes > 0, 'the link is closed so the workstation re-handshakes');
   assert.equal(h.adapter.activeLinkCount(), 0);
+});
+
+test('should enforce approval.operate in the admitted trunk write check', () => {
+  for (const operate of [true, false]) {
+    const h = harness(undefined, operate);
+    const { peer } = connected(h.adapter);
+    peer.send(auth(challenge(peer.last('hello'))));
+    peer.send(stateApplied(peer));
+    assert.equal(h.admissions.length, 1);
+    assert.equal(h.admissions[0].mayOperate(), operate);
+  }
 });

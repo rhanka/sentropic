@@ -12,6 +12,7 @@
 # Node image, no host npm/Node, the package tree copied into container scratch
 # so the worktree stays clean.
 #
+# Until auth-hono 0.19.3 publishes, compile that sibling in standalone scratch as well.
 # Three installation topologies, one suite:
 #   standalone  the committed package lock, registry packages only;
 #   workspace   the committed root lock, hoisting and root overrides applied;
@@ -31,17 +32,19 @@ REMOTE_REPO_DIR := $(abspath $(REMOTE_PACKAGE_DIR)/../..)
 # the `cluster-mesh-sources` condition. The packed topology and the image never set
 # that condition: they run the export of the packed candidate.
 CLUSTER_MESH_DIR := $(abspath $(REMOTE_PACKAGE_DIR)/../cluster-mesh)
-REMOTE_CONTAINER = docker run --rm -i -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache \
+REMOTE_CONTAINER = docker run --rm --init -i -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache \
 	-e SCOPE="$(patsubst packages/remote/%,%,$(SCOPE))" --tmpfs /work:mode=1777,exec -w /work
 REMOTE_RUN = $(REMOTE_CONTAINER) \
 	--mount "type=bind,source=$(REMOTE_PACKAGE_DIR),target=/pkg,readonly" \
+	--mount "type=bind,source=$(REMOTE_PACKAGE_DIR)/../auth-hono,target=/auth-hono,readonly" \
 	--mount "type=bind,source=$(CLUSTER_MESH_DIR),target=/cluster-mesh,readonly" $(REMOTE_NODE_IMAGE)
 REMOTE_REPO_RUN = $(REMOTE_CONTAINER) \
 	--mount "type=bind,source=$(REMOTE_REPO_DIR),target=/repo,readonly"
 # GNU tar restores the mode of the archive root, which fails on the root-owned
 # /work tmpfs: the closure extracts into a directory the container user owns.
 REMOTE_STANDALONE = set -eu; mkdir /work/pkg; tar -C "$$pkg" --exclude=./node_modules -cf - . | tar -C /work/pkg -xf -; cd /work/pkg; \
-	npm ci --no-audit --no-fund --loglevel=error >/dev/null; mesh=/cluster-mesh; $(REMOTE_BRIDGE_SOURCES)
+	npm ci --no-audit --no-fund --loglevel=error >/dev/null; mesh=/cluster-mesh; $(REMOTE_BRIDGE_SOURCES); \
+	mkdir .auth; cp -R /auth-hono/dist /auth-hono/package.json .auth/; rm -rf node_modules/@sentropic/auth-hono; ln -s ../../.auth node_modules/@sentropic/auth-hono
 # The bridge closure as TypeScript, `.js` specifiers rewritten for type stripping.
 REMOTE_BRIDGE_SOURCES = mkdir -p .cm/hono .cm/runtime; \
 	cp "$$mesh/src/hono/upgrade-bridge.ts" "$$mesh/src/hono/mounts.ts" .cm/hono/; \
@@ -49,7 +52,14 @@ REMOTE_BRIDGE_SOURCES = mkdir -p .cm/hono .cm/runtime; \
 	sed -i "s/\.js'\''/\.ts'\''/g; s/\.js\"/\.ts\"/g" .cm/hono/*.ts .cm/runtime/*.ts; \
 	export NODE_OPTIONS=--conditions=cluster-mesh-sources
 REMOTE_SUITE = if [ -n "$$SCOPE" ]; then set -f; set -- $$SCOPE; set +f; \
-	node --disable-warning=ExperimentalWarning --test -- "$$@"; else npm run test; fi
+	node --disable-warning=ExperimentalWarning --test --test-concurrency=2 -- "$$@"; else npm run test; fi
+
+.PHONY: remote-auth-candidate
+remote-auth-candidate: check-remote-env
+	@$(MAKE) --no-print-directory -C "$(REMOTE_REPO_DIR)" -f Makefile build-auth-hono ENV=$(ENV)
+
+build-remote typecheck-remote lint-remote test-remote test-remote-manifests test-remote-db test-remote-pipeline \
+	test-remote-image test-remote-browser test-remote-interop render-remote-preprod: remote-auth-candidate
 
 .PHONY: check-remote-env
 check-remote-env:
@@ -81,10 +91,10 @@ test-remote-workspace: check-remote-env
 REMOTE_CANDIDATES_DIR := $(REMOTE_REPO_DIR)/tmp/remote-candidates
 .PHONY: pack-remote-candidates
 pack-remote-candidates: check-remote-env
-	@$(MAKE) --no-print-directory -C "$(REMOTE_REPO_DIR)" -f Makefile build-contracts build-cluster-mesh ENV=$(ENV)
+	@$(MAKE) --no-print-directory -C "$(REMOTE_REPO_DIR)" -f Makefile build-contracts build-cluster-mesh build-auth-hono ENV=$(ENV)
 	@mkdir -p "$(REMOTE_CANDIDATES_DIR)"
 	@$(REMOTE_REPO_RUN) --mount "type=bind,source=$(REMOTE_CANDIDATES_DIR),target=/candidates" $(REMOTE_NODE_IMAGE) sh -ec 'rm -f /candidates/*.tgz; \
-		for sibling in contracts cluster-mesh; do (cd /repo/packages/$$sibling && npm pack --silent --pack-destination /candidates >/dev/null); done; \
+		for sibling in contracts cluster-mesh auth-hono; do (cd /repo/packages/$$sibling && npm pack --silent --pack-destination /candidates >/dev/null); done; \
 		sha256sum /candidates/*.tgz'
 
 # Packed-consumer topology: npm resolves the exact archives this commit would
@@ -93,9 +103,11 @@ pack-remote-candidates: check-remote-env
 # that resolution before the build. The suite then reads the committed manifests
 # (exact registry pins) over the resolved tree, and the mesh host runs on the
 # packaged `./hono/upgrade-bridge` export, whose types are checked first.
+# Match the image for tarballs already pinned by the standalone lock. Rewriting
+# those URLs to the solver's registry loses Remote-only versions (Elements dependencies).
 .PHONY: test-remote-packed
 test-remote-packed: pack-remote-candidates
-	@$(REMOTE_REPO_RUN) --mount "type=bind,source=$(REMOTE_CANDIDATES_DIR),target=/candidates,readonly" $(REMOTE_NODE_IMAGE) sh -ec ' \
+	@$(REMOTE_REPO_RUN) -e npm_config_replace_registry_host=never --mount "type=bind,source=$(REMOTE_CANDIDATES_DIR),target=/candidates,readonly" $(REMOTE_NODE_IMAGE) sh -ec ' \
 		pkg=/repo/packages/remote; tar -C "$$pkg" --exclude=./node_modules -cf - . | tar -C /work -xf -; \
 		node /repo/scripts/ci/locked-consumer.mjs --loglevel=error /candidates/*.tgz; \
 		node scripts/verify-packed-consumer.mjs /work /candidates/*.tgz; \
@@ -129,8 +141,9 @@ REMOTE_REPOSITORY_TESTS := tests/repository/ci-workflow.repo-test.ts
 REMOTE_DB_TESTS := tests/audit-pg.test.ts tests/step-up-pg.test.ts tests/control-state-schema-pg.test.ts tests/migration-job-pg.test.ts
 # Exact TAP pass total of the DB leg, pinned so a silently skipped suite
 # cannot read green. Update together with any test change.
-REMOTE_DB_EXPECTED_PASS := 45
+REMOTE_DB_EXPECTED_PASS := 46
 REMOTE_GATE_RUN = $(REMOTE_CONTAINER) --mount "type=bind,source=$(REMOTE_PACKAGE_DIR),target=/pkg,readonly" \
+	--mount "type=bind,source=$(REMOTE_PACKAGE_DIR)/../auth-hono,target=/auth-hono,readonly" \
 	--mount "type=bind,source=$(CLUSTER_MESH_DIR),target=/cluster-mesh,readonly"
 REMOTE_NODE_TEST = node --disable-warning=ExperimentalWarning --test
 
@@ -188,7 +201,7 @@ test-remote-db: check-env
 	@set -e; c="sentropic-remote-$(ENV)-pg"; \
 	docker rm -f "$$c" >/dev/null 2>&1 || true; \
 	mkdir -p "$(REMOTE_JOB_RUN_DIR)/renders" "$(REMOTE_JOB_RUN_DIR)/sql"; \
-	cid=$$(docker run -d --name "$$c" --hostname remote-pg --tmpfs /var/lib/postgresql/data \
+	cid=$$(docker run --init -d --name "$$c" --hostname remote-pg --tmpfs /var/lib/postgresql/data \
 		-e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=postgres \
 		--mount "type=bind,source=$(REMOTE_JOB_RUN_DIR)/sql,target=/sql,readonly" \
 		--mount "type=bind,source=$(REMOTE_JOB_RUN_DIR),target=/jobrun,readonly" \
@@ -253,6 +266,14 @@ test-remote-image: check-env
 # real, so it takes about six minutes. The image ships the browsers but no
 # playwright package: the lock pins the release that matches its Chromium.
 REMOTE_BROWSER_IMAGE ?= mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe
+# Exercise the issuer screen and the candidate's static assets without a database.
+.PHONY: test-remote-login
+test-remote-login: check-remote-env
+	@mkdir -p "$(REMOTE_REPO_DIR)/tmp/remote-login-shots"
+	@$(subst run --rm,run --init --rm,$(REMOTE_GATE_RUN)) \
+		--mount "type=bind,source=$(REMOTE_REPO_DIR)/tmp/remote-login-shots,target=/shots" $(REMOTE_BROWSER_IMAGE) \
+		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); node build.mjs; nice -n 19 node --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/browser-gate/login.browser.ts'
+
 .PHONY: test-remote-browser
 test-remote-browser: check-env
 	@$(REMOTE_CANDIDATE_GATE) REMOTE_TOOLS_IMAGE="$(REMOTE_BROWSER_IMAGE)" sh "$(REMOTE_PACKAGE_DIR)/scripts/candidate-gate.sh" browser
