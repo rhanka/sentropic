@@ -2832,6 +2832,8 @@ publish-cowork-desktop-token: build-cowork-desktop ## Publish @sentropic/cowork-
 		-w /workspace/packages/cowork-desktop \
 		$(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; token="$$(cat /run/npm-token)"; printf "//registry.npmjs.org/:_authToken=%s\n" "$$token" > /tmp/.npmrc; export NPM_CONFIG_USERCONFIG=/tmp/.npmrc; npm whoami --registry=https://registry.npmjs.org; $(call manifest_guard_publish,cowork-desktop,--access public --provenance=false)'
 
+# Windows .exe packaging installs osslsigncode + zip via apt-get (needs Debian + root).
+COWORK_DESKTOP_NODE_IMAGE ?= node:24-bookworm-slim@sha256:0e2646ab57e77b7a384a0cb59b6815b182c77e1f9c3ba36bd8435bd9c4e6680e
 .PHONY: package-desktop-windows
 package-desktop-windows: ## Build the signable single Windows .exe for @sentropic/cowork-desktop (BR41a Lot 5). Signing is gated on COWORK_SIGN_PFX (+ COWORK_SIGN_PASS); skipped with a warning if absent.
 	@echo "📦 Packaging @sentropic/cowork-desktop -> single Windows .exe (esbuild + @yao-pkg/pkg + osslsigncode)…"
@@ -2845,7 +2847,7 @@ package-desktop-windows: ## Build the signable single Windows .exe for @sentropi
 		$(if $(COWORK_SIGN_PFX),-v "$(COWORK_SIGN_PFX):$(COWORK_SIGN_PFX):ro",) \
 		-v "$(CURDIR):/workspace" \
 		-w /workspace/packages/cowork-desktop \
-		$(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; \
+		$(COWORK_DESKTOP_NODE_IMAGE) sh -lc 'set -eu; \
 			export DEBIAN_FRONTEND=noninteractive; \
 			apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends osslsigncode zip ca-certificates >/dev/null; \
 			tool_dir="$$(mktemp -d)"; \
@@ -2861,7 +2863,7 @@ package-desktop-windows: ## Build the signable single Windows .exe for @sentropi
 			export NODE_PATH="$$tool_dir/node_modules"; \
 			node packaging/package-windows.mjs; \
 			rm -rf node_modules'
-	@docker run --rm -e HOST_UID=$$(id -u) -e HOST_GID=$$(id -g) -v "$(CURDIR):/workspace" -w /workspace $(LLM_MESH_NODE_IMAGE) sh -lc 'chown -R "$$HOST_UID:$$HOST_GID" /workspace/packages/cowork-desktop/build /workspace/ui/static/cowork-desktop 2>/dev/null || true'
+	@docker run --rm -e HOST_UID=$$(id -u) -e HOST_GID=$$(id -g) -v "$(CURDIR):/workspace" -w /workspace $(COWORK_DESKTOP_NODE_IMAGE) sh -lc 'chown -R "$$HOST_UID:$$HOST_GID" /workspace/packages/cowork-desktop/build /workspace/ui/static/cowork-desktop 2>/dev/null || true'
 	@echo "✅ Windows .exe packaged in ui/static/cowork-desktop/"
 
 .PHONY: install-internal-packages
