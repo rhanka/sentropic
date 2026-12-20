@@ -2,7 +2,17 @@
 // h2a toWireRow fields plus optional Sentropic workspaceId), snapshots/deltas,
 // credit grants, term.out/term.in framing, and clause-24 enrolmentFingerprint.
 import { createHash, generateKeyPairSync } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+
+const H2A_WIRE_FIXTURE = JSON.parse(
+  readFileSync(new URL('./fixtures/h2a-to-wire-row.json', import.meta.url), 'utf8'),
+) as {
+  provenance: { repo: string; commit: string; sourceUnchangedSince: string };
+  joinedLiveRow: Record<string, unknown>;
+  joinedExcludedRow: Record<string, unknown>;
+  c5Cat01MinimalRow: Record<string, unknown>;
+};
 import { enrolmentFingerprint, jcsCanonicalize } from '../../src/node-enrolment/index.js';
 import {
   buildTrunkCatalogueDeltas,
@@ -125,5 +135,24 @@ describe('SG-8 trunk and enrolment wire conformance', () => {
       }
     }
     expect(fp).toBe(`${expected.slice(0, 4)}-${expected.slice(4, 8)}-${expected.slice(8, 12)}-${expected.slice(12, 16)}`);
+  });
+
+  it('accepts real h2a toWireRow joined live and excluded fixtures through validateTrunkRecord', () => {
+    expect(H2A_WIRE_FIXTURE.provenance.repo).toBe('rhanka/h2a');
+    expect(H2A_WIRE_FIXTURE.provenance.commit).toMatch(/^[0-9a-f]{40}$/);
+    const wrap = (row: Record<string, unknown>) => ({
+      v: 1, t: 'cat.snapshot.part', ch: 1, s: 0, catSeq: 1,
+      nodeId: '0123456789abcdef0123456789abcdef', snapId: 'snap-h2a', part: 0, rows: [row],
+    });
+    expect(H2A_WIRE_FIXTURE.joinedLiveRow.operable).toBe(true);
+    expect(validateTrunkRecord(wrap(H2A_WIRE_FIXTURE.joinedLiveRow))).toEqual({ ok: true });
+    expect(H2A_WIRE_FIXTURE.joinedExcludedRow.operable).toBe(false);
+    expect(H2A_WIRE_FIXTURE.joinedExcludedRow.excluded).toBe(true);
+    expect(validateTrunkRecord(wrap(H2A_WIRE_FIXTURE.joinedExcludedRow))).toEqual({ ok: true });
+    // Minimal C5-CAT-01 row omits §7.2-required presence fields (name, workspaceLabel,
+    // cliHost, workStatus, startedAt); catRow fails closed with trunk_schema_missing_field.
+    expect(validateTrunkRecord(wrap(H2A_WIRE_FIXTURE.c5Cat01MinimalRow))).toEqual({
+      ok: false, code: 'trunk_schema_missing_field', field: 'rows[0].name',
+    });
   });
 });

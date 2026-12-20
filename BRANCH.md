@@ -22,6 +22,7 @@ Add the `@sentropic/cluster-mesh@0.33.0` workstation subpaths, reconcile SG-8 `c
   - `packages/cluster-mesh/src/trunk/records.ts`
   - `packages/cluster-mesh/src/workstation/**`
   - `packages/cluster-mesh/tests/workstation/**`
+  - `scripts/ci/package-qualification-dag.test.mjs`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -30,14 +31,20 @@ Add the `@sentropic/cluster-mesh@0.33.0` workstation subpaths, reconcile SG-8 `c
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `api/drizzle/*.sql`
   - `.github/workflows/**`
+  - `package-lock.json`
 - **Exception process**:
   - Declare exception ID `BRCM1-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
+  - [x] BRCM1-EX5 — Allow conditional path `package-lock.json`: refreshed via `make lock-root` (`packages/cluster-mesh` `0.31.5` -> `0.33.0`, 1-line diff) to satisfy the CI release-train lock-sync check in `changes`. Impact: root lockfile matches `packages/cluster-mesh/package.json` with zero dependency-graph changes. Rollback: revert the lockfile sync commit alongside the version bump.
+  - [x] BRCM1-EX6 — Allow conditional path `.github/workflows/ci.yml` (plus `scripts/ci/package-qualification-dag.test.mjs`): add a Node 22 import smoke step on `validate-cluster-mesh` `matrix.lane == 'source'`, importing `./workstation/*`, `./trunk`, and `./node-enrolment/wire` from the packed candidate tarball. Impact: piggybacks on the existing 7-leg matrix (no extra runner slot, no `Makefile` change); triggers `global` CI fan-out once. Rollback: revert the CI step commit.
 
 ## Feedback Loop
 - `BRCM1-EX0` — `acknowledge`: Target version is `0.33.0` (not `0.32.0`, reserved by `#1293`).
 - `BRCM1-EX1` — `acknowledge`: `packages/cluster-mesh/package.json` keeps `engines.node` as `>=24.15.0 <25.0.0 || >=25.9.0` because existing tests `tests/session-archive/surface.spec.ts` and `tests/storage/sqlite-generations.spec.ts` enforce the `node:sqlite` `3.51.3` floor; `./workstation/*`, `./trunk`, and `./node-enrolment/wire` use only Node 22+ built-ins (no `node:sqlite`) and all 8 built subpaths imported cleanly on Node `v22.22.1`. (`LLM_MESH_NODE_IMAGE=node:22-bookworm-slim make test-cluster-mesh` hit npm 10 `EBADPLATFORM` on `@esbuild/aix-ppc64@0.28.2` inside `locked-tools.mjs`, unrelated to `cluster-mesh`.) `h2a` has no `.npmrc` or `engine-strict`, so Node 22 installs with only an `EBADENGINE` warning.
-- `BRCM1-EX2` — `acknowledge`: Subpath import-graph boundary guard runs inside `packages/cluster-mesh/tests/workstation/subpath-imports.spec.ts` so it executes automatically in `validate-cluster-mesh` `source` lane without touching `.github/workflows/ci.yml` (avoiding `global` CI fan-out on saturated runners).
+- `BRCM1-EX2` — `acknowledge`: Subpath import-graph boundary guard runs inside `packages/cluster-mesh/tests/workstation/subpath-imports.spec.ts` so it executes automatically in `validate-cluster-mesh` `source` lane without adding a separate CI workflow.
 - `BRCM1-EX3` — `acknowledge`: Pure verbatim moves from `h2a` `origin/main` (`62a2e3924`) (`terminal-modes.ts`, `reset-relay.ts`, `session-links.ts`, `screen-shadow.ts`, `terminal-reply-filter.ts`, `cli-question.ts`) are isolated in dedicated `refactor:` commits separate from net-new `feat:` commits so move counts and net-new counts remain auditable.
+- `BRCM1-EX4` — `acknowledge`: Four already-pushed net-new commits exceed the 150-prod-line cap (`ad3fd5ca5` +221 L, `6620b0908` +320 L, `a95f66c50` +333 L, `52c3ea11b` +262 L). Rationale: atomic one-module commits already pushed; history rewrite and force-push are forbidden. Impact: wider per-commit review granularity on those four commits only; every new commit stays under 150 lines. Rollback: revert per commit (`git revert <sha>`).
+- `90%-target-accounting` — `acknowledge`: PR-S-CM1 alone = **88.1%** net-new excl. G0 / **84.4%** incl. G0 (`1,446` net-new prod L vs `h2a` M1 Cut B `195` / `267` L); total prod add `3,845` L = **95.2%** excl. G0 / **93.5%** incl. G0; cumulative broad (pre-`PR-H1` deletions) = **59.1%** excl. G0 / **59.0%** incl. G0. **"Provably 90%" is reached only after PR-S-CM2, in the excl.-G0 accounting (both figures always shown).** Reproducible command: `node /home/antoinefa/src/h2a/tmp/h-cond/remote-v6/recut/tools/count.mjs <repo> <sha> <pathspec>` at `sentropic` base `c97c93565ed2142b9d2eda50e4d63c400fe51260`, head `4b7b23b753bf84ad03af5aceee4dae62c157cc32`, and `h2a` `origin/main` `8d3b4b1ca20e9b34ca30f2ab3bfebe42c9c8891c` (unchanged from `62a2e39241b7482d6364c2a85f2a08a3b24aed43` for counted code paths).
+- `publish-order` — `acknowledge`: `@sentropic/cluster-mesh@0.33.0` MUST be published to npm **before** `h2a` `PR-H1` bumps its `@sentropic/cluster-mesh` dependency pin and deletes the moved modules.
 
 ## AI Flaky tests
 - None accepted.
@@ -93,3 +100,12 @@ Add the `@sentropic/cluster-mesh@0.33.0` workstation subpaths, reconcile SG-8 `c
   - [x] Run `count.mjs` at pinned SHAs and include both figures (with and without G0) in PR body.
   - [ ] Push branch, open ready PR (not draft), monitor CI to green, close findings.
   - [ ] Run `make clean-node-modules ENV=test-rcm1` and `make down ENV=test-rcm1`.
+
+- [ ] **Lot 7 — Mistral review fix round**
+  - [x] Record `BRCM1-EX4` for the 4 already-pushed commits exceeding 150 prod lines (`ad3fd5ca5`, `6620b0908`, `a95f66c50`, `52c3ea11b`) without history rewrite.
+  - [x] State the 90% accounting plainly (88.1% excl. G0 / 84.4% incl. G0; 90% reached after PR-S-CM2 excl. G0) and publish order (`0.33.0` before `h2a` PR-H1 pin bump).
+  - [x] Sync root `package-lock.json` to `0.33.0` via `make lock-root` (`BRCM1-EX5`).
+  - [x] Add real `h2a` `toWireRow` JSON fixture with provenance SHA to `tests/workstation/sg8-conformance.spec.ts`.
+  - [x] Add Node 22 import smoke step on `validate-cluster-mesh` `matrix.lane == 'source'` (`BRCM1-EX6`) and update `scripts/ci/package-qualification-dag.test.mjs`.
+  - [x] Run bounded local tests (`sg8-conformance`, `test-ci-package-qualification-dag`, `test-ci-expected-results`, `test-ci-unit-graph`, `test-ci-consumer-contracts`, `test-ci-compatibility`, `test-publishable-manifests`, `test-ci-dag`, `test-ci-static`, `make scope-check`).
+  - [ ] Push atomic commits (<150 lines each), update PR #1296 body, and monitor CI to green.
