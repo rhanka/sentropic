@@ -53,8 +53,8 @@
 - [x] **Lot 1 — Remote image receipt and publisher scripts**
   - [x] Allow `remote` in `scripts/ci/image-receipt.mjs` (`producer: validate-remote`) and `scripts/ci/public-image.mjs` (`sentropic-remote`).
   - [x] Add `scripts/ci/publish-remote-image.mjs` (main-only guard, receipt verification, immutable sha tag collision refusal, anonymous pull check, digest verification, `GITHUB_OUTPUT` + `remote-image.published.json`).
-- [ ] **Lot 2 — Release receipt extension**
-  - [ ] Add `publish-remote-image` to `CHAIN_DELIVERY` and `--remote` flag in `scripts/ci/release-receipt.mjs`, recording `configDigest`, `archiveDigest`, and pushed manifest `digest` (validated when present and required when published).
+- [x] **Lot 2 — Release receipt extension**
+  - [x] Add `publish-remote-image` to `CHAIN_DELIVERY` and `--remote` flag in `scripts/ci/release-receipt.mjs`, recording `configDigest`, `archiveDigest`, and pushed manifest `digest` (validated when present and required when published).
 - [ ] **Lot 3 — Workflow wiring**
   - [ ] Keep `validate-remote` running on main pushes even when `tested_tree == 'true'`, and save/upload `remote-image` artifact on main pushes without altering the 13 `packages/remote/Makefile` steps.
   - [ ] Add main-only `publish-remote-image` job (`packages: write`, `concurrency: remote-image-publication`, `make ci-load-image`, `make docker-login`, `node scripts/ci/publish-remote-image.mjs`, upload `ghcr-remote-publication`).
