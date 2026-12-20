@@ -13,7 +13,7 @@ const H2A_WIRE_FIXTURE = JSON.parse(
   joinedExcludedRow: Record<string, unknown>;
   c5Cat01MinimalRow: Record<string, unknown>;
 };
-import { enrolmentFingerprint, jcsCanonicalize } from '../../src/node-enrolment/index.js';
+import { enrolmentFingerprint, jcsCanonicalize } from '../../src/node-enrolment/wire.js';
 import {
   buildTrunkCatalogueDeltas,
   buildTrunkCatalogueSnapshot,
