@@ -61,7 +61,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     const mirrorDir = parseFlag(rest, '--mirror-dir'), envFile = parseFlag(rest, '--env-file');
     const trusted = parseFlag(rest, '--agy-trusted-workspace');
     const receipt = await pilot.launchHeadlessLane({
-      laneName, conductor, callerPid: process.ppid, profile, role,
+      laneName, conductor, profile, role,
       worktree: resolve(worktree), authorizedRepoRoot: resolve(repoRoot),
       ...(model ? { model } : {}), ...(effort ? { effort } : {}),
       ...(mirrorDir ? { mirrorDir: resolve(mirrorDir) } : {}),

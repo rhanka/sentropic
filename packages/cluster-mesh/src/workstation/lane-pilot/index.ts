@@ -33,6 +33,7 @@ const readOpt = (p: string): string | undefined => { try { return readFileSync(p
 export interface LanePilotOptions {
   readonly policy?: WorkstationPolicy; readonly supervisorDeps?: SupervisorDeps;
   readonly admissionProbes?: AdmissionProbes; readonly doctorDeps?: DoctorDeps;
+  readonly ipcSocket?: unknown; readonly expectedUid?: number;
   readonly peerCredReader?: PeerCredReader; readonly readCgroup?: (pid: number) => string;
   readonly systemdRunBin?: string;
 }
@@ -65,7 +66,9 @@ export function createLanePilot(opts: LanePilotOptions = {}): LanePilotPort {
       if (!nodeCheck.ok) return refused(req, runId, stateDir, 'lane-runtime-unsupported-node', nodeCheck.reason ?? 'unsupported node');
       if (!LANE_NAME_RE.test(req.laneName) || !LANE_NAME_RE.test(req.conductor)) return refused(req, runId, stateDir, 'lane-worktree-invalid', 'invalid laneName or conductor');
       const caller = verifyCallerCgroup({
-        callerPid: req.callerPid,
+        ...(req.callerPid !== undefined ? { callerPid: req.callerPid } : {}),
+        ...(opts.ipcSocket !== undefined ? { ipcSocket: opts.ipcSocket } : {}),
+        ...(opts.expectedUid !== undefined ? { expectedUid: opts.expectedUid } : {}),
         ...(opts.peerCredReader ? { peerCredReader: opts.peerCredReader } : {}),
         ...(opts.readCgroup ? { readCgroup: opts.readCgroup } : {}),
       });
