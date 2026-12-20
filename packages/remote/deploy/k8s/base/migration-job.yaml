@@ -7,14 +7,14 @@
 # Job cannot drift from them.
 #
 # Ownership split (r4, post-merge): first application has one executable
-# owner — this Job. It applies both reviewed files from `deploy/sql` in
+# owner — this Job. It applies the three reviewed files from `deploy/sql` in
 # dependency order: the step-up / control-state migration
 # (`remote.step_up_jti`, `remote.v1_control_state`, the two restricted
 # maintenance functions and their grants), carried verbatim from the server
 # branch `feat/remote-monday-server` (`packages/remote/deploy/sql/step-up-schema.sql`
 # there; content stays server-owned), runs first because the audit reconciler
 # reads `remote.v1_control_state`; then this branch's own `audit-schema.sql`,
-# resolved to the extended r4 version. The probes below verify the objects and
+# followed by `enrollment.sql` for Cluster Mesh. The probes below verify the objects and
 # privileges with real connections and fail closed if anything is missing.
 apiVersion: batch/v1
 kind: Job
@@ -31,7 +31,7 @@ metadata:
 spec:
   backoffLimit: 0
   # A bounded overall deadline: the probes are local catalog reads and the
-  # apply is two small files, so ten minutes is generous. Without it a Job
+  # apply is three small files, so ten minutes is generous. Without it a Job
   # whose database is unreachable at connect time would retry forever.
   activeDeadlineSeconds: 600
   # The finished Job and its credential-projecting pod spec persist for 24
@@ -130,18 +130,18 @@ spec:
                   "/* neighbor-fingerprint */ select md5(coalesce(string_agg(x, ',' order by x), '')) from (select n.nspname || '.' || c.relname || ':' || c.relkind::text as x from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast', 'remote', 'audit') and c.relkind in ('r', 'v', 'm', 'S', 'f') union all select n.nspname || '.' || c.relname || '.' || a.attname || ':' || format_type(a.atttypid, a.atttypmod) from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on n.oid = c.relnamespace where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast', 'remote', 'audit') and c.relkind in ('r', 'v', 'm', 'S', 'f') and a.attnum > 0 and not a.attisdropped union all select n.nspname || '.' || c.relname || ':owner=' || o.rolname || ':acl=' || coalesce(c.relacl::text, '-') from pg_class c join pg_namespace n on n.oid = c.relnamespace join pg_roles o on o.oid = c.relowner where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast', 'remote', 'audit') and c.relkind in ('r', 'v', 'm', 'S', 'f') union all select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast', 'remote', 'audit') union all select n.nspname || '.' || p.proname || ':owner=' || o.rolname || ':acl=' || coalesce(p.proacl::text, '-') || ':args=' || p.proargtypes::text || ':argnames=' || coalesce(array_to_string(p.proargnames, ','), '-') || ':src=' || md5(coalesce(p.prosrc, '')) || ':bin=' || md5(coalesce(p.probin::text, '')) from pg_proc p join pg_namespace n on n.oid = p.pronamespace join pg_roles o on o.oid = p.proowner where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast', 'remote', 'audit')) t"
               }
               neighbor_before="$$(neighbor_fingerprint)"
-              # One executable owner: this Job applies both reviewed files in
+              # One executable owner: this Job applies the three reviewed files in
               # dependency order — the step-up / control-state migration first
               # (carried verbatim from feat/remote-monday-server), then the
-              # extended audit schema whose reconciler reads the control row.
-              for script in /sql/step-up-schema.sql /sql/audit-schema.sql; do
+              # audit schema whose reconciler reads the control row, then enrollment.
+              for script in /sql/step-up-schema.sql /sql/audit-schema.sql /sql/enrollment.sql; do
                 printf 'applying %s\n' "$$script"
                 psql "$$migration_url" -v ON_ERROR_STOP=1 -q -f "$$script"
               done
               neighbor_after="$$(neighbor_fingerprint)"
               [ "$$neighbor_before" = "$$neighbor_after" ] || { printf 'the migration touched a neighboring object\n' >&2; exit 1; }
 
-              # Both migrations ran above; fail closed unless BOTH server-side
+              # Fail closed unless both control-state
               # objects exist — a distinct count of two, never "at least one",
               # so a half-applied migration cannot pass with misleading later
               # permission errors.
@@ -238,6 +238,10 @@ spec:
                                'DELETE FROM remote.step_up_jti'; do
                 expect_denied "$$app_url" "$$statement"
               done
+              # Verify the actual app connection can read the service list and lock a request.
+              psql "$$app_url" -v ON_ERROR_STOP=1 -q -c \
+                'select accepted_services from remote.cme_enrolments limit 0; select ceremony_ref from remote.cme_ceremonies limit 0 for update' >/dev/null
+              expect_denied "$$writer_url" 'SELECT accepted_services FROM remote.cme_enrolments LIMIT 0'
               printf 'control-state grants verified\n'
 
               # r4 D4: remote_app holds EXECUTE on both maintenance functions.

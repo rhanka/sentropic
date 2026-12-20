@@ -7,7 +7,7 @@ export interface PromptBarOptions {
 }
 
 const quickChips: readonly (readonly [string, string, string?])[] = [
-  ['1 (Approve)', '1\r', '1 (Accepter)'], ['2 (Deny)', '2\r', '2 (Refuser)'], ['Esc', '\x1b', 'Échap'], ['Tab', '\t'],
+  ['1', '1'], ['2', '2'], ['3', '3'], ['Esc', '\x1b', 'Échap'], ['Tab', '\t'],
   ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['←', '\x1b[D'], ['→', '\x1b[C'], ['Ctrl-C', '\x03'], ['Enter', '\r', 'Entrée'],
 ];
 
