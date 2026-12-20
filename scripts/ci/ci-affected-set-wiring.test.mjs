@@ -114,12 +114,24 @@ test('ci-gate fail-closed holds end-to-end on the real workflow under merge_grou
       `${event}: ci-gate itself is excluded from its own expected list`);
     assert.ok(!selected.some((row) => isJob(row, 'test-e2e')),
       `${event}: test-e2e excluded when the affected set is empty`);
-    // And the same workflow with every lane selected keeps test-e2e required:
-    // a skip there must fail the gate. tested_tree stays 'false': same-tree
-    // evidence is what legitimately short-circuits the heavy suites.
+    // And the same workflow with every lane selected keeps the event-appropriate
+    // heavy lane required: a skip there must fail the gate. On pull_request
+    // Q4 defers test-e2e to the merge queue, so the proof lane is test-ui
+    // (still selected on PRs); on merge_group it is test-e2e itself.
+    // tested_tree stays 'false': same-tree evidence is what legitimately
+    // short-circuits the heavy suites.
     const full = Object.fromEntries(Object.keys(empty).map((key) => [key, 'true']));
     full.tested_tree = 'false';
+    const proofLane = event === 'pull_request' ? 'test-ui' : 'test-e2e';
     const fullExpected = workflowExpected(ci, { changes: full, event, ref: 'refs/heads/main' });
+    // Q4: on pull_request the heavy suites are excluded by event, explicitly.
+    if (event === 'pull_request') {
+      assert.ok(!fullExpected.some((row) => isJob(row, 'test-e2e') && row.selected),
+        'pull_request: test-e2e is excluded by event under full lanes (Q4)');
+    } else {
+      assert.ok(fullExpected.some((row) => isJob(row, 'test-e2e') && row.selected),
+        `${event}: test-e2e stays selected under full lanes (Q4)`);
+    }
     const runRow = (row, skipJob = null) => ({
       job: row.job,
       conclusion: skipJob && isJob(row, skipJob) ? 'skipped'
@@ -130,13 +142,13 @@ test('ci-gate fail-closed holds end-to-end on the real workflow under merge_grou
       executed: fullExpected.map((row) => runRow(row)),
     });
     assert.equal(gate.ok, true, `${event}: full selection passes when everything succeeds`);
-    const skippedE2e = evaluateExpected({
+    const skippedHeavy = evaluateExpected({
       expected: fullExpected,
-      executed: fullExpected.map((row) => runRow(row, 'test-e2e')),
+      executed: fullExpected.map((row) => runRow(row, proofLane)),
     });
-    assert.equal(skippedE2e.ok, false, `${event}: a skipped test-e2e fails the gate under full selection`);
-    assert.ok(skippedE2e.failures.some((row) => isJob(row, 'test-e2e')),
-      `${event}: the failure names test-e2e`);
+    assert.equal(skippedHeavy.ok, false, `${event}: a skipped ${proofLane} fails the gate under full selection`);
+    assert.ok(skippedHeavy.failures.some((row) => isJob(row, proofLane)),
+      `${event}: the failure names ${proofLane}`);
   }
 });
 
