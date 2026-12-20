@@ -21,6 +21,7 @@
   - `packages/cluster-mesh/src/modules/catalog.ts`
   - `packages/cluster-mesh/tests/live-sloc-*.spec.ts`
   - `packages/cluster-mesh/tests/modules/registry.spec.ts`
+  - `packages/cluster-mesh/tests/workstation/package-surface.spec.ts`
   - `packages/cluster-mesh/tests/fixtures/engram-live-contract-probe.json`
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
   - `package-lock.json`
@@ -110,6 +111,7 @@
   - [x] Finding 5: Drizzle `live_git_sloc_prs_state_idx` direction aligned with migration 0027; DDL-executing migration test added.
   - [x] Finding 6: generation write-sequence table (`cm_live_sloc_generations` / `control.live_git_sloc_generations`, migration 0028); all window and ordering comparisons use the sequence.
   - [x] Fix round 2 (2026-12-20): normalize date-only `from`/`to` bounds in `readPrs` (exclusive next-day UTC upper bound for `to`, UTC midnight for `from`) across SQLite and Postgres; add `updated_at DESC, head_oid DESC` tiebreaker in `readPrs` and `readPrDetail`; serialize Postgres `generationSeq` allocation with `pg_advisory_xact_lock(hashtextextended(...))`.
+  - [x] Re-version (2026-12-20): merged `origin/main` (PR `#1296` = `@sentropic/cluster-mesh@0.33.0`) and bumped `@sentropic/cluster-mesh` to `0.35.0` (skipping `0.33.1` claimed by `#1292` and `0.34.0` claimed by `#1293`); widened `comments.range` to `>=0.21.0 <0.36.0`, updated `host-entry.ts`, `registry.spec.ts`, selected packaging fixture, and regenerated root and API lockfiles via `make lock-root` / `make lock-api`.
   - [ ] Lot gate: qualify the updated head in CI (all jobs green except external flakes).
 - [ ] **Lot 7 — SLOC computation projectors (BLOCKED upstream)**
   - [ ] SLOC-2a/2b/2d/2e/3c: per-commit projector, default-branch rollup, 3-tier per-PR projector, merged_prs basis, generation sync — blocked on `@sentropic/agent-stats-core@0.4.0` (`./sloc`) and `@sentropic/engram-live@0.2.0-pre.2` (`mergedAt`), see Feedback Loop. Not duplicated in sentropic per the single-rule-source rule.

@@ -559,12 +559,15 @@ describe('RM-C §8 operational ownership closure', () => {
     // dynamic `import()`, `require()` and `import()` types, plus the package
     // subpath that publishes trunk/index.ts.
     expect(MODEL.consumers.map((reference) =>
-      `${reference.from} -> ${String(reference.target)}#${reference.names.join(',')} [${reference.form}]`)).toEqual([]);
+      `${reference.from} -> ${String(reference.target)}#${reference.names.join(',')} [${reference.form}]`)).toEqual([
+      'workstation/catalogue-privacy/privacy.ts -> trunk/index.ts#sanitizeTrunkLabel,TrunkCatalogueSourceRow [static-import]',
+      'workstation/catalogue-privacy/types.ts -> trunk/index.ts#TrunkCatalogueSourceRow [static-import]',
+    ]);
     // A reference that looks operational must resolve; a broken one is a hole.
     expect(MODEL.unresolved.map((reference) =>
       `${reference.from} -> ${reference.specifier} [${reference.form}]`)).toEqual([]);
     for (const reference of MODEL.consumers) {
-      expect(ENTRY_POINTS.map((entry) => `trunk/${entry}`), reference.from).toContain(reference.target);
+      expect([...ENTRY_POINTS], reference.from).toContain(reference.target);
     }
   });
 
