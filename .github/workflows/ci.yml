@@ -6,6 +6,8 @@ on:
   pull_request:
     # BR861-EX1 and BR-E2-EX1: integration topics qualify without publishing.
     branches: [main, feat/immo-861-integration, feat/engram-e2-integration, feat/live-stt-l1c, feat/remote-r1-mesh]
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
     inputs:
       decision_fixtures_only:
@@ -60,8 +62,10 @@ env:
 
 # BR76-EX1 — capacity reservation: cancel only superseded PR attempts; main
 # releases are never cancelled and serialize on one group (no release overlap).
+# BRCIQ-EX1 — merge_group runs take their own group (head_ref) so they neither
+# cancel each other nor pull_request runs.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event.merge_group.head_ref || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # BR77-EX1: independent jobs use hosted-runner scheduling; no per-index mutexes.
@@ -120,17 +124,17 @@ jobs:
 
   enforce-package-bump:
     runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
       - name: Check version bump for packages with src changes
         env:
-          BASE: ${{ github.base_ref }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.base_ref || github.event.merge_group.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: |
           set -eu
           git fetch origin "$BASE" >/dev/null 2>&1
@@ -177,8 +181,8 @@ jobs:
       # a changed package without a boundary entry cannot take any fast path.
       - name: Check consumer-contract coverage for changed packages
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: |
           set -eu
           export MERGE_BASE="$(git merge-base "$BASE_SHA" "$HEAD_SHA")"
@@ -342,6 +346,10 @@ jobs:
       matched_filters: ${{ steps.filter.outputs.changes }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          # BRCIQ-EX4: full history so the dorny/paths-filter base..ref diff resolves
+          # under merge_group, where base_sha is the queue base, not the checkout ref.
+          fetch-depth: 0
       # Enforces the "Keep `api` and `ui` in sync with API_VERSION / UI_VERSION"
       # note below. That invariant was a comment, so nothing caught a drift: a
       # path feeding the content-sha but missing from the filter skips publish
@@ -375,6 +383,9 @@ jobs:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         id: filter
         with:
+          # BRCIQ-EX1: merge_group provides base_sha/head_sha instead of pull_request base/head.
+          base: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
           filters: |
             engram_e2:
               - 'packages/cluster-mesh/**'
@@ -777,6 +788,8 @@ jobs:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         id: publishable_files
         with:
+          base: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
           list-files: json
           filters: |
             publishable_package_files:
@@ -784,7 +797,9 @@ jobs:
       - name: Select E2 topic and final integration qualification (BR-E2-EX1)
         id: engram_e2_scope
         env:
-          SELECTED: ${{ (github.base_ref == 'feat/engram-e2-integration' || (github.base_ref == 'main' && github.head_ref == 'feat/engram-e2-integration')) && steps.filter.outputs.engram_e2 == 'true' }}
+          # BRCIQ-EX1: merge_group carries head_ref, not github.head_ref; the E2
+          # topic qualification stays pull_request-only (base_ref is empty there).
+          SELECTED: ${{ (github.event_name == 'pull_request' && (github.base_ref == 'feat/engram-e2-integration' || (github.base_ref == 'main' && github.head_ref == 'feat/engram-e2-integration'))) && steps.filter.outputs.engram_e2 == 'true' }}
         run: echo "selected=$SELECTED" >> "$GITHUB_OUTPUT"
       # BR92-EX3: capture only (read-only token). The Make manifest below accepts
       # same-tree pull_request evidence only when every same-tree candidate of
@@ -872,7 +887,7 @@ jobs:
             "testedTree": "${{ steps.tested_tree_capture.outcome == 'success' && 'tested-tree.json' || '' }}",
             "ref": "${{ github.ref }}", "inputs": {"bootstrap_publish_target": "${{ inputs.bootstrap_publish_target || 'none' }}", "capacity_publish_dry_run": ${{ inputs.capacity_publish_dry_run || false }}},
             "identity": {"runId": "${{ github.run_id }}", "attempt": "${{ github.run_attempt }}",
-            "headSha": "${{ github.event.pull_request.head.sha || github.sha }}"}}
+            "headSha": "${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}"}}
         run: |
           # BR92-EX3: identify the tree this run actually checks out (the PR merge ref on pull_request).
           export CHECKOUT_TREE="$(git rev-parse 'HEAD^{tree}')"
@@ -927,7 +942,7 @@ jobs:
       CI_MANIFEST_EVENT: ${{ github.event_name }}
       CI_MANIFEST_BOOTSTRAP_TARGET: ${{ inputs.bootstrap_publish_target || 'none' }}
       CI_MANIFEST_BEFORE_SHA: ${{ github.event.before }}
-      CI_MANIFEST_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      CI_MANIFEST_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
@@ -1118,15 +1133,15 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
       - name: Setup Docker
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Qualify compatibility classification, consumer selection, and installed tuples
         run: make test-ci-compatibility test-ci-consumer-contracts test-ci-installed-tuple ENV=test-ci-contracts
       - name: Verify the live dispatch selects every required consumer
         env:
-          VERIFY_BASE: ${{ github.event.pull_request.base.sha || github.event.before || format('origin/{0}', github.event.repository.default_branch) }}
-          VERIFY_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          VERIFY_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || format('origin/{0}', github.event.repository.default_branch) }}
+          VERIFY_HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           VERIFY_CHANGES_JSON: ${{ toJSON(needs.changes.outputs) }}
           VERIFY_EVENT: ${{ github.event_name }}
           VERIFY_REF: ${{ github.ref }}
@@ -1616,7 +1631,7 @@ jobs:
       - name: Qualify standalone client runtime against published peers
         env:
           CANDIDATE_TARBALL: ${{ steps.pack.outputs.tarball }}
-        run: make qualify-published-install TARBALL="$CANDIDATE_TARBALL" PEERS=svelte@5.55.7,@sentropic/chat-ui@0.34.1 REPORT_DIR=tmp/chat-core-package/qualification QUALIFY_HEAD_SHA=${{ github.event.pull_request.head.sha || github.sha }} ENV=test-ci-chat-core
+        run: make qualify-published-install TARBALL="$CANDIDATE_TARBALL" PEERS=svelte@5.55.7,@sentropic/chat-ui@0.34.1 REPORT_DIR=tmp/chat-core-package/qualification QUALIFY_HEAD_SHA=${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }} ENV=test-ci-chat-core
       - name: Retain Chat Core qualification evidence
         uses: actions/upload-artifact@v7
         with:
@@ -4096,6 +4111,8 @@ jobs:
     steps:
       - name: Delete consumed transport artifacts
         # Fork tokens are read-only; cancellation also has the one-day expiry fallback.
+        # BRCIQ-EX1: merge_group has no pull_request payload and always runs on the
+        # base repository, so only pull_request runs need the fork guard.
         if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         with:
