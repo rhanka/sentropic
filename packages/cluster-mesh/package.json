@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/cluster-mesh",
-  "version": "0.32.0",
+  "version": "0.33.0",
   "description": "Injectable Cluster Mesh control-plane contracts, namespace modules, and single-instance runtime.",
   "type": "module",
   "license": "MIT",
@@ -91,26 +91,6 @@
     "./storage/sqlite": {
       "types": "./dist/storage/sqlite/index.d.ts",
       "import": "./dist/storage/sqlite/index.js"
-    },
-    "./messaging/sqlite": {
-      "types": "./dist/messaging/sqlite.d.ts",
-      "import": "./dist/messaging/sqlite.js"
-    },
-    "./messaging/postgres": {
-      "types": "./dist/messaging/postgres.d.ts",
-      "import": "./dist/messaging/postgres.js"
-    },
-    "./dossier-return": {
-      "types": "./dist/dossier-return/index.d.ts",
-      "import": "./dist/dossier-return/index.js"
-    },
-    "./dossier-return/sqlite": {
-      "types": "./dist/dossier-return/sqlite.d.ts",
-      "import": "./dist/dossier-return/sqlite.js"
-    },
-    "./dossier-return/postgres": {
-      "types": "./dist/dossier-return/postgres.d.ts",
-      "import": "./dist/dossier-return/postgres.js"
     },
     "./engram-memory": {
       "types": "./dist/engram-memory/contract.d.ts",
@@ -311,6 +291,30 @@
     "./trunk": {
       "types": "./dist/trunk/index.d.ts",
       "import": "./dist/trunk/index.js"
+    },
+    "./workstation/profile": {
+      "types": "./dist/workstation/profile/index.d.ts",
+      "import": "./dist/workstation/profile/index.js"
+    },
+    "./workstation/enrolment-client": {
+      "types": "./dist/workstation/enrolment-client/index.d.ts",
+      "import": "./dist/workstation/enrolment-client/index.js"
+    },
+    "./workstation/catalogue-privacy": {
+      "types": "./dist/workstation/catalogue-privacy/index.d.ts",
+      "import": "./dist/workstation/catalogue-privacy/index.js"
+    },
+    "./workstation/consent": {
+      "types": "./dist/workstation/consent/index.d.ts",
+      "import": "./dist/workstation/consent/index.js"
+    },
+    "./workstation/terminal": {
+      "types": "./dist/workstation/terminal/index.d.ts",
+      "import": "./dist/workstation/terminal/index.js"
+    },
+    "./workstation/process-pilot": {
+      "types": "./dist/workstation/process-pilot/index.d.ts",
+      "import": "./dist/workstation/process-pilot/index.js"
     }
   },
   "files": [
