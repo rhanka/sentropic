@@ -66,10 +66,10 @@ Add the `@sentropic/cluster-mesh@0.33.0` workstation subpaths, reconcile SG-8 `c
   - [x] Implement `src/workstation/catalogue-privacy/{types.ts, privacy.ts, index.ts}` (V9 private-by-default filter, share allowlist/revocation/exclusions/serving-state core, `workspaceId` wire projection).
   - [x] Add `tests/workstation/consent.spec.ts` and `tests/workstation/catalogue-privacy.spec.ts`.
 
-- [ ] **Lot 3 — Client profile & enrolment client**
+- [x] **Lot 3 — Client profile & enrolment client**
   - [x] Implement `src/workstation/profile/{schema.ts, fetcher.ts, store.ts, index.ts}` (HTTPS-only pinned SHA-256 pre-parse fetcher, no redirect, 16 KiB cap, origin match, revision immutability, atomic `0600` store).
-  - [ ] Implement `src/workstation/enrolment-client/{pkce.ts, token-store.ts, refresh-lock.ts, node-key.ts, ceremony.ts, status-gate.ts, index.ts}` reusing `./node-enrolment/wire`.
-  - [ ] Add `tests/workstation/profile.spec.ts` and `tests/workstation/enrolment-client.spec.ts`.
+  - [x] Implement `src/workstation/enrolment-client/{pkce.ts, token-store.ts, refresh-lock.ts, node-key.ts, ceremony.ts, status-gate.ts, index.ts}` reusing `./node-enrolment/wire`.
+  - [x] Add `tests/workstation/profile.spec.ts` and `tests/workstation/enrolment-client.spec.ts`.
 
 - [ ] **Lot 4 — Pure terminal & modal detector moves (`h2a` -> `cluster-mesh`)**
   - [ ] Move `terminal-modes.ts`, `reset-relay.ts`, `session-links.ts` verbatim from `h2a` `origin/main` (`62a2e3924`).
