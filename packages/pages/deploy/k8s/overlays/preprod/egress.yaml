@@ -1,0 +1,74 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: pages-egress
+  annotations:
+    # The cluster has no egress FQDN policy, so every destination below is a
+    # selector or a literal address. Nothing else is allowed to leave the pod.
+    pages.sent-tech.ca/egress-rationale: https://github.com/rhanka/sentropic-apps/blob/main/apps/pages/deploy/db.md
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: pages
+  policyTypes: [Egress]
+  egress:
+    # 1. DNS: kube-dns only, both transports.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # 2. PostgreSQL. Two peers during the v1 transition: the stp-apps
+    #    pages-postgres (v0 sessions, rehearsal 1) and the shared PG17 operated
+    #    by sentropic (pod postgres-0; its allow-pages-to-postgres admits this
+    #    pod). Drop pages-postgres when it is retired after the cutover.
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: pages-postgres
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: sentropic
+              app.kubernetes.io/component: postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+    # 3. OIDC_ISSUER. The Traefik LoadBalancer uses ipMode VIP, so kube-proxy
+    #    DNATs intra-cluster traffic to the Traefik pods on 8443 before policy
+    #    evaluation: this selector pair is the rule that actually matches.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports:
+        - protocol: TCP
+          port: 8443
+    # 3b. Fallback for ipMode Proxy only: the Traefik LoadBalancer address
+    #     (51.79.100.177). Verify the live ipMode before cutover.
+    - to:
+        - ipBlock:
+            cidr: 51.79.100.177/32
+      ports:
+        - protocol: TCP
+          port: 443
+    # 4. OVH object storage, s3.bhs.io.cloud.ovh.net:443.
+    # Measured on 05/12 from inside the prod and preprod Pages pods: a single A
+    # record (TTL 2619 s) and a single AAAA record. Re-measure before any change.
+    - to:
+        - ipBlock:
+            cidr: 54.39.60.208/32
+        - ipBlock:
+            cidr: 2607:5300:205:700::1/128
+      ports:
+        - protocol: TCP
+          port: 443
