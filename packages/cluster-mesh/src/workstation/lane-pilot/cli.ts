@@ -6,6 +6,7 @@ import { createLanePilot } from './index.js';
 import { checkNodeRuntimeVersion } from './runtime-pin.js';
 import { executeSupervisedLane, type SupervisorRunPlan } from './supervisor.js';
 import { LANE_EXIT_REFUSED, type HeadlessEngineProfile, type HeadlessLaneRole, type LaneEffort } from './types.js';
+import { rehydrateExternalWorktreeLock } from './worktree.js';
 
 export function parseFlag(args: readonly string[], name: string): string | undefined {
   const idx = args.indexOf(name);
@@ -40,8 +41,10 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     const stateFile = rest[0];
     if (!stateFile) { process.stderr.write('missing supervisor state file\n'); return 2; }
     const plan = JSON.parse(readFileSync(stateFile, 'utf8')) as SupervisorRunPlan;
+    const lock = plan.lockRef ? rehydrateExternalWorktreeLock(plan.lockRef) : undefined;
+    lock?.stampSupervisor(process.pid);
     const capacity = createFileCapacityAdmission({ stateDir: plan.stateDir, policy: plan.policy, generationId: 'lane-pilot' });
-    const receipt = await executeSupervisedLane(plan, { capacity });
+    const receipt = await executeSupervisedLane(lock ? { ...plan, lock } : plan, { capacity });
     return receipt.state === 'done' ? 0 : 1;
   }
   if (cmd === 'run') {

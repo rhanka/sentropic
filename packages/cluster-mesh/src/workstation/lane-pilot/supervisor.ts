@@ -16,13 +16,14 @@ import {
   type HeadlessLaneReceipt, type HeadlessLaneRequest, type LaneErrorCode,
   type LaneOwnershipManifest, type LaneState, type LockedProcessProfile, type WorkstationPolicy,
 } from './types.js';
-import type { VerifiedWorktree, WorktreeLockHandle } from './worktree.js';
+import type { VerifiedWorktree, WorktreeLockHandle, WorktreeLockRef } from './worktree.js';
 
 export interface SupervisorRunPlan {
   readonly runId: string; readonly req: HeadlessLaneRequest; readonly policy: WorkstationPolicy;
   readonly stateDir: string; readonly worktree: VerifiedWorktree; readonly model: string;
   readonly runTmp: string; readonly resultPath: string; readonly manifestPath: string;
   readonly doneFile: string; readonly supervisorUnit?: string; readonly lock?: WorktreeLockHandle;
+  readonly lockRef?: WorktreeLockRef;
 }
 
 export interface SupervisorDeps {

@@ -4,7 +4,7 @@ import { closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, read
 import { dirname, join } from 'node:path';
 import type { WorkstationPolicy } from './types.js';
 
-const AI_TRAILER_RE = /(?:^|\n)\s*(?:co-authored-by|claude-session|generated-by|generated\s+with)\s*:|claude\.com\/claude-code|claude\.ai\/code\/session_|🤖/i;
+const AI_TRAILER_RE = /(?:^|\n)\s*(?:(?:co-author(?:ed)?(?:[-\s]+by)?|claude-session|generated[-\s]+by|generated[-\s]+with)\s*:|generated\s+(?:with|by)\s+(?:\[|claude|mistral|vibe|codex|gemini|copilot|cursor|antigravity|ai\b)|co-author(?:ed)?\s+by\s+\S)|claude\.com\/claude-code|claude\.ai\/code\/session_|🤖/i;
 const PYTHON_EXT_RE = /\.(?:py|pyw|pyi)$/i;
 const PYTHON_SHEBANG_RE = /^#!\s*(?:\/\S*\/)?(?:env\s+(?:-\S+\s+)*)?python(?:\d+(?:\.\d+)*)?(?:\s|$)/i;
 const SHA_RE = /^[0-9a-f]{40}$/;

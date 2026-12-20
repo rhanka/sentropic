@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createFileCapacityAdmission, evaluateLaneAdmission, type AdmissionProbes } from './admission.js';
@@ -35,7 +35,7 @@ export interface LanePilotOptions {
   readonly admissionProbes?: AdmissionProbes; readonly doctorDeps?: DoctorDeps;
   readonly ipcSocket?: unknown; readonly expectedUid?: number;
   readonly peerCredReader?: PeerCredReader; readonly readCgroup?: (pid: number) => string;
-  readonly systemdRunBin?: string;
+  readonly systemdRunBin?: string; readonly systemdRunTimeoutMs?: number;
 }
 
 /** Create the headless workstation lane-pilot port (sibling to `process-pilot`). */
@@ -90,10 +90,35 @@ export function createLanePilot(opts: LanePilotOptions = {}): LanePilotPort {
       if (req.foreground) { lock.handle.stampSupervisor(process.pid); return executeSupervisedLane(plan, { ...opts.supervisorDeps, capacity }); }
       // N3: detached supervisor runs inside its own transient user service, decoupled from caller cgroup.
       const stateFile = join(runsDir, `${runId}.sup-state.json`);
-      writeJsonAtomic(stateFile, { ...plan, lock: undefined });
+      const lockRef = { lockDir: lock.handle.lockDir, lockFile: lock.handle.lockFile, token: lock.handle.token };
+      writeJsonAtomic(stateFile, { ...plan, lock: undefined, lockRef });
       const svc = buildSupervisorServiceArgs({ runId, nodeBin: process.execPath, cliPath: fileURLToPath(new URL('./cli.js', import.meta.url)), supervisorStatePath: stateFile });
-      const child = spawn(opts.systemdRunBin ?? 'systemd-run', [...svc.argv], { detached: true, stdio: 'ignore' });
-      child.unref(); if (child.pid) lock.handle.stampSupervisor(child.pid);
+      const timeoutMs = opts.systemdRunTimeoutMs ?? 10_000;
+      const spawnRes = await new Promise<{ ok: true } | { ok: false; reason: string }>((resolveSpawn) => {
+        let settled = false, stderrBuf = '';
+        const finishSpawn = (r: { ok: true } | { ok: false; reason: string }) => {
+          if (settled) return;
+          settled = true; clearTimeout(timer); resolveSpawn(r);
+        };
+        const child = spawn(opts.systemdRunBin ?? 'systemd-run', [...svc.argv], { stdio: ['ignore', 'ignore', 'pipe'], detached: true });
+        const timer = setTimeout(() => {
+          try { child.kill('SIGTERM'); } catch { /* exited */ }
+          child.stderr?.destroy();
+          finishSpawn({ ok: false, reason: `systemd-run timed out after ${timeoutMs}ms` });
+        }, timeoutMs);
+        timer.unref();
+        child.stderr?.on('data', (chunk: Buffer) => { if (stderrBuf.length < 4096) stderrBuf += chunk.toString('utf8'); });
+        child.once('error', (err) => finishSpawn({ ok: false, reason: `systemd-run failed: ${err.message}` }));
+        child.once('exit', (code, signal) => {
+          if (code === 0) finishSpawn({ ok: true });
+          else finishSpawn({ ok: false, reason: `systemd-run exited with ${signal ?? code}${stderrBuf.trim() ? `: ${stderrBuf.trim()}` : ''}` });
+        });
+      });
+      if (!spawnRes.ok) {
+        try { rmSync(stateFile, { force: true }); } catch { /* best-effort */ }
+        lock.handle.release();
+        return refused(req, runId, stateDir, 'lane-cage-unavailable', spawnRes.reason);
+      }
       writeFileSync(join(runsDir, `${runId}.supervisor-unit`), `${svc.unit}\n`, { mode: 0o600 });
       return { ...baseReceipt(req, runId, stateDir), state: 'started', requestedModel: modelRes.model, effectiveModel: modelRes.model, supervisorUnit: svc.unit };
     },
