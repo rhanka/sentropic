@@ -133,6 +133,7 @@ describe('C7 closed schema and deterministic id (from h2a #1199)', () => {
     }
     expect(validateDecisionAnswerBody({ ...body, requester: { ...body.requester, instance: 42 } })).not.toStrictEqual([]);
     expect(validateDecisionAnswerBody({ ...body, requester: { ...body.requester, h2aSessionId: null } })).not.toStrictEqual([]);
+    expect(validateDecisionAnswerBody({ ...body, requester: ['instance', 'sess'] })).not.toStrictEqual([]);
 
     // Comment field types.
     expect(validateDecisionAnswerBody({ ...body, comment: { ...body.comment, commentId: 42 } })).not.toStrictEqual([]);

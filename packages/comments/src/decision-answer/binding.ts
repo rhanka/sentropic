@@ -116,22 +116,40 @@ export function reduceDecisionAnswer(
   const comment = incoming.comment;
   const boundCodes = new Set(incoming.decisions.filter(d => d.binding === 'bound').map(d => d.code));
 
-  // Same-comment rule first: an edit or archive always supersedes the previous entry
-  // of the same comment, whatever its delivery state — but only when the incoming
-  // revision is strictly newer (Helium M3: a late replay of an unedited comment must
-  // not supersede a newer deposited edit).
-  const sameComment = delivered
+  // Same-comment entries: any deposited entry of this commentId carrying a different
+  // dedupe key (a different revision or archive state of the same comment).
+  const byActivity = (a: DeliveredAnswer, b: DeliveredAnswer) =>
+    activity(a.comment) < activity(b.comment) ? -1 : activity(a.comment) > activity(b.comment) ? 1 : 0;
+  const newestSame = delivered
     .filter(d => d.state === 'deposited' && d.comment.commentId === comment.commentId
-      && d.dedupeKey !== decisionAnswerDedupeKey(comment)
-      && activity(d.comment) < activity(comment))
-    .sort((a, b) => activity(a.comment) < activity(b.comment) ? -1 : activity(a.comment) > activity(b.comment) ? 1 : 0)
+      && d.dedupeKey !== decisionAnswerDedupeKey(comment))
+    .sort(byActivity)
     .at(-1);
-  if (sameComment) {
+
+  // Helium round-2 blocking: a forward archive transition at EQUAL activity
+  // (editedAt unchanged, live → archived) still supersedes — real Pages archives
+  // without bumping editedAt (recorded fixture 2: editedAt null, archived true).
+  // The tie-break keeps M3: a late replay that is not newer (strictly older, or equal
+  // activity without the live→archived transition) supersedes nothing and must NOT
+  // fall through to the cross-comment rule (Helium minor 2: a stale replay of c-1
+  // must not supersede an older c-0 on the same code).
+  const isNewerRevision = newestSame !== undefined && (
+    activity(newestSame.comment) < activity(comment)
+    || (activity(newestSame.comment) === activity(comment) && !newestSame.comment.archived && comment.archived === true));
+
+  if (newestSame && !isNewerRevision) {
+    // Stale replay of a comment whose newer revision is already delivered.
+    if (incoming.supersedes) {
+      return { supersedes: incoming.supersedes, notice: incoming.notice ?? null, supersededKeys: [] };
+    }
+    return { supersedes: null, notice: null, supersededKeys: [] };
+  }
+  if (newestSame) {
     const notice = comment.archived === true ? 'archived' : 'edited';
     return {
-      supersedes: incoming.supersedes ?? { commentId: sameComment.comment.commentId, editedAt: sameComment.comment.editedAt },
+      supersedes: incoming.supersedes ?? { commentId: newestSame.comment.commentId, editedAt: newestSame.comment.editedAt },
       notice: incoming.notice ?? notice,
-      supersededKeys: [sameComment.dedupeKey],
+      supersededKeys: [newestSame.dedupeKey],
     };
   }
   if (incoming.supersedes) {
@@ -144,7 +162,7 @@ export function reduceDecisionAnswer(
     .filter(d => d.state === 'deposited' && d.comment.commentId !== comment.commentId
       && activity(d.comment) <= activity(comment)
       && d.decisions.some(dec => dec.binding === 'bound' && boundCodes.has(dec.code)))
-    .sort((a, b) => activity(a.comment) < activity(b.comment) ? -1 : activity(a.comment) > activity(b.comment) ? 1 : 0)
+    .sort(byActivity)
     .at(-1);
   if (!older) return { supersedes: null, notice: null, supersededKeys: [] };
   return {

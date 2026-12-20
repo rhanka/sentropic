@@ -102,7 +102,7 @@ export function validateDecisionAnswerBody(body: unknown): string[] {
   if (!isNonNegativeInt(b.otherCommentsSinceLast)) errors.push('body.otherCommentsSinceLast: not a non-negative integer');
   if (![null, 'edited', 'archived', 'newer-answer'].includes(b.notice)) errors.push('body.notice: invalid');
   closed(b.requester, 'instance h2aSessionId', 'body.requester', errors);
-  if (b.requester && typeof b.requester === 'object') {
+  if (b.requester && typeof b.requester === 'object' && !Array.isArray(b.requester)) {
     if (!isStr(b.requester.instance)) errors.push('body.requester.instance: not a string');
     if (!isStr(b.requester.h2aSessionId)) errors.push('body.requester.h2aSessionId: not a string');
   }
