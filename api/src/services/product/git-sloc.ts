@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
 import type { LiveSlocStorePort } from '../../../../packages/cluster-mesh/src/live/sloc-port';
-import { MAX_SLOC_MULTI_REPO_CLONES, rollupMultiRepoSummary, TooManySlocReposError } from '../cluster-mesh/live-sloc-rollup';
-import { cursorPage, CURSOR_DEFAULT_LIMIT, type CursorCodec } from './cursor';
+import { rollupMultiRepoSummary, TooManySlocReposError } from '../cluster-mesh/live-sloc-rollup';
+import { cursorPage, CURSOR_DEFAULT_LIMIT, CURSOR_MAX_LIMIT, type CursorCodec } from './cursor';
 import { probe200, productResponse } from './envelope';
 import { disabled, pending, refuse, type GitCaller } from './git-declarations';
 import { permittedWorkspaces } from './git-reads';
-import { SLOC_BASIS_NOTE, SLOC_RULES_VERSION_LABEL, type GitSlocInput } from './git-sloc-input';
+import { SLOC_BASIS_NOTE, SLOC_RULES_VERSION_LABEL, slocWindowRange, type GitSlocInput } from './git-sloc-input';
 
 export type GitSlocCaller = GitCaller & { readonly slocStore?: LiveSlocStorePort };
 
@@ -41,24 +41,40 @@ async function checkDeclarationScope(
   return { ok: true, hasDeclaredWorkspaces: items.length > 0 };
 }
 
+// Lists every declaration page (keyset pagination) so multi-worktree tenants are
+// never silently truncated by a single capped page; dedup happens downstream.
+async function listAllDeclarationRefs(
+  caller: GitCaller, tenantId: string, workspaceId: string | undefined, cloneId: string | undefined,
+): Promise<Array<{ workspaceId: string; cloneId: string }>> {
+  const workspaceIds = workspaceId ? [workspaceId] : await permittedWorkspaces(tenantId, caller.principal);
+  const refs: Array<{ workspaceId: string; cloneId: string }> = [];
+  let after: { updatedAt: string; declarationKey: string } | undefined;
+  for (;;) {
+    const { items, next } = await caller.store.listPage({
+      tenant: caller.tenant, principal: caller.principal, workspaceIds, workspaceId, cloneId,
+      limit: CURSOR_MAX_LIMIT, after,
+    });
+    for (const row of items) {
+      if (row.payload.serverWorkspaceId) refs.push({ workspaceId: row.payload.serverWorkspaceId, cloneId: row.payload.cloneId });
+    }
+    if (!next) return refs;
+    after = next;
+  }
+}
+
 export async function slocSummary(caller: GitSlocCaller, tenantId: string, input: GitSlocInput<'slocSummary'>) {
   if (!caller.enabled) return disabled();
   const basis = input.basis ?? 'default_branch';
   const window = input.window ?? '30d';
   if (caller.slocStore) {
-    const workspaceIds = input.workspaceId ? [input.workspaceId] : await permittedWorkspaces(tenantId, caller.principal);
-    const { items } = await caller.store.listPage({
-      tenant: caller.tenant, principal: caller.principal, workspaceIds, workspaceId: input.workspaceId,
-      cloneId: input.cloneId, limit: MAX_SLOC_MULTI_REPO_CLONES + 50,
-    });
-    if (input.workspaceId && items.length === 0) {
+    const refs = await listAllDeclarationRefs(caller, tenantId, input.workspaceId, input.cloneId);
+    if (input.workspaceId && refs.length === 0) {
       return refuse(404, 'WORKSPACE_NOT_DECLARED', 'Run `stp git init` to declare this repository.');
     }
-    const refs = items.flatMap((row) => row.payload.serverWorkspaceId
-      ? [{ workspaceId: row.payload.serverWorkspaceId, cloneId: row.payload.cloneId }] : []);
+    const range = slocWindowRange(window);
     try {
       const rolled = await rollupMultiRepoSummary(caller.slocStore, tenantId, refs,
-        { rulesVersion: SLOC_RULES_VERSION_LABEL, basis });
+        { rulesVersion: SLOC_RULES_VERSION_LABEL, basis, from: range.from ?? undefined, to: range.to ?? undefined });
       return productResponse(200, {
         status: 'ok', rulesVersion: SLOC_RULES_VERSION_LABEL, window, basis, basisNote: SLOC_BASIS_NOTE,
         totals: rolled.totals, commitCount: rolled.commitCount, prCounts: rolled.prCounts,
