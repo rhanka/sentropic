@@ -63,7 +63,7 @@ Add `@sentropic/cluster-mesh/workstation/lane-pilot` and the `cluster-mesh-lane`
   - [x] Initialize `BRANCH.md` from `plan/BRANCH_TEMPLATE.md` with scope boundaries.
 
 - [ ] **Lot 1 — Policy, worktree, caller identity, admission (A.1-A.3, B5, M4, N3 lock)**
-  - [ ] Implement `types.ts` and `policy.ts` (defaults, model allowlist, `0600` config loader, `dockerApprovedRepos`).
+  - [x] Implement `types.ts` and `policy.ts` (defaults, model allowlist, `0600` config loader, `dockerApprovedRepos`).
   - [ ] Implement `worktree.ts` (linked worktree check, external lock `<stateDir>/locks/<sha256>.lock` per N3) and `caller-cgroup.ts` (`h2a-agents-lanes.slice` check, `SO_PEERCRED` resolver port per B5).
   - [ ] Implement `admission.ts` (disk/docker/lane-slice counts excluding conductors, `reserveBeforeSpawn` at scope entry per M4).
 
