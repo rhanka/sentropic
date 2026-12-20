@@ -137,9 +137,11 @@ test('createRemoteServer forwards verifyWorkspace to RemoteBroker and fails clos
   let admitted!: Parameters<Parameters<typeof createRemoteServer>[0]['trunk']['install']>[0]['onAdmitted'];
   let browserUpgrade!: Parameters<Parameters<typeof createRemoteServer>[0]['browser']['install']>[1];
   const seenAuth: string[] = [];
+  const seenPaths: string[] = [];
   const api = createServer((req, res) => {
     seenAuth.push(req.headers.authorization ?? '');
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    seenPaths.push(url.pathname);
     if (url.pathname === '/api/v1/workspaces/ws-ok/remote-verify' &&
         url.searchParams.get('principalId') === 'owner-1' &&
         url.searchParams.get('tenantId') === 'sentropic') {
@@ -195,8 +197,28 @@ test('createRemoteServer forwards verifyWorkspace to RemoteBroker and fails clos
     assert.ok(part && part.t === 'cat.snapshot.part',
       JSON.stringify({ frames: frames.map((f) => f.t), seenAuth, receipts: receipts.map((r) => [r.event, r.count]) }));
     assert.deepEqual(part.rows.map((r) => [r.sid, r.workspaceId, r.workspaceName]), [['ok', 'ws-ok', 'Verified WS']]);
+    assert.deepEqual([...new Set(seenPaths)].sort(), [
+      '/api/v1/workspaces/ws-bad/remote-verify',
+      '/api/v1/workspaces/ws-ok/remote-verify',
+    ]);
     assert.equal(seenAuth.length > 0 && seenAuth.every((header) => header === 'Bearer svc-secret'), true);
     assert.equal(receipts.some((r) => r.event === 'catalogue-omitted' && r.count === 2), true);
+    for (const [ch, sid] of [[2, 'bad'], [3, 'no-ws']] as const) {
+      conn.receive({
+        v: 1, t: 'term.open', ch, nodeId: 'n1', sid, mode: 'observe',
+        afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24,
+      });
+    }
+    const refusedDeadline = Date.now() + 1_000;
+    while (
+      (!frames.some((f) => f.t === 'err' && f.ch === 2 && f.code === 'not-available') ||
+        !frames.some((f) => f.t === 'err' && f.ch === 3 && f.code === 'not-available')) &&
+      Date.now() < refusedDeadline
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(frames.some((f) => f.t === 'err' && f.ch === 2 && f.code === 'not-available'), true);
+    assert.equal(frames.some((f) => f.t === 'err' && f.ch === 3 && f.code === 'not-available'), true);
     await server.drain();
   } finally {
     await new Promise<void>((resolve) => api.close(() => resolve()));

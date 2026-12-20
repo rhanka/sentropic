@@ -21,12 +21,24 @@ test('the interop suite has 20 distinct cases and exempts only the 6 shared-cata
     'shared-kill-acknowledged',
     'shared-workstation-stop',
   ]);
+  const observedError = 'the page saw no matching record in 10000 ms: conn.state cat.snapshot.end';
   for (const [id, entry] of Object.entries(recorded.cases)) {
     assert.ok(ids.includes(id), `expected failure names unknown case: ${id}`);
     assert.ok(recorded.reasons[entry.reason], `missing reason for ${id}: ${entry.reason}`);
-    assert.ok(entry.error.length > 0, `empty expected error for ${id}`);
+    assert.equal(entry.error, observedError, `unexpected error string for ${id}`);
   }
   assert.match(recorded.reasons['workspace-id-pending'], /harness emission of workspaceId pending/u);
+  const results = ids.map((id) => (id in recorded.cases ? { id, error: observedError } : { id }));
+  const nonStrict = judge(ids, results, recorded, false);
+  assert.equal(nonStrict.green, true);
+  assert.equal(nonStrict.lines.at(-1), '20 cases: 14 passed, 6 expected failures, 0 failed');
+  const drifted = results.map((entry) =>
+    entry.id === 'shared-heartbeat-renewal' ? { id: entry.id, error: `${observedError} extra` } : entry);
+  assert.equal(judge(ids, drifted, recorded, false).green, false);
+  const newFailure = results.map((entry) =>
+    entry.id === 'row-1-protocol-revision' ? { id: entry.id, error: 'new failure' } : entry);
+  assert.equal(judge(ids, newFailure, recorded, false).green, false);
+  assert.equal(judge(ids, results, recorded, true).green, false);
 });
 
 const expected = { reasons: { ruling: 'an open question' }, cases: { b: { reason: 'ruling', error: 'exact error' } } };
