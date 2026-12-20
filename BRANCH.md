@@ -21,6 +21,11 @@ Implement durable SQLite and PostgreSQL backends for `@sentropic/cluster-mesh` m
   - `packages/cluster-mesh/package.json`
   - `packages/cluster-mesh/src/messaging/**`
   - `packages/cluster-mesh/src/dossier-return/**`
+  - `packages/cluster-mesh/src/memory/host-entry.ts`
+  - `packages/cluster-mesh/src/modules/catalog.ts`
+  - `packages/cluster-mesh/tests/modules/registry.spec.ts`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
   - `packages/cluster-mesh/tests/messaging-*.spec.ts`
   - `packages/cluster-mesh/tests/messaging-fixture.ts`
   - `packages/cluster-mesh/tests/messaging/**`
