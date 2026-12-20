@@ -157,20 +157,59 @@ describe('SLOC-3b LiveSqliteSlocStore', () => {
 
   it('readSummary_honours_from_to_window_filters', () => {
     const cloneId = 'clone:window';
+    const prAt = (num: number, updatedAt: string): LiveSlocPrRecord => ({
+      ...pr(num, 10, num.toString(16).padStart(40, '0')), updatedAt, mergedAt: updatedAt,
+    });
     sharedStore.sloc.writeGenerationSloc({
       scope, cloneId, generationId: 'gen:0000000001', rulesVersion, mode: 'full_reproject',
-      defaultTipOid: '1'.repeat(40), maxCommitterUtc: '2026-12-18T10:00:00.000Z',
+      defaultTipOid: '1'.repeat(40), maxCommitterUtc: '2026-12-31T23:59:59.000Z',
       commits: [],
       buckets: [bucket('2026-12-01', 10), bucket('2026-12-15', 20), bucket('2026-12-31', 40)],
-      prs: [],
+      prs: [
+        prAt(1, '2026-12-09T23:59:59.999Z'),
+        prAt(2, '2026-12-10T00:00:00.000Z'),
+        prAt(3, '2026-12-20T18:30:00.000Z'),
+        prAt(4, '2026-12-20T23:59:59.999Z'),
+        prAt(5, '2026-12-21T00:00:00.000Z'),
+      ],
     });
     const ranged = sharedStore.sloc.readSummary({
       scope, cloneId, rulesVersion, basis: 'default_branch', from: '2026-12-10', to: '2026-12-20',
     });
     assert.equal(ranged?.byClass.prod.added, 20);
     assert.equal(ranged?.commitCount, 1);
+    assert.equal(ranged?.prCounts.merged, 3);
+    const rangedPrs = sharedStore.sloc.readPrs({
+      scope, cloneId, rulesVersion, from: '2026-12-10', to: '2026-12-20', limit: 10,
+    });
+    assert.deepEqual(rangedPrs.items.map((p) => p.prNumber), [4, 3, 2]);
+    const exactUpper = sharedStore.sloc.readPrs({
+      scope, cloneId, rulesVersion, from: '2026-12-20T00:00:00.000Z', to: '2026-12-20T18:30:00.000Z', limit: 10,
+    });
+    assert.deepEqual(exactUpper.items.map((p) => p.prNumber), [3]);
     const all = sharedStore.sloc.readSummary({ scope, cloneId, rulesVersion, basis: 'default_branch' });
     assert.equal(all?.byClass.prod.added, 70);
+    assert.equal(all?.prCounts.merged, 5);
+  });
+
+  it('readPrs_breaks_same_generation_head_oid_ties_deterministically', () => {
+    const cloneId = 'clone:tiebreak';
+    sharedStore.sloc.writeGenerationSloc({
+      scope, cloneId, generationId: 'gen:0000000001', rulesVersion, mode: 'full_reproject',
+      defaultTipOid: '1'.repeat(40), maxCommitterUtc: '2026-12-18T12:00:00.000Z',
+      commits: [], buckets: [],
+      prs: [
+        { ...pr(42, 10, '1'.repeat(40)), updatedAt: '2026-12-18T10:00:00.000Z' },
+        { ...pr(42, 20, '2'.repeat(40)), updatedAt: '2026-12-18T11:00:00.000Z' },
+        { ...pr(42, 30, 'f'.repeat(40)), updatedAt: '2026-12-18T11:00:00.000Z' },
+      ],
+    });
+    const page = sharedStore.sloc.readPrs({ scope, cloneId, rulesVersion, limit: 10 });
+    assert.equal(page.items.length, 1);
+    assert.equal(page.items[0]?.headOid, 'f'.repeat(40));
+    assert.equal(page.items[0]?.byClass?.prod.added, 30);
+    const detail = sharedStore.sloc.readPrDetail({ scope, cloneId, rulesVersion, prNumber: 42 });
+    assert.equal(detail?.headOid, 'f'.repeat(40));
   });
 
   it('orders_generations_by_write_sequence_not_lexicographic_id', () => {
