@@ -880,6 +880,10 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     const finish = (key: ApprovedKey | undefined) => {
       link.checking = false;
       if (link.closed || link.probing || link.awaitingKillBye) return;
+      if (hardExpired || clock.now() >= config.v1ExpiresAtMs) {
+        enforceHardExpiry();
+        return;
+      }
       if (!key || !key.publicKey.equals(previous.publicKey) || key.operate !== previous.operate ||
           key.expiresAt < previous.expiresAt || clock.now() >= previous.expiresAt ||
           controlState.isKeyRevoked(link.fingerprint!)) {
