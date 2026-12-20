@@ -11,6 +11,8 @@ if (pgEnabled) {
   await import('../messaging-native-drain.spec.js');
   await import('../messaging-handoff.spec.js');
   await import('../messaging-durable.spec.js');
+  await import('../messaging-durable-evolution.spec.js');
+  await import('../messaging-durable-cleanup.spec.js');
 }
 it.skipIf(!pgEnabled)('should run durable messaging suites on real Postgres inside the postgres lane', () => {
   expect(process.env.CM_PG_URL).toBeTruthy();
