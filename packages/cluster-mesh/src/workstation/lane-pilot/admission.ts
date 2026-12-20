@@ -1,5 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, statfsSync } from 'node:fs';
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, renameSync, statfsSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createCapacityAdmission, type CapacityAdmission, type CapacityReservation } from '../../runtime/admission.js';
 import { LANE_EXIT_REFUSED, LANE_SLICE, type HeadlessLaneRole, type LaneErrorCode, type WorkstationPolicy } from './types.js';
 
@@ -56,7 +58,7 @@ function defaultScopeUnits(): readonly ScopeUnitEntry[] {
   if (res.error || res.status !== 0 || typeof res.stdout !== 'string') return [];
   return res.stdout.split('\n').map((l) => l.trim()).filter(Boolean).flatMap((line) => {
     const [unit, , active] = line.split(/\s+/);
-    if (!unit || !unit.endsWith('.scope') || !active) return [];
+    if (!unit || !unit.endsWith('.scope') || !unit.startsWith('h2a-') || !active) return [];
     const prop = spawnSync('systemctl', ['--user', 'show', '-p', 'Slice', '--value', unit], { encoding: 'utf8', timeout: 3_000, stdio: ['ignore', 'pipe', 'ignore'] });
     const slice = prop.status === 0 ? prop.stdout.trim() : undefined;
     return [{ unit, ...(slice ? { slice } : {}), active }];
@@ -86,12 +88,127 @@ export function countActiveLaneScopes(units: readonly ScopeUnitEntry[], conducto
   };
 }
 
-/** Create a host capacity admission tracker reusing `runtime/admission.ts` (M4). */
+interface FileReservationEntry extends CapacityReservation {
+  readonly ownerPid: number;
+}
+
+const defaultPidAlive = (pid: number): boolean => {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return false;
+  try { process.kill(pid, 0); return true; }
+  catch (err) { return (err as NodeJS.ErrnoException).code === 'EPERM'; }
+};
+
+function readReservationsFile(filePath: string, isAlive: (pid: number) => boolean): Record<string, FileReservationEntry> {
+  let raw: string;
+  try { raw = readFileSync(filePath, 'utf8'); }
+  catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    throw err;
+  }
+  if (!raw.trim()) return {};
+  const parsed = JSON.parse(raw) as unknown;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+  const live: Record<string, FileReservationEntry> = {};
+  for (const [id, entry] of Object.entries(parsed as Record<string, unknown>)) {
+    const e = entry as Partial<FileReservationEntry> | null;
+    if (e && typeof e.reservationId === 'string' && Number.isSafeInteger(e.ownerPid) && isAlive(e.ownerPid!)) {
+      live[id] = e as FileReservationEntry;
+    }
+  }
+  return live;
+}
+
+function writeReservationsFile(filePath: string, data: Record<string, FileReservationEntry>): void {
+  const tmp = `${filePath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(data)}\n`, { mode: 0o600, flag: 'wx' });
+  renameSync(tmp, filePath);
+}
+
+/** Create a host capacity admission tracker reusing `runtime/admission.ts` (in-process). */
 export function createLaneCapacityAdmission(policy: WorkstationPolicy, generationId: string): CapacityAdmission {
   return createCapacityAdmission({
     generationId,
     config: { maxConcurrent: policy.maxTotalLanes, poolSize: policy.maxTotalLanes },
   });
+}
+
+/**
+ * M4: cross-process flock-guarded file-backed `CapacityAdmission` under `<stateDir>/capacity/`.
+ * Shared by foreground, detached `_supervise`, and direct `executeSupervisedLane` calls.
+ */
+export function createFileCapacityAdmission(input: {
+  readonly stateDir: string;
+  readonly policy: WorkstationPolicy;
+  readonly generationId: string;
+  readonly flockBin?: string;
+  readonly isAlive?: (pid: number) => boolean;
+  readonly now?: () => Date;
+}): CapacityAdmission {
+  const dir = join(input.stateDir, 'capacity');
+  const lockPath = join(dir, 'capacity.lock');
+  const dataPath = join(dir, 'reservations.json');
+  const flockBin = input.flockBin ?? 'flock';
+  const isAlive = input.isAlive ?? defaultPidAlive;
+  const now = input.now ?? (() => new Date());
+  const maxConcurrent = input.policy.maxTotalLanes;
+
+  const withLock = <T>(fn: () => T): T => {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const fd = openSync(lockPath, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
+    try {
+      const st = fstatSync(fd), uid = process.getuid?.();
+      if (!st.isFile() || (uid !== undefined && st.uid !== uid) || (st.mode & 0o022) !== 0) {
+        throw new Error('unsafe capacity lock file');
+      }
+      const res = spawnSync(flockBin, ['--exclusive', '--timeout', '30', '3'], {
+        stdio: ['ignore', 'ignore', 'ignore', fd], env: {},
+      });
+      if (res.error) throw res.error;
+      if (res.signal || res.status !== 0) throw new Error(`capacity flock failed: ${res.signal ?? res.status}`);
+      return fn();
+    } finally {
+      closeSync(fd);
+    }
+  };
+
+  return {
+    maxConcurrent,
+    poolSize: maxConcurrent,
+    get reserved() {
+      try { return Object.keys(readReservationsFile(dataPath, isAlive)).length; }
+      catch { return 0; }
+    },
+    reserveBeforeSpawn(candidate) {
+      return withLock(() => {
+        const entries = readReservationsFile(dataPath, isAlive);
+        const existing = entries[candidate.reservationId];
+        if (existing) {
+          return { ok: true, outcome: 'idempotent_retry', reservation: existing };
+        }
+        if (Object.keys(entries).length >= maxConcurrent) {
+          return { ok: false, reason: 'capacity_exhausted' };
+        }
+        const reservation: FileReservationEntry = {
+          ...candidate,
+          generationId: input.generationId,
+          reservedAt: now().toISOString(),
+          ownerPid: process.pid,
+        };
+        entries[candidate.reservationId] = reservation;
+        writeReservationsFile(dataPath, entries);
+        return { ok: true, outcome: 'reserved', reservation };
+      });
+    },
+    release(reservationId) {
+      return withLock(() => {
+        const entries = readReservationsFile(dataPath, isAlive);
+        if (!(reservationId in entries)) return false;
+        delete entries[reservationId];
+        writeReservationsFile(dataPath, entries);
+        return true;
+      });
+    },
+  };
 }
 
 /** Structural admission check; when `reserve` is passed (at scope entry, M4), acquires `reserveBeforeSpawn` atomically. */

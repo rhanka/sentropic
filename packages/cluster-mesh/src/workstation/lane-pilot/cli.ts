@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { createFileCapacityAdmission } from './admission.js';
 import { createLanePilot } from './index.js';
 import { checkNodeRuntimeVersion } from './runtime-pin.js';
 import { executeSupervisedLane, type SupervisorRunPlan } from './supervisor.js';
@@ -39,7 +40,8 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     const stateFile = rest[0];
     if (!stateFile) { process.stderr.write('missing supervisor state file\n'); return 2; }
     const plan = JSON.parse(readFileSync(stateFile, 'utf8')) as SupervisorRunPlan;
-    const receipt = await executeSupervisedLane(plan);
+    const capacity = createFileCapacityAdmission({ stateDir: plan.stateDir, policy: plan.policy, generationId: 'lane-pilot' });
+    const receipt = await executeSupervisedLane(plan, { capacity });
     return receipt.state === 'done' ? 0 : 1;
   }
   if (cmd === 'run') {

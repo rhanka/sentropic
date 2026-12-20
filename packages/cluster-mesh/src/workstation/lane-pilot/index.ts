@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { evaluateLaneAdmission, type AdmissionProbes } from './admission.js';
+import { createFileCapacityAdmission, evaluateLaneAdmission, type AdmissionProbes } from './admission.js';
 import { verifyCallerCgroup, type PeerCredReader } from './caller-cgroup.js';
 import { runLanePilotDoctor, type DoctorDeps } from './doctor.js';
 import { DEFAULT_WORKSTATION_POLICY, loadWorkstationPolicy, resolveLaneModel, resolveStateDir } from './policy.js';
@@ -77,13 +77,14 @@ export function createLanePilot(opts: LanePilotOptions = {}): LanePilotPort {
       reapOrphanedLanes(stateDir);
       const lock = acquireExternalWorktreeLock(stateDir, wt.info.worktree);
       if (!lock.ok) return refused(req, runId, stateDir, lock.code, lock.reason);
-      const adm = evaluateLaneAdmission({ policy, role: req.role, conductor: req.conductor }, opts.admissionProbes);
+      const capacity = opts.supervisorDeps?.capacity ?? opts.admissionProbes?.capacity ?? createFileCapacityAdmission({ stateDir, policy, generationId: 'lane-pilot' });
+      const adm = evaluateLaneAdmission({ policy, role: req.role, conductor: req.conductor }, { ...opts.admissionProbes, capacity });
       if (!adm.admitted) { lock.handle.release(); return refused(req, runId, stateDir, adm.code, adm.reason); }
       const runsDir = join(stateDir, 'runs'), runTmp = join(stateDir, 'tmp', runId);
       mkdirSync(runsDir, { recursive: true, mode: 0o700 });
       const resultPath = join(runsDir, `${runId}.result.json`), manifestPath = join(runsDir, `${runId}.lane.json`), doneFile = join(runsDir, `${runId}.done`);
       const plan: SupervisorRunPlan = { runId, req, policy, stateDir, worktree: wt.info, model: modelRes.model, runTmp, resultPath, manifestPath, doneFile, lock: lock.handle };
-      if (req.foreground) { lock.handle.stampSupervisor(process.pid); return executeSupervisedLane(plan, opts.supervisorDeps); }
+      if (req.foreground) { lock.handle.stampSupervisor(process.pid); return executeSupervisedLane(plan, { ...opts.supervisorDeps, capacity }); }
       // N3: detached supervisor runs inside its own transient user service, decoupled from caller cgroup.
       const stateFile = join(runsDir, `${runId}.sup-state.json`);
       writeJsonAtomic(stateFile, { ...plan, lock: undefined });
