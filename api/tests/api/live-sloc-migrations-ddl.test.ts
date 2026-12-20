@@ -67,9 +67,15 @@ describe('SLOC control migrations execute and match the catalog', () => {
     await db.execute(sql.raw(`INSERT INTO "${SCRATCH}".live_git_sloc_generations
       (tenant_id, clone_id, rules_version, generation_id, seq) VALUES
       ('t-mig', 'clone:mig', 'sloc-rules/1', 'gen:aaaaaaaaaaaaaaaaaaaa', 1)`));
-    await expect(db.execute(sql.raw(`INSERT INTO "${SCRATCH}".live_git_sloc_generations
+    // Drizzle wraps the PG error: the message is "Failed query: ..." and the PG
+    // detail (duplicate key value violates unique constraint) is on error.cause.
+    const duplicate = await db.execute(sql.raw(`INSERT INTO "${SCRATCH}".live_git_sloc_generations
       (tenant_id, clone_id, rules_version, generation_id, seq) VALUES
-      ('t-mig', 'clone:mig', 'sloc-rules/1', 'gen:bbbbbbbbbbbbbbbbbbbb', 1)`)))
-      .rejects.toThrow(/duplicate key|unique/i);
+      ('t-mig', 'clone:mig', 'sloc-rules/1', 'gen:bbbbbbbbbbbbbbbbbbbb', 1)`))
+      .then(() => null, (e: unknown) => e);
+    expect(duplicate).not.toBeNull();
+    const err = duplicate as Error & { cause?: Error };
+    const detail = `${err.message} ${err.cause?.message ?? ''}`;
+    expect(detail).toMatch(/duplicate key|unique constraint/i);
   });
 });
