@@ -27,6 +27,7 @@
   - `packages/cluster-mesh/CHANGELOG.md` (BRRF-EX1)
   - `packages/cluster-mesh/src/modules/catalog.ts` (BRRF-EX1)
   - `packages/cluster-mesh/tests/comments-contract-boundaries.spec.ts` (BRRF-EX1)
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json` (BRRF-EX1, peer-range metadata line only)
   - `package-lock.json` (BRRF-EX1, lockfile churn excepted from the 150-line ceiling)
   - `api/package-lock.json` (BRRF-EX1, lockfile churn excepted)
   - `ui/package-lock.json` (BRRF-EX1, lockfile churn excepted)
@@ -89,6 +90,7 @@
 - [ ] **Lot 3b — BRRF-EX1: cluster-mesh peer compatibility with comments 0.5.0** (conductor decision 19/12 21:1x)
   - [ ] Widen the `@sentropic/comments` peer range to `^0.3.0 || ^0.4.0 || ^0.5.0` in `packages/cluster-mesh/package.json` and `COMMENTS_RANGE` in `src/modules/catalog.ts`; add the CHANGELOG Unreleased entry; do NOT bump the cluster-mesh version (PR #1293 owns 0.32.0).
   - [ ] Refresh the C0 live-corpus pins and the migration-test reverse edits in `tests/comments-contract-boundaries.spec.ts` for the 0.5.0 manifest and the new `src/index.ts` bytes.
+  - [ ] Align the `tests/packaging/fixtures/selected/package-lock.json` cluster-mesh peer-range metadata line with the widened range (prepare-artifacts.spec.ts alignment gate).
   - [ ] Refresh the root, api and ui lockfiles (`make lock-root lock-api`, ui lock) for the widened range and the comments 0.5.0 workspace version.
   - [ ] Lot gate: `make scope-check`, `make test-cluster-mesh` (boundaries spec green), `make consumer-contracts-verify` with VERIFY_BASE=origin/main VERIFY_HEAD=HEAD, all under `DOCKER_CONTEXT=kiri ENV=test-rf-s12`.
 
