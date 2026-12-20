@@ -23,17 +23,24 @@
   - `packages/comments/package.json`
   - `packages/comments/CHANGELOG.md`
   - `packages/comments/README.md`
+  - `packages/cluster-mesh/package.json` (BRRF-EX1)
+  - `packages/cluster-mesh/CHANGELOG.md` (BRRF-EX1)
+  - `packages/cluster-mesh/src/modules/catalog.ts` (BRRF-EX1)
+  - `packages/cluster-mesh/tests/comments-contract-boundaries.spec.ts` (BRRF-EX1)
+  - `package-lock.json` (BRRF-EX1, lockfile churn excepted from the 150-line ceiling)
+  - `api/package-lock.json` (BRRF-EX1, lockfile churn excepted)
+  - `ui/package-lock.json` (BRRF-EX1, lockfile churn excepted)
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
   - `packages/pages/**` (PR #1222 files)
-  - `packages/cluster-mesh/**` (S3+S6 PR)
+  - `packages/cluster-mesh/**` except the BRRF-EX1 paths listed in Allowed Paths (S3+S6 PR)
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `.github/workflows/**`
   - `package-lock.json` (lockfile churn excepted from the 150-line commit ceiling)
 - **Exception process**:
-  - [ ] No exception declared. If one becomes required, declare `BRRF-EXn` here before touching the path, with reason, impact and rollback.
+  - [x] **BRRF-EX1** (conductor decision 19/12 21:1x, option (a) authorized) — the comments 0.5.0 bump requires the cluster-mesh peer/COMMENTS_RANGE widening, the C0 live-corpus pin refresh and the lock refresh; without them CI fails on `build-api-image` (npm ERESOLVE: cluster-mesh 0.31.5 peer `^0.3.0 || ^0.4.0` vs workspace comments 0.5.0), on the four `validate-cluster-mesh` lanes (C0 frozen-M1 corpus pins in `comments-contract-boundaries.spec.ts`) and on `consumer-contracts`. Precedents: 074cfa474 (peer range widening + lock) and 0fcfe220d (COMMENTS_RANGE + live-corpus pins). Impact: `packages/cluster-mesh/package.json` (peer range only, version NOT bumped — PR #1293/rf-s36 owns the 0.32.0 bump), `packages/cluster-mesh/CHANGELOG.md` (Unreleased entry), `packages/cluster-mesh/src/modules/catalog.ts` (COMMENTS_RANGE), `packages/cluster-mesh/tests/comments-contract-boundaries.spec.ts` (live pins + migration-test reverse edits), root/api/ui lockfiles. Rollback: revert the BRRF-EX1 commits, which restores the previous range, pins and locks.
 
 ## Feedback Loop
 - [ ] attention: F2 (SUPPORT-PASS) changes the `dra:` id to `sha256(artifactId|commentId|editedAt|live-or-archived)[0:24]`; S2 implements the corrected triple so an archive notice never overwrites the original in the inbox. The h2a-side consumer (H4) must adopt the same formula.
@@ -78,6 +85,12 @@
 - [x] **Lot 3 — Package release mechanics**
   - [x] Bumped `packages/comments/package.json` to `0.5.0` (minor: new exported subpath; registry version is 0.4.0) and added the CHANGELOG entry and the README surface line.
   - [x] `make pack-comments ENV=test-rf-s12` green (manifest guard PASS on 0.5.0).
+
+- [ ] **Lot 3b — BRRF-EX1: cluster-mesh peer compatibility with comments 0.5.0** (conductor decision 19/12 21:1x)
+  - [ ] Widen the `@sentropic/comments` peer range to `^0.3.0 || ^0.4.0 || ^0.5.0` in `packages/cluster-mesh/package.json` and `COMMENTS_RANGE` in `src/modules/catalog.ts`; add the CHANGELOG Unreleased entry; do NOT bump the cluster-mesh version (PR #1293 owns 0.32.0).
+  - [ ] Refresh the C0 live-corpus pins and the migration-test reverse edits in `tests/comments-contract-boundaries.spec.ts` for the 0.5.0 manifest and the new `src/index.ts` bytes.
+  - [ ] Refresh the root, api and ui lockfiles (`make lock-root lock-api`, ui lock) for the widened range and the comments 0.5.0 workspace version.
+  - [ ] Lot gate: `make scope-check`, `make test-cluster-mesh` (boundaries spec green), `make consumer-contracts-verify` with VERIFY_BASE=origin/main VERIFY_HEAD=HEAD, all under `DOCKER_CONTEXT=kiri ENV=test-rf-s12`.
 
 - [ ] **Lot 4 — Final validation and PR**
   - [x] Full gate: `make typecheck-comments`, `make test-comments` (19 files, 146 tests), `make build-comments`, `make pack-comments` all green under `nice -n 19`, `DOCKER_CONTEXT=kiri`, `ENV=test-rf-s12`.
