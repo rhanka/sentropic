@@ -34,6 +34,8 @@ Implement durable SQLite and PostgreSQL backends for `@sentropic/cluster-mesh` m
   - `packages/cluster-mesh/tests/storage/postgres-messaging.spec.ts`
   - `packages/cluster-mesh/tests/storage/postgres-dossier-return.spec.ts`
   - `packages/cluster-mesh/design/M01-messaging.md`
+  - `packages/cluster-mesh/CHANGELOG.md`
+  - `packages/cluster-mesh/tests/workstation/package-surface.spec.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -48,6 +50,7 @@ Implement durable SQLite and PostgreSQL backends for `@sentropic/cluster-mesh` m
 - **Exception process**:
   - [x] BR36-EX1 — Allow conditional path `package-lock.json`: refreshed via `make lock-root` (`packages/cluster-mesh` `0.31.5` -> `0.32.0`, 1-line diff) to satisfy the CI release-train lock-sync check in `changes`. Impact: root workspace lockfile matches `packages/cluster-mesh/package.json`; no dependency graph changes. Rollback: revert this commit (alongside the version bump if reverted).
   - [x] BR36-EX2 — Allow conditional path `api/package-lock.json`: refreshed via `make lock-api` (`@sentropic/cluster-mesh` `0.31.5` -> `0.32.0` and `@sentropic/auth-hono` `0.19.2` -> `0.19.3`, 2-line diff) to match `packages/cluster-mesh/package.json`, `packages/auth-hono/package.json`, and root `package-lock.json`. Impact: zero dependency graph changes. Rollback: revert the lock sync commit.
+  - [x] BR36-EX3 — Allow `packages/cluster-mesh/CHANGELOG.md` and `packages/cluster-mesh/tests/workstation/package-surface.spec.ts`: re-version 0.33.0 -> 0.34.0 after origin/main merged PR #1296 (cluster-mesh 0.33.0). The CHANGELOG gains the 0.34.0 entry; the workstation package-surface spec hard-codes the manifest version and must follow the bump. Impact: version pins only, no behavior change. Rollback: revert the version bump commit.
 
 ## Feedback Loop
 - [ ] attention: Shared Pages + Remote instance takeover table inventory (9 new tables, created idempotently per SQLite DB or PostgreSQL schema): `cm_msg_schema_version`, `cm_msg_messages`, `cm_msg_mailboxes`, `cm_msg_deliveries`, `cm_msg_ack_tombstones`, `cm_msg_drains`, `cm_dossier_mailboxes`, `cm_dossier_registrations`, `cm_dossier_registration_releases`.

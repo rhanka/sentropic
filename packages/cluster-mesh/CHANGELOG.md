@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.34.0
+
+- Durable SQLite/Postgres messaging store and dossier-return registration (PR #1293, lots S3a-c + S6):
+  - Added `./messaging` durable store behind the existing `ClusterMeshMessagingPort`:
+    idempotent schema (`cm_msg_schema_version`, `cm_msg_messages`, `cm_msg_mailboxes`,
+    `cm_msg_deliveries`, `cm_msg_ack_tombstones`, `cm_msg_drains`) on the same
+    SQLite (`openSqliteEngine`) / Postgres (`InjectedPgDriver`) backend pair as the
+    memory module; pop/ack-only workstation semantics, at-least-once delivery with
+    dedupe, fail-closed cross-principal pop/ack refusal, schema-failure quarantine.
+  - Added bounded cleanup (`LIMIT` + batch, throttled scheduler, not on every op),
+    versioned additive migrations, lookup indexes, and a configurable `retentionMs`
+    ceiling (14-day design default, purge on dossier close — not an owner decision).
+  - Added `./dossier-return` server-side registration store and tool contract:
+    mailbox bound to the owner principal, keyed by `(ownerPrincipalId, relay)`,
+    server-minted opaque ids, close-with-purge, expired/quarantined health counters.
+  - Notes the `purgeRegistration` trust boundary in the port contract.
+
 ## 0.33.0
 
 - Remote V6 workstation core (PR-S-CM1; skips `0.32.0`, reserved by `#1293`):
