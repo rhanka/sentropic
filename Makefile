@@ -112,11 +112,10 @@ API_TOOL_IMAGE = $(if $(REGISTRY),$(REGISTRY)/)$(API_TOOL_IMAGE_NAME):$(API_TOOL
 API_TOOL_DEPS_IMAGE = $(if $(REGISTRY),$(REGISTRY)/)sentropic-api-tool-deps:$(API_TOOL_DEPS_VERSION)
 export UI_IMAGE_NAME  ?= sentropic-ui
 export E2E_IMAGE_NAME ?= sentropic-e2e
-export LLM_MESH_NODE_IMAGE ?= node:24-bookworm-slim
-export FLOW_NODE_IMAGE ?= node:24-bookworm-slim
-# Skills package needs build tools for isolated-vm (native addon).
-# The full bookworm image ships python3 + build-essential by default.
-export SKILLS_NODE_IMAGE ?= node:24-bookworm
+export LLM_MESH_NODE_IMAGE ?= ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd
+export FLOW_NODE_IMAGE ?= ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd
+# Skills uses isolated-vm@7.0.2 prebuilds (abi137/abi147 glibc+musl, zero Python).
+export SKILLS_NODE_IMAGE ?= ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd
 
 .DEFAULT_GOAL := help
 
@@ -508,7 +507,7 @@ lock-api: ## Update API package-lock.json using Node container (sync deps)
 		-e HOME=/tmp -e CI -e npm_config_cache=/tmp/npm-cache \
 		-v "$$(pwd):/workspace" \
 		-w /workspace/api \
-		node:24-alpine \
+		$(LLM_MESH_NODE_IMAGE) \
 		sh -lc "node /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace/api --no-workspaces"
 
 # BRPA-EX1 (fix/proxy-addr-cve): one-off proxy-addr 2.0.7 -> 2.0.8 lock bump
@@ -678,7 +677,7 @@ lock-root: ## Update root package-lock.json using Node container (workspace root
 		-e HOME=/tmp -e CI -e npm_config_cache=/tmp/npm-cache \
 		-v "$$(pwd):/workspace" \
 		-w /workspace \
-		node:24-alpine \
+		$(LLM_MESH_NODE_IMAGE) \
 		sh -lc "node /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace --workspaces-root"
 
 .PHONY: lock-e2e
@@ -690,7 +689,7 @@ lock-e2e: ## Update e2e package-lock.json using Node container (no compose servi
 		-e HOME=/tmp -e CI -e npm_config_cache=/tmp/npm-cache \
 		-v "$$(pwd):/workspace" \
 		-w /workspace/e2e \
-		node:24-slim \
+		$(LLM_MESH_NODE_IMAGE) \
 		sh -lc "node /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace/e2e --legacy-peer-deps"
 
 .PHONY: save-ui
@@ -756,7 +755,7 @@ test-ci-api-runtime: verify-api-image ## Prove the production artifact has no np
 	@$(MAKE) test-security-hono-image ENV=$(ENV)
 
 # BRHONO-EX1: exercise the real HTTP adapter and the retained canonical runtime tree.
-HONO_NPM_IMAGE := node:24-alpine@sha256:a34ab6d7f6f4813f4d0c5469d74685604b962fbdbf5793a7bc7b4998ecb867c8
+HONO_NPM_IMAGE := ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd
 .PHONY: test-security-hono-node-server test-security-hono-image
 test-security-hono-node-server: ci-test-env
 	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp \
@@ -1272,14 +1271,14 @@ test-ci-performance-report: ## Reject incomplete, failed, rerun and undersampled
 	@docker run --rm --pull=never -u "$$(id -u):$$(id -g)" -v "$(CURDIR):/workspace:ro" -w /workspace $(MANIFEST_GUARD_IMAGE) sh -ec '$(CI_EXPECTED_TOOLS); node --test scripts/ci/ci-performance-report.test.mjs'
 # BR84-EX2: dossier dependencies stay in a lane-owned volume, never host node_modules.
 CI_DOSSIER = spec/ci-cd-ten-minutes/dossier
-CI_DOSSIER_NODE = node:24-bookworm-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+CI_DOSSIER_NODE = ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd
 CI_DOSSIER_BROWSER_IMAGE ?= mcr.microsoft.com/playwright:v1.63.0-noble@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27
 CI_DOSSIER_PULL ?= never
 CI_DOSSIER_MOUNTS = -v "$(CURDIR):/workspace" -v "$(ENV)-ci-dossier-deps:/workspace/$(CI_DOSSIER)/node_modules" -w /workspace/$(CI_DOSSIER)
 CI_DOSSIER_RUN = docker run --rm --pull=$(CI_DOSSIER_PULL) -u "$$(id -u):$$(id -g)" -e HOME=/tmp $(CI_DOSSIER_MOUNTS) $(CI_DOSSIER_NODE)
 .PHONY: ci-dossier-tools build-ci-dossier test-ci-dossier clean-ci-dossier
 ci-dossier-tools: ci-test-env
-	@docker run --rm --pull=$(CI_DOSSIER_PULL) -v "$(ENV)-ci-dossier-deps:/deps" $(CI_DOSSIER_NODE) chown "$$(id -u):$$(id -g)" /deps
+	@docker run --rm --pull=$(CI_DOSSIER_PULL) -u 0:0 -v "$(ENV)-ci-dossier-deps:/deps" $(CI_DOSSIER_NODE) chown "$$(id -u):$$(id -g)" /deps
 	@$(CI_DOSSIER_RUN) npm ci --ignore-scripts --no-audit --no-fund
 	@$(CI_DOSSIER_RUN) sh -ec 'mkdir -p node_modules/.ci-diagram-source; tar -xzf vendor/diagram-source.tgz -C node_modules/.ci-diagram-source; node scripts/contract-evidence.mjs'
 build-ci-dossier: ci-dossier-tools ## Typecheck, lint and build the portable measured dossier
@@ -1574,14 +1573,14 @@ audit-llm-routing-package-versions: ## Compare local LLM routing package version
 
 .PHONY: typecheck-skills
 typecheck-skills: ## Run @sentropic/skills type checks
-	@docker run --rm $(DOCKER_RUN_USER) -v "$(CURDIR):/workspace" -w /workspace/packages/skills $(SKILLS_NODE_IMAGE) sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund typescript@5.4.5 @types/node gray-matter@4.0.3 zod@4.6.7 isolated-vm@6.1.2 docx@9.5.1 pptxgenjs@4.0.1 >/dev/null; ln -s "$$tool_dir/node_modules" node_modules; trap "rm -f node_modules" EXIT; "$$tool_dir/node_modules/.bin/tsc" --noEmit -p tsconfig.json'
+	@docker run --rm $(DOCKER_RUN_USER) -v "$(CURDIR):/workspace" -w /workspace/packages/skills $(SKILLS_NODE_IMAGE) sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund typescript@5.4.5 @types/node gray-matter@4.0.3 zod@4.6.7 isolated-vm@7.0.2 docx@9.5.1 pptxgenjs@4.0.1 >/dev/null; ln -s "$$tool_dir/node_modules" node_modules; trap "rm -f node_modules" EXIT; "$$tool_dir/node_modules/.bin/tsc" --noEmit -p tsconfig.json'
 
 .PHONY: build-skills pack-skills
 build-skills: ## Build @sentropic/skills in an isolated Compose tool directory
 	@$(DOCKER_COMPOSE) -f docker-compose.immo-861.yml run --rm --no-deps -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -w /workspace/packages/skills qualification sh -ec 'set -eu; \
 		build_dir="$$(mktemp -d)"; trap '\''rm -rf "$$build_dir"'\'' EXIT; \
 		cp package.json tsconfig.json "$$build_dir/"; cp -R src "$$build_dir/src"; \
-		node /workspace/scripts/ci/locked-tools.mjs --prefix "$$build_dir/tools" --ignore-scripts typescript@5.4.5 @types/node gray-matter@4.0.3 zod@4.6.7 isolated-vm@6.1.2 docx@9.5.1 pptxgenjs@4.0.1 >/dev/null; \
+		node /workspace/scripts/ci/locked-tools.mjs --prefix "$$build_dir/tools" --ignore-scripts typescript@5.4.5 @types/node gray-matter@4.0.3 zod@4.6.7 isolated-vm@7.0.2 docx@9.5.1 pptxgenjs@4.0.1 >/dev/null; \
 		ln -s "$$build_dir/tools/node_modules" "$$build_dir/node_modules"; \
 		"$$build_dir/node_modules/.bin/tsc" -p "$$build_dir/tsconfig.json"; \
 		rm -rf dist; cp -R "$$build_dir/dist" dist'
@@ -2646,9 +2645,10 @@ pack-local-scheduler: build-local-scheduler ## Validate @sentropic/local-schedul
 	$(call manifest_guard_pack,local-scheduler)
 
 .PHONY: test-local-scheduler-systemd-ci publish-local-scheduler publish-local-scheduler-token qualify-local-scheduler-host
+LOCAL_SCHEDULER_SYSTEMD_NODE_IMAGE ?= node:24-bookworm-slim@sha256:0e2646ab57e77b7a384a0cb59b6815b182c77e1f9c3ba36bd8435bd9c4e6680e
 LOCAL_SCHEDULER_SYSTEMD_IMAGE ?= sentropic-local-scheduler-systemd-ci:$(ENV)
 test-local-scheduler-systemd-ci: build-local-scheduler ## Run @sentropic/local-scheduler systemd --user lifecycle suite in Docker (BR-LSCH-EX1b)
-	@docker build --build-arg NODE_IMAGE="$(LLM_MESH_NODE_IMAGE)" -f packages/local-scheduler/Dockerfile.systemd-ci -t "$(LOCAL_SCHEDULER_SYSTEMD_IMAGE)" packages/local-scheduler
+	@docker build --build-arg NODE_IMAGE="$(LOCAL_SCHEDULER_SYSTEMD_NODE_IMAGE)" -f packages/local-scheduler/Dockerfile.systemd-ci -t "$(LOCAL_SCHEDULER_SYSTEMD_IMAGE)" packages/local-scheduler
 	@set -eu; cid="$$(docker run -d --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock -v "$(CURDIR):/workspace" -w /workspace/packages/local-scheduler "$(LOCAL_SCHEDULER_SYSTEMD_IMAGE)")"; \
 	trap 'docker rm -f "$$cid" >/dev/null 2>&1 || true' EXIT; \
 	for i in $$(seq 1 40); do \
@@ -2707,8 +2707,8 @@ IDP_SYNC_KUBECTL_IMAGE := registry.k8s.io/kubectl:v1.35.0@sha256:0bb95b2a450875f
 # `$(LLM_MESH_NODE_IMAGE)@sha256:...` concatenations. Same digest bytes, no
 # Makefile:115 change, no L5 identity change; step 2 pins the shared default.
 IDP_SYNC_NODE_IMAGE := node:24-bookworm-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
-ARTIFACT_CONTENT_NODE_IMAGE := node:24-bookworm-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
-ARTIFACT_DATA_GUARD_NODE_IMAGE := node:24-bookworm-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+ARTIFACT_CONTENT_NODE_IMAGE := ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd
+ARTIFACT_DATA_GUARD_NODE_IMAGE := ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd
 include deploy/ci/artifact-content/tests.mk
 include deploy/ci/preprod-a4/targets.mk
 include deploy/ci/artifact-data-guard/targets.mk
@@ -3313,7 +3313,7 @@ test-pkg-chat-core: build-chat-core ## Run core and client runtime unit tests wi
 	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e SCOPE="$(SCOPE)" -v "$(CURDIR):/workspace" -w /workspace/packages/chat-core $(LLM_MESH_NODE_IMAGE) sh scripts/test.sh
 .PHONY: test-skills
 test-skills: ## Run @sentropic/skills tests
-		@docker run --rm $(DOCKER_RUN_USER) -v "$(CURDIR):/workspace" -w /workspace/packages/skills $(SKILLS_NODE_IMAGE) sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund vitest@4.1.12 typescript@5.4.5 @types/node gray-matter@4.0.3 zod@4.6.7 isolated-vm@6.1.2 docx@9.5.1 pptxgenjs@4.0.1 >/dev/null; echo "vitest $$("$$tool_dir/node_modules/.bin/vitest" --version)"; ln -s "$$tool_dir/node_modules" node_modules; trap "rm -f node_modules" EXIT; NODE_PATH="$$tool_dir/node_modules" "$$tool_dir/node_modules/.bin/vitest" run tests --environment node'
+		@docker run --rm $(DOCKER_RUN_USER) -v "$(CURDIR):/workspace" -w /workspace/packages/skills $(SKILLS_NODE_IMAGE) sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund vitest@4.1.12 typescript@5.4.5 @types/node gray-matter@4.0.3 zod@4.6.7 isolated-vm@7.0.2 docx@9.5.1 pptxgenjs@4.0.1 >/dev/null; echo "vitest $$("$$tool_dir/node_modules/.bin/vitest" --version)"; ln -s "$$tool_dir/node_modules" node_modules; trap "rm -f node_modules" EXIT; NODE_PATH="$$tool_dir/node_modules" "$$tool_dir/node_modules/.bin/vitest" run tests --environment node'
 
 .PHONY: test-ui
 test-ui: build-chat-core up-ui ## Run UI tests (usage: make test-ui, SCOPE=tests/stores/session.test.ts make test-ui)
@@ -3741,7 +3741,7 @@ lock-idp-web: ## Update apps/auth-idp/web package-lock.json using a Node contain
 		-e HOME=/tmp -e CI -e npm_config_cache=/tmp/npm-cache \
 		-v "$$(pwd):/workspace" \
 		-w /workspace/apps/auth-idp/web \
-		node:24-alpine \
+		$(LLM_MESH_NODE_IMAGE) \
 		sh -lc "node /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace/apps/auth-idp/web"
 
 .PHONY: install-idp-web
@@ -3751,7 +3751,7 @@ install-idp-web: ## Install the IdP screens front deps into the mounted workspac
 		-e HOME=/tmp -e npm_config_cache=/tmp/npm-cache \
 		-v "$$(pwd):/workspace" \
 		-w /workspace/apps/auth-idp/web \
-		node:24-alpine \
+		$(LLM_MESH_NODE_IMAGE) \
 		sh -lc "npm ci --ignore-scripts --no-audit --no-fund"
 
 .PHONY: typecheck-idp-web
@@ -3761,7 +3761,7 @@ typecheck-idp-web: install-idp-web ## Typecheck the IdP screens front
 		-e HOME=/tmp -e npm_config_cache=/tmp/npm-cache \
 		-v "$$(pwd):/workspace" \
 		-w /workspace/apps/auth-idp/web \
-		node:24-alpine \
+		$(LLM_MESH_NODE_IMAGE) \
 		sh -lc "npm run typecheck"
 
 .PHONY: build-idp-web
@@ -3771,7 +3771,7 @@ build-idp-web: install-idp-web ## Build the IdP screens static front to apps/aut
 		-e HOME=/tmp -e npm_config_cache=/tmp/npm-cache \
 		-v "$$(pwd):/workspace" \
 		-w /workspace/apps/auth-idp/web \
-		node:24-alpine \
+		$(LLM_MESH_NODE_IMAGE) \
 		sh -lc "npm run build"
 	@test -f apps/auth-idp/web/build/404.html || (echo "❌ IdP front build missing SPA fallback 404.html" && exit 1)
 	@echo "✅ IdP screens front built at apps/auth-idp/web/build (SPA fallback: 404.html)"
@@ -4264,7 +4264,7 @@ test-%-security-sca: ## Run SCA scan (Trivy) on service (usage: make test-api-se
 	@mkdir -p .security
 	@echo "  📋 Step 1: Executing SCA scan..."
 	@if [ "$*" = "api" ] || [ "$*" = "ui" ]; then \
-		docker run --rm $(DOCKER_RUN_USER) -v "${PWD}:/workspace" -w /workspace node:24-alpine3.24@sha256:e67514e5d0f6c46656005e1b693b2ec9d52e80b641307de684d4a015ba7a4eaf sh -lc "npm audit --json --workspace sentropic-$* || true" > .security/sca-$*.json; \
+		docker run --rm $(DOCKER_RUN_USER) -v "${PWD}:/workspace" -w /workspace $(HONO_NPM_IMAGE) sh -lc "npm audit --json --workspace sentropic-$* || true" > .security/sca-$*.json; \
 	else \
 		docker run --rm -v "${PWD}/$*:/src" aquasec/trivy fs --security-checks vuln --severity HIGH,CRITICAL --format json --quiet /src > .security/sca-$*.json || true; \
 	fi

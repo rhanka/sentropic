@@ -297,7 +297,7 @@ test('should digest-pin the lock guard runtime and mock container base', () => {
 
 test('should not concatenate digests onto the shared node tag', () => {
   const root = new URL('../../', import.meta.url);
-  const pinned = /^node:24-bookworm-slim@sha256:[0-9a-f]{64}$/;
+  const pinned = /^(?:ghcr\.io\/rhanka\/base\/node-dev:26|node:24-bookworm-slim)@sha256:[0-9a-f]{64}$/;
   for (const file of ['Makefile', 'deploy/ci/artifact-content/tests.mk', 'deploy/ci/artifact-data-guard/targets.mk']) {
     const source = fs.readFileSync(new URL(file, root), 'utf8');
     assert.ok(!/\$\(LLM_MESH_NODE_IMAGE\)@sha256:[0-9a-f]{64}/.test(source), `${file}: shared-tag digest concatenation`);
