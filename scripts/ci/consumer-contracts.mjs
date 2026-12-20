@@ -32,7 +32,7 @@ export function verifyDispatch({ kind, slugs = [], boundaries = null, workflow =
   // `merge-train` label (changes.merge_train == 'true'); the workflow
   // deselects them there, so requiring them here would fail every unlabeled
   // full/ui/shared PR. A labeled PR runs them and requires them here.
-  // merge_group and push keep them mandatory whatever the label.
+  // push keeps them mandatory whatever the label.
   const heavyDeferred = event === 'pull_request' && changes?.merge_train !== 'true';
   if (heavyDeferred) {
     verdict.required = verdict.required.filter((item) => item.kind !== 'job'
@@ -153,11 +153,11 @@ export const INTEGRATION_LANES = ['test-api-unit-integration', 'test-api-sut', '
 // Q4 (owner decision 19/12, dossier q-e2e-lourds) + FIX ROUND 3 (20/12,
 // conductor merge train): the heavy browser, editor and IdP-screen suites
 // leave ordinary pull_request runs; they run on a PR only under the
-// `merge-train` label (changes.merge_train == 'true'), gate merge_group and
-// main pushes when app code is affected, and the AI suite additionally runs
+// `merge-train` label (changes.merge_train == 'true'), gate main pushes
+// when app code is affected, and the AI suite additionally runs
 // daily on main (ci-ai-daily.yml). On an unlabeled pull_request the workflow
 // deselects these lanes, so they are not required consumers there; a labeled
-// pull_request and every merge_group/push run of this same verifier require
+// pull_request and every push run of this same verifier require
 // them at full strength. The deferral is exact (named lanes, one event, one
 // label) and never extends to any other lane or event.
 export const MERGE_QUEUE_LANES = ['test-e2e', 'e2e-vscode', 'smoke-idp-screens'];

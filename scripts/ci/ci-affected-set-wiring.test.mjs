@@ -1,7 +1,7 @@
 // Static fail-closed regression test for the computed affected set (Lot 3,
 // BRCP0-EX1). Asserts, from the workflow text and the verifier semantics:
-//   1. every required check name keeps reporting on pull_request AND
-//      merge_group (the merge queue cannot pass on a missing check);
+//   1. every required check name keeps reporting on pull_request, and
+//      merge_group is absent (the conductor merge train replaces the queue);
 //   2. ci-gate fails closed: a selected job that skips is a failure, and only
 //      an explicit affected-set exclusion (selected: false) removes it;
 //   3. the changes job emits every lane of the computed selection through the
@@ -31,32 +31,26 @@ const jobSource = (name) => {
   return next === -1 ? rest : rest.slice(0, next);
 };
 
-test('required checks keep reporting on pull_request AND merge_group', () => {
+test('required checks keep reporting on pull_request and ci.yml has no merge_group trigger', () => {
   const on = onOf(ci);
   assert.ok(on.pull_request, 'ci.yml: pull_request trigger');
-  assert.deepEqual(on.merge_group, { types: ['checks_requested'] }, 'ci.yml: merge_group trigger');
+  assert.equal(on.merge_group, undefined, 'ci.yml: merge_group trigger removed (owner order, PR #1295 reverted)');
   // The ruleset-required check names (owner decision 19/12): changes,
   // enforce-package-bump, validate-publishable-manifests, ci-gate, scan.
   for (const job of ['changes', 'enforce-package-bump', 'validate-publishable-manifests', 'ci-gate']) {
     assert.ok(ci.jobs[job], `ci.yml: job ${job} exists`);
     const source = jobSource(job);
-    const ifLine = source.match(/^\s+if: (.*)$/m)?.[1] ?? '';
-    // ci-gate runs on always(); the others must not exclude merge_group.
-    if (job !== 'ci-gate') {
-      assert.ok(!/github\.event_name == 'pull_request'(?!.*merge_group)/.test(ifLine)
-        || ifLine.includes('merge_group'),
-      `${job}: if does not drop merge_group (${ifLine})`);
-    } else {
+    if (job === 'ci-gate') {
       assert.match(source, /if: always\(\)/, 'ci-gate: if always()');
+    } else if (job === 'enforce-package-bump') {
+      assert.match(source, /if: github\.event_name == 'pull_request'/,
+        'enforce-package-bump: runs on pull_request');
     }
   }
   // scan / scan-commits come from the reusable workflow through the caller
-  // job id `scan`; the caller must exist in a workflow that fires on both
-  // events, and the reusable workflow must declare scan-commits.
+  // job id `scan`; the caller must exist in a workflow that fires on PRs.
   const trailerOn = onOf(trailer);
   assert.ok(trailerOn.pull_request, 'no-coauthor-trailer.yml: pull_request trigger');
-  assert.deepEqual(trailerOn.merge_group, { types: ['checks_requested'] },
-    'no-coauthor-trailer.yml: merge_group trigger');
   assert.ok(trailer.jobs.scan, 'no-coauthor-trailer.yml: caller job scan');
   // The scan / scan-commits required checks are emitted by the pinned reusable
   // workflow (rhanka/h2a) through the caller job id `scan`: the caller must
@@ -90,7 +84,7 @@ test('ci-gate fails closed: a selected job that skips is a failure', () => {
   assert.deepEqual(excluded.unselected, ['test-e2e']);
 });
 
-test('ci-gate fail-closed holds end-to-end on the real workflow under merge_group', () => {
+test('ci-gate fail-closed holds end-to-end on the real workflow for pull_request and push', () => {
   // A documentation-only change selects no lane: every lane-gated job is
   // excluded by the affected set, and the gate still passes because each
   // exclusion is explicit (selected: false), not a tolerated skip.
@@ -106,7 +100,7 @@ test('ci-gate fail-closed holds end-to-end on the real workflow under merge_grou
   // Matrix jobs expand to member names ("test-e2e (group-a, 00 02 06 10)"):
   // match the bare job id as a prefix.
   const isJob = (row, name) => row.job === name || row.job.startsWith(`${name} (`);
-  for (const event of ['pull_request', 'merge_group']) {
+  for (const event of ['pull_request', 'push']) {
     const expected = workflowExpected(ci, { changes: empty, event, ref: 'refs/heads/main' });
     const selected = expected.filter((row) => row.selected && row.required);
     // The always-on structural jobs stay selected; lane-gated test jobs do not.
@@ -118,8 +112,8 @@ test('ci-gate fail-closed holds end-to-end on the real workflow under merge_grou
     // And the same workflow with every lane selected keeps the event-appropriate
     // heavy lane required: a skip there must fail the gate. On an unlabeled
     // pull_request Q4 + FIX ROUND 3 defer test-e2e to the conductor merge
-    // train, so the proof lane is test-ui (still selected on PRs); on
-    // merge_group it is test-e2e itself. tested_tree stays 'false':
+    // train, so the proof lane is test-ui (still selected on PRs); on push
+    // it is test-e2e itself. tested_tree stays 'false':
     // same-tree evidence is what legitimately short-circuits the heavy suites.
     const full = Object.fromEntries(Object.keys(empty).map((key) => [key, 'true']));
     full.tested_tree = 'false';

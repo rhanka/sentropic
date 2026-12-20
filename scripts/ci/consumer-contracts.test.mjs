@@ -331,7 +331,7 @@ test('should reject an unselected owning validation on the full path', () => {
   assert.ok(result.problems.some(problem => problem.includes('validate-comments') && problem.includes('not selected')));
 });
 
-test('Q4 + merge train: heavy suites are deferred on unlabeled pull_request, required when labeled and on merge_group and push', () => {
+test('Q4 + merge train: heavy suites are deferred on unlabeled pull_request, required when labeled and on push', () => {
   // A synthetic workflow where every integration lane is selected by `global`
   // and the heavy lanes are additionally gated by event and the merge-train
   // label, mirroring the real ci.yml Q4 + FIX ROUND 3 condition.
@@ -369,18 +369,16 @@ test('Q4 + merge train: heavy suites are deferred on unlabeled pull_request, req
     const prOmitted = verifyDispatch({ kind, boundaries, workflow, changes: { global: 'false' }, event: 'pull_request' });
     assert.equal(prOmitted.ok, false, `${kind}: pull_request must not erase unselected consumers`);
     assert.ok(prOmitted.problems.some(problem => problem.includes('test-ui') && problem.includes('not selected')));
-    // merge_group and push: the heavy lanes are required again at full strength.
-    for (const event of ['merge_group', 'push']) {
-      const queue = verifyDispatch({ kind, boundaries, workflow, changes: { global: 'true' }, event });
-      assert.equal(queue.ok, true, `${kind} ${event}: ${JSON.stringify(queue.problems)}`);
-      for (const lane of heavy) {
-        assert.ok(queue.required.some(row => row.identity === lane), `${kind} ${event}: ${lane} required`);
-      }
-      const queueOmitted = verifyDispatch({ kind, boundaries, workflow, changes: { global: 'false' }, event });
-      assert.equal(queueOmitted.ok, false, `${kind} ${event}: must not erase unselected consumers`);
-      assert.ok(queueOmitted.problems.some(problem => problem.includes('test-e2e') && problem.includes('not selected')),
-        `${kind} ${event}: test-e2e omission rejected`);
+    // push: the heavy lanes are required again at full strength.
+    const pushed = verifyDispatch({ kind, boundaries, workflow, changes: { global: 'true' }, event: 'push' });
+    assert.equal(pushed.ok, true, `${kind} push: ${JSON.stringify(pushed.problems)}`);
+    for (const lane of heavy) {
+      assert.ok(pushed.required.some(row => row.identity === lane), `${kind} push: ${lane} required`);
     }
+    const pushOmitted = verifyDispatch({ kind, boundaries, workflow, changes: { global: 'false' }, event: 'push' });
+    assert.equal(pushOmitted.ok, false, `${kind} push: must not erase unselected consumers`);
+    assert.ok(pushOmitted.problems.some(problem => problem.includes('test-e2e') && problem.includes('not selected')),
+      `${kind} push: test-e2e omission rejected`);
   }
 });
 

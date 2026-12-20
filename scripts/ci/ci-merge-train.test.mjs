@@ -10,8 +10,8 @@
 //      ci-gate requires them green (a skip fails the gate);
 //   3. label absent -> light selection only, and ci-gate reports clearly
 //      (never silently) that the heavy suites are pending the train;
-//   4. the merge_group path is unchanged (heavy suites required whatever
-//      the label output says);
+//   4. the push path is unchanged (heavy suites required whatever the label
+//      output says) and merge_group is absent (PR #1295 reverted);
 //   5. fail-closed unknown areas still select the full set.
 // Runs in Docker behind `make test-ci-static` (node --test, CI_EXPECTED_TOOL_DIR yaml).
 import assert from 'node:assert/strict';
@@ -67,8 +67,8 @@ test('the pull_request trigger carries labeled and the changes job exposes merge
   assert.ok(on.pull_request, 'ci.yml: pull_request trigger');
   assert.deepEqual(on.pull_request.types, ['opened', 'synchronize', 'reopened', 'labeled'],
     'pull_request re-triggers on the merge-train label event');
-  assert.deepEqual(on.merge_group, { types: ['checks_requested'] },
-    'merge_group stays declared for a future org move');
+  assert.equal(on.merge_group, undefined,
+    'merge_group trigger removed (owner order, PR #1295 reverted)');
   const outputs = ci.jobs.changes.outputs ?? {};
   assert.equal(outputs.merge_train, '${{ steps.merge_train.outputs.merge_train }}',
     'changes exposes the merge_train output');
@@ -160,17 +160,17 @@ test('label absent on pull_request runs the light selection and the gate reports
   assert.ok(!/exit 1|::error/.test(notice[0]), 'the notice step never fails the gate');
 });
 
-test('the merge_group path is unchanged whatever the label output says', () => {
+test('the push path is unchanged whatever the label output says', () => {
   for (const mergeTrain of [undefined, '', 'false', 'true']) {
     const changes = fullChanges(mergeTrain);
-    const expected = workflowExpected(ci, { changes, event: 'merge_group',
-      ref: 'refs/heads/gh-readonly-queue/main/pr-1297-abc' });
+    const expected = workflowExpected(ci, { changes, event: 'push',
+      ref: 'refs/heads/main' });
     for (const job of HEAVY) {
       const members = membersOf(expected, job);
       assert.ok(members.length > 0 && members.every((row) => row.selected === true),
-        `${job} stays selected on merge_group (merge_train=${JSON.stringify(mergeTrain)})`);
+        `${job} stays selected on push (merge_train=${JSON.stringify(mergeTrain)})`);
     }
-    // And the gate notice must not fire on merge_group.
+    // And the gate notice must not fire on push.
     const gate = jobSource('ci-gate');
     const notice = gate.match(/- name: Report heavy suites pending the merge train[\s\S]*?(?=\n      - |\n    \w|\n  \w|$)/);
     assert.ok(notice, 'ci-gate has the merge-train pending notice step');
@@ -178,13 +178,13 @@ test('the merge_group path is unchanged whatever the label output says', () => {
       'the notice is pull_request-only');
   }
   // The consumer-contract verifier keeps the heavy lanes mandatory on
-  // merge_group, label or not.
+  // push, label or not.
   for (const mergeTrain of [undefined, 'true']) {
     const verdict = verifyDispatch({ kind: 'unknown', boundaries, workflow: ci, workflowText: ciSource,
-      changes: { global: 'true', ...(mergeTrain ? { merge_train: mergeTrain } : {}) }, event: 'merge_group' });
+      changes: { global: 'true', ...(mergeTrain ? { merge_train: mergeTrain } : {}) }, event: 'push' });
     for (const lane of MERGE_QUEUE_LANES) {
       assert.ok(verdict.required.some((row) => row.identity === lane),
-        `${lane} required on merge_group (merge_train=${JSON.stringify(mergeTrain)})`);
+        `${lane} required on push (merge_train=${JSON.stringify(mergeTrain)})`);
     }
   }
 });
@@ -198,15 +198,15 @@ test('fail-closed unknown areas still select the full set', () => {
   assert.equal(lanes.api, 'true', 'unknown area selects api');
   assert.equal(lanes.ui, 'true', 'unknown area selects ui');
   // The full selection on an unlabeled pull_request still excludes the heavy
-  // suites by event+label (the light path), and on merge_group requires them.
+  // suites by event+label (the light path), and on push requires them.
   const changes = { ...fullChanges(''), ...lanes, tested_tree: 'false', engram_e2: 'false' };
   const pr = workflowExpected(ci, { changes, event: 'pull_request', ref: 'refs/pull/1297/merge' });
   assert.ok(membersOf(pr, 'test-e2e').every((row) => row.selected === false),
     'unlabeled pull_request stays light even under a fail-closed full selection');
-  const queue = workflowExpected(ci, { changes, event: 'merge_group',
-    ref: 'refs/heads/gh-readonly-queue/main/pr-1297-abc' });
-  assert.ok(membersOf(queue, 'test-e2e').every((row) => row.selected === true),
-    'merge_group requires the heavy suites under a fail-closed full selection');
+  const main = workflowExpected(ci, { changes, event: 'push',
+    ref: 'refs/heads/main' });
+  assert.ok(membersOf(main, 'test-e2e').every((row) => row.selected === true),
+    'push requires the heavy suites under a fail-closed full selection');
   // An unknown app subtree also fails closed to global through computeLanes.
   const appReport = { all: false, image: false, areas: new Set(['apps/unknown-host']), workspaces: new Set(), files: ['apps/unknown-host/src/x.ts'] };
   assert.equal(computeLanes(appReport).global, 'true', 'unknown app subtree selects global');
