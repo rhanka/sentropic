@@ -157,8 +157,9 @@ describe('cluster mesh catalog product authority', () => {
       '/api/v1/catalog/entries?sourceId=host-registry', user.sessionToken!);
     expect(response.status).toBe(200);
     const artifacts = ['artifacts_ensure', 'artifacts_get', 'artifacts_list', 'artifacts_publish'];
-    const product = ['git_live_declarations_list', 'git_live_declare', 'git_live_revise', 'git_live_status',
-      'git_live_withdraw', 'product_apps_list', 'product_doctor_status'];
+    const product = ['git_live_declarations_list', 'git_live_declare', 'git_live_revise',
+      'git_live_sloc_pr_detail', 'git_live_sloc_prs', 'git_live_sloc_series', 'git_live_sloc_summary',
+      'git_live_status', 'git_live_withdraw', 'product_apps_list', 'product_doctor_status'];
     expect(names).toEqual([...artifacts, ...product]);
     expect((await response.json()).items.map((item: { metadata: { name: string } }) => item.metadata.name)).toEqual(artifacts);
     const searchHost = (query: string) => executeFoundationSearchCatalog({ payload: { query, limit: 10 }, context })
