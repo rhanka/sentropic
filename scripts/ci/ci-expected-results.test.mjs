@@ -297,7 +297,7 @@ test('should delete only current-run transport artifacts after success and retai
   assert.equal(job.if, "always() && !cancelled() && inputs.decision_fixtures_only != true && needs.ci-gate.result == 'success'");
   assert.deepEqual(job.permissions, { actions: 'write' });
   assert.deepEqual(job.needs, ['ci-gate', 'ci-capacity-receipts', 'validate-publishable-manifests',
-    'qualify-engram-e2', 'memory-l5-qualification', 'verify-train-lock-integrity']);
+    'qualify-engram-e2', 'memory-l5-qualification', 'verify-train-lock-integrity', 'release-receipt-tag']);
   assert.ok(!workflow.jobs['ci-gate'].needs.includes('delete-transport-artifacts'));
   assert.equal(job.steps.length, 1);
   const cleanup = job.steps[0];
