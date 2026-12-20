@@ -141,23 +141,33 @@ test('the trusted comments context is owner-only inside the authority', async ()
   assert.equal(await authority.open(who('owner'), artifactId), null);
 });
 
-test('the trusted path refuses an unverified-email actor before any session, select or ACL lookup', async () => {
+test('the trusted path admits the owner from a real IdP access token, which carries no email_verified claim', async () => {
   const { createArtifactCommentsAuthority } = await import('../server/v1/comments-authority.ts');
-  const owner = userKeyFor('https://issuer.example', 'owner');
-  let selects = 0;
+  const { pagesMcpActor } = await import('../server/v1/mcp-auth.ts');
+  const issuer = 'https://issuer.example';
+  const owner = userKeyFor(issuer, 'owner');
+  let sessionChecks = 0;
   const reader = {
-    sessions: { active: async () => true },
-    select: async () => { selects += 1; return { artifactId, releaseId: randomUUID(), acl: { ownerId: owner, grants: [] } }; },
-    evaluateGate: async () => ({ allowed: false }),
+    sessions: { active: async () => { sessionChecks += 1; return true; } },
+    select: async () => ({ artifactId, releaseId: randomUUID(), acl: { ownerId: owner, grants: [] } }),
+    evaluateGate: async () => ({ allowed: true }),
   };
   const authority = createArtifactCommentsAuthority(
     { pool: {}, storageScopeId: 'pages-preprod', directory: {} } as never, reader as never);
-  const unverified = { ...actor, sub: 'owner', admin: false, emailVerified: false };
-  assert.equal(await authority.openTrusted(unverified, artifactId), null);
-  assert.equal(selects, 0);
-  // Control: the same owner with a verified email is admitted.
-  assert.equal((await authority.openTrusted({ ...unverified, emailVerified: true }, artifactId))?.principal, owner);
-  assert.equal(selects, 1);
+  // Claim set of an auth-hono access token (token-handler.ts): no email, no email_verified.
+  const token = (sub: string) => pagesMcpActor({ sub, scopes: ['artifacts:read'], claims: { iss: issuer, sub, aud: 'https://pages.example',
+    exp: Math.floor(Date.now() / 1000) + 300, iat: Math.floor(Date.now() / 1000), auth_time: 1, client_id: 'h2a', scope: 'artifacts:read' } } as never);
+  assert.equal(token('owner').emailVerified, false);
+  assert.equal((await authority.openTrusted(token('owner'), artifactId))?.principal, owner);
+  assert.equal(await authority.openTrusted(token('commenter'), artifactId), null);
+  assert.equal((await authority.openTrusted(token('owner'), artifactId))?.canComment, false, 'trusted reads never write');
+  assert.equal(sessionChecks, 0);
+  // The browser path still requires a verified email, even with a live session.
+  const browser = { ...actor, sub: 'owner', admin: false, sessionId: 's1' };
+  assert.equal(await authority.open({ ...browser, emailVerified: false }, artifactId), null);
+  assert.equal(sessionChecks, 0);
+  assert.equal((await authority.open({ ...browser, emailVerified: true }, artifactId))?.principal, owner);
+  assert.equal(sessionChecks, 1);
 });
 
 test('the row bound keeps the newest activity and drops the oldest, truncated=true', () => {

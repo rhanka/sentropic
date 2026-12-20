@@ -14,17 +14,20 @@ export function createArtifactCommentsAuthority({ pool, storageScopeId, director
   // trusted: MCP publisher read path (no browser session, no reader consent). Only the
   // artifact owner passes; select() still applies directory approval, ACL and release state.
   async function access(actor: SiteActor, pageId: string, releaseId?: string, trusted = false) {
-    // emailVerified stays mandatory on both paths: MCP actors carry it from the token claim.
-    if (!actor.emailVerified) return;
-    if (!trusted && (!actor.sessionId || !await reader.sessions.active(actor.sessionId, actor))) return;
+    // Browser path: a verified email and a live session. The trusted (MCP) path cannot require
+    // emailVerified: IdP access tokens carry no email_verified claim (only the id_token does), so
+    // mcp-auth maps it to false. There the signed token sub is the proof: the principal must own
+    // the artifact (checked below) and pass directory approval (applied by select()).
+    if (!trusted && (!actor.emailVerified || !actor.sessionId || !await reader.sessions.active(actor.sessionId, actor))) return;
     const principal = principalOf(actor);
     const selection = await reader.select(releaseId ?? pageId, principal);
     if (selection?.artifactId !== pageId || (releaseId && selection.releaseId !== releaseId)) return;
     // Trusted reads are owner-only: no session, no consent, but the owner check lives here, not in the caller.
     if (trusted && selection.acl.ownerId !== principal) return;
     const consented = trusted || (await reader.evaluateGate(pageId, principal)).allowed;
-    let canComment = selection.acl.ownerId === principal;
-    if (!canComment && consented) {
+    // Trusted reads never write: no comment, revise or archive capability without a browser session.
+    let canComment = !trusted && selection.acl.ownerId === principal;
+    if (!trusted && !canComment && consented) {
       const role = await pool.query(
         "SELECT 1 FROM pages_app.access_roles WHERE artifact_id=$1 AND principal_id=$2 AND role='commenter'",
         [pageId, principal]);

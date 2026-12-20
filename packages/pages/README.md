@@ -3,7 +3,9 @@
 Sentropic Pages product: publication flow, reader shell, and artifacts v1
 serving. The M1 mechanical relocation moved the implementation from
 `sentropic-apps` `apps/pages` at commit `176512a` byte-identically into this
-package (see the relocation commits; the SHA-256 source-equivalence proof is
+package, and later commits re-synced the relocated files byte-identically to
+`sentropic-apps` `origin/main` at `0e48404` and then `f105a3a` (see the
+relocation and re-sync commits; the SHA-256 source-equivalence proof is
 retained with the PR 03 evidence).
 
 The byte-equivalence claim covers the relocated files only. It does not
@@ -20,7 +22,7 @@ suites; and `tests/fixtures/v0/image-smoke.ts` with
 `tests/fixtures/v0/smoke-image.sh` form the Docker deployment-image smoke
 harness (bind-mounting the `apps/pages` layout and expecting the app
 listening on port 8080 in a sibling container). Every other `apps/pages`
-file at `176512a` is relocated byte-identically or listed as
+file at `f105a3a` is relocated byte-identically or listed as
 wiring-adapted in the equivalence proof.
 
 ## Layout (preserved from `apps/pages`)
