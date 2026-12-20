@@ -4,7 +4,8 @@ import { authorizeProduct, duration, type ResolvedMessagingOptions } from './loc
 import type { MessagingProductAuthorizationPort } from './product-authorization.js';
 import { validContext } from './validation.js';
 import type { MessagingSqlRunner, MessagingSqlSession } from './durable-contracts.js';
-import { cleanupDurableState, isMailboxOwnerAllowed } from './durable-sql-cleanup.js';
+import { DurableCleanupScheduler } from './durable-cleanup-scheduler.js';
+import { isMailboxOwnerAllowed } from './durable-sql-cleanup.js';
 import { asNumber, decodeDeliveryRow, decodeMessageRow, type DecodedDeliveryRow } from './durable-sql-decoders.js';
 
 const DELIVERY_COLS = `"delivery_id","mailbox_id","mailbox_sequence","message_id","bytes",
@@ -16,6 +17,7 @@ export class DurableDeliveryOp {
     private readonly runner: MessagingSqlRunner,
     private readonly options: ResolvedMessagingOptions,
     private readonly authorization: MessagingProductAuthorizationPort,
+    private readonly cleanup: DurableCleanupScheduler = new DurableCleanupScheduler(),
   ) {}
 
   private nowMs(): number | null {
@@ -33,9 +35,9 @@ export class DurableDeliveryOp {
     const claimed = await this.runner.run(false, async (s) => {
       const nowMs = this.nowMs();
       if (nowMs === null) return { kind: 'unavailable' } as const;
-      await cleanupDurableState(this.runner, s, nowMs, this.options.ackTombstoneTtlMs);
+      await this.cleanup.maybeRun(this.runner, s, nowMs, this.options.ackTombstoneTtlMs);
       if (!(await isMailboxOwnerAllowed(this.runner, s, input.mailboxId, input.context.principalId))) return { kind: 'forbidden' } as const;
-      const candidate = await this.firstVisible(s, input.mailboxId);
+      const candidate = await this.firstVisible(s, input.mailboxId, new Date(nowMs).toISOString());
       return candidate ? this.claimRecord(s, candidate, input.context.principalId, timeoutMs, nowMs) : ({ kind: 'empty' } as const);
     });
     if (claimed.kind === 'forbidden') return { ok: false, reason: 'forbidden' };
@@ -47,13 +49,15 @@ export class DurableDeliveryOp {
     return this.runner.run(false, async (s) => {
       const nowMs = this.nowMs();
       if (nowMs === null) return 'unavailable' as const;
-      await cleanupDurableState(this.runner, s, nowMs, this.options.ackTombstoneTtlMs);
+      const nowIso = new Date(nowMs).toISOString();
+      await this.cleanup.maybeRun(this.runner, s, nowMs, this.options.ackTombstoneTtlMs);
       const row = (await s.execute({
-        text: `SELECT COUNT(*) AS c FROM ${this.runner.table('cm_msg_deliveries')} WHERE "lease_subscription_id"=$1 AND "lease_id" IS NOT NULL`,
-        values: [subscriptionId],
+        text: `SELECT COUNT(*) AS c FROM ${this.runner.table('cm_msg_deliveries')}
+          WHERE "lease_subscription_id"=$1 AND "lease_id" IS NOT NULL AND "lease_expires_at" > $2`,
+        values: [subscriptionId, nowIso],
       })).rows[0];
       if (asNumber(row?.['c'] ?? 0) >= maxInFlight) return null;
-      const candidate = await this.firstVisible(s, mailboxId);
+      const candidate = await this.firstVisible(s, mailboxId, nowIso);
       return candidate ? { deliveryId: candidate.deliveryId, mailboxId: candidate.mailboxId, messageId: candidate.messageId } : null;
     });
   }
@@ -68,15 +72,21 @@ export class DurableDeliveryOp {
       })).rows[0];
       if (!row) return { kind: 'empty' } as const;
       const current = decodeDeliveryRow(row);
-      if (current.lease || current.mailboxId !== candidate.mailboxId) return { kind: 'empty' } as const;
+      const leaseActive = current.lease !== undefined && Date.parse(current.lease.expiresAt) > nowMs;
+      const expired = current.expiresAt !== undefined && Date.parse(current.expiresAt) <= nowMs;
+      if (leaseActive || expired || current.mailboxId !== candidate.mailboxId) return { kind: 'empty' } as const;
       return this.claimRecord(s, current, ownerPrincipalId, timeoutMs, nowMs, subscriptionId);
     });
   }
 
-  private async firstVisible(s: MessagingSqlSession, mailboxId: string): Promise<DecodedDeliveryRow | null> {
+  private async firstVisible(s: MessagingSqlSession, mailboxId: string, nowIso: string): Promise<DecodedDeliveryRow | null> {
     const row = (await s.execute({
-      text: `SELECT ${DELIVERY_COLS} FROM ${this.runner.table('cm_msg_deliveries')} WHERE "mailbox_id"=$1 AND "lease_id" IS NULL ORDER BY "mailbox_sequence" ASC LIMIT 1`,
-      values: [mailboxId],
+      text: `SELECT ${DELIVERY_COLS} FROM ${this.runner.table('cm_msg_deliveries')}
+        WHERE "mailbox_id"=$1
+          AND ("lease_id" IS NULL OR "lease_expires_at" <= $2)
+          AND ("expires_at" IS NULL OR "expires_at" > $2)
+        ORDER BY "mailbox_sequence" ASC LIMIT 1`,
+      values: [mailboxId, nowIso],
     })).rows[0];
     return row ? decodeDeliveryRow(row) : null;
   }
