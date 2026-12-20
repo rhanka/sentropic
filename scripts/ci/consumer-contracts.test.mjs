@@ -330,25 +330,41 @@ test('should reject an unselected owning validation on the full path', () => {
   assert.ok(result.problems.some(problem => problem.includes('validate-comments') && problem.includes('not selected')));
 });
 
-test('Q4: heavy suites are deferred on pull_request but stay mandatory on merge_group and push', () => {
+test('Q4 + merge train: heavy suites are deferred on unlabeled pull_request, required when labeled and on merge_group and push', () => {
   // A synthetic workflow where every integration lane is selected by `global`
-  // and additionally gated by event, mirroring the real ci.yml Q4 prefix.
+  // and the heavy lanes are additionally gated by event and the merge-train
+  // label, mirroring the real ci.yml Q4 + FIX ROUND 3 condition.
   const names = ['test-api-unit-integration', 'test-api-sut', 'test-ui', 'test-e2e', 'e2e-vscode', 'smoke-idp-screens'];
   const heavy = ['test-e2e', 'e2e-vscode', 'smoke-idp-screens'];
   const workflow = { jobs: { changes: {}, 'ci-gate': { needs: names },
     ...Object.fromEntries(names.map(name => [name, {
       if: heavy.includes(name)
-        ? "github.event_name != 'pull_request' && needs.changes.outputs.global == 'true'"
+        ? "(github.event_name != 'pull_request' || needs.changes.outputs.merge_train == 'true') && needs.changes.outputs.global == 'true'"
         : "needs.changes.outputs.global == 'true'",
     }])) } };
   for (const kind of ['unknown', 'breaking', 'runtime-security', 'root-lock-toolchain']) {
-    // pull_request: the heavy lanes are deselected by event and deferred; the
-    // remaining integration lanes stay required and selected.
+    // Unlabeled pull_request: the heavy lanes are deselected and deferred;
+    // the remaining integration lanes stay required and selected.
     const pr = verifyDispatch({ kind, boundaries, workflow, changes: { global: 'true' }, event: 'pull_request' });
     assert.equal(pr.ok, true, `${kind} pull_request: ${JSON.stringify(pr.problems)}`);
     assert.ok(!pr.required.some(row => heavy.includes(row.identity)),
-      `${kind}: no heavy lane required on pull_request`);
-    // pull_request with the remaining lanes unselected still fails closed.
+      `${kind}: no heavy lane required on an unlabeled pull_request`);
+    // Labeled pull_request (merge-train): the heavy lanes are selected by the
+    // workflow and required again at full strength.
+    const labeled = verifyDispatch({ kind, boundaries, workflow,
+      changes: { global: 'true', merge_train: 'true' }, event: 'pull_request' });
+    assert.equal(labeled.ok, true, `${kind} labeled pull_request: ${JSON.stringify(labeled.problems)}`);
+    for (const lane of heavy) {
+      assert.ok(labeled.required.some(row => row.identity === lane),
+        `${kind}: ${lane} required on a merge-train labeled pull_request`);
+    }
+    // A labeled pull_request that deselects a heavy lane still fails closed.
+    const labeledOmitted = verifyDispatch({ kind, boundaries, workflow,
+      changes: { global: 'false', merge_train: 'true' }, event: 'pull_request' });
+    assert.equal(labeledOmitted.ok, false, `${kind}: labeled pull_request must not erase unselected consumers`);
+    assert.ok(labeledOmitted.problems.some(problem => problem.includes('test-e2e') && problem.includes('not selected')),
+      `${kind}: labeled pull_request rejects the test-e2e omission`);
+    // Unlabeled pull_request with the remaining lanes unselected still fails closed.
     const prOmitted = verifyDispatch({ kind, boundaries, workflow, changes: { global: 'false' }, event: 'pull_request' });
     assert.equal(prOmitted.ok, false, `${kind}: pull_request must not erase unselected consumers`);
     assert.ok(prOmitted.problems.some(problem => problem.includes('test-ui') && problem.includes('not selected')));

@@ -14,11 +14,13 @@ const ran = (job, conclusion) => ({ job, conclusion });
 const YAML = createRequire(path.join(process.env.CI_EXPECTED_TOOL_DIR, 'package.json'))('yaml');
 const workflow = YAML.parse(fs.readFileSync('.github/workflows/ci.yml', 'utf8'));
 
-test('should select API gates on every pull request and the heavy E2E gates on the merge queue', () => {
+test('should select API gates on every pull request, the heavy E2E gates on the merge train label and the merge queue', () => {
   assert.doesNotMatch(JSON.stringify(workflow), /decision_fixture_only|feat\/decision-v4-l5/);
-  // Q4 (owner decision 19/12, dossier q-e2e-lourds): the heavy browser,
-  // editor and IdP-screen suites leave ordinary pull_request runs and gate
-  // merge_group (and main pushes) when app code is affected.
+  // Q4 (owner decision 19/12, dossier q-e2e-lourds) + FIX ROUND 3 (20/12,
+  // conductor merge train): the heavy browser, editor and IdP-screen suites
+  // leave ordinary pull_request runs, run on a PR only under the
+  // `merge-train` label, and gate merge_group (and main pushes) when app
+  // code is affected.
   const heavy = ['test-e2e', 'e2e-vscode', 'smoke-idp-screens', 'test-api-ai'];
   const pr = workflowExpected(workflow, { changes: { global: 'true' }, event: 'pull_request' });
   for (const job of ['test-api-unit-integration', 'test-api-sut', 'test-ui']) {
@@ -28,7 +30,15 @@ test('should select API gates on every pull request and the heavy E2E gates on t
   for (const job of heavy) {
     const members = pr.filter((row) => row.job.startsWith(job));
     assert.ok(members.length > 0 && members.every((row) => row.selected === false),
-      `${job} is deferred on pull_request`);
+      `${job} is deferred on an unlabeled pull_request`);
+  }
+  // FIX ROUND 3: the merge-train label selects the heavy suites on the PR.
+  const labeled = workflowExpected(workflow, { changes: { global: 'true', merge_train: 'true' },
+    event: 'pull_request', ref: 'refs/pull/1/merge' });
+  for (const job of heavy) {
+    const members = labeled.filter((row) => row.job.startsWith(job));
+    assert.ok(members.length > 0 && members.every((row) => row.selected === true),
+      `${job} is selected on a merge-train labeled pull_request`);
   }
   for (const event of ['merge_group', 'push']) {
     const queue = workflowExpected(workflow, { changes: { global: 'true' }, event,

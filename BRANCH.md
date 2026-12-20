@@ -29,9 +29,11 @@ Replace the hand-written `changes` path lists in `.github/workflows/ci.yml` with
   - `scripts/ci/ci-affected-set-wiring.test.mjs`
   - `scripts/ci/publishable-ci-wiring.test.mjs`
   - `scripts/ci/ci-merge-queue.test.mjs`
+  - `scripts/ci/ci-merge-train.test.mjs`
   - `scripts/ci/ci-static.mk`
   - `scripts/ci/consumer-contracts.mjs`
   - `scripts/ci/consumer-contracts.test.mjs`
+  - `scripts/ci/ci-expected-results.mjs`
   - `scripts/ci/ci-expected-results.test.mjs`
   - `scripts/ci/resolve-api-image.test.mjs`
   - `scripts/ci/resolve-e2e-image.test.mjs`
@@ -125,3 +127,15 @@ Replace the hand-written `changes` path lists in `.github/workflows/ci.yml` with
   - [x] Run the new unit suite through the repo's make target pattern (nice -n 19, <=2 workers, NODE_OPTIONS=--max-old-space-size=2048, ENV=test-ci-p0). Done 20/12: all 51 scripts/ci/*.test.mjs suites run locally — 689/690 pass; the single failure (api-unit-shards-cli.test.mjs) requires UNIT_VITEST_TOOL_DIR from the CI Docker image and fails identically on the clean base (pre-existing environment limitation, not a regression). publishable-manifests default SCOPE 163/163; both guard scripts PASS; ci-capacity-policy PASS (pull_request demand 95 → 83 slots after Q4); make scope-check PASS before every commit.
   - [x] `make scope-check` before every commit.
   - [ ] Open ONE wide ready PR (not draft) with BRANCH.md as body; drive to merge-ready; do NOT merge; do NOT change repository settings. PR #1297 already open; this branch updates it.
+
+- [x] **FIX ROUND 3 — conductor merge train (20/12, binding; conductor architecture call within the owner's decisions)**
+  - [x] Context: the GitHub merge queue DOES NOT EXIST on this repo (user-owned repo: the ruleset merge_queue rule was refused 422), so `merge_group` never fires. As committed at 99e0c07a1 the heavy suites moved off pull_request would never run before merge. Owner: « File de fusion : peux tu gerer a ton niveau ? » / « Oui, lance le train » — the conductor runs a serial merge train and adds the `merge-train` label when the train reaches a PR.
+  - [x] ci.yml: `on.pull_request.types: [opened, synchronize, reopened, labeled]` — `labeled` re-triggers the run when the conductor adds the label. `merge_group` stays declared for a future org move.
+  - [x] ci.yml `changes` job: new `merge_train` output from a dedicated step (`contains(github.event.pull_request.labels.*.name, 'merge-train')` on pull_request only, empty on every other event) and injected into `CI_SELECTION_CONTEXT.changes.merge_train` so the expected manifest evaluates exactly what the jobs see.
+  - [x] ci.yml heavy suites (`test-e2e`, `e2e-vscode`, `smoke-idp-screens`, `test-api-ai`): condition becomes `(github.event_name != 'pull_request' || needs.changes.outputs.merge_train == 'true') && ...` — they run on a PR only under the `merge-train` label; without the label the PR runs the light computed selection only. merge_group and push paths unchanged. Q1 correction kept: no image build/scan/restore job removed or weakened.
+  - [x] ci-gate: with the label present the heavy suites are selected and the expected-results verdict requires them green (a skip or missing member fails the gate); without the label a new step reports clearly (step summary + `::notice`, never silently, never failing) that the heavy suites are pending the conductor's merge train. Required check names unchanged.
+  - [x] `scripts/ci/consumer-contracts.mjs`: the `MERGE_QUEUE_LANES` pull_request deferral now applies only when `changes.merge_train != 'true'`; a labeled PR requires the heavy lanes at full strength, merge_group/push unchanged.
+  - [x] `scripts/ci/ci-expected-results.mjs --capacity-policy`: `merge_train` pinned 'false' in the base scenario and a new `pull_request_merge_train` scenario measured separately.
+  - [x] New `scripts/ci/ci-merge-train.test.mjs` (wired into `make test-ci-static`): label present → heavy selected + gate requires them (skip/missing fails); label absent → light only + gate notice present and non-failing; merge_group unchanged whatever the label output; fail-closed unknown areas still select the full set. Existing suites updated: ci-expected-results.test.mjs, consumer-contracts.test.mjs, publishable-ci-wiring.test.mjs, ci-affected-set-wiring.test.mjs.
+  - [x] Local verification 20/12 (nice -n 19, ENV=test-ci-p0): test-ci-static 65/65, test-ci-expected-results 30/30, test-ci-consumer-contracts 28/28, test-publishable-manifests 163/163, test-ghcr-config-identity 86/86, test-ci-run-metrics 37/37, test-ci-tested-tree 11/11, test-ci-dag 10/10, test-ci-unit-graph 7/7, test-ci-performance-report 8/8, check-ci-version-filters PASS, check-ci-ai-filters PASS, ci-capacity-policy PASS.
+  - [x] Measured effect (ci-capacity-policy): light pull_request per-run DAG demand 83 slots (95 before Phase 0); merge-train labeled pull_request 94 slots; push 95. The daily AI-dependent run stays in `.github/workflows/ci-ai-daily.yml` (unchanged).
