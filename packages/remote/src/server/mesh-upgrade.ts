@@ -8,7 +8,7 @@ import { remoteMounts } from '../ports/remote.ts';
 import { LinkSequence, TRUNK_RECORD_MAX_BYTES } from './jcs-wire.ts';
 import { createBrowserTransport, createTrunkTransport, type MeshTransportOptions, type MeshTransportPeer } from './mesh-transport.ts';
 import type { BrowserConnection, BrowserUpgrade, PrepareBrowserUpgrade } from './remote.ts';
-import type { StaticTrunkConnection, UpgradeSocket } from './trunk-v1-static.ts';
+import type { TrunkTransport, UpgradeSocket } from './trunk-v1.ts';
 
 // WebSocket and trunk upgrades carried THROUGH the Cluster Mesh (RC2). The
 // mesh owns the listener and routes `upgrade` events by public path; this
@@ -54,7 +54,7 @@ export type BrowserSocket = BrokerSocket<BrowserFrame>;
 export type MeshTrunkDial = (
   request: Request,
   transport: UpgradeSocket,
-) => StaticTrunkConnection | undefined;
+) => TrunkTransport | undefined;
 
 export interface RemoteMeshUpgradeOptions {
   readonly origin: string;

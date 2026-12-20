@@ -42,7 +42,7 @@ const MIN_AUTH_AGE_SECONDS = 60;
 const MAX_STEP_UP_PROOF_AGE_SECONDS = 600;
 const MIN_STEP_UP_PROOF_AGE_SECONDS = 60;
 const MAX_TARGET_ID_LENGTH = 512;
-const STEP_UP_PURPOSES: readonly StepUpPurpose[] = ['operate-acquire', 'enrol-approve', 'anomaly-step-up'];
+const STEP_UP_PURPOSES: readonly StepUpPurpose[] = ['operate-acquire', 'enrol-approve', 'enrol-deny', 'anomaly-step-up'];
 
 const jsonResponse = (body: unknown, status: number, headers: Record<string, string> = {}): Response =>
   new Response(JSON.stringify(body), {
@@ -440,6 +440,8 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
     if (jti === session.loginJti) return errorResponse('step-up-already-consumed', 401);
 
     const proof: StepUpProof = {
+      ...((pending.purpose === 'enrol-approve' || pending.purpose === 'enrol-deny') &&
+        typeof payload.iat === 'number' ? { tokenIssuedAt: payload.iat } : {}),
       authTime,
       client: policy.clientId,
       expiresAt: policy.now() + policy.maxStepUpProofAgeSeconds * 1000,
