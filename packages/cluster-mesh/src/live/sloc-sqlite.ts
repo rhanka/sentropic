@@ -83,7 +83,8 @@ export class LiveSqliteSlocStore implements LiveSlocStorePort {
     const now = this.clock();
     return this.#inImmediateTx(() => {
       const db = this.engine.db;
-      const seq = this.#generationSeq(scopeKey, input.cloneId, input.rulesVersion, input.generationId);
+      // Allocates the write-sequence row for this generation inside the transaction.
+      this.#generationSeq(scopeKey, input.cloneId, input.rulesVersion, input.generationId);
       const prior = db.prepare(
         `SELECT floor_generation_id FROM cm_live_sloc_watermarks WHERE scope_key = ? AND clone_id = ? AND rules_version = ?`,
       ).get(scopeKey, input.cloneId, input.rulesVersion) as { floor_generation_id: string } | undefined;
