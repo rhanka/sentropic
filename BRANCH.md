@@ -99,7 +99,7 @@ Wire the `rhanka/base-images` reusable dispatcher (dry-run) with a base-image gu
     - [x] `make test-ci-seat-contract ENV=test-node26` (101/102; unrelated `security-report-control.yml` preflight check, `base-images-dispatch.yml` passes)
 
 - [ ] **Lot 3 — L5 fingerprint & final validation**
-  - [ ] Update `tools/memory-mcp-l5/tests/lock-fingerprint.test.mjs` and regenerate `tools/memory-mcp-l5/artifacts/pre-candidate-manifest.json`.
-  - [ ] Run `make check-base-images ENV=test-node26` and `make check-no-python ENV=test-node26`.
-  - [ ] Confirm published package `engines` are unchanged.
+  - [x] Update `tools/memory-mcp-l5/tests/lock-fingerprint.test.mjs` and regenerate `tools/memory-mcp-l5/artifacts/pre-candidate-manifest.json` (`85d9cc71...`).
+  - [x] Run `make check-base-images ENV=test-node26` (7/7 pass) and `check-no-python` (13/13 pass, zero Python).
+  - [x] Confirm published package `engines` are unchanged (only `packages/skills/package.json` `isolated-vm: 6.1.2 -> 7.0.2`).
   - [ ] Push branch, open PR to `main`, drive CI to fully green.
