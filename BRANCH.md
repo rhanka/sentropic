@@ -1,66 +1,80 @@
-# Feature: Port Gemini 4 Helium (gemini-4-helium) and Cloud Code alias (gemini-helium) in @sentropic/llm-mesh
+# Feature: Pages PR 03 — M0 evidence and atomic M1 relocation
 
 ## Objective
-- [x] Add `gemini:gemini-4-helium` (label `Gemini 4 Helium`) to `@sentropic/llm-mesh` (`0.38.20`) so both the direct Gemini API (`createLlmMesh` + `GeminiAdapter`, matching Google's `models/gemini-4-helium`) and the Cloud Code / agy transport (catalogue wire ids `gemini-helium-{low,medium,high,xhigh}`) work seamlessly without removing `gemini-4-hydrogen` or touching Mistral 5 Nano (`0.38.19`).
+- [x] Relocate sentropic-apps `apps/pages` byte-identically into `packages/pages` (milestone M1), wire it into the root workspace, make targets and a static `validate-pages` CI lane.
 
 ## Scope / Guardrails
-- [x] Decision (recorded per owner requirement 2026-12-19): canonical catalog profile is `providerId: 'gemini'`, `modelId: 'gemini-4-helium'`, `label: 'Gemini 4 Helium'` (single catalog entry, matching `gemini-4-hydrogen`, `gemini-4-argon`, `gemini-4-carbon`, `gemini-4-neon`). `gemini-helium` becomes a routing alias of `gemini-4-helium` in `routing-targets.ts` (following the `GLM_FLASH_ALIAS` / `DEEPSEEK_FLASH_ALIAS` / `MISTRAL_5_FLASH_DATED_ALIAS` precedent) and the Cloud Code wire base id inside `CloudCodeRuntimeClient` (`CLOUD_CODE_WIRE_MODEL_ALIASES`), so both `gemini-4-helium` and `gemini-helium` (with or without effort suffixes) resolve cleanly on Cloud Code while `gemini:gemini-4-helium` passes `createLlmMesh` + `GeminiAdapter` for direct API keys.
-- [x] Pricing: left unset because no verified Gemini 4 Helium pricing source exists in this repository.
-- [x] No `claude-*` alias row is repointed; `gemini-4-hydrogen` stays intact; Mistral 5 Nano (`0.38.19`) is untouched.
-- [x] Keep version at `0.38.20` (`origin/main` is `0.38.19`).
-- [x] All commands via `make` targets with `DOCKER_CONTEXT=kiri`, `ENV` last; no direct docker/npm/python.
+- [x] Scope limited to `packages/pages/**`, its root wiring, the M0 probes and the CI inventories that must list the new package.
+- [x] No migration in `api/drizzle/*.sql`.
+- [x] Make-only workflow, ports `API_PORT=9621 UI_PORT=5921 MAILDEV_UI_PORT=1621`, `ENV=test-pages-m1` passed last.
+- [x] Relocated files stay byte-identical to the source commit; `package.json`, `package-lock.json` and `Makefile` are wiring-adapted.
+- [x] Source commit: sentropic-apps `176512a` at relocation, re-synced to `0e48404` and `f105a3a` (182/182 relocated files match by SHA-256).
+- [x] PR 04 items stay deferred: equivalence guard test, workspace and jose topology lane, disposable-DB lane, workspace-artifacts topology.
+- [x] All new text in English.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/llm-mesh/src/**`
-  - `packages/llm-mesh/tests/**`
-  - `packages/llm-mesh/package.json`
-  - `packages/llm-mesh/CHANGELOG.md`
-  - `packages/cluster-mesh/tests/fixtures/train.ts`
-  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
-  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
-  - `scripts/llm-model-equivalences/council.source.json`
-  - `api/tests/api/models.test.ts`
-  - `api/tests/unit/llm-runtime-stream.test.ts`
+  - `packages/pages/**`
+  - `probes/pages-m0/**`
   - `package-lock.json`
-  - `api/package-lock.json`
+  - `scripts/ci/api-tool-deps-key.mjs`
+  - `scripts/ci/api-tool-deps-key.test.mjs`
+  - `scripts/ci/ci-expected-results.test.mjs`
+  - `scripts/ci/ci-lockfile-installs.mjs`
+  - `scripts/ci/ci-lockfile-installs.test.mjs`
+  - `scripts/ci/consumer-boundaries.json`
+  - `scripts/ci/consumer-contracts.test.mjs`
+  - `scripts/security/sca-gate.test.mjs`
+  - `api/src/index.ts`
+  - `api/src/services/identity/cm-invite-delivery.ts`
+  - `api/tests/unit/invitations-delivery.test.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
+  - `plan/NN-BRANCH_*.md`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `api/drizzle/*.sql` (max 1 file)
   - `.github/workflows/**`
-  - `api/drizzle/*.sql`
 - **Exception process**:
-  - [x] No forbidden or conditional paths touched; no `BRxx-EXn` exception required.
+  - [x] BR03-EX1 — `Makefile`: root `build-pages`, `typecheck-pages`, `lint-pages`, `test-pages`, `lock-pages` targets. Rationale: make-only rule, the package needs root gates. Impact: additive targets, no existing target changed. Rollback: delete the Pages target block.
+  - [x] BR03-EX2 — `.github/workflows/ci.yml`: `pages` change filter, `validate-pages` job, `ci-gate` need. Rationale: the package had no CI member (PR 04 fold allowed by the split ruling). Impact: one static lane. Rollback: delete the filter, job and need.
+  - [x] BR03-EX3 — `docker-compose.test.yml`, `api/src/index.ts`, `api/src/services/identity/cm-invite-delivery.ts`, `api/tests/unit/invitations-delivery.test.ts`: suppress background invitation delivery sweep in the test API stack via `INVITE_DELIVERY_AUTOSTART=false` (same pattern as `OUTBOX_DISPATCHER_AUTOSTART`). Rationale: CI run 50581210082 `test-api-unit-integration (endpoints, 6)` failed `invitations-settlement.test.ts:141` (`declined` vs `granted`) because `api-1` runs `NODE_ENV=development` without test-local `INVITE_PRODUCT_BINDINGS_JSON` and its 30s tick declined queued test rows. Impact: test stack only; prod/dev keep autostart enabled. Rollback: revert the commit.
 
 ## Feedback Loop
-- [x] `clarification`: Owner requirement (2026-12-19 ~19:4x, relayed by cv session): direct Gemini API key probe on `0.38.13` returned `Model not found: gemini:gemini-4-helium`; Google lists `models/gemini-4-helium` next to hydrogen/argon/carbon/neon. Made `gemini-4-helium` the canonical catalog entry and kept `gemini-helium` as both a routing alias and the Cloud Code wire base id.
-- [x] `attention`: Previous PR #1291 CI failure in `security-sast-sca` (run `50548399793`, job `156011394610`) was a transient Docker Hub 502 Bad Gateway pulling `node:24-bookworm-slim` during `make ci-security-join`, unrelated to branch changes.
-- [x] `clarification`: Live Cloud Code / direct API probe cannot run without real credentials in this sandbox if absent; report probe status honestly in the final message.
+- [x] attention: sentropic-apps PR #113 (`f105a3a`) is merged and re-synced here; PRs #114 and #115 (open on 2026-12-19) are not in this PR and relayed to the sentropic conductor for stp-apps.
+- [x] acknowledge: `@sentropic/oauth-verify` 0.1.1 is on npm (registry check 2026-12-19).
+- [x] acknowledge: origin/main merged PR #1281 (`6a8603b3b`, `feat/remote-node-enrollment-site`) whose `BRANCH.md` remained on `main`; this branch keeps PR 03's `BRANCH.md` and records the #1281 merge below (its `BR1281-EX1` fixture pin is already on `main`).
+- [x] acknowledge: origin/main merged PR #1295 (`c07303894`, `ci/merge-queue-trigger`) whose `BRANCH.md` remained on `main`; this branch keeps PR 03's `BRANCH.md` and records the #1295 merge below (all `merge_group` changes in `.github/workflows/ci.yml` and `scripts/ci/**` are preserved).
 
 ## AI Flaky tests
-- [x] Deterministic unit tests only; no live AI calls in CI suites.
+- [x] None. No AI path is touched.
 
 ## Orchestration Mode (AI-selected)
-- [x] Mono-branch on `feat/llm-mesh-gemini-helium` (PR #1291), keeping all changes inside the existing PR.
+- [x] **Mono-branch + cherry-pick**
+- [x] Rationale: one builder, one atomic relocation, one test cycle.
 
 ## UAT Management (in orchestration context)
-- [x] Library/catalog lot only; no UI changes.
+- [x] No UAT: inert relocation, no deployment wired.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Baseline & decision**
-  - [x] Inspect git status, PR #1291 diff, CI failures, and `gemini-4-hydrogen` / alias precedents.
-  - [x] Record `gemini-4-helium` canonical + `gemini-helium` alias/wire decision in `BRANCH.md`.
-- [x] **Lot 1 — Canonical catalog, routing alias, and Cloud Code wire mapping**
-  - [x] Update `packages/llm-mesh/src/catalog.ts`, `providers.ts`, `routing-targets.ts`, `service/local-account-transport-service.ts`, `transport/cloud-code-runtime-client.ts`, `CHANGELOG.md`, and `scripts/llm-model-equivalences/council.source.json`.
-  - [x] Regenerate `packages/llm-mesh/src/generated-model-council.ts` via `make refresh-llm-model-equivalences`.
-- [x] **Lot 2 — Tests on both routes**
-  - [x] Update existing `llm-mesh` and `api` test projections for `gemini-4-helium`.
-  - [x] Add direct Gemini API key test (`createLlmMesh` + `GeminiAdapter` with `gemini:gemini-4-helium`).
-  - [x] Add Cloud Code route tests for both `gemini-4-helium` and `gemini-helium` alias (`gemini-helium-{low,medium,high,xhigh}`).
-- [x] **Lot 3 — Verification, lock integrity, and PR finalization**
-  - [x] Run `check-llm-model-equivalences`, `typecheck-llm-mesh`, `lint-llm-mesh`, `test-llm-mesh` (`138/138`, `2289/2289`), `pack-llm-mesh`, and `test-llm-gateway SCOPE=tests/target.test.ts` on `DOCKER_CONTEXT=kiri`.
-  - [x] Refresh `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json` integrity (`sha512-hrL80Z3qeb7ZFQgaSJ2GNmupdecXvdoQH0wlGn1gzoeCWo0qNwnmnHeWpQf8RsEt+GkJ4XpQyqf4rDp+lE8tWA==`, `sha256=7355e6692c0c5e2058bdd90256049f7889e5f446cfeceeba784f266b4302849e`).
-  - [x] Run `make scope-check`, commit atomically via `make commit`, push to PR #1291, monitor CI, and clean up `node_modules`.
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Branch, ports and `ENV=test-pages-m1` confirmed.
+  - [x] Scope and exceptions declared.
+- [x] **Lot 1 — M0 evidence and M1 relocation**
+  - [x] M0 probes under `probes/pages-m0/`.
+  - [x] Byte-identical relocation of sentropic-apps@176512a `apps/pages`.
+  - [x] Package metadata, standalone lock, root workspace lock.
+  - [x] Root make targets and the M1c test runner.
+  - [x] Boundary, SCA and lock-install inventories list the package.
+  - [x] Static `validate-pages` CI lane.
+- [x] **Lot 2 — Merge-ready**
+  - [x] Merge origin/main, keep both `pages` and `remote` inventories.
+  - [x] Re-sync 30 relocated files to sentropic-apps@0e48404, pin artifacts 0.2.34.
+  - [x] Re-sync 3 relocated files to sentropic-apps@f105a3a (#113) and update README equivalence notes.
+  - [x] Merge origin/main (`6a8603b3b`, including PR #1281 `feat/remote-node-enrollment-site`) and preserve both intents.
+  - [x] Fix `endpoints, 6` invite delivery race with `INVITE_DELIVERY_AUTOSTART=false` and unit test.
+  - [x] Merge origin/main (`c07303894`, including PR #1295 `ci/merge-queue-trigger`) and preserve both intents.
+  - [x] Lot gate: `make build-pages typecheck-pages lint-pages test-pages ENV=test-pages-m1` (48 files: 309 passed, 0 failed, 23 skipped; `v0-server` with local `PAGES_TEST_APPARMOR=unconfined`).
+  - [ ] PR CI green.
