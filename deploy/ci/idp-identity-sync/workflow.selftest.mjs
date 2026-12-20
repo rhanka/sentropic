@@ -25,11 +25,11 @@ export function workflowTests(check, load) {
     // is pinned here instead of inheriting it from the sync workflow.
     const reference = [
       { uses: 'actions/checkout@v6' },
-      { uses: 'actions/setup-node@v6', with: { 'node-version': '24' } },
+      { uses: 'actions/setup-node@v6', with: { 'node-version': '26' } },
       { uses: 'azure/setup-kubectl@v4', with: { version: 'v1.35.0' } },
     ];
     assert.deepEqual(workloadSteps.slice(0, 3), reference);
-    assert.equal(workloadSteps[1].with['node-version'], '24');
+    assert.equal(workloadSteps[1].with['node-version'], '26');
     assert.deepEqual(workloadSteps[3], {
       name: 'Configure preprod identity', env: { KUBE_CONFIG_DATA: '${{ secrets.KUBE_CONFIG_DATA_PREPROD }}' },
       run: 'node deploy/ci/idp-identity-sync/run.mjs configure preprod',
