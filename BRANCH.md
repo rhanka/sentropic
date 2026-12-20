@@ -95,13 +95,13 @@ Implement durable SQLite and PostgreSQL backends for `@sentropic/cluster-mesh` m
   - [x] Add `src/dossier-return/index.ts` and export `./dossier-return`, `./dossier-return/sqlite`, `./dossier-return/postgres` in `packages/cluster-mesh/package.json`.
   - [x] Add `tests/dossier-return-registration.spec.ts` and `tests/storage/postgres-dossier-return.spec.ts`.
 
-- [ ] **Lot 5 — Docs, version bump & quality gates**
-  - [ ] Update `packages/cluster-mesh/design/M01-messaging.md` noting D-A lifted by owner (2026-12-19) for SQLite/PostgreSQL backends.
-  - [ ] Bump `packages/cluster-mesh/package.json` version (strictly greater than npm published version).
-  - [ ] Run `make typecheck-cluster-mesh`, `make lint-cluster-mesh`, `make build-cluster-mesh` (`DOCKER_CONTEXT=kiri ENV=test-rf-s36`).
-  - [ ] Run `make test-cluster-mesh` on messaging and dossier-return specs (SQLite + in-memory).
-  - [ ] Run `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test` on `tests/storage/postgres-messaging.spec.ts` and `tests/storage/postgres-dossier-return.spec.ts`.
-  - [ ] Run `make scope-check` before every commit.
+- [x] **Lot 5 — Docs, version bump & quality gates**
+  - [x] Update `packages/cluster-mesh/design/M01-messaging.md` noting D-A lifted by owner (2026-12-19) for SQLite/PostgreSQL backends.
+  - [x] Bump `packages/cluster-mesh/package.json` version (strictly greater than npm published version).
+  - [x] Run `make typecheck-cluster-mesh`, `make lint-cluster-mesh`, `make build-cluster-mesh` (`DOCKER_CONTEXT=kiri ENV=test-rf-s36`).
+  - [x] Run `make test-cluster-mesh` on messaging and dossier-return specs (SQLite + in-memory).
+  - [x] Run `make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test` on `tests/storage/postgres-messaging.spec.ts` and `tests/storage/postgres-dossier-return.spec.ts`.
+  - [x] Run `make scope-check` before every commit.
 
 - [ ] **Lot 6 — Final validation & PR**
   - [ ] Push `feat/return-flow-messaging-store` and open ready (non-draft) PR using `BRANCH.md` content plus the takeover table inventory.

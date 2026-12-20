@@ -80,7 +80,7 @@ export const DOSSIER_RETURN_REGISTER_TOOL: DossierReturnToolDefinition = Object.
   outputSchema: { type: 'object', additionalProperties: true },
   mutability: 'state-transition',
   idempotency: { required: false, scope: 'principal' as const },
-  gates: { requiresElicitation: false, requiresHumanConfirmation: false, requiresPrincipalGate: false },
+  gates: { requiresElicitation: false, requiresHumanConfirmation: false, requiresPrincipalGate: false } as const,
 });
 
 /** Byte-stable tool definition for closing a dossier-return registration with purge (lot S6 / F8.4). */
@@ -97,7 +97,7 @@ export const DOSSIER_RETURN_CLOSE_TOOL: DossierReturnToolDefinition = Object.fre
   outputSchema: { type: 'object', additionalProperties: true },
   mutability: 'state-transition',
   idempotency: { required: false, scope: 'principal' as const },
-  gates: { requiresElicitation: false, requiresHumanConfirmation: false, requiresPrincipalGate: false },
+  gates: { requiresElicitation: false, requiresHumanConfirmation: false, requiresPrincipalGate: false } as const,
 });
 
 export const createDossierReturnTools = (deps: {
