@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
+import { createRemoteServer } from '../src/server/remote.ts';
+import { readMondayServerConfig } from '../src/main.ts';
+import { preprodConfig } from './fixtures/config/activation.ts';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { BrokerAudit, type BrokerReceipt } from '../src/audit/broker.ts';
 import { RemoteBroker } from '../src/broker/broker.ts';
 import type { BrowserFrame, BrowserSession, BrokerSocket, TrunkFrame } from '../src/broker/protocol.ts';
@@ -121,4 +127,95 @@ test('catalogue UI groups sessions across multiple verified Sentropic workspaces
   assert.match(groups[0].textContent!, /Alpha Workspace2API fix.*UI polish/s);
   assert.match(groups[1].textContent!, /Beta Workspace1Docs pass/s);
   assert.doesNotMatch(fixture.root.textContent!, /spoof-alpha/);
+});
+
+test('createRemoteServer forwards verifyWorkspace to RemoteBroker and fails closed when verifier rejects', async () => {
+  const clock = new Clock();
+  const receipts: BrokerReceipt[] = [];
+  const audit = new BrokerAudit({ log: () => {}, metric: () => {}, audit: { isReady: () => true, append: async (r) => { receipts.push(r); } } });
+  let admitted!: Parameters<Parameters<typeof createRemoteServer>[0]['trunk']['install']>[0]['onAdmitted'];
+  let browserUpgrade!: Parameters<Parameters<typeof createRemoteServer>[0]['browser']['install']>[1];
+  const seenAuth: string[] = [];
+  const api = createServer((req, res) => {
+    seenAuth.push(req.headers.authorization ?? '');
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    if (url.pathname === '/api/v1/workspaces/ws-ok/remote-verify' &&
+        url.searchParams.get('principalId') === 'owner-1' &&
+        url.searchParams.get('tenantId') === 'sentropic') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ workspaceId: 'ws-ok', name: 'Verified WS' }));
+      return;
+    }
+    res.writeHead(404, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: 'not_found' }));
+  });
+  await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', resolve));
+  try {
+    const port = (api.address() as AddressInfo).port;
+    const server = createRemoteServer({
+      root: {},
+      origin: 'https://remote.example.test',
+      cookieName: '__Host-remote',
+      clock,
+      audit,
+      barrierComplete: () => true,
+      verifyWorkspace: createApiWorkspaceVerifier({ apiBaseUrl: `http://127.0.0.1:${port}`, bearerToken: () => 'svc-secret' }),
+      siteLogin: {
+        mount() {},
+        authorizeWebSocket: async () => ({ siteSessionId: 's1', expiresAt: 8 * 3_600_000, meshId: 'm', tenantId: 'sentropic', userId: 'owner-1' }),
+      },
+      browser: { install(_path, upgrade) { browserUpgrade = upgrade; } },
+      trunk: { install(handler) { admitted = handler.onAdmitted.bind(handler); } },
+    });
+    const trunkSocket: BrokerSocket<TrunkFrame> = { write: () => true, flush: async () => {}, close: () => {} };
+    const attachment = { meshId: 'm', tenantId: 'sentropic', userId: 'owner-1', enrolmentRef: 'e', nodeId: 'n1' };
+    const trunk = admitted(attachment, trunkSocket, () => true)!;
+    const frames: BrowserFrame[] = [];
+    const browserSocket: BrokerSocket<BrowserFrame> = { write: (f) => { frames.push(f); return true; }, flush: async () => {}, close: () => {} };
+    const req = new Request('https://remote.example.test/ws/v1', {
+      headers: { origin: 'https://remote.example.test', cookie: '__Host-remote=abc123' },
+    });
+    const conn = (await browserUpgrade(req, browserSocket))!;
+    conn.receive({ v: 1, t: 'credit', ch: 1, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131072 });
+    trunk.receive({
+      v: 1, ch: 1, s: 1, catSeq: 1, nodeId: 'n1', t: 'cat.snapshot.part', snapId: 'snap', part: 0,
+      rows: [
+        { sid: 'bad', operable: true, workStatus: 'idle', workspaceId: 'ws-bad', generation: 'g3', incarnation: 'i3' },
+        { sid: 'no-ws', operable: true, workStatus: 'idle', generation: 'g2', incarnation: 'i2' },
+        { sid: 'ok', operable: true, workStatus: 'idle', workspaceId: 'ws-ok', generation: 'g1', incarnation: 'i1' },
+      ],
+    }, 512);
+    trunk.receive({ v: 1, ch: 1, s: 2, catSeq: 2, nodeId: 'n1', t: 'cat.snapshot.end', snapId: 'snap', partCount: 1, totalRows: 3, truncatedRows: 0 }, 128);
+    const deadline = Date.now() + 1_000;
+    while (!frames.some((f) => f.t === 'cat.snapshot.end') && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const part = frames.find((f) => f.t === 'cat.snapshot.part');
+    assert.ok(part && part.t === 'cat.snapshot.part',
+      JSON.stringify({ frames: frames.map((f) => f.t), seenAuth, receipts: receipts.map((r) => [r.event, r.count]) }));
+    assert.deepEqual(part.rows.map((r) => [r.sid, r.workspaceId, r.workspaceName]), [['ok', 'ws-ok', 'Verified WS']]);
+    assert.equal(seenAuth.length > 0 && seenAuth.every((header) => header === 'Bearer svc-secret'), true);
+    assert.equal(receipts.some((r) => r.event === 'catalogue-omitted' && r.count === 2), true);
+    await server.drain();
+  } finally {
+    await new Promise<void>((resolve) => api.close(() => resolve()));
+  }
+});
+
+test('readMondayServerConfig validates REMOTE_API_BASE_URL and REMOTE_API_BEARER_TOKEN_REF', () => {
+  const pub = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString();
+  const readCredential = (path: string) =>
+    path.endsWith('REMOTE_PINNED_NODE_PUBLIC_KEY') ? pub : randomBytes(32).toString('base64');
+  const now = () => Date.parse(preprodConfig.REMOTE_V1_EXPIRES_AT) - 86_400_000;
+  const base = { ...preprodConfig, REMOTE_AUDIT_BACKEND: 'postgres', REMOTE_UTC_ERROR_BOUND_MS: '100' };
+  const ok = readMondayServerConfig(
+    { ...base, REMOTE_API_BASE_URL: 'https://api.example.test', REMOTE_API_BEARER_TOKEN_REF: 'remote-api-token' },
+    { readCredential, now },
+  );
+  assert.equal(ok.apiBaseUrl, 'https://api.example.test');
+  assert.equal(ok.apiBearerTokenRef, 'remote-api-token');
+  assert.throws(() => readMondayServerConfig({ ...base, REMOTE_API_BASE_URL: 'ftp://bad.test' }, { readCredential, now }),
+    /REMOTE_API_BASE_URL/u);
+  assert.throws(() => readMondayServerConfig({ ...base, REMOTE_API_BEARER_TOKEN_REF: 'remote-api-token' }, { readCredential, now }),
+    /REMOTE_API_BEARER_TOKEN_REF/u);
 });
