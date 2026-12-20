@@ -25,12 +25,18 @@ Wire the `rhanka/base-images` reusable dispatcher (dry-run) with a base-image gu
   - `scripts/ci/seat-custody/package.json`
   - `scripts/ci/tool-locks.json`
   - `scripts/publish-api-image.sh`
+  - `scripts/security/hono-node-server-image.sh`
   - `.security/ci-lockfile-installs.mk`
   - `packages/skills/package.json`
   - `package-lock.json`
   - `packages/cluster-mesh/packaging.mk`
   - `packages/local-scheduler/Dockerfile.systemd-ci`
   - `apps/auth-idp/web/Dockerfile`
+  - `deploy/ci/idp-identity-sync/workflow.selftest.mjs`
+  - `deploy/ci/preprod-a4/targets.mk`
+  - `packages/cluster-mesh/tests/**`
+  - `packages/local-scheduler/package.json`
+  - `packages/local-scheduler/src/allowlist.ts`
   - `tools/memory-mcp-l5/tests/lock-fingerprint.test.mjs`
   - `tools/memory-mcp-l5/artifacts/**`
 - **Forbidden Paths (must not change in this branch)**:
