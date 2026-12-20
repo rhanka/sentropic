@@ -1,0 +1,55 @@
+{
+  "provenance": {
+    "repo": "rhanka/h2a",
+    "commit": "8d3b4b1ca20e9b34ca30f2ab3bfebe42c9c8891c",
+    "sourceUnchangedSince": "62a2e39241b7482d6364c2a85f2a08a3b24aed43",
+    "sourceFiles": [
+      "packages/h2a/src/runtime/remote-agent/trunk-contract.ts:246-265 (toWireRow)",
+      "packages/h2a/src/runtime/remote-agent/catalogue.ts:255-322 (projectJoinedCatalogueRow)",
+      "packages/h2a/test/remote-agent-c5-catalogue-v2.test.js:24-48 (C5-CAT-01)"
+    ],
+    "note": "Exact wire row shape emitted by h2a toWireRow(): renames host->cliHost, hostKind->terminalHost, heartbeatAt->lastHeartbeat; always emits operable; emits excluded only when true; strips state/instance/operabilityReason."
+  },
+  "joinedLiveRow": {
+    "sid": "n-0123456789abcdef0123456789abcdef",
+    "instanceId": "i-0123456789abcdef0123456789abcdef",
+    "instanceStatus": "live",
+    "cliHost": "claude",
+    "name": "claude-session",
+    "workspaceLabel": "sentropic",
+    "startedAt": "2026-12-16T10:00:00.000Z",
+    "lastHeartbeat": "2026-12-16T11:00:00.000Z",
+    "workStatus": "idle",
+    "terminalHost": "native",
+    "operable": true,
+    "generation": "gen-a",
+    "incarnation": "inc-a",
+    "shareRevision": "share-a-22chars_______"
+  },
+  "joinedExcludedRow": {
+    "sid": "n-fedcba9876543210fedcba9876543210",
+    "instanceId": "i-fedcba9876543210fedcba9876543210",
+    "instanceStatus": "live",
+    "cliHost": "codex",
+    "name": "private-session",
+    "workspaceLabel": "sentropic",
+    "startedAt": "2026-12-16T10:00:00.000Z",
+    "lastHeartbeat": "2026-12-16T10:30:00.000Z",
+    "workStatus": "unknown",
+    "terminalHost": "tmux",
+    "operable": false,
+    "excluded": true,
+    "generation": "gen-b",
+    "incarnation": "inc-b",
+    "shareRevision": "share-b-22chars_______"
+  },
+  "c5Cat01MinimalRow": {
+    "sid": "sess-a",
+    "lastHeartbeat": "2026-12-16T11:00:00.000Z",
+    "terminalHost": "native",
+    "operable": true,
+    "generation": "gen-a",
+    "incarnation": "inc-a",
+    "shareRevision": "share-a-22chars_______"
+  }
+}
