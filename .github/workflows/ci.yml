@@ -960,6 +960,8 @@ jobs:
       # BR10-EX1 (BRSJ-EX1, extended by SJ-0s-2): zero-Python guard checking Python file names and invocations on every change, no path filter.
       - name: Check no Python files or invocations exist in the repository
         run: make check-no-python ENV=test-ci-manifests
+      - name: Check Dockerfile base-image pinning and allowlist
+        run: make check-base-images ENV=test-ci-manifests
       - name: Reject unlocked CI install paths
         run: make test-ci-lockfile-installs ENV=test-ci-manifests
       - name: Test publishable manifest guard and consumer qualification

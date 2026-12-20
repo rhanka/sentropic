@@ -1186,6 +1186,11 @@ check-no-python: ## Fail on Python files (names) outside scripts/no-python-allow
 	git ls-files --others --exclude-standard -z > "$$inv/untracked.z"; \
 	docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e NO_PYTHON_TRACKED_FILE=/inv/tracked.z -e NO_PYTHON_UNTRACKED_FILE=/inv/untracked.z -v "$(CURDIR):/workspace:ro" -v "$$inv:/inv:ro" -w /workspace $(LLM_MESH_NODE_IMAGE) sh -ec 'node --test scripts/check-no-python.test.mjs && node scripts/check-no-python.mjs'
 
+.PHONY: check-base-images
+check-base-images: ## Fail on tag-only Dockerfile base refs, conflicting digests, or non-allowlisted non-rhanka FROM
+	@set -eu; files="$$(git ls-files '*Dockerfile*')"; \
+	docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e BASE_IMAGES_DOCKERFILES="$$files" -v "$(CURDIR):/workspace:ro" -w /workspace $(LLM_MESH_NODE_IMAGE) sh -ec 'node --test scripts/ci/check-base-images.test.mjs && node scripts/ci/check-base-images.mjs'
+
 # BR76-EX2 — CI capacity metrics entry points (plan/62-BRANCH_chore-ci-capacity-metrics.md).
 .PHONY: ci-run-metrics ci-expected-results ci-expected-manifest test-ci-run-metrics test-ci-expected-results
 CI_METRICS_DIR ?= tmp/ci-capacity
