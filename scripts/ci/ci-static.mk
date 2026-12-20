@@ -21,7 +21,7 @@ ci-artifacts-join: ci-test-env
 	@test "$(CI_ARTIFACT_RESULT)" = success
 
 test-ci-static: ci-test-env
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace:ro" -w /workspace $(MANIFEST_GUARD_IMAGE) sh -ec '$(CI_EXPECTED_TOOLS); node --test scripts/ci/ci-static.test.mjs scripts/ci/ci-merge-queue.test.mjs scripts/ci/ci-affected-set.test.mjs scripts/ci/ci-affected-set-graph.test.mjs scripts/ci/ci-affected-set-lockfile.test.mjs scripts/ci/ci-affected-set-lanes.test.mjs scripts/ci/ci-affected-set-wiring.test.mjs'
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace:ro" -w /workspace $(MANIFEST_GUARD_IMAGE) sh -ec '$(CI_EXPECTED_TOOLS); node --test scripts/ci/ci-static.test.mjs scripts/ci/ci-merge-queue.test.mjs scripts/ci/ci-merge-train.test.mjs scripts/ci/ci-affected-set.test.mjs scripts/ci/ci-affected-set-graph.test.mjs scripts/ci/ci-affected-set-lockfile.test.mjs scripts/ci/ci-affected-set-lanes.test.mjs scripts/ci/ci-affected-set-wiring.test.mjs'
 
 # BR92-EX3: tested-tree shortcut, same-tree PR evidence or the complete run.
 .PHONY: test-ci-tested-tree
