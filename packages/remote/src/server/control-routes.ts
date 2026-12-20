@@ -72,8 +72,8 @@ export type RedeemedStartTicket =
 
 export interface ControlRoutesOptions {
   readonly origin: string;
-  readonly meshId: 'remote-preprod' | 'remote-prod';
-  readonly tenantId: 'sentropic';
+  readonly meshId: string;
+  readonly tenantId: string;
   readonly keyFingerprint: string;
   readonly uiDistDir: string;
   readonly csp: string;

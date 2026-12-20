@@ -16,6 +16,7 @@ const secretReferenceKeys = [
 const optionalSecretReferenceKeys = ['REMOTE_PREVIOUS_SESSION_KEY_REF'] as const;
 
 const configKeys = new Set([
+  'REMOTE_CLUSTER_PROFILE',
   'REMOTE_PUBLIC_ORIGIN',
   'REMOTE_MESH_ID',
   'REMOTE_TENANT_ID',
@@ -26,6 +27,7 @@ const configKeys = new Set([
   'REMOTE_OIDC_CLIENT_ID',
   'REMOTE_OIDC_REDIRECT_URI',
   'REMOTE_MAX_ENROLMENT_AGE_DAYS',
+  'REMOTE_ENROLMENT_USAGES_ENABLED',
   'REMOTE_MAX_STEP_UP_PROOF_AGE',
   'REMOTE_EDGE_CLIENT_IP_MODE',
   'REMOTE_AUDIT_BACKEND',
@@ -68,7 +70,7 @@ export const credentialDirectory = '/run/remote/credentials';
 
 export interface RemoteAuthorityBinding {
   readonly serviceId: 'remote';
-  readonly meshId: 'remote-preprod' | 'remote-prod';
+  readonly meshId: string;
   readonly endpoint: string;
 }
 
@@ -92,8 +94,11 @@ export interface AuditHttpBinding extends AuditBindingBase {
 
 export type AuditBinding = AuditPostgresBinding | AuditHttpBinding;
 
+export type RemoteEnrolmentUsage = 'sessions.observe' | 'sessions.operate';
+
 export interface RemoteConfig extends RemoteAuthorityBinding {
-  readonly tenantId: 'sentropic';
+  readonly profile: 'production' | 'enterprise' | 'qualification';
+  readonly tenantId: string;
   readonly publicOrigin: string;
   readonly oidcIssuer: string;
   readonly oidcClientId: string;
@@ -103,6 +108,7 @@ export interface RemoteConfig extends RemoteAuthorityBinding {
   readonly v1ExpiresAt: string;
   readonly v1ExpiresAtMs: number;
   readonly maxEnrolmentAgeDays: number;
+  readonly enrolmentUsagesEnabled: readonly RemoteEnrolmentUsage[];
   readonly maxStepUpProofAge: number;
   readonly edgeClientIpMode: 'unavailable';
   readonly audit: AuditBinding;
@@ -206,8 +212,19 @@ export function credentialFile(
   return credentialDirectory + '/' + key.slice(0, -'_REF'.length);
 }
 
-/** The platform tenant. The app never reuses its own name or the owner's. */
-const tenantId = 'sentropic';
+const allowedEnrolmentUsages = new Set<string>(['sessions.observe', 'sessions.operate']);
+
+function readEnrolmentUsagesEnabled(env: Environment): readonly RemoteEnrolmentUsage[] {
+  const items = readCsvList(env, 'REMOTE_ENROLMENT_USAGES_ENABLED') ?? ['sessions.observe', 'sessions.operate'];
+  const unique = new Set(items);
+  if (unique.size !== items.length || !unique.has('sessions.observe') ||
+      items.some((item) => !allowedEnrolmentUsages.has(item))) {
+    invalid('REMOTE_ENROLMENT_USAGES_ENABLED', 'must include sessions.observe and list unique values from sessions.observe,sessions.operate');
+  }
+  return Object.freeze([...items] as RemoteEnrolmentUsage[]);
+}
+
+const clusterIdentifier = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 
 /** Monday Option A compensation: the v1 deadline never exceeds 14 days. */
 const maxTimeboxMs = 14 * 86_400_000;
@@ -295,10 +312,6 @@ function readUtcErrorBoundMs(env: Environment): number | undefined {
  * configuration, never credentials: the public key itself stays a secret file.
  */
 function readMondayScope(env: Environment): { ownerUserId: string; pinnedNodeId: string } {
-  const tenant = env.REMOTE_TENANT_ID ?? tenantId;
-  if (tenant !== tenantId) {
-    invalid('REMOTE_TENANT_ID', 'must be ' + tenantId);
-  }
   const owner = required(env, 'REMOTE_OWNER_USER_ID');
   if (!uuidSubject.test(owner)) {
     invalid('REMOTE_OWNER_USER_ID', 'must be a subject identifier');
@@ -341,20 +354,27 @@ export function readRemoteConfig(env: Environment, options: StartupOptions = {})
     }
   }
 
-  const meshId = required(env, 'REMOTE_MESH_ID');
-  if (meshId !== 'remote-preprod' && meshId !== 'remote-prod') {
-    invalid('REMOTE_MESH_ID', 'must identify the preprod or prod mesh');
+  const profile = required(env, 'REMOTE_CLUSTER_PROFILE');
+  if (profile !== 'production' && profile !== 'enterprise' && profile !== 'qualification') {
+    invalid('REMOTE_CLUSTER_PROFILE', 'must be production, enterprise or qualification');
   }
+  const meshId = required(env, 'REMOTE_MESH_ID');
+  const tenantId = required(env, 'REMOTE_TENANT_ID');
+  if (!clusterIdentifier.test(meshId)) invalid('REMOTE_MESH_ID', 'must be a cluster identifier');
+  if (!clusterIdentifier.test(tenantId)) invalid('REMOTE_TENANT_ID', 'must be a tenant identifier');
   const publicOrigin = required(env, 'REMOTE_PUBLIC_ORIGIN');
-  const expectedOrigin = meshId === 'remote-preprod'
-    ? 'https://preprod.remote.sent-tech.ca'
-    : 'https://remote.sent-tech.ca';
-  if (publicOrigin !== expectedOrigin) {
-    invalid('REMOTE_PUBLIC_ORIGIN', 'must match the origin for REMOTE_MESH_ID');
+  const origin = httpsUrl(publicOrigin, 'REMOTE_PUBLIC_ORIGIN');
+  if (origin.origin !== publicOrigin) invalid('REMOTE_PUBLIC_ORIGIN', 'must be a bare HTTPS origin');
+  const preprod = /(?:^|[._-])preprod(?:[._-]|$)/iu;
+  if (profile !== 'qualification' && (preprod.test(meshId) || preprod.test(origin.hostname))) {
+    invalid('REMOTE_CLUSTER_PROFILE', 'preproduction requires explicit qualification');
   }
 
   const oidcIssuer = required(env, 'REMOTE_OIDC_ISSUER');
-  httpsUrl(oidcIssuer, 'REMOTE_OIDC_ISSUER');
+  const issuer = httpsUrl(oidcIssuer, 'REMOTE_OIDC_ISSUER');
+  if (profile !== 'qualification' && preprod.test(issuer.hostname)) {
+    invalid('REMOTE_CLUSTER_PROFILE', 'preproduction issuer requires explicit qualification');
+  }
   const oidcRedirectUri = required(env, 'REMOTE_OIDC_REDIRECT_URI');
   const redirect = httpsUrl(oidcRedirectUri, 'REMOTE_OIDC_REDIRECT_URI');
   if (redirect.href !== oidcRedirectUri || redirect.origin !== publicOrigin ||
@@ -380,6 +400,7 @@ export function readRemoteConfig(env: Environment, options: StartupOptions = {})
   const { ownerUserId, pinnedNodeId: pinnedNode } = readMondayScope(env);
   const { v1ExpiresAt, v1ExpiresAtMs } = readV1Timebox(env, options.now ?? Date.now());
   const maxStepUpProofAge = readMaxStepUpProofAge(env);
+  const enrolmentUsagesEnabled = readEnrolmentUsagesEnabled(env);
 
   const ownKeys = audit.backend === 'postgres'
     ? new Set<string>(['REMOTE_AUDIT_DB_URL_REF'])
@@ -412,6 +433,7 @@ export function readRemoteConfig(env: Environment, options: StartupOptions = {})
 
   return Object.freeze({
     serviceId: 'remote',
+    profile,
     meshId,
     endpoint: 'wss://' + new URL(publicOrigin).host + remoteMounts.trunk,
     tenantId,
@@ -424,6 +446,7 @@ export function readRemoteConfig(env: Environment, options: StartupOptions = {})
     v1ExpiresAt,
     v1ExpiresAtMs,
     maxEnrolmentAgeDays,
+    enrolmentUsagesEnabled,
     maxStepUpProofAge,
     edgeClientIpMode,
     audit,
