@@ -194,8 +194,9 @@ describe('browser-safe import graph (F13)', () => {
     expect(files.length).toBeGreaterThan(0);
     for (const file of files) {
       const source = readFileSync(join(dir.pathname, file), 'utf8');
-      // Static imports: `import ... from 'node:...'`, `import 'node:...'` (side-effect)
-      expect(source, file).not.toMatch(/import\s+[^;]*?from\s+['"]node:/);
+      // Static imports and re-exports: `import ... from 'node:...'`, `export ... from 'node:...'`,
+      // `import 'node:...'` (side-effect)
+      expect(source, file).not.toMatch(/(?:import|export)\s+[^;]*?from\s+['"]node:/);
       expect(source, file).not.toMatch(/import\s+['"]node:/);
       expect(source, file).not.toMatch(/from\s+['"]hono/);
       expect(source, file).not.toMatch(/from\s+['"]zod/);
@@ -203,6 +204,8 @@ describe('browser-safe import graph (F13)', () => {
       expect(source, file).not.toMatch(/import\s+['"]zod/);
       // Dynamic imports and CommonJS require
       expect(source, file).not.toMatch(/import\s*\(\s*['"]node:/);
+      expect(source, file).not.toMatch(/import\s*\(\s*['"]hono/);
+      expect(source, file).not.toMatch(/import\s*\(\s*['"]zod/);
       expect(source, file).not.toMatch(/require\s*\(/);
     }
   });
