@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const AUTHORING_REF_MARKERS = ['lock-authoring.mjs', 'update-tool-locks.mjs', '--snapshot-toolchain'];
 const AUTHORING_MAKE_TARGETS = new Set(['install-ui', 'install-ui-dev', 'install-api', 'install-api-dev',
-  'lock-api', 'lock-root', 'lock-e2e', 'chat-migration-lockfiles', 'lock-idp-web', 'memory-l5-toolchain-snapshot']);
+  'lock-api', 'lock-root', 'lock-e2e', 'chat-migration-lockfiles', 'lock-idp-web', 'lock-pages', 'memory-l5-toolchain-snapshot']);
 // Package-local Makefiles that own a standalone lock: one exact target each.
 const PACKAGE_AUTHORING_MAKE_TARGETS = new Map([['packages/remote/Makefile', new Set(['lock-remote'])]]);
 

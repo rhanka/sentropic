@@ -254,6 +254,14 @@ export const recordInviteSendResult = async (input: { readonly workerId: string;
 
 const tickWorkerId = randomUUID();
 
+/** Whether the background invitation delivery sweep should autostart.
+ * Suppressed in the test compose stack (`NODE_ENV=development`), where the
+ * server lacks test-local `INVITE_PRODUCT_BINDINGS_JSON` and would otherwise
+ * race invitation tests by declining their queued rows. */
+export const isInviteDeliveryAutostartEnabled = (
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean => env.INVITE_DELIVERY_AUTOSTART !== 'false';
+
 /** Deletes invitations 30 days after expiry — receipts and mail jobs cascade —
  * and quota rows two days after their window opened. Returns the deleted counts. */
 export const runInviteRetentionSweep = async (input: { readonly nowMs: number }):
