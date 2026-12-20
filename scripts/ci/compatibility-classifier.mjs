@@ -4,6 +4,7 @@
 // conservative change kind it contains. Unknown or missing evidence selects
 // full blocking integration downstream; this module never invents coverage.
 // Runs behind root Make targets in $(LLM_MESH_NODE_IMAGE); never on the host.
+import fs from 'node:fs';
 import {
   classifyDependencyValue,
   dependencyFloor,
@@ -23,7 +24,39 @@ const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArr
 
 const DOC = /^(?:README|CHANGELOG)(?:\.(?:md|txt|rst))?$/i;
 
-export function classifyFileArea(file) {
+const SUPPORT_REST = (rest) => rest === 'Makefile'
+  || rest === 'equivalence.json'
+  || rest.startsWith('deploy/sql/')
+  || rest.startsWith('scripts/');
+
+let cachedBoundaries = null;
+const defaultBoundaries = () => {
+  if (cachedBoundaries === null) {
+    cachedBoundaries = JSON.parse(fs.readFileSync(new URL('./consumer-boundaries.json', import.meta.url), 'utf8'));
+  }
+  return cachedBoundaries;
+};
+
+const knownLibrarySlugs = (boundaries) => new Set(
+  (boundaries?.components ?? []).filter((row) => row.kind === 'library').map((row) => row.slug),
+);
+
+const isOwnedPrivateLibrary = (slug, published, candidate, boundaries) => {
+  if (published?.private !== true || candidate?.private !== true) return false;
+  const component = boundaries?.components?.find((row) => row.slug === slug);
+  if (!component || component.private !== true || !component.validation) return false;
+  return !(boundaries.boundaries ?? []).some((row) => row.package === slug);
+};
+
+export function isPackageSupportFile(file, slug = null) {
+  if (typeof file !== 'string') return false;
+  const match = file.match(/^packages\/([^/]+)\/(.+)$/);
+  if (!match) return false;
+  if (slug !== null && match[1] !== slug) return false;
+  return SUPPORT_REST(match[2]);
+}
+
+export function classifyFileArea(file, knownPackages = null) {
   if (typeof file !== 'string' || file.length === 0) return 'unknown';
   if (file.endsWith('.md') || file === 'LICENSE' || file.startsWith('.track/')) return 'unrelated';
   if (file === 'package.json' || file === 'package-lock.json') return 'root-lock';
@@ -48,6 +81,10 @@ export function classifyFileArea(file) {
   if (rest.startsWith('tests/')) return 'package-test';
   if (rest === 'package.json') return 'package-manifest';
   if (DOC.test(rest)) return 'package-doc';
+  const known = knownPackages instanceof Set
+    ? knownPackages
+    : Array.isArray(knownPackages) ? new Set(knownPackages) : knownLibrarySlugs(defaultBoundaries());
+  if (known.has(slug) && SUPPORT_REST(rest)) return 'package-support';
   return 'unknown';
 }
 
@@ -90,12 +127,14 @@ const manifestPaths = (slug, scope) => scope === 'application'
   ? [`${slug}/package.json`, `apps/${slug}/package.json`]
   : [`packages/${slug}/package.json`];
 
-export function classifyPackageChange({ slug, scope = 'library', files = [], published = null, candidate = null, semver = loadSemver() } = {}) {
+export function classifyPackageChange({ slug, scope = 'library', files = [], published = null, candidate = null, semver = loadSemver(), boundaries = null } = {}) {
   if (!isPlainObject(published) || !isPlainObject(candidate)) {
     return { kind: 'unknown', reasons: [`${slug}: missing manifest evidence`] };
   }
   const manifests = manifestPaths(slug, scope);
-  const owned = files.filter((file) => manifests.includes(file) || file.startsWith(`packages/${slug}/src/`));
+  const owned = files.filter((file) => manifests.includes(file)
+    || file.startsWith(`packages/${slug}/src/`)
+    || isPackageSupportFile(file, slug));
   if (scope === 'application') {
     const appRoots = [`${slug}/src/`, `apps/${slug}/src/`];
     if (files.some((file) => appRoots.some((root) => file.startsWith(root)))) {
@@ -111,6 +150,11 @@ export function classifyPackageChange({ slug, scope = 'library', files = [], pub
   const srcChanged = owned.some((file) => file !== `packages/${slug}/package.json`);
   const manifestChanged = owned.includes(`packages/${slug}/package.json`);
   if (!srcChanged && !manifestChanged) return { kind: 'internal-fix', reasons: [`${slug}: no functional change`] };
+  // A private standalone library with zero consumer edges and an owning
+  // validation is never published to npm, so edits do not require a semver bump.
+  if (isOwnedPrivateLibrary(slug, published, candidate, boundaries ?? defaultBoundaries())) {
+    return { kind: 'internal-fix', reasons: [`${slug}: private package with owning validation and zero consumer edges`] };
+  }
   const bump = bumpKind(published, candidate, semver);
   if (bump.kind === 'unknown') return { kind: 'unknown', reasons: [`${slug}: ${bump.reason}`] };
   if (srcChanged && published.version === candidate.version) {
@@ -124,11 +168,13 @@ export function classifyPackageChange({ slug, scope = 'library', files = [], pub
   return { kind, reasons };
 }
 
-export function classifyCompatibility({ files = [], packages = [], semver = loadSemver() } = {}) {
+export function classifyCompatibility({ files = [], packages = [], semver = loadSemver(), boundaries = null } = {}) {
   if (!Array.isArray(files) || files.length === 0) {
     return { kind: 'unknown', reasons: ['missing file evidence: changed file list is required'] };
   }
-  const areas = files.map(classifyFileArea);
+  const resolvedBoundaries = boundaries ?? defaultBoundaries();
+  const known = knownLibrarySlugs(resolvedBoundaries);
+  const areas = files.map((file) => classifyFileArea(file, known));
   const strange = files.filter((file, index) => areas[index] === 'unknown');
   if (strange.length > 0) {
     return { kind: 'unknown', reasons: strange.map((file) => `unrecognized change area: ${file}`) };
@@ -144,7 +190,7 @@ export function classifyCompatibility({ files = [], packages = [], semver = load
   if (areas.includes('root-lock') || areas.includes('toolchain')) {
     kinds.push({ kind: 'root-lock-toolchain', reasons: ['root lock, toolchain, image input, or workflow change'] });
   }
-  for (const entry of packages) kinds.push(classifyPackageChange({ ...entry, files, semver }));
+  for (const entry of packages) kinds.push(classifyPackageChange({ ...entry, files, semver, boundaries: resolvedBoundaries }));
   if (deploymentOnly && kinds.every((entry) => entry.kind === 'internal-fix')) {
     return { kind: 'deployment-only', reasons: ['changes confined to Kubernetes manifests and deployment validation'] };
   }

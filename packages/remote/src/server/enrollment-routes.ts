@@ -1,10 +1,13 @@
 import type { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import {
-  createEnrolmentRouter as createRouter, parseCeremonyOpenRequest,
+  createEnrolmentRouter as createRouter, parseCeremonyOpenRequest, parseCeremonyPollRequest,
+  ENROLMENT_WIRE_ROUTES as paths, parseRefreshChallengeRequest, parseRefreshRequest, parseEnrolmentStatusRequest,
+  parseEnrolmentStatusOutcome,
   ENROL_APPROVE_PURPOSE as approve, ENROL_DENY_PURPOSE as deny,
 } from '@sentropic/cluster-mesh/node-enrolment';
 import type { LiveAuth } from '../auth/site-login-live.ts';
+import { clientProfilePath, enrollmentCommandPath, type VerifiedClientProfile } from '../config/client-profile.ts';
 import { remoteMounts, type StepUpGatePort } from '../ports/remote.ts';
 import { stepUpDonePath } from './control-routes.ts';
 import type { Enrollment } from './enrollment-store.ts';
@@ -19,38 +22,83 @@ const hasRequiredUsages = (usages: readonly string[]) =>
   usages.length === requiredUsages.length && requiredUsages.every(u => usages.includes(u));
 
 export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin: string,
-  siteLogin: SiteLoginAdapter, auth: LiveAuth, gate: StepUpGatePort) {
+  siteLogin: SiteLoginAdapter, auth: LiveAuth, gate: StepUpGatePort, clientProfile?: VerifiedClientProfile) {
   const { authority, serialized } = enrollment;
   const router = createRouter({ authority, publicOrigin });
   const json = (status: number, code: string) => Response.json({ code }, { status });
   const bounded = bodyLimit({ maxSize: 4096 });
 
-  for (const path of [signed + '*', '/api/v1/enrollment/*']) {
+  for (const path of [remoteMounts.enrollment + '/*', '/api/v1/enrollment/*']) {
     app.use(path, async (c, next) => {
       await next();
       c.header('Cache-Control', 'no-store');
     });
   }
 
-  // Expose only the two signed CLI routes. Other mesh operations stay private.
-  for (const step of ['open', 'poll']) {
-    app.post(signed + step, bodyLimit({ maxSize: step === 'open' ? 65536 : 4096 }), async c => {
+  app.get(clientProfilePath, () => {
+    if (!clientProfile) return json(404, 'profile-unavailable');
+    return new Response(clientProfile.bytes, {
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      },
+    });
+  });
+
+  app.get(enrollmentCommandPath, async c => {
+    if (!clientProfile) return json(404, 'profile-unavailable');
+    const owner = await siteLogin.verifyOwnerSession(c.req.raw);
+    if (!owner || !auth.claims.get(owner.siteSessionId)) return json(401, 'session-required');
+    return Response.json({ command: clientProfile.command });
+  });
+
+  for (const path of [signed + 'open', signed + 'poll', paths.status, paths.refreshChallenge, paths.refresh]) {
+    const maxSize = path === signed + 'open' ? 65536 : path === paths.refreshChallenge ? 1024 : 4096;
+    app.post(path, bodyLimit({ maxSize }), async c => {
       const request = c.req.raw;
-      if (request.headers.has('origin') || request.headers.has('cookie')) return json(400, 'browser-refused');
+      if (request.headers.has('origin') || request.headers.has('cookie') || request.headers.has('authorization')) return json(400, 'browser-refused');
       const body = await c.req.json().catch(() => null);
       const forward = async () => router.fetch(new Request(request.url, {
         method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' },
       }));
-      if (step === 'open') {
+      if (path === paths.status) {
+        const input = parseEnrolmentStatusRequest(body);
+        if (!input || input.tenantId !== auth.handle.policy.tenantId) {
+          return Response.json({ status: 'unknown', serverTime: authority.nowIso() });
+        }
+        await enrollment.initialize();
+        const reply = await forward();
+        if (!reply.ok) return reply;
+        const result = parseEnrolmentStatusOutcome(await reply.json());
+        if (!result) return json(503, 'status-unavailable');
+        if (result.status === 'active' && !result.stepUpRequired &&
+            !await enrollment.lookup(input.nodeId, input.enrolmentRef)) {
+          return Response.json({ status: 'unknown', serverTime: result.serverTime });
+        }
+        return Response.json(result);
+      }
+      if (path === paths.refreshChallenge || path === paths.refresh) {
+        const input = path === paths.refresh ? parseRefreshRequest(body) : parseRefreshChallengeRequest(body);
+        if (!input || input.tenantId !== auth.handle.policy.tenantId ||
+            input.meshId !== authority.binding.meshId || input.endpoint !== authority.binding.endpoint) {
+          return json(400, 'invalid-request');
+        }
+        await enrollment.initialize();
+        if (path === paths.refreshChallenge) return forward();
+        return enrollment.withRenewableKey(input.nodeId, input.enrolmentRef, forward);
+      }
+      if (path === signed + 'open') {
         const input = parseCeremonyOpenRequest(body);
-        if (!input || input.tenantId !== auth.handle.policy.tenantId || input.workspaceScope !== 'personal' ||
+        if (!input || input.tenantId !== auth.handle.policy.tenantId || input.userId !== enrollment.ownerUserId ||
+            input.workspaceScope !== 'personal' ||
             input.instances?.length || !hasRequiredUsages(input.usages)) {
           return json(400, 'invalid-request');
         }
         await enrollment.initialize();
         return forward();
       }
-      if (typeof body?.ceremonyRef !== 'string' || !validRef.test(body.ceremonyRef)) {
+      if (!parseCeremonyPollRequest(body) || !validRef.test(body.ceremonyRef)) {
         return Response.json({ status: 'unknown' });
       }
       await enrollment.initialize();
