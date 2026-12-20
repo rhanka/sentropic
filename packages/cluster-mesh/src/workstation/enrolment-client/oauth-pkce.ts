@@ -306,11 +306,11 @@ export async function startLoopbackReceiver(opts: LoopbackOptions): Promise<Loop
     void stop();
   });
 
-  let timer: NodeJS.Timeout | undefined;
+  const timerRef: { id?: NodeJS.Timeout } = {};
   let closing: Promise<void> | undefined;
   const stop = (force = false): Promise<void> =>
     (closing ??= (async () => {
-      if (timer) clearTimeout(timer);
+      if (timerRef.id) clearTimeout(timerRef.id);
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
         if (force) server.closeAllConnections();
@@ -327,7 +327,7 @@ export async function startLoopbackReceiver(opts: LoopbackOptions): Promise<Loop
   port = (server.address() as AddressInfo).port;
   const redirectUri = `http://127.0.0.1:${port}/callback`;
 
-  timer = setTimeout(() => {
+  timerRef.id = setTimeout(() => {
     if (served) return;
     served = true;
     settle?.reject(
@@ -340,7 +340,7 @@ export async function startLoopbackReceiver(opts: LoopbackOptions): Promise<Loop
     );
     void stop(true);
   }, opts.timeoutMs);
-  timer.unref();
+  timerRef.id.unref();
 
   return { redirectUri, code, close: () => stop() };
 }
