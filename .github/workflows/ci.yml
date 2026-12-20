@@ -3095,7 +3095,7 @@ jobs:
     env:
       DOCKER_USERNAME: ${{ github.actor }}
       DOCKER_PASSWORD: ${{ github.token }}
-      REMOTE_IMAGE_NAME: sentropic-remote
+      REMOTE_IMAGE_NAME: sentropic-apps-remote
     outputs:
       publication_status: ${{ steps.publish.outputs.publication_status }}
       publication_image: ${{ steps.publish.outputs.publication_image }}

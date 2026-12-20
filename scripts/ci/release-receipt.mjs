@@ -50,12 +50,12 @@ function publicationProblems(publication, source) {
         }
       }
     }
-    if (publication.name === 'sentropic-remote' && publication.digest === undefined) {
+    if (publication.name === 'sentropic-apps-remote' && publication.digest === undefined) {
       problems.push(`missing digest for ${label}`);
     }
     for (const field of ['configDigest', 'archiveDigest']) {
       if (publication[field] === undefined) {
-        if (publication.name === 'sentropic-remote') problems.push(`missing ${field} for ${label}`);
+        if (publication.name === 'sentropic-apps-remote') problems.push(`missing ${field} for ${label}`);
       } else if (!DIGEST.test(publication[field])) {
         problems.push(`invalid ${field} for ${label}: ${publication[field]}`);
       }
@@ -122,7 +122,7 @@ export function assessReleaseReceipt(evidence = {}) {
 const CHAIN_DELIVERY = [
   { job: 'publish-api-image', kind: 'image', name: 'sentropic-api', selected: (s) => s.api === true || s.global === true, tag: (s) => s.apiTag },
   { job: 'publish-ui-image', kind: 'image', name: 'sentropic-ui', selected: (s) => s.ui === true || s.global === true, tag: (s) => s.uiTag },
-  { job: 'publish-remote-image', kind: 'image', name: 'sentropic-remote', selected: (s) => s.remote === true || s.global === true },
+  { job: 'publish-remote-image', kind: 'image', name: 'sentropic-apps-remote', selected: (s) => s.remote === true || s.global === true },
   { job: 'publish-llm-mesh', kind: 'package', name: '@sentropic/llm-mesh', selected: (s) => s.meshPublish === true },
   { job: 'publish-llm-gateway', kind: 'package', name: '@sentropic/llm-gateway', selected: (s) => s.gatewayPublish === true },
   { job: 'publish-cluster-mesh', kind: 'package', name: '@sentropic/cluster-mesh', selected: (s) => s.clusterPublish === true },

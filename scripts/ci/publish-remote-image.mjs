@@ -7,7 +7,16 @@ import { publicImage } from './public-image.mjs';
 const SHA256 = /^sha256:[a-f0-9]{64}$/;
 const MAIN_SHA = /^[a-f0-9]{40}$/;
 const LOCAL_REF = 'sentropic-remote:test-ci-remote';
-const REMOTE_IMAGE_NAME = 'sentropic-remote';
+const REMOTE_IMAGE_NAME = 'sentropic-apps-remote';
+const CLIENT_LOCK = 'packages/remote/tests/interop-gate/h2a-client/package-lock.json';
+
+function readClientLock() {
+  const pkg = JSON.parse(readFileSync(CLIENT_LOCK, 'utf8')).packages?.['node_modules/@sentropic/h2a'];
+  if (!pkg?.version || !pkg?.integrity?.startsWith('sha512-')) {
+    throw Error('Missing pinned @sentropic/h2a client lock metadata');
+  }
+  return { version: pkg.version, integrity: pkg.integrity };
+}
 
 function docker(...args) {
   return execFileSync('docker', args, { encoding: 'utf8' }).trim();
@@ -15,6 +24,9 @@ function docker(...args) {
 
 export async function publishRemote(env = process.env, fetchImpl = fetch) {
   if (env.REGISTRY !== 'ghcr.io/rhanka') throw Error('Invalid public GHCR publication');
+  if (env.GITHUB_REPOSITORY !== 'rhanka/sentropic') {
+    throw Error('Remote image publication is allowed from rhanka/sentropic only');
+  }
   if (env.GITHUB_EVENT_NAME !== 'push' || env.GITHUB_REF !== 'refs/heads/main') {
     throw Error('Remote image publication is allowed on push to main only');
   }
@@ -52,8 +64,18 @@ export async function publishRemote(env = process.env, fetchImpl = fetch) {
   const digest = docker('buildx', 'imagetools', 'inspect', targetRef).match(/^Digest:\s+(sha256:[a-f0-9]{64})$/m)?.[1];
   if (!digest) throw Error('Missing published manifest digest');
   if (anonymous.digest !== digest) throw Error('Anonymous registry digest differs from published manifest');
+  const client = readClientLock();
   const image = `${repository}@${digest}`;
-  const published = { ...receipt, status, tag, digest, image };
+  const published = {
+    ...receipt,
+    source: tag,
+    config: receipt.configDigest,
+    client,
+    status,
+    tag,
+    digest,
+    image,
+  };
   writeFileSync('remote-image.published.json', `${JSON.stringify(published, null, 2)}\n`);
   if (env.GITHUB_OUTPUT) {
     appendFileSync(env.GITHUB_OUTPUT, [
