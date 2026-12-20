@@ -1,66 +1,92 @@
-# feat(auth): align the IdP and /auth/login on the design-system login screen
+# Feature: CI pressure reduction Phase 0 — computed affected set (Q2)
 
 ## Objective
-- [x] Render the design-system `<st-login-screen>` (Elements 0.24.1 `./login`) on the IdP and the sentropic `/auth/login` passkey screen, keeping every auth behaviour.
+Replace the hand-written `changes` path lists in `.github/workflows/ci.yml` with a computed affected set: workspace dependency graph (root `package.json` workspaces + each workspace `package.json` dependencies/dev/peer/optional), reverse transitive propagation, `package-lock.json` base..head diff mapped back to workspaces, shared tooling (Makefile, `.github/workflows/**`, `scripts/ci/**`, `docker-compose*.yml`, root configs) => run all, any computation error => run all. Node/TS only, zero Python. Unit-tested script under `scripts/ci/` with fixtures including a 4-level chain and a newly added workspace. Owner decision 19/12, Track 01MA8VM2627DKA09YTE5T9TDR3.
 
 ## Scope / Guardrails
-- [x] Svelte 0.74.0 does not export `LoginScreen`, so the hosts use Elements 0.24.1 `<st-login-screen>`.
-- [x] Both CSPs already allow `style-src 'unsafe-inline'` (IdP `apps/auth-idp/idp-app.ts`, static UI without CSP). No CSP change.
-- [x] Keep the entropic theme, FR/EN labels, WebAuthn, `login_hint`, federation, lost-device and magic-link flows.
-- [x] Make-only, ports 9951/6151/1951, `ENV=test-login-ds`.
+- Scope limited to `scripts/ci/ci-affected-set*.mjs` (graph, lockfile diff, selection/CLI, fixtures, tests), `.github/workflows/ci.yml` (Q2 wiring only), `BRANCH.md`.
+- Q1 (image build/scan/restore off ordinary PRs, Dockerfile guard only), Q3 (merge_group correctness), Q4 (heavy suites on merge_group + daily AI) are sequenced after PR #1295 (`ci/merge-queue-trigger`) merges to main; until then this branch delivers the independent Q2 graph script and its tests.
+- Q5 is OUT of this PR (separate lane).
+- Make-only workflow, no direct Docker/npm/npx; `ENV` last; never `ENV=dev`; never `make clean-all`; zero Python.
+- Atomic commits under 150 lines, `git add <files>` then `make commit MSG="..."` as separate calls, no attribution trailer.
+- All new text in English.
+- Ports if services are started: API_PORT=9671 UI_PORT=5971 MAILDEV_UI_PORT=1671 ENV=test-ci-p0.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/auth-ui/src/**`
-  - `packages/auth-ui/package.json`
-  - `packages/auth-ui/tests/**`
-  - `packages/auth-ui/README.md`
-  - `packages/cluster-mesh/ui/LoginScreen.svelte`
-  - `packages/cluster-mesh/ui/auth-flow.ts`
-  - `packages/cluster-mesh/tests/ui/auth-flow.spec.ts`
-  - `api/src/services/auth/federation/registry.ts`
-  - `api/src/routes/namespaces/auth/federation.ts`
-  - `api/src/routes/namespaces/auth.ts`
-  - `api/tests/unit/auth/federation-providers-list.test.ts`
-  - `ui/src/lib/services/cm-identity-screens.ts`
-  - `ui/src/routes/+layout.svelte`
-  - `ui/src/routes/auth/federation/**`
-  - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
-  - `apps/auth-idp/web/**`
-  - `apps/auth-idp/screen-smoke.ts`
-  - `ui/package.json`
-  - `package-lock.json`
-  - `e2e/tests/02-auth-login-ds.spec.ts`
+  - `scripts/ci/ci-affected-set-graph.mjs`
+  - `scripts/ci/ci-affected-set-lockfile.mjs`
+  - `scripts/ci/ci-affected-set.mjs`
+  - `scripts/ci/ci-affected-set-fixtures.mjs`
+  - `scripts/ci/ci-affected-set-graph.test.mjs`
+  - `scripts/ci/ci-affected-set-lockfile.test.mjs`
+  - `scripts/ci/ci-affected-set.test.mjs`
+  - `.github/workflows/ci.yml`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
+  - `plan/NN-BRANCH_*.md` (except this branch file)
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `.github/workflows/**`
+  - `.github/workflows/**` (other than ci.yml)
+  - `scripts/ci/**` (other files)
 - **Exception process**:
-  - [x] BRLDS-EX1 — `docker-compose.ci.yml` (auth-idp) and `docker-compose.test.yml` (api) set an inert GitHub federation client. Rationale: the IdP screen smoke and the login e2e must cover a configured non-Google provider (review round 2). Impact: test stacks only, GitHub is never contacted. Rollback: delete the two env lines in each file.
+  - [x] BRCP0-EX1 — `.github/workflows/**` and `scripts/ci/**`. Rationale: owner decision 19/12 (Track 01MA8VM2627DKA09YTE5T9TDR3) mandates replacing the hand-written `changes` path lists with a computed affected set implemented as a unit-tested Node script under `scripts/ci/` and wired into `.github/workflows/ci.yml`; both paths are conditional by default and cannot be avoided for this decision. Impact: ci.yml `changes` job gains a computed-selection step; `scripts/ci/` gains the `ci-affected-set*` modules (graph, lockfile diff, selection/CLI, fixtures, three test suites); no other workflow or script changes. Rollback: revert the PR.
 
 ## Feedback Loop
-- [x] attention: Pages, Immo and Remote stay out of scope. Remote waits for Elements 0.24.1.
+- [ ] Dependency: PR #1295 (`ci/merge-queue-trigger`) is OPEN and green (ci-gate SUCCESS, MERGEABLE) as of branch start. Per owner instruction: build the graph script and tests first (independent); when #1295 merges to main, merge origin/main into this branch (merge commit, never rebase/force) and build the ci.yml merge_group wiring on it.
 
 ## AI Flaky tests
-- [x] None expected. No AI path is touched.
+- [x] None expected. CI-only change; the new test is a pure Node unit suite (node:test) over fixture workspaces.
 
 ## Orchestration Mode (AI-selected)
-- [x] Mono-branch. One builder, one test cycle.
+- [x] **Mono-branch + cherry-pick** (default for orthogonal tasks; single final test cycle)
+- [ ] **Multi-branch** (only if sub-workstreams require independent CI or long-running validation)
+- Rationale: single branch, single capability (computed affected set), no sub-workstreams.
 
 ## UAT Management (in orchestration context)
-- [x] Screenshots under `tmp/login-ds-shots/` for light/dark at 1440 and 390 px. Owner UAT after CI.
+- **Mono-branch**: UAT is performed on the integrated branch only (after each lot, when UI changes exist).
+- No UI changes: no UAT. Qualification is the PR's own CI run plus the new unit suite.
 
 ## Plan / Todo (lot-based)
-- [x] Lot 1 — auth-ui 0.9.4 renders `<st-login-screen>` in `AuthLogin` with an optional Elements peer.
-- [x] Lot 1 gate — `make test-auth-ui` 64/64 and the selected fixture aligned on auth-ui 0.9.4.
-- [x] Lot 2 — IdP web and the sentropic UI install Elements 0.24.0 and pass the sign-up link.
-- [x] Lot 2 gate — `make build-idp-web` and `make typecheck-idp-web` pass.
-- [x] Lot 3 — E2E check that the DS screen renders and the passkey button calls the login options handler.
-- [x] Lot 4 — Screenshots, PR, CI green.
-- [x] Lot 5 — Federation buttons follow the server configuration (`GET /api/v1/auth/federation/providers`) on the IdP and the sentropic `/auth/login`; Google is optional and no button shows when nothing is configured.
-- [x] Lot 6 — Review round 2: per-host federation callback with blank overrides ignored, lost-device and sign-up links active during a pending passkey request.
-- [x] Lot 6 — `/auth/federation/verify-email` on the IdP and sentropic hosts (auth-ui `AuthFederationVerifyEmail`), IdP register follows the configured providers.
-- [x] Lot 6 — Elements 0.24.1 on both hosts (constructable stylesheet), smoke and e2e require the provider list and cover an inert GitHub provider.
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Read `rules/MASTER.md`, `rules/workflow.md`, `plan/BRANCH_TEMPLATE.md`.
+  - [x] Confirm branch `ci/pressure-phase0` from origin/main; work in this clone.
+  - [x] Read binding spec: dossier.json, MEASURE.md, q2/ANSWER-fr.md.
+  - [x] Confirm command style: `make ... <vars> ENV=<env>` with `ENV` last.
+  - [x] Confirm scope and guardrails; declare BRCP0-EX1.
+  - [x] Check dependency PR #1295 status (OPEN, green, unmerged).
+
+- [x] **Lot 1 — Computed affected-set script (Q2 core)**
+  - [x] Workspace graph from root `package.json` workspaces + each workspace `package.json` (dependencies, devDependencies, peerDependencies, optionalDependencies); reverse transitive propagation from changed workspaces to consumers (`ci-affected-set-graph.mjs`).
+  - [x] `package-lock.json` base..head diff: walks the lockfile's own dependency graph upwards from each changed entry to the workspaces consuming it (link entries canonicalized); root `overrides`/root `devDependencies` change => run all (`ci-affected-set-lockfile.mjs`).
+  - [x] Shared tooling paths (Makefile, `.github/workflows/**`, `scripts/ci/**`, `docker-compose*.yml`, root configs) => run all; known non-workspace areas (apps/*, e2e, deploy, tools, scripts) reported as area tags; unknown paths => run all.
+  - [x] Any computation error (missing base, unknown package, unreadable manifest, unparseable lock diff) => run all (fail closed).
+  - [x] Newly added workspace discovered via `workspaces` glob alone, no ci.yml edit; its consumers are retested.
+  - [x] Node/TS only, zero Python; no network; reads only files given as arguments.
+  - [x] Lot gate: `node --test scripts/ci/ci-affected-set-*.test.mjs` green locally (nice -n 19, NODE_OPTIONS=--max-old-space-size=2048): 23/23 pass.
+  - [x] Real-repo validation: 300 origin/main commits replayed — 242 narrow selections, 58 run-all (all legitimate shared-tooling/root-manifest changes), 0 computation errors, 0 unmapped lock entries; package-only changes always select themselves plus transitive consumers.
+
+- [x] **Lot 2 — Unit tests with fixtures**
+  - [x] Fixture: 4-level dependency chain (A <- B <- C <- D); change in A selects A, B, C, D (`ci-affected-set-graph.test.mjs`).
+  - [x] Fixture: newly added workspace (present in head, absent in base) discovered via workspaces glob; consumers selected.
+  - [x] Fixture: lockfile-only diff touching one workspace's `node_modules` entry selects that workspace and its consumers, not unrelated validators (`ci-affected-set-lockfile.test.mjs`).
+  - [x] Fixture: transitive lockfile entry (declared in no manifest) attributed through the lockfile graph.
+  - [x] Fixture: root `overrides` change => run all; workspaces-only root manifest change => not run all.
+  - [x] Fixture: shared tooling path change => run all; known area tags; unknown path => run all.
+  - [x] Fixture: computation error (missing base ref, unparseable JSON, unmapped lock entry) => run all.
+  - [x] Fixture: unrelated docs-only change selects nothing (empty affected set, no global).
+  - [x] Lot gate: full suite green under the same node invocation CI will use (23/23).
+
+- [ ] **Lot 3 — ci.yml wiring (after PR #1295 merges)**
+  - [ ] Merge origin/main into this branch (merge commit) once #1295 is merged.
+  - [ ] `changes` job: run `scripts/ci/ci-affected-set.mjs` with base/head SHAs (pull_request and merge_group aware, reusing #1295 expressions); emit the same output keys the workflow consumes (`global`, `api`, `ui`, per-package lanes, `matched_filters`).
+  - [ ] Keep required check names (`changes`, `enforce-package-bump`, `validate-publishable-manifests`, `ci-gate`, `scan / scan-commits`) reporting on pull_request AND merge_group.
+  - [ ] ci-gate stays fail closed: a skipped job counts as success only when the computed affected set excludes it explicitly (existing `evaluateExpected` selected/required semantics preserved).
+  - [ ] Static regression test asserting the fail-closed property and required-check presence on both events.
+
+- [ ] **Lot 4 — Final validation**
+  - [ ] Run the new unit suite through the repo's make target pattern (nice -n 19, <=2 workers, NODE_OPTIONS=--max-old-space-size=2048, ENV=test-ci-p0).
+  - [ ] `make scope-check` before every commit.
+  - [ ] Open ONE wide ready PR (not draft) with BRANCH.md as body; drive to merge-ready; do NOT merge; do NOT change repository settings.
