@@ -205,9 +205,16 @@ describe('createSiteLogin — POST /auth/step-up', () => {
     await expect(expired.json()).resolves.toEqual({ code: 'unauthenticated' });
   });
 
-  it('refuses purpose=site-login and unknown purposes', async () => {
+  it.each(['enrol-approve', 'enrol-deny'])('binds %s to the requested ceremony', async (purpose) => {
     const fixture = await boot();
-    const body = { purpose: 'site-login', returnTo: RETURN_PATH, targetId: TARGET };
+    const response = await stepUp(fixture, { purpose, returnTo: RETURN_PATH, targetId: TARGET });
+    expect(response.status).toBe(303);
+    expect(await fixture.login.readStepUpPendingAuthorization(response)).toMatchObject({ purpose, targetId: TARGET });
+  });
+
+  it.each(['site-login', 'unknown'])('refuses purpose=%s', async (purpose) => {
+    const fixture = await boot();
+    const body = { purpose, returnTo: RETURN_PATH, targetId: TARGET };
 
     const response = await stepUp(fixture, body);
 

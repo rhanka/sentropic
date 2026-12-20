@@ -21,9 +21,48 @@ Secret names only appear here, never values.
 
 - Each tier has a dedicated host and Remote is mounted at `/`. `/apps` is the
   internal plugin namespace of Cluster Mesh; it is not an external path.
-- The platform authors the route objects from the nine edge rules of the request.
+- The platform authors the route objects from the edge rules of the request.
   This repository renders no `IngressRoute` and no `Middleware`.
 - Port 9090 and `/healthz/control` are never routed.
+
+## Workstation enrollment
+
+Set `REMOTE_CLUSTER_PROFILE` explicitly to `production`, `enterprise` or
+`qualification`. Use the last only for qualification. Supply the connected
+cluster's mesh and tenant identifiers in `REMOTE_MESH_ID` and
+`REMOTE_TENANT_ID`. Set `REMOTE_PUBLIC_ORIGIN` to its dedicated HTTPS Remote
+origin and register the same-origin callback with the configured issuer.
+The site derives the secure WebSocket trunk from that origin. An origin,
+issuer or mesh marked preprod requires the qualification profile.
+
+Keep the existing owner, projected credentials and step-up return path
+`/auth/step-up/done`. Expose signed open and poll, the approval page and the
+decision API through the [edge rules](requests/sentropic-remote.md).
+Preserve the query string on login.
+
+Run the rendered migration Job before rolling the app. The Job applies
+`enrollment.sql` after the control and audit schemas, under the owner role.
+Recreate a completed Job to pick up the new ConfigMap. Remote uses
+`REMOTE_DB_URL_REF=remote-db-app` and `REMOTE_AUDIT_BACKEND=postgres` with
+`REMOTE_AUDIT_DB_URL_REF=remote-audit`. Inspect `audit.events` for
+`event='enrollment'` and the decision, owner, timestamp and fingerprint.
+
+Only qualification seeds the provisioned node using `REMOTE_PINNED_NODE_ID`,
+`REMOTE_PINNED_NODE_PUBLIC_KEY_REF=remote-pinned-node` and the existing
+`REMOTE_ENROLMENT_REF` (default `remote-pinned-node`). A restart cannot
+overwrite a revoked record. A replacement requires a fresh enrollment.
+The activation deadline still applies to all links.
+
+Use `h2a cluster enroll` for the selected cluster. For a fleet the swarm
+starts one signed ceremony per workstation. Each has its own code, key and
+ten-minute deadline. Check the site, code and fingerprint, then use a passkey
+for that workstation. A denial affects only its request.
+
+The #1159/#1160 client asks for personal observation. Approval records only
+Remote in the site's service list. The CLI keeps its local service list empty.
+Each session stays private until shared. Enrollment grants neither writing nor
+workspace links. Confirm each new workspace individually before sharing with
+`/h2a:rc`. The client owns that command and QR flow.
 
 ## Image
 

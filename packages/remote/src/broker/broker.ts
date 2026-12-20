@@ -1943,8 +1943,8 @@ export class RemoteBroker {
           purpose: 'operate-acquire',
           targetId: ceremony.targetId,
           binding: { kind: 'connection', value: browser.id },
-          ...(meshId === 'remote-preprod' || meshId === 'remote-prod' ? { meshId } : {}),
-          ...(tenantId === 'sentropic' ? { tenantId } : {}),
+          ...(meshId ? { meshId } : {}),
+          ...(tenantId ? { tenantId } : {}),
           ...(loginJti ? { loginJti } : {}),
         });
       } catch {

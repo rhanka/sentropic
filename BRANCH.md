@@ -41,6 +41,7 @@
 ## Feedback Loop
 - [x] attention: sentropic-apps PR #113 (`f105a3a`) is merged and re-synced here; PRs #114 and #115 (open on 2026-12-19) are not in this PR and relayed to the sentropic conductor for stp-apps.
 - [x] acknowledge: `@sentropic/oauth-verify` 0.1.1 is on npm (registry check 2026-12-19).
+- [x] acknowledge: origin/main merged PR #1281 (`6a8603b3b`, `feat/remote-node-enrollment-site`) whose `BRANCH.md` remained on `main`; this branch keeps PR 03's `BRANCH.md` and records the #1281 merge below (its `BR1281-EX1` fixture pin is already on `main`).
 
 ## AI Flaky tests
 - [x] None. No AI path is touched.
@@ -67,5 +68,6 @@
   - [x] Merge origin/main, keep both `pages` and `remote` inventories.
   - [x] Re-sync 30 relocated files to sentropic-apps@0e48404, pin artifacts 0.2.34.
   - [x] Re-sync 3 relocated files to sentropic-apps@f105a3a (#113) and update README equivalence notes.
+  - [x] Merge origin/main (`6a8603b3b`, including PR #1281 `feat/remote-node-enrollment-site`) and preserve both intents.
   - [x] Lot gate: `make build-pages typecheck-pages lint-pages test-pages ENV=test-pages-m1` (48 files: 309 passed, 0 failed, 23 skipped; `v0-server` with local `PAGES_TEST_APPARMOR=unconfined`).
   - [ ] PR CI green.
