@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'no
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { CapacityAdmission } from '../../runtime/admission.js';
-import { evaluateLaneAdmission, type AdmissionProbes } from './admission.js';
+import { createFileCapacityAdmission, evaluateLaneAdmission, type AdmissionProbes } from './admission.js';
 import { compileCageMountArgs } from './cage-mounts.js';
 import { auditLaneCommitsOutOfCage, prepareLanePrivateGitDir } from './git-audit.js';
 import { acquireProfileGate, createFileGateStore, resolveProfileGateDir, type GateDeps, type GateStore } from './profile-gate.js';
@@ -79,6 +79,7 @@ export async function executeSupervisedLane(plan: SupervisorRunPlan, deps: Super
   writeJsonAtomic(manifestPath, baseManifest('queued'));
   const resolvedGateDir = deps.gateDir ?? resolveProfileGateDir(req.profile);
   const gateStore: GateStore | undefined = deps.gateStore ?? deps.gateDeps?.store ?? (resolvedGateDir ? createFileGateStore(resolvedGateDir) : undefined);
+  const capacity: CapacityAdmission = deps.capacity ?? createFileCapacityAdmission({ stateDir, policy, generationId: 'lane-pilot' });
   let leasedSlot: { index: number; fd: number } | undefined, reservedCapacity = false;
   try {
     const gitCtx = prepareLanePrivateGitDir({ commonGitDir: worktree.commonGitDir, worktree: worktree.worktree, runTmp, branch: worktree.branch, baseSha: worktree.baseSha });
@@ -86,7 +87,7 @@ export async function executeSupervisedLane(plan: SupervisorRunPlan, deps: Super
     const gate = await acquireProfileGate({ profile: req.profile, lane: req.laneName, policy }, { ...deps.gateDeps, ...(gateStore ? { store: gateStore } : {}) });
     if (!gate.ok) return finish('failed', { code: gate.code, reason: gate.reason });
     leasedSlot = gate.lease.slot;
-    const adm = evaluateLaneAdmission({ policy, role: req.role, conductor: req.conductor, reserve: { runId, subjectRef: `${req.conductor}:${req.laneName}` } }, { ...deps.admissionProbes, ...(deps.capacity ? { capacity: deps.capacity } : {}) });
+    const adm = evaluateLaneAdmission({ policy, role: req.role, conductor: req.conductor, reserve: { runId, subjectRef: `${req.conductor}:${req.laneName}` } }, { ...deps.admissionProbes, capacity });
     if (!adm.admitted) return finish('failed', { code: adm.code, reason: adm.reason, gateWaitMs: gate.lease.waitedMs });
     reservedCapacity = Boolean(adm.reservation);
     const home = process.env['HOME'] || homedir();
@@ -137,7 +138,7 @@ export async function executeSupervisedLane(plan: SupervisorRunPlan, deps: Super
     return finish('failed', { code: 'cli-process-failed', reason: err instanceof Error ? err.message : 'supervisor error' });
   } finally {
     if (req.composeProjects?.length) teardownComposeProjects(req.composeProjects, deps.runCompose);
-    if (reservedCapacity && deps.capacity) deps.capacity.release(runId);
+    if (reservedCapacity) capacity.release(runId);
     if (leasedSlot && gateStore) gateStore.dropSlot(leasedSlot);
     if (existsSync(runTmp)) { try { rmSync(runTmp, { recursive: true, force: true }); } catch { /* best-effort */ } }
     plan.lock?.release();
