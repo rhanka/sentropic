@@ -24,7 +24,7 @@ export type BrokerEvent =
   // cond5 rows 12-13: the workstation failed or refused one channel.
   | 'catalogue-invalidated' | 'terminal-error'
   // cond5 row 16: the workstation released a live lease because its clock jumped.
-  | 'clock-jump';
+  | 'clock-jump' | 'enrollment';
 
 /**
  * Strictly allowlisted metadata carried on durable audit receipts (S5).

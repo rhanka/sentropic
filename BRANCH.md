@@ -1,66 +1,81 @@
-# feat(auth): align the IdP and /auth/login on the design-system login screen
+# feat(remote): enroll workstations through the connected cluster
 
 ## Objective
-- [x] Render the design-system `<st-login-screen>` (Elements 0.24.1 `./login`) on the IdP and the sentropic `/auth/login` passkey screen, keeping every auth behaviour.
+- [x] Match h2a #1159 and #1160 using the shared signed ceremony and the dedicated Remote origin.
 
 ## Scope / Guardrails
-- [x] Svelte 0.74.0 does not export `LoginScreen`, so the hosts use Elements 0.24.1 `<st-login-screen>`.
-- [x] Both CSPs already allow `style-src 'unsafe-inline'` (IdP `apps/auth-idp/idp-app.ts`, static UI without CSP). No CSP change.
-- [x] Keep the entropic theme, FR/EN labels, WebAuthn, `login_hint`, federation, lost-device and magic-link flows.
-- [x] Make-only, ports 9951/6151/1951, `ENV=test-login-ds`.
+- [x] Preserve protocol literals, owner controls, CSP and the existing workstation. Keep other services and empty-state commands unchanged.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/auth-ui/src/**`
-  - `packages/auth-ui/package.json`
-  - `packages/auth-ui/tests/**`
-  - `packages/auth-ui/README.md`
-  - `packages/cluster-mesh/ui/LoginScreen.svelte`
-  - `packages/cluster-mesh/ui/auth-flow.ts`
-  - `packages/cluster-mesh/tests/ui/auth-flow.spec.ts`
-  - `api/src/services/auth/federation/registry.ts`
-  - `api/src/routes/namespaces/auth/federation.ts`
-  - `api/src/routes/namespaces/auth.ts`
-  - `api/tests/unit/auth/federation-providers-list.test.ts`
-  - `ui/src/lib/services/cm-identity-screens.ts`
-  - `ui/src/routes/+layout.svelte`
-  - `ui/src/routes/auth/federation/**`
-  - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
-  - `apps/auth-idp/web/**`
-  - `apps/auth-idp/screen-smoke.ts`
-  - `ui/package.json`
+  - `packages/remote/**`
+  - `packages/auth-hono/src/site-login/**`
+  - `packages/auth-hono/tests/site-login-step-up.spec.ts`
+  - `packages/auth-hono/package.json`
   - `package-lock.json`
-  - `e2e/tests/02-auth-login-ds.spec.ts`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `packages/cluster-mesh/**`
   - `.github/workflows/**`
 - **Exception process**:
-  - [x] BRLDS-EX1 — `docker-compose.ci.yml` (auth-idp) and `docker-compose.test.yml` (api) set an inert GitHub federation client. Rationale: the IdP screen smoke and the login e2e must cover a configured non-Google provider (review round 2). Impact: test stacks only, GitHub is never contacted. Rollback: delete the two env lines in each file.
+  - [x] Record reason, impact and rollback before exceptions.
+  - [x] BR1281-EX1 (conductor, 2026-12-19) — selected fixture pins auth-hono 0.19.2 while this PR packs 0.19.3. Update only the packaging fixture manifest and lock to verify the sibling archive. Roll back both pins together with the auth-hono bump.
 
 ## Feedback Loop
-- [x] attention: Pages, Immo and Remote stay out of scope. Remote waits for Elements 0.24.1.
+- [x] The conductor confirmed the nonce-free unknown poll result and authorized the missing denial purpose in auth-hono.
 
 ## AI Flaky tests
-- [x] None expected. No AI path is touched.
+- [x] No model calls.
 
 ## Orchestration Mode (AI-selected)
-- [x] Mono-branch. One builder, one test cycle.
+- [x] Mono-branch on test-remote-enroll with ports 9611, 5911 and 1611.
 
 ## UAT Management (in orchestration context)
-- [x] Screenshots under `tmp/login-ds-shots/` for light/dark at 1440 and 390 px. Owner UAT after CI.
+- [ ] On preprod, compare the CLI fingerprint and code, confirm with a passkey and check remote up. Repeat with denial.
 
 ## Plan / Todo (lot-based)
-- [x] Lot 1 — auth-ui 0.9.4 renders `<st-login-screen>` in `AuthLogin` with an optional Elements peer.
-- [x] Lot 1 gate — `make test-auth-ui` 64/64 and the selected fixture aligned on auth-ui 0.9.4.
-- [x] Lot 2 — IdP web and the sentropic UI install Elements 0.24.0 and pass the sign-up link.
-- [x] Lot 2 gate — `make build-idp-web` and `make typecheck-idp-web` pass.
-- [x] Lot 3 — E2E check that the DS screen renders and the passkey button calls the login options handler.
-- [x] Lot 4 — Screenshots, PR, CI green.
-- [x] Lot 5 — Federation buttons follow the server configuration (`GET /api/v1/auth/federation/providers`) on the IdP and the sentropic `/auth/login`; Google is optional and no button shows when nothing is configured.
-- [x] Lot 6 — Review round 2: per-host federation callback with blank overrides ignored, lost-device and sign-up links active during a pending passkey request.
-- [x] Lot 6 — `/auth/federation/verify-email` on the IdP and sentropic hosts (auth-ui `AuthFederationVerifyEmail`), IdP register follows the configured providers.
-- [x] Lot 6 — Elements 0.24.1 on both hosts (constructable stylesheet), smoke and e2e require the provider list and cover an inert GitHub provider.
+- [x] Fix the step-up allowlist and test site-login-step-up.spec.ts.
+- [x] Consume the same-PR auth package in Remote.
+- [x] Apply the enrollment schema through the Remote migration job.
+- [x] Compare enrollment-schema.test.ts against the exported mesh migrations and preserve scoped test selection.
+- [x] Bootstrap the owner and persist the provisioned key without overwriting revocation. Verify backup counts for mesh tables.
+- [x] Resolve the signed trunk identity from PostgreSQL and enforce the granted usage.
+- [x] Use enrollment spelling internally and retain the signed wire field names.
+- [x] Revalidate at activation and on live links. Check service withdrawal and revoked keys in PostgreSQL.
+- [x] Bind signed open and poll to the production origin. Trace fresh owner decisions.
+- [x] Render the bilingual review in the authenticated shell.
+- [x] Exercise signed enrollment and the trunk in migration-job-pg.test.ts with fixtures/enrollment-pg.ts.
+- [x] Exercise enrollment-ui.test.ts, including bilingual controls, missing proof, expiry, escaping and CSP.
+- [x] Document the migration, seed and public routes for stp-apps.
+- [x] Record Remote files changed since relocation in equivalence.json.
+- [x] Check the enrollment schema on startup, preserve emergency access, and prevent caching of codes.
+- [x] Exercise the CLI, edge rules and passkey popup together in the Chromium gate.
+- [x] Match mesh key revocations by fingerprint and verify the seed stays revoked after restart.
+- [x] Probe service-list access and ceremony locking in the migration Job.
+- [x] Preserve Origin on the same-site passkey form POST in Chromium.
+- [x] Integrate main through 59c70f8fe and preserve the Remote plan.
+- [x] Pin the selected fixture to auth-hono 0.19.3 and the packed sibling integrity from job 155627244344.
+- [x] Check lazy packaging in CI on c3de4a8ca.
+- [x] Integrate main through c2fb81fe0, retaining artifacts 0.2.34 and auth-hono 0.19.3 in the selected fixture.
+- [x] Bind enrollment, owner proofs and the broker to the configured cluster and OIDC origin.
+- [x] Validate configured production, enterprise and explicit qualification profiles in activation.test.ts.
+- [x] Store explicit Remote acceptance in the approval transaction and restrict the provisioned key to qualification.
+- [x] Exercise separate workstation decisions and explicit Remote acceptance in migration-job-pg.test.ts and enrollment-ui.test.ts.
+- [x] Document profile selection, one signed request per workstation, passkey scope and service limits.
+- [x] Validate the Remote candidate, lazy packaging and ci-gate on d44919bd4.
+- [x] Integrate c48ac7127 with its Cluster Mesh 0.31.5 fixture and retain the Remote plan.
+- [x] Integrate main through 871939035, retaining artifacts 0.2.35 and auth-hono 0.19.3 in the selected fixture.
+- [x] Integrate main through 9c7a5c869, retaining auth-hono 0.19.3 and the CI-packed auth-ui 0.9.4 pin in the selected fixture.
+- [x] Cross-review by Mistral 5 Flash of #1281 and its stack on 87a797284: no findings.
+- [x] Replace semantic prompt-bar quick chips with raw keys sending single digits without Enter (verified against all five CLI menus).
+- [x] Configure enabled enrollment usages from config and accept observe+operate in open route.
+- [x] Display requested view and control permissions on the approval page and enforce uppercase code input.
+- [x] Verify observe+operate enrollment and the trunk write check in unit and PostgreSQL tests.
+- [x] Scope enrollment-ui assertions to booleans inside the card and restore English labels before clicking raw-key chips.
+- [ ] Verify final PR checks and review.

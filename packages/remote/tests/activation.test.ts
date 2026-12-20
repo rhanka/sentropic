@@ -11,8 +11,26 @@ test('should derive the tier binding and default to 90 days with IP signals unav
   assert.equal(config.meshId, 'remote-preprod');
   assert.equal(config.endpoint, 'wss://preprod.remote.sent-tech.ca/trunk/v1');
   assert.equal(config.maxEnrolmentAgeDays, 90);
+  assert.deepEqual(config.enrolmentUsagesEnabled, ['sessions.observe', 'sessions.operate']);
   assert.equal(config.edgeClientIpMode, 'unavailable');
   assert.equal(config.secretRefs.REMOTE_OIDC_CLIENT_SECRET_REF, 'preprod-oidc');
+});
+
+test('should accept configured enrollment usages and reject invalid or observe-less lists', () => {
+  for (const [value, expected] of [
+    ['sessions.observe', ['sessions.observe']],
+    ['sessions.observe,sessions.operate', ['sessions.observe', 'sessions.operate']],
+    ['sessions.operate,sessions.observe', ['sessions.operate', 'sessions.observe']],
+  ] as const) {
+    assert.deepEqual(readRemoteConfig({
+      ...preprodConfig, REMOTE_ENROLMENT_USAGES_ENABLED: value,
+    }).enrolmentUsagesEnabled, expected);
+  }
+  for (const value of ['', 'sessions.operate', 'sessions.observe,sessions.observe', 'sessions.observe,artifacts.publish']) {
+    assert.throws(() => readRemoteConfig({
+      ...preprodConfig, REMOTE_ENROLMENT_USAGES_ENABLED: value,
+    }), /REMOTE_ENROLMENT_USAGES_ENABLED/);
+  }
 });
 
 test('should accept the inclusive enrolment bounds and reject malformed or out-of-range ages', () => {
@@ -82,7 +100,10 @@ test('should reject a malformed clock bound or rotation ref', () => {
 
 test('should require compatible tier and OIDC bindings and keep the trusted-proxy mode gated', () => {
   for (const [key, value] of [
-    ['REMOTE_MESH_ID', 'remote-prod'],
+    ['REMOTE_MESH_ID', 'mesh/elsewhere'],
+    ['REMOTE_CLUSTER_PROFILE', 'production'],
+    ['REMOTE_CLUSTER_PROFILE', 'enterprise'],
+    ['REMOTE_CLUSTER_PROFILE', 'other'],
     ['REMOTE_PUBLIC_ORIGIN', 'https://preprod.remote.sent-tech.ca/other'],
     ['REMOTE_OIDC_ISSUER', 'http://identity.example.org/remote'],
     ['REMOTE_OIDC_REDIRECT_URI', 'https://remote.sent-tech.ca/auth/callback'],
@@ -96,10 +117,31 @@ test('should require compatible tier and OIDC bindings and keep the trusted-prox
   }).edgeClientIpMode, 'unavailable');
   assert.equal(readRemoteConfig({
     ...preprodConfig,
+    REMOTE_CLUSTER_PROFILE: 'production',
     REMOTE_MESH_ID: 'remote-prod',
     REMOTE_PUBLIC_ORIGIN: 'https://remote.sent-tech.ca',
     REMOTE_OIDC_REDIRECT_URI: 'https://remote.sent-tech.ca/auth/callback',
   }).endpoint, 'wss://remote.sent-tech.ca/trunk/v1');
+});
+
+test('should use the enterprise origin and tenant without a hosted fallback', () => {
+  const company = {
+    ...preprodConfig, REMOTE_CLUSTER_PROFILE: 'enterprise', REMOTE_MESH_ID: 'company-42',
+    REMOTE_TENANT_ID: 'org.example', REMOTE_PUBLIC_ORIGIN: 'https://desk.example.org:8443',
+    REMOTE_OIDC_REDIRECT_URI: 'https://desk.example.org:8443/auth/callback',
+  };
+  const config = readRemoteConfig(company);
+  assert.equal(config.endpoint, 'wss://desk.example.org:8443/trunk/v1');
+  assert.equal(config.meshId, 'company-42');
+  assert.equal(config.tenantId, 'org.example');
+  for (const key of ['REMOTE_TENANT_ID', 'REMOTE_MESH_ID', 'REMOTE_CLUSTER_PROFILE', 'REMOTE_PUBLIC_ORIGIN']) {
+    assert.throws(() => readRemoteConfig({ ...company, [key]: undefined }), new RegExp(key));
+  }
+  for (const override of [
+    { REMOTE_MESH_ID: 'company-preprod' },
+    { REMOTE_PUBLIC_ORIGIN: 'https://preprod.example.org' },
+    { REMOTE_OIDC_ISSUER: 'https://preprod.identity.example.org' },
+  ]) assert.throws(() => readRemoteConfig({ ...company, ...override }), /REMOTE_CLUSTER_PROFILE/u);
 });
 
 test('should require names for credential references and keep supplied values out of errors', () => {
@@ -234,7 +276,7 @@ test('should name credential files by key when both HTTP references share one Se
 test('should expose the frozen root, enrolment, login and trunk mount contract', () => {
   assert.deepEqual(remoteMounts, {
     clusterMesh: { path: '/', mounts: { '/apps': '/' } },
-    enrolment: '/enrolment/v1',
+    enrollment: '/enrolment/v1',
     siteLogin: { path: '/auth', stepUp: { method: 'POST', path: '/auth/step-up' } },
     trunk: '/trunk/v1',
   });
