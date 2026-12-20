@@ -88,11 +88,12 @@
   - [x] `make pack-comments ENV=test-rf-s12` green (manifest guard PASS on 0.5.0).
 
 - [ ] **Lot 3b — BRRF-EX1: cluster-mesh peer compatibility with comments 0.5.0** (conductor decision 19/12 21:1x)
-  - [ ] Widen the `@sentropic/comments` peer range to `^0.3.0 || ^0.4.0 || ^0.5.0` in `packages/cluster-mesh/package.json` and `COMMENTS_RANGE` in `src/modules/catalog.ts`; add the CHANGELOG Unreleased entry; do NOT bump the cluster-mesh version (PR #1293 owns 0.32.0).
-  - [ ] Refresh the C0 live-corpus pins and the migration-test reverse edits in `tests/comments-contract-boundaries.spec.ts` for the 0.5.0 manifest and the new `src/index.ts` bytes.
-  - [ ] Align the `tests/packaging/fixtures/selected/package-lock.json` cluster-mesh peer-range metadata line with the widened range (prepare-artifacts.spec.ts alignment gate).
-  - [ ] Refresh the root, api and ui lockfiles (`make lock-root lock-api`, ui lock) for the widened range and the comments 0.5.0 workspace version.
-  - [ ] Lot gate: `make scope-check`, `make test-cluster-mesh` (boundaries spec green), `make consumer-contracts-verify` with VERIFY_BASE=origin/main VERIFY_HEAD=HEAD, all under `DOCKER_CONTEXT=kiri ENV=test-rf-s12`.
+  - [x] Widen the `@sentropic/comments` peer range to `^0.3.0 || ^0.4.0 || ^0.5.0` in `packages/cluster-mesh/package.json` and `COMMENTS_RANGE` in `src/modules/catalog.ts`; add the CHANGELOG Unreleased entry; do NOT bump the cluster-mesh version (PR #1293 owns 0.32.0).
+  - [x] Refresh the C0 live-corpus pins and the migration-test reverse edits in `tests/comments-contract-boundaries.spec.ts` for the 0.5.0 manifest and the new `src/index.ts` bytes.
+  - [x] Align the `tests/packaging/fixtures/selected/package-lock.json` cluster-mesh peer-range metadata line with the widened range (prepare-artifacts.spec.ts alignment gate).
+  - [x] Refresh the root and api lockfiles (`make lock-root lock-api`) for the widened range and the comments 0.5.0 workspace version. The ui lockfile keeps its own pinned cluster-mesh 0.29.5 snapshot (last synced at 1849cb72f); no ui lock target exists and no CI gate reads its cluster-mesh peer range.
+  - [x] Lot gate: `make scope-check` PASS C2, `make test-cluster-mesh` (320 files, 3326 tests green), `make typecheck-cluster-mesh` + `make lint-cluster-mesh` green, `make consumer-contracts-verify` with the real CI changes context (api/ui/cluster_mesh/comments true) returns ok:true (selection full, no problems), all under `DOCKER_CONTEXT=kiri ENV=test-rf-s12`.
+  - [ ] CI verification of the four `validate-cluster-mesh` lanes and `build-api-image` (the lazy lane's `selected` fixture sibling check may still require a fixture lock refresh that only the CI candidate bytes can produce; the local `refresh-lazy-package-lock` fails on a pre-existing mcp-platform 0.4.4 integrity mismatch reproduced on origin/main 9c7a5c869).
 
 - [ ] **Lot 4 — Final validation and PR**
   - [x] Full gate: `make typecheck-comments`, `make test-comments` (19 files, 146 tests), `make build-comments`, `make pack-comments` all green under `nice -n 19`, `DOCKER_CONTEXT=kiri`, `ENV=test-rf-s12`.
