@@ -1,5 +1,6 @@
 import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto';
 import type { KeyObject } from 'node:crypto';
+import type { ApprovedKey } from './enrollment-store.ts';
 import type { BrokerAudit } from '../audit/broker.ts';
 import type { BrokerClock, BrokerSocket, TrunkFrame, TrunkRecord } from '../broker/protocol.ts';
 import { systemClock } from '../broker/protocol.ts';
@@ -14,7 +15,7 @@ import type { ControlStateStore } from './control-state-store.ts';
 import { FrameDecoder, LinkSequence, TRUNK_RECORD_MAX_BYTES, canonicalBytes, encodeRecord } from './jcs-wire.ts';
 
 /**
- * Monday Option B static-key `/trunk/v1` admission aligned with `SPEC §7.2`
+ * Enrollment-backed `/trunk/v1` admission aligned with `SPEC §7.2`
  * and `h2a` `trunk-client.ts`:
  * - Ed25519 signature verified first over canonical JCS `TrunkAuthPayload`.
  * - Single-use 256-bit nonce with mandatory 60 s pre-auth timeout (Clause 23).
@@ -34,13 +35,12 @@ export interface TrunkAuthority {
   readonly authorityExpiresAtMs: number;
 }
 
-export interface StaticPinnedNodeConfig {
-  readonly meshId: 'remote-preprod' | 'remote-prod';
+export interface TrunkConfig {
+  readonly meshId: string;
   readonly endpoint: string;
-  readonly tenantId: 'sentropic';
+  readonly tenantId: string;
   readonly userId: string;
-  readonly nodeId: string;
-  readonly enrolmentRef: string;
+  readonly lookup: (nodeId: string, ref: string) => ApprovedKey | undefined | Promise<ApprovedKey | undefined>;
   readonly publicKey: KeyObject;
   /** Mandatory 14-day ceiling: past it every handshake, active trunk, and op fails closed. */
   readonly v1ExpiresAtMs: number;
@@ -70,8 +70,8 @@ export interface TrunkConnection {
   disconnect(): void;
 }
 
-export interface StaticTrunkConnection {
-  readonly attachment: CatalogueAttachment;
+export interface TrunkTransport {
+  readonly attachment?: CatalogueAttachment;
   readonly socket: BrokerSocket<TrunkFrame>;
   /** r4 §4.3.9: the fresh per-trunk identity carried by `ready` and `authority.renew`. */
   readonly trunkId: string;
@@ -86,9 +86,9 @@ export interface UpgradeSocket {
   onClose(listener: () => void): void;
 }
 
-export interface StaticTrunkAdapter extends TrunkUpgradePort<TrunkServer> {
+export interface TrunkAdapter extends TrunkUpgradePort<TrunkServer> {
   readonly keyFingerprint: string;
-  dial(request: Request, transport: UpgradeSocket): StaticTrunkConnection | undefined;
+  dial(request: Request, transport: UpgradeSocket): TrunkTransport | undefined;
   /**
    * §4.3.3 r4: `kill { killId }` → matching explicit `bye { reason: 'killed', killId }`
    * on the same authenticated link (1.5 s cap). EOF, close, timeout and unmatched
@@ -227,12 +227,12 @@ interface IssuedChallenge {
  * Every server-issued field comes from the server's challenge, never the client echo.
  */
 function buildSignedAuthPayload(
-  config: StaticPinnedNodeConfig,
+  config: TrunkConfig,
   issued: IssuedChallenge,
   record: Record<string, unknown>,
 ): Record<string, unknown> | undefined {
-  // Exact pinned nodeId and enrolmentRef are required in auth (never leaked in hello).
-  if (record.nodeId !== config.nodeId || record.enrolmentRef !== config.enrolmentRef) return undefined;
+  if (typeof record.nodeId !== 'string' || !record.nodeId || record.nodeId.length > 128 ||
+      typeof record.enrolmentRef !== 'string' || !record.enrolmentRef || record.enrolmentRef.length > 128) return undefined;
   // Reject any tampered echoed challenge field if present.
   const expectedEchoes: Readonly<Record<string, unknown>> = {
     nonce: issued.nonce,
@@ -259,8 +259,8 @@ function buildSignedAuthPayload(
     endpoint: config.endpoint,
     tenantId: config.tenantId,
     serverTime: issued.serverTime,
-    nodeId: config.nodeId,
-    enrolmentRef: config.enrolmentRef,
+    nodeId: record.nodeId,
+    enrolmentRef: record.enrolmentRef,
     protocolVersions: [...record.protocolVersions],
     clientTime: record.clientTime,
   };
@@ -280,6 +280,10 @@ interface Link {
   readonly inbound: LinkSequence;
   readonly outbound: LinkSequence;
   challenge?: IssuedChallenge;
+  attachment?: CatalogueAttachment;
+  fingerprint?: string;
+  approval?: ApprovedKey;
+  checking?: boolean;
   expectedImageSha256?: string;
   bindNonce?: string;
   cancelPreAuth?: () => void;
@@ -311,7 +315,7 @@ interface Link {
   closed: boolean;
 }
 
-export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): StaticTrunkAdapter {
+export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   const clock = config.clock ?? systemClock;
   const { audit } = config;
   const keyFingerprint = computeKeyFingerprint(config.publicKey);
@@ -320,12 +324,6 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
   // bound window, before v1ExpiresAtMs). Once latched, no new link is
   // admitted and no admitted link may operate — ever, on this adapter.
   let hardExpired = false;
-  const mayOperateBase = mayOperateBefore(clock, config.v1ExpiresAtMs, controlState, keyFingerprint);
-  const mayOperate = () => !hardExpired && mayOperateBase();
-  const attachment: CatalogueAttachment = Object.freeze({
-    meshId: config.meshId, tenantId: config.tenantId, userId: config.userId,
-    enrolmentRef: config.enrolmentRef, nodeId: config.nodeId,
-  });
   const preAuth = new Set<Link>();
   const live = new Set<Link>();
   const probing = new Set<Link>();
@@ -486,7 +484,7 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
   }
 
   function rejectIfControlFenced(link: Link): boolean {
-    if (controlState.isKeyRevoked(keyFingerprint)) {
+    if (link.fingerprint && controlState.isKeyRevoked(link.fingerprint)) {
       emit(link, { t: 'err', ch: 0, code: 'public-key-revoked', retryable: false });
       shutdown(link, 'protocol-error', WS_POLICY_VIOLATION);
       return true;
@@ -528,7 +526,7 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
 
   /**
    * r4 M4 — fence BEFORE probe. After a second link `L2` authenticates with the
-   * pinned key while `L1` is open, and synchronously before the first `await`:
+   * same key while `L1` is open, and synchronously before the first `await`:
    * set the local quarantine latch (starting durable persistence, independently
    * of the probe), stop native authority renewal, detach every prior link from
    * the broker and emit the diagnostic probe — then advance the authorization
@@ -538,7 +536,7 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
    * permitted throughout the probe.
    */
   function quarantineDuplicate(newcomer: Link): void {
-    const existingLinks = [...live];
+    const existingLinks = [...live].filter(prior => prior.fingerprint === newcomer.fingerprint);
     // 1. Synchronous local fence, before any await: latch first, then stop
     //    authority renewal on both links. The broker-side fence hook runs
     //    last in step 3 — still in this synchronous turn, but only after
@@ -655,7 +653,7 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
           void controlState.restrict('quarantined', {
             reason: 'duplicate-overlap',
             overlapObserved: true,
-            revokeKeyFingerprint: keyFingerprint,
+            revokeKeyFingerprint: link.fingerprint,
           });
           audit.record('duplicate-key-quarantined', 1, { priorLinkResponsive: true });
           emit(link, { t: 'revoked', ch: 0, reason: 'duplicate-overlap' });
@@ -703,8 +701,8 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
           meshId: config.meshId,
           endpoint: config.endpoint,
           tenantId: config.tenantId,
-          enrolmentRef: config.enrolmentRef,
-          nodeId: config.nodeId,
+          enrolmentRef: link.attachment!.enrolmentRef,
+          nodeId: link.attachment!.nodeId,
           instanceId,
           instancePublicKey,
           bindNonce,
@@ -740,14 +738,39 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
     const payload = buildSignedAuthPayload(config, issued, record);
     if (!payload) return refuse(link, 'auth-refused', 'identity-mismatch');
 
+    const key = config.lookup(record.nodeId as string, record.enrolmentRef as string);
+    const finish = (approved: ApprovedKey | undefined) => {
+      if (link.closed || !preAuth.has(link)) return;
+      if (!approved || clock.now() >= approved.expiresAt) return refuse(link, 'auth-refused', 'identity-mismatch');
+      if (clock.now() - issued.issuedAt >= NONCE_TTL_MS) return refuse(link, 'auth-refused', 'challenge-expired');
+      authenticate(link, payload, sigBytes, approved);
+    };
+    if (key instanceof Promise) {
+      void key.then(finish).catch(() => {
+        if (!link.closed) refuse(link, 'auth-refused', 'identity-mismatch');
+      });
+    } else finish(key);
+  }
+
+  function duplicate(link: Link) {
+    return [...live, ...probing].some(other => other.fingerprint === link.fingerprint);
+  }
+
+  function authenticate(link: Link, payload: Record<string, unknown>, sigBytes: Buffer, approved: ApprovedKey) {
     // Ed25519 signature MUST verify before any state mutation or fence inspection.
     let valid = false;
     try {
-      valid = verify(null, canonicalBytes(payload), config.publicKey, sigBytes);
+      valid = verify(null, canonicalBytes(payload), approved.publicKey, sigBytes);
     } catch {
       valid = false;
     }
     if (!valid) return refuse(link, 'auth-refused', 'invalid-signature');
+    link.fingerprint = computeKeyFingerprint(approved.publicKey);
+    link.approval = approved;
+    link.attachment = Object.freeze({
+      meshId: config.meshId, tenantId: config.tenantId, userId: config.userId,
+      nodeId: payload.nodeId as string, enrolmentRef: payload.enrolmentRef as string,
+    });
 
     if (hardExpired || clock.now() >= config.v1ExpiresAtMs) {
       return refuse(link, 'timebox-expired', 'v1-timebox-expired');
@@ -755,7 +778,7 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
     if (rejectIfControlFenced(link)) return;
 
     // S6: duplicate authenticated link while a prior link is active -> quarantine both!
-    if (live.size > 0 || probing.size > 0) {
+    if (duplicate(link)) {
       quarantineDuplicate(link);
       return;
     }
@@ -829,17 +852,44 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
     if (!preAuth.has(link) || link.challenge || !link.expectedImageSha256) {
       return refuse(link, 'protocol-error', 'sync-state-invalid');
     }
-    if (record.ch !== 0 ||
+    if (link.checking || record.ch !== 0 ||
         record.syncGeneration !== 1 ||
         record.stateRevision !== 0 ||
         record.imageSha256 !== link.expectedImageSha256) {
       return refuse(link, 'protocol-error', 'sync-state-invalid');
     }
+    revalidate(link, () => activate(link));
+  }
+
+  // Re-read before activation and on each sweep. A key, service or usage
+  // change invalidates the link, including a concurrent rotation during sync.
+  function revalidate(link: Link, accepted?: () => void) {
+    if (link.closed || link.checking || !link.attachment || !link.approval) return;
+    const { nodeId, enrolmentRef: ref } = link.attachment;
+    const previous = link.approval;
+    const finish = (key: ApprovedKey | undefined) => {
+      link.checking = false;
+      if (link.closed || link.probing || link.awaitingKillBye) return;
+      if (!key || !key.publicKey.equals(previous.publicKey) || key.operate !== previous.operate ||
+          key.expiresAt < previous.expiresAt || clock.now() >= previous.expiresAt ||
+          controlState.isKeyRevoked(link.fingerprint!)) {
+        return refuse(link, 'auth-refused', 'public-key-revoked');
+      }
+      accepted?.();
+    };
+    link.checking = true;
+    const result = config.lookup(nodeId, ref);
+    if (result instanceof Promise) {
+      void result.then(finish, () => finish(undefined)).catch(() => shutdown(link, 'protocol-error', WS_POLICY_VIOLATION));
+    } else finish(result);
+  }
+
+  function activate(link: Link) {
     if (hardExpired || clock.now() >= config.v1ExpiresAtMs) {
       return refuse(link, 'timebox-expired', 'v1-timebox-expired');
     }
     if (rejectIfControlFenced(link)) return;
-    if (live.size > 0 || probing.size > 0) {
+    if (duplicate(link)) {
       quarantineDuplicate(link);
       return;
     }
@@ -856,7 +906,10 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
       stateRevision: 0,
       imageSha256: link.expectedImageSha256,
     });
-    const connection = server?.onAdmitted(attachment, link.channel, mayOperate);
+    const approval = link.approval!;
+    const allowed = mayOperateBefore(clock, Math.min(approval.expiresAt, config.v1ExpiresAtMs), controlState, link.fingerprint);
+    const connection = server?.onAdmitted(link.attachment!, link.channel,
+      () => !link.closed && approval.operate && !hardExpired && allowed());
     if (!connection) return shutdown(link, 'draining', 1001);
     link.connection = connection;
     scheduleHeartbeat(link);
@@ -952,7 +1005,7 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
         serverTime,
       });
       return {
-        attachment,
+        get attachment() { return link.attachment; },
         socket: link.channel,
         get trunkId() { return link.trunkId ?? ''; },
       };
@@ -974,7 +1027,10 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
       const persist = options.persist !== false;
       const persistPromise: Promise<unknown> = persist ? controlState.restrict('killed', {
         reason: options.reason ?? 'killed',
-        ...(options.revokeKey ? { revokeKeyFingerprint: keyFingerprint } : {}),
+        ...(options.revokeKey ? {
+          revokeKeyFingerprint: keyFingerprint,
+          revokeAdditionalKeys: [...live, ...probing].map(link => link.fingerprint!),
+        } : {}),
       }) : Promise.resolve();
       // A synchronous throw in the emit section below must not leave this
       // rejection unhandled on its way to the finally fence.
@@ -1169,6 +1225,7 @@ export function createStaticTrunkAdapter(config: StaticPinnedNodeConfig): Static
     enforceHardExpiry,
     sweep() {
       if (clock.now() >= config.v1ExpiresAtMs) enforceHardExpiry();
+      else for (const link of live) revalidate(link);
     },
 
     closeTrunk(reason: 'superseded' | 'unconfirmed') {
