@@ -1,105 +1,66 @@
-# feat(remote): verify Remote enrollment status and renew workstation leases
+# Feature: Port Gemini 4 Helium (gemini-4-helium) and Cloud Code alias (gemini-helium) in @sentropic/llm-mesh
 
 ## Objective
-- [x] Extend #1281 with the existing Cluster Mesh signed status and refresh protocol.
-- [x] Produce exact client profile bytes for h2a #1182 using the same destination as #1281.
-- [x] Match h2a #1159 and #1160 using the shared signed ceremony and the dedicated Remote origin.
+- [x] Add `gemini:gemini-4-helium` (label `Gemini 4 Helium`) to `@sentropic/llm-mesh` (`0.38.20`) so both the direct Gemini API (`createLlmMesh` + `GeminiAdapter`, matching Google's `models/gemini-4-helium`) and the Cloud Code / agy transport (catalogue wire ids `gemini-helium-{low,medium,high,xhigh}`) work seamlessly without removing `gemini-4-hydrogen` or touching Mistral 5 Nano (`0.38.19`).
 
 ## Scope / Guardrails
-- [x] Preserve protocol literals, owner controls, CSP and the existing workstation. Keep other services and empty-state commands unchanged.
+- [x] Decision (recorded per owner requirement 2026-12-19): canonical catalog profile is `providerId: 'gemini'`, `modelId: 'gemini-4-helium'`, `label: 'Gemini 4 Helium'` (single catalog entry, matching `gemini-4-hydrogen`, `gemini-4-argon`, `gemini-4-carbon`, `gemini-4-neon`). `gemini-helium` becomes a routing alias of `gemini-4-helium` in `routing-targets.ts` (following the `GLM_FLASH_ALIAS` / `DEEPSEEK_FLASH_ALIAS` / `MISTRAL_5_FLASH_DATED_ALIAS` precedent) and the Cloud Code wire base id inside `CloudCodeRuntimeClient` (`CLOUD_CODE_WIRE_MODEL_ALIASES`), so both `gemini-4-helium` and `gemini-helium` (with or without effort suffixes) resolve cleanly on Cloud Code while `gemini:gemini-4-helium` passes `createLlmMesh` + `GeminiAdapter` for direct API keys.
+- [x] Pricing: left unset because no verified Gemini 4 Helium pricing source exists in this repository.
+- [x] No `claude-*` alias row is repointed; `gemini-4-hydrogen` stays intact; Mistral 5 Nano (`0.38.19`) is untouched.
+- [x] Keep version at `0.38.20` (`origin/main` is `0.38.19`).
+- [x] All commands via `make` targets with `DOCKER_CONTEXT=kiri`, `ENV` last; no direct docker/npm/python.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/remote/**`
-  - `packages/auth-hono/src/site-login/**`
-  - `packages/auth-hono/tests/site-login-step-up.spec.ts`
-  - `packages/auth-hono/package.json`
-  - `package-lock.json`
+  - `packages/llm-mesh/src/**`
+  - `packages/llm-mesh/tests/**`
+  - `packages/llm-mesh/package.json`
+  - `packages/llm-mesh/CHANGELOG.md`
+  - `packages/cluster-mesh/tests/fixtures/train.ts`
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
-  - `scripts/ci/consumer-boundaries.json`
-  - `scripts/ci/compatibility-classifier.mjs`
-  - `scripts/ci/compatibility-classifier.test.mjs`
-  - `scripts/ci/consumer-contracts.mjs`
-  - `scripts/ci/consumer-contracts.test.mjs`
+  - `scripts/llm-model-equivalences/council.source.json`
+  - `api/tests/api/models.test.ts`
+  - `api/tests/unit/llm-runtime-stream.test.ts`
+  - `package-lock.json`
+  - `api/package-lock.json`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `packages/cluster-mesh/**`
   - `.github/workflows/**`
+  - `api/drizzle/*.sql`
 - **Exception process**:
-  - [x] Record reason, impact and rollback before exceptions.
-  - [x] BR1281-EX1 (conductor, 2026-12-19) — selected fixture pins auth-hono 0.19.2 while this PR packs 0.19.3. Update only the packaging fixture manifest and lock to verify the sibling archive. Roll back both pins together with the auth-hono bump.
-  - [x] BR1285-EX1 (conductor, 2026-12-20) — `scripts/ci/{consumer-boundaries.json,compatibility-classifier.mjs,compatibility-classifier.test.mjs,consumer-contracts.mjs,consumer-contracts.test.mjs}`. Rationale: run 50628896195 failed `consumer-contracts` because `classifyFileArea` rejected `packages/remote/{Makefile,deploy/sql/enrollment.sql,equivalence.json,scripts/export-client-profile.mjs}`, fell back to full selection with duplicate lanes, and private zero-edge packages with an owning validation (`remote` -> `validate-remote`) had no non-full path; making `packages/remote/**` global would violate owner orthogonality (19/12 Q2). Impact: known-package support files are classified as `package-support`, private zero-edge owned packages marked `private: true` in `consumer-boundaries.json` require only their owning validation, `fullSelection` is deduplicated, and unknown packages/areas/mixed slugs stay fail-closed (full). Rollback: revert the two `scripts/ci/` commits; no other file depends on them.
+  - [x] No forbidden or conditional paths touched; no `BRxx-EXn` exception required.
 
 ## Feedback Loop
-- [x] The conductor confirmed the nonce-free unknown poll result and authorized the missing denial purpose in auth-hono.
+- [x] `clarification`: Owner requirement (2026-12-19 ~19:4x, relayed by cv session): direct Gemini API key probe on `0.38.13` returned `Model not found: gemini:gemini-4-helium`; Google lists `models/gemini-4-helium` next to hydrogen/argon/carbon/neon. Made `gemini-4-helium` the canonical catalog entry and kept `gemini-helium` as both a routing alias and the Cloud Code wire base id.
+- [x] `attention`: Previous PR #1291 CI failure in `security-sast-sca` (run `50548399793`, job `156011394610`) was a transient Docker Hub 502 Bad Gateway pulling `node:24-bookworm-slim` during `make ci-security-join`, unrelated to branch changes.
+- [x] `clarification`: Live Cloud Code / direct API probe cannot run without real credentials in this sandbox if absent; report probe status honestly in the final message.
 
 ## AI Flaky tests
-- [x] No model calls.
+- [x] Deterministic unit tests only; no live AI calls in CI suites.
 
 ## Orchestration Mode (AI-selected)
-- [x] Mono-branch on test-remote-enroll with ports 9611, 5911 and 1611.
+- [x] Mono-branch on `feat/llm-mesh-gemini-helium` (PR #1291), keeping all changes inside the existing PR.
 
 ## UAT Management (in orchestration context)
-- [ ] On preprod, compare the CLI fingerprint and code, confirm with a passkey and check remote up. Repeat with denial.
+- [x] Library/catalog lot only; no UI changes.
 
 ## Plan / Todo (lot-based)
-- [x] Integrate #1286 and preserve the distribution instructions alongside renewal.
-- [x] Reject a signed status replay across processes and restrict opening to the mapped account.
-- [x] Exercise signed status, challenge, refresh and replay in migration-job-pg.test.ts via fixtures/enrollment-pg.ts.
-- [x] Bind lease deadlines to live service approval in enrollment-store.ts and trunk-v1.ts.
-- [x] Verify the refresh key projection in credential-projection.test.ts.
-- [ ] Verify type checking, relocation and database gates with the deployment routes.
-- [x] Integrate #1281 at 118fafff6 with the tested Cluster Mesh 0.31.5 packaging fixture.
-- [x] Check the enterprise vector, pin and invalid metadata in activation.test.ts.
-- [x] Export the profile without credentials or automatic endpoint discovery.
-- [x] Match h2a #1182 at 099f1560b for identifiers, account bindings and preprod markers.
-- [x] Document independent distribution and revision changes.
-- [x] Fix the step-up allowlist and test site-login-step-up.spec.ts.
-- [x] Consume the same-PR auth package in Remote.
-- [x] Apply the enrollment schema through the Remote migration job.
-- [x] Compare enrollment-schema.test.ts against the exported mesh migrations and preserve scoped test selection.
-- [x] Bootstrap the owner and persist the provisioned key without overwriting revocation. Verify backup counts for mesh tables.
-- [x] Resolve the signed trunk identity from PostgreSQL and enforce the granted usage.
-- [x] Use enrollment spelling internally and retain the signed wire field names.
-- [x] Revalidate at activation and on live links. Check service withdrawal and revoked keys in PostgreSQL.
-- [x] Bind signed open and poll to the production origin. Trace fresh owner decisions.
-- [x] Render the bilingual review in the authenticated shell.
-- [x] Exercise signed enrollment and the trunk in migration-job-pg.test.ts with fixtures/enrollment-pg.ts.
-- [x] Exercise enrollment-ui.test.ts, including bilingual controls, missing proof, expiry, escaping and CSP.
-- [x] Document the migration, seed and public routes for stp-apps.
-- [x] Record Remote files changed since relocation in equivalence.json.
-- [x] Check the enrollment schema on startup, preserve emergency access, and prevent caching of codes.
-- [x] Exercise the CLI, edge rules and passkey popup together in the Chromium gate.
-- [x] Match mesh key revocations by fingerprint and verify the seed stays revoked after restart.
-- [x] Probe service-list access and ceremony locking in the migration Job.
-- [x] Preserve Origin on the same-site passkey form POST in Chromium.
-- [x] Integrate main through 59c70f8fe and preserve the Remote plan.
-- [x] Pin the selected fixture to auth-hono 0.19.3 and the packed sibling integrity from job 155627244344.
-- [x] Check lazy packaging in CI on c3de4a8ca.
-- [x] Integrate main through c2fb81fe0, retaining artifacts 0.2.34 and auth-hono 0.19.3 in the selected fixture.
-- [x] Bind enrollment, owner proofs and the broker to the configured cluster and OIDC origin.
-- [x] Validate configured production, enterprise and explicit qualification profiles in activation.test.ts.
-- [x] Store explicit Remote acceptance in the approval transaction and restrict the provisioned key to qualification.
-- [x] Exercise separate workstation decisions and explicit Remote acceptance in migration-job-pg.test.ts and enrollment-ui.test.ts.
-- [x] Document profile selection, one signed request per workstation, passkey scope and service limits.
-- [x] Validate the Remote candidate, lazy packaging and ci-gate on d44919bd4.
-- [x] Integrate c48ac7127 with its Cluster Mesh 0.31.5 fixture and retain the Remote plan.
-- [x] Integrate main through 871939035, retaining artifacts 0.2.35 and auth-hono 0.19.3 in the selected fixture.
-- [x] Integrate main through 9c7a5c869, retaining auth-hono 0.19.3 and the CI-packed auth-ui 0.9.4 pin in the selected fixture.
-- [x] Cross-review by Mistral 5 Flash of #1281 and its stack on 87a797284: no findings.
-- [x] Use the canonical `h2a remote enroll` spelling in the Remote empty state, its copy action and its test (owner request, h2a rc.10 verb).
-- [x] Show the V6 commands already decided by the owner, `h2a cluster enroll` then `/h2a:rc`, with FR/EN guidance and the matching test.
-- [x] Replace semantic prompt-bar quick chips with raw keys sending single digits without Enter (verified against all five CLI menus).
-- [x] Configure enabled enrollment usages from config and accept observe+operate in open route.
-- [x] Display requested view and control permissions on the approval page and enforce uppercase code input.
-- [x] Verify observe+operate enrollment and the trunk write check in unit and PostgreSQL tests.
-- [x] Scope enrollment-ui assertions to booleans inside the card and restore English labels before clicking raw-key chips.
-- [x] Serve exported client profiles unchanged at `/enrolment/v1/profile` and display the pinned `h2a cluster enroll` command in the authenticated empty state.
-- [x] Integrate main through c07303894 (#1295 merge queue trigger) and preserve the Remote plan.
-- [x] Fix consumer-contracts classification and owned private selection (BR1285-EX1).
-- [ ] Verify final PR checks and review.
+- [x] **Lot 0 — Baseline & decision**
+  - [x] Inspect git status, PR #1291 diff, CI failures, and `gemini-4-hydrogen` / alias precedents.
+  - [x] Record `gemini-4-helium` canonical + `gemini-helium` alias/wire decision in `BRANCH.md`.
+- [x] **Lot 1 — Canonical catalog, routing alias, and Cloud Code wire mapping**
+  - [x] Update `packages/llm-mesh/src/catalog.ts`, `providers.ts`, `routing-targets.ts`, `service/local-account-transport-service.ts`, `transport/cloud-code-runtime-client.ts`, `CHANGELOG.md`, and `scripts/llm-model-equivalences/council.source.json`.
+  - [x] Regenerate `packages/llm-mesh/src/generated-model-council.ts` via `make refresh-llm-model-equivalences`.
+- [x] **Lot 2 — Tests on both routes**
+  - [x] Update existing `llm-mesh` and `api` test projections for `gemini-4-helium`.
+  - [x] Add direct Gemini API key test (`createLlmMesh` + `GeminiAdapter` with `gemini:gemini-4-helium`).
+  - [x] Add Cloud Code route tests for both `gemini-4-helium` and `gemini-helium` alias (`gemini-helium-{low,medium,high,xhigh}`).
+- [x] **Lot 3 — Verification, lock integrity, and PR finalization**
+  - [x] Run `check-llm-model-equivalences`, `typecheck-llm-mesh`, `lint-llm-mesh`, `test-llm-mesh` (`138/138`, `2289/2289`), `pack-llm-mesh`, and `test-llm-gateway SCOPE=tests/target.test.ts` on `DOCKER_CONTEXT=kiri`.
+  - [x] Refresh `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json` integrity (`sha512-hrL80Z3qeb7ZFQgaSJ2GNmupdecXvdoQH0wlGn1gzoeCWo0qNwnmnHeWpQf8RsEt+GkJ4XpQyqf4rDp+lE8tWA==`, `sha256=7355e6692c0c5e2058bdd90256049f7889e5f446cfeceeba784f266b4302849e`).
+  - [x] Run `make scope-check`, commit atomically via `make commit`, push to PR #1291, monitor CI, and clean up `node_modules`.
