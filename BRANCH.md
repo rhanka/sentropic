@@ -42,6 +42,7 @@ Add `@sentropic/cluster-mesh/workstation/lane-pilot` and the `cluster-mesh-lane`
 - `BRLP-M2-DOCKER` — `acknowledge`: Docker sockets are hidden by default via `--tmpfs /run` and `DOCKER_CONTEXT`/`DOCKER_HOST` stripped. Opt-in `allowDocker: true` requires the canonical repo root to appear in owner-configured `dockerApprovedRepos` in `workstation.json` (`0600`) and is recorded in `result.json` and `.lane.json` until the PR-3 Docker broker lands.
 - `BRLP-VIBE-FLAGS` — `acknowledge`: Per Opus v2 MINOR, `vibe` 3.2.7 is a Python front-end and `--trust`/`--max-turns` are unverified (`vibe-headless.ts:434-436`). PR-1 emits only verified flags (`--prompt-file`, `--model`, `--thinking`, `--workdir`, `--auto-approve`, `--output streaming`, `--time-limit`).
 - `BRLP-PR-BASE` — `acknowledge`: Branch is stacked on `feat/cluster-mesh-workstation-core` (PR #1296, unmerged). Open draft PR against `feat/cluster-mesh-workstation-core`; retarget to `main` only after #1296 merges.
+- `BRLP-VALIDATION` — `acknowledge`: `typecheck-cluster-mesh`, `lint-cluster-mesh` (0 errors, 0 warnings in `lane-pilot`), `build-cluster-mesh`, and `test-cluster-mesh SCOPE=tests/workstation` (54 passed, 6 skipped for absent `git`/`bwrap` in `node:24-bookworm-slim`) all passed. Real `/usr/bin/git` AT-B2/AT-B4 (including redirected `.git`, python shebang, sibling commit survival), end-to-end supervisor (real `~/.gemini/antigravity-cli` bounded copy-in, receipts, mirror dir, N1 cleanup), and AT-N2 CLI (Node 22 refused exit 75; Node 24.18.0 `doctor` exit 0) passed on host Node 24.18.0. Live `bwrap` namespace test requires unprivileged userns (unavailable inside this builder's nested sandbox; run on workstation/CI Linux runner).
 
 ## AI Flaky tests
 - None accepted.
@@ -93,7 +94,7 @@ Add `@sentropic/cluster-mesh/workstation/lane-pilot` and the `cluster-mesh-lane`
   - [x] Add `tests/workstation/lane-pilot-supervisor.spec.ts` (A.10, A.11, A.12, N3 service/reaper, doctor, CLI).
   - [x] Update `tests/workstation/package-surface.spec.ts` and `tests/workstation/subpath-imports.spec.ts`.
 
-- [ ] **Lot 6 — Final validation & draft PR**
-  - [ ] Run bounded `make typecheck-cluster-mesh`, `make lint-cluster-mesh`, `make build-cluster-mesh`, and `make test-cluster-mesh` (`ENV=test-lane-pilot`).
-  - [ ] Push `feat/cluster-mesh-lane-pilot` and open draft PR against `feat/cluster-mesh-workstation-core`.
-  - [ ] Run `make clean-node-modules` and `make down ENV=test-lane-pilot`.
+- [x] **Lot 6 — Final validation & draft PR**
+  - [x] Run bounded `make typecheck-cluster-mesh`, `make lint-cluster-mesh`, `make build-cluster-mesh`, and `make test-cluster-mesh` (`ENV=test-lane-pilot`).
+  - [x] Push `feat/cluster-mesh-lane-pilot` and open draft PR against `feat/cluster-mesh-workstation-core`.
+  - [x] Run `make clean-node-modules` and `make down ENV=test-lane-pilot`.
