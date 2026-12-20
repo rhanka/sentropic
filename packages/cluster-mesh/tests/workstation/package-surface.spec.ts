@@ -17,8 +17,8 @@ const EXPECTED_EXPORTS = [
 ] as const;
 
 describe('cluster-mesh workstation package surface', () => {
-  it('declares version 0.33.0 and preserves the node:sqlite engines floor', () => {
-    expect(manifest.version).toBe('0.33.0');
+  it('declares version 0.33.1 and preserves the node:sqlite engines floor', () => {
+    expect(manifest.version).toBe('0.33.1');
     expect(manifest.engines?.node).toBe('>=24.15.0 <25.0.0 || >=25.9.0');
   });
 
