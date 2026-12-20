@@ -88,4 +88,9 @@
 - [x] Cross-review by Mistral 5 Flash of #1281 and its stack on 87a797284: no findings.
 - [x] Use the canonical `h2a remote enroll` spelling in the Remote empty state, its copy action and its test (owner request, h2a rc.10 verb).
 - [x] Show the V6 commands already decided by the owner, `h2a cluster enroll` then `/h2a:rc`, with FR/EN guidance and the matching test.
+- [x] Replace semantic prompt-bar quick chips with raw keys sending single digits without Enter (verified against all five CLI menus).
+- [x] Configure enabled enrollment usages from config and accept observe+operate in open route.
+- [x] Display requested view and control permissions on the approval page and enforce uppercase code input.
+- [x] Verify observe+operate enrollment and the trunk write check in unit and PostgreSQL tests.
+- [x] Scope enrollment-ui assertions to booleans inside the card and restore English labels before clicking raw-key chips.
 - [ ] Verify final PR checks and review.

@@ -253,7 +253,7 @@ test('should fence quick-prompt bar by control lease and send UTF-8 line with CR
   fixture.sockets[0].emit(opened);
   const input = fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send prompt or reply"]')!;
   assert.equal(input.disabled, true);
-  for (const label of ['Send', '1 (Approve)', '2 (Deny)', 'Esc', 'Tab', '↑', '↓', 'Ctrl-C', 'Enter']) assert.equal(button(fixture.root, label).disabled, true);
+  for (const label of ['Send', '1', '2', '3', 'Esc', 'Tab', '↑', '↓', 'Ctrl-C', 'Enter']) assert.equal(button(fixture.root, label).disabled, true);
   button(fixture.root, 'Take control').click();
   fixture.sockets[0].emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
   assert.equal(input.disabled, false);
@@ -263,8 +263,8 @@ test('should fence quick-prompt bar by control lease and send UTF-8 line with CR
   assert.equal(inputs()[0].origin, 'user');
   assert.equal(inputs()[0].dataB64, btoa('yes\r'));
   assert.equal(input.value, '');
-  button(fixture.root, '1 (Approve)').click();
-  assert.equal(inputs()[1].dataB64, btoa('1\r'));
+  button(fixture.root, '1').click();
+  assert.equal(inputs()[1].dataB64, btoa('1'));
   fixture.sockets[0].emit({ t: 'term.in.ack', ch: 2, inSeq: 1, result: 'uncertain' });
   assert.equal(input.disabled, true);
   fixture.sockets[0].emit({ ...address, t: 'term.ctl.state', state: 'taken-back', epoch: 1 });

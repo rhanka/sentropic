@@ -47,7 +47,7 @@ class Peer implements UpgradeSocket {
 
 function harness(authority?: () => {
   brokerGeneration: number; bootId: string; stateGeneration: number; trunkId: string; authorityExpiresAtMs: number;
-}, expiresAt = Infinity) {
+}, expiresAt = Infinity, operate = true) {
   const clock = new Clock();
   const events: string[] = [];
   const received: { record: unknown; bytes: number | undefined }[] = [];
@@ -63,7 +63,7 @@ function harness(authority?: () => {
     userId: 'owner',
     lookup: (nodeId, ref) => {
       const key = approvedKey({ nodeId: 'workstation-1', enrollmentRef: 'remote-pinned-node', publicKey: keys.publicKey })(nodeId, ref);
-      return key && { ...key, expiresAt };
+      return key && { ...key, expiresAt, operate };
     },
     publicKey: keys.publicKey,
     v1ExpiresAtMs: timeboxEnd,
@@ -392,4 +392,15 @@ test('should close a trunk link instead of renewing it under a drifted state gen
   assert.equal(peer.records().at(-1)?.code, 'broker-generation-unconfirmed');
   assert.ok(peer.closes > 0, 'the link is closed so the workstation re-handshakes');
   assert.equal(h.adapter.activeLinkCount(), 0);
+});
+
+test('should enforce approval.operate in the admitted trunk write check', () => {
+  for (const operate of [true, false]) {
+    const h = harness(undefined, Infinity, operate);
+    const { peer } = connected(h.adapter);
+    peer.send(auth(challenge(peer.last('hello'))));
+    peer.send(stateApplied(peer));
+    assert.equal(h.admissions.length, 1);
+    assert.equal(h.admissions[0].mayOperate(), operate);
+  }
 });

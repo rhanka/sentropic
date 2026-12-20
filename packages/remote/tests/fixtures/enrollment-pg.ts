@@ -31,12 +31,21 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
     meshId, endpoint, userId: config.ownerUserId, tenantId: config.tenantId, nodeId: id,
     publicKey: signer.publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64'),
     deviceName: 'h2a-desktop', clientMeta: { clientVersion: '1.0', platform: 'linux', arch: 'x64' },
-    usages: ['sessions.observe'], instances: [], workspaceScope: 'personal', ...overrides,
+    usages: ['sessions.observe', 'sessions.operate'], instances: [], workspaceScope: 'personal', ...overrides,
   }, bad, signer);
   const poll = async ({ ceremonyRef, pollNonce }: { ceremonyRef: string; pollNonce: string }, invalid = false, signer = key) =>
     (await signed('poll', { ceremonyRef, pollNonce }, invalid, signer)).json();
   assert.equal((await open(true)).status, 401);
-  for (const change of [{ usages: ['sessions.operate'] }, { workspaceScope: 'all' }, { tenantId: 'other' }, { userId: 'other' }]) {
+  for (const change of [
+    { usages: ['sessions.observe'] },
+    { usages: ['sessions.operate'] },
+    { usages: ['sessions.observe', 'sessions.observe'] },
+    { usages: ['sessions.observe', 'sessions.operate', 'artifacts.publish'] },
+    { instances: [{ instanceId: 'i1', instancePublicKey: publicKey }] },
+    { workspaceScope: 'all' },
+    { tenantId: 'other' },
+    { userId: 'other' },
+  ]) {
     assert.equal((await open(false, key, nodeId, change)).status, 400);
   }
   // The swarm fans out one signed request per workstation, with no shared grant.
@@ -74,7 +83,9 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
         ...(action.endsWith('approve') ? { service: 'remote' } : {}) }) });
   assert.equal((await post('view', challenge, { origin: 'https://other.example' })).status, 403);
   assert.equal((await post('view', { ...challenge, code: 'WRONG' })).status, 403);
-  assert.deepEqual(await (await post('view')).json(), { publicOrigin, deviceName: 'h2a-desktop', fingerprint });
+  assert.deepEqual(await (await post('view')).json(), {
+    publicOrigin, deviceName: 'h2a-desktop', fingerprint, usages: ['sessions.observe', 'sessions.operate'],
+  });
   for (const services of [[], ['pages'], ['remote', 'pages']]) {
     const body = new URLSearchParams({ ceremonyRef, code });
     for (const service of services) body.append('service', service);
@@ -104,7 +115,16 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
   const grants = await db.query(
     'select node_id, accepted_services, usages::jsonb as usages from remote.cme_enrolments where node_id=any($1)',
     [[nodeId, 'laptop']]);
-  assert.deepEqual(grants.rows, [{ node_id: nodeId, accepted_services: ['remote'], usages: ['sessions.observe'] }]);
+  assert.deepEqual(grants.rows, [{ node_id: nodeId, accepted_services: ['remote'], usages: ['sessions.observe', 'sessions.operate'] }]);
+  const policy = await db.query('select usages_enabled::jsonb as usages from remote.cme_tenant_policies where tenant_id=$1', [config.tenantId]);
+  assert.deepEqual(policy.rows, [{ usages: ['sessions.observe', 'sessions.operate'] }]);
+  const reader = createEnrollmentStore(config, database.app,
+    { isReady: () => true, append: async () => {} }, clock.now, () => {});
+  try {
+    assert.equal((await reader.lookup(nodeId, approved.enrolmentRef))?.operate, true);
+  } finally {
+    await reader.close();
+  }
   const postNode = (path: string, body: unknown, headers = {}) =>
     fetch('http://127.0.0.1:' + publicPort + '/enrolment/v1/' + path, {
       method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),

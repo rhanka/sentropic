@@ -92,7 +92,7 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
   async function bootstrap() {
     await store.applySchema(); // The migration Job owns DDL. Runtime only verifies v5.
     await store.bootstrapTenant({ meshId, tenantId, subjectUserId: userId, nowIso: authority.nowIso(),
-      personalWorkspaceId: 'personal:' + userId, usagesEnabled: ['sessions.observe'] });
+      personalWorkspaceId: 'personal:' + userId, usagesEnabled: [...config.base.enrolmentUsagesEnabled] });
     if (config.base.profile === 'qualification') await adapter.withTransaction(seed);
     await authority.start();
   }
