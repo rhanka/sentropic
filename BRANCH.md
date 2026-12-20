@@ -26,6 +26,9 @@
   - `scripts/ci/consumer-boundaries.json`
   - `scripts/ci/consumer-contracts.test.mjs`
   - `scripts/security/sca-gate.test.mjs`
+  - `api/src/index.ts`
+  - `api/src/services/identity/cm-invite-delivery.ts`
+  - `api/tests/unit/invitations-delivery.test.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -37,6 +40,7 @@
 - **Exception process**:
   - [x] BR03-EX1 — `Makefile`: root `build-pages`, `typecheck-pages`, `lint-pages`, `test-pages`, `lock-pages` targets. Rationale: make-only rule, the package needs root gates. Impact: additive targets, no existing target changed. Rollback: delete the Pages target block.
   - [x] BR03-EX2 — `.github/workflows/ci.yml`: `pages` change filter, `validate-pages` job, `ci-gate` need. Rationale: the package had no CI member (PR 04 fold allowed by the split ruling). Impact: one static lane. Rollback: delete the filter, job and need.
+  - [x] BR03-EX3 — `docker-compose.test.yml`, `api/src/index.ts`, `api/src/services/identity/cm-invite-delivery.ts`, `api/tests/unit/invitations-delivery.test.ts`: suppress background invitation delivery sweep in the test API stack via `INVITE_DELIVERY_AUTOSTART=false` (same pattern as `OUTBOX_DISPATCHER_AUTOSTART`). Rationale: CI run 50581210082 `test-api-unit-integration (endpoints, 6)` failed `invitations-settlement.test.ts:141` (`declined` vs `granted`) because `api-1` runs `NODE_ENV=development` without test-local `INVITE_PRODUCT_BINDINGS_JSON` and its 30s tick declined queued test rows. Impact: test stack only; prod/dev keep autostart enabled. Rollback: revert the commit.
 
 ## Feedback Loop
 - [x] attention: sentropic-apps PR #113 (`f105a3a`) is merged and re-synced here; PRs #114 and #115 (open on 2026-12-19) are not in this PR and relayed to the sentropic conductor for stp-apps.
@@ -69,5 +73,6 @@
   - [x] Re-sync 30 relocated files to sentropic-apps@0e48404, pin artifacts 0.2.34.
   - [x] Re-sync 3 relocated files to sentropic-apps@f105a3a (#113) and update README equivalence notes.
   - [x] Merge origin/main (`6a8603b3b`, including PR #1281 `feat/remote-node-enrollment-site`) and preserve both intents.
+  - [x] Fix `endpoints, 6` invite delivery race with `INVITE_DELIVERY_AUTOSTART=false` and unit test.
   - [x] Lot gate: `make build-pages typecheck-pages lint-pages test-pages ENV=test-pages-m1` (48 files: 309 passed, 0 failed, 23 skipped; `v0-server` with local `PAGES_TEST_APPARMOR=unconfined`).
   - [ ] PR CI green.
