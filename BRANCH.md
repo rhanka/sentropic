@@ -22,18 +22,30 @@ Replace the hand-written `changes` path lists in `.github/workflows/ci.yml` with
   - `scripts/ci/ci-affected-set-graph.test.mjs`
   - `scripts/ci/ci-affected-set-lockfile.test.mjs`
   - `scripts/ci/ci-affected-set.test.mjs`
+  - `scripts/ci/ci-affected-set-lanes.mjs`
+  - `scripts/ci/ci-affected-set-lanes.test.mjs`
+  - `scripts/ci/ci-affected-set-guards.mjs`
+  - `scripts/ci/ci-affected-set-wiring.test.mjs`
   - `scripts/ci/publishable-ci-wiring.test.mjs`
+  - `scripts/ci/ci-merge-queue.test.mjs`
+  - `scripts/ci/ci-static.mk`
+  - `scripts/ci/consumer-contracts.mjs`
+  - `scripts/ci/consumer-contracts.test.mjs`
+  - `scripts/check-ci-version-filters.sh`
+  - `scripts/check-ci-ai-filters.sh`
   - `.github/workflows/ci.yml`
+  - `.github/workflows/ci-ai-daily.yml`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
   - `plan/NN-BRANCH_*.md` (except this branch file)
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `.github/workflows/**` (other than ci.yml)
+  - `.github/workflows/**` (other than ci.yml and ci-ai-daily.yml)
   - `scripts/ci/**` (other files)
 - **Exception process**:
-  - [x] BRCP0-EX1 — `.github/workflows/**` and `scripts/ci/**`. Rationale: owner decision 19/12 (Track 01MA8VM2627DKA09YTE5T9TDR3) mandates replacing the hand-written `changes` path lists with a computed affected set implemented as a unit-tested Node script under `scripts/ci/` and wired into `.github/workflows/ci.yml`; both paths are conditional by default and cannot be avoided for this decision. Impact: ci.yml `changes` job gains a computed-selection step; `scripts/ci/` gains the `ci-affected-set*` modules (graph, lockfile diff, selection/CLI, fixtures, three test suites); no other workflow or script changes. Rollback: revert the PR.
+  - [x] BRCP0-EX1 — `.github/workflows/**` and `scripts/ci/**`. Rationale: owner decision 19/12 (Track 01MA8VM2627DKA09YTE5T9TDR3) mandates replacing the hand-written `changes` path lists with a computed affected set implemented as a unit-tested Node script under `scripts/ci/` and wired into `.github/workflows/ci.yml`; both paths are conditional by default and cannot be avoided for this decision. Impact: ci.yml `changes` job gains a computed-selection step; `scripts/ci/` gains the `ci-affected-set*` modules (graph, lockfile diff, selection/CLI, lanes, guards, fixtures, test suites); no other workflow or script changes. Rollback: revert the PR.
+  - [x] BRCP0-EX2 — `scripts/check-ci-version-filters.sh` and `scripts/check-ci-ai-filters.sh`. Rationale: these two `changes`-job guards parsed the retired hand-written dorny filter blocks out of ci.yml; with the computed affected set (BRCP0-EX1) they must replay the computed selection instead, and they live in `scripts/` (root), outside the `scripts/ci/**` exception. Impact: both guards delegate to `scripts/ci/ci-affected-set-guards.mjs` and keep their names, exit codes and Makefile interface (`make check-ci-version-filters`, `./scripts/check-ci-ai-filters.sh`) unchanged; the AI path inventory stays in check-ci-ai-filters.sh. Rollback: revert the PR.
 
 ## Feedback Loop
 - [x] Dependency: PR #1295 (`ci/merge-queue-trigger`) MERGED to main on 20/12 (merge commit `c07303894`). origin/main merged into this branch (merge commit, never rebase/force); the Phase 0 BRANCH.md is kept, as in merge `766c4b4cb`. Lot 3 (ci.yml merge_group wiring of the computed affected set) can now build on the merged merge_group trigger.

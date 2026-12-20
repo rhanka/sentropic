@@ -65,6 +65,24 @@ test('cluster-mesh change selects the llm_gateway lane (gateway host suite)', ()
   assert.equal(lanes.llm_gateway, 'true');
 });
 
+test('apps/llm-gateway change selects the api lane (API_VERSION hash input)', () => {
+  const lanes = computeLanes(report({ workspaces: ['apps/llm-gateway'], files: ['apps/llm-gateway/src/index.ts'] }));
+  assert.equal(lanes.api, 'true');
+  assert.equal(lanes.llm_gateway, 'false');
+});
+
+test('app manifest changes select both api and ui (cross image hash inputs)', () => {
+  const apiManifest = computeLanes(report({ workspaces: ['api'], files: ['api/package.json'] }));
+  assert.equal(apiManifest.api, 'true');
+  assert.equal(apiManifest.ui, 'true');
+  const uiManifest = computeLanes(report({ workspaces: ['ui'], files: ['ui/package.json'] }));
+  assert.equal(uiManifest.api, 'true');
+  assert.equal(uiManifest.ui, 'true');
+  // A source-only api change does not select ui.
+  const apiSource = computeLanes(report({ workspaces: ['api'], files: ['api/src/index.ts'] }));
+  assert.equal(apiSource.ui, 'false');
+});
+
 test('comments change keeps the cluster-mesh peer qualification through the graph', () => {
   // cluster-mesh declares comments as an optional peer: the graph closure
   // contains both, so both lanes are selected without a hand-written edge.

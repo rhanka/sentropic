@@ -52,10 +52,15 @@ export const LANE_WORKSPACES = {
 // - skills -> api: the API loads skill packages at runtime (old api filter).
 // - cluster-mesh -> llm_gateway: BR83-EX1, the gateway host process suite
 //   qualifies cluster-mesh changes (apps/llm-gateway consumes it).
+// - apps/llm-gateway -> api: the gateway host image inputs feed API_VERSION
+//   (Makefile) and the retired api filter listed apps/llm-gateway/**.
+// The api/ui manifest coupling (ui/package.json feeds API_VERSION,
+// api/package.json feeds UI_VERSION) is file-scoped, handled in computeLanes.
 export const LANE_EDGES = {
   'packages/auth-ui': ['api'],
   'packages/skills': ['api'],
   'packages/cluster-mesh': ['llm_gateway'],
+  'apps/llm-gateway': ['api'],
 };
 
 // Known areas outside the workspaces that select everything, matching the
@@ -156,8 +161,12 @@ export function computeLanes(report, { boundaries = null } = {}) {
   // global; api+ui is what every image job gates on).
   const image = Boolean(report.image);
   const api = global || image || forced.has('api') || workspaces.has('api')
-    || [...areas].some((area) => API_AREAS.has(area));
-  const ui = global || image || workspaces.has('ui');
+    || [...areas].some((area) => API_AREAS.has(area))
+    // ui/package.json feeds API_VERSION and api/package.json feeds
+    // UI_VERSION (Makefile hash inputs): manifest-only changes select both.
+    || files.includes('ui/package.json') || files.includes('api/package.json');
+  const ui = global || image || forced.has('ui') || workspaces.has('ui')
+    || files.includes('ui/package.json') || files.includes('api/package.json');
   set('global', global);
   set('api', api);
   set('ui', ui);
@@ -208,4 +217,71 @@ export function componentDir(component) {
 export function loadBoundaries(rootDir) {
   const file = path.join(rootDir, 'scripts', 'ci', 'consumer-boundaries.json');
   return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+
+// --- Guard replays (Lot 3) -------------------------------------------------
+// The retired hand-written filters were guarded by two scripts that parsed
+// the dorny blocks out of ci.yml. The guards now replay the COMPUTED
+// selection over the same path inventories: a path that feeds an image tag
+// or the AI shards must select the lane that runs the corresponding job.
+
+// Build the real workspace graph of a repository root.
+export function repoGraph(rootDir) {
+  // Late import avoids a cycle at module load (graph module is standalone).
+  return import('./ci-affected-set-graph.mjs').then((graph) => {
+    const rootManifest = graph.readJson(path.join(rootDir, 'package.json'));
+    const dirs = graph.expandWorkspaces(rootManifest.workspaces, rootDir, fs.readdirSync);
+    return graph.buildGraph(rootDir, dirs, graph.readJson);
+  });
+}
+
+// Lanes selected by a single changed path, computed through the real graph.
+export async function lanesForFiles(rootDir, files) {
+ const { selectAffected } = await import('./ci-affected-set.mjs');
+  const graph = await repoGraph(rootDir);
+  const selection = selectAffected({ graph, changedFiles: files });
+  return computeLanes({
+    all: selection.all, image: selection.image, areas: selection.areas,
+    workspaces: selection.workspaces, files: selection.files,
+  }, { boundaries: loadBoundaries(rootDir) });
+}
+
+// check-ci-version-filters replay: every API_VERSION / UI_VERSION /
+// E2E_VERSION hash input must select the lane that runs publish-*-image
+// (api for API/E2E, ui for UI; global counts for both). `inputs` maps the
+// version variable to its hash-input path list.
+export async function checkVersionFilterCoverage(rootDir, inputs) {
+  const problems = [];
+  const laneOf = { API_VERSION: 'api', E2E_VERSION: 'api', UI_VERSION: 'ui' };
+  for (const [variable, paths] of Object.entries(inputs)) {
+    const lane = laneOf[variable];
+    if (!lane) { problems.push(`unknown version variable ${variable}`); continue; }
+    for (const file of paths) {
+      const lanes = await lanesForFiles(rootDir, [file]);
+      if (lanes[lane] !== 'true' && lanes.global !== 'true') {
+        problems.push(`${variable} feeds the image tag from '${file}', but the computed selection does not select the '${lane}' lane. A change there moves the deployed tag WITHOUT running publish-*-image, so deploy pins an image that was never built.`);
+      }
+    }
+  }
+  // Image receipt guards must keep selecting global image qualification.
+  for (const file of ['scripts/ci/image-receipt.mjs', 'scripts/ci/image-receipt.test.mjs']) {
+    const lanes = await lanesForFiles(rootDir, [file]);
+    if (lanes.global !== 'true') {
+      problems.push(`${file} must select global image qualification`);
+    }
+  }
+  return problems;
+}
+
+// check-ci-ai-filters replay: every AI-relevant path must select the ai
+// lane (or global), so an AI service change can never skip the AI shards.
+export async function checkAiFilterCoverage(rootDir, aiPaths) {
+  const problems = [];
+  for (const file of aiPaths) {
+    const lanes = await lanesForFiles(rootDir, [file]);
+    if (lanes.ai !== 'true' && lanes.global !== 'true') {
+      problems.push(`AI path '${file}' does not select the computed 'ai' lane: the AI shards would skip while moving AI behavior`);
+    }
+  }
+  return problems;
 }
