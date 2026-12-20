@@ -680,3 +680,25 @@ creation time; the module never reclaims one by itself, because no liveness
 probe is authoritative across pid namespaces. Offline recovery is an
 operator action: confirm that no registration is running, then remove
 `ledger.sqlite3.lock`; the next registration proceeds normally.
+
+## Workstation subpaths (0.33.0)
+
+Version `0.33.0` adds `./workstation/consent`, `./workstation/catalogue-privacy`,
+`./workstation/profile`, `./workstation/enrolment-client`, `./workstation/terminal`,
+and `./workstation/process-pilot`.
+
+> **Do not consume `./workstation/enrolment-client` yet.** In `0.33.0`,
+> `enrolment-client` is a first rewrite (not a verbatim move): its token store
+> is not keyed per issuer/cluster and its PKCE helper lacks loopback receipt,
+> refresh grant, and ID-token validation. `PR-S-CM2` replaces it with verbatim
+> moves of the harness `auth-token` / `oauth-pkce` / `refresh-lock` stack keyed
+> per issuer/cluster. Consumers (including `h2a`) must not bind to these exports
+> yet.
+
+`./workstation/process-pilot` exports `@experimental` interface declarations
+(`HarnessHooksPort`, `PtyBackendDriverPort`, `ClusterMeshWorkstationPilot`, and
+supporting types) with no runtime consumer yet.
+
+Package-level `engines.node` remains `>=24.15.0 <25.0.0 || >=25.9.0` solely for
+the `node:sqlite` subpaths; `./workstation/*`, `./trunk`, and
+`./node-enrolment/wire` use only Node 22+ built-ins.
