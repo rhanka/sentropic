@@ -62,6 +62,6 @@
 - [x] **Lot 4 — Tests & verification**
   - [x] Add `scripts/ci/publish-remote-image.test.mjs` covering publisher behavior (immutable refusal, config/archive/manifest digest equality, anonymous pull check, main-only guard) and `ci.yml` static wiring (main-only, no PR publish, tested-vs-pushed digest equality, `release-receipts` wiring).
   - [x] Update `scripts/ci/ci-dag.test.mjs`, `scripts/ci/release-receipt.test.mjs`, and `scripts/ci/ci-static.mk`.
-  - [ ] Run `make test-ci-static`, `make test-ci-release-receipts`, `make test-ci-dag`, `make test-ci-tested-tree`, `make test-ci-expected-results`, `make test-ghcr-images`, `make test-ci-image-receipts`, and `make -f packages/remote/Makefile test-remote-pipeline` (repo workflow test).
+  - [x] Run `make test-ci-static`, `make test-ci-release-receipts`, `make test-ci-dag`, `make test-ci-tested-tree`, `make test-ci-expected-results`, `make test-ghcr-images`, `make test-ci-image-receipts`, and `make -f packages/remote/Makefile test-remote-pipeline` (repo workflow test).
 - [ ] **Lot 5 — PR & CI green**
   - [ ] Open PR to `main` using `BRANCH.md` body and drive CI green.
