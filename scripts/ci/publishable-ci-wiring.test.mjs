@@ -107,12 +107,15 @@ test('isolated MCP platform build guard admits test environments and refuses oth
 test('E2 gates run for the final main PR and preserve the reviewed candidate proof', () => {
   const scope = jobs.changes.steps.find((s) => s.id === 'engram_e2_scope');
   const selected = scope.env.SELECTED.slice(3, -3);
-  const evaluate = (base, head, changed) => Function('github', 'steps', `return (${selected});`)(
-    { base_ref: base, head_ref: head }, { filter: { outputs: { engram_e2: changed } } });
+  const evaluate = (base, head, changed, event = 'pull_request') => Function('github', 'steps', `return (${selected});`)(
+    { base_ref: base, head_ref: head, event_name: event }, { filter: { outputs: { engram_e2: changed } } });
   assert.equal(evaluate('main', 'feat/engram-e2-integration', 'true'), true);
   assert.equal(evaluate('feat/engram-e2-integration', 'feat/memory-lot', 'true'), true);
   assert.equal(evaluate('main', 'feat/unrelated', 'true'), false);
   assert.equal(evaluate('main', 'feat/engram-e2-integration', 'false'), false);
+  // BRCIQ-EX1: merge_group carries no base_ref/head_ref; the E2 topic
+  // qualification stays pull_request-only.
+  assert.equal(evaluate('', '', 'true', 'merge_group'), false);
   const steps = jobs['qualify-engram-e2'].steps;
   assert.ok(steps.some((s) => s.run === 'make engram-e2-qualify ENV=test-e2-int'));
   const proof = steps.find((s) => s.name === 'Qualify E11 installed tuple and run generator checks');
