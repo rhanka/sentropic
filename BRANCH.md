@@ -20,6 +20,8 @@
   - `packages/cluster-mesh/README.md`
   - `packages/cluster-mesh/src/workstation/**`
   - `packages/cluster-mesh/src/memory/host-entry.ts`
+  - `packages/cluster-mesh/src/modules/catalog.ts`
+  - `packages/cluster-mesh/tests/modules/registry.spec.ts`
   - `packages/cluster-mesh/tests/workstation/**`
   - `packages/cluster-mesh/tests/remote/trunk-operational-inventory.spec.ts`
   - `packages/cluster-mesh/tests/remote/trunk-ownership-closure.spec.ts`
@@ -99,3 +101,11 @@
   - [x] Update `.github/workflows/ci.yml` Node 22 check list (`BRCM2-EX4`).
   - [ ] Run `make typecheck-cluster-mesh`, `make lint-cluster-mesh`, `make test-cluster-mesh`, `make build-cluster-mesh`, `make pack-cluster-mesh`, `make check-no-python`, and proof-tooling tests.
   - [ ] Run `make scope-check`, push branch, open draft PR with measured split, monitor CI green.
+
+- [ ] **Lot 6 — Mistral cross-review fix round (`e462e00cdb`)**
+  - [x] Align `comments` leaf peer range (`<0.38.0`), `registry.spec.ts` (`0.38.0`), and selected packaging fixture (`0.37.0`) to fix the 3 failing CI checks.
+  - [ ] Blocker 1: move h2a `local-files/locks.ts` and `local-files/succession-lock.ts` verbatim into `workstation/shared/` with `request-lock-budget.ts` seam and tests; update `BRCM2-EX2` and exception ledger.
+  - [ ] Blocker 2: move h2a `canonical.ts`, `remote-agent/types.ts`, and `remote-agent/trunk-contract.ts` verbatim into `workstation/link/` (`+ trunk-contract-types.ts` and tests); record exact follow-up sequencing for the remaining trunk-client stack before PR-H2 (no shims).
+  - [ ] Non-blocking: harden `presence-port.ts` with explicit allowlist field plan and add `ProviderEvidence` subset comment in `run-proof.ts`.
+  - [ ] Update `scripts/remote-scope-manifest.json` and `scripts/remote-scope-exceptions.json`; re-verify split count.
+  - [ ] Run cluster-mesh checks, push, update PR #1300 body, confirm CI green.
