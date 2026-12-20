@@ -1,0 +1,106 @@
+{
+  "entries": [
+    {
+      "file": "api/Dockerfile",
+      "stage": "ci-esbuild",
+      "image": "golang:1.26.12-alpine3.24",
+      "reason": "Build-only Go compiler stage for esbuild; permanently allowlisted (REVIEW-opus55 §1.6)."
+    },
+    {
+      "file": "api/Dockerfile",
+      "stage": "deps-manifests",
+      "image": "node:24-alpine3.23",
+      "reason": "Pending PR4 api rebase onto ghcr.io/rhanka/base/node-dev:26."
+    },
+    {
+      "file": "api/Dockerfile",
+      "stage": "dependencies",
+      "image": "node:24-alpine3.23",
+      "reason": "Pending PR4 api rebase onto ghcr.io/rhanka/base/node-dev:26."
+    },
+    {
+      "file": "api/Dockerfile",
+      "stage": "ci-tool-deps",
+      "image": "node:24-alpine3.23",
+      "reason": "Pending PR4 api-tool rebase onto ghcr.io/rhanka/base/node-dev:26."
+    },
+    {
+      "file": "api/Dockerfile",
+      "stage": "idp-web-build",
+      "image": "node:24-alpine3.23",
+      "reason": "Pending PR4 api rebase onto ghcr.io/rhanka/base/node-dev:26."
+    },
+    {
+      "file": "api/Dockerfile",
+      "stage": "production",
+      "image": "node:24-alpine3.23",
+      "reason": "Pending PR4 api rebase onto ghcr.io/rhanka/base/node:26."
+    },
+    {
+      "file": "apps/auth-idp/web/Dockerfile",
+      "stage": "build",
+      "image": "node:24-alpine",
+      "reason": "Pending PR2 auth-idp/web rebase onto ghcr.io/rhanka/base/node-dev:26."
+    },
+    {
+      "file": "apps/sandbox-node/k8s/Dockerfile",
+      "stage": "rootfs",
+      "image": "node:24-bookworm-slim",
+      "reason": "Pending PR5 sandbox-node Debian rootfs decision."
+    },
+    {
+      "file": "apps/sandbox-node/k8s/Dockerfile",
+      "stage": "build",
+      "image": "node:24-bookworm-slim",
+      "reason": "Pending PR5 sandbox-node rebase onto ghcr.io/rhanka/base/node-dev:26."
+    },
+    {
+      "file": "e2e/Dockerfile",
+      "stage": "prepared",
+      "image": "node:24-alpine3.24",
+      "reason": "Pending PR2 e2e rebase onto ghcr.io/rhanka/base/e2e:26."
+    },
+    {
+      "file": "packages/local-scheduler/Dockerfile.systemd-ci",
+      "stage": "",
+      "image": "node:24-bookworm-slim",
+      "reason": "CI-only Debian systemd harness; exempt from Wolfi rebase (REVIEW-opus55 §1.11)."
+    },
+    {
+      "file": "packages/pages/Dockerfile",
+      "stage": "build",
+      "image": "node:22.22.1-alpine3.23",
+      "reason": "Relocated in PR #1222; rebase scheduled separately."
+    },
+    {
+      "file": "packages/pages/Dockerfile",
+      "stage": "",
+      "image": "node:22.22.1-alpine3.23",
+      "reason": "Relocated in PR #1222; rebase scheduled separately."
+    },
+    {
+      "file": "tools/scw-tem-mock/Dockerfile",
+      "stage": "",
+      "image": "node:24-alpine",
+      "reason": "Pending PR2 scw-tem-mock rebase onto ghcr.io/rhanka/base/node:26."
+    },
+    {
+      "file": "ui/Dockerfile",
+      "stage": "static-assets",
+      "image": "node:24-alpine3.24",
+      "reason": "Pending PR3 ui rebase onto ghcr.io/rhanka/base/node-dev:26."
+    },
+    {
+      "file": "ui/Dockerfile",
+      "stage": "base",
+      "image": "node:24-alpine3.24",
+      "reason": "Pending PR3 ui rebase onto ghcr.io/rhanka/base/node-dev:26."
+    },
+    {
+      "file": "ui/Dockerfile",
+      "stage": "nginx-runtime",
+      "image": "nginx:1.31.5-alpine3.24",
+      "reason": "Pending PR3 ui rebase onto ghcr.io/rhanka/base/web."
+    }
+  ]
+}
