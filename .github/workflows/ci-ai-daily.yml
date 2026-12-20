@@ -2,7 +2,7 @@ name: CI AI daily
 
 # Q4 (owner decision 19/12, dossier q-e2e-lourds): the AI-dependent API suite
 # leaves ordinary pull_request runs (ci.yml test-api-ai keeps guarding
-# merge_group and main pushes) and is re-run here every day on main, so a
+# merge-train labeled PRs and main pushes) and is re-run here every day on main, so a
 # provider or fixture drift is caught within 24 h without taxing every PR.
 
 on:
