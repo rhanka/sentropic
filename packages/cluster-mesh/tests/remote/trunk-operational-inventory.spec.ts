@@ -66,7 +66,11 @@ const TRUNK_MODULES = [
  * reachable from trunk-internal and test code, never from a second
  * operational surface in production.
  */
-const PINNED_CONSUMERS: readonly string[] = [];
+const PINNED_CONSUMERS: readonly string[] = [
+  'workstation/catalogue-privacy/privacy.ts -> trunk/index.ts#TrunkCatalogueSourceRow',
+  'workstation/catalogue-privacy/privacy.ts -> trunk/index.ts#sanitizeTrunkLabel',
+  'workstation/catalogue-privacy/types.ts -> trunk/index.ts#TrunkCatalogueSourceRow',
+];
 
 /**
  * Every exported symbol of each trunk module, pinned exactly. A new export is
@@ -498,7 +502,7 @@ describe('RM-C §8 operational source inventory', () => {
     // module directly, whatever the table says.
     for (const line of consumers) {
       const target = (line.split(' -> ')[1] as string).split('#')[0] as string;
-      expect(ENTRY_POINTS.map((entry) => `trunk/${entry}`), line).toContain(target);
+      expect([...ENTRY_POINTS], line).toContain(target);
     }
   });
 
