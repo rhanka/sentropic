@@ -55,7 +55,7 @@ describe('model equivalence council', () => {
     expect(excluded).toContain('gemini:gemini-4-argon');
     expect(excluded).toContain('gemini:gemini-4-carbon');
     expect(excluded).toContain('gemini:gemini-4-hydrogen');
-    expect(excluded).toContain('gemini:gemini-helium');
+    expect(excluded).toContain('gemini:gemini-4-helium');
     expect(excluded).toContain('gemini:gemini-4-neon');
     expect(excluded).toContain('openai:gpt-6-astra');
     expect(excluded).toContain('openai:gpt-6.3-astra');

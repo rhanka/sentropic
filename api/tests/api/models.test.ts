@@ -70,9 +70,9 @@ describe('llm-mesh model projections', () => {
       'gemini-3.8-flash',
       'gemini-4-argon',
       'gemini-4-carbon',
+      'gemini-4-helium',
       'gemini-4-hydrogen',
       'gemini-4-neon',
-      'gemini-helium',
     ]);
     // Owner rule: the bare Claude 5.5 ids are gateway aliases, never product
     // catalog models; the real models stay seat-only and unlisted here.

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   type TargetMapping,
   createCanonicalTargetCandidatesResolver,
@@ -13,7 +13,10 @@ import {
   LAUNCH_ALIAS_ROUTE_MAPPINGS,
   resolveTargetCapabilitySource,
 } from '../src/routing-targets.js';
+import { GeminiAdapter } from '../src/adapters.js';
 import { modelProfiles } from '../src/catalog.js';
+import { createLlmMesh } from '../src/mesh.js';
+import { createProviderRegistry } from '../src/registry.js';
 
 describe('explicitly selected canonical mapping tables', () => {
   const resolve = createCanonicalTargetResolver({ allowEquivalentModels: true });
@@ -1224,15 +1227,15 @@ it('defaults to exact identity without enabling the cross-model table', () => {
   expect(resolve('gpt-6.2-sol')).toEqual([{ providerId: 'openai', transportProviderId: 'codex', model: 'gpt-6.2-sol' }]);
 });
 
-describe('Gemini Helium (gemini-helium)', () => {
-  const target = { providerId: 'gemini', transportProviderId: 'cloud-code', model: 'gemini-helium' };
+describe('Gemini 4 Helium (gemini-4-helium / alias gemini-helium)', () => {
+  const target = { providerId: 'gemini', transportProviderId: 'cloud-code', model: 'gemini-4-helium' };
 
-  it('declares the catalog profile from the Cloud Code catalogue evidence', () => {
-    const profile = modelProfiles.find((candidate) => candidate.modelId === 'gemini-helium');
+  it('declares the canonical catalog profile from the Cloud Code catalogue evidence', () => {
+    const profile = modelProfiles.find((candidate) => candidate.modelId === 'gemini-4-helium');
     expect(profile).toMatchObject({
       providerId: 'gemini',
-      modelId: 'gemini-helium',
-      label: 'Gemini Helium',
+      modelId: 'gemini-4-helium',
+      label: 'Gemini 4 Helium',
       reasoningTier: 'advanced',
     });
     expect(profile?.capabilities.contextWindowTokens).toBe(1_048_576);
@@ -1240,20 +1243,63 @@ describe('Gemini Helium (gemini-helium)', () => {
     expect(profile?.capabilities.reasoning.supportedEfforts).toEqual(['low', 'medium', 'high', 'xhigh']);
   });
 
-  it('routes the id faithfully on the cloud-code transport and keeps Hydrogen', () => {
+  it('serves gemini:gemini-4-helium through createLlmMesh and GeminiAdapter on a direct API key', async () => {
+    const generate = vi.fn(async (request: { providerId?: string; modelId?: string }) => ({
+      id: 'resp_direct_helium',
+      providerId: 'gemini' as const,
+      modelId: request.modelId ?? 'gemini-4-helium',
+      message: { role: 'assistant' as const, content: 'ok' },
+      text: 'ok',
+      toolCalls: [],
+      finishReason: 'stop' as const,
+    }));
+    const client = {
+      generate,
+      stream: vi.fn(),
+    };
+    const mesh = createLlmMesh({
+      registry: createProviderRegistry([new GeminiAdapter({ client })]),
+      authResolver: async () => ({
+        material: { type: 'direct-token', token: 'test-gemini-api-key', label: 'Gemini direct' },
+        descriptor: { sourceType: 'direct-token', label: 'Gemini direct' },
+      }),
+    });
+
+    await mesh.generate({ model: 'gemini:gemini-4-helium', messages: [{ role: 'user', content: 'hello' }] });
+    await mesh.generate({ model: 'gemini:gemini-4-hydrogen', messages: [{ role: 'user', content: 'hello' }] });
+
+    expect(generate).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ providerId: 'gemini', modelId: 'gemini-4-helium' }),
+      expect.objectContaining({ auth: expect.objectContaining({ descriptor: { sourceType: 'direct-token', label: 'Gemini direct' } }) }),
+    );
+    expect(generate).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ providerId: 'gemini', modelId: 'gemini-4-hydrogen' }),
+      expect.objectContaining({ auth: expect.objectContaining({ descriptor: { sourceType: 'direct-token', label: 'Gemini direct' } }) }),
+    );
+  });
+
+  it('routes gemini-4-helium faithfully, keeps gemini-helium as a routing alias, and keeps Hydrogen', () => {
+    expect(createCanonicalTargetResolver()('gemini-4-helium')).toEqual(target);
+    expect(createCanonicalTargetCandidatesResolver()('gemini-4-helium')).toEqual([target]);
     expect(createCanonicalTargetResolver()('gemini-helium')).toEqual(target);
     expect(createCanonicalTargetCandidatesResolver()('gemini-helium')).toEqual([target]);
     expect(createCanonicalTargetResolver()('gemini-4-hydrogen')).toEqual({
       providerId: 'gemini', transportProviderId: 'cloud-code', model: 'gemini-4-hydrogen',
     });
+    expect(describeCanonicalTargetRoutes().filter((route) => route.requestedId === 'gemini-4-helium'))
+      .toEqual([{ requestedId: 'gemini-4-helium', ...target, kind: 'faithful' }]);
     expect(describeCanonicalTargetRoutes().filter((route) => route.requestedId === 'gemini-helium'))
-      .toEqual([{ requestedId: 'gemini-helium', ...target, kind: 'faithful' }]);
+      .toEqual([{ requestedId: 'gemini-helium', ...target, kind: 'alias' }]);
   });
 
-  it('accepts effort suffixes as routing controls', () => {
+  it('accepts effort suffixes as routing controls on both gemini-4-helium and gemini-helium', () => {
     for (const effort of ['low', 'medium', 'high', 'xhigh', 'max'] as const) {
-      expect(normalizeExactModelId(`gemini-helium-${effort}`)).toBe('gemini-helium');
-      expect(isExactModelTarget(`gemini-helium-${effort}`, { providerId: 'gemini', model: 'gemini-helium' })).toBe(true);
+      expect(normalizeExactModelId(`gemini-4-helium-${effort}`)).toBe('gemini-4-helium');
+      expect(isExactModelTarget(`gemini-4-helium-${effort}`, { providerId: 'gemini', model: 'gemini-4-helium' })).toBe(true);
+      expect(normalizeExactModelId(`gemini-helium-${effort}`)).toBe('gemini-4-helium');
+      expect(isExactModelTarget(`gemini-helium-${effort}`, { providerId: 'gemini', model: 'gemini-4-helium' })).toBe(true);
     }
   });
 });
