@@ -40,7 +40,7 @@
     { "slug": "mcp-connector-stripe", "kind": "library", "validation": null, "note": "no dedicated validation job; changes select full blocking integration until one exists" },
     { "slug": "mcp-platform", "kind": "library", "validation": "validate-mcp-platform" },
     { "slug": "oauth-verify", "kind": "library", "validation": "validate-oauth-verify" },
-    { "slug": "remote", "kind": "library", "validation": "validate-remote", "note": "private Remote product package; the owning validation runs its package gates from the package lock, the root workspace lock and the packed candidates" },
+    { "slug": "remote", "kind": "library", "private": true, "validation": "validate-remote", "note": "private Remote product package; the owning validation runs its package gates from the package lock, the root workspace lock and the packed candidates" },
     { "slug": "skills", "kind": "library", "validation": "validate-skills" },
     { "slug": "ubo-contracts", "kind": "library", "validation": null, "note": "private; owning validation is the real API integration api/tests/object-registry/object-type-registry.test.ts, not the delegated package test script" },
     { "slug": "api", "kind": "app", "validation": "test-api-unit-integration" },
