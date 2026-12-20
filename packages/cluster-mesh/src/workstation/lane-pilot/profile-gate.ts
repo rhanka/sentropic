@@ -120,7 +120,7 @@ export async function acquireProfileGate(
     for (;;) {
       const blocked = store.readQuotaBlock();
       if (blocked !== undefined) return { ok: false, code: 'lane-quota-blocked', exitCode: LANE_EXIT_REFUSED, reason: blocked.trim() || 'quota-block active' };
-      const all = store.listReservations().sort((a, b) => a.queuedAtMs - b.queuedAtMs || a.id.localeCompare(b.id));
+      const all = [...store.listReservations()].sort((a, b) => a.queuedAtMs - b.queuedAtMs || a.id.localeCompare(b.id));
       for (const row of all) { if (row.id !== id && !alive(row.pid)) store.dropReservation(row.id); }
       const head = all.filter((r) => r.id === id || alive(r.pid))[0];
       const memKiB = (deps.memAvailableKiB ?? (() => { try { return parseMemAvailableKiB(readFileSync('/proc/meminfo', 'utf8')); } catch { return undefined; } }))();
