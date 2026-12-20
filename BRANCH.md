@@ -55,6 +55,7 @@ Replace the hand-written `changes` path lists in `.github/workflows/ci.yml` with
 
 ## Feedback Loop
 - [x] Dependency: PR #1295 (`ci/merge-queue-trigger`) MERGED to main on 20/12 (merge commit `c07303894`). origin/main merged into this branch (merge commit, never rebase/force); the Phase 0 BRANCH.md is kept, as in merge `766c4b4cb`. Lot 3 (ci.yml merge_group wiring of the computed affected set) can now build on the merged merge_group trigger.
+- [x] Dependency: PR #1296 (`feat/cluster-mesh-workstation-core`) MERGED to main on 20/12 (merge commit `8606d4929`). origin/main merged into this branch (merge commit, never rebase/force); the Phase 0 BRANCH.md is kept. The merge brings the `validate-cluster-mesh` Node 22 import/test step (BRCM1-EX6), the `package-qualification-dag.test.mjs` update and the `package-lock.json` cluster-mesh 0.33.0 sync — all auto-merged cleanly into ci.yml without touching the computed-selection wiring; only BRANCH.md conflicted (both branches rewrote it) and was resolved by keeping the Phase 0 document. PR #1285 (consumer-contracts classifyFileArea) is still OPEN and NOT merged.
 
 ## AI Flaky tests
 - [x] None expected. CI-only change; the new test is a pure Node unit suite (node:test) over fixture workspaces.
