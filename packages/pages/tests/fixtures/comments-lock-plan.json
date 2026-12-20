@@ -1,0 +1,24 @@
+{
+  "lockfile": "apps/pages/server/comments/package-lock.json",
+  "pins": {"@sentropic/cluster-mesh": "0.30.0", "@sentropic/comments": "0.4.0", "pg": "8.23.1", "@types/pg": "8.23.1"},
+  "recordCount": 122,
+  "recordLines": 1533,
+  "largestRecord": 65,
+  "groupCount": 13,
+  "lockSha256": "78d42aa2fd30cbcff3f396a33adcef658efff9a58833df60fecce0c4f82878db",
+  "groups": [
+    {"prefix": "LL01", "start": "node_modules/@hono/node-server", "end": "node_modules/@sentropic/cluster-mesh", "records": 4, "lines": 126, "sha256": "71f05e9dd5aacfac5b9c9c87cef73de941d0c0054de881bdc7a4eff5225675af"},
+    {"prefix": "LL02", "start": "node_modules/@sentropic/comments", "end": "node_modules/accepts", "records": 12, "lines": 116, "sha256": "4b5783b7f1cdb2a3cf80c791152266d6847bd538deb95b4b418d835529695885"},
+    {"prefix": "LL03", "start": "node_modules/ajv", "end": "node_modules/content-disposition", "records": 8, "lines": 121, "sha256": "9e16e1f15d40b08b9f00862312d2ca460e01596150453936d66db7433345b005"},
+    {"prefix": "LL04", "start": "node_modules/content-type", "end": "node_modules/es-define-property", "records": 11, "lines": 126, "sha256": "8766f4864f2a14e676da2910f982fc86d25a80e155bb7a6c9fbb824ef6bc35cf"},
+    {"prefix": "LL05", "start": "node_modules/es-errors", "end": "node_modules/express-rate-limit", "records": 8, "lines": 119, "sha256": "d2531b4722b1288c446af2b18030b2ff410db12eee80926ec44e4ef53674e2bb"},
+    {"prefix": "LL06", "start": "node_modules/express/node_modules/content-type", "end": "node_modules/get-proto", "records": 9, "lines": 120, "sha256": "ecfcbc1c26c063eda3ead65b2e0cfe5cf27362499fd966a9218b0a1e2cff4ff9"},
+    {"prefix": "LL07", "start": "node_modules/gopd", "end": "node_modules/isexe", "records": 11, "lines": 117, "sha256": "d94f5e1e6675b0501450ac5dd45a7f688950c04fa41dbc9c8bbbae81debf0f12"},
+    {"prefix": "LL08", "start": "node_modules/json-schema-traverse", "end": "node_modules/object-assign", "records": 11, "lines": 115, "sha256": "df952508f6f9cd54282e06b3c06382e99f37eab752b78d6228d60a0c44c28622"},
+    {"prefix": "LL09", "start": "node_modules/object-inspect", "end": "node_modules/pg-pool", "records": 11, "lines": 123, "sha256": "5dc74bffc0cfe2c391392c635acb919b6dcd0877945918d696465df8d53e7494"},
+    {"prefix": "LL10", "start": "node_modules/pg-protocol", "end": "node_modules/range-parser", "records": 11, "lines": 125, "sha256": "7319336843671c36c32e620e0c7134180af227d49ddf368756542197a4389a2d"},
+    {"prefix": "LL11", "start": "node_modules/raw-body", "end": "node_modules/shebang-regex", "records": 9, "lines": 122, "sha256": "4af359a623922fc49c418beb32a391df445c52992b07b719a3dfdf05fe31dd12"},
+    {"prefix": "LL12", "start": "node_modules/side-channel", "end": "node_modules/type-is", "records": 8, "lines": 117, "sha256": "2f2609c677b38ebe0edd1e3b1fc849002f72605a20707cc4cea58fa16976f08b"},
+    {"prefix": "LL13", "start": "node_modules/type-is/node_modules/content-type", "end": "node_modules/zod-to-json-schema", "records": 9, "lines": 86, "sha256": "42f7a6c6b21084afe2155e5cb42f45110024a9d85f3f9a75ffde84145d35de27"}
+  ]
+}
