@@ -1,0 +1,34 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: sentropic-preprod
+resources:
+  - ../../base
+  - service.yaml
+  - ingress.yaml
+  - raw-origin.yaml
+  - network-policy.yaml
+  - egress.yaml
+configMapGenerator:
+  - name: pages-v0
+    literals:
+      - PUBLIC_URL=https://preprod.pages.sent-tech.ca
+      - PAGES_RAW_BASE=preprod.pages.sent-tech.ca
+      - PAGES_ARTIFACTS=legacy
+      - OIDC_ISSUER=https://preprod.auth.sent-tech.ca
+      - OIDC_CLIENT_ID=pages
+      - S3_PREFIX=preprod
+      - SESSION_TTL_HOURS=168
+replacements:
+  - source: { kind: Ingress, name: pages, fieldPath: spec.rules.0.host }
+    targets:
+      - select: { kind: Deployment, name: pages }
+        fieldPaths:
+          - spec.template.spec.containers.[name=pages].livenessProbe.httpGet.httpHeaders.[name=Host].value
+          - spec.template.spec.containers.[name=pages].readinessProbe.httpGet.httpHeaders.[name=Host].value
+patches:
+  # Owner order (03/12, via k8s): lower CPU requests; preprod measured at 2–10m.
+  - target: { kind: Deployment, name: pages }
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/cpu
+        value: 10m
