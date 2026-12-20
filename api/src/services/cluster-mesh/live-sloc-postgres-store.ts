@@ -6,16 +6,52 @@ import type {
   LiveSlocWatermarkRecord, SlocCoverageState, WriteGenerationSlocInput,
 } from '../../../../packages/cluster-mesh/src/live/sloc-port';
 import { db } from '../../db/client';
-import { liveGitSlocBuckets, liveGitSlocCommits, liveGitSlocPrs, liveGitSlocWatermarks } from '../../db/live-sloc-schema';
+import { liveGitSlocBuckets, liveGitSlocCommits, liveGitSlocGenerations, liveGitSlocPrs, liveGitSlocWatermarks } from '../../db/live-sloc-schema';
 import { addByClass, COV_RANK, emptyByClass, mapPgBucket, mapPgPr, toIso, toOptIso } from './live-sloc-mappers';
 
 export class PostgresLiveSlocStore implements LiveSlocStorePort {
   constructor(private readonly database = db) {}
 
+  // Generation ids are random (gen-<hex>); ordering must use the allocated write
+  // sequence, never lexicographic text comparison.
+  private async generationSeq(tx: unknown, tenantId: string, cloneId: string, rulesVersion: string, generationId: string): Promise<number> {
+    const database = tx as typeof db;
+    const [existing] = await database.select({ seq: liveGitSlocGenerations.seq })
+      .from(liveGitSlocGenerations)
+      .where(and(eq(liveGitSlocGenerations.tenantId, tenantId), eq(liveGitSlocGenerations.cloneId, cloneId),
+        eq(liveGitSlocGenerations.rulesVersion, rulesVersion), eq(liveGitSlocGenerations.generationId, generationId)));
+    if (existing) return existing.seq;
+    const [max] = await database.select({ maxSeq: sql<number>`COALESCE(MAX(${liveGitSlocGenerations.seq}), 0)` })
+      .from(liveGitSlocGenerations)
+      .where(and(eq(liveGitSlocGenerations.tenantId, tenantId), eq(liveGitSlocGenerations.cloneId, cloneId),
+        eq(liveGitSlocGenerations.rulesVersion, rulesVersion)));
+    const seq = Number(max?.maxSeq ?? 0) + 1;
+    await database.insert(liveGitSlocGenerations)
+      .values({ tenantId, cloneId, rulesVersion, generationId, seq })
+      .onConflictDoNothing({
+        target: [liveGitSlocGenerations.tenantId, liveGitSlocGenerations.cloneId,
+          liveGitSlocGenerations.rulesVersion, liveGitSlocGenerations.generationId],
+      });
+    const [row] = await database.select({ seq: liveGitSlocGenerations.seq })
+      .from(liveGitSlocGenerations)
+      .where(and(eq(liveGitSlocGenerations.tenantId, tenantId), eq(liveGitSlocGenerations.cloneId, cloneId),
+        eq(liveGitSlocGenerations.rulesVersion, rulesVersion), eq(liveGitSlocGenerations.generationId, generationId)));
+    return row.seq;
+  }
+
+  private async seqOf(tenantId: string, cloneId: string, rulesVersion: string, generationId: string): Promise<number | null> {
+    const [row] = await this.database.select({ seq: liveGitSlocGenerations.seq })
+      .from(liveGitSlocGenerations)
+      .where(and(eq(liveGitSlocGenerations.tenantId, tenantId), eq(liveGitSlocGenerations.cloneId, cloneId),
+        eq(liveGitSlocGenerations.rulesVersion, rulesVersion), eq(liveGitSlocGenerations.generationId, generationId)));
+    return row ? row.seq : null;
+  }
+
   async writeGenerationSloc(input: WriteGenerationSlocInput): Promise<LiveSlocWatermarkRecord> {
     const tenantId = input.scope.tenantId;
     const now = new Date();
     return this.database.transaction(async (tx) => {
+      const seq = await this.generationSeq(tx, tenantId, input.cloneId, input.rulesVersion, input.generationId);
       const [prior] = await tx.select({ floor: liveGitSlocWatermarks.floorGenerationId })
         .from(liveGitSlocWatermarks)
         .where(and(eq(liveGitSlocWatermarks.tenantId, tenantId), eq(liveGitSlocWatermarks.cloneId, input.cloneId),
@@ -27,7 +63,13 @@ export class PostgresLiveSlocStore implements LiveSlocStorePort {
           rulesVersion: input.rulesVersion, committerUtc: new Date(c.committerUtc), dayKey: c.dayKey,
           weekKey: c.weekKey, monthKey: c.monthKey, isDefaultFirstParent: c.isDefaultFirstParent,
           byClass: c.byClass, reclassifiedFiles: c.reclassifiedFiles,
-        })));
+        }))).onConflictDoUpdate({
+          target: [liveGitSlocCommits.tenantId, liveGitSlocCommits.cloneId, liveGitSlocCommits.generationId,
+            liveGitSlocCommits.commitOid, liveGitSlocCommits.rulesVersion],
+          set: { committerUtc: sql`excluded.committer_utc`, dayKey: sql`excluded.day_key`, weekKey: sql`excluded.week_key`,
+            monthKey: sql`excluded.month_key`, isDefaultFirstParent: sql`excluded.is_default_first_parent`,
+            byClass: sql`excluded.by_class`, reclassifiedFiles: sql`excluded.reclassified_files` },
+        });
       }
       if (input.buckets.length) {
         await tx.insert(liveGitSlocBuckets).values(input.buckets.map((b) => ({
@@ -35,7 +77,12 @@ export class PostgresLiveSlocStore implements LiveSlocStorePort {
           granularity: b.granularity, bucketStart: b.bucketStart, rulesVersion: input.rulesVersion,
           commitCount: b.commitCount, prCount: b.prCount, byClass: b.byClass,
           coverageState: b.coverageState, coverageReason: b.coverageReason, updatedAt: new Date(b.updatedAt),
-        })));
+        }))).onConflictDoUpdate({
+          target: [liveGitSlocBuckets.tenantId, liveGitSlocBuckets.cloneId, liveGitSlocBuckets.generationId,
+            liveGitSlocBuckets.basis, liveGitSlocBuckets.granularity, liveGitSlocBuckets.bucketStart, liveGitSlocBuckets.rulesVersion],
+          set: { commitCount: sql`excluded.commit_count`, prCount: sql`excluded.pr_count`, byClass: sql`excluded.by_class`,
+            coverageState: sql`excluded.coverage_state`, coverageReason: sql`excluded.coverage_reason`, updatedAt: sql`excluded.updated_at` },
+        });
       }
       if (input.prs.length) {
         await tx.insert(liveGitSlocPrs).values(input.prs.map((p) => ({
@@ -46,7 +93,15 @@ export class PostgresLiveSlocStore implements LiveSlocStorePort {
           mergedAt: p.mergedAt ? new Date(p.mergedAt) : null, attributionStatus: p.attributionStatus,
           derivation: p.derivation, byClass: p.byClass, reclassifiedFiles: p.reclassifiedFiles,
           coverageState: p.coverageState, coverageReason: p.coverageReason,
-        })));
+        }))).onConflictDoUpdate({
+          target: [liveGitSlocPrs.tenantId, liveGitSlocPrs.cloneId, liveGitSlocPrs.generationId, liveGitSlocPrs.repoOwner,
+            liveGitSlocPrs.repoName, liveGitSlocPrs.prNumber, liveGitSlocPrs.headOid, liveGitSlocPrs.rulesVersion],
+          set: { baseOid: sql`excluded.base_oid`, mergeOid: sql`excluded.merge_oid`, state: sql`excluded.state`,
+            isDraft: sql`excluded.is_draft`, mergeStrategy: sql`excluded.merge_strategy`, updatedAt: sql`excluded.updated_at`,
+            mergedAt: sql`excluded.merged_at`, attributionStatus: sql`excluded.attribution_status`, derivation: sql`excluded.derivation`,
+            byClass: sql`excluded.by_class`, reclassifiedFiles: sql`excluded.reclassified_files`,
+            coverageState: sql`excluded.coverage_state`, coverageReason: sql`excluded.coverage_reason` },
+        });
       }
       await tx.insert(liveGitSlocWatermarks).values({
         tenantId, cloneId: input.cloneId, rulesVersion: input.rulesVersion, activeGenerationId: input.generationId,
@@ -75,7 +130,14 @@ export class PostgresLiveSlocStore implements LiveSlocStorePort {
     const wm = await this.readWatermark(scope, cloneId, rulesVersion);
     const target = pinned ?? wm?.activeGenerationId ?? null;
     if (!target) return null;
-    return { tenantId: scope.tenantId, target, floor: wm && target >= wm.floorGenerationId ? wm.floorGenerationId : '' };
+    const targetSeq = await this.seqOf(scope.tenantId, cloneId, rulesVersion, target);
+    if (targetSeq === null) return null;
+    let floorSeq = 0;
+    if (wm) {
+      const floor = await this.seqOf(scope.tenantId, cloneId, rulesVersion, wm.floorGenerationId);
+      if (floor !== null && floor <= targetSeq) floorSeq = floor;
+    }
+    return { tenantId: scope.tenantId, target, targetSeq, floorSeq };
   }
 
   async readSeries(q: LiveSlocSeriesQuery): Promise<LiveSlocSeriesPage> {
@@ -83,10 +145,12 @@ export class PostgresLiveSlocStore implements LiveSlocStorePort {
     if (!w) return { generationId: null, items: [], hasMore: false };
     const { rows } = await this.database.execute(sql`
       WITH latest AS (
-        SELECT *, ROW_NUMBER() OVER (PARTITION BY basis, granularity, bucket_start ORDER BY generation_id DESC) AS rn
-        FROM control.live_git_sloc_buckets
-        WHERE tenant_id = ${w.tenantId} AND clone_id = ${q.cloneId} AND rules_version = ${q.rulesVersion}
-          AND basis = ${q.basis} AND granularity = ${q.granularity} AND generation_id >= ${w.floor} AND generation_id <= ${w.target}
+        SELECT b.*, ROW_NUMBER() OVER (PARTITION BY basis, granularity, bucket_start ORDER BY g.seq DESC) AS rn
+        FROM control.live_git_sloc_buckets b
+        JOIN control.live_git_sloc_generations g
+          ON g.tenant_id = b.tenant_id AND g.clone_id = b.clone_id AND g.rules_version = b.rules_version AND g.generation_id = b.generation_id
+        WHERE b.tenant_id = ${w.tenantId} AND b.clone_id = ${q.cloneId} AND b.rules_version = ${q.rulesVersion}
+          AND b.basis = ${q.basis} AND b.granularity = ${q.granularity} AND g.seq >= ${w.floorSeq} AND g.seq <= ${w.targetSeq}
       ) SELECT * FROM latest WHERE rn = 1
         AND (${q.from ?? null}::text IS NULL OR bucket_start >= ${q.from ?? null})
         AND (${q.to ?? null}::text IS NULL OR bucket_start <= ${q.to ?? null})
@@ -104,9 +168,12 @@ export class PostgresLiveSlocStore implements LiveSlocStorePort {
     const afterPr = q.after?.prNumber ?? 0;
     const { rows } = await this.database.execute(sql`
       WITH latest AS (
-        SELECT *, ROW_NUMBER() OVER (PARTITION BY repo_owner, repo_name, pr_number, head_oid ORDER BY generation_id DESC) AS rn
-        FROM control.live_git_sloc_prs WHERE tenant_id = ${w.tenantId} AND clone_id = ${q.cloneId}
-          AND rules_version = ${q.rulesVersion} AND generation_id >= ${w.floor} AND generation_id <= ${w.target}
+        SELECT p.*, ROW_NUMBER() OVER (PARTITION BY repo_owner, repo_name, pr_number ORDER BY g.seq DESC) AS rn
+        FROM control.live_git_sloc_prs p
+        JOIN control.live_git_sloc_generations g
+          ON g.tenant_id = p.tenant_id AND g.clone_id = p.clone_id AND g.rules_version = p.rules_version AND g.generation_id = p.generation_id
+        WHERE p.tenant_id = ${w.tenantId} AND p.clone_id = ${q.cloneId}
+          AND p.rules_version = ${q.rulesVersion} AND g.seq >= ${w.floorSeq} AND g.seq <= ${w.targetSeq}
       ) SELECT * FROM latest WHERE rn = 1 AND (${st}::text IS NULL OR state = ${st})
         AND (${q.from ?? null}::timestamptz IS NULL OR updated_at >= ${q.from ?? null}::timestamptz)
         AND (${q.to ?? null}::timestamptz IS NULL OR updated_at <= ${q.to ?? null}::timestamptz)
@@ -120,25 +187,44 @@ export class PostgresLiveSlocStore implements LiveSlocStorePort {
     const w = await this.resolveWindow(q.scope, q.cloneId, q.rulesVersion, q.pinnedGenerationId);
     if (!w) return null;
     const { rows } = await this.database.execute(sql`
-      SELECT * FROM control.live_git_sloc_prs WHERE tenant_id = ${w.tenantId} AND clone_id = ${q.cloneId}
-        AND rules_version = ${q.rulesVersion} AND pr_number = ${q.prNumber}
-        AND (${q.headOid ?? null}::text IS NULL OR head_oid = ${q.headOid ?? null})
-        AND generation_id >= ${w.floor} AND generation_id <= ${w.target}
-      ORDER BY generation_id DESC, updated_at DESC LIMIT 1`);
+      SELECT p.* FROM control.live_git_sloc_prs p
+      JOIN control.live_git_sloc_generations g
+        ON g.tenant_id = p.tenant_id AND g.clone_id = p.clone_id AND g.rules_version = p.rules_version AND g.generation_id = p.generation_id
+      WHERE p.tenant_id = ${w.tenantId} AND p.clone_id = ${q.cloneId}
+        AND p.rules_version = ${q.rulesVersion} AND p.pr_number = ${q.prNumber}
+        AND (${q.headOid ?? null}::text IS NULL OR p.head_oid = ${q.headOid ?? null})
+        AND g.seq >= ${w.floorSeq} AND g.seq <= ${w.targetSeq}
+      ORDER BY g.seq DESC, p.updated_at DESC LIMIT 1`);
     return rows.length ? mapPgPr(rows[0] as Record<string, unknown>) : null;
   }
 
   async readSummary(q: LiveSlocSummaryQuery): Promise<LiveSlocSummaryResult | null> {
-    const series = await this.readSeries({ ...q, granularity: 'day', limit: 100_000 });
-    if (!series.generationId) return null;
-    const prs = await this.readPrs({ scope: q.scope, cloneId: q.cloneId, rulesVersion: q.rulesVersion, pinnedGenerationId: series.generationId, limit: 100_000 });
+    const base = { scope: q.scope, cloneId: q.cloneId, rulesVersion: q.rulesVersion, basis: q.basis, from: q.from, to: q.to };
+    const first = await this.readSeries({ ...base, granularity: 'day', limit: 100 });
+    if (!first.generationId) return null;
+    const pinned = first.generationId;
     let commitCount = 0; let byClass = emptyByClass(); let coverageState: SlocCoverageState = 'current'; let coverageReason: string | null = null;
-    for (const b of series.items) {
-      commitCount += b.commitCount; byClass = addByClass(byClass, b.byClass);
-      if (COV_RANK[b.coverageState] > COV_RANK[coverageState]) { coverageState = b.coverageState; coverageReason = b.coverageReason; }
+    let afterBucketStart: string | undefined;
+    for (;;) {
+      const page = afterBucketStart === undefined
+        ? first
+        : await this.readSeries({ ...base, granularity: 'day', pinnedGenerationId: pinned, afterBucketStart, limit: 100 });
+      for (const b of page.items) {
+        commitCount += b.commitCount; byClass = addByClass(byClass, b.byClass);
+        if (COV_RANK[b.coverageState] > COV_RANK[coverageState]) { coverageState = b.coverageState; coverageReason = b.coverageReason; }
+      }
+      if (!page.hasMore) break;
+      afterBucketStart = page.items[page.items.length - 1]!.bucketStart;
     }
     const prCounts = { open: 0, merged: 0, closed: 0 };
-    for (const pr of prs.items) prCounts[pr.state] += 1;
-    return { cloneId: q.cloneId, rulesVersion: q.rulesVersion, generationId: series.generationId, basis: q.basis, commitCount, prCounts, byClass, coverageState, coverageReason };
+    let after: { updatedAt: string; prNumber: number } | undefined;
+    for (;;) {
+      const page = await this.readPrs({ scope: q.scope, cloneId: q.cloneId, rulesVersion: q.rulesVersion, pinnedGenerationId: pinned, from: q.from, to: q.to, after, limit: 100 });
+      for (const pr of page.items) prCounts[pr.state] += 1;
+      if (!page.hasMore) break;
+      const last = page.items[page.items.length - 1]!;
+      after = { updatedAt: last.updatedAt, prNumber: last.prNumber };
+    }
+    return { cloneId: q.cloneId, rulesVersion: q.rulesVersion, generationId: pinned, basis: q.basis, commitCount, prCounts, byClass, coverageState, coverageReason };
   }
 }
