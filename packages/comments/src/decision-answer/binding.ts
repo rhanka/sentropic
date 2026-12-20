@@ -101,7 +101,8 @@ const activity = (comment: PagesComment): string => comment.editedAt ?? comment.
  * C6.1 reducer, pure over the already-delivered answers:
  * - same `commentId` with a newer `editedAt` or `archived: true` ALWAYS supersedes the
  *   prior entry of that comment, with notice `edited` | `archived` (`archived` wins,
- *   including on a re-archive — REVIEW-1204 residual carried in S2);
+ *   including on a re-archive — REVIEW-1204 residual carried in S2); an incoming
+ *   revision NOT newer than the delivered one (out-of-order replay) does NOT supersede;
  * - a different `commentId` on the same decision code supersedes an earlier entry ONLY
  *   when both decisions are `bound`, with notice `newer-answer`; a non-bound comment
  *   never supersedes a bound answer (F-3/X1);
@@ -116,10 +117,14 @@ export function reduceDecisionAnswer(
   const boundCodes = new Set(incoming.decisions.filter(d => d.binding === 'bound').map(d => d.code));
 
   // Same-comment rule first: an edit or archive always supersedes the previous entry
-  // of the same comment, whatever its delivery state.
+  // of the same comment, whatever its delivery state — but only when the incoming
+  // revision is strictly newer (Helium M3: a late replay of an unedited comment must
+  // not supersede a newer deposited edit).
   const sameComment = delivered
-    .filter(d => d.state === 'deposited' && d.comment.commentId === comment.commentId && d.dedupeKey !== decisionAnswerDedupeKey(comment))
-    .sort((a, b) => activity(a.comment).localeCompare(activity(b.comment)))
+    .filter(d => d.state === 'deposited' && d.comment.commentId === comment.commentId
+      && d.dedupeKey !== decisionAnswerDedupeKey(comment)
+      && activity(d.comment) < activity(comment))
+    .sort((a, b) => activity(a.comment) < activity(b.comment) ? -1 : activity(a.comment) > activity(b.comment) ? 1 : 0)
     .at(-1);
   if (sameComment) {
     const notice = comment.archived === true ? 'archived' : 'edited';
@@ -139,7 +144,7 @@ export function reduceDecisionAnswer(
     .filter(d => d.state === 'deposited' && d.comment.commentId !== comment.commentId
       && activity(d.comment) <= activity(comment)
       && d.decisions.some(dec => dec.binding === 'bound' && boundCodes.has(dec.code)))
-    .sort((a, b) => activity(a.comment).localeCompare(activity(b.comment)))
+    .sort((a, b) => activity(a.comment) < activity(b.comment) ? -1 : activity(a.comment) > activity(b.comment) ? 1 : 0)
     .at(-1);
   if (!older) return { supersedes: null, notice: null, supersededKeys: [] };
   return {
