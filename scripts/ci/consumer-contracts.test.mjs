@@ -329,3 +329,34 @@ test('should reject an unselected owning validation on the full path', () => {
   assert.equal(result.ok, false);
   assert.ok(result.problems.some(problem => problem.includes('validate-comments') && problem.includes('not selected')));
 });
+
+test('should deduplicate required jobs in fullSelection', () => {
+  const verdict = selectConsumers({ kind: 'unknown', slugs: ['remote'], boundaries });
+  assert.equal(verdict.selection, 'full');
+  const keys = verdict.required.map((row) => `${row.kind}:${row.identity}`);
+  assert.equal(keys.length, new Set(keys).size, `duplicate entries in fullSelection: ${keys.join(', ')}`);
+  for (const lane of ['test-api-unit-integration', 'test-ui', 'smoke-idp-screens']) {
+    assert.equal(keys.filter((k) => k === `job:${lane}`).length, 1, lane);
+  }
+});
+
+test('should require only the owning validation for a private zero-edge package', () => {
+  const verdict = selectConsumers({ kind: 'internal-fix', slugs: ['remote'], boundaries });
+  assert.equal(verdict.selection, 'boundary');
+  assert.equal(verdict.fastPath, false);
+  assert.deepEqual(jobs(verdict), ['validate-remote']);
+  // Mixing with an unowned or non-standalone package stays fail-closed (full).
+  for (const extra of ['mcp-connector-slack', 'mcp-broker']) {
+    const mixed = selectConsumers({ kind: 'internal-fix', slugs: ['remote', extra], boundaries });
+    assert.equal(mixed.selection, 'full', extra);
+  }
+  const workflow = { jobs: { changes: {}, 'ci-gate': { needs: ['validate-remote'] },
+    'validate-remote': { if: "needs.changes.outputs.remote == 'true'" } } };
+  const ok = verifyDispatch({ kind: 'internal-fix', slugs: ['remote'], boundaries,
+    workflow, changes: { remote: 'true', api: 'false' } });
+  assert.equal(ok.ok, true, JSON.stringify(ok.problems));
+  const missing = verifyDispatch({ kind: 'internal-fix', slugs: ['remote'], boundaries,
+    workflow, changes: { remote: 'false', api: 'false' } });
+  assert.equal(missing.ok, false);
+  assert.ok(missing.problems.some((p) => p.includes('validate-remote') && p.includes('not selected')));
+});

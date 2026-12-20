@@ -23,6 +23,11 @@
   - `package-lock.json`
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
+  - `scripts/ci/consumer-boundaries.json`
+  - `scripts/ci/compatibility-classifier.mjs`
+  - `scripts/ci/compatibility-classifier.test.mjs`
+  - `scripts/ci/consumer-contracts.mjs`
+  - `scripts/ci/consumer-contracts.test.mjs`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -33,6 +38,7 @@
 - **Exception process**:
   - [x] Record reason, impact and rollback before exceptions.
   - [x] BR1281-EX1 (conductor, 2026-12-19) — selected fixture pins auth-hono 0.19.2 while this PR packs 0.19.3. Update only the packaging fixture manifest and lock to verify the sibling archive. Roll back both pins together with the auth-hono bump.
+  - [x] BR1285-EX1 (conductor, 2026-12-20) — `scripts/ci/{consumer-boundaries.json,compatibility-classifier.mjs,compatibility-classifier.test.mjs,consumer-contracts.mjs,consumer-contracts.test.mjs}`. Rationale: run 50628896195 failed `consumer-contracts` because `classifyFileArea` rejected `packages/remote/{Makefile,deploy/sql/enrollment.sql,equivalence.json,scripts/export-client-profile.mjs}`, fell back to full selection with duplicate lanes, and private zero-edge packages with an owning validation (`remote` -> `validate-remote`) had no non-full path; making `packages/remote/**` global would violate owner orthogonality (19/12 Q2). Impact: known-package support files are classified as `package-support`, private zero-edge owned packages marked `private: true` in `consumer-boundaries.json` require only their owning validation, `fullSelection` is deduplicated, and unknown packages/areas/mixed slugs stay fail-closed (full). Rollback: revert the two `scripts/ci/` commits; no other file depends on them.
 
 ## Feedback Loop
 - [x] The conductor confirmed the nonce-free unknown poll result and authorized the missing denial purpose in auth-hono.

@@ -115,7 +115,9 @@ test('should run E2E beside API quality checks while retaining promotion barrier
   for (const name of ['ci-gate', 'ci-capacity-receipts', 'publish-api-image', 'publish-ui-image']) {
     assert.ok(workflow.jobs[name].needs.includes('typecheck-lint-api'), name);
   }
-  assert.equal(workflow.concurrency.group, 'ci-${{ github.ref }}');
+  // BRCIQ-EX1: merge_group runs take their own group so they neither cancel
+  // each other nor pull_request runs.
+  assert.equal(workflow.concurrency.group, 'ci-${{ github.event.merge_group.head_ref || github.ref }}');
   assert.equal(workflow.concurrency['cancel-in-progress'], "${{ github.event_name == 'pull_request' }}");
 });
 
