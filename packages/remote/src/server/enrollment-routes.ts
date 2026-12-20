@@ -7,6 +7,7 @@ import {
   ENROL_APPROVE_PURPOSE as approve, ENROL_DENY_PURPOSE as deny,
 } from '@sentropic/cluster-mesh/node-enrolment';
 import type { LiveAuth } from '../auth/site-login-live.ts';
+import { clientProfilePath, enrollmentCommandPath, type VerifiedClientProfile } from '../config/client-profile.ts';
 import { remoteMounts, type StepUpGatePort } from '../ports/remote.ts';
 import { stepUpDonePath } from './control-routes.ts';
 import type { Enrollment } from './enrollment-store.ts';
@@ -21,7 +22,7 @@ const hasRequiredUsages = (usages: readonly string[]) =>
   usages.length === requiredUsages.length && requiredUsages.every(u => usages.includes(u));
 
 export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin: string,
-  siteLogin: SiteLoginAdapter, auth: LiveAuth, gate: StepUpGatePort) {
+  siteLogin: SiteLoginAdapter, auth: LiveAuth, gate: StepUpGatePort, clientProfile?: VerifiedClientProfile) {
   const { authority, serialized } = enrollment;
   const router = createRouter({ authority, publicOrigin });
   const json = (status: number, code: string) => Response.json({ code }, { status });
@@ -33,6 +34,24 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
       c.header('Cache-Control', 'no-store');
     });
   }
+
+  app.get(clientProfilePath, () => {
+    if (!clientProfile) return json(404, 'profile-unavailable');
+    return new Response(clientProfile.bytes, {
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      },
+    });
+  });
+
+  app.get(enrollmentCommandPath, async c => {
+    if (!clientProfile) return json(404, 'profile-unavailable');
+    const owner = await siteLogin.verifyOwnerSession(c.req.raw);
+    if (!owner || !auth.claims.get(owner.siteSessionId)) return json(401, 'session-required');
+    return Response.json({ command: clientProfile.command });
+  });
 
   for (const path of [signed + 'open', signed + 'poll', paths.status, paths.refreshChallenge, paths.refresh]) {
     const maxSize = path === signed + 'open' ? 65536 : path === paths.refreshChallenge ? 1024 : 4096;

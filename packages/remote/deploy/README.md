@@ -77,7 +77,7 @@ POST routes under `/enrolment/v1/` without browser credentials or caching.
 - `refresh` consumes the bound challenge with the node signature. It cannot
   extend the hard enrollment limit or the deployment timebox.
 
-A signed status describes the enrollment only. It cannot authorize a workspace,
+The status response is unsigned and carries no permissions. It cannot authorize a workspace,
 activate a pair or grant control. A hold requires fresh human verification.
 Open a new trunk after renewal to use the updated link deadline. Previously
 issued authority remains bounded by the original connection deadline.
@@ -98,8 +98,16 @@ Pass a JSON object on standard input with two members.
 make -f packages/remote/Makefile export-remote-profile DOCKER_CONTEXT=kiri API_PORT=9611 UI_PORT=5911 MAILDEV_UI_PORT=1611 ENV=test-remote-enroll < registration.json > remote-profile.json
 ```
 
-On success, distribute the file unchanged. Send the SHA-256 value from standard
-error through a separate trusted channel. It covers the trailing newline.
+On success, mount the file at `REMOTE_CLIENT_PROFILE_PATH`. The site verifies its
+binding fields at startup and serves the exact bytes unchanged (including the
+trailing newline) at `GET /enrolment/v1/profile`. The passkey-authenticated
+Remote empty state fetches `GET /api/v1/enrollment/command` and serves as the
+separate trusted channel carrying the SHA-256 pin (WebAuthn binds the session to
+the site origin):
+
+- Qualification (`--preprod`): `h2a cluster enroll --preprod <clusterId> --profile <publicOrigin>/enrolment/v1/profile --sha256 <64 hex>`
+- Production or enterprise: `h2a cluster enroll --profile <publicOrigin>/enrolment/v1/profile --sha256 <64 hex>`
+
 Increase the revision for each update. A changed cluster, origin, mesh, tenant,
 issuer, subject mapping, client ID, audience, profile kind or trunk requires a new binding. Never repoint an existing
 binding or trust a pin obtained from the profile download itself.

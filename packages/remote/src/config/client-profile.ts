@@ -1,11 +1,57 @@
 import { createHash } from 'node:crypto';
-import { readRemoteConfig } from './startup.ts';
+import { readRemoteConfig, type RemoteConfig } from './startup.ts';
 
+export const clientProfilePath = '/enrolment/v1/profile';
+export const enrollmentCommandPath = '/api/v1/enrollment/command';
+const maxProfileBytes = 16 * 1024;
 const id = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const fields = ['clusterId', 'revision', 'expiresAt', 'oauthClientId', 'audience', 'scopes'];
 
+export interface VerifiedClientProfile {
+  readonly bytes: string;
+  readonly sha256: string;
+  readonly clusterId: string;
+  readonly command: string;
+}
+
 function object(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function enrollmentCommand(
+  publicOrigin: string,
+  profile: RemoteConfig['profile'],
+  clusterId: string,
+  sha256: string,
+): string {
+  const preprod = profile === 'qualification' ? ` --preprod ${clusterId}` : '';
+  return `h2a cluster enroll${preprod} --profile ${publicOrigin}${clientProfilePath} --sha256 ${sha256}`;
+}
+
+export function verifyClientProfileBytes(
+  bytes: string,
+  expected: Pick<RemoteConfig, 'profile' | 'meshId' | 'tenantId' | 'publicOrigin' | 'oidcIssuer' | 'oidcClientId' | 'endpoint'>,
+): VerifiedClientProfile {
+  if (!bytes || Buffer.byteLength(bytes, 'utf8') > maxProfileBytes) {
+    throw new Error('Invalid Remote profile size');
+  }
+  const parsed: unknown = JSON.parse(bytes);
+  if (!object(parsed) || parsed.version !== 1 || parsed.profile !== expected.profile ||
+      parsed.meshId !== expected.meshId || parsed.tenantId !== expected.tenantId ||
+      parsed.publicOrigin !== expected.publicOrigin || parsed.issuer !== expected.oidcIssuer ||
+      parsed.trunkUrl !== expected.endpoint || parsed.subjectClaim !== 'sub' ||
+      typeof parsed.clusterId !== 'string' || !id.test(parsed.clusterId) ||
+      typeof parsed.oauthClientId !== 'string' || !/^[\x21-\x7e]{1,256}$/u.test(parsed.oauthClientId) ||
+      parsed.oauthClientId === expected.oidcClientId) {
+    throw new Error('Remote profile does not match site configuration');
+  }
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  return Object.freeze({
+    bytes,
+    sha256,
+    clusterId: parsed.clusterId,
+    command: enrollmentCommand(expected.publicOrigin, expected.profile, parsed.clusterId, sha256),
+  });
 }
 
 /** h2a #1182 pins these exact UTF-8 bytes, including the final newline. */

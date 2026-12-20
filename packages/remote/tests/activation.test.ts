@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { exportClientProfile } from '../src/config/client-profile.ts';
+import { exportClientProfile, verifyClientProfileBytes } from '../src/config/client-profile.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readRemoteConfig } from '../src/config/startup.ts';
@@ -36,6 +36,21 @@ test('should export only the pinned h2a #1182 profile and preserve the enterpris
   assert.throws(() => exportClientProfile({ site, client }, NaN));
   assert.doesNotThrow(() => exportClientProfile({ site, client: { ...client, oauthClientId: 'native:remote/1' } }, now));
   assert.equal(JSON.parse(exportClientProfile({ site: preprodConfig, client }, now).bytes).profile, 'qualification');
+  const verifiedEnterprise = verifyClientProfileBytes(bytes, readRemoteConfig(site));
+  assert.equal(verifiedEnterprise.sha256, sha256);
+  assert.equal(verifiedEnterprise.bytes, bytes);
+  assert.equal(
+    verifiedEnterprise.command,
+    `h2a cluster enroll --profile ${site.REMOTE_PUBLIC_ORIGIN}/enrolment/v1/profile --sha256 ${sha256}`,
+  );
+  const preprodExport = exportClientProfile({ site: preprodConfig, client }, now);
+  const verifiedPreprod = verifyClientProfileBytes(preprodExport.bytes, readRemoteConfig(preprodConfig));
+  assert.equal(
+    verifiedPreprod.command,
+    `h2a cluster enroll --preprod acme-cluster-1 --profile ${preprodConfig.REMOTE_PUBLIC_ORIGIN}/enrolment/v1/profile --sha256 ${preprodExport.sha256}`,
+  );
+  assert.throws(() => verifyClientProfileBytes(bytes, readRemoteConfig(preprodConfig)));
+  assert.throws(() => verifyClientProfileBytes('x'.repeat(17000), readRemoteConfig(site)));
 });
 
 test('should derive the tier binding and default to 90 days with IP signals unavailable', () => {
