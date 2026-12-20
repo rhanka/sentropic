@@ -1,10 +1,14 @@
 /**
+ * @experimental Declarations only — no runtime consumer yet.
+ *
  * FOUNDATION Point 3 target contracts (`@sentropic/cluster-mesh/workstation/process-pilot`):
  * cluster-mesh directly supervises CLI child processes, wraps PTYs, owns
- * run-proof birth tuples from spawn t=0, and hosts/routes the h2a MCP server
+ * run-proof birth tuples from spawn t=0, and hosts/routes the harness MCP server
  * lifecycle. `NativeTerminalAttachmentPort` in M1 is a strict subset adapter
  * of `PtyBackendDriverPort`.
  */
+
+/** @experimental Declaration without consumer. */
 export interface RawPtyHandle {
   readonly pid: number;
   write(bytes: Uint8Array): void;
@@ -14,8 +18,9 @@ export interface RawPtyHandle {
   onExit(cb: (code: number | null, signal: string | null) => void): () => void;
 }
 
+/** @experimental Declaration without consumer. */
 export interface PtyBackendDriverPort {
-  /** Low-level OS PTY open/resize/close syscall shim (only native addon/OS fd piece in h2a). */
+  /** Low-level OS PTY open/resize/close syscall shim (only native addon/OS fd piece in the host harness). */
   openPty(
     cols: number,
     rows: number,
@@ -25,6 +30,7 @@ export interface PtyBackendDriverPort {
   ): Promise<RawPtyHandle>;
 }
 
+/** @experimental Declaration without consumer. */
 export interface HarnessLaunchRequest {
   readonly launchId: string;
   readonly cliKind: 'claude' | 'muse' | 'codex' | 'gemini' | 'agy' | (string & {});
@@ -34,6 +40,7 @@ export interface HarnessLaunchRequest {
   readonly args?: readonly string[];
 }
 
+/** @experimental Declaration without consumer. */
 export interface ManagedRunContext {
   readonly runId: string;
   readonly launchId: string;
@@ -42,19 +49,22 @@ export interface ManagedRunContext {
   readonly startedAt: string;
 }
 
+/** @experimental Declaration without consumer. */
 export interface ManagedCliRun {
   readonly context: ManagedRunContext;
   readonly pid: number;
   stop(reason?: string): Promise<void>;
 }
 
+/** @experimental Declaration without consumer. */
 export interface McpEndpointDescriptor {
   readonly runId: string;
   readonly transport: 'stdio' | 'unix-socket' | 'loopback-http';
   readonly address: string;
 }
 
-export interface H2aHarnessHooksPort {
+/** @experimental Declaration without consumer. */
+export interface HarnessHooksPort {
   /** Pure human-to-agent harness semantics: prompt formatting, skill injection, turn hooks. */
   buildCliLaunchSpec(req: HarnessLaunchRequest): Promise<{
     readonly argv: readonly string[];
@@ -63,10 +73,11 @@ export interface H2aHarnessHooksPort {
   handleHarnessMcpToolCall(toolName: string, args: unknown, ctx: ManagedRunContext): Promise<unknown>;
 }
 
+/** @experimental Declaration without consumer. */
 export interface ClusterMeshWorkstationPilot {
   /** Spawns and supervises CLI processes with PTY wrapping owned by cluster-mesh. */
   spawnManagedCliSession(req: HarnessLaunchRequest): Promise<ManagedCliRun>;
-  /** Starts and routes the h2a MCP server lifecycle for a managed run. */
+  /** Starts and routes the harness MCP server lifecycle for a managed run. */
   startManagedMcpServer(runId: string): Promise<McpEndpointDescriptor>;
   superviseAll(): Promise<void>;
 }

@@ -17,6 +17,7 @@ Add the `@sentropic/cluster-mesh@0.33.0` workstation subpaths, reconcile SG-8 `c
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/cluster-mesh/package.json`
+  - `packages/cluster-mesh/README.md`
   - `packages/cluster-mesh/CHANGELOG.md`
   - `packages/cluster-mesh/src/trunk/catalogue.ts`
   - `packages/cluster-mesh/src/trunk/records.ts`
@@ -41,7 +42,7 @@ Add the `@sentropic/cluster-mesh@0.33.0` workstation subpaths, reconcile SG-8 `c
 - **Exception process**:
   - Declare exception ID `BRCM1-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
   - [x] BRCM1-EX5 — Allow conditional path `package-lock.json`: refreshed via `make lock-root` (`packages/cluster-mesh` `0.31.5` -> `0.33.0`, 1-line diff) to satisfy the CI release-train lock-sync check in `changes`. Impact: root lockfile matches `packages/cluster-mesh/package.json` with zero dependency-graph changes. Rollback: revert the lockfile sync commit alongside the version bump.
-  - [x] BRCM1-EX6 — Allow conditional path `.github/workflows/ci.yml` (plus `scripts/ci/package-qualification-dag.test.mjs`): add a Node 22 import smoke step on `validate-cluster-mesh` `matrix.lane == 'source'`, importing `./workstation/*`, `./trunk`, and `./node-enrolment/wire` from the packed candidate tarball. Impact: piggybacks on the existing 7-leg matrix (no extra runner slot, no `Makefile` change); triggers `global` CI fan-out once. Rollback: revert the CI step commit.
+  - [x] BRCM1-EX6 — Allow conditional path `.github/workflows/ci.yml` (plus `scripts/ci/package-qualification-dag.test.mjs`): add a Node 22 import + test step on `validate-cluster-mesh` `matrix.lane == 'source'`, importing `./workstation/*`, `./trunk`, and `./node-enrolment/wire` from the packed candidate tarball and running their test suites on Node 22 via `scripts/ci/locked-tools.mjs`. Impact: piggybacks on the existing 7-leg matrix (no extra runner slot, no `Makefile` change); triggers `global` CI fan-out once. Rollback: revert the CI step commit.
 
 ## Feedback Loop
 - `BRCM1-EX0` — `acknowledge`: Target version is `0.33.0` (not `0.32.0`, reserved by `#1293`).
@@ -116,3 +117,10 @@ Add the `@sentropic/cluster-mesh@0.33.0` workstation subpaths, reconcile SG-8 `c
   - [x] Run bounded local tests (`sg8-conformance`, `test-ci-package-qualification-dag`, `test-ci-expected-results`, `test-ci-unit-graph`, `test-ci-consumer-contracts`, `test-ci-compatibility`, `test-publishable-manifests`, `test-ci-dag`, `test-ci-static`, `make scope-check`).
   - [x] Fix `validate-cluster-mesh` CI findings (`host-entry.ts` `0.33.0`, `catalog.ts` `<0.34.0`, `fixtures/selected` `0.33.0`, `catalogue-privacy` -> `trunk/index.js` + pinned trunk consumers & latent `ENTRY_POINTS` double-prefix fix).
   - [ ] Push atomic commits (<150 lines each), update PR #1296 body, and monitor CI to green.
+
+- [ ] **Lot 8 — Fix round 2 (Mistral re-review at `3f117e68d`)**
+  - [x] Rename `H2aHarnessHooksPort` to `HarnessHooksPort` and mark every `process-pilot` export `@experimental` (declarations without consumer).
+  - [ ] Add `enrolment-client` first-rewrite / do-not-consume notice to `packages/cluster-mesh/README.md` and `BRANCH.md`.
+  - [ ] Update `BRANCH.md` count line with current head SHA, factual figures only, and cumulative milestone proof method.
+  - [ ] Run `workstation`, `trunk`, and `node-enrolment/wire` test suites on Node 22 in CI (`.github/workflows/ci.yml`) and switch `sg8-conformance.spec.ts` to `node-enrolment/wire`.
+  - [ ] Verify locally, push once, update PR #1296 body, and monitor CI to green.
