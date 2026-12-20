@@ -1,65 +1,66 @@
-# feat(artifacts): local git.live authority and atomic publication (git.live G1, CMF-3R)
+# feat(auth): align the IdP and /auth/login on the design-system login screen
 
 ## Objective
-- [x] Carry PR #1227 (git.live G1, CMF-3R: local git.live authority and atomic publication) onto current main (`dbfe8c4e`), preserving M3 pinned publication and bumping `@sentropic/artifacts` to `0.2.34` with refreshed consumer pins and locks.
+- [x] Render the design-system `<st-login-screen>` (Elements 0.24.1 `./login`) on the IdP and the sentropic `/auth/login` passkey screen, keeping every auth behaviour.
 
 ## Scope / Guardrails
-- [x] Limit changes to `@sentropic/artifacts`, the API artifacts/live host and MCP registry consumer pins, the `cluster-mesh` selected packaging fixture, lockfiles, and `BRANCH.md`.
-- [x] Keep `api/src/app.ts` unwired for `gitLive` so #1025 remains effective in production.
-- [x] Use synthetic data only; no client names anywhere.
-- [x] Run all builds, locks, typechecks, lint, and tests via `make` targets with `ENV=g1-git-live` last.
+- [x] Svelte 0.74.0 does not export `LoginScreen`, so the hosts use Elements 0.24.1 `<st-login-screen>`.
+- [x] Both CSPs already allow `style-src 'unsafe-inline'` (IdP `apps/auth-idp/idp-app.ts`, static UI without CSP). No CSP change.
+- [x] Keep the entropic theme, FR/EN labels, WebAuthn, `login_hint`, federation, lost-device and magic-link flows.
+- [x] Make-only, ports 9951/6151/1951, `ENV=test-login-ds`.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/artifacts/src/**`
-  - `packages/artifacts/tests/**`
-  - `packages/artifacts/package.json`
-  - `packages/artifacts/CHANGELOG.md`
-  - `api/src/services/artifacts/**`
-  - `api/src/services/mcp/cluster-registry.ts`
-  - `api/tests/api/artifacts-live-local-authority.test.ts`
-  - `api/tests/api/artifacts-live-local-publication.test.ts`
-  - `api/tests/api/artifacts-live-local-recovery.test.ts`
-  - `api/tests/api/app-mcp-installed.test.ts`
-  - `api/tests/api/app-mcp-registry.test.ts`
-  - `api/tests/api/mcp-workspaces-list-dispatch.test.ts`
-  - `api/tests/utils/git-live-local-fixture.ts`
-  - `packages/cluster-mesh/tests/packaging/artifacts-tuple.spec.ts`
-  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
-  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
+  - `packages/auth-ui/src/**`
+  - `packages/auth-ui/package.json`
+  - `packages/auth-ui/tests/**`
+  - `packages/auth-ui/README.md`
+  - `packages/cluster-mesh/ui/LoginScreen.svelte`
+  - `packages/cluster-mesh/ui/auth-flow.ts`
+  - `packages/cluster-mesh/tests/ui/auth-flow.spec.ts`
+  - `api/src/services/auth/federation/registry.ts`
+  - `api/src/routes/namespaces/auth/federation.ts`
+  - `api/src/routes/namespaces/auth.ts`
+  - `api/tests/unit/auth/federation-providers-list.test.ts`
+  - `ui/src/lib/services/cm-identity-screens.ts`
+  - `ui/src/routes/+layout.svelte`
+  - `ui/src/routes/auth/federation/**`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
+  - `apps/auth-idp/web/**`
+  - `apps/auth-idp/screen-smoke.ts`
+  - `ui/package.json`
   - `package-lock.json`
-  - `api/package-lock.json`
+  - `e2e/tests/02-auth-login-ds.spec.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
-  - `api/src/app.ts`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `.github/workflows/**`
-  - `api/drizzle/*.sql`
 - **Exception process**:
-  - [x] No forbidden or conditional paths touched; no `BRxx-EXn` exception required.
+  - [x] BRLDS-EX1 — `docker-compose.ci.yml` (auth-idp) and `docker-compose.test.yml` (api) set an inert GitHub federation client. Rationale: the IdP screen smoke and the login e2e must cover a configured non-Google provider (review round 2). Impact: test stacks only, GitHub is never contacted. Rollback: delete the two env lines in each file.
 
 ## Feedback Loop
-- [x] Old PR #1227 CI failure `enforce-package-bump` resolved by bumping `@sentropic/artifacts` from `0.2.33` to `0.2.34` (stays in `0.2.x` for `cluster-mesh` peer `>=0.2.0 <0.3.0`) and refreshing all consumer pins (`APP_P1_MANIFEST_DIGEST`, `selected` fixture lock, root and API locks).
-- [x] Old PR #1227 CI failures `security-container-api-tool` and `security-container` (Go stdlib `v1.26.10` CVEs `CVE-2026-97044/97047/97048/97049/97053`) were unrelated to G1 and already resolved on `main` by `2ff5584d`.
-- [x] After #1271 took `@sentropic/artifacts` 0.2.34 on main: merged `origin/main` (no rebase, no force-push) and moved this lot to `0.2.35` (package, `ARTIFACTS_PROVIDER_VERSION`, `APP_P1_MANIFEST_DIGEST`, version tests, root and API locks via `make lock-root` / `make lock-api`, selected fixture). The tuple integrity is the sha512 of the CI `package-candidates` archive `sentropic-artifacts-0.2.35.tgz`, cross-checked with the job sha256 line. No make target computes `APP_P1_MANIFEST_DIGEST`; its value (`a8e1213c…`) is `computeManifestDigest(createArtifactsManifest(...))` on the production construction path (`compileArtifactsProfile(RADAR_ARTIFACTS_PROFILE)`, scope `mcp:tools:invoke`), run in a Node container against the CI candidate archives artifacts 0.2.35 and cluster-mesh 0.31.4; the same computation with the version set back to 0.2.34 reproduces the previous pin `45992082…` (control). The superseded-version assertion now restores 0.2.34.
-- [x] Commit-size waiver: 9 commits carried faithfully from PR #1227 exceed 150 lines (386, 379, 367, 665, 403, 222, 156, 159, 150); they are non-generated and kept as reviewed in #1227 rather than re-split.
-- [x] Open rulings carried from PR #1227: Amendment 2 co-signature status (`unknown`); freeze of `LocalExecutor`, `LocalCompletionPort`, `LocalCompletionClaims`, `IsolateProvenance`; scheduling of `gitLive.recover()` / `gitLive.idle()`; inclusion of `0014_live_drafts_pending.sql` in `artifactMigrationAssets`.
+- [x] attention: Pages, Immo and Remote stay out of scope. Remote waits for Elements 0.24.1.
 
 ## AI Flaky tests
-- [x] Deterministic local Postgres/MinIO and unit vectors only; no AI provider tests in this lot.
+- [x] None expected. No AI path is touched.
 
 ## Orchestration Mode (AI-selected)
-- [x] Mono-branch + cherry-pick on `feat/git-live-g1-local-authority` (`ENV=g1-git-live`).
+- [x] Mono-branch. One builder, one test cycle.
 
 ## UAT Management (in orchestration context)
-- [x] Backend and package lot only; no interactive UI changes.
+- [x] Screenshots under `tmp/login-ds-shots/` for light/dark at 1440 and 390 px. Owner UAT after CI.
 
 ## Plan / Todo (lot-based)
-- [x] Carry all 18 commits from `c896a1d159..origin/g1-old` via `git cherry-pick -x`, resolving `packages/artifacts/CHANGELOG.md` and verifying M3 pinned publication + `PublicationParticipant` compatibility in `packages/artifacts/src/server/publication.ts`.
-- [x] Bump `@sentropic/artifacts` to `0.2.34` (now `0.2.35`, see Feedback Loop), update `ARTIFACTS_PROVIDER_VERSION`, `CHANGELOG.md`, `APP_P1_MANIFEST_DIGEST`, root and API lockfiles via `make lock-root` / `make lock-api`, and `cluster-mesh` selected fixture via `make pack-candidate-siblings` + `refresh-lazy-package-lock`.
-- [x] Run `@sentropic/artifacts` gates: `typecheck-artifacts`, `lint-artifacts`, `test-artifacts`, `test-artifacts-integration`, `pack-artifacts`, `probe-artifacts-packed-consumer`.
-- [x] Run API gates: `typecheck-api`, `lint-api`, local git.live suites (`artifacts-live-local-authority.test.ts`, `artifacts-live-local-publication.test.ts`, `artifacts-live-local-recovery.test.ts` including named RED `cmf3r_local_git_live_edit_commit_publish_without_remote_builder`), MCP registry/consumer pin suites (`app-mcp-registry.test.ts`, `app-mcp-installed.test.ts`, `mcp-workspaces-list-dispatch.test.ts`), and existing artifact host suites.
-- [x] Verify `make scope-check` against `main` and write `.tmp/REPORT-g1.md`.
+- [x] Lot 1 — auth-ui 0.9.4 renders `<st-login-screen>` in `AuthLogin` with an optional Elements peer.
+- [x] Lot 1 gate — `make test-auth-ui` 64/64 and the selected fixture aligned on auth-ui 0.9.4.
+- [x] Lot 2 — IdP web and the sentropic UI install Elements 0.24.0 and pass the sign-up link.
+- [x] Lot 2 gate — `make build-idp-web` and `make typecheck-idp-web` pass.
+- [x] Lot 3 — E2E check that the DS screen renders and the passkey button calls the login options handler.
+- [x] Lot 4 — Screenshots, PR, CI green.
+- [x] Lot 5 — Federation buttons follow the server configuration (`GET /api/v1/auth/federation/providers`) on the IdP and the sentropic `/auth/login`; Google is optional and no button shows when nothing is configured.
+- [x] Lot 6 — Review round 2: per-host federation callback with blank overrides ignored, lost-device and sign-up links active during a pending passkey request.
+- [x] Lot 6 — `/auth/federation/verify-email` on the IdP and sentropic hosts (auth-ui `AuthFederationVerifyEmail`), IdP register follows the configured providers.
+- [x] Lot 6 — Elements 0.24.1 on both hosts (constructable stylesheet), smoke and e2e require the provider list and cover an inert GitHub provider.
