@@ -107,15 +107,12 @@ test('isolated MCP platform build guard admits test environments and refuses oth
 test('E2 gates run for the final main PR and preserve the reviewed candidate proof', () => {
   const scope = jobs.changes.steps.find((s) => s.id === 'engram_e2_scope');
   const selected = scope.env.SELECTED.slice(3, -3);
-  const evaluate = (base, head, changed, event = 'pull_request') => Function('github', 'steps', `return (${selected});`)(
-    { base_ref: base, head_ref: head, event_name: event }, { filter: { outputs: { engram_e2: changed } } });
+  const evaluate = (base, head, changed) => Function('github', 'steps', `return (${selected});`)(
+    { base_ref: base, head_ref: head }, { filter: { outputs: { engram_e2: changed } } });
   assert.equal(evaluate('main', 'feat/engram-e2-integration', 'true'), true);
   assert.equal(evaluate('feat/engram-e2-integration', 'feat/memory-lot', 'true'), true);
   assert.equal(evaluate('main', 'feat/unrelated', 'true'), false);
   assert.equal(evaluate('main', 'feat/engram-e2-integration', 'false'), false);
-  // BRCIQ-EX1: merge_group carries no base_ref/head_ref; the E2 topic
-  // qualification stays pull_request-only.
-  assert.equal(evaluate('', '', 'true', 'merge_group'), false);
   const steps = jobs['qualify-engram-e2'].steps;
   assert.ok(steps.some((s) => s.run === 'make engram-e2-qualify ENV=test-e2-int'));
   const proof = steps.find((s) => s.name === 'Qualify E11 installed tuple and run generator checks');
@@ -134,8 +131,8 @@ test('changes: computed affected-set step plus a retained dorny publish-guard st
   // any computation error selects every lane (fail closed).
   assert.ok(computed, 'changes has the computed filter step');
   assert.match(computed.run, /node scripts\/ci\/ci-affected-set\.mjs --lanes/);
-  assert.match(computed.run, /--base "\$\{\{ github\.event\.pull_request\.base\.sha \|\| github\.event\.merge_group\.base_sha \|\| github\.event\.before \}\}"/);
-  assert.match(computed.run, /--head "\$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.event\.merge_group\.head_sha \|\| github\.sha \}\}"/);
+  assert.match(computed.run, /--base "\$\{\{ github\.event\.pull_request\.base\.sha \|\| github\.event\.before \}\}"/);
+  assert.match(computed.run, /--head "\$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.sha \}\}"/);
   assert.equal(computed.env.PUBLISH_FILTERS_JSON, '${{ toJSON(steps.publish_filters.outputs) }}');
   // The retained dorny step keeps only the publish guards and *_publish
   // filters, passed through the computed step unchanged.
@@ -995,8 +992,8 @@ test('consumer contracts: documentation-only PR agrees with real workflow dispat
     assert.equal(kind, 'unknown');
     // Q4 + FIX ROUND 3: on an unlabeled pull_request the heavy suites are
     // deferred to the conductor merge train, so the fail-closed proof names
-    // a lane that stays required there; on merge_group the heavy lanes are
-    // required again and test-e2e is named.
+    // a lane that stays required there; on a labeled PR and push the heavy
+    // lanes are required again and test-e2e is named.
     const pr = verifyDispatch({ kind, boundaries, workflow: ci, workflowText, changes: {}, event: 'pull_request' });
     assert.equal(pr.ok, false);
     assert.ok(pr.problems.some(problem => problem.includes('test-api-unit-integration') && problem.includes('not selected')),
@@ -1007,10 +1004,10 @@ test('consumer contracts: documentation-only PR agrees with real workflow dispat
     assert.equal(labeled.ok, false);
     assert.ok(labeled.problems.some(problem => problem.includes('test-e2e') && problem.includes('not selected')),
       `labeled pull_request names test-e2e: ${labeled.problems.join('; ')}`);
-    const queue = verifyDispatch({ kind, boundaries, workflow: ci, workflowText, changes: {}, event: 'merge_group' });
-    assert.equal(queue.ok, false);
-    assert.ok(queue.problems.some(problem => problem.includes('test-e2e') && problem.includes('not selected')),
-      `merge_group names test-e2e: ${queue.problems.join('; ')}`);
+    const main = verifyDispatch({ kind, boundaries, workflow: ci, workflowText, changes: {}, event: 'push', ref: 'refs/heads/main' });
+    assert.equal(main.ok, false);
+    assert.ok(main.problems.some(problem => problem.includes('test-e2e') && problem.includes('not selected')),
+      `push names test-e2e: ${main.problems.join('; ')}`);
   }
 });
 

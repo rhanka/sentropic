@@ -14,13 +14,12 @@ const ran = (job, conclusion) => ({ job, conclusion });
 const YAML = createRequire(path.join(process.env.CI_EXPECTED_TOOL_DIR, 'package.json'))('yaml');
 const workflow = YAML.parse(fs.readFileSync('.github/workflows/ci.yml', 'utf8'));
 
-test('should select API gates on every pull request, the heavy E2E gates on the merge train label and the merge queue', () => {
+test('should select API gates on every pull request, the heavy E2E gates on the merge train label and main pushes', () => {
   assert.doesNotMatch(JSON.stringify(workflow), /decision_fixture_only|feat\/decision-v4-l5/);
   // Q4 (owner decision 19/12, dossier q-e2e-lourds) + FIX ROUND 3 (20/12,
   // conductor merge train): the heavy browser, editor and IdP-screen suites
   // leave ordinary pull_request runs, run on a PR only under the
-  // `merge-train` label, and gate merge_group (and main pushes) when app
-  // code is affected.
+  // `merge-train` label, and gate main pushes when app code is affected.
   const heavy = ['test-e2e', 'e2e-vscode', 'smoke-idp-screens', 'test-api-ai'];
   const pr = workflowExpected(workflow, { changes: { global: 'true' }, event: 'pull_request' });
   for (const job of ['test-api-unit-integration', 'test-api-sut', 'test-ui']) {
@@ -40,13 +39,11 @@ test('should select API gates on every pull request, the heavy E2E gates on the 
     assert.ok(members.length > 0 && members.every((row) => row.selected === true),
       `${job} is selected on a merge-train labeled pull_request`);
   }
-  for (const event of ['merge_group', 'push']) {
-    const queue = workflowExpected(workflow, { changes: { global: 'true' }, event,
-      ref: event === 'push' ? 'refs/heads/main' : 'refs/heads/gh-readonly-queue/main/pr-1-abc' });
-    for (const job of [...heavy, 'test-api-unit-integration']) {
-      const members = queue.filter((row) => row.job.startsWith(job));
-      assert.ok(members.length > 0 && members.every((row) => row.selected === true), `${job} on ${event}`);
-    }
+  const main = workflowExpected(workflow, { changes: { global: 'true' }, event: 'push',
+    ref: 'refs/heads/main' });
+  for (const job of [...heavy, 'test-api-unit-integration']) {
+    const members = main.filter((row) => row.job.startsWith(job));
+    assert.ok(members.length > 0 && members.every((row) => row.selected === true), `${job} on push`);
   }
   const expected = pr;
   assert.equal(expected.find((row) => row.job === 'validate-llm-mesh').selected, true);
@@ -143,9 +140,7 @@ test('should run E2E beside API quality checks while retaining promotion barrier
   for (const name of ['ci-gate', 'ci-capacity-receipts', 'publish-api-image', 'publish-ui-image']) {
     assert.ok(workflow.jobs[name].needs.includes('typecheck-lint-api'), name);
   }
-  // BRCIQ-EX1: merge_group runs take their own group so they neither cancel
-  // each other nor pull_request runs.
-  assert.equal(workflow.concurrency.group, 'ci-${{ github.event.merge_group.head_ref || github.ref }}');
+  assert.equal(workflow.concurrency.group, 'ci-${{ github.ref }}');
   assert.equal(workflow.concurrency['cancel-in-progress'], "${{ github.event_name == 'pull_request' }}");
 });
 
