@@ -63,11 +63,15 @@ function collectTransitiveImports(entryRel: string): { files: string[]; external
 
 const SUBPATH_CLASSIFICATION = [
   { name: './workstation/consent', entry: 'src/workstation/consent/index.ts', runtime: 'browser-safe', pure: true },
+  { name: './workstation/consent/tty', entry: 'src/workstation/consent/tty-posix.ts', runtime: 'node-only', pure: false },
   { name: './workstation/process-pilot', entry: 'src/workstation/process-pilot/index.ts', runtime: 'browser-safe', pure: true },
   { name: './workstation/terminal', entry: 'src/workstation/terminal/index.ts', runtime: 'browser-safe', pure: true },
   { name: './workstation/catalogue-privacy', entry: 'src/workstation/catalogue-privacy/index.ts', runtime: 'node-only', pure: true },
   { name: './workstation/profile', entry: 'src/workstation/profile/index.ts', runtime: 'node-only', pure: false },
   { name: './workstation/enrolment-client', entry: 'src/workstation/enrolment-client/index.ts', runtime: 'node-only', pure: false },
+  { name: './workstation/link', entry: 'src/workstation/link/index.ts', runtime: 'node-only', pure: false },
+  { name: './workstation/run-proof', entry: 'src/workstation/run-proof/index.ts', runtime: 'node-only', pure: false },
+  { name: './workstation/runner', entry: 'src/workstation/runner/index.ts', runtime: 'browser-safe', pure: true },
   { name: './trunk', entry: 'src/trunk/index.ts', runtime: 'node-only', pure: true },
   { name: './node-enrolment/wire', entry: 'src/node-enrolment/wire.ts', runtime: 'node-only', pure: true },
 ] as const;

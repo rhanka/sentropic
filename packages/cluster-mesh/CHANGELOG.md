@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.37.0
+
+- Remote V6 cluster-mesh takeover (PR-S-CM2; skips `0.33.1`-`0.36.0`, reserved by
+  open PRs):
+  - Replaced PR-S-CM1's thin rewrites in `./workstation/enrolment-client`
+    (`token-store.ts`, `pkce.ts`, old `refresh-lock.ts`, old `node-key.ts`) with
+    verbatim moves of the h2a auth stack (`auth-token`, `oauth-pkce` with
+    loopback receiver/refresh grant/ID-token validation, `refresh-lock`,
+    `enroll-flow`, `publish-errors`, `publish-config`, `remote-profile`,
+    `bind-decision`, `workspace-binding`, `keyring`, `node-key`) keyed per
+    issuer/federation/resource, plus per-cluster enrolment record storage.
+  - Added `./workstation/link` (node-role adapter over `createTrunkLinkOwner`
+    plus moved `catalogue-watch`, `catalogue`, `catalogue-plan`, `exclusions`,
+    `share-allowlist`, and `authority-ids`).
+  - Added `./workstation/run-proof` (10-field tuple verifier, HMAC `runId`,
+    Linux `/proc` and macOS `sysctl`/`ps` OS evidence readers, Claude V11 /
+    Muse V12 / generic CLI qualification manifests and drift verifiers).
+  - Extended `./workstation/consent` with D5-hardened physical-human consent
+    prompt engine (flush type-ahead, Enter/default deny, exact displayed-code
+    approval), V14 `/h2a:rc` physical-human line recognizer, V15 ANSI banner &
+    token-free session URL builder (no QR), and Sentropic workspace-link
+    resolver. Added `./workstation/consent/tty` for the POSIX `/dev/tty` opener.
+  - Added `./workstation/runner` (V8a record-driven and V8b consent-scoped
+    runner controller).
+  - Added committed remote-scope proof tooling (`scripts/remote-scope-count.mjs`,
+    `scripts/remote-scope-manifest.json`, `scripts/remote-scope-exceptions.json`,
+    `scripts/remote-scope-count.test.mjs`) with `isProductionPath` parity test.
+
 ## 0.33.0
 
 - Remote V6 workstation core (PR-S-CM1; skips `0.32.0`, reserved by `#1293`):
