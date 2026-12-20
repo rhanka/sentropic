@@ -55,10 +55,10 @@
   - [x] Add `scripts/ci/publish-remote-image.mjs` (main-only guard, receipt verification, immutable sha tag collision refusal, anonymous pull check, digest verification, `GITHUB_OUTPUT` + `remote-image.published.json`).
 - [x] **Lot 2 — Release receipt extension**
   - [x] Add `publish-remote-image` to `CHAIN_DELIVERY` and `--remote` flag in `scripts/ci/release-receipt.mjs`, recording `configDigest`, `archiveDigest`, and pushed manifest `digest` (validated when present and required when published).
-- [ ] **Lot 3 — Workflow wiring**
-  - [ ] Keep `validate-remote` running on main pushes even when `tested_tree == 'true'`, and save/upload `remote-image` artifact on main pushes without altering the 13 `packages/remote/Makefile` steps.
-  - [ ] Add main-only `publish-remote-image` job (`packages: write`, `concurrency: remote-image-publication`, `make ci-load-image`, `make docker-login`, `node scripts/ci/publish-remote-image.mjs`, upload `ghcr-remote-publication`).
-  - [ ] Minimally wire `publish-remote-image` into `release-receipts`, `ci-capacity-receipts`, and `remote-image` into `delete-transport-artifacts`.
+- [x] **Lot 3 — Workflow wiring**
+  - [x] Keep `validate-remote` running on main pushes even when `tested_tree == 'true'`, and save/upload `remote-image` artifact on main pushes without altering the 13 `packages/remote/Makefile` steps.
+  - [x] Add main-only `publish-remote-image` job (`packages: write`, `concurrency: remote-image-publication`, `make ci-load-image`, `make docker-login`, `node scripts/ci/publish-remote-image.mjs`, upload `ghcr-remote-publication`).
+  - [x] Minimally wire `publish-remote-image` into `release-receipts`, `ci-capacity-receipts`, and `remote-image` into `delete-transport-artifacts`.
 - [ ] **Lot 4 — Tests & verification**
   - [ ] Add `scripts/ci/publish-remote-image.test.mjs` covering publisher behavior (immutable refusal, config/archive/manifest digest equality, anonymous pull check, main-only guard) and `ci.yml` static wiring (main-only, no PR publish, tested-vs-pushed digest equality, `release-receipts` wiring).
   - [ ] Update `scripts/ci/ci-dag.test.mjs`, `scripts/ci/release-receipt.test.mjs`, and `scripts/ci/ci-static.mk`.
