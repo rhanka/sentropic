@@ -1216,6 +1216,68 @@ jobs:
         run: make ci-package-verify ENV=test-ci-br80
       - name: Export verified sibling archives without packing
         run: make pack-candidate-siblings PACKAGE=cluster-mesh SIBLING_DIR=tmp/ci-manifest-guard/siblings/cluster-mesh ENV=test-ci-br80
+      - name: Setup Node 22 for workstation subpath import check
+        if: matrix.lane == 'source'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+      - name: Verify Node 22 imports and tests of workstation, trunk, and node-enrolment/wire
+        if: matrix.lane == 'source'
+        run: |
+          set -eu
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          tarball="$(find "$CI_PACKAGE_CANDIDATES/cluster-mesh" -maxdepth 1 -name '*.tgz' | head -n 1)"
+          test -n "$tarball"
+          tar -xzf "$tarball" -C "$tmp"
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { readFileSync } from "node:fs";
+            import path from "node:path";
+            import { pathToFileURL } from "node:url";
+            assert.ok(process.versions.node.startsWith("22."), `expected Node 22, got ${process.version}`);
+            const pkgRoot = path.join(process.argv[1], "package");
+            const pkg = JSON.parse(readFileSync(path.join(pkgRoot, "package.json"), "utf8"));
+            const subpaths = [
+              "./workstation/consent",
+              "./workstation/process-pilot",
+              "./workstation/terminal",
+              "./workstation/catalogue-privacy",
+              "./workstation/profile",
+              "./workstation/enrolment-client",
+              "./trunk",
+              "./node-enrolment/wire",
+            ];
+            for (const sp of subpaths) {
+              const entry = pkg.exports?.[sp]?.import;
+              assert.ok(entry, `missing export ${sp}`);
+              const mod = await import(pathToFileURL(path.join(pkgRoot, entry)).href);
+              assert.ok(mod && typeof mod === "object", sp);
+            }
+            console.log(`node ${process.version}: imported ${subpaths.length} subpaths cleanly`);
+          ' "$tmp"
+          node scripts/ci/locked-tools.mjs --prefix "$tmp/tools" --no-save --ignore-scripts --no-audit --no-fund \
+            @types/node hono@4.13.17 typescript@5.4.5 vitest@4.1.12 >/dev/null
+          mkdir -p "$tmp/pkg"
+          cp -R packages/cluster-mesh/src packages/cluster-mesh/tests packages/cluster-mesh/package.json \
+            packages/cluster-mesh/vitest.config.ts packages/cluster-mesh/tsconfig.json "$tmp/pkg/"
+          ln -s "$tmp/tools/node_modules" "$tmp/pkg/node_modules"
+          (
+            cd "$tmp/pkg"
+            NODE_OPTIONS=--max-old-space-size=2048 NODE_PATH="$tmp/tools/node_modules" \
+              "$tmp/tools/node_modules/.bin/vitest" run \
+              tests/workstation \
+              tests/remote/trunk-capability-confinement.spec.ts \
+              tests/remote/trunk-codec.spec.ts \
+              tests/remote/trunk-export.spec.ts \
+              tests/remote/trunk-operational-inventory.spec.ts \
+              tests/remote/trunk-owner-contract.spec.ts \
+              tests/remote/trunk-ownership-closure.spec.ts \
+              tests/remote/trunk-records.spec.ts \
+              tests/remote/trunk-vectors.spec.ts \
+              tests/remote/enrolment-wire.spec.ts \
+              --environment node --maxWorkers=1 --no-file-parallelism
+          )
       - name: Qualify the isolated package lane
         run: |
           result=0
