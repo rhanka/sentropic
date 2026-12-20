@@ -177,7 +177,7 @@ test('dedicated manifest_guard filter and computed global lane: scripts/ci chang
     'chat_ui', 'cited_source_viewer', 'cowork_bridge', 'cowork_desktop', 'oauth_verify', 'mcp_auth',
     'mcp_platform', 'connector_host', 'memory_l5', 'auth_hono', 'auth_client', 'auth_ui', 'chat_core',
     'chat_server', 'comments', 'skills', 'events', 'contracts', 'flow', 'artifacts', 'harness',
-    'local_scheduler', 'remote', 'live_speech'];
+    'local_scheduler', 'pages', 'remote', 'live_speech'];
   for (const key of computedKeys) {
     assert.ok(!(key in publishFilters), `${key} must be computed, not a retained dorny filter`);
   }

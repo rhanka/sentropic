@@ -344,6 +344,7 @@ jobs:
       artifacts_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.artifacts_publish }}
       harness: ${{ steps.filter.outputs.harness }}
       local_scheduler: ${{ steps.filter.outputs.local_scheduler }}
+      pages: ${{ steps.filter.outputs.pages }}
       remote: ${{ steps.filter.outputs.remote }}
       live_speech: ${{ steps.filter.outputs.live_speech }}
       harness_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.harness_publish }}
@@ -1621,6 +1622,22 @@ jobs:
         uses: docker/setup-buildx-action@v4
       - name: Test Live Speech
         run: make test-live-speech ENV=test-ci-live-speech
+
+  # Pages gates (ported from origin/main PR #1222, PR03 fold of the M1c CI
+  # lane): the package had no CI member, so its build/typecheck/lint/test
+  # gates were ad-hoc. The lane is computed (LANE_WORKSPACES.pages).
+  validate-pages:
+    runs-on: ubuntu-latest
+    needs: [changes]
+    if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.pages == 'true' || needs.changes.outputs.global == 'true')
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Setup Docker
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Typecheck, lint and test Pages
+        run: make typecheck-pages lint-pages test-pages ENV=test-ci-pages
 
   # Remote gates: the package carries its own Makefile. One suite runs on the
   # three installation topologies (package lock, root workspace lock, packed
@@ -3821,6 +3838,7 @@ jobs:
       - validate-harness
       - validate-local-scheduler
       - validate-live-speech
+      - validate-pages
       - validate-remote
       - build-api-image
       - api-image-guards
@@ -3946,7 +3964,7 @@ jobs:
       validate-chat-ui, validate-cited-source-viewer, validate-cowork-bridge, validate-oauth-verify,
       validate-mcp-auth, validate-mcp-platform, validate-connector-host, validate-auth-hono, validate-auth-client,
       validate-auth-ui, validate-cowork-desktop, validate-contracts, validate-events,
-      validate-chat-core, validate-chat-server, validate-comments, validate-live-speech, validate-remote, validate-skills, validate-flow,
+      validate-chat-core, validate-chat-server, validate-comments, validate-live-speech, validate-pages, validate-remote, validate-skills, validate-flow,
       validate-artifacts, artifacts-qualification, validate-harness, validate-local-scheduler, build-api-image, api-image-guards, build-api-tool-image, api-tool-qualification, api-tool-registry-publish,
       test-api-unit-integration, test-api-sut, test-api-ai, build-ui, build-desktop, test-ui, build-ui-static, test-e2e, e2e-vscode, smoke-idp-screens,
       security-sast-sca, security-code-api, security-code-ui, security-iac, security-container, security-container-e2e, security-container-ui, security-container-api-tool, security-container-api, test-smoke-restore, validate-ci-capacity-metrics,
