@@ -87,6 +87,18 @@ test('should change the key when a version bump flips the validity of a range ed
   assert.notEqual(edit(tree => { tree['packages/a/package.json'].version = '0.9.0'; }), base);
 });
 
+test('should freeze an exact workspace pin across a release and move it only when the pin moves', () => {
+  const pinned = (spec = '1.0.0') => (tree, lock) => {
+    lock['packages/b'].dependencies['@x/a'] = spec;
+    tree['packages/b/package.json'].dependencies['@x/a'] = spec;
+  };
+  const frozen = edit(pinned());
+  assert.equal(edit((tree, lock) => { pinned()(tree, lock); release(tree, lock, 'packages/a', '1.0.1'); }), frozen);
+  assert.equal(edit((tree, lock) => { pinned()(tree, lock); release(tree, lock, 'packages/a', '2.0.0'); }), frozen);
+  assert.equal(edit(pinned('^1.0.0')), base);
+  assert.notEqual(edit(pinned('1.0.1')), frozen);
+});
+
 test('should keep the version in the key when the validity of an edge cannot be evaluated', () => {
   const loose = (tree, lock) => {
     lock['packages/b'].dependencies['@x/a'] = '1.x';

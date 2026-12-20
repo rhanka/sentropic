@@ -28,6 +28,7 @@ export const READ_ONLY_CLIENT_IDS: ReadonlySet<string> = new Set([SENTROPIC_MCP_
  */
 export const PRODUCT_READ_ONLY_TOOL_NAMES: readonly string[] = Object.freeze([
   'product_doctor_status', 'product_apps_list', 'git_live_declarations_list', 'git_live_status',
+  'git_live_sloc_summary', 'git_live_sloc_series', 'git_live_sloc_prs', 'git_live_sloc_pr_detail',
   'git_live_log', 'git_live_query', 'git_live_watch_status', 'remote_status', 'pages_list',
   'pages_open',
 ]);

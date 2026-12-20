@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.34.0
+## 0.39.0
 
 - Durable SQLite/Postgres messaging store and dossier-return registration (PR #1293, lots S3a-c + S6):
   - Added `./messaging` durable store behind the existing `ClusterMeshMessagingPort`:
@@ -16,6 +16,10 @@
     mailbox bound to the owner principal, keyed by `(ownerPrincipalId, relay)`,
     server-minted opaque ids, close-with-purge, expired/quarantined health counters.
   - Notes the `purgeRegistration` trust boundary in the port contract.
+
+## 0.35.0
+
+- Add storage-neutral `LiveSlocStorePort` and SQLite `LiveSqliteSlocStore` companion tables (`cm_live_sloc_*`) for Git Live SLOC projections without changing `LIVE_GENERATION_DESCRIPTOR_DIGEST` (skips `0.33.1` reserved by `#1292` and `0.34.0` reserved by `#1293`).
 
 ## 0.33.0
 
@@ -47,7 +51,6 @@
     `>=24.15.0 <25.0.0 || >=25.9.0` for the `node:sqlite` `3.51.3` floor;
     `./workstation/*`, `./trunk`, and `./node-enrolment/wire` use only Node 22+
     built-ins and are verified on Node 22.
-
 
 ## 0.31.5
 

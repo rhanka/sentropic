@@ -135,3 +135,12 @@ Implement durable SQLite and PostgreSQL backends for `@sentropic/cluster-mesh` m
   - [x] Sync root `package-lock.json` and `api/package-lock.json` to `0.34.0` (BR36-EX1/EX2).
   - [ ] Run publish-related checks bounded (typecheck, build, messaging/dossier-return tests).
   - [ ] Push once, watch CI green.
+
+- [x] **Lot 9 — Resync + re-version above main 0.35.0 (binding 20/12 18:1x)**
+  - [x] Merge `origin/main` (`de1610ddb`, PR #1282 gitlive-sloc, cluster-mesh 0.35.0) as a merge commit, no rebase/force.
+  - [x] Resolve conflicts keeping both sides: BRANCH.md (keep this branch's plan), lockfiles (regenerate), CHANGELOG.md (both 0.39.0 and 0.35.0 entries), package.json (0.39.0), host-entry.ts (publisher 0.39.0), catalog.ts (comments range `>=0.21.0 <0.40.0`), registry.spec.ts (next unqualified minor `0.40.0`), packaging fixtures (0.39.0 tgz pins), package-surface.spec.ts (main's version-agnostic form).
+  - [x] Re-version `packages/cluster-mesh/package.json` to `0.39.0` (allocation: #1298=0.36.0, #1300=0.37.0, #1292=0.38.0, #1293=0.39.0).
+  - [x] Add `CHANGELOG.md` 0.39.0 entry (supersedes the 0.34.0 entry from Lot 8).
+  - [ ] Regenerate root `package-lock.json` and `api/package-lock.json` via `make lock-root` / `make lock-api`.
+  - [ ] Run publish-related checks bounded (typecheck, build, messaging/dossier-return tests).
+  - [ ] Push once, watch CI fully green.

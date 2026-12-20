@@ -1,9 +1,8 @@
 import type { AppConnectorProviderAdapter, AppMcpProviderManifest, CapabilityTool } from '@sentropic/mcp-platform';
 import { MCP_SCOPES } from '@sentropic/mcp-auth';
 import { computeManifestDigest, type RegistryDefinition } from '@sentropic/cluster-mesh/mcp/registry';
-import type { createProductGit } from '../../routes/namespaces/product-git';
+import type { createProductGit, ProductGitOperation } from '../../routes/namespaces/product-git';
 import { productErrorResponse } from '../product/envelope';
-import type { GitOperation } from '../product/git-input';
 import { gitTools, gitToolSchemas } from './product-git-schemas';
 import type { HostProviderRunner } from '../artifacts/transport';
 import { createProductRead, type ProductReadPorts } from '../product/read';
@@ -22,8 +21,12 @@ export type ProductToolName = (typeof PRODUCT_TOOL_NAMES)[number];
 const REQUIRED_SCOPES = [MCP_SCOPES.TOOLS_INVOKE];
 const GIT_READ_SCOPE = 'git:live:read';
 const GIT_WRITE_SCOPE = 'git:live:write';
-const gitScope = (operation: GitOperation) =>
-  operation === 'list' || operation === 'status' ? GIT_READ_SCOPE : GIT_WRITE_SCOPE;
+const GIT_READ_OPS = new Set<ProductGitOperation>([
+  'list', 'status', 'slocSummary', 'slocSeries', 'slocPrs', 'slocPrDetail',
+]);
+const isGitRead = (operation: ProductGitOperation) => GIT_READ_OPS.has(operation);
+const gitScope = (operation: ProductGitOperation) =>
+  isGitRead(operation) ? GIT_READ_SCOPE : GIT_WRITE_SCOPE;
 const REQUIRED_CLAIMS = ['sub', 'tid'];
 const GATES = { requiresElicitation: false, requiresHumanConfirmation: false,
   requiresPrincipalGate: false } as const;
@@ -61,7 +64,7 @@ export const createProductMcpManifest = (): AppMcpProviderManifest => ({
       'List the member app catalog with availability, MCP resource and capabilities.',
       PRODUCT_APPS_INPUT, PRODUCT_APPS_OUTPUT),
     ...gitTools.map(([name, operation, description]) =>
-      tool(name, description, ...gitToolSchemas(operation), operation !== 'list' && operation !== 'status',
+      tool(name, description, ...gitToolSchemas(operation), !isGitRead(operation),
         [...REQUIRED_SCOPES, gitScope(operation)])),
   ],
   prompts: [],

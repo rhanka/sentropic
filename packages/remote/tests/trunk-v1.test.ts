@@ -47,7 +47,7 @@ class Peer implements UpgradeSocket {
 
 function harness(authority?: () => {
   brokerGeneration: number; bootId: string; stateGeneration: number; trunkId: string; authorityExpiresAtMs: number;
-}, operate = true) {
+}, expiresAt = Infinity, operate = true) {
   const clock = new Clock();
   const events: string[] = [];
   const received: { record: unknown; bytes: number | undefined }[] = [];
@@ -61,9 +61,9 @@ function harness(authority?: () => {
     endpoint: 'wss://preprod.remote.sent-tech.ca/trunk/v1',
     tenantId: 'sentropic',
     userId: 'owner',
-    lookup: (node, ref) => {
-      const found = approvedKey({ nodeId: 'workstation-1', enrollmentRef: 'remote-pinned-node', publicKey: keys.publicKey })(node, ref);
-      return found ? { ...found, operate } : undefined;
+    lookup: (nodeId, ref) => {
+      const key = approvedKey({ nodeId: 'workstation-1', enrollmentRef: 'remote-pinned-node', publicKey: keys.publicKey })(nodeId, ref);
+      return key && { ...key, expiresAt, operate };
     },
     publicKey: keys.publicKey,
     v1ExpiresAtMs: timeboxEnd,
@@ -349,6 +349,24 @@ test('should forward the workstation opaque terminal generation verbatim, never 
 });
 
 // Row 18 (R2 B1, amendment 6): `stateGeneration` is fixed for the life of a link.
+test('should cap broker renewals and close at the workstation deadline without a sweep', () => {
+  const authority = { brokerGeneration: 1, bootId: 'boot-test', stateGeneration: 1, trunkId: '', authorityExpiresAtMs: 1000 };
+  const h = harness(() => authority, 2000);
+  const { peer } = connected(h.adapter);
+  peer.send(auth(challenge(peer.last('hello'))));
+  assert.equal(peer.last('ready').hardExpiresAt, new Date(2000).toISOString());
+  peer.send(stateApplied(peer));
+  authority.authorityExpiresAtMs = 3000;
+  assert.equal(h.adapter.renewAuthority(authority), 1);
+  assert.equal(peer.last('authority.renew').authorityExpiresAtMs, 2000);
+  assert.equal(h.adapter.renewAuthority(authority), 0);
+  h.clock.advance(1999);
+  assert.equal(h.adapter.activeLinkCount(), 1);
+  h.clock.advance(1);
+  assert.equal(h.adapter.activeLinkCount(), 0);
+  assert.ok(peer.closes > 0);
+});
+
 // A renewal that would carry a drifted generation is never sent — h2a keeps `===`
 // and would fence the whole runner on it. The link is closed so the workstation
 // re-handshakes the authority it actually holds.
@@ -378,7 +396,7 @@ test('should close a trunk link instead of renewing it under a drifted state gen
 
 test('should enforce approval.operate in the admitted trunk write check', () => {
   for (const operate of [true, false]) {
-    const h = harness(undefined, operate);
+    const h = harness(undefined, Infinity, operate);
     const { peer } = connected(h.adapter);
     peer.send(auth(challenge(peer.last('hello'))));
     peer.send(stateApplied(peer));
