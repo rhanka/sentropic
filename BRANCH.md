@@ -102,5 +102,5 @@
 - [x] Accept optional `workspaceId` on catalogue rows, verify membership and access via the Sentropic API authority, omit unverified rows, and group sessions by verified Sentropic workspace.
 - [x] Mount service-authenticated, tenant-bound `GET /api/v1/workspaces/:id/remote-verify` and wire fail-closed `verifyWorkspace` through `createRemoteServer` and `main.ts`.
 - [x] Resolve `REMOTE_API_BEARER_TOKEN_REF` through `credentialFile` (env key without `_REF`, never Secret name) and move `src/server/remote.ts` to `addedAfterRelocation` in `equivalence.json`.
-- [ ] Record interop expected failures for pending harness `workspaceId` emission and document `sentropic-apps` manifest hand-off.
+- [x] Record the 6 shared-catalogue interop cases in `expected-failures.json` (option b: harness emission of workspaceId pending, tracked with the harness conductor; no production fail-closed bypass) and document `deploy/k8s/base` `REMOTE_API_BASE_URL` / `REMOTE_API_BEARER_TOKEN_REF` hand-off to `sentropic-apps`.
 - [ ] Verify final PR checks and review.

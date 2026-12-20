@@ -4,12 +4,29 @@ import { test } from 'node:test';
 import { cases } from './interop-gate/cases.ts';
 import { judge } from './interop-gate/verdict.ts';
 
-test('the published workstation must pass all 20 distinct cases without exemptions', () => {
+test('the interop suite has 20 distinct cases and exempts only the 6 shared-catalogue workspaceId cases', () => {
   const ids = cases.map(({ id }) => id);
   assert.equal(ids.length, 20);
   assert.equal(new Set(ids).size, ids.length);
   const file = new URL('./interop-gate/expected-failures.json', import.meta.url);
-  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { reasons: {}, cases: {} });
+  const recorded = JSON.parse(readFileSync(file, 'utf8')) as {
+    reasons: Record<string, string>;
+    cases: Record<string, { reason: string; error: string }>;
+  };
+  assert.deepEqual(Object.keys(recorded.cases).sort(), [
+    'b1-err-before-term-opened',
+    'b1-string-generation-resume',
+    'shared-broker-drain',
+    'shared-heartbeat-renewal',
+    'shared-kill-acknowledged',
+    'shared-workstation-stop',
+  ]);
+  for (const [id, entry] of Object.entries(recorded.cases)) {
+    assert.ok(ids.includes(id), `expected failure names unknown case: ${id}`);
+    assert.ok(recorded.reasons[entry.reason], `missing reason for ${id}: ${entry.reason}`);
+    assert.ok(entry.error.length > 0, `empty expected error for ${id}`);
+  }
+  assert.match(recorded.reasons['workspace-id-pending'], /harness emission of workspaceId pending/u);
 });
 
 const expected = { reasons: { ruling: 'an open question' }, cases: { b: { reason: 'ruling', error: 'exact error' } } };

@@ -1,4 +1,31 @@
 {
-  "reasons": {},
-  "cases": {}
+  "reasons": {
+    "workspace-id-pending": "harness emission of workspaceId pending, tracked with the harness conductor: published @sentropic/h2a 0.98.13-rc.6 (latest published 0.98.13-rc.9) omits workspaceId on catalogue rows, and the candidate image fails closed by design (no production bypass for deps.verifyWorkspace across the container boundary)."
+  },
+  "cases": {
+    "shared-heartbeat-renewal": {
+      "reason": "workspace-id-pending",
+      "error": "the page saw no matching record in 10000 ms: cat.snapshot.end"
+    },
+    "shared-workstation-stop": {
+      "reason": "workspace-id-pending",
+      "error": "the page saw no matching record in 10000 ms: cat.snapshot.end"
+    },
+    "shared-kill-acknowledged": {
+      "reason": "workspace-id-pending",
+      "error": "the page saw no matching record in 10000 ms: cat.snapshot.end"
+    },
+    "shared-broker-drain": {
+      "reason": "workspace-id-pending",
+      "error": "the page saw no matching record in 10000 ms: cat.snapshot.end"
+    },
+    "b1-err-before-term-opened": {
+      "reason": "workspace-id-pending",
+      "error": "the page saw no matching record in 10000 ms: cat.snapshot.end"
+    },
+    "b1-string-generation-resume": {
+      "reason": "workspace-id-pending",
+      "error": "the page saw no matching record in 10000 ms: cat.snapshot.end"
+    }
+  }
 }
