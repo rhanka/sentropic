@@ -75,13 +75,13 @@
   - [x] `packages/comments/tests/decision-answer-reducer.spec.ts`: #1204 F-2/F-3 RED tests (edit after delivery supersedes with notice `edited`; archive after delivery supersedes with notice `archived`, re-archive keeps `archived`; a non-bound comment never supersedes a bound answer) + fixture-driven tests over recorded fixtures 1–2 (witness `threadReleaseId === publishedReleaseId` proves G1; the archived fixture comment binds `archived`; the stale fixture comment binds `stale-release`; an edit of the delivered answer supersedes with notice `edited`).
   - [x] Lot gate: `make typecheck-comments` + `make test-comments` (19 files, 146 tests) + `make build-comments` green.
 
-- [ ] **Lot 3 — Package release mechanics**
-  - [ ] Bump `packages/comments/package.json` to `0.5.0` (minor: new exported subpath; registry version is 0.4.0) and add the CHANGELOG entry.
-  - [ ] `make pack-comments ENV=test-rf-s12` green (manifest guard).
+- [x] **Lot 3 — Package release mechanics**
+  - [x] Bumped `packages/comments/package.json` to `0.5.0` (minor: new exported subpath; registry version is 0.4.0) and added the CHANGELOG entry and the README surface line.
+  - [x] `make pack-comments ENV=test-rf-s12` green (manifest guard PASS on 0.5.0).
 
 - [ ] **Lot 4 — Final validation and PR**
-  - [ ] Full gate: `make typecheck-comments`, `make test-comments`, `make build-comments`, `make pack-comments` all green under `nice -n 19`, `DOCKER_CONTEXT=kiri`, `ENV=test-rf-s12`.
-  - [ ] `make scope-check ENV=test-rf-s12` clean before every commit.
+  - [x] Full gate: `make typecheck-comments`, `make test-comments` (19 files, 146 tests), `make build-comments`, `make pack-comments` all green under `nice -n 19`, `DOCKER_CONTEXT=kiri`, `ENV=test-rf-s12`.
+  - [x] `make scope-check ENV=test-rf-s12` clean (PASS C2) before the commits.
   - [ ] Push, open the PR ready (not draft) with this BRANCH.md as the body, watch CI with `gh`, fix every red job this branch causes.
   - [ ] Drive to merge-ready: pushed, CI green, every review finding closed. Do NOT merge — the conductor merges on the stp-apps recommendation.
   - [ ] Cleanup: `make clean-node-modules`, `make down ENV=test-rf-s12`, purge test image tags.
