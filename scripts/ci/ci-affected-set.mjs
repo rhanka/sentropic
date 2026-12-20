@@ -7,12 +7,14 @@
 // that select everything. Any computation error selects everything (fail
 // closed). Node only, zero Python, no network.
 import path from 'node:path';
+import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import {
   ROOT_MANIFEST_FILES, expandWorkspaces, buildGraph, affectedClosure,
   ownerWorkspace, isGlobalPath, isImagePath, isIgnoredPath, classifyArea, readJson,
 } from './ci-affected-set-graph.mjs';
 import { rootManifestAffected, lockfileAffected } from './ci-affected-set-lockfile.mjs';
+import { computeLanes, loadBoundaries } from './ci-affected-set-lanes.mjs';
 
 export {
   ROOT_MANIFEST_FILES, expandWorkspaces, buildGraph, affectedClosure,
@@ -126,6 +128,31 @@ export function computeReport({ rootDir, base, head, readJsonFile = readJson, re
   }
 }
 
+// Lane outputs for the `changes` job (Lot 3): the report mapped through
+// ci-affected-set-lanes.mjs, merged with the passthrough outputs of the
+// retained dorny/paths-filter step (publish guards and *_publish filters).
+// Any failure — including an unmapped boundaries validation lane — selects
+// every lane (fail closed) so a broken computation can never under-test.
+export function computeLaneOutputs({ rootDir, base, head, passthrough = {} }) {
+  const failClosed = (reason) => {
+    const lanes = computeLanes({ all: true, image: true, areas: [], workspaces: [], files: [] });
+    return { ...lanes, ...passthrough, affected_set_error: reason };
+  };
+  let report;
+  try {
+    report = computeReport({ rootDir, base, head });
+  } catch (error) {
+    return failClosed(`computation error: ${error.message}`);
+  }
+  try {
+    const boundaries = loadBoundaries(rootDir);
+    const lanes = computeLanes(report, { boundaries });
+    return { ...lanes, ...passthrough, affected_set_error: '' };
+  } catch (error) {
+    return failClosed(`lane mapping error: ${error.message}`);
+  }
+}
+
 const invokedAsScript = process.argv[1]
   && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
 if (invokedAsScript) {
@@ -137,17 +164,45 @@ if (invokedAsScript) {
   const rootDir = path.resolve(option('root', '.'));
   const base = option('base');
   const head = option('head', 'HEAD');
-  let report;
-  if (!base) {
-    report = { all: true, image: true, areas: [], workspaces: [], files: [],
-      reason: 'computation error: --base is required' };
-  } else {
+  if (args.includes('--lanes')) {
+    // Lot 3 wiring: emit the `changes` job lane outputs. --passthrough-json
+    // carries the retained dorny/paths-filter step outputs (publish guards
+    // and *_publish filters); they pass through unchanged. Without --base
+    // the selection fails closed (every lane true).
+    let passthrough = {};
     try {
-      report = computeReport({ rootDir, base, head });
+      passthrough = JSON.parse(option('passthrough-json', '{}'));
     } catch (error) {
-      report = { all: true, image: true, areas: [], workspaces: [], files: [],
-        reason: `computation error: ${error.message}` };
+      passthrough = {};
     }
+    const outputs = base
+      ? computeLaneOutputs({ rootDir, base, head, passthrough })
+      : computeLaneOutputs({ rootDir, base: 'HEAD', head, passthrough: {} });
+    if (!base) {
+      const failClosed = computeLanes({ all: true, image: true, areas: [], workspaces: [], files: [] });
+      Object.assign(outputs, failClosed, passthrough,
+        { affected_set_error: 'computation error: --base is required' });
+    }
+    const outFile = process.env.GITHUB_OUTPUT;
+    const lines = Object.entries(outputs).map(([key, value]) => `${key}=${value}`);
+    if (outFile) {
+      fs.appendFileSync(outFile, `${lines.join('\n')}\n`);
+    } else {
+      process.stdout.write(`${lines.join('\n')}\n`);
+    }
+  } else {
+    let report;
+    if (!base) {
+      report = { all: true, image: true, areas: [], workspaces: [], files: [],
+        reason: 'computation error: --base is required' };
+    } else {
+      try {
+        report = computeReport({ rootDir, base, head });
+      } catch (error) {
+        report = { all: true, image: true, areas: [], workspaces: [], files: [],
+          reason: `computation error: ${error.message}` };
+      }
+    }
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   }
-  process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
 }
