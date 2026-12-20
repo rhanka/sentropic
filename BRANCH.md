@@ -100,10 +100,10 @@ Replace the hand-written `changes` path lists in `.github/workflows/ci.yml` with
 
 - [ ] **Lot 3 — ci.yml wiring (after PR #1295 merges)**
   - [x] Merge origin/main into this branch (merge commit) once #1295 is merged. Done 20/12: origin/main (`c07303894`, PR #1295 merged) merged in; Phase 0 BRANCH.md kept.
-  - [ ] `changes` job: run `scripts/ci/ci-affected-set.mjs` with base/head SHAs (pull_request and merge_group aware, reusing #1295 expressions); emit the same output keys the workflow consumes (`global`, `api`, `ui`, per-package lanes, `matched_filters`).
-  - [ ] Keep required check names (`changes`, `enforce-package-bump`, `validate-publishable-manifests`, `ci-gate`, `scan / scan-commits`) reporting on pull_request AND merge_group.
-  - [ ] ci-gate stays fail closed: a skipped job counts as success only when the computed affected set excludes it explicitly (existing `evaluateExpected` selected/required semantics preserved).
-  - [ ] Static regression test asserting the fail-closed property and required-check presence on both events.
+  - [x] `changes` job: run `scripts/ci/ci-affected-set.mjs` with base/head SHAs (pull_request and merge_group aware, reusing #1295 expressions); emit the same output keys the workflow consumes (`global`, `api`, `ui`, per-package lanes, `matched_filters`). Done: the dorny step keeps only the retained publish guards under the new id `publish_filters`; the computed step keeps the id `filter` (zero downstream renames, no fail-open risk in ci-gate's expected manifest) and passes dorny outputs through via `--passthrough-json`; `matched_filters` reads `steps.publish_filters.outputs.changes`.
+  - [x] Keep required check names (`changes`, `enforce-package-bump`, `validate-publishable-manifests`, `ci-gate`, `scan / scan-commits`) reporting on pull_request AND merge_group.
+  - [x] ci-gate stays fail closed: a skipped job counts as success only when the computed affected set excludes it explicitly (existing `evaluateExpected` selected/required semantics preserved).
+  - [x] Static regression test asserting the fail-closed property and required-check presence on both events: `scripts/ci/ci-affected-set-wiring.test.mjs` (5 tests) asserts the required check names on pull_request AND merge_group, the evaluateExpected skip/missing semantics, the end-to-end gate verdict on the real workflow under both events (empty affected set excludes lane-gated jobs explicitly; a skipped test-e2e under full selection fails the gate), that every LANE_WORKSPACES key is emitted by the changes outputs from the computed `filter` step, and that the retired dorny step declares no computed lane. Wired into `make test-ci-static` (ci-static.mk) with all five affected-set suites.
 
 - [ ] **Lot 4 — Final validation**
   - [ ] Run the new unit suite through the repo's make target pattern (nice -n 19, <=2 workers, NODE_OPTIONS=--max-old-space-size=2048, ENV=test-ci-p0).
