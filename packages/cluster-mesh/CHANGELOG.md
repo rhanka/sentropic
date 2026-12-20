@@ -28,6 +28,10 @@
     `scripts/remote-scope-manifest.json`, `scripts/remote-scope-exceptions.json`,
     `scripts/remote-scope-count.test.mjs`) with `isProductionPath` parity test.
 
+## 0.35.0
+
+- Add storage-neutral `LiveSlocStorePort` and SQLite `LiveSqliteSlocStore` companion tables (`cm_live_sloc_*`) for Git Live SLOC projections without changing `LIVE_GENERATION_DESCRIPTOR_DIGEST` (skips `0.33.1` reserved by `#1292` and `0.34.0` reserved by `#1293`).
+
 ## 0.33.0
 
 - Remote V6 workstation core (PR-S-CM1; skips `0.32.0`, reserved by `#1293`):
@@ -58,7 +62,6 @@
     `>=24.15.0 <25.0.0 || >=25.9.0` for the `node:sqlite` `3.51.3` floor;
     `./workstation/*`, `./trunk`, and `./node-enrolment/wire` use only Node 22+
     built-ins and are verified on Node 22.
-
 
 ## 0.31.5
 
