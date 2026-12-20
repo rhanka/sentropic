@@ -1,13 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.31.6
 
 - Accept `@sentropic/comments` 0.5.x as an optional peer (`^0.3.0 || ^0.4.0 || ^0.5.0`,
   catalog `COMMENTS_RANGE` widened to match): the 0.5.0 release adds the
   browser-safe `./decision-answer` subpath without touching the M1 storage
   members the comments namespace binds (`createAnnotationRevision`,
-  `validateCapacityDescriptor`, `hashRecord`). Version not bumped here;
-  the next release number is set at merge time.
+  `validateCapacityDescriptor`, `hashRecord`). Patch release required by the
+  enforce-package-bump gate (src/modules/catalog.ts changed); PR #1293
+  (rf-s36) keeps its own 0.32.0 minor bump and rebases on main if it
+  merges second.
 
 ## 0.31.5
 
