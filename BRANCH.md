@@ -64,8 +64,8 @@ Add `@sentropic/cluster-mesh/workstation/lane-pilot` and the `cluster-mesh-lane`
 
 - [ ] **Lot 1 — Policy, worktree, caller identity, admission (A.1-A.3, B5, M4, N3 lock)**
   - [x] Implement `types.ts` and `policy.ts` (defaults, model allowlist, `0600` config loader, `dockerApprovedRepos`).
-  - [ ] Implement `worktree.ts` (linked worktree check, external lock `<stateDir>/locks/<sha256>.lock` per N3) and `caller-cgroup.ts` (`h2a-agents-lanes.slice` check, `SO_PEERCRED` resolver port per B5).
-  - [ ] Implement `admission.ts` (disk/docker/lane-slice counts excluding conductors, `reserveBeforeSpawn` at scope entry per M4).
+  - [x] Implement `worktree.ts` (linked worktree check, external lock `<stateDir>/locks/<sha256>.lock` per N3) and `caller-cgroup.ts` (`h2a-agents-lanes.slice` check, `SO_PEERCRED` resolver port per B5).
+  - [x] Implement `admission.ts` (disk/docker/lane-slice counts excluding conductors, `reserveBeforeSpawn` at scope entry per M4).
 
 - [ ] **Lot 2 — Profile gate & cage confinement (A.4-A.6, B1, B3, M2, N1)**
   - [ ] Implement `profile-gate.ts` (shared flock slots 6/12, FIFO queue, `quota-block` exit 75, MemAvailable/PSI guard, 13 s `agy-start.lock`).
