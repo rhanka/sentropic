@@ -48,8 +48,8 @@ Implement durable SQLite and PostgreSQL backends for `@sentropic/cluster-mesh` m
   - `package-lock.json`
   - `api/package-lock.json`
 - **Exception process**:
-  - [x] BR36-EX1 — Allow conditional path `package-lock.json`: refreshed via `make lock-root` (`packages/cluster-mesh` `0.31.5` -> `0.32.0`, 1-line diff) to satisfy the CI release-train lock-sync check in `changes`. Impact: root workspace lockfile matches `packages/cluster-mesh/package.json`; no dependency graph changes. Rollback: revert this commit (alongside the version bump if reverted).
-  - [x] BR36-EX2 — Allow conditional path `api/package-lock.json`: refreshed via `make lock-api` (`@sentropic/cluster-mesh` `0.31.5` -> `0.32.0` and `@sentropic/auth-hono` `0.19.2` -> `0.19.3`, 2-line diff) to match `packages/cluster-mesh/package.json`, `packages/auth-hono/package.json`, and root `package-lock.json`. Impact: zero dependency graph changes. Rollback: revert the lock sync commit.
+  - [x] BR36-EX1 — Allow conditional path `package-lock.json`: refreshed via `make lock-root` (`packages/cluster-mesh` `0.31.5` -> `0.32.0`, then `0.33.0` -> `0.34.0` after PR #1296 merged on main, 1-line diff each) to satisfy the CI release-train lock-sync check in `changes`. Impact: root workspace lockfile matches `packages/cluster-mesh/package.json`; no dependency graph changes. Rollback: revert this commit (alongside the version bump if reverted).
+  - [x] BR36-EX2 — Allow conditional path `api/package-lock.json`: refreshed via `make lock-api` (`@sentropic/cluster-mesh` `0.31.5` -> `0.32.0`, then `0.32.0` -> `0.34.0` after PR #1296 merged on main) to match `packages/cluster-mesh/package.json` and root `package-lock.json`. Impact: zero dependency graph changes. Rollback: revert the lock sync commit.
   - [x] BR36-EX3 — Allow `packages/cluster-mesh/CHANGELOG.md` and `packages/cluster-mesh/tests/workstation/package-surface.spec.ts`: re-version 0.33.0 -> 0.34.0 after origin/main merged PR #1296 (cluster-mesh 0.33.0). The CHANGELOG gains the 0.34.0 entry; the workstation package-surface spec hard-codes the manifest version and must follow the bump. Impact: version pins only, no behavior change. Rollback: revert the version bump commit.
 
 ## Feedback Loop
@@ -126,3 +126,12 @@ Implement durable SQLite and PostgreSQL backends for `@sentropic/cluster-mesh` m
   - [x] Add `tests/messaging-durable-evolution.spec.ts` and `tests/messaging-durable-cleanup.spec.ts`, enrolled in `tests/storage/postgres-messaging.spec.ts`.
   - [x] Sync `api/package-lock.json` via `make lock-api` (`@sentropic/cluster-mesh` `0.32.0`, `@sentropic/auth-hono` `0.19.3`, `BR36-EX2`).
   - [x] Check PR #1296 status before pushing: still open on 2026-12-20, so keep `0.32.0` until #1296 merges.
+
+- [x] **Lot 8 — Re-version above main (PR #1296 merged, binding 20/12 11:5x)**
+  - [x] Merge `origin/main` (PR #1296 workstation core, cluster-mesh 0.33.0) as a merge commit.
+  - [x] Bump `packages/cluster-mesh/package.json` to `0.34.0` (next free minor above main `0.33.0`; adds API).
+  - [x] Update dependent ranges: `catalog.ts` comments range `>=0.21.0 <0.35.0`, `registry.spec.ts` next unqualified minor `0.35.0`, `host-entry.ts` publisher `0.34.0`, packaging fixtures `0.34.0` tgz pins, `workstation/package-surface.spec.ts` manifest version `0.34.0`.
+  - [x] Add `CHANGELOG.md` 0.34.0 entry (BR36-EX3).
+  - [x] Sync root `package-lock.json` and `api/package-lock.json` to `0.34.0` (BR36-EX1/EX2).
+  - [ ] Run publish-related checks bounded (typecheck, build, messaging/dossier-return tests).
+  - [ ] Push once, watch CI green.
