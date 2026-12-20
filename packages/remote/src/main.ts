@@ -19,7 +19,7 @@ import type { AuditReconciler } from './audit/reconciler.ts';
 import type { BrokerClock } from './broker/protocol.ts';
 import type { WorkspaceVerifier } from './broker/broker.ts';
 import { systemClock } from './broker/protocol.ts';
-import { credentialDirectory, credentialFile, readRemoteConfig } from './config/startup.ts';
+import { credentialFile, readRemoteConfig } from './config/startup.ts';
 import { verifyClientProfileBytes, type VerifiedClientProfile } from './config/client-profile.ts';
 import type { RemoteConfig } from './config/startup.ts';
 import { createRemoteHealth } from './health/probes.ts';
@@ -953,7 +953,7 @@ export function createMondayRemoteRuntime(
 
   const failClosedWorkspaceVerifier: WorkspaceVerifier = async () => null;
   const apiBearerToken = config.apiBearerTokenRef
-    ? readSecretFile(credentialDirectory + '/REMOTE_API_BEARER_TOKEN', readCredential)
+    ? readSecretFile(credentialFile('REMOTE_API_BEARER_TOKEN_REF'), readCredential)
     : undefined;
   const verifyWorkspace: WorkspaceVerifier | undefined = deps.verifyWorkspace
     ?? (config.apiBaseUrl
