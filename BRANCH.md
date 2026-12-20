@@ -1,66 +1,85 @@
-# feat(auth): align the IdP and /auth/login on the design-system login screen
+# feat(comments): decision-dossier return flow — response-line grammar and decision-answer envelope (lots S1 + S2)
 
 ## Objective
-- [x] Render the design-system `<st-login-screen>` (Elements 0.24.1 `./login`) on the IdP and the sentropic `/auth/login` passkey screen, keeping every auth behaviour.
+- [ ] S1: move the response-line grammar (`responseLine()` formatter + `parseResponseLine()` parser, optional single leading `Réponse :` label) into `@sentropic/comments` as a browser-safe `./decision-answer` subpath, with the property tests from rhanka/h2a #1195/#1206 and the four F-4 cases from SUPPORT-PASS.
+- [ ] S2: move the closed C7 validator, C5 binding (question map keeps `trackDecisionId`), C6.1 reducer and the deterministic `dra:` envelope-id logic from rhanka/h2a #1199/#1204 into the same subpath, with the failing-first tests, the recorded fixtures 1–2 and test 17 of #1206. `depositRelayEnvelope` stays in h2a.
+- [ ] One wide coherent PR (owner: « Mutualiser les pr pour qu elles soient plus larges »); commits stay atomic, under 150 lines each.
 
 ## Scope / Guardrails
-- [x] Svelte 0.74.0 does not export `LoginScreen`, so the hosts use Elements 0.24.1 `<st-login-screen>`.
-- [x] Both CSPs already allow `style-src 'unsafe-inline'` (IdP `apps/auth-idp/idp-app.ts`, static UI without CSP). No CSP change.
-- [x] Keep the entropic theme, FR/EN labels, WebAuthn, `login_hint`, federation, lost-device and magic-link flows.
-- [x] Make-only, ports 9951/6151/1951, `ENV=test-login-ds`.
+- [ ] Scope limited to `packages/comments/**` and `BRANCH.md`. No `packages/pages`, no file of sentropic PR #1222, no cluster-mesh tables (S3+S6 PR), no h2a runtime files.
+- [ ] `./decision-answer` imports nothing outside its own pure modules: no `node:`, no hono, no zod (F13) — `responseLine()` runs in the Focus browser renderer.
+- [ ] Make-only workflow, no direct Docker commands; `DOCKER_CONTEXT=kiri`; test containers with `--init`; tests under `nice -n 19`, at most 2 workers.
+- [ ] `ENV=test-rf-s12`, ports API_PORT=9651 UI_PORT=5951 MAILDEV_UI_PORT=1651, `ENV` last in every make command.
+- [ ] Never `ENV=dev`, never `make clean-all`, never force-push, never rewrite history, no attribution trailer.
+- [ ] All new text in English.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/auth-ui/src/**`
-  - `packages/auth-ui/package.json`
-  - `packages/auth-ui/tests/**`
-  - `packages/auth-ui/README.md`
-  - `packages/cluster-mesh/ui/LoginScreen.svelte`
-  - `packages/cluster-mesh/ui/auth-flow.ts`
-  - `packages/cluster-mesh/tests/ui/auth-flow.spec.ts`
-  - `api/src/services/auth/federation/registry.ts`
-  - `api/src/routes/namespaces/auth/federation.ts`
-  - `api/src/routes/namespaces/auth.ts`
-  - `api/tests/unit/auth/federation-providers-list.test.ts`
-  - `ui/src/lib/services/cm-identity-screens.ts`
-  - `ui/src/routes/+layout.svelte`
-  - `ui/src/routes/auth/federation/**`
-  - `packages/cluster-mesh/tests/packaging/fixtures/selected/**`
-  - `apps/auth-idp/web/**`
-  - `apps/auth-idp/screen-smoke.ts`
-  - `ui/package.json`
-  - `package-lock.json`
-  - `e2e/tests/02-auth-login-ds.spec.ts`
+  - `packages/comments/src/decision-answer/**`
+  - `packages/comments/src/index.ts`
+  - `packages/comments/tests/decision-answer*.spec.ts`
+  - `packages/comments/tests/fixtures/return-flow/**`
+  - `packages/comments/package.json`
+  - `packages/comments/CHANGELOG.md`
+  - `packages/comments/README.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
+  - `packages/pages/**` (PR #1222 files)
+  - `packages/cluster-mesh/**` (S3+S6 PR)
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `.github/workflows/**`
+  - `package-lock.json` (lockfile churn excepted from the 150-line commit ceiling)
 - **Exception process**:
-  - [x] BRLDS-EX1 — `docker-compose.ci.yml` (auth-idp) and `docker-compose.test.yml` (api) set an inert GitHub federation client. Rationale: the IdP screen smoke and the login e2e must cover a configured non-Google provider (review round 2). Impact: test stacks only, GitHub is never contacted. Rollback: delete the two env lines in each file.
+  - [ ] No exception declared. If one becomes required, declare `BRRF-EXn` here before touching the path, with reason, impact and rollback.
 
 ## Feedback Loop
-- [x] attention: Pages, Immo and Remote stay out of scope. Remote waits for Elements 0.24.1.
+- [ ] attention: F2 (SUPPORT-PASS) changes the `dra:` id to `sha256(artifactId|commentId|editedAt|live-or-archived)[0:24]`; S2 implements the corrected triple so an archive notice never overwrites the original in the inbox. The h2a-side consumer (H4) must adopt the same formula.
+- [ ] attention: REVIEW-1195c m2/m3 are recorded choices, not defects: prose starting `D1 A —` binds (label carries the dash text), and `D1 — (commentaire : x)` is accepted (note on an unanswered decision). The H-6 receiver rule is "show, do not auto-record".
+- [ ] attention: REVIEW-1204 residuals carried by name: two live answers after edit + newer answer (S2 reducer keeps the same-comment priority; the receiver rule lives in H-6), re-archive notice (S2 reducer: `archived` wins over `edited`), NaN guard on the prune floor (S8, poller side — out of this PR).
+- [ ] acknowledge: F-4 case 3 (backtick-wrapped line) — pinned behaviour: strip one enclosing backtick pair before parsing (recommendation of SUPPORT-PASS).
+- [ ] acknowledge: F-4 case 4 (multi-line prose followed by the line) — fail-closed: yields `[]`; the H-6 rule shows the raw body.
 
 ## AI Flaky tests
-- [x] None expected. No AI path is touched.
+- [x] None expected. No AI path is touched; all tests are deterministic (enumerated fixtures, no runtime randomness).
 
 ## Orchestration Mode (AI-selected)
-- [x] Mono-branch. One builder, one test cycle.
+- [x] Mono-branch. One builder, one PR, one test cycle.
 
 ## UAT Management (in orchestration context)
-- [x] Screenshots under `tmp/login-ds-shots/` for light/dark at 1440 and 390 px. Owner UAT after CI.
+- [x] No UI surface changes; UAT is the package test suite plus CI. Cross-review by Gemini Helium on the PR.
 
 ## Plan / Todo (lot-based)
-- [x] Lot 1 — auth-ui 0.9.4 renders `<st-login-screen>` in `AuthLogin` with an optional Elements peer.
-- [x] Lot 1 gate — `make test-auth-ui` 64/64 and the selected fixture aligned on auth-ui 0.9.4.
-- [x] Lot 2 — IdP web and the sentropic UI install Elements 0.24.0 and pass the sign-up link.
-- [x] Lot 2 gate — `make build-idp-web` and `make typecheck-idp-web` pass.
-- [x] Lot 3 — E2E check that the DS screen renders and the passkey button calls the login options handler.
-- [x] Lot 4 — Screenshots, PR, CI green.
-- [x] Lot 5 — Federation buttons follow the server configuration (`GET /api/v1/auth/federation/providers`) on the IdP and the sentropic `/auth/login`; Google is optional and no button shows when nothing is configured.
-- [x] Lot 6 — Review round 2: per-host federation callback with blank overrides ignored, lost-device and sign-up links active during a pending passkey request.
-- [x] Lot 6 — `/auth/federation/verify-email` on the IdP and sentropic hosts (auth-ui `AuthFederationVerifyEmail`), IdP register follows the configured providers.
-- [x] Lot 6 — Elements 0.24.1 on both hosts (constructable stylesheet), smoke and e2e require the provider list and cover an inert GitHub provider.
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Read `rules/MASTER.md`, `rules/workflow.md`, the design set (REVIEW-opus, SUPPORT-PASS, carbon-output, C0–C12 contract, h4c-report) and the fixtures README.
+  - [x] Read the source PRs #1195, #1206, #1199, #1204 in rhanka/h2a (`gh pr diff`, `git show` on the head refs).
+  - [x] Confirm branch `feat/return-flow-grammar-envelope` at `9c7a5c869` (origin/main); worktree is the lane clone `tmp/clones/rf-s12`.
+  - [x] Baseline green: `make build-comments` + `make test-comments` (16 files, 113 tests) with `DOCKER_CONTEXT=kiri ENV=test-rf-s12`.
+  - [x] Environment mapping: `ENV=test-rf-s12`, API_PORT=9651, UI_PORT=5951, MAILDEV_UI_PORT=1651; `ENV` last; `DOCKER_CONTEXT=kiri`.
+  - [x] Scope boundaries validated above; no exception needed.
+
+- [ ] **Lot 1 (S1) — response-line grammar in `@sentropic/comments`**
+  - [ ] `packages/comments/src/decision-answer/response-line.ts`: `optionCode`, `decisionCodes`, `formatOptionLabel`, `formatAnswerComment`, `responseLine`, `parseResponseLine` (with the optional single leading `Réponse :` label, NFC-normalized before matching), `ParsedAnswer`. Pure, browser-safe.
+  - [ ] `packages/comments/src/decision-answer/index.ts` + subpath export `./decision-answer` in `packages/comments/package.json`; root `index.ts` re-exports the grammar.
+  - [ ] `packages/comments/tests/decision-answer-response-line.spec.ts`: the #1195 property tests (round-trip, hostile labels/comments, newline separators, prose fail-closed, enumerated 8,424-case property run, phantom-answer and forged-note guards) + #1206 tests 8–9 (label accepted forms: NBSP, narrow NBSP, lowercase, no accent, no space before colon, newline after label; refused forms: repeated, misplaced, `Ma réponse :`, `Réponses :`, `Re:`, `;`, `::`) + the four F-4 cases (NFC vs NFD, Track reserved line `Réponse : aucune décision en attente` → `[]`, one enclosing backtick pair stripped, multi-line prose + line → `[]`).
+  - [ ] Import-graph test: `./decision-answer` sources contain no `node:`, hono or zod import (F13).
+  - [ ] Lot gate: `make typecheck-comments` + `make test-comments` + `make build-comments` green.
+
+- [ ] **Lot 2 (S2) — validator, binding, reducer, envelope id**
+  - [ ] `packages/comments/src/decision-answer/envelope.ts`: `decisionAnswerEnvelopeId` (`dra:` + sha256 of `artifactId|commentId|editedAt|live-or-archived`, first 24 hex — F2 correction), `validateDecisionAnswerBody` (closed C7 schema; unknown field such as `ownerProof`/`answeredBy` or `attestation !== "none"` is a rejection), `bindDecisions` (C5 order: archived → stale/unknown-release → unknown-code → unanswered → bound; question map keeps `trackDecisionId`), `capCommentBody` (8 KiB UTF-8 cap with `bodyTruncated`), and the C6.1 reducer `reduceDecisionAnswer` (same-comment edit/archive always supersedes with notice `edited`/`archived`, `archived` wins on re-archive; cross-comment supersede only between `bound` decisions with notice `newer-answer`; non-bound never supersedes).
+  - [ ] `packages/comments/tests/fixtures/return-flow/`: recorded fixtures 1–2 copied from `sentropic-apps/fixtures/return-flow/` with their README.
+  - [ ] `packages/comments/tests/decision-answer-envelope.spec.ts`: the #1199 failing-first tests (bound answer binds both decisions; stale/unknown/null release never binds; closed schema rejects `ownerProof`/`answeredBy`/`attestation`; deterministic id collapses a redelivery; 8 KiB cap) + #1204 F-2/F-3 RED tests (edit after delivery supersedes with notice `edited`; archive after delivery supersedes with notice `archived`; a non-bound comment never supersedes a bound answer) + test 17 of #1206 (the real owner answer `Réponse : D1 A · D2 B` binds both decisions) + fixture-driven tests over recorded fixtures 1–2 (witness `threadReleaseId === publishedReleaseId` proves G1; the archived fixture comment binds `archived`; the stale fixture comment binds `stale-release`).
+  - [ ] Lot gate: `make typecheck-comments` + `make test-comments` + `make build-comments` green.
+
+- [ ] **Lot 3 — Package release mechanics**
+  - [ ] Bump `packages/comments/package.json` to `0.5.0` (minor: new exported subpath; registry version is 0.4.0) and add the CHANGELOG entry.
+  - [ ] `make pack-comments ENV=test-rf-s12` green (manifest guard).
+
+- [ ] **Lot 4 — Final validation and PR**
+  - [ ] Full gate: `make typecheck-comments`, `make test-comments`, `make build-comments`, `make pack-comments` all green under `nice -n 19`, `DOCKER_CONTEXT=kiri`, `ENV=test-rf-s12`.
+  - [ ] `make scope-check ENV=test-rf-s12` clean before every commit.
+  - [ ] Push, open the PR ready (not draft) with this BRANCH.md as the body, watch CI with `gh`, fix every red job this branch causes.
+  - [ ] Drive to merge-ready: pushed, CI green, every review finding closed. Do NOT merge — the conductor merges on the stp-apps recommendation.
+  - [ ] Cleanup: `make clean-node-modules`, `make down ENV=test-rf-s12`, purge test image tags.
