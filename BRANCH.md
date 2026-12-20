@@ -60,7 +60,7 @@
   - [x] Update existing `llm-mesh` and `api` test projections for `gemini-4-helium`.
   - [x] Add direct Gemini API key test (`createLlmMesh` + `GeminiAdapter` with `gemini:gemini-4-helium`).
   - [x] Add Cloud Code route tests for both `gemini-4-helium` and `gemini-helium` alias (`gemini-helium-{low,medium,high,xhigh}`).
-- [ ] **Lot 3 — Verification, lock integrity, and PR finalization**
-  - [ ] Run `check-llm-model-equivalences`, `typecheck-llm-mesh`, `lint-llm-mesh`, `test-llm-mesh`, and scoped `api` tests on `DOCKER_CONTEXT=kiri`.
-  - [ ] Refresh `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json` integrity if changed.
-  - [ ] Run `make scope-check`, commit atomically via `make commit`, push to PR #1291, monitor CI, and clean up `node_modules`.
+- [x] **Lot 3 — Verification, lock integrity, and PR finalization**
+  - [x] Run `check-llm-model-equivalences`, `typecheck-llm-mesh`, `lint-llm-mesh`, `test-llm-mesh` (`138/138`, `2289/2289`), `pack-llm-mesh`, and `test-llm-gateway SCOPE=tests/target.test.ts` on `DOCKER_CONTEXT=kiri`.
+  - [x] Refresh `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json` integrity (`sha512-hrL80Z3qeb7ZFQgaSJ2GNmupdecXvdoQH0wlGn1gzoeCWo0qNwnmnHeWpQf8RsEt+GkJ4XpQyqf4rDp+lE8tWA==`, `sha256=7355e6692c0c5e2058bdd90256049f7889e5f446cfeceeba784f266b4302849e`).
+  - [x] Run `make scope-check`, commit atomically via `make commit`, push to PR #1291, monitor CI, and clean up `node_modules`.
