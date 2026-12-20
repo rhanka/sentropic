@@ -21,3 +21,4 @@ configMapGenerator:
     files:
       - step-up-schema.sql
       - audit-schema.sql
+      - enrollment.sql
