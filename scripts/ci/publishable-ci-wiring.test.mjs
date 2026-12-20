@@ -993,13 +993,20 @@ test('consumer contracts: documentation-only PR agrees with real workflow dispat
   for (const file of ['vendor/uncovered.ts', 'docs/runtime.ts', 'spec/runtime.js']) {
     const { kind } = classifyCompatibility({ files: ['README.md', file], packages });
     assert.equal(kind, 'unknown');
-    // Q4: on pull_request the heavy suites are deferred to the merge queue,
-    // so the fail-closed proof names a lane that stays required there; on
-    // merge_group the heavy lanes are required again and test-e2e is named.
+    // Q4 + FIX ROUND 3: on an unlabeled pull_request the heavy suites are
+    // deferred to the conductor merge train, so the fail-closed proof names
+    // a lane that stays required there; on merge_group the heavy lanes are
+    // required again and test-e2e is named.
     const pr = verifyDispatch({ kind, boundaries, workflow: ci, workflowText, changes: {}, event: 'pull_request' });
     assert.equal(pr.ok, false);
     assert.ok(pr.problems.some(problem => problem.includes('test-api-unit-integration') && problem.includes('not selected')),
       `pull_request names a still-required lane: ${pr.problems.join('; ')}`);
+    // A merge-train labeled pull_request requires the heavy lanes again.
+    const labeled = verifyDispatch({ kind, boundaries, workflow: ci, workflowText,
+      changes: { merge_train: 'true' }, event: 'pull_request' });
+    assert.equal(labeled.ok, false);
+    assert.ok(labeled.problems.some(problem => problem.includes('test-e2e') && problem.includes('not selected')),
+      `labeled pull_request names test-e2e: ${labeled.problems.join('; ')}`);
     const queue = verifyDispatch({ kind, boundaries, workflow: ci, workflowText, changes: {}, event: 'merge_group' });
     assert.equal(queue.ok, false);
     assert.ok(queue.problems.some(problem => problem.includes('test-e2e') && problem.includes('not selected')),

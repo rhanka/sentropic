@@ -102,6 +102,7 @@ test('ci-gate fail-closed holds end-to-end on the real workflow under merge_grou
   empty.manifest_guard = 'false';
   empty.package_candidates = 'false';
   empty.tested_tree = 'false';
+  empty.merge_train = 'false';
   // Matrix jobs expand to member names ("test-e2e (group-a, 00 02 06 10)"):
   // match the bare job id as a prefix.
   const isJob = (row, name) => row.job === name || row.job.startsWith(`${name} (`);
@@ -115,22 +116,24 @@ test('ci-gate fail-closed holds end-to-end on the real workflow under merge_grou
     assert.ok(!selected.some((row) => isJob(row, 'test-e2e')),
       `${event}: test-e2e excluded when the affected set is empty`);
     // And the same workflow with every lane selected keeps the event-appropriate
-    // heavy lane required: a skip there must fail the gate. On pull_request
-    // Q4 defers test-e2e to the merge queue, so the proof lane is test-ui
-    // (still selected on PRs); on merge_group it is test-e2e itself.
-    // tested_tree stays 'false': same-tree evidence is what legitimately
-    // short-circuits the heavy suites.
+    // heavy lane required: a skip there must fail the gate. On an unlabeled
+    // pull_request Q4 + FIX ROUND 3 defer test-e2e to the conductor merge
+    // train, so the proof lane is test-ui (still selected on PRs); on
+    // merge_group it is test-e2e itself. tested_tree stays 'false':
+    // same-tree evidence is what legitimately short-circuits the heavy suites.
     const full = Object.fromEntries(Object.keys(empty).map((key) => [key, 'true']));
     full.tested_tree = 'false';
+    full.merge_train = 'false';
     const proofLane = event === 'pull_request' ? 'test-ui' : 'test-e2e';
     const fullExpected = workflowExpected(ci, { changes: full, event, ref: 'refs/heads/main' });
-    // Q4: on pull_request the heavy suites are excluded by event, explicitly.
+    // Q4 + FIX ROUND 3: on an unlabeled pull_request the heavy suites are
+    // excluded by event and label, explicitly.
     if (event === 'pull_request') {
       assert.ok(!fullExpected.some((row) => isJob(row, 'test-e2e') && row.selected),
-        'pull_request: test-e2e is excluded by event under full lanes (Q4)');
+        'pull_request: test-e2e is excluded by event and label under full lanes (Q4 + merge train)');
     } else {
       assert.ok(fullExpected.some((row) => isJob(row, 'test-e2e') && row.selected),
-        `${event}: test-e2e stays selected under full lanes (Q4)`);
+        `${event}: test-e2e stays selected under full lanes (Q4 + merge train)`);
     }
     const runRow = (row, skipJob = null) => ({
       job: row.job,
