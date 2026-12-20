@@ -80,10 +80,10 @@ Add the `@sentropic/cluster-mesh@0.33.0` workstation subpaths, reconcile SG-8 `c
   - [x] Add `control-reclaim.ts` and `index.ts` re-exporting moved helpers for zero-duplication re-pointing in `h2a`.
   - [x] Add `tests/workstation/terminal.spec.ts` covering `screen-shadow`, `cli-question`, `terminal-reply-filter`, and `control-reclaim`.
 
-- [ ] **Lot 5 — Process-pilot ports, import-graph guard, exports & version `0.33.0`**
-  - [ ] Add `src/workstation/process-pilot/index.ts` (FOUNDATION Point 3 port declarations).
-  - [ ] Add `tests/workstation/subpath-imports.spec.ts` enforcing browser-safe vs Node-only and banned dependency rules across `./workstation/*`, `./trunk`, and client `./node-enrolment`.
-  - [ ] Add subpath exports and bump `packages/cluster-mesh/package.json` `0.31.5 -> 0.33.0`, update `CHANGELOG.md`, and add `tests/workstation/package-surface.spec.ts`.
+- [x] **Lot 5 — Process-pilot ports, import-graph guard, exports & version `0.33.0`**
+  - [x] Add `src/workstation/process-pilot/index.ts` (FOUNDATION Point 3 port declarations).
+  - [x] Add `tests/workstation/subpath-imports.spec.ts` enforcing browser-safe vs Node-only and banned dependency rules across `./workstation/*`, `./trunk`, and client `./node-enrolment`.
+  - [x] Add subpath exports and bump `packages/cluster-mesh/package.json` `0.31.5 -> 0.33.0`, update `CHANGELOG.md`, and add `tests/workstation/package-surface.spec.ts`.
 
 - [ ] **Lot 6 — Final validation & PR**
   - [ ] Run `make scope-check`.
