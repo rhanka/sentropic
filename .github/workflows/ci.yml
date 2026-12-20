@@ -481,6 +481,11 @@ jobs:
             --base "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}" \
             --head "${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}" \
             --passthrough-json "$PUBLISH_FILTERS_JSON"
+      # The git-dependent affected-set tests need a real git binary: they run
+      # here on the host runner (ubuntu-latest), not in the git-less
+      # MANIFEST_GUARD_IMAGE container behind make test-ci-static.
+      - name: Test the affected-set git diff computation
+        run: node --test scripts/ci/ci-affected-set-git.test.mjs
       - name: Select E2 topic and final integration qualification (BR-E2-EX1)
         id: engram_e2_scope
         env:
