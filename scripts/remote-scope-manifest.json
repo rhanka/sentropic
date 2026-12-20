@@ -31,7 +31,10 @@
       "packages/h2a/src/runtime/native-terminal/terminal-modes.ts",
       "packages/h2a/src/runtime/native-terminal/reset-relay.ts",
       "packages/h2a/src/runtime/native-terminal/session-links.ts",
-      "packages/h2a/src/runtime/identity/durable.ts"
+      "packages/h2a/src/runtime/identity/durable.ts",
+      "packages/h2a/src/runtime/local-files/locks.ts",
+      "packages/h2a/src/runtime/local-files/succession-lock.ts",
+      "packages/h2a/src/canonical.ts"
     ],
     "excludePrefixes": [],
     "moveSourcesCountedOnH2a": [
@@ -61,7 +64,12 @@
       "packages/h2a/src/runtime/native-terminal/terminal-modes.ts",
       "packages/h2a/src/runtime/native-terminal/reset-relay.ts",
       "packages/h2a/src/runtime/native-terminal/session-links.ts",
-      "packages/h2a/src/runtime/identity/durable.ts"
+      "packages/h2a/src/runtime/identity/durable.ts",
+      "packages/h2a/src/runtime/local-files/locks.ts",
+      "packages/h2a/src/runtime/local-files/succession-lock.ts",
+      "packages/h2a/src/canonical.ts",
+      "packages/h2a/src/runtime/remote-agent/types.ts",
+      "packages/h2a/src/runtime/remote-agent/trunk-contract.ts"
     ]
   },
   "g0ExcludedTooling": [
