@@ -4,7 +4,10 @@ import { CURSOR_MAX_BYTES, CURSOR_MAX_LIMIT } from './cursor';
 const text = z.string().min(1).regex(/\S/u).refine(v => !v.includes('\0'));
 const workspaceId = text.max(128);
 const cloneId = z.string().regex(/^clone:[a-zA-Z0-9._:-]+$/u);
-const dateIso = z.string().regex(/^\d{4}-\d{2}-\d{2}$/u).refine(v => !Number.isNaN(Date.parse(`${v}T00:00:00.000Z`)));
+const dateIso = z.string().regex(/^\d{4}-\d{2}-\d{2}$/u).refine(v => {
+  const parsed = new Date(`${v}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === v;
+}, 'Invalid calendar date');
 const commitOid = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u);
 const limit = z.number().int().positive().max(CURSOR_MAX_LIMIT);
 const cursor = z.string().min(1).max(CURSOR_MAX_BYTES);
@@ -14,6 +17,19 @@ export const SLOC_BASIS_NOTE =
   'default_branch and merged_prs totals can legitimately differ due to direct commits, non-default base branches, UTC boundary timing, and partial PR attribution.' as const;
 
 export const SLOC_WINDOW = z.enum(['7d', '30d', '90d', '180d', '365d', 'all']);
+export type SlocWindow = z.infer<typeof SLOC_WINDOW>;
+
+const WINDOW_DAYS: Record<Exclude<SlocWindow, 'all'>, number> = {
+  '7d': 7, '30d': 30, '90d': 90, '180d': 180, '365d': 365,
+};
+
+// Maps a summary window to an inclusive UTC day range [from, to]; 'all' returns nulls.
+export const slocWindowRange = (window: SlocWindow, now: Date = new Date()): { from: string | null; to: string | null } => {
+  if (window === 'all') return { from: null, to: null };
+  const to = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const from = new Date(to.getTime() - (WINDOW_DAYS[window] - 1) * 86_400_000);
+  return { from: from.toISOString().slice(0, 10), to: to.toISOString().slice(0, 10) };
+};
 export const SLOC_BASIS = z.enum(['default_branch', 'merged_prs']);
 export const SLOC_GRANULARITY = z.enum(['day', 'week', 'month']);
 export const SLOC_GROUP_BY = z.enum(['total', 'workspace', 'repo']);
