@@ -59,6 +59,16 @@ export const DEEPSEEK_FLASH_ALIAS = 'deepseek-4.1-flash';
 export const MISTRAL_5_FLASH_DATED_ALIAS = 'mistral-5-0-flash';
 export const MISTRAL_5_NANO_DATED_ALIAS = 'mistral-5-0-nano';
 
+/**
+ * Cloud Code catalogue alias for Gemini 4 Helium (owner request 2026-12-19).
+ * Google's direct Gemini API lists `models/gemini-4-helium`, while Cloud Code
+ * `fetchAvailableModels` announces `gemini-helium-{low,medium,high,xhigh}`
+ * without the `4-` generation segment. The alias dereferences to the canonical
+ * `gemini-4-helium` profile in `normalizeExactModelId` (effort suffixes stay
+ * routing controls).
+ */
+export const GEMINI_HELIUM_CLOUD_CODE_ALIAS = 'gemini-helium';
+
 export const DEFAULT_TARGET_MAPPINGS: Readonly<Record<string, TargetMapping>> = {
   'muse-spark-1.3': {
     providerId: 'muse', transportProviderId: 'muse', model: 'muse-spark-1.3',
@@ -125,6 +135,12 @@ export const DEFAULT_TARGET_MAPPINGS: Readonly<Record<string, TargetMapping>> = 
   },
   'gemini-4-hydrogen': {
     providerId: 'gemini', transportProviderId: 'cloud-code', model: 'gemini-4-hydrogen',
+  },
+  'gemini-4-helium': {
+    providerId: 'gemini', transportProviderId: 'cloud-code', model: 'gemini-4-helium',
+  },
+  [GEMINI_HELIUM_CLOUD_CODE_ALIAS]: {
+    providerId: 'gemini', transportProviderId: 'cloud-code', model: 'gemini-4-helium',
   },
   'gemini-4-neon': {
     providerId: 'gemini', transportProviderId: 'cloud-code', model: 'gemini-4-neon',
@@ -683,6 +699,7 @@ export const normalizeExactModelId = (model: string): string => {
   if (base === DEEPSEEK_FLASH_ALIAS) return 'deepseek-v4-1-flash-1017';
   if (base === MISTRAL_5_FLASH_DATED_ALIAS) return 'mistral-5-flash';
   if (base === MISTRAL_5_NANO_DATED_ALIAS) return 'mistral-5-nano';
+  if (base === GEMINI_HELIUM_CLOUD_CODE_ALIAS) return 'gemini-4-helium';
   if (modelProfiles.some((profile) => profile.modelId === model)) return model;
   return modelProfiles.some((profile) => profile.modelId === base)
     || STANDARD_ROUTE_DEFINITIONS.some((definition) => definition.requestedId === base)
