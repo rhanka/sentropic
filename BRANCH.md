@@ -83,15 +83,15 @@ Add `@sentropic/cluster-mesh/workstation/lane-pilot` and the `cluster-mesh-lane`
   - [x] Implement `runtime-pin.ts` (Node >= 24.15.0 guard + pinned install plan), `doctor.ts`, and `index.ts` (`LanePilotPort`).
   - [x] Implement `cli.ts` (`run`, `status`, `doctor`, `_supervise`), `scripts/install-lane-pilot.sh`, export `./workstation/lane-pilot` + bin `cluster-mesh-lane`, bump version to `0.34.0`.
 
-- [ ] **Lot 5 — Unit & Linux namespace acceptance tests**
-  - [ ] Add `tests/workstation/lane-pilot-policy.spec.ts` (A.1, N2).
-  - [ ] Add `tests/workstation/lane-pilot-admission.spec.ts` (A.2, A.3, B5, M4, N3 lock).
-  - [ ] Add `tests/workstation/lane-pilot-gate.spec.ts` (A.4).
-  - [ ] Add `tests/workstation/lane-pilot-cage.spec.ts` (A.5, A.6, B1, B3, M2, N1).
-  - [ ] Add `tests/workstation/lane-pilot-git-audit.spec.ts` (A.7, B2, B4).
-  - [ ] Add `tests/workstation/lane-pilot-profiles.spec.ts` (A.8, A.9, M3).
-  - [ ] Add `tests/workstation/lane-pilot-supervisor.spec.ts` (A.10, A.11, A.12, N3 service/reaper, doctor, CLI).
-  - [ ] Update `tests/workstation/package-surface.spec.ts` and `tests/workstation/subpath-imports.spec.ts`.
+- [x] **Lot 5 — Unit & Linux namespace acceptance tests**
+  - [x] Add `tests/workstation/lane-pilot-policy.spec.ts` (A.1, N2).
+  - [x] Add `tests/workstation/lane-pilot-admission.spec.ts` (A.2, A.3, B5, M4, N3 lock).
+  - [x] Add `tests/workstation/lane-pilot-gate.spec.ts` (A.4).
+  - [x] Add `tests/workstation/lane-pilot-cage.spec.ts` (A.5, A.6, B1, B3, M2, N1).
+  - [x] Add `tests/workstation/lane-pilot-git-audit.spec.ts` (A.7, B2, B4).
+  - [x] Add `tests/workstation/lane-pilot-profiles.spec.ts` (A.8, A.9, M3).
+  - [x] Add `tests/workstation/lane-pilot-supervisor.spec.ts` (A.10, A.11, A.12, N3 service/reaper, doctor, CLI).
+  - [x] Update `tests/workstation/package-surface.spec.ts` and `tests/workstation/subpath-imports.spec.ts`.
 
 - [ ] **Lot 6 — Final validation & draft PR**
   - [ ] Run bounded `make typecheck-cluster-mesh`, `make lint-cluster-mesh`, `make build-cluster-mesh`, and `make test-cluster-mesh` (`ENV=test-lane-pilot`).
