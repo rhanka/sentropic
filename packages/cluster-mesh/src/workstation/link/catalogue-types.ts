@@ -1,21 +1,28 @@
 /**
- * Catalogue constants and session row types taken over from h2a's
- * `remote-agent/types.ts` so PR-H2 can delete `types.ts`, `trunk-contract.ts`,
- * and `wire-ids.ts` together.
+ * Catalogue presence helpers layered on top of verbatim h2a
+ * `remote-agent/types.ts` (moved to `./types.ts`). Shared wire constants and
+ * types are re-exported directly from `./types.js` so there is a single source
+ * of truth.
  */
 
-import { jcsCanonicalize } from '../../node-enrolment/wire.js';
-
-export const CATALOGUE_MAX_ROWS = 512 as const;
-export const CATALOGUE_ROW_MAX_BYTES = 480 as const;
-export const CATALOGUE_SNAPSHOT_MAX_BYTES = 262144 as const;
-export const CATALOGUE_LABEL_MAX_BYTES = 64 as const;
-export const CATALOGUE_LABEL_PREFIX_MAX_BYTES = 61 as const;
-export const CATALOGUE_ID_MAX_BYTES = 36 as const;
-export const CATALOGUE_PART_MAX_ROWS = 16 as const;
-export const CATALOGUE_SNAPSHOT_MAX_PARTS = 32 as const;
-export const CATALOGUE_DELTA_MAX_ENTRIES = 16 as const;
-export const CATALOGUE_RECORD_MAX_BYTES = 8192 as const;
+export {
+  CATALOGUE_DELTA_MAX_ENTRIES,
+  CATALOGUE_ID_MAX_BYTES,
+  CATALOGUE_LABEL_MAX_BYTES,
+  CATALOGUE_LABEL_PREFIX_MAX_BYTES,
+  CATALOGUE_MAX_ROWS,
+  CATALOGUE_PART_MAX_ROWS,
+  CATALOGUE_RECORD_MAX_BYTES,
+  CATALOGUE_ROW_MAX_BYTES,
+  CATALOGUE_SNAPSHOT_MAX_BYTES,
+  CATALOGUE_SNAPSHOT_MAX_PARTS,
+  canonicalTrunkJson,
+  type CatalogueInstanceStatus,
+  type CatalogueOperabilityReason,
+  type CatalogueWireRow,
+  type InventoryHostKind,
+} from './types.js';
+import type { CatalogueSessionRow as WireCatalogueSessionRow } from './types.js';
 
 export const WORK_STATUSES = [
   'working',
@@ -25,18 +32,6 @@ export const WORK_STATUSES = [
   'stopping',
   'unknown',
 ] as const;
-
-export type InventoryHostKind = 'native' | 'tmux' | 'unknown';
-export type CatalogueInstanceStatus = 'live' | 'revoked';
-export type CatalogueOperabilityReason =
-  | 'excluded'
-  | 'non-native'
-  | 'revoked'
-  | 'not-running'
-  | 'missing-presence'
-  | 'not-shared'
-  | 'not-operable-tmux'
-  | 'open-with-h2a-to-operate';
 
 export interface CatalogueLaunchContext {
   readonly cwd?: string;
@@ -75,30 +70,10 @@ export interface CataloguePresenceSession {
   readonly [key: string]: unknown;
 }
 
-export interface CatalogueSessionRow {
-  readonly sessionId: string;
-  readonly instance?: string;
-  readonly instanceId?: string;
-  readonly instanceStatus?: CatalogueInstanceStatus;
-  readonly host?: string;
-  readonly name?: string;
-  readonly workspaceLabel?: string;
-  readonly startedAt?: string;
-  readonly heartbeatAt?: string;
-  readonly state: string;
-  readonly workStatus?: string;
-  readonly hostKind: InventoryHostKind;
-  readonly operable: boolean;
-  readonly excluded?: boolean;
-  readonly operabilityReason?: CatalogueOperabilityReason;
-  readonly generation?: string;
-  readonly incarnation?: string;
-  readonly shareRevision?: string;
+/**
+ * Extends verbatim h2a `CatalogueSessionRow` with Sentropic's optional
+ * verified `workspaceId` field used by catalogue privacy projection.
+ */
+export interface CatalogueSessionRow extends WireCatalogueSessionRow {
   readonly workspaceId?: string;
-}
-
-export type CatalogueWireRow = Readonly<Record<string, unknown>>;
-
-export function canonicalTrunkJson(value: unknown): string {
-  return jcsCanonicalize(value);
 }
