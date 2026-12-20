@@ -3,18 +3,22 @@
 // checks (client authentication, redirect URI, PKCE, single-use codes) and
 // replaces the passkey prompt with one button.
 import { createHash, generateKeyPairSync, randomUUID, sign, timingSafeEqual } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { text } from 'node:stream/consumers';
 import type { RecordEvent, Tier } from './tier.ts';
 
 interface Authorization { readonly state: string; readonly nonce: string; readonly challenge: string }
 
+const login = readFileSync(new URL('./login.html', import.meta.url), 'utf8');
+const loginAssets = new Set(['/assets/login.js', '/assets/login.css', '/assets/entropic.css', '/assets/base.css', '/assets/inter.woff2']);
+
 const json = (response: ServerResponse, status: number, body: unknown) => {
   response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(body));
 };
 const base64url = (value: string | Uint8Array) => Buffer.from(value).toString('base64url');
 
-export function createIssuer(tier: Tier, record: RecordEvent) {
+export function createIssuer(tier: Tier, record: RecordEvent, assetOrigin = 'http://127.0.0.1:8080') {
   const keys = generateKeyPairSync('ed25519');
   const kid = 'gate-key-1';
   const jwk = { ...keys.publicKey.export({ format: 'jwk' }), alg: 'EdDSA', kid, use: 'sig' };
@@ -47,11 +51,9 @@ export function createIssuer(tier: Tier, record: RecordEvent) {
     response.writeHead(200, {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
-      'content-security-policy': `default-src 'none'; form-action 'self' ${tier.origin}; frame-ancestors 'none'`,
+      'content-security-policy': `default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self' ${tier.origin}; frame-ancestors 'none'`,
       'referrer-policy': 'no-referrer',
-    }).end('<!doctype html><html lang="en"><head><title>Gate passkey</title></head><body><h1>Gate passkey confirmation</h1>' +
-      `<form method="post" action="/gate/approve"><input type="hidden" name="id" value="${id}">` +
-      '<button type="submit" id="gate-approve">Confirm the passkey</button></form></body></html>');
+    }).end(login.replaceAll('{{id}}', id));
   }
 
   async function approve(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -85,7 +87,16 @@ export function createIssuer(tier: Tier, record: RecordEvent) {
     const url = new URL(request.url ?? '/', tier.issuer);
     // The provider sets no cookie, so one here could only have leaked from Remote.
     if (request.headers.cookie !== undefined) record('issuer-saw-cookie');
+    // Serve the candidate's built login assets on the issuer origin, without
+    // forwarding any browser headers or allowing an upstream redirect.
+    if (request.method === 'GET' && loginAssets.has(url.pathname)) {
+      const asset = await fetch(assetOrigin + url.pathname, { redirect: 'error' });
+      response.writeHead(asset.status, { 'content-type': asset.headers.get('content-type')! });
+      response.end(Buffer.from(await asset.arrayBuffer()));
+      return;
+    }
     switch (`${request.method} ${url.pathname}`) {
+      case 'GET /api/v1/auth/federation/providers': return json(response, 200, { providers: [] });
       case 'GET /.well-known/openid-configuration': return json(response, 200, {
         issuer: tier.issuer,
         authorization_endpoint: `${tier.issuer}/api/v1/auth/oauth/authorize`,

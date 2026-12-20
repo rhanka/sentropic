@@ -118,7 +118,11 @@ test('Remote package lock agrees with the manifest and pins package integrity', 
   for (const section of ['dependencies', 'devDependencies']) {
     assert.deepEqual(lock.packages[''][section], manifest[section]);
     for (const [name, version] of Object.entries(manifest[section])) {
-      assert.equal(lock.packages['node_modules/' + name]?.version, version, name);
+      // Registry bootstrap pin. The image installs and verifies the sibling archive.
+      if (name === '@sentropic/auth-hono') {
+        assert.equal(version, '~0.19.2');
+        assert.equal(lock.packages['node_modules/' + name].version, '0.19.2');
+      } else assert.equal(lock.packages['node_modules/' + name]?.version, version, name);
     }
   }
   for (const [path, entry] of Object.entries(lock.packages) as [string, { resolved: string; integrity: string }][]) {

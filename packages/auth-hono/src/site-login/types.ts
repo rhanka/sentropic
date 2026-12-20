@@ -21,7 +21,7 @@ export interface SiteLoginSession {
  * Request-bound step-up purposes. `site-login` is deliberately absent: an initial
  * login ceremony is never accepted as an approval or anomaly proof.
  */
-export type StepUpPurpose = 'operate-acquire' | 'enrol-approve' | 'anomaly-step-up';
+export type StepUpPurpose = 'operate-acquire' | 'enrol-approve' | 'enrol-deny' | 'anomaly-step-up';
 
 /**
  * What a step-up proof authorizes, beyond its own `{ purpose, targetId }`:
@@ -58,6 +58,8 @@ export interface StepUpProof {
   readonly client: string;
   readonly tenantId: string;
   readonly authTime: number; // epoch seconds
+  /** Verified ID token issuance for the enrollment authority, epoch seconds. */
+  readonly tokenIssuedAt?: number;
   readonly expiresAt: number; // epoch ms
 }
 

@@ -1,6 +1,6 @@
 export const remoteMounts = {
   clusterMesh: { path: '/', mounts: { '/apps': '/' } },
-  enrolment: '/enrolment/v1',
+  enrollment: '/enrolment/v1',
   siteLogin: { path: '/auth', stepUp: { method: 'POST', path: '/auth/step-up' } },
   trunk: '/trunk/v1',
 } as const;
@@ -9,13 +9,13 @@ export interface ClusterMeshMountPort<Router> {
   mount(
     root: Router,
     options: typeof remoteMounts.clusterMesh & {
-      readonly modules: { readonly '/apps': EnrolmentModulePort<Router> };
+      readonly modules: { readonly '/apps': EnrollmentModulePort<Router> };
     },
   ): void;
 }
 
-export interface EnrolmentModulePort<Router> {
-  readonly path: typeof remoteMounts.enrolment;
+export interface EnrollmentModulePort<Router> {
+  readonly path: typeof remoteMounts.enrollment;
   createRouter(): Router;
 }
 
@@ -40,7 +40,7 @@ export interface AuditSinkPort<Receipt> {
 }
 
 /** Frozen `@sentropic/auth-hono/site-login` 0.19.0 step-up contract types (MONDAY.md §2.4). */
-export type StepUpPurpose = 'operate-acquire' | 'enrol-approve' | 'anomaly-step-up';
+export type StepUpPurpose = 'operate-acquire' | 'enrol-approve' | 'enrol-deny' | 'anomaly-step-up';
 
 export type StepUpBinding =
   | { readonly kind: 'connection'; readonly value: string }
@@ -77,8 +77,8 @@ export interface StepUpConsumeRequest {
   readonly purpose: StepUpPurpose;
   readonly targetId: string;
   readonly binding: StepUpBinding;
-  readonly meshId?: 'remote-preprod' | 'remote-prod';
-  readonly tenantId?: 'sentropic';
+  readonly meshId?: string;
+  readonly tenantId?: string;
   readonly loginJti?: string;
 }
 

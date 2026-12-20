@@ -79,7 +79,8 @@ if (phase === 'startup') {
   assert.equal(index.status, 302);
   assert.equal(index.headers.get('location'), '/auth/login');
   assert.equal(await index.text(), '');
-  assert.match(index.headers.get('content-security-policy') ?? '', /script-src 'self'/u);
+  assert.equal(index.headers.get('content-security-policy'),
+    `default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' wss://${new URL(origin).host}; frame-ancestors 'none'`);
   const json = await fetch(app + '/', { headers: { accept: 'application/json' }, redirect: 'manual' });
   assert.equal(json.status, 401);
   assert.equal(json.headers.has('location'), false);
@@ -92,7 +93,7 @@ if (phase === 'startup') {
   const html = readFileSync('src/ui/shell/index.html', 'utf8');
   const assets = [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/gu)].map((match) => match[1]);
   assert.ok(assets.some((path) => path.endsWith('.js')) && assets.some((path) => path.endsWith('.css')), html);
-  for (const path of [...assets, '/auth/step-up/blank', '/auth/step-up/done']) {
+  for (const path of [...assets, '/assets/login.js', '/assets/login.css', '/auth/step-up/blank', '/auth/step-up/done']) {
     const response = await fetch(app + path);
     assert.equal(response.status, 200, path);
     const bytes = await response.arrayBuffer();
