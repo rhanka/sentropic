@@ -55,7 +55,8 @@ export class PostgresLiveSlocStore implements LiveSlocStorePort {
     const tenantId = input.scope.tenantId;
     const now = new Date();
     return this.database.transaction(async (tx) => {
-      const seq = await this.generationSeq(tx, tenantId, input.cloneId, input.rulesVersion, input.generationId);
+      // Allocates the write-sequence row for this generation inside the transaction.
+      await this.generationSeq(tx, tenantId, input.cloneId, input.rulesVersion, input.generationId);
       const [prior] = await tx.select({ floor: liveGitSlocWatermarks.floorGenerationId })
         .from(liveGitSlocWatermarks)
         .where(and(eq(liveGitSlocWatermarks.tenantId, tenantId), eq(liveGitSlocWatermarks.cloneId, input.cloneId),
