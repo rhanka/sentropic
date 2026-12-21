@@ -1,0 +1,586 @@
+/**
+ * Session opt-in allowlist — default-deny, bound to the exact triple
+ * `(sid, hostGeneration, incarnation)` (MONDAY.md r3b `§4.3.4`, BRIEF §5).
+ *
+ * Stored beside `exclusions.json` under the same `<configDir>/remote-control/`
+ * directory: `share-allowlist.json` (0600, v1 terminal or v2 live, atomic rename under
+ * the SHARED `.exclusions.lock` used by `off` / `on`). Directory mode is 0700.
+ *
+ * A missing file means an empty allowlist: nothing is shared. A corrupt or
+ * unreadable file fails closed with `share-allowlist-unavailable`.
+ *
+ * r3b owner decision (`OC-S4`): an entry carries no isolation hash. Any local
+ * session of the owner can be opted in; exclusions remain an additional deny.
+ */
+
+import { randomBytes, randomUUID } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from "node:fs";
+import { join } from "node:path";
+
+import { LockTimeoutError, withLockSync } from "../local-files/locks.js";
+import {
+  isSidExcluded,
+  readExclusions,
+  resolveExclusionsDir,
+  validateSessionTarget,
+  type ExclusionsLocationOptions
+} from "./exclusions.js";
+import { isShareRevision } from "./authority-ids.js";
+import {
+  isRemoteControlEnabled,
+  isRemoteControlKilledByEnv,
+  REMOTE_CONTROL_DISABLED_MESSAGE,
+  REMOTE_CONTROL_DISABLED_REASON,
+  REMOTE_CONTROL_OFF_ENV
+} from "./flag.js";
+import { isCanonicalCatalogueSid, nativeCatalogueSid } from "./wire-ids.js";
+
+export const SHARE_MODE_OPT_IN = "opt-in" as const;
+export const SHARE_ALLOWLIST_FILENAME = "share-allowlist.json";
+
+export interface StoredShareOptInEntry {
+  readonly sid: string;
+  readonly hostGeneration: string;
+  readonly incarnation: string;
+  readonly optedInAt: string;
+  /**
+   * Fresh 128-bit base64url value minted on every successful opt-in (BRIEF
+   * r4 §5.3). A channel, lease or frame bound to a previous revision is
+   * invalid the moment a new one is written.
+   */
+  readonly shareRevision: string;
+  readonly liveChatRevision?: string;
+}
+
+/** Mint the 128-bit base64url revision of one successful opt-in. */
+export function mintShareRevision(): string {
+  return randomBytes(16).toString("base64url");
+}
+
+export interface StoredShareAllowlistFile {
+  readonly version: 1 | 2;
+  readonly entries: readonly StoredShareOptInEntry[];
+}
+
+export interface ShareTriple {
+  readonly sid: string;
+  readonly hostGeneration: string;
+  readonly incarnation: string;
+}
+
+export interface ShareAllowlistOptions extends ExclusionsLocationOptions {
+  readonly now?: () => number;
+}
+
+export type ShareAllowlistReadResult =
+  | { readonly ok: true; readonly file: StoredShareAllowlistFile }
+  | { readonly ok: false; readonly reason: "share-allowlist-unavailable"; readonly message: string };
+
+export type ShareOptInResult =
+  | { readonly ok: true; readonly entry: StoredShareOptInEntry; readonly replaced: boolean }
+  | {
+      readonly ok: false;
+      readonly reason:
+        | "killed-by-env"
+        | "remote-control-disabled"
+        | "invalid-session"
+        | "excluded"
+        | "exclusion-state-unavailable"
+        | "share-allowlist-unavailable";
+      readonly message: string;
+    };
+
+export type ShareOptOutResult =
+  | { readonly ok: true; readonly sessionId: string; readonly removed: boolean; readonly entries: readonly StoredShareOptInEntry[] }
+  | { readonly ok: false; readonly reason: "invalid-session" | "share-allowlist-unavailable"; readonly message: string };
+
+export type ShareRevokeAllResult =
+  | { readonly ok: true; readonly revoked: number; readonly entries: readonly StoredShareOptInEntry[] }
+  | { readonly ok: false; readonly reason: "share-allowlist-unavailable"; readonly message: string };
+
+export type ShareGateFailureReason =
+  | "excluded"
+  | "stale-incarnation"
+  | "stale-share-revision"
+  | "share-mode-not-opt-in"
+  | "share-allowlist-unavailable";
+
+export type ShareGateResult =
+  | { readonly allowed: true }
+  | {
+      readonly allowed: false;
+      readonly reason: ShareGateFailureReason;
+    };
+
+/** The gate's answer, in the vocabulary the terminal bridges already speak. */
+export type ShareGateDecision = ShareGateResult;
+
+/**
+ * BRIEF §3 "Startup rules": `H2A_REMOTE_SHARE_MODE=opt-in` behavior is
+ * required and there is no permissive default.
+ *
+ * `opt-in` is therefore the only mode this build implements, and it is what
+ * every environment resolves to — including an unset one. The parameter is kept
+ * so a caller reads the mode through this single function instead of the
+ * environment, which is what makes "no other mode" checkable rather than
+ * aspirational.
+ */
+export function resolveShareMode(env: Readonly<Record<string, string | undefined>> = process.env): typeof SHARE_MODE_OPT_IN {
+  return SHARE_MODE_OPT_IN;
+}
+
+export function resolveShareAllowlistFilePath(options: ExclusionsLocationOptions = {}): string {
+  return join(resolveExclusionsDir(options), SHARE_ALLOWLIST_FILENAME);
+}
+
+// Writers atomically replace this file, even for an off with no existing entry.
+// Compare the snapshot under the write lock after asynchronous inventory lookup.
+export function shareStoreStamp(options: ExclusionsLocationOptions): string {
+  const file = statSync(resolveShareAllowlistFilePath(options), { bigint: true, throwIfNoEntry: false });
+  return file ? [file.dev, file.ino, file.ctimeNs].join(":") : "absent";
+}
+
+function ensurePrivateDir(dir: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    chmodSync(dir, 0o700);
+  } catch {
+    // mode already requested on creation
+  }
+}
+
+function atomicWriteJson0600(dir: string, targetPath: string, payload: unknown): void {
+  ensurePrivateDir(dir);
+  const tmpPath = join(dir, `.tmp-${process.pid}-${randomUUID()}.json`);
+  const body = `${JSON.stringify(payload, null, 2)}\n`;
+  try {
+    writeFileSync(tmpPath, body, { encoding: "utf8", mode: 0o600 });
+    renameSync(tmpPath, targetPath);
+  } catch (err) {
+    try {
+      rmSync(tmpPath, { force: true });
+    } catch {
+      // ignore cleanup failure
+    }
+    throw err;
+  }
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
+// Keep the v1 layout readable by terminal-only installations whenever possible.
+function shareFile(entries: readonly StoredShareOptInEntry[]): StoredShareAllowlistFile {
+  return { version: entries.some(e => e.liveChatRevision !== undefined) ? 2 : 1, entries };
+}
+
+function parseShareAllowlistFile(raw: string): StoredShareAllowlistFile | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const obj = parsed as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (key !== "version" && key !== "entries") return null;
+  }
+  const version = obj["version"];
+  if ((version !== 1 && version !== 2) || !Array.isArray(obj["entries"])) return null;
+  const entries: StoredShareOptInEntry[] = [];
+  for (const item of obj["entries"] as unknown[]) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+    const rec = item as Record<string, unknown>;
+    const live = version === 2 && Object.hasOwn(rec, "liveChatRevision");
+    if (live && rec["liveChatRevision"] !== rec["shareRevision"]) return null;
+    const keys = Object.keys(rec).filter(key => !live || key !== "liveChatRevision").sort();
+    if (keys.length !== 5) return null;
+    if (
+      keys[0] !== "hostGeneration" ||
+      keys[1] !== "incarnation" ||
+      keys[2] !== "optedInAt" ||
+      keys[3] !== "shareRevision" ||
+      keys[4] !== "sid"
+    ) {
+      return null;
+    }
+    if (!isNonEmptyString(rec["sid"]) || !isCanonicalCatalogueSid(rec["sid"])) return null;
+    if (!isNonEmptyString(rec["hostGeneration"]) || !isNonEmptyString(rec["incarnation"])) return null;
+    if (!isNonEmptyString(rec["optedInAt"])) return null;
+    // A half-written or hand-edited revision is not a revision: the store
+    // refuses rather than authorizing on a malformed identity.
+    if (!isShareRevision(rec["shareRevision"])) return null;
+    entries.push({
+      sid: rec["sid"],
+      hostGeneration: rec["hostGeneration"],
+      incarnation: rec["incarnation"],
+      optedInAt: rec["optedInAt"],
+      shareRevision: rec["shareRevision"],
+      ...(live ? { liveChatRevision: rec["shareRevision"] } : {})
+    });
+  }
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    if (seen.has(entry.sid)) return null;
+    seen.add(entry.sid);
+  }
+  return { version, entries };
+}
+
+function readShareAllowlistUnlocked(filePath: string): ShareAllowlistReadResult {
+  if (!existsSync(filePath)) {
+    return { ok: true, file: { version: 1, entries: [] } };
+  }
+  let raw: string;
+  try {
+    raw = readFileSync(filePath, "utf8");
+  } catch (err) {
+    return {
+      ok: false,
+      reason: "share-allowlist-unavailable",
+      message: `share-allowlist-unavailable: cannot read the allowlist (${
+        err instanceof Error ? err.message : String(err)
+      })`
+    };
+  }
+  const parsed = parseShareAllowlistFile(raw);
+  if (!parsed) {
+    return {
+      ok: false,
+      reason: "share-allowlist-unavailable",
+      message: "share-allowlist-unavailable: allowlist file is corrupt or unsupported"
+    };
+  }
+  return { ok: true, file: parsed };
+}
+
+export function readShareAllowlist(options: ExclusionsLocationOptions = {}): ShareAllowlistReadResult {
+  return readShareAllowlistUnlocked(resolveShareAllowlistFilePath(options));
+}
+
+/** Exact triple match: same `sid`, same host generation, same incarnation. */
+export function isShareOptedIn(file: StoredShareAllowlistFile, triple: ShareTriple): boolean {
+  return file.entries.some(
+    (e) =>
+      e.sid === triple.sid &&
+      e.hostGeneration === triple.hostGeneration &&
+      e.incarnation === triple.incarnation
+  );
+}
+
+/**
+ * Does the store hold the entry's exact triple? `triple` carries the
+ * `hostGeneration` name the store uses; the catalogue calls the same value
+ * `generation`.
+ */
+export function isShareEntryOptedIn(file: StoredShareAllowlistFile, triple: ShareTriple): boolean {
+  return isShareOptedIn(file, triple);
+}
+
+/**
+ * The share gate for ONE session, run under the shared remote-control lock.
+ *
+ * The effect runs inside the critical section (`enqueue`) rather than after it,
+ * so a revocation that commits meanwhile cannot be followed by an unchecked
+ * PTY mutation. Exclusions stay an additional deny; the allowlist is the
+ * authorization the gate reads -- a missing entry refuses.
+ */
+export function withShareGateDecision(
+  input: ExclusionsLocationOptions & {
+    readonly sid: string;
+    readonly hostGeneration: string;
+    readonly incarnation: string;
+    readonly aliases?: readonly string[];
+    /**
+     * The revision the arriving frame names. When present it must equal the
+     * entry's current revision: a frame issued for a superseded share is
+     * refused here, inside the critical section, before any PTY effect.
+     */
+    readonly shareRevision?: string;
+    readonly liveChat?: true;
+  },
+  enqueue: () => void,
+  /**
+   * The mode resolver, injectable so a test can pin that the gate reads it at
+   * all. Production never passes one: `resolveShareMode` is total.
+   */
+  mode: { readonly resolveMode?: (env: Readonly<Record<string, string | undefined>>) => string } = {}
+): ShareGateDecision {
+  // The mode is read by the gate, not by whoever configured the process: a
+  // build that only implements `opt-in` must refuse rather than serve when it
+  // is asked for a mode it does not have.
+  const resolveMode = mode.resolveMode ?? resolveShareMode;
+  if (resolveMode(input.env ?? process.env) !== SHARE_MODE_OPT_IN) {
+    return { allowed: false, reason: "share-mode-not-opt-in" };
+  }
+  const dir = resolveExclusionsDir(input);
+  const filePath = resolveShareAllowlistFilePath(input);
+  const lockPath = join(dir, ".exclusions.lock");
+  const triple: ShareTriple = {
+    sid: input.sid,
+    hostGeneration: input.hostGeneration,
+    incarnation: input.incarnation
+  };
+  try {
+    ensurePrivateDir(dir);
+    return withLockSync(lockPath, (): ShareGateDecision => {
+      const exclusions = readExclusions(input);
+      if (!exclusions.ok) {
+        return { allowed: false, reason: "share-allowlist-unavailable" };
+      }
+      if (isSidExcluded(exclusions.file, input.sid, input.aliases ?? [])) {
+        return { allowed: false, reason: "excluded" };
+      }
+      const current = readShareAllowlistUnlocked(filePath);
+      if (!current.ok) {
+        return { allowed: false, reason: "share-allowlist-unavailable" };
+      }
+      const entry = current.file.entries.find(
+        (e) =>
+          e.sid === triple.sid &&
+          e.hostGeneration === triple.hostGeneration &&
+          e.incarnation === triple.incarnation
+      );
+      if (entry === undefined) {
+        return { allowed: false, reason: "stale-incarnation" };
+      }
+      // A new revision invalidates every channel, lease and frame bound to the
+      // previous one: the frame in hand names a share that no longer exists.
+      if (input.shareRevision !== undefined && input.shareRevision !== entry.shareRevision) {
+        return { allowed: false, reason: "stale-share-revision" };
+      }
+      if (input.liveChat && (!Object.hasOwn(entry, "liveChatRevision") || entry.liveChatRevision !== input.shareRevision)) {
+        return { allowed: false, reason: "share-mode-not-opt-in" };
+      }
+      enqueue();
+      return { allowed: true };
+    });
+  } catch {
+    return { allowed: false, reason: "share-allowlist-unavailable" };
+  }
+}
+
+/**
+ * The `sid` and the exact native identity of its current opt-in, read under
+ * the shared lock. A `sid` that is not opted in answers `undefined`.
+ */
+export function readShareOptIn(
+  input: ExclusionsLocationOptions & { readonly sid: string }
+): StoredShareOptInEntry | undefined {
+  const current = readShareAllowlistUnlocked(resolveShareAllowlistFilePath(input));
+  if (!current.ok) return undefined;
+  return current.file.entries.find((e) => e.sid === input.sid);
+}
+
+/**
+ * Project the current H2A-RA opt-in entry for a native `sessionId` into the
+ * R5 eligibility tuple `(sessionId, hostGeneration, incarnation)`. Fails closed
+ * (`null`) if the session is excluded or either store is unavailable.
+ *
+ * Exclusions and the allowlist are ONE critical section, read under the shared
+ * `.exclusions.lock` that every `off` / `on` and `setSessionExcluded` /
+ * `clearSessionExcluded` commit already takes, so a concurrent commit can no
+ * longer land between the two reads (step-4 review minor 2). A lock timeout or
+ * an unreadable store answers `null`: never an unverified tuple.
+ */
+export function readShareOptInTuple(
+  input: ExclusionsLocationOptions & { readonly sessionId: string }
+): { readonly sessionId: string; readonly hostGeneration: string; readonly incarnation: string } | null {
+  if (typeof input?.sessionId !== "string" || input.sessionId.length === 0 || /^\s|\s$/.test(input.sessionId) || input.sessionId.includes("\0")) {
+    return null;
+  }
+  const { sessionId } = input;
+  const sid = nativeCatalogueSid(sessionId);
+  const dir = resolveExclusionsDir(input);
+  try {
+    ensurePrivateDir(dir);
+    return withLockSync(join(dir, ".exclusions.lock"), () => {
+      const exclusions = readExclusions(input);
+      if (!exclusions.ok || isSidExcluded(exclusions.file, sid)) return null;
+      const current = readShareAllowlistUnlocked(resolveShareAllowlistFilePath(input));
+      if (!current.ok) return null;
+      const entry = current.file.entries.find((e) => e.sid === sid);
+      if (!entry) return null;
+      return Object.freeze({ sessionId, hostGeneration: entry.hostGeneration, incarnation: entry.incarnation });
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Gate for one `term.*` record: an exact triple match is allowed; a `sid`
+ * that is listed under another generation or incarnation answers
+ * `stale-incarnation`; nothing else is shared.
+ */
+export function validateAgainstAllowlist(
+  file: StoredShareAllowlistFile | null,
+  triple: ShareTriple
+): ShareGateResult {
+  if (file === null) return { allowed: false, reason: "share-allowlist-unavailable" };
+  if (isShareOptedIn(file, triple)) return { allowed: true };
+  if (file.entries.some((e) => e.sid === triple.sid)) {
+    return { allowed: false, reason: "stale-incarnation" };
+  }
+  return { allowed: false, reason: "stale-incarnation" };
+}
+
+function preflight(
+  target: string,
+  options: ShareAllowlistOptions
+):
+  | { readonly ok: true; readonly sid: string; readonly dir: string; readonly filePath: string; readonly lockPath: string; readonly nowIso: string }
+  | { readonly ok: false; readonly reason: "invalid-session"; readonly message: string } {
+  if (!validateSessionTarget(target)) {
+    return {
+      ok: false,
+      reason: "invalid-session",
+      message: "invalid-session: session target must be a non-empty string"
+    };
+  }
+  const sid = isCanonicalCatalogueSid(target) ? target : null;
+  if (sid === null) {
+    return {
+      ok: false,
+      reason: "invalid-session",
+      message: "invalid-session: the opt-in target must be a canonical catalogue sid"
+    };
+  }
+  return {
+    ok: true,
+    sid,
+    dir: resolveExclusionsDir(options),
+    filePath: resolveShareAllowlistFilePath(options),
+    lockPath: join(resolveExclusionsDir(options), ".exclusions.lock"),
+    nowIso: new Date((options.now ?? Date.now)()).toISOString()
+  };
+}
+
+function unavailable(err: unknown): string {
+  return err instanceof LockTimeoutError
+    ? "share-allowlist-unavailable: lock timeout on remote-control state"
+    : `share-allowlist-unavailable: ${err instanceof Error ? err.message : String(err)}`;
+}
+
+/**
+ * Record one opt-in under the shared remote-control lock. An excluded `sid` is
+ * refused before any write. Re-opting the same `sid` replaces its previous
+ * entry (only one incarnation of a `sid` is ever shared).
+ */
+export function setShareOptIn(
+  input: ShareTriple & ShareAllowlistOptions & {
+    readonly force?: boolean;
+    readonly liveChat?: boolean;
+    readonly expectedStoreStamp?: string;
+  }
+): ShareOptInResult {
+  const env = input.env ?? process.env;
+  if (isRemoteControlKilledByEnv(env)) {
+    return {
+      ok: false,
+      reason: "killed-by-env",
+      message: `killed-by-env: remote control is killed by ${REMOTE_CONTROL_OFF_ENV}`
+    };
+  }
+  if (!isRemoteControlEnabled(env)) {
+    return {
+      ok: false,
+      reason: REMOTE_CONTROL_DISABLED_REASON,
+      message: REMOTE_CONTROL_DISABLED_MESSAGE
+    };
+  }
+  const pre = preflight(input.sid, input);
+  if (!("filePath" in pre)) return pre;
+  try {
+    ensurePrivateDir(pre.dir);
+    return withLockSync(pre.lockPath, (): ShareOptInResult => {
+      const exclusions = readExclusions(input);
+      if (!exclusions.ok) {
+        return { ok: false, reason: "exclusion-state-unavailable", message: exclusions.message };
+      }
+      if (isSidExcluded(exclusions.file, pre.sid)) {
+        return {
+          ok: false,
+          reason: "excluded",
+          message: `excluded: "${pre.sid}" is excluded; lift the exclusion before opting in`
+        };
+      }
+      const current = readShareAllowlistUnlocked(pre.filePath);
+      if (!current.ok) return current;
+      const replaced = current.file.entries.some((e) => e.sid === pre.sid);
+      if (input.expectedStoreStamp !== undefined && shareStoreStamp(input) !== input.expectedStoreStamp) {
+        return { ok: false, reason: "invalid-session", message: "Share changed during confirmation. Confirm again." };
+      }
+      const shareRevision = mintShareRevision();
+      const entry: StoredShareOptInEntry = {
+        sid: pre.sid,
+        hostGeneration: input.hostGeneration,
+        incarnation: input.incarnation,
+        optedInAt: pre.nowIso,
+        // Always fresh: re-opting an unchanged incarnation is a new share.
+        shareRevision,
+        ...(input.liveChat === true ? { liveChatRevision: shareRevision } : {})
+      };
+      const next = shareFile(
+        [...current.file.entries.filter((e) => e.sid !== pre.sid), entry].sort((a, b) =>
+          a.sid < b.sid ? -1 : a.sid > b.sid ? 1 : 0
+        )
+      );
+      atomicWriteJson0600(pre.dir, pre.filePath, next);
+      return { ok: true, entry, replaced };
+    });
+  } catch (err) {
+    return { ok: false, reason: "share-allowlist-unavailable", message: unavailable(err) };
+  }
+}
+
+/**
+ * Remove the opt-in of one `sid` under the shared lock. Returns the surviving
+ * entries so the caller can signal the agent without re-reading the file.
+ */
+export function clearShareOptIn(target: string, options: ShareAllowlistOptions): ShareOptOutResult {
+  const pre = preflight(target, options);
+  if (!("filePath" in pre)) return pre;
+  try {
+    ensurePrivateDir(pre.dir);
+    return withLockSync(pre.lockPath, (): ShareOptOutResult => {
+      const current = readShareAllowlistUnlocked(pre.filePath);
+      if (!current.ok) return current;
+      const remaining = current.file.entries.filter((e) => e.sid !== pre.sid);
+      const removed = remaining.length !== current.file.entries.length;
+      atomicWriteJson0600(pre.dir, pre.filePath, shareFile(remaining));
+      return { ok: true, sessionId: pre.sid, removed, entries: remaining };
+    });
+  } catch (err) {
+    return { ok: false, reason: "share-allowlist-unavailable", message: unavailable(err) };
+  }
+}
+
+/** `h2a remote down` / `h2a remote kill` revoke every entry. */
+export function revokeAllShareOptIns(options: ShareAllowlistOptions): ShareRevokeAllResult {
+  const dir = resolveExclusionsDir(options);
+  const filePath = resolveShareAllowlistFilePath(options);
+  const lockPath = join(dir, ".exclusions.lock");
+  try {
+    ensurePrivateDir(dir);
+    return withLockSync(lockPath, (): ShareRevokeAllResult => {
+      const current = readShareAllowlistUnlocked(filePath);
+      if (!current.ok) return current;
+      atomicWriteJson0600(dir, filePath, { version: 1, entries: [] });
+      return { ok: true, revoked: current.file.entries.length, entries: [] };
+    });
+  } catch (err) {
+    return { ok: false, reason: "share-allowlist-unavailable", message: unavailable(err) };
+  }
+}
