@@ -1,7 +1,7 @@
 # fix(cluster-mesh): restore lost Codex hooks and Vibe update help texts in modal detectors
 
 ## Objective
-- [ ] Restore the two user-facing help texts that the cluster-mesh modal detectors lost compared with the old h2a code (h2a request « 0 nouveau code spécifique h2a. Tout est cluster mesh »): `cli-hooks-review-required` must again include the Codex option « 3. Continue without trusting (hooks won't run) » and « (persistence not verified) », and the Vibe `cli-update-modal-blocking` hint must again include the runnable command `vibe update`, the env var `VIBE_ENABLE_UPDATE_CHECKS=false`, and `enable_update_checks = false`. Source of truth: `/home/antoinefa/src/h2a/tmp/h-cond/REVIEW-1229-r4-helium.md` section (2) table and the old h2a code `packages/h2a-runtime/src/onboarding-core.ts:375` and `:431-432` (h2a origin/main). Detector codes and reasons stay unchanged (no contract change).
+- [x] Restore the two user-facing help texts that the cluster-mesh modal detectors lost compared with the old h2a code (h2a request « 0 nouveau code spécifique h2a. Tout est cluster mesh »): `cli-hooks-review-required` must again include the Codex option « 3. Continue without trusting (hooks won't run) » and « (persistence not verified) », and the Vibe `cli-update-modal-blocking` hint must again include the runnable command `vibe update`, the env var `VIBE_ENABLE_UPDATE_CHECKS=false`, and `enable_update_checks = false`. Source of truth: `/home/antoinefa/src/h2a/tmp/h-cond/REVIEW-1229-r4-helium.md` section (2) table and the old h2a code `packages/h2a-runtime/src/onboarding-core.ts:375` and `:431-432` (h2a origin/main). Detector codes and reasons stay unchanged (no contract change).
 
 ## Scope / Guardrails
 - [ ] Scope limited to `packages/cluster-mesh/**`, `BRANCH.md`, and lockfiles (`package-lock.json`, `api/package-lock.json` via `make lock-root` / `make lock-api`, and the packaging fixture refresh).
@@ -47,22 +47,23 @@
   - [x] Version allocation: main is `0.36.0`; open PRs use `0.37.0` (#1300), `0.39.0` (#1293), `0.40.0` (#1304), `0.41.0` (#1209); npm published is `0.33.0`. Next free patch above main: **0.36.1**.
   - [x] Environment: `ENV=test-cm-modal-hints`, `ENV` last in every make command.
 
-- [ ] **Lot 1 — RED tests**
-  - [ ] Add failing tests in `packages/cluster-mesh/tests/workstation/` for the terminal modal detectors asserting `toContain("Continue without trusting")`, `toContain("persistence not verified")`, `toContain("vibe update")`, `toContain("VIBE_ENABLE_UPDATE_CHECKS=false")`, `toContain("enable_update_checks = false")`.
-  - [ ] Run scoped tests, confirm RED.
+- [x] **Lot 1 — RED tests** (commit 45dc30b1b)
+  - [x] Add failing tests in `packages/cluster-mesh/tests/workstation/modal-detectors-hints.spec.ts` for the terminal modal detectors asserting `toContain("Continue without trusting")`, `toContain("persistence not verified")`, `toContain("vibe update")`, `toContain("VIBE_ENABLE_UPDATE_CHECKS=false")`, `toContain("enable_update_checks = false")`.
+  - [x] Run scoped tests, confirm RED (3 failed).
 
-- [ ] **Lot 2 — GREEN fix**
-  - [ ] Restore the two hints in `packages/cluster-mesh/src/workstation/terminal/modal-detectors.ts` exactly as the old h2a texts (codes and reasons unchanged).
-  - [ ] Run scoped tests, confirm GREEN.
+- [x] **Lot 2 — GREEN fix** (commit 0ab3a8a20)
+  - [x] Restore the two hints in `packages/cluster-mesh/src/workstation/terminal/modal-detectors.ts` exactly as the old h2a texts (codes and reasons unchanged). Note: the "does not answer this modal" notice is attributed to `cluster-mesh` (not `h2a`) since this text ships in the generic package (owner rule « 0 nouveau code spécifique h2a »).
+  - [x] Run scoped tests, confirm GREEN (3 passed).
 
-- [ ] **Lot 3 — Version bump + release mechanics**
-  - [ ] Bump `packages/cluster-mesh/package.json` to `0.36.1` (patch, bugfix) + CHANGELOG entry.
-  - [ ] Version ripple: `src/memory/host-entry.ts` publisher packageVersion, `tests/workstation/package-surface.spec.ts` version assertion, `tests/packaging/fixtures/selected/package.json` + `package-lock.json` tgz filename/version lines.
-  - [ ] Regenerate lockfiles: `make lock-root`, `make lock-api`, packaging fixture refresh; verify the `@sentropic/contracts` resolved URL trap.
+- [x] **Lot 3 — Version bump + release mechanics** (commits 18d9e4786, a486f8390)
+  - [x] Bump `packages/cluster-mesh/package.json` to `0.36.1` (patch, bugfix) + CHANGELOG entry.
+  - [x] Version ripple: `src/memory/host-entry.ts` publisher packageVersion, `tests/workstation/package-surface.spec.ts` version assertion, `tests/packaging/fixtures/selected/package.json` + `package-lock.json` tgz filename/version lines.
+  - [x] Regenerate lockfiles: `make lock-root`, `make lock-api`, `make -f packages/cluster-mesh/packaging.mk refresh-lazy-package-lock` (required building sibling dists first: contracts, mcp-platform, artifacts, auth-ui, llm-mesh, llm-gateway, comments). KNOWN TRAP fired and fixed: the refresh rewrote `@sentropic/contracts` "resolved" to `file:../sentropic-contracts-0.3.2.tgz`; restored to `https://registry.npmjs.org/@sentropic/contracts/-/contracts-0.3.2.tgz` exactly as on origin/main (precedent a88c23fa4).
 
 - [ ] **Lot 4 — Final validation and PR**
-  - [ ] `make typecheck-cluster-mesh`, `make lint-cluster-mesh`, `make build-cluster-mesh`, `make test-cluster-mesh` — all green under `ENV=test-cm-modal-hints`.
-  - [ ] `make scope-check` before each commit; atomic commits ≤150 lines.
+  - [x] `make typecheck-cluster-mesh` exit 0, `make lint-cluster-mesh` exit 0, `make build-cluster-mesh` exit 0 under `ENV=test-cm-modal-hints`.
+  - [ ] `make test-cluster-mesh` full suite green (running).
+  - [x] `make scope-check` PASS C2 before each commit; atomic commits ≤150 lines (45dc30b1b, 0ab3a8a20, 18d9e4786, a486f8390).
   - [ ] Push branch, open PR to main titled "fix(cluster-mesh): restore lost Codex hooks and Vibe update help texts in modal detectors" with a body linking the h2a request. Do NOT merge.
   - [ ] Report PR number, head, version, CI state.
   - [ ] Cleanup: `make down ENV=test-cm-modal-hints`, `make clean-node-modules ENV=test-cm-modal-hints`.
