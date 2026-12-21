@@ -250,6 +250,81 @@ test('should recognize non-src support files only for known packages', () => {
   assert.equal(classifyCompatibility({ files: ['packages/remote/unknown.bin'], packages: [] }).kind, 'unknown');
 });
 
+test('should recognize standalone package-lock.json only for known packages', () => {
+  assert.equal(classifyFileArea('packages/remote/package-lock.json'), 'package-support');
+  assert.equal(isPackageSupportFile('packages/remote/package-lock.json', 'remote'), true);
+  assert.equal(isPackageSupportFile('packages/remote/package-lock.json', 'comments'), false);
+  assert.equal(classifyFileArea('packages/unregistered-pkg/package-lock.json'), 'unknown');
+  assert.equal(classifyFileArea('packages/remote/sub/package-lock.json'), 'unknown');
+  const privRemote = { ...lib('remote', '0.1.0'), private: true };
+  const verdict = classifyCompatibility({
+    files: ['packages/remote/package-lock.json'],
+    packages: [{ slug: 'remote', scope: 'library', published: privRemote, candidate: privRemote }],
+  });
+  assert.equal(verdict.kind, 'internal-fix');
+  const publicPkg = classifyCompatibility({
+    files: ['packages/comments/package-lock.json'],
+    packages: [{ slug: 'comments', scope: 'library', published: lib('comments', '0.3.1'), candidate: lib('comments', '0.3.1') }],
+  });
+  assert.equal(publicPkg.kind, 'unknown');
+});
+
+test('should scope root package-lock.json only when diff proves owned private zero-edge libraries', () => {
+  const privRemote0 = { ...lib('remote', '0.1.0'), private: true };
+  const privRemote1 = { ...lib('remote', '0.1.1', { '@sentropic/auth-client': '0.2.0' }), private: true };
+  const graph = {
+    workspaceDirs: ['api', 'packages/auth-client', 'packages/comments', 'packages/remote'],
+    consumers: new Map([
+      ['api', new Set()],
+      ['packages/auth-client', new Set(['api', 'packages/remote'])],
+      ['packages/comments', new Set(['api'])],
+      ['packages/remote', new Set()],
+    ]),
+  };
+  const baseLock = { packages: {
+    '': { name: 'root' },
+    'packages/remote': { name: '@sentropic/remote', version: '0.1.0', dependencies: {} },
+    'packages/comments': { name: '@sentropic/comments', version: '0.3.1', dependencies: {} },
+    'node_modules/@sentropic/auth-client': { resolved: 'packages/auth-client', link: true },
+  } };
+  const remoteOnlyHead = { packages: {
+    ...baseLock.packages,
+    'packages/remote': { name: '@sentropic/remote', version: '0.1.1', dependencies: { '@sentropic/auth-client': '0.2.0' } },
+  } };
+  const packages = [
+    { slug: 'remote', scope: 'library', published: privRemote0, candidate: privRemote1 },
+    { slug: 'comments', scope: 'library', published: lib('comments', '0.3.1'), candidate: lib('comments', '0.3.1') },
+  ];
+  const scoped = classifyCompatibility({
+    files: ['package-lock.json', 'packages/remote/package.json', 'packages/remote/package-lock.json'],
+    packages,
+    rootLock: { baseLock, headLock: remoteOnlyHead, graph },
+  });
+  assert.equal(scoped.kind, 'internal-fix');
+  // Without rootLock evidence it still fails closed.
+  assert.equal(classifyCompatibility({
+    files: ['package-lock.json', 'packages/remote/package.json', 'packages/remote/package-lock.json'],
+    packages,
+  }).kind, 'root-lock-toolchain');
+  // Touching root package.json still fails closed.
+  assert.equal(classifyCompatibility({
+    files: ['package.json', 'package-lock.json', 'packages/remote/package.json'],
+    packages,
+    rootLock: { baseLock, headLock: remoteOnlyHead, graph },
+  }).kind, 'root-lock-toolchain');
+  // Root devDependencies/overrides, unmapped entries, or consumed/public packages still fail closed.
+  const rootOverrideHead = { packages: { ...remoteOnlyHead.packages, '': { name: 'root', overrides: { zod: '4.0.0' } } } };
+  const orphanHead = { packages: { ...remoteOnlyHead.packages, 'node_modules/orphan': { version: '1.0.0' } } };
+  const publicHead = { packages: { ...remoteOnlyHead.packages, 'packages/comments': { name: '@sentropic/comments', version: '0.3.2' } } };
+  for (const headLock of [rootOverrideHead, orphanHead, publicHead, baseLock]) {
+    assert.equal(classifyCompatibility({
+      files: ['package-lock.json'],
+      packages,
+      rootLock: { baseLock, headLock, graph },
+    }).kind, 'root-lock-toolchain');
+  }
+});
+
 test('should classify a private zero-edge owned package without a semver bump as internal fix', () => {
   const privRemote = { ...lib('remote', '0.1.0'), private: true };
   const verdict = classifyCompatibility({

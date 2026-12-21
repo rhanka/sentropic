@@ -5,6 +5,7 @@
 // full blocking integration downstream; this module never invents coverage.
 // Runs behind root Make targets in $(LLM_MESH_NODE_IMAGE); never on the host.
 import fs from 'node:fs';
+import { lockfileAffected } from './ci-affected-set-lockfile.mjs';
 import {
   classifyDependencyValue,
   dependencyFloor,
@@ -26,6 +27,7 @@ const DOC = /^(?:README|CHANGELOG)(?:\.(?:md|txt|rst))?$/i;
 
 const SUPPORT_REST = (rest) => rest === 'Makefile'
   || rest === 'equivalence.json'
+  || rest === 'package-lock.json'
   || rest.startsWith('deploy/sql/')
   || rest.startsWith('scripts/');
 
@@ -168,7 +170,34 @@ export function classifyPackageChange({ slug, scope = 'library', files = [], pub
   return { kind, reasons };
 }
 
-export function classifyCompatibility({ files = [], packages = [], semver = loadSemver(), boundaries = null } = {}) {
+export function scopedOwnedPrivateRootLockSlugs({ rootLock = null, packages = [], boundaries = null } = {}) {
+  if (!isPlainObject(rootLock) || !isPlainObject(rootLock.baseLock) || !isPlainObject(rootLock.headLock)
+    || !isPlainObject(rootLock.graph)) {
+    return null;
+  }
+  const resolvedBoundaries = boundaries ?? defaultBoundaries();
+  let lock;
+  try {
+    lock = lockfileAffected(rootLock.baseLock, rootLock.headLock, rootLock.graph);
+  } catch {
+    return null;
+  }
+  if (lock.all || lock.workspaces.size === 0) return null;
+  const slugs = [];
+  for (const dir of lock.workspaces) {
+    if (!dir.startsWith('packages/')) return null;
+    if ((rootLock.graph.consumers?.get(dir)?.size ?? 0) > 0) return null;
+    const slug = dir.slice('packages/'.length);
+    const entry = packages.find((row) => row.slug === slug && (row.scope ?? 'library') === 'library');
+    if (!entry || !isOwnedPrivateLibrary(slug, entry.published, entry.candidate, resolvedBoundaries)) {
+      return null;
+    }
+    slugs.push(slug);
+  }
+  return slugs.sort();
+}
+
+export function classifyCompatibility({ files = [], packages = [], semver = loadSemver(), boundaries = null, rootLock = null } = {}) {
   if (!Array.isArray(files) || files.length === 0) {
     return { kind: 'unknown', reasons: ['missing file evidence: changed file list is required'] };
   }
@@ -187,7 +216,12 @@ export function classifyCompatibility({ files = [], packages = [], semver = load
   if (areas.includes('runtime-security') || (areas.includes('deployment') && !deploymentOnly)) {
     kinds.push({ kind: 'runtime-security', reasons: ['runtime, security, e2e, host, or mixed deployment change'] });
   }
-  if (areas.includes('root-lock') || areas.includes('toolchain')) {
+  const hasRootManifest = files.includes('package.json');
+  const hasRootLock = files.includes('package-lock.json');
+  const scopedLockSlugs = hasRootLock && !hasRootManifest
+    ? scopedOwnedPrivateRootLockSlugs({ rootLock, packages, boundaries: resolvedBoundaries })
+    : null;
+  if (areas.includes('toolchain') || hasRootManifest || (hasRootLock && scopedLockSlugs === null)) {
     kinds.push({ kind: 'root-lock-toolchain', reasons: ['root lock, toolchain, image input, or workflow change'] });
   }
   for (const entry of packages) kinds.push(classifyPackageChange({ ...entry, files, semver, boundaries: resolvedBoundaries }));
