@@ -17,6 +17,7 @@ const EXPECTED_EXPORTS = [
   ['./workstation/runner', 'workstation/runner'],
   ['./workstation/terminal', 'workstation/terminal'],
   ['./workstation/process-pilot', 'workstation/process-pilot'],
+  ['./workstation/lane-pilot', 'workstation/lane-pilot'],
 ] as const;
 
 describe('cluster-mesh workstation package surface', () => {

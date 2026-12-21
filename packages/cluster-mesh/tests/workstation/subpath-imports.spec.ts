@@ -72,6 +72,7 @@ const SUBPATH_CLASSIFICATION = [
   { name: './workstation/link', entry: 'src/workstation/link/index.ts', runtime: 'node-only', pure: false },
   { name: './workstation/run-proof', entry: 'src/workstation/run-proof/index.ts', runtime: 'node-only', pure: false },
   { name: './workstation/runner', entry: 'src/workstation/runner/index.ts', runtime: 'browser-safe', pure: true },
+  { name: './workstation/lane-pilot', entry: 'src/workstation/lane-pilot/index.ts', runtime: 'node-only', pure: false },
   { name: './trunk', entry: 'src/trunk/index.ts', runtime: 'node-only', pure: true },
   { name: './node-enrolment/wire', entry: 'src/node-enrolment/wire.ts', runtime: 'node-only', pure: true },
 ] as const;

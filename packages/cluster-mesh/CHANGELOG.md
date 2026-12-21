@@ -28,6 +28,32 @@
     `scripts/remote-scope-manifest.json`, `scripts/remote-scope-exceptions.json`,
     `scripts/remote-scope-count.test.mjs`) with `isProductionPath` parity test.
 
+## 0.36.0
+
+- Headless workstation lane pilot (PR-1, `./workstation/lane-pilot`, bin
+  `cluster-mesh-lane`; skips `0.33.1`, `0.34.0`, and `0.35.0`, reserved by
+  `#1292`, `#1293`, and `#1282`):
+  - Native `agy` (Gemini Helium) and `vibe` (Mistral 5 Flash) headless lane
+    supervision with policy defaults, model allowlist, and owner-only `0600`
+    `workstation.json` loader.
+  - B1/M2 socket and device isolation: `--tmpfs /run` with read-only
+    `/run/systemd/resolve`, `--dev /dev`, strict env allowlist, and
+    policy-approved Docker socket opt-in recorded in receipts.
+  - B2/B4 git isolation: lane-private shared gitdir with read-only common dir,
+    out-of-cage audit via `GIT_ALTERNATE_OBJECT_DIRECTORIES` (never running git
+    through `<wt>/.git` or lane config), author/trailer checks, and Python
+    extension plus shebang rejection.
+  - B3/N1 home confinement: `--tmpfs $HOME` with read-only allowlist binds,
+    per-lane copy-in CLI state, and ephemeral caches discarded on exit.
+  - B5/M4/N3 lifecycle: child slice `h2a-agents-lanes.slice` (conductors in
+    `h2a-agents.slice` stay allowed), `SO_PEERCRED` caller verification port,
+    `reserveBeforeSpawn` at scope entry, transient user supervisor service,
+    orphan reaper, and worktree lock outside the lane-writable worktree.
+  - M3 pipe-only auth/ToS/denial parsing tripping `quota-block` and single
+    deduped notice; N2 Node `>=24.15.0` guard and `scripts/install-lane-pilot.sh`.
+  - Known residual (M1, deferred to PR-3 per owner 20/12): shared host TCP
+    loopback namespace (no `--unshare-net` relay in PR-1).
+
 ## 0.35.1
 
 - Accept `@sentropic/comments` 0.5.x as an optional peer (`^0.3.0 || ^0.4.0 || ^0.5.0`,

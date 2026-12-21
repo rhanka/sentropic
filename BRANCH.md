@@ -26,24 +26,27 @@
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/cluster-mesh/package.json`
-  - `packages/cluster-mesh/CHANGELOG.md`
+  - `packages/cluster-mesh/package.json` (BRRF-EX1 / PR #1298)
+  - `packages/cluster-mesh/CHANGELOG.md` (BRRF-EX1 / PR #1298)
   - `packages/cluster-mesh/README.md`
-  - `packages/cluster-mesh/src/workstation/**`
-  - `packages/cluster-mesh/src/memory/host-entry.ts`
-  - `packages/cluster-mesh/src/modules/catalog.ts`
-  - `packages/cluster-mesh/tests/modules/registry.spec.ts`
-  - `packages/cluster-mesh/tests/workstation/**`
+  - `packages/cluster-mesh/scripts/install-lane-pilot.sh` (PR #1298)
+  - `packages/cluster-mesh/src/workstation/**` (including `lane-pilot/**` and `process-pilot/index.ts` from PR #1298)
+  - `packages/cluster-mesh/src/memory/host-entry.ts` (BRRF-EX1 / PR #1298)
+  - `packages/cluster-mesh/src/modules/catalog.ts` (BRRF-EX1 / PR #1298)
+  - `packages/cluster-mesh/tests/comments-contract-boundaries.spec.ts` (PR #1292, BRRF-EX1)
+  - `packages/cluster-mesh/tests/modules/registry.spec.ts` (PR #1298)
+  - `packages/cluster-mesh/tests/workstation/**` (PR #1298 / BRRF-EX3)
   - `packages/cluster-mesh/tests/remote/trunk-operational-inventory.spec.ts`
   - `packages/cluster-mesh/tests/remote/trunk-ownership-closure.spec.ts`
-  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
-  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json` (BRRF-EX1 / PR #1298)
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json` (BRRF-EX1 / PR #1298)
   - `scripts/remote-scope-count.mjs`
   - `scripts/remote-scope-manifest.json`
   - `scripts/remote-scope-exceptions.json`
   - `scripts/remote-scope-count.test.mjs`
-  - `package-lock.json`
-  - `api/package-lock.json` (lockfile churn excepted)
+  - `package-lock.json` (BRRF-EX1 / BRLP-EX1, lockfile churn excepted from the 150-line ceiling)
+  - `api/package-lock.json` (BRRF-EX1, lockfile churn excepted)
+  - `ui/package-lock.json` (PR #1292, BRRF-EX1, lockfile churn excepted)
   - `packages/comments/src/decision-answer/**` (PR #1292)
   - `packages/comments/src/index.ts` (PR #1292)
   - `packages/comments/tests/decision-answer*.spec.ts` (PR #1292)
@@ -51,9 +54,6 @@
   - `packages/comments/package.json` (PR #1292)
   - `packages/comments/CHANGELOG.md` (PR #1292)
   - `packages/comments/README.md` (PR #1292)
-  - `packages/cluster-mesh/tests/comments-contract-boundaries.spec.ts` (PR #1292, BRRF-EX1)
-  - `packages/cluster-mesh/tests/workstation/package-surface.spec.ts` (PR #1292, BRRF-EX3)
-  - `ui/package-lock.json` (PR #1292, BRRF-EX1)
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -61,6 +61,7 @@
   - `plan/NN-BRANCH_*.md`
   - `packages/pages/**` (PR #1222 files, retained from PR #1292)
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `api/drizzle/*.sql`
   - `.github/workflows/**`
   - `api/drizzle/*.sql`
   - `package-lock.json` (lockfile churn excepted from the 150-line commit ceiling)
@@ -169,7 +170,13 @@
   - [x] Merge `origin/main` (merge commit, no rebase/force). Keep `0.37.0`, keep both CHANGELOG entries (`0.37.0` and `0.35.1`), keep `COMMENTS_RANGE = '^0.3.0 || ^0.4.0 || ^0.5.0'`, keep `host-entry.ts` at `0.37.0`, keep `BRANCH.md` combined content.
   - [x] Regenerate lockfiles via `make` targets (`make lock-root`, `make lock-api`, `make -f packages/cluster-mesh/packaging.mk refresh-lazy-package-lock`).
   - [x] Verify cluster-mesh typecheck, lint (0 errors, 4 warnings), build, and full test suite (346 passed, 85 skipped, 0 type errors) on `ENV=test-resync-1300`.
-  - [ ] Commit via `make commit`, push, check CI, and clean up (`make down ENV=test-resync-1300`, `make clean-node-modules`).
+  - [x] Commit via `make commit`, push, check CI, and clean up (`make down ENV=test-resync-1300`, `make clean-node-modules`).
+
+- [x] **Lot 8 — Resync with `origin/main` (#1298, `cluster-mesh@0.36.0`)**
+  - [x] Merge `origin/main` (`59117a53c`, merge commit, no rebase/force). Keep `0.37.0`, keep CHANGELOG `0.37.0` then `0.36.0` then older, keep `cluster-mesh-lane` bin and exports from `#1298` plus remote-cm2 additions, keep `comments` range `<0.38.0` and `registry.spec.ts` refusal at `0.38.0`, keep `BRANCH.md` combined content.
+  - [x] Regenerate lockfiles via `make lock-root`, `make lock-api`, and `make -f packages/cluster-mesh/packaging.mk refresh-lazy-package-lock`; restore `@sentropic/contracts` registry `resolved` URL in `tests/packaging/fixtures/selected/package-lock.json` and pass `check-train-lock-integrity`.
+  - [x] Verify `typecheck-cluster-mesh`, `lint-cluster-mesh` (0 errors, 4 warnings), `build-cluster-mesh`, and `test-cluster-mesh` (352 passed, 86 skipped, 3502 tests passed, 0 type errors) on `ENV=test-resync-1300`.
+  - [ ] Commit via `make commit`, push, report head and CI state, and clean up (`make down ENV=test-resync-1300`, `make clean-node-modules ENV=test-resync-1300`).
 
 ## Plan / Todo (retained from `origin/main` PR #1292)
 - [x] **Lot 0 — Baseline & constraints**
@@ -215,3 +222,24 @@
   - [x] Push, open the PR ready (not draft) with this BRANCH.md as the body, watch CI with `gh`, fix every red job this branch causes.
   - [x] Drive to merge-ready: pushed, CI green (104 SUCCESS, 36 SKIPPED, 0 FAILURES), every review finding closed. Do NOT merge — the conductor merges on the stp-apps recommendation.
   - [ ] Cleanup: `make clean-node-modules`, `make down ENV=test-rf-s12`, purge test image tags.
+
+## Feature: Cluster-Mesh Headless Lane Pilot (PR #1298, `feat/cluster-mesh-lane-pilot`)
+- [x] Objective: add `@sentropic/cluster-mesh/workstation/lane-pilot` and the `cluster-mesh-lane` CLI (`run`, `status`, `doctor`) as the headless mode of the workstation process pilot (Carbon v2 A.1-A.12 and Opus 5.5 v2 B1-B5, M2-M4, N1-N3).
+- [x] Scope / Guardrails: scoped to `packages/cluster-mesh/**` and `BRANCH.md`; isolated clone `/home/antoinefa/src/sentropic/tmp/clones/lane-pilot`; `DOCKER_CONTEXT=kiri`; bounded test runs (`--maxWorkers=1`, `nice -n 19`, `ENV=test-lane-pilot`, `API_PORT=9701 UI_PORT=6001 MAILDEV_UI_PORT=1701`).
+- [x] `BRLP-M1-DEFERRED` — `acknowledge`: Owner decision (20/12): M1 (TCP loopback isolation / `--unshare-net` + exact-host SNI relay) deferred to PR-3; known residual in PR-1 is shared host network namespace.
+- [x] `BRLP-EX1` — `package-lock.json`: Sync `packages/cluster-mesh` version entry to `0.36.0` (required by CI train lock-sync check in `.github/workflows/ci.yml`).
+- [x] `BRLP-VERSION` — `acknowledge`: Allocated version is `0.36.0` (skips `0.33.1` `#1292`, `0.34.0` `#1293`, `0.35.0` `#1282`, and `0.35.1` `#1292` rebased). Catalog `comments` range is `>=0.21.0 <0.37.0` with `COMMENTS_RANGE = '^0.3.0 || ^0.4.0 || ^0.5.0'` preserved from `origin/main`.
+- [x] `BRLP-N2-RUNTIME` — `acknowledge`: Node floor `>=24.15.0 <25.0.0 || >=25.9.0` enforced in `runtime-pin.ts` and `scripts/install-lane-pilot.sh`.
+- [x] `BRLP-M2-DOCKER` — `acknowledge`: Docker sockets hidden by default via `--tmpfs /run`; opt-in `allowDocker: true` requires canonical repo root in `dockerApprovedRepos` (`workstation.json` `0600`) and is recorded in receipts.
+- [x] `BRLP-VIBE-FLAGS` — `acknowledge`: Emits only verified `vibe` 3.2.7 flags (`--prompt-file`, `--model`, `--thinking`, `--workdir`, `--auto-approve`, `--output streaming`, `--time-limit`).
+- [x] `BRLP-PR-BASE` — `acknowledge`: `#1296` merged (`0.33.0`) and `#1292` merged (`0.35.1`); PR `#1298` merged `origin/main` keeping `0.36.0`.
+- [x] `BRLP-VALIDATION` — `acknowledge`: `typecheck-cluster-mesh`, `lint-cluster-mesh`, `build-cluster-mesh`, and `tests/workstation` / `tests/modules` / `tests/engram-memory/h2a-registry-entry.spec.ts` / packaging specs passed pre-resync; live `bwrap` namespace test remains a residual for a host Linux runner.
+- [x] `BRLP-MISTRAL-FIX` — `acknowledge`: Addressed Mistral cross-review (`REVIEW-mistral.md` at `9f6e6a6f2`): BLOCKER-1 (M4 `createFileCapacityAdmission`), BLOCKER-2 (B5 fail-closed `verifyCallerCgroup`), and Majors M1-M4.
+- [x] **Lot 0 — Baseline & constraints**: read rules/specs, verified branch and ports, recorded M1 deferral, initialized `BRANCH.md`.
+- [x] **Lot 1 — Policy, worktree, caller identity, admission (A.1-A.3, B5, M4, N3 lock)**: `types.ts`, `policy.ts`, `worktree.ts`, `caller-cgroup.ts`, `admission.ts`.
+- [ ] **Lot 2 — Profile gate & cage confinement (A.4-A.6, B1, B3, M2, N1)**: `profile-gate.ts`, `cage-sockets.ts`, `cage-mounts.ts`.
+- [ ] **Lot 3 — Out-of-cage git audit & CLI profiles (A.7-A.9, B2, B4, M3)**: `git-audit.ts`, `profiles/agy.ts`, `profiles/vibe.ts`.
+- [ ] **Lot 4 — Scope lifecycle, supervisor, runtime pin, CLI, package bump (A.10-A.12, N2, N3)**: `scope-runner.ts`, `teardown.ts`, `supervisor.ts`, `runtime-pin.ts`, `doctor.ts`, `index.ts`, `cli.ts`, `scripts/install-lane-pilot.sh`, export `./workstation/lane-pilot`, bin `cluster-mesh-lane`, version `0.36.0`.
+- [x] **Lot 5 — Unit & Linux namespace acceptance tests**: `lane-pilot-{policy,admission,gate,cage,git-audit,profiles,supervisor}.spec.ts`, updated `package-surface.spec.ts` and `subpath-imports.spec.ts`.
+- [x] **Lot 6 — Final validation & draft PR**: validated and pushed PR `#1298`.
+- [x] **Lot 7 — Resync with `origin/main` (#1292)**: merge `origin/main` (`035d4dd65`), keep `0.36.0` + `COMMENTS_RANGE` `^0.3.0 || ^0.4.0 || ^0.5.0`, regenerate locks via `make`, run `typecheck`/`lint`/`build`/scoped tests (`ENV=test-resync-1298`), commit & push, report CI state, clean up.
