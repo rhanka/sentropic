@@ -45,6 +45,9 @@ import {
 import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// PORT-EDGE: inject (P8b)
+import { tryGetH2aPackageRoot } from "../../inject-ports.js";
+
 export const H2A_CLI_PACKAGE = "@sentropic/h2a";
 /** Re-check at most once per this window for the passive `--upgrade-check` notice. */
 export const H2A_UPGRADE_CHECK_TTL_MS = 24 * 60 * 60 * 1000;
@@ -104,6 +107,9 @@ export function currentCliVersion(): string {
   try {
     const here = dirname(fileURLToPath(import.meta.url)); // dist/runtime/upgrade
     const candidates: string[] = [resolvePath(here, "..", "..", "..", "package.json")];
+    // PORT-EDGE: inject (P8b): the host package root is authoritative when wired.
+    const hostRoot = tryGetH2aPackageRoot();
+    if (hostRoot) candidates.unshift(join(hostRoot, "package.json"));
     let dir = here;
     for (let i = 0; i < 6; i++) {
       dir = dirname(dir);

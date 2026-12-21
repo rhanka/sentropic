@@ -9,9 +9,10 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
 // PORT-EDGE: inject (P8)
 import { getTrackEngine } from "../../../inject-ports.js";
+// PORT-EDGE: inject (P8b)
+import { getH2aEntrypointPath } from "../../../inject-ports.js";
 
 import { MCP_AGY_LAUNCH_BUDGET_MS } from "../../onboarding-core.js";
 
@@ -510,9 +511,10 @@ export function loopLaunchWorkspaceAllowed(
   return false;
 }
 
+// PORT-EDGE: inject (P8b): default bin is the registered host entrypoint.
 export function buildLoopLaunchInvocation(
   value: H2ALoopLaunchSpec,
-  bin = fileURLToPath(new URL("../../../bin.js", import.meta.url))
+  bin = getH2aEntrypointPath()
 ): LoopLaunchInvocation {
   const spec = validateLoopLaunchSpec(value);
   return {

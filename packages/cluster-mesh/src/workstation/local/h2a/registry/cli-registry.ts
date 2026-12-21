@@ -25,6 +25,8 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 // PORT-EDGE: inject (P8)
 import { trackRegistryPackageManifest } from "../inject-ports.js";
+// PORT-EDGE: inject (P8b)
+import { getPackedAssetsRoot } from "../inject-ports.js";
 import {
   assertRegistryHost,
   installBridgeEntry,
@@ -154,7 +156,8 @@ function packedManifests(): { h2aManifest: unknown; trackManifest: unknown } {
   if (!h2aAsset || !trackAsset) {
     throw new RegistryError("invalid_entry", "invalid_entry: packed entries declare no manifestAsset");
   }
-  const h2aManifest = readPackedAsset("h2a", fileURLToPath(new URL(`../../${h2aAsset}`, import.meta.url)));
+  // PORT-EDGE: inject (P8b)
+  const h2aManifest = readPackedAsset("h2a", join(getPackedAssetsRoot(), h2aAsset));
   const trackManifest = readPackedAsset("track", resolveTrackManifestAsset(trackAsset));
   return { h2aManifest, trackManifest };
 }

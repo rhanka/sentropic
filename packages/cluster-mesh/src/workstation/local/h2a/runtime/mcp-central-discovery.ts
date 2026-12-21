@@ -6,7 +6,8 @@ import type { Stats } from "node:fs";
 import { validate } from "./handover/formats.js";
 import { installationForEntry } from "./handover/selection.js";
 import { readState } from "./handover/state.js";
-import { fileURLToPath } from "node:url";
+// PORT-EDGE: inject (P8b)
+import { tryGetH2aEntrypointPath } from "../inject-ports.js";
 
 export const H2A_MCP_CENTRAL_ENV = "H2A_MCP_CENTRAL";
 export const H2A_MCP_CENTRAL_ENDPOINT_ENV = "H2A_MCP_CENTRAL_ENDPOINT";
@@ -146,7 +147,10 @@ export function centralMcpMarkerPath(options: CentralMcpPathsOptions = {}): stri
 }
 
 function installationNamespace(): any {
-  const installation = installationForEntry(fileURLToPath(new URL("../bin.js", import.meta.url)));
+  // PORT-EDGE: inject (P8b): unregistered degrades to "no installation".
+  const ownEntry = tryGetH2aEntrypointPath();
+  if (!ownEntry) return undefined;
+  const installation = installationForEntry(ownEntry);
   if (!installation) return undefined;
   try {
     const namespace = readState(join(installation.managedRoot, "state", "namespaces", "namespace.json"), "namespace")?.value;

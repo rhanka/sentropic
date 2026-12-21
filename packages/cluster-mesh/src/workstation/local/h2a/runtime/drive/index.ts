@@ -11,7 +11,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { fileURLToPath } from "node:url";
+// PORT-EDGE: inject (P8b)
+import { getH2aEntrypointPath } from "../../inject-ports.js";
 
 import { checkAgyTrustPrecheckSync, classifyCliCommand } from "../onboarding-core.js";
 
@@ -565,9 +566,10 @@ export function localTmuxDriver(options: DriverRuntimeOptions = {}): H2ADriver {
   };
 }
 
+// PORT-EDGE: inject (P8b): default bin is the registered host entrypoint.
 export function buildHeadlessDriveCommand(
   input: BuildHeadlessDriveCommandInput,
-  bin = fileURLToPath(new URL("../../bin.js", import.meta.url)),
+  bin = getH2aEntrypointPath(),
 ): (DriveCommand & { readonly input?: string }) | undefined {
   switch (input.host) {
     case "codex":

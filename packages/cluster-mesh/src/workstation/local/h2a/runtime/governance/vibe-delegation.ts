@@ -155,10 +155,10 @@ export async function preflightMcpRunAuthorization(root: string, request: {
 }): Promise<void> {
   if (request.profile !== "vibe" || !request.headless) return;
   // PORT-EDGE: inject (P8)
-  const { loadH2aRuntime } = await import("../../inject-ports.js");
+  const { InjectionNotRegisteredError, loadH2aRuntime } = await import("../../inject-ports.js");
   const { dedicatedRunWorktree: dedicatedWorktreeForRun } = await loadH2aRuntime();
   if (typeof dedicatedWorktreeForRun !== "function") {
-    throw new Error("dedicatedRunWorktree is not registered (PORT-EDGE: inject (P8))");
+    throw new InjectionNotRegisteredError("registerH2aRuntimeLoader", "dedicatedRunWorktree");
   }
   const { lane, main } = dedicatedWorktreeForRun(request.workspace);
   authorizeMcpVibeDelegation(root, lane, main, request.delegation);

@@ -4,8 +4,9 @@ import { centralHttpRequest } from "./mcp-central-http.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, join, resolve } from "node:path";
+// PORT-EDGE: inject (P8b)
+import { getH2aEntrypointPath } from "../inject-ports.js";
 import { centralMcpMarkerPath, readCentralClientMarker, readCentralMcpMarker, type CentralMcpMarker, type CentralMcpPathsOptions } from "./mcp-central-discovery.js";
 import { centralPausePath } from "./mcp-central-operator.js";
 import { canonicalCentralRoot, centralAttachOnly, centralRoutingEnabled, centralSettings, isMemoryConfigured } from "./mcp-central-policy.js";
@@ -33,7 +34,8 @@ export async function ensureCentralForRoot(root: string, paths: CentralMcpPathsO
   const { launchCentral } = await import("./handover/launch.js");
   const { installationForEntry, physicalPrefixForEntry } = await import("./handover/selection.js");
   const { markerDirectory } = await import("./mcp-central-discovery.js");
-  const entry = fileURLToPath(new URL("../bin.js", import.meta.url));
+  // PORT-EDGE: inject (P8b)
+  const entry = getH2aEntrypointPath();
   const installation = installationForEntry(entry);
   const env = paths.env ?? process.env;
   const memoryConfigured = isMemoryConfigured(env);
@@ -45,7 +47,7 @@ export async function ensureCentralForRoot(root: string, paths: CentralMcpPathsO
   );
   delete temporary.H2A_SESSION_SCRATCHPAD;
   const result = await launchCentral({ directory: markerDirectory(paths), root, installation,
-    physicalPrefix: physicalPrefixForEntry(entry) ?? fileURLToPath(new URL("../../", import.meta.url)), fallbackEntry: entry,
+    physicalPrefix: physicalPrefixForEntry(entry) ?? dirname(dirname(entry)), fallbackEntry: entry,
     environment: { ...centralDaemonEnvironment(env), ...temporary, H2A_MCP_CENTRAL: "1", ...(endpoint ? { H2A_MCP_CENTRAL_ENDPOINT: endpoint } : {}) },
     allowSpawn: !memoryConfigured,
     onSpawn: paths.onSpawn, logPath: paths.logPath, probeOptions: paths.probeOptions,

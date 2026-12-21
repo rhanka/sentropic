@@ -84,6 +84,7 @@ import {
 } from "./tools.js";
 // PORT-EDGE: inject (P8)
 import {
+  InjectionNotRegisteredError,
   TRACK_READ_TOOL_DESCRIPTORS,
   callTrackReadTool,
   loadH2aRuntime,
@@ -547,12 +548,19 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
   const centralAttachmentId = options.participant?.token?.attachmentId;
   const attachmentId = centralAttachmentId ?? crypto.randomUUID();
   // The runtime peer is optional. Only direct stdio can supply provider proof.
-  // PORT-EDGE: inject (P8)
+  // PORT-EDGE: inject (P8). Accepted P8b delta (RV-1311 NIT-1): upstream
+  // loaded the peer synchronously; the injected loader is async, so an
+  // observe() before it resolves degrades to "no provider proof" (never
+  // corrupt state). A missing registration is still surfaced, not swallowed.
   let directProvider: H2aProviderEvidenceModulePort["directProvider"] | undefined;
   if (transport === "stdio") {
     void loadProviderEvidence()
       .then((mod) => { directProvider = mod.directProvider; })
-      .catch(() => undefined);
+      .catch((error: unknown) => {
+        if (error instanceof InjectionNotRegisteredError) {
+          writeProcessDiagnostic(`provider-evidence unavailable: ${error.message}\n`);
+        }
+      });
   }
   const observe = () => directProvider?.(store.paths.root, attachmentId);
   const sessions = new SessionRegistry(options.root, {
@@ -972,7 +980,12 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       case "h2a_doctor_no_tmp":
         return inspectTempUsage(options.workspaceRoot ?? process.cwd());
       // PORT-EDGE: inject (P8)
-      case "h2a_workspace_lanes": return loadH2aRuntime().then(runtime => runtime.queryLanes?.(workspaceRoot));
+      case "h2a_workspace_lanes": return loadH2aRuntime().then(runtime => {
+        if (typeof runtime.queryLanes !== "function") {
+          throw new InjectionNotRegisteredError("registerH2aRuntimeLoader", "queryLanes");
+        }
+        return runtime.queryLanes(workspaceRoot);
+      });
       case "h2a_run":
         if (typeof args?.name === "string" && Object.keys(args).length === 1) {
           const previous = launch.request(args.name);

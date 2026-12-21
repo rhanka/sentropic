@@ -18,7 +18,8 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+// PORT-EDGE: inject (P8b)
+import { tryGetH2aEntrypointPath } from "../../inject-ports.js";
 
 import {
   checkAgyTrustPrecheckSync,
@@ -427,9 +428,10 @@ export function headlessRelauncher(options: RelauncherCommonOptions = {}): H2ARe
           options.log?.(`drumbeat[headless]: agy precheck refused for ${finding.instance}: ${(err as Error).message}`);
           return false;
         }
-        const bin = fileURLToPath(new URL("../../bin.js", import.meta.url));
-        if (!existsSync(bin)) {
-          options.log?.(`drumbeat[headless]: missing h2a bin for agy relaunch (${bin})`);
+        // PORT-EDGE: inject (P8b)
+        const bin = tryGetH2aEntrypointPath();
+        if (!bin || !existsSync(bin)) {
+          options.log?.(`drumbeat[headless]: missing h2a bin for agy relaunch (${bin ?? "unregistered"})`);
           return false;
         }
         spawnTarget = {

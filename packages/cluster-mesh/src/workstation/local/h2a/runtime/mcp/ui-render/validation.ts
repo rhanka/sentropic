@@ -30,6 +30,8 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import type { Ajv2020 } from "ajv/dist/2020.js";
 
+// PORT-EDGE: inject (P8)
+import { getFocusDossierValidator } from "../../../inject-ports.js";
 import { a2uiCommonTypes, a2uiSdkCatalogSchema } from "./a2ui-common-types.js";
 import { port as bpmnCanvasPort } from "./bpmn-port.js";
 import type { UiRenderCatalogDocument, UiRenderAssets } from "./assets.js";
@@ -572,7 +574,6 @@ export function createUiRenderValidator(options: CreateUiRenderValidatorOptions)
   let ports = options.ports;
   if (ports === undefined) {
     // PORT-EDGE: inject (P8)
-    const { getFocusDossierValidator } = createRequire(import.meta.url)("../../../inject-ports.js") as typeof import("../../../inject-ports.js");
     const { validateDecisionDossierDocument } = getFocusDossierValidator();
     ports = {
       focus: createFocusPort({ validate: validateDecisionDossierDocument }),

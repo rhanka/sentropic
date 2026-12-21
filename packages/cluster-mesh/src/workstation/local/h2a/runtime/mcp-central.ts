@@ -10,7 +10,8 @@ import { startPresenceJanitor } from "./local-files/presence.js";
  * workspace within the current private UID runtime namespace.
  */
 import { randomUUID } from "node:crypto";
-import { fileURLToPath } from "node:url";
+// PORT-EDGE: inject (P8b)
+import { getH2aEntrypointPath } from "../inject-ports.js";
 import {
   admitGeneration,
   prepareAuthority,
@@ -1229,10 +1230,11 @@ export async function startCentralMcpServer(
   // Refuse insecure or malformed evidence before publishing authority state.
   if (existsSync(markerPath)) readMarkerObservation(markerPath);
   const identity = currentIdentity();
-  const entrypoint = fileURLToPath(new URL("../bin.js", import.meta.url));
+  // PORT-EDGE: inject (P8b)
+  const entrypoint = getH2aEntrypointPath();
   const installation = options.precheck ? undefined : installationForEntry(entrypoint);
   const managedEntry = installation ? captureManagedEntry(installation) : undefined;
-  const physicalPrefix = options.physicalPrefix ?? installation?.canonicalPrefix ?? physicalPrefixForEntry(entrypoint) ?? fileURLToPath(new URL("../../", import.meta.url));
+  const physicalPrefix = options.physicalPrefix ?? installation?.canonicalPrefix ?? physicalPrefixForEntry(entrypoint) ?? dirname(dirname(entrypoint));
   const authority = await prepareAuthority({ directory, root, physicalPrefix, frame: identity });
   const stateDirectory = authority.stateDirectory;
   const pausePath = join(stateDirectory, "operator-stop.json");

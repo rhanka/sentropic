@@ -11,7 +11,8 @@ import { generationEnded } from './generation-end.js';
 import { EvidenceAcceptances, shimAcceptanceRecorded } from './evidence.js';
 import { shimEvidenceOptions } from './shim-evidence.js';
 import { installationForEntry } from './selection.js';
-import { fileURLToPath } from 'node:url';
+// PORT-EDGE: inject (P8b)
+import { tryGetH2aEntrypointPath } from '../../inject-ports.js';
 import { join } from 'node:path';
 import { readState } from './state.js';
 import { digest } from './wire.js';
@@ -288,8 +289,10 @@ export async function bridgeCentralMcpStdio(options) {
     const value = await response.json(), offer = value.offer;
     if (!offer || owner.acceptedProofDigest === digest(offer.proof)) return;
     const sourceView = { ...viewOrigin, descriptorDigest: view.served.descriptorDigest, contractDigest: view.served.contractDigest };
+    // PORT-EDGE: inject (P8b): unregistered degrades to "no installation".
+    const ownEntryPath = tryGetH2aEntrypointPath();
     const evidenceOptions = shimEvidenceOptions(offer, { marker: owner.marker, markerPath,
-      rootKey: readAuthenticationKey(markerPath, owner.marker), installation: installationForEntry(fileURLToPath(new URL('../../bin.js', import.meta.url))),
+      rootKey: readAuthenticationKey(markerPath, owner.marker), installation: ownEntryPath ? installationForEntry(ownEntryPath) : undefined,
       sourceView, attachmentId, inventoryRevision: value.inventoryRevision, challengeNonce: owner.registration.challengeNonce });
     const receipt = acceptances.accept(offer.proof, evidenceOptions);
     owner.pendingAcceptance = { offer, receipt }; await finishAcceptance(owner);

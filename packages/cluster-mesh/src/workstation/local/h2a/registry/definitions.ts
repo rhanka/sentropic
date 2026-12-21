@@ -9,8 +9,11 @@
  * contains no cluster-mesh, h2a-runtime, node-pty or handler modules.
  */
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { RegistryEntry } from "./descriptors.js";
 import { registryPackageManifest } from "./manifest.js";
+// PORT-EDGE: inject (P8b)
+import { getPackedAssetsRoot } from "../inject-ports.js";
 
 export interface LazyLocalDefinition {
   descriptor: RegistryEntry;
@@ -26,7 +29,8 @@ function entryById(id: string): RegistryEntry {
 }
 
 function readAsset(assetPath: string): unknown {
-  return JSON.parse(readFileSync(new URL(`../../${assetPath}`, import.meta.url), "utf8")) as unknown;
+  // PORT-EDGE: inject (P8b)
+  return JSON.parse(readFileSync(join(getPackedAssetsRoot(), assetPath), "utf8")) as unknown;
 }
 
 function readManifestAsset(): unknown {

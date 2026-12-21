@@ -12,11 +12,12 @@ import { currentIdentity, observeProcess } from "../handover/admission.js";
 import { interactiveTerminalReceipt, stoppedReceiptFacts } from "../handover/launch-receipt.js";
 // PORT-EDGE: inject (P8)
 import type { LaneScopeRequestPort as LaneScopeRequest } from "../../inject-ports.js";
+// PORT-EDGE: inject (P8b)
+import { getH2aEntrypointPath } from "../../inject-ports.js";
 import { spawn, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { accessSync, appendFileSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import { isOsTemporaryPath } from "../path-safety.js";
 import { WORKSPACE_OUTSIDE_STARTUP_CODE, workspaceOutsideStartupMessage } from "./workspace-scope.js";
@@ -453,9 +454,10 @@ export type H2aRunInvocation = {
   input: string;
 };
 
+// PORT-EDGE: inject (P8b): default bin is the registered host entrypoint.
 export function buildH2aRunInvocation(
   request: H2aRunRequest,
-  bin = fileURLToPath(new URL("../../bin.js", import.meta.url)),
+  bin = getH2aEntrypointPath(),
 ): H2aRunInvocation {
   return {
     command: process.execPath,
