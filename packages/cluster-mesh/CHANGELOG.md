@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.37.1
+## 0.41.1
 
 - Restore two user-facing help texts in the workstation terminal modal
   detectors that were lost versus the old h2a hints (h2a request « 0 nouveau
@@ -13,10 +13,26 @@
   `VIBE_ENABLE_UPDATE_CHECKS=false`, and `enable_update_checks = false` in
   ~/.vibe/config.toml. Detector codes and reasons are unchanged (no contract
   change). Patch bump required by the enforce-package-bump gate
-  (src/workstation/terminal/modal-detectors.ts changed). Originally 0.36.1
-  above main's 0.36.0; re-bumped to 0.37.1 after PR #1300 (0.37.0) merged on
-  main — next free patch above main's 0.37.0 (0.39.0 #1293, 0.40.0 #1304 are
-  taken by open PRs).
+  (src/workstation/terminal/modal-detectors.ts changed). Version history:
+  originally 0.36.1 above main's 0.36.0, re-bumped to 0.37.1 after PR #1300
+  (0.37.0) merged, now 0.41.1 after PR #1209 (0.41.0) merged — next free patch
+  above main's 0.41.0 (no open PR uses it).
+
+## 0.41.0
+
+- `/pages` composition: the new `./compose/pages` export ships
+  `createPagesNamespaceModule`, which prepares the first-party in-process
+  `/pages` namespace without resolving any external provider. Preparation is
+  side-effect free: a disabled option returns the unmounted
+  `disabledNamespaceModule('/pages')` and never touches the host factory, and
+  an enabled one invokes it only when `createClusterMeshPlugin` builds
+  routers, so the dedicated Pages deployment mounts the result at `/` and keeps
+  its public URLs.
+- `compose/disabled` admits `/pages` beside `/llm-mesh`, `/gw`, `/memory`
+  and `/apps`, and keeps the existing unmounted 404 behavior for an
+  intentionally disabled preparation.
+- The `@sentropic/contracts` floor moves to `^0.3.3`, the release that appends
+  `/pages` to `CLUSTER_MESH_NAMESPACES` after `/code-git`.
 
 ## 0.37.0
 
