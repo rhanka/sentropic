@@ -75,7 +75,10 @@ const compositionKeys = new Set([
   'REMOTE_API_BASE_URL',
   'REMOTE_API_CLIENT_ID',
   'REMOTE_API_CLIENT_SECRET_REF',
+  'REMOTE_API_ISSUER_URL',
+  'REMOTE_API_RESOURCE_URI',
   'REMOTE_API_TOKEN_ENDPOINT',
+  'REMOTE_API_ALLOW_UNAUTHENTICATED_VERIFY',
 ]);
 
 const contentTypes: Readonly<Record<string, string>> = {
@@ -121,7 +124,10 @@ export interface MondayServerConfig {
   readonly apiBaseUrl?: string;
   readonly apiClientId?: string;
   readonly apiClientSecretRef?: string;
+  readonly apiIssuerUrl?: string;
+  readonly apiResourceUri?: string;
   readonly apiTokenEndpoint?: string;
+  readonly apiAllowUnauthenticatedVerify?: boolean;
   /** BLOCKER-5: allowlist and secret references for the live auth-hono policy. */
   readonly auth: MondayAuthConfig;
   /** BLOCKER-6: operator-verified UTC error bound, ms, within [1, 250]. */
@@ -345,16 +351,43 @@ export function readMondayServerConfig(
   if (apiClientSecretRef !== undefined && !secretRefPattern.test(apiClientSecretRef)) {
     invalid('REMOTE_API_CLIENT_SECRET_REF', 'must be a lowercase secret reference name');
   }
+  const apiIssuerUrl = env.REMOTE_API_ISSUER_URL !== undefined ? parseHttpUrl('REMOTE_API_ISSUER_URL') : undefined;
+  const apiResourceUri = env.REMOTE_API_RESOURCE_URI !== undefined ? parseHttpUrl('REMOTE_API_RESOURCE_URI') : undefined;
   const apiTokenEndpoint = env.REMOTE_API_TOKEN_ENDPOINT !== undefined ? parseHttpUrl('REMOTE_API_TOKEN_ENDPOINT') : undefined;
-  if (apiClientId !== undefined || apiClientSecretRef !== undefined || apiTokenEndpoint !== undefined) {
+  const allowUnauthRaw = env.REMOTE_API_ALLOW_UNAUTHENTICATED_VERIFY;
+  if (allowUnauthRaw !== undefined && allowUnauthRaw !== 'true' && allowUnauthRaw !== 'false') {
+    invalid('REMOTE_API_ALLOW_UNAUTHENTICATED_VERIFY', 'must be true or false');
+  }
+  const apiAllowUnauthenticatedVerify = allowUnauthRaw === 'true';
+  const credentialEntries: readonly [string, string | undefined][] = [
+    ['REMOTE_API_CLIENT_ID', apiClientId],
+    ['REMOTE_API_CLIENT_SECRET_REF', apiClientSecretRef],
+    ['REMOTE_API_ISSUER_URL', apiIssuerUrl],
+    ['REMOTE_API_RESOURCE_URI', apiResourceUri],
+    ['REMOTE_API_TOKEN_ENDPOINT', apiTokenEndpoint],
+  ];
+  const firstCredentialKey = credentialEntries.find(([, value]) => value !== undefined)?.[0];
+  if (apiAllowUnauthenticatedVerify) {
     if (!apiBaseUrl) {
-      invalid(
-        apiClientId !== undefined ? 'REMOTE_API_CLIENT_ID' : apiClientSecretRef !== undefined ? 'REMOTE_API_CLIENT_SECRET_REF' : 'REMOTE_API_TOKEN_ENDPOINT',
-        'requires REMOTE_API_BASE_URL',
-      );
+      invalid('REMOTE_API_ALLOW_UNAUTHENTICATED_VERIFY', 'requires REMOTE_API_BASE_URL');
     }
-    if (!apiClientId) invalid('REMOTE_API_CLIENT_ID', 'is required when Remote API client credentials or token endpoint are set');
-    if (!apiClientSecretRef) invalid('REMOTE_API_CLIENT_SECRET_REF', 'is required when Remote API client credentials or token endpoint are set');
+    if (firstCredentialKey) {
+      invalid('REMOTE_API_ALLOW_UNAUTHENTICATED_VERIFY', 'cannot be combined with Remote API client credentials');
+    }
+  } else if (firstCredentialKey) {
+    if (!apiBaseUrl) invalid(firstCredentialKey, 'requires REMOTE_API_BASE_URL');
+    if (!apiClientId) invalid('REMOTE_API_CLIENT_ID', 'is required when Remote API client credentials are set');
+    if (!apiClientSecretRef) invalid('REMOTE_API_CLIENT_SECRET_REF', 'is required when Remote API client credentials are set');
+    if (!apiIssuerUrl) invalid('REMOTE_API_ISSUER_URL', 'is required when Remote API client credentials are set');
+    if (!apiResourceUri) invalid('REMOTE_API_RESOURCE_URI', 'is required when Remote API client credentials are set');
+    if (apiTokenEndpoint && new URL(apiTokenEndpoint).origin !== new URL(apiIssuerUrl).origin) {
+      invalid('REMOTE_API_TOKEN_ENDPOINT', 'must share origin with REMOTE_API_ISSUER_URL');
+    }
+  } else if (apiBaseUrl) {
+    invalid(
+      'REMOTE_API_CLIENT_ID',
+      'is required when REMOTE_API_BASE_URL is set (or set REMOTE_API_ALLOW_UNAUTHENTICATED_VERIFY=true for the local gate)',
+    );
   }
 
   return Object.freeze({
@@ -375,7 +408,10 @@ export function readMondayServerConfig(
     ...(apiBaseUrl ? { apiBaseUrl } : {}),
     ...(apiClientId ? { apiClientId } : {}),
     ...(apiClientSecretRef ? { apiClientSecretRef } : {}),
+    ...(apiIssuerUrl ? { apiIssuerUrl } : {}),
+    ...(apiResourceUri ? { apiResourceUri } : {}),
     ...(apiTokenEndpoint ? { apiTokenEndpoint } : {}),
+    ...(apiAllowUnauthenticatedVerify ? { apiAllowUnauthenticatedVerify } : {}),
     auth: readMondayAuthConfig(env, ownerUserId),
     utcErrorBoundMs: readUtcErrorBoundMs(env),
   });
@@ -972,8 +1008,10 @@ export function createMondayRemoteRuntime(
     throw new Error('Invalid Remote Monday configuration: REMOTE_API_CLIENT_SECRET_REF must be nonempty');
   }
   const apiTokenSource = config.apiBaseUrl && config.apiClientId && apiClientSecret
+    && config.apiIssuerUrl && config.apiResourceUri
     ? createApiTokenSource({
-        apiBaseUrl: config.apiBaseUrl,
+        issuerUrl: config.apiIssuerUrl,
+        resourceUri: config.apiResourceUri,
         clientId: config.apiClientId,
         clientSecret: apiClientSecret,
         ...(config.apiTokenEndpoint ? { tokenEndpoint: config.apiTokenEndpoint } : {}),
@@ -982,10 +1020,14 @@ export function createMondayRemoteRuntime(
     : undefined;
   const verifyWorkspace: WorkspaceVerifier | undefined = deps.verifyWorkspace
     ?? (config.apiBaseUrl
-      ? createApiWorkspaceVerifier({
-          apiBaseUrl: config.apiBaseUrl,
-          ...(apiTokenSource ?? {}),
-        })
+      ? (apiTokenSource
+          ? createApiWorkspaceVerifier({
+              apiBaseUrl: config.apiBaseUrl,
+              ...apiTokenSource,
+            })
+          : config.apiAllowUnauthenticatedVerify
+            ? createApiWorkspaceVerifier({ apiBaseUrl: config.apiBaseUrl })
+            : failClosedWorkspaceVerifier)
       : (deps.useLiveAuth === true ? failClosedWorkspaceVerifier : undefined));
   if (deps.useLiveAuth === true && !deps.verifyWorkspace && !config.apiBaseUrl) {
     log('Remote API workspace verifier unconfigured: catalogue fails closed');

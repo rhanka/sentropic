@@ -155,6 +155,7 @@ browser)
   # The one addition to the pod: trust in the gate's certificate authority.
   start_app "$credentials" -e NODE_EXTRA_CA_CERTS=/gate/ca.crt \
     -e REMOTE_API_BASE_URL=http://127.0.0.1:7443 \
+    -e REMOTE_API_ALLOW_UNAUTHENTICATED_VERIFY=true \
     --mount "type=bind,source=$run/gate/ca.crt,target=/gate/ca.crt,readonly"
   docker exec -d -w /work/pkg "$tools" sh -c 'exec node tests/browser-gate/gate-server.ts >/tmp/gate-server.log 2>&1'
   in_tools node tests/browser-gate/gate-driver.mjs || { in_tools tail -n 40 /tmp/gate-server.log >&2; exit 1; }

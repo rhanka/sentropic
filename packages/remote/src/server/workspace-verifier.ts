@@ -5,7 +5,8 @@ export const remoteWorkspaceVerifyScope = 'remote:workspace-verify';
 export const remoteApiTokenRefreshSkewSeconds = 60;
 
 export interface ApiTokenSourceOptions {
-  readonly apiBaseUrl: string;
+  readonly issuerUrl: string;
+  readonly resourceUri: string;
   readonly clientId: string;
   readonly clientSecret: string;
   readonly tokenEndpoint?: string;
@@ -26,26 +27,44 @@ const defaultTimeoutMs = 2_000;
 /**
  * In-process OAuth2 client_credentials token source reusing
  * `@sentropic/auth-client` with a 60 s pre-expiry refresh skew.
+ * Derives the default token endpoint from `issuerUrl` (standalone IdP mount
+ * `/api/v1/auth/oauth/token`), never from `apiBaseUrl`, and single-flights
+ * concurrent mint requests.
  */
 export function createApiTokenSource(options: ApiTokenSourceOptions): {
   readonly bearerToken: () => Promise<string>;
   readonly onUnauthorized: () => void;
 } {
-  const origin = options.apiBaseUrl.replace(/\/+$/u, '');
+  const issuer = options.issuerUrl.replace(/\/+$/u, '');
+  const resource = options.resourceUri.replace(/\/+$/u, '');
+  const tokenEndpoint = options.tokenEndpoint ?? `${issuer}/api/v1/auth/oauth/token`;
   const client = createAuthClient({
-    issuer: origin,
-    resource: origin,
+    issuer,
+    resource,
     clientId: options.clientId,
     clientSecret: options.clientSecret,
     scope: [remoteWorkspaceVerifyScope],
     refreshSkewSeconds: remoteApiTokenRefreshSkewSeconds,
-    ...(options.tokenEndpoint ? { tokenEndpoint: options.tokenEndpoint } : {}),
+    tokenEndpoint,
     ...(options.fetchImpl ? { fetch: options.fetchImpl } : {}),
     ...(options.now ? { now: options.now } : {}),
   });
+  let inFlight: Promise<string> | undefined;
   return {
-    bearerToken: async () => (await client.getToken()).access_token,
-    onUnauthorized: () => client.clearCache(),
+    bearerToken: async () => {
+      if (inFlight) return inFlight;
+      const pending = client.getToken().then((token) => token.access_token);
+      inFlight = pending;
+      try {
+        return await pending;
+      } finally {
+        if (inFlight === pending) inFlight = undefined;
+      }
+    },
+    onUnauthorized: () => {
+      inFlight = undefined;
+      client.clearCache();
+    },
   };
 }
 
