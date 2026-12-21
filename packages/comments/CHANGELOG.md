@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0
+
+- Add the browser-safe `@sentropic/comments/decision-answer` subpath for the decision-dossier return flow (lots S1+S2, moved from rhanka/h2a #1195/#1199/#1204/#1206): the response-line grammar (`responseLine()`, `parseResponseLine()` with the optional single leading `Réponse :` label, NFC-normalized, one enclosing backtick pair stripped), the closed C7 `decision-answer` validator, the deterministic `dra:` envelope id and dedupe key (archive state included, F2), the 8 KiB body cap, the C5 binding (question map keeps `trackDecisionId`) and the pure C6.1 supersede reducer. No `node:`, hono or zod import in the subpath, so the Focus browser renderer can bundle it.
+
 ## 0.4.0
 
 - Export the frozen plain-v1 codec and authenticated human attribution constants from the package root, and ship the digest-pinned codec specification.
