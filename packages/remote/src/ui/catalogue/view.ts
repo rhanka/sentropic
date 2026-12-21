@@ -37,10 +37,8 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
     header.append(label, count);
     section.append(header);
     if (rows.size) {
-      const list = document.createElement('ul');
-      list.className = 'st-selectableList';
-      list.setAttribute('aria-label', nodeId);
-      for (const row of rows.values()) {
+      const hasWorkspaces = [...rows.values()].some((row) => typeof row.workspaceId === 'string' && row.workspaceId.length > 0);
+      const renderRow = (list: HTMLElement, row: CatalogueRow) => {
         const item = Object.assign(document.createElement('li'), { className: 'st-navItem st-navItem--depth0' });
         const name = row.name || (fr ? 'Session sans nom' : 'Unnamed session');
         const enabled = row.operable && !row.excluded && row.instanceStatus !== 'revoked';
@@ -65,7 +63,8 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
           item.append(target);
         }
         const content = Object.assign(document.createElement('span'), { className: 'st-selectableRow__content' });
-        const caption = [row.cliHost, row.workspaceLabel, enabled ? undefined : row.workStatus].filter(Boolean).join(' · ');
+        const wsCaption = row.workspaceName ?? row.workspaceLabel;
+        const caption = [row.cliHost, hasWorkspaces ? undefined : wsCaption, enabled ? undefined : row.workStatus].filter(Boolean).join(' · ');
         const state = enabled ? row.workStatus : row.excluded ? (fr ? 'Partage désactivé' : 'Sharing off') : fr ? 'Terminal indisponible' : 'Terminal unavailable';
         group.sessions.push({ id, title: name, agent: row.cliHost, status: state, disabled: !enabled });
         const tone = enabled && /^(working|running|busy|active|au travail)$/i.test(state) ? 'info' : 'neutral';
@@ -74,12 +73,42 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
           Object.assign(document.createElement('span'), { className: 'st-navItem__caption st-selectableRow__caption', textContent: caption }),
         );
         const badge = Object.assign(document.createElement('span'), { className: 'st-badge st-badge--' + tone, textContent: state });
-        target.title = [name, caption, state].filter(Boolean).join(' · ');
-        target.setAttribute('aria-description', [caption, state].filter(Boolean).join(' · '));
+        target.title = [name, wsCaption, caption, state].filter(Boolean).join(' · ');
+        target.setAttribute('aria-description', [wsCaption, caption, state].filter(Boolean).join(' · '));
         target.replaceChildren(content, badge);
         list.append(item);
+      };
+      if (hasWorkspaces) {
+        const groups = new Map<string, { label: string; items: CatalogueRow[] }>();
+        for (const row of rows.values()) {
+          const id = row.workspaceId || '_unscoped';
+          const label = row.workspaceName ?? row.workspaceLabel ?? (fr ? 'Espace inconnu' : 'Unknown workspace');
+          const group = groups.get(id) ?? { label, items: [] };
+          group.items.push(row);
+          groups.set(id, group);
+        }
+        for (const [workspaceId, group] of groups) {
+          const sub = Object.assign(document.createElement('div'), { className: 'st-navGroup' });
+          sub.dataset.workspaceId = workspaceId;
+          const subHeader = Object.assign(document.createElement('div'), { className: 'st-navSection__header' });
+          subHeader.append(
+            Object.assign(document.createElement('h3'), { className: 'st-navItem__caption', textContent: group.label, title: group.label }),
+            Object.assign(document.createElement('span'), { className: 'st-navSection__count st-badge st-badge--neutral', textContent: String(group.items.length) }),
+          );
+          const list = document.createElement('ul');
+          list.className = 'st-selectableList';
+          list.setAttribute('aria-label', group.label);
+          for (const row of group.items) renderRow(list, row);
+          sub.append(subHeader, list);
+          section.append(sub);
+        }
+      } else {
+        const list = document.createElement('ul');
+        list.className = 'st-selectableList';
+        list.setAttribute('aria-label', nodeId);
+        for (const row of rows.values()) renderRow(list, row);
+        section.append(list);
       }
-      section.append(list);
     } else {
       section.append(document.createTextNode(fr ? 'Aucune session' : 'No sessions'));
     }

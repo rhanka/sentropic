@@ -92,7 +92,20 @@ test('should qualify the memory MCP tools once per run from one leg on inputs no
   assert.doesNotMatch(JSON.stringify(memory[0]), /matrix\.lane|strategy\./);
   const names = cluster.steps.map(step => step.name);
   assert.ok(names.indexOf('Qualify the isolated package lane') < names.indexOf(memory[0].name));
-  for (const step of cluster.steps.filter(step => step !== memory[0])) {
+  const consumerSteps = cluster.steps.filter(step => step.if === "matrix.lane == 'source'");
+  assert.equal(consumerSteps.length, 4, 'setup-node 22/24.15 + import/test checks run on source leg');
+  assert.equal(consumerSteps[0].with?.['node-version'], '22');
+  assert.match(consumerSteps[1].run, /\.\/workstation\/terminal/);
+  assert.match(consumerSteps[1].run, /\.\/trunk/);
+  assert.match(consumerSteps[1].run, /\.\/node-enrolment\/wire/);
+  assert.match(consumerSteps[1].run, /scripts\/ci\/locked-tools\.mjs/);
+  assert.match(consumerSteps[1].run, /tests\/workstation/);
+  assert.match(consumerSteps[1].run, /tests\/remote\/trunk-records\.spec\.ts/);
+  assert.match(consumerSteps[1].run, /tests\/remote\/enrolment-wire\.spec\.ts/);
+  assert.equal(consumerSteps[2].with?.['node-version'], '24.15.0');
+  assert.match(consumerSteps[3].run, /startsWith\("24\.15\."\)/);
+  assert.match(consumerSteps[3].run, /tests\/workstation/);
+  for (const step of cluster.steps.filter(step => step !== memory[0] && !consumerSteps.includes(step))) {
     assert.ok([undefined, 'always()'].includes(step.if), `${step.name ?? step.uses} runs in every leg`);
   }
 });

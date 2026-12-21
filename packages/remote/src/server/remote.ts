@@ -6,7 +6,7 @@ import type { ChatView } from '../broker/broker.ts';
 import type { ChatFeed } from '../chat/feed.ts';
 import type { BrokerAudit } from '../audit/broker.ts';
 import { RemoteBroker } from '../broker/broker.ts';
-import type { RecoveryChallenge } from '../broker/broker.ts';
+import type { RecoveryChallenge, WorkspaceVerifier } from '../broker/broker.ts';
 import { systemClock } from '../broker/protocol.ts';
 import type {
   BrowserFrame, BrowserRecord, BrowserSession, BrokerClock, BrokerSocket, TrunkFrame, TrunkRecord,
@@ -80,6 +80,8 @@ interface Options<Router> {
   pinnedKeyFingerprint?: string;
   /** M8: auth-hono 0.19.0 `revokeStepUpAuthorizations`, called on restrictive transitions. */
   revokeStepUpAuthorizations?: (siteSessionId: string) => void;
+  /** S3 (Q3): authoritative Sentropic API verifier for catalogue row workspaceId. */
+  verifyWorkspace?: WorkspaceVerifier;
 }
 
 function hasSessionCookie(request: Request, name: string): boolean {
@@ -117,6 +119,7 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     brokerIdentity: options.brokerIdentity,
     pinnedKeyFingerprint: options.pinnedKeyFingerprint,
     revokeStepUpAuthorizations: options.revokeStepUpAuthorizations,
+    verifyWorkspace: options.verifyWorkspace,
   });
   siteLogin.mount(root, remoteMounts.siteLogin);
   const prepare: PrepareBrowserUpgrade = async (request) => {

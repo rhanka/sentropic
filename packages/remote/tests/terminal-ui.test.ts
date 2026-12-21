@@ -210,7 +210,7 @@ test('should guard disabled key-bar chips and focus terminal only when pane is v
     sendKey: () => { unitKeys++; return true; },
     focusTerminal: () => { unitFocus++; },
   });
-  const unitChip = button(unit.root, '1 + Enter');
+  const unitChip = button(unit.root, '1');
   unitChip.dispatchEvent(new unit.window.MouseEvent('click', { bubbles: true }));
   assert.equal(unitKeys, 0);
   assert.equal(unitFocus, 0);
@@ -226,9 +226,9 @@ test('should guard disabled key-bar chips and focus terminal only when pane is v
   mobile.sockets[0].emit(opened);
 
   // Synthetic click on a disabled chip must be ignored by the handler.
-  const numberKey = button(mobile.root, '1 + Enter');
-  assert.equal(numberKey.disabled, true);
-  numberKey.dispatchEvent(new mobile.window.MouseEvent('click', { bubbles: true }));
+  const digitOne = button(mobile.root, '1');
+  assert.equal(digitOne.disabled, true);
+  digitOne.dispatchEvent(new mobile.window.MouseEvent('click', { bubbles: true }));
   assert.equal(mobile.sockets[0].sent.some((record) => record.t === 'term.in'), false);
   assert.equal(mobile.surfaces[0].focusCount, 0);
 
@@ -375,4 +375,38 @@ test('gap recovery credits fragments but paints only a complete host screen with
     afterSeq: null, receivedSegBytes: 0, cols: 42, rows: 18,
   });
   assert.equal(surface.chunks.length, 0);
+});
+
+test('should show raw key chips only and send single digits without Enter across all five CLI menus', async (t) => {
+  // Permission menu vectors copied from h2a cli-question.test.ts: option 2 always remembers/allows, never denies.
+  const cliMenus = [
+    ['claude', '2. Yes, and don\'t ask again for npm run commands in /work/demo', '3. No, and tell Claude what to do differently (esc)'],
+    ['codex', '2. Yes, and don\'t ask again for this command (a)', '3. No, and tell Codex what to do differently (esc)'],
+    ['gemini', '2. Allow for this session', '3. No, suggest changes (esc)'],
+    ['agy', '2. Allow always', '3. Deny'],
+    ['muse', '2. Yes, always for this session', '3. No, tell Muse what to change (esc)'],
+  ] as const;
+  for (const [cli, option2, option3] of cliMenus) {
+    assert.match(option2, /Yes,.*(don't ask again|always)|Allow (for this session|always)/u, cli);
+    assert.match(option3, /No,|Deny/u, cli);
+  }
+  const fixture = browserFixture();
+  t.after(async () => { await fixture.window.happyDOM.close(); });
+  const sent: string[] = [];
+  const bar = mountPromptBar(fixture.root, {
+    sendLine: () => false,
+    sendKey: (data) => { sent.push(data); return true; },
+    focusTerminal: () => {},
+  });
+  bar.setEnabled(true);
+  for (const fr of [false, true]) {
+    bar.localize(fr);
+    const labels = [...fixture.root.querySelectorAll('.st-filterBar button')].map((el) => el.textContent);
+    for (const label of labels) assert.doesNotMatch(label ?? '', /Approve|Deny|Accepter|Refuser/iu);
+    assert.deepEqual(labels.slice(0, 3), ['1', '2', '3']);
+  }
+  bar.localize(false);
+  for (const key of ['1', '2', '3', 'Enter', 'Esc']) button(fixture.root, key).click();
+  assert.deepEqual(sent, ['1', '2', '3', '\r', '\x1b']);
+  bar.dispose();
 });

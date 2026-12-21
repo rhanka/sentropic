@@ -24,12 +24,23 @@ const loadYaml = () => {
 // make lane, or a tuple change behind an omission claim all fail closed.
 export function verifyDispatch({ kind, slugs = [], boundaries = null, workflow = null,
   workflowText = null, changes = {}, event = 'pull_request', ref = '', tuples = null,
-  expectOmission = false } = {}) {
+  vars = {}, expectOmission = false } = {}) {
   const problems = [];
-  const verdict = selectConsumers({ kind, slugs, boundaries, ref });
+  const verdict = selectConsumers({ kind, slugs, boundaries, ref, vars });
+  // Q4 + FIX ROUND 3 (20/12, conductor merge train): on pull_request the heavy
+  // suites (MERGE_QUEUE_LANES) are deferred unless the PR carries the
+  // `merge-train` label (changes.merge_train == 'true'); the workflow
+  // deselects them there, so requiring them here would fail every unlabeled
+  // full/ui/shared PR. A labeled PR runs them and requires them here.
+  // push keeps them mandatory whatever the label.
+  const heavyDeferred = event === 'pull_request' && changes?.merge_train !== 'true';
+  if (heavyDeferred) {
+    verdict.required = verdict.required.filter((item) => item.kind !== 'job'
+      || !MERGE_QUEUE_LANES.includes(item.identity));
+  }
   const jobs = workflow ?? (workflowText !== null ? loadYaml().parse(workflowText) : null);
   if (!jobs?.jobs) problems.push('workflow is missing: cannot prove dispatch');
-  const context = { changes, event, ref, inputs: {} };
+  const context = { changes, event, ref, inputs: {}, vars };
   let expected = [];
   if (jobs?.jobs) {
     try {
@@ -58,7 +69,12 @@ export function verifyDispatch({ kind, slugs = [], boundaries = null, workflow =
     }
   }
   if (verdict.selection === 'full') {
-    const mandatory = new Set([...INTEGRATION_LANES,
+    // Q4 + FIX ROUND 3: when the heavy lanes are deferred (unlabeled
+    // pull_request) they are already out of verdict.required above; keep the
+    // mandatory set aligned so a future re-derivation cannot silently
+    // re-require them there. A labeled pull_request keeps them mandatory.
+    const mandatory = new Set([...INTEGRATION_LANES.filter((lane) => !heavyDeferred
+        || !MERGE_QUEUE_LANES.includes(lane)),
       ...boundaryValidations(slugs, boundaries).map(item => item.identity)]);
     // Unrelated package validators remain change-scoped; full integration and
     // affected owners are obligations even when dispatch omits or removes them.
@@ -134,6 +150,18 @@ export function loadBoundaries(file) {
 export const INTEGRATION_LANES = ['test-api-unit-integration', 'test-api-sut', 'test-ui', 'test-e2e',
   'e2e-vscode', 'smoke-idp-screens'];
 
+// Q4 (owner decision 19/12, dossier q-e2e-lourds) + FIX ROUND 3 (20/12,
+// conductor merge train): the heavy browser, editor and IdP-screen suites
+// leave ordinary pull_request runs; they run on a PR only under the
+// `merge-train` label (changes.merge_train == 'true'), gate main pushes
+// when app code is affected, and the AI suite additionally runs
+// daily on main (ci-ai-daily.yml). On an unlabeled pull_request the workflow
+// deselects these lanes, so they are not required consumers there; a labeled
+// pull_request and every push run of this same verifier require
+// them at full strength. The deferral is exact (named lanes, one event, one
+// label) and never extends to any other lane or event.
+export const MERGE_QUEUE_LANES = ['test-e2e', 'e2e-vscode', 'smoke-idp-screens'];
+
 const CONSUMER_LANES = {
   api: [{ kind: 'job', identity: 'test-api-unit-integration' }, { kind: 'job', identity: 'test-api-sut' }],
   ui: [{ kind: 'job', identity: 'test-ui' }],
@@ -155,16 +183,28 @@ const boundaryValidations = (slugs, boundaries) => {
   return [...jobs].map((identity) => ({ kind: 'job', identity }));
 };
 
+const isOwnedPrivate = (slug, boundaries) => {
+  const component = boundaries.components.find((row) => row.slug === slug);
+  if (!component || component.private !== true || !component.validation) return false;
+  return !boundaries.boundaries.some((row) => row.package === slug);
+};
+
 const fullSelection = (boundaries, reason) => {
+  const seen = new Set();
   const required = [
     ...boundaries.components.filter((row) => row.validation !== null)
       .map((row) => ({ kind: 'job', identity: row.validation })),
     ...INTEGRATION_LANES.map((identity) => ({ kind: 'job', identity })),
-  ];
+  ].filter((item) => {
+    const key = `${item.kind}:${item.identity}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
   return { selection: 'full', required, fastPath: false, reasons: [reason] };
 };
 
-export function selectConsumers({ kind, slugs = [], boundaries = null, ref = '' } = {}) {
+export function selectConsumers({ kind, slugs = [], boundaries = null, ref = '', vars = {} } = {}) {
   if (!isPlainObject(boundaries)) throw new Error('consumer boundaries are required');
   const policy = boundaries.policies?.[kind];
   if (!policy) throw new Error(`unknown change kind: ${kind}`);
@@ -190,6 +230,15 @@ export function selectConsumers({ kind, slugs = [], boundaries = null, ref = '' 
   }
   if (policy.selection === 'boundary') {
     const contracts = slugs.flatMap((slug) => contractTestsFor(slug, boundaries));
+    if (slugs.length > 0 && contracts.length === 0
+      && slugs.every((slug) => isOwnedPrivate(slug, boundaries))) {
+      return {
+        selection: 'boundary',
+        required: boundaryValidations(slugs, boundaries),
+        fastPath: false,
+        reasons: [`${kind}: private package(s) with zero consumer edges require only owning validation: ${slugs.join(', ')}`],
+      };
+    }
     if (slugs.length === 0 || contracts.length === 0) {
       return fullSelection(boundaries, `${kind}: no contract covers ${slugs.join(', ') || 'no packages'}; fail closed to full integration`);
     }
@@ -206,16 +255,18 @@ export function selectConsumers({ kind, slugs = [], boundaries = null, ref = '' 
       fastPath: 'tuple-gated', reasons: [`${kind}: ${policy.note}`] };
   }
   if (policy.selection === 'ui') {
+    const deploy = ref === 'refs/heads/main' && vars.LEGACY_DEPLOY_PREPROD === 'enabled';
     return { selection: 'ui',
-      required: ['test-ui', 'build-ui', 'smoke-idp-screens', ...(ref === 'refs/heads/main' ? ['deploy-preprod'] : [])]
+      required: ['test-ui', 'build-ui', 'smoke-idp-screens', ...(deploy ? ['deploy-preprod'] : [])]
         .map((identity) => ({ kind: 'job', identity })),
       fastPath: false,
       reasons: [`${kind}: ${policy.note}`, 'API digest unchanged proven by installed-tuple comparison'] };
   }
   if (policy.selection === 'shared') {
+    const deploy = ref === 'refs/heads/main' && vars.LEGACY_DEPLOY_PREPROD === 'enabled';
     return { selection: 'shared',
       required: ['validate-auth-ui', 'test-ui', 'smoke-idp-screens', 'build-api-image', 'build-ui',
-        ...(ref === 'refs/heads/main' ? ['deploy-preprod'] : [])]
+        ...(deploy ? ['deploy-preprod'] : [])]
         .map((identity) => ({ kind: 'job', identity })),
       fastPath: false, reasons: [`${kind}: ${policy.note}`] };
   }
@@ -244,7 +295,7 @@ if (process.argv[1] && import.meta.url.endsWith('/consumer-contracts.mjs') && pr
     return at >= 0 ? process.argv[at + 1] : undefined;
   };
   try {
-    const { classifyCompatibility } = await import('./compatibility-classifier.mjs');
+    const { classifyCompatibility, isPackageSupportFile } = await import('./compatibility-classifier.mjs');
     const boundaries = loadBoundaries(read('--boundaries') ?? 'scripts/ci/consumer-boundaries.json');
     const loadJson = (inline, file) => JSON.parse(
       inline !== undefined ? inline : file !== undefined ? fs.readFileSync(file, 'utf8') : '[]');
@@ -253,10 +304,11 @@ if (process.argv[1] && import.meta.url.endsWith('/consumer-contracts.mjs') && pr
     const changes = JSON.parse(read('--changes') ?? process.env.VERIFY_CHANGES_JSON ?? '{}');
     const tuplesRaw = read('--tuples') ?? (read('--tuples-file') === undefined
       ? undefined : fs.readFileSync(read('--tuples-file'), 'utf8'));
-    const { kind, reasons } = classifyCompatibility({ files, packages });
+    const { kind, reasons } = classifyCompatibility({ files, packages, boundaries });
     const slugs = packages
       .filter((entry) => files.some((file) => file === `packages/${entry.slug}/package.json`
         || file.startsWith(`packages/${entry.slug}/src/`)
+        || isPackageSupportFile(file, entry.slug)
         || file === `${entry.slug}/package.json` || file === `apps/${entry.slug}/package.json`)
         || JSON.stringify(entry.published ?? null) !== JSON.stringify(entry.candidate ?? null))
       .map((entry) => entry.slug);

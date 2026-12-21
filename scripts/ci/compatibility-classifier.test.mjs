@@ -10,6 +10,7 @@ import {
   classifyCompatibility,
   classifyFileArea,
   classifyPackageChange,
+  isPackageSupportFile,
 } from './compatibility-classifier.mjs';
 
 const lib = (slug, version, deps = {}) => ({ name: `@sentropic/${slug}`, version, dependencies: deps });
@@ -229,4 +230,60 @@ test('should keep the most conservative kind when a change spans areas', () => {
 test('should expose every documented change kind', () => {
   assert.deepEqual([...CHANGE_KINDS].sort(), ['additive', 'breaking', 'explicit-adoption',
     'deployment-only', 'documentation-only', 'internal-fix', 'root-lock-toolchain', 'runtime-security', 'shared-asset', 'ui-only', 'unknown'].sort());
+});
+
+test('should recognize non-src support files only for known packages', () => {
+  for (const file of [
+    'packages/remote/Makefile',
+    'packages/remote/deploy/sql/enrollment.sql',
+    'packages/remote/equivalence.json',
+    'packages/remote/scripts/export-client-profile.mjs',
+  ]) {
+    assert.equal(classifyFileArea(file), 'package-support', file);
+    assert.equal(isPackageSupportFile(file, 'remote'), true, file);
+    assert.equal(isPackageSupportFile(file, 'comments'), false, file);
+    const unknownPkg = file.replace('packages/remote/', 'packages/unregistered-pkg/');
+    assert.equal(classifyFileArea(unknownPkg), 'unknown', unknownPkg);
+    assert.equal(classifyCompatibility({ files: [unknownPkg], packages: [] }).kind, 'unknown', unknownPkg);
+  }
+  assert.equal(classifyFileArea('packages/remote/unknown.bin'), 'unknown');
+  assert.equal(classifyCompatibility({ files: ['packages/remote/unknown.bin'], packages: [] }).kind, 'unknown');
+});
+
+test('should classify a private zero-edge owned package without a semver bump as internal fix', () => {
+  const privRemote = { ...lib('remote', '0.1.0'), private: true };
+  const verdict = classifyCompatibility({
+    files: [
+      'packages/remote/Makefile',
+      'packages/remote/deploy/sql/enrollment.sql',
+      'packages/remote/equivalence.json',
+      'packages/remote/scripts/export-client-profile.mjs',
+      'packages/remote/src/main.ts',
+      'packages/remote/tests/activation.test.ts',
+    ],
+    packages: [{ slug: 'remote', scope: 'library', published: privRemote, candidate: privRemote }],
+  });
+  assert.equal(verdict.kind, 'internal-fix');
+  // Switching private -> public must fall back to semver checks.
+  const flipped = classifyPackageChange({
+    slug: 'remote', scope: 'library',
+    files: ['packages/remote/src/main.ts'],
+    published: privRemote, candidate: lib('remote', '0.1.0'),
+  });
+  assert.equal(flipped.kind, 'unknown');
+});
+
+test('should fail closed when a non-private package or non-standalone private package edits without a bump', () => {
+  const comments = classifyCompatibility({
+    files: ['packages/comments/Makefile'],
+    packages: [{ slug: 'comments', scope: 'library', published: lib('comments', '0.3.1'), candidate: lib('comments', '0.3.1') }],
+  });
+  assert.equal(comments.kind, 'unknown');
+  assert.match(comments.reasons.join('\n'), /without version bump/);
+  const broker = { ...lib('mcp-broker', '0.1.0'), private: true };
+  const brokerVerdict = classifyCompatibility({
+    files: ['packages/mcp-broker/src/index.ts'],
+    packages: [{ slug: 'mcp-broker', scope: 'library', published: broker, candidate: broker }],
+  });
+  assert.equal(brokerVerdict.kind, 'unknown');
 });

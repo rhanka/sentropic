@@ -42,6 +42,8 @@ export interface RemoteOptions {
   onRecoverChallenge?: (challenge: RecoveryChallenge) => void;
   /** r3: a restrictive latch was set on this connection; pending ceremonies are cleared. */
   onRestrictiveTransition?: (hint: ConnState) => void;
+  /** Called once when the authenticated view opens with no connected workstations. */
+  onUnlinked?: () => void;
 }
 
 const defaultSchedule = (delayMs: number, callback: () => void) => {
@@ -112,6 +114,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   let scope = 0;
   let ready = false;
   let disposed = false;
+  let unlinkedNotified = false;
   let reconnectAttempt = 0;
   let cancelReconnect: (() => void) | undefined;
   const win = doc.defaultView;
@@ -122,6 +125,10 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const syncPane = () => {
     reconnect.textContent = doc.documentElement.lang === 'fr' ? 'Reconnecter' : 'Reconnect';
     empty.update(ready && !activeRow, catalogue.linked, catalogue.available);
+    if (ready && !activeRow && !catalogue.linked && !unlinkedNotified) {
+      unlinkedNotified = true;
+      options.onUnlinked?.();
+    }
     if (ready) status.textContent = catalogue.linked ? '' :
       doc.documentElement.lang === 'fr' ? 'Aucun poste connecté' : 'No workstations connected';
     notice.className = status.textContent ? 'st-navShell__body st-filterBar' : 'st-filterBar';
@@ -393,6 +400,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   switchTenant();
   return {
     switchTenant,
+    setEnrollmentCommand(command: string) { empty.setCommand(command); },
     localize() {
       catalogue.localize();
       active?.localize();

@@ -217,8 +217,8 @@ export function createLiveStepUpCeremony(handle: SiteLoginHandle): StepUpCeremon
 
 export interface LiveAuthPolicyInput {
   readonly publicOrigin: string;
-  readonly meshId: 'remote-preprod' | 'remote-prod';
-  readonly tenantId: 'sentropic';
+  readonly meshId: string;
+  readonly tenantId: string;
   readonly issuer: string;
   readonly clientId: string;
   readonly clientSecret: string;

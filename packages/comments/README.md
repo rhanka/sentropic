@@ -24,6 +24,12 @@ does not import an application database or schema.
 - Hono subpath: `@sentropic/comments/hono` exports `createCommentsRouter` and
   the injected store, event, tenant, and authorization port contracts. Only
   this HTTP subpath uses Hono and Zod.
+- Decision-answer subpath: `@sentropic/comments/decision-answer` exports the
+  decision-dossier return-flow grammar and envelope logic (contracts C4–C7):
+  `responseLine()` / `parseResponseLine()` (optional single leading `Réponse :`
+  label), the closed `decision-answer` validator, the deterministic `dra:` id,
+  the C5 binding and the C6.1 supersede reducer. Browser-safe: no `node:`,
+  Hono or Zod import, so the Focus renderer can bundle it.
 
 ## Target round-trip
 
