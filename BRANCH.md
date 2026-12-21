@@ -289,3 +289,6 @@
 
 ### Feedback Loop
 - [x] `acknowledge` (conductor 09:5x): `PACKAGE_LANE=install` failed with the pre-existing-on-main "npm install failed" signature — `No matching version found for @sentropic/contracts@^0.3.3` (the qualification registry does not serve the sibling install graph; cluster-mesh 0.41.0 returns 404 on the public registry). Engram 0.36.0 itself resolves fine on the registry (`npm view @sentropic/engram@0.36.0 version` -> `0.36.0`). Reported as pre-existing-on-main per the conductor's instruction; continuing to push + PR.
+
+### Resync with origin/main (fede12830, #1303 node26-compat 0.42.0 + #1307 cluster-mesh 0.41.0 install fix)
+- [x] Merged `origin/main` (`fede12830`, merge commit, no rebase/force). Kept our `0.44.0` + engram `0.36.0` pins and the comments leaf ceiling `<0.45.0`; accepted main's other changes (isolated-vm 7.0.2, local-scheduler 0.2.2, node26-compat, install-fix CI wiring). CHANGELOG keeps both the `0.44.0` and `0.42.0` entries. Lockfiles re-authored on top of main's via `lock-engram-036-direct` + workspace version 0.42.0->0.44.0, then `make lock-root` + `make lock-api` re-run to prove stability. Fixture lock cluster-mesh entries bumped 0.42.0->0.44.0; `@sentropic/contracts` resolved stays on the registry URL (main already fixed the trap in #1307). `BRANCH.md` kept branch-side per repo precedent ("keep branch BRANCH.md").

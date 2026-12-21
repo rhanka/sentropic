@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -81,8 +81,18 @@ const HAS_GIT = (() => {
   return !probe.error && probe.status === 0;
 })();
 const HAS_FLOCK = (() => {
-  const probe = spawnSync('flock', ['--version'], { stdio: 'ignore' });
-  return !probe.error && probe.status === 0;
+  const dir = mkdtempSync(join(tmpdir(), 'lp-flock-probe-'));
+  let fd: number | undefined;
+  try {
+    fd = openSync(join(dir, 'probe.lock'), constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
+    const probe = spawnSync('flock', ['-x', '-n', '3'], { stdio: ['ignore', 'ignore', 'ignore', fd], env: {} });
+    return !probe.error && !probe.signal && probe.status === 0;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+    rmSync(dir, { recursive: true, force: true });
+  }
 })();
 
 describe('lane-pilot scope runner, N3 reaper, supervisor, and doctor', () => {

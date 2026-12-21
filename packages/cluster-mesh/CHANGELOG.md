@@ -15,7 +15,16 @@
   qualification `PEERS` lists and `tests/storage/cold-workspace.sh` follow to
   0.36.0 under scope exception `BR-ENGRAM-EX1`; the separate
   `engram-substrate-receipt@npm:@sentropic/engram@0.21.3` alias is unchanged.
-  Skips `0.42.0` (reserved for #1303) and `0.43.0` (modal-hints fix).
+  Skips `0.42.0` (taken by #1303) and `0.43.0` (reserved for the modal-hints fix).
+
+## 0.42.0
+
+- Lane pilot `createFileCapacityAdmission` (resynced on top of `0.41.0`,
+  keeping `0.43.0` reserved for the modal-hints fix): use POSIX/BusyBox-compatible
+  `flock -x -n 3` with a bounded 30s retry loop (injectable clock/sleep/spawn
+  for testing) instead of GNU-only `--exclusive --timeout 30` so capacity
+  locking keeps its 30s blocking-wait semantics on both util-linux and BusyBox
+  (Wolfi `base/node-dev:26`).
 
 ## 0.41.0
 
