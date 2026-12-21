@@ -1,74 +1,85 @@
-# Feature: Publish tested Remote candidate image to GHCR on main
+# Feature: Publish @sentropic/connector-host and @sentropic/skills to npm (PR 1 minus owner-gated items)
 
 ## Objective
-- [ ] Publish the exact tested Node 26 `packages/remote` candidate image (same archive and config digest, no rebuild) to `ghcr.io/rhanka/sentropic-apps-remote:<main-sha>` on pushes to `main` only, verify immutability and anonymous public pullability, and record `configDigest`, `archiveDigest`, and pushed manifest `digest` in `release-receipts`.
+- [ ] Make `@sentropic/connector-host` publishable (remove `private`, add `files`/`publishConfig`/LICENSE/README, bump `@sentropic/mcp-platform` range `^0.3.0` → `^0.4.4`) and add its Makefile publish targets + `ci.yml` publish job.
+- [ ] Add the missing `@sentropic/skills` publish pipeline (Makefile `publish-skills`/`publish-skills-token` + `ci.yml` `publish-skills` job + `skills_publish` filter), modelled on `publish-mcp-platform`.
+- [ ] Keep consumer/manifest checks green (`make check-publishable-manifests`, wiring/DAG/static tests).
+- [ ] Owner-gated items are OUT of scope: `ubo-contracts` (DD6) and `mcp-connector-google` (proof-grade decision) are not touched.
 
 ## Scope / Guardrails
-- [ ] Mirror `publish-api-image` / `publish-ui-image`: `make ci-save-image` / `make ci-load-image`, `make docker-login`, `publicImage`, `assertConfig`, and immutable tag collision refusal.
-- [ ] Keep `.github/workflows/ci.yml` edits around `release-receipts` minimal to stay conflict-friendly with `ci/release-receipt-tag`.
-- [ ] Replace `.github/workflows/remote-candidate.yml` (and its dead `packages/remote/scripts/publish-candidate.sh` script and `publish-remote-candidate` Make target), folding `source`, `config`, `client`, and `GITHUB_REPOSITORY` guard into `publish-remote-image`.
-- [ ] Keep root `Makefile` untouched.
-- [ ] All commands via `make` targets with `ENV` last; never `ENV=dev`; zero Python; atomic commits <= 150 lines; no attribution trailers.
+- [ ] Scope limited to `packages/connector-host/**`, `packages/skills/**` (no src changes), root `Makefile`, `.github/workflows/ci.yml`, `scripts/ci/**` guard wiring, root `package-lock.json` + `api/package-lock.json` (range refresh).
+- [ ] Make-only workflow, no direct Docker/npm on host; `ENV=test-lib-publish` last argument.
+- [ ] Zero Python; atomic commits <= 150 lines; selective `git add`; no attribution trailers; `make commit MSG="..."` only.
+- [ ] Registry state verified 2026-12-21: `@sentropic/connector-host` 404 (never published), `@sentropic/skills` 404 (never published), `@sentropic/mcp-platform` latest `0.4.4`.
+- [ ] First publish of each package requires the one-shot `bootstrap_publish_target` dispatch (NPM_TOKEN) then the npm Trusted Publisher attachment (owner rule, AGENTS.md) before steady-state OIDC publishes.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `.github/workflows/ci.yml` (via `BRRP-EX1`)
-  - `.github/workflows/remote-candidate.yml` (deletion, via `BRRP-EX1`)
-  - `packages/remote/Makefile` (via `BRRP-EX3`)
-  - `packages/remote/scripts/publish-candidate.sh` (deletion, via `BRRP-EX3`)
-  - `packages/remote/tests/repository/ci-workflow.repo-test.ts` (via `BRRP-EX3`)
-  - `packages/remote/deploy/README.md` (via `BRRP-EX3`)
-  - `scripts/ci/image-receipt.mjs` (via `BRRP-EX2`)
-  - `scripts/ci/public-image.mjs` (via `BRRP-EX2`)
-  - `scripts/ci/publish-remote-image.mjs` (via `BRRP-EX2`)
-  - `scripts/ci/publish-remote-image.test.mjs` (via `BRRP-EX2`)
-  - `scripts/ci/release-receipt.mjs` (via `BRRP-EX2`)
-  - `scripts/ci/release-receipt.test.mjs` (via `BRRP-EX2`)
-  - `scripts/ci/ci-dag.test.mjs` (via `BRRP-EX2`)
-  - `scripts/ci/ci-static.mk` (via `BRRP-EX2`)
+  - `packages/connector-host/package.json`
+  - `packages/connector-host/LICENSE`
+  - `packages/connector-host/README.md`
+  - `Makefile` (via `BRLP-EX1`)
+  - `.github/workflows/ci.yml` (via `BRLP-EX2`)
+  - `scripts/ci/publishable-manifests.mjs` (via `BRLP-EX3`)
+  - `scripts/ci/publishable-ci-wiring.test.mjs` (via `BRLP-EX3`)
+  - `scripts/ci/ci-expected-results.test.mjs` (via `BRLP-EX3`)
+  - `package-lock.json` (via `BRLP-EX4`)
+  - `api/package-lock.json` (via `BRLP-EX4`)
 - **Forbidden Paths (must not change in this branch)**:
-  - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
+  - `packages/ubo-contracts/**`
+  - `packages/mcp-connector-google/**`
+  - `packages/*/src/**` (no source changes in this PR)
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `.github/workflows/**`
   - `scripts/ci/**`
 - **Exception process**:
-  - [x] `BRRP-EX1` (`.github/workflows/ci.yml`, `.github/workflows/remote-candidate.yml`): rationale = save/upload the tested Remote candidate inside `validate-remote` on main pushes, add main-only `publish-remote-image` job under `ghcr.io/rhanka/sentropic-apps-remote`, delete the superseded manual `remote-candidate.yml` workflow (one mechanism rule), and wire outputs into `release-receipts`, `ci-capacity-receipts`, and `delete-transport-artifacts`. Impact = main-only push publishes `ghcr.io/rhanka/sentropic-apps-remote:<main-sha>` automatically when `remote` or `global` changes; PRs never publish; manual dispatch workflow is removed. Rollback = revert the workflow commits.
-  - [x] `BRRP-EX2` (`scripts/ci/**`): rationale = extend `image-receipt.mjs` and `public-image.mjs` for `remote`/`sentropic-apps-remote`, add `publish-remote-image.mjs` (immutable main-sha push, folded `source`/`config`/`client` metadata, `GITHUB_REPOSITORY` guard, anonymous pull verification), extend `release-receipt.mjs` with `configDigest`/`archiveDigest`/`digest`, and add static/unit tests in `publish-remote-image.test.mjs`, `release-receipt.test.mjs`, `ci-dag.test.mjs`, and `ci-static.mk`. Impact = CI helper scripts and tests only; zero change to `api`/`ui`/`e2e` publish behavior. Rollback = revert the `scripts/ci/**` commits.
-  - [x] `BRRP-EX3` (`packages/remote/Makefile`, `packages/remote/scripts/publish-candidate.sh`, `packages/remote/tests/repository/ci-workflow.repo-test.ts`, `packages/remote/deploy/README.md`): rationale = remove dead `publish-remote-candidate` target and `publish-candidate.sh` replaced by `publish-remote-image`, point `ci-workflow.repo-test.ts` at the main-only `ci.yml` publisher, and update release docs to `ghcr-remote-publication` / `remote-image.published.json`. Impact = removes superseded manual publish path only; runtime and gate targets untouched. Rollback = revert the `packages/remote/**` commit.
+  - [x] `BRLP-EX1` (root `Makefile`): rationale = add `publish-connector-host`, `publish-connector-host-token`, `publish-skills`, `publish-skills-token` targets and extend the `ci-capacity-publish-dry-run` allow-list, modelled line-by-line on `publish-mcp-platform`. Impact = two new publish pipelines; no existing target modified except the dry-run allow-list case. Rollback = revert the Makefile commits.
+  - [x] `BRLP-EX2` (`.github/workflows/ci.yml`): rationale = add `connector_host_publish` + `skills_publish` change filters and outputs, `publish-connector-host` + `publish-skills` jobs modelled on `publish-mcp-platform`, wire both into the `ci-gate` needs list, and add both slugs to the `bootstrap_publish_target` options, guard allow-list and bootstrap steps (first publishes). Impact = CI wiring only. Rollback = revert the ci.yml commits.
+  - [x] `BRLP-EX3` (`scripts/ci/**`): rationale = register `connector-host` and `skills` in `STEADY_STATE_PUBLISHERS`/`BOOTSTRAP_TARGETS` (`skills` already in `PACK_TARGETS`; add `connector-host` pack lane) and update the wiring/expected-results test constants (dry-run count 21 → 23). Impact = guard inventory + test constants only. Rollback = revert the scripts/ci commits.
+  - [x] `BRLP-EX4` (root `package-lock.json`, `api/package-lock.json`): rationale = refresh the `@sentropic/mcp-platform` range `^0.3.0` → `^0.4.4` in the `packages/connector-host` lock entries (workspace link unchanged; nested registry 0.3.0 entry dropped in favour of the workspace link). Impact = lockfile metadata only; no dependency version actually changes in the workspace tree. Rollback = revert the lockfile commits.
 
 ## Feedback Loop
-- [x] `clarification`: Fix round (20/12 15:1x): publish under the existing `ghcr.io/rhanka/sentropic-apps-remote` repository used by `stp-apps` and replace `.github/workflows/remote-candidate.yml` (one mechanism rule), folding `source`, `config`, `client` lock metadata, and `GITHUB_REPOSITORY` guard into `publish-remote-image`. Platform stays `linux/amd64` (multi-arch arm64 noted as an open question in the PR body).
-- [x] `attention`: Coordinate with parallel branch `ci/release-receipt-tag` — keep edits in `release-receipts` limited to `needs:` and `--remote`.
+- [x] `clarification`: Owner order 20/12 — PR 1 minus owner-gated items: publish `connector-host` + `skills` only; `ubo-contracts` (DD6) and `mcp-connector-google` stay untouched pending owner decisions.
+- [x] `attention`: Both packages are first publishes (registry 404). Steady-state OIDC publish jobs will no-op (WARN skip) until the one-shot bootstrap dispatch + npm Trusted Publisher attachment happen on main; the owner configures Trusted Publishers per the AGENTS.md owner rule.
 
 ## AI Flaky tests
-- [x] Static and deterministic unit tests only; no live AI or registry calls.
+- [x] Static and deterministic unit tests only; no live AI or registry calls in the added wiring.
 
 ## Orchestration Mode (AI-selected)
-- [x] Mono-branch on `ci/publish-remote-image`.
+- [x] Mono-branch on `feat/lib-publish-blocked` (single lane, no sub-agents).
 
 ## UAT Management (in orchestration context)
-- [x] CI workflow and static tests only; no UI changes.
+- [x] No UI changes; UAT is the CI gate plus local `make` verification targets (pack, typecheck, tests, manifest guard).
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & scope**
-  - [x] Verify branch `ci/publish-remote-image` from `origin/main` (`67f5ff761a`).
-  - [x] Inspect `validate-remote`, `publish-api-image`, `publish-ui-image`, `release-receipts`, and `scripts/ci/` contracts.
-  - [x] Record `BRRP-EX1` and `BRRP-EX2` exceptions in `BRANCH.md`.
-- [x] **Lot 1 — Remote image receipt and publisher scripts**
-  - [x] Allow `remote` in `scripts/ci/image-receipt.mjs` (`producer: validate-remote`) and `scripts/ci/public-image.mjs` (`sentropic-remote`).
-  - [x] Add `scripts/ci/publish-remote-image.mjs` (main-only guard, receipt verification, immutable sha tag collision refusal, anonymous pull check, digest verification, `GITHUB_OUTPUT` + `remote-image.published.json`).
-- [x] **Lot 2 — Release receipt extension**
-  - [x] Add `publish-remote-image` to `CHAIN_DELIVERY` and `--remote` flag in `scripts/ci/release-receipt.mjs`, recording `configDigest`, `archiveDigest`, and pushed manifest `digest` (validated when present and required when published).
-- [x] **Lot 3 — Workflow wiring**
-  - [x] Keep `validate-remote` running on main pushes even when `tested_tree == 'true'`, and save/upload `remote-image` artifact on main pushes without altering the 13 `packages/remote/Makefile` steps.
-  - [x] Add main-only `publish-remote-image` job (`packages: write`, `concurrency: remote-image-publication`, `make ci-load-image`, `make docker-login`, `node scripts/ci/publish-remote-image.mjs`, upload `ghcr-remote-publication`).
-  - [x] Minimally wire `publish-remote-image` into `release-receipts`, `ci-capacity-receipts`, and `remote-image` into `delete-transport-artifacts`.
-- [x] **Lot 4 — Tests & verification**
-  - [x] Add `scripts/ci/publish-remote-image.test.mjs` covering publisher behavior (immutable refusal, config/archive/manifest digest equality, anonymous pull check, main-only guard) and `ci.yml` static wiring (main-only, no PR publish, tested-vs-pushed digest equality, `release-receipts` wiring).
-  - [x] Update `scripts/ci/ci-dag.test.mjs`, `scripts/ci/release-receipt.test.mjs`, and `scripts/ci/ci-static.mk`.
-  - [x] Run `make test-ci-static`, `make test-ci-release-receipts`, `make test-ci-dag`, `make test-ci-tested-tree`, `make test-ci-expected-results`, `make test-ghcr-images`, `make test-ci-image-receipts`, and `make -f packages/remote/Makefile test-remote-pipeline` (repo workflow test).
+  - [x] Read `rules/MASTER.md`, `rules/workflow.md`, spec `INVENTORY.md` §3/§6 PR 1.
+  - [x] Verify branch `feat/lib-publish-blocked` at `origin/main` (`c49cfd784b`).
+  - [x] Verify npm registry state: `connector-host` 404, `skills` 404, `mcp-platform` 0.4.4.
+  - [x] Rewrite `BRANCH.md` from `plan/BRANCH_TEMPLATE.md` with `BRLP-EX1..4` exceptions.
+  - [x] Record baseline: `make scope-check ENV=test-lib-publish` PASS.
+- [ ] **Lot 1 — connector-host manifest**
+  - [ ] Remove `"private": true`; add `files` (`dist`, `README.md`, `LICENSE`); add `publishConfig` (`access: public`, `provenance: true`); bump `@sentropic/mcp-platform` `^0.3.0` → `^0.4.4`.
+  - [ ] Add `packages/connector-host/LICENSE` (copy root MIT LICENSE) and `packages/connector-host/README.md`.
+  - [ ] Refresh root `package-lock.json` + `api/package-lock.json` connector-host range entries.
+  - [ ] Lot gate: `make typecheck-connector-host ENV=test-lib-publish`, `make test-connector-host ENV=test-lib-publish`.
+- [ ] **Lot 2 — connector-host publish pipeline**
+  - [ ] Makefile: `pack-connector-host`, `publish-connector-host`, `publish-connector-host-token` (model on mcp-platform); extend `ci-capacity-publish-dry-run` allow-list.
+  - [ ] `scripts/ci/publishable-manifests.mjs`: add `connector-host` to `STEADY_STATE_PUBLISHERS`, `BOOTSTRAP_TARGETS`, `PACK_TARGETS`.
+  - [ ] `ci.yml`: `connector_host_publish` filter + output, `publish-connector-host` job, bootstrap option/guard/step, `ci-gate` needs.
+  - [ ] Lot gate: `make pack-connector-host ENV=test-lib-publish`, `make test-publishable-manifests ENV=test-lib-publish`.
+- [ ] **Lot 3 — skills publish pipeline**
+  - [ ] Makefile: `publish-skills`, `publish-skills-token` (model on mcp-platform, `build-skills` dep); extend dry-run allow-list.
+  - [ ] `scripts/ci/publishable-manifests.mjs`: add `skills` to `STEADY_STATE_PUBLISHERS`, `BOOTSTRAP_TARGETS`.
+  - [ ] `ci.yml`: `skills_publish` filter + output, `publish-skills` job (needs `validate-skills`), bootstrap option/guard/step, `ci-gate` needs.
+  - [ ] Lot gate: `make pack-skills ENV=test-lib-publish`, `make test-publishable-manifests ENV=test-lib-publish`.
+- [ ] **Lot 4 — Guard test constants & full verification**
+  - [ ] Update `scripts/ci/publishable-ci-wiring.test.mjs` and `scripts/ci/ci-expected-results.test.mjs` constants (dry-run publisher count 21 → 23).
+  - [ ] Run `make test-publishable-manifests`, `make test-ci-expected-results`, `make test-ci-dag`, `make test-ci-static`, `make check-publishable-manifests` — all green.
+  - [ ] `make scope-check ENV=test-lib-publish` before every commit.
 - [ ] **Lot 5 — PR & CI green**
-  - [ ] Open PR to `main` using `BRANCH.md` body and drive CI green.
+  - [ ] Push branch, open PR to `main` with `BRANCH.md` body.
+  - [ ] Drive CI fully green; record PR number, head SHA, CI state.
