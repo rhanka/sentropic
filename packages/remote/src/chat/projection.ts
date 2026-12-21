@@ -63,9 +63,11 @@ function status(source: SourceEvent, now: number): Fields | undefined {
       return { state, message, ...(inputId ? { inputId } : {}), ...preview(m) };
     }
     case 'approval_required': {
-      // Readers receive an actionable handle only on a separate live pending lookup.
+      // Without the CLI's own ordered choices the whole request stays on the
+      // workstation: a read-only card with a public reason and no handle.
       const { toolCallId, toolName, argsDigest, scope, expiresAt, detail, target } = m;
-      return { state, displayId, toolCallId, toolName, argsDigest, scope, expiresAt, detail, target };
+      return { state, displayId, toolCallId, toolName, argsDigest, scope, expiresAt, detail, target,
+        reason: 'choices-unavailable' };
     }
     case 'approval_resolved': return { state, displayId, outcome: m.outcome };
   }

@@ -34,16 +34,20 @@ const caps = status(1, 'capabilities', { revision: 1, structuredDeltas: qualifie
   completePermissionContext: qualified, permissionResponse: qualified });
 const request = status(2, 'approval_required', { displayId: 'd', expiresAt: 20, requestId: 'native' });
 
-test('pending aliases are scoped to one view, expire and are stripped from historical events', () => {
+test('a request without the CLI choice list stays read-only, expires and resolves without a handle', () => {
   const a = makeFeed(), b = makeFeed();
   for (const feed of [a, b]) { feed.receive(caps, 0); feed.receive(request, 1); }
-  const [{ entry, approvalId }] = a.pending(2);
-  assert.ok(approvalId);
-  assert.notEqual(approvalId, b.pending(2)[0].approvalId);
-  assert.equal(a.render(entry, 2, false).data.approvalId, undefined);
-  assert.equal(a.render(entry, 2, true).data.approvalId, approvalId);
+  const [{ entry, approvalId, requestId }] = a.pending(2);
+  assert.equal(approvalId, undefined);
+  assert.equal(requestId, undefined);
+  for (const approvals of [false, true]) {
+    const { data } = a.render(entry, 2, approvals);
+    assert.equal(data.approvalId, undefined);
+    assert.equal(data.reason, 'choices-unavailable');
+    assert.ok(!JSON.stringify(data).includes('native'));
+  }
   a.receive(status(3, 'approval_resolved', { displayId: 'd', outcome: 'deny' }), 3);
-  assert.equal(a.render(entry, 4, true).data.approvalId, undefined);
+  assert.deepEqual(a.pending(4), []);
   assert.deepEqual(b.pending(20), []);
   a.close();
   a.receive(caps, 5);
@@ -105,5 +109,5 @@ test('a replayed capability snapshot cannot restore input or permission authorit
   assert.equal(feed.reason, 'live');
   assert.equal(feed.pending(4)[0].approvalId, undefined);
   feed.receive({ ...request, cliSeq: 4, payload: { ...request.payload, sequence: 2 } }, 4);
-  assert.ok(feed.pending(5)[0].approvalId);
+  assert.equal(feed.pending(5)[0].approvalId, undefined); // Fresh, qualified, yet no CLI choice list.
 });

@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto';
 import type { Entry, ProjectionStore } from './journal.ts';
 import type { ChatEvent, Fields, SourceEvent } from './projection.ts';
 
@@ -168,16 +167,11 @@ export class ChatFeed {
         Object.assign(event.data, match);
       }
     }
-    if (state === 'approval_required') {
-      const item: Pending = { entry: row, epoch: this.controllerEpoch?.() };
-      if (typeof metadata.requestId === 'string' && this.reason === 'live' &&
-          this.capabilities?.completePermissionContext === 'installed-qualified' &&
-          this.capabilities.permissionResponse === 'installed-qualified') {
-        item.requestId = metadata.requestId;
-        item.approvalId = randomBytes(24).toString('base64url');
-      }
-      this.#pending.set(String(displayId), item);
-    }
+    // The running CLI fixes the choices of each request. The structured v1
+    // profile carries no ordered CLI choice list, so a phone reply could only
+    // shrink or guess it. Track the request read-only and issue no handle; the
+    // owner answers on the workstation (permissions design §1, "all and only").
+    if (state === 'approval_required') this.#pending.set(String(displayId), { entry: row });
     if (state === 'approval_resolved') this.#pending.delete(String(displayId));
     if (event.eventType === 'done') {
       for (const [id, item] of this.#pending) if (item.entry.event.streamId === event.streamId) this.#pending.delete(id);

@@ -50,6 +50,7 @@ test('only a tool result completes a tool and neither approvals nor receipts dis
   const required = project(event('status', { status: 'approval_required', metadata }))!;
   assert.equal(required.data.target, 'test');
   assert.equal(required.data.approvalId, undefined);
+  assert.equal(required.data.reason, 'choices-unavailable');
   assert.ok(!JSON.stringify(required).includes('native'));
   for (const outcome of ['allow', 'deny']) {
     const resolved = project(event('status', { status: 'approval_resolved', metadata: { ...metadata, outcome } }))!;
