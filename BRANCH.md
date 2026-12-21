@@ -61,25 +61,28 @@
   - [x] Verify npm registry state: `connector-host` 404, `skills` 404, `mcp-platform` 0.4.4.
   - [x] Rewrite `BRANCH.md` from `plan/BRANCH_TEMPLATE.md` with `BRLP-EX1..4` exceptions.
   - [x] Record baseline: `make scope-check ENV=test-lib-publish` PASS.
-- [ ] **Lot 1 — connector-host manifest**
-  - [ ] Remove `"private": true`; add `files` (`dist`, `README.md`, `LICENSE`); add `publishConfig` (`access: public`, `provenance: true`); bump `@sentropic/mcp-platform` `^0.3.0` → `^0.4.4`.
-  - [ ] Add `packages/connector-host/LICENSE` (copy root MIT LICENSE) and `packages/connector-host/README.md`.
-  - [ ] Refresh root `package-lock.json` + `api/package-lock.json` connector-host range entries.
-  - [ ] Lot gate: `make typecheck-connector-host ENV=test-lib-publish`, `make test-connector-host ENV=test-lib-publish`.
-- [ ] **Lot 2 — connector-host publish pipeline**
-  - [ ] Makefile: `pack-connector-host`, `publish-connector-host`, `publish-connector-host-token` (model on mcp-platform); extend `ci-capacity-publish-dry-run` allow-list.
-  - [ ] `scripts/ci/publishable-manifests.mjs`: add `connector-host` to `STEADY_STATE_PUBLISHERS`, `BOOTSTRAP_TARGETS`, `PACK_TARGETS`.
-  - [ ] `ci.yml`: `connector_host_publish` filter + output, `publish-connector-host` job, bootstrap option/guard/step, `ci-gate` needs.
-  - [ ] Lot gate: `make pack-connector-host ENV=test-lib-publish`, `make test-publishable-manifests ENV=test-lib-publish`.
-- [ ] **Lot 3 — skills publish pipeline**
-  - [ ] Makefile: `publish-skills`, `publish-skills-token` (model on mcp-platform, `build-skills` dep); extend dry-run allow-list.
-  - [ ] `scripts/ci/publishable-manifests.mjs`: add `skills` to `STEADY_STATE_PUBLISHERS`, `BOOTSTRAP_TARGETS`.
-  - [ ] `ci.yml`: `skills_publish` filter + output, `publish-skills` job (needs `validate-skills`), bootstrap option/guard/step, `ci-gate` needs.
-  - [ ] Lot gate: `make pack-skills ENV=test-lib-publish`, `make test-publishable-manifests ENV=test-lib-publish`.
-- [ ] **Lot 4 — Guard test constants & full verification**
-  - [ ] Update `scripts/ci/publishable-ci-wiring.test.mjs` and `scripts/ci/ci-expected-results.test.mjs` constants (dry-run publisher count 21 → 23).
-  - [ ] Run `make test-publishable-manifests`, `make test-ci-expected-results`, `make test-ci-dag`, `make test-ci-static`, `make check-publishable-manifests` — all green.
-  - [ ] `make scope-check ENV=test-lib-publish` before every commit.
+- [x] **Lot 1 — connector-host manifest**
+  - [x] Remove `"private": true`; add `files` (`dist`, `README.md`, `LICENSE`); add `publishConfig` (`access: public`, `provenance: true`); bump `@sentropic/mcp-platform` `^0.3.0` → `^0.4.4`.
+  - [x] Add `packages/connector-host/LICENSE` (copy root MIT LICENSE) and `packages/connector-host/README.md`.
+  - [x] Refresh root `package-lock.json` + `api/package-lock.json` connector-host range entries.
+  - [x] Lot gate: `make typecheck-connector-host ENV=test-lib-publish`, `make test-connector-host ENV=test-lib-publish` (22 passed).
+- [x] **Lot 2 — connector-host publish pipeline**
+  - [x] Makefile: `pack-connector-host`, `publish-connector-host`, `publish-connector-host-token` (model on mcp-platform); extend `ci-capacity-publish-dry-run` allow-list.
+  - [x] `scripts/ci/publishable-manifests.mjs`: add `connector-host` to `STEADY_STATE_PUBLISHERS`, `BOOTSTRAP_TARGETS`, `PACK_TARGETS`.
+  - [x] `ci.yml`: `connector_host_publish` filter + output, `publish-connector-host` job, `validate-connector-host` pack step, bootstrap option/guard/step, `ci-gate` needs.
+  - [x] Lot gate: `make pack-connector-host ENV=test-lib-publish` PASS, `make test-publishable-manifests ENV=test-lib-publish` green.
+- [x] **Lot 3 — skills publish pipeline**
+  - [x] Makefile: `publish-skills`, `publish-skills-token` (model on mcp-platform, `build-skills` dep); extend dry-run allow-list.
+  - [x] `scripts/ci/publishable-manifests.mjs`: add `skills` to `STEADY_STATE_PUBLISHERS`, `BOOTSTRAP_TARGETS`.
+  - [x] `ci.yml`: `skills_publish` filter + output, `publish-skills` job (needs `validate-skills`), bootstrap option/guard/step, `ci-gate` needs.
+  - [x] Lot gate: `make pack-skills ENV=test-lib-publish` PASS, `make test-publishable-manifests ENV=test-lib-publish` green.
+- [x] **Lot 4 — Guard test constants & full verification**
+  - [x] Update `scripts/ci/ci-expected-results.test.mjs` constants (dry-run publisher count 21 → 23, `publish-connector-host` upstream `publish-mcp-platform`).
+  - [x] Run `make test-publishable-manifests`, `make test-ci-expected-results`, `make test-ci-dag`, `make test-ci-static`, `make test-ci-tested-tree`, `make test-ci-release-receipts`, `make test-ci-image-receipts`, `make test-ci-run-metrics`, `make test-ci-consumer-contracts`, `make test-ci-compatibility`, `make test-ci-installed-tuple`, `make check-eradicated-packages` — all green.
+  - [x] `make check-publishable-manifests` (PR-context fixture): PASS, 24 public packages, BLOCK=[connector-host skills], errors=0 warnings=0.
+  - [x] `make ci-capacity-publish-dry-run PACKAGE=connector-host` / `PACKAGE=skills`: both PASS.
+  - [x] `make typecheck-skills` / `make test-skills` (136 passed) green.
+  - [x] `make scope-check ENV=test-lib-publish` before every commit — PASS each time.
 - [ ] **Lot 5 — PR & CI green**
   - [ ] Push branch, open PR to `main` with `BRANCH.md` body.
   - [ ] Drive CI fully green; record PR number, head SHA, CI state.
