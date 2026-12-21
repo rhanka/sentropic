@@ -14,14 +14,12 @@ const EXPECTED_EXPORTS = [
   ['./workstation/consent', 'workstation/consent'],
   ['./workstation/terminal', 'workstation/terminal'],
   ['./workstation/process-pilot', 'workstation/process-pilot'],
+  ['./workstation/lane-pilot', 'workstation/lane-pilot'],
 ] as const;
 
 describe('cluster-mesh workstation package surface', () => {
-  it('declares version >= 0.33.0 and preserves the node:sqlite engines floor', () => {
-    const match = /^(\d+)\.(\d+)\.(\d+)/.exec(manifest.version);
-    expect(match).not.toBeNull();
-    const [, major, minor] = match!.map(Number);
-    expect(major > 0 || (major === 0 && minor >= 33)).toBe(true);
+  it('declares version 0.36.0 and preserves the node:sqlite engines floor', () => {
+    expect(manifest.version).toBe('0.36.0');
     expect(manifest.engines?.node).toBe('>=24.15.0 <25.0.0 || >=25.9.0');
   });
 
