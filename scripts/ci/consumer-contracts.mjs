@@ -27,6 +27,17 @@ export function verifyDispatch({ kind, slugs = [], boundaries = null, workflow =
   vars = {}, expectOmission = false } = {}) {
   const problems = [];
   const verdict = selectConsumers({ kind, slugs, boundaries, ref, vars });
+  // Q4 + FIX ROUND 3 (20/12, conductor merge train): on pull_request the heavy
+  // suites (MERGE_QUEUE_LANES) are deferred unless the PR carries the
+  // `merge-train` label (changes.merge_train == 'true'); the workflow
+  // deselects them there, so requiring them here would fail every unlabeled
+  // full/ui/shared PR. A labeled PR runs them and requires them here.
+  // push keeps them mandatory whatever the label.
+  const heavyDeferred = event === 'pull_request' && changes?.merge_train !== 'true';
+  if (heavyDeferred) {
+    verdict.required = verdict.required.filter((item) => item.kind !== 'job'
+      || !MERGE_QUEUE_LANES.includes(item.identity));
+  }
   const jobs = workflow ?? (workflowText !== null ? loadYaml().parse(workflowText) : null);
   if (!jobs?.jobs) problems.push('workflow is missing: cannot prove dispatch');
   const context = { changes, event, ref, inputs: {}, vars };
@@ -58,7 +69,12 @@ export function verifyDispatch({ kind, slugs = [], boundaries = null, workflow =
     }
   }
   if (verdict.selection === 'full') {
-    const mandatory = new Set([...INTEGRATION_LANES,
+    // Q4 + FIX ROUND 3: when the heavy lanes are deferred (unlabeled
+    // pull_request) they are already out of verdict.required above; keep the
+    // mandatory set aligned so a future re-derivation cannot silently
+    // re-require them there. A labeled pull_request keeps them mandatory.
+    const mandatory = new Set([...INTEGRATION_LANES.filter((lane) => !heavyDeferred
+        || !MERGE_QUEUE_LANES.includes(lane)),
       ...boundaryValidations(slugs, boundaries).map(item => item.identity)]);
     // Unrelated package validators remain change-scoped; full integration and
     // affected owners are obligations even when dispatch omits or removes them.
@@ -133,6 +149,18 @@ export function loadBoundaries(file) {
 // provider lanes stay change-filter selected and are never implied here.
 export const INTEGRATION_LANES = ['test-api-unit-integration', 'test-api-sut', 'test-ui', 'test-e2e',
   'e2e-vscode', 'smoke-idp-screens'];
+
+// Q4 (owner decision 19/12, dossier q-e2e-lourds) + FIX ROUND 3 (20/12,
+// conductor merge train): the heavy browser, editor and IdP-screen suites
+// leave ordinary pull_request runs; they run on a PR only under the
+// `merge-train` label (changes.merge_train == 'true'), gate main pushes
+// when app code is affected, and the AI suite additionally runs
+// daily on main (ci-ai-daily.yml). On an unlabeled pull_request the workflow
+// deselects these lanes, so they are not required consumers there; a labeled
+// pull_request and every push run of this same verifier require
+// them at full strength. The deferral is exact (named lanes, one event, one
+// label) and never extends to any other lane or event.
+export const MERGE_QUEUE_LANES = ['test-e2e', 'e2e-vscode', 'smoke-idp-screens'];
 
 const CONSUMER_LANES = {
   api: [{ kind: 'job', identity: 'test-api-unit-integration' }, { kind: 'job', identity: 'test-api-sut' }],
