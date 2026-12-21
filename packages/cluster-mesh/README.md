@@ -681,19 +681,28 @@ probe is authoritative across pid namespaces. Offline recovery is an
 operator action: confirm that no registration is running, then remove
 `ledger.sqlite3.lock`; the next registration proceeds normally.
 
-## Workstation subpaths (0.33.0)
+## Workstation subpaths (0.37.0)
 
-Version `0.33.0` adds `./workstation/consent`, `./workstation/catalogue-privacy`,
-`./workstation/profile`, `./workstation/enrolment-client`, `./workstation/terminal`,
-and `./workstation/process-pilot`.
-
-> **Do not consume `./workstation/enrolment-client` yet.** In `0.33.0`,
-> `enrolment-client` is a first rewrite (not a verbatim move): its token store
-> is not keyed per issuer/cluster and its PKCE helper lacks loopback receipt,
-> refresh grant, and ID-token validation. `PR-S-CM2` replaces it with verbatim
-> moves of the harness `auth-token` / `oauth-pkce` / `refresh-lock` stack keyed
-> per issuer/cluster. Consumers (including `h2a`) must not bind to these exports
-> yet.
+Version `0.37.0` completes the PR-S-CM2 takeover on top of `0.33.0`:
+- `./workstation/enrolment-client` replaces the `0.33.0` thin rewrites with
+  verbatim moves of the h2a auth stack (`auth-token`, `oauth-pkce` with
+  loopback receiver/refresh grant/ID-token validation, `refresh-lock`,
+  `enroll-flow`, `publish-errors`, `publish-config`, `remote-profile`,
+  `bind-decision`, `workspace-binding`, `keyring`, `node-key`) keyed per
+  issuer/federation/resource and per-cluster enrolment record.
+- `./workstation/link` provides a node-role adapter over `createTrunkLinkOwner`
+  plus the moved `catalogue-watch`, `catalogue`, `catalogue-plan`,
+  `exclusions`, `share-allowlist`, and `authority-ids` modules.
+- `./workstation/run-proof` adds the 10-field tuple verifier, Linux `/proc` +
+  macOS `sysctl`/`ps` OS evidence readers, and Claude (V11) / Muse (V12) /
+  generic CLI qualification manifests.
+- `./workstation/consent` adds the D5-hardened physical-human prompt engine
+  (flush type-ahead, Enter/default deny, displayed-code approval), `/h2a:rc`
+  line recognizer (V14), token-free banner/URL builder (V15, no QR), and
+  Sentropic workspace-link resolver. `./workstation/consent/tty` isolates the
+  POSIX `/dev/tty` opener so `./workstation/consent` stays browser-safe.
+- `./workstation/runner` adds the V8a record-driven and V8b consent-scoped
+  runner controller.
 
 `./workstation/process-pilot` exports `@experimental` interface declarations
 (`HarnessHooksPort`, `PtyBackendDriverPort`, `ClusterMeshWorkstationPilot`, and
