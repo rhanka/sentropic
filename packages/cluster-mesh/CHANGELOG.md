@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.36.1
+
+- Lane pilot `createFileCapacityAdmission`: use POSIX/BusyBox-compatible
+  `flock -x -n 3` with a bounded 30s retry loop instead of GNU-only
+  `--exclusive --timeout 30` so capacity locking works on both util-linux and
+  BusyBox (Wolfi `base/node-dev:26`).
+
 ## 0.36.0
 
 - Headless workstation lane pilot (PR-1, `./workstation/lane-pilot`, bin
