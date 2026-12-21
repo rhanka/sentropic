@@ -45,7 +45,7 @@ const frozen = <T>(value: T): T => {
 export const H2A_MEMORY_REGISTRY_ENTRY: H2AMemoryRegistryEntryV1 = frozen({
   format: 'sentropic.registry-entry/v1', contractVersion: '1.1.4', kind: 'mcp', id: 'sentropic.engram.memory',
   name: 'Sentropic memory', description: 'Governed workspace memory tools over the durable Engram store of the host.',
-  entryVersion: '1.0.0', publisher: { packageName: '@sentropic/cluster-mesh', packageVersion: '0.37.1' },
+  entryVersion: '1.0.0', publisher: { packageName: '@sentropic/cluster-mesh', packageVersion: '0.41.1' },
   compatibility: { entryContract: '1.1.4', packages: [], schemaProfiles: [WIRE_PROFILE], requiredHostFeatures: [], optionalHostFeatures: [] },
   parameters: {
     schemaVersion: '1.0.0', defaults: { mode: 'embedded-local' },
