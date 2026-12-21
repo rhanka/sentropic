@@ -1,0 +1,101 @@
+{
+  "schema": "sentropic.remote-scope-exceptions.v1",
+  "entries": [
+    {
+      "repo": "sentropic",
+      "path": "packages/cluster-mesh/src/workstation/shared/locks.ts",
+      "classification": "verbatim-move",
+      "rationale": "Verbatim move of h2a packages/h2a/src/runtime/local-files/locks.ts (2 import lines adapted only: ./durable.js and ./request-lock-budget.js). Preserves hard-link owner publication, death proof on qualified local storage, generation revalidation on release, and durable quarantine copy before removal. Replaces the initial 160-line rewrite flagged in Mistral Blocker 1."
+    },
+    {
+      "repo": "sentropic",
+      "path": "packages/cluster-mesh/src/workstation/shared/succession-lock.ts",
+      "classification": "verbatim-move",
+      "rationale": "Byte-identical verbatim move of h2a packages/h2a/src/runtime/local-files/succession-lock.ts (zero internal imports; pure Node stdlib) required by verbatim shared/locks.ts."
+    },
+    {
+      "repo": "sentropic",
+      "path": "packages/cluster-mesh/src/workstation/shared/request-lock-budget.ts",
+      "classification": "verbatim-extract",
+      "rationale": "Minimal 22-line AsyncLocalStorage carrier matching h2a runtime/handover/mutation.js:9-11 (withRequestLockBudget/currentRequestLockBudget) so shared/locks.ts preserves deadline/signal propagation without pulling in the handover mutation engine."
+    },
+    {
+      "repo": "sentropic",
+      "path": "packages/cluster-mesh/src/workstation/shared/canonical.ts",
+      "classification": "verbatim-move",
+      "rationale": "Byte-identical verbatim move of h2a packages/h2a/src/canonical.ts required by verbatim workstation/link/types.ts."
+    },
+    {
+      "repo": "sentropic",
+      "path": "packages/cluster-mesh/src/workstation/link/types.ts",
+      "classification": "verbatim-move",
+      "rationale": "Verbatim move of h2a packages/h2a/src/runtime/remote-agent/types.ts (1 import line adapted only: ../shared/canonical.js). Provides all 74 trunk record schema exports (Mistral Blocker 2)."
+    },
+    {
+      "repo": "sentropic",
+      "path": "packages/cluster-mesh/src/workstation/link/trunk-contract.ts",
+      "classification": "verbatim-move",
+      "rationale": "Verbatim move of h2a packages/h2a/src/runtime/remote-agent/trunk-contract.ts (1 import line adapted only: ./trunk-contract-types.js). Provides the static v1 JCS frame codec and isTrunkRecord enforcement (Mistral Blocker 2)."
+    },
+    {
+      "repo": "sentropic",
+      "path": "packages/cluster-mesh/src/workstation/link/trunk-contract-types.ts",
+      "classification": "verbatim-extract",
+      "rationale": "Extracts TrunkInstanceBindPayload, PreparedCatalogueRecord, and TrunkContractProvider verbatim from h2a remote-agent/trunk-client.ts:252-310 so trunk-contract.ts compiles without pulling in the 2,523-line trunk-client.ts (sequenced in PR-S-CM3 before PR-H2)."
+    },
+    {
+      "repo": "sentropic",
+      "path": "packages/cluster-mesh/src/workstation/shared/key-fingerprint.ts",
+      "classification": "dedup-delegate",
+      "rationale": "Delegates formatWET2Fingerprint to existing enrolmentFingerprint in node-enrolment/types.ts to avoid duplicate clause-24 formatting logic."
+    },
+    {
+      "repo": "sentropic",
+      "path": "packages/cluster-mesh/src/workstation/link/presence-port.ts",
+      "classification": "host-seam",
+      "rationale": "Host-injected presence reader and launch classifier seam avoiding import of h2a's 987-line local-files/presence.ts and 1,006-line mirror/sanitize.ts. sanitizePresenceForMirror enforces an explicit MIRROR_FIELD_PLAN allowlist (8 scalar/label fields, control-char strip, length bounds, drop unknown fields); accepted thinner boundary defense-in-depth relative to h2a mirror/sanitize.ts, paired with verbatim downstream leak-pattern sanitizers in catalogue.ts and host-side registerPresenceReader in PR-H2."
+    },
+    {
+      "repo": "sentropic",
+      "path": "packages/cluster-mesh/src/workstation/enrolment-client/durable-workspace-id.ts",
+      "classification": "verbatim-extract",
+      "rationale": "Exact extract of normalizeRootCommits and computeDurableWorkspaceId from h2a conductor-launch.ts needed by workspace-binding.ts."
+    },
+    {
+      "repo": "sentropic",
+      "path": "packages/cluster-mesh/src/workstation/consent/tty-posix.ts",
+      "classification": "node-only-adapter",
+      "rationale": "Isolated POSIX /dev/tty opener so ./workstation/consent remains browser-safe and pure."
+    },
+    {
+      "repo": "sentropic",
+      "path": "packages/cluster-mesh/src/workspace-store/",
+      "classification": "excluded-out-of-scope",
+      "rationale": "REVIEW-opus55 D4: npm-store hashing/leasing is not part of Remote and is excluded from the sentropic numerator."
+    },
+    {
+      "repo": "h2a",
+      "path": "packages/h2a/src/runtime/local-files/presence.ts",
+      "classification": "h2a-local-retained",
+      "rationale": "Host-local filesystem presence scanner injected into cluster-mesh via registerPresenceReader in PR-H2."
+    },
+    {
+      "repo": "h2a",
+      "path": "packages/h2a/src/runtime/mirror/sanitize.ts",
+      "classification": "h2a-local-retained",
+      "rationale": "Host-local presence mirror sanitizer retained in h2a until PR-H4 cleanup."
+    },
+    {
+      "repo": "h2a",
+      "path": "packages/h2a/src/runtime/remote-agent/trunk-client.ts",
+      "classification": "pending-move-pr-s-cm3-before-pr-h2",
+      "rationale": "Remaining trunk-client stack (trunk-client.ts 2,523 L, trunk-instance.ts 633 L, trunk-authority.ts 332 L, trunk-websocket.ts 121 L, trunk-pong-anchor.ts 85 L, terminal-output.ts 496 L, terminal-input-log.ts 665 L, trunk-credit.ts 175 L) is sequenced verbatim in follow-up PR-S-CM3 BEFORE PR-H2 deletes them — zero shims in h2a."
+    },
+    {
+      "repo": "h2a",
+      "path": "packages/h2a-runtime/src/sentropic/auth-token.ts",
+      "classification": "pending-deletion-pr-h2",
+      "rationale": "Moved verbatim into cluster-mesh in PR-S-CM2; still counted on h2a side until deleted in PR-H2."
+    }
+  ]
+}
