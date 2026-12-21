@@ -22,6 +22,8 @@ export interface CatalogueRow {
   readonly workStatus: string;
   readonly cliHost?: string;
   readonly name?: string;
+  readonly workspaceId?: string;
+  readonly workspaceName?: string;
   readonly workspaceLabel?: string;
   readonly startedAt?: string;
   readonly lastHeartbeat?: string;
@@ -128,6 +130,9 @@ function copyRow(row: CatalogueRow): CatalogueRow {
     workStatus: row.workStatus,
     cliHost: row.cliHost,
     name: row.name,
+    // Copy workspaceId verbatim for site-side verification against the Sentropic API.
+    // Never accept a workstation-supplied workspaceName.
+    ...(typeof row.workspaceId === 'string' && row.workspaceId.length > 0 ? { workspaceId: row.workspaceId } : {}),
     workspaceLabel: row.workspaceLabel,
     startedAt: row.startedAt,
     lastHeartbeat: row.lastHeartbeat,

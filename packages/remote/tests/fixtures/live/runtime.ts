@@ -44,6 +44,7 @@ export async function liveRuntime(t: TestContext, env: Record<string, string> = 
     controlStateStore: new InMemoryControlStateStore({ now: clock.now }),
     brokerGeneration: fakeClaimedBrokerGeneration(clock),
     qualifiedClock: { sample: () => ({ bootTimeMs: 1_000, utcMs: clock.now(), utcErrorBoundMs: 10 }) },
+    verifyWorkspace: async ({ workspaceId }) => (workspaceId === 'ws-live' ? { workspaceId, name: 'Live Workspace' } : null),
   }));
   const { publicPort, healthPort } = await runtime.start();
   t.after(async () => { const stopping = runtime.stop(); clock.advance(5_000); await stopping; });
