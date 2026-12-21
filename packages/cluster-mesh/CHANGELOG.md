@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.36.1
+## 0.37.1
 
 - Restore two user-facing help texts in the workstation terminal modal
   detectors that were lost versus the old h2a hints (h2a request « 0 nouveau
@@ -13,9 +13,38 @@
   `VIBE_ENABLE_UPDATE_CHECKS=false`, and `enable_update_checks = false` in
   ~/.vibe/config.toml. Detector codes and reasons are unchanged (no contract
   change). Patch bump required by the enforce-package-bump gate
-  (src/workstation/terminal/modal-detectors.ts changed); next free patch above
-  main's 0.36.0 (0.37.0 #1300, 0.39.0 #1293, 0.40.0 #1304, 0.41.0 #1209 are
+  (src/workstation/terminal/modal-detectors.ts changed). Originally 0.36.1
+  above main's 0.36.0; re-bumped to 0.37.1 after PR #1300 (0.37.0) merged on
+  main — next free patch above main's 0.37.0 (0.39.0 #1293, 0.40.0 #1304 are
   taken by open PRs).
+
+## 0.37.0
+
+- Remote V6 cluster-mesh takeover (PR-S-CM2; skips `0.33.1`-`0.36.0`, reserved by
+  open PRs):
+  - Replaced PR-S-CM1's thin rewrites in `./workstation/enrolment-client`
+    (`token-store.ts`, `pkce.ts`, old `refresh-lock.ts`, old `node-key.ts`) with
+    verbatim moves of the h2a auth stack (`auth-token`, `oauth-pkce` with
+    loopback receiver/refresh grant/ID-token validation, `refresh-lock`,
+    `enroll-flow`, `publish-errors`, `publish-config`, `remote-profile`,
+    `bind-decision`, `workspace-binding`, `keyring`, `node-key`) keyed per
+    issuer/federation/resource, plus per-cluster enrolment record storage.
+  - Added `./workstation/link` (node-role adapter over `createTrunkLinkOwner`
+    plus moved `catalogue-watch`, `catalogue`, `catalogue-plan`, `exclusions`,
+    `share-allowlist`, and `authority-ids`).
+  - Added `./workstation/run-proof` (10-field tuple verifier, HMAC `runId`,
+    Linux `/proc` and macOS `sysctl`/`ps` OS evidence readers, Claude V11 /
+    Muse V12 / generic CLI qualification manifests and drift verifiers).
+  - Extended `./workstation/consent` with D5-hardened physical-human consent
+    prompt engine (flush type-ahead, Enter/default deny, exact displayed-code
+    approval), V14 `/h2a:rc` physical-human line recognizer, V15 ANSI banner &
+    token-free session URL builder (no QR), and Sentropic workspace-link
+    resolver. Added `./workstation/consent/tty` for the POSIX `/dev/tty` opener.
+  - Added `./workstation/runner` (V8a record-driven and V8b consent-scoped
+    runner controller).
+  - Added committed remote-scope proof tooling (`scripts/remote-scope-count.mjs`,
+    `scripts/remote-scope-manifest.json`, `scripts/remote-scope-exceptions.json`,
+    `scripts/remote-scope-count.test.mjs`) with `isProductionPath` parity test.
 
 ## 0.36.0
 

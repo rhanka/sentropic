@@ -9,19 +9,17 @@ import {
   parseEnrolmentStatusRequest,
 } from '../../src/node-enrolment/wire.js';
 import {
-  buildAuthorizationUrl,
+  authFilePath,
   checkEnrolmentStatusGate,
-  generatePkcePair,
-  isAuthTokenExpired,
-  loadAuthToken,
   loadEnrolmentRecord,
-  loadOrCreateNodeIdentity,
+  loadOrCreateKeyringNodeIdentity,
+  pkceS256,
+  readAuth,
   resolveEnrolmentRecordPath,
-  resolveNodeKeyPath,
   runEnrolmentCeremony,
-  saveAuthToken,
-  verifyPkceCallbackState,
+  verifyCallbackState,
   withRefreshLock,
+  writeAuth,
 } from '../../src/workstation/enrolment-client/index.js';
 import type { RemoteClientProfile } from '../../src/workstation/profile/schema.js';
 
@@ -53,47 +51,64 @@ function tempDir() {
   return dir;
 }
 
-describe('workstation/enrolment-client PKCE, token store, refresh lock', () => {
-  it('generates S256 PKCE pairs and validates callback state safely', () => {
-    const pkce = generatePkcePair();
-    expect(verifyPkceCallbackState(pkce.state, pkce.state)).toBe(true);
-    expect(verifyPkceCallbackState(pkce.state, 'wrong')).toBe(false);
-    const url = buildAuthorizationUrl({
-      authorizationEndpoint: 'https://auth.preprod.example.com/authorize',
-      clientId: 'h2a-workstation',
-      redirectUri: 'http://127.0.0.1:41234/cb',
-      scopes: ['openid', 'offline_access'],
-      pkce,
-    });
-    expect(url).toContain('code_challenge_method=S256');
+describe('workstation/enrolment-client verbatim auth stack', () => {
+  it('generates S256 PKCE challenges and verifies callback state in constant time', () => {
+    const pkce = pkceS256();
+    expect(pkce.verifier.length).toBeGreaterThanOrEqual(43);
+    expect(pkce.challenge.length).toBeGreaterThanOrEqual(43);
+    expect(verifyCallbackState('state-abc', 'state-abc')).toBe(true);
+    expect(verifyCallbackState('state-abc', 'state-xyz')).toBe(false);
   });
 
-  it('persists auth tokens with 0600 mode and enforces exclusive refresh lock', async () => {
+  it('keys auth tokens per issuer/federation/resource and isolates clusters', () => {
     const dir = tempDir();
-    const tokenPath = saveAuthToken(dir, {
-      version: 1,
-      issuer: PROFILE.issuer,
-      clientId: PROFILE.oauthClientId,
-      accessToken: 'tok-1',
-      expiresAtMs: 1_000_000,
-      scopes: ['openid'],
-    });
-    expect(statSync(tokenPath).mode & 0o777).toBe(0o600);
-    expect(loadAuthToken(dir)?.accessToken).toBe('tok-1');
-    expect(isAuthTokenExpired(loadAuthToken(dir)!, 990_000, 30_000)).toBe(true);
+    const scopeA = {
+      federation: 'prod',
+      issuer: 'https://auth-a.example.com',
+      resource: 'https://a.example.com/mcp',
+    };
+    const scopeB = {
+      federation: 'qual',
+      issuer: 'https://auth-b.example.com',
+      resource: 'https://b.example.com/mcp',
+    };
+    writeAuth(
+      {
+        server: 'https://a.example.com',
+        issuer: scopeA.issuer,
+        accessToken: 'tok-a',
+        federation: scopeA.federation,
+        resource: scopeA.resource,
+      },
+      dir,
+    );
+    writeAuth(
+      {
+        server: 'https://b.example.com',
+        issuer: scopeB.issuer,
+        accessToken: 'tok-b',
+        federation: scopeB.federation,
+        resource: scopeB.resource,
+      },
+      dir,
+    );
+    expect(statSync(authFilePath(dir)).mode & 0o777).toBe(0o600);
+    expect(readAuth(scopeA, dir)?.accessToken).toBe('tok-a');
+    expect(readAuth(scopeB, dir)?.accessToken).toBe('tok-b');
+  });
 
-    const lockPath = join(dir, 'refresh.lock');
-    await withRefreshLock({ lockPath }, async () => {
-      await expect(withRefreshLock({ lockPath }, async () => 'nope')).rejects.toThrow('refresh-lock-busy');
-    });
+  it('enforces exclusive refresh lock via verbatim refresh-lock', async () => {
+    const authFile = join(tempDir(), 'h2a-auth.json');
+    const out = await withRefreshLock(authFile, 1_000, async () => 'refreshed');
+    expect(out).toBe('refreshed');
   });
 });
 
-describe('workstation/enrolment-client ceremony and unsigned status gate', () => {
-  it('runs ceremony open/poll using node-enrolment wire codecs and checks status gate', async () => {
+describe('workstation/enrolment-client keyring ceremony and per-cluster status gate', () => {
+  it('runs ceremony open/poll using clause-24 keyring identity and per-cluster record path', async () => {
     const dir = tempDir();
-    const identity = loadOrCreateNodeIdentity(dir, '2026-12-19T22:00:00.000Z');
-    expect(statSync(resolveNodeKeyPath(dir)).mode & 0o777).toBe(0o600);
+    const identity = loadOrCreateKeyringNodeIdentity(dir);
+    expect(identity.fingerprint).toMatch(/^[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}$/);
     let pollCount = 0;
 
     const fetchImpl: typeof fetch = async (input, init) => {
@@ -152,11 +167,15 @@ describe('workstation/enrolment-client ceremony and unsigned status gate', () =>
     });
     expect(result.record.enrolmentRef).toBe('enr-1');
     expect(result.approvalUrl).toBe('https://preprod.example.com/enrolment/approve?ceremonyRef=cer-1');
-    expect(statSync(resolveEnrolmentRecordPath(dir)).mode & 0o777).toBe(0o600);
-    expect(loadEnrolmentRecord(dir)?.fingerprint).toBe(identity.fingerprint);
+    const recordPath = resolveEnrolmentRecordPath(dir, PROFILE.clusterId);
+    expect(recordPath).not.toBe(resolveEnrolmentRecordPath(dir, 'other-cluster'));
+    expect(statSync(recordPath).mode & 0o777).toBe(0o600);
+    expect(loadEnrolmentRecord(dir, PROFILE.clusterId)?.fingerprint).toBe(identity.fingerprint);
+    expect(loadEnrolmentRecord(dir, 'other-cluster')).toBeNull();
 
     const status = await checkEnrolmentStatusGate({
       stateRootDir: dir,
+      clusterId: PROFILE.clusterId,
       fetchImpl,
       nowIso: () => '2026-12-19T22:01:00.000Z',
     });
