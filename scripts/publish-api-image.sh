@@ -10,7 +10,7 @@ API_VERSION="${API_VERSION:-}"
 API_IMAGE_RECEIPT="${API_IMAGE_RECEIPT:-.tmp/ci-prod-image/api-image-id}"
 API_IMAGE_REF="${API_IMAGE_REF:-}"
 MANIFEST_DIR="${MANIFEST_DIR:-.tmp/ci-prod-image}"
-LLM_MESH_NODE_IMAGE="${LLM_MESH_NODE_IMAGE:-ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd}"
+LLM_MESH_NODE_IMAGE="${LLM_MESH_NODE_IMAGE:-node:24-bookworm-slim}"
 
 if [ -z "$API_VERSION" ]; then
   API_VERSION="$(make -s version | awk '/^API_VERSION:/ {print $2}')"
