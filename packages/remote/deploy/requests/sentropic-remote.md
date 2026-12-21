@@ -131,6 +131,7 @@ host, both issued by cert-manager with `letsencrypt-prod` DNS-01.
   ``Path(`/trunk/v1`)``, ``Path(`/ws/v1`)`` (both with the
   `remote-trunk-no-compression` middleware), ``PathPrefix(`/auth/`)``,
   ``Path(`/api/v1/kill`)``, ``Path(`/api/v1/reactivate`)``,
+  ``PathPrefix(`/api/v1/chat/`)``,
   ``Path(`/api/v1/quarantine/recover`)``, ``PathPrefix(`/enrolment/v1/`)``,
   ``Path(`/enrolment/approve`)``, ``PathPrefix(`/api/v1/enrollment/`)``, and
   the browser shell entry ``Path(`/`)`` plus its assets
@@ -144,7 +145,8 @@ host, both issued by cert-manager with `letsencrypt-prod` DNS-01.
   gets an edge 404 and post-kill recovery through the public host is
   impossible. The shell entry and asset prefix front the candidate image: the
   receipt must confirm the candidate serves them before the rule list is
-  treated as complete.
+  treated as complete. Verify the chat prefix forwards same-origin bootstrap,
+  message and approval requests, and streams SSE without buffering or caching.
 - Record the verified Traefik load-balancer IPv4 and the authorized zone
   operator in the receipt. The cutover uses DNS-only Cloudflare A records with
   TTL 300. Record the prior target or absence, then verify authoritative and

@@ -42,6 +42,44 @@ are the sentropic wiring; they are not relocated.
   `maxPendingUpgradeAdmissions` counts authority operations until they settle, so
   an authority that never answers keeps upgrades refused with 503.
 
+## Live code chat commands
+
+The workstation must share this session for live chat. Bootstrap and stream
+requests identify the current terminal mapping with `X-Remote-View`. Request
+approval controls with `X-Remote-Server-Tool-Approval: 1` on both reads.
+Keep the view reference and pending decisions in memory only.
+
+Send same-origin JSON POSTs under `/api/v1/chat` with the owner session,
+`X-Remote-View`, `X-Remote-Epoch`, `X-Remote-Revision` and `Idempotency-Key`.
+Use the current decimal controller epoch, a colon and a random UUID for the
+key. Reacquire control on a new source revision or a gap. Both actions share
+the PTY input queue, the connection's step-up grant and the durable audit gate.
+
+| Path | JSON body | Workstation record |
+| --- | --- | --- |
+| `/sessions/:sessionId/messages` | Literal `content`, optional `clientCapabilities.serverToolApproval` boolean | `sx.input` with the key as `inputId` |
+| `/messages/:messageId/approvals/:approvalId` | `argsDigest` and `decision` of `allow-once` or `deny` | `sx.permission` with `allow` (one use) or `deny` and a private, single-use request alias |
+
+Send preserves whitespace and Unicode. Blank text, control characters and
+multiline input are unsupported. The HTTP body is limited to 16 KiB. Remote
+budgets the entire 8 KiB wire record including escaping and the largest hop
+counters. A missing native capability yields an explicit refusal.
+
+A 202 response means pending. Follow the matching `inputId` or `approvalId`
+in delivery status events or the bootstrap `receipts` array. Only the native
+source confirms delivery. A permission response says nothing about the tool
+result. Keep the draft on refusal. A lost link or 30 seconds without a receipt
+means uncertain. Never resend automatically. A late acknowledgement can
+reconcile a live receipt without a second effect or a second audit result.
+
+The broker holds at most 2,048 command reservations and exposes the latest 64
+receipts for the current view. Completed entries expire after two minutes.
+Identical requests return the cached result. A concurrent request, a changed
+body or a conflicting decision returns 409. A restart invalidates old views.
+The workstation owns the durable consume-once fence. Reconciliation marks
+orphaned intents uncertain and never dispatches commands. Audit rows contain
+operation and scope metadata only. No chat transcript is written to storage.
+
 ## Gates
 
 Run from the repository root, `ENV` last:
@@ -107,12 +145,16 @@ A suite that reads files above this package lives in `tests/repository` under th
 
 - `tests/image-contract.test.ts` requires exact pins that match registry entries in
   the package lock. `@sentropic/cluster-mesh` therefore stays on the published
-  0.30.18 until 0.31.2 is published; `test-remote-packed` covers the candidate.
+  0.30.18 until 0.32.0 is published. The Remote manifest pins the required
+  mesh candidate in `config.clusterMeshCandidate`. Registry gates compile
+  `#cluster-mesh/trunk` from that sibling under the source condition.
+  Packed checks and the runtime image verify the archive version and use
+  its public `@sentropic/cluster-mesh/trunk` export.
 - 0.30.18 has no `./hono/upgrade-bridge` export. Sources import it as
   `#cluster-mesh/upgrade-bridge`: the default target is the package export, and the
   `cluster-mesh-sources` condition, set by the registry gates only, selects the
   workspace sources. The condition and `src/server/upgrade-bridge.d.ts` go away with
-  the 0.31.2 pin.
+  the 0.32.0 registry pin.
 - `@sentropic/contracts` is a peer dependency: the mesh and Remote must share one
   copy, because its identifiers are nominal types.
 - `make -f packages/remote/Makefile lock-remote` is the only way to author the

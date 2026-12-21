@@ -82,3 +82,20 @@ test('session navigation retains focus and marks only the selected workstation a
   assert.equal(fixture.root.ownerDocument.activeElement, updated());
   assert.equal(fixture.root.querySelector('[aria-current]'), null);
 });
+
+test('excluded and replaced rows have no usable selection handle', async t => {
+  const f = browserFixture();
+  const app = mountRemote(f.root, f);
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const [socket] = f.sockets;
+  socket.ready();
+  socket.emit(snapshotPart(1, 'desk', 'a', [work]));
+  socket.emit(snapshotEnd(2, 'desk', 'a'));
+  const list = f.root.querySelector('st-chat-code-workspace st-chat-session-list')!;
+  const id = (list as any).groups[0].sessions[0].id;
+  assert.notEqual(id, work.sid);
+  socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', upserts: [{ ...work, excluded: true }], removes: [] });
+  list.dispatchEvent(new f.window.CustomEvent('st-session-select', { detail: { id } }));
+  assert.match(list.textContent!, /Sharing off/);
+  assert.equal(f.surfaces.length, 0);
+});
