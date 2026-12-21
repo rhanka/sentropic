@@ -8,7 +8,7 @@ export function productionWidgetSnippets() {
     enforce: 'pre' as const,
     transform(code: string, id: string) {
       if (!id.endsWith('/ProductionWidgetHarness.svelte')) return;
-      const source = readFileSync(new URL('../../../../ui/src/lib/components/ChatWidget.svelte', import.meta.url), 'utf8');
+      const source = readFileSync(new URL('./chat-widget-snippets.svelte', import.meta.url), 'utf8');
       for (const name of ['renderChatBodyHost', 'renderContentGateHost', 'renderAppDockContent']) {
         const start = source.indexOf(`{#snippet ${name}(`);
         const end = source.indexOf('{/snippet}', start);
