@@ -109,26 +109,16 @@ for (const initial of [{ remote: { manifests: [] } }, { pullError: true }, { dri
   }, initial));
 }
 
-function filterBlock(ci, want) {
-  const lines = ci.split('\n');
-  const entries = [];
-  let inBlock = false;
-  for (const line of lines) {
-    const key = line.match(/^            ([a-z_]+):\s*$/)?.[1];
-    if (key) { inBlock = key === want; continue; }
-    if (inBlock) {
-      const entry = line.match(/^              - '(.*)'\s*$/)?.[1];
-      if (entry) { entries.push(entry); continue; }
-      if (!/^\s*(-\s*)?$/.test(line)) inBlock = false;
-    }
-  }
-  return entries;
-}
-
-test('should trigger the canonical-image tests when the API resolve scripts change', () => {
-  const ci = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
-  const covered = [...filterBlock(ci, 'global'), ...filterBlock(ci, 'api')];
+test('should trigger the canonical-image tests when the API resolve scripts change', async () => {
+  // Lot 3: the hand-written dorny filters are retired; the computed affected
+  // set is the single source of truth. These scripts live under scripts/ci/**,
+  // which the computed selection maps to the global area, so the api-image-guards
+  // job (if: ui || api || global) that runs the canonical-image tests fires.
+  const { lanesForFiles } = await import('./ci-affected-set-lanes.mjs');
+  const root = new URL('../..', import.meta.url).pathname;
   for (const script of ['scripts/ci/resolve-api-image.mjs', 'scripts/ci/resolve-api-image.test.mjs']) {
-    assert(covered.includes(script), `${script} matches no filter running the canonical-image tests`);
+    const lanes = await lanesForFiles(root, [script]);
+    assert(lanes.global === 'true' || lanes.api === 'true',
+      `${script} selects no lane running the canonical-image tests`);
   }
 });

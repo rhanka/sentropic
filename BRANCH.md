@@ -1,156 +1,197 @@
-# feat(comments): decision-dossier return flow — response-line grammar and decision-answer envelope (lots S1 + S2)
+# Feature: CI pressure reduction Phase 0 — computed affected set (Q2)
 
 ## Objective
-- [ ] S1: move the response-line grammar (`responseLine()` formatter + `parseResponseLine()` parser, optional single leading `Réponse :` label) into `@sentropic/comments` as a browser-safe `./decision-answer` subpath, with the property tests from rhanka/h2a #1195/#1206 and the four F-4 cases from SUPPORT-PASS.
-- [ ] S2: move the closed C7 validator, C5 binding (question map keeps `trackDecisionId`), C6.1 reducer and the deterministic `dra:` envelope-id logic from rhanka/h2a #1199/#1204 into the same subpath, with the failing-first tests, the recorded fixtures 1–2 and test 17 of #1206. `depositRelayEnvelope` stays in h2a.
-- [ ] One wide coherent PR (owner: « Mutualiser les pr pour qu elles soient plus larges »); commits stay atomic, under 150 lines each.
+Replace the hand-written `changes` path lists in `.github/workflows/ci.yml` with a computed affected set: workspace dependency graph (root `package.json` workspaces + each workspace `package.json` dependencies/dev/peer/optional), reverse transitive propagation, `package-lock.json` base..head diff mapped back to workspaces, shared tooling (Makefile, `.github/workflows/**`, `scripts/ci/**`, `docker-compose*.yml`, root configs) => run all, any computation error => run all. Node/TS only, zero Python. Unit-tested script under `scripts/ci/` with fixtures including a 4-level chain and a newly added workspace. Owner decision 19/12, Track 01MA8VM2627DKA09YTE5T9TDR3.
 
 ## Scope / Guardrails
-- [ ] Scope limited to `packages/comments/**`, the BRRF-EX1 cluster-mesh paths and `BRANCH.md`. No `packages/pages`, no file of sentropic PR #1222, no cluster-mesh tables (S3+S6 PR), no h2a runtime files.
-- [ ] `./decision-answer` imports nothing outside its own pure modules: no `node:`, no hono, no zod (F13) — `responseLine()` runs in the Focus browser renderer.
-- [ ] Make-only workflow, no direct Docker commands; `DOCKER_CONTEXT=kiri`; test containers with `--init`; tests under `nice -n 19`, at most 2 workers.
-- [ ] `ENV=test-rf-s12`, ports API_PORT=9651 UI_PORT=5951 MAILDEV_UI_PORT=1651, `ENV` last in every make command.
-- [ ] Never `ENV=dev`, never `make clean-all`, never force-push, never rewrite history, no attribution trailer.
-- [ ] All new text in English.
+- Scope limited to `scripts/ci/ci-affected-set*.mjs` (graph, lockfile diff, selection/CLI, fixtures, tests), `.github/workflows/ci.yml` (Q2 wiring only), `BRANCH.md`.
+- Q1 (image build/scan/restore off ordinary PRs, Dockerfile guard only), Q3 (merge_group correctness), Q4 (heavy suites on merge_group + daily AI) are sequenced after PR #1295 (`ci/merge-queue-trigger`) merges to main; until then this branch delivers the independent Q2 graph script and its tests.
+- Q5 is OUT of this PR (separate lane).
+- Make-only workflow, no direct Docker/npm/npx; `ENV` last; never `ENV=dev`; never `make clean-all`; zero Python.
+- Atomic commits under 150 lines, `git add <files>` then `make commit MSG="..."` as separate calls, no attribution trailer.
+- All new text in English.
+- Ports if services are started: API_PORT=9671 UI_PORT=5971 MAILDEV_UI_PORT=1671 ENV=test-ci-p0.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/comments/src/decision-answer/**`
-  - `packages/comments/src/index.ts`
-  - `packages/comments/tests/decision-answer*.spec.ts`
-  - `packages/comments/tests/fixtures/return-flow/**`
-  - `packages/comments/package.json`
-  - `packages/comments/CHANGELOG.md`
-  - `packages/comments/README.md`
-  - `packages/cluster-mesh/package.json` (BRRF-EX1 / PR #1298)
-  - `packages/cluster-mesh/CHANGELOG.md` (BRRF-EX1 / PR #1298)
-  - `packages/cluster-mesh/scripts/install-lane-pilot.sh` (PR #1298)
-  - `packages/cluster-mesh/src/modules/catalog.ts` (BRRF-EX1 / PR #1298)
-  - `packages/cluster-mesh/src/memory/host-entry.ts` (BRRF-EX1 / PR #1298, publisher packageVersion follows `0.36.0`)
-  - `packages/cluster-mesh/src/workstation/lane-pilot/**` (PR #1298)
-  - `packages/cluster-mesh/src/workstation/process-pilot/index.ts` (PR #1298)
-  - `packages/cluster-mesh/tests/comments-contract-boundaries.spec.ts` (BRRF-EX1)
-  - `packages/cluster-mesh/tests/modules/registry.spec.ts` (PR #1298)
-  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json` (BRRF-EX1 / PR #1298, tgz filename follows `0.36.0`)
-  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json` (BRRF-EX1 / PR #1298, peer-range metadata + version/tgz lines)
-  - `packages/cluster-mesh/tests/workstation/**` (PR #1298 / BRRF-EX3)
-  - `package-lock.json` (BRRF-EX1 / BRLP-EX1, lockfile churn excepted from the 150-line ceiling)
-  - `api/package-lock.json` (BRRF-EX1, lockfile churn excepted)
-  - `ui/package-lock.json` (BRRF-EX1, lockfile churn excepted)
+  - `scripts/ci/ci-affected-set-graph.mjs`
+  - `scripts/ci/ci-affected-set-lockfile.mjs`
+  - `scripts/ci/ci-affected-set.mjs`
+  - `scripts/ci/ci-affected-set-fixtures.mjs`
+  - `scripts/ci/ci-affected-set-graph.test.mjs`
+  - `scripts/ci/ci-affected-set-lockfile.test.mjs`
+  - `scripts/ci/ci-affected-set.test.mjs`
+  - `scripts/ci/ci-affected-set-lanes.mjs`
+  - `scripts/ci/ci-affected-set-lanes.test.mjs`
+  - `scripts/ci/ci-affected-set-guards.mjs`
+  - `scripts/ci/ci-affected-set-git.test.mjs`
+  - `scripts/ci/ci-affected-set-wiring.test.mjs`
+  - `scripts/ci/publishable-ci-wiring.test.mjs`
+  - `scripts/ci/ci-merge-queue.test.mjs`
+  - `scripts/ci/ci-merge-train.test.mjs`
+  - `scripts/ci/ci-performance-report.test.mjs`
+  - `scripts/ci/publishable-manifests.mjs`
+  - `scripts/ci/publishable-manifests.test.mjs`
+  - `packages/remote/src/server/trunk-v1.ts`
+  - `packages/remote/tests/trunk-v1.test.ts`
+  - `scripts/ci/ci-static.mk`
+  - `scripts/ci/consumer-contracts.mjs`
+  - `scripts/ci/consumer-contracts.test.mjs`
+  - `scripts/ci/ci-expected-results.mjs`
+  - `scripts/ci/ci-expected-results.test.mjs`
+  - `scripts/ci/resolve-api-image.test.mjs`
+  - `scripts/ci/resolve-e2e-image.test.mjs`
+  - `scripts/check-ci-version-filters.sh`
+  - `scripts/check-ci-ai-filters.sh`
+  - `scripts/test-api-image-canonical.sh`
+  - `scripts/test-artifact-content-image.sh`
+  - `.github/workflows/ci.yml`
+  - `.github/workflows/ci-ai-daily.yml`
+  - `.github/workflows/remote-candidate.yml` (deletion, merge-brought from origin/main PR #1301, BRCP0-EX4)
+  - `packages/remote/Makefile` (merge-brought from origin/main PR #1301, BRCP0-EX4)
+  - `packages/remote/deploy/README.md` (merge-brought from origin/main PR #1301, BRCP0-EX4)
+  - `packages/remote/scripts/publish-candidate.sh` (deletion, merge-brought from origin/main PR #1301, BRCP0-EX4)
+  - `packages/remote/tests/repository/ci-workflow.repo-test.ts` (merge-brought from origin/main PR #1301, BRCP0-EX4)
+  - `scripts/ci/ci-dag.test.mjs` (merge-brought from origin/main PR #1301, BRCP0-EX4)
+  - `scripts/ci/image-receipt.mjs` (merge-brought from origin/main PR #1301, BRCP0-EX4)
+  - `scripts/ci/public-image.mjs` (merge-brought from origin/main PR #1301, BRCP0-EX4)
+  - `scripts/ci/publish-remote-image.mjs` (merge-brought from origin/main PR #1301, BRCP0-EX4)
+  - `scripts/ci/publish-remote-image.test.mjs` (merge-brought from origin/main PR #1301, BRCP0-EX4)
+  - `scripts/ci/release-receipt.mjs` (merge-brought from origin/main PR #1301, BRCP0-EX4)
+  - `scripts/ci/release-receipt.test.mjs` (merge-brought from origin/main PR #1301, BRCP0-EX4)
+  - `api/src/**` (merge-brought from origin/main PR #1294, BRCP0-EX4)
+  - `api/tests/**` (merge-brought from origin/main PR #1294, BRCP0-EX4)
+  - `packages/remote/**` (merge-brought from origin/main PR #1294/#1301, BRCP0-EX4; includes the BRCP0-EX3 trunk-v1.ts fix)
+  - `packages/comments/**` (merge-brought from origin/main PR #1292, BRCP0-EX4)
+  - `packages/cluster-mesh/**` (merge-brought from origin/main PR #1292, BRCP0-EX4)
+  - `api/package-lock.json` (merge-brought from origin/main PR #1292, BRCP0-EX4)
+  - `package-lock.json` (merge-brought from origin/main PR #1292, BRCP0-EX4)
+  - `scripts/ci/ci-expected-results.mjs` (merge-brought from origin/main PR #1294, BRCP0-EX4)
+  - `scripts/ci/consumer-contracts.mjs` (merge resolution: keeps #1294 vars pass-through AND the merge-train heavyDeferred gating, BRCP0-EX4)
+  - `scripts/ci/consumer-contracts.test.mjs` (merge-brought from origin/main PR #1294, BRCP0-EX4)
+  - `scripts/ci/publishable-ci-wiring.test.mjs` (merge-brought from origin/main PR #1294, BRCP0-EX4)
+  - `scripts/ci/tested-tree.test.mjs` (merge-brought from origin/main PR #1294, BRCP0-EX4)
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
-  - `plan/NN-BRANCH_*.md`
-  - `packages/pages/**` (PR #1222 files)
+  - `plan/NN-BRANCH_*.md` (except this branch file)
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `api/drizzle/*.sql`
-  - `.github/workflows/**`
-  - `package-lock.json` (lockfile churn excepted from the 150-line commit ceiling)
+  - `.github/workflows/**` (other than ci.yml and ci-ai-daily.yml)
+  - `scripts/ci/**` (other files)
 - **Exception process**:
-  - [x] **BRRF-EX1** (conductor decision 19/12 21:1x, option (a) authorized) — the comments 0.5.0 bump requires the cluster-mesh peer/COMMENTS_RANGE widening, the C0 live-corpus pin refresh and the lock refresh; without them CI fails on `build-api-image` (npm ERESOLVE: cluster-mesh peer `^0.3.0 || ^0.4.0` vs workspace comments 0.5.0), on the four `validate-cluster-mesh` lanes (C0 frozen-M1 corpus pins in `comments-contract-boundaries.spec.ts`) and on `consumer-contracts`. Precedents: 074cfa474 (peer range widening + lock) and 0fcfe220d (COMMENTS_RANGE + live-corpus pins). Impact: `packages/cluster-mesh/package.json` (peer range + version — originally 0.31.5 → 0.31.6, rebased to 0.33.0 → 0.33.1 after PR #1296 merged on main; required by the `enforce-package-bump` CI gate because `src/modules/catalog.ts` and `src/memory/host-entry.ts` changed — the conductor's « do not bump unless a gate requires it » clause; PR #1293/rf-s36 carries its own 0.34.0 minor and rebases on main if it merges second), `packages/cluster-mesh/CHANGELOG.md` (0.33.1 entry), `packages/cluster-mesh/src/modules/catalog.ts` (COMMENTS_RANGE), `packages/cluster-mesh/src/memory/host-entry.ts` (publisher packageVersion), `packages/cluster-mesh/tests/comments-contract-boundaries.spec.ts` (live pins + migration-test reverse edits), `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json` + `package-lock.json` (tgz filename + version + peer-range metadata), root/api lockfiles. Rollback: revert the BRRF-EX1 commits, which restores the previous range, pins, version and locks.
-  - [x] **BRRF-EX2** (Helium review 20/12 10:3x, REWORK item 3; conductor rework binding) — two commits exceed the 150-line ceiling and cannot be split without rewriting history (forbidden): `0eb09d9f1` (203 lines, S1 property tests — the enumerated 8,424-case property run is a single indivisible test table) and `a74280d57` (247 lines, recorded fixture 2 — a single recorded JSON payload copied verbatim from `sentropic-apps/fixtures/return-flow/`). Rollback: none needed; the commits are already pushed and history rewrite is forbidden. All other commits are ≤149 lines.
-  - [x] **BRRF-EX3** (CI fix after the #1296 merge, 20/12 ~17:30) — PR #1296 added `packages/cluster-mesh/tests/workstation/package-surface.spec.ts` which hardcodes `expect(manifest.version).toBe('0.33.0')`. Our rebase bump to 0.33.1 (required by `enforce-package-bump`) breaks this assertion. Impact: `packages/cluster-mesh/tests/workstation/package-surface.spec.ts` (version assertion 0.33.0 → 0.33.1, 2 lines). Rollback: revert the commit, which restores the 0.33.0 assertion (but then `enforce-package-bump` fails on the version bump).
+  - [x] BRCP0-EX1 — `.github/workflows/**` and `scripts/ci/**`. Rationale: owner decision 19/12 (Track 01MA8VM2627DKA09YTE5T9TDR3) mandates replacing the hand-written `changes` path lists with a computed affected set implemented as a unit-tested Node script under `scripts/ci/` and wired into `.github/workflows/ci.yml`; both paths are conditional by default and cannot be avoided for this decision. Impact: ci.yml `changes` job gains a computed-selection step; `scripts/ci/` gains the `ci-affected-set*` modules (graph, lockfile diff, selection/CLI, lanes, guards, fixtures, test suites); no other workflow or script changes. Rollback: revert the PR.
+  - [x] BRCP0-EX2 — `scripts/check-ci-version-filters.sh`, `scripts/check-ci-ai-filters.sh`, `scripts/test-api-image-canonical.sh` and `scripts/test-artifact-content-image.sh`. Rationale: these `scripts/` (root) guards parsed the retired hand-written dorny filter blocks out of ci.yml; with the computed affected set (BRCP0-EX1) they must replay the computed selection instead, and they live outside the `scripts/ci/**` exception. Impact: all four delegate to `scripts/ci/ci-affected-set-guards.mjs` (`--check-version-filters`, `--check-ai-filters`, `--check-script-triggers`) and keep their names, exit codes and Makefile interface unchanged; the AI path inventory stays in check-ci-ai-filters.sh. Extended 20/12 after CI run 50648335921 caught the two canonical-image scripts still parsing the retired blocks (api-image-guards failure). Rollback: revert the PR.
+  - [x] BRCP0-EX3 — `packages/remote/src/server/trunk-v1.ts` and `packages/remote/tests/trunk-v1.test.ts`. Rationale: CI run 50687052705 failed `validate-remote` (`broker-hard-expiry-notice`) on a real timing race when `sweep()` starts async `revalidate()` just before `v1ExpiresAtMs` and the lookup finishes past the deadline before the timebox timer fires, emitting `err public-key-revoked` instead of `enrol.lifecycle hard-expired`. Impact: 4-line boundary guard in `revalidate()`'s `finish()` callback calling `enforceHardExpiry()` when `hardExpired || clock.now() >= config.v1ExpiresAtMs`, plus one unit test; `@sentropic/remote` is private so no version bump is needed. Rollback: revert the commit.
+  - [x] BRCP0-EX4 — merge-brought paths from origin/main PR #1301 (`ci/publish-remote-image`, merge `c49cfd784`) and PR #1282 (`feat/gitlive-sloc`, merge `de1610ddb`): `.github/workflows/remote-candidate.yml` (deletion), `packages/remote/Makefile`, `packages/remote/deploy/README.md`, `packages/remote/scripts/publish-candidate.sh` (deletion), `packages/remote/tests/repository/ci-workflow.repo-test.ts`, `scripts/ci/ci-dag.test.mjs`, `scripts/ci/image-receipt.mjs`, `scripts/ci/public-image.mjs`, `scripts/ci/publish-remote-image.mjs`, `scripts/ci/publish-remote-image.test.mjs`, `scripts/ci/release-receipt.mjs`, `scripts/ci/release-receipt.test.mjs`. Rationale: Helium review M2 (FIX ROUND 5, binding) requires merging origin/main with a REAL resolution, never a parentage-only "ours" merge; these paths enter the branch exclusively through that merge commit and are main's own content, not Phase 0 edits. Impact: the branch carries main's remote image publishing jobs and receipt extensions unchanged; the only conflict resolutions are BRANCH.md (Phase 0 document kept) and `scripts/ci/ci-static.mk` (union of both test lists, `ci-merge-queue.test.mjs` stays deleted per the Round 4 owner order).  Extended 21/12 to cover the second origin/main merge (PR #1294 `feat/remote-workspace-catalogue`, merge `003531ac4`): api/src/app.ts, api/src/routes/remote-workspace-verify.ts, api/src/services/cluster-mesh/workspace-authority.ts, api/tests/unit/remote-workspace-*.test.ts, packages/remote/** (broker, catalogue, config, server, ui, tests incl. interop-gate/expected-failures.json), scripts/ci/ci-expected-results.mjs, scripts/ci/consumer-contracts.mjs (+test), scripts/ci/publishable-ci-wiring.test.mjs, scripts/ci/tested-tree.test.mjs. The consumer-contracts.mjs conflict was resolved keeping BOTH sides: #1294's `vars` parameter pass-through to selectConsumers AND this branch's merge-train heavyDeferred gating. Rollback: revert the merge commits.
 
 ## Feedback Loop
-- [ ] attention: F2 (SUPPORT-PASS) changes the `dra:` id to `sha256(artifactId|commentId|editedAt|live-or-archived)[0:24]`; S2 implements the corrected triple so an archive notice never overwrites the original in the inbox. The h2a-side consumer (H4) must adopt the same formula.
-- [ ] attention: REVIEW-1195c m2/m3 are recorded choices, not defects: prose starting `D1 A —` binds (label carries the dash text), and `D1 — (commentaire : x)` is accepted (note on an unanswered decision). The H-6 receiver rule is "show, do not auto-record".
-- [ ] attention: REVIEW-1204 residuals carried by name: two live answers after edit + newer answer (S2 reducer keeps the same-comment priority; the receiver rule lives in H-6), re-archive notice (S2 reducer: `archived` wins over `edited`), NaN guard on the prune floor (S8, poller side — out of this PR).
-- [ ] acknowledge: F-4 case 3 (backtick-wrapped line) — pinned behaviour: strip one enclosing backtick pair before parsing (recommendation of SUPPORT-PASS).
-- [ ] acknowledge: F-4 case 4 (multi-line prose followed by the line) — fail-closed: yields `[]`; the H-6 rule shows the raw body.
-
-## Helium Review Fix Round (20/12 10:3x, REWORK)
-- [x] **B1 (version/range)**: PR #1296 (cluster-mesh 0.33.0) MERGED on main (20/12 ~16:45). This branch merged origin/main and took the next free version above main: **0.33.1** (never backwards). `COMMENTS_RANGE = '^0.3.0 || ^0.4.0 || ^0.5.0'` is kept, and the catalog `range: '>=0.21.0 <0.34.0'` follows #1296. PR #1293 (0.34.0) is still OPEN and will rebase on main if it merges second.
-- [x] **B2 (type-closed validator)**: `validateDecisionAnswerBody` now validates field TYPES and ranges, not only keys — non-string `federation`/`workspaceRef`/`artifactId`/`ledgerReleaseId`/`dedupeKey`/`requester.*`/`comment.commentId`/`comment.body`/`decisions[i].code`; non-boolean `isOwner`/`archived`/`bodyTruncated`; non-nullable-string `threadReleaseId`/`editedAt`/`optionCode`/`questionId`/`optionId`/`trackDecisionId`/`note`/`supersedes.editedAt`; non-integer/negative `otherCommentsSinceLast`; `comment.body` over the 8 KiB `BODY_CAP_BYTES`. Tests for each wrong-type case added in `decision-answer-envelope.spec.ts`.
-- [x] **M3 (out-of-order supersede)**: `reduceDecisionAnswer` same-comment branch now checks `activity(delivered) < activity(incoming)` — a late replay of an unedited comment no longer supersedes a newer deposited edit. `localeCompare` replaced by plain code-unit comparison (UTC ISO strings). Regression test added in `decision-answer-reducer.spec.ts`.
-- [x] **m4 (editedAt mapping)**: `decisionAnswerEnvelopeId` now maps `editedAt: null` to `'orig'` (consistent with `decisionAnswerDedupeKey`), not `''`.
-- [x] **m6 (browser-safe guard)**: the F13 import-graph test now also catches side-effect imports (`import 'node:fs'`), dynamic imports (`import('node:fs')`) and `import 'hono'`/`import 'zod'`, not only `from '...'` forms.
-- [ ] **m7 (lock snapshots)**: `package-lock.json:20484`, `ui/package-lock.json:155`, `packages/remote/package-lock.json:969` list `^0.3.0 || ^0.4.0` for `@sentropic/comments` — these are snapshots of PUBLISHED npm packages (the registry cluster-mesh that `packages/remote` and `ui` depend on), not workspace references. They reflect the actual published state and cannot be changed unilaterally; they will update naturally when the widened cluster-mesh is published and the dependents re-lock. No action taken.
-- [ ] **m5 (isOwner enforcement in bindDecisions)**: recorded as a known boundary — `bindDecisions` does not filter non-owners; callers must filter before binding (the H-6 receiver rule). The fixture 2 test asserts `isOwner === false` for the guest comment. Out of scope for this PR (the receiver rule lives in H-6).
-- [x] **CI fix (validate-cluster-mesh lazy lane)**: the source changes to `envelope.ts`/`binding.ts` changed the deterministic pack sha512 of `@sentropic/comments@0.5.0`. The `selected` fixture lock integrity was updated from `sha512-yH8I4h8…` to `sha512-C18T3heZ…`, then to `sha512-B36geIel…` after the Helium round-2 fix changed the pack bytes again — cross-checked against the CI `package-candidates` artifact (downloaded and verified with `openssl dgst -sha512`). The root/api lockfiles use workspace links and are unaffected.
-
-## Helium Review Fix Round 2 (20/12 16:4x, CHANGES REQUESTED)
-- [x] **Rebase on origin/main (20/12 ~23:00)**: PR #1282 (feat/gitlive-sloc, cluster-mesh 0.35.0) merged on main, making the PR CONFLICTING. Merged origin/main (merge commit), resolved conflicts, and took the next free version above main: **0.35.1** (was 0.33.1; progression: 0.31.6 → 0.33.1 after #1296 → 0.35.1 after #1282). `COMMENTS_RANGE = '^0.3.0 || ^0.4.0 || ^0.5.0'` preserved; catalog `range: '>=0.21.0 <0.36.0'` follows main. The `package-surface.spec.ts` version assertion was relaxed by main to `>= 0.33.0` (range check), so BRRF-EX3 is no longer needed. Ripple: `src/memory/host-entry.ts` publisher packageVersion 0.35.1, `tests/packaging/fixtures/selected/package.json` + `package-lock.json` tgz filename 0.35.1, root/api lockfiles.
-- [x] **Blocking — same-timestamp archive supersede** (`binding.ts`): the strict `<` at the same-comment rule rejected archiving when `editedAt` does not advance (`null → null` or `T1 → T1`, `archived: false → true`), though F2 puts `live`/`archived` in the dedupe key for exactly that case and real Pages archives without bumping `editedAt` (recorded fixture 2). Fixed with a deterministic tie-break: a forward archive transition at EQUAL activity (`!delivered.archived && incoming.archived`) still supersedes with notice `archived`; a late replay that is strictly older, or equal-activity without the live→archived transition, supersedes nothing (M3 out-of-order protection kept). Tests added in `decision-answer-reducer.spec.ts`: same-timestamp archive with `editedAt: null`, same-timestamp archive with `editedAt` set (T1 → T1).
-- [x] **Minor 2 — stale replay cross-comment fall-through** (`binding.ts`): a stale replay of a comment whose newer revision is already delivered now returns early (no cross-comment supersede), so an unedited replay of `c-1` can no longer supersede an older `c-0` on the same code. Test added in `decision-answer-reducer.spec.ts`.
-- [x] **Minor 3 — F13 regex regression** (`decision-answer-response-line.spec.ts`): the static-import pattern again catches `export ... from 'node:...'` (`(?:import|export)\s+[^;]*?from\s+['"]node:`), and dynamic `import('hono'|'zod')` is now caught alongside `import('node:...')`.
-- [x] **Minor 4 — `envelope.ts` requester array guard**: added `!Array.isArray(b.requester)` to the requester type-check block, consistent with the `comment`/`supersedes`/`decisions[i]` guards. Test added in `decision-answer-envelope.spec.ts` (`requester` as an array is rejected).
-- [x] **Minor 5 — stale doc refs**: `packages/cluster-mesh/CHANGELOG.md` and `BRANCH.md` now state PR #1293 (rf-s36) carries **0.34.0** (verified on its head `28401c0c6`), not 0.32.0.
-- [x] cluster-mesh version: rebased from 0.33.1 to **0.35.1** (next free above main's 0.35.0 after PR #1282 merged; required by the rebase, not by a src/ change this round).
-- [x] **CI fix (validate-cluster-mesh lazy lane, round 2)**: the `binding.ts`/`envelope.ts` source changes altered the deterministic pack bytes of `@sentropic/comments@0.5.0`. The `selected` fixture lock integrity was updated from `sha512-C18T3heZ…` to `sha512-B36geIel…`, cross-checked by downloading the CI `package-candidates` artifact (run 50683677431) and running `openssl dgst -sha512` on `comments/sentropic-comments-0.5.0.tgz` — matches the CI-computed sibling sha512 exactly. The C0 source pins (`package.json`, `src/index.ts`) are unchanged (those files were not touched this round).
+- [x] Dependency: PR #1295 (`ci/merge-queue-trigger`) MERGED to main on 20/12 (merge commit `c07303894`). origin/main merged into this branch (merge commit, never rebase/force); the Phase 0 BRANCH.md is kept, as in merge `766c4b4cb`. Lot 3 (ci.yml merge_group wiring of the computed affected set) can now build on the merged merge_group trigger.
+- [x] Dependency: PR #1296 (`feat/cluster-mesh-workstation-core`) MERGED to main on 20/12 (merge commit `8606d4929`). origin/main merged into this branch (merge commit, never rebase/force); the Phase 0 BRANCH.md is kept. The merge brings the `validate-cluster-mesh` Node 22 import/test step (BRCM1-EX6), the `package-qualification-dag.test.mjs` update and the `package-lock.json` cluster-mesh 0.33.0 sync — all auto-merged cleanly into ci.yml without touching the computed-selection wiring; only BRANCH.md conflicted (both branches rewrote it) and was resolved by keeping the Phase 0 document. PR #1285 (consumer-contracts classifyFileArea) is still OPEN and NOT merged.
+- [x] Dependency: PR #1285 (`feat/remote-enrollment-lifecycle`, consumer-contracts classifyFileArea) MERGED to main on 20/12 (merge commit `d5efeac48`). origin/main merged into this branch (merge commit, never rebase/force); the Phase 0 BRANCH.md is kept and #1285's rules are kept. `scripts/ci/consumer-contracts.mjs` auto-merged cleanly: #1285's classifyFileArea / private zero-edge package owning-validation rules coexist with our Q4 `MERGE_QUEUE_LANES` pull_request deferral. `scripts/ci/consumer-contracts.test.mjs` conflicted (both sides appended tests at the same location) and was resolved by keeping BOTH test blocks (our Q4 deferral test + their dedup and zero-edge tests).
 
 ## AI Flaky tests
-- [x] None expected. No AI path is touched; all tests are deterministic (enumerated fixtures, no runtime randomness).
+- [x] None expected. CI-only change; the new test is a pure Node unit suite (node:test) over fixture workspaces.
 
 ## Orchestration Mode (AI-selected)
-- [x] Mono-branch. One builder, one PR, one test cycle.
+- [x] **Mono-branch + cherry-pick** (default for orthogonal tasks; single final test cycle)
+- [ ] **Multi-branch** (only if sub-workstreams require independent CI or long-running validation)
+- Rationale: single branch, single capability (computed affected set), no sub-workstreams.
 
 ## UAT Management (in orchestration context)
-- [x] No UI surface changes; UAT is the package test suite plus CI. Cross-review by Gemini Helium on the PR.
+- **Mono-branch**: UAT is performed on the integrated branch only (after each lot, when UI changes exist).
+- No UI changes: no UAT. Qualification is the PR's own CI run plus the new unit suite.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
-  - [x] Read `rules/MASTER.md`, `rules/workflow.md`, the design set (REVIEW-opus, SUPPORT-PASS, carbon-output, C0–C12 contract, h4c-report) and the fixtures README.
-  - [x] Read the source PRs #1195, #1206, #1199, #1204 in rhanka/h2a (`gh pr diff`, `git show` on the head refs).
-  - [x] Confirm branch `feat/return-flow-grammar-envelope` at `9c7a5c869` (origin/main); worktree is the lane clone `tmp/clones/rf-s12`.
-  - [x] Baseline green: `make build-comments` + `make test-comments` (16 files, 113 tests) with `DOCKER_CONTEXT=kiri ENV=test-rf-s12`.
-  - [x] Environment mapping: `ENV=test-rf-s12`, API_PORT=9651, UI_PORT=5951, MAILDEV_UI_PORT=1651; `ENV` last; `DOCKER_CONTEXT=kiri`.
-  - [x] Scope boundaries validated above; no exception needed.
+  - [x] Read `rules/MASTER.md`, `rules/workflow.md`, `plan/BRANCH_TEMPLATE.md`.
+  - [x] Confirm branch `ci/pressure-phase0` from origin/main; work in this clone.
+  - [x] Read binding spec: dossier.json, MEASURE.md, q2/ANSWER-fr.md.
+  - [x] Confirm command style: `make ... <vars> ENV=<env>` with `ENV` last.
+  - [x] Confirm scope and guardrails; declare BRCP0-EX1.
+  - [x] Check dependency PR #1295 status (OPEN, green, unmerged).
 
-- [x] **Lot 1 (S1) — response-line grammar in `@sentropic/comments`** (commits 2e78fc7ef, c96fbf648, 0eb09d9f1)
-  - [x] `packages/comments/src/decision-answer/response-line.ts`: `optionCode`, `decisionCodes`, `formatOptionLabel`, `formatAnswerComment`, `responseLine`, `parseResponseLine` (with the optional single leading `Réponse :` label, NFC-normalized before matching), `ParsedAnswer`. Pure, browser-safe.
-  - [x] `packages/comments/src/decision-answer/index.ts` + subpath export `./decision-answer` in `packages/comments/package.json`; root `index.ts` re-exports the grammar.
-  - [x] `packages/comments/tests/decision-answer-response-line.spec.ts`: the #1195 property tests (round-trip, hostile labels/comments, newline separators, prose fail-closed, enumerated 8,424-case property run, phantom-answer and forged-note guards) + #1206 tests 8–9 (label accepted forms: NBSP, narrow NBSP, lowercase, no accent, no space before colon, newline after label; refused forms: repeated, misplaced, `Ma réponse :`, `Réponses :`, `Re:`, `;`, `::`) + the four F-4 cases (NFC vs NFD, Track reserved line `Réponse : aucune décision en attente` → `[]`, one enclosing backtick pair stripped, multi-line prose + line → `[]`).
-  - [x] Import-graph test: `./decision-answer` sources contain no `node:`, hono or zod import (F13).
-  - [x] Lot gate: `make typecheck-comments` + `make test-comments` (17 files, 127 tests) + `make build-comments` green.
+- [x] **Lot 1 — Computed affected-set script (Q2 core)**
+  - [x] Workspace graph from root `package.json` workspaces + each workspace `package.json` (dependencies, devDependencies, peerDependencies, optionalDependencies); reverse transitive propagation from changed workspaces to consumers (`ci-affected-set-graph.mjs`).
+  - [x] `package-lock.json` base..head diff: walks the lockfile's own dependency graph upwards from each changed entry to the workspaces consuming it (link entries canonicalized); root `overrides`/root `devDependencies` change => run all (`ci-affected-set-lockfile.mjs`).
+  - [x] Shared tooling paths (Makefile, `.github/workflows/**`, `scripts/ci/**`, `docker-compose*.yml`, root configs) => run all; known non-workspace areas (apps/*, e2e, deploy, tools, scripts) reported as area tags; unknown paths => run all.
+  - [x] Any computation error (missing base, unknown package, unreadable manifest, unparseable lock diff) => run all (fail closed).
+  - [x] Newly added workspace discovered via `workspaces` glob alone, no ci.yml edit; its consumers are retested.
+  - [x] Node/TS only, zero Python; no network; reads only files given as arguments.
+  - [x] Lot gate: `node --test scripts/ci/ci-affected-set-*.test.mjs` green locally (nice -n 19, NODE_OPTIONS=--max-old-space-size=2048): 23/23 pass.
+  - [x] Real-repo validation: 300 origin/main commits replayed — 242 narrow selections, 58 run-all (all legitimate shared-tooling/root-manifest changes), 0 computation errors, 0 unmapped lock entries; package-only changes always select themselves plus transitive consumers.
 
-- [x] **Lot 2 (S2) — validator, binding, reducer, envelope id**
-  - [x] `packages/comments/src/decision-answer/envelope.ts`: `decisionAnswerEnvelopeId` (`dra:` + sha256 of `artifactId|commentId|editedAt|live-or-archived`, first 24 hex — F2 correction), `decisionAnswerDedupeKey`, `validateDecisionAnswerBody` (closed C7 schema; unknown field such as `ownerProof`/`answeredBy` or `attestation !== "none"` is a rejection), `capCommentBody` (8 KiB UTF-8 cap with `bodyTruncated`, code-point safe).
-  - [x] `packages/comments/src/decision-answer/binding.ts`: `bindDecisions` (C5 order: archived → stale/unknown-release → unknown-code → unanswered → bound; question map keeps `trackDecisionId`) and the C6.1 reducer `reduceDecisionAnswer` (same-comment edit/archive always supersedes with notice `edited`/`archived`, `archived` wins on re-archive; cross-comment supersede only between `bound` decisions with notice `newer-answer`; non-bound never supersedes).
-  - [x] `packages/comments/tests/fixtures/return-flow/`: recorded fixtures 1–2 copied from `sentropic-apps/fixtures/return-flow/` with their README.
-  - [x] `packages/comments/tests/decision-answer-envelope.spec.ts`: the #1199 failing-first tests (bound answer binds both decisions; stale/unknown/null release never binds; closed schema rejects `ownerProof`/`answeredBy`/`attestation`; deterministic id collapses a redelivery and separates an archive notice; 8 KiB cap) + test 17 of #1206 (the real owner answer `Réponse : D1 A · D2 B` binds both decisions).
-  - [x] `packages/comments/tests/decision-answer-reducer.spec.ts`: #1204 F-2/F-3 RED tests (edit after delivery supersedes with notice `edited`; archive after delivery supersedes with notice `archived`, re-archive keeps `archived`; a non-bound comment never supersedes a bound answer) + fixture-driven tests over recorded fixtures 1–2 (witness `threadReleaseId === publishedReleaseId` proves G1; the archived fixture comment binds `archived`; the stale fixture comment binds `stale-release`; an edit of the delivered answer supersedes with notice `edited`).
-  - [x] Lot gate: `make typecheck-comments` + `make test-comments` (19 files, 149 tests) + `make build-comments` green.
+- [x] **Lot 2 — Unit tests with fixtures**
+  - [x] Fixture: 4-level dependency chain (A <- B <- C <- D); change in A selects A, B, C, D (`ci-affected-set-graph.test.mjs`).
+  - [x] Fixture: newly added workspace (present in head, absent in base) discovered via workspaces glob; consumers selected.
+  - [x] Fixture: lockfile-only diff touching one workspace's `node_modules` entry selects that workspace and its consumers, not unrelated validators (`ci-affected-set-lockfile.test.mjs`).
+  - [x] Fixture: transitive lockfile entry (declared in no manifest) attributed through the lockfile graph.
+  - [x] Fixture: root `overrides` change => run all; workspaces-only root manifest change => not run all.
+  - [x] Fixture: shared tooling path change => run all; known area tags; unknown path => run all.
+  - [x] Fixture: computation error (missing base ref, unparseable JSON, unmapped lock entry) => run all.
+  - [x] Fixture: unrelated docs-only change selects nothing (empty affected set, no global).
+  - [x] Lot gate: full suite green under the same node invocation CI will use (23/23).
 
-- [x] **Lot 3 — Package release mechanics**
-  - [x] Bumped `packages/comments/package.json` to `0.5.0` (minor: new exported subpath; registry version is 0.4.0) and added the CHANGELOG entry and the README surface line.
-  - [x] `make pack-comments ENV=test-rf-s12` green (manifest guard PASS on 0.5.0).
+- [x] **Lot 2b — CI repair: consumer-contracts / ci-gate (run 50583062739)**
+  - [x] Root cause: the PR touches `scripts/ci/**` (classified `toolchain` => `root-lock-toolchain` => selection `full`), which mandates the integration lanes; the head commit's `global` change-filter did not list the new `ci-affected-set*` scripts, so the live run selected only `manifest_guard` and the verifier failed closed on 9 unselected required consumers; ci-gate then failed closed on consumer-contracts.
+  - [x] Fix: list the seven `scripts/ci/ci-affected-set*` files in the ci.yml `global` change-filter and update the `publishable-ci-wiring.test.mjs` expectation; verified locally by replaying the verifier with the failed run's context (reproduces the 9 problems) and with `global=true` (passes).
+  - [x] Local gates: affected-set 23/23, publishable-manifests incl. wiring 162/162, consumer-contracts 25/25; `make scope-check` clean.
+  - [ ] Q1 correction kept: no image build/scan/restore job removed or weakened; image jobs keep their current triggers.
 
-- [x] **Lot 3b — BRRF-EX1: cluster-mesh peer compatibility with comments 0.5.0** (conductor decision 19/12 21:1x)
-  - [x] Widen the `@sentropic/comments` peer range to `^0.3.0 || ^0.4.0 || ^0.5.0` in `packages/cluster-mesh/package.json` and `COMMENTS_RANGE` in `src/modules/catalog.ts`; add the CHANGELOG entry.
-  - [x] Bump cluster-mesh 0.33.0 → 0.33.1 (patch): the `enforce-package-bump` CI gate requires a version bump for any `src/` change; the conductor's clause « do not bump unless a gate requires it » applies. Originally 0.31.5 → 0.31.6, then rebased to 0.33.0 → 0.33.1 after PR #1296 (0.33.0) merged on main. PR #1293 (rf-s36) carries its own 0.34.0 minor bump and rebases on main if it merges second — stated in the PR body. Ripple: `src/memory/host-entry.ts` publisher packageVersion, `tests/packaging/fixtures/selected/package.json` + `package-lock.json` tgz filename and version lines, root/api lockfiles (`make lock-root lock-api`).
-  - [x] Refresh the C0 live-corpus pins and the migration-test reverse edits in `tests/comments-contract-boundaries.spec.ts` for the 0.5.0 manifest and the new `src/index.ts` bytes.
-  - [x] Align the `tests/packaging/fixtures/selected/package-lock.json` cluster-mesh peer-range metadata line with the widened range (prepare-artifacts.spec.ts alignment gate).
-  - [x] Pin the `@sentropic/comments` entry in the `selected` fixture lock to the CI sibling candidate: version 0.4.0 → 0.5.0, resolved URL, and integrity `sha512-B36geIel…` (updated after each Helium fix round changed the pack bytes; the sha512 of the CI `package-candidates` archive, cross-checked by downloading the artifact and running `openssl dgst -sha512` — deterministic pack proven; precedent c7e8fd239 on origin/main). The fixture `package.json` spec follows to 0.5.0. Required by the `validate-cluster-mesh (lazy)` lane's `siblings` lock-integrity check.
-  - [x] Refresh the root and api lockfiles (`make lock-root lock-api`) for the widened range, the comments 0.5.0 workspace version and the cluster-mesh 0.33.1 workspace version. The ui lockfile keeps its own pinned cluster-mesh snapshot; no ui lock target exists and no CI gate reads its cluster-mesh peer range.
-  - [x] Lot gate: `make scope-check` PASS C2, `make test-cluster-mesh` (320 files, 3326 tests green), `make typecheck-cluster-mesh` + `make lint-cluster-mesh` green, `make consumer-contracts-verify` with the real CI changes context (api/ui/cluster_mesh/comments true) returns ok:true (selection full, no problems), all under `DOCKER_CONTEXT=kiri ENV=test-rf-s12`.
-  - [x] CI verification of the `validate-cluster-mesh` lanes, `build-api-image` and `enforce-package-bump` on the final head — all green (104 SUCCESS, 36 SKIPPED, 0 FAILURES).
+- [x] **Lot 3 — ci.yml wiring (after PR #1295 merges)**
+  - [x] Merge origin/main into this branch (merge commit) once #1295 is merged. Done 20/12: origin/main (`c07303894`, PR #1295 merged) merged in; Phase 0 BRANCH.md kept.
+  - [x] `changes` job: run `scripts/ci/ci-affected-set.mjs` with base/head SHAs (pull_request and merge_group aware, reusing #1295 expressions); emit the same output keys the workflow consumes (`global`, `api`, `ui`, per-package lanes, `matched_filters`). Done: the dorny step keeps only the retained publish guards under the new id `publish_filters`; the computed step keeps the id `filter` (zero downstream renames, no fail-open risk in ci-gate's expected manifest) and passes dorny outputs through via `--passthrough-json`; `matched_filters` reads `steps.publish_filters.outputs.changes`.
+  - [x] Keep required check names (`changes`, `enforce-package-bump`, `validate-publishable-manifests`, `ci-gate`, `scan / scan-commits`) reporting on pull_request AND merge_group.
+  - [x] ci-gate stays fail closed: a skipped job counts as success only when the computed affected set excludes it explicitly (existing `evaluateExpected` selected/required semantics preserved).
+  - [x] Static regression test asserting the fail-closed property and required-check presence on both events: `scripts/ci/ci-affected-set-wiring.test.mjs` (5 tests) asserts the required check names on pull_request AND merge_group, the evaluateExpected skip/missing semantics, the end-to-end gate verdict on the real workflow under both events (empty affected set excludes lane-gated jobs explicitly; a skipped test-e2e under full selection fails the gate), that every LANE_WORKSPACES key is emitted by the changes outputs from the computed `filter` step, and that the retired dorny step declares no computed lane. Wired into `make test-ci-static` (ci-static.mk) with all five affected-set suites.
 
-- [x] **Lot 4 — Final validation and PR**
-  - [x] Full gate: `make typecheck-comments`, `make test-comments` (19 files, 149 tests), `make build-comments`, `make pack-comments` all green under `nice -n 19`, `DOCKER_CONTEXT=kiri`, `ENV=test-rf-s12`.
-  - [x] `make scope-check ENV=test-rf-s12` clean (PASS C2) before the commits.
-  - [x] Push, open the PR ready (not draft) with this BRANCH.md as the body, watch CI with `gh`, fix every red job this branch causes.
-  - [x] Drive to merge-ready: pushed, CI green (104 SUCCESS, 36 SKIPPED, 0 FAILURES), every review finding closed. Do NOT merge — the conductor merges on the stp-apps recommendation.
-  - [ ] Cleanup: `make clean-node-modules`, `make down ENV=test-rf-s12`, purge test image tags.
+- [x] **Lot 3b — Q4 heavy suites off pull_request (owner decision 19/12, dossier q-e2e-lourds)**
+  - [x] ci.yml: `test-e2e`, `e2e-vscode`, `smoke-idp-screens` and `test-api-ai` get the `github.event_name != 'pull_request' &&` prefix — they leave ordinary PR runs and keep guarding merge_group and main pushes when app code is affected. The expected manifest is event-aware (`CI_SELECTION_CONTEXT.event` → `workflowExpected`), so on pull_request these jobs are explicitly excluded (selected: false) and ci-gate stays green; on merge_group they stay required.
+  - [x] `scripts/ci/consumer-contracts.mjs`: `verifyDispatch` defers the named `MERGE_QUEUE_LANES` (test-e2e, e2e-vscode, smoke-idp-screens) on pull_request only — the workflow deselects them by event there; merge_group and push runs of the same verifier still require them at full strength. New test asserts the deferral on pull_request and the full-strength requirement on merge_group/push, including fail-closed omission rejection on every event.
+  - [x] New `.github/workflows/ci-ai-daily.yml`: scheduled daily (cron 23 5 * * *) + workflow_dispatch, runs the 3 test-api-ai shards on main with the registry-pulled toolbox (pull-only GHCR login, fail closed on registry miss), the deterministic provider receipt and artifact retention — the Q4 daily control for AI-dependent tests.
+  - [x] Test updates: ci-expected-results.test.mjs (PR selects API gates, merge_group/push select the heavy gates; missing-member proofs use test-api-unit-integration, still selected on PRs), publishable-ci-wiring.test.mjs (unknown-kind fail-closed names a still-required lane on pull_request and test-e2e on merge_group), ci-affected-set-wiring.test.mjs (end-to-end gate proof is event-aware: test-ui on pull_request, test-e2e on merge_group), resolve-api-image/resolve-e2e-image tests (replay the computed selection via lanesForFiles instead of the retired dorny blocks — broken since Lot 3, fixed here).
+  - [x] Safety verified: the tested-tree shortcut only ever applies to main pushes (`assessTestedTree` requires event push + ref refs/heads/main) and requires every dropped row to have conclusion success in the PR run — a Q4-skipped heavy suite yields coverage-gap → complete run on the main push; publish-api-image/publish-ui-image gates are main-push only and unchanged. Q1 correction kept: no image build/scan/restore job removed or weakened.
+  - [x] Measured effect (ci-capacity-policy): pull_request per-run DAG demand drops 95 → 83 slots; dossier Q4 net saving 4 089 min/week.
 
-## Feature: Cluster-Mesh Headless Lane Pilot (PR #1298, `feat/cluster-mesh-lane-pilot`)
-- [x] Objective: add `@sentropic/cluster-mesh/workstation/lane-pilot` and the `cluster-mesh-lane` CLI (`run`, `status`, `doctor`) as the headless mode of the workstation process pilot (Carbon v2 A.1-A.12 and Opus 5.5 v2 B1-B5, M2-M4, N1-N3).
-- [x] Scope / Guardrails: scoped to `packages/cluster-mesh/**` and `BRANCH.md`; isolated clone `/home/antoinefa/src/sentropic/tmp/clones/lane-pilot`; `DOCKER_CONTEXT=kiri`; bounded test runs (`--maxWorkers=1`, `nice -n 19`, `ENV=test-lane-pilot`, `API_PORT=9701 UI_PORT=6001 MAILDEV_UI_PORT=1701`).
-- [x] `BRLP-M1-DEFERRED` — `acknowledge`: Owner decision (20/12): M1 (TCP loopback isolation / `--unshare-net` + exact-host SNI relay) deferred to PR-3; known residual in PR-1 is shared host network namespace.
-- [x] `BRLP-EX1` — `package-lock.json`: Sync `packages/cluster-mesh` version entry to `0.36.0` (required by CI train lock-sync check in `.github/workflows/ci.yml`).
-- [x] `BRLP-VERSION` — `acknowledge`: Allocated version is `0.36.0` (skips `0.33.1` `#1292`, `0.34.0` `#1293`, `0.35.0` `#1282`, and `0.35.1` `#1292` rebased). Catalog `comments` range is `>=0.21.0 <0.37.0` with `COMMENTS_RANGE = '^0.3.0 || ^0.4.0 || ^0.5.0'` preserved from `origin/main`.
-- [x] `BRLP-N2-RUNTIME` — `acknowledge`: Node floor `>=24.15.0 <25.0.0 || >=25.9.0` enforced in `runtime-pin.ts` and `scripts/install-lane-pilot.sh`.
-- [x] `BRLP-M2-DOCKER` — `acknowledge`: Docker sockets hidden by default via `--tmpfs /run`; opt-in `allowDocker: true` requires canonical repo root in `dockerApprovedRepos` (`workstation.json` `0600`) and is recorded in receipts.
-- [x] `BRLP-VIBE-FLAGS` — `acknowledge`: Emits only verified `vibe` 3.2.7 flags (`--prompt-file`, `--model`, `--thinking`, `--workdir`, `--auto-approve`, `--output streaming`, `--time-limit`).
-- [x] `BRLP-PR-BASE` — `acknowledge`: `#1296` merged (`0.33.0`) and `#1292` merged (`0.35.1`); PR `#1298` merged `origin/main` keeping `0.36.0`.
-- [x] `BRLP-VALIDATION` — `acknowledge`: `typecheck-cluster-mesh`, `lint-cluster-mesh`, `build-cluster-mesh`, and `tests/workstation` / `tests/modules` / `tests/engram-memory/h2a-registry-entry.spec.ts` / packaging specs passed pre-resync; live `bwrap` namespace test remains a residual for a host Linux runner.
-- [x] `BRLP-MISTRAL-FIX` — `acknowledge`: Addressed Mistral cross-review (`REVIEW-mistral.md` at `9f6e6a6f2`): BLOCKER-1 (M4 `createFileCapacityAdmission`), BLOCKER-2 (B5 fail-closed `verifyCallerCgroup`), and Majors M1-M4.
-- [x] **Lot 0 — Baseline & constraints**: read rules/specs, verified branch and ports, recorded M1 deferral, initialized `BRANCH.md`.
-- [x] **Lot 1 — Policy, worktree, caller identity, admission (A.1-A.3, B5, M4, N3 lock)**: `types.ts`, `policy.ts`, `worktree.ts`, `caller-cgroup.ts`, `admission.ts`.
-- [ ] **Lot 2 — Profile gate & cage confinement (A.4-A.6, B1, B3, M2, N1)**: `profile-gate.ts`, `cage-sockets.ts`, `cage-mounts.ts`.
-- [ ] **Lot 3 — Out-of-cage git audit & CLI profiles (A.7-A.9, B2, B4, M3)**: `git-audit.ts`, `profiles/agy.ts`, `profiles/vibe.ts`.
-- [ ] **Lot 4 — Scope lifecycle, supervisor, runtime pin, CLI, package bump (A.10-A.12, N2, N3)**: `scope-runner.ts`, `teardown.ts`, `supervisor.ts`, `runtime-pin.ts`, `doctor.ts`, `index.ts`, `cli.ts`, `scripts/install-lane-pilot.sh`, export `./workstation/lane-pilot`, bin `cluster-mesh-lane`, version `0.36.0`.
-- [x] **Lot 5 — Unit & Linux namespace acceptance tests**: `lane-pilot-{policy,admission,gate,cage,git-audit,profiles,supervisor}.spec.ts`, updated `package-surface.spec.ts` and `subpath-imports.spec.ts`.
-- [x] **Lot 6 — Final validation & draft PR**: validated and pushed PR `#1298`.
-- [x] **Lot 7 — Resync with `origin/main` (#1292)**: merge `origin/main` (`035d4dd65`), keep `0.36.0` + `COMMENTS_RANGE` `^0.3.0 || ^0.4.0 || ^0.5.0`, regenerate locks via `make`, run `typecheck`/`lint`/`build`/scoped tests (`ENV=test-resync-1298`), commit & push, report CI state, clean up.
+- [x] **Lot 4 — Final validation**
+  - [x] Run the new unit suite through the repo's make target pattern (nice -n 19, <=2 workers, NODE_OPTIONS=--max-old-space-size=2048, ENV=test-ci-p0). Done 20/12: all 51 scripts/ci/*.test.mjs suites run locally — 689/690 pass; the single failure (api-unit-shards-cli.test.mjs) requires UNIT_VITEST_TOOL_DIR from the CI Docker image and fails identically on the clean base (pre-existing environment limitation, not a regression). publishable-manifests default SCOPE 163/163; both guard scripts PASS; ci-capacity-policy PASS (pull_request demand 95 → 83 slots after Q4); make scope-check PASS before every commit.
+  - [x] `make scope-check` before every commit.
+  - [ ] Open ONE wide ready PR (not draft) with BRANCH.md as body; drive to merge-ready; do NOT merge; do NOT change repository settings. PR #1297 already open; this branch updates it.
+
+- [x] **FIX ROUND 3 — conductor merge train (20/12, binding; conductor architecture call within the owner's decisions)**
+  - [x] Context: the GitHub merge queue DOES NOT EXIST on this repo (user-owned repo: the ruleset merge_queue rule was refused 422), so `merge_group` never fires. As committed at 99e0c07a1 the heavy suites moved off pull_request would never run before merge. Owner: « File de fusion : peux tu gerer a ton niveau ? » / « Oui, lance le train » — the conductor runs a serial merge train and adds the `merge-train` label when the train reaches a PR.
+  - [x] ci.yml: `on.pull_request.types: [opened, synchronize, reopened, labeled]` — `labeled` re-triggers the run when the conductor adds the label. `merge_group` stays declared for a future org move.
+  - [x] ci.yml `changes` job: new `merge_train` output from a dedicated step (`contains(github.event.pull_request.labels.*.name, 'merge-train')` on pull_request only, empty on every other event) and injected into `CI_SELECTION_CONTEXT.changes.merge_train` so the expected manifest evaluates exactly what the jobs see.
+  - [x] ci.yml heavy suites (`test-e2e`, `e2e-vscode`, `smoke-idp-screens`, `test-api-ai`): condition becomes `(github.event_name != 'pull_request' || needs.changes.outputs.merge_train == 'true') && ...` — they run on a PR only under the `merge-train` label; without the label the PR runs the light computed selection only. merge_group and push paths unchanged. Q1 correction kept: no image build/scan/restore job removed or weakened.
+  - [x] ci-gate: with the label present the heavy suites are selected and the expected-results verdict requires them green (a skip or missing member fails the gate); without the label a new step reports clearly (step summary + `::notice`, never silently, never failing) that the heavy suites are pending the conductor's merge train. Required check names unchanged.
+  - [x] `scripts/ci/consumer-contracts.mjs`: the `MERGE_QUEUE_LANES` pull_request deferral now applies only when `changes.merge_train != 'true'`; a labeled PR requires the heavy lanes at full strength, merge_group/push unchanged.
+  - [x] `scripts/ci/ci-expected-results.mjs --capacity-policy`: `merge_train` pinned 'false' in the base scenario and a new `pull_request_merge_train` scenario measured separately.
+  - [x] New `scripts/ci/ci-merge-train.test.mjs` (wired into `make test-ci-static`): label present → heavy selected + gate requires them (skip/missing fails); label absent → light only + gate notice present and non-failing; merge_group unchanged whatever the label output; fail-closed unknown areas still select the full set. Existing suites updated: ci-expected-results.test.mjs, consumer-contracts.test.mjs, publishable-ci-wiring.test.mjs, ci-affected-set-wiring.test.mjs.
+  - [x] Local verification 20/12 (nice -n 19, ENV=test-ci-p0): test-ci-static 65/65, test-ci-expected-results 30/30, test-ci-consumer-contracts 28/28, test-publishable-manifests 163/163, test-ghcr-config-identity 86/86, test-ci-run-metrics 37/37, test-ci-tested-tree 11/11, test-ci-dag 10/10, test-ci-unit-graph 7/7, test-ci-performance-report 8/8, check-ci-version-filters PASS, check-ci-ai-filters PASS, ci-capacity-policy PASS.
+  - [x] Measured effect (ci-capacity-policy): light pull_request per-run DAG demand 83 slots (95 before Phase 0); merge-train labeled pull_request 94 slots; push 95. The daily AI-dependent run stays in `.github/workflows/ci-ai-daily.yml` (unchanged).
+
+- [x] **Merge origin/main 20/12 (PR #1222 pages-pr03-m1-relocation, c5d109b61)**
+  - [x] ci.yml conflict resolved keeping the computed affected set (main still had the retired hand-written dorny lane filters); the Phase 0 BRANCH.md is kept.
+  - [x] Ported main's new `pages` lane into the computed set: `LANE_WORKSPACES.pages = 'packages/pages'` (ci-affected-set-lanes.mjs), `pages` changes output, the `validate-pages` job (gates on `pages`/`global`), and `validate-pages` in the ci-gate and ci-capacity-receipts needs. `scripts/ci/consumer-boundaries.json` already carried the pages component from main.
+  - [x] Main's `scheduler`/`workers` outputs reference undefined dorny filters and are consumed by no job: not ported (inert on main).
+  - [x] Re-verified locally after the merge: test-ci-static 65/65, test-ci-expected-results 30/30, test-ci-consumer-contracts 28/28, test-publishable-manifests 163/163, test-ghcr-config-identity 86/86, test-ci-run-metrics 37/37, test-ci-tested-tree 11/11, test-ci-dag 10/10, test-ci-unit-graph 7/7, both guard scripts PASS, ci-capacity-policy PASS (light PR 84, merge-train PR 95, push 96 slots — +1 vs before the merge from the new validate-pages job).
+  - [ ] Known pre-existing flake (outside this branch's scope): `packages/cluster-mesh` comments Postgres tests (`comments-long-history.spec.ts`, `comments-export.spec.ts`) intermittently exceed the default 5000 ms vitest timeout under load — reproduced locally on a tree identical to origin/main for `packages/cluster-mesh/**`. First CI execution of the lane since the tests were added (main pushes skipped the lane). Belongs to the cluster-mesh package owner.
+
+- [x] **FIX ROUND 4 — remove PR #1295 merge queue and fix validate-remote expiry race (20/12)**
+  - [x] Remove everything PR #1295 (`c07303894`) added for the GitHub merge queue: `merge_group` trigger/expressions in `.github/workflows/ci.yml`, `scripts/ci/ci-merge-queue.test.mjs`, and its wiring in `ci-static.mk`, `publishable-manifests*`, `ci-expected-results.test.mjs`, `ci-performance-report.test.mjs`, `publishable-ci-wiring.test.mjs`, `consumer-contracts*`, `ci-affected-set-wiring.test.mjs`, `ci-merge-train.test.mjs`, and `ci-ai-daily.yml`.
+  - [x] Fix `validate-remote` `broker-hard-expiry-notice` race in `packages/remote/src/server/trunk-v1.ts` with regression test in `packages/remote/tests/trunk-v1.test.ts` (BRCP0-EX3).
+  - [x] Local verification green: test-ci-static 56/56, test-ci-expected-results 30/30, test-ci-consumer-contracts 28/28, test-publishable-manifests 162/162, test-ci-performance-report 8/8, test-ci-dag 10/10, test-ci-unit-graph 7/7, test-ci-tested-tree 11/11, test-ghcr-config-identity 86/86, check-ci-version-filters PASS, check-ci-ai-filters PASS, ci-capacity-policy PASS, typecheck-remote PASS, test-remote 525/525 (40 skipped requiring DB).
+  - [x] Push once and confirm CI fully green. Done 21/12: head 22f0bb38b, run 50704084308 attempt 2 SUCCESS (attempt 1 hit a pre-existing cluster-mesh-migration Postgres isolation flake in test-api-unit-integration endpoints shard 7 — N-A-from-empty requires empty cluster mesh control tables — unrelated to this branch; re-run of the failed jobs passed). PR #1297 MERGEABLE/CLEAN, 99 SUCCESS + 38 SKIPPED (deferred heavy suites + publish jobs on the light unlabeled PR path), no-co-author-trailer workflow SUCCESS.
+
+- [x] **FIX ROUND 5 — Helium review CHANGES REQUESTED at b10fb6d74 (20/12, binding)**
+  - [x] B1: restore SHA pinning on all `actions/checkout` and `docker/setup-buildx-action` steps in `.github/workflows/ci.yml` (parentage-only merges `f21b35f951`/`353408c4c` had reverted 125 pins to mutable tags); match origin/main exactly (`actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6`, `docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4`). The one pre-existing unpinned buildx on main (`decision-offline` job) is pinned too — strictly safer.
+  - [x] B2: a workspace that maps to no validation lane and whose own transitive consumers reach no lane-mapped workspace selects `global` (fail safe). Covers the 13 `packages/mcp-connector-*` (validation: null, zero consumers) and the uninventoried `packages/mcp-connector-github`; `mcp-connector-google`/`ubo-contracts` keep the narrow api selection through their consumer. Check is per workspace over `report.consumers`, so an unrelated mapped change in the same PR cannot mask it. Regression test in `ci-affected-set-lanes.test.mjs`.
+  - [x] B3: `LANE_EDGES['apps/llm-gateway'] = ['api', 'llm_gateway']` — gateway host changes now run `validate-llm-gateway` (test-llm-gateway-process). Regression test asserts both lanes.
+  - [x] B4: `.md` ignoring anchored to documentation locations (docs/, plan/, rules/, spec/, track/, .track/, tmp/, .tmp/, agent-rules dotfile trees, root-level) plus documentation basenames (README.md, CHANGELOG.md...) OUTSIDE code directories (src/, skills/, tests/, fixtures/, e2e/). Runtime/test Markdown (SKILL.md bundles, e2e fixtures, golden READMEs under tests/) is never ignored. Regression tests in `ci-affected-set-graph.test.mjs`.
+  - [x] M1: `git diff --name-only --no-renames` in `computeReport` — a rename reports both old and new paths, so moving a file out of a workspace still selects it and its dependants. Regression test in `ci-affected-set-git.test.mjs` (real git fixture rename).
+  - [x] M2: merge origin/main (`c49cfd784`, PR #1301 publish-remote-image + #1282) with a REAL resolution: BRANCH.md kept (Phase 0 document), `ci-static.mk` union (our affected-set suites + main's `publish-remote-image.test.mjs`; `ci-merge-queue.test.mjs` stays deleted per the Round 4 owner order), ci.yml auto-merge verified to keep the computed selection, the merge-train gating and main's publish-remote-image job. No parentage-only "ours" merge.
+  - [x] Minor: `affected_set_error` now surfaces a fail-closed report's reason instead of an empty string; the `!base` CLI path builds fail-closed outputs directly instead of computing a HEAD..HEAD diff to overwrite it.
+  - [x] Review item 6 (split `b10fb6d74` trunk-v1.ts fix into its own PR): not done — history rewrite is forbidden on this branch and the fix is already pushed as BRCP0-EX3 with rationale/impact/rollback documented; coupled rollback accepted and recorded here. The optional preAuth+admit() test gap is noted for the remote package owner.
+  - [x] Local verification: all scripts/ci suites green (288 tests across 19 suites), both guard scripts PASS.
+  - [ ] Push once and confirm CI fully green.
