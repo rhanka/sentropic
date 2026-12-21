@@ -143,4 +143,9 @@ Implement durable SQLite and PostgreSQL backends for `@sentropic/cluster-mesh` m
   - [x] Add `CHANGELOG.md` 0.39.0 entry (supersedes the 0.34.0 entry from Lot 8).
   - [x] Regenerate root `package-lock.json` and `api/package-lock.json` via `make lock-root` / `make lock-api` (both report "up to date" — lockfiles already in sync at 0.39.0 from merge resolution).
   - [x] Run publish-related checks bounded: `make typecheck-cluster-mesh`, `make lint-cluster-mesh` (0 errors), `make build-cluster-mesh`, `make test-cluster-mesh SCOPE=tests/messaging` (66 passed), `SCOPE=tests/dossier-return` (4 passed), `SCOPE=tests/modules` (108 passed), `SCOPE=tests/workstation` (32 passed).
-  - [ ] Push once, watch CI fully green.
+  - [x] Push once, watch CI fully green (head `1d1c37bdf`, all jobs SUCCESS/SKIPPED).
+
+- [x] **Lot 10 — Restore dropped subpath exports (Helium delta review CHANGES REQUESTED, binding 20/12 21:1x)**
+  - [x] Restore the 5 PR #1293 subpath exports dropped by merge `bb494cfec5` in `packages/cluster-mesh/package.json`: `./messaging/sqlite`, `./messaging/postgres`, `./dossier-return`, `./dossier-return/sqlite`, `./dossier-return/postgres` — inserted after `./storage/sqlite`, alongside main's 6 `./workstation/*` exports; version stays `0.39.0`.
+  - [x] Pin the 5 exports in `tests/workstation/package-surface.spec.ts` (new `EXPECTED_RETURN_FLOW_EXPORTS` block + dedicated test).
+  - [x] Bounded checks: `make scope-check` PASS, `make test-cluster-mesh SCOPE=tests/workstation` (33 passed incl. new surface test), `make typecheck-cluster-mesh` PASS, `make build-cluster-mesh` PASS (dist artifacts match export paths), `make lint-cluster-mesh` (0 errors), `SCOPE=tests/messaging` (66 passed). Note: `SCOPE=tests/dossier-return` SQLite tests time out at 5000ms under `nice -n 19` in this lane — reproduced on clean HEAD `1d1c37bdf` (pre-existing, CI green on that head).
