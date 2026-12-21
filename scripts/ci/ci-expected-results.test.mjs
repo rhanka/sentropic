@@ -127,7 +127,7 @@ test('should allow unrelated npm releases when another package fails', () => {
   for (const [name, job] of Object.entries(workflow.jobs)) {
     if (!name.startsWith('publish-') || name.endsWith('-image') || train.has(name)) continue;
     const own = name.replace('publish-', 'validate-');
-    const upstream = { 'publish-mcp-auth': 'publish-oauth-verify', 'publish-artifacts': 'publish-mcp-platform' }[name];
+    const upstream = { 'publish-mcp-auth': 'publish-oauth-verify', 'publish-artifacts': 'publish-mcp-platform', 'publish-connector-host': 'publish-mcp-platform' }[name];
     const required = ['changes', own, ...(upstream ? [upstream] : [])];
     assert.deepEqual(job.needs, required, name);
     assert.ok(!job.if.includes('failure()'), name);
@@ -136,7 +136,7 @@ test('should allow unrelated npm releases when another package fails', () => {
       : key === 'needs.publish-oauth-verify.result' ? 'skipped' : 'success';
     assert.equal(evaluateSelection(job.if, lookup), !gated.has(name), name);
     assert.equal(evaluateSelection(job.if, key => key === `needs.${own}.result` ? 'failure' : lookup(key)), false, name);
-    if (name === 'publish-artifacts') {
+    if (name === 'publish-artifacts' || name === 'publish-connector-host') {
       for (const [result, changed, expected] of [
         ['success', 'true', true], ['failure', 'true', false], ['cancelled', 'true', false],
         ['skipped', 'true', false], ['skipped', 'false', true],
@@ -155,7 +155,7 @@ test('should exercise the real publication DAG on a branch without running regis
   const changes = Object.fromEntries(Object.keys(workflow.jobs.changes.outputs).map(key => [key, key === 'engram_e2' ? 'false' : 'true']));
   const context = { changes, ref: 'refs/heads/topic', event: 'workflow_dispatch', inputs: { capacity_publish_dry_run: true } };
   const selected = workflowExpected(workflow, context).filter(row => row.selected && row.job.startsWith('publish-'));
-  assert.equal(selected.length, 21);
+  assert.equal(selected.length, 23);
   assert.ok(dryRunPackages.includes('local-scheduler'));
   for (const { job: name } of selected) {
     const steps = workflow.jobs[name].steps;
