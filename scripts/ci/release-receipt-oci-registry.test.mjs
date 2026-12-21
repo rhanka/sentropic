@@ -82,10 +82,33 @@ test('readRemoteManifest maps a 404 to null and verifies the docker-content-dige
   await assert.rejects(() => readRemoteManifest(RECEIPT_REPOSITORY, receiptTag(sha), fetch500), /HTTP 500/);
 });
 
+test('readRemoteManifest verifies the config blob digest against manifest.config.digest', async () => {
+  const configBytes = Buffer.from('{"config":{"Labels":{}}}');
+  const manifestBytes = Buffer.from(JSON.stringify({ schemaVersion: 2,
+    config: { mediaType: 'application/vnd.oci.image.config.v1+json', digest: sha256Of(configBytes), size: configBytes.length },
+    layers: [] }));
+  const fetchOk = async (url) => {
+    if (url.includes('/token?')) return { ok: true, json: async () => ({ token: 't' }) };
+    if (url.includes('/blobs/')) return { ok: true, status: 200, arrayBuffer: async () => configBytes };
+    return { ok: true, status: 200, headers: { get: () => sha256Of(manifestBytes) }, arrayBuffer: async () => manifestBytes };
+  };
+  const found = await readRemoteManifest(RECEIPT_REPOSITORY, receiptTag(sha), fetchOk);
+  assert.deepEqual(found.labels, {});
+  // A config blob whose bytes do not hash to manifest.config.digest fails closed.
+  const tampered = Buffer.from('{"config":{"Labels":{"org.sentropic.release-receipt.sha256":"sha256:forged"}}}');
+  const fetchTampered = async (url) => {
+    if (url.includes('/token?')) return { ok: true, json: async () => ({ token: 't' }) };
+    if (url.includes('/blobs/')) return { ok: true, status: 200, arrayBuffer: async () => tampered };
+    return { ok: true, status: 200, headers: { get: () => sha256Of(manifestBytes) }, arrayBuffer: async () => manifestBytes };
+  };
+  await assert.rejects(() => readRemoteManifest(RECEIPT_REPOSITORY, receiptTag(sha), fetchTampered), /config digest mismatch/);
+});
+
 test('readRemoteManifest authenticates the token request with the workflow token when supplied', async () => {
   const seen = [];
-  const manifestBytes = Buffer.from('{"schemaVersion":2,"config":{"digest":"sha256:' + 'c'.repeat(64) + '"}}');
   const configBytes = Buffer.from(JSON.stringify({ config: { Labels: { [RECEIPT_FILE_DIGEST_LABEL]: sha256Of(Buffer.from('x')) } } }));
+  const manifestBytes = Buffer.from(JSON.stringify({ schemaVersion: 2,
+    config: { digest: sha256Of(configBytes) } }));
   const fetchAuth = async (url, options = {}) => {
     seen.push({ url, authorization: options.headers?.Authorization });
     if (url.includes('/token?')) return { ok: true, json: async () => ({ token: 't' }) };
