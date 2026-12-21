@@ -637,3 +637,22 @@ test('should keep every locked-consumer call inside the permanent probe boundary
   const root = new URL('../../', import.meta.url).pathname;
   assert.deepEqual(checkConsumerBoundary(root), []);
 });
+
+test('should serve cluster-mesh runtime @sentropic/contracts from the mounted frozen registry universe', () => {
+  // LOCKED_INSTALL_MOUNTS mounts only scripts/ci and root package-lock.json; selected/package-lock.json
+  // is not mounted during qualify-published-install, so @sentropic/contracts must live in consumer-locks.json.
+  const root = new URL('../../', import.meta.url).pathname;
+  const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'mounted-frozen-'));
+  try {
+    fs.mkdirSync(path.join(stage, 'scripts/ci'), { recursive: true });
+    for (const file of ['tool-locks.json', 'consumer-locks.json', 'optional-peer-pins.json']) {
+      fs.copyFileSync(path.join(root, 'scripts/ci', file), path.join(stage, 'scripts/ci', file));
+    }
+    fs.copyFileSync(path.join(root, 'package-lock.json'), path.join(stage, 'package-lock.json'));
+    const versions = lockedVersions(stage);
+    const mesh = JSON.parse(fs.readFileSync(path.join(root, 'packages/cluster-mesh/package.json'), 'utf8'));
+    const contracts = JSON.parse(fs.readFileSync(path.join(root, 'packages/contracts/package.json'), 'utf8'));
+    assert.ok(versions.get('@sentropic/contracts')?.has(contracts.version),
+      `mounted frozen registry universe lacks @sentropic/contracts@${contracts.version} (required by ${mesh.dependencies['@sentropic/contracts']})`);
+  } finally { fs.rmSync(stage, { recursive: true, force: true }); }
+});
