@@ -13,7 +13,7 @@ export { HmacExactHeadBoundaryProvider, createOpaqueIssuer, isUnknownCursorBound
 // a backend supplies a GenerationStore and advertises only the profiles it qualified.
 export type { GenerationAccess, GenerationBase, GenerationHandle, GenerationInput, GenerationPin, GenerationProfile, GenerationReceipt, GenerationRuntime, GenerationState, GenerationStore } from './generations.js';
 // K5b-1 generation-family catalogue, contracts, descriptor config and indexed backend SPI.
-export { DEFAULT_REBASE_BACKEND_MAXIMA, MAX_REBASE_LINEAGE_STEPS } from './contracts.js';
+export { DEFAULT_REBASE_BACKEND_MAXIMA, MAX_REBASE_LINEAGE_STEPS, validateStorageScope, type StorageScope } from './contracts.js';
 export type {
   AuthenticatedBoundaryToken,
   GenerationBeginOptions,

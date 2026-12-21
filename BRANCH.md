@@ -77,11 +77,11 @@ Expose the missing public exports in `@sentropic/chat-core` (`0.4.0`), `@sentrop
   - [x] Classify both subpaths under `node` in `packages/chat-core/tests/node-imports.mjs`.
   - [x] Add packed-tarball consumer test `packages/chat-core/tests/packed-exports.test.ts`.
 
-- [ ] **Lot 2 — `@sentropic/cluster-mesh` exports (0.40.0)**
-  - [ ] Re-export `StorageScope` and `validateStorageScope` in `packages/cluster-mesh/src/storage/index.ts`.
-  - [ ] Add `./live` export (`./dist/live/index.{d.ts,js}`) to `packages/cluster-mesh/package.json` and bump `0.35.0 -> 0.40.0`.
-  - [ ] Align internal pins (`src/memory/host-entry.ts`, `src/modules/catalog.ts`, `tests/modules/registry.spec.ts`, `tests/packaging/fixtures/selected/package{,-lock}.json`).
-  - [ ] Add packed-tarball consumer tests (`tests/lib-exports.test.ts` and `tests/packaging/lib-exports.spec.ts`).
+- [x] **Lot 2 — `@sentropic/cluster-mesh` exports (0.40.0)**
+  - [x] Re-export `StorageScope` and `validateStorageScope` in `packages/cluster-mesh/src/storage/index.ts`.
+  - [x] Add `./live` export (`./dist/live/index.{d.ts,js}`) to `packages/cluster-mesh/package.json` and bump `0.35.0 -> 0.40.0`.
+  - [x] Align internal pins (`src/memory/host-entry.ts`, `src/modules/catalog.ts`, `tests/modules/registry.spec.ts`, `tests/packaging/fixtures/selected/package{,-lock}.json`).
+  - [x] Add packed-tarball consumer tests (`tests/lib-exports.test.ts` and `tests/packaging/lib-exports.spec.ts`).
 
 - [ ] **Lot 3 — `@sentropic/llm-gateway` exports (0.27.0)**
   - [ ] Add `./caller-auth/service-auth` and `./native-lifecycle` exports to `packages/llm-gateway/package.json` and bump `0.26.4 -> 0.27.0`.
