@@ -129,11 +129,14 @@ binding or trust a pin obtained from the profile download itself.
 
 ## Preprod release
 
-1. On the green merged commit, dispatch **Remote release candidate** on `main`.
-   It runs the PostgreSQL witness and qualifies one build through startup,
-   browser and strict h2a interop. A failure stops publication. The workflow
-   pushes to GHCR and checks the registry manifest against the local image ID.
-   Download `remote-candidate.json` and keep it with the activation record.
+1. On the green merged commit on `main`, `validate-remote` qualifies one build
+   through the PostgreSQL witness, startup, browser and strict h2a interop,
+   then `publish-remote-image` pushes that exact tested image to
+   `ghcr.io/rhanka/sentropic-apps-remote:<main-sha>` (immutable, anonymously
+   pullable) and verifies its manifest, config and archive digests. Download
+   the `ghcr-remote-publication` artifact (`remote-image.published.json`, which
+   retains `source`, `image`, `digest`, `config`, `client`, `configDigest` and
+   `archiveDigest`) and keep it with the activation record.
 2. Check out its exact `source`. Export `REMOTE_DIGEST` from the receipt's
    `digest` field, `REMOTE_OWNER_USER_ID` from the IdP and `REMOTE_PINNED_NODE_ID`
    from the enrolled workstation. Check its Ed25519 key against the Secret.

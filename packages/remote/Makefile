@@ -304,13 +304,6 @@ render-remote-preprod: check-env
 		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); node --disable-warning=ExperimentalWarning scripts/preprod-release.ts'; \
 	echo "Preprod bundle: $$dir (migration.yaml before rollout.yaml)"
 
-.PHONY: publish-remote-candidate
-publish-remote-candidate: check-remote-env
-	@set -eu; test "$$GITHUB_REF" = refs/heads/main; test "$$GITHUB_EVENT_NAME" = workflow_dispatch; \
-	test "$$GITHUB_REPOSITORY" = rhanka/sentropic; test "$$GITHUB_SHA" = "$$(git rev-parse HEAD)"; \
-	printf '%s' "$${DOCKER_PASSWORD:?}" | docker login ghcr.io -u "$${DOCKER_USERNAME:?}" --password-stdin; \
-	sh "$(REMOTE_PACKAGE_DIR)/scripts/publish-candidate.sh" "$(REMOTE_IMAGE)"
-
 .PHONY: export-remote-profile
 export-remote-profile:
 	@$(REMOTE_CONTAINER) --network none --mount "type=bind,source=$(REMOTE_PACKAGE_DIR),target=/pkg,readonly" \
