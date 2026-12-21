@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -38,7 +38,39 @@ const nonTmpRoot = (prefix: string): string => {
   throw new Error('no writable non-/tmp directory found');
 };
 const HAS_GIT = (() => { const p = spawnSync('/usr/bin/git', ['--version'], { stdio: 'ignore' }); return !p.error && p.status === 0; })();
-const HAS_FLOCK = (() => { const p = spawnSync('flock', ['--version'], { stdio: 'ignore' }); return !p.error && p.status === 0; })();
+const HAS_FLOCK = (() => {
+  const dir = mkdtempSync(join(tmpdir(), 'lp-flock-probe-'));
+  let fd: number | undefined;
+  try {
+    fd = openSync(join(dir, 'probe.lock'), constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
+    const p = spawnSync('flock', ['-x', '-n', '3'], { stdio: ['ignore', 'ignore', 'ignore', fd], env: {} });
+    return !p.error && !p.signal && p.status === 0;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+    rmSync(dir, { recursive: true, force: true });
+  }
+})();
+
+function makeFakeFlock(dir: string, failCount: number): { bin: string; countFile: string } {
+  const bin = join(dir, 'fake-flock');
+  const countFile = join(dir, 'count');
+  writeFileSync(
+    bin,
+    `#!/bin/sh
+[ "$1" = "-x" ] && [ "$2" = "-n" ] && [ "$3" = "3" ] || exit 2
+n=0
+[ -f "${countFile}" ] && read -r n < "${countFile}"
+n=$((n + 1))
+printf '%s\\n' "$n" > "${countFile}"
+[ "$n" -le ${failCount} ] && exit 1
+exit 0
+`,
+    { mode: 0o700 },
+  );
+  return { bin, countFile };
+}
 
 describe('lane-pilot B5 caller identity, N3 lock, and M4 admission', () => {
   it('AT-B5: allows conductors in h2a-agents.slice and refuses callers in h2a-agents-lanes.slice via SO_PEERCRED', () => {
@@ -122,6 +154,43 @@ describe('lane-pilot B5 caller identity, N3 lock, and M4 admission', () => {
     if (!second.admitted) expect(second.code).toBe('lane-admission-lanes');
     capacity.release('r1');
     expect(capacity.reserved).toBe(0);
+  });
+
+  it('AT-M4: waits on contended capacity lock and succeeds when released before the 30s deadline', () => {
+    const dir = tmp();
+    const { bin, countFile } = makeFakeFlock(dir, 3);
+    let t = 0;
+    const sleeps: number[] = [];
+    const cap = createFileCapacityAdmission({
+      stateDir: join(dir, 'state'),
+      policy: { ...DEFAULT_WORKSTATION_POLICY, maxTotalLanes: 1 },
+      generationId: 'lane-pilot',
+      flockBin: bin,
+      now: () => new Date(t),
+      sleepMs: (ms) => { sleeps.push(ms); t += ms; },
+    });
+    expect(cap.reserveBeforeSpawn({ reservationId: 'run-wait', subjectRef: 'c:wait' }).ok).toBe(true);
+    expect(Number(readFileSync(countFile, 'utf8').trim())).toBe(4);
+    expect(sleeps).toEqual([25, 25, 25]);
+  });
+
+  it('AT-M4: fails capacity lock acquisition after the 30s deadline using injectable clock', () => {
+    const dir = tmp();
+    const { bin, countFile } = makeFakeFlock(dir, 100);
+    let t = 0;
+    const sleeps: number[] = [];
+    const cap = createFileCapacityAdmission({
+      stateDir: join(dir, 'state'),
+      policy: { ...DEFAULT_WORKSTATION_POLICY, maxTotalLanes: 1 },
+      generationId: 'lane-pilot',
+      flockBin: bin,
+      now: () => new Date(t),
+      sleepMs: (ms) => { sleeps.push(ms); t += 10_000; },
+    });
+    expect(() => cap.reserveBeforeSpawn({ reservationId: 'run-timeout', subjectRef: 'c:timeout' })).toThrow('capacity flock timed out');
+    expect(Number(readFileSync(countFile, 'utf8').trim())).toBe(4);
+    expect(sleeps).toEqual([25, 25, 25]);
+    expect(t).toBe(30_000);
   });
 
   it.skipIf(!HAS_FLOCK)('AT-M4: shares flock-guarded file reservations across independent instances and prunes dead PIDs', { timeout: 15_000 }, () => {

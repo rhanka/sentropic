@@ -452,7 +452,7 @@ describe('S3 SQLite crash-window hardening and in-transaction §4.3 ordering', (
 
     const holder = spawn(
       process.execPath,
-      ['--experimental-transform-types', '--input-type=module', '-e', holderScript, dbPath, engineUrl],
+      ['--import', new URL('./ts-loader-hook.mjs', import.meta.url).href, '--input-type=module', '-e', holderScript, dbPath, engineUrl],
       { stdio: ['pipe', 'pipe', 'pipe'] },
     );
     let holderStderr = '';
@@ -509,7 +509,7 @@ describe('S3 SQLite crash-window hardening and in-transaction §4.3 ordering', (
       // 2b. Independent Child Process B attempting writer on the exact same module DB MUST fail explicitly!
       const contenderWhileHeld = spawnSync(
         process.execPath,
-        ['--experimental-transform-types', '--input-type=module', '-e', contenderScript, dbPath, engineUrl, 'proc-b'],
+        ['--import', new URL('./ts-loader-hook.mjs', import.meta.url).href, '--input-type=module', '-e', contenderScript, dbPath, engineUrl, 'proc-b'],
         { encoding: 'utf8', timeout: 20_000 },
       );
       assert.equal(contenderWhileHeld.status, 0, contenderWhileHeld.stderr);
@@ -552,7 +552,7 @@ describe('S3 SQLite crash-window hardening and in-transaction §4.3 ordering', (
         // Child Process B is refused while parent durable kernel holds writer
         const rivalDuringParent = spawnSync(
           process.execPath,
-          ['--experimental-transform-types', '--input-type=module', '-e', contenderScript, dbPath, engineUrl, 'proc-b-during-parent'],
+          ['--import', new URL('./ts-loader-hook.mjs', import.meta.url).href, '--input-type=module', '-e', contenderScript, dbPath, engineUrl, 'proc-b-during-parent'],
           { encoding: 'utf8', timeout: 20_000 },
         );
         assert.equal(rivalDuringParent.status, 0, rivalDuringParent.stderr);
@@ -566,7 +566,7 @@ describe('S3 SQLite crash-window hardening and in-transaction §4.3 ordering', (
       // 5. After parent closes, Child Process B acquires cleanly at strictly higher epoch and sees committed state
       const contenderAfterClose = spawnSync(
         process.execPath,
-        ['--experimental-transform-types', '--input-type=module', '-e', contenderScript, dbPath, engineUrl, 'proc-b-after'],
+        ['--import', new URL('./ts-loader-hook.mjs', import.meta.url).href, '--input-type=module', '-e', contenderScript, dbPath, engineUrl, 'proc-b-after'],
         { encoding: 'utf8', timeout: 20_000 },
       );
       assert.equal(contenderAfterClose.status, 0, contenderAfterClose.stderr);
@@ -586,7 +586,7 @@ describe('S3 SQLite crash-window hardening and in-transaction §4.3 ordering', (
         new Promise<{ acquired: boolean; label: string; code?: string; storageEpoch?: string }>((resolve, reject) => {
           const child = spawn(
             process.execPath,
-            ['--experimental-transform-types', '--input-type=module', '-e', raceScript, raceDbPath, engineUrl, label, goFile],
+            ['--import', new URL('./ts-loader-hook.mjs', import.meta.url).href, '--input-type=module', '-e', raceScript, raceDbPath, engineUrl, label, goFile],
             { stdio: ['ignore', 'pipe', 'pipe'] },
           );
           let out = '';
