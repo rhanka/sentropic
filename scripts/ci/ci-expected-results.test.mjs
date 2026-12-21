@@ -14,13 +14,38 @@ const ran = (job, conclusion) => ({ job, conclusion });
 const YAML = createRequire(path.join(process.env.CI_EXPECTED_TOOL_DIR, 'package.json'))('yaml');
 const workflow = YAML.parse(fs.readFileSync('.github/workflows/ci.yml', 'utf8'));
 
-test('should select API and E2E gates for global changes on every pull request', () => {
+test('should select API gates on every pull request, the heavy E2E gates on the merge train label and main pushes', () => {
   assert.doesNotMatch(JSON.stringify(workflow), /decision_fixture_only|feat\/decision-v4-l5/);
-  const expected = workflowExpected(workflow, { changes: { global: 'true' }, event: 'pull_request' });
-  for (const job of ['test-api-unit-integration', 'test-e2e', 'e2e-vscode']) {
-    const members = expected.filter((row) => row.job.startsWith(job));
-    assert.ok(members.length > 0 && members.every((row) => row.selected === true));
+  // Q4 (owner decision 19/12, dossier q-e2e-lourds) + FIX ROUND 3 (20/12,
+  // conductor merge train): the heavy browser, editor and IdP-screen suites
+  // leave ordinary pull_request runs, run on a PR only under the
+  // `merge-train` label, and gate main pushes when app code is affected.
+  const heavy = ['test-e2e', 'e2e-vscode', 'smoke-idp-screens', 'test-api-ai'];
+  const pr = workflowExpected(workflow, { changes: { global: 'true' }, event: 'pull_request' });
+  for (const job of ['test-api-unit-integration', 'test-api-sut', 'test-ui']) {
+    const members = pr.filter((row) => row.job.startsWith(job));
+    assert.ok(members.length > 0 && members.every((row) => row.selected === true), `${job} on pull_request`);
   }
+  for (const job of heavy) {
+    const members = pr.filter((row) => row.job.startsWith(job));
+    assert.ok(members.length > 0 && members.every((row) => row.selected === false),
+      `${job} is deferred on an unlabeled pull_request`);
+  }
+  // FIX ROUND 3: the merge-train label selects the heavy suites on the PR.
+  const labeled = workflowExpected(workflow, { changes: { global: 'true', merge_train: 'true' },
+    event: 'pull_request', ref: 'refs/pull/1/merge' });
+  for (const job of heavy) {
+    const members = labeled.filter((row) => row.job.startsWith(job));
+    assert.ok(members.length > 0 && members.every((row) => row.selected === true),
+      `${job} is selected on a merge-train labeled pull_request`);
+  }
+  const main = workflowExpected(workflow, { changes: { global: 'true' }, event: 'push',
+    ref: 'refs/heads/main' });
+  for (const job of [...heavy, 'test-api-unit-integration']) {
+    const members = main.filter((row) => row.job.startsWith(job));
+    assert.ok(members.length > 0 && members.every((row) => row.selected === true), `${job} on push`);
+  }
+  const expected = pr;
   assert.equal(expected.find((row) => row.job === 'validate-llm-mesh').selected, true);
   for (const member of workflow.jobs['validate-cluster-mesh'].strategy.matrix.include) {
     const job = `validate-cluster-mesh (${Object.values(member).join(', ')})`;
@@ -115,9 +140,7 @@ test('should run E2E beside API quality checks while retaining promotion barrier
   for (const name of ['ci-gate', 'ci-capacity-receipts', 'publish-api-image', 'publish-ui-image']) {
     assert.ok(workflow.jobs[name].needs.includes('typecheck-lint-api'), name);
   }
-  // BRCIQ-EX1: merge_group runs take their own group so they neither cancel
-  // each other nor pull_request runs.
-  assert.equal(workflow.concurrency.group, 'ci-${{ github.event.merge_group.head_ref || github.ref }}');
+  assert.equal(workflow.concurrency.group, 'ci-${{ github.ref }}');
   assert.equal(workflow.concurrency['cancel-in-progress'], "${{ github.event_name == 'pull_request' }}");
 });
 
@@ -428,7 +451,9 @@ exec '${process.execPath}' '${script}' --expected-file "$expected" --executed-fi
     const good = run(needs);
     assert.equal(good.status, 0, good.stderr);
     assert.notEqual(run({ changes: needs.changes }).status, 0);
-    const member = executed.find((row) => row.job.startsWith('test-e2e ('));
+    // Q4: test-e2e is deferred on pull_request, so the missing-member proof
+    // uses a matrix job that stays selected there (test-api-unit-integration).
+    const member = executed.find((row) => row.job.startsWith('test-api-unit-integration ('));
     assert.notEqual(run(needs, executed.filter((row) => row.job !== 'changes')).status, 0);
     assert.notEqual(run(needs, executed.filter((row) => row !== member)).status, 0);
     assert.notEqual(run(needs, executed.map((row) => row === member ? ran(row.job, 'skipped') : row)).status, 0);
@@ -469,7 +494,9 @@ test('should reject missing actual workflow members and always-required skipped 
       assert.equal(evaluateExpected({ expected, executed: skipped }).ok, false);
     }
     assert.equal(evaluateExpected({ expected, executed: [ran('changes', 'success')] }).ok, false);
-    const member = executed.find((row) => row.job.startsWith('test-e2e ('));
+    // Q4: test-e2e is deferred on pull_request; the missing-member proof uses
+    // a matrix job that stays selected there (test-api-unit-integration).
+    const member = executed.find((row) => row.job.startsWith('test-api-unit-integration ('));
     if (member) {
       assert.equal(evaluateExpected({ expected, executed: executed.filter((row) => row !== member) }).ok, false);
       assert.equal(evaluateExpected({ expected, executed: executed.map((row) => row === member ? ran(row.job, 'skipped') : row) }).ok, false);

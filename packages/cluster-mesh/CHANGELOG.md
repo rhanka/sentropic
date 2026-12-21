@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.37.0
+
+- Remote V6 cluster-mesh takeover (PR-S-CM2; skips `0.33.1`-`0.36.0`, reserved by
+  open PRs):
+  - Replaced PR-S-CM1's thin rewrites in `./workstation/enrolment-client`
+    (`token-store.ts`, `pkce.ts`, old `refresh-lock.ts`, old `node-key.ts`) with
+    verbatim moves of the h2a auth stack (`auth-token`, `oauth-pkce` with
+    loopback receiver/refresh grant/ID-token validation, `refresh-lock`,
+    `enroll-flow`, `publish-errors`, `publish-config`, `remote-profile`,
+    `bind-decision`, `workspace-binding`, `keyring`, `node-key`) keyed per
+    issuer/federation/resource, plus per-cluster enrolment record storage.
+  - Added `./workstation/link` (node-role adapter over `createTrunkLinkOwner`
+    plus moved `catalogue-watch`, `catalogue`, `catalogue-plan`, `exclusions`,
+    `share-allowlist`, and `authority-ids`).
+  - Added `./workstation/run-proof` (10-field tuple verifier, HMAC `runId`,
+    Linux `/proc` and macOS `sysctl`/`ps` OS evidence readers, Claude V11 /
+    Muse V12 / generic CLI qualification manifests and drift verifiers).
+  - Extended `./workstation/consent` with D5-hardened physical-human consent
+    prompt engine (flush type-ahead, Enter/default deny, exact displayed-code
+    approval), V14 `/h2a:rc` physical-human line recognizer, V15 ANSI banner &
+    token-free session URL builder (no QR), and Sentropic workspace-link
+    resolver. Added `./workstation/consent/tty` for the POSIX `/dev/tty` opener.
+  - Added `./workstation/runner` (V8a record-driven and V8b consent-scoped
+    runner controller).
+  - Added committed remote-scope proof tooling (`scripts/remote-scope-count.mjs`,
+    `scripts/remote-scope-manifest.json`, `scripts/remote-scope-exceptions.json`,
+    `scripts/remote-scope-count.test.mjs`) with `isProductionPath` parity test.
+
+## 0.36.0
+
+- Headless workstation lane pilot (PR-1, `./workstation/lane-pilot`, bin
+  `cluster-mesh-lane`; skips `0.33.1`, `0.34.0`, and `0.35.0`, reserved by
+  `#1292`, `#1293`, and `#1282`):
+  - Native `agy` (Gemini Helium) and `vibe` (Mistral 5 Flash) headless lane
+    supervision with policy defaults, model allowlist, and owner-only `0600`
+    `workstation.json` loader.
+  - B1/M2 socket and device isolation: `--tmpfs /run` with read-only
+    `/run/systemd/resolve`, `--dev /dev`, strict env allowlist, and
+    policy-approved Docker socket opt-in recorded in receipts.
+  - B2/B4 git isolation: lane-private shared gitdir with read-only common dir,
+    out-of-cage audit via `GIT_ALTERNATE_OBJECT_DIRECTORIES` (never running git
+    through `<wt>/.git` or lane config), author/trailer checks, and Python
+    extension plus shebang rejection.
+  - B3/N1 home confinement: `--tmpfs $HOME` with read-only allowlist binds,
+    per-lane copy-in CLI state, and ephemeral caches discarded on exit.
+  - B5/M4/N3 lifecycle: child slice `h2a-agents-lanes.slice` (conductors in
+    `h2a-agents.slice` stay allowed), `SO_PEERCRED` caller verification port,
+    `reserveBeforeSpawn` at scope entry, transient user supervisor service,
+    orphan reaper, and worktree lock outside the lane-writable worktree.
+  - M3 pipe-only auth/ToS/denial parsing tripping `quota-block` and single
+    deduped notice; N2 Node `>=24.15.0` guard and `scripts/install-lane-pilot.sh`.
+  - Known residual (M1, deferred to PR-3 per owner 20/12): shared host TCP
+    loopback namespace (no `--unshare-net` relay in PR-1).
+
 ## 0.35.1
 
 - Accept `@sentropic/comments` 0.5.x as an optional peer (`^0.3.0 || ^0.4.0 || ^0.5.0`,
