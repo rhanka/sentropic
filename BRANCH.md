@@ -83,6 +83,6 @@
   - [x] `make ci-capacity-publish-dry-run PACKAGE=connector-host` / `PACKAGE=skills`: both PASS.
   - [x] `make typecheck-skills` / `make test-skills` (136 passed) green.
   - [x] `make scope-check ENV=test-lib-publish` before every commit — PASS each time.
-- [ ] **Lot 5 — PR & CI green**
-  - [ ] Push branch, open PR to `main` with `BRANCH.md` body.
-  - [ ] Drive CI fully green; record PR number, head SHA, CI state.
+- [x] **Lot 5 — PR & CI green**
+  - [x] Push branch, open PR to `main` with `BRANCH.md` body → PR #1305.
+  - [x] CI fully green: run 50709637722 completed/success, 110 pass / 36 skipping / 0 fail; PR mergeStateStatus CLEAN. Head `82b145d4d653b06a88a7ad8cb7491f082a7ad361`.
