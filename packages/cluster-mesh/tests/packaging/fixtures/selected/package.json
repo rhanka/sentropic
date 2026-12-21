@@ -7,7 +7,7 @@
   },
   "dependencies": {
     "@aws-sdk/client-s3": "3.1152.0",
-    "@sentropic/cluster-mesh": "file:../sentropic-cluster-mesh-0.41.0.tgz",
+    "@sentropic/cluster-mesh": "file:../sentropic-cluster-mesh-0.44.0.tgz",
     "@sentropic/contracts": "0.3.3",
     "@sentropic/comments": "0.5.0",
     "@sentropic/llm-gateway": "0.26.4",
