@@ -1,5 +1,5 @@
 .PHONY: test-ci-lockfile-installs
-CI_LOCKFILE_NODE_IMAGE := node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c
+CI_LOCKFILE_NODE_IMAGE := ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd
 test-ci-lockfile-installs: test-ci-lockfile-context ## Refuse unlocked CI dependency resolution and verify frozen consumers
 	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace:ro" -w /workspace $(CI_LOCKFILE_NODE_IMAGE) node --test scripts/ci/ci-lockfile-installs.test.mjs
 
