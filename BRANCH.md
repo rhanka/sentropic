@@ -170,6 +170,7 @@ Wire the `rhanka/base-images` reusable dispatcher (dry-run) with a base-image gu
   - `packages/cluster-mesh/tests/**`
   - `packages/cluster-mesh/src/workstation/lane-pilot/admission.ts`
   - `packages/cluster-mesh/src/memory/host-entry.ts`
+  - `packages/cluster-mesh/src/modules/catalog.ts`
   - `packages/cluster-mesh/package.json`
   - `packages/cluster-mesh/CHANGELOG.md`
   - `api/package-lock.json`
@@ -192,7 +193,7 @@ Wire the `rhanka/base-images` reusable dispatcher (dry-run) with a base-image gu
 - **Exception process**:
   - [x] `BRN26-EX1` — `Makefile`: switch runner/lock image variables to `ghcr.io/rhanka/base/node-dev:26`, bump `isolated-vm@6.1.2` to `isolated-vm@7.0.2`, add `LOCAL_SCHEDULER_SYSTEMD_NODE_IMAGE`, add `-u 0:0` on `ci-dossier-tools` chown, and wire `check-base-images`. Rationale: make-only rule and PR1 scope. Impact: matches CI `global` filter. Rollback: `git revert`.
   - [x] `BRN26-EX2` — `.github/workflows/**`: add `.github/workflows/base-images-dispatch.yml`, wire `check-base-images` in `validate-publishable-manifests`, add the Node 24.15 consumer leg in `validate-cluster-mesh`, and bump `actions/setup-node` to `'26'` in `email-code-hmac-secret.yml`, `idp-session-secret.yml`, `idp-workload-secret.yml`. Rationale: PR1 scope items 0 and 1. Impact: CI workflows only. Rollback: `git revert`.
-  - [x] `BRN26-EX3` — `packages/cluster-mesh` BusyBox `flock` fix (`0.36.0 -> 0.36.1`): `node:24-bookworm-slim` lacked `/usr/bin/git` (skipping `lane-pilot-supervisor.spec.ts:116`), whereas `ghcr.io/rhanka/base/node-dev:26` ships `/usr/bin/git` plus BusyBox `flock` 1.38.0 (which rejects `--exclusive --timeout 30`). Switch `createFileCapacityAdmission` to `-x -n 3` with a bounded 30s retry loop, and bump `cluster-mesh` to `0.36.1` for `enforce-package-bump`. Rollback: `git revert`.
+  - [x] `BRN26-EX3` — `packages/cluster-mesh` BusyBox `flock` fix (`0.37.0 -> 0.39.0`, skipping `0.38.x` reserved for modal-hints fix): `node:24-bookworm-slim` lacked `/usr/bin/git` (skipping `lane-pilot-supervisor.spec.ts:116`), whereas `ghcr.io/rhanka/base/node-dev:26` ships `/usr/bin/git` plus BusyBox `flock` 1.38.0 (which rejects `--exclusive --timeout 30`, `-w`, and `--version`). Switch `createFileCapacityAdmission` to `-x -n 3` with a bounded 30s retry loop using injectable `now`/`sleepMs`, probe `flock -x -n 3` in `HAS_FLOCK`, add contention wait/timeout unit tests, sync with `origin/main` (#1300, `0.37.0`), update `catalog.ts` comments range (`<0.40.0`) and `registry.spec.ts` (`0.40.0`), and bump `cluster-mesh` to `0.39.0`. Rollback: `git revert`.
 
 ## Feedback Loop
 - [x] `BRN26-EX1` (`acknowledge`): `Makefile` authorized by owner task prompt.
@@ -250,5 +251,5 @@ Wire the `rhanka/base-images` reusable dispatcher (dry-run) with a base-image gu
   - [x] Update `tools/memory-mcp-l5/tests/lock-fingerprint.test.mjs` and regenerate `tools/memory-mcp-l5/artifacts/pre-candidate-manifest.json` (`85d9cc71...`).
   - [x] Run `make check-base-images ENV=test-node26` (7/7 pass) and `check-no-python` (13/13 pass, zero Python).
   - [x] Confirm published package `engines` are unchanged (only `packages/skills/package.json` `isolated-vm: 6.1.2 -> 7.0.2`).
-  - [x] Fix `lane-pilot-supervisor.spec.ts:116` BusyBox `flock` failure on `base/node-dev:26` (`admission.ts` `-x -n 3` retry loop + `cluster-mesh` `0.36.1` bump).
+  - [x] Fix `lane-pilot-supervisor.spec.ts:116` BusyBox `flock` failure on `base/node-dev:26` (`admission.ts` `-x -n 3` bounded 30s retry loop with injectable `now`/`sleepMs`, BusyBox-safe `HAS_FLOCK` probe, contention wait/timeout tests, merge `origin/main` #1300, bump `cluster-mesh` to `0.39.0`).
   - [ ] Push branch, open PR to `main`, drive CI to fully green.

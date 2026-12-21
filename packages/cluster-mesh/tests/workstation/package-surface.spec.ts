@@ -12,23 +12,30 @@ const EXPECTED_EXPORTS = [
   ['./workstation/enrolment-client', 'workstation/enrolment-client'],
   ['./workstation/catalogue-privacy', 'workstation/catalogue-privacy'],
   ['./workstation/consent', 'workstation/consent'],
+  ['./workstation/link', 'workstation/link'],
+  ['./workstation/run-proof', 'workstation/run-proof'],
+  ['./workstation/runner', 'workstation/runner'],
   ['./workstation/terminal', 'workstation/terminal'],
   ['./workstation/process-pilot', 'workstation/process-pilot'],
   ['./workstation/lane-pilot', 'workstation/lane-pilot'],
 ] as const;
 
 describe('cluster-mesh workstation package surface', () => {
-  it('declares version 0.36.1 and preserves the node:sqlite engines floor', () => {
-    expect(manifest.version).toBe('0.36.1');
+  it('declares version 0.39.0 and preserves the node:sqlite engines floor', () => {
+    expect(manifest.version).toBe('0.39.0');
     expect(manifest.engines?.node).toBe('>=24.15.0 <25.0.0 || >=25.9.0');
   });
 
-  it('exports every PR-S-CM1 workstation subpath with dist import and types', () => {
+  it('exports every workstation subpath with dist import and types', () => {
     for (const [subpath, dir] of EXPECTED_EXPORTS) {
       expect(manifest.exports[subpath]).toEqual({
         types: `./dist/${dir}/index.d.ts`,
         import: `./dist/${dir}/index.js`,
       });
     }
+    expect(manifest.exports['./workstation/consent/tty']).toEqual({
+      types: './dist/workstation/consent/tty-posix.d.ts',
+      import: './dist/workstation/consent/tty-posix.js',
+    });
   });
 });
