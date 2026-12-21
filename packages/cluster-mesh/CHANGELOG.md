@@ -1,12 +1,29 @@
 # Changelog
 
-## 0.39.0
+## 0.42.0
 
-- Lane pilot `createFileCapacityAdmission` (skips `0.38.x`, reserved for the
-  modal-hints fix): use POSIX/BusyBox-compatible `flock -x -n 3` with a bounded
-  30s retry loop (injectable clock/sleep/spawn for testing) instead of GNU-only
-  `--exclusive --timeout 30` so capacity locking keeps its 30s blocking-wait
-  semantics on both util-linux and BusyBox (Wolfi `base/node-dev:26`).
+- Lane pilot `createFileCapacityAdmission` (resynced on top of `0.41.0`,
+  keeping `0.43.0` reserved for the modal-hints fix): use POSIX/BusyBox-compatible
+  `flock -x -n 3` with a bounded 30s retry loop (injectable clock/sleep/spawn
+  for testing) instead of GNU-only `--exclusive --timeout 30` so capacity
+  locking keeps its 30s blocking-wait semantics on both util-linux and BusyBox
+  (Wolfi `base/node-dev:26`).
+
+## 0.41.0
+
+- `/pages` composition: the new `./compose/pages` export ships
+  `createPagesNamespaceModule`, which prepares the first-party in-process
+  `/pages` namespace without resolving any external provider. Preparation is
+  side-effect free: a disabled option returns the unmounted
+  `disabledNamespaceModule('/pages')` and never touches the host factory, and
+  an enabled one invokes it only when `createClusterMeshPlugin` builds
+  routers, so the dedicated Pages deployment mounts the result at `/` and keeps
+  its public URLs.
+- `compose/disabled` admits `/pages` beside `/llm-mesh`, `/gw`, `/memory`
+  and `/apps`, and keeps the existing unmounted 404 behavior for an
+  intentionally disabled preparation.
+- The `@sentropic/contracts` floor moves to `^0.3.3`, the release that appends
+  `/pages` to `CLUSTER_MESH_NAMESPACES` after `/code-git`.
 
 ## 0.37.0
 

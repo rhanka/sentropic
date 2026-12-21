@@ -19,11 +19,25 @@ import {
   isLegacyClusterMeshNamespaceV030,
   MEMORY_NAMESPACE,
   negotiateNamespaceCapabilities,
+  PAGES_NAMESPACE,
   serializeCodeGitNegotiationFixtures,
   type ClusterMeshNamespaceModule,
   type VerifiedInvocationContextPort,
 } from '../../contracts/src/index.js';
 import type { InvocationReceiptPort } from '../../events/src/index.js';
+import { disabledNamespaceModule } from '../src/compose/disabled.js';
+
+// The five namespaces a composition may intentionally prepare as unmounted.
+const DISABLEABLE_NAMESPACES = ['/llm-mesh', '/gw', '/memory', '/apps', '/pages'] as const;
+
+// API registrations are mounted namespaces. Read as source text: importing `api/src/app.ts`
+// would pull the product service graph into a package test.
+const MOUNTED_NAMESPACE_PATTERN = /namespace: '(\/[a-z-]+)'/gu;
+
+const mountedNamespaces = (): string[] => {
+  const source = readFileSync(new URL('../../../api/src/app.ts', import.meta.url), 'utf8');
+  return [...source.matchAll(MOUNTED_NAMESPACE_PATTERN)].map((match) => match[1]!);
+};
 
 const contractsPackageVersion = (
   JSON.parse(
@@ -132,8 +146,8 @@ describe('cluster mesh namespace module contract', () => {
 
   it('code Git is in the closed namespace contract and N-1 clients explicitly reject unsupported capabilities', () => {
     expect(CODE_GIT_NAMESPACE).toBe('/code-git');
-    expect(CLUSTER_MESH_NAMESPACES).toHaveLength(30);
-    expect(new Set(CLUSTER_MESH_NAMESPACES).size).toBe(30);
+    expect(CLUSTER_MESH_NAMESPACES).toHaveLength(31);
+    expect(new Set(CLUSTER_MESH_NAMESPACES).size).toBe(31);
     expect(CLUSTER_MESH_NAMESPACES).toContain('/code-git');
     expect(isClusterMeshNamespace('/code-git')).toBe(true);
     expect(CODE_GIT_NAMESPACE).not.toBe(MEMORY_NAMESPACE);
@@ -381,11 +395,56 @@ describe('cluster mesh namespace module contract', () => {
       namespaceContractVersion: CLUSTER_MESH_NAMESPACE_CONTRACT_VERSION,
       legacyNamespaceContractVersion: CLUSTER_MESH_NAMESPACE_LEGACY_CONTRACT_VERSION,
       codeGitContractVersion: CODE_GIT_CONTRACT_VERSION,
-      namespaceCount: 30,
+      namespaceCount: 31,
       legacyNamespaceCount: 29,
       fixtureCount: CODE_GIT_N_N1_NEGOTIATION_FIXTURES.length,
       fixtureDigest: digest,
     });
+  });
+
+  it('should append /pages after /code-git without moving an earlier key', () => {
+    expect(PAGES_NAMESPACE).toBe('/pages');
+    expect(CLUSTER_MESH_NAMESPACES.slice(0, 30)).toEqual([...CLUSTER_MESH_NAMESPACES_V0_3_0, CODE_GIT_NAMESPACE]);
+    expect(CLUSTER_MESH_NAMESPACES[30]).toBe('/pages');
+    expect(CLUSTER_MESH_NAMESPACES_V0_3_0).not.toContain('/pages');
+    expect(isClusterMeshNamespace('/pages')).toBe(true);
+    expect(isLegacyClusterMeshNamespaceV030('/pages')).toBe(false);
+    // An N-1 client whose closed set predates /pages refuses it explicitly.
+    expect(
+      negotiateNamespaceCapabilities({ namespace: '/pages', supportedNamespaces: CLUSTER_MESH_NAMESPACES_V0_3_0 }),
+    ).toMatchObject({ ok: false, status: 'incompatible', reason: 'unsupported_namespace', namespace: '/pages' });
+    expect(
+      negotiateNamespaceCapabilities({
+        namespace: '/pages',
+        clientVersion: CLUSTER_MESH_NAMESPACE_CONTRACT_VERSION,
+        supportedNamespaces: CLUSTER_MESH_NAMESPACES,
+      }),
+    ).toMatchObject({ ok: true, status: 'compatible', namespace: '/pages', contractVersion: CLUSTER_MESH_NAMESPACE_CONTRACT_VERSION });
+  });
+
+  it.each(DISABLEABLE_NAMESPACES)('should prepare %s as an unmounted contract namespace', (namespace) => {
+    expect(CLUSTER_MESH_NAMESPACES).toContain(namespace);
+    const module: ClusterMeshNamespaceModule = disabledNamespaceModule(namespace);
+    expect(module.namespace).toBe(namespace);
+    expect(module.enabled).toBe(false);
+    expect(() => module.createRouter({
+      context: { async verify() { throw new Error('not invoked'); } },
+      receipts: { append: async () => undefined },
+    })).toThrow(`Cluster Mesh namespace ${namespace} is disabled`);
+  });
+
+  it('should mount only contract keys and keep /pages unmounted in the API registry', () => {
+    const mounted = mountedNamespaces();
+    // Guard the source scan itself: the API registry declares 28 namespace registrations.
+    expect(mounted).toHaveLength(28);
+    for (const namespace of mounted) expect(CLUSTER_MESH_NAMESPACES).toContain(namespace);
+    // Pages boundary registration is deferred: the contract declares it, the registry does not mount it.
+    expect(mounted).not.toContain('/pages');
+    const unmounted = CLUSTER_MESH_NAMESPACES.filter((namespace) => !mounted.includes(namespace));
+    expect([...unmounted]).toEqual(['/focus', '/code-git', '/pages']);
+    for (const namespace of DISABLEABLE_NAMESPACES.filter((entry) => entry !== '/pages')) {
+      expect(mounted).toContain(namespace);
+    }
   });
 
   it('should construct a module with synthetic injected ports', () => {
