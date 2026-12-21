@@ -1,3 +1,4 @@
+import { exerciseEnrollment } from './fixtures/enrollment-pg.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -49,6 +50,7 @@ function bind(source: string): string {
 }
 
 const boundStepUp = bind(stepUpSchema);
+const boundEnrollment = bind(readFileSync(new URL('enrollment.sql', sqlDir), 'utf8'));
 const boundAudit = bind(auditSchema);
 
 function url(role?: string, database = dbName): string {
@@ -171,6 +173,7 @@ async function setup(): Promise<void> {
   await asMigration(async (client) => {
     await client.query(boundStepUp);
     await client.query(boundAudit);
+    await client.query(boundEnrollment);
   });
 }
 
@@ -224,6 +227,7 @@ test('the merged migrations apply in the Job order and touch zero neighboring ob
   await asMigration(async (client) => {
     await client.query(boundStepUp);
     await client.query(boundAudit);
+    await client.query(boundEnrollment);
   });
   assert.equal(await neighborFingerprint(), before, 'no neighboring schema object changed');
   const objects = await inspect(async (client) => {
@@ -233,7 +237,9 @@ test('the merged migrations apply in the Job order and touch zero neighboring ob
        where n.nspname in ('remote', 'audit') and c.relkind = 'r' order by 1`);
     return rows.map((row) => row.name);
   });
-  assert.deepEqual(objects, ['audit.events', 'remote.step_up_jti', 'remote.v1_control_state']);
+  const tables = [...boundEnrollment.matchAll(/CREATE TABLE IF NOT EXISTS (cme_\w+)/gu)]
+    .map(match => 'remote.' + match[1]);
+  assert.deepEqual(objects, ['audit.events', ...tables, 'remote.status_replays', 'remote.step_up_jti', 'remote.v1_control_state'].sort());
 
   // An identical broken XPath on both sides of the restore diff used to
   // silently accept blank counts. Check both queries against known data.
@@ -245,7 +251,8 @@ test('the merged migrations apply in the Job order and touch zero neighboring ob
     const sql = /(?:counts_sql\}|counts\.sql)" <<'SQL'\n([\s\S]+?)\nSQL/u.exec(script)?.[1];
     assert.ok(sql, 'expected the row count query');
     const counts = await inspect((client) => client.query({ text: sql, rowMode: 'array' }));
-    assert.deepEqual(counts.rows, [['audit.events|0'], ['remote.step_up_jti|0'], ['remote.v1_control_state|1']]);
+    assert.deepEqual(counts.rows, objects.map(name =>
+      [name + (name === 'remote.v1_control_state' || name === 'remote.cme_schema_meta' ? '|1' : '|0')]));
   }
 });
 
@@ -466,4 +473,8 @@ test('positive control: a valid caller after the barrier inserts only uncertain 
     });
   });
   assert.equal(await reconciledCount(), 1);
+});
+test('signed enrollment through the Remote listener, site login and trunk', { skip }, async t => {
+  await setup();
+  await inspect(client => exerciseEnrollment(t, client, { app: url(app), writer: url(writer) }));
 });

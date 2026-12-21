@@ -44,6 +44,7 @@ import {
   type LiveStorageDiagnosticEvent,
 } from './protected-payload.js';
 import { LivePinnedReader } from './readers.js';
+import { LiveSqliteSlocStore } from './sloc-sqlite.js';
 import { LiveTransferCoordinator } from './transfer.js';
 
 export interface OpenLiveSqliteStoreOptions {
@@ -91,6 +92,7 @@ export interface LiveSqliteStore {
   readonly protectedPayloads: LiveProtectedPayloadStore;
   readonly privateLifecycle: LivePrivateLifecycle;
   readonly transfer: LiveTransferCoordinator;
+  readonly sloc: LiveSqliteSlocStore;
   issueFencingToken(input: IssueLiveFencingTokenInput): Promise<LiveFencingTokenRecord>;
   revokeFencingToken(scope: StorageScope, token: ScopeFencingTokenDto): void;
   createBackup(backupPath: string): LiveSqliteBackupReceipt;
@@ -194,6 +196,7 @@ export const openLiveSqliteStore = (options: OpenLiveSqliteStoreOptions): LiveSq
   };
 
   const declarations = new LiveDeclarationRegistry(kernel.engine, clock, kernel.fences);
+  const sloc = new LiveSqliteSlocStore(kernel.engine, clock);
 
   const verifyLiveFenceInTx: VerifyLiveFenceInTxFn = (
     scope: StorageScope,
@@ -428,6 +431,7 @@ export const openLiveSqliteStore = (options: OpenLiveSqliteStoreOptions): LiveSq
     protectedPayloads,
     privateLifecycle,
     transfer,
+    sloc,
     issueFencingToken,
     revokeFencingToken,
     createBackup,

@@ -11,7 +11,7 @@ const position = z.strictObject({
   declarationKey: z.string().min(1),
 });
 
-async function permittedWorkspaces(tenantId: string, principal: string) {
+export async function permittedWorkspaces(tenantId: string, principal: string) {
   const memberships = await listCmWorkspaceMembershipsForUser(principal);
   const ids = new Set(memberships.filter(row => ['viewer', 'commenter', 'editor', 'admin'].includes(row.role))
     .map(row => row.workspaceId));

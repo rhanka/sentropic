@@ -348,3 +348,26 @@ test('post-publication: provenance is awaited within the budget and gates the qu
     server.child.kill();
   }
 });
+
+test('failure prints the tail of qualify.log to stdout; success omits it', async () => {
+  const capture = async (opts) => {
+    let out = '';
+    const orig = process.stdout.write.bind(process.stdout);
+    process.stdout.write = (chunk) => { out += String(chunk); return true; };
+    try {
+      return { code: await qualify(opts), out };
+    } finally {
+      process.stdout.write = orig;
+    }
+  };
+  const bad = build({ name: '@fx/logtail-bad', exports: './index.js' }, { 'index.js': "import 'missing-dep-for-logtail';" });
+  const failRes = await capture({ tarball: bad, registry: registry.url, reportDir: tmp('qrep-') });
+  assert.equal(failRes.code, 1);
+  assert.match(failRes.out, /qualify\.log tail/);
+  assert.match(failRes.out, /missing-dep-for-logtail/);
+
+  const good = build({ name: '@fx/logtail-good', exports: './index.js' }, { 'index.js': 'export default 1;' });
+  const passRes = await capture({ tarball: good, registry: registry.url, reportDir: tmp('qrep-') });
+  assert.equal(passRes.code, 0);
+  assert.doesNotMatch(passRes.out, /qualify\.log tail/);
+});

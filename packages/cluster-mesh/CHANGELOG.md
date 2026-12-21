@@ -1,9 +1,152 @@
 # Changelog
 
-## 0.32.0
+## 0.45.0
 
-- Add the structured session profile, watch and conformance vectors to `./trunk`.
+- Add the structured session profile, watch and conformance vectors to `./trunk` (resynced from the `0.32.0` Remote chat candidate onto `0.44.0`, reserving `0.43.0` for the modal-hints fix).
 - Accept only one-use `allow` or `deny` in `sx.permission`. Both framing and schema validation refuse `allow-once` and `allow-always`.
+
+## 0.44.0
+
+- The `@sentropic/engram` memory peer moves from `>=0.33.0 <0.34.0` to
+  `>=0.36.0 <0.37.0` (dev pin `0.33.0` -> `0.36.0`). The engram owner verified
+  the 0.36.0 `.d.ts` surface: `./memory-substrate` byte-identical,
+  `./mcp-memory` same exports plus an optional `sessionHistory` field,
+  `./session-front-contracts` same exports plus two additive types, export
+  paths unchanged, no `requiredMember` removed or renamed. The catalog
+  `requiredMembers` checks for `mcp/memory`, `engram-memory/substrate` and
+  `engram-memory/session-front` are proven against the installed 0.36.0 by the
+  existing contract tests. The duplicated peer pins in the root `Makefile`
+  (`CLUSTER_MESH_PEER_TOOLS`, install-lane `PEERS`), `.github/workflows/ci.yml`
+  qualification `PEERS` lists and `tests/storage/cold-workspace.sh` follow to
+  0.36.0 under scope exception `BR-ENGRAM-EX1`; the separate
+  `engram-substrate-receipt@npm:@sentropic/engram@0.21.3` alias is unchanged.
+  Skips `0.42.0` (taken by #1303) and `0.43.0` (reserved for the modal-hints fix).
+
+## 0.42.0
+
+- Lane pilot `createFileCapacityAdmission` (resynced on top of `0.41.0`,
+  keeping `0.43.0` reserved for the modal-hints fix): use POSIX/BusyBox-compatible
+  `flock -x -n 3` with a bounded 30s retry loop (injectable clock/sleep/spawn
+  for testing) instead of GNU-only `--exclusive --timeout 30` so capacity
+  locking keeps its 30s blocking-wait semantics on both util-linux and BusyBox
+  (Wolfi `base/node-dev:26`).
+
+## 0.41.0
+
+- `/pages` composition: the new `./compose/pages` export ships
+  `createPagesNamespaceModule`, which prepares the first-party in-process
+  `/pages` namespace without resolving any external provider. Preparation is
+  side-effect free: a disabled option returns the unmounted
+  `disabledNamespaceModule('/pages')` and never touches the host factory, and
+  an enabled one invokes it only when `createClusterMeshPlugin` builds
+  routers, so the dedicated Pages deployment mounts the result at `/` and keeps
+  its public URLs.
+- `compose/disabled` admits `/pages` beside `/llm-mesh`, `/gw`, `/memory`
+  and `/apps`, and keeps the existing unmounted 404 behavior for an
+  intentionally disabled preparation.
+- The `@sentropic/contracts` floor moves to `^0.3.3`, the release that appends
+  `/pages` to `CLUSTER_MESH_NAMESPACES` after `/code-git`.
+
+## 0.37.0
+
+- Remote V6 cluster-mesh takeover (PR-S-CM2; skips `0.33.1`-`0.36.0`, reserved by
+  open PRs):
+  - Replaced PR-S-CM1's thin rewrites in `./workstation/enrolment-client`
+    (`token-store.ts`, `pkce.ts`, old `refresh-lock.ts`, old `node-key.ts`) with
+    verbatim moves of the h2a auth stack (`auth-token`, `oauth-pkce` with
+    loopback receiver/refresh grant/ID-token validation, `refresh-lock`,
+    `enroll-flow`, `publish-errors`, `publish-config`, `remote-profile`,
+    `bind-decision`, `workspace-binding`, `keyring`, `node-key`) keyed per
+    issuer/federation/resource, plus per-cluster enrolment record storage.
+  - Added `./workstation/link` (node-role adapter over `createTrunkLinkOwner`
+    plus moved `catalogue-watch`, `catalogue`, `catalogue-plan`, `exclusions`,
+    `share-allowlist`, and `authority-ids`).
+  - Added `./workstation/run-proof` (10-field tuple verifier, HMAC `runId`,
+    Linux `/proc` and macOS `sysctl`/`ps` OS evidence readers, Claude V11 /
+    Muse V12 / generic CLI qualification manifests and drift verifiers).
+  - Extended `./workstation/consent` with D5-hardened physical-human consent
+    prompt engine (flush type-ahead, Enter/default deny, exact displayed-code
+    approval), V14 `/h2a:rc` physical-human line recognizer, V15 ANSI banner &
+    token-free session URL builder (no QR), and Sentropic workspace-link
+    resolver. Added `./workstation/consent/tty` for the POSIX `/dev/tty` opener.
+  - Added `./workstation/runner` (V8a record-driven and V8b consent-scoped
+    runner controller).
+  - Added committed remote-scope proof tooling (`scripts/remote-scope-count.mjs`,
+    `scripts/remote-scope-manifest.json`, `scripts/remote-scope-exceptions.json`,
+    `scripts/remote-scope-count.test.mjs`) with `isProductionPath` parity test.
+
+## 0.36.0
+
+- Headless workstation lane pilot (PR-1, `./workstation/lane-pilot`, bin
+  `cluster-mesh-lane`; skips `0.33.1`, `0.34.0`, and `0.35.0`, reserved by
+  `#1292`, `#1293`, and `#1282`):
+  - Native `agy` (Gemini Helium) and `vibe` (Mistral 5 Flash) headless lane
+    supervision with policy defaults, model allowlist, and owner-only `0600`
+    `workstation.json` loader.
+  - B1/M2 socket and device isolation: `--tmpfs /run` with read-only
+    `/run/systemd/resolve`, `--dev /dev`, strict env allowlist, and
+    policy-approved Docker socket opt-in recorded in receipts.
+  - B2/B4 git isolation: lane-private shared gitdir with read-only common dir,
+    out-of-cage audit via `GIT_ALTERNATE_OBJECT_DIRECTORIES` (never running git
+    through `<wt>/.git` or lane config), author/trailer checks, and Python
+    extension plus shebang rejection.
+  - B3/N1 home confinement: `--tmpfs $HOME` with read-only allowlist binds,
+    per-lane copy-in CLI state, and ephemeral caches discarded on exit.
+  - B5/M4/N3 lifecycle: child slice `h2a-agents-lanes.slice` (conductors in
+    `h2a-agents.slice` stay allowed), `SO_PEERCRED` caller verification port,
+    `reserveBeforeSpawn` at scope entry, transient user supervisor service,
+    orphan reaper, and worktree lock outside the lane-writable worktree.
+  - M3 pipe-only auth/ToS/denial parsing tripping `quota-block` and single
+    deduped notice; N2 Node `>=24.15.0` guard and `scripts/install-lane-pilot.sh`.
+  - Known residual (M1, deferred to PR-3 per owner 20/12): shared host TCP
+    loopback namespace (no `--unshare-net` relay in PR-1).
+
+## 0.35.1
+
+- Accept `@sentropic/comments` 0.5.x as an optional peer (`^0.3.0 || ^0.4.0 || ^0.5.0`,
+  catalog `COMMENTS_RANGE` widened to match): the 0.5.0 release adds the
+  browser-safe `./decision-answer` subpath without touching the M1 storage
+  members the comments namespace binds (`createAnnotationRevision`,
+  `validateCapacityDescriptor`, `hashRecord`). Patch release required by the
+  enforce-package-bump gate (src/modules/catalog.ts changed); rebased on top of
+  0.35.0 (PR #1282). Originally 0.31.6, then 0.33.1 after PR #1296, now 0.35.1
+  after PR #1282. PR #1293 (rf-s36) carries its own 0.34.0 minor bump and
+  rebases on main if it merges second.
+
+## 0.35.0
+
+- Add storage-neutral `LiveSlocStorePort` and SQLite `LiveSqliteSlocStore` companion tables (`cm_live_sloc_*`) for Git Live SLOC projections without changing `LIVE_GENERATION_DESCRIPTOR_DIGEST` (skips `0.33.1` reserved by `#1292` and `0.34.0` reserved by `#1293`).
+
+## 0.33.0
+
+- Remote V6 workstation core (PR-S-CM1; skips `0.32.0`, now carried by `#1293` as `0.34.0`):
+  - SG-8 trunk wire reconciliation: `catRow` and `TrunkCatalogueSourceRow` accept
+    optional `lastHeartbeat`, `operable`, `excluded`, `generation`, `incarnation`,
+    `shareRevision`, and Sentropic `workspaceId` (rejecting local `ws:` prefixes)
+    while keeping strict `trunk_schema_unknown_field` rejection.
+  - Added `./workstation/consent` (`resolveRemoteControlEnabled` default-on flag
+    resolver and canonical `h2a cluster enroll` CLI option schema).
+  - Added `./workstation/catalogue-privacy` (V9 private-by-default catalogue
+    filter, share allowlist/revocation/exclusions/serving-state policy, local
+    path and `ws:` stripping).
+  - Added `./workstation/profile` (HTTPS-only pinned SHA-256 / Ed25519 profile
+    verifier, no-redirect 16 KiB fetcher, revision immutability, atomic `0600`
+    store).
+  - Added `./workstation/enrolment-client` (S256 PKCE helpers, `0600` token
+    store, refresh lock, Ed25519 node-key/record store, ceremony open/poll over
+    `./node-enrolment/wire`, and unsigned `EnrolmentStatusOutcome` gate).
+  - Added `./workstation/terminal` (moved pure `terminal-modes`, `reset-relay`,
+    `session-links`, `screen-shadow`, `terminal-reply-filter`, extracted pure
+    `modal-detectors`, `cli-question`, and `control-reclaim` with injected
+    `HeadlessCtor` and zero `@xterm/headless` or OS built-in dependencies).
+  - Added `./workstation/process-pilot` FOUNDATION Point 3 port declarations.
+  - Added transitive subpath import-graph boundary tests (`browser-safe` vs
+    `node-only`; bans `hono`, `pg`, `node:sqlite`, `@playwright/*`, `happy-dom`,
+    `xterm`, `@xterm/*`).
+  - Note on Node engines: root `engines.node` remains
+    `>=24.15.0 <25.0.0 || >=25.9.0` for the `node:sqlite` `3.51.3` floor;
+    `./workstation/*`, `./trunk`, and `./node-enrolment/wire` use only Node 22+
+    built-ins and are verified on Node 22.
 
 ## 0.31.5
 

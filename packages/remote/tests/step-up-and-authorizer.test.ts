@@ -1656,22 +1656,16 @@ test('HTTP to the controlled trunk and back through native delivery, SSE, bootst
     toolName: 'edit', target: 'target', detail: 'file', expiresAt: clock.now() + 60_000, scope: 'file' };
   send({ turnId: 'turn', sequence: 1, data: { status: 'approval_required', metadata: request } });
   assert.doesNotMatch(await next(), /native-alias/);
-  const approvalId = (await bootstrap()).events.at(-1).data.approvalId;
-  const path = '/api/v1/chat/messages/turn/approvals/' + approvalId;
+  const approvalEvent = (await bootstrap()).events.at(-1).data;
+  assert.equal(approvalEvent.approvalId, undefined);
+  assert.equal(approvalEvent.reason, 'choices-unavailable');
+  const path = '/api/v1/chat/messages/turn/approvals/forged-handle';
   assert.equal((await post(path, 'permission-key', { decision: 'allow-always', argsDigest })).status, 400);
+  assert.equal((await post(path, 'permission-key', { decision: 'allow-once', argsDigest })).status, 409);
   assert.equal(h.trunkFrames.some(f => f.t === 'sx.permission'), false);
-  assert.equal((await post(path, 'permission-key', { decision: 'allow-once', argsDigest })).status, 202);
-  assert.deepEqual(h.trunkFrames.filter(f => f.t === 'sx.permission'), [{
-    t: 'sx.permission', ch, sid: 'sess-1', decision: 'allow', requestId: 'native-alias', argsDigest,
-  }]);
-  send({ turnId: 'view:result', sequence: 1, data: { status: 'delivery',
-    metadata: { requestId: request.requestId, disposition: 'refused', reason: 'unsupported' } } });
-  assert.ok((await next()).includes(approvalId));
-  assert.deepEqual((await bootstrap()).receipts, [{ inputId, disposition: 'applied' },
-    { approvalId, disposition: 'refused', reason: 'native-refusal' }]);
   await reader.cancel();
   assert.deepEqual(h.auditRows.filter(row => row.event.startsWith('sx-')).map(row => row.outcome),
-    [undefined, 'applied', undefined, 'refused']);
+    [undefined, 'applied']);
   assert.doesNotMatch(JSON.stringify(h.auditRows), /native-alias|ask 🌏|bbbbbbbbbb/);
 });
 

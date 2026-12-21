@@ -49,8 +49,9 @@ test('should require manifest validation and identical installed tuples for depl
   }
 });
 
-test('should load 45 inventoried components with owning validations', () => {
-  assert.equal(boundaries.components.length, 45);
+test('should load 46 inventoried components with owning validations', () => {
+  assert.equal(boundaries.components.length, 46);
+  assert.equal(boundaries.components.find((row) => row.slug === 'pages')?.validation, 'validate-pages');
   assert.equal(boundaries.components.find((row) => row.slug === 'remote')?.validation, 'validate-remote');
   const kinds = new Set(boundaries.components.map((row) => row.kind));
   assert.deepEqual([...kinds].sort(), ['app', 'library']);
@@ -124,7 +125,10 @@ test('should select complete deterministic consumers for adopted upgrades', () =
 });
 
 test('should keep UI changes on the UI lane with preproduction while preserving the API digest', () => {
-  const verdict = selectConsumers({ kind: 'ui-only', slugs: [], boundaries, ref: 'refs/heads/main' });
+  const skipped = selectConsumers({ kind: 'ui-only', slugs: [], boundaries, ref: 'refs/heads/main' });
+  assert.ok(!jobs(skipped).includes('deploy-preprod'), 'deploy-preprod is opt-in by default');
+  const verdict = selectConsumers({ kind: 'ui-only', slugs: [], boundaries, ref: 'refs/heads/main',
+    vars: { LEGACY_DEPLOY_PREPROD: 'enabled' } });
   assert.equal(verdict.selection, 'ui');
   assert.equal(verdict.fastPath, false);
   for (const job of ['test-ui', 'build-ui', 'smoke-idp-screens', 'deploy-preprod']) {
@@ -134,7 +138,10 @@ test('should keep UI changes on the UI lane with preproduction while preserving 
 });
 
 test('should qualify auth-ui and exercise UI, IdP, both images, and preproduction for shared assets', () => {
-  const verdict = selectConsumers({ kind: 'shared-asset', slugs: ['auth-ui'], boundaries, ref: 'refs/heads/main' });
+  const skipped = selectConsumers({ kind: 'shared-asset', slugs: ['auth-ui'], boundaries, ref: 'refs/heads/main' });
+  assert.ok(!jobs(skipped).includes('deploy-preprod'), 'deploy-preprod is opt-in by default');
+  const verdict = selectConsumers({ kind: 'shared-asset', slugs: ['auth-ui'], boundaries, ref: 'refs/heads/main',
+    vars: { LEGACY_DEPLOY_PREPROD: 'enabled' } });
   assert.equal(verdict.selection, 'shared');
   assert.equal(verdict.fastPath, false);
   for (const job of ['validate-auth-ui', 'test-ui', 'smoke-idp-screens', 'build-api-image', 'build-ui', 'deploy-preprod']) {
@@ -328,4 +335,86 @@ test('should reject an unselected owning validation on the full path', () => {
     workflow, changes: { comments: 'false' } });
   assert.equal(result.ok, false);
   assert.ok(result.problems.some(problem => problem.includes('validate-comments') && problem.includes('not selected')));
+});
+
+test('Q4 + merge train: heavy suites are deferred on unlabeled pull_request, required when labeled and on push', () => {
+  // A synthetic workflow where every integration lane is selected by `global`
+  // and the heavy lanes are additionally gated by event and the merge-train
+  // label, mirroring the real ci.yml Q4 + FIX ROUND 3 condition.
+  const names = ['test-api-unit-integration', 'test-api-sut', 'test-ui', 'test-e2e', 'e2e-vscode', 'smoke-idp-screens'];
+  const heavy = ['test-e2e', 'e2e-vscode', 'smoke-idp-screens'];
+  const workflow = { jobs: { changes: {}, 'ci-gate': { needs: names },
+    ...Object.fromEntries(names.map(name => [name, {
+      if: heavy.includes(name)
+        ? "(github.event_name != 'pull_request' || needs.changes.outputs.merge_train == 'true') && needs.changes.outputs.global == 'true'"
+        : "needs.changes.outputs.global == 'true'",
+    }])) } };
+  for (const kind of ['unknown', 'breaking', 'runtime-security', 'root-lock-toolchain']) {
+    // Unlabeled pull_request: the heavy lanes are deselected and deferred;
+    // the remaining integration lanes stay required and selected.
+    const pr = verifyDispatch({ kind, boundaries, workflow, changes: { global: 'true' }, event: 'pull_request' });
+    assert.equal(pr.ok, true, `${kind} pull_request: ${JSON.stringify(pr.problems)}`);
+    assert.ok(!pr.required.some(row => heavy.includes(row.identity)),
+      `${kind}: no heavy lane required on an unlabeled pull_request`);
+    // Labeled pull_request (merge-train): the heavy lanes are selected by the
+    // workflow and required again at full strength.
+    const labeled = verifyDispatch({ kind, boundaries, workflow,
+      changes: { global: 'true', merge_train: 'true' }, event: 'pull_request' });
+    assert.equal(labeled.ok, true, `${kind} labeled pull_request: ${JSON.stringify(labeled.problems)}`);
+    for (const lane of heavy) {
+      assert.ok(labeled.required.some(row => row.identity === lane),
+        `${kind}: ${lane} required on a merge-train labeled pull_request`);
+    }
+    // A labeled pull_request that deselects a heavy lane still fails closed.
+    const labeledOmitted = verifyDispatch({ kind, boundaries, workflow,
+      changes: { global: 'false', merge_train: 'true' }, event: 'pull_request' });
+    assert.equal(labeledOmitted.ok, false, `${kind}: labeled pull_request must not erase unselected consumers`);
+    assert.ok(labeledOmitted.problems.some(problem => problem.includes('test-e2e') && problem.includes('not selected')),
+      `${kind}: labeled pull_request rejects the test-e2e omission`);
+    // Unlabeled pull_request with the remaining lanes unselected still fails closed.
+    const prOmitted = verifyDispatch({ kind, boundaries, workflow, changes: { global: 'false' }, event: 'pull_request' });
+    assert.equal(prOmitted.ok, false, `${kind}: pull_request must not erase unselected consumers`);
+    assert.ok(prOmitted.problems.some(problem => problem.includes('test-ui') && problem.includes('not selected')));
+    // push: the heavy lanes are required again at full strength.
+    const pushed = verifyDispatch({ kind, boundaries, workflow, changes: { global: 'true' }, event: 'push' });
+    assert.equal(pushed.ok, true, `${kind} push: ${JSON.stringify(pushed.problems)}`);
+    for (const lane of heavy) {
+      assert.ok(pushed.required.some(row => row.identity === lane), `${kind} push: ${lane} required`);
+    }
+    const pushOmitted = verifyDispatch({ kind, boundaries, workflow, changes: { global: 'false' }, event: 'push' });
+    assert.equal(pushOmitted.ok, false, `${kind} push: must not erase unselected consumers`);
+    assert.ok(pushOmitted.problems.some(problem => problem.includes('test-e2e') && problem.includes('not selected')),
+      `${kind} push: test-e2e omission rejected`);
+  }
+});
+
+test('should deduplicate required jobs in fullSelection', () => {
+  const verdict = selectConsumers({ kind: 'unknown', slugs: ['remote'], boundaries });
+  assert.equal(verdict.selection, 'full');
+  const keys = verdict.required.map((row) => `${row.kind}:${row.identity}`);
+  assert.equal(keys.length, new Set(keys).size, `duplicate entries in fullSelection: ${keys.join(', ')}`);
+  for (const lane of ['test-api-unit-integration', 'test-ui', 'smoke-idp-screens']) {
+    assert.equal(keys.filter((k) => k === `job:${lane}`).length, 1, lane);
+  }
+});
+
+test('should require only the owning validation for a private zero-edge package', () => {
+  const verdict = selectConsumers({ kind: 'internal-fix', slugs: ['remote'], boundaries });
+  assert.equal(verdict.selection, 'boundary');
+  assert.equal(verdict.fastPath, false);
+  assert.deepEqual(jobs(verdict), ['validate-remote']);
+  // Mixing with an unowned or non-standalone package stays fail-closed (full).
+  for (const extra of ['mcp-connector-slack', 'mcp-broker']) {
+    const mixed = selectConsumers({ kind: 'internal-fix', slugs: ['remote', extra], boundaries });
+    assert.equal(mixed.selection, 'full', extra);
+  }
+  const workflow = { jobs: { changes: {}, 'ci-gate': { needs: ['validate-remote'] },
+    'validate-remote': { if: "needs.changes.outputs.remote == 'true'" } } };
+  const ok = verifyDispatch({ kind: 'internal-fix', slugs: ['remote'], boundaries,
+    workflow, changes: { remote: 'true', api: 'false' } });
+  assert.equal(ok.ok, true, JSON.stringify(ok.problems));
+  const missing = verifyDispatch({ kind: 'internal-fix', slugs: ['remote'], boundaries,
+    workflow, changes: { remote: 'false', api: 'false' } });
+  assert.equal(missing.ok, false);
+  assert.ok(missing.problems.some((p) => p.includes('validate-remote') && p.includes('not selected')));
 });

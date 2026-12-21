@@ -122,55 +122,70 @@ test('E2 gates run for the final main PR and preserve the reviewed candidate pro
   }
 });
 
-test('changes: boolean filter step without file lists plus a separate single-filter JSON list step', () => {
+test('changes: computed affected-set step plus a retained dorny publish-guard step and a separate JSON list step', () => {
   const steps = jobs.changes.steps;
-  const filter = steps.find((s) => s.id === 'filter');
+  const computed = steps.find((s) => s.id === 'filter');
+  const publish = steps.find((s) => s.id === 'publish_filters');
   const files = steps.find((s) => s.id === 'publishable_files');
-  assert.equal(filter.uses, 'dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d');
-  assert.equal(files.uses, filter.uses);
-  assert.equal(filter.with['list-files'], undefined);
+  // Lot 3: the lane selection is computed by the Node affected-set script;
+  // any computation error selects every lane (fail closed).
+  assert.ok(computed, 'changes has the computed filter step');
+  assert.match(computed.run, /node scripts\/ci\/ci-affected-set\.mjs --lanes/);
+  assert.match(computed.run, /--base "\$\{\{ github\.event\.pull_request\.base\.sha \|\| github\.event\.before \}\}"/);
+  assert.match(computed.run, /--head "\$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.sha \}\}"/);
+  assert.equal(computed.env.PUBLISH_FILTERS_JSON, '${{ toJSON(steps.publish_filters.outputs) }}');
+  // The retained dorny step keeps only the publish guards and *_publish
+  // filters, passed through the computed step unchanged.
+  assert.equal(publish.uses, 'dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d');
+  assert.equal(files.uses, publish.uses);
+  assert.equal(publish.with['list-files'], undefined);
   assert.equal(files.with['list-files'], 'json');
   assert.deepEqual(YAML.parse(files.with.filters), { publishable_package_files: ['packages/*/**'] });
   const comparison = (w) => Object.fromEntries(Object.entries(w).filter(([k]) => !['filters', 'list-files'].includes(k)));
-  assert.deepEqual(comparison(files.with), comparison(filter.with), 'identical comparison inputs');
+  assert.deepEqual(comparison(files.with), comparison(publish.with), 'identical comparison inputs');
   // BR92-EX3: actions read only, for the same-tree pull_request run lookup.
   assert.deepEqual(jobs.changes.permissions, { contents: 'read', 'pull-requests': 'read', actions: 'read' });
   const out = jobs.changes.outputs;
   assert.equal(out.package_files, '${{ steps.publishable_files.outputs.publishable_package_files_files }}');
-  assert.equal(out.matched_filters, '${{ steps.filter.outputs.changes }}');
+  assert.equal(out.matched_filters, '${{ steps.publish_filters.outputs.changes }}');
   assert.equal(out.manifest_guard, '${{ steps.filter.outputs.manifest_guard }}');
+  // Every lane output still reads the computed step (id `filter`), so the
+  // Makefile ci-expected-manifest context and downstream references hold.
+  for (const key of ['global', 'api', 'ui', 'ai', 'llm_mesh', 'cluster_mesh', 'memory_l5', 'remote']) {
+    assert.equal(out[key], `\${{ steps.filter.outputs.${key} }}`, key);
+  }
 });
 
-test('dedicated manifest_guard filter: only exact image, consumer-policy and lockfile guards select global qualification', () => {
-  const filters = YAML.parse(jobs.changes.steps.find((s) => s.id === 'filter').with.filters);
-  assert.deepEqual(filters.manifest_guard, ['scripts/ci/**']);
-  const globalGuards = ['scripts/ci/image-receipt.mjs', 'scripts/ci/image-receipt.test.mjs',
-    'scripts/ci/image-config.mjs',
-    'scripts/ci/compatibility-classifier.mjs', 'scripts/ci/compatibility-classifier.test.mjs',
-    'scripts/ci/live-provider-receipt.mjs', 'scripts/ci/live-provider-receipt.test.mjs',
-    'scripts/ci/consumer-contracts.mjs', 'scripts/ci/consumer-contracts.test.mjs',
-    'scripts/ci/consumer-boundaries.json', 'scripts/ci/pages-prod.test.mjs',
-    'scripts/ci/ci-lockfile-installs.mjs', 'scripts/ci/ci-lockfile-installs.test.mjs',
-    'scripts/ci/resolve-api-image.mjs', 'scripts/ci/resolve-api-image.test.mjs',
-    'scripts/ci/resolve-ui-image.mjs', 'scripts/ci/resolve-ui-image.test.mjs',
-    'scripts/ci/resolve-e2e-image.mjs', 'scripts/ci/resolve-e2e-image.test.mjs',
-    'scripts/ci/ui-image-version.sh', 'scripts/ci/ui-image-version.test.sh'];
-  const apiLockInputs = ['scripts/ci/locked-tools.mjs', 'scripts/ci/tool-locks.json'];
-  assert.deepEqual(filters.api.filter(g => g.startsWith('scripts/ci')), apiLockInputs);
-  assert.deepEqual(filters.global.filter(g => g.startsWith('scripts/ci')), globalGuards);
+test('dedicated manifest_guard filter and computed global lane: scripts/ci changes select global qualification', () => {
+  // Lot 3: the lane filters are computed by ci-affected-set.mjs; the
+  // retained dorny step keeps only the publish guards. scripts/ci/** is a
+  // global path in the computed selection (GLOBAL_PATTERNS), which the
+  // guard replay asserts over the real graph.
+  const publishFilters = YAML.parse(jobs.changes.steps.find((s) => s.id === 'publish_filters').with.filters);
+  assert.deepEqual(publishFilters.manifest_guard, ['scripts/ci/**']);
   const candidateGuards = ['package-candidate.mjs', 'package-candidate.test.mjs', 'package-qualification-dag.test.mjs',
     'publishable-manifests.mjs', 'publishable-manifests.test.mjs', 'publishable-pack.test.mjs',
     'qualify-published-install.mjs', 'qualify-published-install.test.mjs'].map(name => `scripts/ci/${name}`);
-  assert.deepEqual(filters.package_candidates, candidateGuards);
-  for (const [name, globs] of Object.entries(filters)) {
-    if (name === 'manifest_guard') continue;
-    for (const glob of globs.filter(g => g.startsWith('scripts/ci'))) {
-      assert.ok(name === 'global' && globalGuards.includes(glob)
-        || name === 'api' && apiLockInputs.includes(glob)
-        || name === 'ui' && apiLockInputs.includes(glob)
-        || name === 'package_candidates' && candidateGuards.includes(glob), `${name} must not include ${glob}`);
-    }
+  assert.deepEqual(publishFilters.package_candidates, candidateGuards);
+  // No computed lane key may survive in the retained dorny filters: the
+  // computed step is the single source for global/api/ui/ai and the
+  // per-package validation lanes.
+  const computedKeys = ['global', 'api', 'ui', 'ai', 'llm_mesh', 'cluster_mesh', 'llm_gateway',
+    'chat_ui', 'cited_source_viewer', 'cowork_bridge', 'cowork_desktop', 'oauth_verify', 'mcp_auth',
+    'mcp_platform', 'connector_host', 'memory_l5', 'auth_hono', 'auth_client', 'auth_ui', 'chat_core',
+    'chat_server', 'comments', 'skills', 'events', 'contracts', 'flow', 'artifacts', 'harness',
+    'local_scheduler', 'pages', 'remote', 'live_speech'];
+  for (const key of computedKeys) {
+    assert.ok(!(key in publishFilters), `${key} must be computed, not a retained dorny filter`);
   }
+  // The computed selection sends scripts/ci/** to global: replay it.
+  return import('./ci-affected-set-lanes.mjs').then(async ({ lanesForFiles }) => {
+    for (const file of ['scripts/ci/image-receipt.mjs', 'scripts/ci/consumer-contracts.mjs',
+      'scripts/ci/ci-affected-set.mjs', 'scripts/ci/ci-affected-set-lanes.mjs']) {
+      const lanes = await lanesForFiles(root, [file]);
+      assert.equal(lanes.global, 'true', `${file} must select global`);
+    }
+  });
 });
 
 test('inventory job is always scheduled, credential-free and never a publisher/bootstrap dependency', () => {
@@ -226,13 +241,19 @@ test('Decision offline mode is explicit, credential-free and cannot publish, whi
       assert.equal(evaluateSelection(jobs[name].if, lookup), value !== true, name);
     }
     const releaseLookup = (key) => key === 'needs.changes.result' ? 'success'
+      : key === 'vars.LEGACY_DEPLOY_PREPROD' ? ''
       : /^needs\..+\.result$/.test(key) ? 'success' : lookup(key);
-    for (const name of ['deploy-preprod', 'verify-train-lock-integrity']) {
-      assert.equal(evaluateSelection(jobs[name].if, releaseLookup), value !== true, name);
-    }
-    // Skipped publishers must still deploy ordinary main changes, never fixtures.
-    const skippedLookup = (key) => /^needs\..+\.result$/.test(key) ? 'skipped' : lookup(key);
-    assert.equal(evaluateSelection(jobs['deploy-preprod'].if, skippedLookup), value !== true);
+    assert.equal(evaluateSelection(jobs['verify-train-lock-integrity'].if, releaseLookup), value !== true, 'verify-train-lock-integrity');
+    // BR1294-EX2: deploy-preprod stays skipped unless LEGACY_DEPLOY_PREPROD == 'enabled'.
+    assert.equal(evaluateSelection(jobs['deploy-preprod'].if, releaseLookup), false, 'deploy-preprod default off');
+    const enabledReleaseLookup = (key) => key === 'vars.LEGACY_DEPLOY_PREPROD' ? 'enabled' : releaseLookup(key);
+    assert.equal(evaluateSelection(jobs['deploy-preprod'].if, enabledReleaseLookup), value !== true, 'deploy-preprod enabled');
+    // Skipped publishers must still deploy ordinary main changes when enabled, never fixtures or when disabled.
+    const skippedLookup = (key) => key === 'vars.LEGACY_DEPLOY_PREPROD' ? ''
+      : /^needs\..+\.result$/.test(key) ? 'skipped' : lookup(key);
+    assert.equal(evaluateSelection(jobs['deploy-preprod'].if, skippedLookup), false);
+    const enabledSkippedLookup = (key) => key === 'vars.LEGACY_DEPLOY_PREPROD' ? 'enabled' : skippedLookup(key);
+    assert.equal(evaluateSelection(jobs['deploy-preprod'].if, enabledSkippedLookup), value !== true);
   }
   for (const expression of Object.values(ci.env).filter((value) => value.includes('secrets.'))) {
     assert.match(expression, /inputs\.decision_fixtures_only != true && secrets\./);
@@ -284,7 +305,7 @@ test('Decision provisioning passes names through Compose and optional Kubernetes
 });
 
 test('publication filters: only packages/<slug>/** triggers a publisher, never root package.json or lockfile', () => {
-  const filters = YAML.parse(jobs.changes.steps.find((s) => s.id === 'filter').with.filters);
+  const filters = YAML.parse(jobs.changes.steps.find((s) => s.id === 'publish_filters').with.filters);
   const publish = Object.keys(filters).filter((n) => n.endsWith('_publish'));
   assert.ok(publish.length >= STEADY_STATE_PUBLISHERS.length);
   for (const name of publish) {
@@ -455,7 +476,7 @@ test('chat pair qualifies the core archive emitted by its guarded pack step', ()
 });
 
 // Release train (BRDP-EX10): every cluster-mesh leaf imports its optional peers (release-matrix tuple).
-const CLUSTER_MESH_PEERS = ' PEERS=@sentropic/llm-mesh@0.38.13,@sentropic/llm-gateway@0.26.1,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.33.0,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75';
+const CLUSTER_MESH_PEERS = ' PEERS=@sentropic/llm-mesh@0.38.13,@sentropic/llm-gateway@0.26.1,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.36.0,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75';
 
 test('cluster-mesh qualification installs every declared optional Sentropic peer', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'packages/cluster-mesh/package.json'), 'utf8'));
@@ -764,23 +785,28 @@ test('gateway mesh wait resolves a union range to an exact dependency floor', ()
   assert.equal(result.stdout, '0.28.0');
 });
 
-test('consumer contracts (BR-83): change filters select every boundary consumer lane', () => {
-  const filterStep = jobs.changes.steps.find((step) => step.uses?.startsWith('dorny/paths-filter'));
-  assert.ok(filterStep, 'changes uses dorny paths-filter');
-  const filters = YAML.parse(filterStep.with.filters);
-  const covers = (filter, pattern) => assert.ok(filters[filter].includes(pattern),
-    `${filter} must cover ${pattern}`);
+test('consumer contracts (BR-83): computed selection selects every boundary consumer lane', async () => {
+  // Lot 3: the lanes are computed from the workspace graph plus the
+  // documented LANE_EDGES; replay the real selection per boundary package.
+  const { lanesForFiles } = await import('./ci-affected-set-lanes.mjs');
+  const selected = async (file) => (await lanesForFiles(root, [file]));
   // Shared AuthProviderGlyph: auth-ui changes select the UI lane (plus the
-  // API lane through the api filter) with both images and preproduction.
-  covers('ui', 'packages/auth-ui/**');
-  covers('api', 'packages/auth-ui/**');
-  // Comments is a cluster peer: comments changes retain peer qualification.
-  covers('cluster_mesh', 'packages/comments/**');
-  // The gateway host consumes cluster-mesh: cluster-mesh changes select it.
-  covers('llm_gateway', 'packages/cluster-mesh/**');
-  // Boundary packages keep their own selections.
-  covers('comments', 'packages/comments/**');
-  covers('cluster_mesh', 'packages/cluster-mesh/**');
+  // API lane through the documented glyph edge) with both images and
+  // preproduction.
+  const authUi = await selected('packages/auth-ui/src/glyph.ts');
+  assert.equal(authUi.ui, 'true', 'auth-ui selects ui');
+  assert.equal(authUi.api, 'true', 'auth-ui selects api (shared glyph)');
+  assert.equal(authUi.auth_ui, 'true', 'auth-ui selects its own lane');
+  // Comments is a cluster peer: comments changes retain peer qualification
+  // through the graph (cluster-mesh optional peer dependency).
+  const comments = await selected('packages/comments/src/index.ts');
+  assert.equal(comments.cluster_mesh, 'true', 'comments selects cluster_mesh (peer)');
+  assert.equal(comments.comments, 'true', 'comments selects its own lane');
+  // The gateway host consumes cluster-mesh: cluster-mesh changes select it
+  // through the documented LANE_EDGES entry.
+  const mesh = await selected('packages/cluster-mesh/src/index.ts');
+  assert.equal(mesh.llm_gateway, 'true', 'cluster-mesh selects llm_gateway (host suite)');
+  assert.equal(mesh.cluster_mesh, 'true', 'cluster-mesh selects its own lane');
 });
 
 test('consumer contracts (BR-83): candidate contract lanes are wired into CI', () => {
@@ -848,7 +874,13 @@ test('consumer contracts: real UI dispatch qualifies PRs and retains main delive
         workflow: ci, workflowText, tuples, ref, event: ref === 'refs/heads/main' ? 'push' : 'pull_request',
         changes: { global: 'false', ui: 'true', api: String(shared), auth_ui: String(shared) } });
       assert.equal(result.ok, true, `${kind} ${ref}: ${result.problems.join('; ')}`);
-      assert.equal(result.required.some(row => row.identity === 'deploy-preprod'), ref === 'refs/heads/main');
+      assert.equal(result.required.some(row => row.identity === 'deploy-preprod'), false);
+      const enabledResult = verifyDispatch({ kind, slugs: shared ? ['auth-ui'] : [], boundaries,
+        workflow: ci, workflowText, tuples, ref, event: ref === 'refs/heads/main' ? 'push' : 'pull_request',
+        vars: { LEGACY_DEPLOY_PREPROD: 'enabled' },
+        changes: { global: 'false', ui: 'true', api: String(shared), auth_ui: String(shared) } });
+      assert.equal(enabledResult.ok, true, `${kind} ${ref} enabled: ${enabledResult.problems.join('; ')}`);
+      assert.equal(enabledResult.required.some(row => row.identity === 'deploy-preprod'), ref === 'refs/heads/main');
       const drift = structuredClone(tuples);
       Object.values(drift.after.api.closure).find(entry => typeof entry.integrity === 'string').integrity += '-changed';
       const changed = verifyDispatch({ kind, boundaries, workflow: ci, workflowText, tuples: drift,
@@ -899,11 +931,11 @@ for (const [file, expectedKind] of [
   ['.security/vulnerability-register.yaml', 'runtime-security'],
   ['ui/Dockerfile', 'root-lock-toolchain'],
 ]) {
-  test(`consumer contracts: ${file} selects integration and container scans`, () => {
+  test(`consumer contracts: ${file} selects integration and container scans`, async () => {
     const files = [file, 'BRANCH.md'];
-    const filters = YAML.parse(jobs.changes.steps.find(step => step.id === 'filter').with.filters);
-    const changes = Object.fromEntries(Object.entries(filters).map(([name, patterns]) =>
-      [name, String(files.some(file => patterns.some(pattern => path.matchesGlob(file, pattern))))]));
+    // Lot 3: the changes outputs are computed; replay the real selection.
+    const { lanesForFiles } = await import('./ci-affected-set-lanes.mjs');
+    const changes = await lanesForFiles(root, files);
     const { kind } = classifyCompatibility({ files });
     assert.equal(kind, expectedKind);
     const result = verifyDispatch({ kind, changes,
@@ -917,12 +949,14 @@ for (const [file, expectedKind] of [
   });
 }
 
-test('consumer contracts: mcp-broker changes verify against memory-l5-qualification in real ci.yml', () => {
+test('consumer contracts: mcp-broker changes verify against memory-l5-qualification in real ci.yml', async () => {
   const boundaries = loadBoundaries(path.join(root, 'scripts/ci/consumer-boundaries.json'));
   const workflowText = fs.readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8');
-  const filters = YAML.parse(jobs.changes.steps.find(step => step.id === 'filter').with.filters);
-  assert.ok(filters.memory_l5.includes('packages/mcp-broker/**'),
-    'memory_l5 filter must select packages/mcp-broker/**');
+  // Lot 3: the memory_l5 lane is computed from the mcp-broker workspace.
+  const { lanesForFiles } = await import('./ci-affected-set-lanes.mjs');
+  const computed = await lanesForFiles(root, ['packages/mcp-broker/src/index.ts']);
+  assert.equal(computed.memory_l5, 'true',
+    'computed selection must select memory_l5 for packages/mcp-broker/**');
   const l5Gate = jobs['memory-l5-qualification'].steps.map(step => step.run ?? '').join('\n');
   assert.match(l5Gate, /\bmake memory-l5-gate\b/);
   assert.match(makefile, /^memory-l5-gate:[\s\S]*?\btypecheck-mcp-broker\b[\s\S]*?\bmemory-l5-test\b/m);
@@ -940,10 +974,10 @@ test('consumer contracts: mcp-broker changes verify against memory-l5-qualificat
   assert.ok(missing.problems.some(problem => problem.includes('memory-l5-qualification') && problem.includes('not selected')));
 });
 
-test('consumer contracts: documentation-only PR agrees with real workflow dispatch', () => {
+test('consumer contracts: documentation-only PR agrees with real workflow dispatch', async () => {
   const boundaries = loadBoundaries(path.join(root, 'scripts/ci/consumer-boundaries.json'));
   const workflowText = fs.readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8');
-  const filters = YAML.parse(jobs.changes.steps.find(step => step.id === 'filter').with.filters);
+  const { lanesForFiles } = await import('./ci-affected-set-lanes.mjs');
   const packages = boundaries.components.map(component => {
     const dir = component.kind === 'app' ? ({ api: 'api', ui: 'ui',
       'auth-idp': 'apps/auth-idp', 'llm-gateway': 'apps/llm-gateway' })[component.slug]
@@ -954,9 +988,9 @@ test('consumer contracts: documentation-only PR agrees with real workflow dispat
   const installed = Object.fromEntries(['api', 'ui'].map(appDir =>
     [appDir, tupleForApp({ root, appDir, candidates: [] })]));
   for (const files of [['README.md'], ['docs/guide.md', 'BRANCH.md'], ['scripts/README.md']]) {
-    const changes = Object.fromEntries(Object.entries(filters).map(([name, patterns]) =>
-      [name, String(files.some(file => patterns.some(pattern => path.matchesGlob(file, pattern))))]));
-    assert.ok(Object.values(changes).every(value => value === 'false'));
+    const changes = await lanesForFiles(root, files);
+    assert.ok(Object.values(changes).every(value => value === 'false' || value === ''),
+      `documentation-only change selects no lane: ${JSON.stringify(changes)}`);
     const { kind } = classifyCompatibility({ files, packages });
     assert.equal(kind, 'documentation-only');
     const result = verifyDispatch({ kind, boundaries, workflow: ci, workflowText, changes,
@@ -968,9 +1002,24 @@ test('consumer contracts: documentation-only PR agrees with real workflow dispat
   for (const file of ['vendor/uncovered.ts', 'docs/runtime.ts', 'spec/runtime.js']) {
     const { kind } = classifyCompatibility({ files: ['README.md', file], packages });
     assert.equal(kind, 'unknown');
-    const result = verifyDispatch({ kind, boundaries, workflow: ci, workflowText, changes: {} });
-    assert.equal(result.ok, false);
-    assert.ok(result.problems.some(problem => problem.includes('test-e2e') && problem.includes('not selected')));
+    // Q4 + FIX ROUND 3: on an unlabeled pull_request the heavy suites are
+    // deferred to the conductor merge train, so the fail-closed proof names
+    // a lane that stays required there; on a labeled PR and push the heavy
+    // lanes are required again and test-e2e is named.
+    const pr = verifyDispatch({ kind, boundaries, workflow: ci, workflowText, changes: {}, event: 'pull_request' });
+    assert.equal(pr.ok, false);
+    assert.ok(pr.problems.some(problem => problem.includes('test-api-unit-integration') && problem.includes('not selected')),
+      `pull_request names a still-required lane: ${pr.problems.join('; ')}`);
+    // A merge-train labeled pull_request requires the heavy lanes again.
+    const labeled = verifyDispatch({ kind, boundaries, workflow: ci, workflowText,
+      changes: { merge_train: 'true' }, event: 'pull_request' });
+    assert.equal(labeled.ok, false);
+    assert.ok(labeled.problems.some(problem => problem.includes('test-e2e') && problem.includes('not selected')),
+      `labeled pull_request names test-e2e: ${labeled.problems.join('; ')}`);
+    const main = verifyDispatch({ kind, boundaries, workflow: ci, workflowText, changes: {}, event: 'push', ref: 'refs/heads/main' });
+    assert.equal(main.ok, false);
+    assert.ok(main.problems.some(problem => problem.includes('test-e2e') && problem.includes('not selected')),
+      `push names test-e2e: ${main.problems.join('; ')}`);
   }
 });
 

@@ -1,5 +1,5 @@
 # This file is promoted as data; credential-bearing execution uses /opt/seat-control.
-SEAT_NODE := node:24-bookworm-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+SEAT_NODE := ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd
 .PHONY: test-ci-seat-contract
 test-ci-seat-contract:
 	@case "$(ENV)" in test-*|e2e-*) ;; *) echo 'ERROR: isolated test ENV required'; exit 1 ;; esac

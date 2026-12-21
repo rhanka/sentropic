@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import type { Entry, ProjectionStore } from './journal.ts';
 import type { ChatEvent, Fields, SourceEvent } from './projection.ts';
 

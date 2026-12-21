@@ -210,8 +210,13 @@ const grantEntry = (value: unknown, path: string): TrunkRecordValidation | null 
   return boundedJcs(TRUNK_STATE_ENTRY_MAX_JCS_BYTES)(value, path);
 };
 
+const isWireWorkspaceId = (value: unknown): boolean =>
+  isAscii(64)(value) && typeof value === 'string' && value.length > 0 && !value.startsWith('ws:');
+
 // §7.2 catalogue row: bounded identifiers, sanitized labels, ISO timestamp,
-// joined-instance status; ≤ 480 JCS bytes.
+// joined-instance status, and optional Remote V6 metadata (`toWireRow` parity
+// plus optional Sentropic `workspaceId`); ≤ 480 JCS bytes. Unknown fields
+// remain strictly rejected (`trunk_schema_unknown_field`).
 const catRow = (value: unknown, path: string): TrunkRecordValidation | null => {
   const failure = objectOf(
     {
@@ -223,7 +228,17 @@ const catRow = (value: unknown, path: string): TrunkRecordValidation | null => {
       terminalHost: asciiId(8),
       startedAt: iso,
     },
-    { instanceId: sid, instanceStatus: field(isEnum('live', 'revoked')) },
+    {
+      instanceId: sid,
+      instanceStatus: field(isEnum('live', 'revoked')),
+      lastHeartbeat: iso,
+      operable: bool,
+      excluded: bool,
+      generation: asciiId(64),
+      incarnation: asciiId(64),
+      shareRevision: nonce22,
+      workspaceId: field(isWireWorkspaceId),
+    },
   )(value, path);
   if (failure) return failure;
   return boundedJcs(TRUNK_CAT_ROW_MAX_JCS_BYTES)(value, path);
