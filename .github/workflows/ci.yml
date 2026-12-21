@@ -1634,7 +1634,7 @@ jobs:
   validate-remote:
     runs-on: ubuntu-latest
     needs: [changes]
-    if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.remote == 'true' || needs.changes.outputs.global == 'true')
+    if: always() && !cancelled() && (needs.changes.outputs.tested_tree != 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && (needs.changes.outputs.remote == 'true' || needs.changes.outputs.global == 'true')
     permissions:
       contents: read
     steps:
@@ -1659,6 +1659,19 @@ jobs:
         run: make -f packages/remote/Makefile test-remote-browser ENV=test-ci-remote
       - name: Hold the trunk of the candidate image with the published h2a client
         run: make -f packages/remote/Makefile test-remote-interop ENV=test-ci-remote
+      - name: Save tested Remote candidate image as artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: make ci-save-image IMAGE_KIND=remote IMAGE_REF=sentropic-remote:test-ci-remote ENV=test-ci-remote
+      - name: Upload tested Remote candidate image artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: remote-image
+          retention-days: 1
+          path: |
+            remote-image.tar.zst
+            remote-image.json
+          compression-level: 0
 
   # Build API Docker image (independent from API tests)
   build-api-image:
@@ -2785,6 +2798,55 @@ jobs:
           path: '*-image.published.json'
           if-no-files-found: error
 
+  publish-remote-image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: remote-image-publication
+      cancel-in-progress: false
+    needs: [changes, validate-remote]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.decision_fixtures_only != true &&
+      inputs.capacity_publish_dry_run != true &&
+      needs.changes.result == 'success' &&
+      (needs.changes.outputs.remote == 'true' || needs.changes.outputs.global == 'true') &&
+      needs.validate-remote.result == 'success'
+    env:
+      DOCKER_USERNAME: ${{ github.actor }}
+      DOCKER_PASSWORD: ${{ github.token }}
+      REMOTE_IMAGE_NAME: sentropic-apps-remote
+    outputs:
+      publication_status: ${{ steps.publish.outputs.publication_status }}
+      publication_image: ${{ steps.publish.outputs.publication_image }}
+      publication_tag: ${{ steps.publish.outputs.publication_tag }}
+      publication_config_digest: ${{ steps.publish.outputs.publication_config_digest }}
+      publication_archive_digest: ${{ steps.publish.outputs.publication_archive_digest }}
+      publication_digest: ${{ steps.publish.outputs.publication_digest }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Download tested Remote image artifact
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: remote-image
+          path: .
+      - name: Load and verify tested Remote candidate
+        run: make ci-load-image IMAGE_KIND=remote IMAGE_REF=sentropic-remote:test-ci-remote ENV=test-ci-publish
+      - name: Log in to GHCR
+        run: make docker-login ENV=test-ci-publish
+      - name: Publish tested Remote candidate by immutable main sha
+        id: publish
+        run: node scripts/ci/publish-remote-image.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ghcr-remote-publication
+          path: remote-image.published.json
+          if-no-files-found: error
+
   # Release train (BRDP-EX10): llm-mesh -> llm-gateway -> cluster-mesh publish in a strict chain,
   # never before the three train validations pass (a validation counts as skipped only when its
   # own trigger filter and `global` are false), serialized across runs by one concurrency group.
@@ -3546,7 +3608,7 @@ jobs:
     # BRDP-EX10 pin: verify-train-lock-integrity keeps its independent verdict and
     # no chain job may list it in needs. The lock result is assessed from the
     # publisher join only when supplied; a missing lock entry never blocks here.
-    needs: [changes, publish-api-image, publish-ui-image, publish-llm-mesh, publish-llm-gateway, publish-cluster-mesh]
+    needs: [changes, publish-api-image, publish-ui-image, publish-remote-image, publish-llm-mesh, publish-llm-gateway, publish-cluster-mesh]
     if: >-
       always() && !cancelled() && inputs.decision_fixtures_only != true && inputs.capacity_publish_dry_run != true
       && needs.changes.result == 'success' && github.ref == 'refs/heads/main'
@@ -3568,7 +3630,7 @@ jobs:
           printf '%s' "$RECEIPT_NEEDS" > /tmp/receipt-needs.json
           node scripts/ci/release-receipt.mjs assess-chain --needs /tmp/receipt-needs.json \
             --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
-            --api "${{ needs.changes.outputs.api }}" --ui "${{ needs.changes.outputs.ui }}" --global "${{ needs.changes.outputs.global }}" \
+            --api "${{ needs.changes.outputs.api }}" --ui "${{ needs.changes.outputs.ui }}" --remote "${{ needs.changes.outputs.remote }}" --global "${{ needs.changes.outputs.global }}" \
             --mesh-publish "${{ needs.changes.outputs.llm_mesh_publish }}" \
             --gateway-publish "${{ needs.changes.outputs.llm_gateway_publish }}" \
             --cluster-publish "${{ needs.changes.outputs.cluster_mesh_publish }}" \
@@ -3927,7 +3989,7 @@ jobs:
               core.info('Preserving transport artifacts for selective reruns after failure or cancellation.');
               return;
             }
-            const names = new Set(['api-tool-image', 'api-image', 'ui-image', 'e2e-image', 'desktop-download', 'package-candidates']);
+            const names = new Set(['api-tool-image', 'api-image', 'ui-image', 'e2e-image', 'remote-image', 'desktop-download', 'package-candidates']);
             const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts,
               { ...context.repo, run_id: context.runId, per_page: 100 });
             for (const artifact of artifacts.filter(item => names.has(item.name))) {
@@ -3953,7 +4015,7 @@ jobs:
       validate-artifacts, artifacts-qualification, validate-harness, validate-local-scheduler, build-api-image, api-image-guards, build-api-tool-image, api-tool-qualification, api-tool-registry-publish,
       test-api-unit-integration, test-api-sut, test-api-ai, build-ui, build-desktop, test-ui, build-ui-static, test-e2e, e2e-vscode, smoke-idp-screens,
       security-sast-sca, security-code-api, security-code-ui, security-iac, security-container, security-container-e2e, security-container-ui, security-container-api-tool, security-container-api, test-smoke-restore, validate-ci-capacity-metrics,
-      publish-api-image, publish-ui-image, deploy-preprod, publish-cluster-mesh,
+      publish-api-image, publish-ui-image, publish-remote-image, deploy-preprod, publish-cluster-mesh,
       publish-llm-mesh, publish-llm-gateway, publish-chat-ui, publish-cited-source-viewer,
       publish-cowork-bridge, publish-oauth-verify, publish-mcp-auth, publish-mcp-platform,
       publish-artifacts, publish-auth-hono, publish-auth-client, publish-auth-ui,
