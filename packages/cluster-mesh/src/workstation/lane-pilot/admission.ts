@@ -143,6 +143,7 @@ export function createFileCapacityAdmission(input: {
   readonly flockBin?: string;
   readonly isAlive?: (pid: number) => boolean;
   readonly now?: () => Date;
+  readonly sleepMs?: (ms: number) => void;
 }): CapacityAdmission {
   const dir = join(input.stateDir, 'capacity');
   const lockPath = join(dir, 'capacity.lock');
@@ -150,6 +151,8 @@ export function createFileCapacityAdmission(input: {
   const flockBin = input.flockBin ?? 'flock';
   const isAlive = input.isAlive ?? defaultPidAlive;
   const now = input.now ?? (() => new Date());
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  const sleepMs = input.sleepMs ?? ((ms: number) => { Atomics.wait(pause, 0, 0, ms); });
   const maxConcurrent = input.policy.maxTotalLanes;
 
   const withLock = <T>(fn: () => T): T => {
@@ -161,8 +164,8 @@ export function createFileCapacityAdmission(input: {
         throw new Error('unsafe capacity lock file');
       }
       // Short flags (-x -n) work on both util-linux and BusyBox flock (e.g. Wolfi/base/node-dev:26).
-      const deadline = Date.now() + 30_000;
-      const pause = new Int32Array(new SharedArrayBuffer(4));
+      // BusyBox lacks -w/--timeout, so retry with a 30s deadline to preserve blocking-wait semantics.
+      const deadline = now().getTime() + 30_000;
       for (;;) {
         const res = spawnSync(flockBin, ['-x', '-n', '3'], {
           stdio: ['ignore', 'ignore', 'ignore', fd], env: {},
@@ -170,8 +173,9 @@ export function createFileCapacityAdmission(input: {
         if (res.error) throw res.error;
         if (!res.signal && res.status === 0) break;
         if (res.signal || res.status !== 1) throw new Error(`capacity flock failed: ${res.signal ?? res.status}`);
-        if (Date.now() >= deadline) throw new Error('capacity flock timed out');
-        Atomics.wait(pause, 0, 0, 25);
+        const remaining = deadline - now().getTime();
+        if (remaining <= 0) throw new Error('capacity flock timed out');
+        sleepMs(Math.min(25, remaining));
       }
       return fn();
     } finally {
