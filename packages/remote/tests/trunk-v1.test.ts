@@ -404,3 +404,56 @@ test('should enforce approval.operate in the admitted trunk write check', () => 
     assert.equal(h.admissions[0].mayOperate(), operate);
   }
 });
+
+test('should emit hard-expired instead of public-key-revoked when async revalidation finishes past v1ExpiresAtMs', async () => {
+  let now = timeboxEnd - 10;
+  const clock = {
+    now: () => now,
+    schedule: (_delay: number, _run: () => void) => () => {},
+  };
+  let resolveLookup: ((value: ReturnType<ReturnType<typeof approvedKey>>) => void) | undefined;
+  let defer = false;
+  const baseLookup = approvedKey({ nodeId: 'workstation-1', enrollmentRef: 'remote-pinned-node', publicKey: keys.publicKey });
+  const adapter = createTrunkAdapter({
+    meshId: 'remote-preprod',
+    endpoint: 'wss://preprod.remote.sent-tech.ca/trunk/v1',
+    tenantId: 'sentropic',
+    userId: 'owner',
+    lookup: (nodeId, ref) => {
+      const key = baseLookup(nodeId, ref);
+      const approved = key && { ...key, expiresAt: timeboxEnd, operate: true };
+      if (!defer) return approved;
+      return new Promise((resolve) => { resolveLookup = resolve; });
+    },
+    publicKey: keys.publicKey,
+    v1ExpiresAtMs: timeboxEnd,
+    clock,
+    audit: { record: () => {}, flush: () => Promise.resolve() } as unknown as BrokerAudit,
+    barrierComplete: () => true,
+    authority: () => ({
+      brokerGeneration: 1, bootId: 'boot-test', stateGeneration: 1, trunkId: '', authorityExpiresAtMs: timeboxEnd,
+    }),
+  });
+  adapter.install({
+    onAdmitted: () => ({ receive: () => {}, disconnect: () => {} }),
+  }, '/trunk/v1');
+  const { peer } = connected(adapter);
+  peer.send(auth(challenge(peer.last('hello'))));
+  peer.send(stateApplied(peer));
+  assert.equal(adapter.activeLinkCount(), 1);
+
+  // Start a sweep just before v1ExpiresAtMs, then let the clock cross the deadline
+  // before the async lookup settles (and before the timebox timer fires).
+  defer = true;
+  adapter.sweep();
+  assert.ok(resolveLookup, 'sweep started async revalidation');
+  now = timeboxEnd;
+  resolveLookup(undefined);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const lifecycle = peer.records().find((record) => record.t === 'enrol.lifecycle');
+  assert.equal(lifecycle?.kind, 'hard-expired', 'must emit hard-expired notice');
+  assert.equal(peer.records().find((record) => record.t === 'err' && record.code === 'public-key-revoked'), undefined);
+  assert.equal(peer.closeCodes.at(-1), 1008);
+  assert.equal(adapter.activeLinkCount(), 0);
+});

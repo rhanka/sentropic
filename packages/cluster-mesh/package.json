@@ -312,6 +312,22 @@
       "types": "./dist/workstation/consent/index.d.ts",
       "import": "./dist/workstation/consent/index.js"
     },
+    "./workstation/consent/tty": {
+      "types": "./dist/workstation/consent/tty-posix.d.ts",
+      "import": "./dist/workstation/consent/tty-posix.js"
+    },
+    "./workstation/link": {
+      "types": "./dist/workstation/link/index.d.ts",
+      "import": "./dist/workstation/link/index.js"
+    },
+    "./workstation/run-proof": {
+      "types": "./dist/workstation/run-proof/index.d.ts",
+      "import": "./dist/workstation/run-proof/index.js"
+    },
+    "./workstation/runner": {
+      "types": "./dist/workstation/runner/index.d.ts",
+      "import": "./dist/workstation/runner/index.js"
+    },
     "./workstation/terminal": {
       "types": "./dist/workstation/terminal/index.d.ts",
       "import": "./dist/workstation/terminal/index.js"
@@ -319,6 +335,10 @@
     "./workstation/process-pilot": {
       "types": "./dist/workstation/process-pilot/index.d.ts",
       "import": "./dist/workstation/process-pilot/index.js"
+    },
+    "./workstation/lane-pilot": {
+      "types": "./dist/workstation/lane-pilot/index.d.ts",
+      "import": "./dist/workstation/lane-pilot/index.js"
     }
   },
   "files": [
@@ -327,6 +347,7 @@
     "examples/memory-mcp-stdio.mjs",
     "docs/memory-mcp.md",
     "docs/memory-mcp-candidate.md",
+    "scripts/install-lane-pilot.sh",
     "contracts",
     "assets/storage",
     "README.md",
@@ -337,7 +358,8 @@
     "access": "public"
   },
   "bin": {
-    "session-archive": "./dist/session-archive/bin.js"
+    "session-archive": "./dist/session-archive/bin.js",
+    "cluster-mesh-lane": "./dist/workstation/lane-pilot/cli.js"
   },
   "engines": {
     "node": ">=24.15.0 <25.0.0 || >=25.9.0"
