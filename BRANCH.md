@@ -31,7 +31,8 @@
 - None so far.
 
 ## AI Flaky tests
-- [x] None expected. All tests are deterministic (string assertions on detector hints, no runtime randomness, no AI path).
+- [x] None expected from this branch. All new tests are deterministic (string assertions on detector hints, no runtime randomness, no AI path).
+- [ ] **Pre-existing environmental flake (not caused by this branch)**: `tests/storage/sqlite-lanes.spec.ts > preserves the shared journal replay corpus` timed out at 5000ms on the first full run in this sandboxed container. Proven pre-existing: reproduced on base commit `59117a53c` with all branch changes reverted (same 1 failed / 7 passed). Proven non-systematic: the re-run of the full suite on the SAME commit passed with `sqlite-lanes.spec.ts` green in 685ms (338 files / 3396 tests passed, 0 failed). The spec imports only `src/storage/sqlite/**` and `./*-corpus.js`; zero connection to the changed files. Command: `make test-cluster-mesh ENV=test-cm-modal-hints`. Signature: `Error: Test timed out in 5000ms` at `sqlite-lanes.spec.ts:40`. Meets the flaky acceptance rule (at least one success on the same commit and same command); still requires explicit owner sign-off before merge.
 
 ## Orchestration Mode (AI-selected)
 - [x] **Mono-branch + cherry-pick** — single builder, single PR, single test cycle.
@@ -60,9 +61,9 @@
   - [x] Version ripple: `src/memory/host-entry.ts` publisher packageVersion, `tests/workstation/package-surface.spec.ts` version assertion, `tests/packaging/fixtures/selected/package.json` + `package-lock.json` tgz filename/version lines.
   - [x] Regenerate lockfiles: `make lock-root`, `make lock-api`, `make -f packages/cluster-mesh/packaging.mk refresh-lazy-package-lock` (required building sibling dists first: contracts, mcp-platform, artifacts, auth-ui, llm-mesh, llm-gateway, comments). KNOWN TRAP fired and fixed: the refresh rewrote `@sentropic/contracts` "resolved" to `file:../sentropic-contracts-0.3.2.tgz`; restored to `https://registry.npmjs.org/@sentropic/contracts/-/contracts-0.3.2.tgz` exactly as on origin/main (precedent a88c23fa4).
 
-- [ ] **Lot 4 — Final validation and PR**
+- [x] **Lot 4 — Final validation and PR**
   - [x] `make typecheck-cluster-mesh` exit 0, `make lint-cluster-mesh` exit 0, `make build-cluster-mesh` exit 0 under `ENV=test-cm-modal-hints`.
-  - [ ] `make test-cluster-mesh` full suite green (running).
+  - [x] `make test-cluster-mesh` full suite green on re-run: 338 files / 3396 tests passed, 0 failed (first run had one pre-existing environmental flake, see AI Flaky tests).
   - [x] `make scope-check` PASS C2 before each commit; atomic commits ≤150 lines (45dc30b1b, 0ab3a8a20, 18d9e4786, a486f8390).
   - [ ] Push branch, open PR to main titled "fix(cluster-mesh): restore lost Codex hooks and Vibe update help texts in modal detectors" with a body linking the h2a request. Do NOT merge.
   - [ ] Report PR number, head, version, CI state.
