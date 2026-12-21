@@ -8,6 +8,7 @@
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body, h1, h2, p, ul { margin: 0; }
+body:has(st-login-screen) { background: var(--st-semantic-surface-subtle); }
 ul { list-style: none; padding: 0; }
 button, input, select { font: inherit; }
 button { border: 0; }

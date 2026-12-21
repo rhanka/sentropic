@@ -76,7 +76,7 @@ async function compose(env: Record<string, string>, items: Item[]): Promise<stri
 }
 
 const bootFiles = ['REMOTE_AUDIT_DB_URL', 'REMOTE_DB_URL', 'REMOTE_OIDC_CLIENT_SECRET',
-  'REMOTE_PINNED_NODE_PUBLIC_KEY', 'REMOTE_SESSION_KEY'];
+  'REMOTE_PINNED_NODE_PUBLIC_KEY', 'REMOTE_REFRESH_NONCE_KEY', 'REMOTE_SESSION_KEY'];
 
 for (const tier of ['preprod', 'prod']) {
   test(tier + ' should compose the live runtime from the projected credential files alone', async () => {

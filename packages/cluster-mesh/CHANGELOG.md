@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.31.6
+## 0.41.0
 
 - `/pages` composition: the new `./compose/pages` export ships
   `createPagesNamespaceModule`, which prepares the first-party in-process
@@ -15,6 +15,41 @@
   intentionally disabled preparation.
 - The `@sentropic/contracts` floor moves to `^0.3.3`, the release that appends
   `/pages` to `CLUSTER_MESH_NAMESPACES` after `/code-git`.
+
+## 0.35.0
+
+- Add storage-neutral `LiveSlocStorePort` and SQLite `LiveSqliteSlocStore` companion tables (`cm_live_sloc_*`) for Git Live SLOC projections without changing `LIVE_GENERATION_DESCRIPTOR_DIGEST` (skips `0.33.1` reserved by `#1292` and `0.34.0` reserved by `#1293`).
+
+## 0.33.0
+
+- Remote V6 workstation core (PR-S-CM1; skips `0.32.0`, reserved by `#1293`):
+  - SG-8 trunk wire reconciliation: `catRow` and `TrunkCatalogueSourceRow` accept
+    optional `lastHeartbeat`, `operable`, `excluded`, `generation`, `incarnation`,
+    `shareRevision`, and Sentropic `workspaceId` (rejecting local `ws:` prefixes)
+    while keeping strict `trunk_schema_unknown_field` rejection.
+  - Added `./workstation/consent` (`resolveRemoteControlEnabled` default-on flag
+    resolver and canonical `h2a cluster enroll` CLI option schema).
+  - Added `./workstation/catalogue-privacy` (V9 private-by-default catalogue
+    filter, share allowlist/revocation/exclusions/serving-state policy, local
+    path and `ws:` stripping).
+  - Added `./workstation/profile` (HTTPS-only pinned SHA-256 / Ed25519 profile
+    verifier, no-redirect 16 KiB fetcher, revision immutability, atomic `0600`
+    store).
+  - Added `./workstation/enrolment-client` (S256 PKCE helpers, `0600` token
+    store, refresh lock, Ed25519 node-key/record store, ceremony open/poll over
+    `./node-enrolment/wire`, and unsigned `EnrolmentStatusOutcome` gate).
+  - Added `./workstation/terminal` (moved pure `terminal-modes`, `reset-relay`,
+    `session-links`, `screen-shadow`, `terminal-reply-filter`, extracted pure
+    `modal-detectors`, `cli-question`, and `control-reclaim` with injected
+    `HeadlessCtor` and zero `@xterm/headless` or OS built-in dependencies).
+  - Added `./workstation/process-pilot` FOUNDATION Point 3 port declarations.
+  - Added transitive subpath import-graph boundary tests (`browser-safe` vs
+    `node-only`; bans `hono`, `pg`, `node:sqlite`, `@playwright/*`, `happy-dom`,
+    `xterm`, `@xterm/*`).
+  - Note on Node engines: root `engines.node` remains
+    `>=24.15.0 <25.0.0 || >=25.9.0` for the `node:sqlite` `3.51.3` floor;
+    `./workstation/*`, `./trunk`, and `./node-enrolment/wire` use only Node 22+
+    built-ins and are verified on Node 22.
 
 ## 0.31.5
 

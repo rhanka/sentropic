@@ -19,6 +19,7 @@ import type { AuditReconciler } from './audit/reconciler.ts';
 import type { BrokerClock } from './broker/protocol.ts';
 import { systemClock } from './broker/protocol.ts';
 import { credentialFile, readRemoteConfig } from './config/startup.ts';
+import { verifyClientProfileBytes, type VerifiedClientProfile } from './config/client-profile.ts';
 import type { RemoteConfig } from './config/startup.ts';
 import { createRemoteHealth } from './health/probes.ts';
 import type { ControlPlaneStatus } from './health/probes.ts';
@@ -42,8 +43,10 @@ import {
 } from './server/step-up.ts';
 import type { StepUpJtiStore, StepUpProofSource } from './server/step-up.ts';
 import type { ConsumedStepUpJtiRecord } from './ports/remote.ts';
-import { createStaticTrunkAdapter } from './server/trunk-v1-static.ts';
-import type { StaticTrunkAdapter } from './server/trunk-v1-static.ts';
+import { mountEnrollment, approvalPath } from './server/enrollment-routes.ts';
+import { createEnrollmentStore } from './server/enrollment-store.ts';
+import { createTrunkAdapter } from './server/trunk-v1.ts';
+import type { TrunkAdapter } from './server/trunk-v1.ts';
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
@@ -66,6 +69,7 @@ const compositionKeys = new Set([
   'REMOTE_PUBLIC_PORT',
   'REMOTE_HEALTH_PORT',
   'REMOTE_UI_DIST_DIR',
+  'REMOTE_CLIENT_PROFILE_PATH',
 ]);
 
 const contentTypes: Readonly<Record<string, string>> = {
@@ -95,10 +99,10 @@ export interface MondayAuthConfig {
 
 export interface MondayServerConfig {
   readonly base: RemoteConfig;
-  readonly tenantId: 'sentropic';
+  readonly tenantId: string;
   readonly ownerUserId: string;
   readonly nodeId: string;
-  readonly enrolmentRef: string;
+  readonly enrollmentRef: string;
   readonly publicKeyRef: string;
   readonly publicKeyPath: string;
   readonly publicKey: KeyObject;
@@ -107,6 +111,7 @@ export interface MondayServerConfig {
   readonly publicPort: number;
   readonly healthPort: number;
   readonly uiDistDir: string;
+  readonly clientProfilePath?: string;
   /** BLOCKER-5: allowlist and secret references for the live auth-hono policy. */
   readonly auth: MondayAuthConfig;
   /** BLOCKER-6: operator-verified UTC error bound, ms, within [1, 250]. */
@@ -265,12 +270,9 @@ export function readMondayServerConfig(
     if (!compositionKeys.has(key)) baseEnv[key] = value;
   }
 
-  const tenantId = env.REMOTE_TENANT_ID ?? 'sentropic';
-  if (tenantId !== 'sentropic') invalid('REMOTE_TENANT_ID', 'must be sentropic');
-
   const ownerUserId = requiredValue(env, 'REMOTE_OWNER_USER_ID');
   const nodeId = requiredValue(env, 'REMOTE_PINNED_NODE_ID');
-  const enrolmentRef = env.REMOTE_ENROLMENT_REF === undefined
+  const enrollmentRef = env.REMOTE_ENROLMENT_REF === undefined
     ? 'remote-pinned-node'
     : requiredValue(env, 'REMOTE_ENROLMENT_REF');
 
@@ -320,10 +322,10 @@ export function readMondayServerConfig(
 
   return Object.freeze({
     base,
-    tenantId: 'sentropic',
+    tenantId: base.tenantId,
     ownerUserId,
     nodeId,
-    enrolmentRef,
+    enrollmentRef,
     publicKeyRef,
     publicKeyPath,
     publicKey,
@@ -332,6 +334,7 @@ export function readMondayServerConfig(
     publicPort: parsePort(env, 'REMOTE_PUBLIC_PORT', defaultPublicPort),
     healthPort: parsePort(env, 'REMOTE_HEALTH_PORT', defaultHealthPort),
     uiDistDir: env.REMOTE_UI_DIST_DIR ?? resolve(process.cwd(), 'dist/ui'),
+    ...(env.REMOTE_CLIENT_PROFILE_PATH ? { clientProfilePath: env.REMOTE_CLIENT_PROFILE_PATH } : {}),
     auth: readMondayAuthConfig(env, ownerUserId),
     utcErrorBoundMs: readUtcErrorBoundMs(env),
   });
@@ -357,7 +360,7 @@ function mountStaticUi(app: Hono, uiDistDir: string, publicOrigin: string, siteL
     if (pathname.startsWith('/auth/') || pathname === '/auth' || pathname.startsWith('/api/')) {
       return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
     }
-    const relativePath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/u, '');
+    const relativePath = pathname === '/' || pathname === approvalPath ? 'index.html' : pathname.replace(/^\/+/u, '');
     const target = resolve(rootDir, relativePath);
     if (target !== rootDir && !target.startsWith(rootDir + sep)) {
       return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
@@ -375,7 +378,8 @@ function mountStaticUi(app: Hono, uiDistDir: string, publicOrigin: string, siteL
       const ranges = parseAccept(context.req.header('accept') ?? '*/*');
       const quality = (type: string) => ranges.find((range) => range.type.toLowerCase() === type)?.q;
       if (!(quality('text/html') ?? quality('text/*') ?? quality('*/*'))) return new Response(null, { status: 401, headers });
-      headers.set('Location', '/auth/login');
+      const returnTo = approvalPath + new URL(context.req.url).search;
+      headers.set('Location', pathname === approvalPath ? '/auth/login?return_to=' + encodeURIComponent(returnTo) : '/auth/login');
       return new Response(null, { status: 302, headers });
     }
     return new Response(new Uint8Array(body), {
@@ -384,7 +388,8 @@ function mountStaticUi(app: Hono, uiDistDir: string, publicOrigin: string, siteL
         'Content-Type': contentTypes[ext] ?? 'application/octet-stream',
         'Content-Security-Policy': csp,
         'X-Content-Type-Options': 'nosniff',
-        'Referrer-Policy': 'no-referrer',
+        // Like the step-up popup, keep Origin on the local form POST in Chromium.
+        'Referrer-Policy': pathname === approvalPath ? 'same-origin' : 'no-referrer',
         'Cache-Control': ext === '.html' ? 'no-store' : 'public, max-age=300',
       },
     });
@@ -407,6 +412,7 @@ export interface MondayRuntimeDeps {
   readonly stepUpProofSource?: StepUpProofSource;
   readonly stepUpJtiStore?: StepUpJtiStore;
   readonly stepUpGate?: StepUpGatePort;
+  readonly lookupApprovedKey?: Parameters<typeof createTrunkAdapter>[0]['lookup'];
   readonly controlStateStore?: ControlStateStore;
   readonly brokerGeneration?: BrokerGeneration;
   /** Test seam: pool for the internally created broker generation. */
@@ -426,7 +432,7 @@ export interface MondayRuntimeDeps {
 export interface MondayRemoteRuntime {
   readonly config: MondayServerConfig;
   readonly host: RemoteMeshHost;
-  readonly trunk: StaticTrunkAdapter;
+  readonly trunk: TrunkAdapter;
   readonly audit: BrokerAudit;
   readonly controlState: ControlStateStore;
   start(): Promise<{ readonly publicPort: number; readonly healthPort: number }>;
@@ -693,13 +699,16 @@ export function createMondayRemoteRuntime(
   const csp = buildContentSecurityPolicy(config.base.publicOrigin);
   let server!: ReturnType<typeof createRemoteServer>;
 
-  const trunk = createStaticTrunkAdapter({
+  const enrollment = dbConnectionString && liveAuth
+    ? createEnrollmentStore(config, dbConnectionString, auditSink, () => clock.now(), log,
+      decodeSessionKeyFile(readSecretFile(credentialFile('REMOTE_REFRESH_NONCE_KEY_REF'), readCredential),
+        'REMOTE_REFRESH_NONCE_KEY_REF')) : undefined;
+  const trunk = createTrunkAdapter({
     meshId: config.base.meshId,
     endpoint: config.base.endpoint,
     tenantId: config.tenantId,
     userId: config.ownerUserId,
-    nodeId: config.nodeId,
-    enrolmentRef: config.enrolmentRef,
+    lookup: enrollment?.lookup ?? deps.lookupApprovedKey ?? (() => undefined),
     publicKey: config.publicKey,
     v1ExpiresAtMs: config.v1ExpiresAtMs,
     clock,
@@ -783,11 +792,12 @@ export function createMondayRemoteRuntime(
     database: {
       // Review #8: verify real table presence via to_regclass(), not SELECT 1.
       schemaCompatible: async () => {
-        const [jtiOk, ctlOk] = await Promise.all([
+        const [jtiOk, ctlOk, enrollmentOk] = await Promise.all([
           Promise.resolve(jtiStore.schemaCompatible ? jtiStore.schemaCompatible() : jtiStore.isReady()),
           Promise.resolve(controlState.schemaCompatible()),
+          enrollment?.schemaCompatible() ?? true,
         ]);
-        return jtiOk === true && ctlOk === true;
+        return jtiOk === true && ctlOk === true && enrollmentOk === true;
       },
       isReady: async () => {
         const [jtiOk, ctlOk] = await Promise.all([
@@ -866,6 +876,12 @@ export function createMondayRemoteRuntime(
     host: deps.host,
     log,
   });
+
+  const clientProfile: VerifiedClientProfile | undefined = config.clientProfilePath
+    ? verifyClientProfileBytes(readFileSync(config.clientProfilePath, 'utf8'), config.base) : undefined;
+  if (enrollment && liveAuth) {
+    mountEnrollment(app, enrollment, config.base.publicOrigin, siteLogin, liveAuth, stepUpGate, clientProfile);
+  }
 
   // Mount popup step-up HTML and 2FA-gated recovery routes before auth wildcard fallback.
   mountControlRoutes(app, {
@@ -964,6 +980,7 @@ export function createMondayRemoteRuntime(
       // §4.3.9 boot claim BEFORE any trunk link or operation is accepted. An
       // unreachable database keeps the trunk closed: static UI, login and the
       // emergency plane only.
+      await enrollment?.initialize().catch(() => log('Remote enrollment database unavailable'));
       const claim = await brokerGeneration.claim();
       if (claim.kind === 'unavailable') {
         log('broker generation claim unavailable: no /trunk/v1 handshake is accepted');
@@ -1043,6 +1060,7 @@ export function createMondayRemoteRuntime(
         }
         reconciler.stop();
         await reconciler.close().catch(() => undefined);
+        await enrollment?.close();
         await auditSink.close?.();
         await jtiStore.close?.();
         await controlState.close?.();

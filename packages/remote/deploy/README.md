@@ -21,9 +21,96 @@ Secret names only appear here, never values.
 
 - Each tier has a dedicated host and Remote is mounted at `/`. `/apps` is the
   internal plugin namespace of Cluster Mesh; it is not an external path.
-- The platform authors the route objects from the nine edge rules of the request.
+- The platform authors the route objects from the edge rules of the request.
   This repository renders no `IngressRoute` and no `Middleware`.
 - Port 9090 and `/healthz/control` are never routed.
+
+## Workstation enrollment
+
+Set `REMOTE_CLUSTER_PROFILE` explicitly to `production`, `enterprise` or
+`qualification`. Use the last only for qualification. Supply the connected
+cluster's mesh and tenant identifiers in `REMOTE_MESH_ID` and
+`REMOTE_TENANT_ID`. Set `REMOTE_PUBLIC_ORIGIN` to its dedicated HTTPS Remote
+origin and register the same-origin callback with the configured issuer.
+The site derives the secure WebSocket trunk from that origin. An origin,
+issuer or mesh marked preprod requires the qualification profile.
+
+Keep the existing owner, projected credentials and step-up return path
+`/auth/step-up/done`. Expose signed open and poll, the approval page and the
+decision API through the [edge rules](requests/sentropic-remote.md).
+Preserve the query string on login.
+
+Run the rendered migration Job before rolling the app. The Job applies
+`enrollment.sql` after the control and audit schemas, under the owner role.
+Recreate a completed Job to pick up the new ConfigMap. Remote uses
+`REMOTE_DB_URL_REF=remote-db-app` and `REMOTE_AUDIT_BACKEND=postgres` with
+`REMOTE_AUDIT_DB_URL_REF=remote-audit`. Inspect `audit.events` for
+`event='enrollment'` and the decision, owner, timestamp and fingerprint.
+
+Only qualification seeds the provisioned node using `REMOTE_PINNED_NODE_ID`,
+`REMOTE_PINNED_NODE_PUBLIC_KEY_REF=remote-pinned-node` and the existing
+`REMOTE_ENROLMENT_REF` (default `remote-pinned-node`). A restart cannot
+overwrite a revoked record. A replacement requires a fresh enrollment.
+The activation deadline still applies to all links.
+
+Use `h2a cluster enroll` for the selected cluster. For a fleet the swarm
+starts one signed ceremony per workstation. Each has its own code, key and
+ten-minute deadline. Check the site, code and fingerprint, then use a passkey
+for that workstation. A denial affects only its request.
+
+The #1159/#1160 client asks for personal observation. Approval records only
+Remote in the site's service list. The CLI keeps its local service list empty.
+Each session stays private until shared. Enrollment grants neither writing nor
+workspace links. Confirm each new workspace individually before sharing with
+`/h2a:rc`. The client owns that command and QR flow.
+
+## Workstation renewal
+
+Project a separate, stable 32-byte key (canonical base64) in
+`REMOTE_REFRESH_NONCE_KEY` across replicas. The migration Job grants the app
+access to the shared nonce ledger. The edge must forward the following JSON
+POST routes under `/enrolment/v1/` without browser credentials or caching.
+
+- `status` uses the signed Cluster Mesh status request and its single-use nonce.
+- `refresh/challenge` takes the pinned mesh, endpoint, tenant, node and enrollment
+  tuple. The response alone grants no access.
+- `refresh` consumes the bound challenge with the node signature. It cannot
+  extend the hard enrollment limit or the deployment timebox.
+
+The status response is unsigned and carries no permissions. It cannot authorize a workspace,
+activate a pair or grant control. A hold requires fresh human verification.
+Open a new trunk after renewal to use the updated link deadline. Previously
+issued authority remains bounded by the original connection deadline.
+
+## Workstation profile distribution
+
+For h2a #1182, export a version 1 profile from the approved configuration.
+Pass a JSON object on standard input with two members.
+
+- `site` contains the non-secret environment map for `readRemoteConfig`, including
+  Secret reference names. Omit server process options and all credential values.
+- `client` contains `clusterId`, integer `revision`, UTC `expiresAt` with milliseconds,
+  `oauthClientId`, HTTPS `audience` and an array of OAuth `scopes`. Use the cluster's
+  registered workstation PKCE client. It must share the browser client's issuer
+  and subject mapping (`sub`) and have its own client ID. Keep Pages separate.
+
+```sh
+make -f packages/remote/Makefile export-remote-profile DOCKER_CONTEXT=kiri API_PORT=9611 UI_PORT=5911 MAILDEV_UI_PORT=1611 ENV=test-remote-enroll < registration.json > remote-profile.json
+```
+
+On success, mount the file at `REMOTE_CLIENT_PROFILE_PATH`. The site verifies its
+binding fields at startup and serves the exact bytes unchanged (including the
+trailing newline) at `GET /enrolment/v1/profile`. The passkey-authenticated
+Remote empty state fetches `GET /api/v1/enrollment/command` and serves as the
+separate trusted channel carrying the SHA-256 pin (WebAuthn binds the session to
+the site origin):
+
+- Qualification (`--preprod`): `h2a cluster enroll --preprod <clusterId> --profile <publicOrigin>/enrolment/v1/profile --sha256 <64 hex>`
+- Production or enterprise: `h2a cluster enroll --profile <publicOrigin>/enrolment/v1/profile --sha256 <64 hex>`
+
+Increase the revision for each update. A changed cluster, origin, mesh, tenant,
+issuer, subject mapping, client ID, audience, profile kind or trunk requires a new binding. Never repoint an existing
+binding or trust a pin obtained from the profile download itself.
 
 ## Image
 
@@ -42,11 +129,14 @@ Secret names only appear here, never values.
 
 ## Preprod release
 
-1. On the green merged commit, dispatch **Remote release candidate** on `main`.
-   It runs the PostgreSQL witness and qualifies one build through startup,
-   browser and strict h2a interop. A failure stops publication. The workflow
-   pushes to GHCR and checks the registry manifest against the local image ID.
-   Download `remote-candidate.json` and keep it with the activation record.
+1. On the green merged commit on `main`, `validate-remote` qualifies one build
+   through the PostgreSQL witness, startup, browser and strict h2a interop,
+   then `publish-remote-image` pushes that exact tested image to
+   `ghcr.io/rhanka/sentropic-apps-remote:<main-sha>` (immutable, anonymously
+   pullable) and verifies its manifest, config and archive digests. Download
+   the `ghcr-remote-publication` artifact (`remote-image.published.json`, which
+   retains `source`, `image`, `digest`, `config`, `client`, `configDigest` and
+   `archiveDigest`) and keep it with the activation record.
 2. Check out its exact `source`. Export `REMOTE_DIGEST` from the receipt's
    `digest` field, `REMOTE_OWNER_USER_ID` from the IdP and `REMOTE_PINNED_NODE_ID`
    from the enrolled workstation. Check its Ed25519 key against the Secret.

@@ -155,12 +155,24 @@ const boundaryValidations = (slugs, boundaries) => {
   return [...jobs].map((identity) => ({ kind: 'job', identity }));
 };
 
+const isOwnedPrivate = (slug, boundaries) => {
+  const component = boundaries.components.find((row) => row.slug === slug);
+  if (!component || component.private !== true || !component.validation) return false;
+  return !boundaries.boundaries.some((row) => row.package === slug);
+};
+
 const fullSelection = (boundaries, reason) => {
+  const seen = new Set();
   const required = [
     ...boundaries.components.filter((row) => row.validation !== null)
       .map((row) => ({ kind: 'job', identity: row.validation })),
     ...INTEGRATION_LANES.map((identity) => ({ kind: 'job', identity })),
-  ];
+  ].filter((item) => {
+    const key = `${item.kind}:${item.identity}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
   return { selection: 'full', required, fastPath: false, reasons: [reason] };
 };
 
@@ -190,6 +202,15 @@ export function selectConsumers({ kind, slugs = [], boundaries = null, ref = '' 
   }
   if (policy.selection === 'boundary') {
     const contracts = slugs.flatMap((slug) => contractTestsFor(slug, boundaries));
+    if (slugs.length > 0 && contracts.length === 0
+      && slugs.every((slug) => isOwnedPrivate(slug, boundaries))) {
+      return {
+        selection: 'boundary',
+        required: boundaryValidations(slugs, boundaries),
+        fastPath: false,
+        reasons: [`${kind}: private package(s) with zero consumer edges require only owning validation: ${slugs.join(', ')}`],
+      };
+    }
     if (slugs.length === 0 || contracts.length === 0) {
       return fullSelection(boundaries, `${kind}: no contract covers ${slugs.join(', ') || 'no packages'}; fail closed to full integration`);
     }
@@ -244,7 +265,7 @@ if (process.argv[1] && import.meta.url.endsWith('/consumer-contracts.mjs') && pr
     return at >= 0 ? process.argv[at + 1] : undefined;
   };
   try {
-    const { classifyCompatibility } = await import('./compatibility-classifier.mjs');
+    const { classifyCompatibility, isPackageSupportFile } = await import('./compatibility-classifier.mjs');
     const boundaries = loadBoundaries(read('--boundaries') ?? 'scripts/ci/consumer-boundaries.json');
     const loadJson = (inline, file) => JSON.parse(
       inline !== undefined ? inline : file !== undefined ? fs.readFileSync(file, 'utf8') : '[]');
@@ -253,10 +274,11 @@ if (process.argv[1] && import.meta.url.endsWith('/consumer-contracts.mjs') && pr
     const changes = JSON.parse(read('--changes') ?? process.env.VERIFY_CHANGES_JSON ?? '{}');
     const tuplesRaw = read('--tuples') ?? (read('--tuples-file') === undefined
       ? undefined : fs.readFileSync(read('--tuples-file'), 'utf8'));
-    const { kind, reasons } = classifyCompatibility({ files, packages });
+    const { kind, reasons } = classifyCompatibility({ files, packages, boundaries });
     const slugs = packages
       .filter((entry) => files.some((file) => file === `packages/${entry.slug}/package.json`
         || file.startsWith(`packages/${entry.slug}/src/`)
+        || isPackageSupportFile(file, entry.slug)
         || file === `${entry.slug}/package.json` || file === `apps/${entry.slug}/package.json`)
         || JSON.stringify(entry.published ?? null) !== JSON.stringify(entry.candidate ?? null))
       .map((entry) => entry.slug);
