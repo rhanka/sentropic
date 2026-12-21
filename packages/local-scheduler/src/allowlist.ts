@@ -3,7 +3,7 @@ import path from 'node:path';
 import { PolicyRefusalError } from './errors.js';
 
 const DENYLISTED_BINS = new Set([
-  'sh', 'bash', 'dash', 'zsh', 'fish', 'ksh', 'csh', 'env',
+  'sh', 'bash', 'dash', 'zsh', 'fish', 'ksh', 'csh', 'env', 'busybox',
   'python', 'python2', 'python3', 'perl', 'ruby', 'awk', 'xargs',
   'sudo', 'su', 'pkexec', 'doas', 'ssh', 'curl', 'wget',
 ]);
@@ -82,7 +82,7 @@ export function validateAllowedExecutable(
   role: string,
 ): { readonly canonicalBin: string; readonly canonicalScript?: string } {
   const canonicalBin = checkExecutableMode(bin, true, role);
-  if (isDenylistedInterpreter(canonicalBin)) {
+  if (isDenylistedInterpreter(bin) || isDenylistedInterpreter(canonicalBin)) {
     throw new PolicyRefusalError('POLICY_REFUSED_ALLOWLIST', 'allowlist', `${role} binary is denylisted: ${canonicalBin}`);
   }
   const canonicalAllowedBins = new Set(allowedBins.map((b) => {

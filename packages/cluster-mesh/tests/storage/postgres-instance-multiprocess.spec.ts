@@ -12,6 +12,7 @@ import { createPgFixture } from './pg-fixture.js';
 import { pgEnabled } from './pg-driver.js';
 const CHILD_TIMEOUT_MS = 15_000, EXIT_REFUSED = 3;
 const CHILD_PATH = fileURLToPath(new URL('./pg-open-child.mjs', import.meta.url));
+const TS_LOADER_HOOK = new URL('./ts-loader-hook.mjs', import.meta.url).href;
 interface ChildArgs {
   pgEntry: string;
   connectionString: string;
@@ -27,7 +28,7 @@ interface ChildResult {
 }
 const runOpener = (args: ChildArgs): Promise<{ result: ChildResult; status: number | null }> =>
   new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['--experimental-transform-types', CHILD_PATH, JSON.stringify(args)], {
+    const child = spawn(process.execPath, ['--import', TS_LOADER_HOOK, CHILD_PATH, JSON.stringify(args)], {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let output = '', stderr = '';

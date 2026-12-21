@@ -1,8 +1,10 @@
 import { spawn } from 'node:child_process';
 import type { MemoryCampaignHost } from './memory-pg-host.js';
 
+const TS_LOADER_HOOK = new URL('../storage/ts-loader-hook.mjs', import.meta.url).href;
+
 export const memoryPeer = (schema: string, mode: string) => new Promise<{ code: number | null; signal: string | null; output: string }>((resolve, reject) => {
-  const child = spawn(process.execPath, ['--experimental-transform-types', new URL('./memory-process.mjs', import.meta.url).pathname, schema, mode],
+  const child = spawn(process.execPath, ['--import', TS_LOADER_HOOK, new URL('./memory-process.mjs', import.meta.url).pathname, schema, mode],
     { env: process.env, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = ''; let errors = '';
   child.stdout.on('data', (chunk) => { output += chunk; });
