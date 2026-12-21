@@ -97,12 +97,12 @@ Replace the read-once static `REMOTE_API_BEARER_TOKEN_REF` bearer token in `@sen
   - [x] Update `packages/remote/tests/workspace-catalogue.test.ts` for `REMOTE_API_ISSUER_URL`, `REMOTE_API_RESOURCE_URI`, token-endpoint origin consistency, and fail-closed startup when `REMOTE_API_BASE_URL` lacks credentials unless `REMOTE_API_ALLOW_UNAUTHENTICATED_VERIFY=true`.
   - [x] Run scoped tests to confirm RED failure before implementation.
 
-- [ ] **Lot 6 — PR #1308 review fix round (implementation)**
-  - [ ] Update `packages/remote/src/server/workspace-verifier.ts`: accept `issuerUrl` and `resourceUri`, derive `${issuerUrl}/api/v1/auth/oauth/token` by default (never from `apiBaseUrl`), and single-flight concurrent mint requests.
-  - [ ] Update `packages/remote/src/main.ts`: validate `REMOTE_API_ISSUER_URL`, `REMOTE_API_RESOURCE_URI`, `REMOTE_API_TOKEN_ENDPOINT` origin consistency, and `REMOTE_API_ALLOW_UNAUTHENTICATED_VERIFY`; fail closed at startup when `REMOTE_API_BASE_URL` lacks credentials without the gate-only flag.
-  - [ ] Update `packages/remote/scripts/candidate-gate.sh` to set `REMOTE_API_ALLOW_UNAUTHENTICATED_VERIFY=true` for the local browser gate.
-  - [ ] Update `packages/remote/CHANGELOG.md` for the split topology and startup fail-closed posture.
+- [x] **Lot 6 — PR #1308 review fix round (implementation)**
+  - [x] Update `packages/remote/src/server/workspace-verifier.ts`: accept `issuerUrl` and `resourceUri`, derive `${issuerUrl}/api/v1/auth/oauth/token` by default (never from `apiBaseUrl`), and single-flight concurrent mint requests.
+  - [x] Update `packages/remote/src/main.ts`: validate `REMOTE_API_ISSUER_URL`, `REMOTE_API_RESOURCE_URI`, `REMOTE_API_TOKEN_ENDPOINT` origin consistency, and `REMOTE_API_ALLOW_UNAUTHENTICATED_VERIFY`; fail closed at startup when `REMOTE_API_BASE_URL` lacks credentials without the gate-only flag.
+  - [x] Update `packages/remote/scripts/candidate-gate.sh` to set `REMOTE_API_ALLOW_UNAUTHENTICATED_VERIFY=true` for the local browser gate.
+  - [x] Update `packages/remote/CHANGELOG.md` for the split topology and startup fail-closed posture.
 
 - [ ] **Lot 7 — PR #1308 review fix round (verification & push)**
-  - [ ] Re-run `typecheck-remote`, `lint-remote`, `test-remote`, `test-remote-workspace`, and `make scope-check`.
+  - [x] Re-run `typecheck-remote`, `lint-remote`, `test-remote`, `test-remote-workspace`, and `make scope-check`.
   - [ ] Push to `origin/fix/remote-api-token-refresh` (no force) and report.
