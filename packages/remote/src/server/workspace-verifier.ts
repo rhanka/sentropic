@@ -1,13 +1,53 @@
+import { createAuthClient, type FetchLike } from '@sentropic/auth-client';
 import type { VerifiedWorkspace, WorkspaceVerifier } from '../broker/broker.ts';
+
+export const remoteWorkspaceVerifyScope = 'remote:workspace-verify';
+export const remoteApiTokenRefreshSkewSeconds = 60;
+
+export interface ApiTokenSourceOptions {
+  readonly apiBaseUrl: string;
+  readonly clientId: string;
+  readonly clientSecret: string;
+  readonly tokenEndpoint?: string;
+  readonly fetchImpl?: FetchLike;
+  readonly now?: () => Date;
+}
 
 export interface WorkspaceVerifierOptions {
   readonly apiBaseUrl: string;
   readonly fetchImpl?: typeof fetch;
   readonly timeoutMs?: number;
-  readonly bearerToken?: () => string | undefined;
+  readonly bearerToken?: () => string | undefined | Promise<string | undefined>;
+  readonly onUnauthorized?: () => void;
 }
 
 const defaultTimeoutMs = 2_000;
+
+/**
+ * In-process OAuth2 client_credentials token source reusing
+ * `@sentropic/auth-client` with a 60 s pre-expiry refresh skew.
+ */
+export function createApiTokenSource(options: ApiTokenSourceOptions): {
+  readonly bearerToken: () => Promise<string>;
+  readonly onUnauthorized: () => void;
+} {
+  const origin = options.apiBaseUrl.replace(/\/+$/u, '');
+  const client = createAuthClient({
+    issuer: origin,
+    resource: origin,
+    clientId: options.clientId,
+    clientSecret: options.clientSecret,
+    scope: [remoteWorkspaceVerifyScope],
+    refreshSkewSeconds: remoteApiTokenRefreshSkewSeconds,
+    ...(options.tokenEndpoint ? { tokenEndpoint: options.tokenEndpoint } : {}),
+    ...(options.fetchImpl ? { fetch: options.fetchImpl } : {}),
+    ...(options.now ? { now: options.now } : {}),
+  });
+  return {
+    bearerToken: async () => (await client.getToken()).access_token,
+    onUnauthorized: () => client.clearCache(),
+  };
+}
 
 /**
  * HTTP adapter delegating Remote catalogue workspaceId verification to the
@@ -31,13 +71,21 @@ export function createApiWorkspaceVerifier(options: WorkspaceVerifierOptions): W
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     (timer as { unref?: () => void }).unref?.();
     try {
-      const token = options.bearerToken?.();
-      const response = await fetchFn(url, {
-        method: 'GET',
-        signal: controller.signal,
-        redirect: 'error',
-        headers: token ? { authorization: 'Bearer ' + token } : undefined,
-      });
+      const send = async (): Promise<Response> => {
+        const token = await options.bearerToken?.();
+        return fetchFn(url, {
+          method: 'GET',
+          signal: controller.signal,
+          redirect: 'error',
+          headers: token ? { authorization: 'Bearer ' + token } : undefined,
+        });
+      };
+      let response = await send();
+      if (response.status === 401 && options.onUnauthorized) {
+        void response.body?.cancel().catch(() => {});
+        options.onUnauthorized();
+        response = await send();
+      }
       if (!response.ok) return null;
       const body: unknown = await response.json().catch(() => null);
       if (!body || typeof body !== 'object') return null;
