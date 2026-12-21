@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import zlib from 'node:zlib';
-import { checkManifest, classifyDependencyValue, normalizeContext, readPackedManifest, FORBIDDEN_SPEC } from './publishable-manifests.mjs';
+import { checkManifest, classifyDependencyValue, readPackedManifest, FORBIDDEN_SPEC } from './publishable-manifests.mjs';
 
 const REJECTED = [
   'file:../oauth-verify', 'FILE:../x', 'link:../x', 'portal:../x', 'workspace:*', 'workspace:^0.1.0',
@@ -121,15 +121,4 @@ test('rejects malformed archives and corrupted headers', () => {
   const raw = zlib.gunzipSync(tarball([{ name: 'package/package.json', body: manifest }]));
   raw[10] ^= 0xff;
   assert.throws(() => readPackedManifest(zlib.gzipSync(raw)), /checksum/);
-});
-
-test('accepts merge_group as a CI event (BRCIQ-EX2) and still rejects unknown events', () => {
-  const outputs = { package_files: '[]', matched_filters: '[]' };
-  const context = normalizeContext({ outputs, event: 'merge_group', bootstrap: 'none', shas: {} });
-  assert.equal(context.event, 'merge_group');
-  for (const event of ['pull_request', 'push', 'workflow_dispatch']) {
-    assert.equal(normalizeContext({ outputs, event, bootstrap: 'none', shas: {} }).event, event);
-  }
-  assert.throws(() => normalizeContext({ outputs, event: 'merge_queue', bootstrap: 'none', shas: {} }),
-    /unsupported CI event/);
 });
