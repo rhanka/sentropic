@@ -50,6 +50,16 @@ function publicationProblems(publication, source) {
         }
       }
     }
+    if (publication.name === 'sentropic-apps-remote' && publication.digest === undefined) {
+      problems.push(`missing digest for ${label}`);
+    }
+    for (const field of ['configDigest', 'archiveDigest']) {
+      if (publication[field] === undefined) {
+        if (publication.name === 'sentropic-apps-remote') problems.push(`missing ${field} for ${label}`);
+      } else if (!DIGEST.test(publication[field])) {
+        problems.push(`invalid ${field} for ${label}: ${publication[field]}`);
+      }
+    }
     if (publication.integrity !== undefined && publication.registryIntegrity !== undefined
       && publication.integrity !== publication.registryIntegrity) {
       problems.push(`mismatched registry integrity for ${label}: ${publication.registryIntegrity} != ${publication.integrity}`);
@@ -112,6 +122,7 @@ export function assessReleaseReceipt(evidence = {}) {
 const CHAIN_DELIVERY = [
   { job: 'publish-api-image', kind: 'image', name: 'sentropic-api', selected: (s) => s.api === true || s.global === true, tag: (s) => s.apiTag },
   { job: 'publish-ui-image', kind: 'image', name: 'sentropic-ui', selected: (s) => s.ui === true || s.global === true, tag: (s) => s.uiTag },
+  { job: 'publish-remote-image', kind: 'image', name: 'sentropic-apps-remote', selected: (s) => s.remote === true || s.global === true },
   { job: 'publish-llm-mesh', kind: 'package', name: '@sentropic/llm-mesh', selected: (s) => s.meshPublish === true },
   { job: 'publish-llm-gateway', kind: 'package', name: '@sentropic/llm-gateway', selected: (s) => s.gatewayPublish === true },
   { job: 'publish-cluster-mesh', kind: 'package', name: '@sentropic/cluster-mesh', selected: (s) => s.clusterPublish === true },
@@ -121,7 +132,7 @@ const chainStatus = (result) => result === 'success' ? 'published' : result === 
 const pickOutput = (...values) => values.find((value) => value !== undefined && value !== null && value !== '');
 
 export function assessChain({ needs = {}, selections = {}, source = {}, qualification = { mode: 'in-run' } } = {}) {
-  const sel = { api: false, ui: false, global: false, meshPublish: false, gatewayPublish: false, clusterPublish: false, ...selections };
+  const sel = { api: false, ui: false, remote: false, global: false, meshPublish: false, gatewayPublish: false, clusterPublish: false, ...selections };
   const requiredChecks = [];
   const checks = [];
   const publications = [];
@@ -143,8 +154,16 @@ export function assessChain({ needs = {}, selections = {}, source = {}, qualific
       publication.status = chainStatus(needs[job]?.result);
       publication.statusSource = 'job';
     }
-    const ref = tag?.(sel) ?? pickOutput(outputs.publication_version, outputs.version);
+    const ref = tag?.(sel) ?? pickOutput(outputs.publication_tag, outputs.publication_version, outputs.version);
     if (ref) publication.ref = ref;
+    const image = pickOutput(outputs.publication_image);
+    if (image) publication.image = image;
+    const configDigest = pickOutput(outputs.publication_config_digest);
+    if (configDigest !== undefined) publication.configDigest = configDigest;
+    const archiveDigest = pickOutput(outputs.publication_archive_digest);
+    if (archiveDigest !== undefined) publication.archiveDigest = archiveDigest;
+    const manifestDigest = pickOutput(outputs.publication_digest);
+    if (manifestDigest !== undefined) publication.digest = manifestDigest;
     const sha256 = pickOutput(outputs.publication_sha256, outputs.sha256);
     if (sha256 !== undefined) {
       publication.sha256 = sha256;
@@ -229,7 +248,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       runId: argValue(argv, '--qualification-run'), attempt: argValue(argv, '--qualification-attempt'),
       tree: argValue(argv, '--qualification-tree'), headSha: argValue(argv, '--qualification-head-sha') };
     const selections = {
-      api: isTrue(argValue(argv, '--api')), ui: isTrue(argValue(argv, '--ui')), global: isTrue(argValue(argv, '--global')),
+      api: isTrue(argValue(argv, '--api')), ui: isTrue(argValue(argv, '--ui')), remote: isTrue(argValue(argv, '--remote')), global: isTrue(argValue(argv, '--global')),
       meshPublish: isTrue(argValue(argv, '--mesh-publish')), gatewayPublish: isTrue(argValue(argv, '--gateway-publish')),
       clusterPublish: isTrue(argValue(argv, '--cluster-publish')),
       apiTag: argValue(argv, '--api-tag'), uiTag: argValue(argv, '--ui-tag'),
@@ -237,7 +256,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const verdict = assessChain({ needs, selections, source, qualification });
     fail(verdict, verdict.evidence);
   } else {
-    process.stderr.write('Usage: release-receipt.mjs assess --evidence <file> [--out <file>]\n     release-receipt.mjs assess-chain --needs <file> --sha <sha> --run-id <id> --attempt <n> [--out <file>]\n       --api/--ui/--global/--mesh-publish/--gateway-publish/--cluster-publish true|false [--api-tag T] [--ui-tag T]\n       --qualification-mode in-run|tested-tree [--qualification-run ID --qualification-attempt N --qualification-tree TREE --qualification-head-sha SHA] [--source-tree TREE]\n');
+    process.stderr.write('Usage: release-receipt.mjs assess --evidence <file> [--out <file>]\n     release-receipt.mjs assess-chain --needs <file> --sha <sha> --run-id <id> --attempt <n> [--out <file>]\n       --api/--ui/--remote/--global/--mesh-publish/--gateway-publish/--cluster-publish true|false [--api-tag T] [--ui-tag T]\n       --qualification-mode in-run|tested-tree [--qualification-run ID --qualification-attempt N --qualification-tree TREE --qualification-head-sha SHA] [--source-tree TREE]\n');
     process.exit(2);
   }
 }
