@@ -20,6 +20,7 @@ Replace the read-once static `REMOTE_API_BEARER_TOKEN_REF` bearer token in `@sen
   - `packages/remote/equivalence.json`
   - `packages/remote/package.json`
   - `packages/remote/package-lock.json`
+  - `packages/remote/scripts/candidate-gate.sh`
   - `packages/remote/src/config/startup.ts`
   - `packages/remote/src/main.ts`
   - `packages/remote/src/server/workspace-verifier.ts`
@@ -42,8 +43,9 @@ Replace the read-once static `REMOTE_API_BEARER_TOKEN_REF` bearer token in `@sen
 
 ## Feedback Loop
 - `acknowledge`: `REMOTE_API_BEARER_TOKEN_REF` has zero external callers in the repository (grep across `packages/remote`, `api`, `deploy`, `docs`). Per the no-legacy-fallback rule, it is removed rather than kept as a fallback.
-- `acknowledge`: Follow-up lots (outside this branch): (1) API-side addition of `'remote:workspace-verify'` to `KNOWN_SERVICE_CLIENT_SCOPES` in `api/src/services/auth/service-client-provisioning.ts`; (2) governed service client registration via `make oauth-register-service-client-job` and `REMOTE_WORKSPACE_VERIFY_CLIENTS_JSON` config; (3) preprod Remote config overlay update rendered and rolled by `stp-apps`.
-- `acknowledge`: `packages/remote` keeps `REMOTE_API_BASE_URL` optional without client credentials so the local browser gate (`scripts/candidate-gate.sh`) continues to work without auth; on real API endpoints, missing credentials fail closed with 401 -> `null`.
+- `acknowledge`: `REMOTE_API_ALLOW_UNAUTHENTICATED_VERIFY=true` is a gate-only opt-in set solely by `packages/remote/scripts/candidate-gate.sh`. Outside that flag, `REMOTE_API_BASE_URL` without client credentials fails closed at startup.
+- `acknowledge`: Preprod split topology names (no secret values): `REMOTE_API_BASE_URL` and `REMOTE_API_RESOURCE_URI` = `https://preprod.sentropic.sent-tech.ca`; `REMOTE_API_ISSUER_URL` = `https://preprod.auth.sent-tech.ca` (token endpoint defaults to `${REMOTE_API_ISSUER_URL}/api/v1/auth/oauth/token`, matching the standalone IdP mount; `REMOTE_API_TOKEN_ENDPOINT` overrides it for co-located topologies).
+- `acknowledge`: Follow-up lots (outside this branch): (1) API-side addition of `'remote:workspace-verify'` to `KNOWN_SERVICE_CLIENT_SCOPES` in `api/src/services/auth/service-client-provisioning.ts`; (2) governed service client registration via `make oauth-register-service-client-job` and `REMOTE_WORKSPACE_VERIFY_CLIENTS_JSON` config; (3) preprod Remote config overlay update rendered and rolled by `stp-apps`; (4) bounding the token mint call inside the 2 s verifier timeout budget (review finding 4); (5) lazy secret re-read on rotation or documenting restart-on-rotation in the runbook (review finding 5).
 
 ## AI Flaky tests
 - Acceptance rule:
@@ -89,3 +91,18 @@ Replace the read-once static `REMOTE_API_BEARER_TOKEN_REF` bearer token in `@sen
   - [x] Run `make scope-check`.
   - [ ] Push branch and open PR `"fix(remote): refresh the API workspace-verifier token with client credentials"`.
   - [ ] Cleanup: `make down ENV=test-remote-token-src` and `make clean-node-modules ENV=test-remote-token-src`.
+
+- [x] **Lot 5 — PR #1308 review fix round (RED tests)**
+  - [x] Update `packages/remote/tests/workspace-verifier.test.ts` for split `issuerUrl`/`resourceUri` topology (default IdP `/api/v1/auth/oauth/token`, explicit override) and concurrent single-flight minting.
+  - [x] Update `packages/remote/tests/workspace-catalogue.test.ts` for `REMOTE_API_ISSUER_URL`, `REMOTE_API_RESOURCE_URI`, token-endpoint origin consistency, and fail-closed startup when `REMOTE_API_BASE_URL` lacks credentials unless `REMOTE_API_ALLOW_UNAUTHENTICATED_VERIFY=true`.
+  - [x] Run scoped tests to confirm RED failure before implementation.
+
+- [ ] **Lot 6 — PR #1308 review fix round (implementation)**
+  - [ ] Update `packages/remote/src/server/workspace-verifier.ts`: accept `issuerUrl` and `resourceUri`, derive `${issuerUrl}/api/v1/auth/oauth/token` by default (never from `apiBaseUrl`), and single-flight concurrent mint requests.
+  - [ ] Update `packages/remote/src/main.ts`: validate `REMOTE_API_ISSUER_URL`, `REMOTE_API_RESOURCE_URI`, `REMOTE_API_TOKEN_ENDPOINT` origin consistency, and `REMOTE_API_ALLOW_UNAUTHENTICATED_VERIFY`; fail closed at startup when `REMOTE_API_BASE_URL` lacks credentials without the gate-only flag.
+  - [ ] Update `packages/remote/scripts/candidate-gate.sh` to set `REMOTE_API_ALLOW_UNAUTHENTICATED_VERIFY=true` for the local browser gate.
+  - [ ] Update `packages/remote/CHANGELOG.md` for the split topology and startup fail-closed posture.
+
+- [ ] **Lot 7 — PR #1308 review fix round (verification & push)**
+  - [ ] Re-run `typecheck-remote`, `lint-remote`, `test-remote`, `test-remote-workspace`, and `make scope-check`.
+  - [ ] Push to `origin/fix/remote-api-token-refresh` (no force) and report.

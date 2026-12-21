@@ -225,35 +225,63 @@ test('createRemoteServer forwards verifyWorkspace to RemoteBroker and fails clos
   }
 });
 
-test('readMondayServerConfig validates REMOTE_API_* client credentials and rejects legacy static bearer', () => {
+test('readMondayServerConfig validates split issuer/resource config, unauthenticated opt-in, and rejects legacy bearer', () => {
   const pub = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString();
   const readCredential = (path: string) =>
     path.endsWith('REMOTE_PINNED_NODE_PUBLIC_KEY') ? pub : randomBytes(32).toString('base64');
   const now = () => Date.parse(preprodConfig.REMOTE_V1_EXPIRES_AT) - 86_400_000;
   const base = { ...preprodConfig, REMOTE_AUDIT_BACKEND: 'postgres', REMOTE_UTC_ERROR_BOUND_MS: '100' };
+  const splitCreds = {
+    REMOTE_API_BASE_URL: 'https://preprod.sentropic.sent-tech.ca',
+    REMOTE_API_CLIENT_ID: 'remote-preprod',
+    REMOTE_API_CLIENT_SECRET_REF: 'remote-api-client',
+    REMOTE_API_ISSUER_URL: 'https://preprod.auth.sent-tech.ca',
+    REMOTE_API_RESOURCE_URI: 'https://preprod.sentropic.sent-tech.ca',
+  };
   const ok = readMondayServerConfig(
-    {
-      ...base,
-      REMOTE_API_BASE_URL: 'https://api.example.test',
-      REMOTE_API_CLIENT_ID: 'remote-preprod',
-      REMOTE_API_CLIENT_SECRET_REF: 'remote-api-client',
-      REMOTE_API_TOKEN_ENDPOINT: 'https://auth.example.test/api/v1/auth/oauth/token',
-    },
+    { ...base, ...splitCreds, REMOTE_API_TOKEN_ENDPOINT: 'https://preprod.auth.sent-tech.ca/api/v1/auth/oauth/token' },
     { readCredential, now },
   );
-  assert.equal(ok.apiBaseUrl, 'https://api.example.test');
+  assert.equal(ok.apiBaseUrl, 'https://preprod.sentropic.sent-tech.ca');
   assert.equal(ok.apiClientId, 'remote-preprod');
   assert.equal(ok.apiClientSecretRef, 'remote-api-client');
-  assert.equal(ok.apiTokenEndpoint, 'https://auth.example.test/api/v1/auth/oauth/token');
+  assert.equal(ok.apiIssuerUrl, 'https://preprod.auth.sent-tech.ca');
+  assert.equal(ok.apiResourceUri, 'https://preprod.sentropic.sent-tech.ca');
+  assert.equal(ok.apiTokenEndpoint, 'https://preprod.auth.sent-tech.ca/api/v1/auth/oauth/token');
+  const gate = readMondayServerConfig(
+    { ...base, REMOTE_API_BASE_URL: 'http://127.0.0.1:7443', REMOTE_API_ALLOW_UNAUTHENTICATED_VERIFY: 'true' },
+    { readCredential, now },
+  );
+  assert.equal(gate.apiAllowUnauthenticatedVerify, true);
   assert.throws(() => readMondayServerConfig({ ...base, REMOTE_API_BASE_URL: 'ftp://bad.test' }, { readCredential, now }),
     /REMOTE_API_BASE_URL/u);
-  assert.throws(() => readMondayServerConfig({ ...base, REMOTE_API_CLIENT_ID: 'remote-preprod', REMOTE_API_CLIENT_SECRET_REF: 'remote-api-client' }, { readCredential, now }),
-    /REMOTE_API_BASE_URL/u);
-  assert.throws(() => readMondayServerConfig({ ...base, REMOTE_API_BASE_URL: 'https://api.example.test', REMOTE_API_CLIENT_ID: 'remote-preprod' }, { readCredential, now }),
-    /REMOTE_API_CLIENT_SECRET_REF/u);
-  assert.throws(() => readMondayServerConfig({ ...base, REMOTE_API_BASE_URL: 'https://api.example.test', REMOTE_API_CLIENT_SECRET_REF: 'remote-api-client' }, { readCredential, now }),
+  assert.throws(() => readMondayServerConfig({ ...base, REMOTE_API_BASE_URL: 'https://api.example.test' }, { readCredential, now }),
     /REMOTE_API_CLIENT_ID/u);
-  assert.throws(() => readMondayServerConfig({ ...base, REMOTE_API_BASE_URL: 'https://api.example.test', REMOTE_API_CLIENT_ID: 'remote-preprod', REMOTE_API_CLIENT_SECRET_REF: 'remote-api-client', REMOTE_API_TOKEN_ENDPOINT: 'ftp://bad.test/token' }, { readCredential, now }),
+  assert.throws(() => readMondayServerConfig({ ...base, REMOTE_API_BASE_URL: 'https://api.example.test', REMOTE_API_ALLOW_UNAUTHENTICATED_VERIFY: 'false' }, { readCredential, now }),
+    /REMOTE_API_CLIENT_ID/u);
+  assert.throws(() => readMondayServerConfig({ ...base, REMOTE_API_BASE_URL: 'https://api.example.test', REMOTE_API_ALLOW_UNAUTHENTICATED_VERIFY: 'yes' }, { readCredential, now }),
+    /REMOTE_API_ALLOW_UNAUTHENTICATED_VERIFY/u);
+  assert.throws(() => readMondayServerConfig({ ...base, REMOTE_API_ALLOW_UNAUTHENTICATED_VERIFY: 'true' }, { readCredential, now }),
+    /REMOTE_API_ALLOW_UNAUTHENTICATED_VERIFY/u);
+  assert.throws(() => readMondayServerConfig({ ...base, ...splitCreds, REMOTE_API_ALLOW_UNAUTHENTICATED_VERIFY: 'true' }, { readCredential, now }),
+    /REMOTE_API_ALLOW_UNAUTHENTICATED_VERIFY/u);
+  assert.throws(() => readMondayServerConfig({ ...base, ...splitCreds, REMOTE_API_BASE_URL: undefined }, { readCredential, now }),
+    /REMOTE_API_BASE_URL/u);
+  assert.throws(() => readMondayServerConfig({ ...base, ...splitCreds, REMOTE_API_CLIENT_SECRET_REF: undefined }, { readCredential, now }),
+    /REMOTE_API_CLIENT_SECRET_REF/u);
+  assert.throws(() => readMondayServerConfig({ ...base, ...splitCreds, REMOTE_API_CLIENT_ID: undefined }, { readCredential, now }),
+    /REMOTE_API_CLIENT_ID/u);
+  assert.throws(() => readMondayServerConfig({ ...base, ...splitCreds, REMOTE_API_ISSUER_URL: undefined }, { readCredential, now }),
+    /REMOTE_API_ISSUER_URL/u);
+  assert.throws(() => readMondayServerConfig({ ...base, ...splitCreds, REMOTE_API_RESOURCE_URI: undefined }, { readCredential, now }),
+    /REMOTE_API_RESOURCE_URI/u);
+  assert.throws(() => readMondayServerConfig({ ...base, ...splitCreds, REMOTE_API_ISSUER_URL: 'ftp://bad.test' }, { readCredential, now }),
+    /REMOTE_API_ISSUER_URL/u);
+  assert.throws(() => readMondayServerConfig({ ...base, ...splitCreds, REMOTE_API_RESOURCE_URI: 'ftp://bad.test' }, { readCredential, now }),
+    /REMOTE_API_RESOURCE_URI/u);
+  assert.throws(() => readMondayServerConfig({ ...base, ...splitCreds, REMOTE_API_TOKEN_ENDPOINT: 'ftp://bad.test/token' }, { readCredential, now }),
+    /REMOTE_API_TOKEN_ENDPOINT/u);
+  assert.throws(() => readMondayServerConfig({ ...base, ...splitCreds, REMOTE_API_TOKEN_ENDPOINT: 'https://preprod.sentropic.sent-tech.ca/api/v1/oauth/token' }, { readCredential, now }),
     /REMOTE_API_TOKEN_ENDPOINT/u);
   assert.throws(() => readMondayServerConfig({ ...base, REMOTE_API_BASE_URL: 'https://api.example.test', REMOTE_API_TOKEN_ENDPOINT: 'https://auth.example.test/token' }, { readCredential, now }),
     /REMOTE_API_CLIENT_ID/u);
@@ -283,6 +311,8 @@ test('REMOTE_API_CLIENT_SECRET_REF resolves via credentialFile (env key, never S
     REMOTE_API_BASE_URL: 'https://api.example.test',
     REMOTE_API_CLIENT_ID: 'remote-preprod',
     REMOTE_API_CLIENT_SECRET_REF: 'shared-api-secret',
+    REMOTE_API_ISSUER_URL: 'https://auth.example.test',
+    REMOTE_API_RESOURCE_URI: 'https://api.example.test',
   };
   assert.equal(
     readRemoteConfig({ ...preprodConfig, REMOTE_API_CLIENT_SECRET_REF: 'shared-api-secret' }).secretRefs.REMOTE_API_CLIENT_SECRET_REF,
