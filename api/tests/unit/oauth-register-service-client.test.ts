@@ -65,6 +65,13 @@ describe('buildServiceClientRegistration', () => {
       .toEqual(['service:ops-job-failure-ingest']);
   });
 
+  it('accepts the remote workspace-verify scope and still refuses unknown scopes', () => {
+    expect(desired({ OAUTH_SERVICE_CLIENT_SCOPES: 'remote:workspace-verify' }).allowedScopes)
+      .toEqual(['remote:workspace-verify']);
+    expect(() => desired({ OAUTH_SERVICE_CLIENT_SCOPES: 'remote:workspace-verify,remote:unknown' }))
+      .toThrow(/unknown service scopes: remote:unknown/);
+  });
+
   it('refuses weak secrets, bad ids, the reserved workload id and insecure resources', () => {
     for (const secret of ['', 'short', `${SECRET} `, `dev-only-${SECRET}`]) {
       expect(() => desired({ OAUTH_SERVICE_CLIENT_SECRET: secret })).toThrow(/OAUTH_SERVICE_CLIENT_SECRET/);

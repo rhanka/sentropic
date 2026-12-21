@@ -14,6 +14,7 @@ export const KNOWN_SERVICE_CLIENT_SCOPES: readonly string[] = Object.freeze([
   'artifacts:builder', // artifact builder mount
   'invitations:issue', // platform invitation issue (Pages server)
   'service:ops-job-failure-ingest', // ops job-failure ingest route (notify L1)
+  'remote:workspace-verify', // remote workspace verify route (Remote catalogue)
 ]);
 
 /** Exchange-only workload, created and rotated only by the named-Secret identity sync. */
