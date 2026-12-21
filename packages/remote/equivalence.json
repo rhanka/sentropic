@@ -190,7 +190,8 @@
     "tests/trunk-v1.test.ts",
     "tests/trunk-wire-interop.test.ts",
     "tests/workflow-contract.test.ts",
-    "tests/workspace-catalogue.test.ts"
+    "tests/workspace-catalogue.test.ts",
+    "tests/workspace-verifier.test.ts"
   ],
   "files": {
     "Dockerfile": "00d2b6665e935aa99d7d847c0828a1836f26b0769b406f319af2631ce07f0170",

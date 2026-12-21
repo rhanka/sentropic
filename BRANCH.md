@@ -70,22 +70,22 @@ Replace the read-once static `REMOTE_API_BEARER_TOKEN_REF` bearer token in `@sen
   - [x] Regenerate `packages/remote/package-lock.json` via `make -f packages/remote/Makefile lock-remote ENV=test-remote-token-src`.
   - [x] Regenerate root `package-lock.json` via `make lock-root ENV=test-remote-token-src`.
 
-- [ ] **Lot 2 — TDD RED tests**
-  - [ ] Add `packages/remote/tests/workspace-verifier.test.ts` covering: token refresh inside 60 s skew (fake clock + injectable fetch), 401 -> `clearCache()` + single retry -> `null` if retry fails, mint endpoint down / `invalid_client` -> `null` with no throw, custom `tokenEndpoint` vs derived endpoint.
-  - [ ] Update `packages/remote/tests/workspace-catalogue.test.ts` config validation tests for `REMOTE_API_CLIENT_ID`, `REMOTE_API_CLIENT_SECRET_REF`, `REMOTE_API_TOKEN_ENDPOINT`, removal of `REMOTE_API_BEARER_TOKEN_REF`, and existing fail-closed tests unchanged.
-  - [ ] Run scoped tests to verify RED failure before implementation.
+- [x] **Lot 2 — TDD RED tests**
+  - [x] Add `packages/remote/tests/workspace-verifier.test.ts` covering: token refresh inside 60 s skew (fake clock + injectable fetch), 401 -> `clearCache()` + single retry -> `null` if retry fails, mint endpoint down / `invalid_client` -> `null` with no throw, custom `tokenEndpoint` vs derived endpoint.
+  - [x] Update `packages/remote/tests/workspace-catalogue.test.ts` config validation tests for `REMOTE_API_CLIENT_ID`, `REMOTE_API_CLIENT_SECRET_REF`, `REMOTE_API_TOKEN_ENDPOINT`, removal of `REMOTE_API_BEARER_TOKEN_REF`, and existing fail-closed tests unchanged.
+  - [x] Run scoped tests to verify RED failure before implementation.
 
-- [ ] **Lot 3 — Implementation**
-  - [ ] Update `packages/remote/src/server/workspace-verifier.ts`: async-capable `bearerToken`, optional `onUnauthorized` hook with single retry on 401, and `createApiTokenSource` helper using `@sentropic/auth-client` `createAuthClient` (`refreshSkewSeconds: 60`, scope `remote:workspace-verify`).
-  - [ ] Update `packages/remote/src/config/startup.ts`: replace `REMOTE_API_BEARER_TOKEN_REF` with `REMOTE_API_CLIENT_SECRET_REF` in `optionalSecretReferenceKeys`.
-  - [ ] Update `packages/remote/src/main.ts`: validate `REMOTE_API_CLIENT_ID`, `REMOTE_API_CLIENT_SECRET_REF`, `REMOTE_API_TOKEN_ENDPOINT`; remove `REMOTE_API_BEARER_TOKEN_REF`; wire `createApiTokenSource` into `createApiWorkspaceVerifier`; preserve fail-closed behavior when absent.
-  - [ ] Update `packages/remote/equivalence.json` to list `tests/workspace-verifier.test.ts`.
+- [x] **Lot 3 — Implementation**
+  - [x] Update `packages/remote/src/server/workspace-verifier.ts`: async-capable `bearerToken`, optional `onUnauthorized` hook with single retry on 401, and `createApiTokenSource` helper using `@sentropic/auth-client` `createAuthClient` (`refreshSkewSeconds: 60`, scope `remote:workspace-verify`).
+  - [x] Update `packages/remote/src/config/startup.ts`: replace `REMOTE_API_BEARER_TOKEN_REF` with `REMOTE_API_CLIENT_SECRET_REF` in `optionalSecretReferenceKeys`.
+  - [x] Update `packages/remote/src/main.ts`: validate `REMOTE_API_CLIENT_ID`, `REMOTE_API_CLIENT_SECRET_REF`, `REMOTE_API_TOKEN_ENDPOINT`; remove `REMOTE_API_BEARER_TOKEN_REF`; wire `createApiTokenSource` into `createApiWorkspaceVerifier`; preserve fail-closed behavior when absent.
+  - [x] Update `packages/remote/equivalence.json` to list `tests/workspace-verifier.test.ts`.
 
 - [ ] **Lot 4 — Verification & PR**
-  - [ ] Run `make -f packages/remote/Makefile typecheck-remote ENV=test-remote-token-src`.
-  - [ ] Run `make -f packages/remote/Makefile lint-remote ENV=test-remote-token-src`.
-  - [ ] Run `make -f packages/remote/Makefile test-remote ENV=test-remote-token-src`.
-  - [ ] Run `make -f packages/remote/Makefile test-remote-workspace ENV=test-remote-token-src`.
-  - [ ] Run `make scope-check`.
+  - [x] Run `make -f packages/remote/Makefile typecheck-remote ENV=test-remote-token-src`.
+  - [x] Run `make -f packages/remote/Makefile lint-remote ENV=test-remote-token-src`.
+  - [x] Run `make -f packages/remote/Makefile test-remote ENV=test-remote-token-src`.
+  - [x] Run `make -f packages/remote/Makefile test-remote-workspace ENV=test-remote-token-src`.
+  - [x] Run `make scope-check`.
   - [ ] Push branch and open PR `"fix(remote): refresh the API workspace-verifier token with client credentials"`.
   - [ ] Cleanup: `make down ENV=test-remote-token-src` and `make clean-node-modules ENV=test-remote-token-src`.
