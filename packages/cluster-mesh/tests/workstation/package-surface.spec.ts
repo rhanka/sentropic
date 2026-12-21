@@ -16,6 +16,15 @@ const EXPECTED_EXPORTS = [
   ['./workstation/process-pilot', 'workstation/process-pilot'],
 ] as const;
 
+// PR #1293 return-flow subpaths: flat dist files (not per-directory index).
+const EXPECTED_RETURN_FLOW_EXPORTS = [
+  ['./messaging/sqlite', './dist/messaging/sqlite'],
+  ['./messaging/postgres', './dist/messaging/postgres'],
+  ['./dossier-return', './dist/dossier-return/index'],
+  ['./dossier-return/sqlite', './dist/dossier-return/sqlite'],
+  ['./dossier-return/postgres', './dist/dossier-return/postgres'],
+] as const;
+
 describe('cluster-mesh workstation package surface', () => {
   it('declares version >= 0.33.0 and preserves the node:sqlite engines floor', () => {
     const match = /^(\d+)\.(\d+)\.(\d+)/.exec(manifest.version);
@@ -30,6 +39,15 @@ describe('cluster-mesh workstation package surface', () => {
       expect(manifest.exports[subpath]).toEqual({
         types: `./dist/${dir}/index.d.ts`,
         import: `./dist/${dir}/index.js`,
+      });
+    }
+  });
+
+  it('exports every PR #1293 return-flow subpath with dist import and types', () => {
+    for (const [subpath, distBase] of EXPECTED_RETURN_FLOW_EXPORTS) {
+      expect(manifest.exports[subpath]).toEqual({
+        types: `${distBase}.d.ts`,
+        import: `${distBase}.js`,
       });
     }
   });
