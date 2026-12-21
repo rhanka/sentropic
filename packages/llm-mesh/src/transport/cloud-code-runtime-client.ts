@@ -135,13 +135,24 @@ const cloudCodeToolConfig = (request: GenerateRequest): unknown => {
   };
 };
 
+// Cloud Code `fetchAvailableModels` (2026-12-19) announces Gemini 4 Helium
+// without the `4-` generation segment (`gemini-helium-{low,medium,high,xhigh}`),
+// while the canonical catalog / direct Gemini API id is `gemini-4-helium`.
+const CLOUD_CODE_WIRE_MODEL_ALIASES: Readonly<Record<string, string>> = {
+  'gemini-4-helium': 'gemini-helium',
+};
+
+const cloudCodeWireBaseModelId = (modelId: string): string =>
+  CLOUD_CODE_WIRE_MODEL_ALIASES[modelId] ?? modelId;
+
 // Cloud Code models with an announced xhigh wire id (agy models,
 // 2026-11-22: gemini-4-neon-xhigh and gemini-4-hydrogen-xhigh; Argon and
-// Carbon have no xhigh). Both xhigh and max map to XHIGH for these models;
-// every other model keeps clamping to HIGH.
+// Carbon have no xhigh; 2026-12-19: gemini-helium-xhigh). Both xhigh and max
+// map to XHIGH for these models; every other model keeps clamping to HIGH.
 const CLOUD_CODE_XHIGH_MODEL_IDS: ReadonlySet<string> = new Set([
   'gemini-4-neon',
   'gemini-4-hydrogen',
+  'gemini-helium',
 ]);
 
 const cloudCodeThinkingLevel = (request: GenerateRequest): 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH' | undefined => {
@@ -151,7 +162,7 @@ const cloudCodeThinkingLevel = (request: GenerateRequest): 'LOW' | 'MEDIUM' | 'H
   if (effort === 'medium') return 'MEDIUM';
   if (effort === 'xhigh' || effort === 'max') {
     const modelId = request.modelId ?? (typeof request.model === 'string' ? request.model : undefined);
-    if (modelId && CLOUD_CODE_XHIGH_MODEL_IDS.has(modelId)) return 'XHIGH';
+    if (modelId && CLOUD_CODE_XHIGH_MODEL_IDS.has(cloudCodeWireBaseModelId(modelId))) return 'XHIGH';
     return 'HIGH';
   }
   return 'HIGH';
@@ -207,18 +218,19 @@ const resolveWireModelId = (
   catalogue: CloudCodeModelCatalogue,
 ): string => {
   const modelId = requestedModelId(request);
+  const wireBaseModelId = cloudCodeWireBaseModelId(modelId);
   const available = new Set(catalogue.models);
   const thinkingLevel = cloudCodeThinkingLevel(request);
   if (thinkingLevel) {
-    const suffixedModelId = `${modelId}-${thinkingLevel.toLowerCase()}`;
+    const suffixedModelId = `${wireBaseModelId}-${thinkingLevel.toLowerCase()}`;
     if (available.has(suffixedModelId)) return suffixedModelId;
     if (thinkingLevel === 'XHIGH') {
-      const highModelId = `${modelId}-high`;
+      const highModelId = `${wireBaseModelId}-high`;
       if (available.has(highModelId)) return highModelId;
     }
   }
-  if (available.has(modelId)) return modelId;
-  const tieredModelId = `${modelId}-tiered`;
+  if (available.has(wireBaseModelId)) return wireBaseModelId;
+  const tieredModelId = `${wireBaseModelId}-tiered`;
   if (available.has(tieredModelId)) return tieredModelId;
   const effort = thinkingLevel?.toLowerCase() ?? 'default';
   // Typed like an upstream 404 so routing reports an unknown model instead of

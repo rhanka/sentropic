@@ -30,6 +30,21 @@ listenTierHosts(tier, directory, record);
 
 createControl((request, response) => {
   void (async () => {
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1:7443');
+    const match = /^\/api\/v1\/workspaces\/([^/]+)\/remote-verify$/u.exec(url.pathname);
+    if (request.method === 'GET' && match) {
+      const workspaceId = decodeURIComponent(match[1]);
+      const principalId = url.searchParams.get('principalId');
+      const tenantId = url.searchParams.get('tenantId');
+      if (workspaceId === 'ws-gate' && principalId === 'gate-owner' && tenantId === tier.tenantId) {
+        response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+          .end(JSON.stringify({ workspaceId: 'ws-gate', name: 'Gate Workspace' }));
+        return;
+      }
+      response.writeHead(404, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+        .end(JSON.stringify({ error: 'not_found' }));
+      return;
+    }
     if (request.method === 'POST') refusesAcquire = ((await json(request)) as { refuse?: boolean }).refuse === true;
     response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ workstationLive, tier: hosts, events }));
   })();

@@ -100,6 +100,7 @@ function assertWorkload(docs: Manifest[], tier: keyof typeof tiers, namespace: s
   for (const key of Object.keys(merged)) {
     assert.ok(!/^REMOTE_[A-Z0-9_]*_(?:SECRET|KEY|URL|CREDENTIAL)$/u.test(key), key + ' must be projected by reference');
   }
+  assert.equal(merged.REMOTE_CLUSTER_PROFILE, tier === 'preprod' ? 'qualification' : 'production');
   assert.equal(merged.REMOTE_TENANT_ID, 'sentropic');
   assert.equal(merged.REMOTE_OIDC_ISSUER, tiers[tier].issuer);
   assert.equal(merged.REMOTE_OIDC_CLIENT_ID, 'remote');
@@ -294,7 +295,7 @@ test('the platform request stages the complete required edge rule list for the k
   assert.equal(requests.length, 1, 'exactly one platform request is staged');
   const request = readFileSync(new URL(requests[0], requestDir), 'utf8');
   for (const path of ['/trunk/v1', '/ws/v1', '/auth/', '/api/v1/kill',
-    '/api/v1/reactivate', '/api/v1/quarantine/recover', '/enrolment/v1/']) {
+    '/api/v1/reactivate', '/api/v1/quarantine/recover', '/enrolment/v1/', '/enrolment/approve', '/api/v1/enrollment/']) {
     assert.ok(request.includes('`' + path + '`'), 'the request must stage an exact-host rule for ' + path);
   }
   assert.ok(request.includes('Path(`/`)'), 'the request must stage the browser shell entry');
@@ -491,7 +492,7 @@ test('the migration Job probes are executed end to end by a real-database witnes
   assert.ok(makefile.includes('grep -q "^# pass $(REMOTE_DB_EXPECTED_PASS)$$"'),
     'an all-skipped database run cannot read green: the pass count is pinned');
   const witnessText = readFileSync(witness, 'utf8');
-  // The witness applies both reviewed files in the Job's order as the
+  // The witness applies all three reviewed files in the Job's order as the
   // non-superuser migration login and executes the per-role probes plus the
   // barrier guard on real connections.
   for (const marker of ['step-up-schema.sql', 'audit-schema.sql', 'asMigration',
@@ -508,12 +509,9 @@ test('the migration Job probes are executed end to end by a real-database witnes
     'make test-remote-db is the entry point for the real-database witness');
 });
 
-test('the migration Job is the single executable owner of both reviewed SQL files', () => {
+test('the migration Job is the single executable owner of all three reviewed SQL files', () => {
   const sql = new URL('../deploy/sql/', import.meta.url);
-  // Both reviewed files are carried in deploy/sql: the step-up /
-  // control-state migration verbatim from the server branch (content stays
-  // server-owned) and this branch's audit schema, resolved to the extended
-  // r4 version.
+  // The enrollment store follows the control and audit schemas.
   assert.ok(existsSync(new URL('step-up-schema.sql', sql)), 'the step-up SQL is carried verbatim from the server branch');
   const auditSchema = readFileSync(new URL('audit-schema.sql', sql), 'utf8');
   // The audit file is resolved to the extended r4 version: write-ahead
@@ -525,14 +523,14 @@ test('the migration Job is the single executable owner of both reviewed SQL file
   assert.match(auditSchema, /run_state = 'running'/u);
   assert.match(auditSchema, /fenced_through_generation >= p_current_generation - 1/u);
 
-  // The generator carries both reviewed files, keyed by their own names, in
+  // The generator carries all three reviewed files, keyed by their own names, in
   // dependency order: the step-up migration creates remote.v1_control_state,
   // which the audit reconciler reads.
   const generator = read('../sql/kustomization.yaml') as unknown as { configMapGenerator: unknown };
   assert.deepEqual(generator.configMapGenerator,
-    [{ name: 'remote-sql', files: ['step-up-schema.sql', 'audit-schema.sql'] }]);
+    [{ name: 'remote-sql', files: ['step-up-schema.sql', 'audit-schema.sql', 'enrollment.sql'] }]);
 
-  // The Job applies both mounted files in the same order and names the server
+  // The Job applies all three mounted files in the same order and names the server
   // branch as the content owner of the step-up file, so first provisioning
   // needs no manual application with the owner credential.
   const job = read('base/migration-job.yaml');
@@ -543,6 +541,8 @@ test('the migration Job is the single executable owner of both reviewed SQL file
   assert.ok(script.includes('/sql/audit-schema.sql'), 'the Job applies the audit schema');
   assert.ok(script.indexOf('/sql/step-up-schema.sql') < script.indexOf('/sql/audit-schema.sql'),
     'the step-up migration is applied before the audit schema');
+  assert.ok(script.indexOf('/sql/audit-schema.sql') < script.indexOf('/sql/enrollment.sql'));
+  assert.match(script, /select accepted_services from remote\.cme_enrolments limit 0/u);
   // The Job fails closed when the server-side objects are missing, and the
   // presence check requires a distinct count of two, not "at least one". The
   // pg_tables column is `tablename`: `table_name` belongs to the

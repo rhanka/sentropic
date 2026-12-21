@@ -29,7 +29,7 @@ export function validate(receipt, expected) {
   if (!/^sha256:[a-f0-9]{64}$/.test(receipt.configDigest)) throw Error('Invalid config digest');
   if (!/^sha256:[a-f0-9]{64}$/.test(receipt.archiveDigest)) throw Error('Invalid archive digest');
   if (!receipt.producer?.job || !receipt.producer?.attempt) throw Error('Missing producer identity');
-  const producer = { api: 'build-api-image', 'api-tool': 'build-api-tool-image', ui: 'build-ui', e2e: 'build-e2e' }[expected.kind];
+  const producer = { api: 'build-api-image', 'api-tool': 'build-api-tool-image', ui: 'build-ui', e2e: 'build-e2e', remote: 'validate-remote' }[expected.kind];
   if (expected.runId !== 'local' && receipt.producer.job !== producer) throw Error('Wrong producer job');
   return receipt;
 }
@@ -54,8 +54,8 @@ export async function context(kind, ref, env = process.env) {
 }
 
 export async function main([mode, kind, ref, archive, file]) {
-  if (!['write', 'verify', 'loaded'].includes(mode) || !['api', 'api-tool', 'ui', 'e2e'].includes(kind) || !file) {
-    throw Error('Usage: image-receipt.mjs write|verify|loaded api|api-tool|ui|e2e ref archive receipt');
+  if (!['write', 'verify', 'loaded'].includes(mode) || !['api', 'api-tool', 'ui', 'e2e', 'remote'].includes(kind) || !file) {
+    throw Error('Usage: image-receipt.mjs write|verify|loaded api|api-tool|ui|e2e|remote ref archive receipt');
   }
   const expected = await context(kind, ref);
   if (mode === 'write') {

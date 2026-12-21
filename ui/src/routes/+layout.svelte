@@ -43,7 +43,7 @@
   import { loadModelCatalog } from '$lib/stores/modelCatalog';
 
   // Keep header visible on /auth/devices (required for navigation).
-  const AUTH_ROUTES = ['/auth/login', '/auth/register', '/auth/magic-link', '/auth/oauth'];
+  const AUTH_ROUTES = ['/auth/login', '/auth/register', '/auth/magic-link', '/auth/oauth', '/auth/federation'];
 
   // Public routes (accessible without authentication)
   const PUBLIC_ROUTES = [
@@ -52,6 +52,7 @@
     '/auth/register',
     '/auth/magic-link',
     '/auth/oauth',
+    '/auth/federation',
   ];
 
   // Routes protégées (nécessitent une authentification)
@@ -61,6 +62,7 @@
     '/folders',
     '/folder',
     '/initiative',
+    '/workspaces',
     '/matrix',
     '/dashboard',
     '/dashboard-tmp',
@@ -82,7 +84,8 @@
       path.startsWith('/organizations/') ||
       path.startsWith('/folders/') ||
       path.startsWith('/folder/') ||
-      path.startsWith('/initiative/')
+      path.startsWith('/initiative/') ||
+      path.startsWith('/workspaces/')
     ) {
       return true;
     }

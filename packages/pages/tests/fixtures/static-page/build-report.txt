@@ -1,0 +1,21 @@
+@sentropic/focus 0.6.0-rc.15 (focus dir /home/antoinefa/src/sentropic/.tmp/code-mode-study/.ds-render/node_modules/@sentropic/focus/dist)
+focus-build engine: /home/antoinefa/.npm-global/lib/node_modules/@sentropic/h2a/dist/focus-build.js
+validateDecisionDossierDocument: ok, 0 diagnostic
+validateDecisionDossierForPresentation: ok, 0 diagnostic
+validateDecisionDossierReadability: 0 issue(s)
+question cle-pages: ~125 words, 0.69 min at 180 words per minute, declared 1 min
+question cle-h2a: ~109 words, 0.61 min at 180 words per minute, declared 1 min
+shared text: ~149 words, 0.8 min; questions 2.0 min; total 2.8 min; declared budget 4 min (medium stakes)
+diagrams: 0 of 0 rendered into static narrow+wide SVGs
+data:image check: input 0 (0 inline + 0 source image(s)); study.html 0 (all data: 0); artifact.html 0 (all data: 0)
+banned-word check (4 files): none
+no-prefix check (4 files): 0 match
+study.html: 17976 chars; leaks of raw diagram source or English chrome: none
+artifact.html: 18246 chars; no doctype/html/head/body: ok; top title + claude viewport meta: ok; dark guards: ok
+design-system tokens: 7 custom properties from compileThemeWithModes(sentTechTheme), light and dark; missing: none
+answer & YAML block: 2 open question(s) of 2, 2 comment box(es), 6 option card(s) wired, copy + YAML buttons present; local only
+phone-width check (static): tables scroll in their own box, fixed wide rules outside frames: 0; ok
+standalone check: 0 relative/disallowed link(s) in study.html, 0 in artifact.html
+offline check: 0 external reference(s) in study.html, 0 in artifact.html
+title check: study.html <title> matches visible title; artifact <title> is "Clé d'accès Pages et h2a" (ok)
+RESULT: ok
