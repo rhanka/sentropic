@@ -1,62 +1,24 @@
 #!/usr/bin/env bash
-# Assert that the CI `ai` change-filter covers every AI-relevant service path.
+# Assert that the computed CI lane selection covers every AI-relevant service
+# path (Lot 3, owner decision 19/12, Track 01MA8VM2627DKA09YTE5T9TDR3).
 #
-# The AI test shards (test-api-ai) run only when `changes.ai` (or `changes.global`)
-# is true, but ci-gate still requires every selected AI shard to be green. A
-# false negative in the `ai` filter means: an AI service change skips the AI
-# shards while moving AI behavior -> silent regression. This script makes that
-# divergence a CI failure instead of a skipped suite.
+# The AI test shards (test-api-ai) run only when the computed `ai` lane (or
+# `global`) is true, but ci-gate still requires every selected AI shard to be
+# green. A false negative means: an AI service change skips the AI shards
+# while moving AI behavior -> silent regression.
 #
-# Coverage rule mirrors ci.yml: a path selects the AI shards when it matches an
-# `ai` pattern or a `global` pattern (the shard `if:` accepts either).
-# Patterns use dorny/paths-filter (minimatch) semantics: exact paths, `*`
-# (any run of characters) and `prefix/**` (a whole subtree).
+# The hand-written dorny `ai` filter was replaced by the computed selection
+# (AI_PATTERNS in scripts/ci/ci-affected-set-lanes.mjs); this guard replays
+# the computed selection over the same AI path inventory and fails when a
+# path selects neither `ai` nor `global`.
 #
-# When adding a new AI service, prompt config, or provider-routing path, add it
-# to the `AI_PATHS` list below AND to the `ai` filter in ci.yml; this script
-# fails until both agree.
+# When adding a new AI service, prompt config, or provider-routing path, add
+# it to AI_PATTERNS in ci-affected-set-lanes.mjs AND to AI_PATHS below; this
+# script fails until both agree.
 
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-
-CI="${CI_YML:-../.github/workflows/ci.yml}"
-[ -f "$CI" ] || CI=".github/workflows/ci.yml"
-
-fail=0
-
-# Extract the `- 'pattern'` entries of one dorny/paths-filter block from the `filters: |` literal.
-# POSIX awk only (no gawk 3-arg match). Anchored on the exact indentation of the
-# block: filter keys sit at 12 spaces, their entries at 14 — which also prevents
-# collisions with same-named keys elsewhere in the workflow.
-filter_patterns() {
-  awk -v want="$1" '
-    /^            [a-z_]+:[[:space:]]*$/ {
-      key = $0
-      gsub(/[[:space:]]/, "", key)
-      sub(/:$/, "", key)
-      inblock = (key == want)
-      next
-    }
-    inblock && /^              -[[:space:]]*\047/ {
-      line = $0
-      sub(/^[^\047]*\047/, "", line)
-      sub(/\047.*$/, "", line)
-      print line
-      next
-    }
-    inblock && $0 !~ /^[[:space:]]*-/ && $0 !~ /^[[:space:]]*$/ { inblock = 0 }
-  ' "$CI"
-}
-
-# Minimatch-style coverage: exact match, or `*`/`**` glob match.
-# In a bash `case` pattern `*` already spans `/`, so `prefix/**` covers the
-# whole subtree and `stem-*.ts` covers every sibling file with that stem.
-covers() {
-  local pattern="$1" path="$2"
-  case "$path" in ($pattern) return 0;; esac
-  return 1
-}
 
 # Every path the AI shards exercise: shard specs, service backends, prompt
 # configs, routes, and provider routing. Representative files stand in for
@@ -98,28 +60,4 @@ packages/llm-mesh/src/index.ts
 packages/llm-gateway/src/index.ts
 "
 
-patterns="$(filter_patterns ai; filter_patterns global)"
-if [ -z "$patterns" ]; then
-  echo "::error::could not read the 'ai' or 'global' filter block from $CI"
-  exit 1
-fi
-
-while IFS= read -r path; do
-  [ -n "$path" ] || continue
-  found=0
-  while IFS= read -r pattern; do
-    [ -n "$pattern" ] || continue
-    if covers "$pattern" "$path"; then found=1; break; fi
-  done <<< "$patterns"
-  if [ "$found" -eq 0 ]; then
-    echo "::error::$path exercises the AI shards but no 'ai' or 'global' change-filter matches it. A change there skips test-api-ai while moving AI behavior. Add it to the 'ai' filter in ci.yml (prefer directory globs over a hand list)."
-    fail=1
-  fi
-done <<< "$AI_PATHS"
-
-if [ "$fail" -ne 0 ]; then
-  echo "❌ CI ai change-filter misses AI service paths."
-  exit 1
-fi
-
-echo "✅ CI ai change-filter covers every listed AI service path."
+node scripts/ci/ci-affected-set-guards.mjs --check-ai-filters --ai-paths $AI_PATHS

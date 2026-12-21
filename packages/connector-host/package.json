@@ -1,7 +1,6 @@
 {
   "name": "@sentropic/connector-host",
   "version": "0.1.0",
-  "private": true,
   "description": "Pure provider-agnostic mount for @sentropic/mcp-platform connector adapters with injected deny-by-default host ports.",
   "type": "module",
   "license": "MIT",
@@ -23,13 +22,22 @@
     }
   },
   "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run tests"
   },
   "dependencies": {
-    "@sentropic/mcp-platform": "^0.3.0",
+    "@sentropic/mcp-platform": "^0.4.4",
     "hono": "^4.13.16"
   },
   "devDependencies": {

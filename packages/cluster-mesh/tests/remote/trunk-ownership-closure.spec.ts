@@ -562,6 +562,7 @@ describe('RM-C §8 operational ownership closure', () => {
       `${reference.from} -> ${String(reference.target)}#${reference.names.join(',')} [${reference.form}]`)).toEqual([
       'workstation/catalogue-privacy/privacy.ts -> trunk/index.ts#sanitizeTrunkLabel,TrunkCatalogueSourceRow [static-import]',
       'workstation/catalogue-privacy/types.ts -> trunk/index.ts#TrunkCatalogueSourceRow [static-import]',
+      'workstation/link/node-adapter.ts -> trunk/index.ts#createTrunkLinkOwner,TrunkAttachmentScope,TrunkInboundResult,TrunkLinkCapability,TrunkLinkOwner,TrunkLinkPhase,TrunkLinkTermination,TrunkOutboundResult,TrunkTransport [static-import]',
     ]);
     // A reference that looks operational must resolve; a broken one is a hole.
     expect(MODEL.unresolved.map((reference) =>
