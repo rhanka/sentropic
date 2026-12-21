@@ -3944,27 +3944,38 @@ jobs:
   # jobs and the release-receipts verdict, publish an immutable OCI artifact to
   # GHCR tagged release-receipt-<main sha> carrying release-receipt.json (per
   # image: configDigest, archiveDigest, pushed manifest digest; plus the
-  # tested_tree qualification and the api-tool image digest), pullable by main
-  # SHA by the sentropic-apps qualification workflow. BR5-EX1: additive job
-  # only; no existing job, gate or publish step is modified. Runs only when at
-  # least one image was actually published in this run; the tag is immutable
-  # (an existing tag is never overwritten — identical bytes are a no-op,
-  # different bytes fail). Tooling: runner docker only (no oras, no Python).
+  # tested_tree qualification, the api-tool image digest and the published
+  # library digests), pullable by main SHA by the sentropic-apps qualification
+  # workflow. BR5-EX1: additive job only; no existing job, gate or publish step
+  # is modified. Runs only on a push to main when at least one image was
+  # actually published in this run; the tag is immutable (an existing tag is
+  # never overwritten — identical bytes are a no-op, different bytes fail).
+  # Tooling: runner docker only (no oras, no Python).
+  # DURABLE OWNER ACTION (survives this branch's BRANCH.md): the GHCR package
+  # rhanka/sentropic-release-receipts is private by default on first push; make
+  # it public once in Chrome (package Settings -> change visibility) so
+  # stp-apps can pull release-receipt-<main sha> anonymously, same as the
+  # existing sentropic-api/ui/e2e/apps-remote packages.
   release-receipt-tag:
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
-    needs: [changes, release-receipts, publish-api-image, publish-ui-image, api-tool-registry-publish]
+    concurrency:
+      group: release-receipt-tag
+      cancel-in-progress: false
+    needs: [changes, release-receipts, publish-api-image, publish-ui-image, publish-remote-image, api-tool-registry-publish]
     if: >-
-      always() && !cancelled() && github.ref == 'refs/heads/main'
+      always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main'
       && inputs.decision_fixtures_only != true && inputs.capacity_publish_dry_run != true
       && needs.changes.result == 'success' && needs.release-receipts.result == 'success'
-      && (needs.publish-api-image.result == 'success' || needs.publish-ui-image.result == 'success')
+      && needs.api-tool-registry-publish.result == 'success'
+      && (needs.publish-api-image.result == 'success' || needs.publish-ui-image.result == 'success'
+        || needs.publish-remote-image.result == 'success')
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Log in to GHCR
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
@@ -3988,6 +3999,12 @@ jobs:
         with:
           name: ghcr-ui-publication
           path: tmp/release-receipt-tag
+      - name: Download the remote image publication receipt
+        if: needs.publish-remote-image.result == 'success'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: ghcr-remote-publication
+          path: tmp/release-receipt-tag
       - name: Resolve the api-tool image digest on the registry
         id: api-tool
         run: |
@@ -4004,10 +4021,10 @@ jobs:
       - name: Build the Q5 release receipt
         run: |
           set -eu
-          args=""
-          for kind in api ui e2e; do
+          set --
+          for kind in api ui e2e remote; do
             file="tmp/release-receipt-tag/${kind}-image.published.json"
-            if [ -f "$file" ]; then args="$args --${kind}-published $file"; fi
+            if [ -f "$file" ]; then set -- "$@" "--${kind}-published" "$file"; fi
           done
           node scripts/ci/release-receipt-oci.mjs build \
             --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
@@ -4019,14 +4036,15 @@ jobs:
             --qualification-attempt "${{ needs.changes.outputs.tested_attempt }}" \
             --qualification-head-sha "${{ needs.changes.outputs.tested_head }}" \
             --qualification-tree "${{ needs.changes.outputs.tested_tree_id }}" \
-            $args \
+            "$@" \
             --api-tool-image "${{ steps.api-tool.outputs.image }}" \
             --api-tool-digest "${{ steps.api-tool.outputs.digest }}" \
             --out release-receipt.json
       - name: Publish the immutable release-receipt OCI tag
+        env:
+          GHCR_TOKEN: ${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}
         run: node scripts/ci/release-receipt-oci.mjs push --sha "$GITHUB_SHA" --file release-receipt.json --workdir .
       - name: Upload the tagged release receipt
-        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-receipt-tag
