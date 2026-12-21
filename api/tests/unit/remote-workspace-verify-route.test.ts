@@ -89,4 +89,25 @@ describe('GET /api/v1/workspaces/:id/remote-verify', () => {
     });
     expect((await failing.request('/api/v1/workspaces/ws-1/remote-verify?principalId=u-1&tenantId=t-1')).status).toBe(503);
   });
+
+  it('binds the allowlist read from REMOTE_WORKSPACE_VERIFY_CLIENTS_JSON to the client tenant', async () => {
+    const verify = vi.fn(async () => ({ workspaceId: 'ws-1', name: 'Alpha Workspace' }));
+    const previous = process.env.REMOTE_WORKSPACE_VERIFY_CLIENTS_JSON;
+    process.env.REMOTE_WORKSPACE_VERIFY_CLIENTS_JSON = JSON.stringify({ 'remote-verifier': ['t-x'] });
+    try {
+      // allowlist option left undefined: the route reads the env at request time.
+      const app = mount({ guard: serviceGuard('remote-verifier'), verify });
+      const accepted = await app.request('/api/v1/workspaces/ws-1/remote-verify?principalId=u-1&tenantId=t-x');
+      expect(accepted.status).toBe(200);
+      expect(verify).toHaveBeenCalledWith({ principalId: 'u-1', tenantId: 't-x', workspaceId: 'ws-1' });
+
+      const refused = await app.request('/api/v1/workspaces/ws-1/remote-verify?principalId=u-1&tenantId=t-other');
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toEqual({ error: 'forbidden_tenant' });
+      expect(verify).toHaveBeenCalledTimes(1);
+    } finally {
+      if (previous === undefined) delete process.env.REMOTE_WORKSPACE_VERIFY_CLIENTS_JSON;
+      else process.env.REMOTE_WORKSPACE_VERIFY_CLIENTS_JSON = previous;
+    }
+  });
 });
