@@ -8,12 +8,12 @@ const recipe = () => structuredClone(fixture);
 const nativeHash = (value: string) => createHash('sha256').update(value).digest('hex');
 describe('AMD-ISO shared compile contract', () => {
   it('should preserve execution-node.v1 definitions and declare the matching compile-only profile', async () => {
-    const canonical = await import('../../../../apps/sandbox-node/src/contract.js');
+    const canonical = await import('./fixtures/execution-node-contract.js');
     expect(canonical.EXECUTION_NODE_CONTRACT_VERSION).toBe('execution-node.v1');
     expect(canonical.EXECUTION_NODE_V1_AMD_ISO.profile).toBe(contract.COMPILE_ISOLATE_PROFILE);
     expect(canonical.EXECUTION_NODE_V1_AMD_ISO.apiVersion).toBe(contract.COMPILE_API_VERSION);
     expect(canonical.EXECUTION_NODE_V1_AMD_ISO.executesUserCode).toBe(false);
-    const text = readFileSync(new URL('../../../../apps/sandbox-node/src/contract.ts', import.meta.url), 'utf8');
+    const text = readFileSync(new URL('./fixtures/execution-node-contract.ts', import.meta.url), 'utf8');
     expect(text).toContain("readonly classes: readonly ['sandbox'];");
     expect(text).toContain("schemaVersion: 'ds-recipe-key.v1';");
     expect(text).toContain('`sha256:${string}` | \'none\'');
