@@ -160,11 +160,19 @@ export function createFileCapacityAdmission(input: {
       if (!st.isFile() || (uid !== undefined && st.uid !== uid) || (st.mode & 0o022) !== 0) {
         throw new Error('unsafe capacity lock file');
       }
-      const res = spawnSync(flockBin, ['--exclusive', '--timeout', '30', '3'], {
-        stdio: ['ignore', 'ignore', 'ignore', fd], env: {},
-      });
-      if (res.error) throw res.error;
-      if (res.signal || res.status !== 0) throw new Error(`capacity flock failed: ${res.signal ?? res.status}`);
+      // Short flags (-x -n) work on both util-linux and BusyBox flock (e.g. Wolfi/base/node-dev:26).
+      const deadline = Date.now() + 30_000;
+      const pause = new Int32Array(new SharedArrayBuffer(4));
+      for (;;) {
+        const res = spawnSync(flockBin, ['-x', '-n', '3'], {
+          stdio: ['ignore', 'ignore', 'ignore', fd], env: {},
+        });
+        if (res.error) throw res.error;
+        if (!res.signal && res.status === 0) break;
+        if (res.signal || res.status !== 1) throw new Error(`capacity flock failed: ${res.signal ?? res.status}`);
+        if (Date.now() >= deadline) throw new Error('capacity flock timed out');
+        Atomics.wait(pause, 0, 0, 25);
+      }
       return fn();
     } finally {
       closeSync(fd);
