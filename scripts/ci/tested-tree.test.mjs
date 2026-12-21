@@ -225,7 +225,9 @@ test('should validate a recorded qualification reference for every receipt consu
 test('should skip only test members of the real workflow and keep build, publication and preproduction', () => {
   const changes = Object.fromEntries(Object.keys(ci.jobs.changes.outputs).map(key =>
     [key, ['engram_e2', 'tested_tree'].includes(key) ? 'false' : 'true']));
-  const context = main(changes);
+  const defaultFull = workflowExpected(ci, main(changes));
+  assert.equal(defaultFull.find(row => row.job === 'deploy-preprod').selected, false);
+  const context = { ...main(changes), vars: { LEGACY_DEPLOY_PREPROD: 'enabled' } };
   const full = workflowExpected(ci, context);
   const executedNames = full.filter(row => row.selected).map(row => row.job);
   const realJobs = prJobs([...executedNames, 'ci-gate']);
