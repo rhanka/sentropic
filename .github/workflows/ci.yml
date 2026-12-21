@@ -886,6 +886,7 @@ jobs:
             {"changes": ${{ toJSON(steps.filter.outputs) }}, "event": "${{ github.event_name }}",
             "testedTree": "${{ steps.tested_tree_capture.outcome == 'success' && 'tested-tree.json' || '' }}",
             "ref": "${{ github.ref }}", "inputs": {"bootstrap_publish_target": "${{ inputs.bootstrap_publish_target || 'none' }}", "capacity_publish_dry_run": ${{ inputs.capacity_publish_dry_run || false }}},
+            "vars": {"LEGACY_DEPLOY_PREPROD": ${{ toJSON(vars.LEGACY_DEPLOY_PREPROD || '') }}},
             "identity": {"runId": "${{ github.run_id }}", "attempt": "${{ github.run_attempt }}",
             "headSha": "${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}"}}
         run: |
@@ -1950,8 +1951,13 @@ jobs:
         run: make -f packages/remote/Makefile test-remote-image ENV=test-ci-remote
       - name: Drive the candidate image with a real browser
         run: make -f packages/remote/Makefile test-remote-browser ENV=test-ci-remote
+      # Temporary PR/main exception (BR1294-EX1): accept only the 6 exact recorded
+      # workspace-id-pending failures in expected-failures.json; any other failure
+      # or changed message stays red. Removal condition: H2A PR-H1 published +
+      # interop pin bump -> restore strict in both validate-remote and
+      # publish-remote-image.
       - name: Hold the trunk of the candidate image with the published h2a client
-        run: make -f packages/remote/Makefile test-remote-interop ENV=test-ci-remote
+        run: make -f packages/remote/Makefile test-remote-interop INTEROP_STRICT=0 ENV=test-ci-remote
       - name: Save tested Remote candidate image as artifact
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: make ci-save-image IMAGE_KIND=remote IMAGE_REF=sentropic-remote:test-ci-remote ENV=test-ci-remote
@@ -3112,6 +3118,13 @@ jobs:
           path: .
       - name: Load and verify tested Remote candidate
         run: make ci-load-image IMAGE_KIND=remote IMAGE_REF=sentropic-remote:test-ci-remote ENV=test-ci-publish
+      # Temporary publication exception (BR1294-EX1): accept only the 6 exact
+      # recorded workspace-id-pending failures in expected-failures.json while
+      # H2A PR-H1 is pending; any other failure or changed message still blocks
+      # publication. Removal condition: H2A PR-H1 published + interop pin bump
+      # -> restore strict in both validate-remote and publish-remote-image.
+      - name: Hold the trunk of the candidate image with the published h2a client
+        run: make -f packages/remote/Makefile test-remote-interop REMOTE_IMAGE=sentropic-remote:test-ci-remote INTEROP_STRICT=0 ENV=test-ci-publish
       - name: Log in to GHCR
         run: make docker-login ENV=test-ci-publish
       - name: Publish tested Remote candidate by immutable main sha
@@ -4062,8 +4075,14 @@ jobs:
     # a skipped receipt is only accepted for a fully skipped delivery (or a capacity
     # dry run, which keeps its existing scheduling behavior). The train-lock signal
     # reaches this gate through the receipt verdict, never as a direct chain edge.
+    # BR1294-EX2 (owner order, 2026-12-20): legacy main -> preprod deploy is
+    # disabled by default until sentropic-apps completes its zero-diff takeover
+    # of preprod/prod as-is. Removal condition: sentropic-apps zero-diff
+    # takeover, then D1 deletes this job. Rollback: set repository variable
+    # LEGACY_DEPLOY_PREPROD=enabled.
     if: >-
       always() && github.ref == 'refs/heads/main' && !cancelled()
+      && vars.LEGACY_DEPLOY_PREPROD == 'enabled'
       && inputs.decision_fixtures_only != true
       && needs.publish-api-image.result != 'failure'
       && needs.publish-ui-image.result != 'failure'
