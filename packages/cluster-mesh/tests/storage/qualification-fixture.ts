@@ -13,13 +13,11 @@
 // same installed @sentropic/engram-live streamGitHistory parsers and sentinel
 // checks in both modes, with ZERO Python and ZERO mocks.
 
-import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  createSafeGitExecutor,
   type GitLaunch,
   type GitProcess,
   type GitProcessPort,
@@ -43,11 +41,6 @@ export interface Q0PreparedCorpus {
   readonly port: GitProcessPort;
   readonly cleanup: () => void;
 }
-
-const detectGitExecutable = (): string | null => {
-  const probe = spawnSync('git', ['--version'], { encoding: 'utf8' });
-  return probe.status === 0 ? 'git' : null;
-};
 
 const deterministicHexOid = (label: string): string =>
   createHash('sha1').update(label, 'utf8').digest('hex');
@@ -350,161 +343,15 @@ const createWireProtocolGitPort = (
   };
 };
 
-const buildRealGitRepository = async (
-  gitBin: string,
-  repoDir: string,
-  spec: Q0TierSpec,
-  mainRef: 'refs/heads/main',
-  prRef: 'refs/pull/1501/head',
-): Promise<{ readonly mainHeadOid: string; readonly prHeadOid: string }> => {
-  const init = spawnSync(gitBin, ['init', '--bare', '--initial-branch=main', repoDir], { encoding: 'utf8' });
-  if (init.status !== 0) {
-    throw new Error(`git init failed: ${init.stderr}`);
-  }
-
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(gitBin, ['--git-dir', repoDir, 'fast-import', '--quiet'], {
-      stdio: ['pipe', 'ignore', 'pipe'],
-    });
-    let stderr = '';
-    child.stderr.on('data', (chunk) => {
-      stderr += String(chunk);
-    });
-    child.on('error', reject);
-    child.on('exit', (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(`git fast-import exited ${code}: ${stderr}`));
-    });
-
-    const baseTs = 1_700_000_000;
-    const writeLine = (line: string): boolean => child.stdin.write(line);
-
-    let mark = 1;
-    let mainMark = 0;
-    let sideMark = 0;
-    let mainCount = 0;
-    let prBaseMark = 1;
-    const prBaseTarget = Math.max(1, Math.floor(spec.mainCommits / 2));
-
-    const emitNext = () => {
-      let ok = true;
-      while (ok && mainCount < spec.mainCommits) {
-        const idx = mainCount;
-        const isMerge = mainMark > 0 && sideMark > 0;
-        const curMark = mark++;
-        const content = `export const rev_${idx} = ${idx};\n`;
-        const msg = isMerge ? `Merge side into main (#${idx})` : `Commit main #${idx}`;
-        const filePath = `src/mod-${String(idx % 64).padStart(2, '0')}/file-${String(idx).padStart(6, '0')}.ts`;
-        let block =
-          `commit ${mainRef}\n` +
-          `mark :${curMark}\n` +
-          `committer Q0 Fixture <q0@example.com> ${baseTs + idx} +0000\n` +
-          `data ${Buffer.byteLength(msg, 'utf8')}\n${msg}\n`;
-        if (mainMark > 0) block += `from :${mainMark}\n`;
-        if (isMerge) {
-          block += `merge :${sideMark}\n`;
-          sideMark = 0;
-        }
-        block += `M 100644 inline ${filePath}\ndata ${Buffer.byteLength(content, 'utf8')}\n${content}\n`;
-        ok = writeLine(block);
-
-        const prevMain = mainMark;
-        mainMark = curMark;
-        mainCount += 1;
-        if (mainCount === prBaseTarget) prBaseMark = curMark;
-
-        if (
-          !isMerge &&
-          spec.mergeEvery > 2 &&
-          (idx + 1) % spec.mergeEvery === 0 &&
-          mainCount + 1 < spec.mainCommits &&
-          prevMain > 0
-        ) {
-          const sMark = mark++;
-          const sContent = `export const side_${idx + 1} = ${idx + 1};\n`;
-          const sMsg = `Side branch commit #${idx + 1}`;
-          const sBlock =
-            `commit refs/heads/q0-side-tmp\n` +
-            `mark :${sMark}\n` +
-            `committer Q0 Fixture <q0@example.com> ${baseTs + idx + 1} +0000\n` +
-            `data ${Buffer.byteLength(sMsg, 'utf8')}\n${sMsg}\n` +
-            `from :${prevMain}\n` +
-            `M 100644 inline src/side/branch-${String(idx + 1).padStart(6, '0')}.ts\n` +
-            `data ${Buffer.byteLength(sContent, 'utf8')}\n${sContent}\n`;
-          ok = writeLine(sBlock);
-          sideMark = sMark;
-          mainCount += 1;
-        }
-      }
-
-      if (!ok) {
-        child.stdin.once('drain', emitNext);
-        return;
-      }
-
-      // Emit PR #1501 branch commits
-      let prMark = prBaseMark;
-      let prIdx = 0;
-      const emitPr = () => {
-        let prOk = true;
-        while (prOk && prIdx < spec.prCommits) {
-          const curMark = mark++;
-          const content = `export const pr1501_${prIdx} = ${prIdx};\n`;
-          const msg = `PR #1501 commit ${prIdx + 1}/${spec.prCommits}`;
-          const block =
-            `commit ${prRef}\n` +
-            `mark :${curMark}\n` +
-            `committer Q0 Fixture <q0@example.com> ${baseTs + spec.mainCommits + 100 + prIdx} +0000\n` +
-            `data ${Buffer.byteLength(msg, 'utf8')}\n${msg}\n` +
-            `from :${prMark}\n` +
-            `M 100644 inline src/pr1501/change-${String(prIdx).padStart(4, '0')}.ts\n` +
-            `data ${Buffer.byteLength(content, 'utf8')}\n${content}\n`;
-          prOk = writeLine(block);
-          prMark = curMark;
-          prIdx += 1;
-        }
-        if (!prOk) {
-          child.stdin.once('drain', emitPr);
-          return;
-        }
-        child.stdin.end('done\n');
-      };
-      emitPr();
-    };
-    emitNext();
-  });
-
-  // Drop temporary side ref so only refs/heads/main and refs/pull/1501/head remain as roots
-  spawnSync(gitBin, ['--git-dir', repoDir, 'update-ref', '-d', 'refs/heads/q0-side-tmp'], { encoding: 'utf8' });
-  const mainHeadOid = spawnSync(gitBin, ['--git-dir', repoDir, 'rev-parse', mainRef], { encoding: 'utf8' }).stdout.trim();
-  const prHeadOid = spawnSync(gitBin, ['--git-dir', repoDir, 'rev-parse', prRef], { encoding: 'utf8' }).stdout.trim();
-  return { mainHeadOid, prHeadOid };
-};
-
 export const prepareQ0Corpus = async (tier: Q0Tier): Promise<Q0PreparedCorpus> => {
   const spec = Q0_CORPUS_TIERS[tier];
   const mainRef = 'refs/heads/main' as const;
   const prRef = 'refs/pull/1501/head' as const;
   const repoDir = mkdtempSync(join(tmpdir(), `cm-q0-${tier}-`));
 
-  const gitBin = detectGitExecutable();
-  if (gitBin) {
-    const { mainHeadOid, prHeadOid } = await buildRealGitRepository(gitBin, repoDir, spec, mainRef, prRef);
-    const port = createSafeGitExecutor({ gitExecutable: gitBin });
-    return Object.freeze({
-      spec,
-      fixtureSource: 'git-binary' as const,
-      repoDir,
-      mainRef,
-      prRef,
-      mainHeadOid,
-      prHeadOid,
-      expectedTotalUniqueCommits: spec.mainCommits + spec.prCommits,
-      port,
-      cleanup: () => rmSync(repoDir, { recursive: true, force: true }),
-    });
-  }
-
+  // Use the wire-exact GitProcessPort fixture consistently across container
+  // images (@sentropic/engram-live's createSafeGitExecutor does not implement
+  // GitProcessPort; its previous git-binary branch was unreachable on Debian).
   const dag = buildDeterministicDag(spec);
   const port = createWireProtocolGitPort(dag, mainRef, prRef);
   return Object.freeze({
