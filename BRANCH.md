@@ -18,7 +18,12 @@
   - `scripts/ci/release-receipt-oci-shape.mjs` (receipt build/validate, array of images)
   - `scripts/ci/release-receipt-oci-registry.mjs` (GHCR reads, immutability guard, OCI push)
   - `scripts/ci/release-receipt-oci-shape.test.mjs`
+  - `scripts/ci/release-receipt-oci-shape-fixtures.mjs` (added in the Helium fix round)
+  - `scripts/ci/release-receipt-oci-libraries.test.mjs` (added in the Helium fix round)
   - `scripts/ci/release-receipt-oci-registry.test.mjs`
+  - `scripts/ci/release-receipt-oci-cli-fixtures.mjs` (added in the Helium fix round)
+  - `scripts/ci/release-receipt-oci-cli.test.mjs` (added in the Helium fix round)
+  - `scripts/ci/release-receipt-oci-push.test.mjs` (added in the Helium fix round)
   - `scripts/ci/release-receipt-oci-wiring.test.mjs`
 - **Forbidden Paths (must not change in this branch)**:
   - `docker-compose*.yml`
@@ -42,7 +47,11 @@
   - Impact: exactly one additive `.PHONY` target `test-ci-release-receipt-oci` (3 lines) mirroring `test-ci-release-receipts`; no existing target modified.
   - Rollback: delete the 3-line target and its invocation line in `ci.yml`.
 - [x] `attention` Tooling: `oras` is not present on GitHub `ubuntu-latest` runners and not installed anywhere in this repo; the OCI artifact is pushed with the runner's own `docker` (scratch image + `docker push`, same mechanism as `scripts/ci/api-tool-registry.mjs`) and verified through the anonymous GHCR token flow already implemented in `scripts/ci/public-image.mjs`. No new container image, no Python.
-- [x] `attention` GHCR package visibility: the new package `rhanka/sentropic-release-receipts` is created private by default on first push; making it anonymously pullable by stp-apps is a one-time owner action in Chrome (package Settings -> change visibility to public), same as the existing `sentropic-api`/`sentropic-ui`/`sentropic-e2e`/`sentropic-ci-toolbox` packages (all verified anonymously pullable on 2026-12-20). The publisher job itself verifies the push with the workflow token; the anonymous-pull check runs once the package is public.
+- [x] `attention` GHCR package visibility: the new package `rhanka/sentropic-release-receipts` is created private by default on first push; making it anonymously pullable by stp-apps is a one-time owner action in Chrome (package Settings -> change visibility to public), same as the existing `sentropic-api`/`sentropic-ui`/`sentropic-e2e`/`sentropic-ci-toolbox` packages (all verified anonymously pullable on 2026-12-20). The publisher job itself verifies the push with the workflow token (authenticated GHCR reads via `GHCR_TOKEN`, Helium fix round finding 3); the anonymous-pull check runs once the package is public. A durable comment next to the job in `ci.yml` carries this owner action so it survives this BRANCH.md (Helium fix round finding 10).
+- [x] `clarification` `BR5-EX3` — Helium cross-review fix round (PR #1302, REVIEW-helium-round1.md, CHANGES REQUESTED).
+  - Rationale: the independent Helium review found 6 blocking findings on the first implementation: (1) docker refs missing the `ghcr.io/` host (would push to Docker Hub), (2) the immutability guard read `manifest.layers[0].annotations` while `docker build` LABEL writes the image config, (3) anonymous-only GHCR reads break on the private-by-default package, (4) the `remote` image and published library digests were missing from the receipt, (5) an unpinned `docker/setup-buildx-action@v4`, (6) tests that did not exercise the real push path. All are fixed in this round; findings 7-10 (cross-checks, trigger hardening, shell/test hygiene, owner-action durability) are fixed too.
+  - Impact: `scripts/ci/release-receipt-oci-registry.mjs` rewritten (ghcr.io-qualified `dockerRef`, config-label guard via the config blob, Basic-authenticated `/token` with `GHCR_TOKEN`, `--provenance=false`); `release-receipt-oci-shape.mjs` extended (`libraries` from `verdict.evidence.publications`, `remote` kind, sourceSha/image-pin cross-checks, tree validation); `release-receipt-oci.mjs` extended (`--remote-published`, `GHCR_TOKEN` env, push-mode sha cross-check, injectable fetch/push for tests); `ci.yml` job hardened (needs/if include `publish-remote-image` + `api-tool-registry-publish` success + `github.event_name == 'push'`, pinned buildx SHA, `ghcr-remote-publication` download, quoted `set --` args, concurrency group, durable owner-action comment); new `release-receipt-oci-cli.test.mjs`; Makefile target runs 4 test files. No existing job, gate or publish step modified; deploy-preprod hold intact; image build jobs untouched.
+  - Rollback: revert the fix-round commits on this branch (they only touch the Q5 files listed in Allowed Paths + the `release-receipt-tag` job block + the Makefile target line); the pre-fix state is the previous commit on this branch.
 
 ## AI Flaky tests
 - [x] Deterministic static/unit tests only (node:test, no network, no Docker daemon required for the shape/guard tests); no live AI calls.
@@ -70,6 +79,12 @@
   - [x] `scripts/ci/release-receipt-oci-registry.test.mjs`: immutability guard (absent tag passes, identical bytes no-op, different bytes refused, unexpected manifest refused) + `readRemoteManifest` (404→null, digest verification, HTTP errors).
   - [x] `scripts/ci/release-receipt-oci-wiring.test.mjs`: workflow wiring (job exists, needs, main-only, packages: write, artifact downloads, test invocation).
   - [x] Lot gate: `make test-ci-release-receipt-oci ENV=test-ci-capacity` green locally in Docker.
+- [x] **Lot 5 — Helium fix round (REVIEW-helium-round1.md, all findings)**
+  - [x] Findings 1-3 (registry): ghcr.io-qualified docker refs, config-label immutability guard, authenticated GHCR reads, `--provenance=false`.
+  - [x] Findings 4+7 (shape/CLI): `remote` image + published library digests in the receipt, sourceSha/image-pin/tree cross-checks.
+  - [x] Findings 5+8+9+10 (ci.yml): pinned buildx, `publish-remote-image` wiring, `github.event_name == 'push'`, api-tool result gate, concurrency, quoted args, upload-artifact on success only, durable owner-action comment.
+  - [x] Finding 6 (tests): real pushed-structure fixture (config labels), `pushReceiptArtifact` tests, CLI build/push test files, wiring tests for pinning/remote/token/deploy-hold. Test files split into ≤150-line modules with shared fixture files (`*-fixtures.mjs`).
+  - [x] Lot gate: `make test-ci-release-receipt-oci ENV=test-ci-capacity` green (34 tests), `make test-ci-expected-results` + `make ci-capacity-policy` + `make test-ci-release-receipts` + `make test-ci-static` green.
 - [x] **Lot 4 — Final validation**
   - [x] `make scope-check` before every commit (PASS C2 on all 7 commits; exception ids renamed `BRQ5-EXn` → `BR5-EXn` to match the harness grammar `/^BR\d+[a-z]?-EX\d+$/`).
   - [x] Atomic commits (7 commits, each ≤150 lines), selective `git add`, separate `make commit MSG="..."`.

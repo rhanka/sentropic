@@ -864,7 +864,7 @@ test-ci-release-receipts: ci-test-env ## Reject untested releases: required chec
 
 .PHONY: test-ci-release-receipt-oci
 test-ci-release-receipt-oci: ci-test-env ## Q5 OCI release-receipt tag: receipt shape, immutability guard, ci.yml wiring (BR5-EX2)
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace:ro" -w /workspace $(MANIFEST_GUARD_IMAGE) sh -ec '$(CI_EXPECTED_TOOLS); node --test scripts/ci/release-receipt-oci-shape.test.mjs scripts/ci/release-receipt-oci-registry.test.mjs scripts/ci/release-receipt-oci-wiring.test.mjs'
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace:ro" -w /workspace $(MANIFEST_GUARD_IMAGE) sh -ec '$(CI_EXPECTED_TOOLS); node --test scripts/ci/release-receipt-oci-shape.test.mjs scripts/ci/release-receipt-oci-libraries.test.mjs scripts/ci/release-receipt-oci-registry.test.mjs scripts/ci/release-receipt-oci-cli.test.mjs scripts/ci/release-receipt-oci-push.test.mjs scripts/ci/release-receipt-oci-wiring.test.mjs'
 
 .PHONY: test-ci-api-tool-runtime
 test-ci-api-tool-runtime: ci-test-env ## Verify npm runners and rebuilt esbuild Node interfaces
