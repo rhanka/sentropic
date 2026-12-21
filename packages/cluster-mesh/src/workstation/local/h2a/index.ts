@@ -3,7 +3,9 @@
  *
  * Verbatim port of h2a `packages/h2a/src/{runtime,registry}` (big bang P1-P7).
  * Registration seams for host-injected edges (P8) are exported from
- * `./inject-ports.js`.
+ * `./inject-ports.js`: call every `registerX(impl)` at startup, then
+ * `assertInjected()` to fail fast on a missing edge. `INJECTION_MANIFEST`
+ * lists all 17 seams.
  */
 
 export * from "./inject-ports.js";
