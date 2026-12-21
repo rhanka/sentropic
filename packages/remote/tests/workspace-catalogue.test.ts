@@ -225,28 +225,46 @@ test('createRemoteServer forwards verifyWorkspace to RemoteBroker and fails clos
   }
 });
 
-test('readMondayServerConfig validates REMOTE_API_BASE_URL and REMOTE_API_BEARER_TOKEN_REF', () => {
+test('readMondayServerConfig validates REMOTE_API_* client credentials and rejects legacy static bearer', () => {
   const pub = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString();
   const readCredential = (path: string) =>
     path.endsWith('REMOTE_PINNED_NODE_PUBLIC_KEY') ? pub : randomBytes(32).toString('base64');
   const now = () => Date.parse(preprodConfig.REMOTE_V1_EXPIRES_AT) - 86_400_000;
   const base = { ...preprodConfig, REMOTE_AUDIT_BACKEND: 'postgres', REMOTE_UTC_ERROR_BOUND_MS: '100' };
   const ok = readMondayServerConfig(
-    { ...base, REMOTE_API_BASE_URL: 'https://api.example.test', REMOTE_API_BEARER_TOKEN_REF: 'remote-api-token' },
+    {
+      ...base,
+      REMOTE_API_BASE_URL: 'https://api.example.test',
+      REMOTE_API_CLIENT_ID: 'remote-preprod',
+      REMOTE_API_CLIENT_SECRET_REF: 'remote-api-client',
+      REMOTE_API_TOKEN_ENDPOINT: 'https://auth.example.test/api/v1/auth/oauth/token',
+    },
     { readCredential, now },
   );
   assert.equal(ok.apiBaseUrl, 'https://api.example.test');
-  assert.equal(ok.apiBearerTokenRef, 'remote-api-token');
+  assert.equal(ok.apiClientId, 'remote-preprod');
+  assert.equal(ok.apiClientSecretRef, 'remote-api-client');
+  assert.equal(ok.apiTokenEndpoint, 'https://auth.example.test/api/v1/auth/oauth/token');
   assert.throws(() => readMondayServerConfig({ ...base, REMOTE_API_BASE_URL: 'ftp://bad.test' }, { readCredential, now }),
     /REMOTE_API_BASE_URL/u);
-  assert.throws(() => readMondayServerConfig({ ...base, REMOTE_API_BEARER_TOKEN_REF: 'remote-api-token' }, { readCredential, now }),
+  assert.throws(() => readMondayServerConfig({ ...base, REMOTE_API_CLIENT_ID: 'remote-preprod', REMOTE_API_CLIENT_SECRET_REF: 'remote-api-client' }, { readCredential, now }),
+    /REMOTE_API_BASE_URL/u);
+  assert.throws(() => readMondayServerConfig({ ...base, REMOTE_API_BASE_URL: 'https://api.example.test', REMOTE_API_CLIENT_ID: 'remote-preprod' }, { readCredential, now }),
+    /REMOTE_API_CLIENT_SECRET_REF/u);
+  assert.throws(() => readMondayServerConfig({ ...base, REMOTE_API_BASE_URL: 'https://api.example.test', REMOTE_API_CLIENT_SECRET_REF: 'remote-api-client' }, { readCredential, now }),
+    /REMOTE_API_CLIENT_ID/u);
+  assert.throws(() => readMondayServerConfig({ ...base, REMOTE_API_BASE_URL: 'https://api.example.test', REMOTE_API_CLIENT_ID: 'remote-preprod', REMOTE_API_CLIENT_SECRET_REF: 'remote-api-client', REMOTE_API_TOKEN_ENDPOINT: 'ftp://bad.test/token' }, { readCredential, now }),
+    /REMOTE_API_TOKEN_ENDPOINT/u);
+  assert.throws(() => readMondayServerConfig({ ...base, REMOTE_API_BASE_URL: 'https://api.example.test', REMOTE_API_TOKEN_ENDPOINT: 'https://auth.example.test/token' }, { readCredential, now }),
+    /REMOTE_API_CLIENT_ID/u);
+  assert.throws(() => readMondayServerConfig({ ...base, REMOTE_API_BASE_URL: 'https://api.example.test', REMOTE_API_BEARER_TOKEN_REF: 'remote-api-token' }, { readCredential, now }),
     /REMOTE_API_BEARER_TOKEN_REF/u);
 });
 
-test('REMOTE_API_BEARER_TOKEN_REF resolves via credentialFile (env key, never Secret name)', async () => {
+test('REMOTE_API_CLIENT_SECRET_REF resolves via credentialFile (env key, never Secret name)', async () => {
   assert.equal(
-    credentialFile('REMOTE_API_BEARER_TOKEN_REF'),
-    credentialDirectory + '/REMOTE_API_BEARER_TOKEN',
+    credentialFile('REMOTE_API_CLIENT_SECRET_REF'),
+    credentialDirectory + '/REMOTE_API_CLIENT_SECRET',
   );
   const pub = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString();
   const baseValues: Record<string, string> = {
@@ -263,19 +281,20 @@ test('REMOTE_API_BEARER_TOKEN_REF resolves via credentialFile (env key, never Se
     REMOTE_AUDIT_BACKEND: 'postgres',
     REMOTE_UTC_ERROR_BOUND_MS: '100',
     REMOTE_API_BASE_URL: 'https://api.example.test',
-    REMOTE_API_BEARER_TOKEN_REF: 'shared-api-secret',
+    REMOTE_API_CLIENT_ID: 'remote-preprod',
+    REMOTE_API_CLIENT_SECRET_REF: 'shared-api-secret',
   };
   assert.equal(
-    readRemoteConfig({ ...preprodConfig, REMOTE_API_BEARER_TOKEN_REF: 'shared-api-secret' }).secretRefs.REMOTE_API_BEARER_TOKEN_REF,
+    readRemoteConfig({ ...preprodConfig, REMOTE_API_CLIENT_SECRET_REF: 'shared-api-secret' }).secretRefs.REMOTE_API_CLIENT_SECRET_REF,
     'shared-api-secret',
   );
   assert.throws(
-    () => readRemoteConfig({ ...preprodConfig, REMOTE_API_BEARER_TOKEN_REF: 'Bad_Ref' }),
-    /REMOTE_API_BEARER_TOKEN_REF/u,
+    () => readRemoteConfig({ ...preprodConfig, REMOTE_API_CLIENT_SECRET_REF: 'Bad_Ref' }),
+    /REMOTE_API_CLIENT_SECRET_REF/u,
   );
   const canonicalFiles = new Map([
     ...Object.entries(baseValues).map(([k, v]) => [credentialDirectory + '/' + k, v] as const),
-    [credentialFile('REMOTE_API_BEARER_TOKEN_REF'), 'svc-bearer-value'] as const,
+    [credentialFile('REMOTE_API_CLIENT_SECRET_REF'), 'svc-client-secret-value'] as const,
   ]);
   const readPaths: string[] = [];
   const canonicalReader = (path: string) => {
@@ -295,12 +314,12 @@ test('REMOTE_API_BEARER_TOKEN_REF resolves via credentialFile (env key, never Se
     log: () => {},
   });
   await runtime.stop();
-  assert.equal(readPaths.includes(credentialDirectory + '/REMOTE_API_BEARER_TOKEN'), true);
+  assert.equal(readPaths.includes(credentialDirectory + '/REMOTE_API_CLIENT_SECRET'), true);
   assert.equal(readPaths.includes(credentialDirectory + '/shared-api-secret'), false);
 
   const secretNamedFiles = new Map([
     ...Object.entries(baseValues).map(([k, v]) => [credentialDirectory + '/' + k, v] as const),
-    [credentialDirectory + '/shared-api-secret', 'svc-bearer-value'] as const,
+    [credentialDirectory + '/shared-api-secret', 'svc-client-secret-value'] as const,
   ]);
   const secretNamedReader = (path: string) => {
     const value = secretNamedFiles.get(path);
@@ -315,6 +334,6 @@ test('REMOTE_API_BEARER_TOKEN_REF resolves via credentialFile (env key, never Se
       host: '127.0.0.1',
       log: () => {},
     }),
-    /REMOTE_API_BEARER_TOKEN/u,
+    /REMOTE_API_CLIENT_SECRET/u,
   );
 });
