@@ -1,0 +1,247 @@
+{
+  "scenario": {
+    "description": "Disposable test database, real server code, IdP-shaped access token (no email claim). Test data, not production.",
+    "steps": [
+      {
+        "step": 1,
+        "who": "owner",
+        "what": "comment on the current release",
+        "commentId": "00000011-1111-4111-8111-111111111111",
+        "threadId": "00000010-1111-4111-8111-111111111111",
+        "body": "Réponse : D1 A · D2 B"
+      },
+      {
+        "step": 2,
+        "who": "guest (commenter role, reader consent granted)",
+        "what": "comment through the browser routes",
+        "commentId": "00000021-1111-4111-8111-111111111111",
+        "threadId": "00000020-1111-4111-8111-111111111111"
+      },
+      {
+        "step": 3,
+        "who": "owner",
+        "what": "edit (revision) of comment 1, so editedAt is set",
+        "commentId": "00000011-1111-4111-8111-111111111111"
+      },
+      {
+        "step": 4,
+        "who": "owner",
+        "what": "comment created while release 1 was current (before release 2 was published), so threadReleaseId is the previous release (stale)",
+        "commentId": "00000031-1111-4111-8111-111111111111",
+        "threadId": "00000030-1111-4111-8111-111111111111"
+      },
+      {
+        "step": 5,
+        "who": "owner",
+        "what": "comment then thread archived (shared archive)",
+        "commentId": "00000041-1111-4111-8111-111111111111",
+        "threadId": "00000040-1111-4111-8111-111111111111"
+      },
+      {
+        "step": 6,
+        "what": "artifacts_comments_list with limit 2; page 2 uses since=nextCursor of page 1 (exact resume); page 3 uses since=nextCursor of page 2 (exhausted read, resumes 120 s earlier, so items repeat)"
+      }
+    ],
+    "artifactId": "0e3f520b-a7a1-4b92-a442-50d4302b8ddf"
+  },
+  "witness": {
+    "publishedReleaseId": "eee15ff2-c514-4c5f-a421-41451679657f",
+    "previousReleaseId": "508bb0d7-c254-404f-b870-668d8f34e917"
+  },
+  "calls": [
+    {
+      "request": {
+        "name": "artifacts_comments_list",
+        "arguments": {
+          "artifactId": "0e3f520b-a7a1-4b92-a442-50d4302b8ddf",
+          "limit": 2
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "items": [
+              {
+                "commentId": "00000031-1111-4111-8111-111111111111",
+                "threadId": "00000030-1111-4111-8111-111111111111",
+                "anchor": "s1",
+                "threadReleaseId": "508bb0d7-c254-404f-b870-668d8f34e917",
+                "principal": "688c4b941646f6b5cbf9002aac9e30fce6a7ea4cdac32f86716589e7d19e7c27",
+                "isOwner": true,
+                "attribution": {
+                  "assertionClass": "self-declared",
+                  "evidence": "user-account",
+                  "variant": "human"
+                },
+                "via": "pages-browser-session",
+                "createdAt": "2026-12-19T23:07:37.778Z",
+                "editedAt": null,
+                "archived": false,
+                "body": "Remarque sur la release precedente"
+              },
+              {
+                "commentId": "00000021-1111-4111-8111-111111111111",
+                "threadId": "00000020-1111-4111-8111-111111111111",
+                "anchor": "s1",
+                "threadReleaseId": "eee15ff2-c514-4c5f-a421-41451679657f",
+                "principal": "6c614313a53bf91b5d971a078cab926dadb5f0dd133268d15cc23371c3c6a05b",
+                "isOwner": false,
+                "attribution": {
+                  "assertionClass": "self-declared",
+                  "evidence": "user-account",
+                  "variant": "human"
+                },
+                "via": "pages-browser-session",
+                "createdAt": "2026-12-19T23:07:38.703Z",
+                "editedAt": null,
+                "archived": false,
+                "body": "Commentaire du second utilisateur"
+              }
+            ],
+            "truncated": false,
+            "nextCursor": "WzEsMTc5NzcyMTY1ODcwMywiMDAwMDAwMjEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIl0"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "{\"items\":[{\"commentId\":\"00000031-1111-4111-8111-111111111111\",\"threadId\":\"00000030-1111-4111-8111-111111111111\",\"anchor\":\"s1\",\"threadReleaseId\":\"508bb0d7-c254-404f-b870-668d8f34e917\",\"principal\":\"688c4b941646f6b5cbf9002aac9e30fce6a7ea4cdac32f86716589e7d19e7c27\",\"isOwner\":true,\"attribution\":{\"assertionClass\":\"self-declared\",\"evidence\":\"user-account\",\"variant\":\"human\"},\"via\":\"pages-browser-session\",\"createdAt\":\"2026-12-19T23:07:37.778Z\",\"editedAt\":null,\"archived\":false,\"body\":\"Remarque sur la release precedente\"},{\"commentId\":\"00000021-1111-4111-8111-111111111111\",\"threadId\":\"00000020-1111-4111-8111-111111111111\",\"anchor\":\"s1\",\"threadReleaseId\":\"eee15ff2-c514-4c5f-a421-41451679657f\",\"principal\":\"6c614313a53bf91b5d971a078cab926dadb5f0dd133268d15cc23371c3c6a05b\",\"isOwner\":false,\"attribution\":{\"assertionClass\":\"self-declared\",\"evidence\":\"user-account\",\"variant\":\"human\"},\"via\":\"pages-browser-session\",\"createdAt\":\"2026-12-19T23:07:38.703Z\",\"editedAt\":null,\"archived\":false,\"body\":\"Commentaire du second utilisateur\"}],\"truncated\":false,\"nextCursor\":\"WzEsMTc5NzcyMTY1ODcwMywiMDAwMDAwMjEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIl0\"}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "name": "artifacts_comments_list",
+        "arguments": {
+          "artifactId": "0e3f520b-a7a1-4b92-a442-50d4302b8ddf",
+          "limit": 2,
+          "since": "WzEsMTc5NzcyMTY1ODcwMywiMDAwMDAwMjEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIl0"
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "items": [
+              {
+                "commentId": "00000011-1111-4111-8111-111111111111",
+                "threadId": "00000010-1111-4111-8111-111111111111",
+                "anchor": "s1",
+                "threadReleaseId": "eee15ff2-c514-4c5f-a421-41451679657f",
+                "principal": "688c4b941646f6b5cbf9002aac9e30fce6a7ea4cdac32f86716589e7d19e7c27",
+                "isOwner": true,
+                "attribution": {
+                  "assertionClass": "self-declared",
+                  "evidence": "user-account",
+                  "variant": "human"
+                },
+                "via": "pages-browser-session",
+                "createdAt": "2026-12-19T23:07:38.518Z",
+                "editedAt": "2026-12-19T23:07:38.808Z",
+                "archived": false,
+                "body": "Réponse : D1 A · D2 B"
+              },
+              {
+                "commentId": "00000041-1111-4111-8111-111111111111",
+                "threadId": "00000040-1111-4111-8111-111111111111",
+                "anchor": "s1",
+                "threadReleaseId": "eee15ff2-c514-4c5f-a421-41451679657f",
+                "principal": "688c4b941646f6b5cbf9002aac9e30fce6a7ea4cdac32f86716589e7d19e7c27",
+                "isOwner": true,
+                "attribution": {
+                  "assertionClass": "self-declared",
+                  "evidence": "user-account",
+                  "variant": "human"
+                },
+                "via": "pages-browser-session",
+                "createdAt": "2026-12-19T23:07:39.032Z",
+                "editedAt": null,
+                "archived": true,
+                "body": "Fil archive"
+              }
+            ],
+            "truncated": false,
+            "nextCursor": "WzEsMTc5NzcyMTUzOTAzMiwiIl0"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "{\"items\":[{\"commentId\":\"00000011-1111-4111-8111-111111111111\",\"threadId\":\"00000010-1111-4111-8111-111111111111\",\"anchor\":\"s1\",\"threadReleaseId\":\"eee15ff2-c514-4c5f-a421-41451679657f\",\"principal\":\"688c4b941646f6b5cbf9002aac9e30fce6a7ea4cdac32f86716589e7d19e7c27\",\"isOwner\":true,\"attribution\":{\"assertionClass\":\"self-declared\",\"evidence\":\"user-account\",\"variant\":\"human\"},\"via\":\"pages-browser-session\",\"createdAt\":\"2026-12-19T23:07:38.518Z\",\"editedAt\":\"2026-12-19T23:07:38.808Z\",\"archived\":false,\"body\":\"Réponse : D1 A · D2 B\"},{\"commentId\":\"00000041-1111-4111-8111-111111111111\",\"threadId\":\"00000040-1111-4111-8111-111111111111\",\"anchor\":\"s1\",\"threadReleaseId\":\"eee15ff2-c514-4c5f-a421-41451679657f\",\"principal\":\"688c4b941646f6b5cbf9002aac9e30fce6a7ea4cdac32f86716589e7d19e7c27\",\"isOwner\":true,\"attribution\":{\"assertionClass\":\"self-declared\",\"evidence\":\"user-account\",\"variant\":\"human\"},\"via\":\"pages-browser-session\",\"createdAt\":\"2026-12-19T23:07:39.032Z\",\"editedAt\":null,\"archived\":true,\"body\":\"Fil archive\"}],\"truncated\":false,\"nextCursor\":\"WzEsMTc5NzcyMTUzOTAzMiwiIl0\"}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "name": "artifacts_comments_list",
+        "arguments": {
+          "artifactId": "0e3f520b-a7a1-4b92-a442-50d4302b8ddf",
+          "limit": 2,
+          "since": "WzEsMTc5NzcyMTUzOTAzMiwiIl0"
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "result": {
+          "isError": false,
+          "structuredContent": {
+            "items": [
+              {
+                "commentId": "00000031-1111-4111-8111-111111111111",
+                "threadId": "00000030-1111-4111-8111-111111111111",
+                "anchor": "s1",
+                "threadReleaseId": "508bb0d7-c254-404f-b870-668d8f34e917",
+                "principal": "688c4b941646f6b5cbf9002aac9e30fce6a7ea4cdac32f86716589e7d19e7c27",
+                "isOwner": true,
+                "attribution": {
+                  "assertionClass": "self-declared",
+                  "evidence": "user-account",
+                  "variant": "human"
+                },
+                "via": "pages-browser-session",
+                "createdAt": "2026-12-19T23:07:37.778Z",
+                "editedAt": null,
+                "archived": false,
+                "body": "Remarque sur la release precedente"
+              },
+              {
+                "commentId": "00000021-1111-4111-8111-111111111111",
+                "threadId": "00000020-1111-4111-8111-111111111111",
+                "anchor": "s1",
+                "threadReleaseId": "eee15ff2-c514-4c5f-a421-41451679657f",
+                "principal": "6c614313a53bf91b5d971a078cab926dadb5f0dd133268d15cc23371c3c6a05b",
+                "isOwner": false,
+                "attribution": {
+                  "assertionClass": "self-declared",
+                  "evidence": "user-account",
+                  "variant": "human"
+                },
+                "via": "pages-browser-session",
+                "createdAt": "2026-12-19T23:07:38.703Z",
+                "editedAt": null,
+                "archived": false,
+                "body": "Commentaire du second utilisateur"
+              }
+            ],
+            "truncated": false,
+            "nextCursor": "WzEsMTc5NzcyMTY1ODcwMywiMDAwMDAwMjEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIl0"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "{\"items\":[{\"commentId\":\"00000031-1111-4111-8111-111111111111\",\"threadId\":\"00000030-1111-4111-8111-111111111111\",\"anchor\":\"s1\",\"threadReleaseId\":\"508bb0d7-c254-404f-b870-668d8f34e917\",\"principal\":\"688c4b941646f6b5cbf9002aac9e30fce6a7ea4cdac32f86716589e7d19e7c27\",\"isOwner\":true,\"attribution\":{\"assertionClass\":\"self-declared\",\"evidence\":\"user-account\",\"variant\":\"human\"},\"via\":\"pages-browser-session\",\"createdAt\":\"2026-12-19T23:07:37.778Z\",\"editedAt\":null,\"archived\":false,\"body\":\"Remarque sur la release precedente\"},{\"commentId\":\"00000021-1111-4111-8111-111111111111\",\"threadId\":\"00000020-1111-4111-8111-111111111111\",\"anchor\":\"s1\",\"threadReleaseId\":\"eee15ff2-c514-4c5f-a421-41451679657f\",\"principal\":\"6c614313a53bf91b5d971a078cab926dadb5f0dd133268d15cc23371c3c6a05b\",\"isOwner\":false,\"attribution\":{\"assertionClass\":\"self-declared\",\"evidence\":\"user-account\",\"variant\":\"human\"},\"via\":\"pages-browser-session\",\"createdAt\":\"2026-12-19T23:07:38.703Z\",\"editedAt\":null,\"archived\":false,\"body\":\"Commentaire du second utilisateur\"}],\"truncated\":false,\"nextCursor\":\"WzEsMTc5NzcyMTY1ODcwMywiMDAwMDAwMjEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIl0\"}"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
