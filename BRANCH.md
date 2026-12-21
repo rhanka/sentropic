@@ -258,3 +258,32 @@
 - [x] **Lot 4 — Guard test constants & full verification**: updated `ci-expected-results.test.mjs`, ran full CI guard suite + dry-runs + `typecheck-skills`/`test-skills` (136 passed).
 - [x] **Lot 5 — PR & CI green**: PR #1305 CI run 50709637722 green (110 pass / 36 skipping / 0 fail) at `82b145d4d6`.
 - [x] **Lot 6 — Resync with `origin/main` (`e38adbf3c`, #1298/#1297/#1300)**: merge `origin/main` (merge commit, no rebase/force); in `ci.yml` keep #1297 `publish_filters` + computed affected-set, #1300 4 cluster-mesh subpath lines, and PR #1305 publish jobs/filters; keep `BRANCH.md` combined content; verify YAML + job diff against both parents + CI checks on `ENV=test-resync-1305`; commit via `make commit`, push without force, clean up.
+
+## Feature: Track engram 0.36.0 for memory subpaths (`chore/cluster-mesh-engram-0.36`)
+- [x] Objective: bump the `@sentropic/engram` peer range `>=0.33.0 <0.34.0` -> `>=0.36.0 <0.37.0` and dev pin `0.33.0` -> `0.36.0` in `@sentropic/cluster-mesh`, prove the engram owner's .d.ts surface check (memory-substrate byte-identical; mcp-memory same exports + optional sessionHistory; session-front-contracts same exports + two additive types; export paths unchanged; no requiredMember removed/renamed) with the existing catalog/contract tests against 0.36.0, and release `@sentropic/cluster-mesh@0.44.0` (0.42.0 reserved for #1303, 0.43.0 for the modal-hints fix).
+- [x] Branch `chore/cluster-mesh-engram-0.36` verified from `origin/main` `6c964c91f`.
+- [x] Conductor answer (09:5x): option 1 — declare scope exception `BR-ENGRAM-EX1` and bump EVERY engram@0.33.0 pin to 0.36.0 outside `packages/cluster-mesh/**` too (Makefile, `.github/workflows/ci.yml`, cold-workspace.sh). Do NOT touch the separate `engram-substrate-receipt@npm:@sentropic/engram@0.21.3` alias.
+- [x] Zero Python; make-only; `ENV=test-cm-engram-036` last; selective `git add` + separate `make commit MSG="..."` (single line, no trailers); atomic commits <= 150 lines.
+
+### Branch Scope Boundaries (this branch)
+- **Allowed Paths**:
+  - `BRANCH.md`
+  - `packages/cluster-mesh/**` (src, tests, package.json, CHANGELOG.md, packaging fixtures)
+  - `package-lock.json`, `api/package-lock.json` (lockfile churn excepted from the 150-line ceiling)
+  - `Makefile` (BR-ENGRAM-EX1)
+  - `.github/workflows/ci.yml` (BR-ENGRAM-EX1)
+- **Forbidden Paths**: `docker-compose*.yml`, `.cursor/rules/**`, `plan/NN-BRANCH_*.md`, `packages/pages/**`.
+- **Exception process**:
+  - [x] `BR-ENGRAM-EX1` (conductor answer 09:5x, option 1): the engram peer pin is duplicated outside `packages/cluster-mesh/**` — `Makefile:1370` `CLUSTER_MESH_PEER_TOOLS`, `Makefile:1406` PEERS (install lane), `.github/workflows/ci.yml:3621` and `:3845` PEERS lists, `packages/cluster-mesh/tests/storage/cold-workspace.sh:135`. Rationale: leaving the duplicates at 0.33.0 would make the test/qualification harness install an engram the new peer range rejects. Impact: test/qualification harness installs engram 0.36.0 instead of 0.33.0; `.github/workflows/ci.yml` added to Allowed Paths under the same exception. Rollback: revert the pin lines.
+
+### Plan / Todo (lot-based)
+- [x] **Lot 0 — Baseline & scope**: branch verified, rules read, all engram 0.33.0/0.34.0 pins inventoried, `BRANCH.md` section + `BR-ENGRAM-EX1` declared.
+- [ ] **Lot 1 — Engram pin bump (0.33.0 -> 0.36.0)**: `src/modules/catalog.ts` ENGRAM_MEMORY_RANGE, `package.json` peer+dev, `Makefile:1370/1406`, `ci.yml:3621/3845`, `cold-workspace.sh:31/135`, test expectations (`mcp-memory.spec.ts`, `dreaming-local.spec.ts`, `intent-carriage.spec.ts`, `closing-host.ts` comment). Do not touch the `engram-substrate-receipt@npm:@sentropic/engram@0.21.3` alias or the 0.21.3 receipt fixtures.
+- [ ] **Lot 2 — Version 0.44.0 + ripple**: `package.json` version, `CHANGELOG.md` entry, `src/memory/host-entry.ts` publisher packageVersion, `tests/workstation/package-surface.spec.ts`, `tests/packaging/fixtures/selected/package.json` tgz filename.
+- [ ] **Lot 3 — Lockfiles**: `make lock-root`, `make lock-api`, `make -f packages/cluster-mesh/packaging.mk refresh-lazy-package-lock`; KNOWN TRAP: restore `@sentropic/contracts` registry `resolved` URL in the selected fixture lock (must stay byte-identical to origin/main); then `check-train-lock-integrity`.
+- [ ] **Lot 4 — Proof gates**: `make typecheck-cluster-mesh`, `make lint-cluster-mesh`, `make build-cluster-mesh`, `make test-cluster-mesh` (the 3 engram catalog rows: mcp/memory, engram-memory/substrate, engram-memory/session-front requiredMembers against installed 0.36.0), `make ci-package-candidate`, `make ci-package-qualification PACKAGE_LANE=source` AND `PACKAGE_LANE=install`, `make scope-check`.
+- [ ] **Lot 5 — Commits, push, PR**: atomic commits <= 150 lines, push, PR to main titled "chore(cluster-mesh): track engram 0.36.0 for memory subpaths" citing engram's surface check. Do not merge.
+- [ ] **Lot 6 — Cleanup**: `make down ENV=test-cm-engram-036`, `make clean-node-modules ENV=test-cm-engram-036`.
+
+### Feedback Loop
+- [ ] `acknowledge` (conductor 09:5x): main is red on an unrelated cluster-mesh 0.41.0 install-qualification failure (lane cm-install-041 fixes it); if `PACKAGE_LANE=install` fails with that same "npm install failed" signature on 0.41.0 rather than on engram, report as pre-existing-on-main with evidence and continue.
