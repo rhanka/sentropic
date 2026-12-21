@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/llm-gateway",
-  "version": "0.26.4",
+  "version": "0.27.0",
   "description": "Authenticated, pooled, metered LLM egress gateway for Sentropic (WP16 Layer B). Provider-compatible Anthropic/OpenAI wire over the @sentropic/llm-mesh account pool.",
   "type": "module",
   "license": "MIT",
@@ -19,6 +19,14 @@
     "./auth": {
       "types": "./dist/caller-auth/service-auth.d.ts",
       "import": "./dist/caller-auth/service-auth.js"
+    },
+    "./caller-auth/service-auth": {
+      "types": "./dist/caller-auth/service-auth.d.ts",
+      "import": "./dist/caller-auth/service-auth.js"
+    },
+    "./native-lifecycle": {
+      "types": "./dist/native-lifecycle.d.ts",
+      "import": "./dist/native-lifecycle.js"
     },
     "./auth-hono": {
       "types": "./dist/caller-auth/auth-hono.d.ts",

@@ -83,9 +83,9 @@ Expose the missing public exports in `@sentropic/chat-core` (`0.4.0`), `@sentrop
   - [x] Align internal pins (`src/memory/host-entry.ts`, `src/modules/catalog.ts`, `tests/modules/registry.spec.ts`, `tests/packaging/fixtures/selected/package{,-lock}.json`).
   - [x] Add packed-tarball consumer tests (`tests/lib-exports.test.ts` and `tests/packaging/lib-exports.spec.ts`).
 
-- [ ] **Lot 3 — `@sentropic/llm-gateway` exports (0.27.0)**
-  - [ ] Add `./caller-auth/service-auth` and `./native-lifecycle` exports to `packages/llm-gateway/package.json` and bump `0.26.4 -> 0.27.0`.
-  - [ ] Add packed-tarball consumer test `packages/llm-gateway/tests/packed-exports.test.ts`.
+- [x] **Lot 3 — `@sentropic/llm-gateway` exports (0.27.0)**
+  - [x] Add `./caller-auth/service-auth` and `./native-lifecycle` exports to `packages/llm-gateway/package.json` and bump `0.26.4 -> 0.27.0`.
+  - [x] Add packed-tarball consumer test `packages/llm-gateway/tests/packed-exports.test.ts`.
 
 - [ ] **Lot 4 — Reverse-dependency fixes**
   - [ ] Extract verbatim snippets from `ui/src/lib/components/ChatWidget.svelte` to `packages/chat-ui/tests/fixtures/chat-widget-snippets.svelte` and update `production-widget-snippets.ts`.
