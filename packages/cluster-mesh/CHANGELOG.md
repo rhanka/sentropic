@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.44.0
+
+- The `@sentropic/engram` memory peer moves from `>=0.33.0 <0.34.0` to
+  `>=0.36.0 <0.37.0` (dev pin `0.33.0` -> `0.36.0`). The engram owner verified
+  the 0.36.0 `.d.ts` surface: `./memory-substrate` byte-identical,
+  `./mcp-memory` same exports plus an optional `sessionHistory` field,
+  `./session-front-contracts` same exports plus two additive types, export
+  paths unchanged, no `requiredMember` removed or renamed. The catalog
+  `requiredMembers` checks for `mcp/memory`, `engram-memory/substrate` and
+  `engram-memory/session-front` are proven against the installed 0.36.0 by the
+  existing contract tests. The duplicated peer pins in the root `Makefile`
+  (`CLUSTER_MESH_PEER_TOOLS`, install-lane `PEERS`), `.github/workflows/ci.yml`
+  qualification `PEERS` lists and `tests/storage/cold-workspace.sh` follow to
+  0.36.0 under scope exception `BR-ENGRAM-EX1`; the separate
+  `engram-substrate-receipt@npm:@sentropic/engram@0.21.3` alias is unchanged.
+  Skips `0.42.0` (taken by #1303) and `0.43.0` (reserved for the modal-hints fix).
+
 ## 0.42.0
 
 - Lane pilot `createFileCapacityAdmission` (resynced on top of `0.41.0`,

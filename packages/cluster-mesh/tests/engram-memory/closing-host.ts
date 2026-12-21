@@ -1,6 +1,6 @@
 // MEM-C1 acceptance host: the production memory service over a real durable
 // kernel (SQLite in every lane, PostgreSQL where CM_PG_URL provisions it), the
-// cold-installed Engram 0.33.0 entries and the row-20 mandate verifier. Closing
+// cold-installed Engram 0.36.0 entries and the row-20 mandate verifier. Closing
 // a service closes its kernels, so opening another one on the same storage is
 // the restart the acceptance asks for.
 import { createHash, createPrivateKey, sign } from 'node:crypto';
