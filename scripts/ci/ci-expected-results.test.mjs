@@ -14,13 +14,38 @@ const ran = (job, conclusion) => ({ job, conclusion });
 const YAML = createRequire(path.join(process.env.CI_EXPECTED_TOOL_DIR, 'package.json'))('yaml');
 const workflow = YAML.parse(fs.readFileSync('.github/workflows/ci.yml', 'utf8'));
 
-test('should select API and E2E gates for global changes on every pull request', () => {
+test('should select API gates on every pull request, the heavy E2E gates on the merge train label and main pushes', () => {
   assert.doesNotMatch(JSON.stringify(workflow), /decision_fixture_only|feat\/decision-v4-l5/);
-  const expected = workflowExpected(workflow, { changes: { global: 'true' }, event: 'pull_request' });
-  for (const job of ['test-api-unit-integration', 'test-e2e', 'e2e-vscode']) {
-    const members = expected.filter((row) => row.job.startsWith(job));
-    assert.ok(members.length > 0 && members.every((row) => row.selected === true));
+  // Q4 (owner decision 19/12, dossier q-e2e-lourds) + FIX ROUND 3 (20/12,
+  // conductor merge train): the heavy browser, editor and IdP-screen suites
+  // leave ordinary pull_request runs, run on a PR only under the
+  // `merge-train` label, and gate main pushes when app code is affected.
+  const heavy = ['test-e2e', 'e2e-vscode', 'smoke-idp-screens', 'test-api-ai'];
+  const pr = workflowExpected(workflow, { changes: { global: 'true' }, event: 'pull_request' });
+  for (const job of ['test-api-unit-integration', 'test-api-sut', 'test-ui']) {
+    const members = pr.filter((row) => row.job.startsWith(job));
+    assert.ok(members.length > 0 && members.every((row) => row.selected === true), `${job} on pull_request`);
   }
+  for (const job of heavy) {
+    const members = pr.filter((row) => row.job.startsWith(job));
+    assert.ok(members.length > 0 && members.every((row) => row.selected === false),
+      `${job} is deferred on an unlabeled pull_request`);
+  }
+  // FIX ROUND 3: the merge-train label selects the heavy suites on the PR.
+  const labeled = workflowExpected(workflow, { changes: { global: 'true', merge_train: 'true' },
+    event: 'pull_request', ref: 'refs/pull/1/merge' });
+  for (const job of heavy) {
+    const members = labeled.filter((row) => row.job.startsWith(job));
+    assert.ok(members.length > 0 && members.every((row) => row.selected === true),
+      `${job} is selected on a merge-train labeled pull_request`);
+  }
+  const main = workflowExpected(workflow, { changes: { global: 'true' }, event: 'push',
+    ref: 'refs/heads/main' });
+  for (const job of [...heavy, 'test-api-unit-integration']) {
+    const members = main.filter((row) => row.job.startsWith(job));
+    assert.ok(members.length > 0 && members.every((row) => row.selected === true), `${job} on push`);
+  }
+  const expected = pr;
   assert.equal(expected.find((row) => row.job === 'validate-llm-mesh').selected, true);
   for (const member of workflow.jobs['validate-cluster-mesh'].strategy.matrix.include) {
     const job = `validate-cluster-mesh (${Object.values(member).join(', ')})`;
@@ -115,9 +140,7 @@ test('should run E2E beside API quality checks while retaining promotion barrier
   for (const name of ['ci-gate', 'ci-capacity-receipts', 'publish-api-image', 'publish-ui-image']) {
     assert.ok(workflow.jobs[name].needs.includes('typecheck-lint-api'), name);
   }
-  // BRCIQ-EX1: merge_group runs take their own group so they neither cancel
-  // each other nor pull_request runs.
-  assert.equal(workflow.concurrency.group, 'ci-${{ github.event.merge_group.head_ref || github.ref }}');
+  assert.equal(workflow.concurrency.group, 'ci-${{ github.ref }}');
   assert.equal(workflow.concurrency['cancel-in-progress'], "${{ github.event_name == 'pull_request' }}");
 });
 
@@ -127,7 +150,7 @@ test('should allow unrelated npm releases when another package fails', () => {
   for (const [name, job] of Object.entries(workflow.jobs)) {
     if (!name.startsWith('publish-') || name.endsWith('-image') || train.has(name)) continue;
     const own = name.replace('publish-', 'validate-');
-    const upstream = { 'publish-mcp-auth': 'publish-oauth-verify', 'publish-artifacts': 'publish-mcp-platform' }[name];
+    const upstream = { 'publish-mcp-auth': 'publish-oauth-verify', 'publish-artifacts': 'publish-mcp-platform', 'publish-connector-host': 'publish-mcp-platform' }[name];
     const required = ['changes', own, ...(upstream ? [upstream] : [])];
     assert.deepEqual(job.needs, required, name);
     assert.ok(!job.if.includes('failure()'), name);
@@ -136,7 +159,7 @@ test('should allow unrelated npm releases when another package fails', () => {
       : key === 'needs.publish-oauth-verify.result' ? 'skipped' : 'success';
     assert.equal(evaluateSelection(job.if, lookup), !gated.has(name), name);
     assert.equal(evaluateSelection(job.if, key => key === `needs.${own}.result` ? 'failure' : lookup(key)), false, name);
-    if (name === 'publish-artifacts') {
+    if (name === 'publish-artifacts' || name === 'publish-connector-host') {
       for (const [result, changed, expected] of [
         ['success', 'true', true], ['failure', 'true', false], ['cancelled', 'true', false],
         ['skipped', 'true', false], ['skipped', 'false', true],
@@ -155,7 +178,7 @@ test('should exercise the real publication DAG on a branch without running regis
   const changes = Object.fromEntries(Object.keys(workflow.jobs.changes.outputs).map(key => [key, key === 'engram_e2' ? 'false' : 'true']));
   const context = { changes, ref: 'refs/heads/topic', event: 'workflow_dispatch', inputs: { capacity_publish_dry_run: true } };
   const selected = workflowExpected(workflow, context).filter(row => row.selected && row.job.startsWith('publish-'));
-  assert.equal(selected.length, 21);
+  assert.equal(selected.length, 23);
   assert.ok(dryRunPackages.includes('local-scheduler'));
   for (const { job: name } of selected) {
     const steps = workflow.jobs[name].steps;
@@ -297,7 +320,7 @@ test('should delete only current-run transport artifacts after success and retai
   assert.equal(job.if, "always() && !cancelled() && inputs.decision_fixtures_only != true && needs.ci-gate.result == 'success'");
   assert.deepEqual(job.permissions, { actions: 'write' });
   assert.deepEqual(job.needs, ['ci-gate', 'ci-capacity-receipts', 'validate-publishable-manifests',
-    'qualify-engram-e2', 'memory-l5-qualification', 'verify-train-lock-integrity']);
+    'qualify-engram-e2', 'memory-l5-qualification', 'verify-train-lock-integrity', 'release-receipt-tag']);
   assert.ok(!workflow.jobs['ci-gate'].needs.includes('delete-transport-artifacts'));
   assert.equal(job.steps.length, 1);
   const cleanup = job.steps[0];
@@ -428,7 +451,9 @@ exec '${process.execPath}' '${script}' --expected-file "$expected" --executed-fi
     const good = run(needs);
     assert.equal(good.status, 0, good.stderr);
     assert.notEqual(run({ changes: needs.changes }).status, 0);
-    const member = executed.find((row) => row.job.startsWith('test-e2e ('));
+    // Q4: test-e2e is deferred on pull_request, so the missing-member proof
+    // uses a matrix job that stays selected there (test-api-unit-integration).
+    const member = executed.find((row) => row.job.startsWith('test-api-unit-integration ('));
     assert.notEqual(run(needs, executed.filter((row) => row.job !== 'changes')).status, 0);
     assert.notEqual(run(needs, executed.filter((row) => row !== member)).status, 0);
     assert.notEqual(run(needs, executed.map((row) => row === member ? ran(row.job, 'skipped') : row)).status, 0);
@@ -469,7 +494,9 @@ test('should reject missing actual workflow members and always-required skipped 
       assert.equal(evaluateExpected({ expected, executed: skipped }).ok, false);
     }
     assert.equal(evaluateExpected({ expected, executed: [ran('changes', 'success')] }).ok, false);
-    const member = executed.find((row) => row.job.startsWith('test-e2e ('));
+    // Q4: test-e2e is deferred on pull_request; the missing-member proof uses
+    // a matrix job that stays selected there (test-api-unit-integration).
+    const member = executed.find((row) => row.job.startsWith('test-api-unit-integration ('));
     if (member) {
       assert.equal(evaluateExpected({ expected, executed: executed.filter((row) => row !== member) }).ok, false);
       assert.equal(evaluateExpected({ expected, executed: executed.map((row) => row === member ? ran(row.job, 'skipped') : row) }).ok, false);

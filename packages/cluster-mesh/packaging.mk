@@ -12,7 +12,7 @@
 # `refresh-lazy-package-lock` regenerates tests/packaging/fixtures/selected/package-lock.json.
 # `check-train-lock-integrity` compares the registry dist.tarball/dist.integrity of published train packages with that lock;
 # REQUIRE_PUBLISHED="<name>..." (packages whose publish job succeeded in this run) must appear on the registry (retried).
-LLM_MESH_NODE_IMAGE ?= node:24-bookworm-slim
+LLM_MESH_NODE_IMAGE ?= ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd
 ENV ?= test
 SIBLING_ARCHIVES_FILE ?=
 REQUIRE_PUBLISHED ?=

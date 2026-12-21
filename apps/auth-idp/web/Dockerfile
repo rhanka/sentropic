@@ -5,7 +5,7 @@
 # e2e/). It pulls @sentropic/auth-ui via a relative `file:` dependency, so the
 # package source is copied in before `npm ci`. Output: the static SvelteKit
 # bundle at /workspace/apps/auth-idp/web/build, copied out by `make build-idp-web`.
-FROM node:24-alpine AS build
+FROM node:24-alpine@sha256:8a32c8cf649a49915a66e81e7a609223c708d0adabf288ee3f4077d765542f85 AS build
 WORKDIR /workspace
 
 # The `file:../../../packages/auth-ui` dependency must resolve at install time.

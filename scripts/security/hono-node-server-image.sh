@@ -6,7 +6,8 @@ scratch=$(mktemp -d)
 tool=$(docker create "$HONO_NPM_IMAGE")
 trap 'docker rm "$tool" >/dev/null; rm -rf "$scratch"' EXIT
 # npm is mounted only for inspection; the shipped image remains free of npm.
-docker cp "$tool:/usr/local/lib/node_modules/npm" "$scratch/npm"
+# Wolfi base/node-dev:26 installs npm in /usr/lib/node_modules/npm.
+docker cp "$tool:/usr/lib/node_modules/npm" "$scratch/npm"
 docker run --rm --network none \
   -v "$scratch/npm:/npm:ro" -v "$PWD/scripts/security:/checks:ro" \
   --entrypoint sh "$HONO_RUNTIME_IMAGE" -ec '
