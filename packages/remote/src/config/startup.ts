@@ -13,7 +13,10 @@ const secretReferenceKeys = [
   'REMOTE_PINNED_NODE_PUBLIC_KEY_REF',
 ] as const;
 
-const optionalSecretReferenceKeys = ['REMOTE_PREVIOUS_SESSION_KEY_REF'] as const;
+const optionalSecretReferenceKeys = [
+  'REMOTE_PREVIOUS_SESSION_KEY_REF',
+  'REMOTE_API_BEARER_TOKEN_REF',
+] as const;
 
 const configKeys = new Set([
   'REMOTE_CLUSTER_PROFILE',
@@ -417,14 +420,16 @@ export function readRemoteConfig(env: Environment, options: StartupOptions = {})
     }
     secretRefs[key] = requiredName(env, key);
   }
-  // Rotation only: the previous session-key reference is optional, accepted
-  // only as a lowercase reference name, and enters no binding unless staged.
-  const previousSessionKeyRef = env.REMOTE_PREVIOUS_SESSION_KEY_REF;
-  if (previousSessionKeyRef !== undefined) {
-    if (!secretReferenceName.test(previousSessionKeyRef)) {
-      invalid('REMOTE_PREVIOUS_SESSION_KEY_REF', 'must be a lowercase secret reference name when supplied');
+  // Optional references not bound directly by readAuditBinding: previous session
+  // key (rotation only) and Remote API bearer token (workspace verification).
+  for (const key of optionalSecretReferenceKeys) {
+    const value = env[key];
+    if (value !== undefined) {
+      if (!secretReferenceName.test(value)) {
+        invalid(key, 'must be a lowercase secret reference name when supplied');
+      }
+      secretRefs[key] = value;
     }
-    secretRefs.REMOTE_PREVIOUS_SESSION_KEY_REF = previousSessionKeyRef;
   }
 
   // Server-lot site-login wiring and verified clock bound.
