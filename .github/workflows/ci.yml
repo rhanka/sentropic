@@ -43,6 +43,8 @@ on:
           - oauth-verify
           - mcp-auth
           - mcp-platform
+          - connector-host
+          - skills
           - auth-client
           - auth-ui
           - flow
@@ -327,6 +329,8 @@ jobs:
       oauth_verify_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.oauth_verify_publish }}
       mcp_auth_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.mcp_auth_publish }}
       mcp_platform_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.mcp_platform_publish }}
+      connector_host_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.connector_host_publish }}
+      skills_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.skills_publish }}
       auth_hono_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.auth_hono_publish }}
       auth_client_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.auth_client_publish }}
       auth_ui_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.auth_ui_publish }}
@@ -433,6 +437,10 @@ jobs:
               - 'packages/mcp-auth/**'
             mcp_platform_publish:
               - 'packages/mcp-platform/**'
+            connector_host_publish:
+              - 'packages/connector-host/**'
+            skills_publish:
+              - 'packages/skills/**'
             auth_hono_publish:
               - 'packages/auth-hono/**'
             auth_client_publish:
@@ -1247,6 +1255,12 @@ jobs:
         run: make test-connector-host ENV=test-ci-connector-host
       - name: Build Connector Host
         run: make build-connector-host
+      - name: Pack Connector Host
+        env:
+          CI_MANIFEST_CONTEXT: ${{ toJSON(needs.changes.outputs) }}
+          CI_MANIFEST_EVENT: ${{ github.event_name }}
+          CI_MANIFEST_BOOTSTRAP_TARGET: ${{ inputs.bootstrap_publish_target || 'none' }}
+        run: make pack-connector-host ENV=test-ci-connector-host
 
   memory-l5-qualification:
     runs-on: ubuntu-latest
@@ -3163,6 +3177,54 @@ jobs:
         if: inputs.capacity_publish_dry_run != true
         run: make publish-mcp-platform
 
+  publish-connector-host:
+    runs-on: ubuntu-latest
+    needs: [changes, validate-connector-host, publish-mcp-platform]
+    if: >-
+      !cancelled() && needs.changes.result == 'success' && (needs.validate-connector-host.result == 'success' || (needs.validate-connector-host.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) &&
+      (needs.publish-mcp-platform.result == 'success' || (needs.publish-mcp-platform.result == 'skipped' && needs.changes.outputs.mcp_platform_publish != 'true')) &&
+      (needs.changes.outputs.connector_host_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Setup Docker
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Dry-run package publication
+        if: inputs.capacity_publish_dry_run == true
+        env:
+          CI_MANIFEST_CONTEXT: ${{ toJSON(needs.changes.outputs) }}
+          CI_MANIFEST_EVENT: ${{ github.event_name }}
+          CI_MANIFEST_BOOTSTRAP_TARGET: ${{ inputs.bootstrap_publish_target || 'none' }}
+        run: make ci-capacity-publish-dry-run PACKAGE=connector-host ENV=test-ci-capacity
+      - name: Publish Connector Host
+        if: inputs.capacity_publish_dry_run != true
+        run: make publish-connector-host
+
+  publish-skills:
+    runs-on: ubuntu-latest
+    needs: [changes, validate-skills]
+    if: >-
+      !cancelled() && needs.changes.result == 'success' && (needs.validate-skills.result == 'success' || (needs.validate-skills.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) && (needs.changes.outputs.skills_publish == 'true' && (github.ref == 'refs/heads/main' || inputs.capacity_publish_dry_run == true))
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Setup Docker
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Dry-run package publication
+        if: inputs.capacity_publish_dry_run == true
+        env:
+          CI_MANIFEST_CONTEXT: ${{ toJSON(needs.changes.outputs) }}
+          CI_MANIFEST_EVENT: ${{ github.event_name }}
+          CI_MANIFEST_BOOTSTRAP_TARGET: ${{ inputs.bootstrap_publish_target || 'none' }}
+        run: make ci-capacity-publish-dry-run PACKAGE=skills ENV=test-ci-capacity
+      - name: Publish Skills
+        if: inputs.capacity_publish_dry_run != true
+        run: make publish-skills
+
   publish-artifacts:
     runs-on: ubuntu-latest
     needs: [changes, validate-artifacts, publish-mcp-platform]
@@ -3794,7 +3856,7 @@ jobs:
         run: |
           set -eu
           case "$BOOTSTRAP_TARGET" in
-            contracts|events|chat-core|chat-server|comments|chat-ui|oauth-verify|mcp-auth|mcp-platform|auth-client|auth-ui|flow|cowork-bridge|cowork-desktop|harness|llm-gateway|cluster-mesh|cited-source-viewer|artifacts|local-scheduler) ;;
+            contracts|events|chat-core|chat-server|comments|chat-ui|oauth-verify|mcp-auth|mcp-platform|connector-host|skills|auth-client|auth-ui|flow|cowork-bridge|cowork-desktop|harness|llm-gateway|cluster-mesh|cited-source-viewer|artifacts|local-scheduler) ;;
             *) echo "::error title=Bootstrap publish::target '${BOOTSTRAP_TARGET}' is not one explicit declared package (no 'all' bootstrap)"; exit 1 ;;
           esac
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -3848,6 +3910,12 @@ jobs:
       - name: Bootstrap publish mcp-platform
         if: inputs.bootstrap_publish_target == 'mcp-platform'
         run: make publish-mcp-platform-token NPM_TOKEN_FILE=/tmp/sentropic-secrets/npm-token
+      - name: Bootstrap publish connector-host
+        if: inputs.bootstrap_publish_target == 'connector-host'
+        run: make publish-connector-host-token NPM_TOKEN_FILE=/tmp/sentropic-secrets/npm-token
+      - name: Bootstrap publish skills
+        if: inputs.bootstrap_publish_target == 'skills'
+        run: make publish-skills-token NPM_TOKEN_FILE=/tmp/sentropic-secrets/npm-token
       - name: Bootstrap publish auth-client
         if: inputs.bootstrap_publish_target == 'auth-client'
         run: make publish-auth-client-token NPM_TOKEN_FILE=/tmp/sentropic-secrets/npm-token
@@ -4155,7 +4223,7 @@ jobs:
       security-sast-sca, security-code-api, security-code-ui, security-iac, security-container, security-container-e2e, security-container-ui, security-container-api-tool, security-container-api, test-smoke-restore, validate-ci-capacity-metrics,
       publish-api-image, publish-ui-image, publish-remote-image, deploy-preprod, publish-cluster-mesh,
       publish-llm-mesh, publish-llm-gateway, publish-chat-ui, publish-cited-source-viewer,
-      publish-cowork-bridge, publish-oauth-verify, publish-mcp-auth, publish-mcp-platform,
+      publish-cowork-bridge, publish-oauth-verify, publish-mcp-auth, publish-mcp-platform, publish-connector-host, publish-skills,
       publish-artifacts, publish-auth-hono, publish-auth-client, publish-auth-ui,
       publish-cowork-desktop, publish-contracts, publish-events, publish-chat-core,
       publish-chat-server, publish-comments, publish-flow, publish-harness, publish-local-scheduler,
