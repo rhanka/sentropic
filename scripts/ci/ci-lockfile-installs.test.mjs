@@ -77,13 +77,13 @@ test('should have exact versions and integrity for every frozen registry artifac
 test('should serve an optional peer exact pin absent from the workspace lock from the recorded universe', async () => {
   const root = new URL('../../', import.meta.url).pathname;
   const rootLock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
-  // The qualified optional peer @sentropic/engram@0.33.0 (recorded in the workspace lock) pins
+  // The qualified optional peer @sentropic/engram@0.36.0 (recorded in the workspace lock) pins
   // @sentropic/mcp-platform exactly, while the workspace lock only links the 0.4.4 workspace.
-  // It nests under the cluster-mesh workspace: the published cluster-mesh 0.30.18 that
-  // packages/remote installs still declares the 0.29 engram peer, so the root slot is refused.
+  // It nests under the cluster-mesh workspace: the published cluster-mesh that
+  // packages/remote installs still declares an older engram peer, so the root slot is refused.
   const engram = rootLock.packages['packages/cluster-mesh/node_modules/@sentropic/engram'];
   assert.equal(rootLock.packages['node_modules/@sentropic/engram'], undefined);
-  assert.equal(engram.version, '0.33.0');
+  assert.equal(engram.version, '0.36.0');
   assert.equal(engram.peerDependencies['@sentropic/mcp-platform'], '0.4.4');
   assert.equal(rootLock.packages['node_modules/@sentropic/mcp-platform']?.link, true, 'workspace lock only links the workspace version');
   assert.ok(!Object.entries(rootLock.packages).some(([loc, r]) => loc.includes('node_modules/') && loc.includes('mcp-platform') && r.version === '0.4.4'), 'no installed mcp-platform 0.4.4 anywhere in the workspace lock');
