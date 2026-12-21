@@ -28,6 +28,9 @@ import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// PORT-EDGE: inject (P8b)
+import { tryGetH2aPackageRoot } from "../../inject-ports.js";
+
 export const H2A_STORE_SCHEMA_VERSION = "1" as const;
 
 export const H2A_STORE_SCHEMA_FILE = ".h2a-schema.json" as const;
@@ -62,6 +65,18 @@ export class StoreSchemaMismatchError extends Error {
  */
 export function readCliPackageVersion(): string {
   try {
+    // PORT-EDGE: inject (P8b): the host package root is authoritative when wired.
+    const hostRoot = tryGetH2aPackageRoot();
+    if (hostRoot) {
+      try {
+        const parsed = JSON.parse(readFileSync(`${hostRoot}/package.json`, "utf8")) as { name?: string; version?: string };
+        if (parsed.name === "@sentropic/h2a" && typeof parsed.version === "string") {
+          return `@sentropic/h2a@${parsed.version}`;
+        }
+      } catch {
+        /* fall through to the ancestor walk */
+      }
+    }
     const here = fileURLToPath(import.meta.url);
     let dir = dirname(here);
     // Walk up at most 8 levels (dist/runtime/local-files → package root is

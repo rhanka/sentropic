@@ -1,16 +1,21 @@
 /** Verified, reproducible single-module derivatives of DS cc29be88 (§8.3). */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { UiRenderAssets } from "./assets.js";
 
-const INLINE_DIR = new URL("../../../../vendor/ui-render-inline/", import.meta.url);
+// PORT-EDGE: inject (P8b)
+import { getUiRenderInlineDir } from "../../../inject-ports.js";
+
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 
 export function readInlineModule(assets: UiRenderAssets, component = "render"): string {
   if (!["render", "BarChart", "BpmnCanvas", "DecisionDossier"].includes(component)) {
     throw new Error("integrity_mismatch: unknown inline entry");
   }
-  const manifest = JSON.parse(readFileSync(new URL("manifest.json", INLINE_DIR), "utf8")) as {
+  // PORT-EDGE: inject (P8b)
+  const inlineDir = getUiRenderInlineDir();
+  const manifest = JSON.parse(readFileSync(join(inlineDir, "manifest.json"), "utf8")) as {
     sourceManifestSha256: string;
     files: Record<string, { sha256: string }>;
   };
@@ -18,7 +23,7 @@ export function readInlineModule(assets: UiRenderAssets, component = "render"): 
     throw new Error("integrity_mismatch: inline entry source manifest");
   }
   const file = `${component}.js`;
-  const text = readFileSync(new URL(file, INLINE_DIR), "utf8");
+  const text = readFileSync(join(inlineDir, file), "utf8");
   if (sha256(text) !== manifest.files[file]?.sha256) {
     throw new Error(`integrity_mismatch: inline entry ${component}`);
   }

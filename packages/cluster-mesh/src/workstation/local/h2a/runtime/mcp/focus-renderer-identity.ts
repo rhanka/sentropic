@@ -1,5 +1,9 @@
 import { createHash } from "node:crypto";
 import { closeSync, openSync, readFileSync, readSync } from "node:fs";
+import { join } from "node:path";
+
+// PORT-EDGE: inject (P8b)
+import { getFocusKitDir } from "../../inject-ports.js";
 
 import { fingerprint, npmLayoutOf } from "../handover/unmanaged-install.js";
 import { currentCliVersion, isNewerVersion } from "../upgrade/index.js";
@@ -34,7 +38,9 @@ export interface FocusVersionStatus {
 
 export type FocusVersionStatusProvider = () => FocusVersionStatus;
 
-const KIT_DIR = new URL("../../../focus-kit/", import.meta.url);
+// PORT-EDGE: inject (P8b): resolved at read time; readers below already
+// degrade to empty/unknown when the kit (or its registration) is absent.
+const kitFile = (name: string): string => join(getFocusKitDir(), name);
 const DIAGRAM_BANNER_READ_BYTES = 32_768;
 const SERVED_H2A_VERSION = currentCliVersion();
 
@@ -47,7 +53,7 @@ interface RendererManifestLike {
 
 function readJsonAsset(name: string): RendererManifestLike {
   try {
-    return JSON.parse(readFileSync(new URL(name, KIT_DIR), "utf8")) as RendererManifestLike;
+    return JSON.parse(readFileSync(kitFile(name), "utf8")) as RendererManifestLike;
   } catch {
     return {};
   }
@@ -56,7 +62,7 @@ function readJsonAsset(name: string): RendererManifestLike {
 function readDiagramViewsBanner(): string {
   let fd: number | undefined;
   try {
-    fd = openSync(new URL("diagram-views.mjs", KIT_DIR), "r");
+    fd = openSync(kitFile("diagram-views.mjs"), "r");
     const buf = Buffer.allocUnsafe(DIAGRAM_BANNER_READ_BYTES);
     const bytesRead = readSync(fd, buf, 0, DIAGRAM_BANNER_READ_BYTES, 0);
     const text = buf.toString("utf8", 0, bytesRead);
@@ -71,7 +77,7 @@ function readDiagramViewsBanner(): string {
 
 function readRendererHtmlDigest(assetName: string): string {
   try {
-    const bytes = readFileSync(new URL(assetName, KIT_DIR));
+    const bytes = readFileSync(kitFile(assetName));
     return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
   } catch {
     return "sha256:unknown";

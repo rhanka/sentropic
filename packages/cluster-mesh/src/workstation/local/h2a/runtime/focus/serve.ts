@@ -10,11 +10,11 @@ import {
   statSync
 } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 
-const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-const DEFAULT_ASSETS_DIR = join(PACKAGE_ROOT, "focus-app");
-const DEFAULT_H2A_BIN = join(PACKAGE_ROOT, "dist", "bin.js");
+// PORT-EDGE: inject (P8b): defaults resolve from the registered host paths
+// at call time (focus-app dir + h2a entrypoint), never at module load.
+import { getFocusAppDir, getH2aEntrypointPath } from "../../inject-ports.js";
 const FOCUS_ARTIFACT_SCHEMA_VERSION = 1;
 const FOCUS_RUNTIME_DEPENDENCIES = ["@sentropic/track"] as const;
 const DEFAULT_HOST = "127.0.0.1";
@@ -168,7 +168,8 @@ function isDirectory(path: string): boolean {
   }
 }
 
-export function validateFocusAssets(assetsDir = DEFAULT_ASSETS_DIR): FocusAssets {
+// PORT-EDGE: inject (P8b): default assets dir is the registered focus-app.
+export function validateFocusAssets(assetsDir = getFocusAppDir()): FocusAssets {
   const dir = resolve(assetsDir);
   const manifestPath = join(dir, "h2a-focus.json");
   let manifest: FocusArtifactManifest;
@@ -276,7 +277,8 @@ export function resolveFocusServeConfig(
     );
   }
   const trackEvents = earlyEvents ?? canonicalFile(join(repoRoot, ".track", "events.jsonl"), cwd, "Focus track events");
-  const h2aBin = canonicalFile(deps.h2aBin ?? DEFAULT_H2A_BIN, cwd, "h2a executable");
+  // PORT-EDGE: inject (P8b)
+  const h2aBin = canonicalFile(deps.h2aBin ?? getH2aEntrypointPath(), cwd, "h2a executable");
   const emitterInstance = env.FOCUS_EMITTER_INSTANCE?.trim() || env.H2A_INSTANCE?.trim() || undefined;
   return {
     repoRoot,

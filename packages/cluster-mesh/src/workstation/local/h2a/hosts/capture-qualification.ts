@@ -1,5 +1,8 @@
 import { readFileSync } from "node:fs";
 
+// PORT-EDGE: inject (P8b)
+import { getCaptureQualificationPath } from "../inject-ports.js";
+
 export const QUALIFIED_CLIS = ["claude", "codex", "gemini", "vibe", "agy", "muse"] as const;
 export type QualifiedCli = (typeof QUALIFIED_CLIS)[number];
 
@@ -209,9 +212,8 @@ let cached: CaptureQualificationTable | undefined;
 
 export function loadCaptureQualification(options: { readonly reload?: boolean } = {}): CaptureQualificationTable {
   if (!cached || options.reload) {
-    const raw = JSON.parse(
-      readFileSync(new URL("../../fixtures/capture-qualification.json", import.meta.url), "utf8")
-    ) as unknown;
+    // PORT-EDGE: inject (P8b)
+    const raw = JSON.parse(readFileSync(getCaptureQualificationPath(), "utf8")) as unknown;
     cached = validateCaptureQualification(raw);
   }
   return cached;

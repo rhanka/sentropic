@@ -201,9 +201,12 @@ export async function switchAgent(raw: Parameters<typeof decode>[0], root: strin
     const claim = transfer ? prior!.claim : standing[0].at, name = "switch-" + id;
     requireProof(Date.parse(claim) <= now, "Invalid claim timestamp");
     // PORT-EDGE: inject (P8)
-    const { loadH2aRuntime } = await import("../inject-ports.js");
+    const { InjectionNotRegisteredError, loadH2aRuntime } = await import("../inject-ports.js");
     const runtime = await loadH2aRuntime();
-    const registry = d.registry ? d.registry() : runtime.readTempAuditRegistry?.(runtime.resolveRegistryPath?.(env));
+    if (!d.registry && (typeof runtime.readTempAuditRegistry !== "function" || typeof runtime.resolveRegistryPath !== "function")) {
+      throw new InjectionNotRegisteredError("registerH2aRuntimeLoader", "readTempAuditRegistry/resolveRegistryPath");
+    }
+    const registry = d.registry ? d.registry() : runtime.readTempAuditRegistry!(runtime.resolveRegistryPath!(env));
     requireProof(registry.state === "ok" && !registry.unreadable?.length, "Registry uncertain");
     const terminal = (s: H2ASession) => s.launchContext?.nativePty?.session ?? s.launchContext?.tmux?.session;
     const receivers = target && registry.entries.filter((r: any) => !r.endedAt && r.tmuxSession && r.tmuxSession === terminal(target));

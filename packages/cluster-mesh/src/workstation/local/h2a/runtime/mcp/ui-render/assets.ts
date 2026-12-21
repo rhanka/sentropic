@@ -20,6 +20,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+// PORT-EDGE: inject (P8b)
+import { getDesignSystemElementsVendorDir } from "../../../inject-ports.js";
+
 /**
  * The SHA-256 of `@sentropic/focus/schemas/decision-dossier-document.v1`
  * (`urn:sentropic:focus:DecisionDossierDocument:1.0.0`): the semantic
@@ -32,8 +35,8 @@ export const FOCUS_DECISION_DOSSIER_V1_SHA256 =
 /** The vendor manifest format tag; anything else is not the pinned snapshot. */
 const VENDOR_MANIFEST_FORMAT = "h2a.ds-elements-vendor/v1";
 
-/** The default vendored snapshot (four levels up from this module, in src or dist). */
-const DEFAULT_VENDOR_DIR = new URL("../../../../vendor/design-system-elements/", import.meta.url);
+// PORT-EDGE: inject (P8b): the snapshot stays in the host package.
+const defaultVendorDir = (): URL => toDirUrl(getDesignSystemElementsVendorDir());
 
 /** The files a workspace build must carry for the module to operate (§7.2). */
 const WORKSPACE_REQUIRED_FILES = ["catalog.json", "envelope.json", "dist/browser/sri.json"];
@@ -190,11 +193,11 @@ export function loadUiRenderAssetsSync(
     options?.workspaceDir ?? process.env["H2A_DS_ELEMENTS_WORKSPACE_DIR"];
   const workspaceDir =
     workspaceOption !== undefined && workspaceOption !== "" ? toDirUrl(workspaceOption) : undefined;
-  const vendorDir = toDirUrl(options?.vendorDir ?? DEFAULT_VENDOR_DIR);
+  const vendorDir = toDirUrl(options?.vendorDir ?? defaultVendorDir());
 
   // The pinned digests always come from a vendor manifest: the given vendor
   // tree, or the default snapshot when a workspace overlay is admitted.
-  const manifest = readVendorManifest(workspaceDir === undefined ? vendorDir : DEFAULT_VENDOR_DIR);
+  const manifest = readVendorManifest(workspaceDir === undefined ? vendorDir : defaultVendorDir());
 
   // The artifacts come from the vendor tree, or from the workspace overlay.
   // The vendor tree's own `manifest.json` is the pinning record, not a

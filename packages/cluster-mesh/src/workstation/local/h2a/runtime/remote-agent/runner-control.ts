@@ -65,6 +65,9 @@ import { hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// PORT-EDGE: inject (P8b)
+import { tryGetH2aEntrypointPath } from "../../inject-ports.js";
+
 import { syncDirectory } from "../identity/durable.js";
 import type { ExclusionsLocationOptions } from "./exclusions.js";
 import { resolveNodeKeyDir, type NodeKeyOptions } from "./keyring.js";
@@ -722,6 +725,18 @@ export const REMOTE_RUNNER_MAX_LIFETIME_MS = 2 * 60 * 60 * 1000;
  * covered (`dist/bin.js` and the `dist/bin-heavy.js` it re-exports through).
  */
 export function resolveRunnerWorkerEntry(candidate?: string): string | undefined {
+  // PORT-EDGE: inject (P8b): the registered entrypoint wins on the default
+  // path; an explicit candidate keeps the verbatim ancestor walk.
+  if (candidate === undefined) {
+    const injected = tryGetH2aEntrypointPath();
+    if (injected) {
+      try {
+        if (statSync(injected).isFile()) return injected;
+      } catch {
+        // not executable here: fall through to the ancestor walk
+      }
+    }
+  }
   const from = candidate ?? import.meta.url;
   let start: string;
   try {

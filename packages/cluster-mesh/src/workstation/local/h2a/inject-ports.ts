@@ -23,7 +23,17 @@
  * which this package must not import. P9 registers whole module namespaces
  * (`() => import("@sentropic/h2a-runtime")`), so the module ports below keep
  * an index signature next to their typed members.
+ *
+ * Lot P8b adds `registerHostPaths`: the verbatim `import.meta.url` asset
+ * and entrypoint self-locations (h2a `dist/bin.js`, `focus-kit/`,
+ * `fixtures/`, `registry/`, `vendor/`, `focus-app/`) resolve outside the
+ * copied tree, so the host registers the real absolute paths at boot
+ * instead of copying those trees into this package. Strict getters throw
+ * `InjectionNotRegisteredError`; `tryGet*` accessors serve the fail-soft
+ * self-location probes that upstream degrades instead of refusing.
  */
+
+import { join } from "node:path";
 
 import type { createLocalStore } from "./runtime/local-files/index.js";
 import type { H2aRunExecutor } from "./runtime/mcp/agent-launch.js";
@@ -55,7 +65,8 @@ export type InjectionSeam =
   | "registerConductorTrustLoader"
   | "registerWebjobs"
   | "registerWebjobsAuth"
-  | "registerWebjobsProc";
+  | "registerWebjobsProc"
+  | "registerHostPaths";
 
 export interface InjectionManifestEntry {
   /** Seam id (the `registerX` function to call). */
@@ -85,6 +96,7 @@ export const INJECTION_MANIFEST: readonly InjectionManifestEntry[] = [
   { seam: "registerWebjobs", source: "@sentropic/h2a-runtime/subcontractors/webjobs", defaultBehavior: "empty" },
   { seam: "registerWebjobsAuth", source: "@sentropic/h2a-runtime/subcontractors/webjobs-auth", defaultBehavior: "throws" },
   { seam: "registerWebjobsProc", source: "@sentropic/h2a-runtime/subcontractors/webjobs-proc", defaultBehavior: "throws" },
+  { seam: "registerHostPaths", source: "packages/h2a package-root assets (dist/bin.js, focus-kit/, fixtures/, registry/, vendor/, focus-app/) via hostPathsFromPackageRoot", defaultBehavior: "throws" },
 ];
 
 /** Every seam id, in registration order. */
@@ -93,11 +105,14 @@ export const INJECTION_SEAMS: readonly InjectionSeam[] = INJECTION_MANIFEST.map(
 /** Thrown when a seam is used (or asserted) before its `registerX` ran. */
 export class InjectionNotRegisteredError extends Error {
   readonly injection: InjectionSeam;
+  /** Every missing seam, when thrown by `assertInjected()` (P8b, NIT-7). */
+  readonly missing?: readonly InjectionSeam[];
 
-  constructor(injection: InjectionSeam, detail?: string) {
+  constructor(injection: InjectionSeam, detail?: string, missing?: readonly InjectionSeam[]) {
     super(`${detail ?? injection} is not registered (PORT-EDGE: inject (P8))`);
     this.name = "InjectionNotRegisteredError";
     this.injection = injection;
+    if (missing !== undefined) this.missing = missing;
   }
 }
 
@@ -133,6 +148,7 @@ export function assertInjected(): void {
     throw new InjectionNotRegisteredError(
       missing[0]!,
       `missing injected h2a edges (call at startup): ${missing.join(", ")}`,
+      missing,
     );
   }
 }
@@ -826,6 +842,111 @@ export const sweepExpiredWebjobs: WebjobsProcPort["sweepExpiredWebjobs"] = (root
 export const readProcessIdentity: WebjobsProcPort["readProcessIdentity"] = (pid, options) =>
   registeredWebjobsProc.readProcessIdentity(pid, options);
 
+// PORT-EDGE: inject (P8b) — h2a package-root asset & entrypoint paths.
+// The copied tree carries none of these payloads: the host registers the
+// real absolute locations once at boot (normally via
+// `registerHostPaths(hostPathsFromPackageRoot(root))`, with per-field
+// overrides for managed-image layouts whose entrypoint lives elsewhere).
+export interface HostPathsPort {
+  /** h2a package root (`packages/h2a/`): packed-asset + version base. */
+  readonly packageRoot: string;
+  /** Executable h2a entrypoint (`<root>/dist/bin.js`). */
+  readonly entrypoint: string;
+  /** Focus kit directory (`<root>/focus-kit/`, incl. `validator.mjs`). */
+  readonly focusKitDir: string;
+  /** Capture table (`<root>/fixtures/capture-qualification.json`). */
+  readonly captureQualificationPath: string;
+  /** Packed entries (`<root>/registry/entries.v1.json`). */
+  readonly registryEntriesPath: string;
+  /** DS snapshot (`<root>/vendor/design-system-elements/`). */
+  readonly designSystemElementsVendorDir: string;
+  /** Inline derivatives (`<root>/vendor/ui-render-inline/`). */
+  readonly uiRenderInlineDir: string;
+  /** Packaged Focus web app (`<root>/focus-app/`). */
+  readonly focusAppDir: string;
+}
+
+/** Derives every host path from the h2a package root (upstream layout). */
+export function hostPathsFromPackageRoot(packageRoot: string): HostPathsPort {
+  return {
+    packageRoot,
+    entrypoint: join(packageRoot, "dist", "bin.js"),
+    focusKitDir: join(packageRoot, "focus-kit"),
+    captureQualificationPath: join(packageRoot, "fixtures", "capture-qualification.json"),
+    registryEntriesPath: join(packageRoot, "registry", "entries.v1.json"),
+    designSystemElementsVendorDir: join(packageRoot, "vendor", "design-system-elements"),
+    uiRenderInlineDir: join(packageRoot, "vendor", "ui-render-inline"),
+    focusAppDir: join(packageRoot, "focus-app"),
+  };
+}
+
+let registeredHostPaths: HostPathsPort | undefined;
+
+export function registerHostPaths(port: HostPathsPort): void {
+  registeredHostPaths = port;
+  markRegistered("registerHostPaths");
+}
+
+export function getHostPaths(): HostPathsPort {
+  return requireRegistered("registerHostPaths", registeredHostPaths, "hostPaths");
+}
+
+/** Fail-soft probe for upstream self-locations that degrade, not refuse. */
+export function tryGetHostPaths(): HostPathsPort | undefined {
+  return registeredSeams.has("registerHostPaths") ? registeredHostPaths : undefined;
+}
+
+function requireHostPath(field: keyof HostPathsPort): string {
+  const value = getHostPaths()[field];
+  if (typeof value !== "string" || value.length === 0) {
+    throw new InjectionNotRegisteredError("registerHostPaths", `hostPaths.${field}`);
+  }
+  return value;
+}
+
+export function getH2aEntrypointPath(): string {
+  return requireHostPath("entrypoint");
+}
+
+export function tryGetH2aEntrypointPath(): string | undefined {
+  const value = tryGetHostPaths()?.entrypoint;
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+export function tryGetH2aPackageRoot(): string | undefined {
+  const value = tryGetHostPaths()?.packageRoot;
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+export function getFocusKitDir(): string {
+  return requireHostPath("focusKitDir");
+}
+
+export function getCaptureQualificationPath(): string {
+  return requireHostPath("captureQualificationPath");
+}
+
+export function getRegistryEntriesPath(): string {
+  return requireHostPath("registryEntriesPath");
+}
+
+/** Base for packed `manifestAsset` paths (`registry/manifest.h2a.json`). */
+export function getPackedAssetsRoot(): string {
+  return requireHostPath("packageRoot");
+}
+
+export function getDesignSystemElementsVendorDir(): string {
+  return requireHostPath("designSystemElementsVendorDir");
+}
+
+export function getUiRenderInlineDir(): string {
+  return requireHostPath("uiRenderInlineDir");
+}
+
+export function getFocusAppDir(): string {
+  return requireHostPath("focusAppDir");
+}
+
 /**
  * Restore every seam to its unregistered default. Test isolation only:
  * production hosts register once at startup and never reset.
@@ -849,6 +970,7 @@ export function resetInjectionsForTesting(): void {
   registeredWebjobs = unregisteredWebjobs;
   registeredWebjobsAuth = unregisteredWebjobsAuth;
   registeredWebjobsProc = unregisteredWebjobsProc;
+  registeredHostPaths = undefined;
 }
 
 

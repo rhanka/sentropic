@@ -24,7 +24,8 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, closeSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+// PORT-EDGE: inject (P8b)
+import { getH2aEntrypointPath } from "../inject-ports.js";
 
 import { authenticatedHttpRequest, readAuthenticationKey } from "./handover/authenticated-http.js";
 import { currentIdentity, ownerLiveness, readMarkerObservation, centralMcpPing } from "./handover/admission.js";
@@ -102,7 +103,8 @@ export interface UnmanagedHandoverResult {
 
 // Referenced timers: the CLI coordinator must stay alive while it waits.
 const delay = (ms: number) => new Promise<void>(resolveDelay => { setTimeout(resolveDelay, ms); });
-const ownEntry = () => fileURLToPath(new URL("../bin.js", import.meta.url));
+// PORT-EDGE: inject (P8b)
+const ownEntry = () => getH2aEntrypointPath();
 const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value ?? null)) as T;
 
 // ---------------------------------------------------------------------------

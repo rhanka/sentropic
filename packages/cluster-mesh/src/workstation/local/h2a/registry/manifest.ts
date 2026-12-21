@@ -5,13 +5,48 @@
  */
 import { readFileSync } from "node:fs";
 
-const url = new URL("../../registry/entries.v1.json", import.meta.url);
-const text = readFileSync(url, "utf8");
+// PORT-EDGE: inject (P8b): the entries file stays in the host package.
+// Loading is lazy so importing this module before `registerHostPaths`
+// cannot throw; the first read resolves (and caches) the registered path.
+// When the host wires before importing (the normal P9 order), the eager
+// load below preserves the upstream fail-at-import behaviour.
+import { getRegistryEntriesPath, tryGetHostPaths } from "../inject-ports.js";
 
 export interface RegistryPackageManifest {
   format: "sentropic.registry-package/v1";
   entries: unknown[];
 }
 
-export const registryPackageManifest = JSON.parse(text) as RegistryPackageManifest;
-export const registryPackageManifestText = text;
+export let registryPackageManifestText = "";
+
+let cached: { path: string; manifest: RegistryPackageManifest } | undefined;
+
+function loadManifest(): RegistryPackageManifest {
+  const path = getRegistryEntriesPath();
+  if (!cached || cached.path !== path) {
+    const text = readFileSync(path, "utf8");
+    registryPackageManifestText = text;
+    cached = { path, manifest: JSON.parse(text) as RegistryPackageManifest };
+  }
+  return cached.manifest;
+}
+
+if (tryGetHostPaths() !== undefined) loadManifest();
+
+export const registryPackageManifest: RegistryPackageManifest = new Proxy(
+  {} as RegistryPackageManifest,
+  {
+    get(_target, prop, receiver) {
+      return Reflect.get(loadManifest(), prop, receiver);
+    },
+    has(_target, prop) {
+      return Reflect.has(loadManifest(), prop);
+    },
+    ownKeys() {
+      return Reflect.ownKeys(loadManifest());
+    },
+    getOwnPropertyDescriptor(_target, prop) {
+      return Reflect.getOwnPropertyDescriptor(loadManifest(), prop);
+    },
+  },
+);

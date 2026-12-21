@@ -1,8 +1,10 @@
 /**
- * Registration API for the h2a injected edges (big-bang lot P8).
+ * Registration API for the h2a injected edges (big-bang lots P8 + P8b).
  * Covers: missing -> InjectionNotRegisteredError, register -> get returns
- * the impl, re-register replaces, assertInjected/listMissing lifecycle.
+ * the impl, re-register replaces, assertInjected/listMissing lifecycle,
+ * and the P8b host-paths seam (strict + fail-soft accessors).
  */
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   INJECTION_MANIFEST,
@@ -15,7 +17,17 @@ import {
   callTrackReadTool,
   captureHostOperatorNotices,
   foldWebjobs,
+  getCaptureQualificationPath,
   getConductorTrustLoader,
+  getDesignSystemElementsVendorDir,
+  getFocusAppDir,
+  getFocusKitDir,
+  getHostPaths,
+  getPackedAssetsRoot,
+  getRegistryEntriesPath,
+  getUiRenderInlineDir,
+  getH2aEntrypointPath,
+  hostPathsFromPackageRoot,
   getFocusArtifactWriter,
   getFocusDossierValidator,
   getFocusReleaseBundleBuilder,
@@ -43,6 +55,10 @@ import {
   loadProviderEvidence,
   readMcpDelegationAttestations,
   registerConductorTrustLoader,
+  registerHostPaths,
+  tryGetH2aEntrypointPath,
+  tryGetH2aPackageRoot,
+  tryGetHostPaths,
   registerFocusArtifactWriter,
   registerFocusDossierValidator,
   registerFocusReleaseBundleBuilder,
@@ -115,12 +131,13 @@ function registerAll(): void {
     sweepExpiredWebjobs: () => ({ code: 0, stale: 0 }),
     readProcessIdentity: () => undefined,
   });
+  registerHostPaths(hostPathsFromPackageRoot(join('fixture-host', 'h2a')));
 }
 
-describe('workstation/local/h2a injection seams (P8)', () => {
-  it('lists all 17 seams once, exported from the subpath entry', () => {
-    expect(INJECTION_SEAMS).toHaveLength(17);
-    expect(new Set(INJECTION_SEAMS).size).toBe(17);
+describe('workstation/local/h2a injection seams (P8 + P8b)', () => {
+  it('lists all 18 seams once, exported from the subpath entry', () => {
+    expect(INJECTION_SEAMS).toHaveLength(18);
+    expect(new Set(INJECTION_SEAMS).size).toBe(18);
     expect(INJECTION_MANIFEST.map((e) => e.seam)).toEqual([...INJECTION_SEAMS]);
     for (const seam of INJECTION_SEAMS) {
       expect(typeof (entry as Record<string, unknown>)[seam]).toBe('function');
@@ -155,6 +172,15 @@ describe('workstation/local/h2a injection seams (P8)', () => {
       () => getWebjobsProc(),
       () => foldWebjobs('root'),
       () => isProcessAlive({}),
+      () => getHostPaths(),
+      () => getH2aEntrypointPath(),
+      () => getFocusKitDir(),
+      () => getCaptureQualificationPath(),
+      () => getRegistryEntriesPath(),
+      () => getPackedAssetsRoot(),
+      () => getDesignSystemElementsVendorDir(),
+      () => getUiRenderInlineDir(),
+      () => getFocusAppDir(),
     ]) {
       expect(use).toThrow(InjectionNotRegisteredError);
       expect(use).toThrow(/is not registered \(PORT-EDGE: inject \(P8\)\)/);
@@ -217,11 +243,50 @@ describe('workstation/local/h2a injection seams (P8)', () => {
     expect(isProcessAlive({})).toBe(true);
   });
 
+  it('host paths: fail-soft probes stay undefined until registered (P8b)', () => {
+    expect(tryGetHostPaths()).toBeUndefined();
+    expect(tryGetH2aEntrypointPath()).toBeUndefined();
+    expect(tryGetH2aPackageRoot()).toBeUndefined();
+
+    const root = join('fixture-host', 'h2a');
+    const derived = hostPathsFromPackageRoot(root);
+    expect(derived.entrypoint).toBe(join(root, 'dist', 'bin.js'));
+    expect(derived.focusKitDir).toBe(join(root, 'focus-kit'));
+    expect(derived.captureQualificationPath).toBe(join(root, 'fixtures', 'capture-qualification.json'));
+    expect(derived.registryEntriesPath).toBe(join(root, 'registry', 'entries.v1.json'));
+    expect(derived.designSystemElementsVendorDir).toBe(join(root, 'vendor', 'design-system-elements'));
+    expect(derived.uiRenderInlineDir).toBe(join(root, 'vendor', 'ui-render-inline'));
+    expect(derived.focusAppDir).toBe(join(root, 'focus-app'));
+
+    registerHostPaths({ ...derived, entrypoint: join('fixture-image', 'bin.js') });
+    expect(getH2aEntrypointPath()).toBe(join('fixture-image', 'bin.js'));
+    expect(tryGetH2aEntrypointPath()).toBe(join('fixture-image', 'bin.js'));
+    expect(tryGetH2aPackageRoot()).toBe(root);
+    expect(getFocusKitDir()).toBe(join(root, 'focus-kit'));
+    expect(getPackedAssetsRoot()).toBe(root);
+    expect(getHostPaths().registryEntriesPath).toBe(join(root, 'registry', 'entries.v1.json'));
+    expect(isInjectionRegistered('registerHostPaths')).toBe(true);
+  });
+
+  it('assertInjected carries every missing seam on the error (NIT-7)', () => {
+    let caught: unknown;
+    try {
+      assertInjected();
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(InjectionNotRegisteredError);
+    expect((caught as InjectionNotRegisteredError).missing).toEqual([...INJECTION_SEAMS]);
+    expect((caught as InjectionNotRegisteredError).injection).toBe(INJECTION_SEAMS[0]);
+  });
+
   it('reset restores the unregistered state', () => {
     registerAll();
     resetInjectionsForTesting();
     expect(listMissingInjections()).toEqual([...INJECTION_SEAMS]);
     expect(() => getTrackEngine()).toThrow(InjectionNotRegisteredError);
     expect(captureHostOperatorNotices()).toEqual([]);
+    expect(tryGetHostPaths()).toBeUndefined();
+    expect(() => getH2aEntrypointPath()).toThrow(InjectionNotRegisteredError);
   });
 });

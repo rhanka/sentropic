@@ -5,9 +5,12 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 // PORT-EDGE: inject (P8)
 import {
   getFocusThemeValidator,
+  // PORT-EDGE: inject (P8b)
+  getFocusKitDir,
   type FocusAnchorEntryPort as FocusAnchorEntry,
   type FocusArtifactCheckPort,
 } from "../../inject-ports.js";
+import { pathToFileURL } from "node:url";
 import { isOsTemporaryPath } from "../path-safety.js";
 import { WORKSPACE_OUTSIDE_STARTUP_CODE, workspaceOutsideStartupMessage } from "./workspace-scope.js";
 import { extractFocusRefusals } from "./focus-refusals.js";
@@ -170,7 +173,7 @@ const ALLOWED_PUBLISH_KEYS = new Set([
 const ALLOWED_BUILD_RESULT_KEYS = new Set(["jobId", "waitMs"]);
 const ALLOWED_CHECK_KEYS = new Set(["input", "previousManifest"]);
 const ALLOWED_TEMPLATE_KEYS = new Set(["kind"]);
-const KIT_DIR = new URL("../../../focus-kit/", import.meta.url);
+// PORT-EDGE: inject (P8b): focus-kit lives in the host package, not here.
 const MAX_THEME_CSS_BYTES = 262_144;
 const PUBLISH_WORKSPACE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const PUBLISH_FEDERATION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
@@ -928,7 +931,8 @@ export async function handleH2aFocusCheck(
   }
 
   // PORT-EDGE: inject (P8)
-  const { checkFocusArtifact } = await import(new URL("../../../focus-kit/validator.mjs", import.meta.url).href) as FocusArtifactCheckPort;
+  // PORT-EDGE: inject (P8b)
+  const { checkFocusArtifact } = await import(pathToFileURL(join(getFocusKitDir(), "validator.mjs")).href) as FocusArtifactCheckPort;
   const result = checkFocusArtifact(
     document,
     previousManifest !== undefined ? { previousManifest } : undefined
@@ -970,7 +974,8 @@ export async function handleH2aFocusCheck(
 }
 
 function readShippedTemplate(name: "dossier.template.json" | "dossier.evidence.template.json"): unknown {
-  return JSON.parse(readFileSync(new URL(name, KIT_DIR), "utf8")) as unknown;
+  // PORT-EDGE: inject (P8b)
+  return JSON.parse(readFileSync(join(getFocusKitDir(), name), "utf8")) as unknown;
 }
 
 export function handleH2aFocusTemplate(
