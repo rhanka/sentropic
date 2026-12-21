@@ -1,0 +1,163 @@
+import { realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, parse, resolve, sep } from "node:path";
+import { effectiveOrgInstances } from "../../org.js";
+import { canonicalAddress, listPresence } from "../local-files/index.js";
+import { localSessionOwner } from "../local-files/presence.js";
+import { createLocalStore } from "../local-files/store.js";
+import type { H2ASession } from "../../session.js";
+import { conductorFor, type ConductorForOptions } from "./conductor.js";
+// Golden rule: the core CLI (help, focus build/serve help, tarball install)
+// must load with the runtime peer absent, so `@sentropic/h2a-runtime` is
+// loaded by dynamic `import()` at the single call site below, never
+// statically here — and never by `createRequire`, which cannot resolve the
+// peer's ESM-only export map ("No exports main defined") while `import`
+// can (same lazy pattern as `h2a_workspace_lanes` in `mcp/server.ts`).
+
+const REFUSAL = "Vibe headless requires a live conductor or swarm (CONTROL) authorized in the target workspace";
+
+function processAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return false;
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+}
+
+function safeRealpath(path: string): string | null {
+  try { return realpathSync(path); } catch { return null; }
+}
+
+function isStrictAncestor(ancestor: string, target: string): boolean {
+  if (ancestor === target) return false;
+  return target.startsWith(ancestor.endsWith(sep) ? ancestor : `${ancestor}${sep}`);
+}
+
+function resolvedHome(): string | null {
+  try {
+    const raw = homedir();
+    return raw ? (safeRealpath(raw) ?? resolve(raw)) : null;
+  } catch { return null; }
+}
+
+function isAllowedAncestor(workspace: string, main: string, home: string | null): boolean {
+  if (!workspace || workspace === "/" || workspace === parse(workspace).root) return false;
+  if (!home || workspace === home || isStrictAncestor(workspace, home)) return false;
+  return isStrictAncestor(workspace, main);
+}
+
+export function hasCloserConductor(
+  root: string,
+  live: readonly H2ASession[],
+  ancestor: string,
+  main: string,
+  caller: string,
+  options?: Pick<ConductorForOptions, "gitCommonDir" | "now" | "bootId" | "bootTimeMs">,
+): boolean {
+  const checked = new Set<string>();
+  const canonicalCaller = canonicalAddress(caller);
+  for (const session of live) {
+    if (!session.workspace?.path || !session.workspace?.id) continue;
+    const path = safeRealpath(session.workspace.path);
+    if (!path || !isStrictAncestor(ancestor, path)) continue;
+    if (path !== main && !isStrictAncestor(path, main)) continue;
+    const workspaceId = canonicalAddress(session.workspace.id);
+    if (checked.has(workspaceId)) continue;
+    checked.add(workspaceId);
+    const elected = conductorFor({ root, workspaceId, ...options }).conductor;
+    if (elected !== null && canonicalAddress(elected) !== canonicalCaller) return true;
+  }
+  return false;
+}
+
+/** True when `instance` holds org role CONTROL (registered or org-membership grant). */
+export function hasControlRole(store: ReturnType<typeof createLocalStore>, instance: string): boolean {
+  const canonical = canonicalAddress(instance);
+  return effectiveOrgInstances(store.listInstances(), store.listOrgMembership()).some(entry =>
+    canonicalAddress(entry.instance) === canonical && entry.roles.includes("CONTROL"));
+}
+
+function checkDelegation(root: string, lane: string, main: string, ownsSession: (session: H2ASession) => boolean): void {
+  const targetLane = safeRealpath(lane) ?? lane;
+  const targetMain = safeRealpath(main) ?? main;
+  const home = resolvedHome();
+  const live = listPresence(root, { sweep: false });
+  const candidates = live.flatMap(session => {
+    if (!session.workspace?.path || !ownsSession(session)) return [];
+    const path = safeRealpath(session.workspace.path);
+    if (!path) return [];
+    const exact = path === targetLane || path === targetMain;
+    if (!exact && !isAllowedAncestor(path, targetMain, home)) return [];
+    return [{ session, path, exact }];
+  });
+  const instances = new Set(candidates.map(({ session }) => canonicalAddress(session.instance)));
+  if (instances.size !== 1) throw new Error(REFUSAL);
+  const instance = [...instances][0];
+  const authorized = candidates.filter(({ path, exact }) =>
+    exact || !hasCloserConductor(root, live, path, targetMain, instance));
+  if (authorized.length === 0) throw new Error(REFUSAL);
+  if (authorized.some(({ session }) => {
+    const elected = conductorFor({ root, workspaceId: session.workspace!.id }).conductor;
+    return elected !== null && canonicalAddress(elected) === instance;
+  })) return;
+  // CONTROL is the registered swarm role used by the central MCP policy.
+  const store = createLocalStore({ root, allowVersionMismatch: true, initialize: false });
+  if (!hasControlRole(store, instance)) throw new Error(REFUSAL);
+}
+
+/**
+ * Sessions already living in the lane. A headless run is dispatched to a whole
+ * worktree, so an interactive session there is an occupant the reservation must
+ * refuse: two Vibe processes would otherwise share one `.tmp`, one run tree and
+ * one MCP-free premise.
+ */
+export function liveWorkspaceSessions(root: string, lane: string): readonly string[] {
+  let canonical: string;
+  try { canonical = realpathSync(lane); } catch { return []; }
+  return listPresence(root, { sweep: false }).filter(session => {
+    if (!session.workspace?.path) return false;
+    try { if (realpathSync(session.workspace.path) !== canonical) return false; } catch { return false; }
+    if (session.mirroredAt !== undefined) return false;
+    return session.pid === undefined || processAlive(session.pid);
+  }).map(session => session.sessionId);
+}
+
+export function authorizeMcpVibeDelegation(root: string, lane: string, main: string, caller?: {
+  delegatorInstance: string;
+  delegatorTmuxSession: string;
+}): void {
+  if (!caller) throw new Error(REFUSAL);
+  checkDelegation(root, lane, main, session => session.mirroredAt === undefined &&
+    canonicalAddress(session.instance) === canonicalAddress(caller.delegatorInstance) &&
+    (session.launchContext?.nativePty?.session ?? session.launchContext?.tmux?.session) === caller.delegatorTmuxSession);
+}
+
+export function authorizeCliVibeDelegation(lane: string, main: string): void {
+  const root = process.env.H2A_ROOT || join(homedir(), "h2a-workspace", ".h2a");
+  checkDelegation(root, lane, main, localSessionOwner(process.env));
+}
+
+/**
+ * Answer the delegation verdict for `h2a_run` BEFORE any launch bookkeeping.
+ *
+ * The launcher used to answer a name conflict first, so a refusing delegation
+ * surfaced behind a `launch_arguments_conflict` naming neither the conductor nor
+ * the real blocker. This preflight performs the same computation the launch
+ * does — the same workspace-lane derivation and the same check — and creates
+ * nothing, so a refusal leaves no run directory, no reservation and no memo.
+ *
+ * Only headless Vibe runs are authorized; every other profile passes through
+ * unchanged (the launch owns that decision).
+ */
+export async function preflightMcpRunAuthorization(root: string, request: {
+  readonly profile?: string;
+  readonly headless?: boolean;
+  readonly workspace: string;
+  readonly delegation?: { delegatorInstance: string; delegatorTmuxSession: string } | undefined;
+}): Promise<void> {
+  if (request.profile !== "vibe" || !request.headless) return;
+  // PORT-EDGE: inject (P8)
+  const { dedicatedRunWorktree: dedicatedWorktreeForRun } = await import(
+    "@sentropic/h2a-runtime"
+  );
+  const { lane, main } = dedicatedWorktreeForRun(request.workspace);
+  authorizeMcpVibeDelegation(root, lane, main, request.delegation);
+}
