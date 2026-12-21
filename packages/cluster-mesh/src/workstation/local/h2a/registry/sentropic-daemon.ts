@@ -48,8 +48,8 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createClusterMeshModules } from "@sentropic/cluster-mesh";
-import { createMcpRegistry } from "@sentropic/cluster-mesh/mcp/registry";
+import { createClusterMeshModules } from "../../../../index.js";
+import { createMcpRegistry } from "../../../../mcp/registry.js";
 import type {
   CompiledMcpRegistry,
   LoadedDefinition,
@@ -57,7 +57,8 @@ import type {
 } from "@sentropic/mcp-platform/registry";
 import { computeManifestDigest } from "@sentropic/mcp-platform/tool-configuration";
 import { authorizeDispatch } from "@sentropic/mcp-platform/transport/dispatch";
-import { TRACK_READ_TOOL_DESCRIPTORS } from "@sentropic/track/mcp";
+// PORT-EDGE: inject (P8)
+import { TRACK_READ_TOOL_DESCRIPTORS } from "../inject-ports.js";
 import { createMcpServer, isMcpTransportResult, type McpCallContext, type McpServer } from "../runtime/mcp/server.js";
 import { HANDOVER_CALL_CANCELLED } from "../runtime/central-call-drain.js";
 import { UI_RENDER_PROVIDER_ID } from "../runtime/mcp/ui-render/registry-entry.js";

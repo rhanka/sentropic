@@ -13,7 +13,7 @@ import {
   type SessionAuthorSelectionPort,
   type SessionPathProjection,
   type SessionRouteHandlers
-} from "@sentropic/cluster-mesh";
+} from "../../../../../index.js";
 
 import {
   createH2aPtyActuator,

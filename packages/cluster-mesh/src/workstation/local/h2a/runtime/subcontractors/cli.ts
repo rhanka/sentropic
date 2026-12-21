@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 // PORT-EDGE: inject (P8)
-import type { TrustCliDeps } from "@sentropic/h2a-runtime/conductor-trust";
+import { loadConductorTrust, type TrustCliDeps } from "../../inject-ports.js";
 import { identityKeyPaths } from "../identity/live.js";
 import { ensureDurableDirectory } from "../identity/durable.js";
 import { appendOperatorAudit, readOperatorJournal } from "../identity/operator-grant.js";
@@ -14,7 +14,7 @@ import { findGrant, isGrantableCapability, readGrants, roleFor, subcontractorPat
 import { runSubcontractorOperation, validateReserve, type HarnessAudit } from "./service.js";
 import { procIdentityOf, runWebjobCli } from "./webjobs-cli.js";
 // PORT-EDGE: inject (P8)
-import { isProcessAlive } from "@sentropic/h2a-runtime/subcontractors/webjobs-proc";
+import { isProcessAlive } from "../../inject-ports.js";
 
 /** The kernel boot id: a web-job's process identity is meaningless without it. */
 const readBootId = (): string | undefined => {
@@ -70,7 +70,7 @@ export async function runSubcontractorCli(argv: readonly string[], root: string,
     } });
     const env = deps.env ?? process.env;
     // PORT-EDGE: inject (P8)
-    const trust = await import("@sentropic/h2a-runtime/conductor-trust");
+    const trust = await loadConductorTrust();
     const store = createLocalStore({ root, initialize: false });
     if (["grant", "revoke", "reserve"].includes(action)) {
       const paths = subcontractorPaths(store);

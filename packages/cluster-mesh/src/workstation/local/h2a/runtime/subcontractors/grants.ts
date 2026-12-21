@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 // PORT-EDGE: inject (P8)
-import type { ConductorTrustContext } from "@sentropic/h2a-runtime/conductor-trust";
+import type { ConductorTrustContext } from "../../inject-ports.js";
 import { canonicalize } from "../../canonical.js";
 import { verifyCanonical } from "../../signature.js";
 import type { LocalStore } from "../local-files/store.js";
@@ -111,7 +111,7 @@ export function writeHarnessGrant(store: LocalStore, paths: Paths, ownerKey: str
     if (!isGrantableCapability(capability)) throw new Error("capability cannot be exercised in this lot");
     const registration = store.findInstance(identity.instance);
     const active = store.listInstanceKeys(identity.instance);
-    if (registration?.instance !== identity.instance || !registration.agentUuid || active.length !== 1 || !identity.conductorName) {
+    if (!registration || registration.instance !== identity.instance || !registration.agentUuid || active.length !== 1 || !identity.conductorName) {
       throw new Error("grant requires a named fresh presence and exactly one registered identity key");
     }
     const expiresAt = new Date(input.expiresAt).toISOString();

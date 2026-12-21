@@ -10,15 +10,18 @@ import { join } from "node:path";
 import type { Stats } from "node:fs";
 
 // PORT-EDGE: inject (P8)
-import { deriveWebjobSigner, webjobGrantAdmits } from "@sentropic/h2a-runtime/subcontractors/webjobs-auth";
-// PORT-EDGE: inject (P8)
-import type { WebjobSignedRequestV1 } from "@sentropic/h2a-runtime/subcontractors/webjobs-auth";
-// PORT-EDGE: inject (P8)
-import { readProcessIdentity } from "@sentropic/h2a-runtime/subcontractors/webjobs-proc";
-// PORT-EDGE: inject (P8)
-import { foldWebjobs, jobIdFor, scopedKeyFor } from "@sentropic/h2a-runtime/subcontractors/webjobs";
-// PORT-EDGE: inject (P8)
-import type { ProcessIdentity, WebjobMutation } from "@sentropic/h2a-runtime/subcontractors/webjobs";
+import {
+  deriveWebjobSigner,
+  webjobGrantAdmits,
+  readProcessIdentity,
+  foldWebjobs,
+  jobIdFor,
+  scopedKeyFor,
+  type WebjobSignedRequestV1Port as WebjobSignedRequestV1,
+  type ProcessIdentityPort as ProcessIdentity,
+  type WebjobMutationPort as WebjobMutation,
+  type WebjobsPort,
+} from "../../inject-ports.js";
 
 import { withLockSync } from "../local-files/locks.js";
 import type { LocalStore } from "../local-files/store.js";
@@ -126,7 +129,7 @@ export function requireGrant(store: LocalStore, paths: SubcontractorPaths, reque
 export function withGrantsLock(store: LocalStore, gate: GrantGate, request: WebjobSignedRequestV1,
   mutation: WebjobMutation, lock: { observe?: (state: { outer: boolean; writerToldHeld: boolean }) => void },
   // PORT-EDGE: inject (P8)
-  commit: (store: LocalStore) => ReturnType<typeof import("@sentropic/h2a-runtime/subcontractors/webjobs").commitWebjob>) {
+  commit: (store: LocalStore) => ReturnType<WebjobsPort["commitWebjob"]>) {
   const paths = subcontractorPaths(store);
   let outer = false, writerToldHeld = false;
   const result = withLockSync(grantsLockPath(paths), () => {

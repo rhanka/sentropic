@@ -11,7 +11,7 @@ import { LockTimeoutError, withLocksAsync } from "../local-files/locks.js";
 import { currentIdentity, observeProcess } from "../handover/admission.js";
 import { interactiveTerminalReceipt, stoppedReceiptFacts } from "../handover/launch-receipt.js";
 // PORT-EDGE: inject (P8)
-import type { LaneScopeRequest } from "@sentropic/h2a-runtime/lane-scope-adapter";
+import type { LaneScopeRequestPort as LaneScopeRequest } from "../../inject-ports.js";
 import { spawn, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { accessSync, appendFileSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
@@ -817,7 +817,8 @@ const durableLaunchReceipt = (workspace: string, name: string, token?: string) =
 /** Lazy: the published @sentropic/h2a artifact must not resolve the runtime package at startup. */
 async function placeLaneInOwnScope(lane: LaneScopeRequest) {
   // PORT-EDGE: inject (P8)
-  const placement = await import("@sentropic/h2a-runtime/lane-scope-adapter")
+  const { loadLaneScopeAdapter } = await import("../../inject-ports.js");
+  const placement = await loadLaneScopeAdapter()
     .then(adapter => adapter.launchLaneInScope(lane))
     .catch(error => ({ ok: false as const, reason: `lane scope adapter unavailable: ${error.message}` }));
   if (!placement.ok) throw Object.assign(new Error(`h2a_run: lane isolation unavailable (${placement.reason})`), {

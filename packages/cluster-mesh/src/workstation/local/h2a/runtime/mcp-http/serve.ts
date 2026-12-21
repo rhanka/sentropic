@@ -98,7 +98,7 @@ export interface StartedHostedServer {
   stop(): void;
 }
 
-export async function startHostedServer(env: HostedEnv = process.env): Promise<StartedHostedServer> {
+export async function startHostedServer(env: HostedEnv = process.env as HostedEnv): Promise<StartedHostedServer> {
   const cfg = buildHostedConfigFromEnv(env);
   const store = new FileOAuthStore(cfg.storePath);
   await store.load();

@@ -9,7 +9,7 @@
 import { PassThrough, Writable } from "node:stream";
 import type { Notification } from "@modelcontextprotocol/sdk/types.js";
 // PORT-EDGE: inject (P8)
-import { runMcpServe } from "../cli.js";
+import { runMcpServe } from "../inject-ports.js";
 import type { createLocalStore } from "./local-files/index.js";
 import { createMcpServer, type McpCallContext, type McpServer } from "./mcp/server.js";
 import { createUiRenderModule, type UiRenderModule } from "./mcp/ui-render/index.js";

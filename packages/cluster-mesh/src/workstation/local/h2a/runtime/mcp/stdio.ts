@@ -19,7 +19,7 @@ import { reapDeadInstancePresence, reapDeadInstancePresenceAsync, startPresenceJ
 import { agentVersion } from "../version/agent-version.js";
 import { currentCliVersion } from "../upgrade/index.js";
 // PORT-EDGE: inject (P8)
-import { captureHostOperatorNotices } from '../../hosts/operator-notices.js';
+import { captureHostOperatorNotices } from '../../inject-ports.js';
 import { createWakeTrace, type WakeTrace } from "./wake-trace.js";
 import { getActiveMcpTrace } from "./phase-trace.js";
 import { wrapDiagnosticStream } from "./diagnostic-log.js";

@@ -43,7 +43,7 @@ export interface ConductorGranteeRef {
 }
 
 // PORT-EDGE: inject (P8)
-type Proof = import("@sentropic/h2a-runtime/provider-evidence").ProviderEvidence & { attemptId: string };
+type Proof = import("../../inject-ports.js").ProviderEvidencePort & { attemptId: string };
 export type ProviderProof = (session: import("../../session.js").H2ASession) => Proof | undefined;
 export interface ConductorClaimEvent {
   readonly version?: number;

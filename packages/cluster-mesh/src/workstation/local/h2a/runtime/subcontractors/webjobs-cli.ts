@@ -10,16 +10,16 @@
  * `webjobs-cli-verbs.ts` so the door stays readable on its own.
  */
 // PORT-EDGE: inject (P8)
-import { deriveWebjobSigner, enrolledKeyIds, signWebjobRequest,
-  verifyWebjobRequest } from "@sentropic/h2a-runtime/subcontractors/webjobs-auth";
-// PORT-EDGE: inject (P8)
-import type { WebjobSignedRequestV1 } from "@sentropic/h2a-runtime/subcontractors/webjobs-auth";
-// PORT-EDGE: inject (P8)
-import { sweepExpiredWebjobs } from "@sentropic/h2a-runtime/subcontractors/webjobs-proc";
-// PORT-EDGE: inject (P8)
-import { commitWebjob } from "@sentropic/h2a-runtime/subcontractors/webjobs";
-// PORT-EDGE: inject (P8)
-import type { ProcessIdentity } from "@sentropic/h2a-runtime/subcontractors/webjobs";
+import {
+  deriveWebjobSigner,
+  enrolledKeyIds,
+  signWebjobRequest,
+  verifyWebjobRequest,
+  sweepExpiredWebjobs,
+  commitWebjob,
+  type WebjobSignedRequestV1Port as WebjobSignedRequestV1,
+  type ProcessIdentityPort as ProcessIdentity,
+} from "../../inject-ports.js";
 
 import { ensureDurableDirectory } from "../identity/durable.js";
 import { createLocalStore } from "../local-files/store.js";
@@ -117,7 +117,7 @@ function dispatch(root: string, argv: readonly string[], streams: Streams, deps:
     request, mutation, { observe: deps.observeGrantsLock ?? (() => {}) },
     () => commitWebjob(root, mutation, { nowMs: deps.nowMs, bootId,
       ...(deps.isAlive === undefined ? {} : { isAlive: deps.isAlive }),
-      keyOwner: agentUuid => enrolledKeyIds([{ instance: session.instance, publicKeys: enrolled }]).get(agentUuid) }));
+      keyOwner: (agentUuid: any) => enrolledKeyIds([{ instance: session.instance, publicKeys: enrolled }]).get(agentUuid) }));
   if (result.code !== 0) throw new Refusal(result.code, "the writer refused the mutation");
   streams.stdout.write(`${JSON.stringify({ ok: true, v: 1, jobId: result.jobId, state: result.state,
     deduped: result.deduped ?? false })}\n`);

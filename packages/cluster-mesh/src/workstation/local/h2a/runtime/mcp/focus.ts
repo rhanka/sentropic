@@ -2,7 +2,12 @@ import { lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } fr
 import { randomUUID } from "node:crypto";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
-import type { FocusAnchorEntry } from "@sentropic/focus/artifact";
+// PORT-EDGE: inject (P8)
+import {
+  getFocusThemeValidator,
+  type FocusAnchorEntryPort as FocusAnchorEntry,
+  type FocusArtifactCheckPort,
+} from "../../inject-ports.js";
 import { isOsTemporaryPath } from "../path-safety.js";
 import { WORKSPACE_OUTSIDE_STARTUP_CODE, workspaceOutsideStartupMessage } from "./workspace-scope.js";
 import { extractFocusRefusals } from "./focus-refusals.js";
@@ -628,7 +633,8 @@ export async function validateFocusSubmitBuildRequest(
   let validatedThemeId: string | undefined;
   let validatedThemeCss: string | undefined;
   if (args.themeId !== undefined || args.themeCss !== undefined) {
-    const { validateThemeCss, validateThemeId } = await import("@sentropic/focus");
+    // PORT-EDGE: inject (P8)
+    const { validateThemeCss, validateThemeId } = getFocusThemeValidator();
     if (typeof args.themeId === "string") {
       try {
         validatedThemeId = validateThemeId(args.themeId);
@@ -921,21 +927,21 @@ export async function handleH2aFocusCheck(
     }
   }
 
-  const { checkFocusArtifact } = await import(new URL("../../../focus-kit/validator.mjs", import.meta.url).href) as
-    Pick<typeof import("@sentropic/focus/artifact"), "checkFocusArtifact">;
+  // PORT-EDGE: inject (P8)
+  const { checkFocusArtifact } = await import(new URL("../../../focus-kit/validator.mjs", import.meta.url).href) as FocusArtifactCheckPort;
   const result = checkFocusArtifact(
     document,
     previousManifest !== undefined ? { previousManifest } : undefined
   );
   if (!result.ok) {
     const error = `invalid DecisionDossierDocument: ${result.issues
-      .map((i) => `${i.path} ${i.code}: ${i.message}`)
+      .map((i: any) => `${i.path} ${i.code}: ${i.message}`)
       .join("; ")}`;
     return withFocusDiagnostics(
       {
         ok: false,
         error,
-        refusals: result.issues.map((i) => ({
+        refusals: result.issues.map((i: any) => ({
           path: i.path,
           code: i.code,
           message: i.message

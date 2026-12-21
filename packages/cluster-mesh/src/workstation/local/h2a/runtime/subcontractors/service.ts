@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 // PORT-EDGE: inject (P8)
-import type { ConductorTrustContext, NativeTrustHost, TrustCliDeps } from "@sentropic/h2a-runtime/conductor-trust";
+import { loadConductorTrust, type ConductorTrustContext, type NativeTrustHost, type TrustCliDeps } from "../../inject-ports.js";
 import { currentIdentity, observeProcess, ownerLiveness } from "../handover/admission.js";
 import { ensureDurableDirectory } from "../identity/durable.js";
 import { appendOperatorAudit, operatorKeyId, readOperatorJournal, verifyOperatorPossession } from "../identity/operator-grant.js";
@@ -209,7 +209,7 @@ async function performOperation(options: SubcontractorOptions, args: Record<stri
   const { store } = options;
   const paths = subcontractorPaths(store);
   // PORT-EDGE: inject (P8)
-  const trust = await import("@sentropic/h2a-runtime/conductor-trust");
+  const trust = await loadConductorTrust();
   const deps = options.trustDeps ?? {};
   const env = deps.env ?? process.env;
   const now = deps.now ?? Date.now;
@@ -351,18 +351,18 @@ async function performOperation(options: SubcontractorOptions, args: Record<stri
           const profile = args.profile === undefined ? undefined : profileOf(args);
           const nowMs = now();
           const grants = trust.readTrustLedgerSync(ledgerDeps).grants
-            .filter(grant => grant.localCloneKey === identity.localCloneKey && (profile === undefined || grant.profile === profile) &&
+            .filter((grant: any) => grant.localCloneKey === identity.localCloneKey && (profile === undefined || grant.profile === profile) &&
               (prefix === undefined || grant.path === prefix || grant.path.startsWith(`${prefix}/`)))
-            .map(grant => ({ ...grant, state: trust.trustGrantState(grant,
+            .map((grant: any) => ({ ...grant, state: trust.trustGrantState(grant,
               trust.captureTrustGrantTarget(grant.path, { env, ...(deps.machineId ? { machineId: deps.machineId } : {}) })?.identity, nowMs) }))
-            .filter(grant => args.includeInactive === true || grant.state === "active");
+            .filter((grant: any) => args.includeInactive === true || grant.state === "active");
           return apply(null, { grants });
         }
         if (action === "trust.revoke") {
           if (!identity.localCloneKey) throw new Error("trust revoke requires the conductor clone binding");
           const selected = typeof args.grantId === "string" && args.grantId ? { grantId: args.grantId, localCloneKey: identity.localCloneKey } : { profile: profileOf(args), path: target, localCloneKey: identity.localCloneKey };
           const revoked = trust.revokeConductorFolderTrustSync(selected, identity, reason, { ...deps,
-            auditSink: (file, event) => (deps.auditSink ?? appendJsonlPrivate)(file, { ...event, harnessOperationId: base.id }) });
+            auditSink: (file: any, event: any) => (deps.auditSink ?? appendJsonlPrivate)(file, { ...event, harnessOperationId: base.id }) });
           return apply({ grantIds: revoked.grantIds }, { revoked: revoked.grantIds, alreadyInactive: revoked.alreadyInactive, inFlightEffect: revoked.inFlightEffect, inFlightEffects: revoked.inFlightEffects, ...(revoked.journalSyncPending ? { journalSyncPending: true } : {}) });
         }
         const profile = profileOf(args);
@@ -370,7 +370,7 @@ async function performOperation(options: SubcontractorOptions, args: Record<stri
         const before = trust.conductorFolderTrustSync(profile, target, deps);
         begin(before, "trusted");
         const changed = trust.approveConductorFolderTrustSync(profile, target, identity, reason, { ...deps,
-          auditSink: (file, event) => (deps.auditSink ?? appendJsonlPrivate)(file, { ...event, harnessOperationId: base.id }),
+          auditSink: (file: any, event: any) => (deps.auditSink ?? appendJsonlPrivate)(file, { ...event, harnessOperationId: base.id }),
         });
         return apply(changed.before, { profile, trust: changed.after });
       }

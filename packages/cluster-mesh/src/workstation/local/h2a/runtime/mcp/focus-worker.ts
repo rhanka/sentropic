@@ -4,9 +4,9 @@ import { dirname } from "node:path";
 // PORT-EDGE: inject (P8)
 import {
   buildFocusReleaseBundle,
-  extractFocusRefusals,
   writeFocusArtifactFile
-} from "../../focus-build.js";
+} from "../../inject-ports.js";
+import { extractFocusRefusals } from "./focus-refusals.js";
 import {
   FOCUS_WORKER_RESULT_MARKER,
   type FocusWorkerPayload,

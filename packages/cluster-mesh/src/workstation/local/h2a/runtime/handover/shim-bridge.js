@@ -669,7 +669,8 @@ export async function bridgeCentralMcpStdio(options) {
       return true;
     }
     if (typeof name !== 'string' || !name.startsWith('track_') || (trackReadNames && !trackReadNames.has(name))) return false;
-    trackReadModule ??= import('@sentropic/track/mcp');
+    // PORT-EDGE: inject (P8)
+    trackReadModule ??= import('../../inject-ports.js');
     void trackReadModule.then(({ TRACK_READ_TOOL_DESCRIPTORS, callTrackReadTool }) => {
       trackReadNames ??= new Set(TRACK_READ_TOOL_DESCRIPTORS.map(tool => tool.name));
       if (!trackReadNames.has(name)) { track(dispatch(message, entry)); return; }

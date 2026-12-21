@@ -264,7 +264,7 @@ export function createCentralProtocolServer(
           return browser.view.call(name, args ?? {}, authenticated);
         }
         const httpBudget = httpLockBudget.getStore();
-        const signal = httpBudget ? AbortSignal.any([extra.signal, httpBudget.signal]) : extra.signal;
+        const signal = httpBudget ? (AbortSignal as unknown as { any(signals: AbortSignal[]): AbortSignal }).any([extra.signal, httpBudget.signal]) : extra.signal;
         const deadline = httpBudget?.deadline ?? performance.now() + CENTRAL_CALL_LOCK_BUDGET_MS;
         const lockFreeRead = isCentralLockFreeRead(name, args);
         const invoke = async () => {

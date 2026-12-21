@@ -1,6 +1,6 @@
 /** Cluster-mesh owns memory composition, storage and all host bindings. */
 import { readFile } from "node:fs/promises";
-import type { McpRegistryBuiltin } from "@sentropic/cluster-mesh/mcp/registry";
+import type { McpRegistryBuiltin } from "../../../../mcp/registry.js";
 import { canonicalize } from "../canonical.js";
 import type { RegistryEntry } from "./descriptors.js";
 import { RegistryError, sha256Hex } from "./descriptors.js";
