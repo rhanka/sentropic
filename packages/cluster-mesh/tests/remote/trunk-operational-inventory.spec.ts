@@ -70,6 +70,15 @@ const PINNED_CONSUMERS: readonly string[] = [
   'workstation/catalogue-privacy/privacy.ts -> trunk/index.ts#TrunkCatalogueSourceRow',
   'workstation/catalogue-privacy/privacy.ts -> trunk/index.ts#sanitizeTrunkLabel',
   'workstation/catalogue-privacy/types.ts -> trunk/index.ts#TrunkCatalogueSourceRow',
+  'workstation/link/node-adapter.ts -> trunk/index.ts#TrunkAttachmentScope',
+  'workstation/link/node-adapter.ts -> trunk/index.ts#TrunkInboundResult',
+  'workstation/link/node-adapter.ts -> trunk/index.ts#TrunkLinkCapability',
+  'workstation/link/node-adapter.ts -> trunk/index.ts#TrunkLinkOwner',
+  'workstation/link/node-adapter.ts -> trunk/index.ts#TrunkLinkPhase',
+  'workstation/link/node-adapter.ts -> trunk/index.ts#TrunkLinkTermination',
+  'workstation/link/node-adapter.ts -> trunk/index.ts#TrunkOutboundResult',
+  'workstation/link/node-adapter.ts -> trunk/index.ts#TrunkTransport',
+  'workstation/link/node-adapter.ts -> trunk/index.ts#createTrunkLinkOwner',
 ];
 
 /**

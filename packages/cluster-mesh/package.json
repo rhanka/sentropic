@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/cluster-mesh",
-  "version": "0.36.1",
+  "version": "0.37.1",
   "description": "Injectable Cluster Mesh control-plane contracts, namespace modules, and single-instance runtime.",
   "type": "module",
   "license": "MIT",
@@ -307,6 +307,22 @@
     "./workstation/consent": {
       "types": "./dist/workstation/consent/index.d.ts",
       "import": "./dist/workstation/consent/index.js"
+    },
+    "./workstation/consent/tty": {
+      "types": "./dist/workstation/consent/tty-posix.d.ts",
+      "import": "./dist/workstation/consent/tty-posix.js"
+    },
+    "./workstation/link": {
+      "types": "./dist/workstation/link/index.d.ts",
+      "import": "./dist/workstation/link/index.js"
+    },
+    "./workstation/run-proof": {
+      "types": "./dist/workstation/run-proof/index.d.ts",
+      "import": "./dist/workstation/run-proof/index.js"
+    },
+    "./workstation/runner": {
+      "types": "./dist/workstation/runner/index.d.ts",
+      "import": "./dist/workstation/runner/index.js"
     },
     "./workstation/terminal": {
       "types": "./dist/workstation/terminal/index.d.ts",

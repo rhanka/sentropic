@@ -5,10 +5,15 @@ import {
   signEnrolmentStatusRequest,
   type EnrolmentStatusOutcome,
 } from '../../node-enrolment/wire.js';
-import { loadEnrolmentRecord, loadOrCreateNodeIdentity, nodePrivateKeyObject } from './node-key.js';
+import {
+  loadEnrolmentRecord,
+  loadOrCreateKeyringNodeIdentity,
+  nodePrivateKeyObject,
+} from './enrolment-record.js';
 
 export interface CheckEnrolmentStatusOptions {
   readonly stateRootDir: string;
+  readonly clusterId?: string;
   readonly trunkUrl?: string;
   readonly fetchImpl?: typeof fetch;
   readonly nowIso?: () => string;
@@ -21,11 +26,11 @@ export interface CheckEnrolmentStatusOptions {
 export async function checkEnrolmentStatusGate(
   opts: CheckEnrolmentStatusOptions,
 ): Promise<EnrolmentStatusOutcome> {
-  const record = loadEnrolmentRecord(opts.stateRootDir);
+  const record = loadEnrolmentRecord(opts.stateRootDir, opts.clusterId);
   if (!record) {
     return { status: 'unknown', serverTime: (opts.nowIso ?? (() => new Date().toISOString()))() };
   }
-  const identity = loadOrCreateNodeIdentity(opts.stateRootDir);
+  const identity = loadOrCreateKeyringNodeIdentity(opts.stateRootDir);
   const endpoint = opts.trunkUrl ?? `${record.publicOrigin.replace(/^https:/, 'wss:')}/trunk/v1`;
   const signed = signEnrolmentStatusRequest(
     {

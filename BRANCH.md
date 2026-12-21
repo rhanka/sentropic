@@ -17,7 +17,7 @@
   - `packages/cluster-mesh/**`
   - `package-lock.json` (lockfile churn excepted from the 150-line ceiling)
   - `api/package-lock.json` (lockfile churn excepted)
-  - Merge-brought from `origin/main` (BRCM-EX1, origin/main sync 21/12): `.github/workflows/ci.yml`, `.github/workflows/ci-ai-daily.yml`, `scripts/ci/**`, `scripts/check-ci-ai-filters.sh`, `scripts/check-ci-version-filters.sh`, `scripts/test-api-image-canonical.sh`, `scripts/test-artifact-content-image.sh`, `packages/remote/**`
+  - Merge-brought from `origin/main` (BRCM-EX1 + BRCM-EX2, origin/main syncs 21/12): `.github/workflows/**`, `scripts/ci/**`, `scripts/check-ci-ai-filters.sh`, `scripts/check-ci-version-filters.sh`, `scripts/test-api-image-canonical.sh`, `scripts/test-artifact-content-image.sh`, `scripts/remote-scope-count.mjs`, `scripts/remote-scope-count.test.mjs`, `scripts/remote-scope-exceptions.json`, `scripts/remote-scope-manifest.json`, `packages/remote/**`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -27,7 +27,8 @@
   - `api/drizzle/*.sql`
   - `.github/workflows/**`
 - **Exception process**:
-  - [x] **BRCM-EX1** (origin/main sync, 21/12 ~12:55) — main merged PR #1297 (ci/pressure-phase0) plus #1294/#1301/#1282 integrations after this branch was cut from `59117a53c`, making PR #1306 CONFLICTING. Merged `origin/main` (`4b822b538`) into the branch; the only content conflict was `BRANCH.md` (resolved keeping this branch's plan). The merge brings in main's own files outside the declared scope: `.github/workflows/ci.yml`, `.github/workflows/ci-ai-daily.yml`, `scripts/ci/**` (affected-set graph, consumer-contracts, publishable-manifests, resolve-*-image, ci-static.mk, ci-expected-results, ci-merge-train), `scripts/check-ci-ai-filters.sh`, `scripts/check-ci-version-filters.sh`, `scripts/test-api-image-canonical.sh`, `scripts/test-artifact-content-image.sh`, `packages/remote/src/server/trunk-v1.ts`, `packages/remote/tests/trunk-v1.test.ts`. These are main's changes, not this branch's; main did not touch any file this branch changed (verified: `git log 59117a53c..origin/main -- packages/cluster-mesh/...` empty for modal-detectors.ts, host-entry.ts, package.json). Main's cluster-mesh version is still `0.36.0`, so `0.36.1` remains the next free patch. Impact: merge commit only; no branch-authored change outside `packages/cluster-mesh/**` + `BRANCH.md` + lockfiles. Rollback: revert the merge commit, which restores the pre-merge tree (but then the PR stays CONFLICTING).
+  - [x] **BRCM-EX1** (origin/main sync, 21/12 ~12:55) — main merged PR #1297 (ci/pressure-phase0) plus #1294/#1301/#1282 integrations after this branch was cut from `59117a53c`, making PR #1306 CONFLICTING. Merged `origin/main` (`4b822b538`) into the branch; the only content conflict was `BRANCH.md` (resolved keeping this branch's plan). The merge brings in main's own files outside the declared scope: `.github/workflows/ci.yml`, `.github/workflows/ci-ai-daily.yml`, `scripts/ci/**`, `scripts/check-ci-ai-filters.sh`, `scripts/check-ci-version-filters.sh`, `scripts/test-api-image-canonical.sh`, `scripts/test-artifact-content-image.sh`, `packages/remote/**`. Main did not touch any file this branch changed. Impact: merge commit only. Rollback: revert the merge commit.
+  - [x] **BRCM-EX2** (origin/main sync, 21/12 ~13:35) — PR #1300 (feat/cluster-mesh-remote-cm2, cluster-mesh **0.37.0**, +13906 lines in cluster-mesh alone) merged on main while the first CI run was in flight, making the PR CONFLICTING again. Merged `origin/main` (`e38adbf3c`). Conflicts resolved in the version-ripple files only (package.json, host-entry.ts, package-surface.spec.ts, fixture package.json + package-lock.json, CHANGELOG.md, root/api lockfiles, BRANCH.md): took main's 0.37.0 content for all of them, then re-bumped to **0.37.1** (next free patch above main's 0.37.0; 0.39.0 #1293 and 0.40.0 #1304 are taken by open PRs). `modal-detectors.ts` and `modal-detectors-hints.spec.ts` did NOT conflict — PR #1300 did not touch them; our hint restorations verified intact post-merge. CHANGELOG: main's 0.37.0 entry kept, our entry re-numbered to 0.37.1 above it. Lockfiles regenerated (`make lock-root`, `make lock-api`, packaging fixture refresh); the contracts-URL trap fired again on the refresh and was fixed back to the registry URL (verified byte-identical to origin/main). The merge also brings in PR #1300's new cluster-mesh files (workstation/auth/**, consent/**, link, run-proof, runner, etc.) — all main's changes under `packages/cluster-mesh/**` which is already an allowed path. Impact: merge commit + version re-bump; no branch-authored change outside the declared scope. Rollback: revert the merge commit.
 
 ## Feedback Loop
 - None so far.
@@ -47,7 +48,7 @@
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Verify branch `fix/cluster-mesh-modal-help-texts` (`git branch --show-current`).
   - [x] Read `rules/MASTER.md`, `rules/workflow.md`, `plan/BRANCH_TEMPLATE.md`, the h2a review (REVIEW-1229-r4-helium.md §2) and the old h2a hints (`onboarding-core.ts:375`, `:431-432` on h2a origin/main).
-  - [x] Version allocation: main is `0.36.0`; open PRs use `0.37.0` (#1300), `0.39.0` (#1293), `0.40.0` (#1304), `0.41.0` (#1209); npm published is `0.33.0`. Next free patch above main: **0.36.1**.
+  - [x] Version allocation: originally main `0.36.0` → **0.36.1**; after PR #1300 (0.37.0) merged on main mid-flight, re-bumped to **0.37.1** (next free patch above main's 0.37.0; 0.39.0 #1293, 0.40.0 #1304 taken by open PRs; npm published is 0.33.0). See BRCM-EX2.
   - [x] Environment: `ENV=test-cm-modal-hints`, `ENV` last in every make command.
 
 - [x] **Lot 1 — RED tests** (commit 45dc30b1b)
@@ -59,7 +60,7 @@
   - [x] Run scoped tests, confirm GREEN (3 passed).
 
 - [x] **Lot 3 — Version bump + release mechanics** (commits 18d9e4786, a486f8390)
-  - [x] Bump `packages/cluster-mesh/package.json` to `0.36.1` (patch, bugfix) + CHANGELOG entry.
+  - [x] Bump `packages/cluster-mesh/package.json` to `0.37.1` (patch, bugfix; originally 0.36.1, re-bumped after the PR #1300 merge — see BRCM-EX2) + CHANGELOG entry.
   - [x] Version ripple: `src/memory/host-entry.ts` publisher packageVersion, `tests/workstation/package-surface.spec.ts` version assertion, `tests/packaging/fixtures/selected/package.json` + `package-lock.json` tgz filename/version lines.
   - [x] Regenerate lockfiles: `make lock-root`, `make lock-api`, `make -f packages/cluster-mesh/packaging.mk refresh-lazy-package-lock` (required building sibling dists first: contracts, mcp-platform, artifacts, auth-ui, llm-mesh, llm-gateway, comments). KNOWN TRAP fired and fixed: the refresh rewrote `@sentropic/contracts` "resolved" to `file:../sentropic-contracts-0.3.2.tgz`; restored to `https://registry.npmjs.org/@sentropic/contracts/-/contracts-0.3.2.tgz` exactly as on origin/main (precedent a88c23fa4).
 
