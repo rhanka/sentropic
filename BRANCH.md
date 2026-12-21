@@ -71,11 +71,11 @@ Expose the missing public exports in `@sentropic/chat-core` (`0.4.0`), `@sentrop
   - [x] Confirm scope boundaries (`Allowed`/`Forbidden`/`Conditional`).
   - [x] Create `BRANCH.md` from `plan/BRANCH_TEMPLATE.md`.
 
-- [ ] **Lot 1 — `@sentropic/chat-core` exports (0.4.0)**
-  - [ ] Re-export `./live-document-port.js` and `./assistant-rounds.js` in `packages/chat-core/src/index.ts`.
-  - [ ] Add `./live-document-port` and `./assistant-rounds` to `packages/chat-core/package.json` exports and bump `0.3.5 -> 0.4.0`.
-  - [ ] Classify both subpaths under `node` in `packages/chat-core/tests/node-imports.mjs`.
-  - [ ] Add packed-tarball consumer test `packages/chat-core/tests/packed-exports.test.ts`.
+- [x] **Lot 1 — `@sentropic/chat-core` exports (0.4.0)**
+  - [x] Re-export `./live-document-port.js` and `./assistant-rounds.js` in `packages/chat-core/src/index.ts`.
+  - [x] Add `./live-document-port` and `./assistant-rounds` to `packages/chat-core/package.json` exports and bump `0.3.5 -> 0.4.0`.
+  - [x] Classify both subpaths under `node` in `packages/chat-core/tests/node-imports.mjs`.
+  - [x] Add packed-tarball consumer test `packages/chat-core/tests/packed-exports.test.ts`.
 
 - [ ] **Lot 2 — `@sentropic/cluster-mesh` exports (0.40.0)**
   - [ ] Re-export `StorageScope` and `validateStorageScope` in `packages/cluster-mesh/src/storage/index.ts`.
