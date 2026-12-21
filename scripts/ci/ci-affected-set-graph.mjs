@@ -35,17 +35,54 @@ export const IMAGE_PATTERNS = [
 
 // Paths that never affect any workspace or job: documentation and branch
 // bookkeeping. Everything else outside the workspaces fails closed.
+// B4 (Helium review): Markdown is ignored ONLY in anchored documentation
+// locations or under a documentation basename (README.md, CHANGELOG.md...)
+// OUTSIDE code directories. A blanket /\.md$/ silently dropped runtime and
+// test-fixture Markdown (packages/skills/src/bundles/**/SKILL.md loaded at
+// runtime, packages/harness/skills/**/SKILL.md asserted by tests, e2e
+// fixtures read by specs, api/tests/fixtures/**/README.md golden inputs).
+// Any .md under src/, skills/, tests/, fixtures/ or e2e/ is a real input
+// and must be selected, whatever its basename.
+export const CODE_DIR_SEGMENTS = ['src', 'skills', 'tests', 'fixtures', 'test', 'e2e'];
+
+// Documentation basenames ignored outside code directories.
+export const DOC_BASENAMES = ['README.md', 'CHANGELOG.md', 'CONTRIBUTING.md',
+  'AUTHORS.md', 'CODE_OF_CONDUCT.md', 'LICENSE.md', 'NOTICE.md', 'SECURITY.md'];
+
+export function isDocBasenameMarkdown(file) {
+  const normalized = String(file).replaceAll('\\', '/').replace(/^\.\//, '');
+  if (!normalized.endsWith('.md')) return false;
+  const segments = normalized.split('/');
+  const basename = segments[segments.length - 1];
+  if (!DOC_BASENAMES.includes(basename)) return false;
+  // Never ignore a documentation basename inside a code directory: golden
+  // fixtures and runtime templates named README.md are real test inputs.
+  const dirs = segments.slice(0, -1);
+  return !dirs.some((segment) => CODE_DIR_SEGMENTS.includes(segment));
+}
+
 export const IGNORED_PATTERNS = [
-  /\.md$/,
   /^docs\//,
   /^plan\//,
   /^rules\//,
   /^spec\//,
   /^track\//,
   /^\.track\//,
-  /^BRANCH\.md$/,
-  /^TMP.*\.md$/,
   /^tmp\//,
+  /^\.tmp\//,
+  // Agent rules and installed skill-pack copies (generated from
+  // packages/harness/skills, whose canonical sources ARE workspace inputs).
+  /^\.claude\//,
+  /^\.cursor\//,
+  /^\.codex\//,
+  /^\.gemini\//,
+  /^\.components\//,
+  /^\.h2a\//,
+  /^\.graphify\//,
+  /^\.github\/[^/]+\.md$/,
+  /^\.security\//,
+  // Root-level Markdown bookkeeping only (anchored: no slash before .md).
+  /^[^/]+\.md$/,
 ];
 
 // Known code areas outside the npm workspaces. Each changed path there is
@@ -72,7 +109,8 @@ export function isImagePath(file) {
 }
 
 export function isIgnoredPath(file) {
-  return IGNORED_PATTERNS.some((pattern) => pattern.test(file));
+  return IGNORED_PATTERNS.some((pattern) => pattern.test(file))
+    || isDocBasenameMarkdown(file);
 }
 
 export function classifyArea(file) {
