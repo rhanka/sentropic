@@ -73,7 +73,11 @@ test('CLI push publishes and verifies the manifest digest on an absent tag', asy
     }
     return ghcrStub(assert, state)(url, options);
   };
-  const manifestBytes = Buffer.from(JSON.stringify(pushedManifest));
+  // The pushed manifest digest is what the stub serves once it holds the tag:
+  // the config digest is pinned to the real config blob bytes by ghcrStub.
+  const configBytes = Buffer.from(JSON.stringify({ config: { Labels: { [RECEIPT_FILE_DIGEST_LABEL]: sha256Of(bytes) } } }));
+  const manifestBytes = Buffer.from(JSON.stringify({ ...pushedManifest,
+    config: { ...pushedManifest.config, digest: sha256Of(configBytes) } }));
   const result = await main(pushArgs(dir), env, stub,
     () => ({ ref: `ghcr.io/${RECEIPT_REPOSITORY}:release-receipt-${sha}`, manifestDigest: sha256Of(manifestBytes) }));
   assert.equal(result.status, 'published');
@@ -85,14 +89,21 @@ test('CLI push fails closed when the post-push digest verification mismatches', 
   const dir = workspace();
   await builtReceipt(dir);
   let reads = 0;
+  // The registry answers with a well-formed manifest+config pair (config blob
+  // bytes hash to the pinned config digest) whose manifest digest differs from
+  // the pushed one: the post-push verification must catch the mismatch.
+  const configBytes = Buffer.from(JSON.stringify({ config: { Labels: {} } }));
+  const remoteBytes = Buffer.from(JSON.stringify({ schemaVersion: 2,
+    config: { digest: sha256Of(configBytes) }, layers: [{}] }));
   const stub = async (url, options = {}) => {
+    if (url.includes('/token?')) return { ok: true, json: async () => ({ token: 't' }) };
+    if (url.includes('/blobs/')) return { ok: true, status: 200, arrayBuffer: async () => configBytes };
     if (url.includes('/manifests/')) {
       reads += 1;
       if (reads === 1) return { ok: false, status: 404, headers: { get: () => null }, arrayBuffer: async () => Buffer.alloc(0) };
-      const bytes = Buffer.from('{"schemaVersion":2,"config":{"digest":"sha256:' + 'c'.repeat(64) + '"},"layers":[{}]}');
-      return { ok: true, status: 200, headers: { get: () => sha256Of(bytes) }, arrayBuffer: async () => bytes };
+      return { ok: true, status: 200, headers: { get: () => sha256Of(remoteBytes) }, arrayBuffer: async () => remoteBytes };
     }
-    return ghcrStub(assert, { manifest: null })(url, options);
+    throw Error(`unexpected fetch: ${url}`);
   };
   await assert.rejects(() => main(pushArgs(dir), env, stub,
     () => ({ ref: `ghcr.io/${RECEIPT_REPOSITORY}:release-receipt-${sha}`, manifestDigest: digest('d') })),

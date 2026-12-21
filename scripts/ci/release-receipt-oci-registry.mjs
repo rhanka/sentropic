@@ -52,7 +52,9 @@ export async function readRemoteManifest(repo, tag, fetchImpl = fetch, auth) {
   if (digest !== response.headers.get('docker-content-digest')) throw Error(`GHCR manifest digest mismatch for ${repo}:${tag}`);
   const manifest = JSON.parse(bytes.toString('utf8'));
   // The receipt digest is recorded in the image config labels (Dockerfile
-  // LABEL), not in layer annotations: fetch the config blob to read it back.
+  // LABEL), not in layer annotations: fetch the config blob to read it back,
+  // verifying its bytes against the digest the manifest pins (fail closed on
+  // a tampered or misaddressed blob).
   let labels = {};
   const configDigest = manifest.config?.digest;
   if (configDigest) {
@@ -60,7 +62,9 @@ export async function readRemoteManifest(repo, tag, fetchImpl = fetch, auth) {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (!configResponse.ok) throw Error(`Cannot read the image config of ${repo}:${tag} (HTTP ${configResponse.status})`);
-    labels = JSON.parse(Buffer.from(await configResponse.arrayBuffer()).toString('utf8')).config?.Labels ?? {};
+    const configBytes = Buffer.from(await configResponse.arrayBuffer());
+    if (sha256Of(configBytes) !== configDigest) throw Error(`GHCR config digest mismatch for ${repo}:${tag}`);
+    labels = JSON.parse(configBytes.toString('utf8')).config?.Labels ?? {};
   }
   return { digest, manifest, labels };
 }

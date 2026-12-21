@@ -45,17 +45,22 @@ export const buildArgs = (dir, out) => ['build', '--sha', sha, '--run-id', '4242
 // A fetch stub that holds the tag state like GHCR would: absent, then the
 // pushed manifest + config (receipt digest in the config labels). The token
 // request must be authenticated (Basic) — the publisher job passes GHCR_TOKEN.
+// The config blob bytes are built from the labels and the manifest pins their
+// real digest, exactly like the registry holds them after a push.
 export function ghcrStub(assert, state) {
   return async (url, options = {}) => {
     if (url.includes('/token?')) {
       assert.match(options.headers?.Authorization ?? '', /^Basic /, 'token request must be authenticated');
       return { ok: true, json: async () => ({ token: 't' }) };
     }
+    const configBytes = Buffer.from(JSON.stringify({ config: { Labels: state.labels ?? {} } }));
     if (url.includes('/blobs/')) {
-      return { ok: true, status: 200, arrayBuffer: async () => Buffer.from(JSON.stringify({ config: { Labels: state.labels ?? {} } })) };
+      return { ok: true, status: 200, arrayBuffer: async () => configBytes };
     }
     if (state.manifest === null) return { ok: false, status: 404, headers: { get: () => null }, arrayBuffer: async () => Buffer.alloc(0) };
-    const bytes = Buffer.from(JSON.stringify(state.manifest));
+    const manifest = { ...state.manifest,
+      config: { ...(state.manifest.config ?? {}), digest: sha256Of(configBytes) } };
+    const bytes = Buffer.from(JSON.stringify(manifest));
     return { ok: true, status: 200, headers: { get: () => sha256Of(bytes) }, arrayBuffer: async () => bytes };
   };
 }
