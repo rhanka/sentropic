@@ -7,6 +7,7 @@ import type { AuditSinkPort } from '../../../src/ports/remote.ts';
 export const v1ExpiresAt = new Date(Date.now() + 10 * 86_400_000).toISOString().replace('.000Z', 'Z');
 
 export const preprodConfig = {
+  REMOTE_CLUSTER_PROFILE: 'qualification',
   REMOTE_PUBLIC_ORIGIN: 'https://preprod.remote.sent-tech.ca',
   REMOTE_MESH_ID: 'remote-preprod',
   REMOTE_TENANT_ID: 'sentropic',

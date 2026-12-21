@@ -680,3 +680,34 @@ creation time; the module never reclaims one by itself, because no liveness
 probe is authoritative across pid namespaces. Offline recovery is an
 operator action: confirm that no registration is running, then remove
 `ledger.sqlite3.lock`; the next registration proceeds normally.
+
+## Workstation subpaths (0.37.0)
+
+Version `0.37.0` completes the PR-S-CM2 takeover on top of `0.33.0`:
+- `./workstation/enrolment-client` replaces the `0.33.0` thin rewrites with
+  verbatim moves of the h2a auth stack (`auth-token`, `oauth-pkce` with
+  loopback receiver/refresh grant/ID-token validation, `refresh-lock`,
+  `enroll-flow`, `publish-errors`, `publish-config`, `remote-profile`,
+  `bind-decision`, `workspace-binding`, `keyring`, `node-key`) keyed per
+  issuer/federation/resource and per-cluster enrolment record.
+- `./workstation/link` provides a node-role adapter over `createTrunkLinkOwner`
+  plus the moved `catalogue-watch`, `catalogue`, `catalogue-plan`,
+  `exclusions`, `share-allowlist`, and `authority-ids` modules.
+- `./workstation/run-proof` adds the 10-field tuple verifier, Linux `/proc` +
+  macOS `sysctl`/`ps` OS evidence readers, and Claude (V11) / Muse (V12) /
+  generic CLI qualification manifests.
+- `./workstation/consent` adds the D5-hardened physical-human prompt engine
+  (flush type-ahead, Enter/default deny, displayed-code approval), `/h2a:rc`
+  line recognizer (V14), token-free banner/URL builder (V15, no QR), and
+  Sentropic workspace-link resolver. `./workstation/consent/tty` isolates the
+  POSIX `/dev/tty` opener so `./workstation/consent` stays browser-safe.
+- `./workstation/runner` adds the V8a record-driven and V8b consent-scoped
+  runner controller.
+
+`./workstation/process-pilot` exports `@experimental` interface declarations
+(`HarnessHooksPort`, `PtyBackendDriverPort`, `ClusterMeshWorkstationPilot`, and
+supporting types) with no runtime consumer yet.
+
+Package-level `engines.node` remains `>=24.15.0 <25.0.0 || >=25.9.0` solely for
+the `node:sqlite` subpaths; `./workstation/*`, `./trunk`, and
+`./node-enrolment/wire` use only Node 22+ built-ins.

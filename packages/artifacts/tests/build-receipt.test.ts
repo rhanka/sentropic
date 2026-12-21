@@ -71,7 +71,7 @@ describe('GB1 builder-attested receipt evidence', () => {
     invalid(evidenceFixture({ candidateDigest: candidateInventoryDigest([candidateFiles[0], { ...candidateFiles[1], bytes: 999 }]) }));
     for (const files of [[], [{ path: '../escape.js', bytes: 1, sha256 }], [{ path: 'a.js', bytes: -1, sha256 }],
       [{ path: 'a.js', bytes: 1, sha256 }, { path: 'a.js', bytes: 2, sha256 }], [{ path: 'a.js', bytes: 1, sha256: 'x' }],
-      [{ path: 'a.js', bytes: 16 * 1024 * 1024 + 1, sha256 }]]) {
+      [{ path: 'a.js', bytes: 32 * 1024 * 1024 + 1, sha256 }]]) {
       invalid(evidenceFixture({ candidateFiles: files, candidateDigest: candidateInventoryDigest(files) }));
     }
   });

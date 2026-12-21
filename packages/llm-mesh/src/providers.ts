@@ -29,6 +29,7 @@ export const knownModelIds = [
   'gemini-3.8-flash',
   'gemini-4-argon',
   'gemini-4-hydrogen',
+  'gemini-4-helium',
   'gemini-4-neon',
   'gemini-4-carbon',
   'gemini-3.5-flash',
@@ -62,6 +63,11 @@ export const knownModelIds = [
   // 2026-12-01). Mistral wire id `deepseek-v4-1-flash-1017`, including the
   // upstream snapshot suffix; the catalog key stays identical to the wire.
   'deepseek-v4-1-flash-1017',
+  // Mistral 5 Flash / Nano (owner request 2026-12-18): native Mistral 5 fast
+  // tiers; catalog keys equal the api.mistral.ai wire ids. The dated aliases
+  // `mistral-5-0-flash` / `mistral-5-0-nano` live in routing-targets.ts.
+  'mistral-5-flash',
+  'mistral-5-nano',
   'command-a-03-2025',
   'command-a-reasoning-08-2025',
   // GCP (Model Garden) catalog keys use the `{publisher}/{model}@gcp` scheme so
@@ -121,9 +127,9 @@ export const knownModelIdsByProvider = {
     'gpt-5.4-nano',
     'gpt-4.1-nano',
   ],
-  gemini: ['gemini-3.7-flash', 'gemini-3.8-flash', 'gemini-4-argon', 'gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-3.5-flash', 'gemini-3.1-flash-lite'],
+  gemini: ['gemini-3.7-flash', 'gemini-3.8-flash', 'gemini-4-argon', 'gemini-4-hydrogen', 'gemini-4-helium', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-3.5-flash', 'gemini-3.1-flash-lite'],
   anthropic: ['claude-sonnet-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5', 'claude-fable-5-1', 'claude-fable-5-2'],
-  mistral: ['mistral-small-2603', 'magistral-medium-2509', 'mistral-large-4', 'mistral-medium-3.5', 'zai-glm-5-3', 'zai-glm-5-3-flash', 'deepseek-v4-1-flash-1017'],
+  mistral: ['mistral-small-2603', 'magistral-medium-2509', 'mistral-large-4', 'mistral-medium-3.5', 'zai-glm-5-3', 'zai-glm-5-3-flash', 'deepseek-v4-1-flash-1017', 'mistral-5-flash', 'mistral-5-nano'],
   cohere: ['command-a-03-2025', 'command-a-reasoning-08-2025'],
   gcp: ['google/gemini-3.5-flash@gcp', 'google/gemini-3.1-flash-lite@gcp', 'anthropic/claude-sonnet-4-6@gcp', 'anthropic/claude-opus-4-6@gcp'],
   local: ['laneformer-2b-it'],

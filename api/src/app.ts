@@ -29,6 +29,7 @@ import { productChatModule } from './routes/namespaces/chat';
 import { productTrackModule, TRACK_READ_PATHS } from './routes/namespaces/track';
 import { productPaneModule } from './routes/pane';
 import { PRODUCT_BASE_PATH, createProductRouter } from './routes/namespaces/product';
+import { PRODUCT_GIT_PATH, createProductGitRouter } from './routes/namespaces/product-git';
 import { productRouterPorts } from './routes/namespaces/product-ports';
 import { createProductDiscoveryRouter, resolveClusterDiscoveryConfig } from './routes/namespaces/product-discovery';
 import { registerProductHealth } from './services/product/server-snapshot';
@@ -104,6 +105,7 @@ import { CATALOG_PATHS, productCatalogModule } from './routes/namespaces/catalog
 import { productResourcesModule, RESOURCE_PATHS } from './routes/namespaces/resources-module';
 import { clusterMeshLiveQualificationRouter } from './routes/cluster-mesh-live-qualification';
 import { createOpsJobFailuresRouter } from './routes/ops-job-failures';
+import { createRemoteWorkspaceVerifyRouter } from './routes/remote-workspace-verify';
 import { INVITATIONS_BASE_PATH, createProductInvitationsRouter } from './routes/invitations';
 import { createProductGitHubAppLease, createProductGitHubAppRouter } from './routes/github-app';
 import { isGitHubAppPath } from './services/cluster-mesh/github-app-host';
@@ -529,8 +531,11 @@ export const PRODUCT_CLUSTER_MESH_MOUNTS = Object.freeze({
 app.route('/api/v1/cluster-mesh/qualification', clusterMeshLiveQualificationRouter);
 // Notify L1: service-authenticated OpsJobFailureV1 ingestion (`POST /api/v1/ops/ingest`).
 app.route('/api/v1/ops', createOpsJobFailuresRouter());
+// Remote M1 S3: service-authenticated, tenant-bound workspace verification (`GET /api/v1/workspaces/:id/remote-verify`).
+app.route('/api/v1', createRemoteWorkspaceVerifyRouter());
 // CLI5 Interfaces 2 & 3: member doctor and app catalog on Audience #1 (`product:read`).
 app.route(PRODUCT_BASE_PATH, createProductRouter(productRouterPorts()));
+app.route(PRODUCT_GIT_PATH, createProductGitRouter(productRouterPorts()));
 // Platform invitation route (r5 N11): dispatch rule plus service guard and
 // default-deny product binding, mounted directly like the builder route.
 app.route(INVITATIONS_BASE_PATH, createProductInvitationsRouter());

@@ -251,37 +251,14 @@ no_blind_copy() {
   echo "PASS: api/Dockerfile has no blind COPY; unhashed sources cannot enter the image"
 }
 
-ci_filter_block() {
-  awk -v want="$1" '
-    /^            [a-z_]+:[[:space:]]*$/ {
-      key = $0
-      gsub(/[[:space:]]/, "", key)
-      sub(/:$/, "", key)
-      inblock = (key == want)
-      next
-    }
-    inblock && /^              -[[:space:]]*\047/ {
-      line = $0
-      sub(/^[^\047]*\047/, "", line)
-      sub(/\047.*$/, "", line)
-      print line
-      next
-    }
-    inblock && $0 !~ /^[[:space:]]*-/ && $0 !~ /^[[:space:]]*$/ { inblock = 0 }
-  ' .github/workflows/ci.yml
-}
-
 trigger_coverage() {
-  local script
-  for script in scripts/resolve-api-image.sh scripts/test-api-image-canonical.sh scripts/test-artifact-content-image.sh; do
-    if ! ci_filter_block global | grep -Fxq "$script"; then
-      if ! ci_filter_block api | grep -Fxq "$script"; then
-        echo "FAIL: '$script' matches no filter running the canonical-image tests" >&2
-        return 1
-      fi
-    fi
-  done
-  echo "PASS: script-only changes trigger the canonical-image tests via CI filters"
+  # Lot 3 (BRCP0-EX2): the hand-written dorny filters were retired; replay the
+  # COMPUTED affected set instead of parsing ci.yml filter blocks. Each script
+  # must select at least one lane that runs the canonical-image tests
+  # (api-image-guards gates on ui || api || global); any computation error
+  # selects every lane, so a script can never silently lose its lane.
+  node scripts/ci/ci-affected-set-guards.mjs --check-script-triggers \
+    --scripts scripts/resolve-api-image.sh scripts/test-api-image-canonical.sh scripts/test-artifact-content-image.sh
 }
 
 retained_exclusions() {

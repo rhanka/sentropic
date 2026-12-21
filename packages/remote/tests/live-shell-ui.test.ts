@@ -253,7 +253,7 @@ test('should fence quick-prompt bar by control lease and send UTF-8 line with CR
   fixture.sockets[0].emit(opened);
   const input = fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send prompt or reply"]')!;
   assert.equal(input.disabled, true);
-  for (const label of ['Send', '1 (Approve)', '2 (Deny)', 'Esc', 'Tab', '↑', '↓', 'Ctrl-C', 'Enter']) assert.equal(button(fixture.root, label).disabled, true);
+  for (const label of ['Send', '1', '2', '3', 'Esc', 'Tab', '↑', '↓', 'Ctrl-C', 'Enter']) assert.equal(button(fixture.root, label).disabled, true);
   button(fixture.root, 'Take control').click();
   fixture.sockets[0].emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
   assert.equal(input.disabled, false);
@@ -263,8 +263,8 @@ test('should fence quick-prompt bar by control lease and send UTF-8 line with CR
   assert.equal(inputs()[0].origin, 'user');
   assert.equal(inputs()[0].dataB64, btoa('yes\r'));
   assert.equal(input.value, '');
-  button(fixture.root, '1 (Approve)').click();
-  assert.equal(inputs()[1].dataB64, btoa('1\r'));
+  button(fixture.root, '1').click();
+  assert.equal(inputs()[1].dataB64, btoa('1'));
   fixture.sockets[0].emit({ t: 'term.in.ack', ch: 2, inSeq: 1, result: 'uncertain' });
   assert.equal(input.disabled, true);
   fixture.sockets[0].emit({ ...address, t: 'term.ctl.state', state: 'taken-back', epoch: 1 });
@@ -468,7 +468,9 @@ test('should re-probe /auth/session immediately on server auth close codes and f
     const fixture = desktopFixture();
     let sessionStatus = 200;
     let sessionCalls = 0;
-    const fetchImpl = (async () => {
+    const fetchImpl = (async (input: URL | RequestInfo) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url !== '/auth/session') return new Response(null, { status: 404 });
       sessionCalls++;
       return new Response(sessionStatus === 200 ? JSON.stringify(sessionOk) : null, {
         status: sessionStatus, headers: { 'content-type': 'application/json' },
@@ -629,7 +631,7 @@ test('AppChrome switches the setup instructions and copies both workstation comm
   assert.equal(main.querySelector('code'), null);
   const [socket] = fixture.sockets;
   socket.ready();
-  const commands = 'h2a remote enrol\nh2a remote up';
+  const commands = 'h2a cluster enroll\n/h2a:rc';
   assert.equal(main.querySelector('.st-codeSnippet code')?.textContent, commands);
   assert.equal(main.querySelector('.st-empty-state__title')?.textContent, 'Connect a workstation');
   assert.doesNotMatch(root.textContent!, /Waiting for sessions/);
@@ -663,4 +665,25 @@ test('AppChrome switches the setup instructions and copies both workstation comm
   assert.equal(fixture.surfaces[0].disposed, false);
   assert.equal(button(main, 'Take control').disabled, false);
   assert.equal(socket.sent.filter((frame) => frame.t === 'term.open').length, 1);
+});
+
+test('should display and copy the pinned enrollment command returned by the authenticated site', async (t) => {
+  const fixture = desktopFixture();
+  const pinned = 'h2a cluster enroll --preprod preprod-1 --profile https://remote.example/enrolment/v1/profile --sha256 ' + 'a'.repeat(64);
+  const { fetchImpl } = makeFetch({
+    'GET /auth/session': { status: 200, body: sessionOk },
+    'GET /api/v1/enrollment/command': { status: 200, body: { command: pinned } },
+  });
+  const shell = await bootstrapRemoteShell(fixture.root, { fetchImpl, connect: fixture.connect, terminal: fixture.terminal });
+  t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
+  fixture.sockets[0].ready();
+  await settleProbe();
+  await settleProbe();
+  const expected = pinned + '\n/h2a:rc';
+  assert.equal(fixture.root.querySelector('.st-codeSnippet code')?.textContent, expected);
+  const copied: string[] = [];
+  fixture.window.navigator.clipboard.writeText = async (value) => { copied.push(value); };
+  button(fixture.root, 'Copy commands').click();
+  await Promise.resolve();
+  assert.deepEqual(copied, [expected]);
 });

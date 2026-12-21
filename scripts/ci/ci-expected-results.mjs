@@ -234,6 +234,7 @@ export function workflowExpected(workflow, context = {}) {
       if (key === 'github.ref') return context.ref ?? '';
       if (key === 'github.event_name') return context.event ?? '';
       if (key.startsWith('inputs.')) return context.inputs?.[key.slice(7)] ?? 'none';
+      if (key.startsWith('vars.')) return context.vars?.[key.slice(5)] ?? '';
       const dependency = key.match(/^needs\.([\w-]+)\.result$/)?.[1];
       if (dependency) return selection(dependency) ? 'success' : 'skipped';
       throw new Error(`Unsupported selection context: ${key}`);
@@ -418,10 +419,17 @@ if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop()
     }
     if (args.includes('--capacity-policy')) {
       // Full demand: the tested-tree shortcut only ever removes slots.
+      // FIX ROUND 3 (conductor merge train): merge_train is pinned 'false'
+      // like the other event-scoped outputs, and the labeled pull_request
+      // scenario is measured separately (pull_request_merge_train) so the
+      // light-PR demand stays visible next to the train demand.
       const changes = Object.fromEntries(Object.keys(workflow.jobs.changes.outputs).map(key =>
-        [key, ['engram_e2', 'tested_tree'].includes(key) ? 'false' : 'true']));
-      const scenarios = Object.fromEntries(['pull_request', 'push'].map(event => {
-        const context = { changes, event, ref: event === 'push' ? 'refs/heads/main' : 'refs/pull/77/merge' };
+        [key, ['engram_e2', 'tested_tree', 'merge_train'].includes(key) ? 'false' : 'true']));
+      const scenarios = Object.fromEntries(['pull_request', 'pull_request_merge_train', 'push'].map(event => {
+        const labeled = event === 'pull_request_merge_train';
+        const context = { changes: labeled ? { ...changes, merge_train: 'true' } : changes,
+          event: labeled ? 'pull_request' : event,
+          ref: event === 'push' ? 'refs/heads/main' : 'refs/pull/77/merge' };
         const expected = workflowExpected(workflow, context);
         const selectedJobs = new Set(Object.keys(workflow.jobs).filter(name =>
           ['ci-gate', 'ci-capacity-receipts'].includes(name) || expected.some(row => row.selected

@@ -10,7 +10,7 @@ import {
 import type { RedeemResult as RedeemedTicket } from '../auth/step-up-start.ts';
 import { CatalogueReadModel } from '../catalogue/read-model.ts';
 import type {
-  CatalogueAttachment, CatalogueLink, CatalogueRecord, CatalogueRow, CatalogueTrunkServer,
+  CatalogueAttachment, CatalogueLink, CatalogueRecord, CatalogueRow, CatalogueSlice, CatalogueTrunkServer,
 } from '../catalogue/read-model.ts';
 import type {
   ConnectionControlGrant,
@@ -50,7 +50,20 @@ import { leaseExpiredLoss, stepUpPendingState } from './protocol.ts';
 /** Why the broker is not serving the full catalogue (MONDAY.md §4.3.9 restricted mode). */
 export type RestrictedReason = 'killed' | 'quarantined' | 'recovery-required' | 'superseded';
 
+export interface VerifiedWorkspace {
+  readonly workspaceId: string;
+  readonly name: string;
+}
+
+export type WorkspaceVerifier = (input: {
+  readonly userId: string;
+  readonly tenantId: string;
+  readonly workspaceId: string;
+}) => Promise<VerifiedWorkspace | null>;
+
 export interface RemoteBrokerOptions {
+  /** Authoritative Sentropic API check for row workspaceId membership and access (Q3). */
+  readonly verifyWorkspace?: WorkspaceVerifier;
   readonly stepUpGate?: StepUpGatePort;
   readonly canMutate?: () => boolean | Promise<boolean>;
   readonly durableAudit?: boolean;
@@ -196,6 +209,10 @@ interface Node {
   link?: Link;
   /** Sids in the last published catalogue slice, to diff removals (§4.3.4). */
   lastSids?: Set<string>;
+  /** Authoritatively verified slice when `verifyWorkspace` is configured. */
+  verifiedSlice?: CatalogueSlice;
+  /** Monotonic sequence guarding async workspace verification against stale overwrites. */
+  verifySeq?: number;
 }
 
 interface Link {
@@ -387,6 +404,7 @@ export class RemoteBroker {
   readonly #pinnedKeyFingerprint?: string;
   readonly #onRecoveryChallenge?: (challenge: RecoveryChallenge) => void;
   readonly #revokeStepUp?: (siteSessionId: string) => void;
+  readonly #verifyWorkspace?: WorkspaceVerifier;
   readonly #tickets: ReturnType<typeof createStartTicketRegistry>;
   /** Recovery challenges minted over `/ws/v1`, redeemed by the HTTP routes (§2.4). */
   readonly #recoveryChallenges = new Map<string, RecoveryChallenge>();
@@ -426,6 +444,7 @@ export class RemoteBroker {
     this.#pinnedKeyFingerprint = options?.pinnedKeyFingerprint;
     this.#onRecoveryChallenge = options?.onRecoveryChallenge;
     this.#revokeStepUp = options?.revokeStepUpAuthorizations;
+    this.#verifyWorkspace = options?.verifyWorkspace;
     this.#tickets = options?.stepUpTickets ?? createStartTicketRegistry({ clock });
     this.#auditGate = this.#durableAudit
       ? new WriteAheadAuditGate({
@@ -882,10 +901,17 @@ export class RemoteBroker {
    * this `(sid, generation, incarnation)`, captured at authorization time so
    * every forwarded session operation carries the current share revision.
    */
+  #visibleSlice(attachment: CatalogueAttachment): CatalogueSlice | undefined {
+    if (!this.#verifyWorkspace) return this.#readModel.read(attachment);
+    const { meshId, tenantId, userId, enrolmentRef, nodeId } = attachment;
+    const key = JSON.stringify([meshId, tenantId, userId, enrolmentRef, nodeId]);
+    return this.#nodes.get(key)?.verifiedSlice;
+  }
+
   #shareRevisionOf(
     attachment: CatalogueAttachment, sid: string, generation: Generation, incarnation: string,
   ): string | undefined {
-    const row = this.#readModel.read(attachment)?.rows.find((r) =>
+    const row = this.#visibleSlice(attachment)?.rows.find((r) =>
       r.sid === sid && String(r.generation ?? '') === String(generation) && (r.incarnation ?? '') === incarnation);
     return row?.shareRevision;
   }
@@ -898,7 +924,7 @@ export class RemoteBroker {
    * bare.
    */
   #freshObserveIdentity(attachment: CatalogueAttachment, sid: string): Identity | undefined {
-    const rows = this.#readModel.read(attachment)?.rows.filter(
+    const rows = this.#visibleSlice(attachment)?.rows.filter(
       (row) => row.sid === sid && row.operable,
     ) ?? [];
     if (rows.length === 0) return undefined;
@@ -917,7 +943,7 @@ export class RemoteBroker {
    * generation is `stale`, never a match.
    */
   #optInOf(attachment: CatalogueAttachment): (target: TerminalTarget) => OptInLookup {
-    const rows = this.#readModel.read(attachment)?.rows ?? [];
+    const rows = this.#visibleSlice(attachment)?.rows ?? [];
     return (target) => {
       const sameSid = rows.filter((row: CatalogueRow) => row.sid === target.sid);
       if (sameSid.length === 0) return { kind: 'absent' };
@@ -2020,8 +2046,8 @@ export class RemoteBroker {
           purpose: 'operate-acquire',
           targetId: ceremony.targetId,
           binding: { kind: 'connection', value: browser.id },
-          ...(meshId === 'remote-preprod' || meshId === 'remote-prod' ? { meshId } : {}),
-          ...(tenantId === 'sentropic' ? { tenantId } : {}),
+          ...(meshId ? { meshId } : {}),
+          ...(tenantId ? { tenantId } : {}),
           ...(loginJti ? { loginJti } : {}),
         });
       } catch {
@@ -2600,7 +2626,7 @@ export class RemoteBroker {
     const base = this.#base(browser);
     const shared = identity
       ? evaluateOptIn(this.#optInOf(attachment), { sid, ...identity })
-      : this.#readModel.read(attachment)?.rows.some((row) => row.sid === sid && row.operable)
+      : this.#visibleSlice(attachment)?.rows.some((row) => row.sid === sid && row.operable)
         ? { ok: true as const }
         : { ok: false as const, reason: 'not-opted-in' as const };
     return evaluateObserve(base, shared);
@@ -3232,6 +3258,8 @@ export class RemoteBroker {
   #invalidateCatalogue(link: Link, record: Err): void {
     const node = link.node;
     this.#readModel.invalidate(node.attachment);
+    node.verifiedSlice = undefined;
+    node.verifySeq = (node.verifySeq ?? 0) + 1;
     link.catalogueReady = false;
     for (const channel of node.channels) channel.mapping?.chat?.watch?.close('closed');
     this.#audit.record('catalogue-invalidated', 1, {
@@ -3279,13 +3307,58 @@ export class RemoteBroker {
   }
 
   #broadcastCatalogue(node: Node): void {
+    const link = node.link;
+    if (this.#verifyWorkspace && link?.catalogueReady) {
+      const raw = this.#readModel.read(node.attachment);
+      if (!raw) return;
+      const seq = (node.verifySeq ?? 0) + 1;
+      node.verifySeq = seq;
+      void this.#verifySlice(node, link, raw, seq);
+      return;
+    }
+    this.#commitCatalogue(node, node.link?.catalogueReady ? this.#readModel.read(node.attachment) : undefined);
+  }
+
+  async #verifySlice(node: Node, link: Link, raw: CatalogueSlice, seq: number): Promise<void> {
+    const verify = this.#verifyWorkspace!;
+    const { userId, tenantId } = node.attachment;
+    const cache = new Map<string, Promise<VerifiedWorkspace | null>>();
+    const lookup = (workspaceId: string) => {
+      let pending = cache.get(workspaceId);
+      if (!pending) {
+        pending = verify({ userId, tenantId, workspaceId }).catch(() => null);
+        cache.set(workspaceId, pending);
+      }
+      return pending;
+    };
+    const verified: CatalogueRow[] = [];
+    let refused = 0;
+    for (const row of raw.rows) {
+      if (typeof row.workspaceId !== 'string' || row.workspaceId.length === 0) {
+        refused++;
+        continue;
+      }
+      const ws = await lookup(row.workspaceId);
+      if (!ws || ws.workspaceId !== row.workspaceId) {
+        refused++;
+        continue;
+      }
+      verified.push(Object.freeze({ ...row, workspaceId: ws.workspaceId, workspaceName: ws.name }));
+    }
+    if (node.link !== link || !link.catalogueReady || node.verifySeq !== seq) return;
+    if (refused > 0) this.#audit.record('catalogue-omitted', refused, { nodeId: node.attachment.nodeId, reason: 'workspace-refused' });
+    const slice = Object.freeze({ rows: Object.freeze(verified), truncatedRows: raw.truncatedRows + refused });
+    node.verifiedSlice = slice;
+    this.#commitCatalogue(node, slice);
+  }
+
+  #commitCatalogue(node: Node, slice: CatalogueSlice | undefined): void {
     node.revision = ++this.#catalogueRevision;
     // §4.3.4 / SAT-19: a `cat.delta` removal (e.g. `h2a remote off <sid>`)
     // closes the browser subscriptions and revokes the lease at once. An
     // offline slice (link dropped) is not a removal: the row goes offline, it
     // is not revoked.
     if (node.link?.catalogueReady) {
-      const slice = this.#readModel.read(node.attachment);
       const sids = new Set((slice?.rows ?? []).map((row) => row.sid));
       for (const removed of node.lastSids ?? []) {
         if (!sids.has(removed)) this.revokeShare(removed);
@@ -3314,7 +3387,7 @@ export class RemoteBroker {
     const entries = [];
     for (const node of this.#nodes.values()) {
       if (!node.revision || !sameScope(browser.session, node.attachment)) continue;
-      const slice = node.link?.catalogueReady ? this.#readModel.read(node.attachment) : offlineCatalogue;
+      const slice = node.link?.catalogueReady ? this.#visibleSlice(node.attachment) : offlineCatalogue;
       if (slice) entries.push({ nodeId: node.attachment.nodeId, revision: node.revision, slice });
     }
     const write = (record: CatalogueRecord) => this.#sendBrowser(browser, record);

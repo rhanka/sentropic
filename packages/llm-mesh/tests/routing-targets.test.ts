@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   type TargetMapping,
   createCanonicalTargetCandidatesResolver,
@@ -13,7 +13,10 @@ import {
   LAUNCH_ALIAS_ROUTE_MAPPINGS,
   resolveTargetCapabilitySource,
 } from '../src/routing-targets.js';
+import { GeminiAdapter } from '../src/adapters.js';
 import { modelProfiles } from '../src/catalog.js';
+import { createLlmMesh } from '../src/mesh.js';
+import { createProviderRegistry } from '../src/registry.js';
 
 describe('explicitly selected canonical mapping tables', () => {
   const resolve = createCanonicalTargetResolver({ allowEquivalentModels: true });
@@ -1136,9 +1139,167 @@ describe('Mistral-hosted flash models (GLM 5.3 Flash, DeepSeek 4.1 Flash)', () =
   });
 });
 
+describe('Native Mistral 5 fast tiers (Mistral 5 Flash, Mistral 5 Nano)', () => {
+  const resolve = createCanonicalTargetResolver({ allowEquivalentModels: true });
+  const strictResolve = createCanonicalTargetResolver();
+  const strictCandidates = createCanonicalTargetCandidatesResolver();
+  const cases = [
+    ['mistral-5-flash', 'mistral-5-0-flash', 'Mistral 5 Flash'],
+    ['mistral-5-nano', 'mistral-5-0-nano', 'Mistral 5 Nano'],
+  ] as const;
+
+  it('declares both catalog profiles on the Mistral provider with unverified specifics', () => {
+    for (const [modelId, , label] of cases) {
+      const profile = modelProfiles.find((candidate) => candidate.modelId === modelId);
+      expect(profile, modelId).toMatchObject({
+        providerId: 'mistral',
+        modelId,
+        label,
+        reasoningTier: 'standard',
+        defaultTaskHints: ['chat'],
+      });
+      // No documented model card: vision, context window, max output and the
+      // effort ladder stay unknown (omitted), never guessed.
+      expect(profile?.capabilities.modalities.input, modelId).not.toContain('image');
+      expect(profile?.capabilities.contextWindowTokens, modelId).toBeUndefined();
+      expect(profile?.capabilities.maxOutputTokens, modelId).toBeUndefined();
+      expect(profile?.capabilities.reasoning.supportedEfforts, modelId).toBeUndefined();
+    }
+  });
+
+  it('routes both wire ids faithfully on the mistral-vibe transport', () => {
+    for (const [modelId] of cases) {
+      const target = {
+        providerId: 'mistral', transportProviderId: 'mistral-vibe', model: modelId,
+      };
+      expect(resolve(modelId), modelId).toEqual(target);
+      expect(strictResolve(modelId), modelId).toEqual(target);
+      expect(strictCandidates(modelId), modelId).toEqual([target]);
+    }
+  });
+
+  it('resolves the dated aliases to the wire ids under the strict resolver', () => {
+    for (const [model, alias] of cases) {
+      const target = {
+        providerId: 'mistral', transportProviderId: 'mistral-vibe', model,
+      };
+      expect(strictResolve(alias), alias).toEqual(target);
+      expect(strictCandidates(alias), alias).toEqual([target]);
+      expect(resolve(alias), alias).toEqual(target);
+      expect(normalizeExactModelId(alias), alias).toBe(model);
+      expect(normalizeExactModelId(`${alias}-high`), alias).toBe(model);
+    }
+  });
+
+  it('accepts effort suffixes on the dated aliases exactly like the wire ids', () => {
+    for (const [model, alias] of cases) {
+      const target = { providerId: 'mistral', model };
+      for (const effort of ['low', 'medium', 'high', 'xhigh', 'max'] as const) {
+        expect(normalizeExactModelId(`${alias}-${effort}`), `${alias}-${effort}`).toBe(model);
+        expect(normalizeExactModelId(`${model}-${effort}`), `${model}-${effort}`).toBe(model);
+        expect(isExactModelTarget(`${alias}-${effort}`, target), `${alias}-${effort}`).toBe(true);
+        expect(isExactModelTarget(`${model}-${effort}`, target), `${model}-${effort}`).toBe(true);
+      }
+    }
+  });
+
+  it('describes the dated alias rows as kind=alias and the wire ids as kind=faithful', () => {
+    const routes = describeCanonicalTargetRoutes();
+    for (const [model, alias] of cases) {
+      expect(routes.filter((route) => route.requestedId === alias)).toEqual([{
+        requestedId: alias,
+        providerId: 'mistral', transportProviderId: 'mistral-vibe',
+        model, kind: 'alias',
+      }]);
+      expect(routes.filter((route) => route.requestedId === model)).toEqual([{
+        requestedId: model,
+        providerId: 'mistral', transportProviderId: 'mistral-vibe',
+        model, kind: 'faithful',
+      }]);
+    }
+  });
+});
+
 it('defaults to exact identity without enabling the cross-model table', () => {
   const resolve = createCanonicalTargetCandidatesResolver();
   expect(resolve('claude-opus-5-5')).toEqual([]);
   expect(resolve('gpt-6.1-sol')).toEqual([{ providerId: 'openai', transportProviderId: 'codex', model: 'gpt-6.1-sol' }]);
   expect(resolve('gpt-6.2-sol')).toEqual([{ providerId: 'openai', transportProviderId: 'codex', model: 'gpt-6.2-sol' }]);
+});
+
+describe('Gemini 4 Helium (gemini-4-helium / alias gemini-helium)', () => {
+  const target = { providerId: 'gemini', transportProviderId: 'cloud-code', model: 'gemini-4-helium' };
+
+  it('declares the canonical catalog profile from the Cloud Code catalogue evidence', () => {
+    const profile = modelProfiles.find((candidate) => candidate.modelId === 'gemini-4-helium');
+    expect(profile).toMatchObject({
+      providerId: 'gemini',
+      modelId: 'gemini-4-helium',
+      label: 'Gemini 4 Helium',
+      reasoningTier: 'advanced',
+    });
+    expect(profile?.capabilities.contextWindowTokens).toBe(1_048_576);
+    expect(profile?.capabilities.maxOutputTokens).toBe(262_144);
+    expect(profile?.capabilities.reasoning.supportedEfforts).toEqual(['low', 'medium', 'high', 'xhigh']);
+  });
+
+  it('serves gemini:gemini-4-helium through createLlmMesh and GeminiAdapter on a direct API key', async () => {
+    const generate = vi.fn(async (request: { providerId?: string; modelId?: string }) => ({
+      id: 'resp_direct_helium',
+      providerId: 'gemini' as const,
+      modelId: request.modelId ?? 'gemini-4-helium',
+      message: { role: 'assistant' as const, content: 'ok' },
+      text: 'ok',
+      toolCalls: [],
+      finishReason: 'stop' as const,
+    }));
+    const client = {
+      generate,
+      stream: vi.fn(),
+    };
+    const mesh = createLlmMesh({
+      registry: createProviderRegistry([new GeminiAdapter({ client })]),
+      authResolver: async () => ({
+        material: { type: 'direct-token', token: 'test-gemini-api-key', label: 'Gemini direct' },
+        descriptor: { sourceType: 'direct-token', label: 'Gemini direct' },
+      }),
+    });
+
+    await mesh.generate({ model: 'gemini:gemini-4-helium', messages: [{ role: 'user', content: 'hello' }] });
+    await mesh.generate({ model: 'gemini:gemini-4-hydrogen', messages: [{ role: 'user', content: 'hello' }] });
+
+    expect(generate).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ providerId: 'gemini', modelId: 'gemini-4-helium' }),
+      expect.objectContaining({ auth: expect.objectContaining({ descriptor: { sourceType: 'direct-token', label: 'Gemini direct' } }) }),
+    );
+    expect(generate).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ providerId: 'gemini', modelId: 'gemini-4-hydrogen' }),
+      expect.objectContaining({ auth: expect.objectContaining({ descriptor: { sourceType: 'direct-token', label: 'Gemini direct' } }) }),
+    );
+  });
+
+  it('routes gemini-4-helium faithfully, keeps gemini-helium as a routing alias, and keeps Hydrogen', () => {
+    expect(createCanonicalTargetResolver()('gemini-4-helium')).toEqual(target);
+    expect(createCanonicalTargetCandidatesResolver()('gemini-4-helium')).toEqual([target]);
+    expect(createCanonicalTargetResolver()('gemini-helium')).toEqual(target);
+    expect(createCanonicalTargetCandidatesResolver()('gemini-helium')).toEqual([target]);
+    expect(createCanonicalTargetResolver()('gemini-4-hydrogen')).toEqual({
+      providerId: 'gemini', transportProviderId: 'cloud-code', model: 'gemini-4-hydrogen',
+    });
+    expect(describeCanonicalTargetRoutes().filter((route) => route.requestedId === 'gemini-4-helium'))
+      .toEqual([{ requestedId: 'gemini-4-helium', ...target, kind: 'faithful' }]);
+    expect(describeCanonicalTargetRoutes().filter((route) => route.requestedId === 'gemini-helium'))
+      .toEqual([{ requestedId: 'gemini-helium', ...target, kind: 'alias' }]);
+  });
+
+  it('accepts effort suffixes as routing controls on both gemini-4-helium and gemini-helium', () => {
+    for (const effort of ['low', 'medium', 'high', 'xhigh', 'max'] as const) {
+      expect(normalizeExactModelId(`gemini-4-helium-${effort}`)).toBe('gemini-4-helium');
+      expect(isExactModelTarget(`gemini-4-helium-${effort}`, { providerId: 'gemini', model: 'gemini-4-helium' })).toBe(true);
+      expect(normalizeExactModelId(`gemini-helium-${effort}`)).toBe('gemini-4-helium');
+      expect(isExactModelTarget(`gemini-helium-${effort}`, { providerId: 'gemini', model: 'gemini-4-helium' })).toBe(true);
+    }
+  });
 });

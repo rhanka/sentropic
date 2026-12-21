@@ -6,6 +6,12 @@ on:
   pull_request:
     # BR861-EX1 and BR-E2-EX1: integration topics qualify without publishing.
     branches: [main, feat/immo-861-integration, feat/engram-e2-integration, feat/live-stt-l1c, feat/remote-r1-mesh]
+    # FIX ROUND 3 (20/12, conductor merge train): the repo has no GitHub merge
+    # queue (ruleset merge_queue rule refused 422). The heavy suites therefore
+    # run on pull_request only when the PR carries the `merge-train` label (the
+    # conductor adds it when the train reaches the PR); `labeled` re-triggers
+    # the run on the label event.
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
     inputs:
       decision_fixtures_only:
@@ -87,12 +93,12 @@ jobs:
       UI_PORT: '5198'
       MAILDEV_UI_PORT: '1098'
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.sha }}
       - name: Verify exact dispatched head
         run: test "$(git rev-parse HEAD)" = '${{ github.sha }}'
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Validate workflow selection and publication guards
         run: make test-ci-lockfile-installs test-publishable-manifests SCOPE=scripts/ci/publishable-ci-wiring.test.mjs ci-capacity-policy test-ci-expected-results ENV=test-decision-h1
       - name: API typecheck, lint and isolated stack
@@ -122,7 +128,7 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name == 'pull_request'
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha }}
@@ -216,7 +222,7 @@ jobs:
       E2_PR_URL: ${{ github.event.pull_request.html_url }}
       E2_LOCK: /tmp/sentropic-docker.lock
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha }}
@@ -277,11 +283,14 @@ jobs:
       tested_tree_id: ${{ steps.tested_tree.outputs.tree }}
       tested_attempt: ${{ steps.tested_tree.outputs.attempt }}
       tested_head: ${{ steps.tested_tree.outputs.head }}
+      # FIX ROUND 3 (conductor merge train): 'true' only on pull_request when
+      # the PR carries the `merge-train` label. Empty on every other event,
+      # which every consumer treats as absent (fail closed toward the light
+      # selection on pull_request, full strength on push).
+      merge_train: ${{ steps.merge_train.outputs.merge_train }}
       global: ${{ steps.filter.outputs.global }}
       idp_sync: ${{ steps.filter.outputs.idp_sync }}
       api: ${{ steps.filter.outputs.api }}
-      scheduler: ${{ steps.filter.outputs.scheduler }}
-      workers: ${{ steps.filter.outputs.workers }}
       ui: ${{ steps.filter.outputs.ui }}
       ai: ${{ steps.filter.outputs.ai }}
       llm_mesh: ${{ steps.filter.outputs.llm_mesh }}
@@ -330,6 +339,7 @@ jobs:
       artifacts_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.artifacts_publish }}
       harness: ${{ steps.filter.outputs.harness }}
       local_scheduler: ${{ steps.filter.outputs.local_scheduler }}
+      pages: ${{ steps.filter.outputs.pages }}
       remote: ${{ steps.filter.outputs.remote }}
       live_speech: ${{ steps.filter.outputs.live_speech }}
       harness_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.harness_publish }}
@@ -338,9 +348,12 @@ jobs:
       package_candidates: ${{ steps.filter.outputs.package_candidates }}
       # Publishable manifest guard context (spec section 6): JSON lists, never booleans.
       package_files: ${{ steps.publishable_files.outputs.publishable_package_files_files }}
-      matched_filters: ${{ steps.filter.outputs.changes }}
+      matched_filters: ${{ steps.publish_filters.outputs.changes }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          # Full history so ci-affected-set.mjs can resolve the base..head diff.
+          fetch-depth: 0
       # Enforces the "Keep `api` and `ui` in sync with API_VERSION / UI_VERSION"
       # note below. That invariant was a comment, so nothing caught a drift: a
       # path feeding the content-sha but missing from the filter skips publish
@@ -372,7 +385,7 @@ jobs:
             echo "lock-sync ok: ${slug}@${manifest}"
           done
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
-        id: filter
+        id: publish_filters
         with:
           filters: |
             engram_e2:
@@ -389,371 +402,6 @@ jobs:
               - '.github/workflows/idp-identity-sync.yml'
               - '.github/workflows/idp-workload-secret.yml'
               - '.github/workflows/ci.yml'
-            global:
-              - 'apps/sandbox-node/**'
-              - 'Makefile'
-              - 'docker-compose.yml'
-              - 'docker-compose.test.yml'
-              - 'docker-compose.ci.yml'
-              - 'tools/**'
-              - 'scripts/test-api-tooling.sh'
-              - 'scripts/ci/image-receipt.mjs'
-              - 'scripts/ci/image-receipt.test.mjs'
-              - 'scripts/ci/image-config.mjs'
-              - 'scripts/ci/compatibility-classifier.mjs'
-              - 'scripts/ci/compatibility-classifier.test.mjs'
-              - 'scripts/ci/live-provider-receipt.mjs'
-              - 'scripts/ci/live-provider-receipt.test.mjs'
-              - 'scripts/ci/consumer-contracts.mjs'
-              - 'scripts/ci/consumer-contracts.test.mjs'
-              - 'scripts/ci/consumer-boundaries.json'
-              - 'scripts/ci/ci-lockfile-installs.mjs'
-              - 'scripts/ci/ci-lockfile-installs.test.mjs'
-              - 'scripts/ci/resolve-api-image.mjs'
-              - 'scripts/ci/resolve-api-image.test.mjs'
-              - 'scripts/ci/resolve-ui-image.mjs'
-              - 'scripts/ci/resolve-ui-image.test.mjs'
-              - 'scripts/ci/resolve-e2e-image.mjs'
-              - 'scripts/ci/resolve-e2e-image.test.mjs'
-              - 'scripts/ci/ui-image-version.sh'
-              - 'scripts/ci/ui-image-version.test.sh'
-              - 'scripts/publish-api-image.sh'
-              - 'scripts/test-api-tag-guard.sh'
-              - 'scripts/resolve-api-image.sh'
-              - 'scripts/test-api-image-canonical.sh'
-              - 'scripts/test-artifact-content-image.sh'
-              - 'scripts/test-pgbackup-restore-isolation.sh'
-              - 'scripts/check-no-python.mjs'
-              - 'scripts/check-no-python.test.mjs'
-              - 'scripts/no-python-allowlist.json'
-              - '.github/workflows/**'
-              - '.security/vulnerability-register.yaml'
-              - 'ui/Dockerfile'
-              - 'e2e/**'
-              - 'deploy/k8s/**/*.sh'
-              - 'deploy/k8s/**/*.sql'
-              - 'deploy/k8s/**/*.mjs'
-            # Keep `api` and `ui` in sync with the API_VERSION / UI_VERSION content-sha inputs
-            # in the Makefile. Those shas are the immutable image tags that publish-{api,ui}-image
-            # push and that deploy-preprod pins. A path that feeds the sha but is missing here
-            # bumps the pinned tag without ever building it -> ImagePullBackOff on preprod.
-            api:
-              - 'deploy/k8s/overlays/preprod/a4-runtime/**'
-              - 'scripts/ci/locked-tools.mjs'
-              - 'scripts/ci/tool-locks.json'
-              - 'api/**'
-              - 'apps/auth-idp/**'
-              - 'apps/artifact-content/**'
-              - 'apps/llm-gateway/**'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'ui/package.json'
-              - '.dockerignore'
-              - '.security/audit-gate.mjs'
-              - '.security/audit-allowlist.json'
-              - 'packages/artifacts/**'
-              - 'packages/auth-client/**'
-              - 'packages/auth-hono/**'
-              - 'packages/auth-ui/**'
-              - 'packages/chat-core/**'
-              - 'packages/chat-server/**'
-              - 'packages/cluster-mesh/**'
-              - 'packages/comments/**'
-              - 'packages/connector-host/**'
-              - 'packages/contracts/**'
-              - 'packages/events/**'
-              - 'packages/flow/**'
-              - 'packages/llm-gateway/**'
-              - 'packages/llm-mesh/**'
-              - 'packages/mcp-auth/**'
-              - 'packages/mcp-connector-google/**'
-              - 'packages/mcp-platform/**'
-              - 'packages/oauth-verify/**'
-              - 'packages/skills/**'
-              - 'packages/ubo-contracts/**'
-            # Owner request 2026-11-03: the AI test shards (api/tests/ai/**) are
-            # provider-latency-bound integration tests; they run only when
-            # AI-relevant paths change, so non-AI PRs are not blocked by them.
-            # ci-gate still requires every selected AI shard to be green.
-            ai:
-              - 'api/tests/ai/**'
-              - 'api/src/services/tools.ts'
-              - 'api/src/services/tool-service.ts'
-              - 'api/src/services/context-initiative.ts'
-              - 'api/src/services/executive-summary.ts'
-              - 'api/src/services/queue-manager.ts'
-              - 'api/src/services/chat-service.ts'
-              - 'api/src/services/chat/**'
-              - 'api/src/services/comments/**'
-              - 'api/src/services/context-*.ts'
-              - 'api/src/services/document-*.ts'
-              - 'api/src/services/business/initiatives.ts'
-              - 'api/src/services/business/organizations.ts'
-              - 'api/src/services/business/folders.ts'
-              - 'api/src/services/llm-runtime/**'
-              - 'api/src/services/llm-identity/**'
-              - 'api/src/services/llm-metering/**'
-              - 'api/src/services/llm-account-transports.ts'
-              - 'api/src/services/provider-runtime.ts'
-              - 'api/src/routes/namespaces/business/**'
-              - 'api/src/routes/namespaces/workflows-queue.ts'
-              - 'api/src/routes/namespaces/config-product-ai.ts'
-              - 'api/src/config/**'
-              - 'packages/llm-mesh/**'
-              - 'packages/llm-gateway/**'
-            ui:
-              - 'package.json'
-              - 'package-lock.json'
-              - 'api/package.json'
-              - 'packages/**'
-              - '.dockerignore'
-              - '.security/audit-gate.mjs'
-              - '.security/audit-allowlist.json'
-              - 'scripts/ci/locked-tools.mjs'
-              - 'scripts/ci/tool-locks.json'
-              - 'ui/**'
-              - 'packages/chat-ui/**'
-              - 'packages/cowork-desktop/**'
-              - 'packages/cowork-bridge/**'
-              - 'packages/chat-core/src/runtime/**'
-              - 'packages/chat-core/package.json'
-              - 'packages/chat-core/tsconfig.json'
-              # BR83-EX1: the shared AuthProviderGlyph is embedded in UI and IdP
-              # screens, so auth-ui changes select the UI lane (plus IdP checks
-              # through the api filter) with both images and preproduction.
-              - 'packages/auth-ui/**'
-            llm_mesh:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/llm-mesh/**'
-              - '.github/workflows/ci.yml'
-            cluster_mesh:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/cluster-mesh/**'
-              # BR83-EX1: comments is a cluster peer (optional peerDep); retain
-              # peer qualification on comments changes (postgres comments lane).
-              - 'packages/comments/**'
-              - '.github/workflows/ci.yml'
-            cluster_mesh_publish:
-              - 'packages/cluster-mesh/**'
-            llm_gateway:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/llm-gateway/**'
-              - 'packages/llm-mesh/**'
-              # BR83-EX1: the gateway host consumes cluster-mesh; select the
-              # gateway consumer lane (including the host process suite).
-              - 'packages/cluster-mesh/**'
-              - '.github/workflows/ci.yml'
-            llm_mesh_publish:
-              - 'packages/llm-mesh/**'
-            llm_gateway_publish:
-              - 'packages/llm-gateway/**'
-            chat_ui:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/chat-ui/**'
-              - '.github/workflows/ci.yml'
-            chat_ui_publish:
-              - 'packages/chat-ui/**'
-            cited_source_viewer:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/cited-source-viewer/**'
-              - '.github/workflows/ci.yml'
-            cited_source_viewer_publish:
-              - 'packages/cited-source-viewer/**'
-            cowork_bridge:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/cowork-bridge/**'
-              - '.github/workflows/ci.yml'
-            cowork_bridge_publish:
-              - 'packages/cowork-bridge/**'
-            cowork_desktop:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/cowork-desktop/**'
-              - 'packages/cowork-bridge/**'
-              - 'packages/chat-ui/**'
-              - '.github/workflows/ci.yml'
-            cowork_desktop_publish:
-              - 'packages/cowork-desktop/**'
-            oauth_verify:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/oauth-verify/**'
-              - '.github/workflows/ci.yml'
-            oauth_verify_publish:
-              - 'packages/oauth-verify/**'
-            mcp_auth:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/mcp-auth/**'
-              - 'packages/oauth-verify/**'
-              - '.github/workflows/ci.yml'
-            mcp_auth_publish:
-              - 'packages/mcp-auth/**'
-            connector_host:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/connector-host/**'
-              - 'packages/mcp-platform/**'
-              - '.github/workflows/ci.yml'
-            mcp_platform:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/mcp-platform/**'
-              - '.github/workflows/ci.yml'
-            mcp_platform_publish:
-              - 'packages/mcp-platform/**'
-            memory_l5:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/mcp-platform/**'
-              - 'packages/mcp-broker/**'
-              - 'packages/cluster-mesh/**'
-              - 'tools/memory-mcp-l5/**'
-              - '.github/workflows/ci.yml'
-            auth_hono:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/auth-hono/**'
-              - 'packages/oauth-verify/**'
-              - '.github/workflows/ci.yml'
-            auth_hono_publish:
-              - 'packages/auth-hono/**'
-            auth_client:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/auth-client/**'
-              - '.github/workflows/ci.yml'
-            auth_client_publish:
-              - 'packages/auth-client/**'
-            auth_ui:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/auth-ui/**'
-              - '.github/workflows/ci.yml'
-            auth_ui_publish:
-              - 'packages/auth-ui/**'
-            chat_core:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/chat-core/**'
-              - 'packages/chat-ui/**'
-              - 'packages/events/**'
-              - 'packages/contracts/**'
-              - '.github/workflows/ci.yml'
-            chat_core_publish:
-              - 'packages/chat-core/**'
-            chat_server:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/chat-server/**'
-              - '.github/workflows/ci.yml'
-            chat_server_publish:
-              - 'packages/chat-server/**'
-            comments:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/comments/**'
-              - 'packages/contracts/**'
-              - '.github/workflows/ci.yml'
-            comments_publish:
-              - 'packages/comments/**'
-            skills:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/skills/**'
-              - '.github/workflows/ci.yml'
-            events:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/events/**'
-              - 'packages/contracts/**'
-              - '.github/workflows/ci.yml'
-            events_publish:
-              - 'packages/events/**'
-            contracts:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/contracts/**'
-              - '.github/workflows/ci.yml'
-            contracts_publish:
-              - 'packages/contracts/**'
-            flow:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/flow/**'
-              - '.github/workflows/ci.yml'
-            flow_publish:
-              - 'packages/flow/**'
-            artifacts:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/artifacts/**'
-              - 'docs/governance/kit/**'
-              - 'packages/components-svelte/**'
-              - 'packages/design-system-themes/**'
-              - '.github/workflows/ci.yml'
-            artifacts_publish:
-              - 'packages/artifacts/**'
-            harness:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/harness/**'
-              - '.github/workflows/ci.yml'
-            local_scheduler:
-              - 'Makefile'
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/local-scheduler/**'
-              - '.github/workflows/ci.yml'
-            remote:
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/remote/**'
-              - 'packages/cluster-mesh/**'
-              - 'packages/contracts/**'
-              - 'packages/events/**'
-              - 'packages/oauth-verify/**'
-              - 'packages/auth-hono/**'
-              - '.github/workflows/ci.yml'
-            live_speech:
-              - 'package.json'
-              - 'package-lock.json'
-              - 'packages/live-speech/**'
-            harness_publish:
-              - 'packages/harness/**'
-            local_scheduler_publish:
-              - 'packages/local-scheduler/**'
-            # Dedicated guard filter: never part of global, api/ui/e2e or _publish fanout.
             manifest_guard:
               - 'scripts/ci/**'
             package_candidates:
@@ -765,6 +413,50 @@ jobs:
               - 'scripts/ci/publishable-pack.test.mjs'
               - 'scripts/ci/qualify-published-install.mjs'
               - 'scripts/ci/qualify-published-install.test.mjs'
+            cluster_mesh_publish:
+              - 'packages/cluster-mesh/**'
+            llm_mesh_publish:
+              - 'packages/llm-mesh/**'
+            llm_gateway_publish:
+              - 'packages/llm-gateway/**'
+            chat_ui_publish:
+              - 'packages/chat-ui/**'
+            cited_source_viewer_publish:
+              - 'packages/cited-source-viewer/**'
+            cowork_bridge_publish:
+              - 'packages/cowork-bridge/**'
+            cowork_desktop_publish:
+              - 'packages/cowork-desktop/**'
+            oauth_verify_publish:
+              - 'packages/oauth-verify/**'
+            mcp_auth_publish:
+              - 'packages/mcp-auth/**'
+            mcp_platform_publish:
+              - 'packages/mcp-platform/**'
+            auth_hono_publish:
+              - 'packages/auth-hono/**'
+            auth_client_publish:
+              - 'packages/auth-client/**'
+            auth_ui_publish:
+              - 'packages/auth-ui/**'
+            chat_core_publish:
+              - 'packages/chat-core/**'
+            chat_server_publish:
+              - 'packages/chat-server/**'
+            comments_publish:
+              - 'packages/comments/**'
+            events_publish:
+              - 'packages/events/**'
+            contracts_publish:
+              - 'packages/contracts/**'
+            flow_publish:
+              - 'packages/flow/**'
+            artifacts_publish:
+              - 'packages/artifacts/**'
+            harness_publish:
+              - 'packages/harness/**'
+            local_scheduler_publish:
+              - 'packages/local-scheduler/**'
       # Separate step so only this single filter emits a file list (job-output size limit).
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         id: publishable_files
@@ -773,11 +465,48 @@ jobs:
           filters: |
             publishable_package_files:
               - 'packages/*/**'
+      # Lot 3 (owner decision 19/12, Track 01MA8VM2627DKA09YTE5T9TDR3): the
+      # computed affected set replaces the hand-written change lists. The
+      # workspace graph, lockfile diff and lane mapping run in Node; any
+      # computation error selects every lane (fail closed). The retained
+      # dorny step above keeps only the publish guards and *_publish
+      # filters, passed through unchanged. Step id stays 'filter' so the
+      # Makefile ci-expected-manifest context and every downstream
+      # steps.filter.outputs reference keep working.
+      - name: Compute the affected set and lane selection
+        id: filter
+        env:
+          PUBLISH_FILTERS_JSON: ${{ toJSON(steps.publish_filters.outputs) }}
+        run: |
+          node scripts/ci/ci-affected-set.mjs --lanes \
+            --root . \
+            --base "${{ github.event.pull_request.base.sha || github.event.before }}" \
+            --head "${{ github.event.pull_request.head.sha || github.sha }}" \
+            --passthrough-json "$PUBLISH_FILTERS_JSON"
+      # The git-dependent affected-set tests need a real git binary: they run
+      # here on the host runner (ubuntu-latest), not in the git-less
+      # MANIFEST_GUARD_IMAGE container behind make test-ci-static.
+      - name: Test the affected-set git diff computation
+        run: node --test scripts/ci/ci-affected-set-git.test.mjs
       - name: Select E2 topic and final integration qualification (BR-E2-EX1)
         id: engram_e2_scope
         env:
           SELECTED: ${{ (github.base_ref == 'feat/engram-e2-integration' || (github.base_ref == 'main' && github.head_ref == 'feat/engram-e2-integration')) && steps.filter.outputs.engram_e2 == 'true' }}
         run: echo "selected=$SELECTED" >> "$GITHUB_OUTPUT"
+      # FIX ROUND 3 (conductor merge train): expose the `merge-train` label as
+      # a changes output so the heavy-suite job conditions and the expected
+      # manifest can read it through needs.changes.outputs.merge_train. 'true'
+      # only on pull_request with the label; empty on every other event.
+      - name: Expose the merge-train label (conductor merge train)
+        id: merge_train
+        env:
+          LABELED: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'merge-train') }}
+        run: |
+          if [ "$LABELED" = "true" ]; then
+            echo "merge_train=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "merge_train=" >> "$GITHUB_OUTPUT"
+          fi
       # BR92-EX3: capture only (read-only token). The Make manifest below accepts
       # same-tree pull_request evidence only when every same-tree candidate of
       # this workflow is green on every attempt (no newest-wins) and the reused
@@ -859,16 +588,18 @@ jobs:
         id: ci_expected
         env:
           ENGRAM_E2_SELECTED: ${{ steps.engram_e2_scope.outputs.selected }}
+          MERGE_TRAIN: ${{ steps.merge_train.outputs.merge_train }}
           CI_SELECTION_CONTEXT: >-
             {"changes": ${{ toJSON(steps.filter.outputs) }}, "event": "${{ github.event_name }}",
             "testedTree": "${{ steps.tested_tree_capture.outcome == 'success' && 'tested-tree.json' || '' }}",
             "ref": "${{ github.ref }}", "inputs": {"bootstrap_publish_target": "${{ inputs.bootstrap_publish_target || 'none' }}", "capacity_publish_dry_run": ${{ inputs.capacity_publish_dry_run || false }}},
+            "vars": {"LEGACY_DEPLOY_PREPROD": ${{ toJSON(vars.LEGACY_DEPLOY_PREPROD || '') }}},
             "identity": {"runId": "${{ github.run_id }}", "attempt": "${{ github.run_attempt }}",
             "headSha": "${{ github.event.pull_request.head.sha || github.sha }}"}}
         run: |
           # BR92-EX3: identify the tree this run actually checks out (the PR merge ref on pull_request).
           export CHECKOUT_TREE="$(git rev-parse 'HEAD^{tree}')"
-          export CI_SELECTION_CONTEXT="$(node -e 'const context = JSON.parse(process.env.CI_SELECTION_CONTEXT); context.identity.tree = process.env.CHECKOUT_TREE; context.changes.engram_e2 = process.env.ENGRAM_E2_SELECTED; if (context.inputs.capacity_publish_dry_run) for (const key of Object.keys(context.changes)) if (key.endsWith("_publish")) context.changes[key] = "true"; process.stdout.write(JSON.stringify(context));')"
+          export CI_SELECTION_CONTEXT="$(node -e 'const context = JSON.parse(process.env.CI_SELECTION_CONTEXT); context.identity.tree = process.env.CHECKOUT_TREE; context.changes.engram_e2 = process.env.ENGRAM_E2_SELECTED; context.changes.merge_train = process.env.MERGE_TRAIN ?? ""; if (context.inputs.capacity_publish_dry_run) for (const key of Object.keys(context.changes)) if (key.endsWith("_publish")) context.changes[key] = "true"; process.stdout.write(JSON.stringify(context));')"
           make ci-expected-manifest ENV=test-ci-62
       # BR92-EX3: the manifest is the single decision; skipped members record
       # the PR run and job that satisfied them.
@@ -964,11 +695,11 @@ jobs:
     runs-on: ubuntu-latest
     needs: [changes]
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         if: needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true'
       - name: Setup Docker
         if: needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true'
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - uses: crazy-max/ghaction-github-runtime@3cb05d89e1f492524af3d41a1c98c83bc3025124 # v3
         if: needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true'
       - name: Build and save exact E2E candidate
@@ -989,11 +720,11 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.tested_tree != 'true'
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         if: needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true'
       - name: Setup Docker
         if: needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true'
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck and lint UI with one preparation
         if: needs.changes.outputs.ui == 'true' || needs.changes.outputs.global == 'true'
         run: make typecheck-ui lint-ui ENV=test-ci-static-ui
@@ -1009,7 +740,7 @@ jobs:
           - lane: typecheck
           - lane: lint
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/download-artifact@v7
         with:
           name: api-tool-image
@@ -1031,7 +762,7 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Typecheck IdP screens front
         run: make typecheck-idp-web ENV=test-ci-idp-web-static
       - name: Build IdP screens front
@@ -1042,7 +773,7 @@ jobs:
     needs: [changes, api-static, idp-web-static]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true'
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Qualify standalone sandbox-node amendments
         run: make -f Makefile -f apps/sandbox-node/checks.mk check-sandbox-node ENV=test-ci-sandbox-node
       - name: Require every selected API static program
@@ -1054,7 +785,7 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.idp_sync == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Gate rendered bundles and run controls
         run: make test-idp-sync-selftest ENV=test-idp-sync
       - name: Gate default-closed artifact content overlays
@@ -1193,6 +924,72 @@ jobs:
         run: make ci-package-verify ENV=test-ci-br80
       - name: Export verified sibling archives without packing
         run: make pack-candidate-siblings PACKAGE=cluster-mesh SIBLING_DIR=tmp/ci-manifest-guard/siblings/cluster-mesh ENV=test-ci-br80
+      - name: Setup Node 22 for workstation subpath import check
+        if: matrix.lane == 'source'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+      - name: Verify Node 22 imports and tests of workstation, trunk, and node-enrolment/wire
+        if: matrix.lane == 'source'
+        run: |
+          set -eu
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          tarball="$(find "$CI_PACKAGE_CANDIDATES/cluster-mesh" -maxdepth 1 -name '*.tgz' | head -n 1)"
+          test -n "$tarball"
+          tar -xzf "$tarball" -C "$tmp"
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { readFileSync } from "node:fs";
+            import path from "node:path";
+            import { pathToFileURL } from "node:url";
+            assert.ok(process.versions.node.startsWith("22."), `expected Node 22, got ${process.version}`);
+            const pkgRoot = path.join(process.argv[1], "package");
+            const pkg = JSON.parse(readFileSync(path.join(pkgRoot, "package.json"), "utf8"));
+            const subpaths = [
+              "./workstation/consent",
+              "./workstation/consent/tty",
+              "./workstation/process-pilot",
+              "./workstation/terminal",
+              "./workstation/catalogue-privacy",
+              "./workstation/profile",
+              "./workstation/enrolment-client",
+              "./workstation/link",
+              "./workstation/run-proof",
+              "./workstation/runner",
+              "./trunk",
+              "./node-enrolment/wire",
+            ];
+            for (const sp of subpaths) {
+              const entry = pkg.exports?.[sp]?.import;
+              assert.ok(entry, `missing export ${sp}`);
+              const mod = await import(pathToFileURL(path.join(pkgRoot, entry)).href);
+              assert.ok(mod && typeof mod === "object", sp);
+            }
+            console.log(`node ${process.version}: imported ${subpaths.length} subpaths cleanly`);
+          ' "$tmp"
+          node scripts/ci/locked-tools.mjs --prefix "$tmp/tools" --no-save --ignore-scripts --no-audit --no-fund \
+            @types/node hono@4.13.17 typescript@5.4.5 vitest@4.1.12 >/dev/null
+          mkdir -p "$tmp/pkg"
+          cp -R packages/cluster-mesh/src packages/cluster-mesh/tests packages/cluster-mesh/package.json \
+            packages/cluster-mesh/vitest.config.ts packages/cluster-mesh/tsconfig.json "$tmp/pkg/"
+          ln -s "$tmp/tools/node_modules" "$tmp/pkg/node_modules"
+          (
+            cd "$tmp/pkg"
+            NODE_OPTIONS=--max-old-space-size=2048 NODE_PATH="$tmp/tools/node_modules" \
+              "$tmp/tools/node_modules/.bin/vitest" run \
+              tests/workstation \
+              tests/remote/trunk-capability-confinement.spec.ts \
+              tests/remote/trunk-codec.spec.ts \
+              tests/remote/trunk-export.spec.ts \
+              tests/remote/trunk-operational-inventory.spec.ts \
+              tests/remote/trunk-owner-contract.spec.ts \
+              tests/remote/trunk-ownership-closure.spec.ts \
+              tests/remote/trunk-records.spec.ts \
+              tests/remote/trunk-vectors.spec.ts \
+              tests/remote/enrolment-wire.spec.ts \
+              --environment node --maxWorkers=1 --no-file-parallelism
+          )
       - name: Qualify the isolated package lane
         run: |
           result=0
@@ -1273,9 +1070,9 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.chat_ui == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Chat UI
         run: make typecheck-chat-ui ENV=test-ci-chat-ui
       - name: Test Chat UI
@@ -1311,9 +1108,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.cited_source_viewer == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Cited Source Viewer
         run: make typecheck-cited-source-viewer
       - name: Test Cited Source Viewer
@@ -1334,9 +1131,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.cowork_bridge == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Cowork Bridge
         run: make typecheck-cowork-bridge
       - name: Test Cowork Bridge
@@ -1355,9 +1152,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.oauth_verify == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck OAuth Verify
         run: make typecheck-oauth-verify
       - name: Test OAuth Verify
@@ -1376,9 +1173,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.mcp_auth == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck MCP Auth
         run: make typecheck-mcp-auth
       - name: Test MCP Auth
@@ -1418,9 +1215,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.mcp_platform == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck MCP Platform
         run: make typecheck-mcp-platform
       - name: Test MCP Platform
@@ -1441,9 +1238,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.connector_host == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Connector Host
         run: make typecheck-connector-host
       - name: Test Connector Host
@@ -1456,9 +1253,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.memory_l5 == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Memory L5 Lot Gate (digest-pinned Node 24)
         env:
           MEMORY_L5_NODE_IMAGE: node:24-bookworm-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
@@ -1469,9 +1266,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.auth_hono == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Auth Hono
         run: make typecheck-auth-hono
       - name: Test Auth Hono
@@ -1490,9 +1287,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.auth_client == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Auth Client
         run: make typecheck-auth-client
       - name: Test Auth Client
@@ -1511,9 +1308,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.auth_ui == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Auth UI
         run: make typecheck-auth-ui
       - name: Test Auth UI
@@ -1532,9 +1329,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.cowork_desktop == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Cowork Desktop
         run: make typecheck-cowork-desktop
       - name: Test Cowork Desktop
@@ -1553,9 +1350,9 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.contracts == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Contracts
         run: make typecheck-contracts
       - name: Build Contracts
@@ -1572,9 +1369,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.events == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Events
         run: make typecheck-events
       - name: Build Events
@@ -1591,9 +1388,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.chat_core == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Chat Core
         run: make typecheck-chat-core ENV=test-ci-chat-core
       - name: Build Chat Core
@@ -1620,9 +1417,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.chat_server == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Chat Server
         run: make typecheck-chat-server
       - name: Test Chat Server
@@ -1641,9 +1438,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.comments == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Comments
         run: make typecheck-comments
       - name: Test Comments
@@ -1662,9 +1459,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.skills == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Skills
         run: make typecheck-skills
       - name: Test Skills
@@ -1681,9 +1478,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.flow == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Flow
         run: make typecheck-flow
       - name: Build Flow
@@ -1709,9 +1506,9 @@ jobs:
           - lane: integration
           - lane: activation
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Check dossier artifact size budget
         if: matrix.lane == 'budget'
         run: make check-artifact-budget ENV=test-ci-artifact-budget
@@ -1759,7 +1556,7 @@ jobs:
     needs: [changes, artifacts-qualification]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.artifacts == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Require every artifact qualification shard
         run: make ci-artifacts-join CI_ARTIFACT_RESULT=${{ needs.artifacts-qualification.result }} ENV=test-ci-artifacts
 
@@ -1768,9 +1565,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.harness == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Harness
         run: make typecheck-harness
       - name: Test Harness
@@ -1789,9 +1586,9 @@ jobs:
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.local_scheduler == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck Local Scheduler
         run: make typecheck-local-scheduler ENV=test-ci-local-scheduler
       - name: Test Local Scheduler
@@ -1812,11 +1609,27 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.live_speech == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Test Live Speech
         run: make test-live-speech ENV=test-ci-live-speech
+
+  # Pages gates (ported from origin/main PR #1222, PR03 fold of the M1c CI
+  # lane): the package had no CI member, so its build/typecheck/lint/test
+  # gates were ad-hoc. The lane is computed (LANE_WORKSPACES.pages).
+  validate-pages:
+    runs-on: ubuntu-latest
+    needs: [changes]
+    if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.pages == 'true' || needs.changes.outputs.global == 'true')
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Setup Docker
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Typecheck, lint and test Pages
+        run: make typecheck-pages lint-pages test-pages ENV=test-ci-pages
 
   # Remote gates: the package carries its own Makefile. One suite runs on the
   # three installation topologies (package lock, root workspace lock, packed
@@ -1826,7 +1639,7 @@ jobs:
   validate-remote:
     runs-on: ubuntu-latest
     needs: [changes]
-    if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.remote == 'true' || needs.changes.outputs.global == 'true')
+    if: always() && !cancelled() && (needs.changes.outputs.tested_tree != 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && (needs.changes.outputs.remote == 'true' || needs.changes.outputs.global == 'true')
     permissions:
       contents: read
     steps:
@@ -1849,19 +1662,37 @@ jobs:
         run: make -f packages/remote/Makefile test-remote-image ENV=test-ci-remote
       - name: Drive the candidate image with a real browser
         run: make -f packages/remote/Makefile test-remote-browser ENV=test-ci-remote
+      # Temporary PR/main exception (BR1294-EX1): accept only the 6 exact recorded
+      # workspace-id-pending failures in expected-failures.json; any other failure
+      # or changed message stays red. Removal condition: H2A PR-H1 published +
+      # interop pin bump -> restore strict in both validate-remote and
+      # publish-remote-image.
       - name: Hold the trunk of the candidate image with the published h2a client
-        run: make -f packages/remote/Makefile test-remote-interop ENV=test-ci-remote
+        run: make -f packages/remote/Makefile test-remote-interop INTEROP_STRICT=0 ENV=test-ci-remote
+      - name: Save tested Remote candidate image as artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: make ci-save-image IMAGE_KIND=remote IMAGE_REF=sentropic-remote:test-ci-remote ENV=test-ci-remote
+      - name: Upload tested Remote candidate image artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: remote-image
+          retention-days: 1
+          path: |
+            remote-image.tar.zst
+            remote-image.json
+          compression-level: 0
 
   # Build API Docker image (independent from API tests)
   build-api-image:
     runs-on: ubuntu-latest
     needs: [changes]
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         if: needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true'
       - name: Setup Docker
         if: needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true'
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - uses: crazy-max/ghaction-github-runtime@3cb05d89e1f492524af3d41a1c98c83bc3025124 # v3
         if: needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true'
       - name: Build API image
@@ -1890,9 +1721,9 @@ jobs:
     needs: [changes, build-api-image]
     if: needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true'
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - uses: actions/download-artifact@v7
         with:
           name: api-image
@@ -1920,9 +1751,9 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Test toolbox image references, cache fallback and hash inputs
         run: make test-ci-api-tooling ENV=test-ci-api
       - name: Qualify measured unit membership, dependency gates and archive validation
@@ -1941,9 +1772,9 @@ jobs:
     outputs:
       deps_missing: ${{ steps.toolbox-deps-registry.outputs.hit == 'false' }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Compute complete toolbox cache identity
         id: toolbox-key
         run: make -s api-tool-cache-key ENV=test-ci-api >> "$GITHUB_OUTPUT"
@@ -2016,9 +1847,9 @@ jobs:
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       (needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Download verified CI toolbox
         if: env.CI_IMAGE_CACHE == '1'
         uses: actions/download-artifact@v7
@@ -2106,9 +1937,9 @@ jobs:
           # BR83-EX1: consumer-owned candidate contracts (api/tests/contracts/).
           - suite: contracts
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Download CI toolbox
         uses: actions/download-artifact@v7
         with:
@@ -2165,9 +1996,9 @@ jobs:
           - suite: smoke
           - suite: limit
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - uses: actions/download-artifact@v7
         with:
           name: api-tool-image
@@ -2196,7 +2027,12 @@ jobs:
   test-api-ai:
     runs-on: ubuntu-latest
     needs: [changes, build-api-tool-image]
-    if: needs.changes.outputs.tested_tree != 'true' && ((needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true') && (needs.changes.outputs.ai == 'true' || needs.changes.outputs.global == 'true'))
+    # Q4 (owner decision 19/12, dossier q-e2e-lourds) + FIX ROUND 3 (20/12,
+    # conductor merge train): the AI-dependent suite leaves ordinary
+    # pull_request runs; it runs on a PR only when the PR carries the
+    # `merge-train` label, still guards main pushes, and
+    # ci-ai-daily.yml re-runs it daily on main.
+    if: (github.event_name != 'pull_request' || needs.changes.outputs.merge_train == 'true') && needs.changes.outputs.tested_tree != 'true' && ((needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true') && (needs.changes.outputs.ai == 'true' || needs.changes.outputs.global == 'true'))
     env:
       API_TEST_CI: '1'
       API_TEST_SUT: '0'
@@ -2213,9 +2049,9 @@ jobs:
           - ai_specs: "initiative-generation-async,executive-summary-sync"
           - ai_specs: "chat-tools,company-enrichment-sync,documents-tool,initiative-generation-sync"
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Download CI toolbox
         uses: actions/download-artifact@v7
         with:
@@ -2382,7 +2218,11 @@ jobs:
     permissions:
       contents: read
     needs: [changes, build-api-image, build-ui, build-e2e]
-    if: needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true')
+    # Q4 (owner decision 19/12, dossier q-e2e-lourds) + FIX ROUND 3 (20/12,
+    # conductor merge train): the browser shards leave ordinary pull_request
+    # runs, run on a PR only under the `merge-train` label, and gate
+    # main pushes when app code is affected.
+    if: (github.event_name != 'pull_request' || needs.changes.outputs.merge_train == 'true') && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true')
     strategy:
       max-parallel: 6
       fail-fast: false
@@ -2464,7 +2304,11 @@ jobs:
     permissions:
       contents: read
     needs: [changes, build-api-image, build-ui, build-e2e]
-    if: needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true')
+    # Q4 (owner decision 19/12, dossier q-e2e-lourds) + FIX ROUND 3 (20/12,
+    # conductor merge train): the editor lane leaves ordinary pull_request
+    # runs, runs on a PR only under the `merge-train` label, and gates
+    # main pushes.
+    if: (github.event_name != 'pull_request' || needs.changes.outputs.merge_train == 'true') && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true')
     env:
       E2E_SPEC: tests/vscode/01-vscode-chat-streaming.spec.ts
       OPENVSCODE_PORT: 3115
@@ -2520,7 +2364,11 @@ jobs:
     permissions:
       contents: read
     needs: [changes, build-api-image, build-api-tool-image, build-e2e]
-    if: needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.api == 'true' || needs.changes.outputs.ui == 'true' || needs.changes.outputs.global == 'true')
+    # Q4 (owner decision 19/12, dossier q-e2e-lourds) + FIX ROUND 3 (20/12,
+    # conductor merge train): the IdP screen smoke leaves ordinary
+    # pull_request runs, runs on a PR only under the `merge-train` label, and
+    # gates main pushes.
+    if: (github.event_name != 'pull_request' || needs.changes.outputs.merge_train == 'true') && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.api == 'true' || needs.changes.outputs.ui == 'true' || needs.changes.outputs.global == 'true')
     env:
       DISABLE_RATE_LIMIT: 'true'
       API_PORT: '9491'
@@ -2960,6 +2808,62 @@ jobs:
           path: '*-image.published.json'
           if-no-files-found: error
 
+  publish-remote-image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: remote-image-publication
+      cancel-in-progress: false
+    needs: [changes, validate-remote]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.decision_fixtures_only != true &&
+      inputs.capacity_publish_dry_run != true &&
+      needs.changes.result == 'success' &&
+      (needs.changes.outputs.remote == 'true' || needs.changes.outputs.global == 'true') &&
+      needs.validate-remote.result == 'success'
+    env:
+      DOCKER_USERNAME: ${{ github.actor }}
+      DOCKER_PASSWORD: ${{ github.token }}
+      REMOTE_IMAGE_NAME: sentropic-apps-remote
+    outputs:
+      publication_status: ${{ steps.publish.outputs.publication_status }}
+      publication_image: ${{ steps.publish.outputs.publication_image }}
+      publication_tag: ${{ steps.publish.outputs.publication_tag }}
+      publication_config_digest: ${{ steps.publish.outputs.publication_config_digest }}
+      publication_archive_digest: ${{ steps.publish.outputs.publication_archive_digest }}
+      publication_digest: ${{ steps.publish.outputs.publication_digest }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Download tested Remote image artifact
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: remote-image
+          path: .
+      - name: Load and verify tested Remote candidate
+        run: make ci-load-image IMAGE_KIND=remote IMAGE_REF=sentropic-remote:test-ci-remote ENV=test-ci-publish
+      # Temporary publication exception (BR1294-EX1): accept only the 6 exact
+      # recorded workspace-id-pending failures in expected-failures.json while
+      # H2A PR-H1 is pending; any other failure or changed message still blocks
+      # publication. Removal condition: H2A PR-H1 published + interop pin bump
+      # -> restore strict in both validate-remote and publish-remote-image.
+      - name: Hold the trunk of the candidate image with the published h2a client
+        run: make -f packages/remote/Makefile test-remote-interop REMOTE_IMAGE=sentropic-remote:test-ci-remote INTEROP_STRICT=0 ENV=test-ci-publish
+      - name: Log in to GHCR
+        run: make docker-login ENV=test-ci-publish
+      - name: Publish tested Remote candidate by immutable main sha
+        id: publish
+        run: node scripts/ci/publish-remote-image.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ghcr-remote-publication
+          path: remote-image.published.json
+          if-no-files-found: error
+
   # Release train (BRDP-EX10): llm-mesh -> llm-gateway -> cluster-mesh publish in a strict chain,
   # never before the three train validations pass (a validation counts as skipped only when its
   # own trigger filter and `global` are false), serialized across runs by one concurrency group.
@@ -2988,9 +2892,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Download the qualified package candidates
         if: inputs.capacity_publish_dry_run != true
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
@@ -3051,9 +2955,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3088,9 +2992,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3111,9 +3015,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3134,9 +3038,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3157,9 +3061,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3186,9 +3090,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3245,9 +3149,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3270,9 +3174,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3293,9 +3197,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3316,9 +3220,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3339,9 +3243,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3362,9 +3266,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3385,9 +3289,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3408,9 +3312,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3431,9 +3335,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3454,9 +3358,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3477,9 +3381,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3500,9 +3404,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3523,9 +3427,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3547,9 +3451,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3595,9 +3499,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Dry-run package publication
         if: inputs.capacity_publish_dry_run == true
         env:
@@ -3652,7 +3556,7 @@ jobs:
               fi ;;
             *) echo "::error title=Publication qualification::cluster-mesh status=${status}: unexpected publication outcome"; exit 1 ;;
           esac
-          make qualify-published-install PKG="$pkg" PEERS=@sentropic/llm-mesh@0.38.13,@sentropic/llm-gateway@0.26.1,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.29.2,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75 QUALIFY_MODE=post-publication REPORT_DIR="$report_dir" QUALIFY_WAIT_ATTEMPTS=36 QUALIFY_PROVENANCE_SHA="$GITHUB_SHA" QUALIFY_PROVENANCE_RUN="$provenance_run" ENV=test-ci-cluster-mesh
+          make qualify-published-install PKG="$pkg" PEERS=@sentropic/llm-mesh@0.38.13,@sentropic/llm-gateway@0.26.1,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.33.0,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75 QUALIFY_MODE=post-publication REPORT_DIR="$report_dir" QUALIFY_WAIT_ATTEMPTS=36 QUALIFY_PROVENANCE_SHA="$GITHUB_SHA" QUALIFY_PROVENANCE_RUN="$provenance_run" ENV=test-ci-cluster-mesh
       - name: Upload Cluster Mesh publication qualification report
         if: always()
         uses: actions/upload-artifact@v4
@@ -3695,9 +3599,9 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       # A package whose publish job succeeded in this run must be on the registry (retried); the other is notice-only.
       - name: Check train lock integrity against the registry
         env:
@@ -3721,7 +3625,7 @@ jobs:
     # BRDP-EX10 pin: verify-train-lock-integrity keeps its independent verdict and
     # no chain job may list it in needs. The lock result is assessed from the
     # publisher join only when supplied; a missing lock entry never blocks here.
-    needs: [changes, publish-api-image, publish-ui-image, publish-llm-mesh, publish-llm-gateway, publish-cluster-mesh]
+    needs: [changes, publish-api-image, publish-ui-image, publish-remote-image, publish-llm-mesh, publish-llm-gateway, publish-cluster-mesh]
     if: >-
       always() && !cancelled() && inputs.decision_fixtures_only != true && inputs.capacity_publish_dry_run != true
       && needs.changes.result == 'success' && github.ref == 'refs/heads/main'
@@ -3743,7 +3647,7 @@ jobs:
           printf '%s' "$RECEIPT_NEEDS" > /tmp/receipt-needs.json
           node scripts/ci/release-receipt.mjs assess-chain --needs /tmp/receipt-needs.json \
             --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
-            --api "${{ needs.changes.outputs.api }}" --ui "${{ needs.changes.outputs.ui }}" --global "${{ needs.changes.outputs.global }}" \
+            --api "${{ needs.changes.outputs.api }}" --ui "${{ needs.changes.outputs.ui }}" --remote "${{ needs.changes.outputs.remote }}" --global "${{ needs.changes.outputs.global }}" \
             --mesh-publish "${{ needs.changes.outputs.llm_mesh_publish }}" \
             --gateway-publish "${{ needs.changes.outputs.llm_gateway_publish }}" \
             --cluster-publish "${{ needs.changes.outputs.cluster_mesh_publish }}" \
@@ -3779,9 +3683,9 @@ jobs:
             contracts|events|chat-core|chat-server|comments|chat-ui|oauth-verify|mcp-auth|mcp-platform|auth-client|auth-ui|flow|cowork-bridge|cowork-desktop|harness|llm-gateway|cluster-mesh|cited-source-viewer|artifacts|local-scheduler) ;;
             *) echo "::error title=Bootstrap publish::target '${BOOTSTRAP_TARGET}' is not one explicit declared package (no 'all' bootstrap)"; exit 1 ;;
           esac
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Write NPM_TOKEN to file
         run: |
           mkdir -p /tmp/sentropic-secrets
@@ -3870,7 +3774,7 @@ jobs:
           if [ -z "$status" ]; then echo "::error title=Publication qualification::cluster-mesh publish receipt $receipt has no status= line: publication outcome unknown"; exit 1; fi
           if [ "$status" != published ]; then echo "::notice title=Publication qualification::cluster-mesh status=${status}: qualification runs only after a new publication"; exit 0; fi
           pkg="$(sed -n 's/^pkg=//p' "$receipt")"
-          make qualify-published-install PKG="$pkg" PEERS=@sentropic/llm-mesh@0.38.13,@sentropic/llm-gateway@0.26.1,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.29.2,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75 QUALIFY_MODE=post-publication REPORT_DIR=tmp/ci-manifest-guard/qualify-cluster-mesh ENV=test-ci-cluster-mesh
+          make qualify-published-install PKG="$pkg" PEERS=@sentropic/llm-mesh@0.38.13,@sentropic/llm-gateway@0.26.1,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.33.0,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75 QUALIFY_MODE=post-publication REPORT_DIR=tmp/ci-manifest-guard/qualify-cluster-mesh ENV=test-ci-cluster-mesh
       - name: Upload bootstrap publication receipts and qualification reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -3899,8 +3803,14 @@ jobs:
     # a skipped receipt is only accepted for a fully skipped delivery (or a capacity
     # dry run, which keeps its existing scheduling behavior). The train-lock signal
     # reaches this gate through the receipt verdict, never as a direct chain edge.
+    # BR1294-EX2 (owner order, 2026-12-20): legacy main -> preprod deploy is
+    # disabled by default until sentropic-apps completes its zero-diff takeover
+    # of preprod/prod as-is. Removal condition: sentropic-apps zero-diff
+    # takeover, then D1 deletes this job. Rollback: set repository variable
+    # LEGACY_DEPLOY_PREPROD=enabled.
     if: >-
       always() && github.ref == 'refs/heads/main' && !cancelled()
+      && vars.LEGACY_DEPLOY_PREPROD == 'enabled'
       && inputs.decision_fixtures_only != true
       && needs.publish-api-image.result != 'failure'
       && needs.publish-ui-image.result != 'failure'
@@ -3908,7 +3818,7 @@ jobs:
         && (inputs.capacity_publish_dry_run == true || (needs.publish-api-image.result == 'skipped'
           && needs.publish-ui-image.result == 'skipped'))))
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Decode the preprod kubeconfig from secret
         env:
           KUBE_CONFIG_DATA_PREPROD: ${{ secrets.KUBE_CONFIG_DATA_PREPROD }}
@@ -4000,6 +3910,7 @@ jobs:
       - validate-harness
       - validate-local-scheduler
       - validate-live-speech
+      - validate-pages
       - validate-remote
       - build-api-image
       - api-image-guards
@@ -4037,7 +3948,7 @@ jobs:
         run: |
           echo "::error::Fixture-only run is not merge evidence"
           exit 1
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/download-artifact@v4
         with:
           name: ci-expected-${{ github.run_id }}-${{ needs.changes.outputs.expected_attempt }}
@@ -4059,6 +3970,24 @@ jobs:
         env:
           CI_GATE_NEEDS: ${{ toJSON(needs) }}
         run: make ci-expected-results EXPECTED_FILE=tmp/ci-capacity/expected.json EXECUTED_FILE=tmp/ci-capacity/capture.json ENV=test-ci-62
+      # FIX ROUND 3 (conductor merge train): on a pull_request WITHOUT the
+      # `merge-train` label the heavy suites (test-e2e, e2e-vscode,
+      # smoke-idp-screens, test-api-ai) are explicitly excluded by the
+      # affected set, so the verdict above passes. That pass must never be
+      # silent: report clearly that the heavy suites are still pending the
+      # conductor's merge train. With the label present the suites are
+      # selected and the verdict above already requires them green.
+      - name: Report heavy suites pending the merge train (label absent)
+        if: github.event_name == 'pull_request' && needs.changes.outputs.merge_train != 'true'
+        shell: bash
+        run: |
+          {
+            echo '### Merge train: heavy suites pending'
+            echo '- This pull_request run carried no `merge-train` label: the heavy suites (test-e2e, e2e-vscode, smoke-idp-screens, test-api-ai) were explicitly excluded by the computed selection and did not run.'
+            echo '- The conductor adds the `merge-train` label when the serial merge train reaches this PR; that labeled run executes the heavy suites and ci-gate requires them green before merge.'
+            echo '- Do not merge on this light run alone.'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo '::notice title=Merge train::Heavy suites (test-e2e, e2e-vscode, smoke-idp-screens, test-api-ai) are pending the conductor merge train: add the `merge-train` label to run them before merge.'
 
   # Only this job can delete artifacts, after the final verdict and every consumer.
   delete-transport-artifacts:
@@ -4083,7 +4012,7 @@ jobs:
               core.info('Preserving transport artifacts for selective reruns after failure or cancellation.');
               return;
             }
-            const names = new Set(['api-tool-image', 'api-image', 'ui-image', 'e2e-image', 'desktop-download', 'package-candidates']);
+            const names = new Set(['api-tool-image', 'api-image', 'ui-image', 'e2e-image', 'remote-image', 'desktop-download', 'package-candidates']);
             const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts,
               { ...context.repo, run_id: context.runId, per_page: 100 });
             for (const artifact of artifacts.filter(item => names.has(item.name))) {
@@ -4105,11 +4034,11 @@ jobs:
       validate-chat-ui, validate-cited-source-viewer, validate-cowork-bridge, validate-oauth-verify,
       validate-mcp-auth, validate-mcp-platform, validate-connector-host, validate-auth-hono, validate-auth-client,
       validate-auth-ui, validate-cowork-desktop, validate-contracts, validate-events,
-      validate-chat-core, validate-chat-server, validate-comments, validate-live-speech, validate-remote, validate-skills, validate-flow,
+      validate-chat-core, validate-chat-server, validate-comments, validate-live-speech, validate-pages, validate-remote, validate-skills, validate-flow,
       validate-artifacts, artifacts-qualification, validate-harness, validate-local-scheduler, build-api-image, api-image-guards, build-api-tool-image, api-tool-qualification, api-tool-registry-publish,
       test-api-unit-integration, test-api-sut, test-api-ai, build-ui, build-desktop, test-ui, build-ui-static, test-e2e, e2e-vscode, smoke-idp-screens,
       security-sast-sca, security-code-api, security-code-ui, security-iac, security-container, security-container-e2e, security-container-ui, security-container-api-tool, security-container-api, test-smoke-restore, validate-ci-capacity-metrics,
-      publish-api-image, publish-ui-image, deploy-preprod, publish-cluster-mesh,
+      publish-api-image, publish-ui-image, publish-remote-image, deploy-preprod, publish-cluster-mesh,
       publish-llm-mesh, publish-llm-gateway, publish-chat-ui, publish-cited-source-viewer,
       publish-cowork-bridge, publish-oauth-verify, publish-mcp-auth, publish-mcp-platform,
       publish-artifacts, publish-auth-hono, publish-auth-client, publish-auth-ui,
@@ -4117,7 +4046,7 @@ jobs:
       publish-chat-server, publish-comments, publish-flow, publish-harness, publish-local-scheduler,
       bootstrap-publish]
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/download-artifact@v4
         with:
           name: ci-expected-${{ github.run_id }}-${{ needs.changes.outputs.expected_attempt }}

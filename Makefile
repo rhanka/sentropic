@@ -1367,7 +1367,7 @@ lint-llm-mesh lint-llm-gateway lint-cluster-mesh: lint-%: ## Lint a root-owned m
 .PHONY: typecheck-cluster-mesh test-cluster-mesh build-cluster-mesh pack-cluster-mesh publish-cluster-mesh publish-cluster-mesh-token
 # BRE-EX1: provider leaves need the optional peers' dists at dev time; link them inside the container and remove the links on
 # exit, interrupt or termination (INT/TERM exit through the EXIT trap; `docker run --init` forwards signals to the shell).
-CLUSTER_MESH_PEER_TOOLS := hono@4.13.17 jose@5.10.0 zod@4.6.7 @hono/zod-validator@0.7.5 @simplewebauthn/server@13.2.2 semver@7.7.2 @sentropic/engram@0.29.2 @sentropic/engram-live@0.2.0-pre.1 engram-substrate-receipt@npm:@sentropic/engram@0.21.3
+CLUSTER_MESH_PEER_TOOLS := hono@4.13.17 jose@5.10.0 zod@4.6.7 @hono/zod-validator@0.7.5 @simplewebauthn/server@13.2.2 semver@7.7.2 @sentropic/engram@0.33.0 @sentropic/engram-live@0.2.0-pre.1 engram-substrate-receipt@npm:@sentropic/engram@0.21.3
 typecheck-cluster-mesh: ## Run self-contained cold @sentropic/cluster-mesh type checks
 	@$(MAKE) cluster-mesh-workspace CM_ACTION=typecheck ENV=$(ENV)
 
@@ -1403,7 +1403,7 @@ ci-package-qualification: ci-package-verify
 	    case "$(PACKAGE_LANE)" in \
 	      installed) target=cluster-mesh-comments-installed ;; \
 	      major) target=cluster-mesh-pg-major-upgrade ;; \
-	      install) exec $(MAKE) qualify-published-install TARBALL="$$tarball" SIBLING_ARCHIVES_FILE=tmp/ci-manifest-guard/siblings/cluster-mesh/receipts.json PEERS=@sentropic/llm-mesh@0.38.13,@sentropic/llm-gateway@0.26.1,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.29.2,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75 REPORT_DIR=tmp/ci-manifest-guard/qualify-cluster-mesh ENV=$(ENV) ;; \
+	      install) exec $(MAKE) qualify-published-install TARBALL="$$tarball" SIBLING_ARCHIVES_FILE=tmp/ci-manifest-guard/siblings/cluster-mesh/receipts.json PEERS=@sentropic/llm-mesh@0.38.13,@sentropic/llm-gateway@0.26.1,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.33.0,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75 REPORT_DIR=tmp/ci-manifest-guard/qualify-cluster-mesh ENV=$(ENV) ;; \
 	    esac; \
 	    $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk "$$target" CM_COMMENTS_TARBALL="$$tarball" SIBLING_ARCHIVES_FILE=tmp/ci-manifest-guard/siblings/cluster-mesh/receipts.json CM_COMMENTS_REPORT=tmp/ci-manifest-guard/qualify-cluster-mesh/$(PACKAGE_LANE) ENV=$(ENV) ;; \
 	  *) echo 'Unknown package qualification lane' >&2; exit 1 ;; \
@@ -2264,6 +2264,50 @@ lint-artifacts: ## Lint @sentropic/artifacts sources and tests (same generated c
 			"export default tseslint.config(...tseslint.configs.recommended, { rules: { '\''@typescript-eslint/no-empty-object-type'\'': '\''off'\'', '\''@typescript-eslint/no-explicit-any'\'': '\''off'\'', '\''@typescript-eslint/no-unused-vars'\'': '\''off'\'' } });" \
 			> "$$tool_dir/eslint.config.mjs"; \
 		"$$tool_dir/node_modules/.bin/eslint" --config "$$tool_dir/eslint.config.mjs" src tests'
+
+PAGES_NODE_IMAGE ?= node:22.22.1-alpine3.23@sha256:8094c002d08262dba12645a3b4a15cd6cd627d30bc782f53229a2ec13ee22a00
+# Browser availability: no gate mounts a host browser cache. Chromium comes
+# from the test image's own Alpine packages, extracted once per gate by
+# packages/pages/scripts/run-pages-tests.mjs (M1c harness folded into PR03);
+# PAGES_TEST_CHROMIUM only injects a path already visible in the container.
+PAGES_CHROMIUM_ENV = $(if $(PAGES_TEST_CHROMIUM),-e PAGES_TEST_CHROMIUM="$(PAGES_TEST_CHROMIUM)")
+PAGES_INSTALL = rm -rf /tmp/pages-app; cp -a /work /tmp/pages-app; rm -rf /tmp/pages-app/dist; cd /tmp/pages-app; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund)
+# Test layout keeps the packages/pages sibling shape: comments-dependencies
+# reads ../../../Makefile (the mounted root Makefile) for server/comments.
+PAGES_TEST_INSTALL = mkdir -p /tmp/ws/packages; cp -a /work /tmp/ws/packages/pages; rm -rf /tmp/ws/packages/pages/dist; cd /tmp/ws/packages/pages; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund)
+
+.PHONY: build-pages
+build-pages: ## Build @sentropic/pages shell bundle (standalone lock, container scratch copy; ENV inert, no compose stack)
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR)/packages/pages:/work" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; $(PAGES_INSTALL); npm run build; rm -rf /work/dist; cp -a dist /work/dist'
+
+.PHONY: typecheck-pages
+typecheck-pages: ## Run @sentropic/pages svelte-check type checks (standalone lock, container scratch copy; ENV inert, no compose stack)
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR)/packages/pages:/work" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; $(PAGES_INSTALL); npm run typecheck'
+
+.PHONY: lint-pages
+lint-pages: ## Lint @sentropic/pages with warnings as errors (standalone lock, container scratch copy; ENV inert, no compose stack)
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR)/packages/pages:/work" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; $(PAGES_INSTALL); ./node_modules/.bin/svelte-check --tsconfig ./tsconfig.json --fail-on-warnings'
+
+# AppArmor confinement is the default: the test container runs under the
+# host's default profile (no --security-opt). LOCAL OPT-IN ONLY: on hosts
+# whose AppArmor mediation denies container parent-to-child signalling
+# (kill EACCES), v0-server's SIGTERM entry-point test cannot signal its
+# spawned baseline server; set PAGES_TEST_APPARMOR=unconfined locally to
+# relax confinement for this test container only. Off by default, and the
+# recipe refuses it when CI is set: CI never sets it and always runs
+# confined.
+PAGES_TEST_APPARMOR ?=
+PAGES_APPARMOR_OPT = $(if $(filter unconfined,$(PAGES_TEST_APPARMOR)),--security-opt apparmor=unconfined)
+.PHONY: test-pages
+test-pages: ## Run @sentropic/pages node --test suites (standalone lock; DB suites self-skip without DATABASE_URL; SCOPE=<test files> narrows; PAGES_TEST_APPARMOR=unconfined local-only AppArmor opt-in, off by default; ENV inert, no compose stack)
+	@test -z "$(PAGES_TEST_APPARMOR)" || test "$(PAGES_TEST_APPARMOR)" = unconfined || { echo "PAGES_TEST_APPARMOR must be empty or 'unconfined' (got '$(PAGES_TEST_APPARMOR)')"; exit 1; }
+	@test -z "$${CI:-}" || test -z "$(PAGES_TEST_APPARMOR)" || { echo "PAGES_TEST_APPARMOR is a local-only opt-in; CI always runs confined"; exit 1; }
+	@docker run --rm $(PAGES_APPARMOR_OPT) -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache $(PAGES_CHROMIUM_ENV) -v "$(CURDIR)/packages/pages:/work" -v "$(CURDIR)/Makefile:/repo/Makefile:ro" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; $(PAGES_TEST_INSTALL); cp /repo/Makefile /tmp/ws/Makefile; npm run build; scope="$(SCOPE)"; if [ -n "$$scope" ]; then node scripts/run-pages-tests.mjs --scope "$$scope"; else node scripts/run-pages-tests.mjs; fi'
+
+.PHONY: lock-pages
+lock-pages: ## Update @sentropic/pages standalone lockfile (forbidden in CI; ENV inert, no compose stack)
+	@test -z "$${CI:-}" || { echo 'Lock authoring is forbidden in CI'; exit 1; }
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e CI -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR):/workspace" -w /workspace $(PAGES_NODE_IMAGE) sh -lc 'node /workspace/scripts/ci/lock-authoring.mjs --write-locks lock --prefix /workspace/packages/pages --no-workspaces'
 
 .PHONY: pack-artifacts
 pack-artifacts: build-artifacts ## Pack @sentropic/artifacts tarball without publishing (L-5a proof)
@@ -4333,7 +4377,8 @@ API_TEST_ARGS ?=
 .PHONY: test-api-%
 
 test-api-%: ## Run API tests (usage: make test-api-unit, make test-api-queue, SCOPE=admin make test-api-unit)
-	@$(API_TEST_RUN) $(if $(filter 1,$(API_TEST_CI)),-e API_BASE_URL=$(API_TEST_URL)) $(if $(filter unit endpoints,$*),-e NODE_ENV=test) -e SCOPE="$(SCOPE)" -e VITEST_MAX_WORKERS="$(API_TEST_WORKERS)" -e API_TEST_ARGS="$(API_TEST_ARGS)" api sh -lc ' \
+	@$(API_TEST_RUN) $(if $(and $(filter 1,$(API_TEST_CI)),$(filter unit,$*)),--volume "$(CURDIR)/spec/CLI5_PRODUCT.md:/workspace/spec/CLI5_PRODUCT.md:ro") \
+	  $(if $(filter 1,$(API_TEST_CI)),-e API_BASE_URL=$(API_TEST_URL)) $(if $(filter unit endpoints,$*),-e NODE_ENV=test) -e SCOPE="$(SCOPE)" -e VITEST_MAX_WORKERS="$(API_TEST_WORKERS)" -e API_TEST_ARGS="$(API_TEST_ARGS)" api sh -lc ' \
 	  TEST_TYPE="$*"; \
 	  requested_workers="$${VITEST_MAX_WORKERS:-4}"; \
 	  extra_args="$${API_TEST_ARGS:-}"; \

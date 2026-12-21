@@ -107,7 +107,7 @@ A suite that reads files above this package lives in `tests/repository` under th
 
 - `tests/image-contract.test.ts` requires exact pins that match registry entries in
   the package lock. `@sentropic/cluster-mesh` therefore stays on the published
-  0.30.18 until 0.32.0 is published. The Remote manifest pins the required
+  0.30.18 until 0.38.0 is published. The Remote manifest pins the required
   mesh candidate in `config.clusterMeshCandidate`. Registry gates compile
   `#cluster-mesh/trunk` from that sibling under the source condition.
   Packed checks and the runtime image verify the archive version and use
@@ -116,7 +116,7 @@ A suite that reads files above this package lives in `tests/repository` under th
   `#cluster-mesh/upgrade-bridge`: the default target is the package export, and the
   `cluster-mesh-sources` condition, set by the registry gates only, selects the
   workspace sources. The condition and `src/server/upgrade-bridge.d.ts` go away with
-  the 0.32.0 registry pin.
+  the 0.38.0 registry pin.
 - `@sentropic/contracts` is a peer dependency: the mesh and Remote must share one
   copy, because its identifiers are nominal types.
 - `make -f packages/remote/Makefile lock-remote` is the only way to author the

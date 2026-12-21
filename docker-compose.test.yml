@@ -8,10 +8,17 @@ services:
       # dispatcher would race + pre-empt the explicit-dispatch outbox unit tests.
       # Suppress the autostart here; the outbox tests drive the dispatcher directly.
       - OUTBOX_DISPATCHER_AUTOSTART=false
+      # The test api runs NODE_ENV=development without test-local
+      # INVITE_PRODUCT_BINDINGS_JSON, so its 30s background invite sweep would
+      # decline queued rows created by the invitation tests.
+      - INVITE_DELIVERY_AUTOSTART=false
       - ADMIN_EMAIL=e2e-admin@example.com
       - LOCK_TTL_MS=15000  # 15s for E2E tests (default: 60s)
       - WEBAUTHN_RP_ID=localhost
       - WEBAUTHN_ORIGIN=http://localhost:${UI_PORT:-5173}
+      # BRLDS-EX1: inert GitHub federation client so the login e2e covers a configured non-Google provider (never contacted).
+      - GITHUB_OAUTH_CLIENT_ID=ci-inert-github-client
+      - GITHUB_OAUTH_CLIENT_SECRET=ci-inert-github-secret
       # A4 cutover (BRxx-EX12): synthetic CM email-code policy for every CI SUT (same values as the Makefile seed targets; test-only, never production).
       - CM_IDENTITY_EMAIL_CODE_POLICY=sha256
       - CM_IDENTITY_EMAIL_CODE_POLICY_APPROVAL_REF=synthetic-smoke-test-only
