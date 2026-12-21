@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/cowork-bridge",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Portable client bridge for Sentropic Cowork: client core, transport-agnostic auth and local-tool protocol/permission contracts. Reuses @sentropic/chat-core/runtime for SSE.",
   "type": "module",
   "license": "MIT",
@@ -55,7 +55,7 @@
     "test": "vitest run tests"
   },
   "peerDependencies": {
-    "@sentropic/chat-core": "^0.3.0",
+    "@sentropic/chat-core": "^0.3.0 || ^0.4.0",
     "svelte": "^5.0.0"
   },
   "devDependencies": {
