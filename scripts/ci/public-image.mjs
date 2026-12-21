@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 export async function publicImage(ref, fetchImpl = fetch) {
-  const match = /^ghcr\.io\/(rhanka\/sentropic-(?:api|ui|e2e))(?::([\w.-]+)|@(sha256:[a-f0-9]{64}))$/.exec(ref);
+  const match = /^ghcr\.io\/(rhanka\/sentropic-(?:api|ui|e2e|apps-remote))(?::([\w.-]+)|@(sha256:[a-f0-9]{64}))$/.exec(ref);
   if (!match) throw Error('Expected a public sentropic GHCR reference');
   const [, repository, tag, pinned] = match;
   const tokenResponse = await fetchImpl(`https://ghcr.io/token?service=ghcr.io&scope=repository:${repository}:pull`);
