@@ -48,7 +48,7 @@ import { mountEnrollment, approvalPath } from './server/enrollment-routes.ts';
 import { createEnrollmentStore } from './server/enrollment-store.ts';
 import { createTrunkAdapter } from './server/trunk-v1.ts';
 import type { TrunkAdapter } from './server/trunk-v1.ts';
-import { createApiWorkspaceVerifier } from './server/workspace-verifier.ts';
+import { createApiTokenSource, createApiWorkspaceVerifier } from './server/workspace-verifier.ts';
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
@@ -73,7 +73,9 @@ const compositionKeys = new Set([
   'REMOTE_UI_DIST_DIR',
   'REMOTE_CLIENT_PROFILE_PATH',
   'REMOTE_API_BASE_URL',
-  'REMOTE_API_BEARER_TOKEN_REF',
+  'REMOTE_API_CLIENT_ID',
+  'REMOTE_API_CLIENT_SECRET_REF',
+  'REMOTE_API_TOKEN_ENDPOINT',
 ]);
 
 const contentTypes: Readonly<Record<string, string>> = {
@@ -117,7 +119,9 @@ export interface MondayServerConfig {
   readonly uiDistDir: string;
   readonly clientProfilePath?: string;
   readonly apiBaseUrl?: string;
-  readonly apiBearerTokenRef?: string;
+  readonly apiClientId?: string;
+  readonly apiClientSecretRef?: string;
+  readonly apiTokenEndpoint?: string;
   /** BLOCKER-5: allowlist and secret references for the live auth-hono policy. */
   readonly auth: MondayAuthConfig;
   /** BLOCKER-6: operator-verified UTC error bound, ms, within [1, 250]. */
@@ -326,24 +330,31 @@ export function readMondayServerConfig(
     invalid('REMOTE_COOKIE_NAME', 'must be a __Host- cookie name');
   }
 
-  let apiBaseUrl: string | undefined;
-  if (env.REMOTE_API_BASE_URL !== undefined) {
-    const raw = requiredValue(env, 'REMOTE_API_BASE_URL');
+  const parseHttpUrl = (key: string): string => {
+    const raw = requiredValue(env, key);
     const parsed = URL.parse(raw);
     if (!parsed || (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
         parsed.username || parsed.password || /[\\?#]/u.test(raw)) {
-      invalid('REMOTE_API_BASE_URL', 'must be a canonical HTTP(S) URL without credentials, query, or fragment');
+      invalid(key, 'must be a canonical HTTP(S) URL without credentials, query, or fragment');
     }
-    apiBaseUrl = raw;
+    return raw;
+  };
+  const apiBaseUrl = env.REMOTE_API_BASE_URL !== undefined ? parseHttpUrl('REMOTE_API_BASE_URL') : undefined;
+  const apiClientId = env.REMOTE_API_CLIENT_ID !== undefined ? requiredValue(env, 'REMOTE_API_CLIENT_ID') : undefined;
+  const apiClientSecretRef = env.REMOTE_API_CLIENT_SECRET_REF;
+  if (apiClientSecretRef !== undefined && !secretRefPattern.test(apiClientSecretRef)) {
+    invalid('REMOTE_API_CLIENT_SECRET_REF', 'must be a lowercase secret reference name');
   }
-  const apiBearerTokenRef = env.REMOTE_API_BEARER_TOKEN_REF;
-  if (apiBearerTokenRef !== undefined) {
-    if (!secretRefPattern.test(apiBearerTokenRef)) {
-      invalid('REMOTE_API_BEARER_TOKEN_REF', 'must be a lowercase secret reference name');
-    }
+  const apiTokenEndpoint = env.REMOTE_API_TOKEN_ENDPOINT !== undefined ? parseHttpUrl('REMOTE_API_TOKEN_ENDPOINT') : undefined;
+  if (apiClientId !== undefined || apiClientSecretRef !== undefined || apiTokenEndpoint !== undefined) {
     if (!apiBaseUrl) {
-      invalid('REMOTE_API_BEARER_TOKEN_REF', 'requires REMOTE_API_BASE_URL');
+      invalid(
+        apiClientId !== undefined ? 'REMOTE_API_CLIENT_ID' : apiClientSecretRef !== undefined ? 'REMOTE_API_CLIENT_SECRET_REF' : 'REMOTE_API_TOKEN_ENDPOINT',
+        'requires REMOTE_API_BASE_URL',
+      );
     }
+    if (!apiClientId) invalid('REMOTE_API_CLIENT_ID', 'is required when Remote API client credentials or token endpoint are set');
+    if (!apiClientSecretRef) invalid('REMOTE_API_CLIENT_SECRET_REF', 'is required when Remote API client credentials or token endpoint are set');
   }
 
   return Object.freeze({
@@ -362,7 +373,9 @@ export function readMondayServerConfig(
     uiDistDir: env.REMOTE_UI_DIST_DIR ?? resolve(process.cwd(), 'dist/ui'),
     ...(env.REMOTE_CLIENT_PROFILE_PATH ? { clientProfilePath: env.REMOTE_CLIENT_PROFILE_PATH } : {}),
     ...(apiBaseUrl ? { apiBaseUrl } : {}),
-    ...(apiBearerTokenRef ? { apiBearerTokenRef } : {}),
+    ...(apiClientId ? { apiClientId } : {}),
+    ...(apiClientSecretRef ? { apiClientSecretRef } : {}),
+    ...(apiTokenEndpoint ? { apiTokenEndpoint } : {}),
     auth: readMondayAuthConfig(env, ownerUserId),
     utcErrorBoundMs: readUtcErrorBoundMs(env),
   });
@@ -952,14 +965,26 @@ export function createMondayRemoteRuntime(
   });
 
   const failClosedWorkspaceVerifier: WorkspaceVerifier = async () => null;
-  const apiBearerToken = config.apiBearerTokenRef
-    ? readSecretFile(credentialFile('REMOTE_API_BEARER_TOKEN_REF'), readCredential)
+  const apiClientSecret = config.apiClientSecretRef
+    ? readSecretFile(credentialFile('REMOTE_API_CLIENT_SECRET_REF'), readCredential)
+    : undefined;
+  if (apiClientSecret !== undefined && (!apiClientSecret || /[\s\x00-\x1f\x7f]/u.test(apiClientSecret))) {
+    throw new Error('Invalid Remote Monday configuration: REMOTE_API_CLIENT_SECRET_REF must be nonempty');
+  }
+  const apiTokenSource = config.apiBaseUrl && config.apiClientId && apiClientSecret
+    ? createApiTokenSource({
+        apiBaseUrl: config.apiBaseUrl,
+        clientId: config.apiClientId,
+        clientSecret: apiClientSecret,
+        ...(config.apiTokenEndpoint ? { tokenEndpoint: config.apiTokenEndpoint } : {}),
+        now: () => new Date(clock.now()),
+      })
     : undefined;
   const verifyWorkspace: WorkspaceVerifier | undefined = deps.verifyWorkspace
     ?? (config.apiBaseUrl
       ? createApiWorkspaceVerifier({
           apiBaseUrl: config.apiBaseUrl,
-          ...(apiBearerToken ? { bearerToken: () => apiBearerToken } : {}),
+          ...(apiTokenSource ?? {}),
         })
       : (deps.useLiveAuth === true ? failClosedWorkspaceVerifier : undefined));
   if (deps.useLiveAuth === true && !deps.verifyWorkspace && !config.apiBaseUrl) {
