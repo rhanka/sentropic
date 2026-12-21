@@ -297,7 +297,7 @@ test('should digest-pin the lock guard runtime and mock container base', () => {
 
 test('should not concatenate digests onto the shared node tag', () => {
   const root = new URL('../../', import.meta.url);
-  const pinned = /^node:24-bookworm-slim@sha256:[0-9a-f]{64}$/;
+  const pinned = /^(?:ghcr\.io\/rhanka\/base\/node-dev:26|node:24-bookworm-slim)@sha256:[0-9a-f]{64}$/;
   for (const file of ['Makefile', 'deploy/ci/artifact-content/tests.mk', 'deploy/ci/artifact-data-guard/targets.mk']) {
     const source = fs.readFileSync(new URL(file, root), 'utf8');
     assert.ok(!/\$\(LLM_MESH_NODE_IMAGE\)@sha256:[0-9a-f]{64}/.test(source), `${file}: shared-tag digest concatenation`);
@@ -636,4 +636,23 @@ test('should keep every locked-consumer call inside the permanent probe boundary
   const { checkConsumerBoundary } = await import('./install-bindings.mjs');
   const root = new URL('../../', import.meta.url).pathname;
   assert.deepEqual(checkConsumerBoundary(root), []);
+});
+
+test('should serve cluster-mesh runtime @sentropic/contracts from the mounted frozen registry universe', () => {
+  // LOCKED_INSTALL_MOUNTS mounts only scripts/ci and root package-lock.json; selected/package-lock.json
+  // is not mounted during qualify-published-install, so @sentropic/contracts must live in consumer-locks.json.
+  const root = new URL('../../', import.meta.url).pathname;
+  const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'mounted-frozen-'));
+  try {
+    fs.mkdirSync(path.join(stage, 'scripts/ci'), { recursive: true });
+    for (const file of ['tool-locks.json', 'consumer-locks.json', 'optional-peer-pins.json']) {
+      fs.copyFileSync(path.join(root, 'scripts/ci', file), path.join(stage, 'scripts/ci', file));
+    }
+    fs.copyFileSync(path.join(root, 'package-lock.json'), path.join(stage, 'package-lock.json'));
+    const versions = lockedVersions(stage);
+    const mesh = JSON.parse(fs.readFileSync(path.join(root, 'packages/cluster-mesh/package.json'), 'utf8'));
+    const contracts = JSON.parse(fs.readFileSync(path.join(root, 'packages/contracts/package.json'), 'utf8'));
+    assert.ok(versions.get('@sentropic/contracts')?.has(contracts.version),
+      `mounted frozen registry universe lacks @sentropic/contracts@${contracts.version} (required by ${mesh.dependencies['@sentropic/contracts']})`);
+  } finally { fs.rmSync(stage, { recursive: true, force: true }); }
 });

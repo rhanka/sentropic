@@ -276,6 +276,12 @@ export async function qualify(opts) {
       ...report.problems.map((p) => `  PROBLEM ${p}`)];
     fs.writeFileSync(path.join(reportDir, 'qualify-summary.txt'), `${lines.join('\n')}\n`);
     process.stdout.write(`${lines.join('\n')}\n`);
+    if (status === 'fail' && fs.existsSync(log)) {
+      const tail = fs.readFileSync(log, 'utf8').trimEnd().split('\n').slice(-40).filter(Boolean);
+      if (tail.length) {
+        process.stdout.write(`--- qualify.log tail (last ${tail.length} lines) ---\n${tail.join('\n')}\n--- end qualify.log tail ---\n`);
+      }
+    }
     return status === 'pass' || status === 'stale-skip' || (status === 'pending-sibling-publish' && mode === 'candidate') ? 0 : 1;
   };
   try {
