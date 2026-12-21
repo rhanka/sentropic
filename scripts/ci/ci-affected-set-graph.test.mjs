@@ -128,3 +128,33 @@ test('extracts package names from lockfile keys', () => {
   assert.equal(lockEntryName('packages/a'), null);
   assert.equal(lockEntryName(''), null);
 });
+
+test('B4: Markdown is ignored only in anchored documentation locations, never in src/skills/tests/fixtures', () => {
+  // B4 (Helium review): the blanket /\.md$/ silently dropped runtime and
+  // test-fixture Markdown. These real repo paths must NOT be ignored.
+  for (const file of [
+    // Loaded at runtime by packages/skills/src/bundles/foundation/load-skill.ts
+    'packages/skills/src/bundles/foundation/document_generate/SKILL.md',
+    // Asserted by packages/harness/tests/cli/skills-install.spec.ts
+    'packages/harness/skills/adopt/SKILL.md',
+    // Read directly by e2e/tests/08-documents-summary.spec.ts
+    'e2e/tests/fixtures/spec-concat.md',
+    // Runtime/template Markdown inside workspaces
+    'api/src/services/artifacts/live/README.md',
+    'api/tests/fixtures/golden/br26/README.md',
+    'packages/cluster-mesh/tests/fixtures/remote-spec-r11-section6.md',
+    'packages/artifacts/src/profile/MIGRATION.md',
+  ]) {
+    assert.equal(isIgnoredPath(file), false, file);
+  }
+  // Documentation locations stay ignored.
+  for (const file of [
+    'README.md', 'BRANCH.md', 'AGENTS.md', 'CHANGELOG.md',
+    'docs/guide.md', 'plan/01-BRANCH_x.md', 'rules/MASTER.md', 'spec/y.md',
+    'track/x.md', '.track/y.md', 'tmp/scratch.md', '.tmp/report.md',
+    '.cursor/rules/MASTER.md', '.claude/skills/adopt/SKILL.md',
+    '.github/REQUIRED_CHECKS.md', '.components/tech-debt-api.md',
+  ]) {
+    assert.equal(isIgnoredPath(file), true, file);
+  }
+});
