@@ -1,20 +1,28 @@
-# Feature: Remote V6 cluster-mesh takeover (0.37.0, PR-S-CM2)
+# Feature: /pages namespace contract and mesh composition (Pages PR 02)
 
 ## Objective
-- [ ] Deliver PR-S-CM2 of the Remote re-cut in `@sentropic/cluster-mesh@0.37.0`: verbatim move of the h2a auth stack (deleting `#1296` rewrites), `workstation/link` node adapter over `createTrunkLinkOwner` plus `catalogue-watch` move, `workstation/run-proof` with OS evidence reader and Claude/Muse qualification, `workstation/consent` with D5 fix and workspace-link resolver, `workstation/runner` policy, and committed remote-scope proof tooling with `isProductionPath` parity test.
+- [x] Declare `/pages` in the closed `@sentropic/contracts` namespace tuple and ship `createPagesNamespaceModule` behind `@sentropic/cluster-mesh/compose/pages`, with no Pages implementation imported by cluster-mesh.
+- [ ] Retained from `origin/main` (PR #1300 — Remote V6 cluster-mesh takeover `0.37.0`, PR-S-CM2):
+  - [ ] Deliver PR-S-CM2 of the Remote re-cut in `@sentropic/cluster-mesh@0.37.0`: verbatim move of the h2a auth stack (deleting `#1296` rewrites), `workstation/link` node adapter over `createTrunkLinkOwner` plus `catalogue-watch` move, `workstation/run-proof` with OS evidence reader and Claude/Muse qualification, `workstation/consent` with D5 fix and workspace-link resolver, `workstation/runner` policy, and committed remote-scope proof tooling with `isProductionPath` parity test.
 - [ ] Retained from `origin/main` (PR #1292 — `feat(comments): decision-dossier return flow — response-line grammar and decision-answer envelope (lots S1 + S2)`):
   - [x] S1: move the response-line grammar (`responseLine()` formatter + `parseResponseLine()` parser, optional single leading `Réponse :` label) into `@sentropic/comments` as a browser-safe `./decision-answer` subpath, with the property tests from rhanka/h2a #1195/#1206 and the four F-4 cases from SUPPORT-PASS.
   - [x] S2: move the closed C7 validator, C5 binding (question map keeps `trackDecisionId`), C6.1 reducer and the deterministic `dra:` envelope-id logic from rhanka/h2a #1199/#1204 into the same subpath, with the failing-first tests, the recorded fixtures 1–2 and test 17 of #1206. `depositRelayEnvelope` stays in h2a.
   - [x] One wide coherent PR (owner: « Mutualiser les pr pour qu elles soient plus larges »); commits stay atomic, under 150 lines each.
 
 ## Scope / Guardrails
-- [ ] Branch `feat/cluster-mesh-remote-cm2` verified from `origin/main` `67f5ff761a53d026d91578fdc969f7a529ae4648`.
-- [ ] Version allocated by conductor: `@sentropic/cluster-mesh` `0.37.0` (`0.33.1`-`0.36.0` reserved by open PRs).
-- [ ] Source repo `/home/antoinefa/src/h2a` is strictly read-only (`origin/main` `d34082bb40dfdb364c2631a8a50b46ef27f3d09e`).
-- [ ] All commands via `make` targets with `DOCKER_CONTEXT=kiri`, `API_PORT=9731 UI_PORT=6031 MAILDEV_UI_PORT=1731 ENV=test-remote-cm2` (ENV last, never `ENV=dev`).
-- [ ] Atomic commits <= 150 lines except verbatim moves declared as `BRCM2-EXn`.
-- [ ] Zero Python; selective `git add` then separate `make commit MSG="..."`; no attribution trailers; never rebase/force.
-- [ ] 90% cumulative split is indicative per owner foundation; PR body reports measured cumulative and net-new split from committed tooling.
+- [x] `@sentropic/contracts` 0.3.2 → 0.3.3: `/pages` appended after `/code-git`; the frozen 0.3.0 tuple and the `/code-git` R-C fixture digest stay byte-identical.
+- [x] `@sentropic/cluster-mesh` 0.35.1 (main) → 0.41.0 (stays above main `0.37.0` after resync): `./compose/pages` export, `disabledNamespaceModule('/pages')`, contracts floor `^0.3.3`, comments catalog range `<0.42.0`.
+- [x] Versions checked against the registry (curl, `Cache-Control: no-cache`) on 20/12: contracts latest 0.3.2, cluster-mesh latest 0.35.0; 0.41.0 is the next free above main (0.37.0) and the open PRs (#1292 0.35.1, #1298 0.36.0, #1300 0.37.0, #1293 0.39.0, #1304 0.40.0).
+- [x] No API registry mount for `/pages` (deferred to a later Pages PR).
+- [x] Make-only, ports 9631/5931/1631, `ENV=test-pages-pr02` (resync: `ENV=test-resync-1209`), `DOCKER_CONTEXT=kiri`.
+- [ ] Retained from `origin/main` (PR #1300 guardrails):
+  - [ ] Branch `feat/cluster-mesh-remote-cm2` verified from `origin/main` `67f5ff761a53d026d91578fdc969f7a529ae4648`.
+  - [ ] Version allocated by conductor: `@sentropic/cluster-mesh` `0.37.0` (`0.33.1`-`0.36.0` reserved by open PRs).
+  - [ ] Source repo `/home/antoinefa/src/h2a` is strictly read-only (`origin/main` `d34082bb40dfdb364c2631a8a50b46ef27f3d09e`).
+  - [ ] All commands via `make` targets with `DOCKER_CONTEXT=kiri`, `API_PORT=9731 UI_PORT=6031 MAILDEV_UI_PORT=1731 ENV=test-remote-cm2` (ENV last, never `ENV=dev`).
+  - [ ] Atomic commits <= 150 lines except verbatim moves declared as `BRCM2-EXn`.
+  - [ ] Zero Python; selective `git add` then separate `make commit MSG="..."`; no attribution trailers; never rebase/force.
+  - [ ] 90% cumulative split is indicative per owner foundation; PR body reports measured cumulative and net-new split from committed tooling.
 - [x] Retained from `origin/main` (PR #1292 guardrails):
   - [x] Scope limited to `packages/comments/**`, the BRRF-EX1 cluster-mesh paths and `BRANCH.md`. No `packages/pages`, no file of sentropic PR #1222, no cluster-mesh tables (S3+S6 PR), no h2a runtime files.
   - [x] `./decision-answer` imports nothing outside its own pure modules: no `node:`, no hono, no zod (F13) — `responseLine()` runs in the Focus browser renderer.
@@ -26,26 +34,31 @@
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/cluster-mesh/package.json` (BRRF-EX1 / PR #1298)
-  - `packages/cluster-mesh/CHANGELOG.md` (BRRF-EX1 / PR #1298)
+  - `packages/contracts/package.json`
+  - `packages/contracts/src/cluster-mesh-namespace.ts`
+  - `packages/cluster-mesh/src/compose/pages.ts`
+  - `packages/cluster-mesh/src/compose/disabled.ts`
+  - `packages/cluster-mesh/tests/**`
+  - `packages/cluster-mesh/package.json` (BRRF-EX1 / PR #1298 / PR #1209)
+  - `packages/cluster-mesh/CHANGELOG.md` (BRRF-EX1 / PR #1298 / PR #1209)
   - `packages/cluster-mesh/README.md`
   - `packages/cluster-mesh/scripts/install-lane-pilot.sh` (PR #1298)
   - `packages/cluster-mesh/src/workstation/**` (including `lane-pilot/**` and `process-pilot/index.ts` from PR #1298)
-  - `packages/cluster-mesh/src/memory/host-entry.ts` (BRRF-EX1 / PR #1298)
-  - `packages/cluster-mesh/src/modules/catalog.ts` (BRRF-EX1 / PR #1298)
+  - `packages/cluster-mesh/src/memory/host-entry.ts` (BRRF-EX1 / PR #1298 / PR #1209)
+  - `packages/cluster-mesh/src/modules/catalog.ts` (BRRF-EX1 / PR #1298 / PR #1209)
   - `packages/cluster-mesh/tests/comments-contract-boundaries.spec.ts` (PR #1292, BRRF-EX1)
-  - `packages/cluster-mesh/tests/modules/registry.spec.ts` (PR #1298)
-  - `packages/cluster-mesh/tests/workstation/**` (PR #1298 / BRRF-EX3)
+  - `packages/cluster-mesh/tests/modules/registry.spec.ts` (PR #1298 / PR #1209)
+  - `packages/cluster-mesh/tests/workstation/**` (PR #1298 / BRRF-EX3 / PR #1209)
   - `packages/cluster-mesh/tests/remote/trunk-operational-inventory.spec.ts`
   - `packages/cluster-mesh/tests/remote/trunk-ownership-closure.spec.ts`
-  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json` (BRRF-EX1 / PR #1298)
-  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json` (BRRF-EX1 / PR #1298)
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json` (BRRF-EX1 / PR #1298 / PR #1209)
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json` (BRRF-EX1 / PR #1298 / PR #1209)
   - `scripts/remote-scope-count.mjs`
   - `scripts/remote-scope-manifest.json`
   - `scripts/remote-scope-exceptions.json`
   - `scripts/remote-scope-count.test.mjs`
   - `package-lock.json` (BRRF-EX1 / BRLP-EX1, lockfile churn excepted from the 150-line ceiling)
-  - `api/package-lock.json` (BRRF-EX1, lockfile churn excepted)
+  - `api/package-lock.json` (BRRF-EX1 / BR02-EX1, lockfile churn excepted)
   - `ui/package-lock.json` (PR #1292, BRRF-EX1, lockfile churn excepted)
   - `packages/comments/src/decision-answer/**` (PR #1292)
   - `packages/comments/src/index.ts` (PR #1292)
@@ -60,12 +73,16 @@
   - `.cursor/rules/**`
   - `plan/NN-BRANCH_*.md`
   - `packages/pages/**` (PR #1222 files, retained from PR #1292)
+  - `api/**` (except `api/package-lock.json` via `BR02-EX1`)
+  - `ui/**` (except `ui/package-lock.json` retained from PR #1292)
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `api/drizzle/*.sql`
   - `.github/workflows/**`
+  - `scripts/ci/**`
   - `api/drizzle/*.sql`
   - `package-lock.json` (lockfile churn excepted from the 150-line commit ceiling)
 - **Exception process**:
+  - [x] `BR02-EX1` (`api/package-lock.json`): rationale = the workspace link entry for `@sentropic/cluster-mesh` mirrors the package version (0.41.0) and its `@sentropic/contracts` floor (`^0.3.3`) after the origin/main merge; no `api/**` source file is touched. Impact = lockfile metadata only; API runtime and tests unchanged. Rollback = revert the lockfile hunk.
   - [x] `BRCM2-EX1`: Verbatim move of h2a auth-token, refresh-lock, enroll-flow, oauth-pkce, publish-errors, publish-config, remote-profile, bind-decision, workspace-binding, and tests from `h2a` `origin/main` `d34082bb40` (>150 lines per move commit). Rationale: binding REVIEW-opus55 mandate requires verbatim moves with tests rather than rewrites; splitting files breaks verbatim fidelity. Impact: new files under `packages/cluster-mesh/src/workstation/enrolment-client/` and `tests/workstation/`; `#1296` rewrites deleted. Rollback: `git revert` the move commit(s).
   - [x] `BRCM2-EX2`: Verbatim move of h2a `keyring.ts`, `node-key.ts`, `durable.ts`, `local-files/locks.ts` (2 import lines adapted only), and `local-files/succession-lock.ts` (byte-identical) from `h2a` `origin/main` `d34082bb40`, plus the 22-line `shared/request-lock-budget.ts` AsyncLocalStorage carrier matching `handover/mutation.js` (>150 lines). Rationale: replaces the initial 160-line `shared/locks.ts` rewrite (Mistral Blocker 1) so hard-link owner publication, death proof on qualified storage, generation revalidation, quarantine copy, and clause-24 keyring locking are preserved verbatim. Impact: replaces `shared/locks.ts` and adds `shared/succession-lock.ts`, `shared/request-lock-budget.ts`, and `tests/workstation/locks.spec.ts`. Rollback: `git revert` the move commit(s).
   - [x] `BRCM2-EX3`: Verbatim move of h2a `catalogue-watch.ts`, `catalogue-plan.ts`, `catalogue.ts`, `exclusions.ts`, `share-allowlist.ts`, `canonical.ts`, `remote-agent/types.ts` (1 import line adapted), `remote-agent/trunk-contract.ts` (1 import line adapted), and `workstation/link` node adapter over `createTrunkLinkOwner` (>150 lines), plus `trunk-contract-types.ts` extracting the 3 provider interfaces from `trunk-client.ts:252-310`. Sequencing before PR-H2: the remaining 8 trunk-client stack files (`trunk-client.ts` 2,523 L, `trunk-instance.ts` 633 L, `trunk-authority.ts` 332 L, `trunk-websocket.ts` 121 L, `trunk-pong-anchor.ts` 85 L, `terminal-output.ts` 496 L, `terminal-input-log.ts` 665 L, `trunk-credit.ts` 175 L) are NOT moved in PR-S-CM2 and MUST be moved verbatim in follow-up **PR-S-CM3** before PR-H2 deletes them — zero shims in h2a. Impact: adds `shared/canonical.ts`, `link/types.ts`, `link/trunk-contract-types.ts`, `link/trunk-contract.ts`, `tests/workstation/trunk-contract.spec.ts`, and exports them via `./workstation/link`. Rollback: `git revert` the move commit(s).
@@ -243,3 +260,15 @@
 - [x] **Lot 5 — Unit & Linux namespace acceptance tests**: `lane-pilot-{policy,admission,gate,cage,git-audit,profiles,supervisor}.spec.ts`, updated `package-surface.spec.ts` and `subpath-imports.spec.ts`.
 - [x] **Lot 6 — Final validation & draft PR**: validated and pushed PR `#1298`.
 - [x] **Lot 7 — Resync with `origin/main` (#1292)**: merge `origin/main` (`035d4dd65`), keep `0.36.0` + `COMMENTS_RANGE` `^0.3.0 || ^0.4.0 || ^0.5.0`, regenerate locks via `make`, run `typecheck`/`lint`/`build`/scoped tests (`ENV=test-resync-1298`), commit & push, report CI state, clean up.
+
+## Feature: /pages namespace contract and mesh composition (PR #1209, `feat/pages-pr02-namespace`)
+- [x] attention (PR #1209): target-design review `.tmp/rv/pages-cm-target/` is out of scope for this PR (owner order 19/12).
+- [x] acknowledge (PR #1209): the `/code-git` N fixtures pin the 0.3.1 30-namespace set so the published R-C digest does not move.
+- [x] Lot 1 — `/pages` contract key and `compose/pages` module with unit and packed-consumer tests.
+- [x] Lot 2 — Merge origin/main (cluster-mesh 0.31.5, contracts 0.3.2) and reallocate to contracts 0.3.3 and cluster-mesh 0.31.6.
+- [x] Lot 2 gate — `make test-cluster-mesh SCOPE=tests/namespace-module-contract` 10/10, `SCOPE=tests/compose` 23/23, `make pack-contracts` pass.
+- [x] Lot 2b — Merge origin/main of 20/12 (#1222 Pages M1, #1282 cluster-mesh 0.35.0, #1301): conflicts resolved keeping both sides; cluster-mesh re-versioned to 0.41.0 (next free above main and the open PRs), comments catalog range moved to `<0.42.0` with its refusal test, `selected` fixture lock re-pinned on main's auth-hono 0.19.3 / llm-mesh 0.38.20 with the packed contracts 0.3.3 integrity kept.
+- [x] Lot 2c — Re-merge origin/main after #1294 (remote workspace catalogue) landed mid-run: only BRANCH.md conflicted (kept ours); no overlap with `packages/cluster-mesh/**` or `packages/contracts/**`; main still at cluster-mesh 0.35.0 / contracts 0.3.2, so 0.41.0 stands.
+- [x] Lot 2d — Re-merge origin/main after #1292 (return-flow grammar envelope, cluster-mesh 0.35.1) landed mid-run: conflicts resolved keeping both sides — main's comments 0.5.0 peer widening (`^0.3.0 || ^0.4.0 || ^0.5.0`) and fixture pin kept, our cluster-mesh 0.41.0 / contracts 0.3.3 line kept; 0.41.0 still the next free above main (0.35.1) and the open PRs (max 0.40.0).
+- [x] Lot 2e — Resync with `origin/main` (`e38adbf3c`, after #1298 `0.36.0`, #1297 CI lightening, #1300 `0.37.0`): merge commit keeping both sides (`0.41.0`, `contracts 0.3.3`, CHANGELOG `0.41.0` -> `0.37.0` -> `0.36.0` -> older, all exports/bins/tests of both sides, lockfiles regenerated via `make`, `package-surface.spec.ts` updated to `0.41.0`), verified on `ENV=test-resync-1209`.
+- [ ] Lot 3 — PR CI green (validate-cluster-mesh lazy, ci-gate).
