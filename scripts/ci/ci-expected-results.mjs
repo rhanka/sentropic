@@ -234,6 +234,7 @@ export function workflowExpected(workflow, context = {}) {
       if (key === 'github.ref') return context.ref ?? '';
       if (key === 'github.event_name') return context.event ?? '';
       if (key.startsWith('inputs.')) return context.inputs?.[key.slice(7)] ?? 'none';
+      if (key.startsWith('vars.')) return context.vars?.[key.slice(5)] ?? '';
       const dependency = key.match(/^needs\.([\w-]+)\.result$/)?.[1];
       if (dependency) return selection(dependency) ? 'success' : 'skipped';
       throw new Error(`Unsupported selection context: ${key}`);

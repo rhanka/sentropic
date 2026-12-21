@@ -24,9 +24,9 @@ const loadYaml = () => {
 // make lane, or a tuple change behind an omission claim all fail closed.
 export function verifyDispatch({ kind, slugs = [], boundaries = null, workflow = null,
   workflowText = null, changes = {}, event = 'pull_request', ref = '', tuples = null,
-  expectOmission = false } = {}) {
+  vars = {}, expectOmission = false } = {}) {
   const problems = [];
-  const verdict = selectConsumers({ kind, slugs, boundaries, ref });
+  const verdict = selectConsumers({ kind, slugs, boundaries, ref, vars });
   // Q4 + FIX ROUND 3 (20/12, conductor merge train): on pull_request the heavy
   // suites (MERGE_QUEUE_LANES) are deferred unless the PR carries the
   // `merge-train` label (changes.merge_train == 'true'); the workflow
@@ -40,7 +40,7 @@ export function verifyDispatch({ kind, slugs = [], boundaries = null, workflow =
   }
   const jobs = workflow ?? (workflowText !== null ? loadYaml().parse(workflowText) : null);
   if (!jobs?.jobs) problems.push('workflow is missing: cannot prove dispatch');
-  const context = { changes, event, ref, inputs: {} };
+  const context = { changes, event, ref, inputs: {}, vars };
   let expected = [];
   if (jobs?.jobs) {
     try {
@@ -204,7 +204,7 @@ const fullSelection = (boundaries, reason) => {
   return { selection: 'full', required, fastPath: false, reasons: [reason] };
 };
 
-export function selectConsumers({ kind, slugs = [], boundaries = null, ref = '' } = {}) {
+export function selectConsumers({ kind, slugs = [], boundaries = null, ref = '', vars = {} } = {}) {
   if (!isPlainObject(boundaries)) throw new Error('consumer boundaries are required');
   const policy = boundaries.policies?.[kind];
   if (!policy) throw new Error(`unknown change kind: ${kind}`);
@@ -255,16 +255,18 @@ export function selectConsumers({ kind, slugs = [], boundaries = null, ref = '' 
       fastPath: 'tuple-gated', reasons: [`${kind}: ${policy.note}`] };
   }
   if (policy.selection === 'ui') {
+    const deploy = ref === 'refs/heads/main' && vars.LEGACY_DEPLOY_PREPROD === 'enabled';
     return { selection: 'ui',
-      required: ['test-ui', 'build-ui', 'smoke-idp-screens', ...(ref === 'refs/heads/main' ? ['deploy-preprod'] : [])]
+      required: ['test-ui', 'build-ui', 'smoke-idp-screens', ...(deploy ? ['deploy-preprod'] : [])]
         .map((identity) => ({ kind: 'job', identity })),
       fastPath: false,
       reasons: [`${kind}: ${policy.note}`, 'API digest unchanged proven by installed-tuple comparison'] };
   }
   if (policy.selection === 'shared') {
+    const deploy = ref === 'refs/heads/main' && vars.LEGACY_DEPLOY_PREPROD === 'enabled';
     return { selection: 'shared',
       required: ['validate-auth-ui', 'test-ui', 'smoke-idp-screens', 'build-api-image', 'build-ui',
-        ...(ref === 'refs/heads/main' ? ['deploy-preprod'] : [])]
+        ...(deploy ? ['deploy-preprod'] : [])]
         .map((identity) => ({ kind: 'job', identity })),
       fastPath: false, reasons: [`${kind}: ${policy.note}`] };
   }
