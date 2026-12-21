@@ -68,8 +68,9 @@ describe('module registry', () => {
     tree.install('app', { name: '@sentropic/cluster-mesh', version, exports: {
       './comments': { source: moduleSource('comments', ['createCommentsModule', 'createCommentsPostgresStorage']) },
     } });
-    // The current release must reach the peer requirement. Pack-only dev
-    // versions are refused before peer resolution.
+    // Pack-only dev bumps sit outside the frozen Comments range by design (see
+    // the pinned 0.23.0 refusal below): any prerelease leaf is refused before
+    // peer resolution, while a released leaf must reach the peer requirement.
     if (isPrerelease(version as string)) {
       await expect(registry().load('comments')).rejects.toMatchObject({
         reason: 'incompatible_version', packageName: '@sentropic/cluster-mesh',
@@ -95,7 +96,7 @@ describe('module registry', () => {
   });
 
   it('should refuse the next unqualified comments leaf minor before evaluation', async () => {
-    tree.install('app', { name: '@sentropic/cluster-mesh', version: '0.36.0', exports: {
+    tree.install('app', { name: '@sentropic/cluster-mesh', version: '0.38.0', exports: {
       './comments': { source: moduleSource('comments', ['createCommentsModule', 'createCommentsPostgresStorage']) },
     } });
     await expect(registry().load('comments')).rejects.toMatchObject({
