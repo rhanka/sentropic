@@ -12,7 +12,7 @@ const context = { changes: { global: 'true' }, event: 'pull_request', ref: 'refs
 
 test('should keep CI candidate producers and consumers independent of the deployment registry', () => {
   for (const [name, job] of Object.entries(workflow.jobs)) {
-    if (['publish-api-image', 'publish-ui-image', 'deploy-preprod'].includes(name)) continue;
+    if (['publish-api-image', 'publish-ui-image', 'publish-remote-image', 'deploy-preprod'].includes(name)) continue;
     assert.doesNotMatch(JSON.stringify(job), /secrets\.SCW_SECRET_KEY|DOCKER_PASSWORD|DOCKER_USERNAME/, name);
     for (const step of job.steps ?? []) {
       assert.doesNotMatch(step.run ?? '', /\bpull-(?:api(?:-tool)?|ui|e2e)-image\b|\bdocker\s+pull\b/, name);
