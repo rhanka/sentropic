@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.45.0
+
+- Add the structured session profile, watch and conformance vectors to `./trunk` (resynced from the `0.32.0` Remote chat candidate onto `0.44.0`, reserving `0.43.0` for the modal-hints fix).
+- Accept only one-use `allow` or `deny` in `sx.permission`. Both framing and schema validation refuse `allow-once` and `allow-always`.
+
 ## 0.44.0
 
 - The `@sentropic/engram` memory peer moves from `>=0.33.0 <0.34.0` to

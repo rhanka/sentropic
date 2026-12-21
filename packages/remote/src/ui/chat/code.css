@@ -1,0 +1,124 @@
+/* Embedded Elements adapter. Inherit the host theme and its inverse terminal. */
+st-chat-code-workspace {
+  --st-terminal-bg: var(--st-semantic-surface-inverse);
+  --st-terminal-fg: var(--st-semantic-text-inverse);
+  --st-terminal-muted: color-mix(in srgb, var(--st-terminal-fg) 70%, var(--st-terminal-bg));
+  --st-terminal-cursor: var(--st-terminal-fg);
+  --st-terminal-selection: color-mix(in srgb, var(--st-terminal-fg) 25%, var(--st-terminal-bg));
+}
+st-chat-terminal-output, #terminal-output {
+  background: var(--st-terminal-bg, var(--st-semantic-surface-inverse));
+  color: var(--st-terminal-fg, var(--st-semantic-text-inverse));
+  font-family: var(--st-font-mono);
+}
+st-chat-terminal-output { display: block; overflow: auto; padding: var(--st-spacing-2); }
+st-chat-terminal-output small { color: var(--st-terminal-muted); }
+
+.st-appShell__body > st-chat-code-workspace {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(14rem, 20%) minmax(0, 1fr);
+  min-block-size: 0;
+  inline-size: 100%;
+}
+st-chat-code-workspace > * { min-inline-size: 0; min-block-size: 0; overflow: auto; }
+st-chat-session-list { display: block; }
+@media (max-width: 47.999rem) {
+  .st-appShell__body > st-chat-code-workspace { grid-template-columns: minmax(0, 1fr); }
+}
+
+#remote-root > .st-appShell { block-size: 100dvh; }
+#remote-root .st-appShell__body:has(> st-chat-code-workspace) {
+  display: flex;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow: hidden;
+}
+st-chat-code-workspace > #main-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--st-spacing-3);
+  padding: var(--st-spacing-3);
+  min-inline-size: 0;
+}
+#main-panel[data-split=true] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+#main-panel > [slot=header-actions] { grid-column: 1 / -1; flex-wrap: wrap; }
+#main-panel > [slot=empty] { grid-row: 1 / -1; align-self: center; min-inline-size: 0; }
+#main-panel pre, #main-panel strong { white-space: pre-wrap; overflow-wrap: anywhere; }
+#main-panel > [slot=header-actions] strong { flex: 1 1 12rem; }
+#main-panel > [slot=header-actions] > div { display: flex; flex-wrap: wrap; gap: var(--st-spacing-1); }
+#conversation, #terminal-panel { min-block-size: 0; min-inline-size: 0; overflow: auto; }
+#conversation {
+  display: flex;
+  flex-direction: column;
+  gap: var(--st-spacing-2);
+  padding-block-end: env(safe-area-inset-bottom);
+}
+st-chat-thread {
+  flex: 1 1 auto;
+  overflow: auto;
+  overscroll-behavior: contain;
+  min-block-size: 5rem;
+  overflow-wrap: anywhere;
+}
+st-chat-message, st-chat-tool-call, st-chat-permission-request {
+  display: block;
+  padding: var(--st-spacing-3);
+  border-radius: var(--st-radius-md, .5rem);
+}
+st-chat-message p, st-chat-terminal-output { white-space: pre-wrap; }
+st-chat-message > strong, #conversation > p, st-chat-composer p { font-size: .875rem; }
+st-chat-permission-request, st-chat-tool-call, st-chat-composer {
+  margin-block: var(--st-spacing-2);
+  border: 1px solid var(--st-semantic-border-default, currentColor);
+}
+st-chat-tool-call button { max-inline-size: 100%; white-space: normal; }
+st-chat-permission-request button { margin: var(--st-spacing-1); }
+st-chat-composer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--st-spacing-2);
+  padding: var(--st-spacing-2);
+  border-radius: var(--st-radius-md, .5rem);
+}
+st-chat-composer textarea { min-inline-size: 0; resize: vertical; font: inherit; border: none; color: inherit; background: transparent; }
+st-chat-composer p { grid-column: 1 / -1; }
+@media (max-width: 47.999rem) {
+  st-chat-code-workspace > #main-panel { grid-area: 1 / 1; }
+  st-chat-code-workspace > aside { grid-area: 1 / 1; z-index: 1; background: var(--st-semantic-surface-default); }
+  st-chat-code-workspace > aside:not([hidden]) + #main-panel:has([slot=empty]:not([hidden])) {
+    grid-area: 2 / 1;
+  }
+  st-chat-code-workspace:has([slot=empty]:not([hidden])) { grid-template-rows: auto minmax(0, 1fr); }
+  st-chat-code-workspace:has([slot=empty]:not([hidden])) > aside { max-block-size: 48dvh; }
+  st-chat-composer { grid-template-columns: minmax(0, 1fr); }
+  st-chat-composer button { justify-self: end; }
+}
+#remote-root st-chat-code-workspace > aside.st-appShell__navigationPanel {
+  inline-size: 100%;
+  min-inline-size: 0;
+  max-inline-size: none;
+  position: relative;
+}
+#remote-root st-chat-code-workspace > #main-panel { inline-size: 100%; }
+st-chat-code-workspace #terminal-panel #terminal-output { block-size: clamp(12rem, 44dvh, 42rem); }
+st-chat-code-workspace #terminal-panel #terminal-output[data-host-grid=true] { block-size: 50dvh; }
+#conversation > p, st-chat-composer p, st-chat-message small, [slot=header-actions] small {
+  color: var(--st-semantic-text-secondary);
+}
+st-chat-tool-call, st-chat-permission-request, st-chat-composer {
+  border-color: color-mix(in srgb, currentColor 18%, transparent);
+}
+st-chat-thread st-chat-message[data-author=user] {
+  background: var(--st-semantic-surface-subtle, color-mix(in srgb, currentColor 5%, transparent));
+  margin-inline-start: 8%;
+}
+st-chat-message > strong { display: block; margin-block-end: var(--st-spacing-1); }
+st-chat-message pre { font-family: var(--st-font-mono); }
+st-chat-composer:focus-within { outline: 2px solid var(--st-semantic-text-link, currentColor); }
+st-chat-composer textarea:focus { outline: none; }
+
+#terminal-output[data-host-grid=true] { overflow: auto; }
+#terminal-output[data-host-grid=true] .xterm { inline-size: max-content; min-inline-size: 100%; }
