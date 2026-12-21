@@ -20,6 +20,7 @@ function packAndExtract(): { root: string; consumerDir: string } {
   mkdirSync(pkgTarget, { recursive: true });
   execFileSync('tar', ['-xzf', join(packDir, tgz), '-C', pkgTarget, '--strip-components=1']);
   symlinkSync(join(PKG_DIR, 'node_modules', 'hono'), join(consumerDir, 'node_modules', 'hono'));
+  symlinkSync(join(PKG_DIR, 'node_modules', '@sentropic', 'llm-mesh'), join(consumerDir, 'node_modules', '@sentropic', 'llm-mesh'));
   writeFileSync(join(consumerDir, 'package.json'), JSON.stringify({ name: 'packed-consumer', type: 'module', private: true }));
   return { root, consumerDir };
 }
