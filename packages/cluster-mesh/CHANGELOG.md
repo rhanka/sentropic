@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.41.0
+
+- `/pages` composition: the new `./compose/pages` export ships
+  `createPagesNamespaceModule`, which prepares the first-party in-process
+  `/pages` namespace without resolving any external provider. Preparation is
+  side-effect free: a disabled option returns the unmounted
+  `disabledNamespaceModule('/pages')` and never touches the host factory, and
+  an enabled one invokes it only when `createClusterMeshPlugin` builds
+  routers, so the dedicated Pages deployment mounts the result at `/` and keeps
+  its public URLs.
+- `compose/disabled` admits `/pages` beside `/llm-mesh`, `/gw`, `/memory`
+  and `/apps`, and keeps the existing unmounted 404 behavior for an
+  intentionally disabled preparation.
+- The `@sentropic/contracts` floor moves to `^0.3.3`, the release that appends
+  `/pages` to `CLUSTER_MESH_NAMESPACES` after `/code-git`.
+
 ## 0.37.0
 
 - Remote V6 cluster-mesh takeover (PR-S-CM2; skips `0.33.1`-`0.36.0`, reserved by
