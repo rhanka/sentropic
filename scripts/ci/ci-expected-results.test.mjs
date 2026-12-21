@@ -70,7 +70,7 @@ test('should keep validators independent without static capacity mutexes', () =>
   const validators = Object.entries(workflow.jobs).filter(([name]) =>
     /^validate-/.test(name) && !['validate-publishable-manifests', 'validate-ci-capacity-metrics', 'validate-idp-sync'].includes(name)
     || name === 'memory-l5-qualification');
-  assert.equal(validators.length, 27);
+  assert.equal(validators.length, 28);
   assert.equal(independentValidators(workflow), true);
   for (const [name, job] of validators) {
     const consumers = ['validate-cluster-mesh', 'validate-llm-mesh', 'validate-llm-gateway'];
@@ -115,7 +115,9 @@ test('should run E2E beside API quality checks while retaining promotion barrier
   for (const name of ['ci-gate', 'ci-capacity-receipts', 'publish-api-image', 'publish-ui-image']) {
     assert.ok(workflow.jobs[name].needs.includes('typecheck-lint-api'), name);
   }
-  assert.equal(workflow.concurrency.group, 'ci-${{ github.ref }}');
+  // BRCIQ-EX1: merge_group runs take their own group so they neither cancel
+  // each other nor pull_request runs.
+  assert.equal(workflow.concurrency.group, 'ci-${{ github.event.merge_group.head_ref || github.ref }}');
   assert.equal(workflow.concurrency['cancel-in-progress'], "${{ github.event_name == 'pull_request' }}");
 });
 

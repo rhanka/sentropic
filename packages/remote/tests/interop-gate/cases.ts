@@ -87,7 +87,7 @@ async function acknowledges(context: Context): Promise<void> {
   }
 }
 
-// The record of trunk-v1-static.ts, handed to h2a on a live link.
+// The record of trunk-v1.ts, handed to h2a on a live link.
 async function readsExpiryNotice(context: Context): Promise<void> {
   const workstation = await serve(context);
   workstation.tap.inject({ t: 'enrol.lifecycle', kind: 'hard-expired', hardExpiresAt: new Date().toISOString() });

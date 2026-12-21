@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { exportClientProfile, verifyClientProfileBytes } from '../src/config/client-profile.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readRemoteConfig } from '../src/config/startup.ts';
@@ -5,14 +7,78 @@ import { createRemoteHealth, RemoteMutationUnavailable } from '../src/health/pro
 import { remoteMounts } from '../src/ports/remote.ts';
 import { activationFixture, preprodConfig } from './fixtures/config/activation.ts';
 
+test('should export only the pinned h2a #1182 profile and preserve the enterprise port', () => {
+  const site = {
+    ...preprodConfig, REMOTE_CLUSTER_PROFILE: 'enterprise', REMOTE_MESH_ID: 'mesh-acme',
+    REMOTE_TENANT_ID: 'tenant-acme', REMOTE_PUBLIC_ORIGIN: 'https://remote.acme.example:8443',
+    REMOTE_OIDC_REDIRECT_URI: 'https://remote.acme.example:8443/auth/callback',
+    REMOTE_OIDC_ISSUER: 'https://id.acme.example/realms/main', REMOTE_OIDC_CLIENT_ID: 'browser-client',
+  };
+  const now = Date.now();
+  const client = {
+    clusterId: 'acme-cluster-1', revision: 3, expiresAt: new Date(now + 60000).toISOString(),
+    oauthClientId: 'h2a-remote', audience: site.REMOTE_PUBLIC_ORIGIN, scopes: ['openid', 'offline_access', 'remote:enrol'],
+  };
+  const { bytes, sha256 } = exportClientProfile({ site, client }, now);
+  assert.equal(sha256, createHash('sha256').update(bytes).digest('hex'));
+  assert.deepEqual(JSON.parse(bytes), {
+    version: 1, profile: 'enterprise', meshId: 'mesh-acme', tenantId: 'tenant-acme',
+    publicOrigin: site.REMOTE_PUBLIC_ORIGIN, issuer: site.REMOTE_OIDC_ISSUER, subjectClaim: 'sub',
+    trunkUrl: 'wss://remote.acme.example:8443/trunk/v1', ...client,
+  });
+  for (const change of [
+    { clusterId: 'a'.repeat(129) }, { clusterId: 'a:b' }, { audience: 'https://example.org/?' },
+    { revision: -1 }, { revision: 1.5 }, { clusterId: '' }, { scopes: [] }, { scopes: ['openid bad'] },
+    { expiresAt: new Date(now).toISOString() }, { expiresAt: 'invalid' }, { oauthClientId: 'browser-client' },
+    { audience: 'http://other.example' }, { subjectClaim: 'name' }, { trunkUrl: 'wss://other.example/trunk/v1' },
+  ]) assert.throws(() => exportClientProfile({ site, client: { ...client, ...change } }, now));
+  assert.throws(() => exportClientProfile({ site: { ...site, REMOTE_MESH_ID: 'acme-preprod' }, client }, now));
+  assert.throws(() => exportClientProfile({ site, client }, NaN));
+  assert.doesNotThrow(() => exportClientProfile({ site, client: { ...client, oauthClientId: 'native:remote/1' } }, now));
+  assert.equal(JSON.parse(exportClientProfile({ site: preprodConfig, client }, now).bytes).profile, 'qualification');
+  const verifiedEnterprise = verifyClientProfileBytes(bytes, readRemoteConfig(site));
+  assert.equal(verifiedEnterprise.sha256, sha256);
+  assert.equal(verifiedEnterprise.bytes, bytes);
+  assert.equal(
+    verifiedEnterprise.command,
+    `h2a cluster enroll --profile ${site.REMOTE_PUBLIC_ORIGIN}/enrolment/v1/profile --sha256 ${sha256}`,
+  );
+  const preprodExport = exportClientProfile({ site: preprodConfig, client }, now);
+  const verifiedPreprod = verifyClientProfileBytes(preprodExport.bytes, readRemoteConfig(preprodConfig));
+  assert.equal(
+    verifiedPreprod.command,
+    `h2a cluster enroll --preprod acme-cluster-1 --profile ${preprodConfig.REMOTE_PUBLIC_ORIGIN}/enrolment/v1/profile --sha256 ${preprodExport.sha256}`,
+  );
+  assert.throws(() => verifyClientProfileBytes(bytes, readRemoteConfig(preprodConfig)));
+  assert.throws(() => verifyClientProfileBytes('x'.repeat(17000), readRemoteConfig(site)));
+});
+
 test('should derive the tier binding and default to 90 days with IP signals unavailable', () => {
   const config = readRemoteConfig({ ...preprodConfig, PATH: '/usr/bin' });
   assert.equal(config.serviceId, 'remote');
   assert.equal(config.meshId, 'remote-preprod');
   assert.equal(config.endpoint, 'wss://preprod.remote.sent-tech.ca/trunk/v1');
   assert.equal(config.maxEnrolmentAgeDays, 90);
+  assert.deepEqual(config.enrolmentUsagesEnabled, ['sessions.observe', 'sessions.operate']);
   assert.equal(config.edgeClientIpMode, 'unavailable');
   assert.equal(config.secretRefs.REMOTE_OIDC_CLIENT_SECRET_REF, 'preprod-oidc');
+});
+
+test('should accept configured enrollment usages and reject invalid or observe-less lists', () => {
+  for (const [value, expected] of [
+    ['sessions.observe', ['sessions.observe']],
+    ['sessions.observe,sessions.operate', ['sessions.observe', 'sessions.operate']],
+    ['sessions.operate,sessions.observe', ['sessions.operate', 'sessions.observe']],
+  ] as const) {
+    assert.deepEqual(readRemoteConfig({
+      ...preprodConfig, REMOTE_ENROLMENT_USAGES_ENABLED: value,
+    }).enrolmentUsagesEnabled, expected);
+  }
+  for (const value of ['', 'sessions.operate', 'sessions.observe,sessions.observe', 'sessions.observe,artifacts.publish']) {
+    assert.throws(() => readRemoteConfig({
+      ...preprodConfig, REMOTE_ENROLMENT_USAGES_ENABLED: value,
+    }), /REMOTE_ENROLMENT_USAGES_ENABLED/);
+  }
 });
 
 test('should accept the inclusive enrolment bounds and reject malformed or out-of-range ages', () => {
@@ -82,7 +148,10 @@ test('should reject a malformed clock bound or rotation ref', () => {
 
 test('should require compatible tier and OIDC bindings and keep the trusted-proxy mode gated', () => {
   for (const [key, value] of [
-    ['REMOTE_MESH_ID', 'remote-prod'],
+    ['REMOTE_MESH_ID', 'mesh/elsewhere'],
+    ['REMOTE_CLUSTER_PROFILE', 'production'],
+    ['REMOTE_CLUSTER_PROFILE', 'enterprise'],
+    ['REMOTE_CLUSTER_PROFILE', 'other'],
     ['REMOTE_PUBLIC_ORIGIN', 'https://preprod.remote.sent-tech.ca/other'],
     ['REMOTE_OIDC_ISSUER', 'http://identity.example.org/remote'],
     ['REMOTE_OIDC_REDIRECT_URI', 'https://remote.sent-tech.ca/auth/callback'],
@@ -96,10 +165,31 @@ test('should require compatible tier and OIDC bindings and keep the trusted-prox
   }).edgeClientIpMode, 'unavailable');
   assert.equal(readRemoteConfig({
     ...preprodConfig,
+    REMOTE_CLUSTER_PROFILE: 'production',
     REMOTE_MESH_ID: 'remote-prod',
     REMOTE_PUBLIC_ORIGIN: 'https://remote.sent-tech.ca',
     REMOTE_OIDC_REDIRECT_URI: 'https://remote.sent-tech.ca/auth/callback',
   }).endpoint, 'wss://remote.sent-tech.ca/trunk/v1');
+});
+
+test('should use the enterprise origin and tenant without a hosted fallback', () => {
+  const company = {
+    ...preprodConfig, REMOTE_CLUSTER_PROFILE: 'enterprise', REMOTE_MESH_ID: 'company-42',
+    REMOTE_TENANT_ID: 'org.example', REMOTE_PUBLIC_ORIGIN: 'https://desk.example.org:8443',
+    REMOTE_OIDC_REDIRECT_URI: 'https://desk.example.org:8443/auth/callback',
+  };
+  const config = readRemoteConfig(company);
+  assert.equal(config.endpoint, 'wss://desk.example.org:8443/trunk/v1');
+  assert.equal(config.meshId, 'company-42');
+  assert.equal(config.tenantId, 'org.example');
+  for (const key of ['REMOTE_TENANT_ID', 'REMOTE_MESH_ID', 'REMOTE_CLUSTER_PROFILE', 'REMOTE_PUBLIC_ORIGIN']) {
+    assert.throws(() => readRemoteConfig({ ...company, [key]: undefined }), new RegExp(key));
+  }
+  for (const override of [
+    { REMOTE_MESH_ID: 'company-preprod' },
+    { REMOTE_PUBLIC_ORIGIN: 'https://preprod.example.org' },
+    { REMOTE_OIDC_ISSUER: 'https://preprod.identity.example.org' },
+  ]) assert.throws(() => readRemoteConfig({ ...company, ...override }), /REMOTE_CLUSTER_PROFILE/u);
 });
 
 test('should require names for credential references and keep supplied values out of errors', () => {
@@ -234,7 +324,7 @@ test('should name credential files by key when both HTTP references share one Se
 test('should expose the frozen root, enrolment, login and trunk mount contract', () => {
   assert.deepEqual(remoteMounts, {
     clusterMesh: { path: '/', mounts: { '/apps': '/' } },
-    enrolment: '/enrolment/v1',
+    enrollment: '/enrolment/v1',
     siteLogin: { path: '/auth', stepUp: { method: 'POST', path: '/auth/step-up' } },
     trunk: '/trunk/v1',
   });
