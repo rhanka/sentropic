@@ -886,6 +886,7 @@ jobs:
             {"changes": ${{ toJSON(steps.filter.outputs) }}, "event": "${{ github.event_name }}",
             "testedTree": "${{ steps.tested_tree_capture.outcome == 'success' && 'tested-tree.json' || '' }}",
             "ref": "${{ github.ref }}", "inputs": {"bootstrap_publish_target": "${{ inputs.bootstrap_publish_target || 'none' }}", "capacity_publish_dry_run": ${{ inputs.capacity_publish_dry_run || false }}},
+            "vars": {"LEGACY_DEPLOY_PREPROD": ${{ toJSON(vars.LEGACY_DEPLOY_PREPROD || '') }}},
             "identity": {"runId": "${{ github.run_id }}", "attempt": "${{ github.run_attempt }}",
             "headSha": "${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}"}}
         run: |
@@ -4074,8 +4075,14 @@ jobs:
     # a skipped receipt is only accepted for a fully skipped delivery (or a capacity
     # dry run, which keeps its existing scheduling behavior). The train-lock signal
     # reaches this gate through the receipt verdict, never as a direct chain edge.
+    # BR1294-EX2 (owner order, 2026-12-20): legacy main -> preprod deploy is
+    # disabled by default until sentropic-apps completes its zero-diff takeover
+    # of preprod/prod as-is. Removal condition: sentropic-apps zero-diff
+    # takeover, then D1 deletes this job. Rollback: set repository variable
+    # LEGACY_DEPLOY_PREPROD=enabled.
     if: >-
       always() && github.ref == 'refs/heads/main' && !cancelled()
+      && vars.LEGACY_DEPLOY_PREPROD == 'enabled'
       && inputs.decision_fixtures_only != true
       && needs.publish-api-image.result != 'failure'
       && needs.publish-ui-image.result != 'failure'
