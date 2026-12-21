@@ -77,11 +77,15 @@ export function buildReceipt({ sha, runId, attempt, tree, verdict, qualification
     .filter((publication) => publication?.kind === 'package' && publication.status === 'published')
     .map(libraryEntry);
   const sourceTree = tree ?? verdict.evidence?.source?.tree;
+  // The workflow always passes --source-tree "$(git rev-parse 'HEAD^{tree}')"
+  // and the release-receipts verdict carries the same tree: a missing tree
+  // fails closed instead of tagging a receipt without its tested tree.
+  if (!TREE.test(sourceTree ?? '')) throw Error(`Invalid source tree: ${sourceTree}`);
   return {
     schema: 1,
     kind: 'release-receipt',
     sourceSha: sha,
-    tree: sourceTree ?? null,
+    tree: sourceTree,
     runId: String(runId),
     attempt: String(attempt),
     qualification: {
@@ -102,7 +106,7 @@ export function buildReceipt({ sha, runId, attempt, tree, verdict, qualification
 export function validateReceipt(receipt) {
   if (receipt?.kind !== 'release-receipt' || receipt.schema !== 1) throw Error('Invalid release-receipt schema');
   if (!SHA.test(receipt.sourceSha ?? '')) throw Error('Invalid release-receipt sourceSha');
-  if (receipt.tree !== null && !TREE.test(receipt.tree ?? '')) throw Error('Invalid release-receipt tree');
+  if (!TREE.test(receipt.tree ?? '')) throw Error('Invalid release-receipt tree');
   if (!DIGEST.test(receipt.apiTool?.digest ?? '')) throw Error('Invalid release-receipt apiTool digest');
   if (typeof receipt.apiTool?.image !== 'string' || !receipt.apiTool.image.startsWith('ghcr.io/')) throw Error('Invalid release-receipt apiTool image');
   if (!Array.isArray(receipt.images) || receipt.images.length === 0) throw Error('Release receipt carries no image');

@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildReceipt, imageEntry, receiptTag, validateReceipt } from './release-receipt-oci-shape.mjs';
-import { baseReceiptArgs, digest, otherSha, published, sha } from './release-receipt-oci-shape-fixtures.mjs';
+import { baseReceiptArgs, digest, otherSha, passingVerdict, published, sha } from './release-receipt-oci-shape-fixtures.mjs';
 
 test('receiptTag binds the tag to the full main SHA and rejects anything else', () => {
   assert.equal(receiptTag(sha), `release-receipt-${sha}`);
@@ -71,6 +71,14 @@ test('buildReceipt fails closed on a non-PASS verdict, a bad api-tool digest, or
   assert.throws(() => buildReceipt(noImages), /No published image receipt/);
 });
 
+test('buildReceipt fails closed when the source tree is missing', () => {
+  const noTree = baseReceiptArgs();
+  noTree.tree = undefined;
+  noTree.verdict = passingVerdict();
+  noTree.verdict.evidence.source.tree = undefined;
+  assert.throws(() => buildReceipt(noTree), /tree/);
+});
+
 test('imageEntry rejects missing or invalid digests and kind mismatches', () => {
   assert.throws(() => imageEntry('api', null, sha), /Missing publication receipt/);
   assert.throws(() => imageEntry('api', published('api', { configDigest: 'sha256:zz' }), sha), /Invalid configDigest/);
@@ -84,6 +92,7 @@ test('validateReceipt rejects malformed receipts', () => {
   assert.equal(validateReceipt(receipt), receipt);
   assert.throws(() => validateReceipt({ ...receipt, schema: 2 }), /schema/);
   assert.throws(() => validateReceipt({ ...receipt, sourceSha: 'abc' }), /sourceSha/);
+  assert.throws(() => validateReceipt({ ...receipt, tree: null }), /tree/);
   assert.throws(() => validateReceipt({ ...receipt, tree: 'not-a-tree' }), /tree/);
   assert.throws(() => validateReceipt({ ...receipt, images: [] }), /no image/);
   assert.throws(() => validateReceipt({ ...receipt, images: {} }), /no image/);
