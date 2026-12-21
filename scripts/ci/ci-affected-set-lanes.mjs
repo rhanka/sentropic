@@ -53,15 +53,17 @@ export const LANE_WORKSPACES = {
 // - skills -> api: the API loads skill packages at runtime (old api filter).
 // - cluster-mesh -> llm_gateway: BR83-EX1, the gateway host process suite
 //   qualifies cluster-mesh changes (apps/llm-gateway consumes it).
-// - apps/llm-gateway -> api: the gateway host image inputs feed API_VERSION
-//   (Makefile) and the retired api filter listed apps/llm-gateway/**.
+// - apps/llm-gateway -> api + llm_gateway: the gateway host image inputs
+//   feed API_VERSION (Makefile) and the host change must run the gateway
+//   host process suite (validate-llm-gateway / test-llm-gateway-process),
+//   which gates on the llm_gateway lane, not only on api.
 // The api/ui manifest coupling (ui/package.json feeds API_VERSION,
 // api/package.json feeds UI_VERSION) is file-scoped, handled in computeLanes.
 export const LANE_EDGES = {
   'packages/auth-ui': ['api'],
   'packages/skills': ['api'],
   'packages/cluster-mesh': ['llm_gateway'],
-  'apps/llm-gateway': ['api'],
+  'apps/llm-gateway': ['api', 'llm_gateway'],
 };
 
 // Known areas outside the workspaces that select everything, matching the
@@ -148,6 +150,43 @@ export function computeLanes(report, { boundaries = null } = {}) {
     if (area.startsWith('apps/') && !API_AREAS.has(area) && area !== 'apps/llm-gateway') global = true;
   }
   if (files.some((file) => DEPLOY_EXEC.test(file))) global = true;
+
+  // B2 (Helium review): a workspace that maps to no validation lane of its
+  // own (not in LANE_WORKSPACES, not api/ui, no LANE_EDGES source) and whose
+  // transitive CONSUMERS include no lane-mapped workspace would run ZERO
+  // checks when it changes. The 13 packages/mcp-connector-* workspaces are
+  // the real case: consumer-boundaries.json declares validation: null
+  // ("changes select full blocking integration until one exists") and none
+  // has a workspace consumer; packages/mcp-connector-github is not even
+  // inventoried. Select global (fail safe) for any such uncovered workspace,
+  // whether or not the boundaries inventory names it. The check is per
+  // workspace over its own consumer chain (report.consumers), not over the
+  // whole closure: an unrelated lane-mapped change in the same PR must not
+  // mask an uncovered workspace. Workspaces whose consumers reach a lane
+  // (mcp-connector-google, ubo-contracts -> api) keep the narrower
+  // selection: the consumer lane runs the integration. When the report
+  // carries no consumer information, an unmapped affected workspace is
+  // treated as uncovered (fail safe).
+  {
+    const laneDirs = new Set(Object.values(LANE_WORKSPACES));
+    const mapsToLane = (dir) => laneDirs.has(dir) || dir === 'api' || dir === 'ui'
+      || (LANE_EDGES[dir] ?? []).length > 0;
+    const consumersOf = report.consumers ?? {};
+    for (const dir of workspaces) {
+      if (mapsToLane(dir)) continue;
+      const seen = new Set([dir]);
+      const queue = [...(consumersOf[dir] ?? [])];
+      let covered = false;
+      while (queue.length > 0 && !covered) {
+        const next = queue.shift();
+        if (seen.has(next)) continue;
+        seen.add(next);
+        if (mapsToLane(next)) { covered = true; break; }
+        queue.push(...(consumersOf[next] ?? []));
+      }
+      if (!covered) global = true;
+    }
+  }
 
   // Documented edges (LANE_EDGES) force their target lanes whenever the source
 // workspace is affected.
@@ -244,6 +283,7 @@ export async function lanesForFiles(rootDir, files) {
   return computeLanes({
     all: selection.all, image: selection.image, areas: selection.areas,
     workspaces: selection.workspaces, files: selection.files,
+    consumers: selection.consumers ?? {},
   }, { boundaries: loadBoundaries(rootDir) });
 }
 

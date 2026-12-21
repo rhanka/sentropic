@@ -59,3 +59,40 @@ test('computeLaneOutputs maps a real diff to lanes and passes guards through', (
   assert.equal(outputs.manifest_guard, 'false');
   assert.equal(outputs.flow_publish, 'true');
 });
+
+test('M1: a rename reports both the old and the new path (--no-renames)', () => {
+  // M1 (Helium review): `git diff --name-only` without --no-renames omits
+  // the old path on a rename, so moving a file OUT of a workspace
+  // (packages/a/x.ts -> docs/x.md) would not select packages/a or its
+  // dependants. Verified on real repo commit 5094ceea54.
+  const root = tempRoot();
+  chainFixture(root);
+  const run = (args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' });
+  run(['init', '-q']);
+  run(['config', 'user.email', 'fixture@example.test']);
+  run(['config', 'user.name', 'fixture']);
+  fs.mkdirSync(path.join(root, 'packages/a/src'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'packages/a/src/move-me.ts'), 'export const a = 1;\n');
+  run(['add', '-A']);
+  run(['commit', '-q', '-m', 'base']);
+  const base = run(['rev-parse', 'HEAD']).trim();
+  // Rename packages/a/src/move-me.ts -> packages/d/src/moved.ts (content
+  // identical, so git would detect it as a rename without --no-renames).
+  fs.mkdirSync(path.join(root, 'packages/d/src'), { recursive: true });
+  fs.renameSync(path.join(root, 'packages/a/src/move-me.ts'),
+    path.join(root, 'packages/d/src/moved.ts'));
+  run(['add', '-A']);
+  run(['commit', '-q', '-m', 'rename a -> d']);
+  const head = run(['rev-parse', 'HEAD']).trim();
+  // Sanity: plain --name-only detects the rename and omits the old path.
+  const plainDiff = run(['diff', '--name-only', base, head]);
+  assert.ok(!plainDiff.includes('packages/a/src/move-me.ts'),
+    'fixture must actually be detected as a rename by plain git diff');
+  const report = computeReport({ rootDir: root, base, head });
+  assert.equal(report.all, false);
+  // Both sides of the rename are selected: the source workspace a (and its
+  // consumer chain b, c, d) and the destination workspace d.
+  for (const dir of ['packages/a', 'packages/b', 'packages/c', 'packages/d']) {
+    assert.ok(report.workspaces.includes(dir), `${dir} must be selected after the rename`);
+  }
+});

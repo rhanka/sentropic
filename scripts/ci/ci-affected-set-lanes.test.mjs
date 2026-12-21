@@ -65,10 +65,14 @@ test('cluster-mesh change selects the llm_gateway lane (gateway host suite)', ()
   assert.equal(lanes.llm_gateway, 'true');
 });
 
-test('apps/llm-gateway change selects the api lane (API_VERSION hash input)', () => {
+test('apps/llm-gateway change selects both api and llm_gateway (B3 regression)', () => {
+  // B3 (Helium review): apps/llm-gateway depends on @sentropic/llm-gateway,
+  // so the consumer-wards closure does NOT add packages/llm-gateway. Without
+  // the llm_gateway edge, validate-llm-gateway (test-llm-gateway-process,
+  // gated on the llm_gateway lane) was skipped for gateway host changes.
   const lanes = computeLanes(report({ workspaces: ['apps/llm-gateway'], files: ['apps/llm-gateway/src/index.ts'] }));
   assert.equal(lanes.api, 'true');
-  assert.equal(lanes.llm_gateway, 'false');
+  assert.equal(lanes.llm_gateway, 'true');
 });
 
 test('app manifest changes select both api and ui (cross image hash inputs)', () => {
@@ -174,4 +178,53 @@ test('every LANE_WORKSPACES key is emitted by computeLanes', () => {
     assert.ok(key in lanes, key);
     assert.ok(['true', 'false'].includes(lanes[key]), key);
   }
+});
+
+test('B2: an affected workspace with no lane and no lane-mapped consumer selects global', () => {
+  // B2 (Helium review): the 13 packages/mcp-connector-* workspaces declare
+  // validation: null ("changes select full blocking integration until one
+  // exists") and have no workspace consumer; packages/mcp-connector-github
+  // is not even in the boundaries inventory. Before the fix, computeLanes
+  // emitted 'false' for every lane: zero CI checks even on push to main.
+  const boundaries = { components: [
+    { slug: 'mcp-connector-slack', kind: 'library', validation: null },
+    { slug: 'flow', kind: 'library', validation: 'validate-flow' },
+  ] };
+  const unconsumed = computeLanes(report({
+    workspaces: ['packages/mcp-connector-slack'],
+    files: ['packages/mcp-connector-slack/src/index.ts'],
+    consumers: { 'packages/mcp-connector-slack': [] },
+  }), { boundaries });
+  assert.equal(unconsumed.global, 'true', 'unconsumed lane-less workspace must select global');
+  assert.equal(unconsumed.api, 'true');
+  // Without consumer information the workspace is treated as uncovered
+  // (fail safe), not as covered.
+  const noInfo = computeLanes(report({
+    workspaces: ['packages/mcp-connector-slack'],
+    files: ['packages/mcp-connector-slack/src/index.ts'],
+  }), { boundaries });
+  assert.equal(noInfo.global, 'true');
+  // A workspace whose own consumer chain reaches a lane-mapped consumer
+  // keeps the narrower selection (the consumer lane runs the integration).
+  const consumed = computeLanes(report({
+    workspaces: ['packages/mcp-connector-slack', 'api'],
+    files: ['packages/mcp-connector-slack/src/index.ts'],
+    consumers: { 'packages/mcp-connector-slack': ['api'], api: [] },
+  }), { boundaries });
+  assert.equal(consumed.global, 'false');
+  assert.equal(consumed.api, 'true');
+  // An unrelated lane-mapped change in the same PR must not mask the
+  // uncovered workspace: the check is per workspace over its OWN consumers.
+  const masked = computeLanes(report({
+    workspaces: ['packages/mcp-connector-slack', 'packages/flow'],
+    files: ['packages/mcp-connector-slack/src/index.ts', 'packages/flow/src/index.ts'],
+    consumers: { 'packages/mcp-connector-slack': [], 'packages/flow': [] },
+  }), { boundaries });
+  assert.equal(masked.global, 'true', 'unrelated mapped change must not mask the uncovered workspace');
+  // Unaffected lane-less workspaces change nothing.
+  const untouched = computeLanes(report({
+    workspaces: ['packages/flow'], files: ['packages/flow/src/index.ts'],
+    consumers: { 'packages/flow': [] },
+  }), { boundaries });
+  assert.equal(untouched.global, 'false');
 });
