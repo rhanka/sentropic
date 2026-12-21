@@ -1,71 +1,91 @@
-# Feature: Restore Cluster Mesh 0.41.0 published and candidate install qualification
+# Feature: Remote API workspace-verifier token refresh
 
 ## Objective
-Restore `qualify-published-install` for `@sentropic/cluster-mesh@0.41.0` (both post-publication and PR candidate lanes) by recording `@sentropic/contracts@0.3.3` in the mounted frozen-registry consumer catalog (`scripts/ci/consumer-locks.json`), and print the tail of `qualify.log` on failure so future failures are immediately diagnosable in CI logs.
+Replace the read-once static `REMOTE_API_BEARER_TOKEN_REF` bearer token in `@sentropic/remote` with an in-process `client_credentials` token source reusing `@sentropic/auth-client` (60 s refresh skew, 401 clearCache + single retry, fail-closed on errors).
 
 ## Scope / Guardrails
-- Scope limited to `scripts/ci/consumer-locks.json`, `scripts/ci/qualify-published-install.mjs`, and their unit tests (`scripts/ci/ci-lockfile-installs.test.mjs`, `scripts/ci/qualify-published-install.test.mjs`).
-- Make-only workflow, no direct Docker commands where make targets exist.
-- Work in clone `/home/antoinefa/src/sentropic/tmp/clones/cm-install-041` on branch `fix/cluster-mesh-041-install`.
-- Automated tests run on dedicated `ENV=test-cm-install-041`, never `ENV=dev`.
-- In every `make` command, `ENV=<env>` must be passed as the last argument.
+- Scope limited to `packages/remote/**`, root `package-lock.json`, and `BRANCH.md`.
+- No `deploy/` overlay or Kubernetes manifest changes; no secret values read, printed, or created.
+- Make-only workflow, no direct Docker commands.
+- `ENV=test-remote-token-src` always passed as the last argument to `make`.
+- Zero Python; no real sleeps or timeout increases in tests.
 - All new text in English.
-- Zero Python.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `scripts/ci/consumer-locks.json`
-  - `scripts/ci/qualify-published-install.mjs`
-  - `scripts/ci/qualify-published-install.test.mjs`
-  - `scripts/ci/ci-lockfile-installs.test.mjs`
+  - `package-lock.json`
+  - `packages/remote/CHANGELOG.md`
+  - `packages/remote/Makefile`
+  - `packages/remote/equivalence.json`
+  - `packages/remote/package.json`
+  - `packages/remote/package-lock.json`
+  - `packages/remote/src/config/startup.ts`
+  - `packages/remote/src/main.ts`
+  - `packages/remote/src/server/workspace-verifier.ts`
+  - `packages/remote/tests/workspace-catalogue.test.ts`
+  - `packages/remote/tests/workspace-verifier.test.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
   - `plan/NN-BRANCH_*.md` (except this branch file)
+  - `deploy/**`
+  - `packages/remote/deploy/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `api/drizzle/*.sql` (max 1 file)
   - `.github/workflows/**`
 - **Exception process**:
-  - None required.
+  - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
+  - Include reason, impact, and rollback strategy.
+  - Mirror the same exception in this file under `## Feedback Loop`.
 
 ## Feedback Loop
-- `clarification`: Root cause confirmed locally via `make qualify-published-install PKG=@sentropic/cluster-mesh@0.41.0 ... ENV=test-cm-install-041` — `qualify.log` shows `npm error code ETARGET` / `No matching version found for @sentropic/contracts@^0.3.3.` because `LOCKED_INSTALL_MOUNTS` mounts only `scripts/ci` and root `package-lock.json` (where `@sentropic/contracts` is a workspace link skipped by `addLock`), while `scripts/ci/consumer-locks.json` still only carries `@sentropic/contracts@0.3.2` (added in `2486ed5c8`).
+- `acknowledge`: `REMOTE_API_BEARER_TOKEN_REF` has zero external callers in the repository (grep across `packages/remote`, `api`, `deploy`, `docs`). Per the no-legacy-fallback rule, it is removed rather than kept as a fallback.
+- `acknowledge`: Follow-up lots (outside this branch): (1) API-side addition of `'remote:workspace-verify'` to `KNOWN_SERVICE_CLIENT_SCOPES` in `api/src/services/auth/service-client-provisioning.ts`; (2) governed service client registration via `make oauth-register-service-client-job` and `REMOTE_WORKSPACE_VERIFY_CLIENTS_JSON` config; (3) preprod Remote config overlay update rendered and rolled by `stp-apps`.
+- `acknowledge`: `packages/remote` keeps `REMOTE_API_BASE_URL` optional without client credentials so the local browser gate (`scripts/candidate-gate.sh`) continues to work without auth; on real API endpoints, missing credentials fail closed with 401 -> `null`.
 
 ## AI Flaky tests
-- None expected.
+- Acceptance rule:
+  - Accept only non-systematic provider/network/model nondeterminism as `flaky accepted`.
+  - Never amend tests with additive timeouts.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick** (single focused fix branch)
-- [ ] **Multi-branch**
-- Rationale: Single cohesive CI/qualification fix touching 4 files under `scripts/ci/`.
-
-## UAT Management (in orchestration context)
-- No UI changes; UAT not applicable.
+- [x] **Mono-branch + cherry-pick** (default for orthogonal tasks; single final test cycle)
+- [ ] **Multi-branch** (only if sub-workstreams require independent CI or long-running validation)
+- Rationale: Single contained bugfix in `packages/remote`.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
-  - [x] Verify branch `fix/cluster-mesh-041-install` from `origin/main` `6c964c91f`.
-  - [x] Read `rules/MASTER.md` and `plan/BRANCH_TEMPLATE.md`.
-  - [x] Reproduce `make qualify-published-install` failure and read `qualify.log`.
-  - [x] Identify root cause (`@sentropic/contracts@0.3.3` missing from `scripts/ci/consumer-locks.json`, plus silent `qualify.log` on failure).
-  - [x] Confirm scope boundaries and write `BRANCH.md`.
+  - [x] Read `rules/MASTER.md` and `STUDY.md` (§1, §2, §4).
+  - [x] Verify branch `fix/remote-api-token-refresh` at `917e49c0c`.
+  - [x] Capture `packages/remote/Makefile` targets and env mapping (`ENV=test-remote-token-src`).
+  - [x] Grep repository for `REMOTE_API_BEARER_TOKEN_REF` callers (none outside `packages/remote`).
+  - [x] Confirm scope boundaries (`Allowed/Forbidden/Conditional`).
 
-- [x] **Lot 1 — Regression tests (RED first)**
-  - [x] Add test in `scripts/ci/ci-lockfile-installs.test.mjs` asserting the mounted frozen-registry universe (without `selected/package-lock.json`) serves `@sentropic/cluster-mesh` runtime `@sentropic/*` deps including `@sentropic/contracts@0.3.3`.
-  - [x] Add test in `scripts/ci/qualify-published-install.test.mjs` asserting `qualify.log` tail is printed to stdout on failure and omitted on pass.
-  - [x] Run `make test-publishable-manifests SCOPE=scripts/ci/ci-lockfile-installs.test.mjs ENV=test-cm-install-041` and `make test-qualify-published-install ENV=test-cm-install-041` and confirm RED.
+- [x] **Lot 1 — Dependency, lockfiles, and version bump**
+  - [x] Add `@sentropic/auth-client` exact pin (`0.2.0`) to `packages/remote/package.json` and bump version `0.1.0` -> `0.1.1`.
+  - [x] Add `packages/remote/CHANGELOG.md`.
+  - [x] Add `packages/auth-client` sibling to `test-remote-workspace` in `packages/remote/Makefile`.
+  - [x] Regenerate `packages/remote/package-lock.json` via `make -f packages/remote/Makefile lock-remote ENV=test-remote-token-src`.
+  - [x] Regenerate root `package-lock.json` via `make lock-root ENV=test-remote-token-src`.
 
-- [x] **Lot 2 — Fix**
-  - [x] Add `@sentropic/contracts@0.3.3` (registry URL + verified sha512 integrity, keeping `0.3.2`) to `scripts/ci/consumer-locks.json`.
-  - [x] Print tail of `qualify.log` (last 40 lines) to stdout in `finish()` of `scripts/ci/qualify-published-install.mjs` when `status === 'fail'`.
+- [ ] **Lot 2 — TDD RED tests**
+  - [ ] Add `packages/remote/tests/workspace-verifier.test.ts` covering: token refresh inside 60 s skew (fake clock + injectable fetch), 401 -> `clearCache()` + single retry -> `null` if retry fails, mint endpoint down / `invalid_client` -> `null` with no throw, custom `tokenEndpoint` vs derived endpoint.
+  - [ ] Update `packages/remote/tests/workspace-catalogue.test.ts` config validation tests for `REMOTE_API_CLIENT_ID`, `REMOTE_API_CLIENT_SECRET_REF`, `REMOTE_API_TOKEN_ENDPOINT`, removal of `REMOTE_API_BEARER_TOKEN_REF`, and existing fail-closed tests unchanged.
+  - [ ] Run scoped tests to verify RED failure before implementation.
 
-- [ ] **Lot 3 — Verification & PR**
-  - [x] Re-run `make qualify-published-install PKG=@sentropic/cluster-mesh@0.41.0 ... ENV=test-cm-install-041` and confirm PASS (all runtime entry points including `./compose/pages`).
-  - [x] Run `make test-publishable-manifests SCOPE=scripts/ci/ci-lockfile-installs.test.mjs ENV=test-cm-install-041` (32/32 pass), `make test-publishable-manifests ENV=test-cm-install-041` (162/162 pass), and `make test-publishable-manifests SCOPE="--test-force-exit scripts/ci/qualify-published-install.test.mjs" ENV=test-cm-install-041` (all 21 test assertions pass; 6 `kill EACCES` teardown errors from container seccomp).
-  - [x] Run `make typecheck-cluster-mesh ENV=test-cm-install-041` (pass), `make lint-cluster-mesh ENV=test-cm-install-041` (0 errors, 4 pre-existing warnings), `make test-cluster-mesh ENV=test-cm-install-041` (353/353 files passed, 3512 passed, 0 failed, 0 type errors).
-  - [x] Run `make scope-check` (`PASS C2 (sentropic)`).
-  - [x] Verify `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json` is untouched and `@sentropic/contracts` keeps its registry URL.
-  - [ ] Cleanup `make down ENV=test-cm-install-041; make clean-node-modules ENV=test-cm-install-041`.
-  - [ ] Push branch and open PR (do not merge).
+- [ ] **Lot 3 — Implementation**
+  - [ ] Update `packages/remote/src/server/workspace-verifier.ts`: async-capable `bearerToken`, optional `onUnauthorized` hook with single retry on 401, and `createApiTokenSource` helper using `@sentropic/auth-client` `createAuthClient` (`refreshSkewSeconds: 60`, scope `remote:workspace-verify`).
+  - [ ] Update `packages/remote/src/config/startup.ts`: replace `REMOTE_API_BEARER_TOKEN_REF` with `REMOTE_API_CLIENT_SECRET_REF` in `optionalSecretReferenceKeys`.
+  - [ ] Update `packages/remote/src/main.ts`: validate `REMOTE_API_CLIENT_ID`, `REMOTE_API_CLIENT_SECRET_REF`, `REMOTE_API_TOKEN_ENDPOINT`; remove `REMOTE_API_BEARER_TOKEN_REF`; wire `createApiTokenSource` into `createApiWorkspaceVerifier`; preserve fail-closed behavior when absent.
+  - [ ] Update `packages/remote/equivalence.json` to list `tests/workspace-verifier.test.ts`.
+
+- [ ] **Lot 4 — Verification & PR**
+  - [ ] Run `make -f packages/remote/Makefile typecheck-remote ENV=test-remote-token-src`.
+  - [ ] Run `make -f packages/remote/Makefile lint-remote ENV=test-remote-token-src`.
+  - [ ] Run `make -f packages/remote/Makefile test-remote ENV=test-remote-token-src`.
+  - [ ] Run `make -f packages/remote/Makefile test-remote-workspace ENV=test-remote-token-src`.
+  - [ ] Run `make scope-check`.
+  - [ ] Push branch and open PR `"fix(remote): refresh the API workspace-verifier token with client credentials"`.
+  - [ ] Cleanup: `make down ENV=test-remote-token-src` and `make clean-node-modules ENV=test-remote-token-src`.
