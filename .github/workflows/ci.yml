@@ -3969,7 +3969,9 @@ jobs:
       always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main'
       && inputs.decision_fixtures_only != true && inputs.capacity_publish_dry_run != true
       && needs.changes.result == 'success' && needs.release-receipts.result == 'success'
-      && needs.api-tool-registry-publish.result == 'success'
+      && (needs.api-tool-registry-publish.result == 'success'
+        || (needs.api-tool-registry-publish.result == 'skipped'
+          && needs.changes.outputs.api != 'true' && needs.changes.outputs.global != 'true'))
       && (needs.publish-api-image.result == 'success' || needs.publish-ui-image.result == 'success'
         || needs.publish-remote-image.result == 'success')
     steps:
