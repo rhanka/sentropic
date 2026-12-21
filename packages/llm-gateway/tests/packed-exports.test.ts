@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +19,7 @@ function packAndExtract(): { root: string; consumerDir: string } {
   if (!tgz) throw new Error('npm pack did not produce a tarball');
   mkdirSync(pkgTarget, { recursive: true });
   execFileSync('tar', ['-xzf', join(packDir, tgz), '-C', pkgTarget, '--strip-components=1']);
+  symlinkSync(join(PKG_DIR, 'node_modules', 'hono'), join(consumerDir, 'node_modules', 'hono'));
   writeFileSync(join(consumerDir, 'package.json'), JSON.stringify({ name: 'packed-consumer', type: 'module', private: true }));
   return { root, consumerDir };
 }
