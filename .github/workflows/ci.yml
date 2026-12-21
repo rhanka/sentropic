@@ -948,11 +948,15 @@ jobs:
             const pkg = JSON.parse(readFileSync(path.join(pkgRoot, "package.json"), "utf8"));
             const subpaths = [
               "./workstation/consent",
+              "./workstation/consent/tty",
               "./workstation/process-pilot",
               "./workstation/terminal",
               "./workstation/catalogue-privacy",
               "./workstation/profile",
               "./workstation/enrolment-client",
+              "./workstation/link",
+              "./workstation/run-proof",
+              "./workstation/runner",
               "./trunk",
               "./node-enrolment/wire",
             ];
