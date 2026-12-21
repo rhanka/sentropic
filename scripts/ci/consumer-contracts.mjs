@@ -295,7 +295,7 @@ if (process.argv[1] && import.meta.url.endsWith('/consumer-contracts.mjs') && pr
     return at >= 0 ? process.argv[at + 1] : undefined;
   };
   try {
-    const { classifyCompatibility, isPackageSupportFile } = await import('./compatibility-classifier.mjs');
+    const { classifyCompatibility, isPackageSupportFile, scopedOwnedPrivateRootLockSlugs } = await import('./compatibility-classifier.mjs');
     const boundaries = loadBoundaries(read('--boundaries') ?? 'scripts/ci/consumer-boundaries.json');
     const loadJson = (inline, file) => JSON.parse(
       inline !== undefined ? inline : file !== undefined ? fs.readFileSync(file, 'utf8') : '[]');
@@ -304,14 +304,31 @@ if (process.argv[1] && import.meta.url.endsWith('/consumer-contracts.mjs') && pr
     const changes = JSON.parse(read('--changes') ?? process.env.VERIFY_CHANGES_JSON ?? '{}');
     const tuplesRaw = read('--tuples') ?? (read('--tuples-file') === undefined
       ? undefined : fs.readFileSync(read('--tuples-file'), 'utf8'));
-    const { kind, reasons } = classifyCompatibility({ files, packages, boundaries });
-    const slugs = packages
-      .filter((entry) => files.some((file) => file === `packages/${entry.slug}/package.json`
-        || file.startsWith(`packages/${entry.slug}/src/`)
-        || isPackageSupportFile(file, entry.slug)
-        || file === `${entry.slug}/package.json` || file === `apps/${entry.slug}/package.json`)
-        || JSON.stringify(entry.published ?? null) !== JSON.stringify(entry.candidate ?? null))
-      .map((entry) => entry.slug);
+    const baseLockFile = read('--base-lock');
+    const headLockFile = read('--head-lock');
+    const rootDir = read('--root');
+    let rootLock = null;
+    if (baseLockFile && headLockFile && rootDir && fs.existsSync(baseLockFile) && fs.existsSync(headLockFile)) {
+      const { expandWorkspaces, buildGraph, readJson } = await import('./ci-affected-set-graph.mjs');
+      const rootManifest = readJson(path.join(rootDir, 'package.json'));
+      const workspaceDirs = expandWorkspaces(rootManifest.workspaces, rootDir);
+      const graph = buildGraph(rootDir, workspaceDirs, readJson);
+      rootLock = { baseLock: readJson(baseLockFile), headLock: readJson(headLockFile), graph };
+    }
+    const { kind, reasons } = classifyCompatibility({ files, packages, boundaries, rootLock });
+    const scopedLockSlugs = files.includes('package-lock.json') && !files.includes('package.json')
+      ? scopedOwnedPrivateRootLockSlugs({ rootLock, packages, boundaries }) ?? []
+      : [];
+    const slugs = [...new Set([
+      ...packages
+        .filter((entry) => files.some((file) => file === `packages/${entry.slug}/package.json`
+          || file.startsWith(`packages/${entry.slug}/src/`)
+          || isPackageSupportFile(file, entry.slug)
+          || file === `${entry.slug}/package.json` || file === `apps/${entry.slug}/package.json`)
+          || JSON.stringify(entry.published ?? null) !== JSON.stringify(entry.candidate ?? null))
+        .map((entry) => entry.slug),
+      ...scopedLockSlugs,
+    ])];
     const workflowPath = read('--workflow') ?? '.github/workflows/ci.yml';
     const workflowText = fs.readFileSync(workflowPath, 'utf8');
     const verdict = verifyDispatch({ kind, slugs, boundaries, workflowText, changes,

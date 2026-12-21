@@ -4,10 +4,12 @@
 // selects full blocking integration; the tuple gate alone never omits work.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { classifyCompatibility } from './compatibility-classifier.mjs';
+import { classifyCompatibility, scopedOwnedPrivateRootLockSlugs } from './compatibility-classifier.mjs';
+import { buildGraph, expandWorkspaces, readJson } from './ci-affected-set-graph.mjs';
 import {
   contractTestsFor,
   loadBoundaries,
@@ -417,4 +419,49 @@ test('should require only the owning validation for a private zero-edge package'
     workflow, changes: { remote: 'false', api: 'false' } });
   assert.equal(missing.ok, false);
   assert.ok(missing.problems.some((p) => p.includes('validate-remote') && p.includes('not selected')));
+});
+
+test('should scope private zero-edge root lockfile diffs to validate-remote and fail closed without locks', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-lock-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'packages', 'remote'), { recursive: true });
+    const privRemote0 = { name: '@sentropic/remote', version: '0.1.0', private: true, dependencies: {} };
+    const privRemote1 = { name: '@sentropic/remote', version: '0.1.1', private: true, dependencies: {} };
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'root', workspaces: ['packages/*'] }));
+    fs.writeFileSync(path.join(dir, 'packages', 'remote', 'package.json'), JSON.stringify(privRemote1));
+    const manifest = readJson(path.join(dir, 'package.json'));
+    const graph = buildGraph(dir, expandWorkspaces(manifest.workspaces, dir), readJson);
+    const baseLock = { packages: { '': { name: 'root' }, 'packages/remote': privRemote0 } };
+    const headLock = { packages: { '': { name: 'root' }, 'packages/remote': privRemote1 } };
+    const rootLock = { baseLock, headLock, graph };
+    const packages = [{ slug: 'remote', scope: 'library', published: privRemote0, candidate: privRemote1 }];
+    const workflow = { jobs: {
+      changes: {},
+      'ci-gate': { needs: ['validate-remote'] },
+      'validate-remote': { if: "needs.changes.outputs.remote == 'true'" },
+      'test-api-unit-integration': { if: "needs.changes.outputs.api == 'true'" },
+      'test-api-sut': { if: "needs.changes.outputs.api == 'true'" },
+      'test-ui': { if: "needs.changes.outputs.ui == 'true'" },
+    } };
+    const scopedSlugs = scopedOwnedPrivateRootLockSlugs({ rootLock, packages, boundaries });
+    assert.deepEqual(scopedSlugs, ['remote']);
+    const classified = classifyCompatibility({ files: ['package-lock.json'], packages, rootLock });
+    assert.equal(classified.kind, 'internal-fix');
+    const ok = verifyDispatch({ kind: classified.kind, slugs: scopedSlugs, boundaries, workflow,
+      changes: { remote: 'true', api: 'false', ui: 'false' } });
+    assert.equal(ok.ok, true, JSON.stringify(ok.problems));
+    assert.deepEqual(jobs(ok), ['validate-remote']);
+    const missingRemote = verifyDispatch({ kind: classified.kind, slugs: scopedSlugs, boundaries, workflow,
+      changes: { remote: 'false', api: 'false', ui: 'false' } });
+    assert.equal(missingRemote.ok, false);
+    assert.ok(missingRemote.problems.some((p) => p.includes('validate-remote') && p.includes('not selected')));
+    const noLocks = classifyCompatibility({ files: ['package-lock.json'], packages });
+    assert.equal(noLocks.kind, 'root-lock-toolchain');
+    const failClosed = verifyDispatch({ kind: noLocks.kind, slugs: ['remote'], boundaries, workflow,
+      changes: { remote: 'true', api: 'false', ui: 'false' } });
+    assert.equal(failClosed.ok, false);
+    assert.ok(failClosed.problems.some((p) => p.includes('test-api-unit-integration') && p.includes('not selected')));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

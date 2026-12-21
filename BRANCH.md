@@ -116,10 +116,10 @@ Replace the read-once static `REMOTE_API_BEARER_TOKEN_REF` bearer token in `@sen
   - [x] Re-run `typecheck-remote`, `lint-remote`, `test-remote`, `test-remote-workspace`, and `make scope-check`.
   - [ ] Push to `origin/fix/remote-api-token-refresh` (no force) and report.
 
-- [ ] **Lot 8 — PR #1308 merge-train fix round 2 (`consumer-contracts`)**
+- [x] **Lot 8 — PR #1308 merge-train fix round 2 (`consumer-contracts`)**
   - [x] Reproduce `consumer-contracts-verify` failure locally against `9828fc243..68e9b2e639`.
   - [x] Add RED tests in `scripts/ci/compatibility-classifier.test.mjs` for standalone package lockfile and scoped root `package-lock.json` diffs.
   - [x] Recognize standalone `packages/<slug>/package-lock.json` for known libraries and scope root `package-lock.json` via `lockfileAffected` only for owned private zero-edge libraries in `scripts/ci/compatibility-classifier.mjs`.
-  - [x] Pass `--base-lock`, `--head-lock`, `--root` from `Makefile` `consumer-contracts-verify` into `scripts/ci/consumer-contracts.mjs --verify` with CLI regression tests in `scripts/ci/consumer-contracts.test.mjs`.
+  - [x] Pass `--base-lock`, `--head-lock`, `--root` from `Makefile` `consumer-contracts-verify` into `scripts/ci/consumer-contracts.mjs --verify` with regression tests in `scripts/ci/consumer-contracts.test.mjs`.
   - [x] Run `test-ci-compatibility`, `test-ci-consumer-contracts`, `test-ci-installed-tuple`, `test-publishable-manifests`, `consumer-contracts-verify`, and `make scope-check`.
-  - [ ] Commit atomically and push to `origin/fix/remote-api-token-refresh` (no force).
+  - [x] Commit atomically and push to `origin/fix/remote-api-token-refresh` (no force).
