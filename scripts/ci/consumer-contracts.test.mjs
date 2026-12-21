@@ -125,7 +125,10 @@ test('should select complete deterministic consumers for adopted upgrades', () =
 });
 
 test('should keep UI changes on the UI lane with preproduction while preserving the API digest', () => {
-  const verdict = selectConsumers({ kind: 'ui-only', slugs: [], boundaries, ref: 'refs/heads/main' });
+  const skipped = selectConsumers({ kind: 'ui-only', slugs: [], boundaries, ref: 'refs/heads/main' });
+  assert.ok(!jobs(skipped).includes('deploy-preprod'), 'deploy-preprod is opt-in by default');
+  const verdict = selectConsumers({ kind: 'ui-only', slugs: [], boundaries, ref: 'refs/heads/main',
+    vars: { LEGACY_DEPLOY_PREPROD: 'enabled' } });
   assert.equal(verdict.selection, 'ui');
   assert.equal(verdict.fastPath, false);
   for (const job of ['test-ui', 'build-ui', 'smoke-idp-screens', 'deploy-preprod']) {
@@ -135,7 +138,10 @@ test('should keep UI changes on the UI lane with preproduction while preserving 
 });
 
 test('should qualify auth-ui and exercise UI, IdP, both images, and preproduction for shared assets', () => {
-  const verdict = selectConsumers({ kind: 'shared-asset', slugs: ['auth-ui'], boundaries, ref: 'refs/heads/main' });
+  const skipped = selectConsumers({ kind: 'shared-asset', slugs: ['auth-ui'], boundaries, ref: 'refs/heads/main' });
+  assert.ok(!jobs(skipped).includes('deploy-preprod'), 'deploy-preprod is opt-in by default');
+  const verdict = selectConsumers({ kind: 'shared-asset', slugs: ['auth-ui'], boundaries, ref: 'refs/heads/main',
+    vars: { LEGACY_DEPLOY_PREPROD: 'enabled' } });
   assert.equal(verdict.selection, 'shared');
   assert.equal(verdict.fastPath, false);
   for (const job of ['validate-auth-ui', 'test-ui', 'smoke-idp-screens', 'build-api-image', 'build-ui', 'deploy-preprod']) {
