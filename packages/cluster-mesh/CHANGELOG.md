@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.42.0
+
+- Lane pilot `createFileCapacityAdmission` (resynced on top of `0.41.0`,
+  keeping `0.43.0` reserved for the modal-hints fix): use POSIX/BusyBox-compatible
+  `flock -x -n 3` with a bounded 30s retry loop (injectable clock/sleep/spawn
+  for testing) instead of GNU-only `--exclusive --timeout 30` so capacity
+  locking keeps its 30s blocking-wait semantics on both util-linux and BusyBox
+  (Wolfi `base/node-dev:26`).
+
 ## 0.41.0
 
 - `/pages` composition: the new `./compose/pages` export ships
