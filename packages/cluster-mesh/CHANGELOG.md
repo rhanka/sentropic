@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.36.1
+
+- Restore two user-facing help texts in the workstation terminal modal
+  detectors that were lost versus the old h2a hints (h2a request « 0 nouveau
+  code spécifique h2a. Tout est cluster mesh »; source of truth:
+  h2a REVIEW-1229-r4-helium §2 and `onboarding-core.ts:375`/`:431-432` on h2a
+  origin/main). `cli-hooks-review-required` again documents the Codex option
+  '3. Continue without trusting (hooks won't run)' with the
+  '(persistence not verified)' caveat, and the Vibe `cli-update-modal-blocking`
+  hint again gives the runnable command `vibe update`, the env var
+  `VIBE_ENABLE_UPDATE_CHECKS=false`, and `enable_update_checks = false` in
+  ~/.vibe/config.toml. Detector codes and reasons are unchanged (no contract
+  change). Patch bump required by the enforce-package-bump gate
+  (src/workstation/terminal/modal-detectors.ts changed); next free patch above
+  main's 0.36.0 (0.37.0 #1300, 0.39.0 #1293, 0.40.0 #1304, 0.41.0 #1209 are
+  taken by open PRs).
+
 ## 0.36.0
 
 - Headless workstation lane pilot (PR-1, `./workstation/lane-pilot`, bin
