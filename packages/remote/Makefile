@@ -80,10 +80,10 @@ test-remote: check-remote-env
 test-remote-workspace: check-remote-env
 	@$(REMOTE_REPO_RUN) $(REMOTE_WORKSPACE_NODE_IMAGE) sh -ec 'set -eu; cd /repo; \
 		tar --exclude=node_modules --exclude=dist -cf - package.json package-lock.json api/package.json ui/package.json \
-			apps/llm-gateway/package.json packages/*/package.json packages/remote packages/contracts packages/events packages/oauth-verify packages/auth-hono \
+			apps/llm-gateway/package.json packages/*/package.json packages/remote packages/contracts packages/events packages/oauth-verify packages/auth-client packages/auth-hono \
 			| tar -C /work -xf -; \
 		cd /work; npm ci --workspace @sentropic/remote --include-workspace-root --ignore-scripts --no-audit --no-fund --loglevel=error >/dev/null; \
-		for sibling in contracts events oauth-verify auth-hono; do node_modules/.bin/tsc -p packages/$$sibling/tsconfig.json; done; \
+		for sibling in contracts events oauth-verify auth-client auth-hono; do node_modules/.bin/tsc -p packages/$$sibling/tsconfig.json; done; \
 		mesh=/repo/packages/cluster-mesh; cd packages/remote; npm run typecheck; $(REMOTE_BRIDGE_SOURCES); $(REMOTE_SUITE)'
 
 # The archives this commit would publish, shared by the packed topology and the
