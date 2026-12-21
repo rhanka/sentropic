@@ -339,6 +339,14 @@
     "./workstation/lane-pilot": {
       "types": "./dist/workstation/lane-pilot/index.d.ts",
       "import": "./dist/workstation/lane-pilot/index.js"
+    },
+    "./workstation/local/h2a": {
+      "types": "./dist/workstation/local/h2a/index.d.ts",
+      "import": "./dist/workstation/local/h2a/index.js"
+    },
+    "./workstation/local/h2a/*": {
+      "types": "./dist/workstation/local/h2a/*.d.ts",
+      "import": "./dist/workstation/local/h2a/*.js"
     }
   },
   "files": [
@@ -381,12 +389,17 @@
     "test": "vitest run tests"
   },
   "dependencies": {
+    "@hono/mcp": "0.3.2",
+    "@hono/node-server": "2.1.6",
     "@sentropic/contracts": "^0.3.3",
     "@sentropic/engram-live": "0.2.0-pre.1",
     "@sentropic/events": "^0.2.0",
     "@sentropic/mcp-platform": ">=0.4.0 <0.5.0",
     "@stablelib/sha256": "2.0.1",
-    "hono": "^4.10.7"
+    "ajv": "8.20.0",
+    "hono": "^4.13.16",
+    "hono-rate-limiter": "0.5.4",
+    "toml-eslint-parser": "0.10.1"
   },
   "peerDependencies": {
     "@sentropic/design-system-svelte": "^0.34.0",
