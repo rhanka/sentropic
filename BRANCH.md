@@ -88,7 +88,7 @@ Expose the missing public exports in `@sentropic/chat-core` (`0.4.0`), `@sentrop
   - [x] Add packed-tarball consumer test `packages/llm-gateway/tests/packed-exports.test.ts`.
 
 - [ ] **Lot 4 — Reverse-dependency fixes**
-  - [ ] Extract verbatim snippets from `ui/src/lib/components/ChatWidget.svelte` to `packages/chat-ui/tests/fixtures/chat-widget-snippets.svelte` and update `production-widget-snippets.ts`.
+  - [x] Extract verbatim snippets from `ui/src/lib/components/ChatWidget.svelte` to `packages/chat-ui/tests/fixtures/chat-widget-snippets.svelte` and update `production-widget-snippets.ts`.
   - [ ] Add local frozen contract fixture `packages/cluster-mesh/tests/compile/fixtures/execution-node-contract.ts` and update `packages/cluster-mesh/tests/compile/contract.spec.ts`.
 
 - [ ] **Lot 5 — Final validation & PR**
