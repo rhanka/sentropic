@@ -17,6 +17,7 @@
   - `packages/cluster-mesh/**`
   - `package-lock.json` (lockfile churn excepted from the 150-line ceiling)
   - `api/package-lock.json` (lockfile churn excepted)
+  - Merge-brought from `origin/main` (BRCM-EX1, origin/main sync 21/12): `.github/workflows/ci.yml`, `.github/workflows/ci-ai-daily.yml`, `scripts/ci/**`, `scripts/check-ci-ai-filters.sh`, `scripts/check-ci-version-filters.sh`, `scripts/test-api-image-canonical.sh`, `scripts/test-artifact-content-image.sh`, `packages/remote/**`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -25,7 +26,8 @@
 - **Conditional Paths**:
   - `api/drizzle/*.sql`
   - `.github/workflows/**`
-- **Exception process**: none needed; no conditional/forbidden path is touched.
+- **Exception process**:
+  - [x] **BRCM-EX1** (origin/main sync, 21/12 ~12:55) — main merged PR #1297 (ci/pressure-phase0) plus #1294/#1301/#1282 integrations after this branch was cut from `59117a53c`, making PR #1306 CONFLICTING. Merged `origin/main` (`4b822b538`) into the branch; the only content conflict was `BRANCH.md` (resolved keeping this branch's plan). The merge brings in main's own files outside the declared scope: `.github/workflows/ci.yml`, `.github/workflows/ci-ai-daily.yml`, `scripts/ci/**` (affected-set graph, consumer-contracts, publishable-manifests, resolve-*-image, ci-static.mk, ci-expected-results, ci-merge-train), `scripts/check-ci-ai-filters.sh`, `scripts/check-ci-version-filters.sh`, `scripts/test-api-image-canonical.sh`, `scripts/test-artifact-content-image.sh`, `packages/remote/src/server/trunk-v1.ts`, `packages/remote/tests/trunk-v1.test.ts`. These are main's changes, not this branch's; main did not touch any file this branch changed (verified: `git log 59117a53c..origin/main -- packages/cluster-mesh/...` empty for modal-detectors.ts, host-entry.ts, package.json). Main's cluster-mesh version is still `0.36.0`, so `0.36.1` remains the next free patch. Impact: merge commit only; no branch-authored change outside `packages/cluster-mesh/**` + `BRANCH.md` + lockfiles. Rollback: revert the merge commit, which restores the pre-merge tree (but then the PR stays CONFLICTING).
 
 ## Feedback Loop
 - None so far.
