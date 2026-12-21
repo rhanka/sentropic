@@ -1,110 +1,156 @@
-# Feature: Cluster-Mesh Headless Lane Pilot (PR-1)
+# feat(comments): decision-dossier return flow — response-line grammar and decision-answer envelope (lots S1 + S2)
 
 ## Objective
-Add `@sentropic/cluster-mesh/workstation/lane-pilot` and the `cluster-mesh-lane` CLI (`run`, `status`, `doctor`) as the headless mode of the workstation process pilot, implementing Carbon v2 (A.1-A.12) and all binding Opus 5.5 v2 corrections (B1-B5, M2-M4, N1-N3) so swarm and conductors get safe `agy` (Gemini Helium) and `vibe` (Mistral 5 Flash) lanes.
+- [ ] S1: move the response-line grammar (`responseLine()` formatter + `parseResponseLine()` parser, optional single leading `Réponse :` label) into `@sentropic/comments` as a browser-safe `./decision-answer` subpath, with the property tests from rhanka/h2a #1195/#1206 and the four F-4 cases from SUPPORT-PASS.
+- [ ] S2: move the closed C7 validator, C5 binding (question map keeps `trackDecisionId`), C6.1 reducer and the deterministic `dra:` envelope-id logic from rhanka/h2a #1199/#1204 into the same subpath, with the failing-first tests, the recorded fixtures 1–2 and test 17 of #1206. `depositRelayEnvelope` stays in h2a.
+- [ ] One wide coherent PR (owner: « Mutualiser les pr pour qu elles soient plus larges »); commits stay atomic, under 150 lines each.
 
 ## Scope / Guardrails
-- Scope limited to `packages/cluster-mesh/**` and `BRANCH.md`.
-- One migration max in `api/drizzle/*.sql` (none required).
-- Make-only workflow, no direct Docker commands, `DOCKER_CONTEXT=kiri`.
-- Branch work in isolated clone `/home/antoinefa/src/sentropic/tmp/clones/lane-pilot` on `feat/cluster-mesh-lane-pilot`, stacked on `feat/cluster-mesh-workstation-core` (PR #1296, `0.33.0`).
-- Automated test runs bounded (`--maxWorkers=1`, `NODE_OPTIONS=--max-old-space-size=2048`, `nice -n 19`, `ENV=test-lane-pilot`, `API_PORT=9701 UI_PORT=6001 MAILDEV_UI_PORT=1701`).
-- In every `make` command, `ENV=test-lane-pilot` must be passed as the last argument.
-- Never rewrite history, force-push, add AI attribution trailers, run `make clean-all` / `ENV=dev`, or invoke `systemd-run`/`sudo`/`pkexec` from agent shell.
-- All new text in English; zero Python.
+- [ ] Scope limited to `packages/comments/**`, the BRRF-EX1 cluster-mesh paths and `BRANCH.md`. No `packages/pages`, no file of sentropic PR #1222, no cluster-mesh tables (S3+S6 PR), no h2a runtime files.
+- [ ] `./decision-answer` imports nothing outside its own pure modules: no `node:`, no hono, no zod (F13) — `responseLine()` runs in the Focus browser renderer.
+- [ ] Make-only workflow, no direct Docker commands; `DOCKER_CONTEXT=kiri`; test containers with `--init`; tests under `nice -n 19`, at most 2 workers.
+- [ ] `ENV=test-rf-s12`, ports API_PORT=9651 UI_PORT=5951 MAILDEV_UI_PORT=1651, `ENV` last in every make command.
+- [ ] Never `ENV=dev`, never `make clean-all`, never force-push, never rewrite history, no attribution trailer.
+- [ ] All new text in English.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/cluster-mesh/package.json`
-  - `packages/cluster-mesh/CHANGELOG.md`
-  - `packages/cluster-mesh/scripts/install-lane-pilot.sh`
-  - `packages/cluster-mesh/src/memory/host-entry.ts`
-  - `packages/cluster-mesh/src/modules/catalog.ts`
-  - `packages/cluster-mesh/src/workstation/lane-pilot/**`
-  - `packages/cluster-mesh/src/workstation/process-pilot/index.ts`
-  - `packages/cluster-mesh/tests/modules/registry.spec.ts`
-  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
-  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
-  - `packages/cluster-mesh/tests/workstation/**`
+  - `packages/comments/src/decision-answer/**`
+  - `packages/comments/src/index.ts`
+  - `packages/comments/tests/decision-answer*.spec.ts`
+  - `packages/comments/tests/fixtures/return-flow/**`
+  - `packages/comments/package.json`
+  - `packages/comments/CHANGELOG.md`
+  - `packages/comments/README.md`
+  - `packages/cluster-mesh/package.json` (BRRF-EX1 / PR #1298)
+  - `packages/cluster-mesh/CHANGELOG.md` (BRRF-EX1 / PR #1298)
+  - `packages/cluster-mesh/scripts/install-lane-pilot.sh` (PR #1298)
+  - `packages/cluster-mesh/src/modules/catalog.ts` (BRRF-EX1 / PR #1298)
+  - `packages/cluster-mesh/src/memory/host-entry.ts` (BRRF-EX1 / PR #1298, publisher packageVersion follows `0.36.0`)
+  - `packages/cluster-mesh/src/workstation/lane-pilot/**` (PR #1298)
+  - `packages/cluster-mesh/src/workstation/process-pilot/index.ts` (PR #1298)
+  - `packages/cluster-mesh/tests/comments-contract-boundaries.spec.ts` (BRRF-EX1)
+  - `packages/cluster-mesh/tests/modules/registry.spec.ts` (PR #1298)
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json` (BRRF-EX1 / PR #1298, tgz filename follows `0.36.0`)
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json` (BRRF-EX1 / PR #1298, peer-range metadata + version/tgz lines)
+  - `packages/cluster-mesh/tests/workstation/**` (PR #1298 / BRRF-EX3)
+  - `package-lock.json` (BRRF-EX1 / BRLP-EX1, lockfile churn excepted from the 150-line ceiling)
+  - `api/package-lock.json` (BRRF-EX1, lockfile churn excepted)
+  - `ui/package-lock.json` (BRRF-EX1, lockfile churn excepted)
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
   - `plan/NN-BRANCH_*.md`
+  - `packages/pages/**` (PR #1222 files)
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `api/drizzle/*.sql`
   - `.github/workflows/**`
-  - `package-lock.json`
+  - `package-lock.json` (lockfile churn excepted from the 150-line commit ceiling)
 - **Exception process**:
-  - Declare exception ID `BRLP-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
+  - [x] **BRRF-EX1** (conductor decision 19/12 21:1x, option (a) authorized) — the comments 0.5.0 bump requires the cluster-mesh peer/COMMENTS_RANGE widening, the C0 live-corpus pin refresh and the lock refresh; without them CI fails on `build-api-image` (npm ERESOLVE: cluster-mesh peer `^0.3.0 || ^0.4.0` vs workspace comments 0.5.0), on the four `validate-cluster-mesh` lanes (C0 frozen-M1 corpus pins in `comments-contract-boundaries.spec.ts`) and on `consumer-contracts`. Precedents: 074cfa474 (peer range widening + lock) and 0fcfe220d (COMMENTS_RANGE + live-corpus pins). Impact: `packages/cluster-mesh/package.json` (peer range + version — originally 0.31.5 → 0.31.6, rebased to 0.33.0 → 0.33.1 after PR #1296 merged on main; required by the `enforce-package-bump` CI gate because `src/modules/catalog.ts` and `src/memory/host-entry.ts` changed — the conductor's « do not bump unless a gate requires it » clause; PR #1293/rf-s36 carries its own 0.34.0 minor and rebases on main if it merges second), `packages/cluster-mesh/CHANGELOG.md` (0.33.1 entry), `packages/cluster-mesh/src/modules/catalog.ts` (COMMENTS_RANGE), `packages/cluster-mesh/src/memory/host-entry.ts` (publisher packageVersion), `packages/cluster-mesh/tests/comments-contract-boundaries.spec.ts` (live pins + migration-test reverse edits), `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json` + `package-lock.json` (tgz filename + version + peer-range metadata), root/api lockfiles. Rollback: revert the BRRF-EX1 commits, which restores the previous range, pins, version and locks.
+  - [x] **BRRF-EX2** (Helium review 20/12 10:3x, REWORK item 3; conductor rework binding) — two commits exceed the 150-line ceiling and cannot be split without rewriting history (forbidden): `0eb09d9f1` (203 lines, S1 property tests — the enumerated 8,424-case property run is a single indivisible test table) and `a74280d57` (247 lines, recorded fixture 2 — a single recorded JSON payload copied verbatim from `sentropic-apps/fixtures/return-flow/`). Rollback: none needed; the commits are already pushed and history rewrite is forbidden. All other commits are ≤149 lines.
+  - [x] **BRRF-EX3** (CI fix after the #1296 merge, 20/12 ~17:30) — PR #1296 added `packages/cluster-mesh/tests/workstation/package-surface.spec.ts` which hardcodes `expect(manifest.version).toBe('0.33.0')`. Our rebase bump to 0.33.1 (required by `enforce-package-bump`) breaks this assertion. Impact: `packages/cluster-mesh/tests/workstation/package-surface.spec.ts` (version assertion 0.33.0 → 0.33.1, 2 lines). Rollback: revert the commit, which restores the 0.33.0 assertion (but then `enforce-package-bump` fails on the version bump).
 
 ## Feedback Loop
-- `BRLP-M1-DEFERRED` — `acknowledge`: Owner decision (20/12): « On ne bloque que si on a une capacité proxy via h2a/cluster mesh sinon on reporte ». Verified zero egress/SNI/CONNECT proxy relay exists in either repo: `sentropic` (`packages/cluster-mesh/src/` and `api/src/`) contains only RPC credit evaluators (`sessions/relay-*`, `trunk/credit.ts`) and declarative `egressPolicyRef` strings (`speech/config.ts`, `speech/projection.ts`); `h2a` (`origin/main:packages/`) contains only the `--unshare-net` loopback probe (`packages/h2a-runtime/src/muse-outer.ts:78`). Therefore M1 (TCP loopback isolation / `--unshare-net` + exact-host SNI relay) is **deferred to PR-3 per owner 20/12**. Known residual in PR-1: shared host network namespace (so TCP `127.0.0.1` ports such as CDP 9222/9333 and abstract Unix sockets such as `@/tmp/.X11-unix/X0` remain reachable inside the lane until PR-3).
-- `BRLP-EX1` — `package-lock.json`: Sync `packages/cluster-mesh` version entry from `0.33.0` to `0.36.0` (required by CI train lock-sync check in `.github/workflows/ci.yml`). Impact: single version string line in root lockfile. Rollback: revert the line.
-- `BRLP-VERSION` — `acknowledge`: Allocated version is `0.36.0` (conductor allocation on 20/12 after `#1296` merged and `0.33.0` published; skips `0.33.1` `#1292`, `0.34.0` `#1293`, and `0.35.0` `#1282`). Catalog `comments` range widened to `>=0.21.0 <0.37.0` with `registry.spec.ts`, `host-entry.ts`, `fixtures/selected`, and root `package-lock.json` aligned.
-- `BRLP-N2-RUNTIME` — `acknowledge`: Host `/usr/bin/node` is `v22.22.1`, while `@sentropic/cluster-mesh` requires `>=24.15.0 <25.0.0 || >=25.9.0`. Host nvm provides `/home/antoinefa/.nvm/versions/node/v24.18.0/bin/node`. PR-1 enforces the Node floor in `runtime-pin.ts` and ships `scripts/install-lane-pilot.sh` to install a pinned launcher referencing Node >= 24.15.0.
-- `BRLP-M2-DOCKER` — `acknowledge`: Docker sockets are hidden by default via `--tmpfs /run` and `DOCKER_CONTEXT`/`DOCKER_HOST` stripped. Opt-in `allowDocker: true` requires the canonical repo root to appear in owner-configured `dockerApprovedRepos` in `workstation.json` (`0600`) and is recorded in `result.json` and `.lane.json` until the PR-3 Docker broker lands.
-- `BRLP-VIBE-FLAGS` — `acknowledge`: Per Opus v2 MINOR, `vibe` 3.2.7 is a Python front-end and `--trust`/`--max-turns` are unverified (`vibe-headless.ts:434-436`). PR-1 emits only verified flags (`--prompt-file`, `--model`, `--thinking`, `--workdir`, `--auto-approve`, `--output streaming`, `--time-limit`).
-- `BRLP-PR-BASE` — `acknowledge`: `#1296` merged and `0.33.0` published; PR `#1298` is retargeted to `main` and `origin/main` is merged in. Live `bwrap` namespace test stays listed as a residual for a host Linux runner.
-- `BRLP-VALIDATION` — `acknowledge`: `typecheck-cluster-mesh`, `lint-cluster-mesh` (0 errors, 0 warnings in `lane-pilot`), `build-cluster-mesh`, and `test-cluster-mesh SCOPE=tests/workstation` (54 passed, 6 skipped for absent `git`/`bwrap` in `node:24-bookworm-slim`) all passed. Real `/usr/bin/git` AT-B2/AT-B4 (including redirected `.git`, python shebang, sibling commit survival), end-to-end supervisor (real `~/.gemini/antigravity-cli` bounded copy-in, receipts, mirror dir, N1 cleanup), and AT-N2 CLI (Node 22 refused exit 75; Node 24.18.0 `doctor` exit 0) passed on host Node 24.18.0. Post-merge `0.36.0` re-validation passed: `typecheck-cluster-mesh`, `lint-cluster-mesh`, `build-cluster-mesh`, `tests/workstation` (54 passed, 6 skipped), `tests/modules` (108/108), `tests/engram-memory/h2a-registry-entry.spec.ts` (1/1), and `artifacts-tuple.spec.ts` / `prepare-artifacts.spec.ts` / `siblings.spec.ts` (42 passed, 3 skipped; note parallel `tests/packaging` was stopped due to kiri contention after those passed). Live `bwrap` namespace test remains a residual for a host Linux runner.
-- `BRLP-MISTRAL-FIX` — `acknowledge`: Addressed Mistral cross-review (`REVIEW-mistral.md` at `9f6e6a6f2`):
-  - **BLOCKER-1 (M4)**: Added `createFileCapacityAdmission` (flock-guarded `<stateDir>/capacity/reservations.json` with atomic writes and dead-PID pruning) and wired it through `index.ts` (foreground + preflight), `cli.ts` (`_supervise`), and `supervisor.ts` (`executeSupervisedLane` default). Concurrent `executeSupervisedLane` test at `maxTotalLanes - 1` added.
-  - **BLOCKER-2 (B5)**: Fail-closed caller identity — `verifyCallerCgroup` refuses (`lane-nested-caller-forbidden`, exit 75) whenever `ipcSocket` + `peerCredReader` is not wired; removed `process.ppid` from `cli.ts`. Known residual in PR-1: real `SO_PEERCRED`/`pidfd` IPC wiring is deferred to the CM1a supervisor programme.
-  - **Majors M1–M4**: M1 refuses linked worktrees nested inside the main checkout tree (`worktree.ts`); M2 awaits detached `systemd-run` spawn handshake with bounded timeout, releases the worktree lock immediately on failure, and serializes `lockRef` so `_supervise` stamps its own PID and releases the lock on exit; M3 filters `h2a-` units before `systemctl show` alongside the file-backed capacity store; M4 extends `AI_TRAILER_RE` to cover `Generated by Mistral Vibe`, `Generated with [Claude Code]`, `Generated-By:`, `Co-author`/`Co-authored by` variants, `Claude-Session:`, Claude URLs, and `🤖`.
+- [ ] attention: F2 (SUPPORT-PASS) changes the `dra:` id to `sha256(artifactId|commentId|editedAt|live-or-archived)[0:24]`; S2 implements the corrected triple so an archive notice never overwrites the original in the inbox. The h2a-side consumer (H4) must adopt the same formula.
+- [ ] attention: REVIEW-1195c m2/m3 are recorded choices, not defects: prose starting `D1 A —` binds (label carries the dash text), and `D1 — (commentaire : x)` is accepted (note on an unanswered decision). The H-6 receiver rule is "show, do not auto-record".
+- [ ] attention: REVIEW-1204 residuals carried by name: two live answers after edit + newer answer (S2 reducer keeps the same-comment priority; the receiver rule lives in H-6), re-archive notice (S2 reducer: `archived` wins over `edited`), NaN guard on the prune floor (S8, poller side — out of this PR).
+- [ ] acknowledge: F-4 case 3 (backtick-wrapped line) — pinned behaviour: strip one enclosing backtick pair before parsing (recommendation of SUPPORT-PASS).
+- [ ] acknowledge: F-4 case 4 (multi-line prose followed by the line) — fail-closed: yields `[]`; the H-6 rule shows the raw body.
+
+## Helium Review Fix Round (20/12 10:3x, REWORK)
+- [x] **B1 (version/range)**: PR #1296 (cluster-mesh 0.33.0) MERGED on main (20/12 ~16:45). This branch merged origin/main and took the next free version above main: **0.33.1** (never backwards). `COMMENTS_RANGE = '^0.3.0 || ^0.4.0 || ^0.5.0'` is kept, and the catalog `range: '>=0.21.0 <0.34.0'` follows #1296. PR #1293 (0.34.0) is still OPEN and will rebase on main if it merges second.
+- [x] **B2 (type-closed validator)**: `validateDecisionAnswerBody` now validates field TYPES and ranges, not only keys — non-string `federation`/`workspaceRef`/`artifactId`/`ledgerReleaseId`/`dedupeKey`/`requester.*`/`comment.commentId`/`comment.body`/`decisions[i].code`; non-boolean `isOwner`/`archived`/`bodyTruncated`; non-nullable-string `threadReleaseId`/`editedAt`/`optionCode`/`questionId`/`optionId`/`trackDecisionId`/`note`/`supersedes.editedAt`; non-integer/negative `otherCommentsSinceLast`; `comment.body` over the 8 KiB `BODY_CAP_BYTES`. Tests for each wrong-type case added in `decision-answer-envelope.spec.ts`.
+- [x] **M3 (out-of-order supersede)**: `reduceDecisionAnswer` same-comment branch now checks `activity(delivered) < activity(incoming)` — a late replay of an unedited comment no longer supersedes a newer deposited edit. `localeCompare` replaced by plain code-unit comparison (UTC ISO strings). Regression test added in `decision-answer-reducer.spec.ts`.
+- [x] **m4 (editedAt mapping)**: `decisionAnswerEnvelopeId` now maps `editedAt: null` to `'orig'` (consistent with `decisionAnswerDedupeKey`), not `''`.
+- [x] **m6 (browser-safe guard)**: the F13 import-graph test now also catches side-effect imports (`import 'node:fs'`), dynamic imports (`import('node:fs')`) and `import 'hono'`/`import 'zod'`, not only `from '...'` forms.
+- [ ] **m7 (lock snapshots)**: `package-lock.json:20484`, `ui/package-lock.json:155`, `packages/remote/package-lock.json:969` list `^0.3.0 || ^0.4.0` for `@sentropic/comments` — these are snapshots of PUBLISHED npm packages (the registry cluster-mesh that `packages/remote` and `ui` depend on), not workspace references. They reflect the actual published state and cannot be changed unilaterally; they will update naturally when the widened cluster-mesh is published and the dependents re-lock. No action taken.
+- [ ] **m5 (isOwner enforcement in bindDecisions)**: recorded as a known boundary — `bindDecisions` does not filter non-owners; callers must filter before binding (the H-6 receiver rule). The fixture 2 test asserts `isOwner === false` for the guest comment. Out of scope for this PR (the receiver rule lives in H-6).
+- [x] **CI fix (validate-cluster-mesh lazy lane)**: the source changes to `envelope.ts`/`binding.ts` changed the deterministic pack sha512 of `@sentropic/comments@0.5.0`. The `selected` fixture lock integrity was updated from `sha512-yH8I4h8…` to `sha512-C18T3heZ…`, then to `sha512-B36geIel…` after the Helium round-2 fix changed the pack bytes again — cross-checked against the CI `package-candidates` artifact (downloaded and verified with `openssl dgst -sha512`). The root/api lockfiles use workspace links and are unaffected.
+
+## Helium Review Fix Round 2 (20/12 16:4x, CHANGES REQUESTED)
+- [x] **Rebase on origin/main (20/12 ~23:00)**: PR #1282 (feat/gitlive-sloc, cluster-mesh 0.35.0) merged on main, making the PR CONFLICTING. Merged origin/main (merge commit), resolved conflicts, and took the next free version above main: **0.35.1** (was 0.33.1; progression: 0.31.6 → 0.33.1 after #1296 → 0.35.1 after #1282). `COMMENTS_RANGE = '^0.3.0 || ^0.4.0 || ^0.5.0'` preserved; catalog `range: '>=0.21.0 <0.36.0'` follows main. The `package-surface.spec.ts` version assertion was relaxed by main to `>= 0.33.0` (range check), so BRRF-EX3 is no longer needed. Ripple: `src/memory/host-entry.ts` publisher packageVersion 0.35.1, `tests/packaging/fixtures/selected/package.json` + `package-lock.json` tgz filename 0.35.1, root/api lockfiles.
+- [x] **Blocking — same-timestamp archive supersede** (`binding.ts`): the strict `<` at the same-comment rule rejected archiving when `editedAt` does not advance (`null → null` or `T1 → T1`, `archived: false → true`), though F2 puts `live`/`archived` in the dedupe key for exactly that case and real Pages archives without bumping `editedAt` (recorded fixture 2). Fixed with a deterministic tie-break: a forward archive transition at EQUAL activity (`!delivered.archived && incoming.archived`) still supersedes with notice `archived`; a late replay that is strictly older, or equal-activity without the live→archived transition, supersedes nothing (M3 out-of-order protection kept). Tests added in `decision-answer-reducer.spec.ts`: same-timestamp archive with `editedAt: null`, same-timestamp archive with `editedAt` set (T1 → T1).
+- [x] **Minor 2 — stale replay cross-comment fall-through** (`binding.ts`): a stale replay of a comment whose newer revision is already delivered now returns early (no cross-comment supersede), so an unedited replay of `c-1` can no longer supersede an older `c-0` on the same code. Test added in `decision-answer-reducer.spec.ts`.
+- [x] **Minor 3 — F13 regex regression** (`decision-answer-response-line.spec.ts`): the static-import pattern again catches `export ... from 'node:...'` (`(?:import|export)\s+[^;]*?from\s+['"]node:`), and dynamic `import('hono'|'zod')` is now caught alongside `import('node:...')`.
+- [x] **Minor 4 — `envelope.ts` requester array guard**: added `!Array.isArray(b.requester)` to the requester type-check block, consistent with the `comment`/`supersedes`/`decisions[i]` guards. Test added in `decision-answer-envelope.spec.ts` (`requester` as an array is rejected).
+- [x] **Minor 5 — stale doc refs**: `packages/cluster-mesh/CHANGELOG.md` and `BRANCH.md` now state PR #1293 (rf-s36) carries **0.34.0** (verified on its head `28401c0c6`), not 0.32.0.
+- [x] cluster-mesh version: rebased from 0.33.1 to **0.35.1** (next free above main's 0.35.0 after PR #1282 merged; required by the rebase, not by a src/ change this round).
+- [x] **CI fix (validate-cluster-mesh lazy lane, round 2)**: the `binding.ts`/`envelope.ts` source changes altered the deterministic pack bytes of `@sentropic/comments@0.5.0`. The `selected` fixture lock integrity was updated from `sha512-C18T3heZ…` to `sha512-B36geIel…`, cross-checked by downloading the CI `package-candidates` artifact (run 50683677431) and running `openssl dgst -sha512` on `comments/sentropic-comments-0.5.0.tgz` — matches the CI-computed sibling sha512 exactly. The C0 source pins (`package.json`, `src/index.ts`) are unchanged (those files were not touched this round).
 
 ## AI Flaky tests
-- None accepted.
+- [x] None expected. No AI path is touched; all tests are deterministic (enumerated fixtures, no runtime randomness).
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick** (single builder clone on `feat/cluster-mesh-lane-pilot`)
-- [ ] **Multi-branch**
-- Rationale: Single cohesive capability inside `@sentropic/cluster-mesh/workstation/lane-pilot` with strict atomic commits (<150 prod lines each).
+- [x] Mono-branch. One builder, one PR, one test cycle.
 
 ## UAT Management (in orchestration context)
-- Not a UI/web-app PR; qualification is unit tests, Linux namespace acceptance tests (`bwrap`), typecheck, lint, and build.
+- [x] No UI surface changes; UAT is the package test suite plus CI. Cross-review by Gemini Helium on the PR.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
-  - [x] Read `AGENTS.md`, `rules/MASTER.md`, `rules/workflow.md`, `carbon-v2-output.md`, and `REVIEW-v2-opus55.md`.
-  - [x] Verify branch `feat/cluster-mesh-lane-pilot` stacked on `feat/cluster-mesh-workstation-core` (`dd3dbc09b`).
-  - [x] Confirm ports `API_PORT=9701 UI_PORT=6001 MAILDEV_UI_PORT=1701 ENV=test-lane-pilot` and `DOCKER_CONTEXT=kiri`.
-  - [x] Audit both repos for existing egress proxy/relay capability; record M1 deferral in Feedback Loop.
-  - [x] Initialize `BRANCH.md` from `plan/BRANCH_TEMPLATE.md` with scope boundaries.
+  - [x] Read `rules/MASTER.md`, `rules/workflow.md`, the design set (REVIEW-opus, SUPPORT-PASS, carbon-output, C0–C12 contract, h4c-report) and the fixtures README.
+  - [x] Read the source PRs #1195, #1206, #1199, #1204 in rhanka/h2a (`gh pr diff`, `git show` on the head refs).
+  - [x] Confirm branch `feat/return-flow-grammar-envelope` at `9c7a5c869` (origin/main); worktree is the lane clone `tmp/clones/rf-s12`.
+  - [x] Baseline green: `make build-comments` + `make test-comments` (16 files, 113 tests) with `DOCKER_CONTEXT=kiri ENV=test-rf-s12`.
+  - [x] Environment mapping: `ENV=test-rf-s12`, API_PORT=9651, UI_PORT=5951, MAILDEV_UI_PORT=1651; `ENV` last; `DOCKER_CONTEXT=kiri`.
+  - [x] Scope boundaries validated above; no exception needed.
 
-- [x] **Lot 1 — Policy, worktree, caller identity, admission (A.1-A.3, B5, M4, N3 lock)**
-  - [x] Implement `types.ts` and `policy.ts` (defaults, model allowlist, `0600` config loader, `dockerApprovedRepos`).
-  - [x] Implement `worktree.ts` (linked worktree check, external lock `<stateDir>/locks/<sha256>.lock` per N3, reject nested worktrees per M1, lock rehydration per M2) and `caller-cgroup.ts` (`h2a-agents-lanes.slice` check, fail-closed `SO_PEERCRED` gate per B5).
-  - [x] Implement `admission.ts` (disk/docker/lane-slice counts excluding conductors, cross-process flock-guarded `createFileCapacityAdmission` wired at scope entry per M4).
+- [x] **Lot 1 (S1) — response-line grammar in `@sentropic/comments`** (commits 2e78fc7ef, c96fbf648, 0eb09d9f1)
+  - [x] `packages/comments/src/decision-answer/response-line.ts`: `optionCode`, `decisionCodes`, `formatOptionLabel`, `formatAnswerComment`, `responseLine`, `parseResponseLine` (with the optional single leading `Réponse :` label, NFC-normalized before matching), `ParsedAnswer`. Pure, browser-safe.
+  - [x] `packages/comments/src/decision-answer/index.ts` + subpath export `./decision-answer` in `packages/comments/package.json`; root `index.ts` re-exports the grammar.
+  - [x] `packages/comments/tests/decision-answer-response-line.spec.ts`: the #1195 property tests (round-trip, hostile labels/comments, newline separators, prose fail-closed, enumerated 8,424-case property run, phantom-answer and forged-note guards) + #1206 tests 8–9 (label accepted forms: NBSP, narrow NBSP, lowercase, no accent, no space before colon, newline after label; refused forms: repeated, misplaced, `Ma réponse :`, `Réponses :`, `Re:`, `;`, `::`) + the four F-4 cases (NFC vs NFD, Track reserved line `Réponse : aucune décision en attente` → `[]`, one enclosing backtick pair stripped, multi-line prose + line → `[]`).
+  - [x] Import-graph test: `./decision-answer` sources contain no `node:`, hono or zod import (F13).
+  - [x] Lot gate: `make typecheck-comments` + `make test-comments` (17 files, 127 tests) + `make build-comments` green.
 
-- [ ] **Lot 2 — Profile gate & cage confinement (A.4-A.6, B1, B3, M2, N1)**
-  - [x] Implement `profile-gate.ts` (shared flock slots 6/12, FIFO queue, `quota-block` exit 75, MemAvailable/PSI guard, 13 s `agy-start.lock`).
-  - [x] Implement `cage-sockets.ts` (`--tmpfs /run`, RO `/run/systemd/resolve`, `--dev /dev`, namespace flags, env allowlist, M2 docker opt-in).
-  - [x] Implement `cage-mounts.ts` (`--tmpfs $HOME` + RO allowlist, N1 per-lane copy-in CLI state & ephemeral caches, B4 RO commonGitDir + private gitdir mounts).
+- [x] **Lot 2 (S2) — validator, binding, reducer, envelope id**
+  - [x] `packages/comments/src/decision-answer/envelope.ts`: `decisionAnswerEnvelopeId` (`dra:` + sha256 of `artifactId|commentId|editedAt|live-or-archived`, first 24 hex — F2 correction), `decisionAnswerDedupeKey`, `validateDecisionAnswerBody` (closed C7 schema; unknown field such as `ownerProof`/`answeredBy` or `attestation !== "none"` is a rejection), `capCommentBody` (8 KiB UTF-8 cap with `bodyTruncated`, code-point safe).
+  - [x] `packages/comments/src/decision-answer/binding.ts`: `bindDecisions` (C5 order: archived → stale/unknown-release → unknown-code → unanswered → bound; question map keeps `trackDecisionId`) and the C6.1 reducer `reduceDecisionAnswer` (same-comment edit/archive always supersedes with notice `edited`/`archived`, `archived` wins on re-archive; cross-comment supersede only between `bound` decisions with notice `newer-answer`; non-bound never supersedes).
+  - [x] `packages/comments/tests/fixtures/return-flow/`: recorded fixtures 1–2 copied from `sentropic-apps/fixtures/return-flow/` with their README.
+  - [x] `packages/comments/tests/decision-answer-envelope.spec.ts`: the #1199 failing-first tests (bound answer binds both decisions; stale/unknown/null release never binds; closed schema rejects `ownerProof`/`answeredBy`/`attestation`; deterministic id collapses a redelivery and separates an archive notice; 8 KiB cap) + test 17 of #1206 (the real owner answer `Réponse : D1 A · D2 B` binds both decisions).
+  - [x] `packages/comments/tests/decision-answer-reducer.spec.ts`: #1204 F-2/F-3 RED tests (edit after delivery supersedes with notice `edited`; archive after delivery supersedes with notice `archived`, re-archive keeps `archived`; a non-bound comment never supersedes a bound answer) + fixture-driven tests over recorded fixtures 1–2 (witness `threadReleaseId === publishedReleaseId` proves G1; the archived fixture comment binds `archived`; the stale fixture comment binds `stale-release`; an edit of the delivered answer supersedes with notice `edited`).
+  - [x] Lot gate: `make typecheck-comments` + `make test-comments` (19 files, 149 tests) + `make build-comments` green.
 
-- [ ] **Lot 3 — Out-of-cage git audit & CLI profiles (A.7-A.9, B2, B4, M3)**
-  - [x] Implement `git-audit.ts` (lane-private `clone --shared`, safe alternate-object audit without `<wt>/.git` or lane config, author/trailer/extension+shebang Python checks, `refs/lanes/<runId>` promotion).
-  - [x] Implement `profiles/agy.ts` (Helium pins, safety argv, `trustedWorkspaces`, M3 pipe-only auth/403/ToS/denial detection, `quota-block` trip, deduped notice).
-  - [x] Implement `profiles/vibe.ts` (Mistral 5 Flash pins, verified argv, `0400` MCP-disabled `config.toml`, `/proc` cmdline check, `MISTRAL_API_KEY` envFile loader).
+- [x] **Lot 3 — Package release mechanics**
+  - [x] Bumped `packages/comments/package.json` to `0.5.0` (minor: new exported subpath; registry version is 0.4.0) and added the CHANGELOG entry and the README surface line.
+  - [x] `make pack-comments ENV=test-rf-s12` green (manifest guard PASS on 0.5.0).
 
-- [ ] **Lot 4 — Scope lifecycle, supervisor, runtime pin, CLI, package bump (A.10-A.12, N2, N3)**
-  - [x] Implement `scope-runner.ts` (transient supervisor user service, `h2a-agents-lanes.slice` lane scope, orphan reaper) and `teardown.ts` (compose down -v).
-  - [x] Implement `supervisor.ts` (post-gate timers, 1 s pipe+CPU idle watchdog, SIGTERM/SIGKILL reap, audits, N1 discard, atomic `result.json` + `.lane.json` + `.done`).
-  - [x] Implement `runtime-pin.ts` (Node >= 24.15.0 guard + pinned install plan), `doctor.ts`, and `index.ts` (`LanePilotPort`).
-  - [x] Implement `cli.ts` (`run`, `status`, `doctor`, `_supervise`), `scripts/install-lane-pilot.sh`, export `./workstation/lane-pilot` + bin `cluster-mesh-lane`, bump version to `0.36.0` with ranges and lockfile sync.
+- [x] **Lot 3b — BRRF-EX1: cluster-mesh peer compatibility with comments 0.5.0** (conductor decision 19/12 21:1x)
+  - [x] Widen the `@sentropic/comments` peer range to `^0.3.0 || ^0.4.0 || ^0.5.0` in `packages/cluster-mesh/package.json` and `COMMENTS_RANGE` in `src/modules/catalog.ts`; add the CHANGELOG entry.
+  - [x] Bump cluster-mesh 0.33.0 → 0.33.1 (patch): the `enforce-package-bump` CI gate requires a version bump for any `src/` change; the conductor's clause « do not bump unless a gate requires it » applies. Originally 0.31.5 → 0.31.6, then rebased to 0.33.0 → 0.33.1 after PR #1296 (0.33.0) merged on main. PR #1293 (rf-s36) carries its own 0.34.0 minor bump and rebases on main if it merges second — stated in the PR body. Ripple: `src/memory/host-entry.ts` publisher packageVersion, `tests/packaging/fixtures/selected/package.json` + `package-lock.json` tgz filename and version lines, root/api lockfiles (`make lock-root lock-api`).
+  - [x] Refresh the C0 live-corpus pins and the migration-test reverse edits in `tests/comments-contract-boundaries.spec.ts` for the 0.5.0 manifest and the new `src/index.ts` bytes.
+  - [x] Align the `tests/packaging/fixtures/selected/package-lock.json` cluster-mesh peer-range metadata line with the widened range (prepare-artifacts.spec.ts alignment gate).
+  - [x] Pin the `@sentropic/comments` entry in the `selected` fixture lock to the CI sibling candidate: version 0.4.0 → 0.5.0, resolved URL, and integrity `sha512-B36geIel…` (updated after each Helium fix round changed the pack bytes; the sha512 of the CI `package-candidates` archive, cross-checked by downloading the artifact and running `openssl dgst -sha512` — deterministic pack proven; precedent c7e8fd239 on origin/main). The fixture `package.json` spec follows to 0.5.0. Required by the `validate-cluster-mesh (lazy)` lane's `siblings` lock-integrity check.
+  - [x] Refresh the root and api lockfiles (`make lock-root lock-api`) for the widened range, the comments 0.5.0 workspace version and the cluster-mesh 0.33.1 workspace version. The ui lockfile keeps its own pinned cluster-mesh snapshot; no ui lock target exists and no CI gate reads its cluster-mesh peer range.
+  - [x] Lot gate: `make scope-check` PASS C2, `make test-cluster-mesh` (320 files, 3326 tests green), `make typecheck-cluster-mesh` + `make lint-cluster-mesh` green, `make consumer-contracts-verify` with the real CI changes context (api/ui/cluster_mesh/comments true) returns ok:true (selection full, no problems), all under `DOCKER_CONTEXT=kiri ENV=test-rf-s12`.
+  - [x] CI verification of the `validate-cluster-mesh` lanes, `build-api-image` and `enforce-package-bump` on the final head — all green (104 SUCCESS, 36 SKIPPED, 0 FAILURES).
 
-- [x] **Lot 5 — Unit & Linux namespace acceptance tests**
-  - [x] Add `tests/workstation/lane-pilot-policy.spec.ts` (A.1, N2).
-  - [x] Add `tests/workstation/lane-pilot-admission.spec.ts` (A.2, A.3, B5, M4, N3 lock).
-  - [x] Add `tests/workstation/lane-pilot-gate.spec.ts` (A.4).
-  - [x] Add `tests/workstation/lane-pilot-cage.spec.ts` (A.5, A.6, B1, B3, M2, N1).
-  - [x] Add `tests/workstation/lane-pilot-git-audit.spec.ts` (A.7, B2, B4).
-  - [x] Add `tests/workstation/lane-pilot-profiles.spec.ts` (A.8, A.9, M3).
-  - [x] Add `tests/workstation/lane-pilot-supervisor.spec.ts` (A.10, A.11, A.12, N3 service/reaper, doctor, CLI).
-  - [x] Update `tests/workstation/package-surface.spec.ts` and `tests/workstation/subpath-imports.spec.ts`.
+- [x] **Lot 4 — Final validation and PR**
+  - [x] Full gate: `make typecheck-comments`, `make test-comments` (19 files, 149 tests), `make build-comments`, `make pack-comments` all green under `nice -n 19`, `DOCKER_CONTEXT=kiri`, `ENV=test-rf-s12`.
+  - [x] `make scope-check ENV=test-rf-s12` clean (PASS C2) before the commits.
+  - [x] Push, open the PR ready (not draft) with this BRANCH.md as the body, watch CI with `gh`, fix every red job this branch causes.
+  - [x] Drive to merge-ready: pushed, CI green (104 SUCCESS, 36 SKIPPED, 0 FAILURES), every review finding closed. Do NOT merge — the conductor merges on the stp-apps recommendation.
+  - [ ] Cleanup: `make clean-node-modules`, `make down ENV=test-rf-s12`, purge test image tags.
 
-- [x] **Lot 6 — Final validation & draft PR**
-  - [x] Run bounded `make typecheck-cluster-mesh`, `make lint-cluster-mesh`, `make build-cluster-mesh`, and `make test-cluster-mesh` (`ENV=test-lane-pilot`).
-  - [x] Push `feat/cluster-mesh-lane-pilot` and open draft PR against `feat/cluster-mesh-workstation-core`.
-  - [x] Merge `origin/main`, keep `0.36.0` with ranges, fix Mistral review blockers/majors, re-run affected tests, push, and drive CI green.
-  - [x] Run `make clean-node-modules` and `make down ENV=test-lane-pilot`.
+## Feature: Cluster-Mesh Headless Lane Pilot (PR #1298, `feat/cluster-mesh-lane-pilot`)
+- [x] Objective: add `@sentropic/cluster-mesh/workstation/lane-pilot` and the `cluster-mesh-lane` CLI (`run`, `status`, `doctor`) as the headless mode of the workstation process pilot (Carbon v2 A.1-A.12 and Opus 5.5 v2 B1-B5, M2-M4, N1-N3).
+- [x] Scope / Guardrails: scoped to `packages/cluster-mesh/**` and `BRANCH.md`; isolated clone `/home/antoinefa/src/sentropic/tmp/clones/lane-pilot`; `DOCKER_CONTEXT=kiri`; bounded test runs (`--maxWorkers=1`, `nice -n 19`, `ENV=test-lane-pilot`, `API_PORT=9701 UI_PORT=6001 MAILDEV_UI_PORT=1701`).
+- [x] `BRLP-M1-DEFERRED` — `acknowledge`: Owner decision (20/12): M1 (TCP loopback isolation / `--unshare-net` + exact-host SNI relay) deferred to PR-3; known residual in PR-1 is shared host network namespace.
+- [x] `BRLP-EX1` — `package-lock.json`: Sync `packages/cluster-mesh` version entry to `0.36.0` (required by CI train lock-sync check in `.github/workflows/ci.yml`).
+- [x] `BRLP-VERSION` — `acknowledge`: Allocated version is `0.36.0` (skips `0.33.1` `#1292`, `0.34.0` `#1293`, `0.35.0` `#1282`, and `0.35.1` `#1292` rebased). Catalog `comments` range is `>=0.21.0 <0.37.0` with `COMMENTS_RANGE = '^0.3.0 || ^0.4.0 || ^0.5.0'` preserved from `origin/main`.
+- [x] `BRLP-N2-RUNTIME` — `acknowledge`: Node floor `>=24.15.0 <25.0.0 || >=25.9.0` enforced in `runtime-pin.ts` and `scripts/install-lane-pilot.sh`.
+- [x] `BRLP-M2-DOCKER` — `acknowledge`: Docker sockets hidden by default via `--tmpfs /run`; opt-in `allowDocker: true` requires canonical repo root in `dockerApprovedRepos` (`workstation.json` `0600`) and is recorded in receipts.
+- [x] `BRLP-VIBE-FLAGS` — `acknowledge`: Emits only verified `vibe` 3.2.7 flags (`--prompt-file`, `--model`, `--thinking`, `--workdir`, `--auto-approve`, `--output streaming`, `--time-limit`).
+- [x] `BRLP-PR-BASE` — `acknowledge`: `#1296` merged (`0.33.0`) and `#1292` merged (`0.35.1`); PR `#1298` merged `origin/main` keeping `0.36.0`.
+- [x] `BRLP-VALIDATION` — `acknowledge`: `typecheck-cluster-mesh`, `lint-cluster-mesh`, `build-cluster-mesh`, and `tests/workstation` / `tests/modules` / `tests/engram-memory/h2a-registry-entry.spec.ts` / packaging specs passed pre-resync; live `bwrap` namespace test remains a residual for a host Linux runner.
+- [x] `BRLP-MISTRAL-FIX` — `acknowledge`: Addressed Mistral cross-review (`REVIEW-mistral.md` at `9f6e6a6f2`): BLOCKER-1 (M4 `createFileCapacityAdmission`), BLOCKER-2 (B5 fail-closed `verifyCallerCgroup`), and Majors M1-M4.
+- [x] **Lot 0 — Baseline & constraints**: read rules/specs, verified branch and ports, recorded M1 deferral, initialized `BRANCH.md`.
+- [x] **Lot 1 — Policy, worktree, caller identity, admission (A.1-A.3, B5, M4, N3 lock)**: `types.ts`, `policy.ts`, `worktree.ts`, `caller-cgroup.ts`, `admission.ts`.
+- [ ] **Lot 2 — Profile gate & cage confinement (A.4-A.6, B1, B3, M2, N1)**: `profile-gate.ts`, `cage-sockets.ts`, `cage-mounts.ts`.
+- [ ] **Lot 3 — Out-of-cage git audit & CLI profiles (A.7-A.9, B2, B4, M3)**: `git-audit.ts`, `profiles/agy.ts`, `profiles/vibe.ts`.
+- [ ] **Lot 4 — Scope lifecycle, supervisor, runtime pin, CLI, package bump (A.10-A.12, N2, N3)**: `scope-runner.ts`, `teardown.ts`, `supervisor.ts`, `runtime-pin.ts`, `doctor.ts`, `index.ts`, `cli.ts`, `scripts/install-lane-pilot.sh`, export `./workstation/lane-pilot`, bin `cluster-mesh-lane`, version `0.36.0`.
+- [x] **Lot 5 — Unit & Linux namespace acceptance tests**: `lane-pilot-{policy,admission,gate,cage,git-audit,profiles,supervisor}.spec.ts`, updated `package-surface.spec.ts` and `subpath-imports.spec.ts`.
+- [x] **Lot 6 — Final validation & draft PR**: validated and pushed PR `#1298`.
+- [x] **Lot 7 — Resync with `origin/main` (#1292)**: merge `origin/main` (`035d4dd65`), keep `0.36.0` + `COMMENTS_RANGE` `^0.3.0 || ^0.4.0 || ^0.5.0`, regenerate locks via `make`, run `typecheck`/`lint`/`build`/scoped tests (`ENV=test-resync-1298`), commit & push, report CI state, clean up.
