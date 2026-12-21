@@ -67,7 +67,14 @@ test('Remote publication runs only on main pushes after single-image qualificati
     if (step.uses) assert.match(step.uses, /@[a-f0-9]{40}$/);
   }
   const commands = (publish.steps ?? []).flatMap((step) => step.run ? [step.run] : []);
-  assert.ok(commands.some((cmd) => cmd.includes('make ci-load-image IMAGE_KIND=remote ')));
-  assert.ok(commands.some((cmd) => cmd.includes('node scripts/ci/publish-remote-image.mjs')));
+  const loadIndex = commands.findIndex((cmd) => cmd.includes('make ci-load-image IMAGE_KIND=remote '));
+  const interopIndex = commands.findIndex((cmd) =>
+    cmd.includes('make -f packages/remote/Makefile test-remote-interop ')
+    && cmd.includes('REMOTE_IMAGE=sentropic-remote:test-ci-remote'),
+  );
+  const publishIndex = commands.findIndex((cmd) => cmd.includes('node scripts/ci/publish-remote-image.mjs'));
+  assert.ok(loadIndex >= 0, 'publish job must load the tested Remote image artifact');
+  assert.ok(interopIndex > loadIndex, 'publish job must run interop on the loaded image');
+  assert.ok(publishIndex > interopIndex, 'publish job must run interop before publishing');
   assert.ok(!commands.some((cmd) => /build-remote-image|docker build/.test(cmd)), 'publish job must never rebuild');
 });
