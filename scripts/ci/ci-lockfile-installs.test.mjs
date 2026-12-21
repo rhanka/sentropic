@@ -36,6 +36,16 @@ test('should reject range resolution in CI, container, Make and script install p
   assert.deepEqual(violations('api/Dockerfile', 'RUN rm /usr/local/bin/npx /root/.npm && ! command -v npx && test -e /app'), []);
 });
 
+test('should allow only the exact verbatim h2a port files their npm payload strings', () => {
+  const portFile = 'packages/cluster-mesh/src/workstation/local/h2a/runtime/upgrade/index.ts';
+  assert.deepEqual(violations(portFile, 'spawnSync("npm", ["i", "-g", "pkg@latest"])'), []);
+  assert.deepEqual(violations(portFile, 'const s = `npm i -g @sentropic/h2a@1.0.0`'), []);
+  // A different file with the same text is still refused.
+  assert.equal(violations('packages/cluster-mesh/src/workstation/local/h2a/runtime/other.ts', 'spawnSync("npm", ["i", "-g", "pkg@latest"])').length, 1);
+  // Only the npm-resolution check is waived: guarded authoring stays refused.
+  assert.equal(violations(portFile, 'node scripts/ci/lock-authoring.mjs --write-locks').length, 1);
+});
+
 test('should install tool graphs with npm ci and refuse uncommitted profiles', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lock-guard-'));
   try {
@@ -262,7 +272,7 @@ test('should install the locked transitive version even when upstream publishes 
 test('should keep reviewed exemptions owned and unexpired', () => {
   const root = new URL('../../', import.meta.url);
   const policy = JSON.parse(fs.readFileSync(new URL('.security/ci-lockfile-policy.json', root)));
-  for (const id of ['shared-node-tag']) {
+  for (const id of ['shared-node-tag', 'h2a-verbatim-port-npm-strings']) {
     const entry = policy[id];
     assert.ok(entry?.owner, `${id} owner`);
     assert.match(entry.review_by, /^\d{4}-\d{2}-\d{2}T00:00:00Z$/, `${id} UTC expiry`);
