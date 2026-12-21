@@ -79,7 +79,7 @@ export function dialWorkstation(options: WorkstationOptions): Promise<void> {
     const publishCatalogue = () => {
       const snapId = `snap-${++snapshots}`;
       const rows = options.sessions.map(({ sid, name }) => ({
-        sid, name, operable: true, generation: 1, incarnation: 'inc-1', workStatus: 'working', cliHost: 'gate-host',
+        sid, name, operable: true, generation: 1, incarnation: 'inc-1', workStatus: 'working', cliHost: 'gate-host', workspaceId: 'ws-gate',
       }));
       sendCredited({ t: 'cat.snapshot.part', ch: 1, catSeq: ++catSeq, nodeId: tier.nodeId, snapId, part: 0, rows });
       sendCredited({

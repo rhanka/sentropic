@@ -1,0 +1,52 @@
+{
+  "request": {
+    "method": "tools/call",
+    "params": {
+      "name": "artifacts_comments_list",
+      "arguments": {
+        "artifactId": "18046693-ade6-4a87-8cfe-5f8ddba8829c"
+      }
+    }
+  },
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "isError": false,
+      "structuredContent": {
+        "items": [
+          {
+            "commentId": "00000005-1111-4111-8111-111111111111",
+            "threadId": "00000003-1111-4111-8111-111111111111",
+            "anchor": "s1",
+            "threadReleaseId": "489208b0-f4bb-4630-9200-12b098a0e399",
+            "principal": "d3902215cabc063a683c7bac30e1c04dfed0b04f762707ada98c10eff5111364",
+            "isOwner": true,
+            "attribution": {
+              "assertionClass": "self-declared",
+              "evidence": "user-account",
+              "variant": "human"
+            },
+            "via": "pages-browser-session",
+            "createdAt": "2026-12-19T22:42:48.899Z",
+            "editedAt": null,
+            "archived": false,
+            "body": "on-second-release"
+          }
+        ],
+        "truncated": false,
+        "nextCursor": "WzEsMTc5NzcyMDA0ODg5OSwiIl0"
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"items\":[{\"commentId\":\"00000005-1111-4111-8111-111111111111\",\"threadId\":\"00000003-1111-4111-8111-111111111111\",\"anchor\":\"s1\",\"threadReleaseId\":\"489208b0-f4bb-4630-9200-12b098a0e399\",\"principal\":\"d3902215cabc063a683c7bac30e1c04dfed0b04f762707ada98c10eff5111364\",\"isOwner\":true,\"attribution\":{\"assertionClass\":\"self-declared\",\"evidence\":\"user-account\",\"variant\":\"human\"},\"via\":\"pages-browser-session\",\"createdAt\":\"2026-12-19T22:42:48.899Z\",\"editedAt\":null,\"archived\":false,\"body\":\"on-second-release\"}],\"truncated\":false,\"nextCursor\":\"WzEsMTc5NzcyMDA0ODg5OSwiIl0\"}"
+        }
+      ]
+    }
+  },
+  "witness": {
+    "publishedReleaseId": "489208b0-f4bb-4630-9200-12b098a0e399",
+    "firstReleaseId": "e89c8eac-f0ca-4953-91a0-f29ec41fd120"
+  }
+}

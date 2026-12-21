@@ -255,3 +255,13 @@ export {
   recoverPreparedSubmissionReceipt,
   verifyPreparedSubmission,
 } from './submissions.js';
+
+export type { ParsedAnswer } from './decision-answer/index.js';
+export {
+  decisionCodes,
+  formatAnswerComment,
+  formatOptionLabel,
+  optionCode,
+  parseResponseLine,
+  responseLine,
+} from './decision-answer/index.js';
