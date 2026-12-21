@@ -79,7 +79,15 @@ export function selectAffected({ graph, changedFiles, baseLock = null, headLock 
     for (const dir of lock.workspaces) seeds.add(dir);
   }
   const workspaces = affectedClosure(graph, seeds);
-  return { all: false, image, areas, workspaces, files, reason: lock.reason };
+  // B2 (Helium review): thread the reverse dependency map so the lane
+  // mapping can check, per affected workspace, whether its own consumer
+  // chain reaches a validation lane (an unconsumed workspace with no lane
+  // must select global, not zero checks).
+  const consumers = {};
+  for (const [dir, set] of graph.consumers ?? []) {
+    consumers[dir] = [...set];
+  }
+  return { all: false, image, areas, workspaces, files, consumers, reason: lock.reason };
 }
 
 // --- CLI -------------------------------------------------------------------
@@ -102,7 +110,11 @@ export function computeReport({ rootDir, base, head, readJsonFile = readJson, re
   let baseRootManifest = null;
   let headRootManifest = null;
   try {
-    changedFiles = git(rootDir, ['diff', '--name-only', base, head]).split('\n').filter(Boolean);
+    // M1 (Helium review): --no-renames so a rename reports BOTH the old and
+    // the new path. Without it `git diff --name-only` omits the old path, and
+    // moving a file out of a workspace (packages/a/x.ts -> docs/x.md) would
+    // not select packages/a or its dependants.
+    changedFiles = git(rootDir, ['diff', '--name-only', '--no-renames', base, head]).split('\n').filter(Boolean);
     if (changedFiles.includes('package-lock.json')) {
       baseLock = JSON.parse(git(rootDir, ['show', `${base}:package-lock.json`]));
       headLock = JSON.parse(git(rootDir, ['show', `${head}:package-lock.json`]));
@@ -121,6 +133,7 @@ export function computeReport({ rootDir, base, head, readJsonFile = readJson, re
     return { all: selection.all, image: selection.image,
       areas: [...(selection.areas ?? [])].sort(),
       workspaces: [...selection.workspaces].sort(), files: selection.files,
+      consumers: selection.consumers ?? {},
       reason: selection.reason };
   } catch (error) {
     return { all: true, image: true, areas: [], workspaces: graph.workspaceDirs, files: changedFiles,
@@ -147,7 +160,11 @@ export function computeLaneOutputs({ rootDir, base, head, passthrough = {} }) {
   try {
     const boundaries = loadBoundaries(rootDir);
     const lanes = computeLanes(report, { boundaries });
-    return { ...lanes, ...passthrough, affected_set_error: '' };
+    // Surface a fail-closed report's reason instead of hiding it behind an
+    // empty error string (Helium review minor): the selection is still
+    // fail-closed, but the operator must see why.
+    const error = report.all && report.reason ? String(report.reason) : '';
+    return { ...lanes, ...passthrough, affected_set_error: error };
   } catch (error) {
     return failClosed(`lane mapping error: ${error.message}`);
   }
@@ -175,14 +192,14 @@ if (invokedAsScript) {
     } catch (error) {
       passthrough = {};
     }
+    // Without --base the selection fails closed (every lane true); build the
+    // fail-closed outputs directly instead of computing a HEAD..HEAD diff
+    // only to overwrite it (Helium review minor).
     const outputs = base
       ? computeLaneOutputs({ rootDir, base, head, passthrough })
-      : computeLaneOutputs({ rootDir, base: 'HEAD', head, passthrough: {} });
-    if (!base) {
-      const failClosed = computeLanes({ all: true, image: true, areas: [], workspaces: [], files: [] });
-      Object.assign(outputs, failClosed, passthrough,
-        { affected_set_error: 'computation error: --base is required' });
-    }
+      : { ...computeLanes({ all: true, image: true, areas: [], workspaces: [], files: [] }),
+        ...passthrough,
+        affected_set_error: 'computation error: --base is required' };
     const outFile = process.env.GITHUB_OUTPUT;
     const lines = Object.entries(outputs).map(([key, value]) => `${key}=${value}`);
     if (outFile) {
