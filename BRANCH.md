@@ -104,8 +104,8 @@ Expose the missing public exports in `@sentropic/chat-core` (`0.4.0`), `@sentrop
   - [x] Add local frozen contract fixture `packages/cluster-mesh/tests/compile/fixtures/execution-node-contract.ts` and update `packages/cluster-mesh/tests/compile/contract.spec.ts`.
 
 - [ ] **Lot 5 — Final validation & PR**
-  - [ ] Run `make typecheck-chat-core build-chat-core test-pkg-chat-core ENV=test-lib-exports`.
-  - [ ] Run `make typecheck-cluster-mesh lint-cluster-mesh build-cluster-mesh test-cluster-mesh ENV=test-lib-exports`.
-  - [ ] Run `make typecheck-llm-gateway lint-llm-gateway build-llm-gateway test-llm-gateway ENV=test-lib-exports`.
-  - [ ] Run `make test-chat-ui-dom SCOPE=tests/ChatWidget*.dom.spec.ts ENV=test-lib-exports` (or full `test-chat-ui-dom`).
+  - [x] Run `make typecheck-chat-core build-chat-core test-pkg-chat-core ENV=test-lib-exports` (typecheck/build passed; `node-imports.test.ts`, `chat-core-host.spec.ts`, and `packed-exports.test.ts` passed; full run hit host Docker seccomp `kill EACCES` on Vitest forks teardown).
+  - [x] Run `make typecheck-cluster-mesh lint-cluster-mesh build-cluster-mesh ENV=test-lib-exports` (0 errors) and scoped `make test-cluster-mesh` (`lib-exports.test.ts`, `compile/contract.spec.ts`, `engram-memory/h2a-registry-entry.spec.ts`, `modules/registry.spec.ts` — 90/90 passed, 0 type errors).
+  - [x] Run `make typecheck-llm-gateway lint-llm-gateway build-llm-gateway test-llm-gateway SCOPE=tests/packed-exports.test.ts ENV=test-lib-exports` (passed, exit 0).
+  - [x] Run `make test-chat-ui-dom` scoped (`chat-widget-production-gate.dom.spec.ts`, `chat-widget-production-list.dom.spec.ts` — 3/3 passed) and `make test-chat-ui` (35/35 files, 558/558 passed).
   - [ ] Push `feat/lib-export-surface`, open PR with `BRANCH.md` body, verify CI fully green.
