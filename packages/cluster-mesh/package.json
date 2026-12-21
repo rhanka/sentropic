@@ -331,6 +331,10 @@
     "./workstation/process-pilot": {
       "types": "./dist/workstation/process-pilot/index.d.ts",
       "import": "./dist/workstation/process-pilot/index.js"
+    },
+    "./workstation/lane-pilot": {
+      "types": "./dist/workstation/lane-pilot/index.d.ts",
+      "import": "./dist/workstation/lane-pilot/index.js"
     }
   },
   "files": [
@@ -339,6 +343,7 @@
     "examples/memory-mcp-stdio.mjs",
     "docs/memory-mcp.md",
     "docs/memory-mcp-candidate.md",
+    "scripts/install-lane-pilot.sh",
     "contracts",
     "assets/storage",
     "README.md",
@@ -349,7 +354,8 @@
     "access": "public"
   },
   "bin": {
-    "session-archive": "./dist/session-archive/bin.js"
+    "session-archive": "./dist/session-archive/bin.js",
+    "cluster-mesh-lane": "./dist/workstation/lane-pilot/cli.js"
   },
   "engines": {
     "node": ">=24.15.0 <25.0.0 || >=25.9.0"
