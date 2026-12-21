@@ -67,7 +67,7 @@ describe('lock-fingerprint — derived P1 build inputs and provenance', () => {
 
   it('binds emitting commands, effective image tokens, and llm-mesh image bindings', () => {
     const toolchain = parseToolchainSpecs(REAL_MAKEFILE);
-    expect(toolchain.llmMeshDefault).toBe('node:24-bookworm-slim');
+    expect(toolchain.llmMeshDefault).toBe('ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd');
     expect(toolchain.llmMeshExport.value).toBe('$(MEMORY_L5_NODE_IMAGE)');
     for (const target of P1_PRODUCING_TARGETS) {
       expect(toolchain.images[target].length).toBeGreaterThan(0);
@@ -84,7 +84,7 @@ describe('lock-fingerprint — derived P1 build inputs and provenance', () => {
       'export LLM_MESH_NODE_IMAGE = $(MEMORY_L5_NODE_IMAGE)',
       'export LLM_MESH_NODE_IMAGE = node:22-bookworm-slim'))).not.toBe(base);
     expect(fingerprint(REAL_LOCK, REAL_MAKEFILE.replace(
-      'export LLM_MESH_NODE_IMAGE ?= node:24-bookworm-slim',
+      'export LLM_MESH_NODE_IMAGE ?= ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd',
       'export LLM_MESH_NODE_IMAGE ?= node:22-bookworm-slim'))).not.toBe(base);
   });
 
@@ -129,7 +129,7 @@ describe('lock-fingerprint — derived P1 build inputs and provenance', () => {
 
   it.each([
     ['llm-mesh export binding', REAL_MAKEFILE.replace('export LLM_MESH_NODE_IMAGE = $(MEMORY_L5_NODE_IMAGE)', '')],
-    ['llm-mesh default binding', REAL_MAKEFILE.replace('export LLM_MESH_NODE_IMAGE ?= node:24-bookworm-slim\n', '')],
+    ['llm-mesh default binding', REAL_MAKEFILE.replace('export LLM_MESH_NODE_IMAGE ?= ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd\n', '')],
   ])('fails closed on missing %s', (_, text) => {
     expect(() => parseToolchainSpecs(text)).toThrow(/build inputs/);
   });

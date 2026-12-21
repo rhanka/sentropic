@@ -1,0 +1,16 @@
+# Reusable rhanka/base-images rollout dispatcher (P1 dry-run only; PR opening is P3).
+name: base-images-dispatch
+
+on:
+  schedule:
+    - cron: '41 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  base-images:
+    uses: rhanka/base-images/.github/workflows/dispatch.yml@main
+    with:
+      dry-run: true
