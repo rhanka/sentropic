@@ -229,13 +229,19 @@ test('Decision offline mode is explicit, credential-free and cannot publish, whi
       assert.equal(evaluateSelection(jobs[name].if, lookup), value !== true, name);
     }
     const releaseLookup = (key) => key === 'needs.changes.result' ? 'success'
+      : key === 'vars.LEGACY_DEPLOY_PREPROD' ? ''
       : /^needs\..+\.result$/.test(key) ? 'success' : lookup(key);
-    for (const name of ['deploy-preprod', 'verify-train-lock-integrity']) {
-      assert.equal(evaluateSelection(jobs[name].if, releaseLookup), value !== true, name);
-    }
-    // Skipped publishers must still deploy ordinary main changes, never fixtures.
-    const skippedLookup = (key) => /^needs\..+\.result$/.test(key) ? 'skipped' : lookup(key);
-    assert.equal(evaluateSelection(jobs['deploy-preprod'].if, skippedLookup), value !== true);
+    assert.equal(evaluateSelection(jobs['verify-train-lock-integrity'].if, releaseLookup), value !== true, 'verify-train-lock-integrity');
+    // BR1294-EX2: deploy-preprod stays skipped unless LEGACY_DEPLOY_PREPROD == 'enabled'.
+    assert.equal(evaluateSelection(jobs['deploy-preprod'].if, releaseLookup), false, 'deploy-preprod default off');
+    const enabledReleaseLookup = (key) => key === 'vars.LEGACY_DEPLOY_PREPROD' ? 'enabled' : releaseLookup(key);
+    assert.equal(evaluateSelection(jobs['deploy-preprod'].if, enabledReleaseLookup), value !== true, 'deploy-preprod enabled');
+    // Skipped publishers must still deploy ordinary main changes when enabled, never fixtures or when disabled.
+    const skippedLookup = (key) => key === 'vars.LEGACY_DEPLOY_PREPROD' ? ''
+      : /^needs\..+\.result$/.test(key) ? 'skipped' : lookup(key);
+    assert.equal(evaluateSelection(jobs['deploy-preprod'].if, skippedLookup), false);
+    const enabledSkippedLookup = (key) => key === 'vars.LEGACY_DEPLOY_PREPROD' ? 'enabled' : skippedLookup(key);
+    assert.equal(evaluateSelection(jobs['deploy-preprod'].if, enabledSkippedLookup), value !== true);
   }
   for (const expression of Object.values(ci.env).filter((value) => value.includes('secrets.'))) {
     assert.match(expression, /inputs\.decision_fixtures_only != true && secrets\./);
@@ -851,7 +857,13 @@ test('consumer contracts: real UI dispatch qualifies PRs and retains main delive
         workflow: ci, workflowText, tuples, ref, event: ref === 'refs/heads/main' ? 'push' : 'pull_request',
         changes: { global: 'false', ui: 'true', api: String(shared), auth_ui: String(shared) } });
       assert.equal(result.ok, true, `${kind} ${ref}: ${result.problems.join('; ')}`);
-      assert.equal(result.required.some(row => row.identity === 'deploy-preprod'), ref === 'refs/heads/main');
+      assert.equal(result.required.some(row => row.identity === 'deploy-preprod'), false);
+      const enabledResult = verifyDispatch({ kind, slugs: shared ? ['auth-ui'] : [], boundaries,
+        workflow: ci, workflowText, tuples, ref, event: ref === 'refs/heads/main' ? 'push' : 'pull_request',
+        vars: { LEGACY_DEPLOY_PREPROD: 'enabled' },
+        changes: { global: 'false', ui: 'true', api: String(shared), auth_ui: String(shared) } });
+      assert.equal(enabledResult.ok, true, `${kind} ${ref} enabled: ${enabledResult.problems.join('; ')}`);
+      assert.equal(enabledResult.required.some(row => row.identity === 'deploy-preprod'), ref === 'refs/heads/main');
       const drift = structuredClone(tuples);
       Object.values(drift.after.api.closure).find(entry => typeof entry.integrity === 'string').integrity += '-changed';
       const changed = verifyDispatch({ kind, boundaries, workflow: ci, workflowText, tuples: drift,
