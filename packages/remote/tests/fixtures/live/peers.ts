@@ -49,7 +49,7 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
     } else if (frame.t === 'ping') {
       send({ t: 'pong', ch: 0, at: frame.at, ...(frame.probeId === undefined ? {} : { probeId: frame.probeId }) });
     } else if (frame.t === 'credit' && ch === 1 && seq === 2) {
-      const rows = sids.map((id) => ({ sid: id, name: id, workStatus: 'idle', cliHost: 'claude', operable: true, ...identity }));
+      const rows = sids.map((id) => ({ sid: id, name: id, workStatus: 'idle', cliHost: 'claude', operable: true, workspaceId: 'ws-live', ...identity }));
       send({ t: 'cat.snapshot.part', ch, catSeq: 1, nodeId, snapId: 's1', part: 0, rows });
       send({ t: 'cat.snapshot.end', ch, catSeq: 2, nodeId, snapId: 's1', partCount: 1, totalRows: rows.length, truncatedRows: 0 });
     } else if (frame.t === 'term.open') {
