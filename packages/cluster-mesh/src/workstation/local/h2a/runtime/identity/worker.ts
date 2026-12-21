@@ -230,7 +230,7 @@ process.on("message", (raw: unknown) => {
     phase = next;
     send({ kind: 'identity_phase', v: 1, phase });
   }, async () => {
-    if (req.attemptId !== undefined) { if (remainingMs() > 0) await new Promise<void>((resolve, reject) => { process.send!({ kind: "identity_started", v: 1 }, (sendError) => sendError ? reject(sendError) : resolve()); }); if (remainingMs() <= 0) throw new LockTimeoutError("identity", undefined, budgetMs); send({ kind: "identity_admitted", v: 1 }); }
+    if (req.attemptId !== undefined) { if (remainingMs() > 0) await new Promise<void>((resolve, reject) => { process.send!({ kind: "identity_started", v: 1 }, (sendError: Error | null) => sendError ? reject(sendError) : resolve()); }); if (remainingMs() <= 0) throw new LockTimeoutError("identity", undefined, budgetMs); send({ kind: "identity_admitted", v: 1 }); }
     return resolveWithRetry();
   });
   void resolution

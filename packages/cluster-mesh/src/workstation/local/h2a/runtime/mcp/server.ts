@@ -82,10 +82,15 @@ import {
   type McpToolDescriptor,
   type McpToolName
 } from "./tools.js";
+// PORT-EDGE: inject (P8)
 import {
   TRACK_READ_TOOL_DESCRIPTORS,
-  callTrackReadTool
-} from "@sentropic/track/mcp";
+  callTrackReadTool,
+  loadH2aRuntime,
+  loadProviderEvidence,
+  type H2aProviderEvidenceModulePort,
+  type H2aRuntimePort,
+} from "../../inject-ports.js";
 
 import { appendJsonlPrivate, h2aTrustAuditPath } from "../onboarding-core.js";
 import { randomUUID } from "node:crypto";
@@ -439,9 +444,8 @@ export function createMcpRunExecutor(
     // The journal may already hold child and brief admissions. Only a refusal
     // from this preflight proves that neither launcher could have started.
     // PORT-EDGE: inject (P8)
-    const runtimePackage: string = "@sentropic/h2a-runtime";
-    const runtime = await import(runtimePackage) as {
-      OnboardingLaunchError?: typeof import("@sentropic/h2a-runtime").OnboardingLaunchError;
+    const runtime = await loadH2aRuntime() as {
+      OnboardingLaunchError?: H2aRuntimePort["OnboardingLaunchError"];
       checkProfileTrustPreflightSync?: (input: { profile: string; cwd: string; env?: Readonly<NodeJS.ProcessEnv>; actor?: { instance?: string }; callerWorkspace?: string; strictPolicy?: boolean }) => { coverage?: string; trustedWorkspacesAdded?: readonly string[] } | undefined;
       launchVibeHeadless?: (
         run: H2aRunRequest & { detached: boolean; delegationEnv: Readonly<NodeJS.ProcessEnv>; liveSessions: (lane: string) => readonly string[] },
@@ -459,7 +463,7 @@ export function createMcpRunExecutor(
       preflightResult = runtime.checkProfileTrustPreflightSync(preflight);
     } catch (error) {
       if (runtime.OnboardingLaunchError && error instanceof runtime.OnboardingLaunchError) {
-        return error.toRunFailure(request.name);
+        return (error as Error & { toRunFailure: (name: string) => unknown }).toRunFailure(request.name);
       }
       throw error;
     }
@@ -544,15 +548,11 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
   const attachmentId = centralAttachmentId ?? crypto.randomUUID();
   // The runtime peer is optional. Only direct stdio can supply provider proof.
   // PORT-EDGE: inject (P8)
-  let directProvider: typeof import("@sentropic/h2a-runtime/provider-evidence").directProvider | undefined;
+  let directProvider: H2aProviderEvidenceModulePort["directProvider"] | undefined;
   if (transport === "stdio") {
-    try {
-      // PORT-EDGE: inject (P8)
-      const url = import.meta.resolve("@sentropic/h2a-runtime/provider-evidence");
-      directProvider = createRequire(import.meta.url)(fileURLToPath(url)).directProvider;
-    } catch (error) {
-      if (!["ERR_MODULE_NOT_FOUND", "ERR_PACKAGE_PATH_NOT_EXPORTED"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
-    }
+    void loadProviderEvidence()
+      .then((mod) => { directProvider = mod.directProvider; })
+      .catch(() => undefined);
   }
   const observe = () => directProvider?.(store.paths.root, attachmentId);
   const sessions = new SessionRegistry(options.root, {
@@ -972,7 +972,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       case "h2a_doctor_no_tmp":
         return inspectTempUsage(options.workspaceRoot ?? process.cwd());
       // PORT-EDGE: inject (P8)
-      case "h2a_workspace_lanes": return import("@sentropic/h2a-runtime").then(runtime => runtime.queryLanes(workspaceRoot));
+      case "h2a_workspace_lanes": return loadH2aRuntime().then(runtime => runtime.queryLanes?.(workspaceRoot));
       case "h2a_run":
         if (typeof args?.name === "string" && Object.keys(args).length === 1) {
           const previous = launch.request(args.name);

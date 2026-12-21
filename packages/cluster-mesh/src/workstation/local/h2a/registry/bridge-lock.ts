@@ -13,7 +13,8 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { trackRegistryPackageManifest } from "@sentropic/track/registry/manifest";
+// PORT-EDGE: inject (P8)
+import { trackRegistryPackageManifest } from "../inject-ports.js";
 import { canonicalJson, normalizeConfiguration, sha256Hex, validateRegistryEntry, type RegistryEntry } from "./descriptors.js";
 import { registryPackageManifest } from "./manifest.js";
 import { MEMORY_PROVIDER_ID, missingMemoryBuiltin } from "./memory-provider.js";

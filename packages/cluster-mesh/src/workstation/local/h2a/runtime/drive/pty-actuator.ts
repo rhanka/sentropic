@@ -19,7 +19,7 @@ import type {
   PtyActuatorPort,
   SessionTargetStatePort,
   TargetLiveness
-} from "@sentropic/cluster-mesh";
+} from "../../../../../index.js";
 
 const ACTUATOR_REF_PREFIX = "h2a-pty:v1:";
 

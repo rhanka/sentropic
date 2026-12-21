@@ -9,12 +9,16 @@
 import { parseArgs } from "node:util";
 
 // PORT-EDGE: inject (P8)
-import { deriveWebjobSigner } from "@sentropic/h2a-runtime/subcontractors/webjobs-auth";
-// PORT-EDGE: inject (P8)
-import { V2_KEYS, foldWebjobs, projectWebLanes } from "@sentropic/h2a-runtime/subcontractors/webjobs";
-// PORT-EDGE: inject (P8)
-import type { ExternalJobRecord, ProcessIdentity, WebjobCode, WebjobMutation }
-  from "@sentropic/h2a-runtime/subcontractors/webjobs";
+import {
+  deriveWebjobSigner,
+  V2_KEYS,
+  foldWebjobs,
+  projectWebLanes,
+  type ExternalJobRecordPort as ExternalJobRecord,
+  type ProcessIdentityPort as ProcessIdentity,
+  type WebjobCodePort as WebjobCode,
+  type WebjobMutationPort as WebjobMutation,
+} from "../../inject-ports.js";
 
 import { createLocalStore } from "../local-files/store.js";
 

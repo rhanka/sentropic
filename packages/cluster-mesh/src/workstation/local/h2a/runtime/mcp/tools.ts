@@ -1,7 +1,8 @@
 import { BROWSER_TOOL_DESCRIPTORS } from "../browser/tools.js";
 // PORT-EDGE: inject (P8)
 import { H2A_CLI_MCP_TOOL_NAMES } from "../../mcp.js";
-import { TRACK_READ_TOOL_DESCRIPTORS } from "@sentropic/track/mcp";
+// PORT-EDGE: inject (P8)
+import { TRACK_READ_TOOL_DESCRIPTORS } from "../../inject-ports.js";
 import { NATIVE_QUESTION_GUIDANCE } from "../../hosts/native-questions.js";
 
 export type McpToolName = (typeof H2A_CLI_MCP_TOOL_NAMES)[number];

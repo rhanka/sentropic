@@ -10,7 +10,8 @@ import { createHash } from "node:crypto";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { EventStore, Track } from "@sentropic/track";
+// PORT-EDGE: inject (P8)
+import { getTrackEngine } from "../../../inject-ports.js";
 
 import { MCP_AGY_LAUNCH_BUDGET_MS } from "../../onboarding-core.js";
 
@@ -796,7 +797,7 @@ function decisionSourceKey(
 }
 
 type LedgerResolution =
-  | { readonly track: Track }
+  | { readonly track: any }
   | { readonly reason: "track-ledger-unavailable" | "track-target-not-found" };
 
 /**
@@ -819,6 +820,8 @@ function resolveTrackLedger(
     const eventsPath = join(root, ".track", "events.jsonl");
     if (!existsSync(eventsPath)) continue;
     foundLedger = true;
+    // PORT-EDGE: inject (P8)
+    const { EventStore, Track } = getTrackEngine();
     const track = new Track(new EventStore(eventsPath), { by: LOOP_DECISION_ACTOR });
     const target = track.state().items.get(gate.target.itemId);
     if (target?.workspace === gate.target.workspace) return { track };

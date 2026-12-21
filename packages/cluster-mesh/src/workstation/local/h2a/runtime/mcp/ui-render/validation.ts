@@ -571,11 +571,9 @@ export function createUiRenderValidator(options: CreateUiRenderValidatorOptions)
   });
   let ports = options.ports;
   if (ports === undefined) {
-    // Focus publishes an import-only export. Resolve that public ESM export
-    // before loading it synchronously; never depend on its private dist path.
-    const { validateDecisionDossierDocument } = createRequire(import.meta.url)(
-      fileURLToPath(import.meta.resolve("@sentropic/focus/validate"))
-    ) as typeof import("@sentropic/focus/validate");
+    // PORT-EDGE: inject (P8)
+    const { getFocusDossierValidator } = createRequire(import.meta.url)("../../../inject-ports.js") as typeof import("../../../inject-ports.js");
+    const { validateDecisionDossierDocument } = getFocusDossierValidator();
     ports = {
       focus: createFocusPort({ validate: validateDecisionDossierDocument }),
       "bpmn-canvas": bpmnCanvasPort as SemanticPort

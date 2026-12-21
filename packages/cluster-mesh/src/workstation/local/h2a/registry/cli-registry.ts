@@ -23,7 +23,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { trackRegistryPackageManifest } from "@sentropic/track/registry/manifest";
+// PORT-EDGE: inject (P8)
+import { trackRegistryPackageManifest } from "../inject-ports.js";
 import {
   assertRegistryHost,
   installBridgeEntry,
@@ -987,7 +988,8 @@ export async function cmdRegistryBridge(
       return refuse("invalid_parameters", "lock selection does not equal the served surface; subset locks need a filtered server (not covered in this increment)");
     }
     const { H2A_CLI_MCP_TOOL_DESCRIPTORS } = await import("../runtime/mcp/tools.js");
-    const { TRACK_READ_TOOL_DESCRIPTORS: TRACK_DESCRIPTORS } = await import("@sentropic/track/mcp");
+    // PORT-EDGE: inject (P8)
+    const { TRACK_READ_TOOL_DESCRIPTORS: TRACK_DESCRIPTORS } = await import("../inject-ports.js");
     const trackNames = new Set<string>(
       (TRACK_DESCRIPTORS as ReadonlyArray<{ name: unknown }>).map((tool) => String(tool.name))
     );
