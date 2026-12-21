@@ -7,6 +7,8 @@ const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url),
 const node = [
   '.',
   './agent',
+  './live-document-port',
+  './assistant-rounds',
   './runtime/checkpoints', './runtime/checkpoints/checkpointState',
   './runtime/checkpoints/classifier', './runtime/checkpoints/index',
   './runtime/context', './runtime/context/context-entry', './runtime/context/module',
