@@ -87,9 +87,9 @@ Expose the missing public exports in `@sentropic/chat-core` (`0.4.0`), `@sentrop
   - [x] Add `./caller-auth/service-auth` and `./native-lifecycle` exports to `packages/llm-gateway/package.json` and bump `0.26.4 -> 0.27.0`.
   - [x] Add packed-tarball consumer test `packages/llm-gateway/tests/packed-exports.test.ts`.
 
-- [ ] **Lot 4 — Reverse-dependency fixes**
+- [x] **Lot 4 — Reverse-dependency fixes**
   - [x] Extract verbatim snippets from `ui/src/lib/components/ChatWidget.svelte` to `packages/chat-ui/tests/fixtures/chat-widget-snippets.svelte` and update `production-widget-snippets.ts`.
-  - [ ] Add local frozen contract fixture `packages/cluster-mesh/tests/compile/fixtures/execution-node-contract.ts` and update `packages/cluster-mesh/tests/compile/contract.spec.ts`.
+  - [x] Add local frozen contract fixture `packages/cluster-mesh/tests/compile/fixtures/execution-node-contract.ts` and update `packages/cluster-mesh/tests/compile/contract.spec.ts`.
 
 - [ ] **Lot 5 — Final validation & PR**
   - [ ] Run `make typecheck-chat-core build-chat-core test-pkg-chat-core ENV=test-lib-exports`.
