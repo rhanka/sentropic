@@ -42,6 +42,7 @@ Expose the missing public exports in `@sentropic/chat-core` (`0.4.0`), `@sentrop
   - `packages/cowork-desktop/package.json` (via `BRLX-EX1`)
   - `package-lock.json` (via `BRLX-EX1`)
   - `api/package-lock.json` (via `BRLX-EX1`)
+  - `api/tests/unit/gateway-package-version.test.ts` (via `BRLX-EX2`)
   - `ui/package-lock.json` (via `BRLX-EX1`)
   - `.github/workflows/ci.yml` (line 1386 only, via `BRLX-EX1`)
   - `packages/chat-ui/tests/fixtures/chat-widget-snippets.svelte`
@@ -64,6 +65,7 @@ Expose the missing public exports in `@sentropic/chat-core` (`0.4.0`), `@sentrop
 - `attention` (`BRLX-NOTE3`, 2026-12-20): `packages/llm-gateway/package.json` already exports `./auth` pointing to `./dist/caller-auth/service-auth.js`; `./caller-auth/service-auth` is added as an explicit alias alongside `./auth`. `packages/cluster-mesh/package.json` already exports `./engram-live` pointing to `./dist/live/index.js`; `./live` is added as an explicit alias alongside `./engram-live`.
 - `attention` (`BRLX-NOTE4`, 2026-12-20): `harness` CLI is not installed on PATH in this clone; branch and scope verified manually via `git branch --show-current` and `git diff --name-only`.
 - `acknowledge` (`BRLX-EX1`, 2026-12-20): Minor bump of `@sentropic/chat-core` to `0.4.0` causes `npm ci` (`install-internal-packages`) and `qualify-chat-pair` to fail with `ERESOLVE` because `chat-server`, `chat-ui`, `cowork-bridge`, and `cowork-desktop` declare `"@sentropic/chat-core": "^0.3.0"`. Exception widens those ranges to `"^0.3.0 || ^0.4.0"` with patch bumps (`0.4.2`, `1.3.1`, `0.2.1`, `0.2.3`) to satisfy `publishable-manifests.mjs` exact-artifact guard, updates matching version assertions and `.github/workflows/ci.yml:1386` (`sentropic-chat-ui-1.3.1.tgz`), and syncs workspace entries in `package-lock.json`, `api/package-lock.json`, and `ui/package-lock.json`. Rollback: revert the compatibility commit and lockfile sync commit.
+- `acknowledge` (`BRLX-EX2`, 2026-12-20): `api/tests/unit/gateway-package-version.test.ts:20` asserts the exact workspace version of `@sentropic/llm-gateway` (`'0.26.4'`); updated to `'0.27.0'` (test assertion only, no `api/src` change). Rollback: revert commit.
 
 ## AI Flaky tests
 - None expected; no AI tests touched in this branch.
