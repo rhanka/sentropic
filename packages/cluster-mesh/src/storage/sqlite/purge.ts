@@ -710,11 +710,18 @@ export class SqlitePurgeStore {
       phase = 'erasing_data';
       this.phaseHook?.('erasing_data');
     } else if (normChains.length > 0) {
-      // Same, when that earlier attempt went further: compact once more.
+      // Same, when that earlier attempt went further: compact once more. The
+      // phase goes back on disk first, so a death after the erasure cannot
+      // let the next attempt skip the compaction.
       const state = forkBackendScope(input.backend.scopeState(input.scope));
       if (forgetPurgedInputs(state, new Set(normChains))) {
-        publishScope(state);
+        this.#withImmediateTx(() => {
+          this.engine.db
+            .prepare("UPDATE cm_purge_jobs SET phase = 'scrubbing_temp' WHERE scope_key = ? AND intent_id = ?")
+            .run(scopeKey, input.intentId);
+        });
         phase = 'scrubbing_temp';
+        publishScope(state);
       }
     }
 
