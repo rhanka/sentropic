@@ -90,6 +90,8 @@ When no workstation is connected, the Remote page shows the commands of PATH §2
   - [x] F7/F8: feedback clearing, quoted placeholder and character refusal (tests in this commit).
   - [x] F9 (BRANCH): Lot 2 marked complete (its three items were already checked).
   - [x] Lot gate: `make -f packages/remote/Makefile test-remote ENV=test-remote-empty-page` — 777 tests, 680 pass, 0 fail, 97 skipped; `typecheck-remote` and `lint-remote` both pass (`tsc --noEmit`), after merging `origin/main` `d2f57d8b4` (merge commit `1ca3c54fc`). ENV carries the `test-` prefix the Makefile gate requires.
+  - [ ] **Lot 6 — Delta review corrections (REVIEW-opus-delta NO-GO on #1327)**
+  - [x] D1: the broker-side `offline` marker is counted in the browser catalogue credit (`broker.ts` publish only; pinned `catalogue.ts`/`flow.ts`/`transport.ts` digests untouched), so the page acknowledgement of the wire bytes never exceeds what the server sent. Test: real `receiveWindow` page accounting against the real broker in `workspace-catalogue.test.ts` (red: socket closed `protocol-error`).
   - [ ] UAT (preprod, after deploy): empty page shows the §2.3 commands, not "Missing on this site"; offline workstation shows connection commands again.
   - [ ] UAT (preprod, after deploy): copied feedback clears when the shown command changes.
 

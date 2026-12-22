@@ -3535,8 +3535,17 @@ export class RemoteBroker {
       }
     }
     // Browser-bound only: the marker never enters a trunk (h2a) record.
-    const write = (record: CatalogueRecord) => this.#sendBrowser(browser,
-      record.t === 'cat.snapshot.end' && offlineNodes.has(record.nodeId) ? { ...record, offline: true } : record);
+    const write = (record: CatalogueRecord) => {
+      if (record.t !== 'cat.snapshot.end' || !offlineNodes.has(record.nodeId)) {
+        return this.#sendBrowser(browser, record);
+      }
+      const marked = { ...record, offline: true };
+      if (!this.#sendBrowser(browser, marked)) return false;
+      // The catalogue counts the unmarked record; the page acknowledges the wire bytes.
+      browser.catalogue.credit.bytes +=
+        Buffer.byteLength(JSON.stringify(marked)) - Buffer.byteLength(JSON.stringify(record));
+      return true;
+    };
     const nextSequence = () => browser.sent + 1;
     if (!browser.catalogue.publish(entries, write, nextSequence) && browser.socket) {
       this.#dropBrowser(browser, 'protocol-error');

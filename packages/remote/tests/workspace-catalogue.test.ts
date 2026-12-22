@@ -8,7 +8,8 @@ import { preprodConfig } from './fixtures/config/activation.ts';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { BrokerAudit, type BrokerReceipt } from '../src/audit/broker.ts';
 import { RemoteBroker, type RemoteBrokerOptions } from '../src/broker/broker.ts';
-import type { BrowserFrame, BrowserSession, BrokerSocket, TrunkFrame } from '../src/broker/protocol.ts';
+import type { BrowserFrame, BrowserRecord, BrowserSession, BrokerSocket, TrunkFrame } from '../src/broker/protocol.ts';
+import { receiveWindow } from '../src/ui/catalogue/transport.ts';
 import { CatalogueReadModel } from '../src/catalogue/read-model.ts';
 import { createClusterMeshWorkspaceVerifier } from '../src/server/workspace-verifier.ts';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
@@ -316,9 +317,18 @@ test('a store that never answers refuses the workspace after 2 s, and a late ans
 test('broker marks the catalogue snapshot of a dropped node as offline', { timeout: 2_000 }, async (t) => {
   const s = scenario(t);
   const { browser, node } = await controlled(s);
-  browser.credit(1);
+  // The page side of the catalogue credit: `receiveWindow` counts the wire
+  // bytes of each frame it consumes and acknowledges them to the broker.
+  const page = receiveWindow(1, (record: BrowserRecord) => { browser.send(record); return true; });
+  page.grant();
   node.drop();
   const end = browser.socket.last('cat.snapshot.end');
   assert.equal(end.totalRows, 0);
   assert.equal(end.offline, true);
+  for (const frame of [...browser.socket.frames]) {
+    if (frame.t === 'cat.snapshot.part' || frame.t === 'cat.snapshot.end' || frame.t === 'cat.delta') {
+      page.consumed(Buffer.byteLength(JSON.stringify(frame)));
+    }
+  }
+  assert.equal(browser.socket.closed, undefined);
 });
