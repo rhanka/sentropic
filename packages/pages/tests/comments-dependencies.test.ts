@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { loadPgAssets } from '@sentropic/cluster-mesh/storage/postgres';
 
 const read = (path: string): string => readFileSync(new URL(path, import.meta.url), 'utf8');
 const manifest = JSON.parse(read('../package.json')) as {
@@ -95,4 +96,31 @@ test('the image installs the single package and no nested comments install', () 
   assert.doesNotMatch(dockerfile, /server\/comments\/package/);
   assert.doesNotMatch(dockerfile, /server\/comments\/node_modules/);
   assert.doesNotMatch(read('../../../Makefile'), /server\/comments\/package|cd server\/comments/);
+});
+
+// The ids and SHA-256 published in @sentropic/cluster-mesh 0.30.0, the version
+// production has applied. The receipts of an existing database record them, so
+// any change here is a migration, not a dependency bump.
+const COMMENTS_SQL_0_30_0 = [
+  ['cluster-mesh-pg/001-core@1', '40fa2bed5b4076860d505385f3e044bc60e74a2e1e1bfd524562cd911812c460'],
+  ['cluster-mesh-pg/002-map@1', '03a9c68bfb1ace1eb3c067a04d2293129f80d4cb354f28a22298bf66354b1dfc'],
+  ['cluster-mesh-pg/003-staged@1', '1d1c6bd83bb080ecde057181742554fddd2812f08d03ea16407bf3a77ba429d5'],
+  ['cluster-mesh-pg/004-queries@1', '17a5c4a78e20efa1c9a21f0112b5cbf70b9f9acaf8d577f2e16efc6759e4b295'],
+  ['cluster-mesh-pg/005-cleanup@1', 'f8fda33a8f9c167f53be412977418da063c1e14c0ed7f3d8a96a9feeba01fa5f'],
+  ['cluster-mesh-pg/006-staged-coverage@1', '82b4f485399fd195eaf5178144e23f6d6b26dd36010d78b05816b8e96079d75f'],
+  ['cluster-mesh-pg/007-consumed-counters@1', '545e6f9290cb7076717fc74c7f0d361d4f06241fbb23be702d6796b382b2c85f'],
+  ['cluster-mesh-pg/008-instance-ownership@1', 'd6a45b8760eaf783da6561f9b40d3bfff80807e6381cd0df3ebfe36c830c6554'],
+  ['cluster-mesh-pg/comments/001-projections@1', 'de0689eec0c3c172bc36e4a4a54b6b800fc9f291efcfecd121e9663f9d5cd60b'],
+  ['cluster-mesh-pg/comments/002-transport@1', '140b56c54aae928937c0214959deec74c4b9acf7d73a9c082f6f17e1e2f91c8e'],
+  ['cluster-mesh-pg/comments/003-exports@1', '3059a66a5f620eacb8f8f702fd68c9dcfd0aa13edfc8e9c0b7868b7455267ed2'],
+  ['cluster-mesh-pg/comments/004-authority@1', '4bc12c4aeb4f988fa30a1a5ff28d75059ea1a648c4d6e569fb61fca39842636b'],
+  ['cluster-mesh-pg/comments/005-lifecycle-evidence@1', 'cd53d617d2f2076456764d3224cee3549d4ee7f4e1c83743361f56682a06b87b'],
+  ['cluster-mesh-pg/comments/006-review-evidence@1', 'a058e7aebee898368d8f385874425596949e73d008283418bdcf63c6f5c815dd'],
+  ['cluster-mesh-pg/comments/007-by-thread@1', 'c67642ad31cf2235ccc0971ea1e134aa528695617a20656fa305fe5863491ac2'],
+];
+
+test('the installed cluster-mesh ships the comments SQL files of 0.30.0 unchanged', async () => {
+  // loadPgAssets hashes each file and refuses one that differs from its checksum.
+  const assets = await loadPgAssets({ comments: true });
+  assert.deepEqual(assets.map(({ id, checksum }) => [id, checksum]), COMMENTS_SQL_0_30_0);
 });
