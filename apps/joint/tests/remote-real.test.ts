@@ -71,8 +71,7 @@ test('both real functions run in one process, and Remote is not disturbed when P
   const { answers, slowestMs } = await stopWatching();
   t.diagnostic(`${answers} answers from Remote, slowest ${Math.round(slowestMs)} ms`);
   const functions = await program.functions();
-  // Pages may restart once here: see pages-alone.test.ts.
-  assert.equal(functions.remote!.restarts, 0);
+  assert.deepEqual([functions.pages!.restarts, functions.remote!.restarts], [0, 0]);
   assertNoSecret(program.output() + JSON.stringify(functions));
   assert.equal(await program.stop(), 0);
 });
