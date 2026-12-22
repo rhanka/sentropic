@@ -1,10 +1,11 @@
 import { projectArtifactHttpOutcome, type ArtifactApp } from '@sentropic/artifacts/http';
 import { ARTIFACTS_TOOL_DEFINITIONS, createArtifactsManifest, type ArtifactsToolName } from '@sentropic/artifacts/mcp-core';
 import { parseUploadPageCookie, renderUploadPageDocument } from '@sentropic/artifacts/server/upload-page';
+import { TEXT_MIME_RE } from '@sentropic/artifacts/server/mime';
 import { McpAuthError, type McpAuth } from '@sentropic/mcp-auth';
 import { userKeyFor } from '../adapters/s3.ts';
 import type { SiteActor } from '../ports.ts';
-import { largeBodyBytes } from '../body-admission.ts';
+import { largeBodyBytes, maxEditedOtherBytes, maxEditedTextBytes } from '../body-admission.ts';
 import type { createPagesArtifactApplication } from './artifact-application.ts';
 import { deleteConfirmationPath } from './delete-confirmation.ts';
 import type { PagesComments } from '../comments/comments.ts';
@@ -57,20 +58,42 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
   // The place for large bodies also covers bytes read from the storage. A revert or an edit of a small
   // release does without it, so that it is not refused during a large upload. Its size comes from the
   // release itself; everywhere else the size is only declared, or not known before the bytes are loaded.
+  // Returns the refusal of an edit whose release would end the process.
   async function claimStorage(name: ArtifactsToolName, input: unknown, actor: Actor, claim: () => void) {
     const args = (input ?? {}) as Record<string, unknown>;
     if (!readsStorage(name, args)) return;
-    const revert = name === 'artifacts_revert';
-    const releaseId = revert ? args.targetReleaseId : args.edits !== undefined && args.expectedCurrentReleaseId;
-    if (typeof args.artifactId === 'string' && typeof releaseId === 'string') {
-      // An edit must find its release current: a conflict would load the current one instead.
-      const listed = await host.invoke('artifacts_list_assets',
-        { artifactId: args.artifactId, state: 'released', limit: 100, ...(revert && { releaseId }) }, actor);
-      const release = listed.ok && listed.result.body as { releaseId?: string; nextCursor?: string; assets?: { size: number }[] };
-      if (release && release.releaseId === releaseId && release.nextCursor === undefined &&
-          release.assets && release.assets.reduce((total, { size }) => total + size, 0) <= largeBodyBytes) return;
+    const edits = name === 'artifacts_publish';
+    const releaseId = edits ? args.expectedCurrentReleaseId : name === 'artifacts_revert' && args.targetReleaseId;
+    const release = typeof args.artifactId === 'string' && typeof releaseId === 'string'
+      ? await releaseSize(args.artifactId, releaseId, actor) : undefined;
+    if (edits && release && release.text / maxEditedTextBytes + release.other / maxEditedOtherBytes > 1) {
+      return Response.json({ code: 'release_too_large_to_edit', message: 'The files of this version are too large to edit in place: ' +
+        `at most ${maxEditedTextBytes / 2 ** 20} MiB of text or ${maxEditedOtherBytes / 2 ** 20} MiB of other files. ` +
+        'Publish the whole page again with signed uploads (artifacts_create_upload) or with the publication form.' }, { status: 413 });
     }
+    // An edit of another release than the current one ends in a conflict, which loads the current one.
+    if (release && release.text + release.other <= largeBodyBytes && (!edits || await isCurrent(args.artifactId, releaseId, actor))) return;
     claim();
+  }
+
+  async function releaseSize(artifactId: string, releaseId: string, actor: Actor) {
+    const size = { text: 0, other: 0 };
+    let cursor: string | undefined;
+    do {
+      const listed = await host.invoke('artifacts_list_assets',
+        { artifactId, releaseId, state: 'released', limit: 100, ...(cursor && { cursor }) }, actor);
+      if (!listed.ok) return;
+      const page = listed.result.body as { releaseId?: string; nextCursor?: string; assets: { mimeType: string; size: number }[] };
+      if (page.releaseId !== releaseId) return;
+      for (const file of page.assets) size[TEXT_MIME_RE.test(file.mimeType) ? 'text' : 'other'] += file.size;
+      cursor = page.nextCursor;
+    } while (cursor);
+    return size;
+  }
+
+  async function isCurrent(artifactId: unknown, releaseId: unknown, actor: Actor) {
+    const found = await host.invoke('artifacts_list_assets', { artifactId, state: 'released', limit: 1 }, actor);
+    return found.ok && (found.result.body as { releaseId?: string }).releaseId === releaseId;
   }
 
   async function mcp(request: Request, actor: Actor, read: () => Promise<Record<string, unknown>>, claim: () => void) {
@@ -126,7 +149,8 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
         }
         if (readOnly && !allowedDuringCutover(name)) return error(503, 'pages_read_only');
         if (!uploadPageEnabled(name)) return error(503, 'browser_upload_unavailable');
-        await claimStorage(name, args.arguments, actor, claim);
+        const refused = await claimStorage(name, args.arguments, actor, claim);
+        if (refused) return refused;
         const result = await host.invoke(name, args.arguments ?? {}, actor);
         const projected = projectArtifactHttpOutcome(result, true).body;
         return reply({ isError: !result.ok, structuredContent: projected,
@@ -286,7 +310,8 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     if (!uploadPageEnabled(name)) return error(503, 'browser_upload_unavailable');
     const { workspaceRef, ...args } = method === 'GET' ? Object.fromEntries(url.searchParams) : await read();
     if (workspaceRef !== undefined && workspaceRef !== 'personal') return error(403, 'forbidden');
-    await claimStorage(name, args, actor, claim);
+    const refused = await claimStorage(name, args, actor, claim);
+    if (refused) return refused;
     const result = projectArtifactHttpOutcome(await host.invoke(name, args, actor), true);
     return Response.json(result.body, { status: result.status });
   };
