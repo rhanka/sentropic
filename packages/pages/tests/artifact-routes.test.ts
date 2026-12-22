@@ -44,7 +44,7 @@ async function serveShell(route: Route) {
     : route.fulfill({ status: 404 });
 }
 
-function fixture(overrides: Partial<PagesArtifactHost> = {}, browserUpload = false) {
+function fixture(overrides: Partial<PagesArtifactHost> = {}, browserUpload = false, claim?: () => void) {
   const calls: unknown[] = [];
   const artifactId = randomUUID();
   const sessionId = randomUUID();
@@ -88,7 +88,7 @@ function fixture(overrides: Partial<PagesArtifactHost> = {}, browserUpload = fal
   };
   const route = createPagesArtifactRoutes(host, false, browserUpload);
   const request = (path: string, args: Record<string, unknown> = {}, headers: Record<string, string> = sameOrigin(site)) =>
-    route(new Request(site + path, { method: 'POST', headers }), async () => args);
+    route(new Request(site + path, { method: 'POST', headers }), async () => args, claim);
   return { calls, artifactId, sessionId, signer, request };
 }
 
@@ -345,4 +345,20 @@ test('§8 Chromium stages and publishes a package through the real exchange, sto
     const object = await storage.store.get(`artifacts/${storageScopeId}/blobs/sha256/${digest}`);
     assert.deepEqual(object?.bytes, buffer);
   }
+});
+
+test('a file committed by the upload page takes the place for large bodies, after the page is checked', async () => {
+  let claims = 0;
+  const busy = new Error('upload_busy');
+  const { request, sessionId, signer } = fixture({}, true, () => { claims += 1; throw busy; });
+  const path = `/api/v1/artifacts/upload/${sessionId}/files/${randomUUID()}/commit`;
+  const args = { path: 'a.png', mimeType: 'image/png', size: 10, digest: 'sha256:0', idempotencyKey: 'key' };
+  const headers = (id: string) => ({ ...sameOrigin(site), 'X-Artifact-Upload': '1', Cookie: '__Host-artifacts_upload=' + signer.sign(id) });
+  assert.equal((await request(path, args, headers(randomUUID())))?.status, 403);
+  assert.equal(claims, 0);
+  // The refusal leaves before the storage: `commitFile` would throw another error.
+  await assert.rejects(request(path, args, headers(sessionId)), busy);
+  assert.equal(claims, 1);
+  assert.equal((await request(`/api/v1/artifacts/upload/${sessionId}/files`, args, headers(sessionId)))?.status, 201);
+  assert.equal(claims, 1, 'only a commit reads the file back');
 });

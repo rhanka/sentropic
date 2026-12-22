@@ -16,20 +16,34 @@ export const signedIn = { Authorization: 'Bearer owner' };
 /**
  * The real site router and its three publication routes (form, API and agent) over HTTP,
  * without a database: `publish` stands for the storage. The refusal steps are those of app.ts.
+ * `older` replaces the artifacts by the first version of Pages.
  */
-export async function startUploadSite(publish: (args: unknown) => Promise<void>, options: ServerOptions = {}) {
+export async function startUploadSite(publish: (args: unknown) => Promise<void>, options: ServerOptions = {},
+  older?: { legacy: object; session: object }) {
   const outcome = { ok: true, replayed: false, invocationId: 'test', commitState: 'not_committed',
     result: { status: 201, body: { artifactId: '11111111-1111-4111-8111-111111111111' } } };
   const actor = { iss: 'https://idp.example.test', sub: 'owner', name: 'Owner', email: 'owner@example.test',
     emailVerified: true, admin: false, exp: Math.floor(Date.now() / 1000) + 600,
     scopes: ['pages:artifacts:read', 'pages:artifacts:write'] };
   const attempts = { count: 0 };
+  /** The release that the storage holds, as artifacts_list_assets describes it. */
+  const stored = { releaseId: '22222222-2222-4222-8222-222222222222', size: 0 };
   const v1 = {
     artifacts: {
-      profile: compileArtifactsProfile(RADAR_ARTIFACTS_PROFILE),
+      profile: compileArtifactsProfile({ ...RADAR_ARTIFACTS_PROFILE, profileRevisionId: 'pages-artifacts.v2', resultEnvelopeVersion: 2,
+        requireExpectedCurrentReleaseId: true,
+        selectedCapabilities: [...new Set([...RADAR_ARTIFACTS_PROFILE.selectedCapabilities, 'artifacts_revert', 'artifacts_create_upload',
+          'artifacts_commit_upload', 'artifacts_list_assets', 'artifacts_publish_bundle', 'artifacts_publish_bundle_v2'] as const)],
+        operations: [...RADAR_ARTIFACTS_PROFILE.operations,
+          ...['create_upload', 'commit_upload', 'publish_bundle', 'publish_bundle_v2'].map((operation) =>
+            ({ operation, limits: { idempotencyKeyMaxUnits: 256 }, defaults: operation === 'create_upload' ? {} : { profile: {} } })),
+          { operation: 'list_assets', limits: { listAssetsLimitMin: 1, listAssetsLimitMax: 100 }, defaults: { limit: 20 } }] }),
       storageScopeId: 'test',
       actor: async (request: Request) => request.headers.has('authorization') ? actor : null,
       invoke: async (tool: string, args: unknown) => {
+        if (tool === 'artifacts_list_assets') {
+          return { ...outcome, result: { status: 200, body: { releaseId: stored.releaseId, assets: [{ size: stored.size }] } } };
+        }
         if (tool !== 'artifacts_ensure') await publish(args);
         return outcome;
       },
@@ -41,8 +55,9 @@ export async function startUploadSite(publish: (args: unknown) => Promise<void>,
     },
     browserUpload: false, readOnly: false, mcpAuth: null,
   } as unknown as Site;
-  const route = createSiteRouter({ shell: createShell(site, rawBase, 'v0'), zip: createZipReader(), v1,
-    auth: { session: async () => null } as unknown as SiteOptions['auth'],
+  const mode = (older ? { legacy: older.legacy } : { v1 }) as { v1: Site };
+  const route = createSiteRouter({ shell: createShell(site, rawBase, 'v0'), zip: createZipReader(), ...mode,
+    auth: { session: async () => older?.session ?? null } as unknown as SiteOptions['auth'],
     comments: { enabled: false } as SiteOptions['comments'], ready: async () => undefined });
   const server = createServer(options, async (req, res) => {
     const target = req.url!;
@@ -57,7 +72,7 @@ export async function startUploadSite(publish: (args: unknown) => Promise<void>,
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   return {
-    attempts, server, port: (server.address() as AddressInfo).port,
+    attempts, stored, server, port: (server.address() as AddressInfo).port,
     close: async () => {
       const closed = once(server, 'close');
       server.close();

@@ -169,3 +169,49 @@ test('memory stays flat while a refused body is dropped', { timeout: 30_000 }, a
   leave();
   accepted(await publishing, 'first upload');
 });
+
+test('files read back from the storage take the place too, unless their release is known to be small', { timeout: 30_000 }, async (t) => {
+  const { hold, send, stored } = await start(t);
+  const [form] = routes;
+  const artifactId = publication.artifactId;
+  const release = stored.releaseId;
+  const small = 'a small release does not wait';
+  const calls: [string, object, string?][] = [
+    ['artifacts_commit_upload', { artifactId, size: 10 }],
+    ['artifacts_publish_bundle', { artifactId, assets: [{ path: 'a.png', uploadId: release }] }],
+    ['artifacts_publish_bundle_v2', { artifactId, keepUnmodifiedPaths: true, expectedCurrentReleaseId: release }],
+    ['artifacts_revert', { artifactId, targetReleaseId: release }, small],
+    ['artifacts_publish', { artifactId, edits: [], expectedCurrentReleaseId: release }, small],
+    // The size of another release than the current one is not known.
+    ['artifacts_publish', { artifactId, edits: [], expectedCurrentReleaseId: artifactId }],
+  ];
+  for (const [name, args, withoutPlace] of calls) {
+    for (const route of [
+      { path: `/api/${name}`, headers: json, body: Buffer.from(JSON.stringify(args)) },
+      { path: routes[2].path, headers: json, body: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })) },
+    ]) {
+      const label = `${name} on ${route.path}`;
+      stored.size = 2 * mebibyte;
+      const upload = hold();
+      const uploading = send(form);
+      await upload.inStorage;
+      const refused = await send(route);
+      assert.deepEqual([refused.status, refused.headers['retry-after'], JSON.parse(refused.body)], [503, '5', { code: 'upload_busy' }], label);
+      stored.size = mebibyte;
+      const again = await send(route);
+      if (withoutPlace) accepted(again, `${label}: ${withoutPlace}`);
+      else assert.equal(again.status, 503, label);
+      upload.leave();
+      accepted(await uploading, label);
+
+      stored.size = 2 * mebibyte;
+      const reading = hold();
+      const read = send(route);
+      await reading.inStorage;
+      assert.equal((await send(form)).status, 503, `a large form during ${label}`);
+      reading.leave();
+      accepted(await read, label);
+      accepted(await send(form), `after ${label}`);
+    }
+  }
+});
