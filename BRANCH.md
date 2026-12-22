@@ -30,10 +30,10 @@
     - Rollback: revert that commit together with the manifest change.
   - [x] `BRJP1-EX4` (approved by the conductor): `packages/pages/README.md`, only the text about the deleted nested package.
     - Rationale: the README still describes a nested `server/comments` lock. Impact: documentation only. Rollback: restore the line.
-  - [x] `BRJP1-EX5` (approved by the conductor): `packages/pages/server/comments/driver.ts` and `packages/pages/tests/comments-driver.test.ts`.
-    - Rationale: the comments pools had no `error` listener, so a PostgreSQL restart stopped Pages.
-    - Impact: both files now differ from production (`280d4632a`). A lost connection logs one fixed line, without address, credential or content.
-    - Rollback: revert the commit.
+  - [x] `BRJP1-EX5` (approved by the conductor): `packages/pages/server/comments/driver.ts`, `packages/pages/server/v1/artifacts.ts`, `packages/pages/tests/comments-driver.test.ts` and `packages/pages/tests/database-connection-loss.test.ts` (new).
+    - Rationale: the comments pools had no `error` listener, and no pool listened to its checked-out connections, so a PostgreSQL restart stopped Pages.
+    - Impact: `driver.ts`, `v1/artifacts.ts` and `comments-driver.test.ts` now differ from production (`280d4632a`). An idle connection lost logs one fixed line, without address, credential or content. A request that loses its connection gets a 5xx answer and the next one works.
+    - Rollback: revert the commits.
 
   - [x] `BRJ22-EX1` (approved by the conductor): `.github/workflows/ci.yml`, one step in `validate-pages`.
     - Rationale: the database suites must run in CI. Impact: about 2 min more per run. Rollback: remove the step.
@@ -48,7 +48,7 @@
   - Full run: 300 passed, 26 skipped, 0 failed, then the host stopped before `v0-server` and `v0-sharing` reported.
   - These two files, run alone: 14 of 15 passed with `PAGES_TEST_APPARMOR=unconfined` and no browser. The 15th needs the browser and passed in the default run.
 - [ ] `BRJP1-FL7` — `attention`: `sentropic-apps` keeps the defect of `BRJP1-EX5` until Pages is delivered by the joint image.
-- [x] `BRJP1-FL8` — `clarification`: a listener on both pools was not enough. `pg-pool` only listens to idle connections, so a connection lost while checked out still stopped the process (seen in the test). Each connection of the comments pools now has its own listener.
+- [x] `BRJP1-FL8` — `clarification`: a listener on both pools was not enough. `pg-pool` only listens to idle connections, so a connection lost while checked out still stopped the process (seen in the test). Each connection of the comments and content pools now has its own listener. The session pool of `server/app.ts` only runs single `pool.query` calls, which `pg-pool` protects: its test passes without a change, so the file stays as in production.
 
 - [x] `BRJ22-FL1` — `clarification`: with a named Docker network, 14 of 21 database tests failed: Docker DNS stalled (`EAI_AGAIN` after 5 s, connection timeout after 2 s) while PostgreSQL was up. The suite now shares the network namespace of PostgreSQL and uses `127.0.0.1`.
 - [x] `BRJ22-FL2` — `attention`: the local Docker host stops without notice and its client can then wait for ever. The gate checks PostgreSQL every 5 s, ends the run and says that the outcome is not a test result. Seen working on real stops.
@@ -72,7 +72,7 @@
   - [x] Updated tests, taken as is: `tests/artifact-sharing-reader.test.ts`, `tests/fixtures/v0/server-http.ts`
   - [x] 4/4: `make test-pages SCOPE="tests/upload-publish-large-body.test.ts" API_PORT=8761 UI_PORT=5161 MAILDEV_UI_PORT=1061 ENV=test-pages-sync-server`
 - [x] **Lot 2 — Dependencies (#118)**
-  - [x] Taken as is: `server/v1/artifacts.ts`
+  - [x] Taken as is, then changed by `BRJP1-EX5`: `server/v1/artifacts.ts`
   - [x] `package.json` and lock: production versions, except `@sentropic/cluster-mesh` 0.45.0 and `parse5` 8.1.1; `hono` 4.13.23 and `@hono/node-server` 2.1.13 added
   - [x] Deleted: nested `server/comments` package and lock, its install in `Dockerfile` and the root `Makefile`, `tests/comments-lock.test.ts`, `tests/fixtures/comments-lock-plan.json`, `tests/fixtures/comments-resolve-probe.mjs`
   - [x] New assertion: the comments SQL files are identical in cluster-mesh 0.30.0 and 0.45.0
