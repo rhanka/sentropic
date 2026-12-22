@@ -71,7 +71,8 @@ for (const [tier, direction, keep, from, to, fromSecret, toSecret] of overlays) 
     assert.equal(policy.spec.ingress, undefined, 'nothing may reach the copy pod');
     const [names, near, old, ...others] = policy.spec.egress;
     assert.deepEqual(others, []);
-    assert.deepEqual(names, { to: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'kube-system' } } }],
+    assert.deepEqual(names, { to: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'kube-system' } },
+      podSelector: { matchLabels: { 'k8s-app': 'kube-dns' } } }],
       ports: [{ protocol: 'UDP', port: 53 }, { protocol: 'TCP', port: 53 }] });
     const ports = [{ protocol: 'TCP', port: 5432 }];
     const serverLabels = parse(source('db/base/statefulset.yaml')).spec.template.metadata.labels;
