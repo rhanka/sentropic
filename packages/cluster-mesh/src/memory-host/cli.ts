@@ -8,8 +8,9 @@ import type { ConsentTtyPort } from '../workstation/consent/tty-prompt.js';
 import { diagnoseMemoryState, type DoctorLine } from './doctor.js';
 import { enrolWorkspace } from './enrol.js';
 import type { MemoryHostRequest, MemoryHostStatus } from './host-contract.js';
-import { isRecording, readEnrolment } from './registry.js';
+import { isRecording, readEnrolment, resolveHookAccess } from './registry.js';
 import { disableWorkspace, revokeClient } from './revoke.js';
+import type { HookMessageV1, HookReplyV1 } from './wire.js';
 
 export interface MemoryCliDeps {
   readonly stateDir: string;
@@ -121,6 +122,23 @@ const doctor: MemoryCommand = async (args, deps) => {
   const lines = [...diagnoseMemoryState(deps.stateDir, now(deps)), service];
   for (const { level, check, detail } of lines) deps.out(`${level.padEnd(4)}  ${check}: ${detail}`);
   return lines.some(({ level }) => level === 'fail') ? REFUSED : DONE;
+};
+
+/** The block a CLI would receive at a session start, for the owner to read. It records nothing. */
+export const recall: MemoryCommand = async (args, deps) => {
+  const { cli: name, workspace } = read(args, ['cli', 'workspace']);
+  const [cli, startFolder] = [text(name), resolve(workspace === undefined ? '.' : text(workspace))];
+  const none = (reason: string): number => { deps.err(`No recall: ${reason}.`); return REFUSED; };
+  const access = resolveHookAccess(deps.stateDir, cli, startFolder);
+  if (!access.ok) return none(access.reason);
+  const message: HookMessageV1 = { schemaVersion: 'sentropic.memory-hook/v1', cli, moment: 'start', sessionId: 'cluster-mesh-memory-recall', startFolder, masked: 0 };
+  let reply: HookReplyV1 | undefined;
+  try {
+    reply = await deps.callService?.({ operation: 'hook', token: access.token, message }) as HookReplyV1 | undefined;
+  } catch { /* the service does not answer */ }
+  if (reply?.block === undefined) return none(reply?.reason ?? 'memory-service-unavailable');
+  deps.out(reply.block);
+  return DONE;
 };
 
 /** The commands of this lot. A later lot adds its own beside them. */
