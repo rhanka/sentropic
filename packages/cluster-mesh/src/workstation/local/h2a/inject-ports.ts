@@ -71,7 +71,7 @@ export type InjectionSeam =
 export interface InjectionManifestEntry {
   /** Seam id (the `registerX` function to call). */
   readonly seam: InjectionSeam;
-  /** h2a source that supplies the implementation (rhanka/h2a ae4e681a1). */
+  /** h2a source that supplies the implementation (rhanka/h2a v0.98.13-rc.17, 0f224e6c4). */
   readonly source: string;
   /** Behaviour before registration: `throws` on use, or `empty` collection. */
   readonly defaultBehavior: "throws" | "empty";
@@ -864,6 +864,13 @@ export interface HostPathsPort {
   readonly uiRenderInlineDir: string;
   /** Packaged Focus web app (`<root>/focus-app/`). */
   readonly focusAppDir: string;
+  /**
+   * Optional absolute path of a host module imported first in every
+   * spawned Focus build worker (`node --import <url>`), so the worker
+   * process registers the same injection seams as the host (D2): the
+   * worker is a fresh Node process whose module registry starts empty.
+   */
+  readonly workerPreload?: string;
 }
 
 /** Derives every host path from the h2a package root (upstream layout). */
@@ -910,6 +917,12 @@ export function getH2aEntrypointPath(): string {
 
 export function tryGetH2aEntrypointPath(): string | undefined {
   const value = tryGetHostPaths()?.entrypoint;
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+/** Fail-soft read of the optional Focus-worker preload module path. */
+export function tryGetWorkerPreload(): string | undefined {
+  const value = tryGetHostPaths()?.workerPreload;
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 

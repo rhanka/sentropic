@@ -71,6 +71,8 @@ export const H2A_DEEP_EXPORT_STEMS = [
   'runtime/governance/operator-seat-grant',
   'runtime/governance/reassert',
   'runtime/governance/reconcile',
+  'runtime/governance/seat-conductor',
+  'runtime/governance/seat-conductor-run',
   'runtime/governance/spawns',
   'runtime/governance/vibe-delegation',
   'runtime/handover/administration',
