@@ -202,14 +202,14 @@ make -f packages/remote/Makefile render-remote-preprod API_PORT=9221 UI_PORT=542
 
 ## Workspace authority
 
-Remote shows a session only when its workspace is verified. It reads the Cluster
-Mesh identity tables of schema `cm_identity`, in its own database, on every
-catalogue update. It calls no other service and has no fallback: a database error
+Remote shows a session only when its workspace is verified. For a session that names
+a workspace, it reads the Cluster Mesh identity tables of schema `cm_identity`, in
+its own database, on every catalogue update. It calls no other service and has no fallback: a database error
 hides the sessions. `remote_app` can only read these tables.
 
 The migration creates the four tables empty, and `/startupz` checks that Remote can
-read them, not that they hold rows. Until an operator loads them the catalogue
-stays empty. A session is shown when all of these hold:
+read them, not that they hold rows. Until an operator loads them, a session that names
+a workspace stays hidden. It is shown when all of these hold:
 
 | Table | Condition |
 | --- | --- |
@@ -222,6 +222,24 @@ The label is the first non-empty entry of `cm_workspaces.aliases` (a JSON array 
 strings), else `repo_identity`, else the workspace id. `tests/browser-gate/workspace.sql`
 is a complete example. Load the rows as `remote_migration` or the database
 superuser. The source of the rows is an owner decision.
+
+A session that names no workspace belongs to the personal workspace of the enrolled
+user, group "Personal". No row of `cm_identity` is needed. Remote derives it from its
+own records only: the live enrolment of that connection must have scope `personal`,
+and Cluster Mesh (`findWorkspaceOwner`) must name the same user as the owner of the
+workspace. An empty, malformed or unknown workspace id is refused, never treated as
+personal. Expected result before a rollout is `1`:
+
+```sql
+select count(*) from remote.cme_enrolments e
+  join remote.cme_workspaces w on w.mesh_id = e.mesh_id and w.tenant_id = e.tenant_id
+   and w.workspace_id = 'personal:' || e.user_id and w.user_id = e.user_id
+ where e.enrolment_ref = 'remote-pinned-node' and e.status = 'live'
+   and e.workspace_scope = 'personal';
+```
+
+Every other session stays hidden, counted as `catalogue-omitted` in the audit, and
+cannot be opened directly.
 
 `REMOTE_API_BASE_URL` and `REMOTE_API_BEARER_TOKEN_REF` no longer exist. Startup
 refuses them when set.

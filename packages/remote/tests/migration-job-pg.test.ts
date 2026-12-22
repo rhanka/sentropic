@@ -556,3 +556,21 @@ for (const member of [false, true]) {
     assert.equal(await startup(), 503, 'a missing identity table refuses startup');
   });
 }
+
+for (const [label, change, workspace] of [
+  ['shows a session that names no workspace', undefined, {}],
+  ['hides it when another user owns the personal workspace', "update remote.cme_workspaces set user_id = 'someone-else'", {}],
+  ['hides it when the personal workspace is missing', 'delete from remote.cme_workspaces', {}],
+  ['hides it when the enrolment has another scope', "update remote.cme_enrolments set workspace_scope = 'team'", {}],
+  ['hides a session with an empty workspace id', undefined, { workspaceId: '' }],
+  ['hides a session that names the personal workspace itself', undefined, { workspaceId: 'personal:owner' }],
+] as const) {
+  test('a live runtime ' + label, { skip }, async (t) => {
+    await setup();
+    const live = await liveRuntime(t, {}, { app: url(app), writer: url(writer) });
+    if (change) assert.ok((await inspect((client) => client.query(change))).rowCount! > 0, 'the change applies');
+    await workstation(t, live, ['s1'], 'state.active', workspace);
+    if (label.startsWith('shows')) await tab(t, live, 's1');
+    else await assert.rejects(tab(t, live, 's1'), /not-available/u);
+  });
+}
