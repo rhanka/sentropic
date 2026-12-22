@@ -7,10 +7,9 @@ import { LocalRefusal } from './server.js';
 export type LocalModuleName = 'memory' | 'messaging';
 /**
  * off: not started. starting: alive, not proven yet. restarting: waits before the next try.
- * degraded: five failures without a stable minute, still tried again. paused: its operator stopped it.
- * standby: the same program already runs outside this service.
+ * paused: its operator stopped it. standby: the same program already runs outside this service.
  */
-export type LocalModuleState = 'off' | 'starting' | 'serving' | 'restarting' | 'degraded' | 'paused' | 'standby';
+export type LocalModuleState = 'off' | 'starting' | 'serving' | 'restarting' | 'paused' | 'standby';
 /** What to do once the process has ended. */
 export type ExitDecision = 'restart' | 'paused' | 'standby';
 
@@ -33,6 +32,8 @@ export interface ModuleSpec {
 
 export interface LocalModuleStatus {
   readonly state: LocalModuleState;
+  /** Five failures or more in a row. The module is still tried again, and `state` still tells where it is. */
+  readonly degraded: boolean;
   readonly pid: number | undefined;
   /** Failures in a row, without a stable minute between them. */
   readonly failures: number;
@@ -49,6 +50,10 @@ export interface ModuleChild {
 }
 
 export const LOCAL_MODULE_READY = 'sentropic.local-module/ready';
+/** Time that a module has to stop, before a SIGKILL. */
+export const STOP_GRACE_MS = 10_000;
+/** A module that cannot close ends itself just before that. */
+const CLOSE_LIMIT_MS = STOP_GRACE_MS - 1_000;
 const STABLE_MS = 60_000;
 const DEGRADED_FAILURES = 5;
 const LONGEST_WAIT_MS = 60_000;
@@ -94,7 +99,7 @@ export type SpawnModule = (launch: ModuleLaunch, withSignal: boolean) => ModuleC
 
 /** Owns one child process. It never touches another module, nor a process that the child started. */
 export class ModuleProcess {
-  private state: Exclude<LocalModuleState, 'degraded'> = 'off';
+  private state: LocalModuleState = 'off';
   private reason: string | undefined;
   private child: ModuleChild | undefined;
   private launchedAt = 0;
@@ -108,9 +113,8 @@ export class ModuleProcess {
 
   status(): LocalModuleStatus {
     this.forgetOldFailures();
-    const trying = this.state === 'starting' || this.state === 'serving' || this.state === 'restarting';
     return {
-      state: trying && this.failures >= DEGRADED_FAILURES ? 'degraded' : this.state,
+      state: this.state, degraded: this.failures >= DEGRADED_FAILURES,
       pid: this.child?.pid, failures: this.failures, reason: this.reason,
     };
   }
@@ -141,11 +145,6 @@ export class ModuleProcess {
     this.move('off', undefined);
   }
 
-  async restart(): Promise<void> {
-    await this.stop();
-    this.start();
-  }
-
   /** Waits for the outcome of the current try, `timeoutMs` at most. */
   async settled(timeoutMs: number): Promise<LocalModuleStatus> {
     const deadline = Date.now() + timeoutMs;
@@ -159,7 +158,7 @@ export class ModuleProcess {
     return this.status();
   }
 
-  private move(state: Exclude<LocalModuleState, 'degraded'>, reason = this.reason): void {
+  private move(state: LocalModuleState, reason = this.reason): void {
     this.state = state;
     this.reason = state === 'off' ? undefined : reason;
     for (const wake of [...this.waiting]) wake();
@@ -233,20 +232,25 @@ export interface LocalModuleHost {
 
 /**
  * Module side of the contract. `start` must resolve only when the module can serve calls.
- * The module closes on SIGTERM, and also when the service disappears: no orphan keeps the store.
+ * The module closes on SIGTERM, and also when the service disappears: no orphan keeps the store. It has
+ * 9 s for that, even when `start` never ends.
  */
 export async function runLocalModule(start: () => Promise<{ close(): Promise<void> }>,
   host: LocalModuleHost = process as LocalModuleHost): Promise<void> {
   let running: { close(): Promise<void> } | undefined;
   let stopped = false;
   let closing = false;
+  let limit: NodeJS.Timeout | undefined;
   const close = (): void => {
     if (!running || closing) return;
     closing = true;
-    setTimeout(() => host.exit(1), 5_000).unref();
-    running.close().then(() => host.exit(0), () => host.exit(1));
+    running.close().then(() => { clearTimeout(limit); host.exit(0); }, () => host.exit(1));
   };
-  const stop = (): void => { stopped = true; close(); };
+  const stop = (): void => {
+    limit ??= setTimeout(() => host.exit(1), CLOSE_LIMIT_MS);
+    stopped = true;
+    close();
+  };
   for (const event of ['SIGTERM', 'SIGINT', 'disconnect'] as const) host.once(event, stop);
   try {
     running = await start();
