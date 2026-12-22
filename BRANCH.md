@@ -63,9 +63,9 @@ Build and test one image that holds the published Remote image untouched, Pages 
   - [x] Validate scope boundaries and declare exceptions.
 
 - [ ] **Lot 1 — Image, smoke and traffic on the JI-1 skeleton**
-  - [ ] `apps/joint/Dockerfile` and `apps/joint/Dockerfile.dockerignore`.
+  - [x] `apps/joint/Dockerfile` and `apps/joint/Dockerfile.dockerignore`.
   - [ ] `apps/joint/image.mk`: `build-joint-image`, `test-joint-image`, `traffic-joint-image`.
-  - [ ] Allowlist entry JI2-EX1.
+  - [x] Allowlist entry JI2-EX1.
   - [ ] Lot gate:
     - [ ] API tests: none touched. UI tests: none touched. E2E tests: none touched.
     - [ ] New image test `apps/joint/tests/image/smoke.test.ts`: Remote's files identical, no shell, no npm, no promzard, no `/srv` file missing, one cluster-mesh version, no Remote package reachable from Pages, read-only disk, user 1000, `JOINT_FUNCTIONS=pages` serves.
