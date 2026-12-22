@@ -194,7 +194,9 @@ until the next stop without a loss. After a power cut, or if memory crashes outs
 a stop, no such notice is shown.
 
 `cluster-mesh serve` needs a valid `/etc/machine-id`, and a state folder on ext4,
-xfs, btrfs or f2fs.
+xfs, btrfs or f2fs. If it ends with `service-lock-not-recovered`, check that no
+other `cluster-mesh serve` runs, then delete `service.lock` in
+`~/.local/state/sentropic/mesh`.
 
 | Reason | What to do |
 | --- | --- |
