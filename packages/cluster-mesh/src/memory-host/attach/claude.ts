@@ -7,7 +7,7 @@ const handler = { type: 'command', command: hookCommand('claude'), timeout: 5 };
 export const claudeTarget: AttachTarget = {
   folder: ({ home, env }) => folderOf(env.CLAUDE_CONFIG_DIR, join(home, '.claude')),
   file: 'settings.json',
-  edit: (text, mode) => editHookGroups(text, mode, [
+  edit: (text, mode) => editHookGroups('claude', text, mode, [
     { event: 'SessionStart', handler },
     { event: 'UserPromptSubmit', handler },
     // The two last tools give no text to record: they tell which prompts are scheduled.

@@ -50,6 +50,8 @@ const replace = (file: string, before: string | undefined, text: string): void =
     }
     if (readOrAbsent(file) !== before) throw Object.assign(new Error('changed'), { code: 'attach-file-changed' });
     renameSync(aside, file);
+    const folder = openSync(dirname(file), constants.O_RDONLY);
+    try { fsyncSync(folder); } finally { closeSync(folder); }
   } catch (error) {
     rmSync(aside, { force: true });
     throw error;
