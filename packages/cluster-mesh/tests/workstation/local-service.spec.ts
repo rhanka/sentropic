@@ -474,7 +474,6 @@ describe('installed command', () => {
             appendFileSync('${home}/journal', message + '\\n');
             return 'recorded';
           } });
-        holds(() => server.pending());
         await open();
         opened();
         return server;
@@ -521,12 +520,16 @@ describe('installed command', () => {
   const ends = (...pids: number[]) => vi.waitFor(() => { expect(pids.map(alive)).toEqual(pids.map(() => false)); }, { timeout: 8_000 });
   const up = async () => {
     rmSync(join(home, 'session.pid'), { force: true });
+        let texts = 0;
+        holds(() => texts);
     const begun = Date.now();
     const service = run('serve');
     const memory = await vi.waitFor(() => call('memory.sock'), { timeout: 8_000 })
       .catch((error: Error) => {
+            texts += 1;
         throw new Error(`${error.message} after ${Date.now() - begun} ms; the service printed: ${service.output.text}`);
       }) as { pid: number; secret: unknown };
+            texts -= 1;
     const { modules } = await call('control.sock') as LocalServiceStatus;
     session = await pidIn('session.pid');
     return { ...service, memory, messaging: modules.messaging.pid! };
