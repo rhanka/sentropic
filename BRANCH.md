@@ -386,6 +386,9 @@
 - [ ] `BRJP1-FL3` — `attention`: outside this scope, `packages/pages/Makefile` (`install-pages-comments`) and `packages/pages/README.md` still describe the deleted nested package. Owner proposed: J2-2 and DOC.
 - [x] `BRJP1-FL4` — `acknowledge`: `make lock-root` kept the stale nested `jose` 6.2.18 for an exact 5.10.0 pin. Its entry and the SDK entry under `packages/pages` were removed, then `make lock-root` resolved them again.
 - [x] `BRJP1-FL5` — `acknowledge`: in the root workspace only, root overrides give Pages `@hono/node-server` 2.1.6 and `svelte` 5.56.8. The Pages lock, used by its gates and image, has the pinned versions.
+- [ ] `BRJP1-FL6` — `attention`: the full Pages suite never finished in one local run, because the `kiri` Docker host restarts and because AppArmor blocks `kill` between processes of the container.
+  - Full run: 300 passed, 26 skipped, 0 failed, then the host stopped before `v0-server` and `v0-sharing` reported.
+  - These two files, run alone: 14 of 15 passed with `PAGES_TEST_APPARMOR=unconfined` and no browser. The 15th needs the browser and passed in the default run.
 
 ### AI Flaky tests
 - [x] None: no AI suite is in scope.
@@ -416,6 +419,8 @@
   - [x] Node 26, once, 127/127: `handler`, `mcp-oauth`, `head-prefix`, `focus-csp-i1`, `v0-oidc`, `v0-s3`
   - [x] 19/19: `make test-security-sca-gate-unit ... ENV=test-pages-sync-server`
   - [x] Clean install from the root lock: `make -f packages/remote/Makefile test-remote-workspace SCOPE="tests/enrollment-schema.test.ts" ... ENV=test-pages-sync-server`
-  - [ ] `make typecheck-pages lint-pages test-pages ... ENV=test-pages-sync-server`
+  - [x] `make typecheck-pages lint-pages ... ENV=test-pages-sync-server`: 0 errors, 0 warnings
+  - [ ] `make test-pages ... ENV=test-pages-sync-server`: `partial` locally, CI job `validate-pages` decides (see `BRJP1-FL6`)
+  - [ ] `make test-security-sca-gate ... ENV=test-pages-sync-server`: 12 lock files, 0 unregistered findings; 5 tool-catalog profiles of other packages could not be audited locally, CI decides
   - [x] No package version bump: `@sentropic/pages` is private.
-  - [ ] Pushed without a pull request; the conductor opens it with JP-2 and closes #1299.
+  - [x] Pushed without a pull request; the conductor opens it with JP-2 and closes #1299.
