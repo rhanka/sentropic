@@ -41,8 +41,10 @@ async function runMemory(argv: readonly string[], deps: LocalCliDeps): Promise<n
   return runMemoryCommand(argv, {
     stateDir: memoryStateDir, out: deps.out, err: deps.err,
     callService: (request) => callLocalSocket(memorySocket, deps.uid, request, { timeoutMs: 5_000 }),
-    moduleState: async () => (await callLocalSocket(controlSocket, deps.uid, { operation: 'status' }, { timeoutMs: 1_000 }) as LocalServiceStatus)
-      .modules.memory.state,
+    moduleState: async () => {
+      const { modules: { memory } } = await callLocalSocket(controlSocket, deps.uid, { operation: 'status' }, { timeoutMs: 1_000 }) as LocalServiceStatus;
+      return memory.degraded && memory.state !== 'serving' ? 'degraded' : memory.state;
+    },
   }, { ...MEMORY_COMMANDS, recall, ...createAttachCommands({ home: deps.env.HOME ?? homedir(), env: deps.env }) });
 }
 
