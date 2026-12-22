@@ -223,10 +223,12 @@ test('catalogue UI groups personal sessions and keeps their repository label', a
 });
 
 /** What the owner's browser receives for `rows`, and how a direct open of each one ends. */
-async function shown(rows: readonly Record<string, unknown>[], options: Partial<RemoteBrokerOptions>) {
+async function shown(rows: readonly Record<string, unknown>[], options: Partial<RemoteBrokerOptions>,
+  waiting?: (clock: Clock, received: readonly BrowserFrame[]) => Promise<void>) {
   const receipts: BrokerReceipt[] = [];
   const audit = new BrokerAudit({ log: () => {}, metric: () => {}, audit: { isReady: () => true, append: async (r) => { receipts.push(r); } } });
-  const broker = new RemoteBroker(new Clock(), audit, { barrierComplete: () => true, verifyWorkspace: async () => null, ...options });
+  const clock = new Clock();
+  const broker = new RemoteBroker(clock, audit, { barrierComplete: () => true, verifyWorkspace: async () => null, ...options });
   const trunkFrames: TrunkFrame[] = [];
   const attachment = { meshId: 'm', tenantId: 'sentropic', userId: 'owner-1', enrolmentRef: 'er-1', nodeId: 'n1' };
   const trunk = broker.connectTrunk(attachment, { write: (f) => { trunkFrames.push(f); return true; }, flush: async () => {}, close: () => {} }, () => true)!;
@@ -238,6 +240,7 @@ async function shown(rows: readonly Record<string, unknown>[], options: Partial<
   trunk.receive({ v: 1, ch: 1, s: 1, catSeq: 1, nodeId: 'n1', t: 'cat.snapshot.part', snapId: 'a', part: 0, rows: full }, 512);
   trunk.receive({ v: 1, ch: 1, s: 2, catSeq: 2, nodeId: 'n1', t: 'cat.snapshot.end', snapId: 'a', partCount: 1, totalRows: full.length, truncatedRows: 0 }, 128);
   for (let i = 0; i < 4; i += 1) await settle();
+  await waiting?.(clock, frames);
   full.forEach(({ sid }, i) => conn.receive({
     v: 1, t: 'term.open', ch: 2 + i, nodeId: 'n1', sid, mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24,
   }));
@@ -284,4 +287,28 @@ test('an unknown or malformed workspace id never falls back to the personal work
   });
   assert.equal(asked, 0);
   assert.deepEqual([result.rows.length, result.opens, result.refusedOpens, result.omitted], [0, 0, ids.length, ids.length]);
+});
+
+test('a store that never answers refuses the workspace after 2 s, and a late answer changes nothing', async () => {
+  const answers: ((value: { rows: Record<string, unknown>[]; rowCount: number }) => void)[] = [];
+  const silent = { query: () => new Promise<never>((resolve) => { answers.push(resolve as (typeof answers)[number]); }) };
+  let personal!: (workspaceId: string) => void;
+  const result = await shown([{ workspaceId: 'ws-1' }, {}], {
+    verifyWorkspace: createClusterMeshWorkspaceVerifier(silent),
+    personalWorkspace: () => new Promise((resolve) => { personal = resolve; }),
+  }, async (clock, received) => {
+    const published = () => received.some((frame) => frame.t === 'cat.snapshot.end');
+    for (const step of [1_999, 1, 1_999]) {
+      clock.advance(step);
+      await settle();
+      assert.equal(published(), false, 'each verification has its own 2 s');
+    }
+    clock.advance(1);
+    await settle();
+    assert.equal(published(), true);
+    personal('personal:owner-1');
+    for (const answer of answers) answer({ rows: identityTables().cm_workspaces, rowCount: 1 });
+    await settle();
+  });
+  assert.deepEqual([result.rows.length, result.opens, result.refusedOpens, result.omitted], [0, 0, 2, 2]);
 });
