@@ -86,5 +86,6 @@
 - [ ] **Lot 5 — Final validation**
   - [x] `make typecheck-pages lint-pages API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
   - [x] Full Pages suite with PostgreSQL before the three merges: 400 passed, 2 expected skips.
-  - [ ] The suites of the touched packages after the three merges.
+  - [x] After the three merges, on the workstation: root install, types of Pages, joint, artifacts and API, full Pages suite with PostgreSQL (400 passed, 2 expected skips), five API files (49 tests), `postgres-uploads` of artifacts.
+  - [ ] In CI only: the whole artifacts and API suites, cluster-mesh with its packaging fixture, the joint image and its peak.
   - [ ] CI green, with the peak step of `validate-joint`.
