@@ -1,0 +1,217 @@
+import { describe, expect, it } from 'vitest';
+import { Hono } from 'hono';
+import { createFeedbacksWriteLimiter } from '../src/feedbacks/limiter.js';
+import { createMemoryFeedbacksStorage } from '../src/feedbacks/memory.js';
+import { createFeedbacksRouter } from '../src/feedbacks/router.js';
+import type { FeedbacksAuthority } from '../src/feedbacks/storage.js';
+
+const authority: FeedbacksAuthority = {
+  async identify(request) {
+    const headers = (request as { headers: Record<string, string | null> }).headers;
+    const cookie = headers.cookie ?? '';
+    const match = /account=([^;]+)/.exec(cookie);
+    return match ? match[1] as string : null;
+  },
+  async canRate(accountId) {
+    return accountId !== 'banned';
+  },
+  async isModerator(accountId, app) {
+    return accountId === 'mod' && app === 'stp-games';
+  },
+  async canWriteText(accountId) {
+    return accountId !== 'notext';
+  },
+};
+
+const makeApp = (limiter = createFeedbacksWriteLimiter({ limit: 30 })) => {
+  const storage = createMemoryFeedbacksStorage();
+  const inner = createFeedbacksRouter({ storage, authority, limiter });
+  const app = new Hono();
+  app.route('/feedbacks', inner);
+  return { app, storage };
+};
+
+const asAccount = (accountId: string) => ({
+  cookie: `account=${accountId}`,
+  origin: 'https://games.example.test',
+  host: 'games.example.test',
+});
+
+const writeRating = (
+  app: Hono,
+  accountId: string,
+  body: Record<string, unknown>,
+  headers: Record<string, string> = {},
+) =>
+  app.request('/feedbacks/rating', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json', ...asAccount(accountId), ...headers },
+    body: JSON.stringify(body),
+  });
+
+const chessQuery = 'app=stp-games&kind=game&id=chess';
+
+describe('feedbacks routes', () => {
+  it('lets an anonymous caller read the aggregate and approved texts only', async () => {
+    const { app, storage } = makeApp();
+    await storage.put(
+      { target: { app: 'stp-games', kind: 'game', id: 'chess' }, accountId: 'a1', stars: 5, text: 'Great' },
+      '2026-12-22T22:00:00.000Z',
+    );
+    await storage.decide({ app: 'stp-games', kind: 'game', id: 'chess' }, 'a1', 'approved', '2026-12-22T22:00:00.000Z');
+
+    const aggregate = await app.request(`/feedbacks/aggregate?${chessQuery}`);
+    expect(aggregate.status).toBe(200);
+    await expect(aggregate.json()).resolves.toEqual({
+      target: { app: 'stp-games', kind: 'game', id: 'chess' },
+      count: 1,
+      average: 5,
+    });
+
+    const texts = await app.request(`/feedbacks/texts?${chessQuery}`);
+    expect(texts.status).toBe(200);
+    const textsBody = await texts.text();
+    expect(textsBody).toContain('Great');
+    expect(textsBody).not.toContain('a1');
+    expect(textsBody).not.toContain('@');
+
+    const mine = await app.request(`/feedbacks/mine?${chessQuery}`);
+    expect(mine.status).toBe(401);
+    await expect(mine.json()).resolves.toMatchObject({ code: 'unauthenticated' });
+
+    const put = await app.request('/feedbacks/rating', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', origin: 'https://games.example.test', host: 'games.example.test' },
+      body: JSON.stringify({ app: 'stp-games', kind: 'game', id: 'chess', stars: 4 }),
+    });
+    expect(put.status).toBe(401);
+  });
+
+  it('writes, reads own, changes back to received, and withdraws a rating', async () => {
+    const { app } = makeApp();
+    const put = await writeRating(app, 'a1', { app: 'stp-games', kind: 'game', id: 'chess', stars: 5, text: 'Great' });
+    expect(put.status).toBe(200);
+    await expect(put.json()).resolves.toMatchObject({ stars: 5, text: 'Great', textState: 'received' });
+
+    const mine = await app.request(`/feedbacks/mine?${chessQuery}`, { headers: asAccount('a1') });
+    expect(mine.status).toBe(200);
+    await expect(mine.json()).resolves.toMatchObject({ stars: 5, textState: 'received' });
+
+    const otherMine = await app.request(`/feedbacks/mine?${chessQuery}`, { headers: asAccount('a2') });
+    expect(otherMine.status).toBe(404);
+
+    const changed = await writeRating(app, 'a1', { app: 'stp-games', kind: 'game', id: 'chess', stars: 4, text: 'Changed' });
+    await expect(changed.json()).resolves.toMatchObject({ stars: 4, textState: 'received' });
+
+    const withdrawn = await app.request(`/feedbacks/rating?${chessQuery}`, { method: 'DELETE', headers: asAccount('a1') });
+    expect(withdrawn.status).toBe(200);
+    const again = await app.request(`/feedbacks/rating?${chessQuery}`, { method: 'DELETE', headers: asAccount('a1') });
+    expect(again.status).toBe(404);
+  });
+
+  it('enforces same-origin and JSON content type on writes', async () => {
+    const { app } = makeApp();
+    const badOrigin = await writeRating(
+      app,
+      'a1',
+      { app: 'stp-games', kind: 'game', id: 'chess', stars: 5 },
+      { origin: 'https://evil.example.test' },
+    );
+    expect(badOrigin.status).toBe(403);
+    await expect(badOrigin.json()).resolves.toMatchObject({ code: 'origin_mismatch' });
+
+    const badType = await app.request('/feedbacks/rating', {
+      method: 'PUT',
+      headers: { 'content-type': 'text/plain', ...asAccount('a1') },
+      body: 'stars=5',
+    });
+    expect(badType.status).toBe(415);
+    await expect(badType.json()).resolves.toMatchObject({ code: 'invalid_content_type' });
+  });
+
+  it('refuses a text the authority does not allow, explicitly, and writes nothing', async () => {
+    const { app, storage } = makeApp();
+    const response = await writeRating(app, 'notext', {
+      app: 'stp-games',
+      kind: 'game',
+      id: 'chess',
+      stars: 5,
+      text: 'Hello',
+    });
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({ code: 'text_not_allowed' });
+    expect(await storage.getOwn({ app: 'stp-games', kind: 'game', id: 'chess' }, 'notext')).toBeNull();
+
+    const ratingOnly = await writeRating(app, 'notext', { app: 'stp-games', kind: 'game', id: 'chess', stars: 5 });
+    expect(ratingOnly.status).toBe(200);
+  });
+
+  it('refuses a rating the authority denies', async () => {
+    const { app } = makeApp();
+    const response = await writeRating(app, 'banned', { app: 'stp-games', kind: 'game', id: 'chess', stars: 5 });
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({ code: 'denied' });
+  });
+
+  it('limits writes to the injected budget per account', async () => {
+    const { app } = makeApp(createFeedbacksWriteLimiter({ limit: 2, now: () => 0 }));
+    const body = { app: 'stp-games', kind: 'game', id: 'chess', stars: 5 };
+    expect((await writeRating(app, 'a1', body)).status).toBe(200);
+    expect((await writeRating(app, 'a1', body)).status).toBe(200);
+    const third = await writeRating(app, 'a1', body);
+    expect(third.status).toBe(429);
+    await expect(third.json()).resolves.toMatchObject({ code: 'rate_limited' });
+    expect((await writeRating(app, 'a2', body)).status).toBe(200);
+  });
+
+  it('keeps two apps and two accounts apart through the routes', async () => {
+    const { app } = makeApp();
+    await writeRating(app, 'a1', { app: 'stp-games', kind: 'game', id: 'chess', stars: 5 });
+    await writeRating(app, 'a1', { app: 'keynote', kind: 'game', id: 'chess', stars: 1 });
+    const games = await (await app.request('/feedbacks/aggregate?app=stp-games&kind=game&id=chess')).json();
+    const keynote = await (await app.request('/feedbacks/aggregate?app=keynote&kind=game&id=chess')).json();
+    expect(games).toMatchObject({ count: 1, average: 5 });
+    expect(keynote).toMatchObject({ count: 1, average: 1 });
+  });
+
+  it('moderates: list for moderators only, decision publishes the text', async () => {
+    const { app } = makeApp();
+    await writeRating(app, 'a1', { app: 'stp-games', kind: 'game', id: 'chess', stars: 5, text: 'Great' });
+
+    const forbidden = await app.request(`/feedbacks/moderation?${chessQuery}&state=received`, { headers: asAccount('a1') });
+    expect(forbidden.status).toBe(403);
+    await expect(forbidden.json()).resolves.toMatchObject({ code: 'forbidden' });
+
+    const list = await app.request(`/feedbacks/moderation?${chessQuery}&state=received`, { headers: asAccount('mod') });
+    expect(list.status).toBe(200);
+    await expect(list.json()).resolves.toMatchObject({
+      items: [{ accountRef: 'a1', text: 'Great', textState: 'received' }],
+    });
+
+    const publicBefore = await app.request(`/feedbacks/texts?${chessQuery}`);
+    await expect(publicBefore.json()).resolves.toEqual({ items: [], nextCursor: null });
+
+    const decision = await app.request('/feedbacks/moderation/decision', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...asAccount('mod') },
+      body: JSON.stringify({ app: 'stp-games', kind: 'game', id: 'chess', accountId: 'a1', decision: 'approved' }),
+    });
+    expect(decision.status).toBe(200);
+
+    const publicAfter = await app.request(`/feedbacks/texts?${chessQuery}`);
+    const body = await publicAfter.json();
+    expect(body.items).toHaveLength(1);
+    expect(body.items[0]).toMatchObject({ stars: 5, text: 'Great' });
+    expect(body.items[0]).not.toHaveProperty('accountRef');
+  });
+
+  it('returns stable codes without internal messages', async () => {
+    const { app } = makeApp();
+    const response = await writeRating(app, 'a1', { app: 'stp-games', kind: 'game', id: 'chess', stars: 9 });
+    expect(response.status).toBe(400);
+    const body = await response.text();
+    expect(body).toContain('invalid_rating');
+    expect(body).not.toContain('FeedbackError');
+    expect(body).not.toContain('at ');
+  });
+});
