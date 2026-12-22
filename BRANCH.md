@@ -74,6 +74,6 @@ One program that runs Pages alone, Remote alone, or both: one supervisor and one
     - [x] **E2E tests**: none touched; the image tests belong to JI-2 and JI-4.
 
 - [ ] **Lot 2 — Final validation**
-  - [ ] Whole `apps/joint` suite, zero skip.
-  - [ ] Remove the test volumes; push; report the head to the conductor.
+  - [x] Whole `apps/joint` suite on `92072bebf`: 46 of 46, zero skip, with Pages of this branch and with Pages of pull request A (`ad6cedb9f`).
+  - [x] Remove the test volumes; push; report the head to the conductor.
   - [ ] Pull request C, its CI and the removal of this file belong to JI-2.
