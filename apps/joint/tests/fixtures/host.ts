@@ -66,6 +66,7 @@ export function watchAnswers(call: () => Promise<Response>) {
       assert.equal(response.status, 200);
       await response.arrayBuffer();
       slowestMs = Math.max(slowestMs, performance.now() - asked);
+      assert.ok(slowestMs < 1_000, `an answer took ${Math.round(slowestMs)} ms`);
       answers += 1;
       await delay(100);
     }
