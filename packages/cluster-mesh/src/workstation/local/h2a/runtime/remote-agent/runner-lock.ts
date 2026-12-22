@@ -1,0 +1,290 @@
+/**
+ * H2A-RA r4 (BRIEF §3 "Startup rules", RED test RA-R4-01): the exclusive
+ * runner lock.
+ *
+ * Exactly one local runner may own the keyring/runner pair at a time. A second
+ * `up` must refuse rather than open a second trunk: two runners would publish
+ * two catalogues for one node key and the broker would see one identity
+ * claiming two links.
+ *
+ * Ownership is a HELD advisory record, not a bounded critical section. The
+ * lock file therefore cannot be the store's own lock (`withLockSync` already
+ * released that the moment `up` returned), so this module uses the record
+ * layout that module documents — complete, fsynced, published by an exclusive
+ * hard link, never replacing a live owner — and takes the exclusive-create
+ * fallback where the filesystem cannot link. Reclaiming a stale record stays
+ * the store's business (`liveness`); this module only reports the holder so the
+ * operator can act.
+ */
+
+import { closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
+import { dirname, join } from "node:path";
+import { randomBytes } from "node:crypto";
+
+import type { NodeKeyOptions } from "./keyring.js";
+import { resolveNodeKeyDir } from "./keyring.js";
+
+export const RUNNER_LOCK_FILENAME = ".runner.lock";
+/** How long a competing `up` waits for an owner that is releasing right now. */
+export const RUNNER_LOCK_WAIT_MS = 250 as const;
+export const RUNNER_LOCK_POLL_MS = 20 as const;
+
+export interface RunnerLockOwner {
+  readonly pid: number;
+  readonly hostname: string;
+  readonly startedAt: string;
+  readonly token: string;
+}
+
+export interface RunnerLockHandle {
+  /** Path of the published record. */
+  readonly path: string;
+  /** The record this handle published, for status and tests. */
+  readonly owner: RunnerLockOwner;
+  /** Is the record still exactly this handle's? */
+  held(): boolean;
+  /** Removes the record only while it is still this handle's. Idempotent. */
+  release(): void;
+}
+
+export type RunnerLockResult =
+  | { readonly ok: true; readonly handle: RunnerLockHandle }
+  | {
+      readonly ok: false;
+      readonly reason: "runner-lock-held" | "runner-lock-unavailable";
+      readonly holder?: RunnerLockOwner;
+      readonly message: string;
+    };
+
+/**
+ * BRIEF §3: "exactly one runner owns the active keyring/runner lock". The lock
+ * therefore sits in the KEYRING directory, next to the Ed25519 identity it
+ * guards, not in the runtime `remote-control/` store: a lock in a second place
+ * would let one runner hold the keyring while another held the store.
+ */
+export function resolveRunnerLockPath(options: NodeKeyOptions = {}): string {
+  return join(resolveNodeKeyDir(options), RUNNER_LOCK_FILENAME);
+}
+
+function parseOwner(raw: string): RunnerLockOwner | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const rec = parsed as Record<string, unknown>;
+  if (
+    typeof rec["pid"] !== "number" ||
+    !Number.isSafeInteger(rec["pid"]) ||
+    typeof rec["hostname"] !== "string" ||
+    typeof rec["startedAt"] !== "string" ||
+    typeof rec["token"] !== "string"
+  ) {
+    return null;
+  }
+  return {
+    pid: rec["pid"],
+    hostname: rec["hostname"],
+    startedAt: rec["startedAt"],
+    token: rec["token"]
+  };
+}
+
+/** Report the current holder without claiming anything. */
+export function readRunnerLockOwner(
+  options: NodeKeyOptions = {}
+): RunnerLockOwner | null {
+  try {
+    return parseOwner(readFileSync(resolveRunnerLockPath(options), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Does a lock record exist at all? Distinct from `readRunnerLockOwner`, which
+ * answers `null` for both "no record" and "unreadable record". The difference
+ * matters: an absent record is claimable, an unreadable one belongs to someone
+ * whose release we cannot see, so it is never waited out.
+ */
+function recordExists(options: NodeKeyOptions): boolean {
+  return existsSync(resolveRunnerLockPath(options));
+}
+
+function publish(path: string, owner: RunnerLockOwner): "published" | "exists" {
+  // The lock lives in the keyring directory, which a fresh node has not created
+  // yet: publishing must not depend on the caller having made it first.
+  try {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  } catch {
+    // a parent that cannot be created is reported by the write below
+  }
+  const raw = Buffer.from(`${JSON.stringify(owner)}\n`, "utf8");
+  const staging = `${path}.tmp-${owner.token}`;
+  const fd = openSync(staging, "wx", 0o600);
+  try {
+    writeFileSync(fd, raw);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  try {
+    linkSync(staging, path); // exclusive: never replaces an existing owner
+    return "published";
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") return "exists";
+    if ((err as NodeJS.ErrnoException).code === "EPERM" || (err as NodeJS.ErrnoException).code === "ENOTSUP") {
+      // Filesystem without hard links: exclusive-create is still a publish, and
+      // a record that appeared meanwhile is still someone else's.
+      let direct: number;
+      try {
+        direct = openSync(path, "wx", 0o600);
+      } catch (fallbackErr) {
+        if ((fallbackErr as NodeJS.ErrnoException).code === "EEXIST") return "exists";
+        throw fallbackErr;
+      }
+      try {
+        writeFileSync(direct, raw);
+        fsyncSync(direct);
+      } finally {
+        closeSync(direct);
+      }
+      return "published";
+    }
+    throw err;
+  } finally {
+    try {
+      // The link is the record now; the staging name is never visible as one.
+      unlinkSync(staging);
+    } catch {
+      // ignore cleanup failure
+    }
+  }
+}
+
+export interface AcquireRunnerLockOptions extends NodeKeyOptions {
+  readonly waitMs?: number;
+  readonly pollMs?: number;
+  readonly now?: () => number;
+  readonly sleep?: (ms: number) => void;
+  /**
+   * Runs INSIDE the claim, once the record is published, before the handle is
+   * returned. That is where a fresh `up` revokes every previous share (BRIEF
+   * §3: a fresh up starts with zero shared entries): the record that makes this
+   * claim the only runner and the revocation become the same event, and a claim
+   * that LOSES never runs it — a refused `up` must not strip the shares of the
+   * runner that is actually serving.
+   */
+  readonly onClaim?: () => void;
+}
+
+function heldRefusal(path: string, holder: RunnerLockOwner | null): RunnerLockResult {
+  return {
+    ok: false,
+    reason: "runner-lock-held",
+    ...(holder !== null ? { holder } : {}),
+    message:
+      `runner-lock-held: a local runner already owns ${path}` +
+      (holder !== null ? ` (pid ${holder.pid} on ${holder.hostname})` : "") +
+      "; run `h2a remote down` first"
+  };
+}
+
+const defaultSleep = (ms: number): void => {
+  const shared = new Int32Array(new SharedArrayBuffer(4));
+  Atomics.wait(shared, 0, 0, ms);
+};
+
+/**
+ * Claim the runner slot. A live record is a refusal, never a takeover: a
+ * competing `up` cannot decide that another process is dead.
+ */
+export function acquireRunnerLock(options: AcquireRunnerLockOptions = {}): RunnerLockResult {
+  const path = resolveRunnerLockPath(options);
+  const waitMs = options.waitMs ?? RUNNER_LOCK_WAIT_MS;
+  const pollMs = options.pollMs ?? RUNNER_LOCK_POLL_MS;
+  const sleep = options.sleep ?? defaultSleep;
+  const now = options.now ?? Date.now;
+  const startedAtMs = now();
+  const owner: RunnerLockOwner = {
+    pid: process.pid,
+    hostname: hostname(),
+    startedAt: new Date(startedAtMs).toISOString(),
+    token: randomBytes(16).toString("hex")
+  };
+
+  // Try BEFORE any side effect: a claim that cannot win must not act. Revoking
+  // shares for an `up` that is then refused would let a refused `up` strip the
+  // shares of the runner that is actually serving.
+  for (;;) {
+    const holder = readRunnerLockOwner(options);
+    if (holder !== null) {
+      if (now() - startedAtMs < waitMs) {
+        sleep(pollMs);
+        continue;
+      }
+      return heldRefusal(path, holder);
+    }
+    if (recordExists(options)) {
+      // Present but unparseable: no owner to report, no release to wait for.
+      return heldRefusal(path, null);
+    }
+    let published: "published" | "exists";
+    try {
+      published = publish(path, owner);
+    } catch (err) {
+      return {
+        ok: false,
+        reason: "runner-lock-unavailable",
+        message: `runner-lock-unavailable: cannot publish ${path} (${
+          err instanceof Error ? err.message : String(err)
+        })`
+      };
+    }
+    if (published === "published") break;
+    if (now() - startedAtMs >= waitMs) return heldRefusal(path, readRunnerLockOwner(options));
+    sleep(pollMs);
+  }
+
+  // The record is ours now, so the side effect that makes the claim true runs
+  // OUTSIDE the wait loop: a losing `up` never reaches it, and a corrupt record
+  // cannot replay it once per poll. A side effect that fails takes the record
+  // back down with it -- a claim whose revocation did not happen must not be
+  // visible as the active runner.
+  try {
+    options.onClaim?.();
+  } catch (err) {
+    if (readRunnerLockOwner(options)?.token === owner.token) {
+      try {
+        unlinkSync(path);
+      } catch {
+        // a claim that is already gone is the state we wanted
+      }
+    }
+    return {
+      ok: false,
+      reason: "runner-lock-unavailable",
+      message: `runner-lock-unavailable: claim side effect failed (${
+        err instanceof Error ? err.message : String(err)
+      })`
+    };
+  }
+
+  const handle: RunnerLockHandle = {
+    path,
+    owner,
+    held: () => readRunnerLockOwner(options)?.token === owner.token,
+    release: () => {
+      if (readRunnerLockOwner(options)?.token !== owner.token) return;
+      try {
+        unlinkSync(path);
+      } catch {
+        // a release that cannot unlink must not throw on a shutdown path
+      }
+    }
+  };
+  return { ok: true, handle };
+}
