@@ -35,6 +35,9 @@ async function startStorage(t: TestContext) {
       for await (const chunk of req) chunks.push(chunk);
       objects.set(key, Buffer.concat(chunks));
       res.end();
+    } else if (req.method === 'DELETE') {
+      objects.delete(key);
+      res.writeHead(204).end();
     } else if (req.method === 'GET' && objects.has(key)) {
       res.end(objects.get(key));
     } else {
@@ -74,7 +77,7 @@ export async function publish(session: Session, text: string) {
  * Returns the check of the thread: exactly this comment, neither lost nor doubled.
  */
 export async function comment({ session, principal }: Session, page: { artifactId: string; releaseId: string }, text: string,
-  onConflict?: () => void) {
+  onConflict?: () => void | Promise<void>) {
   const mount = `/api/comments/${page.artifactId}`;
   const headers = { ...http.sameOrigin(http.site), Cookie: session, 'Content-Type': 'application/json' };
   const scope = { tenantId: 'pages-preprod', workspaceId: `personal:${principal}` };
@@ -86,7 +89,7 @@ export async function comment({ session, principal }: Session, page: { artifactI
       scope, content, decisionRef: '', idempotencyKey: id, expected: { kind: 'creation', aggregateVersion: 0 } }) });
     let response = await send();
     for (let again = 0; onConflict && again < 4 && response.status === 503; again += 1) {
-      onConflict();
+      await onConflict();
       response = await send();
     }
     assert.equal(response.status, 200, response.body);
