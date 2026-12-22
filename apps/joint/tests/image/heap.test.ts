@@ -5,9 +5,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { port as fillingPort } from './fixtures/filling-remote/src/main.ts';
 import { call, functions, publish, startStack } from './fixtures/stack.ts';
 
-// A witness that a slow fill of one thread does not disturb the other one. It also passed on
-// the program that a full heap could stop (JI-1, 92072bebf), so it is not the proof of that
-// fix: the supervisor suite of the program is.
+// A witness that a slow fill of one thread does not disturb the other one. The crash of a full
+// heap is seen on CI runners only, and not every time: tests/memory.test.ts looks for it.
 
 /** Waits for one state of the program, and fails with the last one seen. */
 async function until(expected: Record<string, string>, seconds: number) {
@@ -43,7 +42,7 @@ test('Pages keeps answering while the thread of Remote fills its memory twice an
   try {
     for (const restarts of [1, 2]) {
       assert.equal((await fetch(`http://127.0.0.1:${fillingPort}/fill`)).status, 200);
-      await until({ pages: 'serving 0', remote: `serving ${restarts}` }, 60);
+      await until({ pages: 'serving 0', remote: `serving ${restarts} memory` }, 60);
     }
   } finally {
     watching = false;

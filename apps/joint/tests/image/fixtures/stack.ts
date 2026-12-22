@@ -18,11 +18,12 @@ const { ATTRIBUTION, BODY_CODEC } = await import(fromPages.resolve('/srv/pages/s
 
 export const call = http.client(ports.pages);
 
-/** What the program says of each function: its state and how often it started again. */
+/** What the program says of each function: its state, how often it started again, and why. */
 export async function functions() {
   const response = await fetch(`http://127.0.0.1:${ports.health}/functions`, { signal: AbortSignal.timeout(5_000) });
-  const { functions } = await response.json() as { functions: Record<string, { state: string; restarts: number }> };
-  return Object.fromEntries(Object.entries(functions).sort().map(([name, { state, restarts }]) => [name, `${state} ${restarts}`]));
+  const { functions } = await response.json() as { functions: Record<string, { state: string; restarts: number; lastRestart?: string }> };
+  return Object.fromEntries(Object.entries(functions).sort().map(([name, { state, restarts, lastRestart }]) =>
+    [name, [state, restarts, lastRestart].filter((word) => word !== undefined).join(' ')]));
 }
 
 async function startStorage(t: TestContext) {
