@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { request, type IncomingMessage, type ServerOptions } from 'node:http';
-import { setImmediate as turn, setTimeout as delay } from 'node:timers/promises';
+import { setImmediate as turn } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { signedIn, startUploadSite } from './fixtures/upload-site.ts';
-import { createBodyAdmission, maxEditedOtherBytes, maxEditedTextBytes, maxWaiting, maxWaitingPerOwner, maxWaitMs } from '../server/body-admission.ts';
+import { createBodyAdmission, maxEditedOtherBytes, maxEditedTextBytes, maxWaiting, maxWaitingBytes, maxWaitingBytesPerOwner, maxWaitingPerOwner, maxWaitMs } from '../server/body-admission.ts';
 import { client, rawBase, sameOrigin, site, streamPublish } from './fixtures/v0/server-http.ts';
 
 const mebibyte = 1024 * 1024;
@@ -68,7 +68,9 @@ async function start(t: TestContext, options?: ServerOptions) {
     const closed = new Promise((resolve) => { incoming.on('close', resolve); });
     return { req, closed, answer };
   };
-  return { ...upload, headers, send, hold, begin, failures };
+  // Resolves once the next request that needs a turn has asked for it, with the answer it will get.
+  const inLine = () => (once(upload.line, 'wait') as Promise<[{ answer: Promise<boolean> }]>).then(([asked]) => asked);
+  return { ...upload, headers, send, hold, inLine, begin, failures };
 }
 
 test('a second large body is refused with Retry-After on every route, then accepted', { timeout: 30_000 }, async (t) => {
@@ -178,7 +180,7 @@ test('memory stays flat while a refused body is dropped', { timeout: 30_000 }, a
 });
 
 test('stored files wait for the place, unless they are known to be small', { timeout: 30_000 }, async (t) => {
-  const { hold, send, stored } = await start(t);
+  const { hold, inLine, send, stored } = await start(t);
   const [form] = routes;
   const artifactId = publication.artifactId;
   const release = stored.releaseId;
@@ -201,11 +203,9 @@ test('stored files wait for the place, unless they are known to be small', { tim
       const uploading = send(form);
       await upload.inStorage;
       const reading = hold();
-      let started = false;
-      void reading.inStorage.then(() => { started = true; });
+      const queued = inLine();
       const read = send(route);
-      await delay(50);
-      assert.equal(started, false, `${label} waits`);
+      assert.equal(await Promise.race([queued.then(() => 'in line'), reading.inStorage.then(() => 'in the storage')]), 'in line', label);
       upload.leave();
       accepted(await uploading, label);
       await reading.inStorage;
@@ -226,39 +226,29 @@ test('stored files wait for the place, unless they are known to be small', { tim
 });
 
 test('a client that leaves the line does not get the place, and the line ends when the server closes', { timeout: 30_000 }, async (t) => {
-  const { headers, hold, port, send, server, stored } = await start(t);
+  const { headers, hold, inLine, port, send, server, stored } = await start(t);
   stored.size = 2 * mebibyte;
   const [route] = agentRoutes('artifacts_commit_upload', { artifactId: publication.artifactId, uploadId: stored.releaseId });
   const upload = hold();
   const uploading = send(routes[0]);
   await upload.inStorage;
-  const received = once(server, 'request') as Promise<[IncomingMessage]>;
+  const left = inLine();
   const req = request({ hostname: '127.0.0.1', port, path: route.path, method: 'POST', agent: false,
     headers: { Host: rawBase, ...headers, ...route.headers } });
   req.on('error', () => undefined);
   req.end(route.body);
-  const [incoming] = await received;
-  await delay(50);
-  const closed = once(incoming.socket, 'close');
+  const { answer } = await left;
   req.destroy();
-  await closed;
-  let started = 0;
-  const next = hold();
-  void next.inStorage.then(() => { started += 1; });
-  upload.leave();
-  accepted(await uploading);
-  await delay(50);
-  assert.equal(started, 0);
+  assert.equal(await answer, false);
 
-  const publishing = send(routes[0]);
-  await next.inStorage;
+  const queued = inLine();
   const waiting = send(route);
-  await delay(50);
+  await queued;
   server.close();
   const refused = await waiting;
   assert.deepEqual([refused.status, refused.headers['retry-after'], JSON.parse(refused.body)], [503, '5', busy]);
-  next.leave();
-  accepted(await publishing, 'the upload in progress ends');
+  upload.leave();
+  accepted(await uploading, 'the upload in progress ends');
 });
 
 test('the line is served in order, and is bounded in time, in number and for each account', async (t) => {
@@ -266,13 +256,13 @@ test('the line is served in order, and is bounded in time, in number and for eac
   const admission = createBodyAdmission();
   const caller = () => ({ socket: Object.assign(new EventEmitter(), { destroyed: false }) }) as unknown as IncomingMessage;
   const holder = caller();
-  assert.equal(await admission.wait(holder, 'a'), true);
-  assert.equal(await admission.wait(holder, 'a'), true, 'the holder may ask again');
+  assert.equal(await admission.wait(holder, 'a', 1), true);
+  assert.equal(await admission.wait(holder, 'a', 1), true, 'the holder may ask again');
   const callers = Array.from({ length: maxWaiting }, caller);
   const answers: string[] = [];
-  const line = callers.map((req, index) => admission.wait(req, `account ${Math.floor(index / maxWaitingPerOwner)}`)
+  const line = callers.map((req, index) => admission.wait(req, `account ${Math.floor(index / maxWaitingPerOwner)}`, 1)
     .then((granted) => { answers.push(`${index} ${granted}`); }));
-  assert.equal(await admission.wait(caller(), 'another account'), false, 'the line is full');
+  assert.equal(await admission.wait(caller(), 'another account', 1), false, 'the line is full');
   admission.release(callers[1]);
   admission.release(holder);
   await line[0];
@@ -281,31 +271,67 @@ test('the line is served in order, and is bounded in time, in number and for eac
   admission.release(callers[0]);
   await line[2];
   assert.deepEqual(answers, ['0 true', '1 false', '2 true']);
-  assert.equal(await admission.wait(caller(), 'account 1'), false, 'one account cannot fill the line');
+  assert.equal(await admission.wait(caller(), 'account 1', 1), false, 'one account cannot fill the line');
+  // This client has left, but its 'close' has not run yet.
+  Object.assign(callers[3].socket, { destroyed: true });
+  admission.release(callers[2]);
+  await line[4];
+  assert.deepEqual(answers.slice(3), ['3 false', '4 true']);
   t.mock.timers.tick(maxWaitMs);
   await Promise.all(line);
-  assert.ok(answers.slice(3).every((answer) => answer.endsWith('false')));
-  admission.release(callers[2]);
+  assert.ok(answers.slice(5).every((answer) => answer.endsWith('false')));
+  admission.release(callers[4]);
   assert.equal(admission.claim(holder), true, 'nobody is left in line');
   assert.ok(callers.every(({ socket }) => socket.listenerCount('close') === 0));
+});
+
+test('the line is bounded by the JSON that it holds, for all and for each account', { timeout: 30_000 }, async (t) => {
+  const admission = createBodyAdmission();
+  const caller = () => ({ socket: Object.assign(new EventEmitter(), { destroyed: false }) }) as unknown as IncomingMessage;
+  const holder = caller();
+  assert.equal(await admission.wait(holder, 'a', maxWaitingBytes + 1), true, 'nobody waits');
+  const answers = Array.from({ length: maxWaitingBytes / maxWaitingBytesPerOwner }, (_, index) => {
+    const answer = admission.wait(caller(), `account ${index}`, maxWaitingBytesPerOwner);
+    return [admission.wait(caller(), `account ${index}`, 1), answer];
+  });
+  for (const [second] of answers) assert.equal(await second, false, 'one account cannot take more than its part');
+  assert.equal(await admission.wait(caller(), 'another account', 1), false, 'the line is full');
+  admission.stop();
+  for (const [, first] of answers) assert.equal(await first, false);
+
+  // The size is the one of the JSON received.
+  const { hold, inLine, send, stored } = await start(t);
+  const [route] = agentRoutes('artifacts_publish', { artifactId: publication.artifactId, edits: ['a'.repeat(600 * 1024)], expectedCurrentReleaseId: stored.releaseId });
+  stored.size = 2 * mebibyte;
+  const upload = hold();
+  const uploading = send(routes[0]);
+  await upload.inStorage;
+  const queued = inLine();
+  const first = send(route);
+  await queued;
+  assert.equal((await send(route)).status, 503);
+  upload.leave();
+  accepted(await uploading);
+  accepted(await first);
 });
 
 test('an edit is refused before a release too large to edit is loaded, on both routes', { timeout: 30_000 }, async (t) => {
   const { hold, send, stored } = await start(t);
   const args = { artifactId: publication.artifactId, expectedCurrentReleaseId: stored.releaseId, edits: [] };
-  for (const route of [
-    { path: '/api/artifacts_publish', headers: json, body: Buffer.from(JSON.stringify(args)) },
-    { path: routes[2].path, headers: json, body: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'artifacts_publish', arguments: args } })) },
-  ]) {
-    for (const [mimeType, limit] of [['text/html', maxEditedTextBytes], ['image/png', maxEditedOtherBytes]] as const) {
-      Object.assign(stored, { mimeType, size: limit + 1 });
+  for (const route of agentRoutes('artifacts_publish', args)) {
+    // Text and other files share one budget: half of each is the limit too.
+    for (const [mimeType, limit, others] of [
+      ['text/html', maxEditedTextBytes, []], ['image/png', maxEditedOtherBytes, []],
+      ['text/html', maxEditedTextBytes / 2, [{ mimeType: 'image/png', size: maxEditedOtherBytes / 2 }]],
+    ] as const) {
+      Object.assign(stored, { mimeType, size: limit + 1, others });
       // Held in the storage, a publication that got there would never answer.
       const { leave } = hold();
       const refused = await send(route);
       assert.equal(refused.status, 413, `${mimeType} on ${route.path}`);
       const { code, message } = JSON.parse(refused.body);
       assert.equal(code, 'release_too_large_to_edit');
-      assert.match(message, /at most 10 MiB of text or 14 MiB of other files.*artifacts_create_upload.*publication form/u);
+      assert.match(message, /at most 10 MiB of text or 14 MiB of other files, counted together.*artifacts_create_upload.*publication form/u);
       leave();
       stored.size = limit;
       accepted(await send(route), `${mimeType} at the limit on ${route.path}`);
