@@ -63,7 +63,9 @@ if (process.env.FIXTURE_LATE_STDERR) setInterval(() => process.stderr.write('lat
 await runRemoteRunnerWorkerCli({ ...address, wiring: { ...productionUpWiring(address), connector } });
 `,
   );
-  // The same sequence as the \`h2a remote up\` command.
+  // The same sequence as the `h2a remote up` command, which adds `agentRunning`
+  // once the worker has confirmed. On a failure the command prints only the
+  // message; here the verb's own answer is kept, so a spec can judge it.
   const upEntry = join(sandbox.base, 'up.mjs');
   writeFileSync(
     upEntry,
@@ -79,7 +81,7 @@ const result = runRemoteControlVerb('up', {
   }
 });
 const started = await pending;
-process.stdout.write(JSON.stringify({ ...result, started }) + '\\n');
+process.stdout.write(JSON.stringify({ ...result, ...(started.ok ? { agentRunning: true } : {}), started }) + '\\n');
 process.exitCode = started.ok ? 0 : 1;
 `,
   );

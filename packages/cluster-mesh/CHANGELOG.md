@@ -42,6 +42,12 @@
   written before the start, so it no longer covers what the worker
   reports, and a start that fails is recorded as `stopped` with its
   reason.
+- `runRemoteControlVerb('up')` answers `agentRunning: true` only when
+  the start gives the pid of the agent. While the detached worker has
+  not answered, it says `false`, and the `notice` speaks of the link
+  only; before, a start the worker then refused had already been
+  announced as a running agent. The caller adds the worker's verdict,
+  as the `h2a remote up` command does.
 - `h2a remote down` no longer kills a slow worker inside its last
   status write. After the unchanged 2 s bound it lets the worker finish
   for up to 3 s more; `kill` and an unacknowledged revoke do not wait.

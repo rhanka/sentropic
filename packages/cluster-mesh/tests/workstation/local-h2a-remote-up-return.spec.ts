@@ -59,10 +59,22 @@ describe('the real `up` and its detached worker', () => {
     await new Promise((resolve) => setTimeout(resolve, 1_000));
     expect(pidAlive(worker!)).toBe(true);
   }, 40_000);
+
+  it('a worker that refuses to start is never presented as a running agent', async () => {
+    // Refused on its name alone: nothing is created there.
+    const run = await remoteAgentProcesses(sandbox, dist).up({ workerEnv: { XDG_RUNTIME_DIR: '/tmp/h2a-refused' } });
+    const report = JSON.parse(run.stdout || '{}');
+    worker = report.started?.pid;
+    expect(run.code, run.stdout + run.stderr).toBe(1);
+    expect(report.started).toMatchObject({ ok: false, message: expect.stringMatching(/refusing work under \/tmp/) });
+    expect(report).toMatchObject({ agentRunning: false, linkEstablished: false });
+    expect(report.notice).not.toMatch(/agent is running/);
+    expect(readLinkStatusFile(sandbox.root)).toMatchObject({ state: 'stopped', reason: report.started.reason });
+  }, 40_000);
 });
 
 describe('what `up` announces and records', () => {
-  const up = (startRunner: () => { ok: boolean; reason?: string }) =>
+  const up = (startRunner: () => { ok: boolean; reason?: string; pid?: number }) =>
     runRemoteControlVerb('up', {
       root: sandbox.root, configDir: sandbox.configDir, env: sandbox.env,
       isInteractive: true, confirm: 'up', startRunner,
@@ -71,6 +83,13 @@ describe('what `up` announces and records', () => {
   it('records `connecting`, not `stopped`, while the worker dials', () => {
     expect(up(() => ({ ok: true }))).toMatchObject({ ok: true, linkEstablished: false });
     expect(readLinkStatusFile(sandbox.root)).toMatchObject({ state: 'connecting', reason: 'up' });
+  });
+
+  it('says the agent runs only when the start names its process', () => {
+    const requested = up(() => ({ ok: true }));
+    expect(requested).toMatchObject({ ok: true, agentRunning: false, linkEstablished: false });
+    expect(requested).not.toHaveProperty('notice', expect.stringMatching(/agent is running/));
+    expect(up(() => ({ ok: true, pid: process.pid }))).toMatchObject({ ok: true, agentRunning: true });
   });
 
   it('never overwrites what the link reported while it was starting', () => {
