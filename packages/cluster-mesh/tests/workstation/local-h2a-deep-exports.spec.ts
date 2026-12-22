@@ -18,7 +18,9 @@ describe('h2a deep exports vs thin-host imports (D1)', () => {
   it('exports every stem the thin host imports', () => {
     const frozen = JSON.parse(readFileSync(join(here, 'fixtures', 'thin-h2a-imports.json'), 'utf8')) as { stems: string[] };
     const stems = new Set<string>(deepExports.H2A_DEEP_EXPORT_STEMS);
-    expect(frozen.stems.length).toBeGreaterThan(200);
+    // N2 (P13): frozen from rhanka/h2a 1b93d8503 (247 stems); bump this
+    // pin only together with a fixture regeneration from a named commit.
+    expect(frozen.stems.length).toBe(247);
     const missing = frozen.stems.filter((s) => !stems.has(s));
     expect(missing).toEqual([]);
   });

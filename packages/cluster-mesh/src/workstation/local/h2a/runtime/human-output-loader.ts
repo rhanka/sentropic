@@ -1,14 +1,17 @@
 /**
- * Lot L6a: lazy loader seam for the runtime locale catalog, following the
- * established peer-runtime seam (`H/src/status-surface.ts`
- * `defaultRuntimeProjection`). The catalog lives in
- * `@sentropic/h2a-runtime/human-output` (data modules compiled into its
- * `dist`); this package never copies strings and gains no hard dependency
- * it does not have today — the specifier stays a string and the import is
- * dynamic. When the catalog cannot load (absent dist, missing export), the
- * loader degrades to a NAMED diagnostic so callers emit machine output —
- * never a second hardcoded catalog.
+ * Lot L6a: lazy loader seam for the runtime locale catalog. The catalog
+ * lives in the peer's `human-output` subpath; this package never copies
+ * strings and never loads the peer by name (P13/F2): the default path
+ * goes through the injected `loadHumanOutput()` seam, which the host
+ * registers in its own module scope. The `importFn` parameter stays as
+ * the caller-supplied test seam. When the catalog cannot load (absent
+ * peer, missing export, unregistered seam), the loader degrades to a
+ * NAMED diagnostic so callers emit machine output — never a second
+ * hardcoded catalog.
  */
+
+// PORT-EDGE: inject (P13/F2)
+import { loadHumanOutput } from "../inject-ports.js";
 
 const HUMAN_OUTPUT_PACKAGE = "@sentropic/h2a-runtime/human-output";
 
@@ -35,10 +38,9 @@ export async function loadHumanOutputCatalog(
   importFn?: HumanOutputImportFn,
   locale?: string,
 ): Promise<LoadHumanOutputResult> {
-  const runImport = importFn ?? ((specifier: string) => import(specifier));
   let runtime: unknown;
   try {
-    runtime = await runImport(HUMAN_OUTPUT_PACKAGE);
+    runtime = importFn !== undefined ? await importFn(HUMAN_OUTPUT_PACKAGE) : await loadHumanOutput();
   } catch (error) {
     return {
       ok: false,

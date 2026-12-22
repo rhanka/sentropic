@@ -1,8 +1,9 @@
 // Objective-loop tick — IO ADAPTERS (imperative shell).
 //
-// This is the ONLY loop-engine file allowed to reach `@sentropic/h2a-runtime`
-// (lazy import). `decision.ts` and `tick.ts` stay runtime-free; the golden-rule
-// scan in `remote-facade.test.js` enforces it. Consuming the TYPED projection
+// This is the ONLY loop-engine file allowed to reach `@sentropic/h2a-runtime`,
+// and only through the injected `loadH2aRuntime()` seam (P13/F2).
+// `decision.ts` and `tick.ts` stay runtime-free; the golden-rule scan in
+// `remote-facade.test.js` enforces it. Consuming the TYPED projection
 // (not parsed CLI stdout) is a double-consensus ruling (2026-07-02).
 
 import { spawn, spawnSync } from "node:child_process";
@@ -10,7 +11,7 @@ import { createHash } from "node:crypto";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
 // PORT-EDGE: inject (P8)
-import { getTrackEngine } from "../../../inject-ports.js";
+import { getTrackEngine, loadH2aRuntime } from "../../../inject-ports.js";
 // PORT-EDGE: inject (P8b)
 import { getH2aEntrypointPath } from "../../../inject-ports.js";
 
@@ -44,12 +45,9 @@ import type { ActionContext, ActionEffectResult, ActionSink } from "./execute.js
 
 // --- Agents adapter (lazy runtime; degraded-clean on absence/failure) ---------
 export async function readAgents(): Promise<AgentsSnapshot> {
-  // Variable-typed specifier defeats tsc static resolution: `@sentropic/h2a`
-  // must NEVER hard-depend on the heavy runtime (same trick as bin.ts).
-  // PORT-EDGE: inject (P8)
-  const RUNTIME_PKG: string = "@sentropic/h2a-runtime";
+  // PORT-EDGE: inject (P8): the heavy runtime loads in host scope only.
   try {
-    const rt = (await import(RUNTIME_PKG)) as {
+    const rt = (await loadH2aRuntime()) as {
       projectAgentsForH2a?: () => { version?: number; agents?: unknown[] };
     };
     if (typeof rt.projectAgentsForH2a !== "function") {

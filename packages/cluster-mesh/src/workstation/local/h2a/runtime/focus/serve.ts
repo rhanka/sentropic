@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { createRequire } from "node:module";
 import { createServer, type RequestListener } from "node:http";
 import {
   accessSync,
@@ -14,7 +13,9 @@ import { pathToFileURL } from "node:url";
 
 // PORT-EDGE: inject (P8b): defaults resolve from the registered host paths
 // at call time (focus-app dir + h2a entrypoint), never at module load.
-import { getFocusAppDir, getH2aEntrypointPath } from "../../inject-ports.js";
+// PORT-EDGE: inject (P13/F2): Focus runtime dependencies resolve in host
+// scope through the registered peer resolver, never by name from here.
+import { getFocusAppDir, getH2aEntrypointPath, resolvePeerPackage } from "../../inject-ports.js";
 const FOCUS_ARTIFACT_SCHEMA_VERSION = 1;
 const FOCUS_RUNTIME_DEPENDENCIES = ["@sentropic/track"] as const;
 const DEFAULT_HOST = "127.0.0.1";
@@ -240,10 +241,9 @@ export function validateFocusAssets(assetsDir = getFocusAppDir()): FocusAssets {
   } catch (error) {
     throw new Error(`packaged Focus client version is invalid: ${(error as Error).message}`);
   }
-  const require = createRequire(import.meta.url);
   for (const dependency of manifest.externalDependencies) {
     try {
-      require.resolve(dependency);
+      resolvePeerPackage(dependency);
     } catch (error) {
       throw new Error(
         `packaged Focus runtime dependency ${dependency} is unavailable: ${(error as Error).message}`

@@ -9,8 +9,11 @@ import { readFileSync } from "node:fs";
 // Loading is lazy so importing this module before `registerHostPaths`
 // cannot throw; the first read resolves (and caches) the registered path.
 // When the host wires before importing (the normal P9 order), the eager
-// load below preserves the upstream fail-at-import behaviour.
-import { getRegistryEntriesPath, tryGetHostPaths } from "../inject-ports.js";
+// load below preserves the upstream fail-at-import behaviour. F6 (P13):
+// registration also (re)loads immediately, so `registryPackageManifestText`
+// is current at any read after registration — a primitive string export
+// cannot trap its own read, so loading on registration is its load-on-read.
+import { getRegistryEntriesPath, onHostPathsRegistered, tryGetHostPaths } from "../inject-ports.js";
 
 export interface RegistryPackageManifest {
   format: "sentropic.registry-package/v1";
@@ -32,6 +35,9 @@ function loadManifest(): RegistryPackageManifest {
 }
 
 if (tryGetHostPaths() !== undefined) loadManifest();
+onHostPathsRegistered(() => {
+  loadManifest();
+});
 
 export const registryPackageManifest: RegistryPackageManifest = new Proxy(
   {} as RegistryPackageManifest,

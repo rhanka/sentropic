@@ -38,11 +38,26 @@ export interface FocusVersionStatus {
 
 export type FocusVersionStatusProvider = () => FocusVersionStatus;
 
-// PORT-EDGE: inject (P8b): resolved at read time; readers below already
-// degrade to empty/unknown when the kit (or its registration) is absent.
+// PORT-EDGE: inject (P8b): resolved at read time. T7 (P13): kit paths
+// resolve OUTSIDE the readers' degrade-to-unknown catches, so an
+// unregistered kit dir refuses by name (InjectionNotRegisteredError)
+// while a genuinely absent kit file still degrades. Upstream the path
+// computation could not throw, so those catches only ever saw fs errors.
 const kitFile = (name: string): string => join(getFocusKitDir(), name);
 const DIAGRAM_BANNER_READ_BYTES = 32_768;
-const SERVED_H2A_VERSION = currentCliVersion();
+
+// T7 (P13): the served version is read lazily on first use, not frozen
+// at import — this module can evaluate before `registerHostPaths`, and
+// upstream's import-time capture was only safe because self-location
+// could not fail there. An unknown result is not memoized, so a later
+// registration still heals it.
+let servedH2aVersion: string | undefined;
+function servedVersion(): string {
+  if (servedH2aVersion === undefined || servedH2aVersion === "0.0.0") {
+    servedH2aVersion = currentCliVersion();
+  }
+  return servedH2aVersion;
+}
 
 interface RendererManifestLike {
   readonly rendererVersion?: unknown;
@@ -52,17 +67,19 @@ interface RendererManifestLike {
 }
 
 function readJsonAsset(name: string): RendererManifestLike {
+  const path = kitFile(name);
   try {
-    return JSON.parse(readFileSync(kitFile(name), "utf8")) as RendererManifestLike;
+    return JSON.parse(readFileSync(path, "utf8")) as RendererManifestLike;
   } catch {
     return {};
   }
 }
 
 function readDiagramViewsBanner(): string {
+  const path = kitFile("diagram-views.mjs");
   let fd: number | undefined;
   try {
-    fd = openSync(kitFile("diagram-views.mjs"), "r");
+    fd = openSync(path, "r");
     const buf = Buffer.allocUnsafe(DIAGRAM_BANNER_READ_BYTES);
     const bytesRead = readSync(fd, buf, 0, DIAGRAM_BANNER_READ_BYTES, 0);
     const text = buf.toString("utf8", 0, bytesRead);
@@ -76,8 +93,9 @@ function readDiagramViewsBanner(): string {
 }
 
 function readRendererHtmlDigest(assetName: string): string {
+  const path = kitFile(assetName);
   try {
-    const bytes = readFileSync(kitFile(assetName));
+    const bytes = readFileSync(path);
     return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
   } catch {
     return "sha256:unknown";
@@ -98,12 +116,9 @@ export function readFocusRendererIdentity(
   const htmlAssetName = renderer === "vue" ? "renderer-vue.html" : "renderer.html";
   const manifest = readJsonAsset(manifestName);
   const svelteManifest = renderer === "vue" ? readJsonAsset("renderer-manifest.json") : manifest;
-  let banner = "";
-  try {
-    banner = readDiagramViewsBanner();
-  } catch {
-    banner = "";
-  }
+  // No catch-all here (T7): fs absence already degrades inside the
+  // reader; an unregistered kit dir must refuse by name, not read "".
+  const banner = readDiagramViewsBanner();
 
   const rendererVersion =
     typeof manifest.rendererVersion === "string" && manifest.rendererVersion.length > 0
@@ -124,7 +139,7 @@ export function readFocusRendererIdentity(
   const diagramCanvasVersion = parseBannerVersion(banner, "@sentropic/diagram-canvas");
 
   return {
-    h2aVersion: overrides?.h2aVersion ?? SERVED_H2A_VERSION,
+    h2aVersion: overrides?.h2aVersion ?? servedVersion(),
     rendererVersion,
     validatorVersion,
     renderer,
@@ -142,7 +157,7 @@ export function readFocusRendererIdentity(
 export function readInstalledVersionStatus(
   getVersionStatus?: FocusVersionStatusProvider,
   entry: string | undefined = process.argv[1],
-  fallbackServedVersion: string = SERVED_H2A_VERSION
+  fallbackServedVersion: string = servedVersion()
 ): FocusVersionStatus {
   if (getVersionStatus) {
     try {

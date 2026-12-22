@@ -11,7 +11,7 @@ import { startPresenceJanitor } from "./local-files/presence.js";
  */
 import { randomUUID } from "node:crypto";
 // PORT-EDGE: inject (P8b)
-import { getH2aEntrypointPath } from "../inject-ports.js";
+import { getH2aEntrypointPath, tryGetH2aPackageRoot } from "../inject-ports.js";
 import {
   admitGeneration,
   prepareAuthority,
@@ -1236,7 +1236,9 @@ export async function startCentralMcpServer(
   const entrypoint = getH2aEntrypointPath();
   const installation = options.precheck ? undefined : installationForEntry(entrypoint);
   const managedEntry = installation ? captureManagedEntry(installation) : undefined;
-  const physicalPrefix = options.physicalPrefix ?? installation?.canonicalPrefix ?? physicalPrefixForEntry(entrypoint) ?? dirname(dirname(entrypoint));
+  // T8f (P13): prefer the registered package root over a prefix invented
+  // from the (possibly overridden) entrypoint's neighbourhood.
+  const physicalPrefix = options.physicalPrefix ?? installation?.canonicalPrefix ?? physicalPrefixForEntry(entrypoint) ?? tryGetH2aPackageRoot() ?? dirname(dirname(entrypoint));
   const authority = await prepareAuthority({ directory, root, physicalPrefix, frame: identity });
   const stateDirectory = authority.stateDirectory;
   const pausePath = join(stateDirectory, "operator-stop.json");

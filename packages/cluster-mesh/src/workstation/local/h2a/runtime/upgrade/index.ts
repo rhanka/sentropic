@@ -110,24 +110,29 @@ export function currentCliVersion(): string {
     // PORT-EDGE: inject (P8b): the host package root is authoritative when wired.
     const hostRoot = tryGetH2aPackageRoot();
     if (hostRoot) candidates.unshift(join(hostRoot, "package.json"));
+    // T3 (P13): this file now lives inside cluster-mesh's dist, nested
+    // under the host's node_modules — the h2a root sits ~9 ancestors up,
+    // beyond the upstream 6+1 candidate walk, and detached entries (the
+    // boot-upgrade worker) can never be registered. Walk deeper, and
+    // NEVER fall back to a foreign package's version: upstream the
+    // fallback could only name another h2a copy; here it named
+    // cluster-mesh's own version, faking a permanent pending upgrade.
     let dir = here;
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 12; i++) {
       dir = dirname(dir);
       const p = join(dir, "package.json");
       if (!candidates.includes(p)) candidates.push(p);
     }
-    let fallback: string | undefined;
     for (const pkgPath of candidates) {
       try {
         const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { name?: string; version?: string };
         if (typeof pkg.version !== "string" || !pkg.version) continue;
         if (pkg.name === H2A_CLI_PACKAGE) return pkg.version;
-        fallback ??= pkg.version;
       } catch {
         continue;
       }
     }
-    return fallback ?? "0.0.0";
+    return "0.0.0";
   } catch {
     return "0.0.0";
   }
@@ -674,6 +679,12 @@ export function runBootUpgrade(options: BootUpgradeOptions): BootUpgradeResult {
     throw new Error("upgrade_worker_arguments_invalid");
   }
   const current = currentCliVersion();
+  // T3 (P13): an unknown own version must not compare as "older than
+  // everything" — that reported a phantom upgrade on every boot and
+  // re-ran the H4 pass forever. No version, no upgrade pass.
+  if (current === "0.0.0") {
+    return { mode, completed: false, reason: "version_unknown", current };
+  }
   const cachePath = upgradeCachePath(root);
   if (mode === "check") {
     const checked = checkUpgrade(current, { cachePath, ttlMs });

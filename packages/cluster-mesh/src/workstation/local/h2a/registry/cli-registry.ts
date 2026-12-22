@@ -24,9 +24,11 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 // PORT-EDGE: inject (P8)
-import { trackRegistryPackageManifest } from "../inject-ports.js";
+import { getTrackRegistryManifest } from "../inject-ports.js";
 // PORT-EDGE: inject (P8b)
 import { getPackedAssetsRoot } from "../inject-ports.js";
+// PORT-EDGE: inject (P13/F2)
+import { tryResolvePeerPackage } from "../inject-ports.js";
 import {
   assertRegistryHost,
   installBridgeEntry,
@@ -108,22 +110,32 @@ function registryError(streams: CliStreams, context: string, error: unknown): nu
 }
 
 function packedEntries(memoryEntry?: RegistryEntry): RegistryEntry[] {
-  return [...registryPackageManifest.entries, ...trackRegistryPackageManifest.entries, ...(memoryEntry ? [memoryEntry] : [])] as RegistryEntry[];
+  return [...registryPackageManifest.entries, ...getTrackRegistryManifest().entries, ...(memoryEntry ? [memoryEntry] : [])] as RegistryEntry[];
 }
 
 /**
  * Resolve a packed track asset through the `@sentropic/track` package
- * itself (works hoisted, nested, or workspace-linked). The monorepo-sibling
- * fallback below covers bare trees with no installed track package.
+ * itself. The production path (default `fromUrl`) resolves in host
+ * scope through the injected peer resolver (P13/F2), so a strict-
+ * isolation install finds the host's track package; the monorepo-
+ * sibling fallback covers bare trees with no installed track package.
+ * An explicit `fromUrl` stays the packed-layout test seam: resolution
+ * then runs from that caller-supplied base, as before.
  * Exported for the packed-layout tests; production callers omit `fromUrl`.
  */
 export function resolveTrackManifestAsset(asset: string, fromUrl: string = import.meta.url): string {
-  try {
-    const packagePath = createRequire(fromUrl).resolve("@sentropic/track/package.json");
-    return join(dirname(packagePath), asset);
-  } catch {
-    return fileURLToPath(new URL(`../../../track/${asset}`, fromUrl));
+  if (fromUrl === import.meta.url) {
+    const packagePath = tryResolvePeerPackage("@sentropic/track/package.json");
+    if (packagePath !== undefined) return join(dirname(packagePath), asset);
+  } else {
+    try {
+      const packagePath = createRequire(fromUrl).resolve("@sentropic/track/package.json");
+      return join(dirname(packagePath), asset);
+    } catch {
+      // Fall through to the sibling layout below.
+    }
   }
+  return fileURLToPath(new URL(`../../../track/${asset}`, fromUrl));
 }
 
 function readPackedAsset(label: string, path: string): unknown {
@@ -150,7 +162,7 @@ function packedManifests(): { h2aManifest: unknown; trackManifest: unknown } {
   // (node:fs is a builtin: fine in this CLI-only module, which never joins
   // the light `./registry/definitions` import graph.)
   const h2aEntry = (registryPackageManifest.entries as RegistryEntry[])[0] as RegistryEntry;
-  const trackEntry = (trackRegistryPackageManifest.entries as RegistryEntry[])[0] as RegistryEntry;
+  const trackEntry = (getTrackRegistryManifest().entries as RegistryEntry[])[0] as RegistryEntry;
   const h2aAsset = h2aEntry.mcp?.manifestAsset;
   const trackAsset = trackEntry.mcp?.manifestAsset;
   if (!h2aAsset || !trackAsset) {
@@ -389,7 +401,7 @@ export function cmdRegistry(argv: readonly string[], streams: CliStreams): numbe
       }
       if (action === "install") {
         const h2aEntry = (registryPackageManifest.entries as RegistryEntry[])[0] as RegistryEntry;
-        const trackEntry = (trackRegistryPackageManifest.entries as RegistryEntry[])[0] as RegistryEntry;
+        const trackEntry = (getTrackRegistryManifest().entries as RegistryEntry[])[0] as RegistryEntry;
         if (mechanism === "plugin") {
           // Plugin-mechanism verification: the installed plugin declaration is
           // verified, the per-host/profile default lock is provisioned and the
@@ -411,7 +423,7 @@ export function cmdRegistry(argv: readonly string[], streams: CliStreams): numbe
       if (action === "rotate") {
         assertRegistryHost(host);
         const h2aEntry = (registryPackageManifest.entries as RegistryEntry[])[0] as RegistryEntry;
-        const trackEntry = (trackRegistryPackageManifest.entries as RegistryEntry[])[0] as RegistryEntry;
+        const trackEntry = (getTrackRegistryManifest().entries as RegistryEntry[])[0] as RegistryEntry;
         const rotated = rotateBridgeLock({
           lockPath,
           host,
@@ -684,7 +696,7 @@ export async function cmdRegistryBridge(
     ) {
       try {
         const h2aEntry = (registryPackageManifest.entries as RegistryEntry[])[0] as RegistryEntry;
-        const trackEntry = (trackRegistryPackageManifest.entries as RegistryEntry[])[0] as RegistryEntry;
+        const trackEntry = (getTrackRegistryManifest().entries as RegistryEntry[])[0] as RegistryEntry;
         rebootstrapMissingPluginLock({
           host,
           configPath: context.configPath,
@@ -723,7 +735,7 @@ export async function cmdRegistryBridge(
       if (!context.error && context.pluginDir && existsSync(context.pluginDir)) {
         try {
           const h2aEntry = (registryPackageManifest.entries as RegistryEntry[])[0] as RegistryEntry;
-          const trackEntry = (trackRegistryPackageManifest.entries as RegistryEntry[])[0] as RegistryEntry;
+          const trackEntry = (getTrackRegistryManifest().entries as RegistryEntry[])[0] as RegistryEntry;
           const refreshed = refreshUpgradedPluginLock({
             host,
             configPath: context.configPath ?? "",
@@ -758,7 +770,7 @@ export async function cmdRegistryBridge(
     } else if (!defaulted && flags["auto-upgrade"] === "true" && errorCode === "integrity_mismatch") {
       try {
         const h2aEntry = (registryPackageManifest.entries as RegistryEntry[])[0] as RegistryEntry;
-        const trackEntry = (trackRegistryPackageManifest.entries as RegistryEntry[])[0] as RegistryEntry;
+        const trackEntry = (getTrackRegistryManifest().entries as RegistryEntry[])[0] as RegistryEntry;
         const rotated = rotateBridgeLock({
           lockPath,
           host,

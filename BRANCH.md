@@ -1,9 +1,9 @@
 # feat(workstation): port the h2a local-workstation runtime into @sentropic/cluster-mesh
 
 ## Objective
-- [x] Publish `@sentropic/cluster-mesh@0.48.0` carrying the h2a local-workstation runtime as the verbatim port under `packages/cluster-mesh/src/workstation/local/h2a/` (rhanka/h2a `v0.98.13-rc.17`, `0f224e6c4`), behind a typed host-injection API (`INJECTION_MANIFEST`, 18 `registerX` seams, `assertInjected()`) and 248 enumerated deep exports (`scripts/h2a-deep-exports.mjs` is the single writer of that `package.json` block). No production path imports the subtree yet; the h2a thin consumer (rhanka/h2a PR #1255) switches on 24 December. The 0.47.0 memory service is untouched.
+- [x] Publish `@sentropic/cluster-mesh@0.48.0` carrying the h2a local-workstation runtime as the verbatim port under `packages/cluster-mesh/src/workstation/local/h2a/` (rhanka/h2a `v0.98.13-rc.17`, `0f224e6c4`), behind a typed host-injection API (`INJECTION_MANIFEST`, 20 `registerX` seams, `assertInjected()`) and 248 enumerated deep exports (`scripts/h2a-deep-exports.mjs` is the single writer of that `package.json` block). No production path imports the subtree yet; the h2a thin consumer (rhanka/h2a PR #1255) switches on 24 December. The 0.47.0 memory service is untouched.
 
-## Lots (P1-P12)
+## Lots (P1-P13)
 - [x] P1-P6 — verbatim copy of the h2a `runtime/` and `registry/` trees (merged from `origin/port/h2a-p1` … `origin/port/h2a-p6`).
 - [x] P7 — leaf/host/vendor modules, self-import rewrites, cold-workspace dependency locks.
 - [x] P8/P8b/P8c — stable injection API, host-path seams (`registerHostPaths`), lockfile-guard allowlist for the verbatim npm payload strings.
@@ -11,6 +11,7 @@
 - [x] P10 — re-port of the rc.17 delta, enumerated deep exports, CI source-lane staging of `packages/cluster-mesh/scripts`.
 - [x] P11 — selected-fixture lock kept at 0.48.0.
 - [x] P12 — review corrections F1/F2-wording/F3/F4/F7 and F5 defects D1/D2/D4 (see below); merge of `origin/main` (`fb6b4016f`) keeping 0.48.0.
+- [x] P13 — delta-review corrections N1-N5, F2 code, F6 and F5-final defect D5 (see below); version stays 0.48.0.
 
 ## Scope / Guardrails
 - [ ] Scope limited to `packages/cluster-mesh/**`, `BRANCH.md`, the lockfiles (`package-lock.json`, `api/package-lock.json`, `scripts/ci/tool-locks.json`, `packages/cluster-mesh/tests/storage/cold-workspace.sh`, packaging fixture), and the explicit exceptions below.
@@ -43,6 +44,7 @@
   - [x] **WL-EX3 `scripts/ci/**`** — `ci-lockfile-installs.mjs` + its test (the 4-file exemption above, fifth-file refusal proven), `tool-locks.json` (exact tool graph for the new dependencies; P12/F1 drops the never-imported `hono-rate-limiter` as a requested tool — it remains only as the npm-resolved peer of `@hono/mcp`), `locked-tools.mjs` unchanged.
   - [x] **WL-EX4 root `package.json`** — `parse5@8.1.1` override only (no-op pin matching what both locks already resolve; see commit `4777ca3980`).
   - [x] **WL-EX5 `.github/workflows/ci.yml`** — two staging lines only (copy `packages/cluster-mesh/scripts` into the source-lane test tree, needed by `package-surface.spec.ts`); no job, timeout or condition change.
+  - [x] **BRCM-EX1 merge `3beefbf3d4` of `origin/main` `fb6b4016fc`** — the 37 files main changed since merge base `f178605ef4`, brought in unmodified except `BRANCH.md` (this branch's plan, F4) and the clean-union `.github/workflows/ci.yml` (WL-EX5): `.github/workflows/ci.yml`, `BRANCH.md`, `apps/joint/image.mk`, `apps/joint/tests/image/fixtures/gate.sh`, `apps/joint/tests/image/fixtures/stack.ts`, `apps/joint/tests/image/fixtures/terminal.ts`, `apps/joint/tests/image/heap.test.ts`, `apps/joint/tests/image/peak.test.ts`, `apps/joint/tests/image/traffic.test.ts`, `packages/pages/docs/mcp.md`, `packages/pages/server/app.ts`, `packages/pages/server/body-admission.ts`, `packages/pages/server/router.ts`, `packages/pages/server/v1/artifact-application.ts`, `packages/pages/server/v1/artifact-routes.ts`, `packages/pages/shell/svelte/src/api.ts`, `packages/pages/tests/artifact-routes.test.ts`, `packages/pages/tests/body-admission.test.ts`, `packages/pages/tests/fixtures/upload-site.ts`, `packages/pages/tests/json-shape-limit.test.ts`, `packages/pages/tests/mcp-oauth.test.ts`, `packages/remote/Makefile`, `packages/remote/deploy/k8s/joint/README.md`, `packages/remote/deploy/k8s/joint/deployment.patch.yaml`, `packages/remote/deploy/k8s/joint/kustomization.yaml`, `packages/remote/deploy/k8s/joint/networkpolicy.patch.yaml`, `packages/remote/deploy/k8s/joint/service.yaml`, `packages/remote/deploy/k8s/overlays/joint-preprod/kustomization.yaml`, `packages/remote/deploy/k8s/overlays/joint-prod/kustomization.yaml`, `packages/remote/equivalence.json`, `packages/remote/scripts/preprod-release.ts`, `packages/remote/scripts/render-activation.sh`, `packages/remote/tests/activation-render.test.ts`, `packages/remote/tests/browser-gate/workstation.ts`, `packages/remote/tests/joint-manifests.test.ts`, `packages/remote/tests/overlay-contract.test.ts`, `scripts/ci/publish-joint-image.test.mjs`.
 
 ## P12 review corrections (REVIEW-1311 + F5 report)
 - [x] F1 — `hono-rate-limiter` removed from `dependencies` (zero imports in the port); cold-workspace tool list and `tool-locks.json` profile updated; root/api/fixture locks regenerated.
@@ -54,10 +56,19 @@
 - [x] D3 — NOT changed, per ruling: the `@sentropic/engram` peer stays `>=0.36.0 <0.37.0` (h2a moves to 0.36.0 on its side).
 - [x] D4 — `jose` peer widened to `^5.10.0 || ^6.1.0` (jose 5 keeps working; `auth-hono` and Pages untouched), so a clean h2a install resolves exactly one `cluster-mesh`.
 
+## P13 corrections (REVIEW-1311-delta N1-N5, F2/F6 of REVIEW-1311, D5 of the F5 final)
+- [x] N1 — the Focus worker preload now activates from the thin host's existing wiring alone: `hostPathsFromPackageRoot` derives `workerPreload` (`<root>/dist/cm-injections.js`), `assertInjected()` refuses host paths without it, and the default worker entry fails the job loudly (`worker_preload_missing`) instead of spawning a doomed worker. Spec: real `focus-worker` (tsc-emitted from sources) + real injection registry via `registerHostPaths` only, in `local-h2a-focus-worker-preload.spec.ts`.
+- [x] N2 — `fixtures/thin-h2a-imports.json` regenerated from rhanka/h2a `1b93d8503` (247 stems; delta is exactly the two seat-conductor stems); the spec pins the count.
+- [x] N3 — `THIRD-PARTY-NOTICES.md` version labels aligned with the root lock that resolves the bundle closure (`bpmn-moddle 10.3.1`, `moddle-xml 12.3.2`, `saxen 11.2.0`); changelog deep-path count corrected to 248.
+- [x] N4 — BRCM-EX1 above records merge `3beefbf3d4` and its 37 main-brought files; the scope-check result is recorded below.
+- [x] N5 — `JOSE_RANGE` re-spelled `>=5.10.0 <7.0.0` so the runtime `gateway/auth` preflight admits the same jose majors as the npm peer (`^5.10.0 || ^6.1.0`); range test covers 5.10/6.1/6.2/6.3 admitted, 5.9/7.0 refused.
+- [x] F2 code — every direct `@sentropic/h2a-runtime` / `@sentropic/track` load (the nine edges of F2, ten files) now goes through `inject-ports.ts`: six via `loadH2aRuntime()` (focus publish, canevas pane capture, loop agents, remote-agent catalogue/terminal), human-output via the new `registerHumanOutputLoader` seam, and the three resolution edges (Track package probe, native-terminal op, Focus runtime dependencies) via the new `registerPeerPackageResolver` seam (20 seams total). Guard spec `local-h2a-peer-loads.spec.ts` forbids new direct peer loads outside `inject-ports.ts`.
+- [x] F6 — `registryPackageManifestText` loads on registration (a primitive export cannot trap its own read): any read after `registerHostPaths` returns the exact file bytes in either wiring order; spec `local-h2a-registry-manifest.spec.ts` covers text-before-manifest in both orders.
+- [x] D5 — provider evidence is synchronous again in `createMcpServer` via the new `registerProviderEvidence` (already-loaded module); a loader-only registration fills in late and now says so on the diagnostic stream. Spec `local-h2a-provider-evidence.spec.ts` opens a session in the same tick as server creation (proof present) against the loader-only control (proof absent); the full claim journey stays with h2a's F5 suites.
+- [x] Timing hunt (`HUNT-1311-timing`, FIN: GO WITH CORRECTIONS) — T1 (= D5, plus: no async load failure stays silent), T2 (= N1), T5 (= F6, plus: `bridge-lock`/`cli-registry` read the Track manifest through the strict `getTrackRegistryManifest()`), T6 (= F2 code) as above; T3 blocking — `currentCliVersion()` never returns a foreign package's version (name-matched walk deepened to 12, foreign fallback dropped) and `runBootUpgrade` treats `0.0.0` as `version_unknown` with no H4 pass, proven with the real detached `boot-worker.js` in a fixture thin layout (`local-h2a-upgrade-version.spec.ts`); small ones in this push — T4 (`createMcpServer` refuses a Track surface frozen empty at import), T7 (served version read at first use; unregistered focus kit refuses by name, worker result emission keeps the build outcome primary), T8c (package-name check in the runner entry walk), T8f (physical-prefix fallback prefers the registered package root), T11 (reset/snapshot caveat documented). Deferred per the hunt's conductor reading: T8 a/b/d/e/g, T9, T10 (before the first post-switch h2a release).
+
 ## Planned before the 24 December switch (not in this push)
-- [ ] F2 code — route the nine direct `@sentropic/h2a-runtime` / `@sentropic/track` loads through `inject-ports.ts` seams, plus the specifier guard test.
 - [ ] F5 — run the h2a suite through the thin consumer against the 0.48.0 candidate; port the store/MCP/manifest suites here.
-- [ ] F6 — `registryPackageManifestText` loads on read (no pre-access `""`), with a text-before-manifest unit test.
 
 ## Scope check
-- [x] `make scope-check` — run at P12 commit time; see the P12 report for the recorded result.
+- [x] `make scope-check ENV=test-ci-br80-source` at P13 commit time (2026-12-22): **PASS C2 (sentropic)** over the staged+unstaged P13 file set vs this file's allowed paths and WL-EX1..5 / BRCM-EX1.

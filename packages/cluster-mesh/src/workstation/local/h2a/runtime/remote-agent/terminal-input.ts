@@ -5,6 +5,9 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 
+// PORT-EDGE: inject (P8)
+import { loadH2aRuntime } from "../../inject-ports.js";
+
 import { isRemoteControlKilledByEnv } from "./flag.js";
 import {
   askRunnerAuthority,
@@ -308,15 +311,15 @@ interface ActiveLeaseState {
 }
 
 /**
- * Default control port over `@sentropic/h2a-runtime` `NativeTerminalClient`,
- * loaded via a `string`-typed specifier to preserve `@sentropic/h2a`'s leaf contract.
+ * Default control port over the injected runtime loader's
+ * `NativeTerminalClient` (P13/F2): the peer loads in host scope,
+ * never by name from here.
  */
 export async function defaultConnectNativeControlPort(
   socketPath: string,
   options?: { readonly connectTimeoutMs?: number; readonly requestTimeoutMs?: number }
 ): Promise<TerminalControlPort> {
-  const packageName: string = "@sentropic/h2a-runtime";
-  const runtime = (await import(packageName)) as {
+  const runtime = (await loadH2aRuntime()) as {
     NativeTerminalClient?: {
       connect(
         socketPath: string,

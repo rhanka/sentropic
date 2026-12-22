@@ -7,6 +7,8 @@
  * and refuses all active control/input/resize/stop operations.
  */
 
+// PORT-EDGE: inject (P8)
+import { loadH2aRuntime } from "../../inject-ports.js";
 import { projectCapture, type CaptureEvidence, type CaptureProjection, type CaptureWatch } from "./capture-identity.js";
 import type {
   ResolvedOpenTarget,
@@ -224,15 +226,14 @@ function hasUsableCredit(avail: CreditAvailability): boolean {
 }
 
 /**
- * Lazy runtime import via a `string`-typed specifier so `@sentropic/h2a`
- * preserves its leaf-package contract (checked by `check-public-contract.sh`).
+ * Default observer client over the injected runtime loader (P13/F2):
+ * the peer loads in host scope, never by name from here.
  */
 export async function defaultConnectNativeObserverClient(
   socketPath: string,
   options?: { readonly connectTimeoutMs?: number; readonly requestTimeoutMs?: number }
 ): Promise<NativeTerminalObserverClient> {
-  const packageName: string = "@sentropic/h2a-runtime";
-  const runtime = (await import(packageName)) as {
+  const runtime = (await loadH2aRuntime()) as {
     NativeTerminalClient?: {
       connect(
         socketPath: string,
