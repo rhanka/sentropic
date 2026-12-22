@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { Worker } from 'node:worker_threads';
 import { checkPages } from '../src/health.ts';
 import type { FunctionState } from '../src/protocol.ts';
 import { defaultTimings } from '../src/supervisor.ts';
@@ -135,13 +136,43 @@ test('a function that ignores the stop is cut after its grace, and the stop is r
   assert.equal(host.state('pages'), 'stopped');
 });
 
+test('a clean stop is not cut short by the heap that grows meanwhile, nor by the limit of a long start', async (t) => {
+  const growing = await runStandIns(t, [{ name: 'remote', memoryMb: 448, memoryCutMb: 64 }]);
+  await growing.reach('remote', 'serving');
+  await growing.call('remote', '/fill-on-stop');
+  assert.equal(await growing.supervisor.stop(), true, growing.logs.join('\n'));
+
+  const starting = await runStandIns(t, [{ name: 'remote', env: { STAND_IN_START: 'slow' } }], { ...quick, startMs: 800 });
+  await delay(600);
+  assert.equal(await starting.supervisor.stop(), true, starting.logs.join('\n'));
+  assert.deepEqual([growing, starting].map((host) => host.supervisor.status().remote), Array(2).fill({ state: 'stopped', ready: false, restarts: 0 }));
+});
+
+test('a heap that cannot be read for a moment is reported once, and stays guarded', async (t) => {
+  const read = Worker.prototype.getHeapStatistics;
+  t.after(() => { Worker.prototype.getHeapStatistics = read; });
+  let failures = 3;
+  Worker.prototype.getHeapStatistics = async function unreliable() {
+    if (failures > 0) { failures -= 1; throw new Error(secret); }
+    return read.call(this);
+  };
+  const host = await runStandIns(t, [{ name: 'pages' }], { ...quick, silenceMs: 60_000 });
+  await host.reach('pages', 'serving');
+  await host.call('pages', '/fill');
+  await until('the restart', () => host.supervisor.status().pages!.restarts === 1);
+  await host.reach('pages', 'serving');
+  assert.equal(host.supervisor.status().pages!.lastRestart, 'memory');
+  assert.equal(host.logs.filter((line) => line.includes('heap could not be read')).length, 1);
+  assert.doesNotMatch(host.logs.join('\n'), new RegExp(secret, 'u'));
+});
+
 test('a stop during a restart delay cancels the restart', async (t) => {
   const host = await runStandIns(t, [{ name: 'pages', env: { STAND_IN_START: 'throw' } }]);
   await host.reach('pages', 'restarting');
   assert.equal(await host.supervisor.stop(), true);
   const { restarts } = host.supervisor.status().pages!;
   await delay(400);
-  assert.deepEqual(host.supervisor.status().pages, { state: 'stopped', ready: false, restarts, lastRestart: 'failure' });
+  assert.deepEqual(host.supervisor.status().pages, { state: 'stopped', ready: false, restarts });
 });
 
 test('a function that served long enough starts again from the first delay', async (t) => {

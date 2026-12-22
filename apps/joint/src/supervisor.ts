@@ -37,6 +37,7 @@ function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
   let settled = false;
   let restarts = 0;
   let lastRestart: RestartCause | undefined;
+  let pendingCause: RestartCause | undefined;
   let cutFor: RestartCause | undefined;
   let failures = 0;
   let thread: Worker | undefined;
@@ -53,7 +54,9 @@ function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
     log(`joint: ${spec.name} ${next}`);
   }
 
+  /** The only way to end a thread that did not ask for it. A stop under way must finish cleanly: it has its own limit. */
   function cut(current: Worker, cause: RestartCause, why: string) {
+    if (thread !== current || stopping || final() || cutFor) return;
     log(`joint: ${spec.name} ${why}, its thread is ended`);
     cutFor = cause;
     void current.terminate();
@@ -66,7 +69,7 @@ function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
     if (final()) { ready = false; return; }
     if (stopping) { enter('stopped'); return; }
     restarts += 1;
-    lastRestart = cause;
+    pendingCause = cause;
     const wait = timings.restartDelaysMs[Math.min(failures, timings.restartDelaysMs.length - 1)]!;
     failures += 1;
     enter('restarting');
@@ -105,15 +108,21 @@ function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
     }
   }
 
+  /**
+   * Bounds the JavaScript heap of one thread. It does not see Buffers and native memory, nor an
+   * allocation larger than what is free under the limit between two readings.
+   */
   async function watchHeap(current: Worker) {
-    while (thread === current) {
-      // The answer comes even from a busy loop, but not from inside one long native call.
-      const heap = await current.getHeapStatistics().catch(() => undefined);
-      if (!heap || thread !== current) return;
-      const usedMb = heap.used_heap_size / 1_048_576;
-      if (usedMb > spec.memoryCutMb) {
-        cut(current, 'memory', `holds ${Math.round(usedMb)} MB of memory, more than ${spec.memoryCutMb} MB`);
-        return;
+    let reported = false;
+    while (thread === current && !stopping && !final() && !cutFor) {
+      try {
+        // The answer comes even from a busy loop, but not from inside one long native call.
+        const usedMb = (await current.getHeapStatistics()).used_heap_size / 1_048_576;
+        if (usedMb > spec.memoryCutMb) cut(current, 'memory', `holds ${Math.round(usedMb)} MB of heap, more than ${spec.memoryCutMb} MB`);
+      } catch (error) {
+        if (thread !== current || stopping || final() || cutFor) return;
+        if (!reported) log(`joint: ${spec.name} heap could not be read, trying again: ${describeError(error)}`);
+        reported = true;
       }
       await delay(timings.heapEveryMs, undefined, { ref: false });
     }
@@ -132,6 +141,7 @@ function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
       died();
       return;
     }
+    lastRestart = pendingCause;
     thread = current;
     const startLimit = setTimeout(() => { cut(current, 'start', 'did not start in time'); }, timings.startMs);
     current.once('online', () => { void watchHeap(current); });
@@ -150,7 +160,7 @@ function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
     current.on('error', (error) => {
       log(`joint: ${spec.name} thread failed: ${describeError(error)}`);
       // Node ends a thread itself when it reaches its limit before the supervisor sees it.
-      if ((error as NodeJS.ErrnoException).code === 'ERR_WORKER_OUT_OF_MEMORY') cutFor = 'memory';
+      if ((error as NodeJS.ErrnoException).code === 'ERR_WORKER_OUT_OF_MEMORY') cutFor ??= 'memory';
     });
     exited = new Promise((resolve) => {
       current.once('exit', (code) => { clearTimeout(startLimit); died(); resolve(code); });
