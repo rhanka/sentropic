@@ -15,6 +15,8 @@ JOINT_IMAGE_DOCKERFILE := $(JOINT_IMAGE_REPO)/apps/joint/Dockerfile
 JOINT_IMAGE_PG := postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
 # The Dockerfile is the only pin of the published Remote image.
 JOINT_IMAGE_REMOTE = $(shell sed -nE 's/^FROM (ghcr\.io\/rhanka\/sentropic-apps-remote@sha256:[0-9a-f]{64}).*/\1/p' "$(JOINT_IMAGE_DOCKERFILE)")
+# The host suites run the same Remote: one pin, not two.
+JOINT_REMOTE_IMAGE = $(JOINT_IMAGE_REMOTE)
 JOINT_IMAGE_GATE = JOINT_STACK="sentropic-joint-$(ENV)" JOINT_STACK_RUN_DIR="$(JOINT_IMAGE_REPO)/tmp/joint-image-$(ENV)" \
 	JOINT_REPO="$(JOINT_IMAGE_REPO)" JOINT_IMAGE="$(JOINT_IMAGE)" JOINT_PG_IMAGE="$(JOINT_IMAGE_PG)" \
 	REMOTE_PUBLISHED_IMAGE="$(JOINT_IMAGE_REMOTE)" TRAFFIC_MINUTES="$(TRAFFIC_MINUTES)" \
