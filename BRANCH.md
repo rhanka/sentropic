@@ -60,9 +60,9 @@ Remote resolves every catalogue `workspaceId` in its own process, through the Cl
   - [x] RED: `tests/workspace-catalogue.test.ts`, `tests/main-startup.test.ts`, `tests/fixtures/enrollment-pg.ts`, `tests/fixtures/live/runtime.ts` (updated).
   - [x] GREEN: `src/main.ts`, `src/config/startup.ts`; delete the HTTP verifier and its tests.
   - [x] Gate: `make -f packages/remote/Makefile typecheck-remote test-remote ENV=test-remote-ws`
-- [ ] **Lot 4 — Browser gate and documentation**
-  - [ ] Seed `ws-gate` in `cm_identity`; delete the fake API route (`scripts/candidate-gate.sh`, `tests/browser-gate/gate-server.ts`).
-  - [ ] Update `deploy/README.md`, `deploy/requests/sentropic-remote.md`, `README.md`.
+- [x] **Lot 4 — Browser gate and documentation**
+  - [x] Seed `ws-gate` in `cm_identity`; delete the fake API route (`scripts/candidate-gate.sh`, `tests/browser-gate/gate-server.ts`).
+  - [x] Update `deploy/README.md`, `deploy/requests/sentropic-remote.md`, `README.md`.
 - [ ] **Lot 5 — Final validation**
   - [ ] API tests: none in scope (`api/**` is forbidden). UI tests: `packages/remote/tests/catalogue-ui.test.ts` and `tests/workspace-catalogue.test.ts` (existing, in `test-remote`).
   - [ ] `make -f packages/remote/Makefile typecheck-remote lint-remote build-remote test-remote ENV=test-remote-ws`
