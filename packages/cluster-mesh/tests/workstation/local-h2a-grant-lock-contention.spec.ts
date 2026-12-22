@@ -45,6 +45,9 @@ mkdirSync(packageTmp, { recursive: true });
 const scratch = mkdtempSync(join(packageTmp, 'grant-lock-'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 const fixture = (seats: number) => conductorSeatStore(scratch, seats);
+// The flock of BusyBox, in the Wolfi test image, lacks these options, which the lock and the holder below need.
+// The Node 22 and 24.15 replays of CI have the real one; with CI set, a missing flock fails instead of skipping.
+const timedFlock = spawnSync('flock', ['--exclusive', '--timeout', '1', '--no-fork', scratch, 'true']).status === 0;
 
 /** Longest interval during which this event loop served nothing. */
 async function longestFreeze<T>(work: () => Promise<T>): Promise<{ value: T; freezeMs: number }> {
@@ -139,7 +142,7 @@ async function claimedSeat(f: ReturnType<typeof fixture>) {
   };
 }
 
-describe('conductor seat writes under mutation-lock contention', () => {
+describe.skipIf(!timedFlock && !process.env.CI)('conductor seat writes under mutation-lock contention', () => {
   it('grants launched together behind queued turns of the same process all land, once each', async () => {
     const f = fixture(4);
     const { value: results, freezeMs } = await longestFreeze(async () => {
