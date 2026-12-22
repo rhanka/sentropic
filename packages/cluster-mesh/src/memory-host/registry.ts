@@ -8,12 +8,14 @@ import { dirname, isAbsolute, join } from 'node:path';
 import type { H2ANhiTrustBundleV1 } from '../nhi.js';
 import type { H2AMandateRevocation } from '../runtime/h2a-mandate-verifier.js';
 import type { ContentAuthorizationV1 } from './content-authorization.js';
-import { memoryStatePaths, readPrivateFile } from './paths.js';
+import { isStateSegment, memoryStatePaths, readPrivateFile } from './paths.js';
 import type { MemoryCli } from './wire.js';
 
 export const ENROLMENT_SCHEMA = 'sentropic.memory-enrolment/v1';
 /** The one tenant of a workstation: the account of its owner. */
 export const WORKSTATION_TENANT = 'workstation-owner';
+/** The owner's decision of 21/12/2026: one year. */
+export const MAX_RETENTION_DAYS = 365;
 
 export interface EnrolledClientV1 {
   readonly cli: MemoryCli;
@@ -71,11 +73,19 @@ const all = (value: unknown, check: (item: Record<string, unknown>) => boolean):
 const isClient = (client: Record<string, unknown>): boolean => isMemoryCliId(client.cli) && isText(client.kid)
   && isText(client.tokenSha256) && /^[0-9a-f]{64}$/.test(client.tokenSha256) && isRecord(client.mandate)
   && isInstant(client.issuedAt) && isInstant(client.expiresAt) && (client.revokedAt === undefined || isInstant(client.revokedAt));
-const isWorkspace = (entry: Record<string, unknown>): boolean => isText(entry.workspaceId) && isText(entry.root) && isAbsolute(entry.root)
-  && Number.isSafeInteger(entry.retentionDays) && (entry.retentionDays as number) > 0
+const isWorkspace = (entry: Record<string, unknown>): boolean => isText(entry.workspaceId) && isStateSegment(entry.workspaceId) && isText(entry.root) && isAbsolute(entry.root)
+  && Number.isSafeInteger(entry.retentionDays) && (entry.retentionDays as number) > 0 && (entry.retentionDays as number) <= MAX_RETENTION_DAYS
   && all(entry.decisions, (item) => isText(item.id) && typeof item.enrolled === 'boolean' && isInstant(item.at) && isText(item.reasonRef))
   && isRecord(entry.lifecycleMandate) && isRecord(entry.trust) && isRecord(entry.trust.bundle) && Array.isArray(entry.trust.revocations)
   && all(entry.clients, isClient) && (entry.content === undefined || isRecord(entry.content));
+
+/** A workspace, a folder, a key and a token are named once; a CLI once per workspace. */
+const namesEachOnce = (workspaces: readonly EnrolledWorkspaceV1[]): boolean => {
+  const clients = workspaces.flatMap((workspace) => workspace.clients);
+  return [workspaces.map(({ workspaceId }) => workspaceId), workspaces.map(({ root }) => root), clients.map(({ kid }) => kid),
+    clients.map(({ tokenSha256 }) => tokenSha256), ...workspaces.map((workspace) => workspace.clients.map(({ cli }) => cli)),
+  ].every((names) => new Set(names).size === names.length);
+};
 
 /** The enrolment, empty when there is none. A damaged file is an error, never an empty enrolment. */
 export const readEnrolment = (stateDir: string): EnrolmentRegistryV1 => {
@@ -83,7 +93,8 @@ export const readEnrolment = (stateDir: string): EnrolmentRegistryV1 => {
   if (text === null) return { schemaVersion: ENROLMENT_SCHEMA, workspaces: [] };
   let value: unknown;
   try { value = JSON.parse(text); } catch { throw new MemoryEnrolmentInvalidError(); }
-  if (!isRecord(value) || value.schemaVersion !== ENROLMENT_SCHEMA || !all(value.workspaces, isWorkspace)) throw new MemoryEnrolmentInvalidError();
+  if (!isRecord(value) || value.schemaVersion !== ENROLMENT_SCHEMA || !all(value.workspaces, isWorkspace)
+    || !namesEachOnce(value.workspaces as unknown as readonly EnrolledWorkspaceV1[])) throw new MemoryEnrolmentInvalidError();
   return value as unknown as EnrolmentRegistryV1;
 };
 

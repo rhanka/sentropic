@@ -30,8 +30,10 @@ export interface MemoryStatePaths {
 }
 
 const SEGMENT = /^[a-z0-9][a-z0-9-]{0,95}$/;
+/** One folder or file name inside the state folder. */
+export const isStateSegment = (value: string): boolean => SEGMENT.test(value);
 const segment = (value: string): string => {
-  if (!SEGMENT.test(value)) throw new MemoryStateUnsafeError('outside-state', value);
+  if (!isStateSegment(value)) throw new MemoryStateUnsafeError('outside-state', value);
   return value;
 };
 
@@ -111,8 +113,9 @@ export const readPrivateFile = (stateDir: string, file: string): string | null =
   }
 };
 
-/** Replace a private file as a whole: written aside, synced, then renamed over it. */
-export const writePrivateFile = (stateDir: string, file: string, data: string): void => {
+/** Replace a private file as a whole: written aside, then renamed over it. It is synced to the disk
+ * unless `replaceable`: a power cut may then lose it, so its reader must check it and a new one must do. */
+export const writePrivateFile = (stateDir: string, file: string, data: string, replaceable = false): void => {
   createFolders(stateDir, file);
   readPrivateFile(stateDir, file); // an unsafe incumbent is refused, not replaced
   const aside = `${file}.${randomBytes(8).toString('hex')}.tmp`;
@@ -121,7 +124,7 @@ export const writePrivateFile = (stateDir: string, file: string, data: string): 
     try {
       fchmodSync(fd, 0o600);
       writeFileSync(fd, data);
-      fsyncSync(fd);
+      if (!replaceable) fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
@@ -130,6 +133,7 @@ export const writePrivateFile = (stateDir: string, file: string, data: string): 
     rmSync(aside, { force: true });
     throw error;
   }
+  if (replaceable) return;
   const folder = openSync(dirname(file), constants.O_RDONLY);
   try { fsyncSync(folder); } finally { closeSync(folder); }
 };
