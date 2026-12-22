@@ -472,9 +472,10 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
 
   interface ManifestFileEntry { path: string; digest: string; size?: number; mimeType: string }
 
-  async function readManifestFiles(manifest: string, storageScopeId: string): Promise<EditableFile[]> {
+  async function readManifestFiles(manifest: string, storageScopeId: string,
+    paths?: ReadonlySet<string>): Promise<EditableFile[]> {
     const parsed = parseManifest(manifest);
-    const entries = (parsed.files as ManifestFileEntry[] | undefined) ?? [];
+    const entries = ((parsed.files as ManifestFileEntry[] | undefined) ?? []).filter((entry) => paths?.has(entry.path) ?? true);
     const files: EditableFile[] = [];
     for (const entry of entries) {
       const bytes = await deps.publication.blobs.getBlob(blobKey(storageScopeId, entry.digest));
@@ -524,7 +525,12 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
     const manifest = parseManifest(release.manifest);
     const paths = new Set((normalized.edits as unknown as EditOperation[]).map(edit => edit.path));
     const entries = manifest.files as unknown as ManifestFileEntry[];
-    const files = (await readManifestFiles(release.manifest, invocation.storageScopeId)).filter(file => paths.has(file.path))
+    // The request named a small release, but the current one can be of any size: read only the edited files,
+    // within the total of `artifacts_get_source`. Above it the conflict stays without a source to read back.
+    const total = entries.reduce((sum, entry) => paths.has(entry.path) ? sum + (entry.size ?? 0) : sum, 0);
+    if (total > (profile.operations.find((entry) => entry.operation === 'get_source')?.limits['sourceTotalBytesMax'] ??
+      SERVER_MAX_SOURCE_TOTAL_BYTES)) return outcome;
+    const files = (await readManifestFiles(release.manifest, invocation.storageScopeId, paths))
       .map(file => ({ path: file.path, mimeType: file.mimeType, size: file.bytes.byteLength,
         digest: entries.find(entry => entry.path === file.path)!.digest,
         ...(file.text === undefined
