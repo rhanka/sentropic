@@ -13,6 +13,7 @@ import { startFakeIdp } from './fixtures/v0/oidc.ts';
 import { startStorage } from './fixtures/v0/storage-http.ts';
 import { client, publishAndRead, rawBase, readPublishedPage, sameOrigin, signIn, site, testHtml } from './fixtures/v0/server-http.ts';
 import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import { openPagesArtifacts } from '../server/v1/artifacts.ts';
 import { createPagesReader } from '../server/v1/reader.ts';
 import { createArtifactCommentsAuthority } from '../server/v1/comments-authority.ts';
@@ -22,6 +23,11 @@ import { buildInstallScript } from '../server/v1/migrations/runner.ts';
 import { importEmptyPreprod } from './fixtures/v0/empty-import.ts';
 
 const scope = { tenantId: 'pages-preprod', workspaceId: `personal:${'a'.repeat(64)}` };
+// PostgreSQL ended the session (57P01 to 57P03) or the socket closed under the client.
+const connectionClosed = (error: unknown) => {
+  const { code = '', message = '' } = (error ?? {}) as { code?: string; message?: string };
+  return /^57P0[1-3]$|^ECONNRESET$|^EPIPE$/.test(code) || message.startsWith('Connection terminated');
+};
 const id = (n: number) => `${String(n).padStart(8, '0')}-1111-4111-8111-111111111111`;
 const page = { scope, namespace: 'artifacts', kind: 'artifact', id: id(1) };
 const pageResource = { scope, namespace: 'artifacts', kind: 'artifact', id: id(1) };
@@ -446,13 +452,22 @@ test('return flow: owner, non-owner, edited, stale and archived comments through
   const dbName = `pages_rf2_${process.pid}_${Date.now()}`;
   try { await admin.query(`CREATE DATABASE ${dbName}`); }
   finally { await admin.end(); }
-  // Dropped in a t.after hook registered after every pool and server close hook below (node:test
-  // runs t.after hooks in registration order, so this one runs last). WITH (FORCE) terminates a
-  // backend a close hook left behind, so a broken run still cleans up after itself.
+  // One teardown, in order: HTTP server, host, editor, then the database. The server ends its own pools
+  // without waiting for them, so the drop waits until every session has left: a forced drop that cuts a
+  // live session raises an uncaught error in its pool. FORCE only covers a session left by a broken run.
   const dropDatabase = async () => {
     const maintenance = new Pool({ connectionString: url, max: 1, connectionTimeoutMillis: 2000 });
-    try { await maintenance.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`); }
-    finally { await maintenance.end(); }
+    try {
+      for (let tries = 0; tries < 50; tries += 1) {
+        const { rows } = await maintenance.query('SELECT count(*)::int AS live FROM pg_stat_activity WHERE datname = $1', [dbName]);
+        if (rows[0].live === 0) break;
+        await delay(100);
+      }
+      await maintenance.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    } finally { await maintenance.end(); }
+  };
+  const closeQuietly = async (opened: { close(): Promise<void> } | undefined) => {
+    try { await opened?.close(); } catch (error) { if (!connectionClosed(error)) throw error; }
   };
   const databaseUrl = new URL(`/${dbName}`, url).href;
   const db = new Pool({ connectionString: databaseUrl, max: 2 });
@@ -482,9 +497,17 @@ test('return flow: owner, non-owner, edited, stale and archived comments through
   const server = createPagesServer({ env: { ...env } });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(() => new Promise<void>((resolve, reject) => {
-    server.close((error) => error ? reject(error) : resolve()); server.closeAllConnections();
-  }));
+  let host: ReturnType<typeof openPagesArtifacts>;
+  let editor: ReturnType<typeof openPagesComments> | undefined;
+  t.after(async () => {
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => error ? reject(error) : resolve()); server.closeAllConnections();
+      });
+      await closeQuietly(host);
+      await closeQuietly(editor);
+    } finally { await dropDatabase(); }
+  });
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   const call = client(address.port);
@@ -505,9 +528,8 @@ test('return flow: owner, non-owner, edited, stale and archived comments through
   // admits comments pinned to the current release, so a stale thread is necessarily created before the new publish.
   await seedThread(post, resource, id(30), id(31), first.releaseId, 'Remarque sur la release precedente', id(32));
 
-  const host = openPagesArtifacts(env);
+  host = openPagesArtifacts(env);
   assert.ok(host);
-  t.after(() => host.close());
   await host.ready();
   const actor = { iss: idp.issuer, sub: 'owner', name: 'Page Owner', email: 'owner@example.test', emailVerified: true,
     exp: Math.floor(Date.now() / 1000) + 600, admin: false, scopes: ['pages:artifacts:read', 'pages:artifacts:write'] };
@@ -531,11 +553,8 @@ test('return flow: owner, non-owner, edited, stale and archived comments through
   await seedThread(guestPost, resource, id(20), id(21), publishedReleaseId, 'Commentaire du second utilisateur', id(22));
   // 3. Owner edit (revision) of comment 1. The browser mount only admits creations, so the revision goes
   // straight to the comments runtime (revise capability), with ports that admit the owner principal alone.
-  const editor = openPagesComments(env, { capabilities: { check: async (who: string) => who === principal },
+  editor = openPagesComments(env, { capabilities: { check: async (who: string) => who === principal },
     resolver: { resolve: async () => 'exact' }, decisions: { resolve: async () => null } } as never);
-  t.after(() => editor.close());
-  // Last teardown hook to register, so it runs after every pool and server above is closed.
-  t.after(dropDatabase);
   const runtime = await editor.opened!;
   const day = new Date().toISOString().slice(0, 10);
   const grant = { token: 'pages:' + createHash('sha256').update(JSON.stringify(['grant-v1', resource.scope.tenantId, resource.scope.workspaceId, principal, ['read', 'write'], '1', '1', day])).digest('hex'),

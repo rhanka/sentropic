@@ -20,6 +20,11 @@ export function requestCode(cause: unknown): string | undefined {
   return cause instanceof RequestError ? cause.code : undefined;
 }
 
+/** HTTP status of a refused request; undefined for a network failure or an unreadable answer. */
+export function requestStatus(cause: unknown): number | undefined {
+  return cause instanceof RequestError ? cause.status : undefined;
+}
+
 async function send(path: string, body?: object, signal?: AbortSignal): Promise<Response> {
   return fetch(path, {
     credentials: 'same-origin',
