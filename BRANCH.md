@@ -51,10 +51,10 @@
     - [x] `make -f packages/remote/Makefile test-remote SCOPE="tests/interop-verdict.test.ts" ENV=test-remote-typing-proof`
     - [x] Red, one run of `make -f packages/remote/Makefile test-remote-interop ENV=test-remote-typing-proof` with three altered copies: other bytes expected, passkey step left out, release left out; 3 failed of 3.
     - [x] Red for the barrier: a copy where the refused line is forwarded to h2a 3 s late fails with `h2a received input after the release`; the same copy with the former wait for a renewal passes.
-    - [x] Green: the same command on the committed files, h2a 0.98.13-rc.6, 21 cases passed of 21.
+    - [x] Green: the same command on the committed files after the merge of `d2f57d8b4` (cluster-mesh 0.48.1) and a new candidate image, h2a 0.98.13-rc.6, 21 cases passed of 21.
   - [x] API, UI and E2E suites of the main product: not concerned, no file of theirs changes.
 
 - [ ] **Lot 2 — Final validation**
   - [x] `make -f packages/remote/Makefile typecheck-remote lint-remote test-remote ENV=test-remote-typing-proof`: 664 passed, 0 failed, 97 skipped.
-  - [ ] Draft pull request with this file as its text.
+  - [x] Pull request #1326 with this file as its text, ready for the merge by the conductor.
   - [ ] CI green.
