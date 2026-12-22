@@ -40,7 +40,7 @@ npm_config_cache=/tmp/npm-cache node /source/scripts/ci/locked-tools.mjs --prefi
   esbuild@0.25.12 @simplewebauthn/browser@13.3.0 $CM_PEER_TOOLS >/dev/null
 npm_config_cache=/tmp/npm-cache node /source/scripts/ci/locked-tools.mjs --prefix /tmp/cm-tools/.h2a-deps --no-save \
   --ignore-scripts --no-audit --no-fund \
-  @hono/mcp@0.3.2 @hono/node-server@2.1.6 ajv@8.20.0 hono-rate-limiter@0.5.4 toml-eslint-parser@0.10.1 >/dev/null
+  @hono/mcp@0.3.2 @hono/node-server@2.1.6 ajv@8.20.0 toml-eslint-parser@0.10.1 >/dev/null
 rm -rf /tmp/cm-tools/.h2a-deps/node_modules/hono /tmp/cm-tools/.h2a-deps/node_modules/zod /tmp/cm-tools/.h2a-deps/node_modules/@modelcontextprotocol
 ln -s /tmp/cm-tools/node_modules/hono /tmp/cm-tools/.h2a-deps/node_modules/hono
 ln -s /tmp/cm-tools/node_modules/zod /tmp/cm-tools/.h2a-deps/node_modules/zod
@@ -48,7 +48,7 @@ ln -s /tmp/cm-tools/node_modules/@modelcontextprotocol /tmp/cm-tools/.h2a-deps/n
 mkdir -p packages/cluster-mesh/node_modules/@hono
 ln -s /tmp/cm-tools/.h2a-deps/node_modules/@hono/mcp packages/cluster-mesh/node_modules/@hono/mcp
 ln -s /tmp/cm-tools/.h2a-deps/node_modules/@hono/node-server packages/cluster-mesh/node_modules/@hono/node-server
-for dep in ajv hono-rate-limiter toml-eslint-parser pkce-challenge eslint-visitor-keys fast-deep-equal fast-uri json-schema-traverse require-from-string; do
+for dep in ajv toml-eslint-parser pkce-challenge eslint-visitor-keys fast-deep-equal fast-uri json-schema-traverse require-from-string; do
   ln -s "/tmp/cm-tools/.h2a-deps/node_modules/$dep" "packages/cluster-mesh/node_modules/$dep"
 done
 ln -s /tmp/cm-tools/node_modules node_modules
