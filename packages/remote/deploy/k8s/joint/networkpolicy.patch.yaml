@@ -1,0 +1,14 @@
+# Traefik also reaches Pages. 9091 stays out of the policy, like 9090: only the kubelet
+# reads it.
+- op: add
+  path: /spec/ingress/0/ports/-
+  value: { protocol: TCP, port: 8081 }
+# No outgoing rule is added, but Pages now has those of Remote, which are wider than its
+# own closed list: PostgreSQL by component label, and port 443 to any address instead of
+# Traefik and the two S3 addresses. DNS is narrowed to what the pod `pages` already uses.
+- op: test
+  path: /spec/egress/0/ports/0/port
+  value: 53
+- op: add
+  path: /spec/egress/0/to/0/podSelector
+  value: { matchLabels: { k8s-app: kube-dns } }

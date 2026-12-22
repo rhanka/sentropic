@@ -1,0 +1,156 @@
+import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { request } from 'node:http';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { crc32 } from 'node:zlib';
+import { comment, fromPages, functions, ports, publish, startStack } from './fixtures/stack.ts';
+import { watchTerminal } from './fixtures/terminal.ts';
+
+const { maxInlineBytes, maxTextBytes } = await import(fromPages.resolve('/srv/pages/server/body-admission.ts'));
+const { site, sameOrigin } = await import(fromPages.resolve('/srv/pages/tests/fixtures/v0/server-http.ts'));
+const mebibyte = 1024 * 1024;
+const rounds = 2;
+const serving = { pages: 'serving 0', remote: 'serving 0' };
+const status = () => readFileSync('/proc/1/status', 'utf8');
+const memoryMb = (name: string) => Math.round(Number(new RegExp(`^${name}:\\s+(\\d+) kB$`, 'mu').exec(status())![1]) / 1024);
+
+/** A ZIP of plain entries, at the 64 MiB limit of the form. The first bytes make its content new. */
+function zip(files: [string, Buffer][]) {
+  const parts: Buffer[] = [];
+  const directory: Buffer[] = [];
+  let offset = 0;
+  for (const [name, data] of files) {
+    // Version, flags, method, time, date, CRC, sizes, length of the name, no extra field.
+    const common = Buffer.alloc(26);
+    common.writeUInt16LE(20, 0);
+    common.writeUInt16LE(0x21, 8);
+    common.writeUInt32LE(crc32(data), 10);
+    common.writeUInt32LE(data.length, 14);
+    common.writeUInt32LE(data.length, 18);
+    common.writeUInt16LE(name.length, 22);
+    const tail = Buffer.alloc(14);
+    tail.writeUInt32LE(0o100644 * 0x10000, 6);
+    tail.writeUInt32LE(offset, 10);
+    directory.push(Buffer.from('PK\x01\x02\x14\x03', 'latin1'), common, tail, Buffer.from(name));
+    parts.push(Buffer.from('PK\x03\x04', 'latin1'), common, Buffer.from(name), data);
+    offset += 30 + name.length + data.length;
+  }
+  const end = Buffer.alloc(18);
+  end.writeUInt16LE(files.length, 4);
+  end.writeUInt16LE(files.length, 6);
+  end.writeUInt32LE(directory.reduce((sum, part) => sum + part.length, 0), 8);
+  end.writeUInt32LE(offset, 12);
+  return Buffer.concat([...parts, ...directory, Buffer.from('PK\x05\x06', 'latin1'), end]);
+}
+const large = (size: number) => { const data = Buffer.alloc(size, 0x61); data.write(randomUUID()); return data; };
+
+test('two uploads at the limit at once: the Remote terminal still answers and the peak stays under the limit of the pod', async (t) => {
+  for (let attempt = 0; attempt < 60 && JSON.stringify(await functions().catch(() => null)) !== JSON.stringify(serving); attempt += 1) await delay(500);
+  const session = await startStack(t);
+  const terminal = await watchTerminal(t);
+  const send = (path: string, type: string, body: Buffer) => new Promise<{ status: number; retryAfter?: string; body: string }>((resolve, reject) => {
+    const req = request({ hostname: '127.0.0.1', port: ports.pages, path, method: 'POST', agent: false, headers: {
+      Host: new URL(site).host, ...sameOrigin(site), Cookie: session.session, 'Content-Type': type, 'Content-Length': body.length } }, (res) => {
+      res.toArray().then((chunks) => resolve({ status: res.statusCode!, retryAfter: res.headers['retry-after'],
+        body: Buffer.concat(chunks).toString() }), reject);
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+  const api = async (tool: string, args: object | Buffer) => {
+    const answer = await send(`/api/${tool}`, 'application/json', Buffer.isBuffer(args) ? args : Buffer.from(JSON.stringify(args)));
+    const json = JSON.parse(answer.body);
+    return { ...answer, json: json.output ?? json };
+  };
+  const newArtifact = async () => {
+    const { status: code, json } = await api('artifacts_ensure', { bindingName: randomUUID(), title: 'Peak', idempotencyKey: randomUUID() });
+    assert.ok(code < 300, JSON.stringify(json));
+    return json.artifactId as string;
+  };
+  const publication = async (content: Buffer[]) => {
+    const files = content.flatMap((part, index) => [Buffer.from(`${index ? ',' : ''}{"path":"${index || 'index'}.html","mimeType":"text/html",`), part, Buffer.from('}')]);
+    const body = Buffer.concat([Buffer.from(`{"artifactId":"${await newArtifact()}","expectedCurrentReleaseId":null,"idempotencyKey":"${randomUUID()}","files":[`),
+      ...files, Buffer.from(']}')]);
+    return () => send('/api/artifacts_publish', 'application/json', body);
+  };
+  const room = 4096; // the paths and names around the content
+  const uploads = {
+    zip: async () => {
+      const body = zip([['index.html', Buffer.from('<h1>Peak</h1>')], ['a.css', large(32 * mebibyte - room)], ['b.css', large(32 * mebibyte - room)]]);
+      return () => send('/upload/publish?title=Peak', 'application/zip', body);
+    },
+    text: () => publication(Array.from({ length: 40 }, () =>
+      Buffer.concat([Buffer.from('"text":"'), large(Math.floor((maxTextBytes - room) / 40)), Buffer.from('"')]))),
+    bytes: () => publication([Buffer.concat([Buffer.from('"bytes":['), Buffer.alloc((maxInlineBytes - room) * 3, '97,'), Buffer.from(`${Date.now() % 10}]`)])]),
+  };
+
+  // The part that the kernel cannot take back, read between two highs of the whole.
+  const atRest = memoryMb('RssAnon');
+  let privateMb = 0;
+  const sampler = setInterval(() => { privateMb = Math.max(privateMb, memoryMb('RssAnon')); }, 20);
+  t.after(() => clearInterval(sampler));
+
+  // Small pages and their comments go on meanwhile.
+  const checks: (() => Promise<void>)[] = [];
+  let conflicts = 0;
+  let uploading = true;
+  const visitor = (async () => {
+    for (; uploading; await delay(200)) {
+      const page = await publish(session, `page ${checks.length}`);
+      // Pages may answer 503 while it reads a large publication: four more tries, later and later.
+      let tries = 0;
+      checks.push(await comment(session, page, `comment ${checks.length}`, async () => { conflicts += 1; await delay(500 * tries++); }));
+    }
+  })();
+  visitor.catch(() => undefined);
+  let refusals = 0;
+  try {
+    for (let round = 0; round < rounds; round += 1) {
+      for (const pair of [['zip', 'zip'], ['text', 'text'], ['bytes', 'bytes'], ['zip', 'text']] as const) {
+        const [first, second] = [await uploads[pair[0]](), await uploads[pair[1]]()];
+        const label = `round ${round + 1}, ${pair.join(' and ')}`;
+        const answers = await Promise.all([first(), second()]);
+        // One place: the other upload is told to come back, and then passes.
+        assert.deepEqual(answers.map(({ status: code }) => code).toSorted(), [201, 503], `${label}: ${answers.map(({ body }) => body.slice(0, 200)).join(' | ')}`);
+        const busy = answers.findIndex(({ status: code }) => code === 503);
+        assert.deepEqual([JSON.parse(answers[busy]!.body).code, answers[busy]!.retryAfter], ['upload_busy', '5'], label);
+        refusals += 1;
+        const again = await [first, second][busy]!();
+        assert.equal(again.status, 201, `${label}, second try: ${again.body.slice(0, 200)}`);
+        assert.deepEqual(await functions(), serving, label);
+        t.diagnostic(`${label}: peak ${memoryMb('VmHWM')} MiB resident, ${privateMb} MiB private`);
+      }
+    }
+  } finally {
+    uploading = false;
+    await visitor;
+  }
+
+  // Content above the JSON limit still passes with a signed upload.
+  const image = large(2 * maxTextBytes);
+  image.write('89504e470d0a1a0a', 'hex'); // the storage checks the first bytes of a PNG
+  const artifactId = await newArtifact();
+  const created = await api('artifacts_create_upload', { artifactId, mimeType: 'image/png', maxSize: image.length });
+  assert.equal(created.status, 201, created.body);
+  const { uploadId, uploadUrl, requiredHeaders } = created.json;
+  assert.equal((await fetch(uploadUrl, { method: 'PUT', headers: requiredHeaders, body: image })).status, 200);
+  const committed = await api('artifacts_commit_upload', { artifactId, uploadId, path: 'large.png', mimeType: 'image/png',
+    digest: `sha256:${createHash('sha256').update(image).digest('hex')}`, size: image.length, idempotencyKey: randomUUID() });
+  assert.equal(committed.status, 201, committed.body);
+  const signed = await api('artifacts_publish_bundle', { artifactId, expectedCurrentReleaseId: null, idempotencyKey: randomUUID(),
+    files: [{ path: 'index.html', mimeType: 'text/html', text: '<img src="large.png">' }], assets: [{ path: 'large.png', uploadId }] });
+  assert.equal(signed.status, 201, signed.body);
+
+  const seen = await terminal.stop();
+  const peakMb = memoryMb('VmHWM');
+  t.diagnostic(`private memory: ${atRest} MiB before the uploads, ${privateMb} MiB at most`);
+  t.diagnostic(`peak ${peakMb} MiB resident; ${refusals} uploads refused once, then accepted; ${checks.length} comments, ${conflicts} more tries after a 503`);
+  t.diagnostic(`terminal: ${seen.lines} lines, the slowest after ${seen.slowest} ms, longest silence ${seen.silence} ms`);
+  assert.ok(checks.length > 0, 'comments were written during the uploads');
+  for (const check of checks) await check();
+  assert.deepEqual(await functions(), serving);
+  assert.ok(seen.silence < 2000, `the terminal was silent for ${seen.silence} ms`);
+  assert.ok(peakMb < 1280 * 0.85, `the peak of ${peakMb} MiB stays under 85 % of the pod limit`);
+});

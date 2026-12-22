@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { workflowExpected } from './ci-expected-results.mjs';
+import { evaluateSelection, workflowExpected } from './ci-expected-results.mjs';
 import { publishJoint } from './publish-joint-image.mjs';
 
 const YAML = createRequire(join(process.env.CI_EXPECTED_TOOL_DIR, 'package.json'))('yaml');
@@ -97,7 +97,8 @@ test('should refuse any source but a main push of this repository, and any image
 
 // The scan comes first: a finding must show even when a later suite is red.
 const imageGates = ['build-joint-image', 'scan-joint-image', 'typecheck-joint lint-joint test-joint ', 'test-joint-image ',
-  'traffic-joint-image', 'heap-joint-image', 'test-joint-image-remote', 'pages,remote'];
+  'traffic-joint-image', 'heap-joint-image', ' test-joint-image-remote', 'pages,remote',
+  'browser-joint-image-remote', 'peak-joint-image', 'interop-joint-image-remote'];
 
 test('should run every gate of the validation even when another one is red, and still fail', () => {
   const { steps } = ci.jobs['validate-joint'];
@@ -124,6 +125,9 @@ test('should run every image gate before the credentials, on main pushes only', 
   const order = [...imageGates, 'docker-login', 'publish-joint-image.mjs'].map((name) => runs.indexOf(name));
   assert.ok(order.every((at, index) => at >= 0 && (index === 0 || at > order[index - 1])), String(order));
   for (const step of job.steps) assert.deepEqual([step.if, step['continue-on-error']], [undefined, undefined]);
+  // A red validate-pages stops the publication; a skipped one only when it had nothing to run.
+  assert.deepEqual(job.needs, ['changes', 'validate-pages']);
+  assert.match(job.if, /needs\.validate-pages\.result == 'success' \|\| \(needs\.validate-pages\.result == 'skipped' &&/);
   const selected = (event, ref, changes, inputs) => workflowExpected(ci, { event, ref, changes, inputs })
     .find((row) => row.job === 'publish-joint-image').selected;
   for (const lane of ['pages', 'remote', 'global']) {
@@ -133,4 +137,24 @@ test('should run every image gate before the credentials, on main pushes only', 
     assert.equal(selected('push', 'refs/heads/main', { [lane]: 'true' }, { capacity_publish_dry_run: true }), false, lane);
   }
   assert.equal(selected('push', 'refs/heads/main', { api: 'true' }), false);
+});
+
+test('should publish after a green validate-pages, or a skipped one that had nothing to run', () => {
+  const condition = ci.jobs['publish-joint-image'].if;
+  const published = (validation, lanes, testedTree) => evaluateSelection(condition, (key) => ({
+    'github.event_name': 'push', 'github.ref': 'refs/heads/main', 'needs.changes.result': 'success',
+    'needs.changes.outputs.tested_tree': testedTree, 'needs.validate-pages.result': validation,
+    ...Object.fromEntries(['pages', 'remote', 'global'].map((lane) => [`needs.changes.outputs.${lane}`, String(lanes.includes(lane))])),
+  })[key]);
+  // Skipped: published for Remote alone, or for a tree whose tests already passed on its pull request.
+  for (const [lanes, skipped] of [[['remote'], true], [['pages'], false], [['global'], false], [['pages', 'remote'], false]]) {
+    for (const testedTree of ['true', 'false']) {
+      const label = `${lanes} with tested_tree ${testedTree}`;
+      assert.equal(published('success', lanes, testedTree), true, label);
+      assert.equal(published('failure', lanes, testedTree), false, label);
+      assert.equal(published('cancelled', lanes, testedTree), false, label);
+      assert.equal(published('skipped', lanes, testedTree), skipped || testedTree === 'true', label);
+    }
+  }
+  assert.equal(published('success', [], 'false'), false, 'nothing to publish');
 });

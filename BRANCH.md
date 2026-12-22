@@ -1,96 +1,133 @@
-# Feature: Workstation memory in one local service (memory lane A5, integration and release)
+# Feature: Protect the shared process from large Pages uploads (J2-4, `feat/pages-upload-limit`)
 
 ## Objective
-Assemble the five memory lanes of `@sentropic/cluster-mesh` into one working local service, `sentropic-mesh`: the CLIs of one workstation record the owner's words and receive a recall at session start. Prove it end to end and release it on npm from one PR.
+- [ ] Pages will share its process with Remote. One upload must not be able to end both: one large body at a time, and a JSON publication is refused before it can fill the memory.
+- [ ] Pull request B: JI-3 (manifests of the shared pod) is merged into it; JI-4 (memory peak on the image) follows on this branch.
 
 ## Scope / Guardrails
-- Scope limited to `packages/cluster-mesh` and the root lockfile. No API, UI or E2E change, no migration under `api/drizzle/*.sql`.
-- Files of another lane are taken by merge and never rewritten here.
-- Synthetic data only: no real folder is enrolled, no real CLI configuration is changed, the service never starts on the owner's account.
-- Make-only workflow, no direct Docker commands, no Python; one cold-workspace run at a time on the workstation, each with a time limit.
-- `API_PORT=8774 UI_PORT=5174 MAILDEV_UI_PORT=1074`, reserved and unused: no compose service is started.
-- `ENV=test-memory-host` is the last argument of every `make` command; never `ENV=dev`.
-- Baseline `origin/main` `24a4c1ac2`, then main merged at `e6819a744` and `1abc568cd`. No force-push, no attribution trailer. All new text in English.
+- [x] Branch created from `fefbfdfd8` (head of #1317); isolated clone `tmp/clones/pages-upload-limit`.
+- [x] Make-only; `DOCKER_CONTEXT=kiri`; API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 `ENV=test-pages-upload-limit` last. One test container at a time, through the shared queue.
+- [x] Commits of at most 150 changed lines; no attribution trailer; no force-push; no merge to main.
 
 ## Branch Scope Boundaries (MANDATORY)
-- **Allowed Paths (implementation scope)**:
+- **Allowed Paths**:
   - `BRANCH.md`
-  - `package-lock.json`
-  - `packages/cluster-mesh/**`
-- **Forbidden Paths (must not change in this branch)**:
-  - `Makefile`
-  - `docker-compose*.yml`
-  - `.cursor/rules/**`
-  - `packages/cluster-mesh/src/workstation/local/h2a/**`
-  - `plan/NN-BRANCH_*.md`
-- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `packages/remote/package.json` (`BRMEM5-EX1`, one line)
-  - `packages/remote/Makefile`, `packages/remote/equivalence.json`, `packages/remote/tests/pages-data-copy-*.test.ts`, `packages/remote/tests/fixtures/pages-copy.ts` (`BRMEM5-EX4`)
-  - `apps/joint/tests/image/traffic.test.ts` (`BRMEM5-EX5`)
+  - `packages/pages/server/body-admission.ts` (new), `packages/pages/server/router.ts`
+  - `packages/pages/tests/body-admission.test.ts` (new), `packages/pages/tests/json-shape-limit.test.ts` (new), `packages/pages/tests/upload-publish-large-body.test.ts`
+  - From JI-3, by merge: `packages/remote/deploy/k8s/joint/**`, `packages/remote/deploy/k8s/overlays/joint-{preprod,prod}/**`, `packages/remote/equivalence.json`, `packages/remote/scripts/{render-activation.sh,preprod-release.ts}`, `packages/remote/tests/{joint-manifests,overlay-contract,activation-render}.test.ts`
+  - Review of `8c5221f90`: `packages/pages/server/v1/artifact-routes.ts`, `packages/pages/tests/artifact-routes.test.ts`
+  - JI-4: `apps/joint/tests/image/peak.test.ts` (new), `apps/joint/tests/image/{traffic,heap}.test.ts`, `apps/joint/tests/image/fixtures/{terminal.ts,stack.ts,gate.sh}`; the limits are documented in `packages/pages/docs/mcp.md`
+- **Forbidden Paths**: every other path, including `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `packages/artifacts/**`, and the base, `db`, `preprod` and `prod` manifests of Remote.
+- **Conditional Paths** (`BRJ24-EXn` or `JI3-EXn` required): `packages/pages/tests/fixtures/upload-site.ts`, `packages/pages/shell/svelte/src/api.ts`, `packages/pages/server/app.ts`, `.github/workflows/ci.yml`, `scripts/ci/publish-joint-image.test.mjs`, `apps/joint/image.mk`, `packages/remote/Makefile`, `packages/remote/tests/browser-gate/workstation.ts`, `packages/remote/tests/pages-data-copy*.test.ts`, `packages/remote/tests/fixtures/pages-copy.ts`.
 - **Exception process**:
-  - Declare exception ID `BRMEM5-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
-  - Include reason, impact, and rollback strategy.
+  - [x] `BRJ24-EX1` (approved by the conductor): `packages/pages/tests/fixtures/upload-site.ts` (new).
+    - Rationale: both new suites need the real site router over HTTP without a database. Impact: tests only. Rollback: delete the file with the two suites.
+  - [x] `BRJ24-EX2` (approved by the conductor): `packages/pages/shell/svelte/src/api.ts`, one line, the French text of the `upload_busy` refusal.
+    - Rationale: without it the browser only says that the page could not be published.
+    - Impact: this file no longer equals the production copy (`sentropic-apps` `280d4632a`). A later synchronisation must keep this line.
+    - Rollback: remove the line.
+  - [x] `BRJ24-EX3` (requested by the conductor): `packages/pages/server/app.ts`, an `error` listener on each connection of the session pool.
+    - Rationale: the pool only listens to its idle connections. It runs single queries today, which are safe; a later transaction could stop Pages, the defect seen in production.
+    - Impact: none today. `database-connection-loss.test.ts` already cuts this pool during a sign-out, and passes with or without this line. Rollback: remove the two lines.
+  - [x] `BRJ24-EX4` (requested by the conductor, `JI2-FB10`): `.github/workflows/ci.yml` and its test `scripts/ci/publish-joint-image.test.mjs`.
+    - Rationale: `publish-joint-image` could publish while `validate-pages` was red. The shared image also lacked two gates of Remote: the real browser and the published h2a client.
+    - Impact: the publication waits for `validate-pages`; `validate-joint` and `publish-joint-image` gain three steps with the peak, about 12 min more by estimate, limit still 40 min. Rollback: revert the commit.
+  - [x] `BRJ24-EX5` (requested by the conductor): `apps/joint/image.mk`, targets `browser-joint-image-remote` and `interop-joint-image-remote`.
+    - Rationale: they run the gates of Remote on the shared image. Impact: tests only. Rollback: revert the commit.
+  - [x] `BRJ24-EX6`: `packages/remote/tests/browser-gate/workstation.ts`, an optional `shell`, and the credit of a terminal.
+    - Rationale: the shared image has no shell, so the terminal of the peak test runs a clock on Node. The stub also counted the JSON of each line against its credit, while Remote counts the output itself: it went silent after 123 lines.
+    - Impact: tests only, bash stays the default. Rollback: revert the commit.
+  - [x] `BRJ24-EX7` (requested by the conductor): `packages/remote/Makefile`, `equivalence.json` and the three files of the Pages copy suite, taken from `fix/copy-suite-split` `e937162aa`.
+    - Rationale: the suite passed its 60 s limit per file in CI (run 50983839084). Impact: tests only, 41 tests as before, same limit. Rollback: revert the commit.
+  - [x] `BRJ24-EX8`: `packages/pages/server/{app.ts,v1/artifact-application.ts}` and `packages/pages/tests/mcp-oauth.test.ts`, for the waiting line of `BRJ24-FL11`.
+    - Rationale: the line must end when the server closes, and the routes must read the signed size of a staged file. The conductor approved the correction; it was told of these files after the change.
+    - Impact: one signal, one field, one fixture. Rollback: revert the commit.
+  - [x] `JI3-EX1` (from JI-3): `packages/remote/Makefile` knows the two joint tiers. Its exact total of manifest tests goes from 76 to 122: JI-3 adds 46.
+    - Rationale: without it the new overlays can be neither tested nor released. Impact: `render-remote-preprod` accepts `TIER`, default unchanged. Rollback: revert the commit.
 
 ## Feedback Loop
-- `BRMEM5-EX1` `acknowledge` (approved by the conductor on 21/12, version 0.47.0): `config.clusterMeshCandidate` in `packages/remote/package.json` must equal the version of `packages/cluster-mesh`, checked by `packages/remote/Makefile` and `packages/remote/scripts/verify-packed-consumer.mjs`. Impact: the Remote gates may run on this PR. Rollback: revert the line.
-- `BRMEM5-EX2` `refuse` (by the conductor on 21/12): a second Node image for the packed test. The packed test on the frozen Node 24.21.0 image is dropped too. Node 24.18.0 is checked on the workstation instead, before the first enrolment (`packages/cluster-mesh/docs/memory-workstation.md`).
-- `BRMEM5-EX3` `closed` (approved by the conductor on 21/12, withdrawn on 22/12): an `if` on the CI step `Qualify the isolated package lane`, so that a red Node step does not hide the memory suites. Withdrawn: `scripts/ci/publishable-ci-wiring.test.mjs` refuses it, this release does not need it, and two CI guards would have to change. `ci.yml` and `scripts/ci/` are those of main.
-- `BRMEM5-EX4` `acknowledge` (ordered by the conductor on 22/12): cherry-pick of `e937162aa` from `fix/copy-suite-split`, which splits the Pages copy suite of `packages/remote` into three files. Reason: the file was cut at its 60 s limit in CI (`validate-remote` on `1f5b87a04`, 38 passed, 0 failed); the green run on main took 57.6 s. Impact: tests only; the same 41 passes are required, the limit per file stays 60 s, and the call runner of the suite polls every 0.02 s instead of 0.1 s. Rollback: revert the commit.
-- `BRMEM5-EX5` `acknowledge` (ordered by the conductor on 22/12): cherry-pick of `127f0f6aa` from `fix/joint-traffic-leak-check`. Reason: `validate-joint` failed twice on `1f5b87a04`, because the test took one busier connection (9 instead of 8) for a leak; main has the same defect. Impact: test only; it now looks for connections that stay unused, with one left open on purpose as a control, and the limit of 17 stays. Rollback: revert the commit.
-- `attention`: main carries 0.45.1; #1311 claims 0.46.0. The conductor confirms at merge time that 0.47.0 is still the next free version.
-
-- `acknowledge`: the approved heads of A1 and A3+A4 did not compile together (`writePrivateFile`, CI on `ef88cc5ba`). On the decision of the conductor, this branch gives back the optional `replaceable` in `src/memory-host/paths.ts` (A1), for the session note only, with `tests/memory-host/paths-sync.spec.ts`.
+- [x] `BRJ24-FL1` — `clarification`: the design limits a JSON text to 100,000 values. `bytes: [0..255, ...]` is the only binary encoding of a JSON publication, so this would refuse any image above about 100 KB. Integers from 0 to 255 at the start of a list are therefore counted apart.
+- [ ] `BRJ24-FL2` — `attention`: `@sentropic/artifacts` turns the content of a JSON publication into lists of numbers at least three times (`mcp-core.ts:278`, `http.ts:635`, `http.ts:654`), 8 bytes of heap per byte of content. A publication far below 64 MiB can end the process. This branch limits its size; keeping `Uint8Array` in the package is a separate lot, after the landing.
+- [x] `BRJ24-FL3` — `clarification`: a client that stops sending is cut by the HTTP server's own limit (`requestTimeout` 30 s, applied between 30 s and 60 s), which frees the place. A shorter limit of our own would refuse slow uploads accepted today.
+- [ ] `BRJ24-FL5` — `attention`: merging main (cluster-mesh 0.45.1) in `331eaac79` lost the nested `packages/pages/node_modules/@sentropic/cluster-mesh` 0.45.0 entry of the root `package-lock.json`. Root installs then fail (`EUSAGE`, `ERESOLVE`; 20 red checks in run 50974304895). Fixed in #1319 (`JI2-EX6`). At the next merge, take the lock of main and check the root install before any push.
+- [x] `BRJ24-FL4` — `clarification`: after a disconnect during the publication itself, the place is free when that work ends, not before, because its memory is still in use.
+- [ ] `BRJ24-FL6` — `acceptance`: largest publication that passes ten times in a row. Local runs, one series, loaded machine; production is reproduced, not the pod itself.
+  - Text: production 3 MiB (3.3 fails), joint thread 4 MiB (4.4 fails). Inline bytes: 2 MiB on both (2.2 fails on both).
+  - The conductor chose 3 MiB of text and 1.5 MiB of inline bytes for preprod, with one shared budget. Both values stand together in `server/body-admission.ts`.
+  - Change for users, for the owner to accept or not before production: an image of 1.5 to 2 MiB sent in JSON is refused, and so is a single text publication slightly above 3 MiB. The signed upload and the form keep their limits.
+- [x] `BRJ24-FL7` — `clarification`: bytes read back from the storage take the single place too: a commit of a signed upload, a bundle with assets, a revert, and edits. A revert or an edit goes without it when the files of its release, listed from the database, hold 1 MiB at most. A declared size is never trusted; the signed size of a staged file is (`BRJ24-FL11`).
+- [x] `BRJ24-FL8` — `acceptance`: `artifacts_publish` with `edits` loads the whole release and turns it into lists of numbers (`packages/artifacts/src/http.ts:852`), and no size limit of the request sees it. Largest release edited ten times in a row, the same in production conditions and in the joint thread:
+  - One HTML file: 9.9 MiB passes, 10.6 fails. A page with two images: 14 MiB passes, 15.1 fails. One series, loaded machine.
+  - No page that can be edited today is lost, within these steps. The conductor accepted a 413 `release_too_large_to_edit` above 10 MiB of text or 14 MiB of other files, with one shared budget.
+- [x] `BRJ24-FL9` — `acceptance`: with 1 GiB, two uploads at the limit beside a live Remote terminal took 699, 718, 829, 848, 858, 866, 910 and 913 MiB of resident memory: two runs out of eight above 85 % (870 MiB), none at the limit.
+  - Worst run: 846 MiB private, of which 140 MiB before the uploads. Likely cause, not proved: the lists of numbers of `BRJ24-FL2`, since the peak rises mostly with JSON publications.
+  - The conductor chose a limit of 1280Mi for the pod, 85 % kept (1088 MiB), same heaps. The preprod quota of 3Gi already asked for covers it: 2432Mi by calculation, 2944Mi with a second backup.
+- [ ] `BRJ24-FL10` — `attention`: while Pages reads a large JSON publication, a comment may get 503 and must be sent again (Track `01MADW3X3SZ8YYBGZCR0BNBC3K`). No accepted comment was lost.
+- [x] `BRJ24-FL11` — `clarification`: the upload page commits four files at a time. Since `d84f18188` each commit took the single place, so the others got 503, and the page then asked for a new path and dropped the file (run 50992709692, `validate-pages`). Reproduced in Chromium with four files.
+  - A staged file of 1 MiB at most no longer takes the place: the signed address accepts exactly the size kept in its session.
+  - Every other call that reads stored files waits for its turn: 45 s at most, 32 requests, 8 for one account. A waiting request leaves the line when its client goes away, and the line ends when the server closes.
+  - The wrong question of the page is in `packages/artifacts/src/server/upload-page.ts`, outside this branch; it is described in the note of the other lane.
+- [ ] `BRJ24-FL12` — `attention`: known limit. A small edit goes without the place. If another publication makes a heavy release current between the check and the commit, the conflict loads that whole release beside another large body (`packages/artifacts/src/http.ts:527`). It is rare, and taking the place for every small edit would make them all wait. The conductor has it corrected at the source: `conflictSource` will load only the edited files.
+- [ ] `JI3-FB2` — `attention`: `split-release.mjs` of sentropic-apps refuses a joint render, and a renewal of Remote through its workflow would take Pages out of the pod. Until sentropic-apps#136 is merged, release preprod with `render-remote-preprod TIER=joint-preprod`; the README of the joint overlay holds the check to run first.
+- [x] `JI3-FB1`, `JI3-FB3`, `JI3-FB4` — `clarification`: settings and health answers match the joint program; line C of `MOVE.md` comes first in preprod; the required Pages Secrets are listed in `packages/remote/deploy/k8s/joint/README.md`, and a missing one keeps the whole pod down.
 
 ## AI Flaky tests
-- N-A: no test calls a model.
+- [x] N-A: no AI provider in this scope.
 
 ## Orchestration Mode (AI-selected)
 - [ ] **Mono-branch + cherry-pick**
 - [x] **Multi-branch**
-- Rationale: five lanes were built in parallel, each with its own review; this branch merges them and carries the only PR.
+- Rationale: JI-3 and JI-4 are built by other sessions and merged here for one pull request.
 
 ## UAT Management (in orchestration context)
-- No UAT on the lanes. The owner acceptance runs on the published package: two CLIs and one restart first, then the five CLIs.
+- No UAT on this branch. The owner checks preprod after the joint image is deployed.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
-  - [x] Read the rules, the plan and the sources of the five lanes.
-  - [x] Confirm the clone, the branch, the ENV, the free ports and the make targets.
-- [ ] **Lot 1 — Memory process and end-to-end test**
-  - [x] New `packages/cluster-mesh/src/memory-host/module-main.ts`: listen, open the journal, say ready; end when the store is lost.
-  - [x] `packages/cluster-mesh/src/memory-host/cli.ts`: the `recall` command.
-  - [x] `packages/cluster-mesh/src/workstation/local/cli.ts`: `runMemory` sends `hook` straight to its module and mounts every memory command.
-  - [ ] New `packages/cluster-mesh/tests/memory-host/local-service.spec.ts` and `installed-service.ts`, eight cases with real processes (the eighth: a stop while the journal opens), plus the hook with the service stopped.
+  - [x] Read the design (sections 3.4 and 5.3 "J2-4"), `router.ts`, `app.ts` and the publication path in `packages/artifacts`.
+  - [x] Declare scope and exceptions.
+
+- [ ] **Lot 1 — One large body at a time**
+  - [x] A body above 1 MiB, and every ZIP, needs the single place, on the form, the API and the agent route. The next one gets 503 `upload_busy` with `Retry-After: 5`, before the hourly count.
+  - [x] The place is freed when the request ends, whatever the reason. An anonymous request never takes it.
+  - [x] Bytes read back from the storage take the place too (`BRJ24-FL7`), on the direct, agent and upload page routes.
+  - [x] In the older mode too, a busy refusal costs no hourly attempt.
+  - [x] Calls that read stored files wait for their turn, small ones pass at once (`BRJ24-FL11`), four files at a time in Chromium.
+  - [x] A refused body is dropped for 25 s at most, then the answer leaves.
+  - [x] ZIP: the 64 MiB limit already applies to the bytes really unpacked (`adapters/zip.ts`, `inflateRawSync` with the remaining budget; `v0-s3.test.ts` "caps real inflated bytes").
   - [ ] Lot gate:
-    - [ ] `make typecheck-cluster-mesh ENV=test-memory-host`
-    - [ ] `make lint-cluster-mesh ENV=test-memory-host`
-    - [ ] `make test-cluster-mesh SCOPE=tests/memory-host/local-service.spec.ts ENV=test-memory-host`
-    - [ ] API, UI and E2E tests: N-A.
-- [x] **Lot 2 — Merge of the lanes**, at their approved heads
-  - [x] A6 `feat/memory-sqlite-rows`, approved head `4f3e80627`
-  - [x] S1 `feat/mesh-local-service`, approved head `7465ed09c`
-  - [x] A1 `feat/memory-host-core`, approved head `915fc174f`
-  - [x] A2 `feat/memory-host-recall`, approved head `108321ba3`
-  - [x] A3 and A4 `feat/memory-host-hooks`, approved head `886a6c346`
-- [ ] **Lot 3 — Release**
-  - [x] `package.json`: command `cluster-mesh`, published files, version 0.47.0; root `package-lock.json`.
-  - [x] `CHANGELOG.md`, `src/memory/host-entry.ts`, `src/modules/catalog.ts`.
-  - [ ] Updated tests: `tests/workstation/package-surface.spec.ts`, `tests/modules/registry.spec.ts`, `tests/packaging/memory-service.spec.ts`, `tests/packaging/fixtures/selected/{package.json,package-lock.json}`.
+    - [x] `make test-pages SCOPE="tests/body-admission.test.ts" API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
+
+- [ ] **Lot 2 — Count a JSON text before it is parsed**
+  - [x] Measure the largest JSON publication that passes ten times in a row: production conditions, then joint thread (448 MB, guard at 384 MB of heap).
+  - [x] Limit the content of a JSON publication (`BRJ24-FL6`): both sides of each limit are tested on both routes, and the form passes above.
+  - [x] Two shapes cost far more than their size: 64 MiB of empty lists end a process of 448 MB, 64 MiB of one-digit numbers take 1 GiB. Both are counted and refused before `JSON.parse`, on both routes.
+  - [x] 413 with a text that names the signed upload and the form, the same for the API and the agent route.
+  - [x] A character written `\uXXXX` counts as its own size, pairs included, whatever the encoder of the client.
+  - [x] An edit of a release too large to edit is refused before it is loaded (`BRJ24-FL8`).
   - [ ] Lot gate:
-    - [ ] `make test-cluster-mesh SCOPE=tests/memory-host ENV=test-memory-host`
-    - [ ] `make test-cluster-mesh ENV=test-memory-host`
-    - [ ] `make -f packages/cluster-mesh/packaging.mk test-lazy-package ENV=test-memory-host`
-    - [ ] `make pack-cluster-mesh ENV=test-memory-host`
-    - [ ] `make check-no-python ENV=test-memory-host`
-    - [ ] `make scope-check ENV=test-memory-host`
-    - [ ] The packed package installed on Node 24.18.0, where `cluster-mesh doctor` answers: on the workstation, before the first enrolment. CI covers the packed package on Node 26 and the service tests on 22 and 24.15. Node 24.21.0, the version of the frozen image: not covered.
-- [ ] **Lot 4 — Final validation**
-  - [ ] Draft PR with this file as its text; every CI job green.
-  - [ ] Favourable review of the PR by another model family.
-  - [ ] `make down-volumes ENV=test-memory-host`
-  - [ ] Once CI and the review are both `OK`, commit the removal of `BRANCH.md`; the conductor merges and CI publishes.
-- [ ] **Lot 5 — Owner acceptance on the published package**
-  - [ ] Enrol the workspace in a terminal, attach the CLIs, start the service: `doctor` and `memory doctor` are green.
-  - [ ] Record a request in Claude Code, restart the service, read it in Muse with the same position.
-  - [ ] Repeat with codex, Vibe and agy, then after `/compact`.
-  - [ ] Refusals: a folder that is not enrolled, a revoked CLI, a fake token, a stopped service.
+    - [x] `make test-pages SCOPE="tests/json-shape-limit.test.ts" API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
+    - [ ] `make test-pages SCOPE="tests/upload-publish-large-body.test.ts" API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
+
+- [ ] **Lot 3 — Assembly of pull request B**
+  - [x] Merge `origin/main` `9849ebcb4` with its root lock, then JI-3 `0244d2e37`.
+  - [x] `publish-joint-image` waits for `validate-pages`; the browser and h2a gates of Remote run on the shared image.
+  - [x] Every result of `validate-pages` is tested against the publication: success, failure, cancelled, skipped.
+  - [x] The Pages copy suite is split in three files (`BRJ24-EX7`).
+  - [ ] Lot gate:
+    - [x] `make install-internal-packages API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
+    - [x] `make -f packages/remote/Makefile test-remote-workspace API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
+    - [x] `make -f packages/remote/Makefile test-remote-manifests API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
+
+- [ ] **Lot 4 — JI-4: memory peak on the shared image**
+  - [x] Two uploads at the limit at the same time, with a Remote terminal open: it still answers (slowest line 95 ms, longest silence 188 ms over six runs), no accepted comment is lost.
+  - [x] The peak stays under 85 % of the limit of the pod, 1280Mi (`BRJ24-FL9`): 727, 903 and 758 MiB at that limit.
+  - [x] The traffic test looks for a connection never given back, instead of comparing two quarters (`127f0f6aa`, also for #1320).
+  - [ ] Lot gate:
+    - [x] `make -f apps/joint/Makefile peak-joint-image API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
+    - [ ] `validate-joint` green in CI with the peak step
+
+- [ ] **Lot 5 — Final validation**
+  - [x] `make typecheck-pages lint-pages API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
+  - [ ] Draft pull request B; `validate-pages` green in CI, still with exactly 2 skips.
+  - [x] Merge `origin/main` `f178605ef` (#1320) with its root lock.
