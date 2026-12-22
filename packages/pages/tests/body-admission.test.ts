@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { request, type IncomingMessage, type ServerOptions } from 'node:http';
+import { setImmediate as turn } from 'node:timers/promises';
+import { test, type TestContext } from 'node:test';
+import { signedIn, startUploadSite } from './fixtures/upload-site.ts';
+import { client, rawBase, sameOrigin, site, streamPublish } from './fixtures/v0/server-http.ts';
+
+const mebibyte = 1024 * 1024;
+const html = Buffer.alloc(2 * mebibyte, 0x61);
+const json = { 'Content-Type': 'application/json' };
+const publication = { artifactId: '11111111-1111-4111-8111-111111111111',
+  files: [{ path: 'index.html', mimeType: 'text/html', text: html.toString() }] };
+// The three ways to publish: browser form, API and agent.
+const routes = [
+  { path: '/upload/publish?title=Large', headers: { 'Content-Type': 'text/html' }, body: html },
+  { path: '/api/artifacts_publish', headers: json, body: Buffer.from(JSON.stringify(publication)) },
+  { path: '/api/v1/mcp/apps/pages', headers: json, body: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1,
+    method: 'tools/call', params: { name: 'artifacts_publish', arguments: publication } })) },
+];
+type Route = (typeof routes)[number];
+const accepted = (answer: { status: number }, message?: string) =>
+  assert.ok([200, 201].includes(answer.status), `${message}: ${answer.status}`);
+
+async function start(t: TestContext, options?: ServerOptions) {
+  let held: { entered: () => void; left: Promise<void> } | undefined;
+  const failures: Error[] = [];
+  const upload = await startUploadSite(async () => {
+    const pending = held;
+    held = undefined;
+    pending?.entered();
+    await pending?.left;
+    const failure = failures.shift();
+    if (failure) throw failure;
+  }, options);
+  t.after(upload.close);
+  const call = client(upload.port);
+  const headers = { ...sameOrigin(site), ...signedIn };
+  const send = (route: Route) => call(route.path, { method: 'POST', headers: { ...headers, ...route.headers }, body: route.body });
+  // Keeps the next publication in the storage until `leave` is called.
+  const hold = () => {
+    let leave = () => {};
+    let entered = () => {};
+    const inStorage = new Promise<void>((resolve) => { entered = resolve; });
+    held = { entered, left: new Promise((resolve) => { leave = resolve; }) };
+    return { inStorage, leave };
+  };
+  // Starts a large body and never ends it. Resolves once the server is reading it.
+  const begin = async (route: Route, sent: Record<string, string> = headers) => {
+    const received = once(upload.server, 'request') as Promise<[IncomingMessage]>;
+    const req = request({ hostname: '127.0.0.1', port: upload.port, path: route.path, method: 'POST', agent: false,
+      headers: { Host: rawBase, ...route.headers, ...sent, 'Content-Length': 8 * mebibyte } });
+    req.on('error', () => undefined);
+    t.after(() => req.destroy());
+    const answer = new Promise<IncomingMessage>((resolve) => { req.on('response', resolve); });
+    req.write(Buffer.alloc(64 * 1024, 0x61));
+    const [incoming] = await received;
+    while (!incoming.listenerCount('readable')) await turn();
+    const closed = new Promise((resolve) => { incoming.on('close', resolve); });
+    return { req, closed, answer };
+  };
+  return { ...upload, call, headers, send, hold, begin, failures };
+}
+
+test('a second large body is refused with Retry-After on every route, then accepted', { timeout: 30_000 }, async (t) => {
+  const { attempts, headers, hold, port, send } = await start(t);
+  const zip = { path: routes[0].path, headers: { 'Content-Type': 'application/zip' }, body: Buffer.from('PK') };
+  for (const [index, first] of routes.entries()) {
+    const { inStorage, leave } = hold();
+    const publishing = send(first);
+    await inStorage;
+    const counted = attempts.count;
+    for (const second of routes) {
+      const middle = second.body.length / 2;
+      // Half of the body is still on its way when the server refuses: the client reads the answer.
+      const refused = await streamPublish(port, { ...headers, ...second.headers, 'Content-Length': second.body.length },
+        [second.body.subarray(0, middle), second.body.subarray(middle)], { path: second.path });
+      assert.deepEqual([refused.status, JSON.parse(refused.body)], [503, { code: 'upload_busy' }], second.path);
+      assert.equal(refused.headers['retry-after'], '5');
+    }
+    // A ZIP takes the place whatever its size, since it may unpack to 64 MiB.
+    assert.equal((await send(zip)).status, 503);
+    assert.equal(attempts.count, counted, 'a refusal costs no attempt');
+    // Same answer when the client does not announce the size. A small page does not wait.
+    assert.equal((await streamPublish(port, { ...headers }, [html])).status, 503);
+    accepted(await send({ ...routes[0], body: Buffer.from('<p>small') }), 'small page');
+    leave();
+    accepted(await publishing, first.path);
+    accepted(await send(routes[(index + 1) % routes.length]), 'after a success');
+    assert.equal((await send(zip)).status, 400);
+  }
+});
+
+test('the place is free again after an error and after a disconnect', { timeout: 30_000 }, async (t) => {
+  const { begin, failures, send } = await start(t);
+  for (const route of routes) {
+    failures.push(new Error('storage failed'));
+    assert.equal((await send(route)).status, 500, route.path);
+    accepted(await send(route), route.path);
+
+    const { closed, req } = await begin(route);
+    assert.equal((await send(route)).status, 503, route.path);
+    req.destroy();
+    await closed;
+    await turn();
+    accepted(await send(route), route.path);
+  }
+});
+
+test('the place is free again when the server cuts a client that stopped sending', { timeout: 30_000 }, async (t) => {
+  // The limits of app.ts, shortened: 30 s there.
+  const { begin, send } = await start(t, { requestTimeout: 500, headersTimeout: 500, connectionsCheckingInterval: 100 });
+  for (const route of routes) {
+    const { answer, closed } = await begin(route);
+    assert.equal((await send(route)).status, 503, route.path);
+    assert.equal((await answer).statusCode, 408);
+    await closed;
+    await turn();
+    accepted(await send(route), route.path);
+  }
+});
+
+test('an anonymous request never takes the place, and is answered after 25 s at most', { timeout: 30_000 }, async (t) => {
+  const { begin, send } = await start(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const route of routes) {
+    const { answer } = await begin(route, sameOrigin(site));
+    accepted(await send(route), route.path);
+    t.mock.timers.tick(25_000);
+    const refused = await answer;
+    assert.deepEqual([refused.statusCode, refused.headers.connection], [401, 'close'], route.path);
+  }
+});
