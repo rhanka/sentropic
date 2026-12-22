@@ -9,8 +9,9 @@
  *
  * Without a registered host root — or with a root whose manifest is
  * not `@sentropic/h2a` — the version stays undefined, so the bridge
- * announces no version (central reports it as unknown) instead of a
- * wrong one. The managed-image branch is untouched.
+ * sends no version header and announces `unknown` where a version is
+ * mandatory (E1), instead of a wrong one. The managed-image branch is
+ * untouched.
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -21,7 +22,9 @@ import {
   registerHostPaths,
   resetInjectionsForTesting,
 } from '../../src/workstation/local/h2a/inject-ports.js';
-import { shimBuildInfo } from '../../src/workstation/local/h2a/runtime/handover/shim-build.js';
+import { validate } from '../../src/workstation/local/h2a/runtime/handover/formats.js';
+import { announcedShimVersion, shimBuildInfo } from '../../src/workstation/local/h2a/runtime/handover/shim-build.js';
+import { detectBridgeVersionSkew } from '../../src/workstation/local/h2a/runtime/mcp-version-alignment.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const packageTmp = join(here, '..', '..', 'tmp');
@@ -68,4 +71,59 @@ describe('shim build version comes from the injected host (C1)', () => {
     registerHostPaths(hostPathsFromPackageRoot(fixtureHost(null)));
     expect(shimBuildInfo().packageVersion).toBeUndefined();
   });
+});
+
+// E1: `npm i -g` replaces the h2a directory while a bridge starts, so its
+// version can be unreadable. Registration and handshake must still work,
+// and the unknown version must never be reported as the installed one.
+describe('an unreadable bridge version is announced as unknown (E1)', () => {
+  const hash = `sha256:${'a'.repeat(64)}`;
+  const advertisement = (shimVersion: string | undefined) => ({
+    attachmentId: 'fixture-attachment',
+    shimVersion,
+    shimBuildId: 'npm-unmanaged',
+    shimProcessIdentity: {
+      machineId: 'b'.repeat(32),
+      bootId: '11111111-1111-4111-8111-111111111111',
+      pidNamespace: '4026531836',
+      nsNet: '4026531840',
+      pid: 123,
+      startTime: 456,
+    },
+    attachmentProtocol: 1,
+    handoverProtocol: 1,
+    downstreamProtocolVersion: '2025-06-18',
+    servedDescriptorDigest: hash,
+    servedContractDigest: hash,
+    supportedCheckpointVersions: [1],
+    capabilities: { listChanged: true, attachTransfer: true, admissionProof: true, transportResume: true },
+    clientQualification: { profileId: 'linux-x64-node22' },
+  });
+
+  it('the registration advertisement validates with the announced version', () => {
+    const info = shimBuildInfo();
+    expect(info.packageVersion).toBeUndefined();
+    expect(announcedShimVersion(info)).toBe('unknown');
+    expect(() => validate('shimInventoryItem', advertisement(announcedShimVersion(info)))).not.toThrow();
+    expect(() => validate('shimInventoryItem', advertisement(''))).toThrow(/invalid_format/);
+  });
+
+  it('a readable version is announced unchanged', () => {
+    registerHostPaths(hostPathsFromPackageRoot(
+      fixtureHost({ name: '@sentropic/h2a', version: '9.9.9-c1-fixture' }),
+    ));
+    expect(announcedShimVersion(shimBuildInfo())).toBe('9.9.9-c1-fixture');
+  });
+
+  it.each(['9.9.9-c1-fixture', 'unknown', undefined])(
+    'unknown never counts as identical to installed %s',
+    (installed) => {
+      const drift = detectBridgeVersionSkew(
+        [{ attachmentId: 'fixture-attachment', shimVersion: announcedShimVersion(shimBuildInfo()) }],
+        installed,
+      );
+      expect(drift).toHaveLength(1);
+      expect(drift[0]).toMatchObject({ bridgeVersion: 'unknown', reason: 'unknown' });
+    },
+  );
 });

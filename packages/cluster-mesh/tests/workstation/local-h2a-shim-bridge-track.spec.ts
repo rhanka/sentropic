@@ -193,4 +193,22 @@ describe('lazy shim bridge Track reads (P14-1)', () => {
       await bridge.stop();
     }
   }, 30_000);
+
+  // E1: without a readable host version, `initialize` still answers with
+  // the mandatory `serverInfo.version`, set to `unknown`.
+  it('serverInfo carries version unknown when the host version is unreadable (E1)', async () => {
+    const bridge = startBridge();
+    try {
+      bridge.send({
+        id: 0,
+        method: 'initialize',
+        params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'fixture', version: '1' } },
+      });
+      const reply = await bridge.waitFor(0);
+      expect(reply.error, JSON.stringify(reply)).toBeUndefined();
+      expect(reply.result?.serverInfo).toEqual({ name: '@sentropic/h2a', version: 'unknown' });
+    } finally {
+      await bridge.stop();
+    }
+  }, 30_000);
 });
