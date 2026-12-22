@@ -130,6 +130,7 @@ case "$CM_ACTION" in
     "$tsc" --noEmit -p tsconfig.test.json ;;
   build)
     if [ "$prepared" = 0 ]; then "$tsc" -p tsconfig.json; fi
+    node scripts/dist-scope.mjs
     node tests/engram-memory/package-contract.mjs
     rm -rf /source/packages/cluster-mesh/dist
     cp -R dist /source/packages/cluster-mesh/dist
