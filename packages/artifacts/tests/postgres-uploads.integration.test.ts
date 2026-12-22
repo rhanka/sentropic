@@ -14,7 +14,7 @@ import {
   createPostgresUploadPageStore,
   createPostgresUploadSessionStore,
 } from '../src/adapters/postgres-uploads.js';
-import { createMemoryUploadSessionStore, type UploadSessionStore } from '../src/server/uploads.js';
+import { createMemoryUploadSessionStore, isStagedPathTaken, type UploadSessionStore } from '../src/server/uploads.js';
 import { createMemoryUploadPageStore, type UploadPageStore } from '../src/server/upload-page.js';
 
 const DATABASE_URL = process.env['DATABASE_URL'];
@@ -84,6 +84,19 @@ describe('upload page retrieval of staged files', () => {
   it('returns the pageSessionId of files staged through a page on Postgres', async () => {
     await stageThroughPage(createPostgresUploadSessionStore(pool), createPostgresUploadPageStore(pool));
     await expectPageRetrieval(createPostgresUploadSessionStore(pool));
+  });
+
+  it('names a path that is already staged on Postgres, and leaves the upload open', async () => {
+    const sessions = createPostgresUploadSessionStore(pool);
+    const uploadId = '66666666-6666-4666-8666-666666666666';
+    await sessions.create({ uploadId, artifactId: ARTIFACT, storageScopeId: SCOPE, ownerId: OWNER,
+      mimeType: 'image/png', maxSize: 1024, state: 'open', expiresAt: '2026-12-05T08:00:00.000Z', createdAt: CREATED });
+    const record = { uploadId, artifactId: ARTIFACT, mimeType: 'image/png', digest: DIGEST, size: 10, createdAt: CREATED };
+    const refused = await sessions.recordStagedFile({ ...record, path: 'page.png' }).catch((error: unknown) => error);
+    expect(isStagedPathTaken(refused)).toBe(true);
+    expect((await sessions.get(uploadId))?.state).toBe('open');
+    await sessions.recordStagedFile({ ...record, path: 'other.png' });
+    expect((await sessions.getStagedFile(uploadId))?.path).toBe('other.png');
   });
 
   it('keeps the same behavior on the memory double', async () => {

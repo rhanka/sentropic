@@ -4,7 +4,7 @@ import type { JsonValue } from './contracts.js';
 import { canonicalManifest, manifestDigest, parseManifest } from './codecs.js';
 import { assertCompiledArtifactsProfile, ArtifactProfileInputError,
   type CompiledArtifactsProfile } from './profile/index.js';
-import { createArtifactCommand, type ArtifactKeyDerivationBinding } from './server/command-identity.js';
+import { commandFromNormalized, type ArtifactKeyDerivationBinding } from './server/command-identity.js';
 import { createGuardedEnsureService, type GuardedEnsureHost } from './server/service.js';
 import { assertArtifactReplayMigration, type IdempotencyStore } from './server/idempotency.js';
 import { combineSharingPolicy, maskEmailHint, resolveSharingPolicy, UNKNOWN_USER_REF, type KvPort,
@@ -13,10 +13,10 @@ import { createGuardedPublicationService,
   type GuardedPublicationDeps, type PublicationService } from './server/publication.js';
 import { SERVER_MAX_FILE_BYTES, SERVER_MAX_SOURCE_FILES, SERVER_MAX_SOURCE_INLINE_BYTES,
   SERVER_MAX_SOURCE_TOTAL_BYTES, SERVER_MAX_UPLOAD_SESSIONS_PER_PRINCIPAL } from './server/publication-limits.js';
-import { releaseBudget } from './profile/validation.js';
+import { releaseBudget, requirePrecondition } from './profile/validation.js';
 import { commitStagedUpload, createUploadService, STAGED_FILE_TTL_MS, stagedFileExpired,
   type CommitStagedUploadDeps, type StagedFileRecord, type StagingStore, type UploadSessionStore,
-  type UploadSignerPort, type UploadVerificationReason, UploadVerificationError } from './server/uploads.js';
+  isStagedPathTaken, type UploadSignerPort, type UploadVerificationReason, UploadVerificationError } from './server/uploads.js';
 import { createHmacUploadPageCookieSigner, createMemoryUploadPageStore, createUploadPageService } from './server/upload-page.js';
 import type { ArtifactsMetrics } from './server/metrics.js';
 import type { UploadPageStore } from './server/upload-page.js';
@@ -278,7 +278,7 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
     const origins: Record<string, string> = {};
     const uploadPins: { digest: string; uploadId: string }[] = [];
     for (const file of entries.files) {
-      const bytes = Uint8Array.from(file.bytes as number[]);
+      const bytes = file.bytes as unknown as Uint8Array;
       checkBytes(file.path as string, file.mimeType as string, bytes);
       files.push({ path: file.path as string, mimeType: file.mimeType as string, bytes });
       origins[file.path as string] = 'inline';
@@ -472,9 +472,10 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
 
   interface ManifestFileEntry { path: string; digest: string; size?: number; mimeType: string }
 
-  async function readManifestFiles(manifest: string, storageScopeId: string): Promise<EditableFile[]> {
+  async function readManifestFiles(manifest: string, storageScopeId: string,
+    paths?: ReadonlySet<string>): Promise<EditableFile[]> {
     const parsed = parseManifest(manifest);
-    const entries = (parsed.files as ManifestFileEntry[] | undefined) ?? [];
+    const entries = ((parsed.files as ManifestFileEntry[] | undefined) ?? []).filter((entry) => paths?.has(entry.path) ?? true);
     const files: EditableFile[] = [];
     for (const entry of entries) {
       const bytes = await deps.publication.blobs.getBlob(blobKey(storageScopeId, entry.digest));
@@ -524,7 +525,12 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
     const manifest = parseManifest(release.manifest);
     const paths = new Set((normalized.edits as unknown as EditOperation[]).map(edit => edit.path));
     const entries = manifest.files as unknown as ManifestFileEntry[];
-    const files = (await readManifestFiles(release.manifest, invocation.storageScopeId)).filter(file => paths.has(file.path))
+    // The request named a small release, but the current one can be of any size: read only the edited files,
+    // within the total of `artifacts_get_source`. Above it the conflict stays without a source to read back.
+    const total = entries.reduce((sum, entry) => paths.has(entry.path) ? sum + (entry.size ?? 0) : sum, 0);
+    if (total > (profile.operations.find((entry) => entry.operation === 'get_source')?.limits['sourceTotalBytesMax'] ??
+      SERVER_MAX_SOURCE_TOTAL_BYTES)) return outcome;
+    const files = (await readManifestFiles(release.manifest, invocation.storageScopeId, paths))
       .map(file => ({ path: file.path, mimeType: file.mimeType, size: file.bytes.byteLength,
         digest: entries.find(entry => entry.path === file.path)!.digest,
         ...(file.text === undefined
@@ -651,8 +657,7 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
         }
         const command = ['artifacts_ensure', 'artifacts_publish', 'artifacts_set_access', 'artifacts_delete', 'artifacts_revert',
           'artifacts_commit_upload', 'artifacts_publish_bundle', 'artifacts_publish_bundle_v2'].includes(capability)
-          ? createArtifactCommand(profile, capability, args, invocation, deps.derivation, request.idempotencyKey,
-            { deferPrecondition: true }) : undefined;
+          ? commandFromNormalized(profile, capability, normalized, invocation, deps.derivation) : undefined;
         if (command && ['ensure', 'publish'].includes(command.operation)) {
           phase = 'migration';
           await assertArtifactReplayMigration(deps.legacyRecords, command, invocation, normalized.idempotencyKey as string);
@@ -837,19 +842,26 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
             expectedCurrentReleaseId: normalized.expectedCurrentReleaseId as string | null | undefined };
           const replay = await publication.replayFinalized(input);
           if (replay !== undefined) return commitOutcome(replay, artifactId, meta, state => { commitState = state; }, invocation.storageScopeId);
-          profile.validate(capability, args, request.idempotencyKey);
+          requirePrecondition(profile, capability, normalized);
           let files: { path: string; mimeType: string; bytes: Uint8Array }[];
           let source: { kind: 'inline-original' } | { kind: 'base-commit'; commit: string };
           let releaseProfile: Record<string, JsonValue>;
           if (capability === 'artifacts_publish') {
             files = normalized.edits !== undefined
               ? await editedFiles(artifactId, invocation, normalized.edits as unknown as EditOperation[], input.expectedCurrentReleaseId)
-              : (normalized.files as Record<string, JsonValue>[]).map((file) => ({
-                path: file.path as string, mimeType: file.mimeType as string, bytes: Uint8Array.from(file.bytes as number[]),
+              : (command!.payload.files as Record<string, JsonValue>[]).map((file) => ({
+                path: file.path as string, mimeType: file.mimeType as string, bytes: file.bytes as unknown as Uint8Array,
               }));
             if (normalized.edits !== undefined) {
+              // An edited release obeys the limits of a full publication: the schema covers the count,
+              // the paths and the types, and the sizes come from the bytes themselves.
               const { edits: _edits, ...snapshot } = normalized;
-              profile.validate(capability, { ...snapshot, files: files.map(file => ({ ...file, bytes: Array.from(file.bytes) })) });
+              profile.validate(capability, { ...snapshot,
+                files: files.map(({ path, mimeType }) => ({ path, mimeType, bytes: [] })) });
+              if (files.some((file) => file.bytes.byteLength > limits.maxDecodedFileBytes) ||
+                files.reduce((total, file) => total + file.bytes.byteLength, 0) > limits.maxDecodedTotalBytes) {
+                throw new ArtifactProfileInputError();
+              }
             }
             source = { kind: 'inline-original' };
             releaseProfile = normalized.profile as Record<string, JsonValue>;
@@ -931,6 +943,11 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
               if (cause instanceof Error && /budget exceeded/.test(cause.message)) {
                 throw new ArtifactOperationError('limit_exceeded', { cause,
                   publicDetails: { upload: { reason: 'staged_budget' } } });
+              }
+              if (isStagedPathTaken(cause)) {
+                // The upload stays open: the caller can commit it under another path.
+                throw new ArtifactOperationError('verification_failed',
+                  { cause, publicDetails: { variant: 'path_already_staged' } });
               }
               if (cause instanceof UploadVerificationError) {
                 const sessionReasons: UploadVerificationReason[] =
@@ -1019,11 +1036,10 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
             expectedCurrentReleaseId: normalized.expectedCurrentReleaseId as string | null };
           const replay = await publication.replayFinalized(input);
           if (replay !== undefined) return commitOutcome(replay, artifactId, meta, state => { commitState = state; }, invocation.storageScopeId);
-          profile.validate(capability, args, request.idempotencyKey);
           // Resolve the files/assets union BEFORE any commit step: one missing,
           // expired or digest-mismatched asset fails the whole publish and commits nothing.
           const { files, origins, uploadPins } = await resolveBundleAssets(invocation, artifactId, {
-            files: (normalized.files ?? []) as Record<string, JsonValue>[],
+            files: (command!.payload.files ?? []) as Record<string, JsonValue>[],
             assets: (normalized.assets ?? []) as Record<string, JsonValue>[],
           }, { allowExtendedForms: false, keepUnmodifiedPaths: false, expectedCurrentReleaseId: null });
           const outcome = await publication.publishFinalized({
@@ -1067,9 +1083,8 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
             expectedCurrentReleaseId: normalized.expectedCurrentReleaseId as string | null };
           const replay = await publication.replayFinalized(input);
           if (replay !== undefined) return commitOutcome(replay, artifactId, meta, state => { commitState = state; }, invocation.storageScopeId);
-          profile.validate(capability, args, request.idempotencyKey);
           const resolved = await resolveBundleAssets(invocation, artifactId, {
-            files: (normalized.files ?? []) as Record<string, JsonValue>[],
+            files: (command!.payload.files ?? []) as Record<string, JsonValue>[],
             assets: (normalized.assets ?? []) as Record<string, JsonValue>[],
           }, { allowExtendedForms: true,
             keepUnmodifiedPaths: normalized.keepUnmodifiedPaths === true,

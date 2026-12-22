@@ -302,7 +302,8 @@ test('§8 Chromium stages and publishes a package through the real exchange, sto
   assert.ok(cookies.some(({ name }) => name === '__Host-artifacts_upload'));
 
   const dialogs: string[] = [];
-  upload.on('dialog', (question) => { dialogs.push(question.message()); void question.dismiss(); });
+  let answer: string | undefined;
+  upload.on('dialog', (question) => { dialogs.push(question.message()); void (answer ? question.accept(answer) : question.dismiss()); });
   const image = (fill: number) => Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(large, fill)]);
   const largeFiles = [1, 2].map((fill) => ({ name: `large-${fill}.png`, mimeType: 'image/png', buffer: image(fill) }));
   const smallFiles = [
@@ -374,6 +375,35 @@ test('§8 Chromium stages and publishes a package through the real exchange, sto
     const object = await storage.store.get(`artifacts/${storageScopeId}/blobs/sha256/${digest}`);
     assert.deepEqual(object?.bytes, buffer);
   }
+
+  // A path that is already staged is a conflict: the page asks for another one, and the same upload then passes.
+  answer = 'notes-2.css';
+  const commits = () => exchanges.filter(({ method, url }) => method === 'POST' && url.pathname.endsWith('/commit')).slice(files.length)
+    .map(({ status }) => status);
+  const notes = (content: string) => upload.locator('input[type=file][multiple]').setInputFiles([
+    { name: 'notes.css', mimeType: 'text/css', buffer: Buffer.from(content) }]);
+  await notes('p { color: navy }');
+  await upload.getByText('notes.css: staged', { exact: true }).waitFor();
+  await notes('p { color: teal }');
+  await upload.getByText('notes.css: staged', { exact: true }).nth(1).waitFor({ timeout: 30_000 })
+    .catch(async (cause) => { throw new Error([...dialogs, ...commits(), await upload.locator('#files').innerText()].join('\n'), { cause }); });
+  assert.deepEqual(commits(), [200, 409, 200]);
+  assert.equal(dialogs.length, 1);
+  // The page does not read the text of the refusal, so the same conflict is made once more.
+  const conflict = await upload.evaluate(async (base) => {
+    const post = async (path: string, body: object) => (await fetch(`${base}/${path}`, { method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-artifact-upload': '1' }, body: JSON.stringify(body) })).json();
+    const file = new TextEncoder().encode('p { color: red }');
+    const described = { path: 'notes.css', mimeType: 'text/css', size: file.length };
+    const { uploadId, uploadUrl, requiredHeaders } = await post('files', described);
+    await fetch(uploadUrl, { method: 'PUT', body: file, headers: { 'content-type': requiredHeaders['content-type'] } });
+    const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', file))].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+    return post(`files/${uploadId}/commit`, { ...described, digest: `sha256:${digest}`, idempotencyKey: crypto.randomUUID() });
+  }, pathname);
+  assert.equal(conflict.code, 'path_already_staged');
+  assert.match(conflict.message, /another path/u);
+  const { rows } = await pool.query('SELECT path FROM artifacts.staged_files WHERE path LIKE $1 ORDER BY path', ['notes%']);
+  assert.deepEqual(rows, [{ path: 'notes-2.css' }, { path: 'notes.css' }]);
 });
 
 test('a large file committed by the upload page waits for its turn, after the page is checked; a small one does not', async () => {
