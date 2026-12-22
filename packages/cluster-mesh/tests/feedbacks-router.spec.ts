@@ -25,7 +25,7 @@ const authority: FeedbacksAuthority = {
 
 const makeApp = (limiter = createFeedbacksWriteLimiter({ limit: 30 })) => {
   const storage = createMemoryFeedbacksStorage();
-  const inner = createFeedbacksRouter({ storage, authority, limiter });
+  const inner = createFeedbacksRouter({ storage, authority, limiter, moderationBatchLimit: 10 });
   const app = new Hono();
   app.route('/feedbacks', inner);
   return { app, storage };
@@ -58,7 +58,9 @@ describe('feedbacks routes', () => {
       { target: { app: 'stp-games', kind: 'game', id: 'chess' }, accountId: 'a1', stars: 5, text: 'Great' },
       '2026-12-22T22:00:00.000Z',
     );
-    await storage.decide({ app: 'stp-games', kind: 'game', id: 'chess' }, 'a1', 'approved', '2026-12-22T22:00:00.000Z');
+    await storage.decide({ app: 'stp-games', kind: 'game', id: 'chess' }, 'a1', 'approved', '2026-12-22T22:00:00.000Z', {
+      expectedRevision: 1, actor: { kind: 'human', ref: 'mod', isModerator: true },
+    });
 
     const aggregate = await app.request(`/feedbacks/aggregate?${chessQuery}`);
     expect(aggregate.status).toBe(200);
@@ -184,9 +186,12 @@ describe('feedbacks routes', () => {
 
     const list = await app.request(`/feedbacks/moderation?${chessQuery}&state=received`, { headers: asAccount('mod') });
     expect(list.status).toBe(200);
-    await expect(list.json()).resolves.toMatchObject({
-      items: [{ accountRef: 'a1', text: 'Great', textState: 'received' }],
-    });
+    const listBody = await list.json() as { items: Record<string, unknown>[] };
+    expect(listBody.items[0]).toMatchObject({ text: 'Great', textState: 'received', revision: 1 });
+    expect(listBody.items[0]).not.toHaveProperty('accountRef');
+    expect(listBody.items[0]).not.toHaveProperty('accountId');
+    const reference = listBody.items[0]?.reference as string;
+    expect(reference).not.toContain('a1');
 
     const publicBefore = await app.request(`/feedbacks/texts?${chessQuery}`);
     await expect(publicBefore.json()).resolves.toEqual({ items: [], nextCursor: null });
@@ -194,7 +199,7 @@ describe('feedbacks routes', () => {
     const decision = await app.request('/feedbacks/moderation/decision', {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...asAccount('mod') },
-      body: JSON.stringify({ app: 'stp-games', kind: 'game', id: 'chess', accountId: 'a1', decision: 'approved' }),
+      body: JSON.stringify({ reference, revision: 1, decision: 'approved' }),
     });
     expect(decision.status).toBe(200);
 
@@ -203,6 +208,55 @@ describe('feedbacks routes', () => {
     expect(body.items).toHaveLength(1);
     expect(body.items[0]).toMatchObject({ stars: 5, text: 'Great' });
     expect(body.items[0]).not.toHaveProperty('accountRef');
+    expect(body.items[0]).not.toHaveProperty('reference');
+  });
+
+  it('refuses a stale human decision, reads a refused text back to its author, and never leaks it', async () => {
+    const { app, storage } = makeApp();
+    await writeRating(app, 'a1', { app: 'stp-games', kind: 'game', id: 'chess', stars: 5, text: 'Great' });
+    await writeRating(app, 'a1', { app: 'stp-games', kind: 'game', id: 'chess', stars: 5, text: 'Changed' });
+    const list = await (await app.request('/feedbacks/moderation/waiting?app=stp-games', { headers: asAccount('mod') })).json();
+    const reference = list.items[0].reference as string;
+    const stale = await app.request('/feedbacks/moderation/decision', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...asAccount('mod') },
+      body: JSON.stringify({ reference, revision: 1, decision: 'approved' }),
+    });
+    expect(stale.status).toBe(409);
+    await expect(stale.json()).resolves.toMatchObject({ code: 'stale_revision' });
+    const decided = await app.request('/feedbacks/moderation/decision', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...asAccount('mod') },
+      body: JSON.stringify({ reference, revision: 2, decision: 'refused', reasonCode: 'spam' }),
+    });
+    expect(decided.status).toBe(200);
+    const mine = await app.request(`/feedbacks/mine?${chessQuery}`, { headers: asAccount('a1') });
+    await expect(mine.json()).resolves.toMatchObject({ text: 'Changed', textState: 'refused', textRevision: 2 });
+    const pub = await (await app.request(`/feedbacks/texts?${chessQuery}`)).text();
+    expect(pub).not.toContain('Changed');
+    expect(await storage.getOwn({ app: 'stp-games', kind: 'game', id: 'chess' }, 'a1')).toMatchObject({ textState: 'refused' });
+  });
+
+  it('lets a moderator approve their own text and decides in bulk for moderators only', async () => {
+    const { app } = makeApp();
+    await writeRating(app, 'mod', { app: 'stp-games', kind: 'game', id: 'chess', stars: 5, text: 'Mine' });
+    await writeRating(app, 'a1', { app: 'stp-games', kind: 'game', id: 'chess', stars: 4, text: 'Theirs' });
+    const waiting = await (await app.request('/feedbacks/moderation/waiting?app=stp-games', { headers: asAccount('mod') })).json();
+    const entries = waiting.items.map((item: { reference: string }) => ({ reference: item.reference, revision: 1, decision: 'approved' }));
+    const forbidden = await app.request('/feedbacks/moderation/decisions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...asAccount('a1') },
+      body: JSON.stringify({ entries }),
+    });
+    expect(forbidden.status).toBe(403);
+    const bulk = await app.request('/feedbacks/moderation/decisions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...asAccount('mod') },
+      body: JSON.stringify({ entries }),
+    });
+    expect(bulk.status).toBe(200);
+    const bulkBody = await bulk.json();
+    expect(bulkBody.results.map((r: { status: string }) => r.status)).toEqual(['decided', 'decided']);
   });
 
   it('returns stable codes without internal messages', async () => {

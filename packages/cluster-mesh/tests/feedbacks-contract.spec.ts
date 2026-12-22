@@ -8,9 +8,12 @@ import {
 } from '../src/feedbacks/contract.js';
 import {
   decodeFeedbackCursor,
+  decodeFeedbackReference,
   encodeFeedbackCursor,
+  encodeFeedbackReference,
   requireFeedbackLimit,
 } from '../src/feedbacks/paging.js';
+import { requireFeedbackReasonCode, requireFeedbackRevision } from '../src/feedbacks/contract.js';
 
 const codeOf = (run: () => unknown): string => {
   try {
@@ -69,6 +72,25 @@ describe('feedbacks contract', () => {
     expect(codeOf(() => requireFeedbackLimit('0'))).toBe('invalid_cursor');
     expect(codeOf(() => requireFeedbackLimit('51'))).toBe('invalid_cursor');
     expect(codeOf(() => requireFeedbackLimit('abc'))).toBe('invalid_cursor');
+  });
+
+  it('accepts only closed reason codes and positive integer revisions', () => {
+    expect(requireFeedbackReasonCode(undefined)).toBeUndefined();
+    expect(requireFeedbackReasonCode('spam')).toBe('spam');
+    expect(codeOf(() => requireFeedbackReasonCode('rude'))).toBe('invalid_decision');
+    expect(requireFeedbackRevision(2)).toBe(2);
+    for (const bad of [0, -1, 1.5, '1', undefined]) {
+      expect(codeOf(() => requireFeedbackRevision(bad))).toBe('invalid_decision');
+    }
+  });
+
+  it('round-trips an opaque reference without exposing the account id', () => {
+    const target = { app: 'stp-games', kind: 'game', id: 'chess' };
+    const reference = encodeFeedbackReference(target, 'acct-1');
+    expect(reference).not.toContain('acct-1');
+    expect(decodeFeedbackReference(reference)).toEqual({ target, accountId: 'acct-1' });
+    expect(decodeFeedbackReference('%%bad%%')).toBeNull();
+    expect(decodeFeedbackReference(Buffer.from('{"a":1}').toString('base64url'))).toBeNull();
   });
 
   it('round-trips a cursor and refuses a forged one', () => {
