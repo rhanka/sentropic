@@ -270,8 +270,8 @@ test-remote-copy: check-env
 			-e POSTGRES_USER="$${server#*:}" -e POSTGRES_PASSWORD=$(REMOTE_COPY_SUPERUSER_PASSWORD) -e POSTGRES_DB=postgres $(REMOTE_PG_IMAGE) >/dev/null; \
 	done; \
 	address='{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}'; \
-	hosts="--add-host old-postgres:$$(docker inspect -f "$$address" "$$c-old") --add-host new-postgres:$$(docker inspect -f "$$address" "$$c-new")"; \
-	docker run --init -d --name "$$c-run" --network "$$c" $$hosts -u "$$(id -u):$$(id -g)" --read-only --cap-drop ALL --security-opt no-new-privileges \
+	old=$$(docker inspect -f "$$address" "$$c-old"); new=$$(docker inspect -f "$$address" "$$c-new"); \
+	docker run --init -d --name "$$c-run" --network "$$c" --add-host "old-postgres:$$old" --add-host "new-postgres:$$new" -u "$$(id -u):$$(id -g)" --read-only --cap-drop ALL --security-opt no-new-privileges \
 		--memory 512m --tmpfs /work:mode=1777,exec --mount "type=bind,source=$(REMOTE_PACKAGE_DIR)/deploy/k8s/copy,target=/copy,readonly" \
 		--mount "type=bind,source=$(REMOTE_PACKAGE_DIR)/deploy/k8s/db/base,target=/db,readonly" \
 		--mount "type=bind,source=$$calls,target=/calls" --entrypoint sh $(REMOTE_PG_IMAGE) -c '$(REMOTE_COPY_RUNNER)' >/dev/null; \
@@ -279,7 +279,7 @@ test-remote-copy: check-env
 		docker exec -e PGPASSWORD=$(REMOTE_COPY_SUPERUSER_PASSWORD) "$$c-run" psql -h "$${server%:*}-postgres" -U "$${server#*:}" -d postgres -tAc 'select 1' >/dev/null 2>&1 \
 			&& ready=1 && break; sleep 1; \
 	done; [ -n "$$ready" ] || { echo "$${server%:*}-postgres not ready" >&2; exit 1; }; done; \
-	status=0; out=$$($(REMOTE_GATE_RUN) --network "$$c" $$hosts --mount "type=bind,source=$(REMOTE_REPO_DIR)/packages,target=/packages,readonly" \
+	status=0; out=$$($(REMOTE_GATE_RUN) --network "$$c" --add-host "old-postgres:$$old" --add-host "new-postgres:$$new" --mount "type=bind,source=$(REMOTE_REPO_DIR)/packages,target=/packages,readonly" \
 		--mount "type=bind,source=$$calls,target=/calls" -e PAGES_COPY_CALLS=/calls -e PAGES_COPY_SOURCES=/work/pkg/.pages $(REMOTE_NODE_IMAGE) \
 		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); mkdir -p .pages node_modules/@sentropic/artifacts; \
 			tar -C /packages/pages -cf - server/v1/migrations server/v1/delete-confirmation.ts server/comments/migrate.ts server/comments/driver.ts | tar -C .pages -xf -; \
