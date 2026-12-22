@@ -39,7 +39,7 @@ Build and test one image that holds the published Remote image untouched, Pages 
 ## Feedback Loop
 - [x] JI2-EX1 `acknowledge`: one entry in `scripts/ci/base-images-allowlist.json` for the published Remote image. Reason: `check-base-images` refuses a base outside `ghcr.io/rhanka/base`. Impact: this file and stage only. Rollback: remove the entry.
 - [x] JI2-EX2 `acknowledge`: the design asks for one entry in `scripts/ci/consumer-boundaries.json`. `assertBoundariesCovered` (`scripts/ci/ci-affected-set-lanes.mjs`) throws on a component without a lane, so the entry alone would turn every CI run into a global one. No entry is needed: a change under `apps/joint` already selects `global`. Not used; accepted by the conductor on 21 December.
-- [ ] JI2-EX3 `blocked`: jobs `validate-joint` and `publish-joint-image` (switched off) in `ci.yml`. Waits for J2-2 to release the file. Impact: one more PR job. Rollback: remove the two jobs.
+- [ ] JI2-EX3 `acknowledge`: jobs `validate-joint` and `publish-joint-image` (switched off) in `ci.yml`. J2-2 released the file on 21 December, before the merge of pull request A. Impact: one more PR job. Rollback: remove the two jobs.
 - [x] JI2-EX4 `acknowledge`: the commit that replaces the previous `BRANCH.md` exceeds 150 lines, because it removes the plan of a merged branch.
 - [ ] JI2-FB1 `acknowledge`: on main, Pages pins cluster-mesh 0.30.0 (`packages/pages/server/comments/package.json`) and Remote ships 0.45.0. The one-version gate stays red until pull request A is merged here.
 - [x] JI2-FB2 `clarification`: no stand-in is committed. The branch builds on the JI-1 skeleton `4dcbc6d58`, whose rows JI1-D1 to JI1-D5 stay in the plan of `feat/joint-host` and go to the pull request text.
@@ -84,7 +84,8 @@ Build and test one image that holds the published Remote image untouched, Pages 
   - [ ] Open the draft pull request C.
 
 - [ ] **Lot 3 — Production Pages (after pull request A)**
-  - [ ] Merge pull request A, drop the nested comments install from the recipe.
+  - [x] Merge pull request A, drop the nested comments install from the recipe.
+  - [ ] Merge the final head of pull request A before this pull request leaves draft.
   - [ ] The one-version gate is green; rerun the Lot 1 gate.
 
 - [ ] **Lot 4 — CI (after J2-2 releases `ci.yml`)**
