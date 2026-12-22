@@ -25,6 +25,22 @@
   name list counts as unknown, and each request makes one local
   attempt before it goes to central. Once the bridge has tried to
   connect, Track reads go to central, as in h2a.
+- `h2a_session_open` no longer accepts a caller-declared `pid`, and
+  ignores a declared `pid` or `startTime` (rhanka/h2a #1264). The row
+  keeps the process observed by the bridge, so a session can no
+  longer borrow the seat of another launch.
+- The shipped registry-entry digest tables are now host-injected
+  (D3): new seam `registerShippedEntryDigests` (the 21st in
+  `INJECTION_MANIFEST`) supplies the current and prior tables that
+  `registry/bridge-lock` verifies against, replacing the copy
+  previously compiled into this package, which named an h2a version
+  and digest no published h2a carried. The bridge-lock checks are
+  unchanged, and without the registration every read of either
+  table throws, so verification refuses instead of accepting an
+  unproven descriptor. `registry/shipped-entry-digests` is removed;
+  `CURRENT_SHIPPED_ENTRY_DIGESTS` and `PRIOR_SHIPPED_ENTRY_DIGESTS`
+  remain available from `registry/bridge-lock` as live views over
+  the registered tables.
 
 ## 0.48.0
 
