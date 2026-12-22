@@ -1,3 +1,35 @@
+# Feature: Cluster-mesh feedbacks module — ratings with a comment, first lot (`feat/cluster-mesh-feedbacks`)
+
+## Feedbacks — Objective
+- [ ] Deliver the entry `@sentropic/cluster-mesh/feedbacks`: one rating from 1 to 5 per account and target (app + kind + id), changeable and withdrawable, with an optional text of at most 500 characters whose state is `received`, `approved` or `refused`; aggregate count and average per target computed from ratings only; no email, name or address in any public answer.
+
+## Feedbacks — Scope / Guardrails
+- [x] Branch `feat/cluster-mesh-feedbacks` from the 0.48.3 release commit `4b0a3124a`, in this clone only.
+- [x] No docker, no container, no install and no `make` container target on this workstation tonight; CI runs the tests. No test after 18:10 local time on 2026-12-22.
+- [x] No Python, no new dependency, no lock change, no `.track` edit, English everywhere.
+- [x] Not in this lot: polls, scores, shared boards, anonymous ratings, API migration, UI, deployment, package publication, cluster-mesh version change.
+- [x] Text storage decision: `@sentropic/comments` is not used behind the port because its only states are `open`/`closed` (no approval lifecycle) and its cluster-mesh binding requires a workspace right, which a player must not need.
+- [x] The text therefore stays in this module: one own table per rating row, state enforced by constraint and by the storage port.
+
+## Feedbacks — Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths**: `BRANCH.md`, `packages/cluster-mesh/src/feedbacks/**`, `packages/cluster-mesh/src/loaders/feedbacks/**`, `packages/cluster-mesh/src/compose/feedbacks.ts`, `packages/cluster-mesh/assets/storage/postgres/feedbacks/**`, `packages/cluster-mesh/tests/feedbacks-*.spec.ts`, `packages/cluster-mesh/package.json` (exports only), `packages/cluster-mesh/tests/packaging/**` and topology tests that list the subpaths
+- **Forbidden Paths**: every other path, including `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, lockfiles, `.track/**`
+- **Conditional Paths**: `packages/cluster-mesh/src/modules/contracts.ts` and `packages/cluster-mesh/src/modules/catalog.ts` (module registration) — see exception below
+
+## Feedbacks — Feedback Loop
+- [x] `BRFB-EX1` — exception: registering `feedbacks` in `CLUSTER_MESH_PROVIDER_MODULE_IDS` (`src/modules/contracts.ts`) and in the module catalog (`src/modules/catalog.ts`) so the loader follows the existing registry pattern. Reason: every delivered module is registered there; impact: one provider id and one catalog entry, no behaviour change for existing modules; rollback: remove both entries and the four export lines.
+
+## Feedbacks — Orchestration Mode (AI-selected)
+- [x] **Mono-branch**, one owner. No UAT: no UI in this lot.
+
+## Feedbacks — Plan / Todo (lot-based)
+- [x] **Lot 1 — Contract**: types, validation, stable error codes, authority and storage ports.
+- [ ] **Lot 2 — Storage**: in-memory adapter and PostgreSQL adapter over additive SQL, one shared conformance suite.
+- [ ] **Lot 3 — Routes**: Hono factory with injected authority, rate limit port, same-origin and content-type checks on writes.
+- [ ] **Lot 4 — Wiring**: index, loader, compose, declared subpath exports, catalog registration (`BRFB-EX1`).
+- [ ] **Lot 5 — Tests**: contract, conformance (memory in full, PostgreSQL gated on an injected executor), routes, isolation between two apps and two accounts, concurrent double rating, moderation, erasure of one account.
+- [ ] **Lot 6 — Review**: SQL table definitions handed to the engram team; no deployment, no publication, no version change in this lot.
+
 # Feature: Module scope of the cluster-mesh dist folder, 0.48.3 (`fix/cluster-mesh-dist-module-scope`)
 
 ## Dist scope — Objective
