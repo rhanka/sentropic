@@ -1,11 +1,12 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { runLocalCli } from '../../src/workstation/local/cli.js';
 import { controlHandler } from '../../src/workstation/local/control.js';
 import { listenLocal, type LocalServer } from '../../src/workstation/local/server.js';
 import type { LocalService, LocalServiceStatus } from '../../src/workstation/local/service.js';
+import { makeLockRec } from '../../src/workstation/shared/succession-lock.js';
 
 // The containers of the tests have neither a disk where the lock of the service can be recovered, nor a machine id.
 const machine = vi.hoisted(() => ({ id: 'a1'.repeat(16) }));
@@ -171,6 +172,17 @@ describe('cluster-mesh command', () => {
     env.XDG_RUNTIME_DIR = join(root, 'x'.repeat(100));
     expect(await run('serve')).toBe(2);
     expect(lines.at(-1)).toBe('sentropic-mesh: local-path-too-long');
+  });
+
+  it('does not retry a lock whose holder cannot be judged, and says what to do', async () => {
+    const stateDir = join(root, 'state/sentropic/mesh');
+    mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    // Written under another machine id, for example before the system was installed again.
+    writeFileSync(join(stateDir, 'service.lock'), JSON.stringify({ pid: process.pid, hostname: hostname(),
+      startedAt: '2026-12-21T00:00:00.000Z', provenance: { ...makeLockRec('c'.repeat(32)), host: 'b2'.repeat(16) } }), { mode: 0o600 });
+    expect(await run('serve')).toBe(2);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^sentropic-mesh: service-lock-not-recovered \(.*check that no other .* then delete service\.lock/);
   });
 
   it('refuses a machine whose identity file is empty or not valid, and names that file', async () => {

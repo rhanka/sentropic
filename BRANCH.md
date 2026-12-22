@@ -63,9 +63,9 @@ Assemble the five memory lanes of `@sentropic/cluster-mesh` into one working loc
     - [ ] `make lint-cluster-mesh ENV=test-memory-host`
     - [ ] `make test-cluster-mesh SCOPE=tests/memory-host/local-service.spec.ts ENV=test-memory-host`
     - [ ] API, UI and E2E tests: N-A.
-- [ ] **Lot 2 — Merge of the lanes** (heads assembled early to find misfits; a box is checked when the approved head is merged)
+- [x] **Lot 2 — Merge of the lanes**, at their approved heads
   - [x] A6 `feat/memory-sqlite-rows`, approved head `4f3e80627`
-  - [ ] S1 `feat/mesh-local-service`, assembled at `9bf188f84`
+  - [x] S1 `feat/mesh-local-service`, approved head `7465ed09c`
   - [x] A1 `feat/memory-host-core`, approved head `915fc174f`
   - [x] A2 `feat/memory-host-recall`, approved head `108321ba3`
   - [x] A3 and A4 `feat/memory-host-hooks`, approved head `886a6c346`
