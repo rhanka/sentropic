@@ -9,7 +9,7 @@ import { journalEntryId } from '../memory/journal-reader.js';
 import type { RecallOptions } from '../memory/recall-view.js';
 import { createLanePilot } from '../workstation/lane-pilot/index.js';
 import type { LocalCallV1 } from '../workstation/local/frame.js';
-import { runLocalModule } from '../workstation/local/module-process.js';
+import { type LocalModuleOpening, runLocalModule } from '../workstation/local/module-process.js';
 import { localServicePaths } from '../workstation/local/paths.js';
 import { listenLocal, LocalRefusal } from '../workstation/local/server.js';
 import { createScreen, createServiceScreen } from './hook/screen.js';
@@ -35,12 +35,12 @@ export const findLostStore = (status: MemoryHostStatus, opened: Set<string>): st
   return undefined;
 };
 
-export interface MemoryModuleOptions {
+export interface MemoryModuleOptions extends Partial<LocalModuleOpening> {
   /** Runs once the socket answers and before the journal opens. */
   readonly beforeOpen?: () => Promise<void>;
 }
 
-export const startMemoryModule = async ({ beforeOpen }: MemoryModuleOptions = {}): Promise<{ close(): Promise<void> }> => {
+export const startMemoryModule = async ({ holds, beforeOpen }: MemoryModuleOptions = {}): Promise<{ close(): Promise<void> }> => {
   const uid = process.getuid?.() ?? -1;
   const { memorySocket, memoryStateDir: stateDir } = localServicePaths(process.env, uid);
   let host: MemoryHost | undefined;
@@ -77,6 +77,7 @@ export const startMemoryModule = async ({ beforeOpen }: MemoryModuleOptions = {}
   };
 
   const server = await listenLocal({ socketPath: memorySocket, uid, handle, drainTimeoutMs: DRAIN_TIMEOUT_MS });
+  holds?.(() => server.pending()); // a stop during the opening waits longer for these messages
   await beforeOpen?.();
   const stops: (() => Promise<void>)[] = [];
   open(await registerMemoryHost({
@@ -101,5 +102,5 @@ export const startMemoryModule = async ({ beforeOpen }: MemoryModuleOptions = {}
 };
 
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  void runLocalModule(() => startMemoryModule());
+  void runLocalModule(({ holds }) => startMemoryModule({ holds }));
 }
