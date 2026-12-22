@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.36
+
+- Content stays bytes from the validation to the storage. A publication no longer rebuilds lists of
+  numbers: the time that blocks the event loop and the memory added now follow the size of the content.
+- An `edits` publication checks the limits of the edited release from its sizes, not from its content.
+- `commandHash` is unchanged for every content form, and pinned by `tests/command-hash-fixed.test.ts`.
+- The normalized arguments and the command payload hold `files[].bytes` as a `Uint8Array` that the
+  package made. It is not frozen: treat it as read-only. The tool executor passes it in the request
+  body to `ArtifactsApp.execute`, so an application that is not from this package must read both forms.
+- Refusals are unchanged: a caller still sends `text` or a list of integers from 0 to 255, never a
+  typed array.
+- No migration. Stays in `0.2.x` (cluster-mesh peer `>=0.2.0 <0.3.0`).
+
 ## 0.2.35
 
 - Add `./server/publication-live`: signed single-use completions of an isolated executor, the
