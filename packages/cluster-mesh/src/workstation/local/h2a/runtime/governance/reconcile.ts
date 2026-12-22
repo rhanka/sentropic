@@ -6,7 +6,7 @@ import { withGovernanceLock } from "../local-files/presence.js";
 import { withLockSync } from "../local-files/locks.js";
 import { observeProcess, ownerLiveness } from "../handover/admission.js";
 import { readProcessFrame } from "../handover/proc-identity.js";
-import { withWriterMutation } from "../handover/mutation.js";
+import { GOVERNANCE_MUTATION_LOCK_WAIT_MS, withWriterMutation } from "../handover/mutation.js";
 import { appendDurable } from "../identity/durable.js";
 import { readTrustMachineId, resolveLocalRepoBinding, safeRealpath } from "../onboarding-core.js";
 import { claimJournal, foldActiveClaims, isPreCutoffRow, normalizeGitCommonDir, RECONCILE_SWITCH_PREFIX, rowMatchesGitCommonDir } from "./claims.js";
@@ -70,7 +70,11 @@ export function reconcileDeadConductorClaim(input: ReconcileDeadClaimInput): Rec
   const machineId = readTrustMachineId();
   const binding = input.workspacePath && machineId
     ? resolveLocalRepoBinding(input.workspacePath, machineId) : undefined;
-  if ((input.workspacePath && !binding) || (binding && canonicalAddress(binding.workspaceId) !== canonicalAddress(input.workspaceId))) {
+  const matchesBinding = binding && (
+    canonicalAddress(binding.workspaceId) === canonicalAddress(input.workspaceId) ||
+    canonicalAddress(binding.legacyWorkspaceId) === canonicalAddress(input.workspaceId)
+  );
+  if ((input.workspacePath && !binding) || (binding && !matchesBinding)) {
     return refuse("claim-clone-ambiguous");
   }
   const workspaceId = binding?.workspaceId ?? input.workspaceId;
@@ -121,8 +125,9 @@ export function reconcileDeadConductorClaim(input: ReconcileDeadClaimInput): Rec
       withLockSync(join(canonical, "registry", ".lock"), () => {
         const fresh = claimJournal(canonical);
         if (fresh.revision !== journal.revision) throw new Error("claim-revision-changed");
+        const scopeIds = [workspaceId, ...(binding ? [binding.legacyWorkspaceId] : [])].map(canonicalAddress);
         const last = fresh.events.filter(e => e.instance !== undefined && canonicalAddress(e.instance) === instance
-          && [workspaceId, ...(binding ? [binding.legacyWorkspaceId] : [])].includes(canonicalAddress(e.workspaceId))).at(-1);
+          && scopeIds.includes(canonicalAddress(e.workspaceId))).at(-1);
         if (last && at <= last.at) throw new Error("claim-order-ambiguous");
         const common = normalizeGitCommonDir(event.gitCommonDir) ?? gitCommonDir;
         const sessionId = (event as { sessionId?: string }).sessionId;
@@ -133,7 +138,7 @@ export function reconcileDeadConductorClaim(input: ReconcileDeadClaimInput): Rec
           at, sessionId, receiver: input.actor, switchId: `${RECONCILE_SWITCH_PREFIX}${decisionId}`
         };
         appendDurable(fresh.file, JSON.stringify(row) + "\n", () => claimJournal(canonical).revision === fresh.revision);
-      }, { timeoutMs: 0 })), { bothLocks: true, nonBlocking: true });
+      }, { timeoutMs: 0 })), { bothLocks: true, timeoutMs: GOVERNANCE_MUTATION_LOCK_WAIT_MS });
   } catch (error) {
     const message = (error as Error).message;
     // An uninitialized store (missing registry/ lock dir) is unavailable, not

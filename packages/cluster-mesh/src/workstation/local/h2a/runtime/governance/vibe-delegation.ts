@@ -99,15 +99,14 @@ function checkDelegation(root: string, lane: string, main: string, ownsSession: 
     return elected !== null && canonicalAddress(elected) === instance;
   })) return;
   // CONTROL is the registered swarm role used by the central MCP policy.
-  const store = createLocalStore({ root, allowVersionMismatch: true, initialize: false });
+  const store = createLocalStore({ root, allowVersionMismatch: true, initialize: false, disableConsentHistoryMaintenance: true });
   if (!hasControlRole(store, instance)) throw new Error(REFUSAL);
 }
 
 /**
  * Sessions already living in the lane. A headless run is dispatched to a whole
  * worktree, so an interactive session there is an occupant the reservation must
- * refuse: two Vibe processes would otherwise share one `.tmp`, one run tree and
- * one MCP-free premise.
+ * refuse: two Vibe processes would otherwise share one `.tmp` and one run tree.
  */
 export function liveWorkspaceSessions(root: string, lane: string): readonly string[] {
   let canonical: string;

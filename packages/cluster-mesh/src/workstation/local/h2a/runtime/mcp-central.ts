@@ -670,7 +670,7 @@ function createCentralApp(
       return {
         attachmentId: a.id, transportEpoch: a.transportEpoch, state: a.state, bridgeVersion,
         ...(instanceId ? { instanceId } : {}),
-        ...(sessionId ? { sessionId } : {})
+        ...(authId === "control" && sessionId ? { sessionId } : {})
       };
     }),
     eventLoopLagMs: { p99: lag.percentile(99) / 1e6, max: lag.max / 1e6 },
@@ -802,6 +802,7 @@ function createCentralApp(
     }
   });
   app.post("/_h2a-central/stop", async context => {
+    if (context.req.header("x-h2a-auth-attachment-id") !== "control") return context.json({ error: "stop_control_required" }, 403);
     const admin = administration();
     if (!admin) return context.json({ error: "central MCP is starting" }, 503);
     try {
@@ -817,6 +818,7 @@ function createCentralApp(
     }
   });
   app.post("/_h2a-central/admin/:operation", async context => {
+    if (context.req.header("x-h2a-auth-attachment-id") !== "control") return context.json({ error: "admin_control_required" }, 403);
     const admin = administration();
     if (!admin) return context.json({ error: "central MCP is starting" }, 503);
     try {

@@ -132,11 +132,14 @@ export interface SessionRegistryOptions {
    */
   readonly touchAttempted?: (attempt: HeartbeatAttempt) => void;
   /**
-   * How long a heartbeat may WAIT for the writer lock before giving up and
-   * backing off (ms). A pure non-blocking attempt loses to any concurrent
-   * holder, however short the hold; a short bounded wait lets a heartbeat slip
-   * between two handovers. Defaults to a quarter of the tick, so it can never
-   * consume the interval it is scheduled on.
+   * How long a NON-urgent heartbeat may WAIT for the writer lock before
+   * giving up and backing off (ms). Defaults to 0 — a pure try-lock: with
+   * ~120 mcp-serve processes beating on one store, every bounded wait joins
+   * the `.presence.lock` flock queue and the queue itself starves the real
+   * mutations (conductor grant, launches) that also need that lock. A
+   * skipped beat is harmless: the next tick retries, and once presence ages
+   * past half its TTL `heartbeatUrgentLockWait()` still escalates to a
+   * bounded blocking wait, so a live peer cannot expire under churn.
    */
   readonly heartbeatLockWaitMs?: number;
   /**
@@ -325,8 +328,9 @@ export class SessionRegistry {
     this.autoHeartbeat = options.autoHeartbeat ?? true;
     this.onHeartbeatError = options.onHeartbeatError;
     this.touchAttempted = options.touchAttempted;
-    this.heartbeatLockWaitMs =
-      options.heartbeatLockWaitMs ?? Math.min(250, Math.max(1, Math.floor(this.heartbeatIntervalMs / 4)));
+    // 0 = try-lock (see the option's doc): fresh heartbeats never queue on
+    // `.presence.lock`; only the past-half-TTL urgent path waits, bounded.
+    this.heartbeatLockWaitMs = options.heartbeatLockWaitMs ?? 0;
     this.provider = options.provider;
     this.defaultPid = options.defaultPid;
     this.requireExplicitPid = options.requireExplicitPid ?? false;

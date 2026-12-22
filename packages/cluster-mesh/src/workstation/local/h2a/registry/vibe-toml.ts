@@ -19,9 +19,8 @@ export interface VibeServerBlock {
   command?: string;
   args?: string[];
   url?: string;
-  // Operator-disabled block: Vibe headless delegation keeps the h2a server
-  // inert through exactly this key (packages/h2a-runtime/src/vibe-headless.ts),
-  // so every rewrite below must carry it over.
+  // Operator-disabled block: preserve the explicit selection across rewrites
+  // unless `h2a host setup --host vibe --write` re-enables it.
   disabled?: boolean;
   startLine: number;
   endLine: number;

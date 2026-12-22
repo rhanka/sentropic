@@ -1,5 +1,13 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+
+// The committed generator owns the h2a deep-export block in package.json (P10).
+const deepExports = (await import('../../scripts/h2a-deep-exports.mjs')) as unknown as {
+  H2A_EXPORT_PREFIX: string;
+  H2A_DEEP_EXPORT_STEMS: string[];
+  deepExportEntries: () => Record<string, { types: string; import: string }>;
+  applyToPackageJsonText: (text: string) => string;
+};
 
 const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {
   version: string;
@@ -37,5 +45,29 @@ describe('cluster-mesh workstation package surface', () => {
       types: './dist/workstation/consent/tty-posix.d.ts',
       import: './dist/workstation/consent/tty-posix.js',
     });
+  });
+
+  it('enumerates every h2a deep export explicitly, with no wildcard', () => {
+    const expected = deepExports.deepExportEntries();
+    expect(deepExports.H2A_DEEP_EXPORT_STEMS.length).toBeGreaterThan(0);
+    const deepKeys = Object.keys(manifest.exports).filter((k) => k.startsWith(deepExports.H2A_EXPORT_PREFIX));
+    expect(deepKeys.sort()).toEqual(Object.keys(expected).sort());
+    for (const [subpath, entry] of Object.entries(expected)) {
+      expect(manifest.exports[subpath]).toEqual(entry);
+      expect(subpath).not.toContain('*');
+    }
+    expect(manifest.exports['./workstation/local/h2a']).toEqual({
+      types: './dist/workstation/local/h2a/index.d.ts',
+      import: './dist/workstation/local/h2a/index.js',
+    });
+    // package.json text is exactly what the generator renders (no drift).
+    const text = readFileSync(new URL('../../package.json', import.meta.url), 'utf8');
+    expect(deepExports.applyToPackageJsonText(text)).toBe(text);
+    // Every stem still resolves to a source module in the ported tree.
+    for (const stem of deepExports.H2A_DEEP_EXPORT_STEMS) {
+      const hits = ['.ts', '.js', '.mjs'].filter((ext) =>
+        existsSync(new URL(`../../src/workstation/local/h2a/${stem}${ext}`, import.meta.url)));
+      expect(hits, stem).toHaveLength(1);
+    }
   });
 });

@@ -2,13 +2,28 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
+import { readNativeLaunchPresence } from "./identity/resolver.js";
 import { currentIdentity } from "./handover/admission.js";
 import { validate } from "./handover/formats.js";
 import { isSupportedCentralHost, type SupportedCentralHost } from "./mcp-central-qualification.js";
 
+/**
+ * Host-neutral central session identity check:
+ * - claude: non-empty CLAUDE_CODE_SESSION_ID;
+ * - any other supported host: valid h2a launch binding via readNativeLaunchPresence.
+ */
+export function hasNativeCentralIdentity(
+  host: string | undefined,
+  env: Readonly<Record<string, string | undefined>>
+): boolean {
+  if (!isSupportedCentralHost(host)) return false;
+  if (host === "claude") return Boolean(env.CLAUDE_CODE_SESSION_ID?.trim());
+  return Boolean(readNativeLaunchPresence(host, key => env[key]));
+}
+
 export const CENTRAL_ATTACHMENT_ENV = [
   "CLAUDE_CODE_SESSION_ID", "TMUX", "TMUX_PANE", "H2A_NATIVE_TARGET_SESSION",
-  "H2A_NATIVE_PTY_SESSION", "H2A_NATIVE_SOCKET", "H2A_MCP_READY_FILE",
+  "H2A_NATIVE_PTY_SESSION", "H2A_NATIVE_SOCKET", "H2A_NATIVE_TERMINAL", "H2A_MCP_READY_FILE",
   "H2A_NATIVE_PRESENCE_NAME", "H2A_NATIVE_PRESENCE_BINDING", "H2A_NATIVE_PRESENCE_PID",
   "H2A_MCP_READY_NONCE", "H2A_IDENTITY_RETRY_MIN_MS", "H2A_HEARTBEAT_INTERVAL_MS",
   "H2A_NOTIFY_INTERVAL_MS", "H2A_SESSION_EXPIRY_MS", "REMOTE_DELEGATE_DEPTH",
@@ -80,9 +95,21 @@ export function parseCentralAttachment(encoded: string, root: string): CentralMc
   for (const [key, v] of Object.entries(value.flags)) if (!FLAGS.has(key) || typeof v !== "string") throw new Error("unsupported central attachment flag");
   for (const [key, v] of Object.entries(value.env)) if (!(CENTRAL_ATTACHMENT_ENV as readonly string[]).includes(key) || typeof v !== "string" || v.includes("\0")) throw new Error("unsupported central attachment environment");
   if (value.flags.host !== value.host) throw new Error("central attachment host mismatch");
-  // Claude binds its native conversation id; other hosts bind their routed
-  // host tag until H6 measures real native session signals for them.
-  if (value.host === "claude" && !value.env.CLAUDE_CODE_SESSION_ID?.trim()) throw new Error("central Claude attachment requires a native conversation id");
+  const hasPresenceEnv = Boolean(
+    value.env.H2A_NATIVE_PRESENCE_NAME ||
+    value.env.H2A_NATIVE_PRESENCE_BINDING ||
+    value.env.H2A_NATIVE_PTY_SESSION
+  );
+  const isLazyAgy = value.host === "agy" && value.lazy === true && value.flags["auto-open"] !== undefined;
+  if (isLazyAgy) {
+    if (hasPresenceEnv) throw new Error("central lazy agy attachment must not carry native presence environment");
+  } else if (!hasNativeCentralIdentity(value.host, value.env)) {
+    throw new Error(
+      value.host === "claude"
+        ? "central Claude attachment requires a native conversation id"
+        : `central ${value.host} attachment requires a valid native launch binding`
+    );
+  }
   if (value.resume !== undefined && typeof value.resume !== "boolean") throw new Error("invalid central resume context");
   if (value.lazy !== undefined && typeof value.lazy !== "boolean") throw new Error("invalid central lazy registration");
   if (value.expectedInstance !== undefined && typeof value.expectedInstance !== "string") throw new Error("invalid central resume identity");

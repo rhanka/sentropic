@@ -253,7 +253,8 @@ export function validateH2aRunRequest(
   if (Buffer.byteLength(prompt, "utf8") > MAX_PROMPT_BYTES) {
     throw new Error(`h2a_run: 'prompt' exceeds ${MAX_PROMPT_BYTES} UTF-8 bytes`);
   }
-  if (args.background !== true) {
+  // The MCP surface only launches detached: omitting the flag means true, any other value is refused.
+  if (args.background !== undefined && args.background !== true) {
     throw new Error("h2a_run: 'background' must be true on the MCP surface");
   }
 
@@ -386,9 +387,9 @@ export function validateH2aRunRequest(
     effort !== undefined &&
     (typeof effort !== "string" ||
       (!(H2A_RUN_EFFORTS as readonly string[]).includes(effort) &&
-        !(effort === "max" && (profile === "codex" || profile === "muse"))))
+        !(effort === "max" && (profile === "claude" || profile === "codex" || profile === "muse"))))
   ) {
-    throw new Error("h2a_run: 'effort' must be low|medium|high|xhigh (Codex and Muse also accept max)");
+    throw new Error("h2a_run: 'effort' must be low|medium|high|xhigh (Claude, Codex and Muse also accept max)");
   }
   const { role, allowClaudeBuild, outputFile } = args;
   if (allowClaudeBuild !== undefined && typeof allowClaudeBuild !== "boolean") throw new Error("h2a_run: 'allowClaudeBuild' must be boolean");

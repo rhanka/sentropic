@@ -891,7 +891,7 @@ export async function cmdRegistryBridge(
       return refuse(
         "central_unavailable",
         `shared-central has no qualified central route for host=${host}: ${why} ` +
-        `(needs: [1] linux + --host claude or a managed Codex launch + non-sidecar, [2] the matching native session binding, [3] central enabled, [4] protocol-2 marker matching H2A_ROOT); ` +
+        `(needs: [1] linux + supported host (claude, codex, agy, muse, vibe) + non-sidecar, [2] the matching native session identity or h2a launch binding, [3] central enabled, [4] protocol-2 marker matching H2A_ROOT); ` +
         `${remedyText}; refusing instead of substituting a server`
       );
     }

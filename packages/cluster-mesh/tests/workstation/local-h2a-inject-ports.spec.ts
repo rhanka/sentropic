@@ -5,7 +5,7 @@
  * and the P8b host-paths seam (strict + fail-soft accessors).
  */
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   INJECTION_MANIFEST,
   INJECTION_SEAMS,
@@ -288,5 +288,27 @@ describe('workstation/local/h2a injection seams (P8 + P8b)', () => {
     expect(captureHostOperatorNotices()).toEqual([]);
     expect(tryGetHostPaths()).toBeUndefined();
     expect(() => getH2aEntrypointPath()).toThrow(InjectionNotRegisteredError);
+  });
+});
+
+describe('workstation/local/h2a MCP tools import tolerance (P10)', () => {
+  const TOOLS = '../../src/workstation/local/h2a/runtime/mcp/tools.js';
+  const PORTS = '../../src/workstation/local/h2a/inject-ports.js';
+  type ToolsModule = { H2A_CLI_MCP_TOOL_DESCRIPTORS: readonly { name: string }[] };
+  type PortsModule = { registerTrackMcp: (port: unknown) => void };
+
+  it('imports without Track registration, serving only non-Track descriptors', async () => {
+    vi.resetModules();
+    const tools = (await import(TOOLS)) as ToolsModule;
+    const names = tools.H2A_CLI_MCP_TOOL_DESCRIPTORS.map((tool) => tool.name);
+    expect(names.length).toBeGreaterThan(0);
+    expect(names).not.toContain('track_report');
+  });
+
+  it('keeps the eager descriptor invariant once Track is registered', async () => {
+    vi.resetModules();
+    const ports = (await import(PORTS)) as PortsModule;
+    ports.registerTrackMcp({ descriptors: [], callTool: () => ({ text: '' }) });
+    await expect(import(TOOLS)).rejects.toThrow('h2a MCP tool descriptor missing for track_report');
   });
 });
