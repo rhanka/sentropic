@@ -167,7 +167,7 @@ test('two uploads at the limit at once: the Remote terminal still answers and th
   for (const { shape, content, sent, accepted } of [
     { shape: 'one long text', content: `"${'a'.repeat(share - 2)}"`, sent: maxWaitingPerOwner + 1, accepted: maxWaitingPerOwner },
     { shape: 'many objects', content: objects(Math.floor(share / 11)), sent: maxWaitingPerOwner + 1, accepted: maxWaitingPerOwner },
-    // Without the bound in weight all of these wait, and Pages ends: its heap passes the 384 MB of the guard.
+    // Without the bound in weight all of these wait: beside the text, they ended Pages (385 MB of heap, guard at 384).
     { shape: 'many objects in heavy requests', content: heavy, sent: maxWaitingPerOwner, accepted: Math.floor(maxWaitingBytesPerOwner / edit(heavy).length) },
   ]) {
     const [publishText, notZip] = [await uploads.text(), Buffer.from('PK')];
@@ -178,10 +178,9 @@ test('two uploads at the limit at once: the Remote terminal still answers and th
     let answered = 0;
     const waiting = accounts.flatMap((cookie) => Array.from({ length: sent }, () =>
       send('/api/artifacts_publish', 'application/json', edit(content), { cookie }).finally(() => { answered += 1; })));
-    // Those above the bound of their account are refused at once: the line is then full. Without that
-    // refusal, the text goes on after 5 s, beside all of them.
+    // Those above the bound of their account are refused at once: the line is then full.
     const refused = accounts.length * (sent - accepted);
-    for (let pause = 0; answered < refused && pause < 250; pause += 1) await delay(20);
+    while (answered < refused) await delay(20);
     const full = memoryMb('RssAnon');
     slowest = 0;
     sendLastByte();
