@@ -35,6 +35,9 @@ Deliver the one local cluster-mesh service, `sentropic-mesh`, with memory as its
 ## Feedback Loop
 - [ ] `attention` S1-F1: the package version bump, the `cluster-mesh` command and `files: assets/local` belong to lot A5, so `enforce-package-bump` stays red on this branch alone.
 - [ ] `attention` S1-F2: the Node 22 CI replay copies `src` and `tests` but not `assets`. The unit file spec skips its asset checks only when the whole `assets` folder is absent; the Node 24 suite always runs them.
+- [ ] `attention` S1-F3: `setpriv --pdeathsig` ends the modules after a `kill -9` of the service. The Alpine test image has the BusyBox `setpriv`, without that option, so two specs skip there; they run on Debian and Ubuntu, so in the Node 22 replay of CI.
+- [ ] `attention` S1-F4: the shared lock recovers a dead holder on ext4, xfs and btrfs only. The state folder of the workstation is on ext4.
+- [x] `clarification` S1-F5: plan corrected 21/12 20:41 after the first reading. Restarts never give up and `degraded` shows from the fifth failure on; after each exit, messaging asks `h2a central status --json`.
 
 ## AI Flaky tests
 - N-A, no AI test.
@@ -53,29 +56,30 @@ Deliver the one local cluster-mesh service, `sentropic-mesh`, with memory as its
   - [x] Confirm the branch, the clone and the scope boundaries.
   - [x] Confirm command style: `make ... ENV=test-mesh-local-service` with `ENV` last.
 
-- [ ] **Lot 1 — Frozen interfaces (first push)**
-  - [ ] `paths.ts`: folders and sockets, private folder and socket checks.
-  - [ ] `frame.ts`: `LocalCallV1`, `LocalReplyV1`, size limit before parsing.
-  - [ ] `client.ts`: `CallLocal`, stable codes, socket checked before the token is sent.
-  - [ ] Lot gate:
-    - [ ] New `tests/workstation/local-paths.spec.ts`, `tests/workstation/local-frame.spec.ts`
-    - [ ] `make test-cluster-mesh SCOPE=tests/workstation/local- ENV=test-mesh-local-service`
+- [x] **Lot 1 — Frozen interfaces (first push)**
+  - [x] `paths.ts`: folders and sockets, private folder and socket checks.
+  - [x] `frame.ts`: `LocalCallV1`, `LocalReplyV1`, size limit before parsing.
+  - [x] `client.ts`: `CallLocal`, stable codes, socket checked before the token is sent.
+  - [x] Lot gate:
+    - [x] New `tests/workstation/local-paths.spec.ts`, `tests/workstation/local-frame.spec.ts`
+    - [x] `make test-cluster-mesh SCOPE=tests/workstation/local- ENV=test-mesh-local-service`
 
-- [ ] **Lot 2 — Server and module processes**
-  - [ ] `server.ts`: socket 0600, time limits, stale socket recovery, refusal by code only.
-  - [ ] `module-process.ts`: one child per module, five restarts in 60 s at most, module side of the contract.
-  - [ ] Lot gate:
-    - [ ] New `tests/workstation/local-module-process.spec.ts`, `tests/workstation/local-service.spec.ts` (server part)
-    - [ ] `make test-cluster-mesh SCOPE=tests/workstation/local- ENV=test-mesh-local-service`
+- [x] **Lot 2 — Server and module processes**
+  - [x] `server.ts`: socket 0600, time limits, stale socket recovery, refusal by code only.
+  - [x] `module-process.ts`: one child per module, waits from 1 s to 60 s between restarts, `degraded` from the fifth failure on, module side of the contract.
+  - [x] Lot gate:
+    - [x] New `tests/workstation/local-module-process.spec.ts`, `tests/workstation/local-service.spec.ts` (server part)
+    - [x] `make test-cluster-mesh SCOPE=tests/workstation/local- ENV=test-mesh-local-service`
 
-- [ ] **Lot 3 — Service, control, messaging, command, unit**
-  - [ ] `service.ts`: service lock, enabled modules, failure isolation.
-  - [ ] `control.ts`, `messaging.ts`, `cli.ts`, `assets/local/sentropic-mesh.service`.
-  - [ ] Lot gate:
-    - [ ] New `tests/workstation/local-{control,messaging,unit}.spec.ts`, `tests/workstation/local-service.spec.ts` completed
-    - [ ] A second `serve` refuses.
-    - [ ] Killing one module process leaves the other with the same pid, both ways.
-    - [ ] Stopping the service leaves a session launched by messaging alive.
+- [x] **Lot 3 — Service, control, messaging, command, unit**
+  - [x] `service.ts`: service lock, enabled modules, failure isolation.
+  - [x] `control.ts`, `messaging.ts`, `cli.ts`, `assets/local/sentropic-mesh.service`.
+  - [x] Lot gate:
+    - [x] New `tests/workstation/local-{control,messaging,unit}.spec.ts`, `tests/workstation/local-service.spec.ts` completed
+    - [x] A second `serve` refuses.
+    - [x] Killing one module process leaves the other with the same pid, both ways.
+    - [x] Stopping the service leaves a session launched by messaging alive.
+    - [x] After a `kill -9` of the service, both modules end and the next start works.
 
 - [ ] **Lot 4 — Final validation**
   - [ ] `make test-cluster-mesh SCOPE=tests/workstation ENV=test-mesh-local-service`
