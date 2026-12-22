@@ -282,11 +282,11 @@ export function remoteControlDurableKill(
 /**
  * A started agent is not an open link: the worker reports before its first
  * handshake is answered. `up` says so in words, so its `ok` cannot be read as
- * "connected".
+ * "connected". The words are about the link only: the verb also answers before
+ * a detached worker has confirmed its start.
  */
 export const LINK_NOT_ESTABLISHED_NOTICE =
-  "the remote agent is running, but the link to the site is NOT established yet: " +
-  "check it with `h2a remote status`";
+  "the link to the site is NOT established yet: check it with `h2a remote status`";
 
 function upLinkReport(root: string): { readonly linkEstablished: boolean; readonly notice?: string } {
   return readLinkStatusFile(root)?.state === "ready"
@@ -321,6 +321,7 @@ export type RemoteControlResult =
       readonly excluded?: boolean;
       readonly link?: TrunkLinkStatus;
       readonly lastRefusal?: TrunkLinkRefusal;
+      /** `up`: false while the detached start is only requested. */
       readonly agentRunning?: boolean;
       /** `up`: the owner-access warning lines to print, names only. */
       readonly warning?: readonly string[];
@@ -702,11 +703,13 @@ export function runRemoteControlVerb(
       });
     }
     if (!starts) writeLinkStatusFile(options.root, { state: "stopped", reason, updatedAt: Date.now() });
+    // Only a start that names its process is a running agent. The detached start
+    // has no pid yet: its caller adds the worker's verdict.
     return {
       ok: true,
       verb,
       state: "ok",
-      agentRunning: started !== undefined,
+      agentRunning: started?.pid !== undefined,
       ...(started !== undefined ? upLinkReport(options.root) : {}),
       // BRIEF §3: a fresh `up` tells the operator that sharing hands over their
       // access, and which production-looking variables this environment holds.

@@ -122,7 +122,7 @@ export function productionUpWiring(options: {
  */
 export function startRemoteUpRunnerForCli(options: CliUpRunnerOptions): RemoteControlRunnerStart {
   if (active !== null) {
-    return { ok: true, reason: "already-running" };
+    return { ok: true, reason: "already-running", pid: process.pid };
   }
   // RULING H2A-RA §2.1: "Retain in-process execution in
   // `startRemoteUpRunnerForCli` only when unit tests inject in-memory mock
