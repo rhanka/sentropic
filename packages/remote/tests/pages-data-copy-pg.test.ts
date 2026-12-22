@@ -369,3 +369,126 @@ test('a definition that the target cannot hold fails, and tables outside the fiv
   assert.equal(await present(unequal.targetAdmin), 0);
 });
 
+for (const signal of ['TERM', 'KILL'] as const) {
+  test(`SIG${signal} during the restore leaves nothing`, { skip }, async () => {
+    const copy = { ...await fixture(), work: newWork() };
+    const holder = await connect(copy.targetAdmin);
+    try {
+      // Invisible until it commits, so the restore starts and then waits here.
+      await holder.query('begin; create schema pages_app');
+      const running = run('copy compare', copy);
+      await blocked(copy.targetAdmin);
+      // KILL ends every process of a container; TERM reaches the first one only.
+      await shell(`kill -${signal} $(cat ${copy.work}/pid); ${signal === 'KILL' ? `pkill -KILL -f ${copy.work}/` : ''}`);
+      const { code } = await running;
+      assert.equal(code, signal === 'TERM' ? 143 : 137);
+      await holder.query('rollback');
+      while ((await query(copy.targetAdmin, `select 1 from pg_stat_activity where ${session}`)).length) await sleep(50);
+      assert.equal(await present(copy.targetAdmin), 0);
+      const again = await run('copy compare', copy);
+      assert.equal(again.code, 0, 'the same Job starts again: ' + again.out);
+    } finally {
+      await holder.end();
+    }
+  });
+}
+
+test('SIGTERM during the comparison removes the copy', { skip }, async () => {
+  const copy = { ...await fixture(), work: newWork() };
+  assert.equal((await run('copy', copy)).code, 0);
+  const holder = await connect(copy.targetAdmin);
+  try {
+    await holder.query('begin; lock table pages_app.invitations in access exclusive mode');
+    const running = run('compare', copy);
+    await blocked(copy.targetAdmin);
+    await shell(`kill -TERM $(cat ${copy.work}/pid)`);
+    await sleep(200);
+    await holder.query('rollback');
+    const { code, out } = await running;
+    assert.equal(code, 143, out);
+    assert.match(out, /the target keeps nothing of this run/u);
+    assert.equal(await present(copy.targetAdmin), 0);
+  } finally {
+    await holder.end();
+  }
+});
+
+test('no password reaches an argument, a file or the log, whatever happens', { skip }, async () => {
+  const copy = await fixture();
+  const bin = '/work/bin';
+  assert.equal((await shell(`mkdir -p ${bin}; for tool in psql pg_dump pg_restore; do
+    printf '#!/bin/sh\\nprintf "%%s\\\\n" "$0 $*" >> /work/arguments\\nexec /usr/local/bin/%s "$@"\\n' "$tool" > ${bin}/$tool; chmod 755 ${bin}/$tool; done`)).code, 0);
+  const setup = `export PATH=${bin}:$PATH`;
+  const work = newWork();
+  const encoded = encodeURIComponent(secrets.pages_rehearsal);
+  const outputs: string[] = [];
+  const cases: Partial<Copy>[] = [{ work }, {}, { source: copy.source.replace(encoded, 'wrong-password-0001') },
+    { source: copy.source.replace(encoded, secrets.pages_rehearsal) }, { source: copy.source + '?sslmode=disable' },
+    { source: copy.source.replace('postgresql:', 'https:') }, { source: copy.source.replace(':5432', ':no') }];
+  for (const [index, change] of cases.entries()) {
+    const { code, out } = await run('copy compare', { ...copy, setup, expectedSource: place(copy.source), ...change });
+    assert.equal(code, index === 0 ? 0 : 1, out);
+    outputs.push(out);
+  }
+  const { out: argv } = await shell('cat /work/arguments');
+  assert.match(argv, /bin\/psql .*measure|bin\/psql .*dump\.sql/u);
+  assert.match(argv, /bin\/pg_dump --format=custom/u);
+  const { out: files } = await shell(`cat ${work}/* | tr -d '\\000'`);
+  for (const value of [secrets.pages_rehearsal, encoded, secrets.pages_migration, 'wrong-password-0001', '@ss', 'postgresql://pages']) {
+    for (const text of [...outputs, argv, files]) assert.ok(!text.includes(value), 'a password or a URL is visible: ' + value);
+  }
+});
+
+test('the reader login copies, writes nothing, and goes away', { skip }, async () => {
+  const copy = await fixture();
+  const database = new URL(copy.source).pathname.slice(1);
+  const create = () => provision('old', database, '/copy/source-reader.sql', { reader_password: 'pages_copy_reader' });
+  for (const result of [await create(), await create()]) assert.equal(result.code, 0, result.out);
+  const reader = url('old', database, 'pages_copy_reader');
+  for (const statement of ['delete from pages_app.access_audit', 'create schema extra', "select nextval('pages_app.access_audit_id_seq')"]) {
+    await assert.rejects(query(reader, 'begin read write; ' + statement), { code: '42501' }, statement);
+  }
+  const { code, out } = await run('copy compare', { ...copy, source: reader });
+  assert.equal(code, 0, out);
+
+  await query(copy.admin, 'revoke select on artifacts.blobs from pages_copy_reader');
+  await query(copy.targetAdmin, `drop schema ${schemas.join(', ')} cascade`);
+  const denied = await run('copy compare', { ...copy, source: reader });
+  assert.equal(denied.code, 1, denied.out);
+  assert.match(denied.out, /permission denied for table blobs/u);
+  assert.equal(await present(copy.targetAdmin), 0);
+
+  const before = await content(copy.admin);
+  const removed = await provision('old', database, '/copy/source-reader.sql', {}, '-v remove=yes');
+  assert.equal(removed.code, 0, removed.out);
+  assert.deepEqual(await query(copy.admin, "select 1 from pg_roles where rolname = 'pages_copy_reader'"), []);
+  assert.deepEqual(await content(copy.admin), before);
+});
+
+test('the role files pass before and after the copy, and each side is refused on the other', { skip }, async () => {
+  const copy = await fixture();
+  assert.equal((await run('copy compare', copy)).code, 0);
+  await query(copy.target.replace(/pages_migration:[^@]+/u, `remote_migration:${secrets.remote_migration}`),
+    'create schema if not exists remote; create table if not exists remote.t (id int)');
+  for (const result of [await bootstrap(), await pagesRoles(), await bootstrap()]) assert.equal(result.code, 0, result.out);
+
+  const runtime = url('new', 'remote', 'pages_runtime');
+  await query(runtime, `insert into pages_app.access_audit (artifact_id, actor_id, action) values ('${page}', 'r', 'invite');
+    delete from pages_app.access_audit where actor_id = 'r'; select * from cluster_mesh.scopes`);
+  const denied: [Login, string][] = [
+    ['pages_runtime', 'create table pages_app.extra (id int)'], ['pages_runtime', 'create schema extra'],
+    ['pages_runtime', 'create temporary table extra (id int)'], ['pages_runtime', 'drop table pages_app.access_audit'],
+    ['pages_runtime', 'select * from remote.t'], ['pages_migration', 'select * from remote.t'],
+    ...(['remote_migration', 'remote_app', 'remote_audit_writer'] as const)
+      .map((login): [Login, string] => [login, 'select * from pages_app.artifact_principals']),
+  ];
+  for (const [login, statement] of denied) {
+    await assert.rejects(query(url('new', 'remote', login), statement), { code: '42501' }, `${login}: ${statement}`);
+  }
+
+  await query(copy.targetAdmin, 'grant usage on schema pages_app to remote_app');
+  const leaked = await pagesRoles();
+  assert.notEqual(leaked.code, 0);
+  assert.match(leaked.out, /one side may use a schema of the other: remote_app on pages_app/u);
+  await query(copy.targetAdmin, 'revoke usage on schema pages_app from remote_app; drop schema remote cascade');
+});
