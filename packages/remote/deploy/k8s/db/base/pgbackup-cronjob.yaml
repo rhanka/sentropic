@@ -151,7 +151,7 @@ spec:
                     from pg_class c
                     join pg_namespace n on n.oid = c.relnamespace
                    where c.relkind = 'r'
-                     and n.nspname in ('remote', 'audit')
+                     and n.nspname in ('remote', 'audit', 'cm_identity')
                    order by n.nspname, c.relname;
                   SQL
 
