@@ -108,6 +108,21 @@ describe('an enrolled folder', () => {
     expect(station.sent).toEqual([]);
   });
 
+  it('says at the start that the list of names cannot be trusted, and sends nothing', async () => {
+    putPrivate(join(station.stateDir, 'masked-names.txt'), 'Acme');
+    chmodSync(join(station.stateDir, 'masked-names.txt'), 0o644);
+    const out = await station.run('claude', { session_id: 's', hook_event_name: 'SessionStart' }, { CLAUDE_PROJECT_DIR: station.enrolled });
+    expect(JSON.parse(out)).toEqual({ systemMessage: 'Memory off: memory-masked-names-unsafe' });
+    expect(station.sent).toEqual([]);
+  });
+
+  it('records nothing for a CLI that another agent started, whose prompts the owner did not type', async () => {
+    for (const [cli, marker] of [['codex', 'CLAUDECODE'], ['vibe', 'CLAUDECODE'], ['agy', 'CODEX_THREAD_ID'], ['claude', 'CODEX_THREAD_ID']] as const) {
+      for (const { payload, env } of everyEvent(station.enrolled).filter((event) => event.cli === cli)) await station.run(cli, payload, { ...env, [marker]: '1' });
+    }
+    expect(station.sent).toEqual([]);
+  });
+
   it('sends the listed names masked, whatever the moment', async () => {
     putPrivate(join(station.stateDir, 'masked-names.txt'), 'Acme');
     const env = { CLAUDE_PROJECT_DIR: station.enrolled };
