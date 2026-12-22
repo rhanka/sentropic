@@ -22,15 +22,18 @@ Remote resolves every catalogue `workspaceId` in its own process, through the Cl
   - `**/package.json`, `**/package-lock.json`
   - `Makefile`, `docker-compose*.yml`, `.github/workflows/**`, `rules/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - none
+  - `scripts/ci/compatibility-classifier.mjs`, `scripts/ci/compatibility-classifier.test.mjs` (`BRWS-EX2`)
 - **Exception process**:
   - Declare exception ID `BRWS-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
 
 ## Feedback Loop
 - `BRWS-EX1` `acknowledge`: this file replaces the closed-branch content that `main` carried, so its commit exceeds 150 changed lines. Impact: none on product code. Rollback: revert the commit.
+- `BRWS-EX2` `acknowledge` (approved by the conductor): classify `packages/remote/deploy/k8s/` as Remote package support. Rationale: these manifests were an unknown area, which requires the full API and UI suites that the workflow does not select. Impact: `validate-remote` alone covers a manifest-only change; it runs the manifest and PostgreSQL suites. Every other package and path stays unknown. Rollback: revert the commit.
 - `BRWS-F1` `attention`: the study omits the migration Job's neighbor fingerprint. Creating `cm_identity` changes it on a first run, so the Job would refuse its own migration. The schema joins the owned list of that query.
 - `BRWS-F2` `attention`: the study omits the backup row counts and ACL listing, limited to `remote` and `audit`. Both gain `cm_identity`, otherwise a restore test would not cover it.
-- `BRWS-F3` `attention`: `cm_identity` is empty after the migration. The catalogue shows no session until an operator loads tenants, memberships, workspaces and members (owner decision on the source).
+- `BRWS-F3` `attention`: `cm_identity` is empty after the migration. A session that names a workspace stays hidden until an operator loads tenants, memberships, workspaces and members (owner decision on the source).
+- `BRWS-F4` `closed`: the published h2a client names no workspace. Lot 6 assigns such a session to the personal workspace of the enrolled user.
+- `BRWS-F5` `attention`: `ci.yml` still runs the interoperability gate with `INTEROP_STRICT=0`. With an empty expected-failure list both modes accept the same results. Removing it needs a workflow change.
 
 ## AI Flaky tests
 - Not applicable: no AI suite is in scope.
@@ -63,6 +66,12 @@ Remote resolves every catalogue `workspaceId` in its own process, through the Cl
 - [x] **Lot 4 — Browser gate and documentation**
   - [x] Seed `ws-gate` in `cm_identity`; delete the fake API route (`scripts/candidate-gate.sh`, `tests/browser-gate/gate-server.ts`).
   - [x] Update `deploy/README.md`, `deploy/requests/sentropic-remote.md`, `README.md`.
+- [x] **Lot 6 — Sessions that name no workspace**
+  - [x] RED: `tests/workspace-catalogue.test.ts`, `tests/catalogue-ui.test.ts`, `tests/migration-job-pg.test.ts`, `tests/interop-verdict.test.ts`, `tests/fixtures/live/peers.ts` (updated).
+  - [x] GREEN: `src/server/enrollment-store.ts`, `src/broker/broker.ts`, `src/catalogue/read-model.ts`, `src/server/remote.ts`, `src/main.ts`, `src/ui/catalogue/view.ts`.
+  - [x] Empty `tests/interop-gate/expected-failures.json`.
+- [x] **Lot 7 — Change classification (`BRWS-EX2`)**
+  - [x] `make test-ci-compatibility test-ci-consumer-contracts ENV=test-remote-ws-ci`
 - [ ] **Lot 5 — Final validation**
   - [ ] API tests: none in scope (`api/**` is forbidden). UI tests: `packages/remote/tests/catalogue-ui.test.ts` and `tests/workspace-catalogue.test.ts` (existing, in `test-remote`).
   - [ ] `make -f packages/remote/Makefile typecheck-remote lint-remote build-remote test-remote ENV=test-remote-ws`
@@ -73,6 +82,6 @@ Remote resolves every catalogue `workspaceId` in its own process, through the Cl
   - [ ] `make -f packages/remote/Makefile build-remote-image ENV=e2e-remote-ws`
   - [ ] `make -f packages/remote/Makefile test-remote-image ENV=e2e-remote-ws`
   - [ ] E2E: `make -f packages/remote/Makefile test-remote-browser ENV=e2e-remote-ws` (`tests/browser-gate/gate-driver.mjs`)
-  - [ ] `make -f packages/remote/Makefile test-remote-interop INTEROP_STRICT=0 ENV=e2e-remote-ws`
+  - [ ] `make -f packages/remote/Makefile test-remote-interop ENV=e2e-remote-ws`
   - [ ] UAT (browser gate): the signed-in catalogue lists both `ws-gate` sessions, and control, refusal, cancellation and the two expiries behave as before.
   - [ ] Push and open the draft PR with this file as its source.
