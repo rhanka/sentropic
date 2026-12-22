@@ -537,6 +537,24 @@ test('the identity migration replays and refuses a leaked grant or another table
   await asMigration((client) => client.query(`revoke select on cm_identity.cm_workspaces from ${writer}`));
   await asMigration((client) => client.query('alter table cm_identity.cm_workspaces add column name text'));
   await assert.rejects(asMigration((client) => client.query(boundIdentity)), /unexpected cm_identity table shape/u);
+  await asMigration((client) => client.query('alter table cm_identity.cm_workspaces drop column name'));
+
+  for (const [change, undo, refusal] of [
+    ['alter table cm_identity.cm_workspaces drop constraint cm_workspaces_pkey',
+      'alter table cm_identity.cm_workspaces add primary key (workspace_id)', /missing cm_identity key/u],
+    ['alter table cm_identity.cm_tenants drop constraint cm_tenants_slug_key',
+      'alter table cm_identity.cm_tenants add unique (slug)', /missing cm_identity key/u],
+    [`drop index cm_identity.cm_workspaces_repo_uidx;
+      create index cm_workspaces_repo_uidx on cm_identity.cm_workspaces (repo_identity)`,
+      'drop index cm_identity.cm_workspaces_repo_uidx', /missing cm_identity key/u],
+    ['alter table cm_identity.cm_workspaces alter aliases drop default',
+      "alter table cm_identity.cm_workspaces alter aliases set default '[]'", /unexpected default/u],
+  ] as const) {
+    await asMigration((client) => client.query(change));
+    await assert.rejects(asMigration((client) => client.query(boundIdentity)), refusal, change);
+    await asMigration((client) => client.query(undo));
+    await asMigration((client) => client.query(boundIdentity));
+  }
 });
 
 for (const member of [false, true]) {

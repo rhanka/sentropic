@@ -53,6 +53,7 @@ grant select on cm_tenants, cm_tenant_memberships, cm_workspaces, cm_workspace_m
 do $$
 declare
   shape text;
+  keys text[];
   leaking record;
 begin
   select string_agg(format('%s.%s:%s:%s', c.relname, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull),
@@ -69,6 +70,21 @@ begin
       'cm_workspaces.workspace_id:text:t cm_workspaces.tenant_id:text:t cm_workspaces.repo_identity:text:f '
       'cm_workspaces.aliases:text:t cm_workspaces.enrolled_at:text:t' then
     raise exception 'unexpected cm_identity table shape: %', shape;
+  end if;
+
+  -- `if not exists` keeps an index of the same name whatever it covers.
+  select array_agg(regexp_replace(pg_get_indexdef(i.indexrelid), '^.* USING btree ', c.relname || ' ')) into keys
+    from pg_index i join pg_class c on c.oid = i.indrelid
+   where i.indisunique and i.indisvalid and c.relnamespace = 'cm_identity'::regnamespace;
+  if not coalesce(keys, '{}') @> array[
+      'cm_tenants (tenant_id)', 'cm_tenants (slug)', 'cm_tenant_memberships (user_id, tenant_id)',
+      'cm_workspaces (workspace_id)', 'cm_workspace_members (workspace_id, user_id)',
+      'cm_workspaces (tenant_id, repo_identity) WHERE (repo_identity IS NOT NULL)'] then
+    raise exception 'missing cm_identity key, found: %', keys;
+  end if;
+  if (select pg_get_expr(d.adbin, d.adrelid) from pg_attrdef d join pg_attribute a on a.attrelid = d.adrelid and a.attnum = d.adnum
+       where d.adrelid = 'cm_workspaces'::regclass and a.attname = 'aliases') is distinct from '''[]''::text' then
+    raise exception 'unexpected default of cm_workspaces.aliases';
   end if;
 
   for leaking in
