@@ -14,6 +14,7 @@
   once the lock is held, so it runs once or not at all. Exclusion, lock
   order and the refusal returned when the wait expires are unchanged.
   The synchronous functions used by the CLI are unchanged.
+- `handleConductorReleaseAsync` awaits the same turn for a release that carries a transfer; without one, `h2a_conductor_release` is still refused at once.
 
 ## 0.48.1
 
