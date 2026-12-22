@@ -73,6 +73,8 @@ type SnapshotEnd = CatalogueEnvelope & {
   readonly partCount: number;
   readonly totalRows: number;
   readonly truncatedRows: number;
+  /** Broker-to-browser only: the node is known but its link is gone. */
+  readonly offline?: boolean;
 };
 
 type CatalogueDelta = CatalogueEnvelope & {
@@ -86,6 +88,8 @@ export type CatalogueRecord = SnapshotPart | SnapshotEnd | CatalogueDelta;
 export interface CatalogueSlice {
   readonly rows: readonly CatalogueRow[];
   readonly truncatedRows: number;
+  /** Broker-internal: this slice stands for a node whose link is gone. */
+  readonly offline?: boolean;
 }
 
 type ReceiveResult =

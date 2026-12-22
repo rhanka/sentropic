@@ -838,3 +838,17 @@ test('should clear the copy feedback when the shown command changes', async (t) 
   assert.equal(fixture.root.querySelector('.st-codeSnippet code')?.textContent, "h2a remote on 'SESSION_NAME' --confirm on");
   assert.equal(fixture.root.querySelector('.st-empty-state [role=status]')?.textContent, '');
 });
+
+test('should show the connection commands again when the connected workstation goes offline', async (t) => {
+  const fixture = browserFixture();
+  const app = mountRemote(fixture.root, fixture);
+  t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
+  app.setSiteConnection(siteConnection);
+  fixture.sockets[0].ready();
+  fixture.sockets[0].emit(snapshotPart(1, 'studio', 'a', [work]));
+  fixture.sockets[0].emit(snapshotEnd(2, 'studio', 'a'));
+  assert.equal(fixture.root.querySelector('.st-empty-state__title')?.textContent, 'Select a session');
+  fixture.sockets[0].emit({ ...snapshotEnd(3, 'studio', 'a2'), partCount: 0, totalRows: 0, offline: true });
+  assert.equal(fixture.root.querySelector('.st-empty-state__title')?.textContent, 'Connect a workstation');
+  assert.equal(fixture.root.querySelector('.st-codeSnippet code')?.textContent, connectText);
+});
