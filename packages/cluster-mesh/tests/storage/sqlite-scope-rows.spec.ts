@@ -248,4 +248,97 @@ describe('SQLite scope rows', { timeout: 60_000 }, () => {
       try { assert.equal((await bind(reopened, moduleId).readChain('chain')).length, 3); } finally { reopened.close(); }
     });
   }
+
+  it('should refuse a write when the rows on disk are not the ones it knows', async () => {
+    const kernel = open('engram-live', { lifecycle: true });
+    try {
+      await seedEveryKind(bind(kernel, 'engram-live'));
+      kernel.engine.db.exec("DELETE FROM cm_scope_rows WHERE kind = 'chain-record' AND seq = 0");
+      kernel.purge!.createPurgeJob(scope, 'purge', 'chain', 'committed');
+      await assert.rejects(purgeOf(kernel, 'purge', 'chain'), { code: 'unavailable', condition: 'corruption' });
+    } finally { kernel.close(); }
+  });
+
+  const row = (kind: string, key: string, seq: number, value: string): string =>
+    `INSERT INTO cm_scope_rows(scope_key, kind, entry_key, seq, value) SELECT key, '${kind}', '${key}', ${seq}, '${value}' FROM cm_scopes`;
+  for (const [name, damage] of [
+    ['an unknown kind', row('surprise', '"k"', 0, '{}')],
+    ['a chain record without its chain', row('chain-record', '"other"', 0, '{"id":"r","seq":0,"hash":"h","bytes":"b"}')],
+    ['a hole in the records', "DELETE FROM cm_scope_rows WHERE kind = 'chain-record' AND seq = 0"],
+    ['a missing last record', "DELETE FROM cm_scope_rows WHERE kind = 'chain-record' AND seq = 1"],
+    ['a record past the end', row('chain-record', '"chain"', 2, '{"id":"r","seq":2,"hash":"h","bytes":"b"}')],
+    ['a value that is not JSON', "UPDATE cm_scope_rows SET value = '{' WHERE kind = 'record'"],
+    ['a value of another shape', "UPDATE cm_scope_rows SET value = '1' WHERE kind = 'record'"],
+    ['a position on another kind', "UPDATE cm_scope_rows SET seq = 1 WHERE kind = 'record'"],
+    ['rows without their header', 'DELETE FROM cm_scopes'],
+    ['an unknown header version', `UPDATE cm_scopes SET state = '{"version":"3"}'`],
+  ] as const) {
+    it(`should refuse to open ${name}`, async () => {
+      const kernel = open();
+      await seedEveryKind(bind(kernel));
+      kernel.engine.db.exec(damage);
+      kernel.close();
+      const damaged = open();
+      const before = JSON.stringify(rowsOf(damaged));
+      try { assert.throws(() => damaged.backend.scopeState(scope), { code: 'open-refused' }); } finally { damaged.close(); }
+      const again = open();
+      try { assert.equal(JSON.stringify(rowsOf(again)), before, 'a refused file is left alone'); } finally { again.close(); }
+    });
+  }
+
+  it('should erase a purged text from the bytes of the file and of its WAL', async () => {
+    const [small, large, keyed, record] = ['ERASE-SMALL-7c1e', 'ERASE-LARGE-55d0', 'ERASE-KEYED-91ab', 'ERASE-RECORD-3f62'] as const;
+    const kept = 'KEEP-ME-4b7d';
+    const found = (): string[] => {
+      const bytes = [path, `${path}-wal`].filter((file) => existsSync(file)).map((file) => readFileSync(file));
+      return [small, large, keyed, record, kept].filter((marker) => bytes.some((content) => content.includes(marker)));
+    };
+    const openLive = () => open('engram-live', { journal: true, fences: true, generations: true, lifecycle: true });
+    const kernel = openLive();
+    let expected = '';
+    try {
+      const b = bind(kernel, 'engram-live');
+      await b.appendChain('target', { id: 'r0', bytes: small, hash: 'h0' }, absent);
+      // Larger than a page, so the text also fills overflow pages.
+      await b.appendChain('target', { id: 'r1', bytes: `${large} `.repeat(2_000), hash: 'h1' }, { kind: 'head', hash: 'h0' });
+      // A keyed commit also keeps its input, to recognise a replay.
+      const append = unit({ appends: [{ chainId: 'target', record: { id: 'r2', bytes: keyed, hash: 'h2' }, expectation: { kind: 'head', hash: 'h1' } }] });
+      await b.commitAtomic(append, { idempotencyKey: 'keyed-append' });
+      await b.commitAtomic(unit({ records: [{ key: 'target-record', bytes: text(record), contentHash: 'c' }] }), { idempotencyKey: 'keyed-record' });
+      const other = unit({ appends: [{ chainId: 'kept', record: { id: 'r0', bytes: kept, hash: 'k0' }, expectation: absent }] });
+      await b.commitAtomic(other, { idempotencyKey: 'keyed-kept' });
+      assert.deepEqual(found(), [small, large, keyed, record, kept], 'the search sees every text before the purge');
+      for (const target of ['target', 'target-record']) {
+        kernel.purge!.createPurgeJob(scope, `purge-${target}`, target, 'committed');
+        assert.equal((await purgeOf(kernel, `purge-${target}`, target)).payloadDisposition, 'erased');
+      }
+      assert.deepEqual(found(), [kept], 'only the kept text is left while the store is open');
+      // The replay of a purged commit neither runs again nor answers.
+      await assert.rejects(b.commitAtomic(append, { idempotencyKey: 'keyed-append' }), { code: 'idempotency-conflict' });
+      await b.commitAtomic(other, { idempotencyKey: 'keyed-kept' });
+      expected = dump(kernel);
+    } finally { kernel.close(); }
+    assert.deepEqual(found(), [kept]);
+    const next = openLive();
+    try {
+      assert.equal(dump(next), expected);
+      const chain = next.backend.scopeState(scope).chains.get('target')!;
+      assert.deepEqual([chain.disposed, chain.head, chain.records.length, chain.allocation], [true, null, 0, '3']);
+    } finally { next.close(); }
+  });
+
+  it('should keep the previous state when the flush of a purge is refused', async () => {
+    const kernel = open('engram-live', { lifecycle: true });
+    try {
+      await bind(kernel, 'engram-live').appendChain('target', { id: 'r0', bytes: 'body', hash: 'h0' }, absent);
+      const before = dump(kernel);
+      kernel.purge!.createPurgeJob(scope, 'purge', 'target', 'committed');
+      kernel.engine.db.exec("CREATE TRIGGER refuse_purge BEFORE DELETE ON cm_scope_rows BEGIN SELECT RAISE(ABORT, 'purge refused'); END");
+      await assert.rejects(purgeOf(kernel, 'purge', 'target'), /purge refused/);
+      assert.equal(dump(kernel), before);
+      kernel.engine.db.exec('DROP TRIGGER refuse_purge');
+      assert.equal((await purgeOf(kernel, 'purge', 'target')).state, 'complete');
+      assert.equal(rowsOf(kernel).filter(({ kind }) => kind === 'chain-record').length, 0);
+    } finally { kernel.close(); }
+  });
 });
