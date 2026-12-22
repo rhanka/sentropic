@@ -60,7 +60,7 @@ describe('module process', () => {
   });
 
   it('waits 46 s for a module that opens and holds calls, or that is too busy to tell', async () => {
-    for (const [said, calls] of [[['2', '3'], 3], [[], undefined]] as const) {
+    for (const [said, calls] of [[['2', '3'], 3], [['unknown'], undefined], [[], undefined]] as const) {
       const module = create();
       module.start();
       const stopped = module.stop();
@@ -103,6 +103,8 @@ describe('module process', () => {
     last().end(1);
     expect(await stopped).toBeUndefined();
     expect(await uncounted.stop()).toBeUndefined();
+    // Without a process, nothing can be lost.
+    expect(await create().stop()).toEqual({ lost: false, calls: 0 });
   });
 
   it('never gives up: waits from 1 s to 60 s, and is degraded from the fifth failure on', async () => {
@@ -230,7 +232,9 @@ describe('end of the service', () => {
 });
 
 describe('module side', () => {
-  const host = () => Object.assign(new EventEmitter(), { send: vi.fn(), exit: vi.fn() });
+  const host = () => Object.assign(new EventEmitter(), {
+    send: vi.fn((_message: string, sent?: () => void) => { sent?.(); }), exit: vi.fn(),
+  });
 
   it('has 9 s to close, less than the 10 s before its SIGKILL, even when it is still starting', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -242,7 +246,7 @@ describe('module side', () => {
       expect(slow.exit.mock.calls).toEqual([[0]]);
       for (const event of ['SIGTERM', 'disconnect']) {
         const wedged = host();
-        void runLocalModule(() => new Promise(() => {}), wedged);
+        void runLocalModule(({ holds }) => { holds(() => 0); return new Promise(() => {}); }, wedged);
         wedged.emit(event);
         await vi.advanceTimersByTimeAsync(8_999);
         expect(wedged.exit).not.toHaveBeenCalled();
@@ -271,6 +275,16 @@ describe('module side', () => {
         expect(wedged.exit.mock.calls).toEqual([[1]]);
         expect(wedged.send).toHaveBeenLastCalledWith(`${LOCAL_MODULE_HELD}3`, expect.any(Function));
       }
+      // It never says how many it holds: unknown is not zero. The channel is blocked too, so it leaves 0.5 s later.
+      const silent = host();
+      silent.send.mockImplementation(() => {});
+      void runLocalModule(() => new Promise(() => {}), silent);
+      silent.emit('SIGTERM');
+      await vi.advanceTimersByTimeAsync(45_499);
+      expect(silent.exit).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(silent.exit.mock.calls).toEqual([[1]]);
+      expect(silent.send).toHaveBeenLastCalledWith(`${LOCAL_MODULE_HELD}unknown`, expect.any(Function));
       const slow = host();
       const close = vi.fn(async () => {});
       void runLocalModule(async ({ holds }) => {
