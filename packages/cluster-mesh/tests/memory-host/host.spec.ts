@@ -265,6 +265,20 @@ describe('memory host', { timeout: 60_000 }, () => {
     expect(calls).toEqual([]);
   });
 
+  it('should not deliver a block when the owner closes the access while the recall runs', async () => {
+    await h.enrol({ clients: [{ cli: 'claude' }, { cli: 'codex' }, { cli: 'agy' }], shareText: true });
+    let act = () => undefined as unknown;
+    const host = await h.host({ recall: async () => { act(); return 'block'; } });
+    const start = (cli: string) => send(host, h.token(cli), message(h.root, { cli, moment: 'start' }));
+    expect(await start('codex')).toMatchObject({ block: 'block' });
+    act = () => revokeClient({ cli: 'codex' }, h);
+    expect(await start('codex')).toEqual({ ...RECORDED, state: 'off', reason: 'memory-authority-refused' });
+    act = () => revokeClient({ cli: 'agy' }, h);
+    expect(await start('claude'), 'the sharing record changed').toEqual({ ...RECORDED, state: 'degraded', reason: 'memory-recall-unavailable' });
+    act = () => disableWorkspace({}, h);
+    expect(await start('claude')).toEqual({ ...RECORDED, state: 'off', reason: 'memory-enrollment-absent' });
+  });
+
   it('should refuse the token of one workspace in the folder of another', async () => {
     const first = await h.enrol();
     const other = makeWorktree(join(h.home, 'src', 'Other'));
