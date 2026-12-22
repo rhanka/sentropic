@@ -149,6 +149,13 @@ export type UploadVerificationReason =
   | 'mime_mismatch'
   | 'cas_readback_mismatch';
 
+/** Whether a commit failed because the artifact already has a staged file at this path (0007_uploads.sql). */
+export function isStagedPathTaken(cause: unknown): boolean {
+  if (typeof cause !== 'object' || cause === null) return false;
+  const { code, constraint } = cause as { code?: unknown; constraint?: unknown };
+  return code === '23505' && constraint === 'staged_files_artifact_id_path_key';
+}
+
 export class UploadVerificationError extends Error {
   readonly reason: UploadVerificationReason;
   readonly uploadId: string;

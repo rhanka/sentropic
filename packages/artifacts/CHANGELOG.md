@@ -11,7 +11,9 @@
   `artifacts_get_source`, one call per batch of at most 32 `paths`.
 - The browser upload page sends a commit again when the server answers 503 `upload_busy`, after its
   `Retry-After`, up to 12 times. Any other failure shows its status and code. The page asks for a new
-  path only after a 409 or a 500, the answers of a host to a path that is already staged.
+  path only on the code `path_already_staged`, which the host must answer for that case.
+- `artifacts_commit_upload` on a path that is already staged still answers 422 `verification_failed`, now with
+  the variant `path_already_staged`. The upload stays open: commit it again with another path.
 - `commandHash` is unchanged for every content form, and pinned by `tests/command-hash-fixed.test.ts`.
 - The normalized arguments and the command payload hold `files[].bytes` as a `Uint8Array` that the
   package made. It is not frozen: treat it as read-only. `JSON.stringify` writes it as an object with keys,

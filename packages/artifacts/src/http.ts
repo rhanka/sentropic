@@ -16,7 +16,7 @@ import { SERVER_MAX_FILE_BYTES, SERVER_MAX_SOURCE_FILES, SERVER_MAX_SOURCE_INLIN
 import { releaseBudget, requirePrecondition } from './profile/validation.js';
 import { commitStagedUpload, createUploadService, STAGED_FILE_TTL_MS, stagedFileExpired,
   type CommitStagedUploadDeps, type StagedFileRecord, type StagingStore, type UploadSessionStore,
-  type UploadSignerPort, type UploadVerificationReason, UploadVerificationError } from './server/uploads.js';
+  isStagedPathTaken, type UploadSignerPort, type UploadVerificationReason, UploadVerificationError } from './server/uploads.js';
 import { createHmacUploadPageCookieSigner, createMemoryUploadPageStore, createUploadPageService } from './server/upload-page.js';
 import type { ArtifactsMetrics } from './server/metrics.js';
 import type { UploadPageStore } from './server/upload-page.js';
@@ -943,6 +943,11 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
               if (cause instanceof Error && /budget exceeded/.test(cause.message)) {
                 throw new ArtifactOperationError('limit_exceeded', { cause,
                   publicDetails: { upload: { reason: 'staged_budget' } } });
+              }
+              if (isStagedPathTaken(cause)) {
+                // The upload stays open: the caller can commit it under another path.
+                throw new ArtifactOperationError('verification_failed',
+                  { cause, publicDetails: { variant: 'path_already_staged' } });
               }
               if (cause instanceof UploadVerificationError) {
                 const sessionReasons: UploadVerificationReason[] =
