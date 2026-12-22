@@ -5,7 +5,6 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SECRET_MASK } from '../live/protected-payload.js';
 import { journalEntryId } from '../memory/journal-reader.js';
 import type { RecallOptions } from '../memory/recall-view.js';
 import { createLanePilot } from '../workstation/lane-pilot/index.js';
@@ -24,12 +23,8 @@ const STORE_CHECK_MS = 30_000;
 /** Of the 9 s that a module has to close: the rest is for the journals. */
 const DRAIN_TIMEOUT_MS = 5_000;
 
-/** The screen of the recall. It also counts the marks left by the hook, so that the
- * block tells how much of the shown text is masked, whoever masked it. */
-export const createRecallScreen = (stateDir: string): NonNullable<RecallOptions['screen']> => (text) => {
-  const screened = createScreen(stateDir)(text); // the private list is read again: a new name applies at once
-  return screened && { text: screened.text, masked: screened.text.split(SECRET_MASK).length - 1 };
-};
+/** The screen of the recall. The private list is read again for each text: a new name applies at once. */
+export const createRecallScreen = (stateDir: string): NonNullable<RecallOptions['screen']> => (text) => createScreen(stateDir)(text);
 
 /** A workspace that recorded and has no position any more: its SQLite process ended, and the journal never reopens by itself. */
 export const findLostStore = (status: MemoryHostStatus, opened: Set<string>): string | undefined => {
