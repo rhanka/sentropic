@@ -91,6 +91,9 @@ test(`${minutes} min of publications, reads and comments with ${names.join(' and
   }
   assert.deepEqual([...new Set(others)], []);
   assert.ok(conflicts <= conflicted.length + waited.length, 'some answers 503 had another cause than the lock of a scope');
+  // A run without any conflict would prove nothing about them. Change this line when defect
+  // 01MADW3X3SZ8YYBGZCR0BNBC3K (lock of the scope row) is fixed: no 503 is expected then.
+  assert.ok(conflicts > 0, 'two writers met on one scope at least once');
 
   const peakMb = Math.round(memory(readFileSync('/proc/1/status', 'utf8'), 'VmHWM'));
   const quarter = (index: number) => samples.filter(({ second }) => second >= seconds * index / 4 && second < seconds * (index + 1) / 4);
