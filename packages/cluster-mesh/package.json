@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/cluster-mesh",
-  "version": "0.46.0",
+  "version": "0.48.0",
   "description": "Injectable Cluster Mesh control-plane contracts, namespace modules, and single-instance runtime.",
   "type": "module",
   "license": "MIT",
@@ -1335,8 +1335,11 @@
     "examples/memory-mcp-stdio.mjs",
     "docs/memory-mcp.md",
     "docs/memory-mcp-candidate.md",
+    "docs/memory-workstation.md",
     "scripts/install-lane-pilot.sh",
     "contracts",
+    "assets/local",
+    "assets/memory-host",
     "assets/storage",
     "README.md",
     "LICENSE"
@@ -1346,6 +1349,7 @@
     "access": "public"
   },
   "bin": {
+    "cluster-mesh": "./dist/workstation/local/cli.js",
     "session-archive": "./dist/session-archive/bin.js",
     "cluster-mesh-lane": "./dist/workstation/lane-pilot/cli.js"
   },

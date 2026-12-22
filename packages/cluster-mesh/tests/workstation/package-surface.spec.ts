@@ -11,6 +11,8 @@ const deepExports = (await import('../../scripts/h2a-deep-exports.mjs')) as unkn
 
 const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {
   version: string;
+  bin?: Record<string, string>;
+  files: readonly string[];
   engines?: { node?: string };
   exports: Record<string, { types?: string; import?: string }>;
 };
@@ -29,9 +31,14 @@ const EXPECTED_EXPORTS = [
 ] as const;
 
 describe('cluster-mesh workstation package surface', () => {
-  it('declares version 0.46.0 and preserves the node:sqlite engines floor', () => {
-    expect(manifest.version).toBe('0.46.0');
+  it('declares version 0.48.0 and preserves the node:sqlite engines floor', () => {
+    expect(manifest.version).toBe('0.48.0');
     expect(manifest.engines?.node).toBe('>=24.15.0 <25.0.0 || >=25.9.0');
+  });
+
+  it('publishes the command of the local service with its unit, its plugin and its guide', () => {
+    expect(manifest.bin?.['cluster-mesh']).toBe('./dist/workstation/local/cli.js');
+    expect(manifest.files).toEqual(expect.arrayContaining(['assets/local', 'assets/memory-host', 'docs/memory-workstation.md']));
   });
 
   it('exports every workstation subpath with dist import and types', () => {

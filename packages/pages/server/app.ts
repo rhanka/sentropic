@@ -10,7 +10,7 @@ import { createV0CommentsAuthority } from './comments-authority-v0.ts';
 import { openPagesComments, pagesCommentsConfigured } from './comments/comments.ts';
 import type { PageMetadata, SiteActor } from './ports.ts';
 import { createReaderGrant } from './reader-grant.ts';
-import { consentKey, createRawRouter, createSiteRouter, errorFor, permissionsPolicy, rawCsp, RequestError } from './router.ts';
+import { consentKey, createRawRouter, createSiteRouter, drainBody, errorFor, permissionsPolicy, publishBodyLimit, rawCsp, RequestError } from './router.ts';
 import { artifactStorageEnv, openPagesArtifacts, pagesArtifactsMode, policyRevision } from './v1/artifacts.ts';
 import { createArtifactCommentsAuthority } from './v1/comments-authority.ts';
 import { approvedV0Import } from './v1/cutover.ts';
@@ -195,6 +195,11 @@ export function createPagesServer({ env = process.env, s3Fetch = fetch, log = co
     } catch (error) {
       result = errorFor(error);
     }
+    // Every publish refusal (origin, session, directory, quota, storage) is decided
+    // before the body is read. A 413 is about the body itself and still cuts it.
+    // The upload-page routes are left out: their JSON metadata is at most 64 KiB.
+    const publishLimit = isSite && req.method === 'POST' ? publishBodyLimit(path) : undefined;
+    if (publishLimit !== undefined && result.status !== 413) await drainBody(req, publishLimit);
     // Only log a fixed origin label and status. URLs, headers and upstream error strings may contain credentials.
     if (result.status >= 500) log(`Pages ${rawId ? 'raw' : 'site'} request failed (${result.status})`);
     await send(req, res, result);

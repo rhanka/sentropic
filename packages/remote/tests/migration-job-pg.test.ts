@@ -264,6 +264,60 @@ test('the merged migrations apply in the Job order and touch zero neighboring ob
   }
 });
 
+test('the migration passes unchanged next to the Pages schemas, each side refused on the other', { skip }, async () => {
+  const pagesRoles = readFileSync(new URL('../deploy/k8s/copy/pages-roles.sql', import.meta.url), 'utf8');
+  const schemas = ['artifacts', 'artifact_host', 'pages_app', 'cluster_mesh', 'cluster_mesh_outbox'];
+  const [owner, runtime] = ['pages_migration_' + suffix, 'pages_runtime_' + suffix];
+  await resetDatabase();
+  await ensurePlatformRoles();
+  await admin(async (client) => {
+    for (const role of [owner, runtime]) {
+      await client.query(`drop role if exists ${role}`);
+      await client.query(`create role ${role} login password '${password}'`);
+    }
+  });
+  try {
+    // The grants of the reviewed file, with the names of this test.
+    const grants = pagesRoles.match(/^(?:grant|alter default privileges) .+;$/gmu) ?? [];
+    assert.equal(grants.length, 5);
+    await inspect((client) => client.query(grants.join('\n').replaceAll('database remote', 'database ' + dbName)
+      .replaceAll('pages_migration', owner).replaceAll('pages_runtime', runtime)));
+    await asRole(owner, async (client) => {
+      for (const schema of schemas) {
+        await client.query(`create schema ${schema}; create table ${schema}.kept (id integer primary key); insert into ${schema}.kept values (7)`);
+      }
+    });
+    const before = await neighborFingerprint();
+    // Twice: the Job may be replayed.
+    for (let run = 0; run < 2; run += 1) {
+      await asMigration(async (client) => {
+        for (const file of [boundStepUp, boundAudit, boundEnrollment, boundIdentity]) await client.query(file);
+      });
+    }
+    assert.equal(await neighborFingerprint(), before, 'no Pages object changed');
+
+    await asRole(runtime, async (client) => {
+      for (const schema of schemas) assert.deepEqual((await client.query(`select id from ${schema}.kept`)).rows, [{ id: 7 }]);
+    });
+    for (const [roles, others, table] of [
+      [[owner, runtime], ['remote', 'audit', 'cm_identity'], 'refused'],
+      [[migration, app, writer], schemas, 'kept'],
+    ] as const) {
+      for (const role of roles) {
+        await asRole(role, async (client) => {
+          for (const schema of others) {
+            await assert.rejects(client.query(`select * from ${schema}.${table}`), (error) => expectDenied(error, `${role} read ${schema}`));
+            await assert.rejects(client.query(`create table ${schema}.${table}_new (id integer)`), (error) => expectDenied(error, `${role} create in ${schema}`));
+          }
+        });
+      }
+    }
+  } finally {
+    await resetDatabase();
+    await admin((client) => client.query(`drop role ${owner}, ${runtime}`));
+  }
+});
+
 test('the Job probes hold end to end on real connections as each runtime role', { skip }, async () => {
   await setup();
 

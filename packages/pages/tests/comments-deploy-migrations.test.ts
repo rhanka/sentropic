@@ -26,7 +26,7 @@ import { v0ImportInstallScript } from '../server/v1/migrations/v0-import.ts';
 // then drives the comments runtime through the same routes the mount serves:
 // POST annotations, POST threads, GET threads, lifecycle close/reopen.
 
-const requireNested = createRequire(new URL('../server/comments/package.json', import.meta.url).href);
+const requireNested = createRequire(new URL('../package.json', import.meta.url).href);
 
 const V1_LEDGER_ROWS = [
   'artifact_host/0001_activation.sql',

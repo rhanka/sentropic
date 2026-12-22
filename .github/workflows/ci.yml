@@ -1698,6 +1698,7 @@ jobs:
   # gates were ad-hoc. The lane is computed (LANE_WORKSPACES.pages).
   validate-pages:
     runs-on: ubuntu-latest
+    timeout-minutes: 20 # 6 min 34 s measured
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.pages == 'true' || needs.changes.outputs.global == 'true')
     permissions:
@@ -1708,6 +1709,49 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck, lint and test Pages
         run: make typecheck-pages lint-pages test-pages ENV=test-ci-pages
+      - name: Test Pages on PostgreSQL (two Docker-only skips)
+        run: make -f packages/pages/Makefile test-pages-db ENV=test-ci-pages
+
+  # Joint image: the published Remote image with Pages and the joint program beside
+  # it. No credentials here. apps/joint selects `global`; both products select it too.
+  validate-joint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40 # 8 min 50 s measured, about 12 min with the repeated memory suite
+    needs: [changes]
+    if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.pages == 'true' || needs.changes.outputs.remote == 'true' || needs.changes.outputs.global == 'true')
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Setup Docker
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Test the publication rules of the joint image
+        run: make test-publishable-manifests SCOPE=scripts/ci/publish-joint-image.test.mjs ENV=test-ci-joint
+      - name: Build the joint image
+        id: build
+        run: make -f apps/joint/Makefile build-joint-image ENV=test-ci-joint
+      # Each gate runs even when another one is red, so that one failure hides no other.
+      - name: Scan the joint image against the register
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: make -f apps/joint/Makefile scan-joint-image ENV=test-ci-joint
+      - name: Typecheck, lint and test the joint program
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: make -f apps/joint/Makefile typecheck-joint lint-joint test-joint ENV=test-ci-joint
+      - name: Smoke the joint image as its pod runs it
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: make -f apps/joint/Makefile test-joint-image ENV=test-ci-joint
+      - name: Keep memory and connections flat under Pages traffic
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: make -f apps/joint/Makefile traffic-joint-image TRAFFIC_MINUTES=2 ENV=test-ci-joint
+      - name: Keep Pages serving while the other thread fills its memory
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: make -f apps/joint/Makefile heap-joint-image ENV=test-ci-joint
+      - name: Pass the candidate gate of Remote inside the joint program
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: make -f apps/joint/Makefile test-joint-image-remote ENV=test-ci-joint
+      - name: Keep both functions serving under Pages traffic
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: make -f apps/joint/Makefile traffic-joint-image TRAFFIC_MINUTES=2 JOINT_TRAFFIC_FUNCTIONS=pages,remote ENV=test-ci-joint
 
   # Remote gates: the package carries its own Makefile. One suite runs on the
   # three installation topologies (package lock, root workspace lock, packed
@@ -2942,6 +2986,68 @@ jobs:
           path: remote-image.published.json
           if-no-files-found: error
 
+  # The joint image for the deployments, beside the Remote image, which stays as it is.
+  # One job builds it, runs every image gate, then publishes these same bytes; the token
+  # is read by the login only, after the gates. The Dockerfile pins an already published Remote.
+  publish-joint-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40 # the gates of validate-joint, then the push
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: joint-image-publication
+      cancel-in-progress: false
+    needs: [changes]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.decision_fixtures_only != true &&
+      inputs.capacity_publish_dry_run != true &&
+      needs.changes.result == 'success' &&
+      (needs.changes.outputs.pages == 'true' || needs.changes.outputs.remote == 'true' || needs.changes.outputs.global == 'true')
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Setup Docker
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Build the joint image
+        id: build
+        run: |
+          make -f apps/joint/Makefile build-joint-image ENV=test-ci-joint
+          echo "tested_id=$(make -s -f apps/joint/Makefile joint-image-id ENV=test-ci-joint)" >> "$GITHUB_OUTPUT"
+      - name: Scan the joint image against the register
+        run: make -f apps/joint/Makefile scan-joint-image ENV=test-ci-joint
+      - name: Typecheck, lint and test the joint program
+        run: make -f apps/joint/Makefile typecheck-joint lint-joint test-joint ENV=test-ci-joint
+      - name: Smoke the joint image as its pod runs it
+        run: make -f apps/joint/Makefile test-joint-image ENV=test-ci-joint
+      - name: Keep memory and connections flat under Pages traffic
+        run: make -f apps/joint/Makefile traffic-joint-image TRAFFIC_MINUTES=2 ENV=test-ci-joint
+      - name: Keep Pages serving while the other thread fills its memory
+        run: make -f apps/joint/Makefile heap-joint-image ENV=test-ci-joint
+      - name: Pass the candidate gate of Remote inside the joint program
+        run: make -f apps/joint/Makefile test-joint-image-remote ENV=test-ci-joint
+      - name: Keep both functions serving under Pages traffic
+        run: make -f apps/joint/Makefile traffic-joint-image TRAFFIC_MINUTES=2 JOINT_TRAFFIC_FUNCTIONS=pages,remote ENV=test-ci-joint
+      - name: Log in to GHCR
+        env:
+          DOCKER_USERNAME: ${{ github.actor }}
+          DOCKER_PASSWORD: ${{ github.token }}
+        run: make docker-login ENV=test-ci-publish
+      - name: Publish the tested joint image by immutable main sha
+        env:
+          JOINT_IMAGE: sentropic-joint:test-ci-joint
+          JOINT_TESTED_ID: ${{ steps.build.outputs.tested_id }}
+        run: node scripts/ci/publish-joint-image.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ghcr-joint-publication
+          path: joint-image.published.json
+          if-no-files-found: error
+
   # Release train (BRDP-EX10): llm-mesh -> llm-gateway -> cluster-mesh publish in a strict chain,
   # never before the three train validations pass (a validation counts as skipped only when its
   # own trigger filter and `global` are false), serialized across runs by one concurrency group.
@@ -4158,6 +4264,7 @@ jobs:
       - validate-live-speech
       - validate-pages
       - validate-remote
+      - validate-joint
       - build-api-image
       - api-image-guards
       - build-api-tool-image
@@ -4281,11 +4388,11 @@ jobs:
       validate-chat-ui, validate-cited-source-viewer, validate-cowork-bridge, validate-oauth-verify,
       validate-mcp-auth, validate-mcp-platform, validate-connector-host, validate-auth-hono, validate-auth-client,
       validate-auth-ui, validate-cowork-desktop, validate-contracts, validate-events,
-      validate-chat-core, validate-chat-server, validate-comments, validate-live-speech, validate-pages, validate-remote, validate-skills, validate-flow,
+      validate-chat-core, validate-chat-server, validate-comments, validate-live-speech, validate-pages, validate-remote, validate-joint, validate-skills, validate-flow,
       validate-artifacts, artifacts-qualification, validate-harness, validate-local-scheduler, build-api-image, api-image-guards, build-api-tool-image, api-tool-qualification, api-tool-registry-publish,
       test-api-unit-integration, test-api-sut, test-api-ai, build-ui, build-desktop, test-ui, build-ui-static, test-e2e, e2e-vscode, smoke-idp-screens,
       security-sast-sca, security-code-api, security-code-ui, security-iac, security-container, security-container-e2e, security-container-ui, security-container-api-tool, security-container-api, test-smoke-restore, validate-ci-capacity-metrics,
-      publish-api-image, publish-ui-image, publish-remote-image, deploy-preprod, publish-cluster-mesh,
+      publish-api-image, publish-ui-image, publish-remote-image, publish-joint-image, deploy-preprod, publish-cluster-mesh,
       publish-llm-mesh, publish-llm-gateway, publish-chat-ui, publish-cited-source-viewer,
       publish-cowork-bridge, publish-oauth-verify, publish-mcp-auth, publish-mcp-platform, publish-connector-host, publish-skills,
       publish-artifacts, publish-auth-hono, publish-auth-client, publish-auth-ui,
