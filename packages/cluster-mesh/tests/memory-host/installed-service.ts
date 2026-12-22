@@ -19,6 +19,7 @@ const PACKAGE = fileURLToPath(new URL('../../', import.meta.url));
 const uid = process.getuid!();
 /** The service needs ext4, xfs, btrfs or f2fs, and a machine id. A container has neither: only these two reads are answered for it. */
 const DISKS = [0xef53, 0x58465342, 0x9123683e, 0xf2f52010];
+const hasMachineId = (): boolean => existsSync('/etc/machine-id') && /^[0-9a-f]{32}\s*$/.test(readFileSync('/etc/machine-id', 'utf8'));
 const AS_MACHINE = `import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 const { readFileSync, statfsSync } = fs;
@@ -72,7 +73,7 @@ export const createAccount = async (place: string) => {
   if (spawnSync('setpriv', ['--pdeathsig', 'TERM', '--', 'true']).status !== 0) {
     writeFileSync(join(bin, 'setpriv'), '#!/bin/sh\nshift 3\nexec "$@"\n', { mode: 0o755 });
   }
-  const machine = DISKS.includes(statfsSync(home).type) && existsSync('/etc/machine-id') ? [] : ['--import', join(home, 'as-machine.mjs')];
+  const machine = DISKS.includes(statfsSync(home).type) && hasMachineId() ? [] : ['--import', join(home, 'as-machine.mjs')];
   if (machine.length > 0) writeFileSync(join(home, 'as-machine.mjs'), AS_MACHINE);
   const env = { HOME: home, PATH: `${bin}:${process.env.PATH}`, TZ: 'UTC', XDG_STATE_HOME: stateHome, XDG_RUNTIME_DIR: runtimeHome };
   const children = new Set<ChildProcess>();
