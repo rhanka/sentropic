@@ -86,8 +86,12 @@ before, and ended the Pages process.
 One large body is handled at a time. A call that reads stored files (a commit of a
 large file, a bundle, a revert, an edit) waits for its turn, up to 45 seconds. Small
 files do not wait, so several files can be committed at once. A large body that is
-itself in the request does not wait. When there is no place, the answer is 503
+itself in the request does not wait. The waiting calls hold 4 MiB of JSON at most, and
+1 MiB for one account. When there is no place, the answer is 503
 `upload_busy` with `Retry-After`: send the same request again after that delay.
+
+`artifacts_commit_upload` answers 409 `path_already_staged` when another upload already
+holds this path of the artifact. Commit the same `uploadId` again with another path.
 
 ## Delete keeps a browser confirmation for now
 
