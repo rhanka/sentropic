@@ -2,7 +2,7 @@
 
 ## 0.48.1
 
-- Port the h2a rc.18 fixes (rhanka/h2a `v0.98.13-rc.17`..`origin/main`)
+- Port the h2a post-rc.17 fixes (rhanka/h2a `v0.98.13-rc.17`..`b47841692`)
   into `./workstation/local/h2a`, under the same import rewrites and
   `PORT-EDGE` seams as the rc.17 port. An operator grant now survives a
   reconnect of the same instance — new sessionId, same central
@@ -20,11 +20,11 @@
   host hides the launch environment from its MCP server. No deep
   export is added (the new module is internal to the ported tree)
   and no dependency changes.
-- Fix the lazy shim bridge freezing its Track read-tool names empty
-  when the first `track_*` read arrived before Track registration
-  (P14-1): an empty memo is unknown again, so the next read rebuilds
-  it and answers locally; each request keeps one local attempt, so
-  its fallback still reaches central.
+- Fix the lazy shim bridge ignoring a late Track registration while
+  its first central connection is still pending (P14-1): an empty
+  name list counts as unknown, and each request makes one local
+  attempt before it goes to central. Once the bridge has tried to
+  connect, Track reads go to central, as in h2a.
 
 ## 0.48.0
 
@@ -33,7 +33,7 @@ modal-detector help-text fix as its 0.45.1 candidate and the
 workstation-memory service as its 0.47.0 candidate (#1320), without this
 port; this branch carried the port as its 0.46.0 candidate. npm still
 lists 0.44.0 as latest, so all change sets first ship together in
-0.48.0.)
+0.48.1.)
 
 - New public subpath `./workstation/local/h2a`: the verbatim h2a
   local-workstation port with a typed host-injection API
@@ -72,7 +72,7 @@ lists 0.44.0 as latest, so all change sets first ship together in
   `VIBE_ENABLE_UPDATE_CHECKS=false`, and `enable_update_checks = false` in
   ~/.vibe/config.toml. Detector codes and reasons are unchanged (no contract
   change). Carried on main as the unpublished 0.45.1 candidate; first ships
-  here in 0.48.0.
+  here in 0.48.1.
 - Add the structured session profile, watch and conformance vectors to `./trunk` (resynced from the `0.32.0` Remote chat candidate onto `0.44.0`, reserving `0.43.0` for the modal-hints fix).
 - Accept only one-use `allow` or `deny` in `sx.permission`. Both framing and schema validation refuse `allow-once` and `allow-always`.
 
