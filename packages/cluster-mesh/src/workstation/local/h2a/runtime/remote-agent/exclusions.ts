@@ -103,6 +103,11 @@ export function resolveCatalogueIdsFilePath(options: ExclusionsLocationOptions =
   return join(resolveExclusionsDir(options), CATALOGUE_IDS_FILENAME);
 }
 
+/** The lock of the exclusion and share stores. */
+export function resolveExclusionsLockPath(options: ExclusionsLocationOptions = {}): string {
+  return resolveLockPath(options);
+}
+
 function resolveLockPath(options: ExclusionsLocationOptions = {}): string {
   return join(resolveExclusionsDir(options), EXCLUSIONS_LOCK_FILENAME);
 }
