@@ -99,6 +99,8 @@ describe('after the central ended', () => {
 
   const ask = (body: string, signal = new AbortController().signal) => {
     program('bin', 0o755, body);
+    // The setpriv of the Alpine test image lacks --pdeathsig. Like the real one, this one becomes the command.
+    program('bin', 0o755, '[ "$1 $2 $3" = "--pdeathsig TERM --" ] || exit 9\nshift 3\nexec "$@"', 'setpriv', '#!/bin/sh');
     return askCentral({ PATH: `${join(root, 'bin')}:${process.env.PATH}` }, signal);
   };
 

@@ -31,7 +31,7 @@ describe('module process', () => {
     module.start();
     module.start();
     expect(children).toHaveLength(1);
-    expect(module.status()).toEqual({ state: 'starting', pid: 100, failures: 0, reason: undefined });
+    expect(module.status()).toEqual({ state: 'starting', degraded: false, pid: 100, failures: 0, reason: undefined });
     const settled = module.settled(25_000);
     last().emit('message', 'anything else');
     expect(module.status().state).toBe('starting');
@@ -41,7 +41,7 @@ describe('module process', () => {
     expect(last().signals).toEqual(['SIGTERM']);
     last().end(0);
     await stopped;
-    expect(module.status()).toEqual({ state: 'off', pid: undefined, failures: 0, reason: undefined });
+    expect(module.status()).toEqual({ state: 'off', degraded: false, pid: undefined, failures: 0, reason: undefined });
     await pass(120_000);
     expect(children).toHaveLength(1);
   });
@@ -65,16 +65,17 @@ describe('module process', () => {
     for (const [index, seconds] of waits.entries()) {
       last().end(1);
       await pass(0);
-      expect(module.status()).toMatchObject({ failures: index + 1, reason: 'exit-1', state: index < 4 ? 'restarting' : 'degraded' });
+      expect(module.status()).toMatchObject({ failures: index + 1, reason: 'exit-1', state: 'restarting', degraded: index >= 4 });
       await pass(seconds * 1_000 - 1);
       expect(children).toHaveLength(index + 1);
       await pass(1);
       expect(children).toHaveLength(index + 2);
     }
+    expect(module.status()).toMatchObject({ state: 'starting', degraded: true });
     last().emit('message', LOCAL_MODULE_READY);
-    expect(module.status().state).toBe('degraded');
+    expect(module.status()).toMatchObject({ state: 'serving', degraded: true });
     await pass(60_000);
-    expect(module.status()).toMatchObject({ state: 'serving', failures: 0 });
+    expect(module.status()).toMatchObject({ state: 'serving', degraded: false, failures: 0 });
     last().end(null, 'SIGKILL');
     await pass(1_000);
     expect(module.status()).toMatchObject({ state: 'starting', failures: 1, reason: 'signal-SIGKILL' });
@@ -92,7 +93,8 @@ describe('module process', () => {
     await pass(1_000);
     expect(module.status().failures).toBe(2);
     installed = true;
-    await module.restart();
+    await module.stop();
+    module.start();
     expect(module.status()).toMatchObject({ state: 'starting', failures: 0 });
     expect(children).toHaveLength(1);
   });
@@ -153,7 +155,7 @@ describe('module process', () => {
 const endsWithParent = spawnSync('setpriv', ['--pdeathsig', 'TERM', '--', 'true']).status === 0;
 
 describe('end of the service', () => {
-  it.skipIf(!endsWithParent)('ends a module when the service is killed, but not the session the module launched', async () => {
+  it.skipIf(!endsWithParent && !process.env.CI)('ends a module when the service is killed, but not the session the module launched', async () => {
     const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
     const stay = 'setInterval(() => {}, 1000);';
     const module = `const s = require('node:child_process').spawn(process.execPath, ['-e', '${stay}'], { stdio: 'ignore' });
@@ -182,6 +184,28 @@ describe('end of the service', () => {
 
 describe('module side', () => {
   const host = () => Object.assign(new EventEmitter(), { send: vi.fn(), exit: vi.fn() });
+
+  it('has 9 s to close, less than the 10 s before its SIGKILL, even when it is still starting', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const slow = host();
+      await runLocalModule(async () => ({ close: () => new Promise((resolve) => { setTimeout(resolve, 7_000); }) }), slow);
+      slow.emit('SIGTERM');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(slow.exit.mock.calls).toEqual([[0]]);
+      for (const event of ['SIGTERM', 'disconnect']) {
+        const wedged = host();
+        void runLocalModule(() => new Promise(() => {}), wedged);
+        wedged.emit(event);
+        await vi.advanceTimersByTimeAsync(8_999);
+        expect(wedged.exit).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(wedged.exit.mock.calls).toEqual([[1]]);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('announces ready after start, and closes once when stopped or when the service disappears', async () => {
     for (const event of ['SIGTERM', 'disconnect']) {
