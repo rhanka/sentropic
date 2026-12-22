@@ -33,7 +33,7 @@ modal-detector help-text fix as its 0.45.1 candidate and the
 workstation-memory service as its 0.47.0 candidate (#1320), without this
 port; this branch carried the port as its 0.46.0 candidate. npm still
 lists 0.44.0 as latest, so all change sets first ship together in
-0.48.1.)
+0.48.0.)
 
 - New public subpath `./workstation/local/h2a`: the verbatim h2a
   local-workstation port with a typed host-injection API
@@ -72,7 +72,7 @@ lists 0.44.0 as latest, so all change sets first ship together in
   `VIBE_ENABLE_UPDATE_CHECKS=false`, and `enable_update_checks = false` in
   ~/.vibe/config.toml. Detector codes and reasons are unchanged (no contract
   change). Carried on main as the unpublished 0.45.1 candidate; first ships
-  here in 0.48.1.
+  here in 0.48.0.
 - Add the structured session profile, watch and conformance vectors to `./trunk` (resynced from the `0.32.0` Remote chat candidate onto `0.44.0`, reserving `0.43.0` for the modal-hints fix).
 - Accept only one-use `allow` or `deny` in `sx.permission`. Both framing and schema validation refuse `allow-once` and `allow-always`.
 
