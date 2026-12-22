@@ -4,8 +4,9 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, fsyncSync, openSync, statSync, unlinkSync, writeSync } from 'node:fs';
-import { backendScopeKey, type BackendChainRecord } from '../backend.js';
+import { backendScopeKey, forkBackendScope, lockBackendScope, type BackendChainRecord, type BackendScopeState } from '../backend.js';
 import { IndexedHistory } from '../indexed-history.js';
+import type { AtomicUnit } from '../atomic.js';
 import type { QualifiedAuthorityCommitContext, StorageScope } from '../contracts.js';
 import { StorageIdempotencyConflictError, StorageInvalidCommandError, StorageUnavailableError } from '../errors.js';
 import { CanonicalOwnershipError } from '../instance-ownership.js';
@@ -158,6 +159,22 @@ interface PurgeJobDbRow {
   createdAt: string;
   completedAt: string | null;
 }
+
+const PURGED_INPUT = 'purged';
+
+/** A commit made with an idempotency key keeps its whole input, to recognise a
+ * replay. Where that input wrote to a purged target it holds the payload too:
+ * forget it, with the module result. A replay then conflicts, so it neither
+ * runs again nor answers. */
+const forgetPurgedInputs = (state: BackendScopeState, targets: ReadonlySet<string>): void => {
+  for (const [key, commit] of [...state.commits]) {
+    if (commit.unitHash === PURGED_INPUT) continue;
+    const units = JSON.parse(commit.unitHash) as readonly AtomicUnit[];
+    if (!units.some((unit) => unit.appends.some(({ chainId }) => targets.has(chainId)) || unit.records.some((record) => targets.has(record.key)))) continue;
+    const { moduleResult: _erased, ...receipt } = commit.receipt;
+    state.commits.set(key, { receipt, unitHash: PURGED_INPUT });
+  }
+};
 
 export class SqlitePurgeStore {
   private journal?: SqliteJournalStore;
@@ -609,14 +626,14 @@ export class SqlitePurgeStore {
       }
 
       if (normChains.length > 0) {
-        const state = input.backend.scopeState(input.scope);
+        // The flush compares roots by identity: an edit in place would leave
+        // the payload on disk, so the disposal is published as a new root.
+        const state = forkBackendScope(input.backend.scopeState(input.scope));
         let modifiedScope = false;
         for (const chainId of normChains) {
           const existing = state.chains.get(chainId);
           if (existing && (!existing.disposed || existing.records.length > 0 || existing.head !== null)) {
-            existing.records = new IndexedHistory<BackendChainRecord>();
-            existing.disposed = true;
-            existing.head = null;
+            state.chains.set(chainId, { ...existing, records: new IndexedHistory<BackendChainRecord>(), disposed: true, head: null });
             modifiedScope = true;
             pushEvidence(`chain:${chainId}`);
           } else if (state.records.has(chainId)) {
@@ -626,7 +643,15 @@ export class SqlitePurgeStore {
           }
         }
         if (modifiedScope) {
-          input.backend.flushScope(input.scope);
+          forgetPurgedInputs(state, new Set(normChains));
+          const previous = input.backend.snapshotScope(input.scope);
+          try {
+            input.backend.scopes.set(scopeKey, lockBackendScope(state));
+            input.backend.flushScope(input.scope);
+          } catch (error) {
+            input.backend.restoreScope(input.scope, previous);
+            throw error;
+          }
           persistEvidence(evidence);
         }
       }
