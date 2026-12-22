@@ -18,10 +18,10 @@
  * - `runtime/focus/serve.ts` `FOCUS_RUNTIME_DEPENDENCIES`: a manifest
  *   validation data list; resolution goes through `resolvePeerPackage`.
  */
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   registerHumanOutputLoader,
   registerPeerPackageResolver,
@@ -113,5 +113,37 @@ describe('routed peer edges behave through their seams (F2)', () => {
     expect(resolveTrackManifestAsset(join('registry', 'manifest.track.json'))).toBe(
       join('host-peers', 'track', 'registry', 'manifest.track.json'),
     );
+  });
+
+  it('the pty actuator does not memoise a pre-registration miss (P13-3)', async () => {
+    vi.resetModules();
+    const actuator = (await import(
+      '../../src/workstation/local/h2a/runtime/drive/pty-actuator.js'
+    )) as typeof import('../../src/workstation/local/h2a/runtime/drive/pty-actuator.js');
+    const ports = (await import(
+      '../../src/workstation/local/h2a/inject-ports.js'
+    )) as typeof import('../../src/workstation/local/h2a/inject-ports.js');
+    // Probe before the resolver exists: absent, and NOT cached.
+    expect(actuator.nativeTerminalOpPath()).toBeUndefined();
+
+    mkdirSync(join(here, '..', '..', 'tmp'), { recursive: true });
+    const peerRoot = mkdtempSync(join(here, '..', '..', 'tmp', 'pty-peer-'));
+    try {
+      const opDir = join(peerRoot, 'dist', 'native-terminal');
+      mkdirSync(opDir, { recursive: true });
+      const entry = join(peerRoot, 'dist', 'index.js');
+      const op = join(opDir, 'op.js');
+      writeFileSync(entry, 'export {};\n');
+      writeFileSync(op, 'process.stdout.write("{}\\n");\n');
+      ports.registerPeerPackageResolver((specifier) => {
+        if (specifier === '@sentropic/h2a-runtime') return entry;
+        throw new Error(`Cannot find module '${specifier}'`);
+      });
+      // The same probe after registration resolves (before P14 the
+      // pre-registration miss was cached as a permanent null).
+      expect(actuator.nativeTerminalOpPath()).toBe(op);
+    } finally {
+      rmSync(peerRoot, { recursive: true, force: true });
+    }
   });
 });

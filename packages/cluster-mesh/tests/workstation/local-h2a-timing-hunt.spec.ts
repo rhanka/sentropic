@@ -78,3 +78,27 @@ describe('served version and focus kit at first use (T7)', () => {
     expect(read.rendererDigest).toBe('sha256:unknown');
   });
 });
+
+describe('webjobs verb flags read the live V2 table (P13-4)', () => {
+  it('refuses a v2 flag on the wrong verb even when verbs evaluated first', async () => {
+    vi.resetModules();
+    // Verbs evaluate BEFORE any webjobs registration: the old
+    // import-time snapshot froze empty here and accepted every flag.
+    const verbs = (await import(
+      '../../src/workstation/local/h2a/runtime/subcontractors/webjobs-cli-verbs.js'
+    )) as typeof import('../../src/workstation/local/h2a/runtime/subcontractors/webjobs-cli-verbs.js');
+    const ports = (await import(PORTS)) as PortsModule;
+    ports.registerWebjobs({
+      V2_KEYS: { end: ['holdReason'] },
+      foldWebjobs: () => undefined,
+      projectWebLanes: () => undefined,
+      commitWebjob: () => ({ code: 0 }),
+      jobIdFor: () => 'fixture',
+      scopedKeyFor: () => 'fixture',
+    });
+    expect(() => verbs.parseVerb(['enqueue', '--hold-reason', 'x'])).toThrow(
+      /a flag is not accepted on this verb/,
+    );
+    expect(verbs.parseVerb(['end', '--hold-reason', 'x']).verb).toBe('end');
+  });
+});

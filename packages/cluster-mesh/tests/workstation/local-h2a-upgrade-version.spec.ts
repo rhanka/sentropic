@@ -20,8 +20,13 @@ import {
   registerHostPaths,
   resetInjectionsForTesting,
 } from '../../src/workstation/local/h2a/inject-ports.js';
+import { prefixLayout } from '../../src/workstation/local/h2a/runtime/handover/authority.js';
+import { publishState } from '../../src/workstation/local/h2a/runtime/handover/state.js';
 import {
   currentCliVersion,
+  defaultUpgradeRuntime,
+  describeBootUpgrade,
+  resolveH4ManagedRoot,
   runBootUpgrade,
   upgradeCachePath,
 } from '../../src/workstation/local/h2a/runtime/upgrade/index.js';
@@ -55,6 +60,85 @@ describe('currentCliVersion never borrows a foreign version (T3)', () => {
     const store = mkdtempSync(join(scratch, 'store-'));
     const result = runBootUpgrade({ root: store, ttlMs: 60_000, mode: 'check' });
     expect(result).toMatchObject({ completed: false, reason: 'version_unknown', current: '0.0.0' });
+  });
+
+  it('version_unknown stays quiet in auto mode (P13-5)', () => {
+    expect(
+      describeBootUpgrade({ mode: 'auto', completed: false, reason: 'version_unknown', current: '0.0.0' }),
+    ).toBeNull();
+  });
+});
+
+describe('managed-root derivation from the moved worker (P13-1)', () => {
+  const uid = process.getuid!();
+  const prefix = join(scratch, 'npm-prefix');
+  const hostRoot = join(prefix, 'lib', 'node_modules', '@sentropic', 'h2a');
+  const managedRoot = join(prefix, 'h2a-managed', String(uid));
+  const workerPath = join(
+    prefix,
+    'lib/node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/upgrade/boot-worker.js',
+  );
+  let savedEnv: string | undefined;
+  let savedFetch: typeof defaultUpgradeRuntime.fetchLatest;
+
+  beforeAll(() => {
+    savedEnv = process.env.H2A_MANAGED_ROOT;
+    delete process.env.H2A_MANAGED_ROOT;
+    mkdirSync(hostRoot, { recursive: true });
+    mkdirSync(managedRoot, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(hostRoot, 'package.json'),
+      JSON.stringify({ name: '@sentropic/h2a', version: HOST_VERSION }),
+    );
+    const layout = prefixLayout(prefix, prefix, uid);
+    publishState(
+      join(managedRoot, 'installation.json'),
+      {
+        schemaVersion: 1,
+        prefixId: layout.prefixId,
+        canonicalPrefix: layout.canonicalPrefix,
+        uid,
+        managedRoot: layout.managedRoot,
+      },
+      'installation',
+    );
+    expect(layout.managedRoot).toBe(managedRoot);
+    // No network in the auto pass: latest stays unresolvable.
+    savedFetch = defaultUpgradeRuntime.fetchLatest;
+    defaultUpgradeRuntime.fetchLatest = () => undefined;
+  });
+
+  afterAll(() => {
+    defaultUpgradeRuntime.fetchLatest = savedFetch;
+    if (savedEnv === undefined) delete process.env.H2A_MANAGED_ROOT;
+    else process.env.H2A_MANAGED_ROOT = savedEnv;
+  });
+
+  it('derives the managed root from the registered host root (no env override)', () => {
+    registerHostPaths(hostPathsFromPackageRoot(hostRoot));
+    expect(resolveH4ManagedRoot(workerPath)).toBe(managedRoot);
+  });
+
+  it('auto mode reaches the managed store instead of managed_installation_absent', () => {
+    registerHostPaths(hostPathsFromPackageRoot(hostRoot));
+    const store = mkdtempSync(join(scratch, 'auto-store-'));
+    const result = runBootUpgrade({ root: store, ttlMs: 60_000, mode: 'auto', workerPath });
+    expect(result.reason).not.toBe('managed_installation_absent');
+    expect(result.reason).not.toBe('version_unknown');
+    expect(result).toMatchObject({ completed: false, reason: 'target_unresolvable', current: HOST_VERSION });
+  });
+
+  it('control: a host root outside the npm layout stays managed_installation_absent', () => {
+    const looseRoot = mkdtempSync(join(scratch, 'loose-host-'));
+    writeFileSync(
+      join(looseRoot, 'package.json'),
+      JSON.stringify({ name: '@sentropic/h2a', version: HOST_VERSION }),
+    );
+    registerHostPaths(hostPathsFromPackageRoot(looseRoot));
+    expect(resolveH4ManagedRoot(workerPath)).toBeUndefined();
+    const store = mkdtempSync(join(scratch, 'auto-store-loose-'));
+    const result = runBootUpgrade({ root: store, ttlMs: 60_000, mode: 'auto', workerPath });
+    expect(result).toMatchObject({ completed: false, reason: 'managed_installation_absent', current: HOST_VERSION });
   });
 });
 

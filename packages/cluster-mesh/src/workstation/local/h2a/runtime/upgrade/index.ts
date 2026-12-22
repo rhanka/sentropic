@@ -567,6 +567,20 @@ export function resolveH4ManagedRoot(workerPath?: string): string | undefined {
     const candidate = join(npm[1], "h2a-managed", String(process.getuid()));
     if (existsSync(join(candidate, "installation.json"))) return candidate;
   }
+  // P13-1 (P14): the boot worker now runs from cluster-mesh's dist, so
+  // neither regex above matches an npm-prefix install and auto-upgrade
+  // silently never selected an image. When host paths are registered
+  // (the thin spawner preloads them into the detached worker), derive
+  // the same managed root from the host package root instead. An
+  // unregistered bare worker keeps the no-op.
+  const hostRoot = tryGetH2aPackageRoot();
+  if (hostRoot !== undefined && typeof process.getuid === "function") {
+    const hostNpm = /^(.*)\/lib\/node_modules\/@sentropic\/h2a\/?$/.exec(hostRoot);
+    if (hostNpm) {
+      const candidate = join(hostNpm[1], "h2a-managed", String(process.getuid()));
+      if (existsSync(join(candidate, "installation.json"))) return candidate;
+    }
+  }
   return undefined;
 }
 
@@ -813,6 +827,9 @@ export function describeBootUpgrade(result: BootUpgradeResult): string | null {
     case "already_adopted":
     case "ttl_coalesced":
     case "managed_installation_absent":
+    // P13-5 (P14): not actionable per-boot, like the unmanaged machine;
+    // otherwise every hoisted boot without a preload spams stderr.
+    case "version_unknown":
       return null;
     case "management_opted_out":
       return "h2a mcp-serve: auto-upgrade deferred (management opted out)";

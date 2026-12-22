@@ -20,6 +20,14 @@ export interface RegistryPackageManifest {
   entries: unknown[];
 }
 
+/**
+ * Caveat (P13-6, P14): a read before `registerHostPaths` yields `""`
+ * silently — a primitive string export cannot trap its own read.
+ * Consumers that require a loud failure must read
+ * `registryPackageManifest` properties instead, which throw
+ * `InjectionNotRegisteredError` until host paths are registered.
+ * Any read after registration is current (F6).
+ */
 export let registryPackageManifestText = "";
 
 let cached: { path: string; manifest: RegistryPackageManifest } | undefined;
