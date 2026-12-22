@@ -909,3 +909,18 @@ test('should hide the connection commands while the predecessor barrier is pendi
   fixture.sockets[0].emit(connStateFrame('full', 'active', []));
   assert.equal(root.querySelector('.st-codeSnippet code')?.textContent, connectText);
 });
+
+test('should grant the catalogue credit again when a restricted connection becomes full', async (t) => {
+  const fixture = browserFixture();
+  const app = mountRemote(fixture.root, fixture);
+  t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
+  fixture.sockets[0].ready();
+  const credits = () => fixture.sockets[0].sent.filter(r => r.t === 'credit' && r.ch === 1).length;
+  assert.equal(credits(), 1);
+  fixture.sockets[0].emit(connStateFrame('full', 'active', []));
+  assert.equal(credits(), 1, 'a first full hint grants nothing extra');
+  fixture.sockets[0].emit(connStateFrame('restricted', 'recovery-required', ['recovery-required']));
+  assert.equal(credits(), 1);
+  fixture.sockets[0].emit(connStateFrame('full', 'active', []));
+  assert.equal(credits(), 2, 'the recovery re-grants the catalogue credit');
+});
