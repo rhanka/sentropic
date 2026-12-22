@@ -10,6 +10,7 @@
 # JOINT_FUNCTIONS=pages,remote also starts Remote, on a second database. Its settings,
 # credentials and migration Job are those that Remote's own candidate gate left in
 # REMOTE_PREPARED_DIR: run test-joint-image-remote first.
+# JOINT_FUNCTIONS=pages,filling-remote puts a fixture that fills its memory in its place.
 set -eu
 
 suite=$1
@@ -26,6 +27,7 @@ case "$JOINT_FUNCTIONS" in
   pages,remote)
     limits='--cpus 1.5 --memory 1g --memory-swap 1g'
     [ -s "$prepared/pod.env" ] || { echo "nothing prepared in $prepared: run test-joint-image-remote first" >&2; exit 1; } ;;
+  pages,filling-remote) limits='--cpus 1.5 --memory 1g --memory-swap 1g' ;;
   *) echo "unknown functions: $JOINT_FUNCTIONS" >&2; exit 2 ;;
 esac
 # A suite that hangs ends here. Measured: 3 s for the smoke, the asked minutes plus 9 s per
@@ -63,7 +65,7 @@ for side in joint remote; do
 done
 
 set --
-[ "$JOINT_FUNCTIONS" = pages ] || set -- --mount "type=bind,source=$prepared,target=/run-dir,readonly" \
+[ "$JOINT_FUNCTIONS" != pages,remote ] || set -- --mount "type=bind,source=$prepared,target=/run-dir,readonly" \
   --mount "type=bind,source=$prepared/sql,target=/sql,readonly"
 # The log is a file of the server, with the SQL state of each error: the traffic suite reads it.
 docker run -d --name "$pg" --network none --tmpfs /var/lib/postgresql/data "$@" \
@@ -95,7 +97,7 @@ SQL
 fi
 
 # The suites run on the image itself, with the test files mounted beside its code.
-set -- --network "container:$pg" --read-only --user 1000:1000 -e "DATABASE_URL=$database" -e "JOINT_FUNCTIONS=$JOINT_FUNCTIONS" \
+set -- --network "container:$pg" --read-only --user 1000:1000 -e "DATABASE_URL=$database" -e "JOINT_FUNCTIONS=$(echo "$JOINT_FUNCTIONS" | sed 's/filling-//')" \
   --mount "type=bind,source=$JOINT_REPO/apps/joint/tests,target=/srv/joint/tests,readonly" \
   --mount "type=bind,source=$JOINT_REPO/packages/pages/tests,target=/srv/pages/tests,readonly"
 # shellcheck disable=SC2086
@@ -106,9 +108,17 @@ start_app() {
   docker run -d --name "$app" --network "container:$pg" --read-only --user 1000:1000 --cap-drop ALL \
     --security-opt no-new-privileges $limits "$@" --env-file "$run/pod.env" "$JOINT_IMAGE" >/dev/null
 }
-if [ "$JOINT_FUNCTIONS" = pages ]; then start_app; else
-  start_app --env-file "$prepared/pod.env" --mount "type=bind,source=$prepared/credentials,target=/run/remote/credentials,readonly"
-fi
+# The suite keeps its own arguments: the image gets others.
+app_with() (
+  case "$JOINT_FUNCTIONS" in
+    pages) start_app ;;
+    pages,remote) start_app --env-file "$prepared/pod.env" \
+      --mount "type=bind,source=$prepared/credentials,target=/run/remote/credentials,readonly" ;;
+    pages,filling-remote) start_app -e JOINT_REMOTE_ROOT=/fixtures/filling-remote \
+      --mount "type=bind,source=$JOINT_REPO/apps/joint/tests/image/fixtures,target=/fixtures,readonly" ;;
+  esac
+)
+app_with
 # shellcheck disable=SC2086
 timeout "$limit" docker run --rm --name "$runner" --pid "container:$app" "$@" $node -e "TRAFFIC_MINUTES=$TRAFFIC_MINUTES" \
   --mount "type=bind,source=$JOINT_REPO,target=/repo,readonly" --mount "type=bind,source=$run,target=/run-dir,readonly" \
