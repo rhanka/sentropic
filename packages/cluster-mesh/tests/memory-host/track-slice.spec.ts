@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readTrackSlice } from '../../src/memory-host/track-slice.js';
 
 const dirs: string[] = [];
@@ -54,6 +54,25 @@ describe('track slice', () => {
     const unknown = { state: 'unknown', reason: 'timeout' };
     expect(await readTrackSlice({ ...fakeTrack('sleep 30'), timeoutMs: 200 })).toEqual({ objectives: unknown, decisions: unknown });
     expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  it('should wait 800 ms at most, whatever the host asks, and leave no process behind', async () => {
+    const track = fakeTrack('sleep 30 &\necho $! >> "$0.pids"\nwait');
+    const started = Date.now();
+    expect((await readTrackSlice({ ...track, timeoutMs: 60_000 })).objectives).toEqual({ state: 'unknown', reason: 'timeout' });
+    expect(Date.now() - started).toBeLessThan(3_000);
+    const pids = readFileSync(`${track.command}.pids`, 'utf8').trim().split('\n').map(Number);
+    expect(pids.length).toBeGreaterThan(0);
+    await vi.waitFor(() => { for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow('ESRCH'); }, { timeout: 2_000 });
+  });
+
+  it('should drop the rows of another workspace', async () => {
+    const other = { ...item('2', 'OBJ-B: client', 'in-progress'), workspace: 'client' };
+    const track = fakeTrack(answer([item('1', 'OBJ-A: a', 'to-do'), other], [{ id: '01A', title: 'theirs', outcome: 'pending', workspace: 'client' }]));
+    expect(await readTrackSlice(track)).toEqual({ decisions: { state: 'read', value: [] },
+      objectives: { state: 'read', value: [{ id: '1', title: 'OBJ-A: a', state: 'to-do', awaited: false }] } });
+    const empty = { state: 'unknown', reason: 'empty_view' };
+    expect(await readTrackSlice(fakeTrack(answer([other])))).toEqual({ objectives: empty, decisions: empty });
   });
 
   it('should report a missing command, a failure and an unreadable answer without their text', async () => {

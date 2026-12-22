@@ -10,6 +10,7 @@ export interface TrackSliceOptions {
   readonly cwd: string;
   readonly workspace: string;
   readonly command?: string;
+  /** At most 800. */
   readonly timeoutMs?: number;
   readonly env?: Readonly<Record<string, string | undefined>>;
 }
@@ -26,20 +27,26 @@ const textOf = (value: unknown): string => (typeof value === 'string' && value.l
 
 const readRows = (options: TrackSliceOptions, args: readonly string[]): Promise<RecallSource<readonly Row[]>> => new Promise((resolve) => {
   const source = options.env ?? process.env;
-  const child = spawn(options.command ?? 'track', [...args, '--format', 'json'], { cwd: options.cwd, stdio: ['ignore', 'pipe', 'pipe'],
+  const child = spawn(options.command ?? 'track', [...args, '--format', 'json'], { cwd: options.cwd, stdio: ['ignore', 'pipe', 'pipe'], detached: true,
     env: Object.fromEntries(ENV_NAMES.flatMap((name) => (source[name] === undefined ? [] : [[name, source[name]]]))) });
   const out: Buffer[] = [];
   let size = 0;
   let notice = '';
+  let running = true;
   const end = (answer: RecallSource<readonly Row[]>): void => {
     clearTimeout(timer);
-    // A grandchild may hold the pipes open: the answer does not wait for it.
-    child.kill('SIGKILL');
+    // A grandchild may hold the pipes open: the answer does not wait for it, and
+    // the whole process group ends with the command.
+    if (running && child.pid !== undefined) {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch { /* the group is gone */ }
+    }
     child.stdout.destroy();
     child.stderr.destroy();
     resolve(answer);
   };
-  const timer = setTimeout(() => end(unknownSource('timeout')), options.timeoutMs ?? TIMEOUT_MS);
+  const timer = setTimeout(() => end(unknownSource('timeout')), Math.min(options.timeoutMs ?? TIMEOUT_MS, TIMEOUT_MS));
   child.on('error', (error: NodeJS.ErrnoException) => end(unknownSource(error.code === 'ENOENT' ? 'command_missing' : 'failed')));
   child.stderr.on('data', (chunk: Buffer) => { if (notice.length < 4_096) notice += chunk.toString('utf8'); });
   child.stdout.on('data', (chunk: Buffer) => {
@@ -48,11 +55,12 @@ const readRows = (options: TrackSliceOptions, args: readonly string[]): Promise<
     else out.push(chunk);
   });
   child.on('close', (code) => {
+    running = false;
     if (code !== 0) return end(unknownSource('failed'));
     if (/no \.track resolved/.test(notice)) return end(unknownSource('not_found'));
     try {
       const rows: unknown = JSON.parse(Buffer.concat(out).toString('utf8'));
-      return end(Array.isArray(rows) ? { state: 'read', value: rows.filter(isRow) } : unknownSource('invalid_output'));
+      return end(Array.isArray(rows) ? { state: 'read', value: rows.filter(isRow).filter(({ workspace }) => workspace === undefined || workspace === options.workspace) } : unknownSource('invalid_output'));
     } catch {
       return end(unknownSource('invalid_output'));
     }
