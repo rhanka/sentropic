@@ -72,7 +72,7 @@
   - [x] A refused body is dropped for 25 s at most, then the answer leaves.
   - [x] ZIP: the 64 MiB limit already applies to the bytes really unpacked (`adapters/zip.ts`, `inflateRawSync` with the remaining budget; `v0-s3.test.ts` "caps real inflated bytes").
   - [ ] Lot gate:
-    - [ ] `make test-pages SCOPE="tests/body-admission.test.ts" API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
+    - [x] `make test-pages SCOPE="tests/body-admission.test.ts" API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
 
 - [ ] **Lot 2 — Count a JSON text before it is parsed**
   - [x] Measure the largest JSON publication that passes ten times in a row: production conditions, then joint thread (448 MB, guard at 384 MB of heap).
@@ -80,7 +80,7 @@
   - [x] Two shapes cost far more than their size: 64 MiB of empty lists end a process of 448 MB, 64 MiB of one-digit numbers take 1 GiB. Both are counted and refused before `JSON.parse`, on both routes.
   - [x] 413 with a text that names the signed upload and the form, the same for the API and the agent route.
   - [ ] Lot gate:
-    - [ ] `make test-pages SCOPE="tests/json-shape-limit.test.ts" API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
+    - [x] `make test-pages SCOPE="tests/json-shape-limit.test.ts" API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
     - [ ] `make test-pages SCOPE="tests/upload-publish-large-body.test.ts" API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
 
 - [ ] **Lot 3 — Assembly of pull request B**
@@ -89,12 +89,12 @@
   - [ ] Lot gate:
     - [x] `make install-internal-packages API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
     - [x] `make -f packages/remote/Makefile test-remote-workspace API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
-    - [ ] `make -f packages/remote/Makefile test-remote-manifests API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
+    - [x] `make -f packages/remote/Makefile test-remote-manifests API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
 
 - [ ] **Lot 4 — JI-4: memory peak on the shared image**
   - [ ] Two uploads at the limit at the same time, with a Remote terminal open: it still answers, no comment is lost, and the peak stays under the limit of the pod.
 
 - [ ] **Lot 5 — Final validation**
-  - [ ] `make typecheck-pages lint-pages API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
+  - [x] `make typecheck-pages lint-pages API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
   - [ ] Draft pull request B; `validate-pages` green in CI, still with exactly 2 skips.
   - [ ] Merge `origin/main` once #1320 is merged, with its root lock.
