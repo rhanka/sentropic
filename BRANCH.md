@@ -42,6 +42,10 @@ Give `@sentropic/cluster-mesh` the part of the single local service that records
 - `attention` BRMEM-Q3: real enrolment is an owner act and needs `--share-text` for text between CLIs; without it a CLI receives references only.
 - `attention` BRMEM-Q4: the entry id format (`journalEntryId`) and the recall come from lot A2 and are injected; lot A5 wires them.
 - `attention` BRMEM-Q5: no version bump here; lot A5 owns the manifests.
+- `attention` BRMEM-Q6: residual risk, to be shown to the owner, not accepted by him yet: every guard is at the level of his account. A program running under it can read the recorded sessions and the tokens, and an agent that controls a terminal can type the displayed code. The enrolment screen says so; closing it needs another account for the service.
+- `attention` BRMEM-Q7: a hook may retry a message only before any newer event of the session, and never stores it for later: an older message sent again is recorded again.
+- `closed` BRMEM-Q8: a crash between the sealed turn and the journal commit blocks the session (review finding I5): lot A2 writes both in one transaction, no change here.
+- `closed` BRMEM-Q9: no `onJournalOpen` option (review finding I4): the memory service of lot A2 awaits its index itself.
 
 ## AI Flaky tests
 - N-A: no AI test is in scope.
@@ -69,7 +73,12 @@ Give `@sentropic/cluster-mesh` the part of the single local service that records
 - [x] **Lot 4 — Commands**
   - [x] `doctor.ts`, `cli.ts`: `enrol`, `status`, `doctor`, `disable`, `revoke`, for lane S1 to mount under `cluster-mesh memory`.
   - [x] New test: `tests/memory-host/cli.spec.ts`.
-- [x] **Lot N — Final validation**
+- [ ] **Lot 5 — Corrections of the cross-family review**
+  - [x] Complete enrolment screen, trust boundary, duration bounds, unique names, longer workspace id.
+  - [x] Recall outside the queue with a time limit; messages already received are written at a stop; screening of the stored text.
+  - [x] Updated tests: `tests/memory-host/{enrol,host,cli}.spec.ts`.
+  - [x] `status` and `doctor` say that the memory is opening.
+- [ ] **Lot N — Final validation**
   - [x] `make test-cluster-mesh SCOPE=tests/memory-host ENV=test-memory-host-core`
   - [x] `make test-cluster-mesh SCOPE=tests/runtime/h2a-mandate-verifier.spec.ts ENV=test-memory-host-core`
   - [x] `make test-cluster-mesh SCOPE=tests/memory/r12-access-and-degraded.spec.ts ENV=test-memory-host-core`
