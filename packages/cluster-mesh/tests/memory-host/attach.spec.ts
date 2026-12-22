@@ -137,3 +137,66 @@ describe('memory attach', () => {
     expect(read('codex')).toBe(SAMPLES.codex[1]);
   });
 });
+
+describe('OpenCode', () => {
+  const file = (): string => join(home, '.config', 'opencode', 'plugins', 'sentropic-memory.js');
+
+  it('gets its plugin file, and loses only that one', () => {
+    expect(change('attach', true, ['opencode'])).toMatchObject([{ state: 'absent' }]);
+    mkdirSync(join(home, '.config', 'opencode', 'plugins'), { recursive: true });
+    writeFileSync(join(dirname(file()), 'mine.js'), '// mine');
+    expect(change('attach', false, ['opencode'])).toMatchObject([{ state: 'planned' }]);
+    expect(readdirSync(dirname(file()))).toEqual(['mine.js']);
+    expect(change('attach', true, ['opencode'])).toMatchObject([{ state: 'changed' }]);
+    expect(readFileSync(file(), 'utf8')).toBe(readFileSync(new URL('../../assets/memory-host/opencode-plugin.js', import.meta.url), 'utf8'));
+    expect(change('attach', true, ['opencode'])).toMatchObject([{ state: 'unchanged' }]);
+    expect(change('detach', true, ['opencode'])).toMatchObject([{ state: 'changed' }]);
+    expect(change('detach', true, ['opencode'])).toMatchObject([{ state: 'unchanged' }]);
+    expect(readdirSync(dirname(file())).filter((name) => name.endsWith('.js'))).toEqual(['mine.js']);
+  });
+
+  it('refuses a file of that name that is not its own', () => {
+    mkdirSync(dirname(file()), { recursive: true });
+    writeFileSync(file(), '// something else');
+    for (const mode of ['attach', 'detach'] as const) expect(change(mode, true, ['opencode'])).toMatchObject([{ state: 'refused' }]);
+    expect(readFileSync(file(), 'utf8')).toBe('// something else');
+  });
+});
+
+describe('the attach command', () => {
+  const run = (mode: 'attach' | 'detach', ...args: string[]): { code: number; text: string } => {
+    const lines: string[] = [];
+    const print = (line: string): void => { lines.push(line); };
+    return { code: runAttachCommand(mode, args, { home, env: {}, out: print, err: print }), text: lines.join('\n') };
+  };
+
+  it('is a dry run unless told to apply, and never shows a content', () => {
+    const before = picture();
+    for (const args of [[], ['--dry-run']]) {
+      const { code, text } = run('attach', ...args);
+      expect([code, text.includes('do-not-show'), text.includes('/opt/other')]).toEqual([0, false, false]);
+      expect(text).toContain('Nothing was written.');
+    }
+    expect(picture()).toEqual(before);
+  });
+
+  it('applies to the named CLIs only, and says what the owner must do for codex', () => {
+    expect(run('attach', '--cli', 'codex', '--apply').text).toMatch(/codex: changed[\s\S]*\+ SessionStart[\s\S]*backup[\s\S]*trust/);
+    expect(read('claude')).toBe(SAMPLES.claude[1]);
+    writeFileSync(fileOf('claude'), '{');
+    expect(run('attach', '--apply').code).toBe(1);
+    expect(read('muse')).toContain('memory hook');
+  });
+
+  it('is mounted beside the other memory commands', async () => {
+    const lines: string[] = [];
+    const print = (line: string): void => { lines.push(line); };
+    const run = (...argv: string[]): Promise<number> => runMemoryCommand(argv, { stateDir: join(home, 'state'), out: print, err: print }, { ...MEMORY_COMMANDS, ...createAttachCommands({ home, env: {} }) });
+    expect([await run('attach', '--cli', 'codex', '--apply'), await run('detach', '--cli', 'codex', '--apply'), await run('attach', '--other')]).toEqual([0, 0, 2]);
+    expect(read('codex')).toBe(SAMPLES.codex[1]);
+  });
+
+  it.each([[['--apply', '--dry-run']], [['--cli']], [['--cli', 'other']], [['--force']]])('refuses wrong arguments: %s', (args) => {
+    expect(run('attach', ...args).code).toBe(2);
+  });
+});
