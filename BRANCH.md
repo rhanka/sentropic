@@ -1,7 +1,7 @@
 # Feature: Prove typing in Remote with the published h2a client (`feat/remote-typing-proof`)
 
 ## Objective
-- [x] Prove, with the published h2a workstation client and the candidate image, that a signed-in page takes control of a shared terminal after the passkey step, types a line and sees the answer, and that nothing is typed without control.
+- [x] Prove, with the published h2a workstation client and the candidate image, that a signed-in page on the wire takes control after the passkey step approved by the test issuer of the gate, that a typed line reaches the native-host control port of h2a with its exact bytes and is answered to the page, and that nothing reaches h2a without control.
 
 ## Scope / Guardrails
 - [x] Branch created from `fb7e72744` (`origin/main`); isolated clone `tmp/clones/remote-typing-proof`.
@@ -23,7 +23,9 @@
 ## Feedback Loop
 - [x] `BRRTP-FL1` `clarification`: the conductor approved `BRRTP-EX1` on 22/12.
 - [ ] `BRRTP-FL2` `attention`: on a workstation without a working `chronyc`, h2a refuses control with `authority-absent`, and the page only shows `not-available` after a confirmed passkey. This is a rule of h2a, not changed here.
-- [ ] `BRRTP-FL3` `attention`: not covered here: a native PTY host (the terminal is a double below the bridge), Chromium with the published client, h2a later than rc.6.
+- [ ] `BRRTP-FL3` `attention`: not covered here: a native PTY host with its socket protocol and byte encoding (the terminal is a double at both h2a seams, in process), the JavaScript of the Remote page in Chromium with the published client (the page is a WebSocket client), a WebAuthn ceremony (the test issuer approves over HTTP), h2a later than rc.6.
+- [x] `BRRTP-FL4` `clarification`: independent review of 22/12, GO WITH CORRECTIONS. Findings 1 to 5 applied: barrier and h2a answers counted before both absence checks, narrower claim, identity, channel, epoch and lease asserted, strict predicates, HTTP calls bounded to 10 s.
+- [x] `BRRTP-FL5` `clarification`: two points of the corrections differ. The barrier waits for the next ping of the broker, not an injected one: an injected record takes the sequence number of the next broker record, and h2a then closes the link with `sequence-error` (`trunk-client.js:749` of rc.6). `term.in.ack` carries no terminal identity or epoch (`packages/remote/src/broker/protocol.ts:122`), so its predicate matches the channel and `inSeq`.
 
 ## AI Flaky tests
 - [x] None: no AI call in this scope.
@@ -44,10 +46,11 @@
   - [x] Same file: every case with a terminal uses it, for output and for control; the case states the clock error h2a reads from chrony on a workstation.
   - [x] Updated `tests/interop-gate/site.ts`: the passkey step through the test issuer of the gate, from the ticket of the page.
   - [x] Updated `tests/interop-gate/browser.ts`: send one record and wait for its answer.
-  - [x] Updated `tests/interop-gate/cases.ts`: refused without the passkey step, exact bytes and reply with control, refused after the release.
+  - [x] Updated `tests/interop-gate/cases.ts`: refused without the passkey step; with control, the exact text at the control port of h2a (`write(lease, data)`) and the reply of the double on the page; refused after the release.
   - [x] Lot gate:
     - [x] `make -f packages/remote/Makefile test-remote SCOPE="tests/interop-verdict.test.ts" ENV=test-remote-typing-proof`
     - [x] Red, one run of `make -f packages/remote/Makefile test-remote-interop ENV=test-remote-typing-proof` with three altered copies: other bytes expected, passkey step left out, release left out; 3 failed of 3.
+    - [x] Red for the barrier: a copy where the refused line is forwarded to h2a 3 s late fails with `h2a received input after the release`; the same copy with the former wait for a renewal passes.
     - [x] Green: the same command on the committed files, h2a 0.98.13-rc.6, 21 cases passed of 21.
   - [x] API, UI and E2E suites of the main product: not concerned, no file of theirs changes.
 
