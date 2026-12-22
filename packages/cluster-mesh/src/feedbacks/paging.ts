@@ -2,7 +2,6 @@ import {
   FEEDBACKS_PAGE_DEFAULT_LIMIT,
   FEEDBACKS_PAGE_MAX_LIMIT,
   FeedbackError,
-  isFeedbackSegment,
   type FeedbackAggregate,
   type FeedbackRating,
   type FeedbackTarget,
@@ -19,50 +18,48 @@ export const requireFeedbackLimit = (value: string | undefined): number => {
 export const feedbackRowKey = (target: FeedbackTarget, accountId: string): string =>
   JSON.stringify([target.app, target.kind, target.id, accountId]);
 
-export const feedbackTextKey = (row: FeedbackRating): string =>
-  JSON.stringify([row.target.app, row.target.kind, row.target.id, row.accountId, row.updatedAt]);
+/** Total-order tiebreak of one rating list: its random reference, unique per row. */
+export const feedbackTextKey = (row: FeedbackRating): string => row.reference;
 
-export const feedbackWaitingKey = (row: FeedbackRating): string =>
-  JSON.stringify([row.target.kind, row.target.id, row.accountId]);
+/** Total-order tiebreak of the waiting list: its random reference, unique per row. */
+export const feedbackWaitingKey = (row: FeedbackRating): string => row.reference;
 
-/** Opaque reference to one rating row: the reviewer never sees the account id itself. */
-export const encodeFeedbackReference = (target: FeedbackTarget, accountId: string): string =>
-  Buffer.from(JSON.stringify([target.app, target.kind, target.id, accountId]), 'utf8').toString('base64url');
+const FEEDBACK_REFERENCE_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export const decodeFeedbackReference = (
-  value: unknown,
-): { readonly target: FeedbackTarget; readonly accountId: string } | null => {
-  if (typeof value !== 'string' || value.length === 0 || value.length > 1024) return null;
-  try {
-    const parsed: unknown = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
-    if (!Array.isArray(parsed) || parsed.length !== 4) return null;
-    const [app, kind, id, accountId] = parsed;
-    if (!isFeedbackSegment(app) || !isFeedbackSegment(kind) || !isFeedbackSegment(id)) return null;
-    if (typeof accountId !== 'string' || accountId.length === 0 || accountId.length > 256 || /\s/.test(accountId)) return null;
-    return Object.freeze({ target: Object.freeze({ app, kind, id }), accountId });
-  } catch {
-    return null;
-  }
-};
+/** A rating reference is the random identifier of one row; nothing else is a reference. */
+export const isFeedbackReference = (value: unknown): value is string =>
+  typeof value === 'string' && FEEDBACK_REFERENCE_PATTERN.test(value);
 
-interface FeedbackCursorPayload {
+export const decodeFeedbackReference = (value: unknown): string | null =>
+  isFeedbackReference(value) ? value : null;
+
+/** A cursor carries one date and one identifier: a rating reference, or a decision sequence number. */
+export interface FeedbackCursorPayload {
   readonly updatedAt: string;
-  readonly key: string;
+  readonly id: string;
 }
 
-export const encodeFeedbackCursor = (updatedAt: string, key: string): string =>
-  Buffer.from(JSON.stringify({ updatedAt, key }), 'utf8').toString('base64url');
+export const encodeFeedbackCursor = (updatedAt: string, id: string): string =>
+  Buffer.from(JSON.stringify({ updatedAt, id }), 'utf8').toString('base64url');
 
 export const decodeFeedbackCursor = (value: string | undefined): FeedbackCursorPayload | null => {
   if (value === undefined) return null;
   try {
-    const parsed: unknown = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
-    if (typeof parsed !== 'object' || parsed === null) throw new FeedbackError('invalid_cursor', 400);
-    const { updatedAt, key } = parsed as Record<string, unknown>;
-    if (typeof updatedAt !== 'string' || typeof key !== 'string' || !updatedAt || !key) {
+    if (typeof value !== 'string' || value.length === 0 || value.length > 512 || !/^[A-Za-z0-9_-]+$/.test(value)) {
       throw new FeedbackError('invalid_cursor', 400);
     }
-    return { updatedAt, key };
+    const parsed: unknown = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new FeedbackError('invalid_cursor', 400);
+    const keys = Object.keys(parsed).sort();
+    if (keys.length !== 2 || keys[0] !== 'id' || keys[1] !== 'updatedAt') {
+      throw new FeedbackError('invalid_cursor', 400);
+    }
+    const { updatedAt, id } = parsed as Record<string, unknown>;
+    if (typeof updatedAt !== 'string' || typeof id !== 'string' || id.length === 0 || id.length > 64 || /\s/.test(id)) {
+      throw new FeedbackError('invalid_cursor', 400);
+    }
+    if (Number.isNaN(Date.parse(updatedAt))) throw new FeedbackError('invalid_cursor', 400);
+    return { updatedAt, id };
   } catch (error) {
     if (error instanceof FeedbackError) throw error;
     throw new FeedbackError('invalid_cursor', 400);

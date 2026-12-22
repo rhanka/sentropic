@@ -8,6 +8,7 @@ interface HeaderReader {
 }
 
 export const ownRatingDto = (row: FeedbackRating) => ({
+  reference: row.reference,
   target: row.target,
   stars: row.stars,
   text: row.text,
