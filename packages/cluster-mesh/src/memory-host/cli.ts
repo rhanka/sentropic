@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { openPosixControllingTty } from '../workstation/consent/tty-posix.js';
 import type { ConsentTtyPort } from '../workstation/consent/tty-prompt.js';
-import { diagnoseMemoryState } from './doctor.js';
+import { diagnoseMemoryState, type DoctorLine } from './doctor.js';
 import { enrolWorkspace } from './enrol.js';
 import type { MemoryHostRequest, MemoryHostStatus } from './host-contract.js';
 import { isRecording, readEnrolment } from './registry.js';
@@ -19,6 +19,8 @@ export interface MemoryCliDeps {
   readonly openTty?: () => ConsentTtyPort;
   /** Ask the running service. It rejects when the service does not answer. */
   readonly callService?: (request: MemoryHostRequest) => Promise<unknown>;
+  /** What the service says of its memory module, from another process: the memory cannot answer while it loads. */
+  readonly moduleState?: () => Promise<string | undefined>;
 }
 export type MemoryCommand = (args: readonly string[], deps: MemoryCliDeps) => Promise<number>;
 
@@ -86,11 +88,17 @@ const askStatus = async (deps: MemoryCliDeps): Promise<MemoryHostStatus | undefi
   }
 };
 
+const OPENING = 'opening. Messages sent now are kept and written once it is open.';
+const isOpening = async (deps: MemoryCliDeps): Promise<boolean> => {
+  try { return await deps.moduleState?.() === 'starting'; } catch { return false; }
+};
+
 const status: MemoryCommand = async (args, deps) => {
   read(args, []);
   const live = await askStatus(deps);
   if (live === undefined) {
-    deps.out('Service: not reached. Enrolment on disk:');
+    deps.out(await isOpening(deps) ? `Memory: ${OPENING}` : 'Service: not reached.');
+    deps.out('Enrolment on disk:');
     for (const workspace of readEnrolment(deps.stateDir).workspaces) {
       deps.out(`${workspace.workspaceId}: recording ${isRecording(workspace) ? 'on' : 'off'}, position unknown`);
     }
@@ -108,8 +116,9 @@ const status: MemoryCommand = async (args, deps) => {
 
 const doctor: MemoryCommand = async (args, deps) => {
   read(args, []);
-  const lines = [...diagnoseMemoryState(deps.stateDir, now(deps)), (await askStatus(deps)) === undefined
-    ? { level: 'fail' as const, check: 'service', detail: 'not reached' } : { level: 'ok' as const, check: 'service', detail: 'answers' }];
+  const service: DoctorLine = await askStatus(deps) !== undefined ? { level: 'ok', check: 'service', detail: 'answers' }
+    : await isOpening(deps) ? { level: 'fail', check: 'Memory', detail: OPENING } : { level: 'fail', check: 'service', detail: 'not reached' };
+  const lines = [...diagnoseMemoryState(deps.stateDir, now(deps)), service];
   for (const { level, check, detail } of lines) deps.out(`${level.padEnd(4)}  ${check}: ${detail}`);
   return lines.some(({ level }) => level === 'fail') ? REFUSED : DONE;
 };
