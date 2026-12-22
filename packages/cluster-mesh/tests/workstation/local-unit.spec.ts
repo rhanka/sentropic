@@ -25,7 +25,8 @@ describe.skipIf(!existsSync(assets))('sentropic-mesh.service', () => {
   it('never reaches the sessions or the other module when it stops or runs out of memory', () => {
     expect(values('KillMode')).toEqual(['process']);
     expect(values('OOMPolicy')).toEqual(['continue']);
-    expect(Number(values('TimeoutStopSec')[0])).toBe(15);
+    // More than the 46 s of a memory that still opens and holds messages.
+    expect(values('TimeoutStopSec')).toEqual(['60']);
     // A limit of the unit would be shared by both modules, so messaging puts its own on a scope.
     expect(settings.map(([name]) => name).filter((name) => /^(Memory|CPU|IO|Tasks)/.test(name))).toEqual([]);
     expect(values('Environment')).toContain('"SENTROPIC_MESH_MESSAGING_LIMITS=CPUWeight=1000 MemoryHigh=8G MemoryMax=10G"');
