@@ -89,4 +89,28 @@ describe('memory commands', () => {
     chmodSync(h.stateDir, 0o755);
     expect(await run(['disable'])).toEqual({ code: 1, text: 'Failed: memory-state-unsafe' });
   });
+
+  it('should open the controlling terminal by default, and refuse where there is none', async () => {
+    // The test container has no terminal: standard input must not stand in for it.
+    const { code, text } = await run(enrol(), { openTty: undefined });
+    expect({ code, text }).toEqual({ code: 1, text: 'Refused: no-terminal. Nothing was written.' });
+    expect(h.files()).toEqual([]);
+  });
+
+  it('should say that the memory is opening while its process cannot answer', async () => {
+    await h.enrol();
+    const callService = async () => { throw new Error('timeout'); };
+    const opening = 'Memory: opening. Messages sent now are kept and written once it is open.';
+    for (const command of ['status', 'doctor']) {
+      const starting = await run([command], { callService, moduleState: async () => 'starting' });
+      expect(starting.code, command).toBe(1);
+      expect(starting.text).toContain(opening);
+      expect(starting.text).not.toContain('not reached');
+      for (const moduleState of [async () => 'failed', async () => undefined, async () => { throw new Error('no control socket'); }]) {
+        const stopped = await run([command], { callService, moduleState });
+        expect(stopped).toMatchObject({ code: 1, text: expect.stringContaining('not reached') });
+        expect(stopped.text).not.toContain('opening');
+      }
+    }
+  });
 });
