@@ -50,6 +50,7 @@
   frozen inside one is still ended. Once the process is gone, the
   command removes what it left: the state locks, `.runner.lock` and
   the runner record. No `.lock.quarantine-*` file is created.
+- `handleConductorReleaseAsync` awaits the same turn for a release that carries a transfer; without one, `h2a_conductor_release` is still refused at once.
 
 ## 0.48.1
 

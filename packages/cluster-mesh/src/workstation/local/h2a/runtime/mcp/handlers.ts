@@ -1489,7 +1489,15 @@ export function handleConductorRelease(root: string, args: ClaimArgs[1], options
   return options?.transfer ? checkConductorClaim(root, args, options, true, true) : { error: "conductor-unverified-release" };
 }
 
-export async function handleConductorReleaseAsync(root: string, args: { instance?: string; workspaceId?: string; workspacePath?: string } | undefined): Promise<McpToolResult | McpErrorResult> { return !args || typeof args.instance !== "string" || args.instance.length === 0 ? { error: "h2a_conductor_release: missing 'instance'" } : conductorResult(async () => handleConductorRelease(root, { ...args, workspaceId: await conductorWorkspaceIdAsync(args) })); }
+export async function handleConductorReleaseAsync(root: string, args: ClaimArgs[1], options?: ClaimArgs[2]): Promise<McpToolResult | McpErrorResult> {
+  if (!args?.instance || typeof args.instance !== "string") return { error: "h2a_conductor_release: missing 'instance'" };
+  return conductorResult(async () => {
+    const resolved = { ...args, workspaceId: await conductorWorkspaceIdAsync(args) };
+    const release = () => handleConductorRelease(root, resolved, options);
+    // Without a transfer the release is refused before any write: no turn to wait for.
+    return options?.transfer ? withGovernanceTurn(root, "h2a_conductor_release", release) : release();
+  });
+}
 
 export type ConductorGrantArgs = {
   instance?: string;
