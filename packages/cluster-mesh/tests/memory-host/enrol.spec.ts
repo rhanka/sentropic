@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, readFileSync, statSync, symlinkSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { enrolWorkspace, type EnrolDeps, type EnrolRequest } from '../../src/memory-host/enrol.js';
@@ -39,6 +39,8 @@ describe('enrolment by the owner', () => {
     expect(seen.screen).toContain('Kept 365 days. Access of the CLIs: 365 days.');
     expect(seen.screen).toContain('claude (provider: anthropic): receives the TEXT');
     expect(seen.screen).toContain('opencode (provider: undeclared): receives references only');
+    expect(seen.screen).toContain('Run this in your own terminal, not inside a CLI session.');
+    expect(seen.screen).toContain('Any program running under your account can read the recorded sessions.');
     expect(seen.screen).not.toMatch(/remote-control|VIEW AND CONTROL/);
     expect(seen.closed).toBe(true);
   });
@@ -54,7 +56,7 @@ describe('enrolment by the owner', () => {
     expect(new Set(tokens).size).toBe(5);
     for (const token of tokens) expect(registry).not.toContain(token);
     expect(h.files().filter((file) => file.includes('/tokens/'))).toHaveLength(5);
-    expect(workspaceId).toMatch(/^demo-project-[0-9a-f]{8}$/);
+    expect(workspaceId).toMatch(/^demo-project-[0-9a-f]{16}$/);
   });
 
   it('should refuse a folder that is not the root of a worktree, an unknown shape of CLI and a wrong duration', async () => {
@@ -67,7 +69,7 @@ describe('enrolment by the owner', () => {
     for (const cli of ['Claude', '../x', '', 'a'.repeat(33)]) expect(await enrol({ clients: [{ cli }] }, {})).toEqual({ ok: false, reason: 'invalid-cli' });
     expect(await enrol({ clients: [] }, {})).toEqual({ ok: false, reason: 'invalid-cli' });
     expect(await enrol({ clients: [{ cli: 'opencode', provider: 'a:b' }] }, {})).toEqual({ ok: false, reason: 'invalid-provider' });
-    for (const over of [{ mandateDays: 0 }, { mandateDays: 400 }, { retentionDays: 1.5 }]) expect(await enrol(over, {})).toEqual({ ok: false, reason: 'invalid-duration' });
+    for (const over of [{ mandateDays: 0 }, { mandateDays: 400 }, { retentionDays: 1.5 }, { retentionDays: 366 }, { mandateDays: 30, retentionDays: 31 }, { mandateDays: 90 }]) expect(await enrol(over, {})).toEqual({ ok: false, reason: 'invalid-duration' });
     expect(h.files()).toEqual([]);
   });
 
@@ -121,5 +123,60 @@ describe('enrolment by the owner', () => {
     expect(isRecording(workspace)).toBe(false);
     expect(workspace.decisions.map(({ enrolled, reasonRef }) => [enrolled, reasonRef])).toEqual([[true, 'owner-terminal:enrol'], [false, 'operator:disable']]);
     expect(resolveHookAccess(h.stateDir, 'claude', h.root)).toEqual({ ok: false, reason: 'memory-enrollment-absent' });
+  });
+
+  it('should show on a later enrolment every CLI that keeps its access or its right to the text', async () => {
+    await h.enrol({ clients: [{ cli: 'claude' }, { cli: 'codex' }, { cli: 'vibe' }], shareText: true });
+    await h.enrol({ clients: [{ cli: 'muse' }] });
+    revokeClient({ cli: 'vibe' }, h);
+    const until = new Date(NOW.getTime() + 365 * DAY).toISOString();
+    h.time.now = new Date(NOW.getTime() + 100 * DAY);
+    const { tty, seen } = fakeTty(() => '');
+    await enrol({ clients: [{ cli: 'agy' }, { cli: 'claude' }] }, { openTty: () => tty });
+    expect(seen.screen).toContain('agy (provider: google): receives references only');
+    expect(seen.screen, 'enrolled again without sharing').toContain('claude (provider: anthropic): receives references only');
+    expect(seen.screen).toContain(`codex (kept, access ends ${until}, provider: openai): receives the TEXT`);
+    expect(seen.screen).toContain(`muse (kept, access ends ${until}): receives references only`);
+    expect(seen.screen, 'revoked').not.toContain('vibe');
+  });
+
+  it('should refuse when what it showed changed while the owner was reading', async () => {
+    await h.enrol({ clients: [{ cli: 'claude' }] });
+    const reading = fakeTty(async (_screen, code) => { await h.enrol({ clients: [{ cli: 'codex' }], shareText: true }); return code; });
+    expect(await enrol({ clients: [{ cli: 'agy' }] }, { openTty: () => reading.tty })).toEqual({ ok: false, reason: 'enrolment-changed' });
+    expect(readEnrolment(h.stateDir).workspaces[0]!.clients.map(({ cli }) => cli)).toEqual(['claude', 'codex']);
+  });
+
+  it('should ask for the workspace when two are enrolled, and leave the other one alone', async () => {
+    const first = await h.enrol();
+    const second = await h.enrol({ workspace: makeWorktree(join(h.home, 'src', 'Other')) });
+    expect(revokeClient({ cli: 'agy' }, h)).toEqual({ ok: false, reason: 'workspace-not-enrolled' });
+    expect(disableWorkspace({}, h)).toEqual({ ok: false, reason: 'workspace-not-enrolled' });
+    expect(revokeClient({ cli: 'agy', workspace: second }, h)).toEqual({ ok: true, workspaceId: second });
+    expect(disableWorkspace({ workspace: second }, h)).toEqual({ ok: true, workspaceId: second });
+    const state = readEnrolment(h.stateDir).workspaces.find(({ workspaceId }) => workspaceId === first)!;
+    expect(isRecording(state)).toBe(true);
+    expect(state.clients.every(({ revokedAt }) => revokedAt === undefined)).toBe(true);
+    expect(h.token('agy', first)).toMatch(/^[\w-]{43}$/);
+  });
+
+  it('should refuse an enrolment file that names something twice or out of its folder', async () => {
+    await h.enrol();
+    await h.enrol({ workspace: makeWorktree(join(h.home, 'src', 'Other')) });
+    const { enrolmentFile } = memoryStatePaths(h.stateDir);
+    const good = readFileSync(enrolmentFile, 'utf8');
+    type Entry = Record<string, unknown> & { clients: Record<string, unknown>[] };
+    const damages: [string, (a: Entry, b: Entry) => void][] = [
+      ['workspaceId', (a, b) => { b.workspaceId = a.workspaceId; }], ['root', (a, b) => { b.root = a.root; }],
+      ['cli', (a) => { a.clients[1]!.cli = a.clients[0]!.cli; }], ['kid', (a, b) => { b.clients[0]!.kid = a.clients[0]!.kid; }],
+      ['token', (a, b) => { b.clients[0]!.tokenSha256 = a.clients[0]!.tokenSha256; }],
+      ['segment', (a) => { a.workspaceId = '../out'; }], ['retention', (a) => { a.retentionDays = 366; }],
+    ];
+    for (const [name, damage] of damages) {
+      const value = JSON.parse(good) as { workspaces: [Entry, Entry] };
+      damage(...value.workspaces);
+      writeFileSync(enrolmentFile, JSON.stringify(value));
+      expect(() => readEnrolment(h.stateDir), name).toThrow(expect.objectContaining({ code: 'memory-enrolment-invalid' }));
+    }
   });
 });
