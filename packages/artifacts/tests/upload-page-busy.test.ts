@@ -56,7 +56,8 @@ describe('commit of a file on the upload page', () => {
     expect(status.at(-1)).toBe('a.txt: commit failed: 503 upload_busy');
     expect(prompts).toEqual([]);
   });
-  it.each([[503, 'pages_read_only'], [410, 'page_expired'], [429, 'rate_limited'], [400, 'invalid_request']])(
+  it.each([[503, 'pages_read_only'], [410, 'page_expired'], [429, 'rate_limited'], [400, 'invalid_request'],
+    [409, 'page_conflict'], [500, 'internal_error']])(
     'should show %i %s at once, without asking for a new path', async (code, reason) => {
       const { status, sent, prompts } = await drop([() => reply(code, { code: reason })]);
       expect(sent).toHaveLength(1);
@@ -67,11 +68,17 @@ describe('commit of a file on the upload page', () => {
     const { status } = await drop([() => new Response('<html>', { status: 502 })]);
     expect(status.at(-1)).toBe('a.txt: commit failed: 502');
   });
-  it.each([[409, 'page_conflict'], [500, 'internal_error']])(
-    'should give the reason %i %s and accept a new path', async (code, reason) => {
-      const { status, sent, prompts } = await drop([() => reply(code, { code: reason }), () => reply(200, {})], 'b.txt');
-      expect(prompts).toEqual([expect.stringContaining(`${code} ${reason}`)]);
-      expect(sent.map((commit) => commit.path)).toEqual(['a.txt', 'b.txt']);
-      expect(status).toEqual(['a.txt: staged']);
-    });
+  it('should accept a new path when the path is already staged', async () => {
+    const { status, sent, prompts } = await drop([() => reply(409, { code: 'path_already_staged' }), () => reply(200, {})], 'b.txt');
+    expect(prompts).toEqual([expect.stringContaining('a.txt is already staged')]);
+    expect(sent.map((commit) => commit.path)).toEqual(['a.txt', 'b.txt']);
+    expect(new Set(sent.map((commit) => commit.idempotencyKey)).size).toBe(2);
+    expect(status).toEqual(['a.txt: staged']);
+  });
+  it('should show the reason when the new path is declined', async () => {
+    const { status, sent, prompts } = await drop([() => reply(409, { code: 'path_already_staged' })]);
+    expect(prompts).toHaveLength(1);
+    expect(sent).toHaveLength(1);
+    expect(status.at(-1)).toBe('a.txt: commit failed: 409 path_already_staged');
+  });
 });
