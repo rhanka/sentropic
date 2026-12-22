@@ -20,7 +20,7 @@ JOINT_IMAGE_GATE = JOINT_STACK="sentropic-joint-$(ENV)" JOINT_STACK_RUN_DIR="$(J
 	REMOTE_PUBLISHED_IMAGE="$(JOINT_IMAGE_REMOTE)" TRAFFIC_MINUTES="$(TRAFFIC_MINUTES)" \
 	sh "$(JOINT_IMAGE_REPO)/apps/joint/tests/image/fixtures/gate.sh"
 
-.PHONY: check-joint-image-env build-joint-image test-joint-image traffic-joint-image scan-joint-image
+.PHONY: check-joint-image-env build-joint-image test-joint-image traffic-joint-image scan-joint-image joint-image-id
 check-joint-image-env:
 	@case "$(ENV)" in test-*|e2e-*) ;; *) echo 'A dedicated test ENV is required (ENV=test-joint-*)' >&2; exit 1;; esac
 	@test -n "$(JOINT_IMAGE_REMOTE)" || { echo 'The Dockerfile must pin the published Remote image by digest' >&2; exit 1; }
@@ -29,6 +29,9 @@ check-joint-image-env:
 build-joint-image: check-joint-image-env
 	@docker buildx build --load --provenance=false -f "$(JOINT_IMAGE_DOCKERFILE)" -t "$(JOINT_IMAGE)" "$(JOINT_IMAGE_REPO)"
 	@docker image inspect "$(JOINT_IMAGE)" --format '{{.Id}} {{.Size}} bytes, user {{.Config.User}}, {{json .Config.Cmd}}'
+
+joint-image-id: check-joint-image-env
+	@docker image inspect "$(JOINT_IMAGE)" --format '{{.Id}}'
 
 test-joint-image: check-joint-image-env
 	@set -e; for suite in $(or $(patsubst apps/joint/%,%,$(SCOPE)),tests/image/smoke.test.ts); do $(JOINT_IMAGE_GATE) "$$suite"; done

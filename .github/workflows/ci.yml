@@ -1723,6 +1723,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Test the publication rules of the joint image
+        run: make test-publishable-manifests SCOPE=scripts/ci/publish-joint-image.test.mjs ENV=test-ci-joint
       - name: Typecheck, lint and test the joint program
         run: make -f apps/joint/Makefile typecheck-joint lint-joint test-joint ENV=test-ci-joint
       - name: Build the joint image
@@ -2965,6 +2967,59 @@ jobs:
         with:
           name: ghcr-remote-publication
           path: remote-image.published.json
+          if-no-files-found: error
+
+  # The joint image for the deployments, beside the Remote image, which stays as it is.
+  # One job builds it, runs every image gate, then publishes these same bytes; the token
+  # is read by the login only, after the gates. The Dockerfile pins an already published Remote.
+  publish-joint-image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: joint-image-publication
+      cancel-in-progress: false
+    needs: [changes]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.decision_fixtures_only != true &&
+      inputs.capacity_publish_dry_run != true &&
+      needs.changes.result == 'success' &&
+      (needs.changes.outputs.pages == 'true' || needs.changes.outputs.remote == 'true' || needs.changes.outputs.global == 'true')
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Setup Docker
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Build the joint image
+        id: build
+        run: |
+          make -f apps/joint/Makefile build-joint-image ENV=test-ci-joint
+          echo "tested_id=$(make -s -f apps/joint/Makefile joint-image-id ENV=test-ci-joint)" >> "$GITHUB_OUTPUT"
+      - name: Smoke the joint image as its pod runs it
+        run: make -f apps/joint/Makefile test-joint-image ENV=test-ci-joint
+      - name: Keep memory and connections flat under Pages traffic
+        run: make -f apps/joint/Makefile traffic-joint-image TRAFFIC_MINUTES=2 ENV=test-ci-joint
+      - name: Scan the joint image against the register
+        run: make -f apps/joint/Makefile scan-joint-image ENV=test-ci-joint
+      - name: Log in to GHCR
+        env:
+          DOCKER_USERNAME: ${{ github.actor }}
+          DOCKER_PASSWORD: ${{ github.token }}
+        run: make docker-login ENV=test-ci-publish
+      - name: Publish the tested joint image by immutable main sha
+        env:
+          JOINT_IMAGE: sentropic-joint:test-ci-joint
+          JOINT_TESTED_ID: ${{ steps.build.outputs.tested_id }}
+        run: node scripts/ci/publish-joint-image.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ghcr-joint-publication
+          path: joint-image.published.json
           if-no-files-found: error
 
   # Release train (BRDP-EX10): llm-mesh -> llm-gateway -> cluster-mesh publish in a strict chain,
@@ -4311,7 +4366,7 @@ jobs:
       validate-artifacts, artifacts-qualification, validate-harness, validate-local-scheduler, build-api-image, api-image-guards, build-api-tool-image, api-tool-qualification, api-tool-registry-publish,
       test-api-unit-integration, test-api-sut, test-api-ai, build-ui, build-desktop, test-ui, build-ui-static, test-e2e, e2e-vscode, smoke-idp-screens,
       security-sast-sca, security-code-api, security-code-ui, security-iac, security-container, security-container-e2e, security-container-ui, security-container-api-tool, security-container-api, test-smoke-restore, validate-ci-capacity-metrics,
-      publish-api-image, publish-ui-image, publish-remote-image, deploy-preprod, publish-cluster-mesh,
+      publish-api-image, publish-ui-image, publish-remote-image, publish-joint-image, deploy-preprod, publish-cluster-mesh,
       publish-llm-mesh, publish-llm-gateway, publish-chat-ui, publish-cited-source-viewer,
       publish-cowork-bridge, publish-oauth-verify, publish-mcp-auth, publish-mcp-platform, publish-connector-host, publish-skills,
       publish-artifacts, publish-auth-hono, publish-auth-client, publish-auth-ui,
