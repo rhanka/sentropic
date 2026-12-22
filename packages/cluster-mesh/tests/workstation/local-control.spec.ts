@@ -1,19 +1,20 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { runLocalCli } from '../../src/workstation/local/cli.js';
 import { controlHandler } from '../../src/workstation/local/control.js';
 import { listenLocal, type LocalServer } from '../../src/workstation/local/server.js';
 import type { LocalService, LocalServiceStatus } from '../../src/workstation/local/service.js';
 
 // The containers of the tests have neither a disk where the lock of the service can be recovered, nor a machine id.
+const machine = vi.hoisted(() => ({ id: 'a1'.repeat(16) }));
 vi.mock('node:fs', async (original) => {
   const fs = await original<typeof import('node:fs')>();
   return {
     ...fs, default: fs,
     statfsSync: (path: string) => ({ ...fs.statfsSync(path), type: 0xef53 }),
-    readFileSync: (path: string, ...rest: []) => (path === '/etc/machine-id' ? 'a1'.repeat(16) : fs.readFileSync(path, ...rest)),
+    readFileSync: (path: string, ...rest: []) => (path === '/etc/machine-id' ? machine.id : fs.readFileSync(path, ...rest)),
   };
 });
 
@@ -116,7 +117,23 @@ describe('cluster-mesh command', () => {
     }
   });
 
-  it('does not wait 50 s for a status', async () => {
+  it('says that messages may have been lost at the last stop, with their number when it is known', async () => {
+    const at = '2026-12-22T08:00:00.000Z';
+    for (const [messages, text] of [[null, 'messages, number unknown,'], [1, '1 message'], [3, '3 messages']] as const) {
+      const service = fakeService();
+      const { modules, ...rest } = status('serving');
+      service.status.mockReturnValue({ ...rest, modules: { ...modules, memory: { ...modules.memory, possibleLoss: { at, messages } } } });
+      await listen(service);
+      lines = [];
+      await run('status');
+      await run('doctor');
+      expect(lines).toContain(`memory: ${text} may have been lost at the last stop, ${at}`);
+      expect(lines).toContain(`warn  memory: ${text} may have been lost at the last stop, ${at}`);
+      await server!.close();
+    }
+  });
+
+  it('does not wait 80 s for a status', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       server = await listenLocal({ socketPath: join(root, 'run/sentropic/mesh/control.sock'), uid, drainTimeoutMs: 1,
@@ -154,6 +171,18 @@ describe('cluster-mesh command', () => {
     env.XDG_RUNTIME_DIR = join(root, 'x'.repeat(100));
     expect(await run('serve')).toBe(2);
     expect(lines.at(-1)).toBe('sentropic-mesh: local-path-too-long');
+  });
+
+  it('refuses a machine whose identity file is empty or not valid, and names that file', async () => {
+    const reason = 'local-machine-id-missing (/etc/machine-id is absent, empty or not valid)';
+    onTestFinished(() => { machine.id = 'a1'.repeat(16); });
+    for (const id of ['', '\n', 'uninitialized\n', '0'.repeat(32)]) {
+      machine.id = id;
+      lines = [];
+      expect(await run('serve')).toBe(2);
+      expect(await run('doctor')).toBe(1);
+      expect(lines).toEqual(expect.arrayContaining([`sentropic-mesh: ${reason}`, `error state folder: ${reason}`]));
+    }
   });
 
   it('serves until it is stopped, refuses a second one with exit 3, and says that memory is not installed', async () => {
