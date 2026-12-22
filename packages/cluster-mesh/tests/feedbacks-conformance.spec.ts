@@ -8,6 +8,7 @@ const otherApp: FeedbackTarget = { app: 'keynote', kind: 'game', id: 'chess' };
 const one = '2026-12-22T22:00:00.000Z';
 const two = '2026-12-22T22:01:00.000Z';
 const three = '2026-12-22T22:02:00.000Z';
+const MODERATOR = { expectedRevision: 1, actor: { kind: 'human', ref: 'mod-user', isModerator: true } } as const;
 
 /**
  * One suite for every storage adapter. The PostgreSQL adapter joins when a host
@@ -49,7 +50,7 @@ export const runFeedbacksStorageConformance = (label: string, make: () => Feedba
     it('sends a changed text back to received and keeps an unchanged one approved', async () => {
       const storage = make();
       await storage.put({ target: chess, accountId: 'a1', stars: 5, text: 'Great' }, one);
-      await storage.decide(chess, 'a1', 'approved', one);
+      await storage.decide(chess, 'a1', 'approved', one, MODERATOR);
       await storage.put({ target: chess, accountId: 'a1', stars: 5, text: 'Great' }, two);
       expect((await storage.getOwn(chess, 'a1'))?.textState).toBe('approved');
       await storage.put({ target: chess, accountId: 'a1', stars: 4, text: 'Changed' }, three);
@@ -67,7 +68,7 @@ export const runFeedbacksStorageConformance = (label: string, make: () => Feedba
         ['a3', 3, three],
       ] as const) {
         await storage.put({ target: chess, accountId, stars, text: `text-${accountId}` }, at);
-        await storage.decide(chess, accountId, 'approved', at);
+        await storage.decide(chess, accountId, 'approved', at, MODERATOR);
       }
       const first = await storage.listApproved(chess, { limit: 2, cursor: null });
       expect(first.items.map((item) => item.text)).toEqual(['text-a3', 'text-a2']);
@@ -87,14 +88,17 @@ export const runFeedbacksStorageConformance = (label: string, make: () => Feedba
       await storage.put({ target: chess, accountId: 'a2', stars: 4 }, one);
       const page = await storage.listForModeration(chess, 'received', { limit: 20, cursor: null });
       expect(page.items).toHaveLength(1);
-      expect(page.items[0]).toMatchObject({ accountRef: 'a1', text: 'Great', textState: 'received' });
+      expect(page.items[0]).toMatchObject({ text: 'Great', textState: 'received', revision: 1 });
+      expect(page.items[0]).not.toHaveProperty('accountId');
+      expect(page.items[0]).not.toHaveProperty('accountRef');
+      expect(page.items[0]?.reference).not.toContain('a1');
     });
 
     it('refuses a decision on a rating without a text', async () => {
       const storage = make();
       await storage.put({ target: chess, accountId: 'a1', stars: 5 }, one);
-      expect(await storage.decide(chess, 'a1', 'approved', two)).toBeNull();
-      expect(await storage.decide(chess, 'nobody', 'approved', two)).toBeNull();
+      expect(await storage.decide(chess, 'a1', 'approved', two, MODERATOR)).toBeNull();
+      expect(await storage.decide(chess, 'nobody', 'approved', two, MODERATOR)).toBeNull();
     });
 
     it('withdraws only the own rating', async () => {
