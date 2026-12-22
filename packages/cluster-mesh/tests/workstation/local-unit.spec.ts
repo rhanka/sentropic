@@ -76,8 +76,13 @@ describe('local service sources', () => {
 
   it('import only Node built-ins, their own folder and the shared lock and folder sync', () => {
     expect(files).toHaveLength(9);
+    const importsOf = (text: string): string[] => [...text.matchAll(/(?:from|import)\s*\(?\s*'([^']+)'/g)].map((match) => match[1]!);
+    // One exception: the `memory` command loads the memory code when it runs. Inside a function, an import can only be a
+    // dynamic one, so the service and messaging start without it. The rest of cli.ts keeps the rule.
+    const command = /\nasync function runMemory\([\s\S]*?\n}\n/.exec(files.find(([name]) => name === 'cli.ts')![1])![0];
+    expect(importsOf(command)).toEqual(['../../memory-host/hook/main.js', '../../memory-host/cli.js', '../../memory-host/attach/index.js']);
     for (const [name, text] of files) {
-      const imports = [...text.matchAll(/(?:from|import)\s*\(?\s*'([^']+)'/g)].map((match) => match[1]!);
+      const imports = importsOf(name === 'cli.ts' ? text.replace(command, () => '') : text);
       const others = imports.filter((path) => !/^node:(fs|os|path|url|net|child_process)$/.test(path)
         && !/^\.\/[a-z-]+\.js$/.test(path) && !/^\.\.\/shared\/(locks|durable)\.js$/.test(path));
       expect([name, others]).toEqual([name, []]);
