@@ -49,7 +49,7 @@ check-pages-db-env:
 test-pages-db: SHELL := /bin/bash
 test-pages-db: check-pages-db-env ## Run the Pages suites against a throwaway PostgreSQL (SCOPE=<test files> narrows)
 	@set -euo pipefail; pg="$(PAGES_DB_PROJECT)-pg-1"; suite="$(PAGES_DB_PROJECT)-suite-1"; watcher=; status=0; \
-	state="$(PAGES_DB_STATE)/$(ENV)"; log="$$state.log"; mkdir -p "$(PAGES_DB_STATE)"; : > "$$state.lost"; : > "$$state.client"; \
+	state="$(PAGES_DB_STATE)/$(ENV)"; log="$$state.log"; mkdir -p "$(PAGES_DB_STATE)"; : > "$$log"; : > "$$state.lost"; : > "$$state.client"; \
 	cleanup() { timeout 60 docker rm -f -v "$$suite" "$$pg" >/dev/null 2>&1 || true; }; \
 	trap '[ -z "$$watcher" ] || kill "$$watcher" 2>/dev/null || true; cleanup' EXIT; trap 'exit 130' INT TERM; \
 	alive() { [ "$$(timeout 20 docker inspect -f '{{.State.Running}}' "$$pg" 2>/dev/null)" = true ]; }; \

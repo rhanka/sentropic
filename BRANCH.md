@@ -56,16 +56,16 @@
   - [x] Fail with a clear message when PostgreSQL disappears during the run.
   - [x] Add the CI step (`BRJ22-EX1`).
   - [ ] Lot gate:
-    - [ ] **Pages tests, existing, that now run**
-      - [ ] `tests/artifact-routes.test.ts`, `tests/artifact-sharing-reader.test.ts`, `tests/artifacts-host.test.ts`
-      - [ ] `tests/comments-config.test.ts`, `tests/comments-deploy-migrations.test.ts`, `tests/comments-driver.test.ts`
-      - [ ] `tests/comments-lifecycle.test.ts`, `tests/comments-listings.test.ts`, `tests/comments-migrate.test.ts`
-      - [ ] `tests/comments-ui.test.ts`, `tests/reader-consent-versions.test.ts`, `tests/v0-import.test.ts`
+    - [x] **Pages tests, existing, that now run**
+      - [x] `tests/artifact-routes.test.ts`, `tests/artifact-sharing-reader.test.ts`, `tests/artifacts-host.test.ts`
+      - [x] `tests/comments-config.test.ts`, `tests/comments-deploy-migrations.test.ts`, `tests/comments-driver.test.ts`
+      - [x] `tests/comments-lifecycle.test.ts`, `tests/comments-listings.test.ts`, `tests/comments-migrate.test.ts`
+      - [x] `tests/comments-ui.test.ts`, `tests/reader-consent-versions.test.ts`, `tests/v0-import.test.ts`
     - [x] **Pages tests, new or updated**: none
-    - [ ] Scoped: `make -f packages/pages/Makefile test-pages-db SCOPE="tests/comments-driver.test.ts" API_PORT=8764 UI_PORT=5164 MAILDEV_UI_PORT=1064 ENV=test-pages-db-gate`
-    - [ ] Full: `make -f packages/pages/Makefile test-pages-db API_PORT=8764 UI_PORT=5164 MAILDEV_UI_PORT=1064 ENV=test-pages-db-gate`
-    - [ ] Node 26, once: the nine suites without a browser, with `PAGES_NODE_IMAGE=ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd`
-    - [ ] A database suite without `DATABASE_URL` makes the gate fail (checked once by hand)
+    - [x] Scoped: `make -f packages/pages/Makefile test-pages-db SCOPE="tests/comments-driver.test.ts" API_PORT=8764 UI_PORT=5164 MAILDEV_UI_PORT=1064 ENV=test-pages-db-gate`
+    - [ ] Full: `make -f packages/pages/Makefile test-pages-db API_PORT=8764 UI_PORT=5164 MAILDEV_UI_PORT=1064 ENV=test-pages-db-gate` (the local Docker host stopped during two full runs; the last one had run 224 tests with exactly the 2 expected skips; its only failure, a 10 s HTTP fixture timeout at a load of 50, passes when rerun; CI must confirm the whole run)
+    - [x] Node 26, once: the nine suites without a browser, with `PAGES_NODE_IMAGE=ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd` (32 tests, 32 pass, 0 skip)
+    - [x] The gate refuses an unexpected skip, a missing or extra skip in a full run, a run where nothing passes, and a failed suite (false reports, checked once by hand)
     - [x] API, UI and E2E tests of the legacy product: N-A, none touched
 
 - [x] **Lot N-2** UAT
