@@ -4,6 +4,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
+import { connectCommands, missingSiteValues, shellQuoted } from '../src/ui/catalogue/empty.ts';
+import type { SiteConnection } from '../src/ui/catalogue/empty.ts';
 import type { ConnectionState } from '../src/ui/catalogue/index.ts';
 import { AUTH_REPROBE_DELAYS_MS, bootstrapRemoteShell, sessionUnavailableCopy } from '../src/ui/shell/app.ts';
 import type { RemoteShellSessionInfo } from '../src/ui/shell/app.ts';
@@ -14,6 +16,23 @@ import {
 const sessionOk: RemoteShellSessionInfo = {
   userId: 'owner-1', email: 'owner@sent-tech.ca', tenantId: 'sentropic', expiresAt: 1_900_000_000_000,
 };
+
+const siteConnection: SiteConnection = {
+  endpoint: 'wss://remote.example/trunk/v1',
+  meshId: 'site-test',
+  tenantId: 'tenant-test',
+  enrolmentRef: 'enrol-test',
+};
+const connectText = [
+  'h2a remote identity',
+  "export H2A_REMOTE_MESH_ID='site-test'",
+  "export H2A_REMOTE_TENANT_ID='tenant-test'",
+  "export H2A_REMOTE_ENDPOINT='wss://remote.example/trunk/v1'",
+  "export H2A_REMOTE_ENROLMENT_REF='enrol-test'",
+  'h2a remote up --confirm up',
+  'h2a remote status',
+  'h2a remote on <session> --confirm on',
+].join('\n');
 
 function makeFetch(responses: Record<string, { status: number; body?: unknown }>) {
   const calls: { url: string; method: string; credentials?: RequestCredentials }[] = [];
@@ -615,7 +634,10 @@ test('should drive split-pane visibility from matchMedia(min-width: 48rem) rathe
 test('AppChrome switches the setup instructions and copies each confirmed workstation command separately without reconnecting', async (t) => {
   const fixture = browserFixture();
   const { root, window } = fixture;
-  const { fetchImpl } = makeFetch({ 'GET /auth/session': { status: 200, body: sessionOk } });
+  const { fetchImpl } = makeFetch({
+    'GET /auth/session': { status: 200, body: sessionOk },
+    'GET /api/v1/site-connection': { status: 200, body: siteConnection },
+  });
   const shell = await bootstrapRemoteShell(root, { fetchImpl, connect: fixture.connect, terminal: fixture.terminal });
   t.after(async () => { shell.dispose(); await window.happyDOM.close(); });
   const header = root.querySelector<HTMLElement>('.st-appShell--workspace header.st-appChrome')!;
@@ -634,8 +656,11 @@ test('AppChrome switches the setup instructions and copies each confirmed workst
   assert.equal(main.querySelector('code'), null);
   const [socket] = fixture.sockets;
   socket.ready();
-  const commands = 'h2a cluster enroll\n/h2a:rc';
+  await settleProbe();
+  await settleProbe();
+  const commands = connectText;
   assert.equal(main.querySelector('.st-codeSnippet code')?.textContent, commands);
+  assert.doesNotMatch(main.textContent!, /cluster enroll/);
   assert.equal(main.querySelector('.st-empty-state__title')?.textContent, 'Connect a workstation');
   assert.doesNotMatch(root.textContent!, /Waiting for sessions/);
   const select = header.querySelector('select')!;
@@ -655,7 +680,8 @@ test('AppChrome switches the setup instructions and copies each confirmed workst
   assert.match(main.querySelector('[role=status]')!.textContent!, /manuellement/);
   assert.equal(fixture.sockets.length, 1);
   socket.emit({ ...snapshotEnd(1, 'studio', 'a'), partCount: 0, totalRows: 0 });
-  assert.equal(main.querySelector('code'), null);
+  assert.equal(main.querySelector('.st-codeSnippet code')?.textContent, 'h2a remote on <session> --confirm on');
+  assert.match(main.querySelector('.st-empty-state__message')?.textContent!, /nom natif/);
   assert.equal(main.querySelector('h2')?.textContent, 'Aucune session disponible');
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 2, nodeId: 'studio', upserts: [work], removes: [] });
   assert.equal(main.querySelector('h2')?.textContent, 'Sélectionner une session');
@@ -670,23 +696,64 @@ test('AppChrome switches the setup instructions and copies each confirmed workst
   assert.equal(socket.sent.filter((frame) => frame.t === 'term.open').length, 1);
 });
 
-test('should display and copy the pinned enrollment command returned by the authenticated site', async (t) => {
+test('should display and copy the connection commands built from the site values returned by the authenticated site', async (t) => {
   const fixture = desktopFixture();
-  const pinned = 'h2a cluster enroll --preprod preprod-1 --profile https://remote.example/enrolment/v1/profile --sha256 ' + 'a'.repeat(64);
   const { fetchImpl } = makeFetch({
     'GET /auth/session': { status: 200, body: sessionOk },
-    'GET /api/v1/enrollment/command': { status: 200, body: { command: pinned } },
+    'GET /api/v1/site-connection': { status: 200, body: siteConnection },
   });
   const shell = await bootstrapRemoteShell(fixture.root, { fetchImpl, connect: fixture.connect, terminal: fixture.terminal });
   t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
   fixture.sockets[0].ready();
   await settleProbe();
   await settleProbe();
-  const expected = pinned + '\n/h2a:rc';
-  assert.equal(fixture.root.querySelector('.st-codeSnippet code')?.textContent, expected);
+  assert.equal(fixture.root.querySelector('.st-codeSnippet code')?.textContent, connectText);
+  assert.doesNotMatch(fixture.root.textContent!, /cluster enroll/);
   const copied: string[] = [];
   fixture.window.navigator.clipboard.writeText = async (value) => { copied.push(value); };
   button(fixture.root, 'Copy commands').click();
   await Promise.resolve();
-  assert.deepEqual(copied, [expected]);
+  assert.deepEqual(copied, [connectText]);
+  assert.equal(fixture.root.querySelector('[role=status]')?.textContent, 'Commands copied');
+});
+
+test('should quote a site value so it cannot break out of the shell quotes', () => {
+  assert.equal(shellQuoted("a'b$(touch pwned)`id`"), "'a'\\''b$(touch pwned)`id`'");
+  assert.equal(shellQuoted('plain-value_1'), "'plain-value_1'");
+  assert.equal(connectCommands({ ...siteConnection, meshId: "x'; rm -rf ~; echo '" }),
+    connectText.replace("'site-test'", "'x'\\''; rm -rf ~; echo '\\'''"));
+});
+
+test('should refuse a site value with control characters and name each missing value', () => {
+  assert.equal(shellQuoted('line\nbreak'), undefined);
+  assert.equal(shellQuoted('tab\tvalue'), undefined);
+  assert.equal(shellQuoted(''), undefined);
+  assert.equal(shellQuoted(undefined), undefined);
+  assert.deepEqual(missingSiteValues(siteConnection), []);
+  assert.deepEqual(missingSiteValues({ ...siteConnection, tenantId: undefined }),
+    ['H2A_REMOTE_TENANT_ID']);
+  assert.deepEqual(missingSiteValues({ ...siteConnection, endpoint: 'wss://x/\nbad' }),
+    ['H2A_REMOTE_ENDPOINT']);
+  assert.deepEqual(missingSiteValues(undefined),
+    ['H2A_REMOTE_MESH_ID', 'H2A_REMOTE_TENANT_ID', 'H2A_REMOTE_ENDPOINT', 'H2A_REMOTE_ENROLMENT_REF']);
+  assert.equal(connectCommands({ ...siteConnection, enrolmentRef: '' }), undefined);
+});
+
+test('should name the missing site values and show no command when the site connection is incomplete', async (t) => {
+  const fixture = browserFixture();
+  const app = mountRemote(fixture.root, fixture);
+  t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
+  app.setSiteConnection({ endpoint: siteConnection.endpoint, meshId: siteConnection.meshId });
+  fixture.sockets[0].ready();
+  const root = fixture.root;
+  assert.equal(root.querySelector('.st-codeSnippet code'), null);
+  assert.deepEqual([...root.querySelectorAll('button')].filter(b => /copy|Copier/i.test(b.textContent ?? '')), []);
+  assert.match(root.querySelector('.st-empty-state__message')?.textContent!, /H2A_REMOTE_TENANT_ID/);
+  assert.match(root.querySelector('.st-empty-state__message')?.textContent!, /H2A_REMOTE_ENROLMENT_REF/);
+  assert.doesNotMatch(root.textContent!, /cluster enroll/);
+  fixture.window.document.documentElement.lang = 'fr';
+  app.localize();
+  assert.match(root.querySelector('.st-empty-state__message')?.textContent!, /Manquant/);
+  assert.match(root.querySelector('.st-empty-state__message')?.textContent!, /H2A_REMOTE_TENANT_ID/);
+  assert.equal(root.querySelector('.st-codeSnippet code'), null);
 });
