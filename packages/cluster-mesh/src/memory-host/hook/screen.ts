@@ -15,6 +15,7 @@ const PRIVATE_KEY = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY/;
 /** `NAME_PWD=value`, as in a shell or a `.env` file. The shared rules know only some of these names, and long values. */
 const ASSIGNED = /((?:password|passwd|pwd|passphrase|secret|token|api[_-]?key)=)("[^"\n]*"|'[^'\n]*'|\S+)/gi;
 
+/** `masked` counts every mark of the text before it is cut, those of an earlier screen included. */
 export interface ScreenedText { readonly text: string; readonly masked: number }
 /** The masked text, or undefined when nothing of it may leave. */
 export type Screen = (text: string) => ScreenedText | undefined;
@@ -53,22 +54,16 @@ const cutToFit = (text: string): string => {
 /** Reads the private list once. A list that is not private is an error: without it, no text may leave. */
 export const createScreen = (stateDir: string): Screen => {
   const names = namePattern(readPrivateFile(stateDir, join(stateDir, MASKED_NAMES_FILE)) ?? '');
-  return (text) => {
-    const secrets = maskSecretText(text);
-    if (secrets.privateKey || PRIVATE_KEY.test(text)) return undefined;
-    let masked = secrets.masked;
-    let out = secrets.text.replace(ASSIGNED, (_found, name: string, value: string) => { if (value !== SECRET_MASK) masked += 1; return name + SECRET_MASK; });
+  return (raw) => {
+    // The form the service stores: a rule must see what will be on the disk.
+    const secrets = maskSecretText(raw.normalize('NFC'));
+    if (secrets.privateKey || PRIVATE_KEY.test(secrets.text)) return undefined;
+    let text = secrets.text.replace(ASSIGNED, `$1${SECRET_MASK}`);
     if (names !== undefined) {
-      // Decomposed letters let one pattern see "É" and "E"; the text changes only when a name is found.
-      let found = 0;
-      const replaced = out.normalize('NFD').replace(names, (name: string, from: number, whole: string) => {
-        if (!isWholeName(whole, from, name)) return name;
-        found += 1;
-        return SECRET_MASK;
-      });
-      if (found > 0) [out, masked] = [replaced.normalize('NFC'), masked + found];
+      // Decomposed letters let one pattern see "É" and "E".
+      text = text.normalize('NFD').replace(names, (name: string, from: number, whole: string) => (isWholeName(whole, from, name) ? SECRET_MASK : name)).normalize('NFC');
     }
-    return { text: cutToFit(out), masked };
+    return { text: cutToFit(text), masked: text.split(SECRET_MASK).length - 1 };
   };
 };
 

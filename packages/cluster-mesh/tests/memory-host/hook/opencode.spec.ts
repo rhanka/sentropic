@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createWorkstation, NOTHING, withBlock, type Workstation } from './support.js';
+import { createWorkstation, NOT_EMPTY, NOTHING, withBlock, type Workstation } from './support.js';
 
 type Handler = (input: object, output?: object) => Promise<void>;
 type Plugin = (input: object, options: object) => Promise<Record<string, Handler>>;
@@ -49,13 +49,13 @@ describe('OpenCode plugin', () => {
     expect(await system()).toEqual(['base']);
     await emit('session.compacted', { sessionID: 'o' });
     expect(await system('o')).toEqual(['base', 'Block at compacted.']);
-    expect(sent()).toEqual([['start', undefined], ['owner-text', 'Go.'], ['owner-text', 'Next.'], ['compacted', undefined]]);
+    expect(sent()).toEqual([['owner-text', 'Go.'], ['start', undefined], ['owner-text', 'Next.'], ['compacted', undefined]]);
   });
 
   it('records what the owner typed, not what OpenCode added', async () => {
     await say('o', { text: 'Read this.' }, { text: 'content of a file', synthetic: true }, { text: 'x', ignored: true });
     await say('o', { text: 'Continue if you have next steps', synthetic: true });
-    expect(sent().slice(1)).toEqual([['owner-text', 'Read this.']]);
+    expect(sent()).toEqual([['owner-text', 'Read this.'], ['start', undefined]]);
   });
 
   it('records the answers of a question box', async () => {
@@ -85,6 +85,10 @@ describe('OpenCode plugin', () => {
     station.answer = async () => ({ schemaVersion: 'sentropic.memory-hook-reply/v1', state: 'off', reason: 'memory-mandate-expired' });
     await say('o', { text: 'Go.' });
     expect(toasts).toEqual(['Memory off: memory-mandate-expired']);
+    expect(await system('o')).toEqual(['base', NOT_EMPTY]);
+    station.answer = async () => withBlock('Data recalled.');
+    await say('o', { text: 'Next.' });
+    expect(await system('o')).toEqual(['base', 'Data recalled.']);
     await expect(plugin.event!({ event: { type: 'question.replied', properties: {} } })).resolves.toBeUndefined();
   });
 });

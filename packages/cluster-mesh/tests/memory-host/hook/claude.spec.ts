@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createWorkstation, withBlock, type Workstation } from './support.js';
+import { createWorkstation, NOT_EMPTY, NOTHING, withBlock, type Workstation } from './support.js';
 
 let station: Workstation;
 beforeEach(() => { station = createWorkstation(); });
@@ -11,6 +11,9 @@ const run = (event: string, more: object = {}, env: Record<string, string> = {})
   station.run('claude', payload(event, more), { CLAUDE_PROJECT_DIR: station.enrolled, CLAUDE_CODE_SESSION_ATTENDED: '1', H2A_SESSION_CLASS: 'human', ...env });
 const question = { questions: [{ question: 'Merge?', header: 'Merge', multiSelect: false, options: [{ label: 'Yes' }, { label: 'No' }] }, { question: 'Colour?', options: [] }] };
 
+/** A session that has its block. */
+const open = async (): Promise<void> => { await run('SessionStart', { source: 'startup' }); station.sent.length = 0; };
+
 describe('Claude Code hook', () => {
   it.each([['startup', 'start'], ['resume', 'start'], ['clear', 'start'], ['fork', 'start'], ['compact', 'compacted']])('gives the block to a session opened by %s', async (source, moment) => {
     station.answer = async () => withBlock('Data recalled.');
@@ -18,17 +21,24 @@ describe('Claude Code hook', () => {
     expect(station.sent).toEqual([{ token: 'token-of-claude', message: { schemaVersion: 'sentropic.memory-hook/v1', cli: 'claude', moment, sessionId: 'c-1', startFolder: station.enrolled, masked: 0 } }]);
   });
 
-  it('prints nothing when there is no block', async () => {
-    expect(await run('SessionStart', { source: 'startup' })).toBe('');
+  it('gives a block that was late with the next message of the owner, once', async () => {
+    station.answer = async () => NOTHING;
+    expect(await run('SessionStart', { source: 'startup' })).toContain('Memory is slow.');
+    station.answer = async ({ moment }) => (moment === 'start' ? withBlock('Data recalled.') : NOTHING);
+    expect(await run('Stop', { last_assistant_message: 'Done.' })).toBe('');
+    expect(JSON.parse(await run('UserPromptSubmit', { prompt: 'Go.' }))).toEqual({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: 'Data recalled.' } });
+    expect(await run('UserPromptSubmit', { prompt: 'Next.' })).toBe('');
+    expect(station.moments()).toEqual(['start', 'final-answer', 'owner-text', 'start', 'owner-text']);
   });
 
   it('shows one line when the memory is off', async () => {
     station.answer = async () => ({ schemaVersion: 'sentropic.memory-hook-reply/v1', state: 'off', reason: 'memory-mandate-expired' });
-    expect(JSON.parse(await run('SessionStart', { source: 'startup' }))).toEqual({ systemMessage: 'Memory off: memory-mandate-expired' });
+    expect(JSON.parse(await run('SessionStart', { source: 'startup' }))).toEqual({ systemMessage: 'Memory off: memory-mandate-expired', hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: NOT_EMPTY } });
     expect(await run('UserPromptSubmit', { prompt: 'Go.' })).toBe('');
   });
 
   it('records what the owner typed, masked, and prints nothing', async () => {
+    await open();
     expect(await run('UserPromptSubmit', { prompt: `Use ghp_${'A'.repeat(36)} for the test.` })).toBe('');
     expect(station.sent[0]!.message).toMatchObject({ moment: 'owner-text', text: 'Use [masked] for the test.', masked: 1 });
   });
@@ -67,6 +77,7 @@ describe('Claude Code hook', () => {
   });
 
   it('stays with the start folder when the session moves', async () => {
+    await open();
     await run('UserPromptSubmit', { prompt: 'Go.', cwd: station.other });
     expect(station.sent[0]!.message.startFolder).toBe(station.enrolled);
     await run('UserPromptSubmit', { prompt: 'Go.', cwd: station.enrolled }, { CLAUDE_PROJECT_DIR: station.other });
@@ -74,6 +85,7 @@ describe('Claude Code hook', () => {
   });
 
   it('drops the scheduled prompts the CLI declared, even as plain text', async () => {
+    await open();
     await run('Stop', { last_assistant_message: 'Done.', session_crons: [{ id: 'k', schedule: '* * * * *', recurring: true, prompt: 'Check the objectives.' }] });
     await run('PostToolUse', { tool_name: 'ScheduleWakeup', tool_input: { delaySeconds: 60, prompt: 'Look again.' }, tool_response: {} });
     await run('UserPromptSubmit', { prompt: 'Check the objectives.' });

@@ -12,7 +12,7 @@ export const codexAdapter: HookAdapter = {
   read({ payload }) {
     const event = readCommonEvent(payload, answers, () => []);
     if (event === undefined) return undefined;
-    return { sessionId: String(payload.session_id ?? ''), steps: event.steps, ...(event.opens ? { opensIn: String(payload.cwd ?? '') } : {}) };
+    return { sessionId: String(payload.session_id ?? ''), event: event.event, steps: event.steps, ...(event.opens ? { opensIn: String(payload.cwd ?? '') } : {}) };
   },
-  render: (output) => renderCommon(output, '{}'),
+  render: (output, event) => renderCommon(output, '{}', event),
 };

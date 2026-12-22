@@ -2,15 +2,17 @@
 // started in, because most CLIs give only the current one, and the prompts the
 // CLI sends by itself. It stays on this machine, in a private file that names
 // neither the CLI nor the session, and exists only for an enrolled folder.
-import { createHash, randomBytes } from 'node:crypto';
-import { lstatSync, readdirSync, renameSync, utimesSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { lstatSync, readdirSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
-import { ensurePrivateFile, readPrivateFile, removePrivateFile } from '../paths.js';
+import { readPrivateFile, removePrivateFile, writePrivateFile } from '../paths.js';
 
 export interface SessionState {
   readonly folder: string;
-  /** The block was given, for a CLI without a usable start event. */
+  /** A block has arrived. Until then, each message of the owner asks for it again. */
   readonly served?: boolean;
+  /** The start was announced, for a CLI whose start event cannot carry the block. */
+  readonly announced?: boolean;
   /** Digests of the scheduled prompts, never their text. */
   readonly scheduled?: readonly string[];
 }
@@ -22,7 +24,7 @@ export interface SessionStore {
 
 const DAY_MS = 86_400_000;
 const EXPIRY_MS = 30 * DAY_MS;
-const FILE = /^[0-9a-f]{64}\.json(?:\.[0-9a-f]{12}\.tmp)?$/;
+const FILE = /^[0-9a-f]{64}\.json(?:\.[0-9a-f]{16}\.tmp)?$/;
 
 export const createSessionStore = (stateDir: string, now: Date): SessionStore => {
   const folder = join(stateDir, 'hook-sessions');
@@ -60,11 +62,8 @@ export const createSessionStore = (stateDir: string, now: Date): SessionStore =>
       const file = fileOf(cli, sessionId);
       const isNew = ageOf(file) === undefined;
       // Replaced as a whole, but not synced: a hook has no time for it, and a lost note only costs one session.
-      const aside = `${file}.${randomBytes(6).toString('hex')}.tmp`;
-      ensurePrivateFile(stateDir, aside);
-      writeFileSync(aside, JSON.stringify(state));
-      utimesSync(aside, now, now);
-      renameSync(aside, file);
+      writePrivateFile(stateDir, file, JSON.stringify(state), true);
+      utimesSync(file, now, now);
       if (isNew) sweep();
     },
     remove: (cli, sessionId) => removePrivateFile(stateDir, fileOf(cli, sessionId)),
