@@ -62,6 +62,7 @@ export async function publish(session: Session, text: string) {
  * same moment conflict in PostgreSQL (40001), and Pages answers 503 to one of them
  * without a second try. `onConflict` accepts that answer: the same command is sent
  * again, with its idempotency key, at most four times. Without it, a 503 fails.
+ * Returns the check of the thread: exactly this comment, neither lost nor doubled.
  */
 export async function comment({ session, principal }: Session, page: { artifactId: string; releaseId: string }, text: string,
   onConflict?: () => void) {
@@ -93,7 +94,11 @@ export async function comment({ session, principal }: Session, page: { artifactI
   await create('/', commentId, { threadId, commentId, parentCommentId: null, provenance,
     structureRevision: { id: threadId, hash: threadHash }, annotationPin: { annotationId, revisionHash: annotationHash },
     body: { text, codec: BODY_CODEC } });
-  const listed = await call(`${mount}/threads/${threadId}/comments`, { headers });
-  assert.equal(listed.status, 200, listed.body);
-  assert.deepEqual(JSON.parse(listed.body).records.map((record: { body: { text: string } }) => record.body.text), [text]);
+  const check = async () => {
+    const listed = await call(`${mount}/threads/${threadId}/comments`, { headers });
+    assert.equal(listed.status, 200, listed.body);
+    assert.deepEqual(JSON.parse(listed.body).records.map((record: { body: { text: string } }) => record.body.text), [text]);
+  };
+  await check();
+  return check;
 }
