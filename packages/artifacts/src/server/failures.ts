@@ -20,6 +20,10 @@ export interface ArtifactConflictDetails {
   readonly expectedCurrentReleaseId?: string | null;
   readonly currentReleaseId: string | null;
   readonly currentDigest: string | null;
+  /**
+   * The edited files of the current release. Absent when they exceed the total of `artifacts_get_source`:
+   * the caller then reads release `currentReleaseId` there, at most 32 `paths` per call.
+   */
   readonly currentSource?: Readonly<Record<string, unknown>>;
 }
 
