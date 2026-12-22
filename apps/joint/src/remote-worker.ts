@@ -37,11 +37,12 @@ try {
     onSuperseded: () => { send({ type: 'superseded' }); stop(); },
   });
 } catch (error) {
-  // Remote's configuration messages name the setting and the rule, never the value.
+  // Only a refused configuration is final. Anything else, such as a credential file missing
+  // for a moment, ends the thread, and the supervisor starts it again.
   const message = error instanceof Error ? error.message : '';
-  const reason = /^Invalid Remote (?:Monday )?configuration: [A-Z0-9_]+ [^\n]*$/u.test(message)
-    ? message : (error as NodeJS.ErrnoException | undefined)?.code;
-  send({ type: 'refused', ...(typeof reason === 'string' ? { reason } : {}) });
+  if (!/^Invalid Remote (?:Monday )?configuration: /u.test(message)) throw error;
+  // These messages name the setting and the rule, never the value.
+  send({ type: 'refused', reason: message.split('\n', 1)[0]! });
   process.exit(0);
 }
 const { healthPort } = await runtime.start();

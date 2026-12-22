@@ -1,4 +1,5 @@
 // A Remote product with the two functions the thread entry calls, and one setting to choose what happens.
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
@@ -9,6 +10,7 @@ export function readMondayServerConfig(env: Settings): Settings {
     throw new Error('Invalid Remote Monday configuration: REMOTE_V1_EXPIRES_AT must be within the mandatory 14-day timebox');
   }
   if (env.REMOTE_CASE === 'opaque') throw new Error(`cannot open ${env.REMOTE_SECRET}`);
+  if (env.REMOTE_CREDENTIAL_FILE) readFileSync(env.REMOTE_CREDENTIAL_FILE);
   return env;
 }
 
