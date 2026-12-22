@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { test } from 'node:test';
@@ -127,6 +127,21 @@ test('two uploads at the limit at once: the Remote terminal still answers and th
     uploading = false;
     await visitor;
   }
+
+  // Content above the JSON limit still passes with a signed upload.
+  const image = large(2 * maxTextBytes);
+  image.write('89504e470d0a1a0a', 'hex'); // the storage checks the first bytes of a PNG
+  const artifactId = await newArtifact();
+  const created = await api('artifacts_create_upload', { artifactId, mimeType: 'image/png', maxSize: image.length });
+  assert.equal(created.status, 201, created.body);
+  const { uploadId, uploadUrl, requiredHeaders } = created.json;
+  assert.equal((await fetch(uploadUrl, { method: 'PUT', headers: requiredHeaders, body: image })).status, 200);
+  const committed = await api('artifacts_commit_upload', { artifactId, uploadId, path: 'large.png', mimeType: 'image/png',
+    digest: `sha256:${createHash('sha256').update(image).digest('hex')}`, size: image.length, idempotencyKey: randomUUID() });
+  assert.equal(committed.status, 201, committed.body);
+  const signed = await api('artifacts_publish_bundle', { artifactId, expectedCurrentReleaseId: null, idempotencyKey: randomUUID(),
+    files: [{ path: 'index.html', mimeType: 'text/html', text: '<img src="large.png">' }], assets: [{ path: 'large.png', uploadId }] });
+  assert.equal(signed.status, 201, signed.body);
 
   const seen = await terminal.stop();
   const peakMb = memoryMb('VmHWM');
