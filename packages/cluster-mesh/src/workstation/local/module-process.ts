@@ -1,4 +1,7 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { accessSync, constants, statSync } from 'node:fs';
+import { delimiter, isAbsolute, join } from 'node:path';
+import { isLocalCode } from './frame.js';
 import { LocalRefusal } from './server.js';
 
 export type LocalModuleName = 'memory' | 'messaging';
@@ -12,12 +15,16 @@ export type ExitDecision =
   | { readonly action: 'restart' }
   | { readonly action: 'paused' | 'stopped'; readonly reason: string };
 
+export interface ModuleLaunch {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly env: NodeJS.ProcessEnv;
+}
+
 export interface ModuleSpec {
   readonly name: LocalModuleName;
   /** Throws a `LocalRefusal` when the program is not installed. */
-  readonly launch: () => {
-    readonly command: string; readonly args: readonly string[]; readonly env: NodeJS.ProcessEnv;
-  };
+  readonly launch: () => ModuleLaunch;
   /** True when the module calls `runLocalModule`: it is running only once it says so. */
   readonly signalsReady: boolean;
   readonly stopGraceMs: number;
@@ -32,6 +39,14 @@ export interface LocalModuleStatus {
   readonly reason: string | undefined;
 }
 
+/** What this class needs from a child process. */
+export interface ModuleChild {
+  readonly pid?: number | undefined;
+  kill(signal: 'SIGTERM' | 'SIGKILL'): unknown;
+  on(event: 'message' | 'error', listener: (value: unknown) => void): unknown;
+  once(event: 'exit', listener: (code: number | null, signal: string | null) => void): unknown;
+}
+
 export const LOCAL_MODULE_READY = 'sentropic.local-module/ready';
 const RESTART_WINDOW_MS = 60_000;
 const RESTART_LIMIT = 5;
@@ -43,11 +58,49 @@ export function stopOnPermanentExit(code: number | null): ExitDecision {
   return code === 2 || code === 3 ? { action: 'stopped', reason: `exit-${code}` } : { action: 'restart' };
 }
 
+/** The first program of that name on the PATH. */
+export function findProgram(name: string, path: string | undefined): string | undefined {
+  for (const folder of (path ?? '').split(delimiter)) {
+    if (!isAbsolute(folder)) continue;
+    const candidate = join(folder, name);
+    try {
+      accessSync(candidate, constants.X_OK);
+      if (statSync(candidate).isFile()) return candidate;
+    } catch {
+      // Not in this folder.
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The same command, ended by the kernel when the service dies, even from a `kill -9`. Otherwise a
+ * survivor would keep the lock of the journal. The children of the command do not inherit this.
+ */
+export function endingWithService({ command, args, env }: ModuleLaunch): ModuleLaunch {
+  const setpriv = findProgram('setpriv', env.PATH);
+  if (!setpriv) throw new LocalRefusal('setpriv-not-installed');
+  return { command: setpriv, args: ['--pdeathsig', 'TERM', '--', command, ...args], env };
+}
+
+/**
+ * Own process group, so a Ctrl-C on the service reaches no module directly. Output goes straight to
+ * the journal: a pipe held by the service would break the CLI sessions that outlive it.
+ */
+function spawnModule(launch: ModuleLaunch, withSignal: boolean): ModuleChild {
+  const { command, args, env } = endingWithService(launch);
+  return spawn(command, args, {
+    env, detached: true, stdio: ['ignore', 'inherit', 'inherit', ...(withSignal ? ['ipc' as const] : [])],
+  });
+}
+
+export type SpawnModule = (launch: ModuleLaunch, withSignal: boolean) => ModuleChild;
+
 /** Owns one child process. It never touches another module, nor a process that the child started. */
 export class ModuleProcess {
   private state: LocalModuleState = 'off';
   private reason: string | undefined;
-  private child: ChildProcess | undefined;
+  private child: ModuleChild | undefined;
   private timer: NodeJS.Timeout | undefined;
   private restartTimes: number[] = [];
   private stopping = false;
@@ -114,20 +167,15 @@ export class ModuleProcess {
 
   private launch(): void {
     this.timer = undefined;
-    let child: ChildProcess;
+    let child: ModuleChild;
     try {
-      const { command, args, env } = this.spec.launch();
-      // Own process group, so a Ctrl-C on the service reaches no module directly. Output goes straight
-      // to the journal: a pipe held by the service would break the sessions that outlive it.
-      child = spawn(command, args, {
-        env, detached: true, stdio: ['ignore', 'inherit', 'inherit', ...(this.spec.signalsReady ? ['ipc' as const] : [])],
-      });
+      child = spawnModule(this.spec.launch(), this.spec.signalsReady);
     } catch (error) {
       this.move('stopped', error instanceof LocalRefusal ? error.code : 'module-not-launched');
       return;
     }
     if (child.pid === undefined) {
-      child.once('error', () => {});
+      child.on('error', () => {});
       this.move('stopped', 'module-not-launched');
       return;
     }
@@ -140,7 +188,7 @@ export class ModuleProcess {
     this.move(this.spec.signalsReady ? 'starting' : 'running', this.reason);
   }
 
-  private ended(code: number | null, signal: NodeJS.Signals | null): void {
+  private ended(code: number | null, signal: string | null): void {
     this.child = undefined;
     if (this.stopping) return;
     const decision = this.spec.onExit(code);
@@ -187,9 +235,10 @@ export async function runLocalModule(start: () => Promise<{ close(): Promise<voi
   try {
     running = await start();
   } catch (error) {
-    // The message may quote private data, so only a stable code is printed.
-    process.stderr.write(`module start failed: ${error instanceof LocalRefusal ? error.code : 'internal-error'}\n`);
-    host.exit(error instanceof LocalRefusal ? 2 : 1);
+    // A message may quote private data, so only a stable code is printed.
+    const code = (error as { readonly code?: unknown } | null)?.code;
+    process.stderr.write(`module start failed: ${isLocalCode(code) ? code : 'internal-error'}\n`);
+    host.exit(1);
     return;
   }
   if (stopped) close();
