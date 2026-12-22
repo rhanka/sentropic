@@ -23,9 +23,11 @@ import {
   type MemoryAccessAuthorityRequest, type MemoryAccessPort, type MemoryAccessPortOptions, type SessionCallerDirectory,
   type SessionFrontIngestInput, type SessionFrontIngestReceipt,
 } from './access-port.js';
+import { createJournalReader } from './journal-reader.js';
+import { assembleRecall, type RecallOptions } from './recall-view.js';
 import {
-  buildSessionContextBinding, MEMORY_CAPTURE_RIGHT, mcpMandateVerificationState, readSessionCallerFromMcpMeta,
-  type SessionCallerRefV1, type SessionMandateHeaderV1,
+  buildSessionContextBinding, MEMORY_CAPTURE_RIGHT, MEMORY_CONTEXT_ASSEMBLE_RIGHT, mcpMandateVerificationState, readSessionCallerFromMcpMeta,
+  type SessionCallerRefV1, type SessionMandateHeaderV1, type SessionReaderFactsV1,
 } from './session-binding.js';
 import { createHash } from 'node:crypto';
 
@@ -64,6 +66,8 @@ export interface MemoryServiceOptions extends Pick<MemoryAccessPortOptions,
   readonly governed?: EngramMemoryDefinitionOptions;
   /** The principal a verified mandate speaks for; its instance by default. */
   readonly principalOf?: (mandate: VerifiedH2AMandateV1) => string;
+  /** What a recall may read beside the journal. Absent: the service recalls nothing. */
+  readonly recall?: RecallOptions;
 }
 
 export interface ResolvedMemorySession {
@@ -100,6 +104,10 @@ export interface MemoryServiceCore {
   /** Ingest one session event or one cited turn of the caller's own session, for the verified principal. */
   ingest(input: unknown, authority: MemoryAccessAuthorityRequest, caller: { readonly principalRef: string; readonly session: SessionCallerRefV1 }):
     Promise<RawSessionEventReceipt | SessionFrontIngestReceipt>;
+  /** The recall block of the caller's own worktree and role, for a session start or a
+   * compaction. It records no event; undefined when the host composed no recall. `readerFacts`
+   * is the recorded authorisation of the calling CLI, read for this call; absent: references only. */
+  recall(session: SessionCallerRefV1, authority: MemoryAccessAuthorityRequest, readerFacts?: SessionReaderFactsV1): Promise<string | undefined>;
   /** Call one governed memory tool in process, under the binding `resolveSession` returned. */
   callTool(call: MemoryServiceToolCall): Promise<Record<string, unknown>>;
   /** The governed memory tools, and the hop activation that reads this service's callers. */
@@ -159,6 +167,12 @@ export const composeMemoryService = async (options: MemoryServiceOptions): Promi
         : { readySlices: [], syncState: 'queued-degraded', degradedBanner: userVisibleBanner };
     },
   });
+  const now = (): number => Date.parse(clock());
+  const reader = options.recall === undefined ? undefined : createJournalReader({ journal: sessionFront.journal, now,
+    retentionDays: options.recall.retentionDays, maxEvents: options.recall.maxEvents });
+  // The first recall must not wait for the index. An unreadable journal does not
+  // stop the service: the block says "unknown" and the index is tried again.
+  await reader?.ready().catch(() => undefined);
 
   const verifyRight = async (authority: MemoryAccessAuthorityRequest, right: string) => {
     const verification = await verifyH2AMandateCarrier(authority?.carrier, trustRoot, { now: clock() });
@@ -207,8 +221,9 @@ export const composeMemoryService = async (options: MemoryServiceOptions): Promi
       throw new MemoryAccessInputError('the session event cites a turn that is sealed differently');
     }
   };
+  const principalFor = (mandate: VerifiedH2AMandateV1): string => options.principalOf?.(mandate) ?? mandate.instance;
   const commitSessionFirst = async (envelope: RawSessionEventEnvelope, caller: VerifiedSessionCaller, principalRef?: string): Promise<void> => {
-    await callers.note(caller.session, principalRef ?? options.principalOf?.(caller.mandate) ?? caller.mandate.instance);
+    await callers.note(caller.session, principalRef ?? principalFor(caller.mandate));
     await sealCitedTurn(envelope);
   };
   const bindingOf = (envelope: RawSessionEventEnvelope, verification: H2AMandateVerification) =>
@@ -220,7 +235,10 @@ export const composeMemoryService = async (options: MemoryServiceOptions): Promi
     await commitSessionFirst(envelope, caller, principalRef);
     const binding = bindingOf(envelope, verification);
     const { recorded } = await sessionFront.journalFor(caller).noteSessionEvent(envelope, binding === undefined ? {} : { binding });
-    if (recorded.ok) return recorded.value;
+    if (recorded.ok) {
+      if (recorded.value.status === 'recorded') reader?.note(recorded.value);
+      return recorded.value;
+    }
     const { code, message, retryable } = recorded.error;
     if (retryable) throw new ClusterMeshMemoryDegradedError(message);
     if (code === 'INVALID_SCHEMA') throw new MemoryAccessInputError(message);
@@ -247,6 +265,17 @@ export const composeMemoryService = async (options: MemoryServiceOptions): Promi
       if (!named) throw new MemoryAccessInputError('the ingest body names another session than its call');
       return isSessionEventEnvelope(input) ? deliver(input, authority, principalRef)
         : port.ingestSessionTurn(input as unknown as SessionFrontIngestInput, authority);
+    }),
+    recall: (session: SessionCallerRefV1, authority: MemoryAccessAuthorityRequest, readerFacts?: SessionReaderFactsV1) => degradable(async () => {
+      if (options.recall === undefined || reader === undefined) return undefined;
+      const { mandate, verification } = await verifyRight(authority, MEMORY_CONTEXT_ASSEMBLE_RIGHT);
+      if (!await isEnrolled()) throw new MemoryJournalDisabledError();
+      const binding = buildSessionContextBinding({ call: { transport: 'journal', envelope: session }, identity: scope,
+        mandateVerification: { state: 'verified', verification }, readerFacts });
+      if (binding === undefined) throw new MemoryAccessInputError('the recall names no session');
+      // A session keeps its own text without an authorisation, so its caller is checked first.
+      await callers.note(session, principalFor(mandate));
+      return assembleRecall({ binding, decide: sessionFront.disclose, reader, options: options.recall, now: now() });
     }),
     callTool: async (call: MemoryServiceToolCall) => {
       if (tools === undefined || builtin === undefined) throw new Error('the memory service composes no governed tools');
