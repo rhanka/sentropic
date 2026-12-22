@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join, parse, resolve, sep } from "node:path";
 import { effectiveOrgInstances } from "../../org.js";
 import { canonicalAddress, listPresence } from "../local-files/index.js";
-import { localSessionOwner } from "../local-files/presence.js";
+import { launchedSession, launchedTerminal, localSessionOwner } from "../local-files/presence.js";
 import { createLocalStore } from "../local-files/store.js";
 import type { H2ASession } from "../../session.js";
 import { conductorFor, type ConductorForOptions } from "./conductor.js";
@@ -75,32 +75,42 @@ export function hasControlRole(store: ReturnType<typeof createLocalStore>, insta
     canonicalAddress(entry.instance) === canonical && entry.roles.includes("CONTROL"));
 }
 
-function checkDelegation(root: string, lane: string, main: string, ownsSession: (session: H2ASession) => boolean): void {
+function checkDelegation(
+  root: string, lane: string, main: string,
+  ownsSession: (session: H2ASession, live: readonly H2ASession[]) => boolean,
+): void {
   const targetLane = safeRealpath(lane) ?? lane;
   const targetMain = safeRealpath(main) ?? main;
   const home = resolvedHome();
   const live = listPresence(root, { sweep: false });
   const candidates = live.flatMap(session => {
-    if (!session.workspace?.path || !ownsSession(session)) return [];
+    if (!session.workspace?.path || !ownsSession(session, live)) return [];
     const path = safeRealpath(session.workspace.path);
     if (!path) return [];
     const exact = path === targetLane || path === targetMain;
     if (!exact && !isAllowedAncestor(path, targetMain, home)) return [];
     return [{ session, path, exact }];
   });
+  // A launched session owns two identities (its reader and its agent's MCP
+  // server); the seat may be held by either. Distinct identities that one
+  // launch does not bind are an ambiguous caller.
+  const launches = candidates.map(candidate => ({ ...candidate, rows: launchedSession(live, candidate.session) }));
   const instances = new Set(candidates.map(({ session }) => canonicalAddress(session.instance)));
-  if (instances.size !== 1) throw new Error(REFUSAL);
-  const instance = [...instances][0];
-  const authorized = candidates.filter(({ path, exact }) =>
-    exact || !hasCloserConductor(root, live, path, targetMain, instance));
+  if (instances.size === 0 || (instances.size > 1 && !launches.some(({ rows }) => {
+    const bound = new Set(rows.map(row => canonicalAddress(row.instance)));
+    return [...instances].every(instance => bound.has(instance));
+  }))) throw new Error(REFUSAL);
+  const authorized = launches.flatMap(({ rows, path, exact }) => rows.map(session => ({ session, path, exact })))
+    .filter(({ session, path, exact }) =>
+      exact || !hasCloserConductor(root, live, path, targetMain, session.instance));
   if (authorized.length === 0) throw new Error(REFUSAL);
   if (authorized.some(({ session }) => {
     const elected = conductorFor({ root, workspaceId: session.workspace!.id }).conductor;
-    return elected !== null && canonicalAddress(elected) === instance;
+    return elected !== null && canonicalAddress(elected) === canonicalAddress(session.instance);
   })) return;
   // CONTROL is the registered swarm role used by the central MCP policy.
   const store = createLocalStore({ root, allowVersionMismatch: true, initialize: false, disableConsentHistoryMaintenance: true });
-  if (!hasControlRole(store, instance)) throw new Error(REFUSAL);
+  if (!authorized.some(({ session }) => hasControlRole(store, session.instance))) throw new Error(REFUSAL);
 }
 
 /**
@@ -124,9 +134,9 @@ export function authorizeMcpVibeDelegation(root: string, lane: string, main: str
   delegatorTmuxSession: string;
 }): void {
   if (!caller) throw new Error(REFUSAL);
-  checkDelegation(root, lane, main, session => session.mirroredAt === undefined &&
+  checkDelegation(root, lane, main, (session, live) => session.mirroredAt === undefined &&
     canonicalAddress(session.instance) === canonicalAddress(caller.delegatorInstance) &&
-    (session.launchContext?.nativePty?.session ?? session.launchContext?.tmux?.session) === caller.delegatorTmuxSession);
+    launchedTerminal(live, session) === caller.delegatorTmuxSession);
 }
 
 export function authorizeCliVibeDelegation(lane: string, main: string): void {
