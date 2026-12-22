@@ -307,6 +307,7 @@
   - `e2e/Dockerfile`
   - `.security/**`, `scripts/security/sca-gate.test.mjs`
   - `scripts/ci/qualify-published-install.mjs`, `scripts/ci/qualify-published-install.test.mjs` (`BRP5-EX1`)
+  - `packages/cluster-mesh/tests/packaging/prepare.sh`, `packages/cluster-mesh/tests/packaging/tuple-strict.spec.ts`, `packages/cluster-mesh/tests/storage/cold-workspace.sh` (`BRP5-EX2`)
 - **Conditional Paths** (`BRP5-EXn` required): `Makefile`, `docker-compose*.yml`, `.github/workflows/**`.
 - **Forbidden Paths**: every other path, including `scripts/ci/optional-peer-pins.json`.
 - **Exception process**:
@@ -314,6 +315,10 @@
     - Rationale: published `@sentropic/engram@0.36.0` pins `parse5` 7.3.0 exactly, and no covered lock or catalog profile serves that version any more, so the cluster-mesh install lane fails with ETARGET.
     - Impact: the lane qualifies engram with the patched parser and fails if any other `parse5` below 8.1.1 is resolved, or if the post-install lock is missing, unreadable or empty. Real consumers of cluster-mesh still resolve `parse5` 7.3.0 through engram 0.36.0 until engram publishes a fixed release.
     - Rollback: remove the override as soon as engram publishes on `parse5` >= 8.1.1; reverting the commit restores the previous script.
+  - [x] `BRP5-EX2` (granted by the conductor): the same engram-only `parse5` 8.1.1 override in the `latest` fixture of the packed-consumer lane and in the durable-memory consumer of `cold-workspace.sh`.
+    - Rationale: `latest` installs every cluster-mesh peer, engram 0.36.0 included, from the frozen registry, which serves only `parse5` 8.1.1 on this branch; `validate-cluster-mesh (lazy)` failed on `639b47724`. The durable-memory consumer installs engram 0.36.0 the same way.
+    - Impact: the strict published tuple is proven with the patched `parse5`, not with what a real consumer gets from engram 0.36.0 today. A new assertion checks that 8.1.1 is the only `parse5` installed. The `cold-workspace.sh` path is `unverified`: no CI job of this PR or of `main` runs it (only `make memory-stage-b` and `qualify-engram-e2`, reserved for `feat/engram-e2-integration`); its shell syntax and generated `package.json` were checked. Test files only, no version bump.
+    - Rollback: same removal condition as `BRP5-EX1`.
 
 ### Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline**: reproduce the SCA gate failure; confirm GHSA-wp8c-jm64-5g84 covers `>=7.0.0 <8.1.1`, patched in 8.1.1; read PRs #1312, #1313 and rhanka/h2a#1252.
@@ -325,22 +330,23 @@
   - [x] `make test-api-security-sca ENV=test-sec-parse5-b` and `make test-ui-security-sca ENV=test-sec-parse5-b`
   - [x] `make test-security-sca-gate ENV=test-sec-parse5`: 0 unregistered findings.
   - [x] `make ci-build-e2e-target REGISTRY=local ENV=e2e-sec-parse5`: image built, Chromium probe passed with glib 2.88.4-r1.
-  - [ ] `make test-e2e-security-container REGISTRY=local ENV=e2e-sec-parse5`: `unverified` locally (see `BRP5-FL3`); proven by CI job `security-container-e2e`.
+  - [x] `make test-e2e-security-container REGISTRY=local ENV=e2e-sec-parse5`: `unverified` locally (see `BRP5-FL3`); CI job `security-container-e2e` passed on `639b47724`.
   - [x] `make qualify-published-install PKG=@sentropic/cluster-mesh@0.45.0` with the CI peer list: pass, `parse5` 8.1.1 under engram.
-  - [ ] `make test-qualify-published-install ENV=test-sec-parse5`: the four new tests pass, the fail-closed one seen red first; five existing tests fail locally with `kill EACCES`, identically on the unmodified script (see `BRP5-FL3`); proven by CI job `validate-publishable-manifests`.
+  - [x] `make test-qualify-published-install ENV=test-sec-parse5`: the four new tests pass, the fail-closed one seen red first; five existing tests fail locally with `kill EACCES`, identically on the unmodified script (see `BRP5-FL3`); CI job `validate-publishable-manifests` passed on `639b47724`.
   - [x] `make test-ci-lockfile-installs ENV=test-sec-parse5`: 32/32.
   - [x] `make test-pages SCOPE="tests/head-prefix.test.ts tests/artifact-frame.test.ts" ENV=test-sec-parse5-pages`: 32/32.
-  - [ ] `make test-pages ENV=test-sec-parse5`: 315 tests reported ok, but the local run did not exit (see `BRP5-FL3`); proven by CI job `validate-pages`.
+  - [x] `make test-pages ENV=test-sec-parse5`: 315 tests reported ok, but the local run did not exit (see `BRP5-FL3`); CI job `validate-pages` passed on `639b47724`.
   - [x] `make test-ui API_PORT=8742 UI_PORT=5142 MAILDEV_UI_PORT=1042 ENV=test-sec-parse5` (jsdom 24 with parse5 8): local image build lost its daemon connection; CI job `test-ui` passed on `24f150d66`.
   - [x] `make typecheck-skills test-skills ENV=test-sec-parse5` (image-size): CI job `validate-skills` passed on `24f150d66`.
-  - [ ] `make typecheck-cluster-mesh ENV=test-sec-parse5` (engram profiles): proven by CI jobs `validate-cluster-mesh (*)`.
+  - [x] `make typecheck-cluster-mesh ENV=test-sec-parse5` (engram profiles): CI job `validate-cluster-mesh (source)` passed on `639b47724`.
+  - [ ] `make -f packages/cluster-mesh/packaging.mk test-lazy-package ENV=test-sec-parse5-lazy`: 170 of 176 pass locally, including the nine tests that failed in CI on `639b47724` and the new `parse5` assertion. The six local failures are 5 s test timeouts on an overloaded host; the same six passed in CI on `639b47724`. Proven by CI job `validate-cluster-mesh (lazy)`.
   - [ ] Merge condition (review of `24f150d66`): on the final head, `security-container-e2e`, the install lane, `validate-pages`, `test-ui`, `validate-skills` and the cluster-mesh typecheck are all green.
 - [ ] **Lot 5 — PR**: push, open a draft PR, do not merge. No UAT: no user-facing surface changes.
 
 ### Feedback Loop
 - [x] `BRP5-FL1` — `acknowledge`: install lane ETARGET handled through `BRP5-EX1`; the conductor asks engram for a fixed release.
 - [x] `BRP5-FL2` — `acknowledge` (owner decision, 2026-12-21): register entry `npm_audit_ci_catalog_zod_high` renewed for two weeks (review_due 2027-01-04), this entry only. Retirement is not part of this branch: raise the auth-hono floor and move its tests to a zod 4 release, and override zod in the comments profile.
-- [ ] `BRP5-FL3` — `attention`: the local host blocks two checks. Its AppArmor profile denies signals to child processes (`kill EACCES`, documented next to `PAGES_TEST_APPARMOR` in the Makefile). The container scan target also mounts `/var/run/docker.sock`, while the image was built through the `kiri` socket; the first scan answered "No such image". Both checks must be read from CI.
+- [x] `BRP5-FL3` — `acknowledge`: the local host blocks two checks. Its AppArmor profile denies signals to child processes (`kill EACCES`, documented next to `PAGES_TEST_APPARMOR` in the Makefile). The container scan target also mounts `/var/run/docker.sock`, while the image was built through the `kiri` socket; the first scan answered "No such image". Both checks passed in CI on `639b47724`.
 - [x] `BRP5-FL4` — `acknowledge` (owner decision, 2026-12-21): GHSA-fc4x-77cm-c82f / CVE-2026-127109, promzard 3.0.1 bundled in npm 11.21.3, accepted until 2027-01-04 in two locations: `e2e/npm-toolchain` and `ci-catalog`. No fixed release exists. Planned fix, in a separate PR: remove `npm init` from its four callers (`packages/cluster-mesh/tests/packaging/stateful-consumer.sh:28`, `packages/cluster-mesh/tests/storage/postgres.mk:139`, `Makefile:2389`, `Makefile:2416`) and check again for a fixed npm before 2027-01-04.
 - [x] `BRP5-FL5` — `acknowledge`: no committed positive-path fixture for the engram override. It would need the public registry for `parse5` 8.1.1 inside an offline suite; the real `@sentropic/cluster-mesh@0.45.0` qualification covers that path.
 - [x] `BRP5-FL6` — `acknowledge`: this branch carries two exceptions in total, both by owner decision of 2026-12-21 and due 2027-01-04: zod 3.25.76 (renewed, one entry) and promzard 3.0.1 (new, two entries).

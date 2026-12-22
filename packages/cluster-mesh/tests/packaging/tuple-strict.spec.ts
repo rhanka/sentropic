@@ -44,4 +44,12 @@ describe.skipIf(!enabled)('strict published tuple', () => {
   it('passes topology preflight on the strict tuple', () => {
     expect(nodeJson(fixtureDir('latest'), PREFLIGHT)).toEqual({ topology: 1 });
   });
+
+  // BRP5-EX2: the tuple is proven with the patched parse5, not with the 7.3.0 that engram 0.36.0 pins.
+  it('installs only the patched parse5 under the engram peer', () => {
+    const lock = JSON.parse(read(join(fixtureDir('latest'), 'package-lock.json'))) as { packages: Record<string, { version?: string }> };
+    const versions = Object.entries(lock.packages).filter(([key]) => /(?:^|\/)node_modules\/parse5$/u.test(key)).map(([, entry]) => entry.version);
+    expect(lock.packages['node_modules/@sentropic/engram']?.version).toMatch(/^0\.36\./u);
+    expect(versions).toEqual(['8.1.1']);
+  });
 });
