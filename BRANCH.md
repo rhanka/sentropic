@@ -10,7 +10,7 @@ Assemble the five memory lanes of `@sentropic/cluster-mesh` into one working loc
 - Make-only workflow, no direct Docker commands, no Python; one cold-workspace run at a time on the workstation, each with a time limit.
 - `API_PORT=8774 UI_PORT=5174 MAILDEV_UI_PORT=1074`, reserved and unused: no compose service is started.
 - `ENV=test-memory-host` is the last argument of every `make` command; never `ENV=dev`.
-- Baseline `origin/main` `24a4c1ac2`. No force-push, no attribution trailer. All new text in English.
+- Baseline `origin/main` `24a4c1ac2`, then main merged at `e6819a744`. No force-push, no attribution trailer. All new text in English.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
@@ -60,11 +60,11 @@ Assemble the five memory lanes of `@sentropic/cluster-mesh` into one working loc
     - [ ] `make test-cluster-mesh SCOPE=tests/memory-host/local-service.spec.ts ENV=test-memory-host`
     - [ ] API, UI and E2E tests: N-A.
 - [ ] **Lot 2 — Merge of the lanes** (heads assembled early to find misfits; a box is checked when the approved head is merged)
-  - [ ] A6 `feat/memory-sqlite-rows`, assembled at `b6e2105ed`
+  - [ ] A6 `feat/memory-sqlite-rows`, assembled at `19b18828f`
   - [ ] S1 `feat/mesh-local-service`, assembled at `ec976de14`
   - [ ] A1 `feat/memory-host-core`, assembled at `579264450`
   - [ ] A2 `feat/memory-host-recall`, assembled at `625cca6fd`
-  - [ ] A3 and A4 `feat/memory-host-hooks`, assembled at `6b4ecd477`
+  - [ ] A3 and A4 `feat/memory-host-hooks`, assembled at `430a836ec`
 - [ ] **Lot 3 — Release**
   - [x] `package.json`: command `cluster-mesh`, published files, version 0.47.0; root `package-lock.json`.
   - [x] `CHANGELOG.md`, `src/memory/host-entry.ts`, `src/modules/catalog.ts`.
