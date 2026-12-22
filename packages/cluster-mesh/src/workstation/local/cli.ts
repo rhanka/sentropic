@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { callLocalSocket, LocalCallError } from './client.js';
 import type { LocalModuleStatus } from './module-process.js';
 import type { LocalServiceStatus } from './service.js';
-import { assertPrivateDirectory, assertRecoverableFilesystem, assertSocketPathLength, localServicePaths } from './paths.js';
+import { assertPrivateDirectory, assertSocketPathLength, localServicePaths } from './paths.js';
 
 // Only light imports above: hooks go through this file at every turn of a CLI.
 
@@ -81,7 +81,8 @@ function describe(status: LocalServiceStatus): string[] {
 }
 
 const NOT_RETRIED: ReadonlySet<string> = new Set(
-  ['local-path-unsafe', 'local-path-too-long', 'local-state-filesystem-unsupported', 'module-settings-invalid']);
+  ['local-path-unsafe', 'local-path-too-long', 'local-state-filesystem-unsupported', 'local-machine-id-missing',
+    'module-settings-invalid']);
 
 async function serve(deps: LocalCliDeps): Promise<number> {
   const { serveLocal } = await import('./service.js');
@@ -129,9 +130,9 @@ async function doctor(deps: LocalCliDeps): Promise<number> {
       return undefined;
     }
   };
-  await check('state folder', () => {
+  await check('state folder', async () => {
     assertPrivateDirectory(paths.stateDir, deps.uid);
-    assertRecoverableFilesystem(paths.stateDir);
+    (await import('./service.js')).assertRecoverable(paths.stateDir);
   });
   await check('runtime folder', () => {
     assertSocketPathLength(paths.controlSocket);
