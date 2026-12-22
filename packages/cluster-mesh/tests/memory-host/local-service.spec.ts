@@ -2,6 +2,7 @@
 // the hook command are the real programs, compiled from this package.
 import { existsSync, rmSync, statSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRecallScreen, findLostStore } from '../../src/memory-host/module-main.js';
 import type { MemoryHostStatus } from '../../src/memory-host/host-contract.js';
@@ -10,6 +11,8 @@ import { alive, compilePackage, createAccount, holdOpening, type Account } from 
 
 /** What every hook must respect, the start of its process included. */
 const HOOK_LIMIT_MS = 2_000;
+/** Longer than the 9 s in which a memory process that waits for nothing must close. */
+const LONG_OPENING_MS = 12_000;
 const typed = (prompt: string) => ({ hook_event_name: 'UserPromptSubmit', prompt });
 
 // Each case runs several real programs, and each commit reaches the disk.
@@ -98,6 +101,7 @@ describe('memory in the installed local service', { timeout: 90_000 }, () => {
     expect((await account.hook('claude', typed('Sent just before the stop.'))).ms).toBeLessThan(HOOK_LIMIT_MS);
     service.child.kill('SIGTERM');
     await vi.waitFor(() => { expect(existsSync(account.socket('control.sock'))).toBe(false); }, { timeout: 5_000 });
+    await delay(LONG_OPENING_MS); // the opening of a large journal lasts longer than an ordinary stop
     held.open();
     expect((await service.ended).code).toBe(0);
     account.serve();
