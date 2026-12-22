@@ -1,8 +1,8 @@
 [Unit]
 Description=Sentropic local service (memory and messaging modules)
 Documentation=https://github.com/rhanka/sentropic
-StartLimitIntervalSec=60
-StartLimitBurst=5
+# 0: systemd never gives up. Five quick crashes must not leave both modules off until somebody notices.
+StartLimitIntervalSec=0
 
 [Service]
 Type=exec
