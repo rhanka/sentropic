@@ -25,7 +25,7 @@ export function describeError(error: unknown): string {
   return [`${error.constructor.name}${typeof code === 'string' ? ` ${code}` : ''}`, ...frames].join('\n');
 }
 
-export function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
+function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
   let state: FunctionState = 'starting';
   let ready = false;
   let settled = false;
@@ -142,6 +142,28 @@ export function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
       const code = await exited;
       clearTimeout(limit);
       return !cut && code === 0;
+    },
+  };
+}
+
+export type Supervisor = ReturnType<typeof createSupervisor>;
+
+export function createSupervisor(specs: readonly FunctionSpec[], { timings, log = console.error }: {
+  timings?: Partial<Timings>; log?: Log;
+} = {}) {
+  const functions = specs.map((spec) => ({ spec, supervised: supervise(spec, { ...defaultTimings, ...timings }, log) }));
+  let stopped: Promise<boolean> | undefined;
+  return {
+    start() { for (const { supervised } of functions) supervised.launch(); },
+    /** Every function has started, refused, or failed once: a broken one must not have the pod killed. */
+    started: () => functions.every(({ supervised }) => supervised.settled()),
+    ready: () => stopped === undefined && functions.some(({ supervised }) => supervised.status().ready),
+    status: (): Record<string, FunctionStatus> =>
+      Object.fromEntries(functions.map(({ spec, supervised }) => [spec.name, supervised.status()])),
+    /** Stops every thread together. Resolves to `true` when all of them stopped by themselves. */
+    stop() {
+      stopped ??= Promise.all(functions.map(({ supervised }) => supervised.stop())).then((clean) => clean.every(Boolean));
+      return stopped;
     },
   };
 }
