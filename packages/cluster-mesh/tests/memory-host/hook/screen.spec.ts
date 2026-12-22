@@ -31,15 +31,20 @@ describe('screen', () => {
       .toEqual({ text: '[masked], [masked], [masked] and [masked]; [masked]2, [masked]Portal.', masked: 6 });
   });
 
+  it('counts the marks that the text already had', () => {
+    names('Acme');
+    expect(screen('KVM_PWD=[masked] for [masked] and Acme')).toEqual({ text: 'KVM_PWD=[masked] for [masked] and [masked]', masked: 3 });
+  });
+
   it('does not touch a word that only contains a name', () => {
     names('Total');
     expect(screen('totalement subtotal')).toEqual({ text: 'totalement subtotal', masked: 0 });
   });
 
-  it('leaves a text without a match byte for byte', () => {
+  it('leaves a text without a match as the service stores it', () => {
     names('Acme');
     const text = 'e\u0301te\u0301 — déjà vu';
-    expect(screen(text)?.text).toBe(text);
+    expect(screen(text)?.text).toBe(text.normalize('NFC'));
   });
 
   it('refuses to work with a list that is not private', () => {
