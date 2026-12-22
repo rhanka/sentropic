@@ -24,6 +24,8 @@ export const createMemoryHost = async (options: MemoryHostOptions): Promise<Memo
     screenText: options.screenText ?? ((text: string) => (matchSecretRule(text) === null ? text : null)) };
   const startedAt = clock().toISOString();
   const journals = new Map<string, Promise<WorkspaceJournal>>();
+  /** The messages accepted and not answered yet: a stop waits for them, wherever they wait. */
+  const accepted = new Set<Promise<HookReplyV1>>();
   const closing = new AbortController();
   let closed = false;
 
@@ -31,7 +33,6 @@ export const createMemoryHost = async (options: MemoryHostOptions): Promise<Memo
   const open = (workspace: EnrolledWorkspaceV1): Promise<WorkspaceJournal> => {
     const known = journals.get(workspace.workspaceId);
     if (known !== undefined) return known;
-    if (closed) return Promise.reject(new Error('the memory host is closed'));
     const opening = openWorkspaceJournal(workspace, journalOptions);
     journals.set(workspace.workspaceId, opening);
     opening.catch(() => journals.delete(workspace.workspaceId));
@@ -77,7 +78,6 @@ export const createMemoryHost = async (options: MemoryHostOptions): Promise<Memo
     const session: SessionCallerRefV1 = { sessionPseudoId: journal.pseudonyms.session(client.cli, message.sessionId),
       derivedWorktreeId: journal.pseudonyms.worktree(workspace.root) };
     const { moment, text = '' } = message;
-    // Not refused when the host closes meanwhile: a message already received is written before the journal closes.
     const settled = await journal.inOrder(async () => {
       await journal.applyDecisions(workspace);
       if (isRecordedMoment(moment)) return reply(OUTCOMES[await journal.record({ workspace, client, session, moment, text })]);
@@ -105,6 +105,7 @@ export const createMemoryHost = async (options: MemoryHostOptions): Promise<Memo
   const close = async (): Promise<void> => {
     closed = true;
     closing.abort();
+    await Promise.all(accepted);
     const open = [...journals.values()];
     journals.clear();
     await Promise.all(open.map(async (opening) => (await opening.catch(() => undefined))?.close()));
@@ -124,8 +125,12 @@ export const createMemoryHost = async (options: MemoryHostOptions): Promise<Memo
 
   return Object.freeze({
     status, close,
-    handle: (request: MemoryHostRequest) => (request.operation === 'status' ? status()
-      : hook(request.token, request.message).catch((error: unknown) => reply(refusalOf(error)))),
+    handle: (request: MemoryHostRequest) => {
+      if (request.operation === 'status') return status();
+      const answer = hook(request.token, request.message).catch((error: unknown) => reply(refusalOf(error)));
+      accepted.add(answer);
+      return answer.finally(() => accepted.delete(answer));
+    },
   });
 };
 
