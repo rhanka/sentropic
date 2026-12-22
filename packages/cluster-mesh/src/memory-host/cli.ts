@@ -20,7 +20,8 @@ export interface MemoryCliDeps {
   readonly openTty?: () => ConsentTtyPort;
   /** Ask the running service. It rejects when the service does not answer. */
   readonly callService?: (request: MemoryHostRequest) => Promise<unknown>;
-  /** What the service says of its memory module, from another process: the memory cannot answer while it loads. */
+  /** What the service says of its memory module, from another process: the memory cannot answer while it loads.
+   * The `state` of its status, or `degraded` when that flag is set on a module that is not serving. */
   readonly moduleState?: () => Promise<string | undefined>;
 }
 export type MemoryCommand = (args: readonly string[], deps: MemoryCliDeps) => Promise<number>;
@@ -89,16 +90,22 @@ const askStatus = async (deps: MemoryCliDeps): Promise<MemoryHostStatus | undefi
   }
 };
 
-const OPENING = 'opening. Messages sent now are kept and written once it is open.';
-const isOpening = async (deps: MemoryCliDeps): Promise<boolean> => {
-  try { return await deps.moduleState?.() === 'starting'; } catch { return false; }
+/** The states of the service in which the memory comes back by itself. */
+const COMING_BACK = new Map([
+  ['starting', 'opening. Messages sent now are kept and written once it is open.'],
+  ['restarting', 'restarting by itself. A message sent before it is open again may not be kept.'],
+  ['degraded', 'failing, and tried again by itself. A message sent now may not be kept.'],
+]);
+const comingBack = async (deps: MemoryCliDeps): Promise<string | undefined> => {
+  try { return COMING_BACK.get(await deps.moduleState?.() ?? ''); } catch { return undefined; }
 };
 
 const status: MemoryCommand = async (args, deps) => {
   read(args, []);
   const live = await askStatus(deps);
   if (live === undefined) {
-    deps.out(await isOpening(deps) ? `Memory: ${OPENING}` : 'Service: not reached.');
+    const state = await comingBack(deps);
+    deps.out(state === undefined ? 'Service: not reached.' : `Memory: ${state}`);
     deps.out('Enrolment on disk:');
     for (const workspace of readEnrolment(deps.stateDir).workspaces) {
       deps.out(`${workspace.workspaceId}: recording ${isRecording(workspace) ? 'on' : 'off'}, position unknown`);
@@ -117,8 +124,10 @@ const status: MemoryCommand = async (args, deps) => {
 
 const doctor: MemoryCommand = async (args, deps) => {
   read(args, []);
-  const service: DoctorLine = await askStatus(deps) !== undefined ? { level: 'ok', check: 'service', detail: 'answers' }
-    : await isOpening(deps) ? { level: 'fail', check: 'Memory', detail: OPENING } : { level: 'fail', check: 'service', detail: 'not reached' };
+  const answers = await askStatus(deps) !== undefined;
+  const state = answers ? undefined : await comingBack(deps);
+  const service: DoctorLine = answers ? { level: 'ok', check: 'service', detail: 'answers' }
+    : state !== undefined ? { level: 'fail', check: 'Memory', detail: state } : { level: 'fail', check: 'service', detail: 'not reached' };
   const lines = [...diagnoseMemoryState(deps.stateDir, now(deps)), service];
   for (const { level, check, detail } of lines) deps.out(`${level.padEnd(4)}  ${check}: ${detail}`);
   return lines.some(({ level }) => level === 'fail') ? REFUSED : DONE;

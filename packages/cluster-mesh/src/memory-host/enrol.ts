@@ -126,8 +126,7 @@ const writeEnrolment = (accepted: { readonly root: string; readonly clients: rea
       const mandate = issueMandate({ instance: clientInstance(cli), role: 'CONDUCTOR', workspaceId, rights: CLIENT_RIGHTS, issuedAt, expiresAt });
       const token = mintToken();
       keys.push(mandate.key);
-      // Not synced: the enrolment holds its digest, so a lost token is refused and `doctor` asks for a new enrolment.
-      writePrivateFile(deps.stateDir, paths.tokenFile(workspaceId, cli), token, true);
+      writePrivateFile(deps.stateDir, paths.tokenFile(workspaceId, cli), token);
       return { cli, tokenSha256: tokenDigest(token), kid: mandate.key.kid, mandate: mandate.carrier, issuedAt, expiresAt };
     });
     const readers: AuthorizedReaderV1[] = [

@@ -1,6 +1,6 @@
 // A temporary home for the memory host: never the home or the state of the
 // person who runs the tests. The terminal is a fake that reads the screen.
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { enrolWorkspace, type EnrolRequest } from '../../src/memory-host/enrol.js';
@@ -11,6 +11,8 @@ import { readEnrolment } from '../../src/memory-host/registry.js';
 import type { HookMessageV1, HookReplyV1 } from '../../src/memory-host/wire.js';
 import type { ConsentTtyPort } from '../../src/workstation/consent/tty-prompt.js';
 
+/** Private files are synced one by one: in memory, a busy disk does not slow the tests. */
+export const TEMPORARY = existsSync('/dev/shm') ? '/dev/shm' : tmpdir();
 export const NOW = new Date('2026-12-22T14:00:00.000Z');
 export const DAY = 86_400_000;
 export const CLIS = ['claude', 'codex', 'muse', 'vibe', 'agy'] as const;
@@ -47,7 +49,7 @@ export const makeWorktree = (path: string): string => {
 };
 
 export const createHome = (): Home => {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), 'mem-host-')));
+  const home = realpathSync(mkdtempSync(join(TEMPORARY, 'mem-host-')));
   const stateDir = join(home, 'state', 'memory');
   const root = makeWorktree(join(home, 'src', 'Demo Project'));
   const time = { now: new Date(NOW) };
