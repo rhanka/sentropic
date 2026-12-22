@@ -12,9 +12,12 @@
  * released that the moment `up` returned), so this module uses the record
  * layout that module documents — complete, fsynced, published by an exclusive
  * hard link, never replacing a live owner — and takes the exclusive-create
- * fallback where the filesystem cannot link. Reclaiming a stale record stays
- * the store's business (`liveness`); this module only reports the holder so the
- * operator can act.
+ * fallback where the filesystem cannot link.
+ *
+ * A killed worker cannot release its record, and nobody else can do it on its
+ * behalf. So a record is reclaimed when, and only when, its owner is PROVEN
+ * dead on this host (`ownerProvenDead`). Every doubt keeps the refusal, and the
+ * operator still sees the holder.
  */
 
 import { closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
@@ -22,6 +25,9 @@ import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 
+import { syncDirectory } from "../identity/durable.js";
+import { withLockSync } from "../local-files/locks.js";
+import { classifyLiveness, makeLockRec, me, parseLockRec, procStartInfo, type LockRec } from "../local-files/succession-lock.js";
 import type { NodeKeyOptions } from "./keyring.js";
 import { resolveNodeKeyDir } from "./keyring.js";
 
@@ -67,7 +73,25 @@ export function resolveRunnerLockPath(options: NodeKeyOptions = {}): string {
   return join(resolveNodeKeyDir(options), RUNNER_LOCK_FILENAME);
 }
 
-function parseOwner(raw: string): RunnerLockOwner | null {
+/**
+ * The record on disk. `provenance` (machine, boot, pid namespace, process start)
+ * is what tells a live owner from a reused pid; versions before 0.48.2 did not
+ * write it. It stays internal: `status` prints the owner, not the machine id.
+ */
+interface RunnerLockRecord extends RunnerLockOwner {
+  readonly provenance?: LockRec | "malformed";
+}
+
+function parseProvenance(raw: unknown, pid: number): LockRec | "malformed" {
+  try {
+    const rec = parseLockRec(raw);
+    return rec.pid === pid ? rec : "malformed";
+  } catch {
+    return "malformed";
+  }
+}
+
+function parseOwner(raw: string): RunnerLockRecord | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -89,19 +113,100 @@ function parseOwner(raw: string): RunnerLockOwner | null {
     pid: rec["pid"],
     hostname: rec["hostname"],
     startedAt: rec["startedAt"],
-    token: rec["token"]
+    token: rec["token"],
+    ...(rec["provenance"] !== undefined ? { provenance: parseProvenance(rec["provenance"], rec["pid"]) } : {})
   };
+}
+
+function pidIsAbsent(pid: number): boolean {
+  if (pid <= 0) return false; // a group or a wildcard, never one process
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
+
+/**
+ * Is the owner of this record certainly gone? `false` means "alive or unknown".
+ *
+ * - Another hostname: unknown, whatever its pid looks like from here.
+ * - No provenance (record of an earlier version): only an absent pid is a proof.
+ *   A pid that exists may have been reused, but nothing in the record shows it.
+ * - Provenance of this very boot and pid namespace: an absent pid is a proof, and
+ *   so is a pid whose process started at another time (the pid was reused).
+ * - Otherwise the store's own classifier decides, which adds one case: the same
+ *   machine, rebooted since.
+ */
+function ownerProvenDead(record: RunnerLockRecord): boolean {
+  if (record.hostname !== hostname()) return false;
+  const seen = record.provenance;
+  if (seen === undefined) return pidIsAbsent(record.pid);
+  if (seen === "malformed") return false;
+  const self = me();
+  if (seen.boot !== null && seen.boot === self.boot && seen.ns !== null && seen.ns === self.ns) {
+    if (pidIsAbsent(seen.pid)) return true;
+    const start = procStartInfo(seen.pid)?.start;
+    if (
+      seen.start !== null && start !== undefined && seen.timeNs !== null && seen.timeNs === self.timeNs &&
+      seen.start.startsWith("proc:") && start.startsWith("proc:") && seen.start !== start
+    ) {
+      return true;
+    }
+  }
+  return classifyLiveness(seen, self, { protocol: "identity" }).verdict === "dead";
+}
+
+function readRecord(path: string): RunnerLockRecord | null {
+  try {
+    return parseOwner(readFileSync(path, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/** Is there a record whose owner is proven dead on this host? */
+export function isRunnerLockOwnerDead(options: NodeKeyOptions = {}): boolean {
+  const record = readRecord(resolveRunnerLockPath(options));
+  return record !== null && ownerProvenDead(record);
+}
+
+/**
+ * Remove the record of an owner proven dead on this host. Returns whether it was
+ * removed.
+ *
+ * Two `up` can see the same dead record. Removals are serialized, and each one
+ * proves the death again on the record it is about to remove: the second finds
+ * the record its rival published meanwhile, and leaves it alone.
+ */
+export function removeDeadRunnerLock(options: NodeKeyOptions = {}): boolean {
+  const path = resolveRunnerLockPath(options);
+  if (!isRunnerLockOwnerDead(options)) return false;
+  try {
+    return withLockSync(
+      `${path}.reclaim`,
+      () => {
+        if (!isRunnerLockOwnerDead(options)) return false;
+        unlinkSync(path);
+        syncDirectory(dirname(path));
+        return true;
+      },
+      { timeoutMs: RUNNER_LOCK_WAIT_MS }
+    );
+  } catch {
+    return false; // not reclaimed: the caller keeps refusing
+  }
 }
 
 /** Report the current holder without claiming anything. */
 export function readRunnerLockOwner(
   options: NodeKeyOptions = {}
 ): RunnerLockOwner | null {
-  try {
-    return parseOwner(readFileSync(resolveRunnerLockPath(options), "utf8"));
-  } catch {
-    return null;
-  }
+  const record = readRecord(resolveRunnerLockPath(options));
+  if (record === null) return null;
+  const { provenance: _internal, ...owner } = record;
+  return owner;
 }
 
 /**
@@ -122,7 +227,8 @@ function publish(path: string, owner: RunnerLockOwner): "published" | "exists" {
   } catch {
     // a parent that cannot be created is reported by the write below
   }
-  const raw = Buffer.from(`${JSON.stringify(owner)}\n`, "utf8");
+  const record: RunnerLockRecord = { ...owner, provenance: makeLockRec(owner.token) };
+  const raw = Buffer.from(`${JSON.stringify(record)}\n`, "utf8");
   const staging = `${path}.tmp-${owner.token}`;
   const fd = openSync(staging, "wx", 0o600);
   try {
@@ -199,8 +305,9 @@ const defaultSleep = (ms: number): void => {
 };
 
 /**
- * Claim the runner slot. A live record is a refusal, never a takeover: a
- * competing `up` cannot decide that another process is dead.
+ * Claim the runner slot. A live record is a refusal, never a takeover. The
+ * record of an owner proven dead on this host is removed first: the publication
+ * below stays exclusive, so one claimant wins.
  */
 export function acquireRunnerLock(options: AcquireRunnerLockOptions = {}): RunnerLockResult {
   const path = resolveRunnerLockPath(options);
@@ -222,6 +329,7 @@ export function acquireRunnerLock(options: AcquireRunnerLockOptions = {}): Runne
   for (;;) {
     const holder = readRunnerLockOwner(options);
     if (holder !== null) {
+      if (removeDeadRunnerLock(options)) continue;
       if (now() - startedAtMs < waitMs) {
         sleep(pollMs);
         continue;

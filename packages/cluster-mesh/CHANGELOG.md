@@ -23,6 +23,15 @@
   link, and for `recovery-required` it says that the owner must
   confirm the recovery on the site page (new field
   `status.linkAdvice`, `null` otherwise).
+- `h2a remote up` takes `.runner.lock` back when its owner is proven
+  dead on this host; before, a killed worker blocked every later `up`
+  with `runner-lock-held`. A lock of another host, of a live process,
+  or with any doubt is still refused. The lock record gains a
+  `provenance` field (machine, boot, pid namespace, process start),
+  which exposes a reused pid; `readRunnerLockOwner` and `status` do
+  not return it. For a record written by an earlier version, only an
+  absent pid is a proof. `down` no longer signals a pid that was
+  reused.
 
 ## 0.48.1
 
