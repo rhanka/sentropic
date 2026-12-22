@@ -166,6 +166,16 @@ model is told not to conclude that the memory is empty:
 Until a block has come, the hook asks for it again at each message of the owner.
 What is said while the service does not answer is not recorded.
 
+When memory stops while it is still opening its journal, the service waits up to
+45 s so that the messages it has already accepted are written. If that is not
+enough, `cluster-mesh status` and `cluster-mesh doctor` say that messages may have
+been lost, with the date and time of that stop and their number if it is known,
+until the next stop without a loss. After a power cut, or if memory crashes outside
+a stop, no such notice is shown.
+
+`cluster-mesh serve` needs a valid `/etc/machine-id`, and a state folder on ext4,
+xfs, btrfs or f2fs.
+
 | Reason | What to do |
 | --- | --- |
 | `local-socket-missing`, `local-socket-refused` | Start the service: `cluster-mesh status` |

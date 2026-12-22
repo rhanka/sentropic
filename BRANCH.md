@@ -37,7 +37,6 @@ Assemble the five memory lanes of `@sentropic/cluster-mesh` into one working loc
 - `attention`: main carries 0.45.1; #1311 claims 0.46.0. The conductor confirms at merge time that 0.47.0 is still the next free version.
 
 - `attention`: the assembly of 21/12, 23:45 (heads in Lot 2) was pushed before its local typecheck and tests, on the decision of the conductor: the workstation was busy. The CI of the PR is its first check.
-- `attention`: a text accepted while the journal opens can be lost when the service stops and the opening then lasts more than 9 s. The service is to wait 45 s (S1, `holds`). The last assembly wires it in `module-main.ts` and makes the eighth case hold the opening for 12 s; without that line the case must fail. Today the case covers a short opening only.
 
 ## AI Flaky tests
 - N-A: no test calls a model.
