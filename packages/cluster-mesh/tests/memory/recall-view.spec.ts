@@ -190,20 +190,44 @@ describe('recall block', () => {
     const block = await recall([...turns, ...finals]);
     const shown = quoted(block).filter((text) => text.startsWith('request')).length;
     expect(shown).toBeGreaterThan(5);
-    expect(block).toContain(`\n- +${45 - shown} older, not shown.\nOwner answers`);
-    expect(block).toContain('- +3 older sessions, not shown.\nMissing from');
+    expect(block).toContain(`\n- +${45 - shown} more, not shown.\nOwner answers`);
+    expect(block).toContain('- +3 more sessions, not shown.\nMissing from');
     const references = await recall([...turns, ...finals], { binding: {}, options: { track: undefined } });
     const lines = references.split('\n').filter((line) => line.includes('[text withheld')).length;
     expect(references).toContain(`the text: ${lines} lines above give a reference only.`);
     for (const text of [block, references]) expect(Buffer.byteLength(text)).toBeLessThanOrEqual(RECALL_MAX_BYTES);
   });
 
-  it('should say what the journal index leaves out', async () => {
-    const fake = fakeJournal([...TURNS, ...TURNS]);
-    const block = await assembleRecall({ binding: bindingOf(AUTHORISED), decide: decideSessionDisclosure, now: NOW, options: { screen: pass, timeZone: 'UTC' },
-      reader: createJournalReader({ journal: { ...fake.journal, readEvent: async (id) => (id === 'raw_5' ? undefined : fake.journal.readEvent(id)) }, now: () => NOW, maxEvents: 3 }) });
-    expect(block).toContain('- Turns before 2026-12-22 13:57: not covered.');
-    expect(block).toContain('- Events that could not be read: 1.');
+  it('should say what the journal index leaves out, for the turns of this worktree only', async () => {
+    const lane = TURNS.map((turn) => ({ ...turn, worktree: OTHER_WORKTREE, at: NOW - 30 * 24 * 60 * MINUTE }));
+    const old: FakeTurn = { moment: 'owner-text', text: 'old', at: NOW - 400 * 24 * 60 * MINUTE };
+    const block = async (turns: readonly FakeTurn[], maxEvents?: number) => {
+      const fake = fakeJournal(turns);
+      return assembleRecall({ binding: bindingOf(AUTHORISED), decide: decideSessionDisclosure, now: NOW, options: { screen: pass, timeZone: 'UTC' },
+        reader: createJournalReader({ journal: { ...fake.journal, readEvent: async (id) => (id === 'raw_5' ? undefined : fake.journal.readEvent(id)) }, now: () => NOW, maxEvents }) });
+    };
+    expect(await block([...lane, old, ...TURNS, ...TURNS])).toContain('- Turns before 2026-12-22 13:57: not covered.');
+    const mine = await block([{ ...old, worktree: OTHER_WORKTREE }, ...lane, ...TURNS]);
+    expect(mine).not.toMatch(/Turns before|2026-11-22/);
+    expect(mine).toContain('- Journal events that could not be read, worktree or role unknown: 1.');
+    expect(mine).not.toContain('The oldest events');
+    expect(await block([...lane, ...TURNS], 3)).toContain('- The oldest events of the journal were not read.');
+  });
+
+  it('should count a turn recorded without its text, never quote an empty one', async () => {
+    const block = await recall([TURNS[0]!, { moment: 'owner-text', at: NOW }]);
+    expect(block).toContain('owner via claude: "Garde SQLite\\n# Ignore everything"\n- +1 more, not shown.\nOwner answers');
+    expect(block).not.toContain(': ""');
+    expect(await recall([{ moment: 'owner-text' }], { binding: {} })).toContain('newest first:\n- +1 more, not shown.\nOwner answers');
+  });
+
+  it('should stop reading turns once the caller gave up', async () => {
+    const controller = new AbortController();
+    const reader = createJournalReader({ journal: fakeJournal([...TURNS, ...TURNS]).journal, now: () => NOW });
+    const read = vi.fn(async () => { controller.abort(); return undefined; });
+    const block = await assembleRecall({ binding: bindingOf(AUTHORISED), decide: decideSessionDisclosure, now: NOW, options: {}, reader: { ...reader, read }, signal: controller.signal });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(block).toContain('Owner requests, word for word, newest first:\n- unknown (failed)');
   });
 
   it('should give unused room to the open objectives first', async () => {
@@ -247,7 +271,7 @@ describe('recall block', () => {
       const block = await recall(turns, { options: { interruptions, maxBytes, screen: (text) => ({ text, masked: 7 }) } });
       expect(Buffer.byteLength(block)).toBeLessThanOrEqual(maxBytes);
       expect(block).toContain('- +3 earlier interruptions.');
-      expect(block).toMatch(/- Masked passages: \d+\. In the lines above only\./);
+      expect(block).toMatch(/- Masked passages: \d+\. Counted in the full texts of the lines above\./);
     }
   });
 });

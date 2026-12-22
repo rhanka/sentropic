@@ -84,7 +84,7 @@ export const createKernelSessionFrontStore = (options: {
   readonly turn?: RecordWrite;
 }): SessionFrontStoreV1 => {
   const { kernel, scope: bound } = options;
-  /** The one event `turn` belongs to: the first this store commits. */
+  /** The one event `turn` belongs to: the first this store is asked about, recorded already or not. */
   let turnOwner: string | undefined;
 
   const persist = async (tx: SessionDbTransaction, commit: SessionFrontCommitV1, cursor: string, cursorVersion: number): Promise<void> => {
@@ -155,23 +155,28 @@ export const createKernelSessionFrontStore = (options: {
         const row = await tx.readAggregate(CURSOR_KEY);
         const cursor = String(BigInt(row?.value.data ?? '0') + 1n);
         let staged: SessionFrontCommitV1 | undefined;
+        let asked: string | undefined;
         const result = await apply({
           cursor,
-          readReplay: (kind, idempotencyKey) => readJson<Replay>(tx, replayKey(kind, idempotencyKey)),
+          readReplay: (kind, idempotencyKey) => {
+            if (kind === 'event') asked = idempotencyKey;
+            return readJson<Replay>(tx, replayKey(kind, idempotencyKey));
+          },
           readEvent: (eventRecordId) => readEvent(tx, eventRecordId),
           write: async (commit) => {
             if (staged !== undefined) throw new Error('a session-front transaction stages one commit');
             staged = commit;
+            if (commit.kind === 'event') asked = commit.idempotencyKey;
           },
         });
-        if (!result.ok || staged === undefined) return answer(result);
-        if (options.turn !== undefined && staged.kind === 'event') {
-          if (turnOwner !== undefined && turnOwner !== staged.idempotencyKey) {
+        if (options.turn !== undefined && asked !== undefined) {
+          turnOwner ??= asked;
+          if (turnOwner !== asked) {
             return answer({ ok: false, error: { code: 'INVALID_SCHEMA', operation: 'capture', retryable: false,
               message: 'A session front opened with a turn records one event.' } });
           }
-          turnOwner = staged.idempotencyKey;
         }
+        if (!result.ok || staged === undefined) return answer(result);
         await persist(tx, staged, cursor, row?.version ?? 0);
         return result;
       });

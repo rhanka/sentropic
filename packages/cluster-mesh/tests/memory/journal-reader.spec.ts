@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SessionFrontJournal } from '../../src/engram-memory/session-front.js';
 import { createJournalReader } from '../../src/memory/journal-reader.js';
-import { DAY, fakeJournal, NOW, OTHER_WORKTREE, pseudo, WORKTREE, type FakeTurn } from './journal-fixture.js';
+import { DAY, fakeJournal, NOW, OTHER_WORKTREE, pseudo, storedTurn, WORKTREE, type FakeTurn } from './journal-fixture.js';
 
 const KEY = { worktreeId: WORKTREE, roleRef: 'CONDUCTOR' };
 const readerOf = (turns: readonly FakeTurn[], options: { retentionDays?: number; maxEvents?: number } = {}) => {
@@ -99,29 +99,42 @@ describe('journal reader', () => {
     expect((await reader.latest(KEY, 'owner-text', 10)).map((entry) => entry.eventRecordId)).toEqual(['raw_2', 'raw_1']);
   });
 
-  it('should skip a malformed event and count it, never lose the others', async () => {
-    const fake = fakeJournal([owner('good'), owner('no citation'), owner('no payload'), owner('good too')]);
-    const journal: SessionFrontJournal = { ...fake.journal,
-      eventUnits: async () => [...await fake.journal.eventUnits(), { cursor: 'not a number', idempotencyKey: 'key-1' }],
-      readEvent: async (id) => {
-        const stored = await fake.journal.readEvent(id);
-        if (id === 'raw_2') return { ...stored!, event: { ...stored!.event, payload: { kind: 'speech_turn', speakerRole: 'owner' } } };
-        return id === 'raw_3' ? {} as never : stored;
-      } };
-    const reader = createJournalReader({ journal, now: () => NOW });
-    expect((await reader.latest(KEY, 'owner-text', 10)).map((entry) => entry.eventRecordId)).toEqual(['raw_4', 'raw_1']);
+  /** The same journal, with some reads replaced. */
+  const damaged = (turns: readonly FakeTurn[], bad: Record<string, () => unknown>) => {
+    const fake = fakeJournal(turns);
+    const journal: SessionFrontJournal = { ...fake.journal, readEvent: async (id) => (id in bad ? bad[id]!() as never : fake.journal.readEvent(id)) };
+    return createJournalReader({ journal, now: () => NOW });
+  };
+  const uncited = (extra: Partial<FakeTurn> = {}) => () => { const stored = storedTurn(owner('no citation', extra), 1);
+    return { ...stored, event: { ...stored.event, payload: { kind: 'speech_turn', speakerRole: 'owner' } } }; };
+  const corrupt = () => { throw new SyntaxError('not JSON'); };
+
+  it('should skip an event that is malformed or whose read throws, and count each once', async () => {
+    const reader = damaged([owner('good'), owner('x'), owner('x'), owner('x'), owner('good too')], { raw_2: uncited(), raw_3: () => ({}), raw_4: corrupt });
+    for (let time = 0; time < 3; time += 1) for (const id of ['raw_2', 'raw_3']) reader.note({ eventRecordId: id, cursor: id.slice(4) });
     expect(() => reader.note({ eventRecordId: 'raw_1', cursor: 'x' })).not.toThrow();
-    expect(await reader.latest(KEY, 'owner-text', 10)).toHaveLength(2);
-    expect(await reader.coverage()).toEqual({ older: false, since: NOW, unreadable: 3 });
+    expect((await reader.latest(KEY, 'owner-text', 10)).map((entry) => entry.eventRecordId)).toEqual(['raw_5', 'raw_1']);
+    expect(await reader.coverage(KEY)).toEqual({ older: false, since: NOW, unreadable: 1, unattributed: 2, unread: false });
+    await expect(damaged([owner('x'), owner('x')], { raw_1: corrupt, raw_2: corrupt }).ready()).rejects.toThrow('not JSON');
   });
 
-  it('should say when older turns exist outside the index', async () => {
-    const at = (day: number) => ({ at: NOW - day * DAY });
-    expect(await readerOf([owner('a', at(2)), owner('b', at(1))]).reader.coverage()).toEqual({ older: false, since: NOW - 2 * DAY, unreadable: 0 });
-    expect(await readerOf([owner('a', at(2)), owner('b', at(1))], { maxEvents: 1 }).reader.coverage()).toEqual({ older: true, since: NOW - DAY, unreadable: 0 });
-    expect(await readerOf([owner('a', at(400)), owner('b', at(1))]).reader.coverage()).toEqual({ older: true, since: NOW - DAY, unreadable: 0 });
-    const full = readerOf([owner('a', at(2))], { maxEvents: 1 });
-    full.reader.note(full.append(owner('b', at(1))));
-    expect(await full.reader.coverage()).toEqual({ older: true, since: NOW - DAY, unreadable: 0 });
+  it('should tell each worktree and role only what its own turns lack', async () => {
+    const at = (day: number, extra: Partial<FakeTurn> = {}) => owner('a turn', { at: NOW - day * DAY, ...extra });
+    const lane = { worktree: OTHER_WORKTREE };
+    const LANE = { ...KEY, worktreeId: OTHER_WORKTREE };
+    const all = { older: false, unreadable: 0, unattributed: 0, unread: false };
+    // Recorded out of order: the oldest date is not the first event.
+    const reader = damaged([at(2), at(3), at(9, lane), at(400, lane), at(1), at(1)], { raw_6: uncited(lane) });
+    expect(await reader.coverage(KEY)).toEqual({ ...all, since: NOW - 3 * DAY });
+    expect(await reader.coverage(LANE)).toEqual({ ...all, older: true, since: NOW - 9 * DAY, unreadable: 1 });
+    expect(await reader.coverage({ ...KEY, roleRef: 'REVIEWER' })).toEqual(all);
+    // An old event that is no turn says nothing about the turns.
+    expect(await readerOf([at(400, { speakerRole: 'system' }), at(1)]).reader.coverage(KEY)).toEqual({ ...all, since: NOW - DAY });
+    // Events the scan never reached may belong to anyone.
+    const full = readerOf([at(5, lane), at(2, lane), at(3)], { maxEvents: 2 });
+    expect(await full.reader.coverage(KEY)).toEqual({ ...all, since: NOW - 3 * DAY, unread: true });
+    full.reader.note(full.append(at(1)));
+    expect(await full.reader.coverage(KEY)).toEqual({ ...all, since: NOW - 3 * DAY, unread: true });
+    expect(await full.reader.coverage(LANE)).toEqual({ ...all, older: true, unread: true });
   });
 });

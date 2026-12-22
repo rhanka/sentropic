@@ -109,7 +109,7 @@ export interface MemoryServiceCore {
   /** The recall block of the caller's own worktree and role, for a session start or a
    * compaction. It records no event; undefined when the host composed no recall. `readerFacts`
    * is the recorded authorisation of the calling CLI, read for this call; absent: references only. */
-  recall(session: SessionCallerRefV1, authority: MemoryAccessAuthorityRequest, readerFacts?: SessionReaderFactsV1): Promise<string | undefined>;
+  recall(session: SessionCallerRefV1, authority: MemoryAccessAuthorityRequest, readerFacts?: SessionReaderFactsV1, signal?: AbortSignal): Promise<string | undefined>;
   /** Call one governed memory tool in process, under the binding `resolveSession` returned. */
   callTool(call: MemoryServiceToolCall): Promise<Record<string, unknown>>;
   /** The governed memory tools, and the hop activation that reads this service's callers. */
@@ -264,7 +264,7 @@ export const composeMemoryService = async (options: MemoryServiceOptions): Promi
       return isSessionEventEnvelope(input) ? deliver(input, authority, principalRef)
         : port.ingestSessionTurn(input as unknown as SessionFrontIngestInput, authority);
     }),
-    recall: (session: SessionCallerRefV1, authority: MemoryAccessAuthorityRequest, readerFacts?: SessionReaderFactsV1) => degradable(async () => {
+    recall: (session: SessionCallerRefV1, authority: MemoryAccessAuthorityRequest, readerFacts?: SessionReaderFactsV1, signal?: AbortSignal) => degradable(async () => {
       if (options.recall === undefined || reader === undefined) return undefined;
       const { mandate, verification } = await verifyRight(authority, MEMORY_CONTEXT_ASSEMBLE_RIGHT);
       if (!await isEnrolled()) throw new MemoryJournalDisabledError();
@@ -274,7 +274,7 @@ export const composeMemoryService = async (options: MemoryServiceOptions): Promi
       // A session keeps its own text without an authorisation, so its caller is
       // checked first. It is not noted: a recall writes nothing.
       await callers.check(session, principalFor(mandate));
-      return assembleRecall({ binding, decide: sessionFront.disclose, reader, options: options.recall, now: now() });
+      return assembleRecall({ binding, decide: sessionFront.disclose, reader, options: options.recall, now: now(), signal });
     }),
     callTool: async (call: MemoryServiceToolCall) => {
       if (tools === undefined || builtin === undefined) throw new Error('the memory service composes no governed tools');
