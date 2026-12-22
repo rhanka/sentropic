@@ -1,8 +1,9 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, symlinkSync,
   writeFileSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
 import { createConnection, createServer } from 'node:net';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import ts from 'typescript';
@@ -12,6 +13,21 @@ import { encodeLocalCall, LOCAL_FRAME_MAX_BYTES, type LocalCallV1 } from '../../
 import { LOCAL_MODULE_READY, type ModuleSpec, type SpawnModule } from '../../src/workstation/local/module-process.js';
 import { listenLocal, LocalRefusal, type LocalServer } from '../../src/workstation/local/server.js';
 import { serveLocal, type LocalService, type LocalServiceStatus } from '../../src/workstation/local/service.js';
+
+// The containers of the tests have no filesystem where the lock of a dead service can be recovered.
+const disk = vi.hoisted(() => ({ type: 0xef53, slowSyncs: 0 }));
+vi.mock('node:fs', async (original) => {
+  const fs = await original<typeof import('node:fs')>();
+  return {
+    ...fs, default: fs,
+    statfsSync: (path: string) => ({ ...fs.statfsSync(path), type: disk.type }),
+    fsyncSync: (descriptor: number) => {
+      if (disk.slowSyncs-- > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1_100);
+      fs.fsyncSync(descriptor);
+    },
+  };
+});
+const { statfsSync: realStatfs } = await vi.importActual<typeof import('node:fs')>('node:fs');
 
 const uid = process.getuid!();
 // The service lock flushes to disk several times: in memory, a busy disk cannot slow the tests down.
@@ -23,7 +39,7 @@ const unprotected: SpawnModule = ({ command, args, env }, withSignal) => spawn(c
   { env, detached: true, stdio: ['ignore', 'inherit', 'inherit', ...(withSignal ? ['ipc' as const] : [])] });
 let root: string;
 beforeEach(() => { root = mkdtempSync(join(SCRATCH, 'mesh-svc-')); });
-afterEach(() => { rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { Object.assign(disk, { type: 0xef53, slowSyncs: 0 }); rmSync(root, { recursive: true, force: true }); });
 
 describe('local server', () => {
   const servers: LocalServer[] = [];
@@ -75,7 +91,7 @@ describe('local server', () => {
 
   it('limits the time of a call and the size of a result', async () => {
     await listen(({ operation }) => (operation === 'slow' ? delay(5_000, undefined, { ref: false })
-      : 'x'.repeat(LOCAL_FRAME_MAX_BYTES)), { callTimeoutMs: 100 });
+      : 'x'.repeat(LOCAL_FRAME_MAX_BYTES)), { callTimeoutMs: 100, drainTimeoutMs: 1 });
     await expect(call('slow')).rejects.toMatchObject({ code: 'local-call-expired', refused: true });
     await expect(call('big')).rejects.toMatchObject({ code: 'local-frame-too-large', refused: true });
   });
@@ -93,6 +109,80 @@ describe('local server', () => {
     await callLocalSocket(path, uid, { operation: 'hook', message: 'next' }, { timeoutMs: 3_000 });
     await delay(50);
     expect(handled).toEqual(['left', 'next']);
+  });
+
+  /** A handler that waits for `release`, and what it did. */
+  const gated = () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const started: unknown[] = [];
+    const done: unknown[] = [];
+    const handle = async ({ message }: LocalCallV1) => { started.push(message); await gate; done.push(message); };
+    const hook = (message: string, timeoutMs = 3_000) => callLocalSocket(path, uid, { operation: 'hook', message }, { timeoutMs });
+    const leave = () => expect(hook('left', 100)).rejects.toMatchObject({ code: 'local-call-timeout' });
+    return { release, started, done, handle, hook, leave };
+  };
+
+  it('finishes once the call of a caller that gave up while its handler was blocked', async () => {
+    const { release, started, done, handle, hook, leave } = gated();
+    await listen(handle);
+    await leave();
+    await delay(50);
+    expect([started, done]).toEqual([['left'], []]);
+    release();
+    await vi.waitFor(() => { expect(done).toEqual(['left']); });
+    await hook('next');
+    expect([started, done]).toEqual([['left', 'next'], ['left', 'next']]);
+  });
+
+  it('counts the calls whose caller left, and refuses more than its limit', async () => {
+    const { release, started, done, handle, hook, leave } = gated();
+    await listen(handle, { maxPendingCalls: 1 });
+    await leave();
+    await expect(hook('refused')).rejects.toMatchObject({ code: 'local-busy', refused: true });
+    release();
+    await vi.waitFor(() => { expect(done).toEqual(['left']); });
+    await hook('next');
+    expect(started).toEqual(['left', 'next']);
+  });
+
+  it('waits on close for a call whose caller left, but not for ever', async () => {
+    const first = gated();
+    const server = await listen(first.handle);
+    await first.leave();
+    let closed = false;
+    const closing = server.close().then(() => { closed = true; });
+    await delay(100);
+    expect([closed, existsSync(path)]).toEqual([false, false]);
+    first.release();
+    await closing;
+    expect(first.done).toEqual(['left']);
+    const stuck = gated();
+    const limited = await listen(stuck.handle, { drainTimeoutMs: 100 });
+    await stuck.leave();
+    await limited.close();
+    expect(stuck.done).toEqual([]);
+  });
+
+  it('answers nobody once its folder or its socket is open to others', async () => {
+    let handled = 0;
+    await listen(() => { handled += 1; });
+    const folder = join(root, 'sentropic', 'mesh');
+    const frame = encodeLocalCall({ operation: 'status' });
+    chmodSync(folder, 0o755);
+    expect(await raw(frame)).toBe('');
+    chmodSync(folder, 0o700);
+    chmodSync(path, 0o666);
+    expect(await raw(frame)).toBe('');
+    chmodSync(path, 0o600);
+    expect(handled).toBe(0);
+    await call();
+    expect(handled).toBe(1);
+  });
+
+  it('refuses a socket path that Linux cannot hold', async () => {
+    await expect(listenLocal({ socketPath: join(root, 'x'.repeat(100), 'memory.sock'), uid, handle: () => 'done' }))
+      .rejects.toMatchObject({ code: 'local-path-too-long' });
   });
 
   it('refuses a live socket, replaces a dead one, and never removes anything else', async () => {
