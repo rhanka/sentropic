@@ -17,7 +17,7 @@ import type { MemoryHost, MemoryHostStatus } from './host-contract.js';
 import { registerMemoryHost } from './host.js';
 import { readLanesSlice } from './lanes-slice.js';
 import { readTrackSlice } from './track-slice.js';
-import type { HookReplyV1 } from './wire.js';
+import type { HookMessageV1, HookReplyV1 } from './wire.js';
 
 const STORE_CHECK_MS = 30_000;
 /** Of the 9 s that a module has to close: the rest is for the journals. */
@@ -65,19 +65,27 @@ export const startMemoryModule = async ({ holds, beforeOpen }: MemoryModuleOptio
     }
   };
 
+  /** The texts accepted and not written yet: a stop waits longer for them, but not for a recall or a status. */
+  let waiting = 0;
   const handle = async ({ operation, token, message }: LocalCallV1): Promise<HookReplyV1 | MemoryHostStatus> => {
     if (operation === 'status') {
       if (host === undefined) throw new LocalRefusal('memory-opening');
       return host.status();
     }
     if (operation !== 'hook') throw new LocalRefusal('operation-unknown');
-    const reply = await (await opening).handle({ operation, message, ...(token === undefined ? {} : { token }) }) as HookReplyV1;
-    if (reply.state === 'degraded') setImmediate(() => { void checkStore(); }); // after the reply has left
-    return reply;
+    const texts = typeof (message as Partial<HookMessageV1> | undefined)?.text === 'string' ? 1 : 0;
+    waiting += texts;
+    try {
+      const reply = await (await opening).handle({ operation, message, ...(token === undefined ? {} : { token }) }) as HookReplyV1;
+      if (reply.state === 'degraded') setImmediate(() => { void checkStore(); }); // after the reply has left
+      return reply;
+    } finally {
+      waiting -= texts;
+    }
   };
 
+  holds?.(() => waiting); // before the first call can come
   const server = await listenLocal({ socketPath: memorySocket, uid, handle, drainTimeoutMs: DRAIN_TIMEOUT_MS });
-  holds?.(() => server.pending()); // a stop during the opening waits longer for these messages
   await beforeOpen?.();
   const stops: (() => Promise<void>)[] = [];
   open(await registerMemoryHost({
