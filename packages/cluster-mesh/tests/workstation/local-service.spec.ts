@@ -13,9 +13,11 @@ import { encodeLocalCall, LOCAL_FRAME_MAX_BYTES, type LocalCallV1 } from '../../
 import { LOCAL_MODULE_HELD, LOCAL_MODULE_READY, type ModuleLaunch, type ModuleSpec, type SpawnModule } from '../../src/workstation/local/module-process.js';
 import { listenLocal, LocalRefusal, type LocalServer } from '../../src/workstation/local/server.js';
 import { serveLocal, type LocalService, type LocalServiceStatus } from '../../src/workstation/local/service.js';
+import { makeLockRec } from '../../src/workstation/shared/succession-lock.js';
 
 // The containers of the tests have neither a disk where the lock of a dead service can be recovered, nor a machine id.
-const disk = vi.hoisted(() => ({ type: 0xef53, slowSyncs: 0, machineId: 'a1'.repeat(16), memoryInstalled: false }));
+const disk = vi.hoisted(() => ({ type: 0xef53, slowSyncs: 0, machineId: 'a1'.repeat(16), memoryInstalled: false, keepNotice: false,
+  unreadableUntil: 0, calls: [] as string[] }));
 vi.mock('node:fs', async (original) => {
   const fs = await original<typeof import('node:fs')>();
   return {
@@ -23,9 +25,21 @@ vi.mock('node:fs', async (original) => {
     existsSync: (path: string) => fs.existsSync(path) || (disk.memoryInstalled && path.endsWith('/memory-host/module-main.js')),
     statfsSync: (path: string) => ({ ...fs.statfsSync(path), type: disk.type }),
     readFileSync: (path: string, ...rest: []) => (path === '/etc/machine-id' ? disk.machineId : fs.readFileSync(path, ...rest)),
+    openSync: (path: string, ...rest: ['r']) => {
+      if (path === `/proc/${process.pid}/stat` && Date.now() < disk.unreadableUntil) throw new Error('busy');
+      return fs.openSync(path, ...rest);
+    },
     fsyncSync: (descriptor: number) => {
       if (disk.slowSyncs-- > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1_100);
+      disk.calls.push(`sync ${fs.readlinkSync(`/proc/self/fd/${descriptor}`)}`);
       fs.fsyncSync(descriptor);
+    },
+    rmSync: (path: string, options: object) => {
+      if (path.endsWith('last-stop.json')) {
+        if (disk.keepNotice) throw new Error('disk error');
+        disk.calls.push(`remove ${path}`);
+      }
+      fs.rmSync(path, options);
     },
   };
 });
@@ -42,7 +56,8 @@ const unprotected: SpawnModule = ({ command, args, env }, withSignal) => spawn(c
 let root: string;
 beforeEach(() => { root = mkdtempSync(join(SCRATCH, 'mesh-svc-')); });
 afterEach(() => {
-  Object.assign(disk, { type: 0xef53, slowSyncs: 0, machineId: 'a1'.repeat(16), memoryInstalled: false });
+  Object.assign(disk, { type: 0xef53, slowSyncs: 0, machineId: 'a1'.repeat(16), memoryInstalled: false, keepNotice: false,
+    unreadableUntil: 0, calls: [] });
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -273,14 +288,54 @@ describe('sentropic-mesh service', () => {
     expect([modules.memory.pid, modules.messaging.pid]).toEqual([pids.memory, pids.messaging]);
   });
 
-  it('takes over the lock of a dead service, even when the disk needs more than 1 s for it', async () => {
-    const stateDir = join(root, 'state/sentropic/mesh');
-    mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-    writeFileSync(join(stateDir, 'service.lock'), JSON.stringify(
-      { pid: spawnSync('true').pid, hostname: hostname(), startedAt: '2026-12-21T00:00:00.000Z' }), { mode: 0o600 });
-    disk.slowSyncs = 1;
-    const { service } = await serve([]);
-    expect(service.status().pid).toBe(process.pid);
+  const stateDir = (): string => join(root, 'state/sentropic/mesh');
+  it('takes over the lock of a dead service, even when the disk is slow or its process number is used again', async () => {
+    // The second number is alive, but it is not the process that wrote the lock.
+    for (const [pid, start, slowSyncs] of [[spawnSync('true').pid, undefined, 1], [process.pid, 'proc:1', 0]] as const) {
+      mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
+      const provenance = { ...makeLockRec('c'.repeat(32)), pid, ...(start ? { start } : {}) };
+      writeFileSync(join(stateDir(), 'service.lock'), JSON.stringify(
+        { pid, hostname: hostname(), startedAt: '2026-12-21T00:00:00.000Z', provenance }), { mode: 0o600 });
+      disk.slowSyncs = slowSyncs;
+      const { service, stop } = await serve([]);
+      expect(service.status().pid).toBe(process.pid);
+      await stop();
+    }
+  });
+
+  it('waits for an answer about a holder that it cannot read at once', async () => {
+    mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
+    writeFileSync(join(stateDir(), 'service.lock'), JSON.stringify({ pid: process.pid, hostname: hostname(),
+      startedAt: '2026-12-21T00:00:00.000Z', provenance: makeLockRec('c'.repeat(32)) }), { mode: 0o600 });
+    disk.unreadableUntil = Date.now() + 1_500;
+    await expect(serve([])).rejects.toMatchObject({ code: 'service-already-running' });
+    expect(Date.now()).toBeGreaterThanOrEqual(disk.unreadableUntil);
+  });
+
+  it('removes the notice of a loss for good at a stop that lost nothing, even without a memory process', async () => {
+    const file = join(stateDir(), 'last-stop.json');
+    const loss = { at: '2026-12-22T08:00:00.000Z', messages: 2 };
+    const notice = async (enabled: string[]) => {
+      mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
+      writeFileSync(join(stateDir(), 'modules.json'), JSON.stringify({ schemaVersion: 'sentropic.local-modules/v1', enabled }));
+      writeFileSync(file, JSON.stringify({ schemaVersion: 'sentropic.local-last-stop/v1', ...loss }));
+      const running = await serve([{ ...memory, launch: () => { throw new LocalRefusal('memory-not-installed'); } }]);
+      expect(running.service.status().modules.memory.possibleLoss).toEqual(loss);
+      return running;
+    };
+    // Off, then waiting for its next try.
+    for (const enabled of [[], ['memory']]) {
+      const { stop } = await notice(enabled);
+      disk.calls = [];
+      await stop();
+      expect(existsSync(file)).toBe(false);
+      expect(disk.calls.slice(0, 2)).toEqual([`remove ${file}`, `sync ${stateDir()}`]);
+    }
+    const { service } = await notice(['memory']);
+    disk.keepNotice = true;
+    expect((await service.disable('memory')).modules.memory.possibleLoss).toEqual(loss);
+    expect(existsSync(file)).toBe(true);
+    disk.keepNotice = false;
   });
 
   it('refuses a disk or a machine where the lock of a killed service would stay for ever', async () => {
@@ -466,12 +521,16 @@ describe('installed command', () => {
       };
       runLocalModule(async ({ holds }) => {
         let opened;
+        let texts = 0;
+        holds(() => texts);
         const opening = new Promise((resolve) => { opened = resolve; });
         const server = await listenLocal({ socketPath: localServicePaths(process.env, uid).memorySocket, uid,
           handle: async ({ operation, message }) => {
             if (operation === 'status') return { pid: process.pid, secret: process.env.H2A_SECRET ?? null };
+            texts += 1;
             await opening;
             appendFileSync('${home}/journal', message + '\\n');
+            texts -= 1;
             return 'recorded';
           } });
         await open();
@@ -520,16 +579,12 @@ describe('installed command', () => {
   const ends = (...pids: number[]) => vi.waitFor(() => { expect(pids.map(alive)).toEqual(pids.map(() => false)); }, { timeout: 8_000 });
   const up = async () => {
     rmSync(join(home, 'session.pid'), { force: true });
-        let texts = 0;
-        holds(() => texts);
     const begun = Date.now();
     const service = run('serve');
     const memory = await vi.waitFor(() => call('memory.sock'), { timeout: 8_000 })
       .catch((error: Error) => {
-            texts += 1;
         throw new Error(`${error.message} after ${Date.now() - begun} ms; the service printed: ${service.output.text}`);
       }) as { pid: number; secret: unknown };
-            texts -= 1;
     const { modules } = await call('control.sock') as LocalServiceStatus;
     session = await pidIn('session.pid');
     return { ...service, memory, messaging: modules.messaging.pid! };

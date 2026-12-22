@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { syncDirectory } from '../shared/durable.js';
 import { LockTimeoutError, withLock } from '../shared/locks.js';
-import { readHostId } from '../shared/succession-lock.js';
+import { classifyLiveness, me, readHostId, type LockRec } from '../shared/succession-lock.js';
 import { controlHandler } from './control.js';
 import { messagingModule } from './messaging.js';
 import { ModuleProcess, OPENING_GRACE_MS, STOP_GRACE_MS, type LocalModuleName, type LocalModuleStatus, type ModuleSpec, type SpawnModule,
@@ -102,13 +102,18 @@ function readPossibleLoss(stateDir: string): PossibleLoss | undefined {
 }
 
 /** The notice stays until memory is stopped again without a loss. */
-function recordStop(stateDir: string, { lost, calls }: StopOutcome): PossibleLoss | undefined {
+function recordStop(stateDir: string, { lost, calls }: StopOutcome, previous: PossibleLoss | undefined): PossibleLoss | undefined {
   const loss = lost ? { at: new Date().toISOString(), messages: calls ?? null } : undefined;
   try {
     if (loss) writeDurably(stateDir, lastStopFile(stateDir), { schemaVersion: LAST_STOP_VERSION, ...loss });
-    else rmSync(lastStopFile(stateDir), { force: true });
+    else if (previous) {
+      rmSync(lastStopFile(stateDir), { force: true });
+      syncDirectory(stateDir);
+    }
   } catch {
     process.stderr.write('sentropic-mesh: last-stop-not-recorded\n');
+    // The file still holds the notice.
+    return loss ?? previous;
   }
   return loss;
 }
@@ -127,14 +132,10 @@ export function assertRecoverable(stateDir: string): void {
   if (readHostId().hostKind !== 'machine-id') throw new LocalRefusal('local-machine-id-missing');
 }
 
-function isAlive(pid: number | undefined): boolean {
-  if (pid === undefined) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
-  }
+/** False when the record itself prevents an answer, for example another machine id: a perfect reading of its process would not help. */
+function canBeJudged(holder: LockRec): boolean {
+  const probe = () => ({ state: 'S', start: holder.start ?? undefined });
+  return classifyLiveness(holder, me(), { protocol: 'identity', probe }).verdict !== 'undecidable';
 }
 
 /** One holder per state folder. The lock of a dead holder is recovered, with a proof of its death. */
@@ -146,9 +147,13 @@ async function holdingService<T>(stateDir: string, uid: number, action: () => Pr
       return await withLock(join(stateDir, 'service.lock'), action, { timeoutMs: 1_000 });
     } catch (error) {
       if (!(error instanceof LockTimeoutError)) throw error;
-      if (isAlive(error.lastSeenOwner?.pid)) throw new LocalRefusal('service-already-running');
-      // The holder is dead. On a busy disk, its lock can take longer than 1 s to recover.
-      if (Date.now() >= deadline) throw new LocalRefusal('service-lock-not-recovered');
+      const holder = error.lastSeenOwner?.provenance;
+      // The identity in the lock decides, by the rule of the shared lock: a process number can be used again.
+      if (holder && classifyLiveness(holder, me(), { protocol: 'identity' }).verdict === 'live') {
+        throw new LocalRefusal('service-already-running');
+      }
+      // Dead, on a busy disk, or not readable yet, for example while its threads end: its lock may need more than 1 s.
+      if ((holder && !canBeJudged(holder)) || Date.now() >= deadline) throw new LocalRefusal('service-lock-not-recovered');
     }
   }
 }
@@ -204,7 +209,7 @@ export async function serveLocal(options: ServeOptions): Promise<void> {
     const stopModule = async (module: ModuleProcess): Promise<void> => {
       const outcome = await module.stop();
       // Memory only: messaging does not count its calls.
-      if (outcome) possibleLoss = recordStop(stateDir, outcome);
+      if (outcome) possibleLoss = recordStop(stateDir, outcome, possibleLoss);
     };
     const queues = new Map<LocalModuleName, Promise<void>>();
     /** No process may start once the stop has begun: nothing would wait for its end. */

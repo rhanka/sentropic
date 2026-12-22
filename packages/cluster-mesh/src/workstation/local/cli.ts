@@ -61,10 +61,15 @@ function codeOf(error: unknown): string {
   return typeof code === 'string' ? code : 'internal-error';
 }
 
-/** What the owner can repair is said in words too. */
+/** What the owner must repair is said in words too. */
+const REPAIRS: Readonly<Record<string, string>> = {
+  'local-machine-id-missing': '/etc/machine-id is absent, empty or not valid',
+  'service-lock-not-recovered': 'nothing proves whether the holder of service.lock still runs: check that no other '
+    + '`cluster-mesh serve` runs, then delete service.lock in the state folder, by default ~/.local/state/sentropic/mesh',
+};
 function explain(error: unknown): string {
   const code = codeOf(error);
-  return code === 'local-machine-id-missing' ? `${code} (/etc/machine-id is absent, empty or not valid)` : code;
+  return REPAIRS[code] ? `${code} (${REPAIRS[code]})` : code;
 }
 
 const control = (deps: LocalCliDeps, operation: string, module?: string): Promise<LocalServiceStatus> =>
@@ -92,7 +97,7 @@ function describe(status: LocalServiceStatus): string[] {
 
 const NOT_RETRIED: ReadonlySet<string> = new Set(
   ['local-path-unsafe', 'local-path-too-long', 'local-state-filesystem-unsupported', 'local-machine-id-missing',
-    'module-settings-invalid']);
+    'module-settings-invalid', 'service-lock-not-recovered']);
 
 async function serve(deps: LocalCliDeps): Promise<number> {
   const { serveLocal } = await import('./service.js');
