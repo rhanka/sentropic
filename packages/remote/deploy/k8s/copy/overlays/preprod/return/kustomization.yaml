@@ -1,7 +1,7 @@
 # Way back: the new home to a new empty database on the old server. The old
 # database is never written. Freeze the new Pages first. Create the target once, as
-# the superuser of the old server, owned by the login of the old Pages:
-#   create database pages_return owner <login>; revoke all on database pages_return from public;
+# the superuser of the old server, owned by the login of the old Pages (EXPECTED_TARGET_LOGIN):
+#   create database pages_return owner pages_rehearsal; revoke all on database pages_return from public;
 # The Secret `pages-copy-return` (here) and the Secret `pages-return-db` of the old
 # Pages pod (old namespace) both point to that database.
 apiVersion: kustomize.config.k8s.io/v1beta1
@@ -25,6 +25,10 @@ patches:
                     value: remote-postgres.sentropic-apps-remote-preprod.svc/remote
                   - name: EXPECTED_TARGET
                     value: postgres.sentropic-preprod.svc/pages_return
+                  - name: EXPECTED_SOURCE_LOGIN
+                    value: pages_migration
+                  - name: EXPECTED_TARGET_LOGIN
+                    value: pages_rehearsal
                   - name: COPY_KEEP
                     value: "yes"
                   - name: SOURCE_DATABASE_URL
