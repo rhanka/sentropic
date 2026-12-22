@@ -57,8 +57,10 @@ test('a refusal is final, is not a crash, and does not hold the other function',
   const host = await runStandIns(t, [{ name: 'remote', env: { STAND_IN_START: 'refuse' } }, { name: 'pages' }]);
   await host.reach('remote', 'refused');
   await host.reach('pages', 'serving');
+  const stopWatching = watchAnswers(() => host.call('pages', '/healthz'));
   assert.ok(host.supervisor.started() && host.supervisor.ready());
   await delay(500);
+  assert.ok((await stopWatching()).answers > 0);
   assert.deepEqual(host.supervisor.status().remote, { state: 'refused', ready: false, restarts: 0 });
 });
 
@@ -67,9 +69,11 @@ for (const start of ['throw', 'loop']) {
     const env = { STAND_IN_START: start, STAND_IN_SECRET: secret };
     const host = await runStandIns(t, [{ name: 'pages', env }, { name: 'remote' }], { ...quick, startMs: 500 });
     await host.reach('remote', 'serving');
+    const stopWatching = watchAnswers(() => host.call('remote', '/healthz'));
     await until('three restarts', () => host.supervisor.status().pages!.restarts >= 3);
+    assert.ok((await stopWatching()).answers > 0);
     assert.ok(host.supervisor.started() && host.supervisor.ready());
-    assert.deepEqual(host.logs.filter((line) => line.includes('restart in')).slice(0, 4).map((line) => line.replace(/^.*in /u, '')).slice(0, 3),
+    assert.deepEqual(host.logs.filter((line) => line.includes('restart in')).slice(0, 3).map((line) => line.replace(/^.*in /u, '')),
       ['100 ms', '300 ms', '600 ms']);
     assert.equal(host.supervisor.status().remote!.restarts, 0);
     assert.doesNotMatch(host.logs.join('\n'), new RegExp(secret, 'u'));
@@ -134,4 +138,19 @@ test('a stop during a restart delay cancels the restart', async (t) => {
   const { restarts } = host.supervisor.status().pages!;
   await delay(400);
   assert.deepEqual(host.supervisor.status().pages, { state: 'stopped', ready: false, restarts });
+});
+
+test('a function that served long enough starts again from the first delay', async (t) => {
+  const delays = async (stableMs: number) => {
+    const host = await runStandIns(t, both, { ...quick, stableMs });
+    for (const restarts of [1, 2]) {
+      await host.reach('pages', 'serving');
+      await delay(400);
+      await host.call('pages', '/throw');
+      await until(`restart ${restarts}`, () => host.supervisor.status().pages!.restarts === restarts);
+    }
+    return host.logs.filter((line) => line.includes('restart in')).map((line) => line.replace(/^.*in /u, ''));
+  };
+  assert.deepEqual(await delays(200), ['100 ms', '100 ms']);
+  assert.deepEqual(await delays(60_000), ['100 ms', '300 ms']);
 });
