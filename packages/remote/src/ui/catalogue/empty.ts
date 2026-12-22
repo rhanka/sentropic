@@ -114,19 +114,18 @@ export function sessionEmptyState(doc: Document) {
     const lang = doc.documentElement.lang === 'fr' ? 'fr' : 'en';
     const text = labels[lang];
     panel.hidden = !state.visible;
-    if (!state.linked) {
+    if (state.locked) {
       title.textContent = text.title;
-      if (state.locked) {
-        commands = undefined;
-        message.textContent = state.locked === 'button' ? text.lockedButton : text.lockedWaiting;
-      } else {
-        const missing = missingSiteValues(site);
-        commands = missing.length || !site ? undefined : connectCommands(site as SiteConnection);
-        message.textContent = commands ? text.message
-          : failure ? text.failedLoad
-          : site === undefined ? text.loading
-          : text.missing(missing);
-      }
+      commands = undefined;
+      message.textContent = state.locked === 'button' ? text.lockedButton : text.lockedWaiting;
+    } else if (!state.linked) {
+      title.textContent = text.title;
+      const missing = missingSiteValues(site);
+      commands = missing.length || !site ? undefined : connectCommands(site as SiteConnection);
+      message.textContent = commands ? text.message
+        : failure ? text.failedLoad
+        : site === undefined ? text.loading
+        : text.missing(missing);
     } else if (state.available) {
       title.textContent = text.select;
       message.textContent = text.open;
