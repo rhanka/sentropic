@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { inputRecords } from '../src/broker/flow.ts';
+import { openTerminal } from '../src/ui/terminal/view.ts';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { mountPromptBar } from '../src/ui/terminal/prompt-bar.ts';
 import { createXterm, installOutputPolicy, type TerminalSurface } from '../src/ui/terminal/xterm.ts';
@@ -43,7 +44,7 @@ test('should replay output, guard paste and stop, and fence input loss at 390 px
   assert.equal(keyBar.getAttribute('aria-disabled'), 'false');
   assert.equal(button(fixture.root, 'Tab').disabled, false);
   assert.equal(button(fixture.root, 'Enter').disabled, false);
-  assert.equal(fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send prompt or reply"]')!.disabled, false);
+  assert.equal(fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send line to terminal"]')!.disabled, false);
   callbacks.paste('echo hello\n');
   assert.equal(socket.sent.some((record) => record.t === 'term.in'), false);
   button(fixture.root, 'Cancel paste').click();
@@ -308,6 +309,72 @@ test('should render a broker-confirmed opt-out separately from a workstation dis
   other.sockets[0].emit({ t: 'term.exit', ch: 2, sid: work.sid });
   assert.match(other.root.textContent!, /Session ended/);
   assert.doesNotMatch(other.root.textContent!, /retirée du partage/);
+});
+
+test('chat and terminal share one view, grant and revocation boundary', async (t) => {
+  const f = browserFixture();
+  const sent: string[] = [];
+  const controller = openTerminal(f.root, {
+    ...address, nodeId: 'desk', title: 'Work', close() {}, terminal: f.terminal,
+    send(frame) { sent.push(frame.t); return true; },
+  });
+  t.after(async () => { controller.dispose(); await f.window.happyDOM.close(); });
+  const changes: boolean[] = [];
+  controller.subscribe(state => changes.push(state.writable));
+  controller.start();
+  controller.acquire();
+  const chatViewRef = 'a'.repeat(32);
+  controller.receive({ ...opened, v: 1, s: 1, chatViewRef });
+  assert.equal(controller.snapshot().view, chatViewRef);
+  assert.ok(!f.root.innerHTML.includes(chatViewRef));
+  controller.acquire();
+  controller.acquire();
+  assert.deepEqual(sent, ['term.open', 'credit', 'term.ctl']);
+  controller.receive({ ...address, v: 1, s: 2, t: 'term.ctl.state', state: 'granted', epoch: 5 });
+  assert.equal(controller.snapshot().epoch, 5);
+  assert.equal(changes.at(-1), true);
+  controller.grantRevoked();
+  assert.equal(changes.at(-1), false);
+  controller.suspend();
+  assert.equal(controller.snapshot().view, undefined);
+  controller.release();
+  assert.equal(sent.length, 3);
+});
+
+test('gap recovery credits fragments but paints only a complete host screen without replies', async t => {
+  const f = browserFixture();
+  const app = mountRemote(f.root, { ...f, autoReconnect: true });
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const [socket] = f.sockets;
+  socket.ready();
+  socket.emit(snapshotPart(1, 'desk', 'a', [work]));
+  socket.emit(snapshotEnd(2, 'desk', 'a'));
+  button(f.root, work.name!).click();
+  const [surface] = f.surfaces;
+  const gap = { ch: 2, t: 'term.gap', fromSeq: 41, toSeq: 94 } as const;
+  const first = { ...address, t: 'term.out', firstSeq: 95, lastSeq: 95, seg: 0,
+    segLast: false, dataB64: btoa('x'.repeat(16384)) } as const;
+  socket.emit(gap);
+  socket.emit({ ...opened, gap: true, latestSeq: 95 });
+  socket.emit(first);
+  assert.equal(surface.chunks.length, 0);
+  assert.ok(button(f.root, 'Take control').disabled);
+  assert.equal(socket.sent.at(-1)?.t, 'credit');
+  socket.emit({ ...first, seg: 1, segLast: true, dataB64: btoa('\x1b[5n') });
+  assert.deepEqual(surface.chunks.map(chunk => chunk.byteLength), [16388]);
+  assert.equal(button(f.root, 'Take control').disabled, false);
+  assert.ok(!socket.sent.some(r => r.t === 'term.in' || r.t === 'term.resize'));
+  socket.emit({ ...gap, fromSeq: 96, toSeq: 101 });
+  socket.emit({ ...opened, gap: true, latestSeq: 102 });
+  socket.emit({ ...first, firstSeq: 102, lastSeq: 102 });
+  socket.handlers.close();
+  button(f.root, 'Reconnect').click();
+  f.sockets[1].ready();
+  assert.deepEqual(f.sockets[1].sent.at(-1), {
+    t: 'term.open', ch: 2, nodeId: 'desk', sid: work.sid, mode: 'observe',
+    afterSeq: null, receivedSegBytes: 0, cols: 42, rows: 18,
+  });
+  assert.equal(surface.chunks.length, 0);
 });
 
 test('should show raw key chips only and send single digits without Enter across all five CLI menus', async (t) => {

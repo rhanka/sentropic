@@ -91,6 +91,7 @@ docker run -d --name "$tools" --network "container:$pg" --init -u "$(id -u):$(id
   -e DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres -e REMOTE_JOB_DATABASE=remote \
   -e REMOTE_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/remote -e REMOTE_JOB_RUN_DIR=/run-dir \
   --mount "type=bind,source=$REMOTE_PACKAGE_DIR,target=/pkg,readonly" \
+  --mount "type=bind,source=$CHAT_SERVER_DIR,target=/chat-server,readonly" \
   --mount "type=bind,source=$REMOTE_PACKAGE_DIR/../auth-hono,target=/auth-hono,readonly" \
   --mount "type=bind,source=$CLUSTER_MESH_DIR,target=/cluster-mesh,readonly" \
   --mount "type=bind,source=$run,target=/run-dir" "$REMOTE_TOOLS_IMAGE" \

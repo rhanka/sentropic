@@ -2,8 +2,9 @@
 
 ## 0.46.0
 
-(0.45.0 was published from main without this port; the changes below first
-ship in 0.46.0.)
+(Main carried the `./trunk` changes below as its 0.45.0 candidate, without
+this port; npm still lists 0.44.0 as latest, so both change sets first ship
+together in 0.46.0.)
 
 - New public subpath `./workstation/local/h2a`: the verbatim h2a
   local-workstation port with a typed host-injection API
@@ -17,6 +18,8 @@ ship in 0.46.0.)
   deep patterns (`/*`, `/*.js`, `/*.mjs`) were removed before publication
   because the published-install qualification gate only admits enumerable
   exports, each import-probed in a clean consumer (P8c).
+- Add the structured session profile, watch and conformance vectors to `./trunk` (resynced from the `0.32.0` Remote chat candidate onto `0.44.0`, reserving `0.43.0` for the modal-hints fix).
+- Accept only one-use `allow` or `deny` in `sx.permission`. Both framing and schema validation refuse `allow-once` and `allow-always`.
 
 ## 0.44.0
 
