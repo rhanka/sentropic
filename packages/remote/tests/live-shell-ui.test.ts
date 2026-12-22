@@ -714,7 +714,8 @@ test('should display and copy the connection commands built from the site values
   button(fixture.root, 'Copy commands').click();
   await Promise.resolve();
   assert.deepEqual(copied, [connectText]);
-  assert.equal(fixture.root.querySelector('[role=status]')?.textContent, 'Commands copied');
+  await settleProbe();
+  assert.equal(fixture.root.querySelector('.st-empty-state [role=status]')?.textContent, 'Commands copied');
 });
 
 test('should quote a site value so it cannot break out of the shell quotes', () => {

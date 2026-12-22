@@ -25,6 +25,8 @@ function appWithOwner(owner: boolean) {
     authority: {
       binding: { meshId: values.meshId, endpoint: values.endpoint },
       nowIso: () => '2026-01-01T00:00:00.000Z',
+      start: async () => {},
+      stop: () => {},
     },
     ownerUserId: 'owner-secret-id',
     enrolmentRef: values.enrolmentRef,
