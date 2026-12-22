@@ -142,6 +142,7 @@
     "tests/fixtures/broker/claimed-generation.ts",
     "tests/fixtures/config/activation.ts",
     "tests/fixtures/enrollment-pg.ts",
+    "tests/fixtures/identity-client.ts",
     "tests/fixtures/identity-pg.ts",
     "tests/fixtures/lint-repo.mjs",
     "tests/fixtures/live/identity.ts",
