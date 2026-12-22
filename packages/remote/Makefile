@@ -146,6 +146,8 @@ REMOTE_PG_IMAGE := postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941
 REMOTE_JOB_RUN_DIR := $(REMOTE_REPO_DIR)/tmp/remote-job-run
 REMOTE_RENDER_DIR := $(REMOTE_REPO_DIR)/tmp/remote-manifests
 REMOTE_MANIFEST_TESTS := tests/activation-render.test.ts tests/copy-manifests.test.ts tests/credential-projection.test.ts tests/image-contract.test.ts tests/overlay-contract.test.ts tests/manifests.test.ts tests/role-names.test.ts
+# Exact pass total, as for the database legs. Update with any test change.
+REMOTE_MANIFEST_EXPECTED_PASS := 76
 REMOTE_PIPELINE_TESTS := tests/pipeline.test.ts tests/workflow-contract.test.ts
 # Suites that read the repository outside this package. Their name does not match
 # the package test glob, so the three installation topologies never select them.
@@ -190,7 +192,7 @@ test-remote-manifests: render-remote-manifests
 	@status=0; out=$$($(REMOTE_GATE_RUN) -e REMOTE_RENDERED_MANIFESTS=/render \
 		--mount "type=bind,source=$(REMOTE_RENDER_DIR),target=/render,readonly" $(REMOTE_NODE_IMAGE) \
 		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); $(REMOTE_NODE_TEST) --test-reporter=tap --test-concurrency=2 $(REMOTE_MANIFEST_TESTS)' 2>&1) || status=$$?; printf '%s\n' "$$out"; \
-	[ $$status -eq 0 ] && printf '%s\n' "$$out" | grep -q "^# skipped 0$$" && printf '%s\n' "$$out" | grep -q "^# fail 0$$"
+	[ $$status -eq 0 ] && printf '%s\n' "$$out" | grep -q "^# pass $(REMOTE_MANIFEST_EXPECTED_PASS)$$" && printf '%s\n' "$$out" | grep -q "^# skipped 0$$" && printf '%s\n' "$$out" | grep -q "^# fail 0$$"
 
 # The migration Job's REAL script runs end to end against a disposable
 # database here — never a TypeScript mirror of its probes. The setup runner
@@ -256,7 +258,7 @@ test-remote-db: check-env test-remote-copy
 # provides their packages. The servers are reached by fixed addresses, because the
 # name server of a loaded Docker host times out.
 REMOTE_COPY_TESTS := tests/pages-data-copy-pg.test.ts
-REMOTE_COPY_EXPECTED_PASS := 38
+REMOTE_COPY_EXPECTED_PASS := 40
 REMOTE_COPY_SUPERUSER_PASSWORD := postgres-superuser-password
 REMOTE_COPY_RUNNER = cd /calls; while :; do for call in *.req; do [ -e "$$call" ] || continue; name="$${call%.req}"; mv "$$call" "$$name.sh"; \
 	(code=0; sh "$$name.sh" > "$$name.out" 2>&1 || code=$$?; echo "$$code" > "$$name.tmp"; mv "$$name.tmp" "$$name.code") & done; sleep 0.1; done

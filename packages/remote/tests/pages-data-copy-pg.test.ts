@@ -215,6 +215,7 @@ test('a full copy is equal, belongs to the target login and opens in Pages', { s
   assert.equal(code, 0, out);
   assert.doesNotMatch(out, /cannot prove/u, 'the installers of Pages create nothing that is refused');
   assert.match(out, /result: EQUAL, \d+ tables, \d+ rows, \d+ sequences, copy kept, \d+ s/u);
+  assert.match(out, /Not seen: an object of another schema that a function body names without its schema/u);
   assert.match(out, /archive: \d+ bytes, sha256 [0-9a-f]{64}/u);
   assert.match(out, /^rows\|artifacts\.blobs\|500\|/mu);
   // Value 7 was used and its row deleted: only the sequence remembers it.
@@ -341,15 +342,18 @@ test('the return copy carries what changed in the new home, and the old database
   const changed = await content(forward.targetAdmin);
   assert.notDeepEqual(changed, frozen);
   await query(url('old', 'postgres'), 'drop database if exists pages_return');
-  await query(url('old', 'postgres'), "create database pages_return owner pages_app template template0 locale 'C'");
+  await query(url('old', 'postgres'), "create database pages_return owner pages_app template template0 locale_provider icu icu_locale 'fr-FR' locale 'C'");
+  // The new database also holds Remote, which is neither copied nor a reason to refuse.
+  await query(forward.targetAdmin, 'create schema remote; create table remote.t (id int); create function remote.f() returns int language sql as $$select 1$$');
   const back = { source: forward.target, target: url('old', 'pages_return', 'pages_app') };
   const { code, out } = await run('copy compare', back);
   assert.equal(code, 0, out);
-  assert.match(out, /note: the locales differ, \S+ on the source, C\/C\/c on the target/u);
+  assert.match(out, /note: the locales differ, \S+ on the source, C\/C\/i\/fr-FR\/\S+ on the target/u);
   assert.deepEqual(await content(url('old', 'pages_return')), changed);
   assert.deepEqual(await content(forward.targetAdmin), changed);
   assert.deepEqual(await content(forward.admin), frozen);
   await openComments(back.target);
+  await query(forward.targetAdmin, 'drop schema remote cascade');
 });
 
 test('COPY_KEEP=no compares, then leaves nothing', { skip }, async () => {
@@ -373,13 +377,16 @@ test('a restore that fails halfway leaves nothing and quotes no row', { skip }, 
 });
 
 test('a definition that the target cannot hold fails, and tables outside the five schemas are named', { skip }, async () => {
-  const outside = await fixture('create table public.forgotten (id int)');
+  const outside = await fixture(`create table public.forgotten (id int);
+    create publication by_table for table pages_app.access_audit; create publication by_schema for tables in schema pages_app`);
   const noted = await run('copy compare', outside);
   assert.equal(noted.code, 0, noted.out);
   assert.match(noted.out, /note: not copied, schema public of the source holds 1 table/u);
+  for (const name of ['by_table', 'by_schema']) assert.match(noted.out, new RegExp(`note: not copied, publication ${name} of the source covers Pages tables`, 'u'));
   const dependent = await fixture("create type public.kind as enum ('a'); alter table pages_app.access_audit add column kind public.kind");
   const { code, out } = await run('copy compare', dependent);
   assert.equal(code, 1, out);
+  assert.match(out, /cannot prove: table pages_app\.access_audit needs type public\.kind$/mu);
   assert.equal(await present(dependent.targetAdmin), 0);
   // Restored, then unequal: nothing is committed. A restore prints this nested
   // condition otherwise, and Pages would refuse to start on it.
@@ -443,16 +450,18 @@ for (const [kind, change, name] of [
   ['materialized view', 'create materialized view pages_app.odd as select 1 as id', /^materialized view pages_app\.odd$/u],
   ['partitioned table', 'create table pages_app.odd (id int) partition by list (id)', /^table pages_app\.odd$/u],
   ['child table', 'create table pages_app.odd () inherits (pages_app.access_audit)', /^table pages_app\.odd$/u],
-  ['foreign table', 'create foreign data wrapper w; create server s foreign data wrapper w; create foreign table pages_app.odd (id int) server s', /^foreign table pages_app\.odd$/u],
+  ['foreign table', 'create foreign data wrapper w; create server s foreign data wrapper w; create foreign table pages_app.odd (id int) server s', /^foreign table pages_app\.odd, foreign table pages_app\.odd needs server s$/u],
   ['aggregate', "create aggregate pages_app.odd(int) (sfunc = int4pl, stype = int, initcond = '0')", /^function pages_app\.odd\(integer\)$/u],
   ['policy', 'create policy odd on pages_app.access_audit using (actor_id <> $$private@example.test$$)', /^policy odd on table pages_app\.access_audit$/u],
-  ['range type', 'create type pages_app.odd as range (subtype = int)', /^type pages_app\.odd$/u],
+  ['range type', 'create type pages_app.odd as range (subtype = int)', /(^|, )type pages_app\.odd(,|$)/u],
   ['statistics object', 'create statistics pages_app.odd on artifact_id, actor_id from pages_app.access_audit', /^statistics object pages_app\.odd$/u],
   ['operator', 'create operator pages_app.### (leftarg = int, rightarg = int, function = int4pl)', /^operator pages_app\.###\(integer,integer\)$/u],
   ['collation', "create collation pages_app.odd (locale = 'C')", /^collation pages_app\.odd$/u],
   ['text search configuration', 'create text search configuration pages_app.odd (copy = simple)', /^text search configuration pages_app\.odd$/u],
   ['extension', 'create extension pg_trgm schema pages_app', /extension pg_trgm/u],
   ['event trigger', "create function pages_app.odd() returns event_trigger language plpgsql as 'begin end'; create event trigger odd on ddl_command_end execute function pages_app.odd()", /^event trigger odd$/u],
+  ['function that calls a helper of another schema', "create function public.helper() returns int language sql as 'select 1'; create function pages_app.odd() returns int language plpgsql as 'begin return public.helper(); end'", /^function pages_app\.odd\(\) names public\.helper$/u],
+  ['trigger that runs a function of another schema', "create function public.helper() returns trigger language plpgsql as 'begin return new; end'; create trigger odd before insert on pages_app.access_audit for each row execute function public.helper()", /^trigger odd on table pages_app\.access_audit needs function public\.helper\(\)$/u],
   ['cast', "create type pages_app.odd as enum ('a'); create cast (pages_app.odd as int) with inout", /^cast from pages_app\.odd to integer$/u],
 ] as const) {
   test(`a source with a ${kind} is refused: the comparison does not describe it`, { skip }, async () => {
@@ -476,20 +485,27 @@ test('a copy that another login owns or may use is refused', { skip }, async () 
   assert.match(owned.out, /the restore was rolled back/u);
   assert.equal(await present(copy.targetAdmin), 0);
 
-  for (const grantee of ['public', 'remote_app']) {
-    await query(copy.targetAdmin, `alter default privileges for role pages_migration grant usage on schemas to ${grantee}`);
+  for (const [right, grantee] of [['usage on schemas', 'public'], ['usage on schemas', 'remote_app'],
+    ['select on tables', 'remote_app'], ['create on schemas', 'pages_runtime']]) {
+    await query(copy.targetAdmin, `alter default privileges for role pages_migration grant ${right} to ${grantee}`);
     const { code, out } = await run('copy compare', copy);
-    await query(copy.targetAdmin, `alter default privileges for role pages_migration revoke usage on schemas from ${grantee}`);
+    await query(copy.targetAdmin, `alter default privileges for role pages_migration revoke ${right} from ${grantee}`);
     assert.equal(code, 1, out);
-    assert.match(out, /difference: owner or rights on schema artifact_host, artifacts, cluster_mesh/u);
+    assert.match(out, /difference: owner or rights on (default rights of pages_migration, )?schema artifact_host, schema artifacts, /u);
     assert.equal(await present(copy.targetAdmin), 0);
   }
-  // The same, granted between the copy and the comparison.
-  const late = { ...await fixture(), work: newWork() };
-  assert.equal((await run('copy', late)).code, 0);
-  await query(late.targetAdmin, 'grant usage on schema pages_app to remote_app');
-  assert.equal((await run('compare', late)).code, 1);
-  assert.equal(await present(late.targetAdmin), 0);
+  // The same, changed between the copy and the comparison.
+  for (const [change, named] of [['grant usage on schema pages_app to remote_app', 'pages_app'],
+    [`do $$ begin execute format('alter function %s owner to remote_app', (select oid::regprocedure from pg_proc
+        where pronamespace = 'cluster_mesh'::regnamespace and prokind = 'f' limit 1)); end $$`, 'cluster_mesh']] as const) {
+    const late = { ...await fixture(), work: newWork() };
+    assert.equal((await run('copy', late)).code, 0);
+    await query(late.targetAdmin, change);
+    const { code, out } = await run('compare', late);
+    assert.equal(code, 1, out);
+    assert.match(out, new RegExp(`difference: owner or rights on schema ${named}$`, 'mu'));
+    assert.equal(await present(late.targetAdmin), 0);
+  }
 });
 
 test('SIGKILL after the restore leaves a whole copy, which the next run refuses', { skip }, async () => {
