@@ -34,8 +34,8 @@ check-pages-db-env:
 # The suite shares the network namespace of PostgreSQL and reaches it on
 # 127.0.0.1. With a named network, Docker DNS stalled for 5 s (EAI_AGAIN) on a
 # loaded host, longer than the 2 s connection limit of the Pages pools.
-# fsync is off because the data is thrown away: on a busy disk, one commit could
-# take longer than the 10 s limit of the HTTP fixtures.
+# The data is thrown away, so it stays in memory: on a busy disk, one INSERT took
+# longer than the 1.5 s statement limit of the comments storage (503 in the test).
 # When the Docker host dies, its client can wait for ever: `watch` then ends the
 # run, and the message says that the outcome is not a test result.
 # It also ends a run that hangs, after PAGES_DB_LIMIT seconds.
@@ -50,8 +50,8 @@ test-pages-db: check-pages-db-env ## Run the Pages suites against a throwaway Po
 	watch() { misses=0; while sleep 5; do if alive; then misses=0; else misses=$$((misses + 1)); fi; \
 		reason=; [ $$misses -lt 3 ] || reason=lost; [ $$SECONDS -lt $(PAGES_DB_LIMIT) ] || reason=late; \
 		[ -z "$$reason" ] || { echo "$$reason" > "$$state.lost"; kill -KILL "$$(cat "$$state.client")"; return; }; done; }; \
-	cleanup; timeout 300 docker run -d --name "$$pg" --memory 2g --memory-swap 2g --pids-limit 4096 \
-		-e POSTGRES_USER=pages -e POSTGRES_PASSWORD=pages -e POSTGRES_DB=pages "$(PAGES_PG_IMAGE)" -c fsync=off >/dev/null; \
+	cleanup; timeout 300 docker run -d --name "$$pg" --tmpfs /var/lib/postgresql/data --memory 2g --memory-swap 2g --pids-limit 4096 \
+		-e POSTGRES_USER=pages -e POSTGRES_PASSWORD=pages -e POSTGRES_DB=pages "$(PAGES_PG_IMAGE)" >/dev/null; \
 	ready=; for _ in $$(seq 1 60); do \
 		if [ "$$(timeout 10 docker exec -e PGPASSWORD=pages "$$pg" psql -h 127.0.0.1 -U pages -d pages -tAc 'SELECT 1' 2>/dev/null)" = 1 ]; then ready=1; break; fi; alive || break; sleep 2; \
 	done; \
