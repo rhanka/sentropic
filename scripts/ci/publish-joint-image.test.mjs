@@ -108,6 +108,11 @@ test('should run every gate of the validation even when another one is red, and 
   for (const step of steps) assert.equal(step['continue-on-error'], undefined);
 });
 
+test('should end a job that hangs', () => {
+  const limits = ['validate-pages', 'validate-joint', 'publish-joint-image'].map((name) => ci.jobs[name]['timeout-minutes']);
+  assert.deepEqual(limits, [20, 25, 25]);
+});
+
 test('should run every image gate before the credentials, on main pushes only', () => {
   const job = ci.jobs['publish-joint-image'];
   assert.deepEqual(job.permissions, { contents: 'read', packages: 'write' });
