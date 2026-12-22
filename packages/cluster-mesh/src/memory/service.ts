@@ -1,7 +1,8 @@
 // MEM-C1: the memory service of one workspace, below its HTTP exposure. Every
 // session event takes the same road: the mandate is verified, the envelope is
 // validated and held to the verified scope and mandate, the session-db commits
-// the caller and the cited turn, and only then does the session front record.
+// the caller, and then the session front records the event and the turn it
+// cites in one transaction.
 import { canonicalizeMemoryJcs } from '../engram-memory/codec.js';
 import { createWorkspaceEnrollment, type WorkspaceEnrollment } from '../engram-memory/enrollment.js';
 import {
@@ -16,10 +17,10 @@ import {
   verifyH2AMandateCarrier, type H2AMandateTrustRootPort, type H2AMandateVerification, type VerifiedH2AMandateV1,
 } from '../runtime/h2a-mandate-verifier.js';
 import type { MemoryServiceSessionDb } from '../session-db/open.js';
-import { StorageIdempotencyConflictError } from '../storage/errors.js';
+import type { RecordWrite } from '../storage/atomic.js';
 import {
   ClusterMeshMemoryDegradedError, createKernelMemoryStore, createKernelSessionDb, createMemoryAccessPort, createSessionCallerDirectory,
-  entryMatchesCitation, MemoryAccessInputError, MemoryAccessUnauthorizedError, MemoryStoreTransientError, SessionCallerMismatchError,
+  entryMatchesCitation, MemoryAccessInputError, MemoryAccessUnauthorizedError, MemoryStoreTransientError, sealedTurnRecord, SessionCallerMismatchError,
   type MemoryAccessAuthorityRequest, type MemoryAccessPort, type MemoryAccessPortOptions, type SessionCallerDirectory,
   type SessionFrontIngestInput, type SessionFrontIngestReceipt,
 } from './access-port.js';
@@ -199,32 +200,25 @@ export const composeMemoryService = async (options: MemoryServiceOptions): Promi
     return { envelope, verification, caller };
   };
 
-  /** A cited turn must be the sealed one. It is sealed here when the event
-   * carries the very text its digest names; a withheld or truncated text seals
-   * nothing, so the full turn can still be ingested later. */
-  const sealCitedTurn = async (envelope: RawSessionEventEnvelope): Promise<void> => {
+  /** A cited turn must be the sealed one. Not sealed yet, it is sealed with the
+   * event when the event carries the very text its digest names; a withheld or
+   * truncated text seals nothing, so the full turn can still be ingested later.
+   * This only reads: undefined when there is nothing to seal. */
+  const turnToSeal = async (envelope: RawSessionEventEnvelope): Promise<RecordWrite | undefined> => {
     const citation = citedSessionTurn(envelope);
-    if (citation === undefined) return;
-    const text = envelope.payload.kind === 'speech_turn' ? envelope.payload.boundedTurnText : undefined;
-    const read = () => turns.readEntry(citation.sessionId, citation.entryId);
-    let sealed = await read();
-    if (sealed === null) {
-      if (text === undefined || sha256Digest(text) !== citation.contentDigest) return;
-      try {
-        await turns.writeEntry({ ...citation, transcriptUtf8: text });
-      } catch (error) {
-        if (!(error instanceof StorageIdempotencyConflictError)) throw error; // a concurrent seal won: compare with it
-      }
-      sealed = await read();
-    }
-    if (!entryMatchesCitation(sealed, citation, undefined)) {
+    if (citation === undefined) return undefined;
+    const sealed = await turns.readEntry(citation.sessionId, citation.entryId);
+    if (sealed !== null) {
+      if (entryMatchesCitation(sealed, citation, undefined)) return undefined;
       throw new MemoryAccessInputError('the session event cites a turn that is sealed differently');
     }
+    const text = envelope.payload.kind === 'speech_turn' ? envelope.payload.boundedTurnText : undefined;
+    return text === undefined || sha256Digest(text) !== citation.contentDigest ? undefined : sealedTurnRecord({ ...citation, transcriptUtf8: text });
   };
   const principalFor = (mandate: VerifiedH2AMandateV1): string => options.principalOf?.(mandate) ?? mandate.instance;
-  const commitSessionFirst = async (envelope: RawSessionEventEnvelope, caller: VerifiedSessionCaller, principalRef?: string): Promise<void> => {
+  const commitSessionFirst = async (envelope: RawSessionEventEnvelope, caller: VerifiedSessionCaller, principalRef?: string): Promise<RecordWrite | undefined> => {
     await callers.note(caller.session, principalRef ?? principalFor(caller.mandate));
-    await sealCitedTurn(envelope);
+    return turnToSeal(envelope);
   };
   const bindingOf = (envelope: RawSessionEventEnvelope, verification: H2AMandateVerification) =>
     buildSessionContextBinding({ call: { transport: 'journal', envelope }, identity: scope, mandateVerification: { state: 'verified', verification } });
@@ -232,9 +226,9 @@ export const composeMemoryService = async (options: MemoryServiceOptions): Promi
   const deliver = (input: unknown, authority: MemoryAccessAuthorityRequest, principalRef?: string) => degradable(async () => {
     const { envelope, verification, caller } = await admit(input, authority);
     if (!(await enrollment.status()).enrolled) throw new MemoryJournalDisabledError();
-    await commitSessionFirst(envelope, caller, principalRef);
+    const turn = await commitSessionFirst(envelope, caller, principalRef);
     const binding = bindingOf(envelope, verification);
-    const { recorded } = await sessionFront.journalFor(caller).noteSessionEvent(envelope, binding === undefined ? {} : { binding });
+    const { recorded } = await sessionFront.journalFor(caller, turn).noteSessionEvent(envelope, binding === undefined ? {} : { binding });
     if (recorded.ok) {
       if (recorded.value.status === 'recorded') reader?.note(recorded.value);
       return recorded.value;
@@ -273,8 +267,9 @@ export const composeMemoryService = async (options: MemoryServiceOptions): Promi
       const binding = buildSessionContextBinding({ call: { transport: 'journal', envelope: session }, identity: scope,
         mandateVerification: { state: 'verified', verification }, readerFacts });
       if (binding === undefined) throw new MemoryAccessInputError('the recall names no session');
-      // A session keeps its own text without an authorisation, so its caller is checked first.
-      await callers.note(session, principalFor(mandate));
+      // A session keeps its own text without an authorisation, so its caller is
+      // checked first. It is not noted: a recall writes nothing.
+      await callers.check(session, principalFor(mandate));
       return assembleRecall({ binding, decide: sessionFront.disclose, reader, options: options.recall, now: now() });
     }),
     callTool: async (call: MemoryServiceToolCall) => {
@@ -284,8 +279,8 @@ export const composeMemoryService = async (options: MemoryServiceOptions): Promi
     },
     recordSessionEvent: (input: unknown, authority: MemoryAccessAuthorityRequest) => degradable(async () => {
       const { envelope, caller } = await admit(input, authority);
-      await commitSessionFirst(envelope, caller);
-      return sessionFront.ordinaryFor(caller).recordSessionEvent(envelope);
+      const turn = await commitSessionFirst(envelope, caller);
+      return sessionFront.ordinaryFor(caller, turn).recordSessionEvent(envelope);
     }),
     resolveSession: (input: { readonly principalRef: string; readonly meta: unknown; readonly header?: SessionMandateHeaderV1 }) => degradable(async () => {
       const session = readSessionCallerFromMcpMeta(input.meta);
