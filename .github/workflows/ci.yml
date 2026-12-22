@@ -979,7 +979,7 @@ jobs:
             console.log(`node ${process.version}: imported ${subpaths.length} subpaths cleanly`);
           ' "$tmp"
           node scripts/ci/locked-tools.mjs --prefix "$tmp/tools" --no-save --ignore-scripts --no-audit --no-fund \
-            @types/node hono@4.13.17 typescript@5.4.5 vitest@4.1.12 >/dev/null
+            @types/node hono@4.13.17 toml-eslint-parser@0.10.1 typescript@5.4.5 vitest@4.1.12 >/dev/null
           mkdir -p "$tmp/pkg"
           cp -R packages/cluster-mesh/src packages/cluster-mesh/tests packages/cluster-mesh/scripts packages/cluster-mesh/package.json \
             packages/cluster-mesh/vitest.config.ts packages/cluster-mesh/tsconfig.json "$tmp/pkg/"
@@ -1041,7 +1041,7 @@ jobs:
             console.log(`node ${process.version}: imported ${subpaths.length} subpaths cleanly`);
           ' "$tmp"
           node scripts/ci/locked-tools.mjs --prefix "$tmp/tools" --no-save --ignore-scripts --no-audit --no-fund \
-            @types/node hono@4.13.17 typescript@5.4.5 vitest@4.1.12 >/dev/null
+            @types/node hono@4.13.17 toml-eslint-parser@0.10.1 typescript@5.4.5 vitest@4.1.12 >/dev/null
           mkdir -p "$tmp/pkg"
           cp -R packages/cluster-mesh/src packages/cluster-mesh/tests packages/cluster-mesh/scripts packages/cluster-mesh/package.json \
             packages/cluster-mesh/vitest.config.ts packages/cluster-mesh/tsconfig.json "$tmp/pkg/"
