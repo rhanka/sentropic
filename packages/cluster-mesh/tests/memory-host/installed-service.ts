@@ -52,7 +52,7 @@ export const holdOpening = (place: string): { readonly place: string; open(): vo
   writeFileSync(join(folder, 'module-main.js'), `import { existsSync } from 'node:fs';
     import { runLocalModule } from '../workstation/local/module-process.js';
     import { startMemoryModule } from './module-real.js';
-    void runLocalModule(() => startMemoryModule({ beforeOpen: async () => {
+    void runLocalModule(({ holds }) => startMemoryModule({ holds, beforeOpen: async () => {
       while (!existsSync(${JSON.stringify(gate)})) await new Promise((next) => { setTimeout(next, 20); });
     } }));`);
   return { place: held, open: () => writeFileSync(gate, '') };
