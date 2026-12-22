@@ -34,7 +34,7 @@
     - Impact: the publication waits for `validate-pages`; `validate-joint` and `publish-joint-image` gain two steps, about 10 min more by estimate, limit still 40 min. Rollback: revert the commit.
   - [x] `BRJ24-EX5` (requested by the conductor): `apps/joint/image.mk`, targets `browser-joint-image-remote` and `interop-joint-image-remote`.
     - Rationale: they run the gates of Remote on the shared image. Impact: tests only. Rollback: revert the commit.
-  - [x] `JI3-EX1` (from JI-3): `packages/remote/Makefile` knows the two joint tiers.
+  - [x] `JI3-EX1` (from JI-3): `packages/remote/Makefile` knows the two joint tiers. Its exact total of manifest tests goes from 76 to 122: JI-3 adds 46.
     - Rationale: without it the new overlays can be neither tested nor released. Impact: `render-remote-preprod` accepts `TIER`, default unchanged. Rollback: revert the commit.
 
 ## Feedback Loop
@@ -87,8 +87,8 @@
   - [x] Merge `origin/main` `9849ebcb4` with its root lock, then JI-3 `0244d2e37`.
   - [x] `publish-joint-image` waits for `validate-pages`; the browser and h2a gates of Remote run on the shared image.
   - [ ] Lot gate:
-    - [ ] `make install-internal-packages API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
-    - [ ] `make -f packages/remote/Makefile test-remote-workspace API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
+    - [x] `make install-internal-packages API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
+    - [x] `make -f packages/remote/Makefile test-remote-workspace API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
     - [ ] `make -f packages/remote/Makefile test-remote-manifests API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
 
 - [ ] **Lot 4 — JI-4: memory peak on the shared image**
