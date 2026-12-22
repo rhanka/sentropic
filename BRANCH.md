@@ -79,7 +79,7 @@ Build and test one image that holds the published Remote image untouched, Pages 
     - [x] `make -f apps/joint/Makefile test-joint-image API_PORT=8770 UI_PORT=5170 MAILDEV_UI_PORT=1070 ENV=test-joint-image`
     - [x] `make -f apps/joint/Makefile traffic-joint-image TRAFFIC_MINUTES=2 API_PORT=8770 UI_PORT=5170 MAILDEV_UI_PORT=1070 ENV=test-joint-image`
     - [x] `make -f apps/joint/Makefile test-joint-image-remote API_PORT=8770 UI_PORT=5170 MAILDEV_UI_PORT=1070 ENV=test-joint-image` (Remote's own candidate gate, inside the joint program)
-    - [ ] `make -f apps/joint/Makefile traffic-joint-image TRAFFIC_MINUTES=2 JOINT_TRAFFIC_FUNCTIONS=pages,remote API_PORT=8770 UI_PORT=5170 MAILDEV_UI_PORT=1070 ENV=test-joint-image` (both functions serving, 1 GiB)
+    - [x] `make -f apps/joint/Makefile traffic-joint-image TRAFFIC_MINUTES=2 JOINT_TRAFFIC_FUNCTIONS=pages,remote API_PORT=8770 UI_PORT=5170 MAILDEV_UI_PORT=1070 ENV=test-joint-image` (both functions serving, 1 GiB)
     - [x] `make check-base-images ENV=test-joint-image`
   - [x] First push; tell the conductor that k8s can try the build.
 

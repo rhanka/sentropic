@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { comment, fromPages, ports, publish, startStack } from './fixtures/stack.ts';
 
 type Sample = { second: number; privateMb: number; residentMb: number; connections: number };
-type Pool = { query(sql: string): Promise<{ rows: { count: number; others?: number }[] }>; end(): Promise<void> };
+type Pool = { query(sql: string): Promise<{ rows: { count: number; log?: string }[] }>; end(): Promise<void> };
 
 const minutes = Number(process.env.TRAFFIC_MINUTES);
 assert.ok(Number.isFinite(minutes) && minutes > 0, 'TRAFFIC_MINUTES must be a positive number');
@@ -35,6 +35,15 @@ test(`${minutes} min of publications, reads and comments with ${names.join(' and
   const { Pool } = fromPages('pg') as { Pool: new (options: object) => Pool };
   const database = new Pool({ connectionString: process.env.DATABASE_URL, max: 1, application_name: 'traffic-gate' });
   t.after(() => database.end());
+
+  // One line per error: database, severity, SQL state, message.
+  async function databaseErrors() {
+    const { rows } = await database.query('SELECT pg_read_file(pg_current_logfile()) AS log');
+    return rows[0]!.log!.split('\n').filter((line) => /^[^|]*\|(?:ERROR|FATAL|PANIC): /u.test(line));
+  }
+  // The migration of Remote proves its refusals by causing them, before the image starts.
+  const earlier = await databaseErrors();
+  assert.deepEqual(earlier.filter((line) => line.startsWith('pages|')), []);
 
   const samples: Sample[] = [];
   let pages = 0;
@@ -71,11 +80,10 @@ test(`${minutes} min of publications, reads and comments with ${names.join(' and
 
   // Pages hides the SQL state of a 503, so the database log tells it: every refused write
   // must be a conflict of two transactions (40001), and nothing else may have failed.
-  const { rows: [errors] } = await database.query(`SELECT (count(*) FILTER (WHERE line LIKE '%ERROR:  40001:%'))::integer AS count,
-    (count(*) FILTER (WHERE line ~ '(ERROR|FATAL|PANIC):  ' AND line NOT LIKE '%ERROR:  40001:%'))::integer AS others
-    FROM regexp_split_to_table(pg_read_file(pg_current_logfile()), '\n') AS line`);
-  assert.equal(errors!.others, 0, 'PostgreSQL reported another error than a conflict');
-  assert.ok(conflicts <= errors!.count, `${conflicts} answers 503 for ${errors!.count} conflicts: some had another cause`);
+  const errors = (await databaseErrors()).slice(earlier.length);
+  const serialization = errors.filter((line) => line.startsWith('pages|ERROR:  40001: '));
+  assert.deepEqual([...new Set(errors.filter((line) => !serialization.includes(line)))], []);
+  assert.ok(conflicts <= serialization.length, `${conflicts} answers 503 for ${serialization.length} conflicts: some had another cause`);
 
   const peakMb = Math.round(memory(readFileSync('/proc/1/status', 'utf8'), 'VmHWM'));
   const quarter = (index: number) => samples.filter(({ second }) => second >= seconds * index / 4 && second < seconds * (index + 1) / 4);

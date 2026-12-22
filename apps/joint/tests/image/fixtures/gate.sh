@@ -28,8 +28,8 @@ case "$JOINT_FUNCTIONS" in
     [ -s "$prepared/pod.env" ] || { echo "nothing prepared in $prepared: run test-joint-image-remote first" >&2; exit 1; } ;;
   *) echo "unknown functions: $JOINT_FUNCTIONS" >&2; exit 2 ;;
 esac
-# A suite that hangs ends here. Measured: 3 s for the smoke, the asked minutes plus 5 s for
-# the traffic; the rest is room for a loaded machine.
+# A suite that hangs ends here. Measured: 3 s for the smoke, the asked minutes plus 9 s per
+# minute for the traffic (it reads every thread again); the rest is room for a loaded machine.
 limit=$((TRAFFIC_MINUTES * 60 + TRAFFIC_MINUTES * 15 + 120))
 
 remove_stack() { docker rm -f -v "$runner" "$app" "$pg" >/dev/null 2>&1 || true; }
@@ -68,7 +68,7 @@ set --
 # The log is a file of the server, with the SQL state of each error: the traffic suite reads it.
 docker run -d --name "$pg" --network none --tmpfs /var/lib/postgresql/data "$@" \
   -e POSTGRES_USER=pages -e POSTGRES_PASSWORD=pages -e POSTGRES_DB=pages "$JOINT_PG_IMAGE" \
-  -c logging_collector=on -c log_rotation_size=0 -c log_rotation_age=0 -c log_error_verbosity=verbose >/dev/null
+  -c logging_collector=on -c log_rotation_size=0 -c log_rotation_age=0 -c log_error_verbosity=verbose -c 'log_line_prefix=%d|' >/dev/null
 ready=
 for _ in $(seq 1 60); do
   if docker exec -e PGPASSWORD=pages "$pg" psql -h 127.0.0.1 -U pages -d pages -tAc 'SELECT 1' >/dev/null 2>&1; then ready=1; break; fi
