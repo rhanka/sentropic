@@ -42,6 +42,14 @@
   written before the start, so it no longer covers what the worker
   reports, and a start that fails is recorded as `stopped` with its
   reason.
+- `h2a remote down` no longer kills a slow worker inside its last
+  status write. After the unchanged 2 s bound it lets the worker finish
+  for up to 3 s more; `kill` and an unacknowledged revoke do not wait.
+  The signal is then sent while the command holds the state locks (1 s
+  at most for each), so the worker cannot be in a write. A worker
+  frozen inside one is still ended. Once the process is gone, the
+  command removes what it left: the state locks, `.runner.lock` and
+  the runner record. No `.lock.quarantine-*` file is created.
 
 ## 0.48.1
 

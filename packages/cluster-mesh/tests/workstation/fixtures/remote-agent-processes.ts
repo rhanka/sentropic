@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { procStartInfo } from '../../../src/workstation/local/h2a/runtime/local-files/succession-lock.js';
 import type { RemoteAgentSandbox } from './remote-agent-sandbox.js';
 
 export interface UpRun {
@@ -21,13 +22,14 @@ export interface RemoteAgentProcesses {
   up(options?: { readonly deadlineMs?: number; readonly workerEnv?: Record<string, string> }): Promise<UpRun>;
 }
 
+/** A zombie has ended: a container may have no process that reaps orphans. */
 export function pidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
-    return true;
   } catch {
     return false;
   }
+  return procStartInfo(pid)?.state !== 'Z';
 }
 
 /** `dist` is the directory `emitRemoteAgent` returned. */
