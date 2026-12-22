@@ -1,0 +1,11 @@
+# Pages and Remote in the pod `remote`, in one process (apps/joint). Applied over the
+# overlay of a tier by ../overlays/joint-<tier>. README.md: roll and way back.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - service.yaml
+patches:
+  - path: deployment.patch.yaml
+    target: { kind: Deployment, name: remote }
+  - path: networkpolicy.patch.yaml
+    target: { kind: NetworkPolicy, name: ^remote$ }
