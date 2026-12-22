@@ -11,7 +11,7 @@ import { pgEnabled } from './pg-driver.js';
 import { createPgFixture } from './pg-fixture.js';
 import { grantFor } from './authority-corpus.js';
 import { defineOwnershipSemantics, registryDriver } from './instance-corpus.js';
-import { createSqliteFixture } from './sqlite-fixture.js';
+import { createSqliteFixture, persistedText } from './sqlite-fixture.js';
 
 describe('canonical instance ownership', () => {
   defineOwnershipSemantics('neutral registry', async () => ({ driver: registryDriver(), teardown: async () => {} }));
@@ -31,7 +31,7 @@ describe('canonical instance ownership', () => {
         code: 'terminal-loss',
       });
       await expect(bound.readChain('fenced')).rejects.toMatchObject({ code: 'terminal-loss' });
-      const persisted = fixture.kernel.engine.db.prepare('SELECT state FROM cm_scopes').all() as { state: string }[];
+      const persisted = persistedText(fixture.kernel.engine.db);
       assert.ok(persisted.length > 0 && persisted.every((row) => !row.state.includes('"f2"')), 'no partial persist survives the refusal');
       await expect(bound.appendChain('fenced', { id: 'f3', bytes: '{"n":3}', hash: 'hash-f-3' }, { kind: 'absent', allocation: '0' })).rejects.toMatchObject({ code: 'terminal-loss' });
     } finally {
@@ -84,7 +84,7 @@ describe('canonical instance ownership', () => {
       assert.equal(successor.acquired, false);
       await bound.appendChain('after', { id: 'a1', bytes: '{"n":1}', hash: 'hash-after' }, { kind: 'absent', allocation: '0' });
       assert.equal(await bound.readHead('after'), 'hash-after');
-      const persisted = fixture.kernel.engine.db.prepare('SELECT state FROM cm_scopes').all() as { state: string }[];
+      const persisted = persistedText(fixture.kernel.engine.db);
       assert.ok(persisted.some((row) => row.state.includes('hash-after')), 'the isolated holder retains possession through commit');
     } finally {
       fixture.close();
@@ -109,7 +109,7 @@ describe('canonical instance ownership', () => {
       fixture.kernel.engine.db.exec('DROP TRIGGER refuse_snapshot');
       await bound.appendChain('accepted', { id: 'a1', bytes: '{"n":1}', hash: 'hash-accepted' }, { kind: 'absent', allocation: '0' });
       assert.equal(await bound.readHead('rejected'), null);
-      const persisted = fixture.kernel.engine.db.prepare('SELECT state FROM cm_scopes').all() as { state: string }[];
+      const persisted = persistedText(fixture.kernel.engine.db);
       assert.ok(persisted.length > 0);
       assert.ok(persisted.some((row) => row.state.includes('hash-seed')));
       assert.ok(persisted.some((row) => row.state.includes('hash-accepted')));
