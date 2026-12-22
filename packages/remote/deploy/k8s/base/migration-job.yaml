@@ -7,15 +7,15 @@
 # Job cannot drift from them.
 #
 # Ownership split (r4, post-merge): first application has one executable
-# owner — this Job. It applies the three reviewed files from `deploy/sql` in
+# owner — this Job. It applies the four reviewed files from `deploy/sql` in
 # dependency order: the step-up / control-state migration
 # (`remote.step_up_jti`, `remote.v1_control_state`, the two restricted
 # maintenance functions and their grants), carried verbatim from the server
 # branch `feat/remote-monday-server` (`packages/remote/deploy/sql/step-up-schema.sql`
 # there; content stays server-owned), runs first because the audit reconciler
 # reads `remote.v1_control_state`; then this branch's own `audit-schema.sql`,
-# followed by `enrollment.sql` for Cluster Mesh. The probes below verify the objects and
-# privileges with real connections and fail closed if anything is missing.
+# followed by `enrollment.sql` and `identity-tenancy.sql` for Cluster Mesh. The
+# probes below verify the objects and privileges with real connections and fail closed if anything is missing.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -31,7 +31,7 @@ metadata:
 spec:
   backoffLimit: 0
   # A bounded overall deadline: the probes are local catalog reads and the
-  # apply is three small files, so ten minutes is generous. Without it a Job
+  # apply is four small files, so ten minutes is generous. Without it a Job
   # whose database is unreachable at connect time would retry forever.
   activeDeadlineSeconds: 600
   # The finished Job and its credential-projecting pod spec persist for 24
@@ -114,7 +114,7 @@ spec:
                   *) printf 'unexpected failure for %s: %s\n' "$$2" "$$out" >&2; exit 1 ;;
                 esac
               }
-              # Snapshot the neighboring catalog (every object outside the two
+              # Snapshot the neighboring catalog (every object outside the three
               # owned schemas) so the Job proves it touched zero Pages or
               # other neighbor objects — not merely zero public-schema tables
               # owned by Remote roles. The fingerprint covers names and kinds
@@ -127,14 +127,15 @@ spec:
               # marker anchors the witness extraction of this exact query.
               neighbor_fingerprint() {
                 psql "$$migration_url" -v ON_ERROR_STOP=1 -tA -c \
-                  "/* neighbor-fingerprint */ select md5(coalesce(string_agg(x, ',' order by x), '')) from (select n.nspname || '.' || c.relname || ':' || c.relkind::text as x from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast', 'remote', 'audit') and c.relkind in ('r', 'v', 'm', 'S', 'f') union all select n.nspname || '.' || c.relname || '.' || a.attname || ':' || format_type(a.atttypid, a.atttypmod) from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on n.oid = c.relnamespace where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast', 'remote', 'audit') and c.relkind in ('r', 'v', 'm', 'S', 'f') and a.attnum > 0 and not a.attisdropped union all select n.nspname || '.' || c.relname || ':owner=' || o.rolname || ':acl=' || coalesce(c.relacl::text, '-') from pg_class c join pg_namespace n on n.oid = c.relnamespace join pg_roles o on o.oid = c.relowner where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast', 'remote', 'audit') and c.relkind in ('r', 'v', 'm', 'S', 'f') union all select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast', 'remote', 'audit') union all select n.nspname || '.' || p.proname || ':owner=' || o.rolname || ':acl=' || coalesce(p.proacl::text, '-') || ':args=' || p.proargtypes::text || ':argnames=' || coalesce(array_to_string(p.proargnames, ','), '-') || ':src=' || md5(coalesce(p.prosrc, '')) || ':bin=' || md5(coalesce(p.probin::text, '')) from pg_proc p join pg_namespace n on n.oid = p.pronamespace join pg_roles o on o.oid = p.proowner where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast', 'remote', 'audit')) t"
+                  "/* neighbor-fingerprint */ select md5(coalesce(string_agg(x, ',' order by x), '')) from (select n.nspname || '.' || c.relname || ':' || c.relkind::text as x from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast', 'remote', 'audit', 'cm_identity') and c.relkind in ('r', 'v', 'm', 'S', 'f') union all select n.nspname || '.' || c.relname || '.' || a.attname || ':' || format_type(a.atttypid, a.atttypmod) from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on n.oid = c.relnamespace where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast', 'remote', 'audit', 'cm_identity') and c.relkind in ('r', 'v', 'm', 'S', 'f') and a.attnum > 0 and not a.attisdropped union all select n.nspname || '.' || c.relname || ':owner=' || o.rolname || ':acl=' || coalesce(c.relacl::text, '-') from pg_class c join pg_namespace n on n.oid = c.relnamespace join pg_roles o on o.oid = c.relowner where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast', 'remote', 'audit', 'cm_identity') and c.relkind in ('r', 'v', 'm', 'S', 'f') union all select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast', 'remote', 'audit', 'cm_identity') union all select n.nspname || '.' || p.proname || ':owner=' || o.rolname || ':acl=' || coalesce(p.proacl::text, '-') || ':args=' || p.proargtypes::text || ':argnames=' || coalesce(array_to_string(p.proargnames, ','), '-') || ':src=' || md5(coalesce(p.prosrc, '')) || ':bin=' || md5(coalesce(p.probin::text, '')) from pg_proc p join pg_namespace n on n.oid = p.pronamespace join pg_roles o on o.oid = p.proowner where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast', 'remote', 'audit', 'cm_identity')) t"
               }
               neighbor_before="$$(neighbor_fingerprint)"
-              # One executable owner: this Job applies the three reviewed files in
+              # One executable owner: this Job applies the four reviewed files in
               # dependency order — the step-up / control-state migration first
               # (carried verbatim from feat/remote-monday-server), then the
-              # audit schema whose reconciler reads the control row, then enrollment.
-              for script in /sql/step-up-schema.sql /sql/audit-schema.sql /sql/enrollment.sql; do
+              # audit schema whose reconciler reads the control row, then enrollment
+              # and the identity tables.
+              for script in /sql/step-up-schema.sql /sql/audit-schema.sql /sql/enrollment.sql /sql/identity-tenancy.sql; do
                 printf 'applying %s\n' "$$script"
                 psql "$$migration_url" -v ON_ERROR_STOP=1 -q -f "$$script"
               done
@@ -242,6 +243,20 @@ spec:
               psql "$$app_url" -v ON_ERROR_STOP=1 -q -c \
                 'select accepted_services from remote.cme_enrolments limit 0; select ceremony_ref from remote.cme_ceremonies limit 0 for update' >/dev/null
               expect_denied "$$writer_url" 'SELECT accepted_services FROM remote.cme_enrolments LIMIT 0'
+              # The identity tables are the workspace authority: remote_app reads the
+              # four of them and writes none, and the audit writer has no access.
+              identity="$$(psql "$$migration_url" -v ON_ERROR_STOP=1 -tA -c \
+                "select count(*) from pg_tables where schemaname = 'cm_identity' and tableowner = 'remote_owner' and tablename in ('cm_tenants', 'cm_tenant_memberships', 'cm_workspaces', 'cm_workspace_members')")"
+              [ "$$identity" = "4" ] || { printf 'identity migration incomplete: %s of 4 tables present\n' "$$identity" >&2; exit 1; }
+              for table in cm_tenants cm_tenant_memberships cm_workspaces cm_workspace_members; do
+                psql "$$app_url" -v ON_ERROR_STOP=1 -q -c "SELECT * FROM cm_identity.$$table LIMIT 0" >/dev/null
+                expect_denied "$$app_url" "INSERT INTO cm_identity.$$table DEFAULT VALUES"
+                expect_denied "$$app_url" "DELETE FROM cm_identity.$$table"
+                expect_denied "$$app_url" "TRUNCATE cm_identity.$$table"
+                expect_denied "$$writer_url" "SELECT * FROM cm_identity.$$table LIMIT 0"
+              done
+              expect_denied "$$app_url" "UPDATE cm_identity.cm_workspace_members SET role = 'admin'"
+              printf 'identity grants verified\n'
               printf 'control-state grants verified\n'
 
               # r4 D4: remote_app holds EXECUTE on both maintenance functions.
