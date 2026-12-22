@@ -69,10 +69,15 @@ export const createMemoryHost = async (options: MemoryHostOptions): Promise<Memo
     const { recall: read, recallTimeoutMs = DEFAULT_RECALL_TIMEOUT_MS } = options;
     const unavailable = reply(['degraded', 'memory-recall-unavailable']);
     try {
-      const { workspaceId, root, content } = workspace;
+      const { workspaceId, root } = workspace;
+      const readerFacts = readerFactsFor(workspace.content, workspaceId, client.cli);
       const block = await withDeadline((signal) => read({ service: journal.service, sessionDb: journal.sessionDb, session,
-        authority: { carrier: client.mandate }, cli: client.cli, workspace: { workspaceId, root }, signal,
-        readerFacts: readerFactsFor(content, workspaceId, client.cli) }), closing.signal, recallTimeoutMs);
+        authority: { carrier: client.mandate }, cli: client.cli, workspace: { workspaceId, root }, signal, readerFacts }),
+        closing.signal, recallTimeoutMs);
+      // And once more: an act of the owner during the recall withholds the block.
+      const now = admit(token, message);
+      if (now.client === undefined) return reply(now.refusal);
+      if (JSON.stringify(readerFactsFor(now.workspace.content, workspaceId, client.cli)) !== JSON.stringify(readerFacts)) return unavailable;
       if (block === undefined || block.length === 0) return unavailable;
       // A block that is too long is not cut here: a cut could turn a reference or a header into something else.
       return Buffer.byteLength(block, 'utf8') > MAX_BLOCK_BYTES ? unavailable : reply(NOTHING, block);
