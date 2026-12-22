@@ -16,7 +16,7 @@ import { tryGetH2aEntrypointPath } from '../../inject-ports.js';
 import { join } from 'node:path';
 import { readState } from './state.js';
 import { digest } from './wire.js';
-import { shimBuildInfo } from './shim-build.js';
+import { announcedShimVersion, shimBuildInfo } from './shim-build.js';
 import { requestWithRetry, transientFetchError } from './request-retry.js';
 import { comparePluginAndCentralVersions } from '../mcp-version-alignment.js';
 
@@ -592,7 +592,7 @@ export async function bridgeCentralMcpStdio(options) {
       transportState = 'READY';
       await refreshCatalogue(current).catch(() => { view.state = 'DEGRADED_CATALOGUE'; });
       if (options.attachment && !current.registration) {
-        const advertisement = { attachmentId, shimVersion: buildInfo.packageVersion, shimBuildId: buildInfo.buildId, shimProcessIdentity: options.attachment.shimProcessIdentity,
+        const advertisement = { attachmentId, shimVersion: announcedShimVersion(buildInfo), shimBuildId: buildInfo.buildId, shimProcessIdentity: options.attachment.shimProcessIdentity,
           attachmentProtocol: 1, handoverProtocol: 1, downstreamProtocolVersion: initialized.protocolVersion,
           servedDescriptorDigest: view.served.descriptorDigest, servedContractDigest: view.served.contractDigest, supportedCheckpointVersions: [1],
           capabilities: { listChanged: true, attachTransfer: true, admissionProof: true, transportResume: true },
@@ -671,13 +671,17 @@ export async function bridgeCentralMcpStdio(options) {
       if (mappings.settle(entry)) write({ jsonrpc: '2.0', id: entry.downstreamId, result: refused });
       return true;
     }
-    if (typeof name !== 'string' || !name.startsWith('track_') || (trackReadNames && !trackReadNames.has(name))) return false;
+    if (typeof name !== 'string' || !name.startsWith('track_') || entry.trackLocalTried || (trackReadNames?.size && !trackReadNames.has(name))) return false;
+    // One local attempt per request: the fallback dispatch below must
+    // reach central, not re-enter here while the memo is still empty.
+    entry.trackLocalTried = true;
     // PORT-EDGE: inject (P8)
     trackReadModule ??= import('../../inject-ports.js');
     void trackReadModule.then(({ TRACK_READ_TOOL_DESCRIPTORS, callTrackReadTool }) => {
-      // P13-4 (P14): rebuild while empty — a memo frozen on the
-      // pre-registration (empty) descriptor set never healed, so
-      // Track reads were never answered locally for the bridge life.
+      // P13-4 (P14): rebuild while empty, so a Track registration
+      // that lands while the first central connection is still
+      // pending is picked up. Once the bridge leaves LAZY, local
+      // reads are off and Track reads go to central.
       if (!trackReadNames || trackReadNames.size === 0) trackReadNames = new Set(TRACK_READ_TOOL_DESCRIPTORS.map(tool => tool.name));
       if (!trackReadNames.has(name)) { track(dispatch(message, entry)); return; }
       try {
@@ -772,7 +776,7 @@ export async function bridgeCentralMcpStdio(options) {
       const protocolVersion = PROTOCOLS.includes(message.params?.protocolVersion) ? message.params.protocolVersion : PROTOCOLS[0];
       const handshake = { protocolVersion };
       initialized = handshake;
-      const reply = () => write({ jsonrpc: '2.0', id: message.id, result: { protocolVersion, capabilities: { tools: { listChanged: true } }, serverInfo: { name: '@sentropic/h2a', version: buildInfo.packageVersion } } });
+      const reply = () => write({ jsonrpc: '2.0', id: message.id, result: { protocolVersion, capabilities: { tools: { listChanged: true } }, serverInfo: { name: '@sentropic/h2a', version: announcedShimVersion(buildInfo) } } });
       // M-a2 (review fix, PR #1217 BLOCKING 2): answer initialize locally and
       // immediately ONLY where the old path would have answered successfully —
       // a central outage (connect() fails without a verified central answer)
