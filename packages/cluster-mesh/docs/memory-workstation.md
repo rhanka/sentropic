@@ -41,7 +41,8 @@ Another CLI can join without a change here. It runs
 
 `moment` is `start`, `compacted`, `owner-text`, `owner-answer`, `final-answer` or
 `end`. The reply is a JSON object: `block` for the model, `notice` for the owner,
-or nothing. The CLI must also be enrolled.
+or nothing. A CLI that has no event before the first message adds `"opens": true`
+to it, and gets the block in the reply. The CLI must also be enrolled.
 
 ## Privacy
 
@@ -65,9 +66,17 @@ or nothing. The CLI must also be enrolled.
 
 ## When the memory is off
 
-A hook ends within 2 s and never stops a CLI. If the service does not answer, a
-new session shows one line, `Memory off: <reason>`, and works as usual. What is
-said in the meantime is not recorded.
+A hook ends within 2 s and never stops a CLI. If a session
+starts without its recall block, it shows one line and works as usual, and the
+model is told not to conclude that the memory is empty:
+
+- `Memory is slow. The recall comes with your next message.`
+- `Memory is opening. The recall comes with your next message.`: the service
+  starts, or tries again after a failure.
+- `Memory off: <reason>`: see the table.
+
+Until a block has come, the hook asks for it again at each message of the owner.
+What is said while the service does not answer is not recorded.
 
 | Reason | What to do |
 | --- | --- |

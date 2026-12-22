@@ -32,6 +32,7 @@ export interface Workstation {
   /** What `control.sock` says of the memory module. */
   state: string;
   cause: string | undefined;
+  degraded: boolean;
   readonly controls: string[];
   readonly call: HookHost['call'];
   run(cli: string, payload: unknown, env?: Record<string, string>, host?: Partial<HookHost>): Promise<string>;
@@ -55,12 +56,12 @@ export const createWorkstation = (): Workstation => {
   const controls: string[] = [];
   const sent: { token: unknown; message: HookMessageV1 }[] = [];
   const station: Workstation = {
-    home, stateDir, enrolled, other, sent, controls, state: 'running', cause: undefined,
+    home, stateDir, enrolled, other, sent, controls, state: 'running', cause: undefined, degraded: false,
     answer: async ({ moment }) => (moment === 'start' || moment === 'compacted' ? withBlock('Data recalled.') : moment === 'end' ? NOTHING : RECORDED),
     call: async (socket, call) => {
       if (socket === 'control') {
         controls.push(call.operation);
-        return { schemaVersion: 'sentropic.local-status/v1', pid: 1, startedAt: '', modules: { memory: { state: station.state, reason: station.cause, enabled: true } } };
+        return { schemaVersion: 'sentropic.local-status/v1', pid: 1, startedAt: '', modules: { memory: { state: station.state, reason: station.cause, degraded: station.degraded, enabled: true } } };
       }
       const message = call.message as HookMessageV1;
       sent.push({ token: call.token, message });
