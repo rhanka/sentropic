@@ -56,8 +56,22 @@ export function jsonExcess(raw: Uint8Array, maxValues = maxJsonValues, maxText =
       for (at = start; at < raw.length && raw[at] !== quote; at += 1) {
         if (raw[at] !== escape) continue;
         at += 1;
-        // `\n` is one byte of text, `\u00e9` three at most.
-        text -= raw[at] === unicode ? 3 : 1;
+        if (raw[at] !== unicode) {
+          text -= 1; // `\n` is one byte of text.
+          continue;
+        }
+        // `\u00e9` is as long as the character it stands for, whatever the client's encoder.
+        let code = 0;
+        for (let digit = 1; digit <= 4; digit += 1) code = code * 16 + hexDigit(raw[at + digit]);
+        if (Number.isNaN(code)) {
+          text -= 3; // Malformed: JSON.parse refuses it.
+          continue;
+        }
+        at += 4;
+        // Two escapes that make one character: three bytes for the first, one for the second.
+        const second = from === pairAt && code >= 0xdc00 && code <= 0xdfff;
+        if (code >= 0xd800 && code <= 0xdbff) pairAt = at + 1;
+        text -= 6 - (second || code < 0x80 ? 1 : code < 0x800 ? 2 : 3);
       }
       text += at - start;
     } else if (byte === comma) {
@@ -82,3 +96,9 @@ export function jsonExcess(raw: Uint8Array, maxValues = maxJsonValues, maxText =
     if (values > maxValues) return 'too_many_values';
   }
 }
+const hexDigit = (byte: number) => {
+  const lower = byte | 0x20;
+  return byte >= digit0 && byte <= digit9 ? byte - digit0 : lower >= 0x61 && lower <= 0x66 ? lower - 0x57 : NaN;
+};
+      let pairAt = -1;
+        const from = at;

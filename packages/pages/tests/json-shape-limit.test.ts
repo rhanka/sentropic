@@ -34,8 +34,15 @@ test('the count follows JSON.parse, whatever the strings hold', () => {
       assert.deepEqual(measure(json), { values: count(value), text: textOf(value), bytes: 0 }, json);
     }
   }
-  // A character written as an escape counts three bytes, never less than it takes.
-  assert.equal(measure('"\\u0061\\u6f22"').text, 6);
+  // A character counts the same as itself or as an escape, so that the limit does not depend on the client's encoder.
+  for (const [escaped, bytes] of [['\\u0061', 1], ['\\u007f', 1], ['\\u0080', 2], ['\\u00e9', 2], ['\\u07FF', 2], ['\\u0800', 3], ['\\u6f22', 3],
+    ['\\ud83d\\ude00', 4], ['\\uD83D\\uDE00a', 5], ['\\ud83d', 3], ['\\ud83da\\ude00', 7], ['\\ude00\\ud83d', 6], ['\\ud83d\\ud83d\\ude00', 7],
+    ['\\\\u0061', 6]] as const) {
+    assert.equal(measure(`"${escaped}"`).text, bytes, escaped);
+    assert.equal(textOf(JSON.parse(`"${escaped}"`)), bytes, escaped);
+  }
+  // Malformed escapes never read past the end either.
+  for (const json of ['"\\u', '"\\u00', '"\\u00"', '"\\uzzzz"']) assert.ok(measure(json).values <= 2, json);
   // An unfinished string or container never reads past the end.
   for (const json of ['', '"', '"\\', '[', '{', '[1', '[1,', '[ ']) assert.ok(measure(json).values <= 2, json);
 });
