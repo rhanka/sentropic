@@ -877,7 +877,7 @@ test('should hide the connection commands while a latch locks the site and show 
     ['killed', ['killed']],
     ['quarantined', ['quarantined']],
   ] as const) {
-    fixture.sockets[0].emit(connStateFrame('restricted', control, latches));
+    fixture.sockets[0].emit(connStateFrame('restricted', control, latches, false, true));
     assert.equal(root.querySelector('.st-empty-state__message')?.textContent, locked);
     assert.equal(root.querySelector('.st-codeSnippet code'), null);
     assert.deepEqual([...root.querySelectorAll('button')].filter(b => /copy/i.test(b.textContent ?? '')), []);
@@ -908,6 +908,23 @@ test('should hide the connection commands while a latch locks the site even with
   assert.deepEqual([...root.querySelectorAll('button')].filter(b => /copy/i.test(b.textContent ?? '')), []);
   fixture.sockets[0].emit(connStateFrame('full', 'active', []));
   assert.equal(root.querySelector('.st-empty-state__title')?.textContent, 'Select a session');
+});
+
+test('should name the recovery button only while recovery is available', async (t) => {
+  const fixture = browserFixture();
+  const app = mountRemote(fixture.root, fixture);
+  t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
+  app.setSiteConnection(siteConnection);
+  fixture.sockets[0].ready();
+  const root = fixture.root;
+  assert.equal(root.querySelector('.st-codeSnippet code')?.textContent, connectText);
+  const waiting = 'The site is locked. Wait for the message at the top of this page to clear; no workstation can connect before that.';
+  const button = 'The site is locked. Use the button at the top of this page first; no workstation can connect before that.';
+  fixture.sockets[0].emit(connStateFrame('restricted', 'recovery-required', ['recovery-required'], true, false));
+  assert.equal(root.querySelector('.st-empty-state__message')?.textContent, waiting);
+  assert.equal(root.querySelector('.st-codeSnippet code'), null);
+  fixture.sockets[0].emit(connStateFrame('restricted', 'recovery-required', ['recovery-required'], false, true));
+  assert.equal(root.querySelector('.st-empty-state__message')?.textContent, button);
 });
 
 test('should hide the connection commands while the predecessor barrier is pending', async (t) => {
