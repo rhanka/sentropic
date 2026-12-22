@@ -90,8 +90,11 @@ itself in the request does not wait. The waiting calls hold 4 MiB of JSON at mos
 1 MiB for one account. When there is no place, the answer is 503
 `upload_busy` with `Retry-After`: send the same request again after that delay.
 
-`artifacts_commit_upload` answers 409 `path_already_staged` when another upload already
-holds this path of the artifact. Commit the same `uploadId` again with another path.
+When another upload already holds a path of the artifact, a commit is refused. The upload
+page gets 409 `path_already_staged`. `artifacts_commit_upload` answers 422
+`verification_failed`: from `@sentropic/artifacts` 0.2.36 on, `details.variant` is
+`path_already_staged`; before, the reason says `size/digest/MIME mismatch`. In all these
+cases, commit the same `uploadId` again with another path.
 
 ## Delete keeps a browser confirmation for now
 
