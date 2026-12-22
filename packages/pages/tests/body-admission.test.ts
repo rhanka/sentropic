@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { request, type IncomingMessage, type ServerOptions } from 'node:http';
-import { setImmediate as turn } from 'node:timers/promises';
+import { setImmediate as turn, setTimeout as delay } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
@@ -22,6 +22,12 @@ const routes = [
     method: 'tools/call', params: { name: 'artifacts_publish', arguments: publication } })) },
 ];
 type Route = (typeof routes)[number];
+/** One tool call, as the site and as an agent send it. */
+const agentRoutes = (name: string, args: object): Route[] => [
+  { path: `/api/${name}`, headers: json, body: Buffer.from(JSON.stringify(args)) },
+  { path: routes[2].path, headers: json, body: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })) },
+];
+const busy = { code: 'upload_busy', message: 'Another large upload is in progress. Send the same request again after 5 seconds.' };
 const accepted = (answer: { status: number }, message?: string) =>
   assert.ok([200, 201].includes(answer.status), `${message}: ${answer.status}`);
 
@@ -78,7 +84,7 @@ test('a second large body is refused with Retry-After on every route, then accep
       // Half of the body is still on its way when the server refuses: the client reads the answer.
       const refused = await streamPublish(port, { ...headers, ...second.headers, 'Content-Length': second.body.length },
         [second.body.subarray(0, middle), second.body.subarray(middle)], { path: second.path });
-      assert.deepEqual([refused.status, JSON.parse(refused.body)], [503, { code: 'upload_busy' }], second.path);
+      assert.deepEqual([refused.status, JSON.parse(refused.body)], [503, busy], second.path);
       assert.equal(refused.headers['retry-after'], '5');
     }
     // A ZIP takes the place whatever its size, since it may unpack to 64 MiB.
@@ -171,14 +177,15 @@ test('memory stays flat while a refused body is dropped', { timeout: 30_000 }, a
   accepted(await publishing, 'first upload');
 });
 
-test('files read back from the storage take the place too, unless their release is known to be small', { timeout: 30_000 }, async (t) => {
+test('stored files wait for the place, unless they are known to be small', { timeout: 30_000 }, async (t) => {
   const { hold, send, stored } = await start(t);
   const [form] = routes;
   const artifactId = publication.artifactId;
   const release = stored.releaseId;
-  const small = 'a small release does not wait';
+  const small = 'a small one does not wait';
   const calls: [string, object, string?][] = [
-    ['artifacts_commit_upload', { artifactId, size: 10 }],
+    ['artifacts_commit_upload', { artifactId, uploadId: release, size: 10 }, small],
+    ['artifacts_commit_upload', { artifactId, uploadId: 'unknown', size: 10 }],
     ['artifacts_publish_bundle', { artifactId, assets: [{ path: 'a.png', uploadId: release }] }],
     ['artifacts_publish_bundle_v2', { artifactId, keepUnmodifiedPaths: true, expectedCurrentReleaseId: release }],
     ['artifacts_revert', { artifactId, targetReleaseId: release }, small],
@@ -187,57 +194,71 @@ test('files read back from the storage take the place too, unless their release 
     ['artifacts_publish', { artifactId, edits: [], expectedCurrentReleaseId: artifactId }],
   ];
   for (const [name, args, withoutPlace] of calls) {
-    for (const route of [
-      { path: `/api/${name}`, headers: json, body: Buffer.from(JSON.stringify(args)) },
-      { path: routes[2].path, headers: json, body: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })) },
-    ]) {
+    for (const route of agentRoutes(name, args)) {
       const label = `${name} on ${route.path}`;
-      stored.size = 2 * mebibyte;
+      stored.size = withoutPlace ? 2 * mebibyte : mebibyte;
       const upload = hold();
       const uploading = send(form);
       await upload.inStorage;
-      const refused = await send(route);
-      assert.deepEqual([refused.status, refused.headers['retry-after'], JSON.parse(refused.body)], [503, '5', { code: 'upload_busy' }], label);
-      stored.size = mebibyte;
-      const again = await send(route);
-      if (withoutPlace) accepted(again, `${label}: ${withoutPlace}`);
-      else assert.equal(again.status, 503, label);
+      const reading = hold();
+      let started = false;
+      void reading.inStorage.then(() => { started = true; });
+      const read = send(route);
+      await delay(50);
+      assert.equal(started, false, `${label} waits`);
       upload.leave();
       accepted(await uploading, label);
-
-      stored.size = 2 * mebibyte;
-      const reading = hold();
-      const read = send(route);
       await reading.inStorage;
       assert.equal((await send(form)).status, 503, `a large form during ${label}`);
       reading.leave();
       accepted(await read, label);
-      accepted(await send(form), `after ${label}`);
+
+      if (!withoutPlace) continue;
+      stored.size = mebibyte;
+      const second = hold();
+      const secondUpload = send(form);
+      await second.inStorage;
+      accepted(await send(route), `${label}: ${withoutPlace}`);
+      second.leave();
+      accepted(await secondUpload, `after ${label}`);
     }
   }
 });
 
-test('an edit is refused before a release too large to edit is loaded, on both routes', { timeout: 30_000 }, async (t) => {
-  const { hold, send, stored } = await start(t);
-  const args = { artifactId: publication.artifactId, expectedCurrentReleaseId: stored.releaseId, edits: [] };
-  for (const route of [
-    { path: '/api/artifacts_publish', headers: json, body: Buffer.from(JSON.stringify(args)) },
-    { path: routes[2].path, headers: json, body: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'artifacts_publish', arguments: args } })) },
-  ]) {
-    for (const [mimeType, limit] of [['text/html', maxEditedTextBytes], ['image/png', maxEditedOtherBytes]] as const) {
-      Object.assign(stored, { mimeType, size: limit + 1 });
-      // Held in the storage, a publication that got there would never answer.
-      const { leave } = hold();
-      const refused = await send(route);
-      assert.equal(refused.status, 413, `${mimeType} on ${route.path}`);
-      const { code, message } = JSON.parse(refused.body);
-      assert.equal(code, 'release_too_large_to_edit');
-      assert.match(message, /at most 10 MiB of text or 14 MiB of other files.*artifacts_create_upload.*publication form/u);
-      leave();
-      stored.size = limit;
-      accepted(await send(route), `${mimeType} at the limit on ${route.path}`);
-    }
-  }
+test('a client that leaves the line does not get the place, and the line ends when the server closes', { timeout: 30_000 }, async (t) => {
+  const { headers, hold, port, send, server, stored } = await start(t);
+  stored.size = 2 * mebibyte;
+  const [route] = agentRoutes('artifacts_commit_upload', { artifactId: publication.artifactId, uploadId: stored.releaseId });
+  const upload = hold();
+  const uploading = send(routes[0]);
+  await upload.inStorage;
+  const received = once(server, 'request') as Promise<[IncomingMessage]>;
+  const req = request({ hostname: '127.0.0.1', port, path: route.path, method: 'POST', agent: false,
+    headers: { Host: rawBase, ...headers, ...route.headers } });
+  req.on('error', () => undefined);
+  req.end(route.body);
+  const [incoming] = await received;
+  await delay(50);
+  const closed = once(incoming.socket, 'close');
+  req.destroy();
+  await closed;
+  let started = 0;
+  const next = hold();
+  void next.inStorage.then(() => { started += 1; });
+  upload.leave();
+  accepted(await uploading);
+  await delay(50);
+  assert.equal(started, 0);
+
+  const publishing = send(routes[0]);
+  await next.inStorage;
+  const waiting = send(route);
+  await delay(50);
+  server.close();
+  const refused = await waiting;
+  assert.deepEqual([refused.status, refused.headers['retry-after'], JSON.parse(refused.body)], [503, '5', busy]);
+  next.leave();
+  accepted(await publishing, 'the upload in progress ends');
 });
 
 test('the line is served in order, and is bounded in time, in number and for each account', async (t) => {
@@ -267,6 +288,29 @@ test('the line is served in order, and is bounded in time, in number and for eac
   admission.release(callers[2]);
   assert.equal(admission.claim(holder), true, 'nobody is left in line');
   assert.ok(callers.every(({ socket }) => socket.listenerCount('close') === 0));
+});
+
+test('an edit is refused before a release too large to edit is loaded, on both routes', { timeout: 30_000 }, async (t) => {
+  const { hold, send, stored } = await start(t);
+  const args = { artifactId: publication.artifactId, expectedCurrentReleaseId: stored.releaseId, edits: [] };
+  for (const route of [
+    { path: '/api/artifacts_publish', headers: json, body: Buffer.from(JSON.stringify(args)) },
+    { path: routes[2].path, headers: json, body: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'artifacts_publish', arguments: args } })) },
+  ]) {
+    for (const [mimeType, limit] of [['text/html', maxEditedTextBytes], ['image/png', maxEditedOtherBytes]] as const) {
+      Object.assign(stored, { mimeType, size: limit + 1 });
+      // Held in the storage, a publication that got there would never answer.
+      const { leave } = hold();
+      const refused = await send(route);
+      assert.equal(refused.status, 413, `${mimeType} on ${route.path}`);
+      const { code, message } = JSON.parse(refused.body);
+      assert.equal(code, 'release_too_large_to_edit');
+      assert.match(message, /at most 10 MiB of text or 14 MiB of other files.*artifacts_create_upload.*publication form/u);
+      leave();
+      stored.size = limit;
+      accepted(await send(route), `${mimeType} at the limit on ${route.path}`);
+    }
+  }
 });
 
 test('in the older mode too, a refusal costs no attempt', { timeout: 30_000 }, async (t) => {
