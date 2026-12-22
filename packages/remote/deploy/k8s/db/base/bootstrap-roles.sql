@@ -10,7 +10,7 @@
 --     without the admin option, so the reviewed SQL issues its object grants
 --     as inheriting member of the owning roles;
 --   * on database remote: CONNECT for the three LOGIN roles, and CREATE for
---     remote_migration, which creates the `remote` and `audit` schemas itself.
+--     remote_migration, which creates the `remote`, `audit` and `cm_identity` schemas itself.
 --     The default PUBLIC grant on the database is revoked first, so those four
 --     privileges are the whole database-level ACL.
 -- No superuser, no CREATEROLE/CREATEDB, no REPLICATION, no BYPASSRLS, no other
@@ -106,7 +106,7 @@ grant audit_owner to remote_migration with inherit true, admin false;
 -- meant it, and the verification at the end could not tell a deliberate grant
 -- from the default. Revoke the default first, then grant CONNECT to the three
 -- LOGIN identities and additionally CREATE to the migration, which creates the
--- `remote` and `audit` schemas itself and hands them to the owner roles.
+-- `remote`, `audit` and `cm_identity` schemas itself and hands them to the owner roles.
 -- TEMP is therefore not granted to anyone: none of the reviewed migration SQL
 -- creates a temporary table. A future migration that does needs an explicit
 -- `grant temp on database remote` here, and the assertion below updated with it.

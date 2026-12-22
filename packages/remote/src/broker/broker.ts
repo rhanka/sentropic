@@ -64,9 +64,21 @@ export type WorkspaceVerifier = (input: {
   readonly workspaceId: string;
 }) => Promise<VerifiedWorkspace | null>;
 
+/**
+ * The personal workspace of the user a connection is enrolled for, or null. The
+ * answer comes from the stored enrolment of that connection only: nothing the
+ * workstation sends in a row can choose it.
+ */
+export type PersonalWorkspaceResolver = (attachment: CatalogueAttachment) => Promise<string | null>;
+
+/** The whole of one workspace check, however many queries it takes. */
+const workspaceDeadlineMs = 2_000;
+
 export interface RemoteBrokerOptions {
-  /** Authoritative Sentropic API check for row workspaceId membership and access (Q3). */
+  /** Authoritative Cluster Mesh identity check for row workspaceId membership and access (Q3). */
   readonly verifyWorkspace?: WorkspaceVerifier;
+  /** Workspace of the rows that name none. Absent, those rows are refused. */
+  readonly personalWorkspace?: PersonalWorkspaceResolver;
   readonly stepUpGate?: StepUpGatePort;
   readonly canMutate?: () => boolean | Promise<boolean>;
   readonly durableAudit?: boolean;
@@ -314,6 +326,8 @@ interface Channel {
    * lease: the fence no longer matches, and the epoch is released instead.
    */
   pendingCtlFence?: number;
+  /** The deadline forwarded with the acquire: the lease installed on `granted` ends exactly there. */
+  pendingLeaseExpiresAtMs?: number;
   acquireOnOpen?: boolean;
   resume?: Pick<Resume, 'epoch' | 'lastAckedInSeq'>;
   sync?: Sync;
@@ -421,6 +435,7 @@ export class RemoteBroker {
   readonly #onRecoveryChallenge?: (challenge: RecoveryChallenge) => void;
   readonly #revokeStepUp?: (siteSessionId: string) => void;
   readonly #verifyWorkspace?: WorkspaceVerifier;
+  readonly #personalWorkspace?: PersonalWorkspaceResolver;
   readonly #tickets: ReturnType<typeof createStartTicketRegistry>;
   /** Recovery challenges minted over `/ws/v1`, redeemed by the HTTP routes (§2.4). */
   readonly #recoveryChallenges = new Map<string, RecoveryChallenge>();
@@ -461,6 +476,7 @@ export class RemoteBroker {
     this.#onRecoveryChallenge = options?.onRecoveryChallenge;
     this.#revokeStepUp = options?.revokeStepUpAuthorizations;
     this.#verifyWorkspace = options?.verifyWorkspace;
+    this.#personalWorkspace = options?.personalWorkspace;
     this.#tickets = options?.stepUpTickets ?? createStartTicketRegistry({ clock });
     this.#auditGate = this.#durableAudit
       ? new WriteAheadAuditGate({
@@ -652,7 +668,7 @@ export class RemoteBroker {
       for (const channel of browser.channels.values()) {
         channel.acquireChecking = undefined;
         channel.acquireGrantSource = undefined;
-        // MAJOR-2: `acquireUntil`/`pendingCtlOpId`/`pendingCtlFence` are left
+        // MAJOR-2: `acquireUntil` and the `pendingCtl*`/`pendingLease*` fields are left
         // for the `granted` path to consume: a delayed `granted` must release
         // the workstation epoch and answer the browser with a loss state,
         // not drop the link. The bumped fence above is what makes it stale.
@@ -1877,6 +1893,7 @@ export class RemoteBroker {
       channel.acquireUntil = this.#clock.now() + graceMs;
       // MAJOR-2: capture the fence here too — the `granted` path rechecks it.
       channel.pendingCtlFence = this.#authorizationFence;
+      channel.pendingLeaseExpiresAtMs = leaseExpiresAtMs;
       const identity = channel.identity;
       const forward: Extract<TrunkFrame, { t: 'term.ctl' }> = {
         t: 'term.ctl', ch: mapping.ch, sid: record.sid,
@@ -2135,11 +2152,11 @@ export class RemoteBroker {
         channel.acquireChecking = undefined;
         return;
       }
-      const grantExpiresAt = Math.min(
-        result.expiresAtMs,
-        browser.session.expiresAt,
-        this.#v1ExpiresAtMs ?? Infinity,
-      );
+      // The proof only opens control: it must still hold here, after the audit
+      // waits. How long the grant then lasts is the session's bound, while each
+      // lease ends on its own idle, grace and deadline rules (spec 5.4, 8.1).
+      if (result.expiresAtMs <= this.#clock.now()) return fail('step-up-expired', true);
+      const grantExpiresAt = Math.min(browser.session.expiresAt, this.#v1ExpiresAtMs ?? Infinity);
       const identity = this.#brokerIdentity?.();
       browser.controlGrant = {
         jti: result.jti,
@@ -2257,6 +2274,7 @@ export class RemoteBroker {
     // MAJOR-2: capture the fence (and grant identity) with the forward, so a
     // `granted` that arrives after an invalidation cannot install a lease.
     channel.pendingCtlFence = this.#authorizationFence;
+    channel.pendingLeaseExpiresAtMs = leaseExpiresAtMs;
     // Review #12: construct clean outbound object (strip acquireChallengeId & any extra keys).
     // §4.3.2: the forwarded acquire carries the per-lease deadline in server time,
     // so the end of the browser session ends each workstation lease.
@@ -2294,14 +2312,19 @@ export class RemoteBroker {
       // the previous behavior: they hold no grants to invalidate.
       const fence = channel.pendingCtlFence;
       channel.pendingCtlFence = undefined;
+      const forwardedDeadline = channel.pendingLeaseExpiresAtMs;
+      channel.pendingLeaseExpiresAtMs = undefined;
       const staleOpId = channel.pendingCtlOpId;
       channel.pendingCtlOpId = undefined;
       const grantedAtMs = this.#clock.now();
       const gated = this.#stepUpGate !== undefined;
-      const deadline = this.#lateLeaseDeadline(channel.browser);
+      // Only a check that a lease is still possible now: recomputing it here
+      // would move the 2 h cap by the time the workstation took to answer.
+      const stillPossible = this.#lateLeaseDeadline(channel.browser) !== undefined;
       const base = gated ? this.#base(channel.browser, grantedAtMs) : { ok: true as const };
       const stale = gated && (fence !== this.#authorizationFence ||
-        !this.#hasValidControlGrant(channel.browser) || !base.ok || deadline === undefined);
+        !this.#hasValidControlGrant(channel.browser) || !base.ok || !stillPossible ||
+        forwardedDeadline === undefined);
       if (stale) {
         const mapping = channel.mapping;
         if (mapping?.opened) {
@@ -2333,7 +2356,7 @@ export class RemoteBroker {
         // broker and the workstation expire it at the same instant. In a gated
         // composition the fallback is unreachable (an undefined deadline takes
         // the stale path above); gate-less compositions keep the old behavior.
-        leaseExpiresAtMs: deadline ?? grantedAtMs + idleMs,
+        leaseExpiresAtMs: forwardedDeadline ?? grantedAtMs + idleMs,
       };
       this.#armLeaseExpiry(channel);
       this.#audit.record('control-granted', 1, {
@@ -2366,6 +2389,8 @@ export class RemoteBroker {
     } else {
       channel.acquireUntil = undefined;
       channel.pendingCtlOpId = undefined;
+      channel.pendingCtlFence = undefined;
+      channel.pendingLeaseExpiresAtMs = undefined;
       this.#audit.record('control-refused', 1, {
         ...(ctlOpId ? { opId: ctlOpId } : {}),
         nodeId: channel.node.attachment.nodeId,
@@ -2536,7 +2561,7 @@ export class RemoteBroker {
         lease.sentThrough = record.inSeq;
         lease.pending.set(record.inSeq, bytes);
         lease.pendingBytes += bytes;
-        lease.idleAt = this.#clock.now() + idleMs;
+        this.#renewIdle(lease, record.origin);
       }
       return;
     }
@@ -2549,6 +2574,16 @@ export class RemoteBroker {
     const prev = channel.inputChain ?? Promise.resolve();
     const next = prev.then(() => this.#durableInput(browser, channel, mapping, lease, cleanOutbound, bytes));
     channel.inputChain = next.catch(() => undefined);
+  }
+
+  /**
+   * Input the page labels `user` keeps control. The shipped page labels the
+   * answers of its terminal emulator `terminal-reply`; those do not. The label
+   * is the page's word: a page that lies avoids the idle release, never the
+   * 2 h lease cap nor the end of the session or of the v1 window.
+   */
+  #renewIdle(lease: Lease, origin: Input['origin']): void {
+    if (origin === 'user') lease.idleAt = this.#clock.now() + idleMs;
   }
 
   async #durableInput(
@@ -2660,7 +2695,7 @@ export class RemoteBroker {
     }
 
     lease.opIds.set(outbound.inSeq, opId);
-    lease.idleAt = this.#clock.now() + idleMs;
+    this.#renewIdle(lease, outbound.origin);
     this.#sendTrunk(mapping.link, outbound);
     this.#schedule();
   }
@@ -3145,6 +3180,7 @@ export class RemoteBroker {
     channel.acquireChecking = undefined;
     channel.pendingCtlOpId = undefined;
     channel.pendingCtlFence = undefined;
+    channel.pendingLeaseExpiresAtMs = undefined;
     if (!mapping) return;
     mapping.chat?.watch?.close(mapping.link.node.link === mapping.link ? 'closed' : 'parked');
     mapping.link.channels.delete(mapping.ch);
@@ -3409,6 +3445,14 @@ export class RemoteBroker {
     this.#commitCatalogue(node, node.link?.catalogueReady ? this.#readModel.read(node.attachment) : undefined);
   }
 
+  /** Null on an error or past the deadline. A later answer is discarded. */
+  #answerInTime<T>(ask: () => Promise<T | null>): Promise<T | null> {
+    return new Promise((resolve) => {
+      const cancel = this.#clock.schedule(workspaceDeadlineMs, () => resolve(null));
+      void Promise.resolve().then(ask).catch(() => null).then((answer) => { cancel(); resolve(answer); });
+    });
+  }
+
   async #verifySlice(node: Node, link: Link, raw: CatalogueSlice, seq: number): Promise<void> {
     const verify = this.#verifyWorkspace!;
     const { userId, tenantId } = node.attachment;
@@ -3416,19 +3460,25 @@ export class RemoteBroker {
     const lookup = (workspaceId: string) => {
       let pending = cache.get(workspaceId);
       if (!pending) {
-        pending = verify({ userId, tenantId, workspaceId }).catch(() => null);
+        pending = this.#answerInTime(() => verify({ userId, tenantId, workspaceId }));
         cache.set(workspaceId, pending);
       }
       return pending;
     };
+    let personal: Promise<string | null> | undefined;
     const verified: CatalogueRow[] = [];
     let refused = 0;
     for (const row of raw.rows) {
-      if (typeof row.workspaceId !== 'string' || row.workspaceId.length === 0) {
-        refused++;
+      // Only a row that names no workspace at all is personal. An id that is
+      // present but empty, malformed or unknown is refused, never reassigned.
+      if (row.workspaceId === undefined) {
+        personal ??= this.#answerInTime(async () => await this.#personalWorkspace?.(node.attachment) ?? null);
+        const workspaceId = await personal;
+        if (workspaceId) verified.push(Object.freeze({ ...row, workspaceId }));
+        else refused++;
         continue;
       }
-      const ws = await lookup(row.workspaceId);
+      const ws = row.workspaceId ? await lookup(row.workspaceId) : null;
       if (!ws || ws.workspaceId !== row.workspaceId) {
         refused++;
         continue;
