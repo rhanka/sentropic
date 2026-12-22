@@ -3,7 +3,7 @@ import { action } from '../session-controls/view.ts';
 
 export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: CatalogueRow) => void) {
   const document = parent.ownerDocument;
-  const published = new Map<string, { section: HTMLElement; buttons: Map<string, HTMLButtonElement>; rows: Map<string, CatalogueRow>; omitted: number }>();
+  const published = new Map<string, { section: HTMLElement; buttons: Map<string, HTMLButtonElement>; rows: Map<string, CatalogueRow>; omitted: number; offline?: boolean }>();
   const pending = new Map<string, { id: string; part: number; rows: Map<string, CatalogueRow> }>();
   let activeTarget: { nodeId: string; sid: string } | undefined;
   let seq = 0;
@@ -15,7 +15,7 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
     if (selection) open(selection.nodeId, selection.row);
   });
 
-  function publish(nodeId: string, rows: Map<string, CatalogueRow>, omitted: number) {
+  function publish(nodeId: string, rows: Map<string, CatalogueRow>, omitted: number, offline = false) {
     const section = document.createElement('section');
     const fr = document.documentElement.lang === 'fr';
     const group = { id: groups.get(nodeId)?.id ?? 'group-' + ++nextId, label: nodeId, sessions: [] as object[] };
@@ -128,7 +128,7 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
     const focused = previous && [...previous.buttons].find(([, button]) => button === document.activeElement)?.[0];
     if (previous) previous.section.replaceWith(section);
     else parent.append(section);
-    published.set(nodeId, { section, rows, omitted, buttons });
+    published.set(nodeId, { section, rows, omitted, buttons, offline });
     if (focused) buttons.get(focused)?.focus({ preventScroll: true });
   }
 
@@ -157,7 +157,7 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
           if (record.partCount !== (stage?.part ?? 0) || (stage && stage.id !== record.snapId) ||
               record.totalRows !== rows.size || !Number.isSafeInteger(record.truncatedRows) || record.truncatedRows < 0) return false;
           pending.delete(nodeId);
-          publish(nodeId, rows, record.truncatedRows);
+          publish(nodeId, rows, record.truncatedRows, record.offline === true);
           return true;
         }
         case 'cat.delta': {
@@ -170,7 +170,7 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
             rows.set(row.sid, row);
           }
           if (rows.size > 512) return false;
-          publish(nodeId, rows, slice.omitted);
+          publish(nodeId, rows, slice.omitted, slice.offline);
           return true;
         }
       }
@@ -181,15 +181,15 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
       for (const id of new Set([prev?.nodeId, next?.nodeId])) {
         if (!id) continue;
         const slice = published.get(id);
-        if (slice) publish(id, slice.rows, slice.omitted);
+        if (slice) publish(id, slice.rows, slice.omitted, slice.offline);
       }
     },
-    get linked() { return published.size > 0; },
+    get linked() { return [...published.values()].some((slice) => !slice.offline); },
     get available() { return [...published.values()].some((slice) => slice.buttons.size > 0); },
     row(nodeId: string, sid: string) { return published.get(nodeId)?.rows.get(sid); },
     button(nodeId: string, sid: string) { return published.get(nodeId)?.buttons.get(sid); },
     localize() {
-      for (const [id, slice] of published) publish(id, slice.rows, slice.omitted);
+      for (const [id, slice] of published) publish(id, slice.rows, slice.omitted, slice.offline);
     },
     clear(preserveActive = false) {
       if (!preserveActive) activeTarget = undefined;

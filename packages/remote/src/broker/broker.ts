@@ -166,7 +166,7 @@ const maxBrowserChannels = 32;
 // max-size record's worth of raw credit. RM-L2 can stage another 256 KiB.
 const maxTrunkChannels = 24;
 const maxSegmentBytes = 4 * 1024 * 1024;
-const offlineCatalogue = { rows: [], truncatedRows: 0 };
+const offlineCatalogue = { rows: [], truncatedRows: 0, offline: true };
 
 interface Identity {
   generation: Generation;
