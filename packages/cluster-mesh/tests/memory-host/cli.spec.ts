@@ -97,19 +97,23 @@ describe('memory commands', () => {
     expect(h.files()).toEqual([]);
   });
 
-  it('should say that the memory is opening while its process cannot answer', async () => {
+  it('should say that the memory is opening, restarting or failing while its process cannot answer', async () => {
     await h.enrol();
     const callService = async () => { throw new Error('timeout'); };
-    const opening = 'Memory: opening. Messages sent now are kept and written once it is open.';
+    const states = { starting: 'Memory: opening. Messages sent now are kept and written once it is open.',
+      restarting: 'Memory: restarting by itself. A message sent before it is open again may not be kept.',
+      degraded: 'Memory: failing, and tried again by itself. A message sent now may not be kept.' };
     for (const command of ['status', 'doctor']) {
-      const starting = await run([command], { callService, moduleState: async () => 'starting' });
-      expect(starting.code, command).toBe(1);
-      expect(starting.text).toContain(opening);
-      expect(starting.text).not.toContain('not reached');
-      for (const moduleState of [async () => 'failed', async () => undefined, async () => { throw new Error('no control socket'); }]) {
+      for (const [state, line] of Object.entries(states)) {
+        const { code, text } = await run([command], { callService, moduleState: async () => state });
+        expect(code, command).toBe(1);
+        expect(text).toContain(line);
+        expect(text).not.toContain('not reached');
+      }
+      for (const moduleState of [async () => 'constructor', async () => 'off', async () => undefined, async () => { throw new Error('no control socket'); }]) {
         const stopped = await run([command], { callService, moduleState });
         expect(stopped).toMatchObject({ code: 1, text: expect.stringContaining('not reached') });
-        expect(stopped.text).not.toContain('opening');
+        expect(stopped.text).not.toContain('Memory:');
       }
     }
   });
