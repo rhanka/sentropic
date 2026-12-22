@@ -31,7 +31,14 @@ One Kubernetes Job copies the five Pages schemas from the old database to the ti
 - `BRMV-EX2` `acknowledge`: this file replaces the content of #1314, so its commit may exceed 150 changed lines. Impact: none on product code. Rollback: revert the commit.
 - `BRMV-F1` `attention`: the design compares after the restore has committed. The script compares inside the restore transaction first, so a lost node can never leave an unequal copy, then again from a new connection, as designed.
 - `BRMV-F2` `attention`: a sequence ignores snapshots. While the source is in use, the check accepts a value between two readings of the source; once it is frozen both are equal and the check is exact.
-- `BRMV-F3` `attention`: `pages_copy_reader` keeps the TEMP right that PostgreSQL gives to every login. Taking it away would change the live old database. - `BRMV-F4` `attention`: a stopped node may leave a complete, equal copy without a finished Job. The next run refuses it; drop the five schemas with the target login if no Pages uses them. - `BRMV-F5` `attention`: the namespace quota counts finished pods (`count/pods` 6, reached in the worst case). The Job is kept 30 minutes at most: delete it once its log is saved, and check the free count before a run. The dump is deleted by the script itself, on every exit but a brutal stop.
+- `BRMV-F3` `attention`: `pages_copy_reader` keeps the TEMP right that PostgreSQL gives to every login. Taking it away would change the live old database.
+- `BRMV-F4` `attention`: a stopped node may leave a complete, equal copy without a finished Job. The next run refuses it; drop the five schemas with the target login if no Pages uses them.
+- `BRMV-F5` `attention`: the namespace quota counts finished pods (`count/pods` 6, reached in the worst case). The Job is kept 30 minutes at most: delete it once its log is saved, and check the free count before a run. The dump is deleted by the script itself, on every exit but a brutal stop.
+- `BRMV-F6` `acknowledge` (review I1): a source with an object that the comparison does not describe is refused before the dump. Object comments are copied but not compared.
+- `BRMV-F7` `acknowledge` (review I3): each overlay pins the login of both URLs, and the copy is refused if another login owns it or may enter its schemas.
+- `BRMV-F8` `attention` (review M2): different database locales are reported, not refused. PostgreSQL 17 compares text byte for byte under every database locale, so uniqueness cannot change, only order.
+- `BRMV-F9` `attention` (review M3): a table that the reader login reads through PUBLIC is named in a warning, not refused, because the database is live.
+- `BRMV-F10` `attention` (review M5): DNS egress stays open to port 53 of `kube-system` until k8s confirms the label of its DNS pods.
 
 ## AI Flaky tests
 - Not applicable: no AI suite is in scope.
