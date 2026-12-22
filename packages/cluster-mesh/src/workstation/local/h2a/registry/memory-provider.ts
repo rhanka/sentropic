@@ -63,7 +63,10 @@ export interface StaticMemoryOptions {
 }
 
 async function installedMemoryManifest(): Promise<string> {
-  return readFile(new URL("../contracts/memory-mcp.manifest.json", import.meta.resolve("@sentropic/cluster-mesh")), "utf8");
+  // Relative to this module, never through the package's own name: under dist/
+  // the nearest package.json has no name, so Node would look the name up in
+  // node_modules and could find another copy, or none.
+  return readFile(new URL("../../../../../contracts/memory-mcp.manifest.json", import.meta.url), "utf8");
 }
 
 /**

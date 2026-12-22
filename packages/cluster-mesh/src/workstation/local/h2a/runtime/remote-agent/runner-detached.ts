@@ -16,11 +16,25 @@
  *    never a pattern: a pattern kill is what turns one runner into a stray
  *    `pkill` of somebody else's process.
  *
+ * STEP 4 NEVER INTERRUPTS A STATE WRITE. A slow worker is often inside its last
+ * status write when the bound expires. Killed there, it left the state lock for
+ * the next command to quarantine and `.runner.lock` for the next `up` to be
+ * refused by. So `down` first lets it finish (bounded), and the signal is sent
+ * while THIS process holds the state locks: the worker cannot be in a write.
+ * Every wait is bounded, and a worker that outlasts them is signalled anyway.
+ *
  * Every path returns a named result; none of them throws.
  */
 
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
+
+import { removeLockOfEndedProcess, withLocksAsync } from "../local-files/locks.js";
+import { endedInThisBoot, me, procStartInfo, type LockIdent } from "../local-files/succession-lock.js";
+import { resolveExclusionsLockPath } from "./exclusions.js";
 import { invalidateRunnerAuthority } from "./runner-authority-store.js";
 import {
+  clearRemoteRunnerRecord,
   killRunnerWorkerProcessGroup,
   readRemoteRunnerRecord,
   refuseSelfSignal,
@@ -29,12 +43,27 @@ import {
   type RemoteRunnerRecordOptions,
   type RunnerSelfSignalRefusal
 } from "./runner-control.js";
-import { readRunnerLockOwner } from "./runner-lock.js";
+import { isRunnerLockOwnerDead, readRunnerLockOwner, removeDeadRunnerLock } from "./runner-lock.js";
 import { disableRemoteControlServing } from "./serving-state.js";
 import { revokeAllShareOptIns } from "./share-allowlist.js";
+import { inputLogDir } from "./terminal-input-log.js";
+import { readLinkStatusFile, writeLinkStatusFile } from "./trunk-client.js";
+import { remoteControlLockPath } from "./trunk-instance.js";
 
 /** §2.3: how long the socket gets to answer a `stop` before the fallback. */
 export const REMOTE_RUNNER_STOP_TIMEOUT_MS = 2_000 as const;
+
+/**
+ * After an unanswered `down`: how long the worker may still take to finish its
+ * last write and leave by itself. `kill` and an unacknowledged revoke get none:
+ * they are the urgent stops.
+ */
+export const REMOTE_RUNNER_LAST_WRITE_WAIT_MS = 3_000 as const;
+/** How long the signal waits for the state locks before it is sent anyway. */
+export const REMOTE_RUNNER_SIGNAL_LOCK_WAIT_MS = 1_000 as const;
+/** How long a signalled worker is given to disappear before the clean-up. */
+const REMOTE_RUNNER_DEATH_WAIT_MS = 1_000;
+const REMOTE_RUNNER_POLL_MS = 25;
 
 export interface StopDetachedRunnerOptions extends RemoteRunnerRecordOptions {
   readonly root: string;
@@ -94,7 +123,62 @@ export function resolveDetachedRunnerPid(
   const owner = readRunnerLockOwner(options);
   if (owner === null) return undefined;
   if (owner.pid !== record.pid) return undefined;
+  // Both files outlive a killed worker, so they can agree on a pid that belongs
+  // to another process by now.
+  if (isRunnerLockOwnerDead(options)) return undefined;
   return record.pid;
+}
+
+async function endedWithin(target: LockIdent, waitMs: number): Promise<boolean> {
+  const deadline = Date.now() + waitMs;
+  while (!endedInThisBoot(target)) {
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, REMOTE_RUNNER_POLL_MS));
+  }
+  return true;
+}
+
+/**
+ * Send the signal while holding the locks the worker writes under. `null` means
+ * the worker had already ended, so nothing was signalled.
+ */
+async function signalBetweenWrites(
+  target: LockIdent,
+  locks: readonly string[],
+  signal: () => boolean
+): Promise<boolean | null> {
+  let sent: boolean | null | undefined;
+  const send = (): void => {
+    sent = endedInThisBoot(target) ? null : signal();
+  };
+  try {
+    await withLocksAsync(locks, send, { timeoutMs: REMOTE_RUNNER_SIGNAL_LOCK_WAIT_MS, pollMs: REMOTE_RUNNER_POLL_MS });
+  } catch {
+    // A worker frozen inside a write, or a store that cannot be locked: the
+    // stop still has to happen.
+  }
+  if (sent === undefined) send();
+  return sent ?? null;
+}
+
+/** What a worker that was ended, and did not end itself, leaves behind. */
+function cleanUpEndedRunner(options: StopDetachedRunnerOptions, pid: number, runnerId: string, locks: readonly string[]): void {
+  let inputLocks: string[] = [];
+  try {
+    const dir = inputLogDir(options.root);
+    inputLocks = readdirSync(dir).filter((name) => name.endsWith(".lock")).map((name) => join(dir, name));
+  } catch {
+    // no input log on this root
+  }
+  for (const lock of [...locks, ...inputLocks]) removeLockOfEndedProcess(lock, pid);
+  removeDeadRunnerLock(options);
+  clearRemoteRunnerRecord(options, runnerId);
+  if (options.commitLocalStateOnly === true) return;
+  // The write the worker did not get to.
+  const state = readLinkStatusFile(options.root)?.state;
+  if (state !== "stopped" && state !== "killed") {
+    writeLinkStatusFile(options.root, { state: "stopped", reason: options.reason, updatedAt: Date.now() });
+  }
 }
 
 /**
@@ -182,14 +266,37 @@ async function stopDetachedRunnerOrReport(
   if (selfRefusal !== null) {
     return { stopped: false, via: "none", response, ...base, refusal: selfRefusal };
   }
-  if (options.fallbackSignal === undefined) {
-    killRunnerWorkerProcessGroup(pid);
-    return { stopped: true, via: "signal", response, ...base };
+  // From here the target is this process, not just this number: every later
+  // look compares its start time.
+  const target: LockIdent = { ...me(), pid, start: procStartInfo(pid)?.start ?? null };
+  if (options.reason === "down" && (await endedWithin(target, REMOTE_RUNNER_LAST_WRITE_WAIT_MS))) {
+    // The stop was delivered over the socket; only its answer came too late.
+    cleanUpEndedRunner(options, pid, record.runnerId, []);
+    return { stopped: true, via: "socket", response, ...base };
   }
-  try {
-    process.kill(pid, options.fallbackSignal);
-    return { stopped: true, via: "signal", response, ...base };
-  } catch {
-    return { stopped: false, via: "none", response, ...base };
+  const { fallbackSignal } = options;
+  const locks = [
+    resolveExclusionsLockPath({
+      ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
+      ...(options.env !== undefined ? { env: options.env } : {})
+    }),
+    remoteControlLockPath(options.root)
+  ];
+  const signalled = await signalBetweenWrites(target, locks, () => {
+    if (fallbackSignal === undefined) {
+      killRunnerWorkerProcessGroup(pid);
+      return true;
+    }
+    try {
+      process.kill(pid, fallbackSignal);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  if (signalled === false) return { stopped: false, via: "none", response, ...base };
+  if (await endedWithin(target, REMOTE_RUNNER_DEATH_WAIT_MS)) {
+    cleanUpEndedRunner(options, pid, record.runnerId, locks);
   }
+  return { stopped: true, via: signalled === null ? "socket" : "signal", response, ...base };
 }

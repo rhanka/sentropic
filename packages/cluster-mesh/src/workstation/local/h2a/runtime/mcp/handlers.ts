@@ -1,6 +1,6 @@
 import { HANDOVER_CALL_CANCELLED, type WaitFor } from "../central-call-drain.js";
 import { REMOTE_RUNNER_REVOKE_ACK_TIMEOUT_MS } from "../remote-agent/runner-session.js";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
 import { H2A_ATTESTER_COMPREHENSION_RIGHT } from "../../authority.js";
@@ -75,7 +75,7 @@ import { agentVersion } from "../version/agent-version.js";
 import type { SessionRegistry } from "./sessions.js";
 import type { DiscoveryPager } from "./discovery-pagination.js";
 import type { McpTransportResult } from "./server.js";
-import { GOVERNANCE_MUTATION_LOCK_WAIT_MS, MutationLockUnavailableError, withWriterMutation } from "../handover/mutation.js";
+import { GOVERNANCE_MUTATION_LOCK_WAIT_MS, MutationLockUnavailableError, mutationLockAsync, withWriterMutation, writerDirectory } from "../handover/mutation.js";
 import { LockTimeoutError, lockTimeoutMessage, withLockSync } from "../local-files/locks.js";
 import { runRemoteControlVerb, runRemoteControlVerbAsync } from "../remote-agent/service.js";
 import { resolveNodeKeyDir } from "../remote-agent/keyring.js";
@@ -1312,6 +1312,23 @@ async function conductorResult<T>(fn: () => Promise<T>): Promise<T | McpErrorRes
 }
 
 /**
+ * Run one synchronous governance write under a writer turn taken WITHOUT
+ * blocking the event loop. The write's own `mutationLock` is synchronous: on
+ * the central loop it can wait for a flock that a queued async turn of this
+ * same process only releases once the loop runs again, so it always timed out
+ * (and froze every other process behind it). Here the wait is async and the
+ * inner lock re-enters the turn. The wait covers acquisition only: `fn` runs
+ * once, or never when the budget is spent. Both locks share one deadline equal
+ * to the synchronous worst case, still capped by the request budget.
+ */
+async function withGovernanceTurn<T>(root: string, label: string, fn: () => T): Promise<T> {
+  const canonical = safeRealpath(root);
+  const directory = canonical === undefined ? undefined : writerDirectory(canonical);
+  if (directory === undefined || !existsSync(directory)) return fn();
+  return mutationLockAsync(directory, fn, { bothLocks: true, timeoutMs: 2 * GOVERNANCE_MUTATION_LOCK_WAIT_MS, label });
+}
+
+/**
  * h2a_conductor — resolve the live conductor/owner of a workspace (WP-G1).
  * Mirrors `h2a conductor` CLI. Read-only.
  */
@@ -1458,7 +1475,10 @@ export function checkConductorClaim(
 
 export async function handleConductorClaimAsync(root: string, args: ClaimArgs[1], options?: ClaimArgs[2]): Promise<McpToolResult | McpErrorResult> {
   if (!args?.instance || typeof args.instance !== "string") return { error: "h2a_conductor_claim: missing 'instance'" };
-  return conductorResult(async () => handleConductorClaim(root, { ...args, workspaceId: await conductorWorkspaceIdAsync(args) }, options));
+  return conductorResult(async () => {
+    const resolved = { ...args, workspaceId: await conductorWorkspaceIdAsync(args) };
+    return withGovernanceTurn(root, "h2a_conductor_claim", () => handleConductorClaim(root, resolved, options));
+  });
 }
 
 /**
@@ -1469,7 +1489,15 @@ export function handleConductorRelease(root: string, args: ClaimArgs[1], options
   return options?.transfer ? checkConductorClaim(root, args, options, true, true) : { error: "conductor-unverified-release" };
 }
 
-export async function handleConductorReleaseAsync(root: string, args: { instance?: string; workspaceId?: string; workspacePath?: string } | undefined): Promise<McpToolResult | McpErrorResult> { return !args || typeof args.instance !== "string" || args.instance.length === 0 ? { error: "h2a_conductor_release: missing 'instance'" } : conductorResult(async () => handleConductorRelease(root, { ...args, workspaceId: await conductorWorkspaceIdAsync(args) })); }
+export async function handleConductorReleaseAsync(root: string, args: ClaimArgs[1], options?: ClaimArgs[2]): Promise<McpToolResult | McpErrorResult> {
+  if (!args?.instance || typeof args.instance !== "string") return { error: "h2a_conductor_release: missing 'instance'" };
+  return conductorResult(async () => {
+    const resolved = { ...args, workspaceId: await conductorWorkspaceIdAsync(args) };
+    const release = () => handleConductorRelease(root, resolved, options);
+    // Without a transfer the release is refused before any write: no turn to wait for.
+    return options?.transfer ? withGovernanceTurn(root, "h2a_conductor_release", release) : release();
+  });
+}
 
 export type ConductorGrantArgs = {
   instance?: string;
@@ -1531,10 +1559,13 @@ export async function handleConductorGrantAsync(
   if (!args || typeof args.instance !== "string" || !args.instance.trim()) {
     return { error: "h2a_conductor_grant: missing 'instance'" };
   }
-  return conductorResult(async () => handleConductorGrant(root, {
-    ...args,
-    ...(args.workspaceId || args.workspacePath ? { workspaceId: await conductorWorkspaceIdAsync(args) } : {})
-  }, options));
+  return conductorResult(async () => {
+    const resolved = {
+      ...args,
+      ...(args.workspaceId || args.workspacePath ? { workspaceId: await conductorWorkspaceIdAsync(args) } : {})
+    };
+    return withGovernanceTurn(root, "h2a_conductor_grant", () => handleConductorGrant(root, resolved, options));
+  });
 }
 
 export function handleConductorRevoke(
@@ -1568,10 +1599,13 @@ export async function handleConductorRevokeAsync(
   if (!args || typeof args.grantId !== "string" || !args.grantId.trim()) {
     return { error: "h2a_conductor_revoke: missing 'grantId'" };
   }
-  return conductorResult(async () => handleConductorRevoke(root, {
-    ...args,
-    ...(args.workspaceId || args.workspacePath ? { workspaceId: await conductorWorkspaceIdAsync(args) } : {})
-  }, options));
+  return conductorResult(async () => {
+    const resolved = {
+      ...args,
+      ...(args.workspaceId || args.workspacePath ? { workspaceId: await conductorWorkspaceIdAsync(args) } : {})
+    };
+    return withGovernanceTurn(root, "h2a_conductor_revoke", () => handleConductorRevoke(root, resolved, options));
+  });
 }
 
 /**

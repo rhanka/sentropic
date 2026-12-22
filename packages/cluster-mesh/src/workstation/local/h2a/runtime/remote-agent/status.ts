@@ -33,6 +33,24 @@ import type { ExclusionsLocationOptions } from "./exclusions.js";
  */
 export const SERVING_LATCH_RETURN_PATH = "h2a remote up --confirm up" as const;
 
+/**
+ * What the owner must do for the link to open, when waiting is not enough.
+ *
+ * `recovery-required` is a latch on the broker: every retry of this workstation
+ * is refused until the owner confirms the recovery on the site.
+ */
+export const RECOVERY_REQUIRED_ADVICE =
+  "action required: the site refuses this workstation until its owner confirms. The owner must confirm the recovery " +
+  "on the remote-control site page (button \"Reprendre après un arrêt brutal (2FA)\"). A running agent then " +
+  "reconnects by itself, usually within 30 s";
+
+function linkAdvice(link: TrunkLinkStatus | null): string | null {
+  return link?.state === "disconnected" && link.reason === "recovery-required" ? RECOVERY_REQUIRED_ADVICE : null;
+}
+
+/** A reason may come from the broker: only a plain code reaches the line. */
+const LINK_REASON_CODE = /^[A-Za-z0-9_:-]{1,64}$/;
+
 export interface RemoteStatusRunner {
   /** Is the exclusive runner lock held by anyone right now? */
   readonly owned: boolean;
@@ -60,6 +78,8 @@ export interface RemoteStatusShare {
 export interface RemoteControlStatus {
   readonly runner: RemoteStatusRunner;
   readonly link: TrunkLinkStatus | null;
+  /** What the owner must do for the link to open; `null` when nothing is asked. */
+  readonly linkAdvice: string | null;
   readonly lastRefusal: TrunkLinkRefusal | null;
   readonly shares: readonly RemoteStatusShare[];
   readonly kill: { readonly killed: boolean; readonly byEnv: boolean; readonly byFile: boolean; readonly at?: string };
@@ -132,6 +152,7 @@ export function readRemoteControlStatus(options: RemoteControlStatusOptions): Re
       authorityExpiresAtMs: authority.state === "valid" ? authority.record.authorityExpiresAtMs : null
     },
     link,
+    linkAdvice: linkAdvice(link),
     lastRefusal: link?.lastRefusal ?? null,
     shares,
     kill: {
@@ -159,7 +180,12 @@ export function readRemoteControlStatus(options: RemoteControlStatusOptions): Re
  */
 export function remoteControlStatusLine(status: RemoteControlStatus): string {
   const runner = status.runner.owned ? `runner=owned${status.runner.incarnation !== null ? "" : "-unpublished"}` : "runner=free";
-  const link = status.link === null ? "link=idle" : `link=${status.link.state}`;
+  // The reason is what tells a refused handshake from a dead network.
+  const reason = status.link?.state === "disconnected" ? status.link.reason : undefined;
+  const link =
+    status.link === null
+      ? "link=idle"
+      : `link=${status.link.state}${reason !== undefined && LINK_REASON_CODE.test(reason) ? `:${reason}` : ""}`;
   // Q3/G8: whether this host's UTC clock qualified for the link, and either the
   // bound it measured or the reason it refused. Without it the line says
   // "link=ready" about a workstation that is authorizing nothing.
@@ -178,5 +204,6 @@ export function remoteControlStatusLine(status: RemoteControlStatus): string {
   const serving = status.serving.serving
     ? "serving=serving"
     : `serving=latched:${SERVING_LATCH_RETURN_PATH}`;
-  return `${runner} ${link} ${clock} ${shares} ${kill} ${enforcement} ${serving}`;
+  const advice = status.linkAdvice ? ` -- ${status.linkAdvice}` : "";
+  return `${runner} ${link} ${clock} ${shares} ${kill} ${enforcement} ${serving}${advice}`;
 }
