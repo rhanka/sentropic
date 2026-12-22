@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { comment, fromPages, ports, publish, startStack } from './fixtures/stack.ts';
+import { comment, fromPages, functions, publish, startStack } from './fixtures/stack.ts';
 
 type Sample = { second: number; privateMb: number; residentMb: number; connections: number };
 type Pool = { query(sql: string): Promise<{ rows: { count: number; log?: string }[] }>; end(): Promise<void> };
@@ -15,14 +15,9 @@ const limitMb = names.includes('remote') ? 1024 : 700;
 
 const median = (values: number[]) => values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)]!;
 
-/** What the program says of its functions: each one serves, and none ever started again. */
-async function functions() {
-  const response = await fetch(`http://127.0.0.1:${ports.health}/functions`, { signal: AbortSignal.timeout(5_000) });
-  return (await response.json() as { functions: Record<string, { state: string; restarts: number }> }).functions;
-}
+/** Each function serves, and none ever started again. */
 const assertServing = async () => {
-  const now = Object.entries(await functions()).map(([name, { state, restarts }]) => `${name} ${state} ${restarts}`);
-  assert.deepEqual(now.sort(), names.map((name) => `${name} serving 0`).sort());
+  assert.deepEqual(await functions(), Object.fromEntries(names.toSorted().map((name) => [name, 'serving 0'])));
 };
 
 test(`${minutes} min of publications, reads and comments with ${names.join(' and ')} keep memory and connections flat`, async (t) => {
@@ -36,14 +31,16 @@ test(`${minutes} min of publications, reads and comments with ${names.join(' and
   const database = new Pool({ connectionString: process.env.DATABASE_URL, max: 1, application_name: 'traffic-gate' });
   t.after(() => database.end());
 
-  // One line per error: database, severity, SQL state, message.
+  // One text per error: database, severity, SQL state, message, then its statement.
   async function databaseErrors() {
     const { rows } = await database.query('SELECT pg_read_file(pg_current_logfile()) AS log');
-    return rows[0]!.log!.split('\n').filter((line) => /^[^|]*\|(?:ERROR|FATAL|PANIC): /u.test(line));
+    const reports = rows[0]!.log!.split(/\n(?=[^|\s]*\|(?:ERROR|FATAL|PANIC|LOG|WARNING): )/u);
+    return reports.filter((report) => /^[^|]*\|(?:ERROR|FATAL|PANIC): /u.test(report));
   }
   // The migration of Remote proves its refusals by causing them, before the image starts.
   const earlier = await databaseErrors();
-  assert.deepEqual(earlier.filter((line) => line.startsWith('pages|')), []);
+  // The gate also asks for the database until it is up.
+  assert.deepEqual(earlier.filter((line) => line.startsWith('pages|') && !line.includes('57P03: the database system is starting up')), []);
 
   const samples: Sample[] = [];
   let pages = 0;
@@ -78,12 +75,22 @@ test(`${minutes} min of publications, reads and comments with ${names.join(' and
   }
   await Promise.all([visitor(), visitor(), watch()]);
 
-  // Pages hides the SQL state of a 503, so the database log tells it: every refused write
-  // must be a conflict of two transactions (40001), and nothing else may have failed.
+  // Pages hides the SQL state of a 503, so the database log tells it. Two writers of one
+  // scope either conflict (40001) or wait too long for its lock (55P03): cluster-mesh gives
+  // up after 250 ms. Nothing else may have failed. The numbers are compared, not each
+  // request: the log does not name it.
   const errors = (await databaseErrors()).slice(earlier.length);
-  const serialization = errors.filter((line) => line.startsWith('pages|ERROR:  40001: '));
-  assert.deepEqual([...new Set(errors.filter((line) => !serialization.includes(line)))], []);
-  assert.ok(conflicts <= serialization.length, `${conflicts} answers 503 for ${serialization.length} conflicts: some had another cause`);
+  const statement = (report: string) => /\|STATEMENT: \s+([^]*)$/u.exec(report)?.[1]?.replace(/\s+/gu, ' ').trim() ?? 'no statement';
+  const conflicted = errors.filter((report) => report.startsWith('pages|ERROR:  40001: '));
+  const waited = errors.filter((report) => report.startsWith('pages|ERROR:  55P03: ') && /"?cluster_mesh"?\./u.test(statement(report)));
+  const others = errors.filter((report) => !conflicted.includes(report) && !waited.includes(report));
+  t.diagnostic(`${conflicts} answers 503; in the database log, ${conflicted.length} conflicts 40001, ${waited.length} lock timeouts 55P03 and ${others.length} other errors`);
+  for (const [name, reports] of [['40001', conflicted], ['55P03', waited]] as const) {
+    const counts = Map.groupBy(reports, statement);
+    for (const [text, same] of counts) t.diagnostic(`${name}, ${same.length} times: ${text.slice(0, 160)}`);
+  }
+  assert.deepEqual([...new Set(others)], []);
+  assert.ok(conflicts <= conflicted.length + waited.length, 'some answers 503 had another cause than the lock of a scope');
 
   const peakMb = Math.round(memory(readFileSync('/proc/1/status', 'utf8'), 'VmHWM'));
   const quarter = (index: number) => samples.filter(({ second }) => second >= seconds * index / 4 && second < seconds * (index + 1) / 4);
