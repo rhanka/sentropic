@@ -94,6 +94,10 @@ function job(commands: string, { source, target, keep = 'yes', work = newWork(),
 }
 const run = (commands: string, copy: Copy) => shell(job(commands, copy));
 
+/** Row data in the work directory. A finished pod keeps its volume until it is deleted. */
+const kept = async (work: string) => (await shell(`ls -d ${work}/data; grep -rlaE 'example.test|Zo' ${work}`)).out
+  .split('\n').filter((line) => line.startsWith(work));
+
 const present = async (target: string) => Number((await query(target,
   `select count(*) as n from pg_namespace where nspname in (${schemaList})`))[0].n);
 
@@ -378,10 +382,13 @@ for (const signal of ['TERM', 'KILL'] as const) {
       await holder.query('begin; create schema pages_app');
       const running = run('copy compare', copy);
       await blocked(copy.targetAdmin);
+      assert.equal((await shell(`ls ${copy.work}/data`)).out, 'pages.sql\n');
       // KILL ends every process of a container; TERM reaches the first one only.
       await shell(`kill -${signal} $(cat ${copy.work}/pid); ${signal === 'KILL' ? `pkill -KILL -f ${copy.work}/` : ''}`);
       const { code } = await running;
       assert.equal(code, signal === 'TERM' ? 143 : 137);
+      // Nothing can clean up after KILL: the volume goes with the pod.
+      if (signal === 'TERM') assert.deepEqual(await kept(copy.work), []);
       await holder.query('rollback');
       while ((await query(copy.targetAdmin, `select 1 from pg_stat_activity where ${session}`)).length) await sleep(50);
       assert.equal(await present(copy.targetAdmin), 0);
@@ -411,6 +418,27 @@ test('SIGTERM during the comparison removes the copy', { skip }, async () => {
   } finally {
     await holder.end();
   }
+});
+
+test('the dump is deleted once used, and on every exit', { skip }, async () => {
+  // After a success, and after a failure in the middle of the restore.
+  for (const [change, status] of [['', 0], [`set session_replication_role = replica; insert into pages_app.invitations
+      (artifact_id, email, grantor_id, role, expires_at) values ('${release}', 'private@example.test', 'g', 'viewer', now())`, 1]] as const) {
+    const copy = { ...await fixture(change), work: newWork() };
+    const { code, out } = await run('copy compare', copy);
+    assert.equal(code, status, out);
+    assert.deepEqual(await kept(copy.work), []);
+  }
+  // A signal right after pg_dump, while the archive is there.
+  const copy = { ...await fixture(), work: newWork() };
+  const bin = '/work/slow';
+  await shell(`mkdir -p ${bin}; printf '#!/bin/sh\\n/usr/local/bin/pg_dump "$@"; touch ${bin}/done; exec sleep 20\\n' > ${bin}/pg_dump; chmod 755 ${bin}/pg_dump`);
+  const running = run('copy compare', { ...copy, setup: `export PATH=${bin}:$PATH` });
+  const { out } = await shell(`while [ ! -e ${bin}/done ]; do sleep 0.1; done; ls ${copy.work}/data; kill -TERM $(cat ${copy.work}/pid)`);
+  assert.equal(out, 'pages.dump\n');
+  assert.equal((await running).code, 143);
+  assert.deepEqual(await kept(copy.work), []);
+  assert.equal(await present(copy.targetAdmin), 0);
 });
 
 test('no password reaches an argument, a file or the log, whatever happens', { skip }, async () => {

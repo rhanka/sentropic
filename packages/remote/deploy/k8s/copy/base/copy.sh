@@ -18,7 +18,9 @@
 #   * a failure or a signal before the end of `compare` removes what this run
 #     wrote, and only that. After a brutal stop (SIGKILL, lost node) a copy may
 #     remain without a finished Job: the next run refuses it. If no Pages uses it,
-#     drop the five schemas with the target login, then start again.
+#     drop the five schemas with the target login, then start again;
+#   * the dump is deleted once it is restored, and on every exit. Only a brutal
+#     stop leaves it, until the pod is deleted.
 # The log carries names, counts and hashes: never a row, a password or a URL.
 set -eu
 umask 077
@@ -238,6 +240,13 @@ SQL
   sql target "$WORK/remove.sql" -v written="$(cat "$WORK/written")" -o /dev/null
 }
 
+# forget: deletes the dump, the only files here that hold rows. The volume of a
+# finished pod outlives the Job. A pg_dump still running can write no new file,
+# since the directory is gone.
+forget() {
+  rm -rf "${WORK:?}/data" || say 'WARNING: the dump may remain in the work volume, delete the pod' >&2
+}
+
 # Any exit but a success removes the copy that this run wrote. `owned` stays empty
 # when `compare` refuses to judge a copy: that one is not touched.
 finish() {
@@ -245,6 +254,7 @@ finish() {
   trap - EXIT
   trap '' HUP INT TERM
   [ -z "$child" ] || { kill "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true; child=''; }
+  forget
   if [ "$status" -ne 0 ] && [ -n "$owned" ] && [ -s "$WORK/written" ]; then
     if remove; then
       say 'FAILED: the target keeps nothing of this run' >&2
@@ -285,7 +295,9 @@ SQL
 
 copy() {
   owned=yes
-  rm -f "$WORK"/written "$WORK"/accepted "$WORK"/source.* "$WORK"/target.* "$WORK"/pages.*
+  rm -f "$WORK"/written "$WORK"/accepted "$WORK"/source.* "$WORK"/target.*
+  forget
+  mkdir "$WORK/data"
   date +%s > "$WORK/started"
   say "copy from $source_place (login $source_login) to $target_place (login $target_login), keep: $COPY_KEEP"
   write_queries
@@ -302,7 +314,7 @@ select pg_export_snapshot() as snapshot \gset
 \o $WORK/source.measure
 \i $WORK/measure.sql
 \o
-\! exec pg_dump --format=custom --no-owner --no-acl --no-publications --no-subscriptions --no-security-labels --no-tablespaces --strict-names --schema=artifacts --schema=artifact_host --schema=pages_app --schema=cluster_mesh --schema=cluster_mesh_outbox --lock-wait-timeout=60000 --snapshot="\$PAGES_SNAPSHOT" --file="\$WORK/pages.dump"
+\! exec pg_dump --format=custom --no-owner --no-acl --no-publications --no-subscriptions --no-security-labels --no-tablespaces --strict-names --schema=artifacts --schema=artifact_host --schema=pages_app --schema=cluster_mesh --schema=cluster_mesh_outbox --lock-wait-timeout=60000 --snapshot="\$PAGES_SNAPSHOT" --file="\$WORK/data/pages.dump"
 \if :SHELL_ERROR
   do 'begin raise exception ''pg_dump failed''; end';
 \endif
@@ -314,16 +326,17 @@ SQL
   sql source "$WORK/dump.sql" || fail 'the source could not be measured and dumped'
 
   # Writing the archive out as SQL reads every block of it.
-  pg_restore --no-owner --no-acl --file="$WORK/pages.sql" "$WORK/pages.dump" || fail 'the archive does not read back'
-  [ -s "$WORK/pages.sql" ] || fail 'the archive is empty'
-  say "archive: $(wc -c < "$WORK/pages.dump") bytes, sha256 $(sha256sum "$WORK/pages.dump" | cut -d' ' -f1)"
+  pg_restore --no-owner --no-acl --file="$WORK/data/pages.sql" "$WORK/data/pages.dump" || fail 'the archive does not read back'
+  [ -s "$WORK/data/pages.sql" ] || fail 'the archive is empty'
+  say "archive: $(wc -c < "$WORK/data/pages.dump") bytes, sha256 $(sha256sum "$WORK/data/pages.dump" | cut -d' ' -f1)"
+  rm -f "$WORK/data/pages.dump"
 
   # The restore and its comparison share one transaction: nothing unequal is
   # ever visible to another session.
   cat > "$WORK/restore.sql" <<SQL
 begin;
 select pg_advisory_xact_lock(hashtext('pages-data-copy')) \g /dev/null
-\i $WORK/pages.sql
+\i $WORK/data/pages.sql
 \o $WORK/target.measure
 \i $WORK/measure.sql
 \o $WORK/target.sequences
@@ -339,6 +352,7 @@ select string_agg(oid::text, ',' order by oid) from pg_namespace where nspname i
 commit;
 SQL
   sql target "$WORK/restore.sql" -o /dev/null || fail 'the restore was rolled back'
+  forget
   say 'restored and equal, committed'
 }
 

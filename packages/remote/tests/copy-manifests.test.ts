@@ -33,6 +33,7 @@ for (const [tier, direction, keep, from, to, fromSecret, toSecret] of overlays) 
     assert.equal(job.metadata.name, 'pages-data-copy');
     assert.equal(job.spec.backoffLimit, 0, 'a failure is read before anything runs again');
     assert.equal(job.spec.activeDeadlineSeconds, 900);
+    assert.equal(job.spec.ttlSecondsAfterFinished, 1800);
     const { metadata, spec: pod } = job.spec.template;
     assert.equal(metadata.labels['app.kubernetes.io/name'], 'pages-data-copy');
     assert.equal(pod.serviceAccountName, 'pages-data-copy');
