@@ -2,12 +2,12 @@
 
 ## Objective
 - [ ] Pages will share its process with Remote. One upload must not be able to end both: one large body at a time, and a JSON publication is refused before it can fill the memory.
-- [ ] First part of pull request B. JI-3 (manifests) and JI-4 (image) are merged into it and add their own paths and lots to this file.
+- [ ] Pull request B: JI-3 (manifests of the shared pod) is merged into it; JI-4 (memory peak on the image) follows on this branch.
 
 ## Scope / Guardrails
 - [x] Branch created from `fefbfdfd8` (head of #1317); isolated clone `tmp/clones/pages-upload-limit`.
 - [x] Make-only; `DOCKER_CONTEXT=kiri`; API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 `ENV=test-pages-upload-limit` last. One test container at a time, through the shared queue.
-- [ ] **Not tested yet**: the code below is pushed so that it does not stay on one machine only. No suite, type check or lint has run on it.
+- [ ] **Missing in this push**: a size limit for the text of a JSON publication (`BRJ24-FL6`), and JI-4.
 - [x] Commits of at most 150 changed lines; no attribution trailer; no force-push; no merge to main.
 
 ## Branch Scope Boundaries (MANDATORY)
@@ -15,8 +15,9 @@
   - `BRANCH.md`
   - `packages/pages/server/body-admission.ts` (new), `packages/pages/server/router.ts`
   - `packages/pages/tests/body-admission.test.ts` (new), `packages/pages/tests/json-shape-limit.test.ts` (new), `packages/pages/tests/upload-publish-large-body.test.ts`
-- **Forbidden Paths**: every other path, including `Makefile`, `docker-compose*.yml`, `.github/workflows/**` and `packages/artifacts/**`.
-- **Conditional Paths** (`BRJ24-EXn` required): `packages/pages/tests/fixtures/upload-site.ts`, `packages/pages/shell/svelte/src/api.ts`.
+  - From JI-3, by merge: `packages/remote/deploy/k8s/joint/**`, `packages/remote/deploy/k8s/overlays/joint-{preprod,prod}/**`, `packages/remote/equivalence.json`, `packages/remote/scripts/{render-activation.sh,preprod-release.ts}`, `packages/remote/tests/{joint-manifests,overlay-contract,activation-render}.test.ts`
+- **Forbidden Paths**: every other path, including `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `packages/artifacts/**`, and the base, `db`, `preprod` and `prod` manifests of Remote.
+- **Conditional Paths** (`BRJ24-EXn` or `JI3-EXn` required): `packages/pages/tests/fixtures/upload-site.ts`, `packages/pages/shell/svelte/src/api.ts`, `packages/pages/server/app.ts`, `.github/workflows/ci.yml`, `scripts/ci/publish-joint-image.test.mjs`, `apps/joint/image.mk`, `packages/remote/Makefile`.
 - **Exception process**:
   - [x] `BRJ24-EX1` (approved by the conductor): `packages/pages/tests/fixtures/upload-site.ts` (new).
     - Rationale: both new suites need the real site router over HTTP without a database. Impact: tests only. Rollback: delete the file with the two suites.
@@ -28,12 +29,26 @@
     - Rationale: the pool only listens to its idle connections. It runs single queries today, which are safe; a later transaction could stop Pages, the defect seen in production.
     - Impact: none today. `database-connection-loss.test.ts` already cuts this pool during a sign-out, and passes with or without this line. Rollback: remove the two lines.
 
+  - [x] `BRJ24-EX4` (requested by the conductor, `JI2-FB10`): `.github/workflows/ci.yml` and its test `scripts/ci/publish-joint-image.test.mjs`.
+    - Rationale: `publish-joint-image` could publish while `validate-pages` was red. The shared image also lacked two gates of Remote: the real browser and the published h2a client.
+    - Impact: the publication waits for `validate-pages`; `validate-joint` and `publish-joint-image` gain two steps, about 10 min more by estimate, limit still 40 min. Rollback: revert the commit.
+  - [x] `BRJ24-EX5` (requested by the conductor): `apps/joint/image.mk`, targets `browser-joint-image-remote` and `interop-joint-image-remote`.
+    - Rationale: they run the gates of Remote on the shared image. Impact: tests only. Rollback: revert the commit.
+  - [x] `JI3-EX1` (from JI-3): `packages/remote/Makefile` knows the two joint tiers.
+    - Rationale: without it the new overlays can be neither tested nor released. Impact: `render-remote-preprod` accepts `TIER`, default unchanged. Rollback: revert the commit.
+
 ## Feedback Loop
 - [x] `BRJ24-FL1` — `clarification`: the design limits a JSON text to 100,000 values. `bytes: [0..255, ...]` is the only binary encoding of a JSON publication, so this would refuse any image above about 100 KB. Integers from 0 to 255 at the start of a list are therefore counted apart.
 - [ ] `BRJ24-FL2` — `attention`: `@sentropic/artifacts` turns the content of a JSON publication into lists of numbers at least three times (`mcp-core.ts:278`, `http.ts:635`, `http.ts:654`), 8 bytes of heap per byte of content. A publication far below 64 MiB can end the process. This branch limits its size; keeping `Uint8Array` in the package is a separate lot, after the landing.
 - [x] `BRJ24-FL3` — `clarification`: a client that stops sending is cut by the HTTP server's own limit (`requestTimeout` 30 s, applied between 30 s and 60 s), which frees the place. A shorter limit of our own would refuse slow uploads accepted today.
 - [ ] `BRJ24-FL5` — `attention`: merging main (cluster-mesh 0.45.1) in `331eaac79` lost the nested `packages/pages/node_modules/@sentropic/cluster-mesh` 0.45.0 entry of the root `package-lock.json`. Root installs then fail (`EUSAGE`, `ERESOLVE`; 20 red checks in run 50974304895). Fixed in #1319 (`JI2-EX6`). At the next merge, take the lock of main and check the root install before any push.
 - [x] `BRJ24-FL4` — `clarification`: after a disconnect during the publication itself, the place is free when that work ends, not before, because its memory is still in use.
+- [ ] `BRJ24-FL6` — `attention`: largest publication that passes ten times in a row. Local runs, one series, loaded machine; production is reproduced, not the pod itself.
+  - Text: production 3 MiB (3.3 fails), joint thread 4 MiB (4.4 fails). Inline bytes: 2 MiB on both (2.2 fails on both).
+  - The conductor chose 3 MiB of text and 1.5 MiB of inline bytes for preprod, in the next push. Until then a publication above the measured sizes can still end the Pages thread.
+  - Change for users, for the owner to accept or not before production: an image of 1.5 to 2 MiB sent in JSON will be refused, and so will a single text publication slightly above 3 MiB. The signed upload and the form keep their limits.
+- [ ] `JI3-FB2` — `attention`: `split-release.mjs` of sentropic-apps refuses a joint render, and a renewal of Remote through its workflow would take Pages out of the pod. Until sentropic-apps#136 is merged, release preprod with `render-remote-preprod TIER=joint-preprod`; the README of the joint overlay holds the check to run first.
+- [x] `JI3-FB1`, `JI3-FB3`, `JI3-FB4` — `clarification`: settings and health answers match the joint program; line C of `MOVE.md` comes first in preprod; the required Pages Secrets are listed in `packages/remote/deploy/k8s/joint/README.md`, and a missing one keeps the whole pod down.
 
 ## AI Flaky tests
 - [x] N-A: no AI provider in this scope.
@@ -60,14 +75,26 @@
     - [ ] `make test-pages SCOPE="tests/body-admission.test.ts" API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
 
 - [ ] **Lot 2 — Count a JSON text before it is parsed**
-  - [ ] Measure the largest JSON publication that passes ten times in a row: production conditions, then joint thread (448 MB, guard at 384 MB of heap).
-  - [ ] Two shapes cost far more than their size: 64 MiB of empty lists end a process of 448 MB, 64 MiB of one-digit numbers take 1 GiB. Both are counted and refused before `JSON.parse`, on both routes.
-  - [ ] 413 with a text that names the signed upload and the form, the same for the API and the agent route.
+  - [x] Measure the largest JSON publication that passes ten times in a row: production conditions, then joint thread (448 MB, guard at 384 MB of heap).
+  - [ ] Limit the content of a JSON publication (`BRJ24-FL6`).
+  - [x] Two shapes cost far more than their size: 64 MiB of empty lists end a process of 448 MB, 64 MiB of one-digit numbers take 1 GiB. Both are counted and refused before `JSON.parse`, on both routes.
+  - [x] 413 with a text that names the signed upload and the form, the same for the API and the agent route.
   - [ ] Lot gate:
     - [ ] `make test-pages SCOPE="tests/json-shape-limit.test.ts" API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
     - [ ] `make test-pages SCOPE="tests/upload-publish-large-body.test.ts" API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
 
-- [ ] **Lot 3 — Final validation**
+- [ ] **Lot 3 — Assembly of pull request B**
+  - [x] Merge `origin/main` `9849ebcb4` with its root lock, then JI-3 `0244d2e37`.
+  - [x] `publish-joint-image` waits for `validate-pages`; the browser and h2a gates of Remote run on the shared image.
+  - [ ] Lot gate:
+    - [ ] `make install-internal-packages API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
+    - [ ] `make -f packages/remote/Makefile test-remote-workspace API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
+    - [ ] `make -f packages/remote/Makefile test-remote-manifests API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
+
+- [ ] **Lot 4 — JI-4: memory peak on the shared image**
+  - [ ] Two uploads at the limit at the same time, with a Remote terminal open: it still answers, no comment is lost, and the peak stays under the limit of the pod.
+
+- [ ] **Lot 5 — Final validation**
   - [ ] `make typecheck-pages lint-pages API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
   - [ ] Draft pull request B; `validate-pages` green in CI, still with exactly 2 skips.
-  - [ ] Merge `origin/main` once #1317 is merged.
+  - [ ] Merge `origin/main` once #1320 is merged, with its root lock.
