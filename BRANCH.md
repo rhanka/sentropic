@@ -79,6 +79,17 @@ When no workstation is connected, the Remote page shows the commands of PATH §2
   - [x] Record exact make results and unverified items here — not verified: browser gate and interop gate (other lane, untouched), live preprod behaviour, CI on the pull request.
   - [x] Push `feat/remote-empty-page` and open ONE draft pull request (never merge, never force-push).
 
+- [ ] **Lot 5 — Review corrections (REVIEW-opus NO-GO on #1327)**
+  - [x] F1/F5: `siteConnectionPath = '/api/v1/enrollment/site-connection'` everywhere (edge-routed, restores `Cache-Control: no-store`); edge-coverage and no-store tests.
+  - [ ] F2: offline workstation not shown as connected.
+  - [ ] F3: omit `enrolmentRef` unless profile is `qualification`; production test.
+  - [ ] F4: loading/failed/received states, retry at next connection.
+  - [ ] F6: `packages/remote/deploy/README.md` under `BR01-EX2`.
+  - [ ] F7/F8/F9: feedback clearing, quoted placeholder and character refusal, 401-without-claims test, Lot 2 gate fix.
+  - [ ] Lot gate: `make -f packages/remote/Makefile test-remote ENV=remote-empty-page`, `typecheck-remote`, `lint-remote` (results recorded here).
+  - [ ] UAT (preprod, after deploy): empty page shows the §2.3 commands, not "Missing on this site"; offline workstation shows connection commands again.
+  - [ ] UAT (preprod, after deploy): copied feedback clears when the shown command changes.
+
 ## Main plan (carried by merge, record only) — merged from origin/main d2f57d8b4
 
 # feat(workstation): port the h2a local-workstation runtime into @sentropic/cluster-mesh

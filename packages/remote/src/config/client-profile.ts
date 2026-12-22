@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readRemoteConfig, type RemoteConfig } from './startup.ts';
 
 export const clientProfilePath = '/enrolment/v1/profile';
-export const siteConnectionPath = '/api/v1/site-connection';
+export const siteConnectionPath = '/api/v1/enrollment/site-connection';
 
 /** Non-secret site values a workstation needs to connect (PATH §2.3 step 2). */
 export interface SiteConnection {
