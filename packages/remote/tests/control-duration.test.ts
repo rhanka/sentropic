@@ -118,3 +118,103 @@ test('two pages: one controller, and each page confirms its own passkey', async 
   await owner.type(1);
   assert.equal(h.typed(node), 0);
 });
+
+test('a workstation link that returns within 30 seconds keeps control, a later one does not', async () => {
+  const h = controlledPages();
+  const { node, owner } = await h.inControl();
+  h.clock.advance(10 * minute);
+  await owner.type(1);
+  node.drop();
+  h.clock.advance(29_000);
+  await owner.type(1);
+  assert.equal(owner.socket.last('term.in.ack').reason, 'not-controller', 'no input during the break');
+  const back = h.workstation();
+  const { ch } = back.socket.last('term.open');
+  back.opened(ch, 1);
+  back.receive({ t: 'term.in.ack', ch, inSeq: 1, result: 'applied' });
+  back.receive({ t: 'term.in.synced', ch, sid: terminal.sid, epoch: 1, syncedThroughInSeq: 1, evicted: false });
+  owner.send({ t: 'term.in', ch: 2, ...terminal, epoch: 1, inSeq: 2, ackThrough: 0, origin: 'user', dataB64: b64('b') });
+  await settle();
+  assert.equal(h.typed(back), 1, 'the same lease types again');
+
+  back.drop();
+  h.clock.advance(30_000);
+  assert.equal(owner.state().state, 'lost-link');
+  const late = h.workstation();
+  late.opened(late.socket.last('term.open').ch);
+  await owner.type(1);
+  assert.equal(h.typed(late), 0);
+  await owner.take();
+  h.granted(late, 2);
+  assert.equal(owner.state().state, 'granted');
+  assert.equal(h.spent.size, 1);
+});
+
+// Owner exception RX-MON-B1: the confirmation belongs to one live connection.
+test('a page that reconnects shows the terminal and confirms again before typing', async () => {
+  const h = controlledPages();
+  const { node, owner } = await h.inControl();
+  owner.drop();
+  h.clock.advance(10_000);
+  const back = h.page(owner.id);
+  assert.equal(back.id, owner.id);
+  assert.equal(back.grant(), false);
+  back.send({ t: 'resume', ch: 2, nodeId: 'node', ...terminal, epoch: 1, lastAckedInSeq: 0, afterSeq: null, receivedSegBytes: 0 });
+  const { ch } = node.socket.last('term.open');
+  node.opened(ch, 1);
+  node.receive({ t: 'term.in.synced', ch, sid: terminal.sid, epoch: 1, syncedThroughInSeq: 0, evicted: false });
+  await back.type(1);
+  assert.equal(h.typed(node), 0);
+  await back.take();
+  assert.equal(back.state().state, 'refused-step-up-required');
+});
+
+test('a spent proof never returns control', async () => {
+  const h = controlledPages();
+  const { node, owner, challenge, proof } = await h.inControl();
+  owner.send({ t: 'term.ctl', ch: 2, ...terminal, action: 'release', epoch: 1 });
+  await owner.take(challenge);
+  assert.equal(owner.state().state, 'refused-step-up-required', 'the spent challenge');
+
+  const other = h.page();
+  other.open(node);
+  await other.take();
+  const replay = other.confirm({ jti: proof.jti });
+  await other.take(replay.challenge);
+  assert.deepEqual([other.state().state, other.state().reason], ['refused-step-up-required', 'step-up-already-consumed']);
+  assert.equal(other.grant(), false);
+  assert.equal(node.socket.all('term.ctl').filter(({ action }) => action === 'acquire').length, 1);
+});
+
+test('a proof that ends while its use is being recorded gives no control', async () => {
+  let late = () => {};
+  const h = controlledPages({ beforeAudit: (event) => { if (event === 'step-up-consumed') late(); } });
+  const owner = h.page();
+  const node = h.workstation();
+  owner.open(node);
+  await owner.take();
+  const { challenge } = owner.confirm({ expiresAtMs: h.clock.now() + 10 });
+  late = () => { late = () => {}; h.clock.advance(20); };
+  await owner.take(challenge);
+  assert.deepEqual([owner.state().state, owner.state().reason], ['refused-step-up-required', 'step-up-expired']);
+  assert.equal(owner.grant(), false);
+  assert.equal(node.socket.all('term.ctl').length, 0);
+});
+
+test('a kill, a stopped share and a logout still end the confirmation at once', async () => {
+  for (const [name, end] of [
+    ['kill', (h: ReturnType<typeof controlledPages>) => h.broker.killAll()],
+    ['share', (h: ReturnType<typeof controlledPages>) => h.broker.revokeShare(terminal.sid)],
+    ['logout', (h: ReturnType<typeof controlledPages>) => h.broker.logout('site-1')],
+  ] as const) {
+    const h = controlledPages();
+    const { node, owner } = await h.inControl();
+    h.clock.advance(10 * minute);
+    end(h);
+    assert.equal(h.releases(node), 1, name);
+    await owner.type(1);
+    assert.equal(h.typed(node), 0, name);
+    const again = h.page();
+    assert.equal(again.grant(), false, name);
+  }
+});
