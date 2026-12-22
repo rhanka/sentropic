@@ -3525,12 +3525,18 @@ export class RemoteBroker {
     // and the `ctl.recover` exchange only — no catalogue.
     if (!this.#base(browser).ok) return;
     const entries = [];
+    const offlineNodes = new Set<string>();
     for (const node of this.#nodes.values()) {
       if (!node.revision || !sameScope(browser.session, node.attachment)) continue;
       const slice = node.link?.catalogueReady ? this.#visibleSlice(node.attachment) : offlineCatalogue;
-      if (slice) entries.push({ nodeId: node.attachment.nodeId, revision: node.revision, slice });
+      if (slice) {
+        entries.push({ nodeId: node.attachment.nodeId, revision: node.revision, slice });
+        if (slice.offline) offlineNodes.add(node.attachment.nodeId);
+      }
     }
-    const write = (record: CatalogueRecord) => this.#sendBrowser(browser, record);
+    // Browser-bound only: the marker never enters a trunk (h2a) record.
+    const write = (record: CatalogueRecord) => this.#sendBrowser(browser,
+      record.t === 'cat.snapshot.end' && offlineNodes.has(record.nodeId) ? { ...record, offline: true } : record);
     const nextSequence = () => browser.sent + 1;
     if (!browser.catalogue.publish(entries, write, nextSequence) && browser.socket) {
       this.#dropBrowser(browser, 'protocol-error');

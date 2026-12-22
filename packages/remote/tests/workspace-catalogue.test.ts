@@ -12,7 +12,7 @@ import type { BrowserFrame, BrowserSession, BrokerSocket, TrunkFrame } from '../
 import { CatalogueReadModel } from '../src/catalogue/read-model.ts';
 import { createClusterMeshWorkspaceVerifier } from '../src/server/workspace-verifier.ts';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
-import { Clock } from './fixtures/broker/scenario.ts';
+import { Clock, controlled, scenario } from './fixtures/broker/scenario.ts';
 import { identityClient, identityTables } from './fixtures/identity-client.ts';
 import { liveRuntime } from './fixtures/live/runtime.ts';
 import { tab, workstation } from './fixtures/live/peers.ts';
@@ -311,4 +311,14 @@ test('a store that never answers refuses the workspace after 2 s, and a late ans
     await settle();
   });
   assert.deepEqual([result.rows.length, result.opens, result.refusedOpens, result.omitted], [0, 0, 2, 2]);
+});
+
+test('broker marks the catalogue snapshot of a dropped node as offline', { timeout: 2_000 }, async (t) => {
+  const s = scenario(t);
+  const { browser, node } = await controlled(s);
+  browser.credit(1);
+  node.drop();
+  const end = browser.socket.last('cat.snapshot.end');
+  assert.equal(end.totalRows, 0);
+  assert.equal(end.offline, true);
 });

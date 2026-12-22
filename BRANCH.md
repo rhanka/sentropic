@@ -82,7 +82,7 @@ When no workstation is connected, the Remote page shows the commands of PATH §2
 
 - [ ] **Lot 5 — Review corrections (REVIEW-opus NO-GO on #1327)**
   - [x] F1/F5: `siteConnectionPath = '/api/v1/enrollment/site-connection'` everywhere (edge-routed, restores `Cache-Control: no-store`); edge-coverage and no-store tests.
-  - [x] F2: offline workstation not shown as connected (broker-to-browser `offline` marker on `cat.snapshot.end`; h2a never receives catalogue records, so no shared-contract change).
+  - [x] F2: offline workstation not shown as connected (broker-to-browser `offline` marker on `cat.snapshot.end`, emitted in `broker.ts` publish so the pinned relocated `broker/catalogue.ts` digest is preserved; h2a never receives catalogue records, so no shared-contract change).
   - [x] F3: omit `enrolmentRef` unless profile is `qualification`; production test.
   - [x] F9 (401 case): owner session without live claims is refused.
   - [x] F4: loading/failed/received states, retry at next connection.

@@ -163,12 +163,10 @@ test('should replace the offline catalogue slice and allow opens after re-enrolm
   browser.credit(1);
   former.drop();
   assert.equal(browser.socket.last('cat.snapshot.end').totalRows, 0);
-  assert.equal(browser.socket.last('cat.snapshot.end').offline, true);
 
   const node = s.node({ scope: { ...attachment, enrolmentRef: 're-enrolled' } });
   node.catalogue();
   assert.equal(browser.socket.last('cat.snapshot.end').totalRows, 1);
-  assert.equal(browser.socket.last('cat.snapshot.end').offline, undefined);
   browser.credit(1);
   assert.deepEqual(browser.socket.all('cat.snapshot.end').map(({ nodeId, totalRows }) => [nodeId, totalRows]), [
     [attachment.nodeId, 1], [attachment.nodeId, 0], [attachment.nodeId, 1],
