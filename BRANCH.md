@@ -32,7 +32,7 @@ Assemble the five memory lanes of `@sentropic/cluster-mesh` into one working loc
 
 ## Feedback Loop
 - `BRMEM5-EX1` `acknowledge` (approved by the conductor on 21/12, version 0.47.0): `config.clusterMeshCandidate` in `packages/remote/package.json` must equal the version of `packages/cluster-mesh`, checked by `packages/remote/Makefile` and `packages/remote/scripts/verify-packed-consumer.mjs`. Impact: the Remote gates may run on this PR. Rollback: revert the line.
-- `BRMEM5-EX2` `refuse` (by the conductor on 21/12): a second Node image for the packed test. Node 24.18.0 is checked on the workstation instead, before the first enrolment (`packages/cluster-mesh/docs/memory-workstation.md`).
+- `BRMEM5-EX2` `refuse` (by the conductor on 21/12): a second Node image for the packed test. The packed test on the frozen Node 24.21.0 image is dropped too. Node 24.18.0 is checked on the workstation instead, before the first enrolment (`packages/cluster-mesh/docs/memory-workstation.md`).
 - `BRMEM5-EX3` `acknowledge` (approved by the conductor on 21/12): `.github/workflows/ci.yml`, job `validate-cluster-mesh`, step `Qualify the isolated package lane`: add `if: ${{ !cancelled() }}`; and that exact value in the list of `scripts/ci/package-qualification-dag.test.mjs`. Reason: a red test in the Node 22 or 24.15 step hides the memory suites, as on `a7ee4a5a7`. Impact: the lane also runs after an earlier step failed; the job stays red. If the candidates are missing, the lane fails at once on its own check. No order changes. Rollback: remove both.
 - `attention`: main carries 0.45.1; #1311 claims 0.46.0. The conductor confirms at merge time that 0.47.0 is still the next free version.
 
@@ -81,7 +81,7 @@ Assemble the five memory lanes of `@sentropic/cluster-mesh` into one working loc
     - [ ] `make pack-cluster-mesh ENV=test-memory-host`
     - [ ] `make check-no-python ENV=test-memory-host`
     - [ ] `make scope-check ENV=test-memory-host`
-    - [ ] The packed package installed on Node 24.18.0, where `cluster-mesh doctor` answers: on the workstation, before the first enrolment. The local run uses the frozen Node 24.21.0 image; CI uses Node 26.
+    - [ ] The packed package installed on Node 24.18.0, where `cluster-mesh doctor` answers: on the workstation, before the first enrolment. CI covers the packed package on Node 26 and the service tests on 22 and 24.15. Node 24.21.0, the version of the frozen image: not covered.
 - [ ] **Lot 4 — Final validation**
   - [ ] Draft PR with this file as its text; every CI job green.
   - [ ] Favourable review of the PR by another model family.
