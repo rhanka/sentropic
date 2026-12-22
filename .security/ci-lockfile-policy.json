@@ -6,7 +6,7 @@
   },
   "h2a-verbatim-port-npm-strings": {
     "owner": "CI maintainers", "review_by": "2027-06-30T00:00:00Z",
-    "scope": "Textual unlocked-npm-resolution check only, in 4 exact verbatim-copied h2a product files under packages/cluster-mesh/src/workstation/local/h2a/ (runtime/deploy/k8s-sidecar.ts, runtime/deploy/k8s-tenant.ts, runtime/mcp/tools.ts, runtime/upgrade/index.ts) copied at rhanka/h2a ae4e681a1; 10 lines are runtime payloads (k8s pod bootstrap, self-upgrade spawn, tool description, JSDoc, error strings), never CI installs; authoring-ref and workflow checks still apply",
+    "scope": "Textual unlocked-npm-resolution check only, in 4 exact verbatim-copied h2a product files under packages/cluster-mesh/src/workstation/local/h2a/ (runtime/deploy/k8s-sidecar.ts, runtime/deploy/k8s-tenant.ts, runtime/mcp/tools.ts, runtime/upgrade/index.ts) copied at rhanka/h2a v0.98.13-rc.17 (0f224e6c4); 10 lines are runtime payloads (k8s pod bootstrap, self-upgrade spawn, tool description, JSDoc, error strings), never CI installs; authoring-ref and workflow checks still apply",
     "removal_trigger": "Remove when the verbatim subtree is deleted or rewritten after the h2a cutover, or when the guard becomes AST-aware and can tell product payload strings from CI install commands"
   }
 }

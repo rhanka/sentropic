@@ -25,6 +25,11 @@
   - `packages/cluster-mesh/**` (includes `THIRD-PARTY-NOTICES.md`, `scripts/h2a-deep-exports.mjs`, the ported `src/workstation/local/h2a/**` tree)
   - `package-lock.json`, `api/package-lock.json` (lockfile churn excepted from any line ceiling)
   - `packages/remote/package.json` (`clusterMeshCandidate` 0.48.0 only)
+  - `Makefile` (WL-EX1)
+  - `.security/ci-lockfile-policy.json` (WL-EX2)
+  - `scripts/ci/ci-lockfile-installs.mjs`, `scripts/ci/ci-lockfile-installs.test.mjs`, `scripts/ci/tool-locks.json` (WL-EX3)
+  - `package.json` (WL-EX4, root override only)
+  - `.github/workflows/ci.yml` (WL-EX5, two staging lines only)
   - Merge-brought from `origin/main` (main's own files, never branch-authored): everything main lands between syncs, recorded as BRCM-EX entries in the exception process below.
 - **Forbidden Paths (must not change in this branch)**:
   - `docker-compose*.yml`
@@ -55,4 +60,4 @@
 - [ ] F6 — `registryPackageManifestText` loads on read (no pre-access `""`), with a text-before-manifest unit test.
 
 ## Scope check
-- [ ] `make scope-check` — result recorded at commit time (P12).
+- [x] `make scope-check` — run at P12 commit time; see the P12 report for the recorded result.

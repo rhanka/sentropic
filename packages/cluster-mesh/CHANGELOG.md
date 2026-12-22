@@ -11,13 +11,20 @@ lists 0.44.0 as latest, so all change sets first ship together in
 
 - New public subpath `./workstation/local/h2a`: the verbatim h2a
   local-workstation port with a typed host-injection API
-  (`INJECTION_MANIFEST`, 18 `registerX` seams, `assertInjected()`). Host
-  edges (Track, Focus, `@sentropic/h2a-runtime` loaders, webjobs) and host
-  asset/entrypoint paths (`registerHostPaths`) are registered by the
-  embedding host at startup; this package gains the h2a runtime npm
-  dependencies (`@hono/mcp`, `@hono/node-server`, `ajv`,
-  `hono-rate-limiter`, `toml-eslint-parser`, `hono ^4.13.16`) the ported
-  tree imports. The port tracks h2a `0.98.13-rc.17` (`0f224e6c4`): the
+  (`INJECTION_MANIFEST`, 18 `registerX` seams, `assertInjected()`). Most
+  host edges (Track, Focus, `@sentropic/h2a-runtime` loaders, webjobs) and
+  host asset/entrypoint paths (`registerHostPaths`) are registered by the
+  embedding host at startup. Nine edges are not injected yet and still
+  load `@sentropic/h2a-runtime` or `@sentropic/track` by name (focus
+  publish, canevas and loop adapters, remote-agent catalogue/terminal,
+  human-output, the pty actuator, the Track package probe and the Focus
+  runtime-dependency list); routing them through `inject-ports.ts` with a
+  guard test is planned before the 24 December switch, and neither
+  package is a dependency of this package until then. This package gains
+  the h2a runtime npm dependencies (`@hono/mcp`, `@hono/node-server`,
+  `ajv`, `toml-eslint-parser`, `hono ^4.13.16`) the ported tree imports.
+  Third-party licence notices for the inlined BPMN bundle and the
+  vendored h2a/engram sources ship in `THIRD-PARTY-NOTICES.md`. The port tracks h2a `0.98.13-rc.17` (`0f224e6c4`): the
   rc.17 `runtime`/`registry` delta is applied verbatim under the same
   import rewrites and `PORT-EDGE` seams, including the new
   `runtime/governance/seat-conductor` modules (P10). Beside the index

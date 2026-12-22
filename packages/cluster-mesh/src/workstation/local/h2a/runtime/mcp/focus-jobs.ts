@@ -11,9 +11,10 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import type { FocusRendererIdentity, FocusRendererStaleWarning } from "./focus-renderer-identity.js";
+import { tryGetWorkerPreload } from "../../inject-ports.js";
 
 export const FOCUS_BUILD_RESULT_DEFAULT_WAIT_MS = 15_000;
 export const FOCUS_BUILD_RESULT_MAX_WAIT_MS = 20_000;
@@ -197,6 +198,12 @@ export interface FocusBuildManagerOptions {
   readonly syncBuildWaitMs?: number;
   /** Override worker entrypoint (isolated tests only). */
   readonly workerScript?: string;
+  /**
+   * Absolute path of a host module loaded via `node --import` before the
+   * worker entry, so the fresh worker process registers the host
+   * injection seams. Defaults to the `workerPreload` host path.
+   */
+  readonly workerPreload?: string;
   /** Injectable wall-clock function (tests). */
   readonly now?: () => number;
 }
@@ -355,6 +362,7 @@ export class FocusBuildManager {
   readonly syncBuildWaitMs: number;
   private readonly baseEnv: Readonly<Record<string, string | undefined>> | undefined;
   private readonly workerScript: string;
+  private readonly workerPreload: string | undefined;
   private readonly now: () => number;
   private readonly inMemory = new Map<string, FocusBuildJobRecord>();
   private readonly pendingQueue: Array<{
@@ -372,6 +380,7 @@ export class FocusBuildManager {
     this.jobsDir = join(options.stateRoot, "focus-jobs");
     this.baseEnv = options.env;
     this.workerScript = options.workerScript ?? DEFAULT_WORKER_SCRIPT;
+    this.workerPreload = options.workerPreload;
     this.now = options.now ?? (() => Date.now());
     this.maxConcurrentJobs =
       options.maxConcurrentJobs ??
@@ -644,7 +653,15 @@ export class FocusBuildManager {
     try {
       child = spawn(
         process.execPath,
-        [`--max-old-space-size=${this.workerMaxOldSpaceMb}`, this.workerScript],
+        [
+          `--max-old-space-size=${this.workerMaxOldSpaceMb}`,
+          // The worker is a fresh process with an empty injection
+          // registry; the host preload re-registers the seams there.
+          ...((this.workerPreload ?? tryGetWorkerPreload())
+            ? ["--import", pathToFileURL((this.workerPreload ?? tryGetWorkerPreload())!).href]
+            : []),
+          this.workerScript
+        ],
         {
           cwd: queuedRecord.workspaceRoot,
           env: buildWorkerEnvironment(perJobEnv ?? this.baseEnv),

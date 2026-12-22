@@ -8,7 +8,7 @@ const AUTHORING_MAKE_TARGETS = new Set(['install-ui', 'install-ui-dev', 'install
   'lock-api', 'lock-root', 'lock-e2e', 'chat-migration-lockfiles', 'lock-idp-web', 'lock-pages', 'memory-l5-toolchain-snapshot']);
 // Package-local Makefiles that own a standalone lock: one exact target each.
 const PACKAGE_AUTHORING_MAKE_TARGETS = new Map([['packages/remote/Makefile', new Set(['lock-remote'])]]);
-// Verbatim-copied h2a product files (big-bang port, rhanka/h2a ae4e681a1): their
+// Verbatim-copied h2a product files (big-bang port, rhanka/h2a v0.98.13-rc.17, 0f224e6c4): their
 // npm strings are runtime payloads (k8s pod bootstrap, self-upgrade, tool
 // descriptions, JSDoc), not CI dependency resolution. Exact files only; the
 // authoring-ref and workflow checks below still apply. Reviewed exemption:
