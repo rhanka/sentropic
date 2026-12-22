@@ -39,8 +39,11 @@ Write and test the manifests that run both functions in the pod `remote` (design
   - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
-- [ ] JI3-EX1 `attention`: `packages/remote/Makefile`, not named by the design. Reason: its render loop, its list of manifest suites and `render-remote-preprod` know the tiers `preprod` and `prod` only, so the new overlays could be neither tested nor released. Impact: two more tiers rendered, one more suite, and `TIER` accepted by `render-remote-preprod` (default unchanged). Rollback: revert the commit.
+- [x] JI3-EX1 `attention`: `packages/remote/Makefile`, not named by the design. Reason: its render loop, its list of manifest suites and `render-remote-preprod` know the tiers `preprod` and `prod` only, so the new overlays could be neither tested nor released. Impact: two more tiers rendered, one more suite, and `TIER` accepted by `render-remote-preprod` (default unchanged). Rollback: revert the commit.
 - [ ] JI3-FB1 `attention`: the settings of the joint program come from `feat/joint-host`, still in correction. Check them again on its final head.
+- [ ] JI3-FB2 `attention`: `apps/remote/scripts/split-release.mjs` of sentropic-apps refuses a joint render (more than one ConfigMap reference, two more objects), and its deploy workflow knows Remote alone. A renewal of Remote through that workflow would take Pages out of the pod. Until it is extended, preprod releases use `render-remote-preprod TIER=joint-preprod`.
+- [ ] JI3-FB3 `attention`: line C of `MOVE.md` in sentropic-apps reads the Deployment `pages`, which no longer exists after this roll. In preprod, finish line C first or adapt it.
+- [x] JI3-FB4 `clarification`: the Pages Secrets are required or optional exactly as in the pod `pages`. A missing required Secret keeps the whole pod down, so `deploy/k8s/joint/README.md` lists the five names before the roll.
 
 ## AI Flaky tests
 - Not applicable: no AI test in this branch.
@@ -60,18 +63,18 @@ Write and test the manifests that run both functions in the pod `remote` (design
   - [x] Keep Remote's six renders of `e6819a744` for the byte comparison.
   - [x] Validate scope boundaries and declare exceptions.
 
-- [ ] **Lot 1 — Joint overlays and their release**
-  - [ ] `deploy/k8s/joint/`: Service `pages`, patches of the Deployment and of the network policy, way back to one function per pod.
-  - [ ] `deploy/k8s/overlays/joint-preprod/` and `deploy/k8s/overlays/joint-prod/`: Pages settings of each tier.
-  - [ ] `scripts/render-activation.sh` and `scripts/preprod-release.ts` accept the joint tiers.
-  - [ ] Lot gate:
-    - [ ] New test `packages/remote/tests/joint-manifests.test.ts`: closed list of differences with Remote alone.
-    - [ ] Updated tests `packages/remote/tests/overlay-contract.test.ts` and `packages/remote/tests/activation-render.test.ts`.
-    - [ ] Existing test `packages/remote/tests/relocation-equivalence.test.ts` with the new files listed.
-    - [ ] `make -f packages/remote/Makefile test-remote-manifests API_PORT=8768 UI_PORT=5168 MAILDEV_UI_PORT=1068 ENV=test-joint-manifests`
-    - [ ] `make -f packages/remote/Makefile typecheck-remote lint-remote API_PORT=8768 UI_PORT=5168 MAILDEV_UI_PORT=1068 ENV=test-joint-manifests`
-    - [ ] Remote's six renders are byte-identical to Lot 0.
-    - [ ] UI tests: none touched. E2E tests: none touched.
+- [x] **Lot 1 — Joint overlays and their release**
+  - [x] `deploy/k8s/joint/`: Service `pages`, patches of the Deployment and of the network policy, way back to one function per pod.
+  - [x] `deploy/k8s/overlays/joint-preprod/` and `deploy/k8s/overlays/joint-prod/`: Pages settings of each tier.
+  - [x] `scripts/render-activation.sh` and `scripts/preprod-release.ts` accept the joint tiers.
+  - [x] Lot gate:
+    - [x] New test `packages/remote/tests/joint-manifests.test.ts`: closed list of differences with Remote alone.
+    - [x] Updated tests `packages/remote/tests/overlay-contract.test.ts` and `packages/remote/tests/activation-render.test.ts`.
+    - [x] Existing test `packages/remote/tests/relocation-equivalence.test.ts` with the new files listed.
+    - [x] `make -f packages/remote/Makefile test-remote-manifests API_PORT=8768 UI_PORT=5168 MAILDEV_UI_PORT=1068 ENV=test-joint-manifests`
+    - [x] `make -f packages/remote/Makefile typecheck-remote lint-remote API_PORT=8768 UI_PORT=5168 MAILDEV_UI_PORT=1068 ENV=test-joint-manifests`
+    - [x] Remote's six renders are byte-identical to Lot 0.
+    - [x] UI tests: none touched. E2E tests: none touched.
 
 - [ ] **Lot 2 — Final validation**
   - [ ] Check the settings and the health answers on the final head of `feat/joint-host`.
