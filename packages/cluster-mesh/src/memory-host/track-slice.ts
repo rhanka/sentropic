@@ -14,7 +14,7 @@ export interface TrackSliceOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
-const TIMEOUT_MS = 1_400;
+const TIMEOUT_MS = 800;
 const MAX_OUTPUT_BYTES = 16 * 1_048_576;
 /** What the command needs to start. A store override or a writer token never passes. */
 const ENV_NAMES = ['PATH', 'HOME', 'LANG'] as const;

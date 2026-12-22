@@ -130,6 +130,19 @@ describe('recall block', () => {
     expect(missing).toContain('Open objectives (from Track, read now):\n- unknown (not_configured)');
   });
 
+  it('should wait at most 800 ms for a slow source, and give the rest of the block', async () => {
+    vi.useFakeTimers();
+    try {
+      let block: string | undefined;
+      void recall(TURNS, { options: { track: () => new Promise<never>(() => undefined) } }).then((value) => { block = value; });
+      await vi.advanceTimersByTimeAsync(800);
+      expect(block).toContain('Open objectives (from Track, read now):\n- unknown (timeout)');
+      expect(quoted(block!)).toContain(TURNS[1]!.text);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('should still give Track when the journal cannot be read', async () => {
     const fake = fakeJournal(TURNS);
     fake.setDown(true);
