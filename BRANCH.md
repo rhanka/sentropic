@@ -37,7 +37,9 @@ Give Claude Code, codex, Muse, Vibe and agy one hook client that records the own
 
 ## Feedback Loop
 - `attention`: `src/memory-host/{wire,paths,registry,cli}.ts` belong to lane A1 and `src/workstation/local/**` to lane S1; this branch consumes them unchanged.
-- `attention`: the package version, the exports and the `cluster-mesh memory hook` program belong to A5.
+- `attention`: the package version, `files`, the exports and the `cluster-mesh` program belong to A5: `files` needs `assets/memory-host` and `docs/memory-workstation.md`.
+- `attention`: not verified on a live session: the answer of a codex and of a Muse question box, and the OpenCode plugin.
+- `attention`: `src/live/protected-payload.ts`, which the hook imports, loads `@sentropic/engram-live`, about 40 ms for each hook.
 
 ## AI Flaky tests
 - N-A, no AI test in this branch.
@@ -56,31 +58,31 @@ Give Claude Code, codex, Muse, Vibe and agy one hook client that records the own
   - [x] Confirm the clone, the branch and `ENV=test-memory-host-hooks`; no port.
   - [x] Confirm scope and guardrails.
 
-- [ ] **Lot 1 — A3, hook client and masking**
-  - [ ] Mask every secret match in `src/live/protected-payload.ts`.
-  - [ ] `hook/screen.ts`: secrets, private list of names, private key withheld, size limit.
-  - [ ] `hook/owner-text.ts`: keep what the owner typed, drop every automatic turn.
-  - [ ] `hook/session-state.ts`: start folder and scheduled prompts of a session, 0600, expired.
-  - [ ] `hook/index.ts`: table of adapters, enrolment before any call, retry for 500 ms, 2 s limit.
-  - [ ] `hook/{claude,codex,muse,vibe,agy,generic}.ts`: payload and reply of each CLI.
-  - [ ] Lot gate:
-    - [ ] `make typecheck-cluster-mesh ENV=test-memory-host-hooks` + `make lint-cluster-mesh ENV=test-memory-host-hooks`
-    - [ ] **Package tests**: `make test-cluster-mesh SCOPE=tests/memory-host ENV=test-memory-host-hooks`
-      - [ ] New: `tests/memory-host/hook/{claude,codex,muse,vibe,agy,generic,owner-text,screen,session-state,not-enrolled}.spec.ts`
-      - [ ] Updated: `tests/live-content-protection.spec.ts`
-    - [ ] API, UI and E2E tests: N-A, no file under `api/`, `ui/` or `e2e/` changes.
+- [x] **Lot 1 — A3, hook client and masking**
+  - [x] Mask every secret match in `src/live/protected-payload.ts`.
+  - [x] `hook/screen.ts`: secrets, private list of names, private key withheld, size limit.
+  - [x] `hook/owner-text.ts`: keep what the owner typed, drop every automatic turn.
+  - [x] `hook/session-state.ts`: start folder and scheduled prompts of a session, 0600, expired.
+  - [x] `hook/index.ts`: table of adapters, enrolment before any call, retry for 500 ms, 2 s limit.
+  - [x] `hook/{claude,codex,muse,vibe,agy,generic}.ts`: payload and reply of each CLI.
+  - [x] Lot gate:
+    - [x] `make typecheck-cluster-mesh ENV=test-memory-host-hooks` + `make lint-cluster-mesh ENV=test-memory-host-hooks`
+    - [x] **Package tests**: `make test-cluster-mesh SCOPE=tests/memory-host ENV=test-memory-host-hooks`
+      - [x] New: `tests/memory-host/hook/{claude,codex,muse,vibe,agy,generic,owner-text,screen,session-state,not-enrolled}.spec.ts`
+      - [x] Updated: `tests/live-content-protection.spec.ts`
+    - [x] API, UI and E2E tests: N-A, no file under `api/`, `ui/` or `e2e/` changes.
 
-- [ ] **Lot 2 — A4, attach and detach**
-  - [ ] `attach/{index,claude,codex,muse,vibe,agy}.ts`: dry run, backup, own entries only.
-  - [ ] `docs/memory-workstation.md` and the engram version in `README.md`.
-  - [ ] After the five: `attach/opencode.ts` and `assets/memory-host/opencode-plugin.js`.
-  - [ ] Lot gate:
-    - [ ] `make typecheck-cluster-mesh ENV=test-memory-host-hooks` + `make lint-cluster-mesh ENV=test-memory-host-hooks`
-    - [ ] New: `tests/memory-host/attach.spec.ts`, on sample home folders, and `tests/memory-host/hook/opencode.spec.ts`.
-    - [ ] API, UI and E2E tests: N-A.
+- [x] **Lot 2 — A4, attach and detach**
+  - [x] `attach/{index,claude,codex,muse,vibe,agy}.ts`: dry run, backup, own entries only.
+  - [x] `docs/memory-workstation.md` and the engram version in `README.md`.
+  - [x] After the five: `attach/opencode.ts` and `assets/memory-host/opencode-plugin.js`.
+  - [x] Lot gate:
+    - [x] `make typecheck-cluster-mesh ENV=test-memory-host-hooks` + `make lint-cluster-mesh ENV=test-memory-host-hooks`
+    - [x] New: `tests/memory-host/attach.spec.ts`, on sample home folders, and `tests/memory-host/hook/opencode.spec.ts`.
+    - [x] API, UI and E2E tests: N-A.
 
-- [ ] **Lot 3 — Final validation**
-  - [ ] Merge the head of `feat/memory-host-core`, connect the hook to its enrolment registry.
-  - [ ] Typecheck, lint and all tests of `tests/memory-host`.
-  - [ ] `make down-volumes ENV=test-memory-host-hooks`
-  - [ ] Push the branch; no PR, A5 integrates.
+- [x] **Lot 3 — Final validation**
+  - [x] Merge the heads of `feat/memory-host-core` and `feat/mesh-local-service`, connect the hook to both.
+  - [x] Typecheck, lint and all tests of `tests/memory-host`.
+  - [x] `make down-volumes ENV=test-memory-host-hooks`
+  - [x] Push the branch; no PR, A5 integrates.
