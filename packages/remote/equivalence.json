@@ -118,6 +118,7 @@
     "tests/browser-gate/login.html",
     "tests/browser-gate/tier-hosts.ts",
     "tests/browser-gate/tier.ts",
+    "tests/browser-gate/workspace.sql",
     "tests/browser-gate/workstation.ts",
     "tests/candidate/image-smoke.ts",
     "tests/candidate/prepare.ts",
