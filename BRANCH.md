@@ -28,6 +28,9 @@ Give a CLI, at session start and after compaction, one block of at most 7,500 by
   - `packages/cluster-mesh/tests/memory/journal-fixture.ts`
   - `packages/cluster-mesh/tests/memory/journal-reader.spec.ts`
   - `packages/cluster-mesh/tests/memory/recall-view.spec.ts`
+  - `packages/cluster-mesh/tests/memory/turn-and-event.spec.ts`
+  - `packages/cluster-mesh/src/memory/kernel-bindings.ts`
+  - `packages/cluster-mesh/src/memory/access-port.ts` (one re-export)
   - `packages/cluster-mesh/tests/memory-host/track-slice.spec.ts`
   - `packages/cluster-mesh/tests/memory-host/lanes-slice.spec.ts`
   - `packages/cluster-mesh/tests/engram-memory/closing.spec.ts`
@@ -97,6 +100,29 @@ Give a CLI, at session start and after compaction, one block of at most 7,500 by
     - [x] Existing, rerun: `tests/memory/r12-access-and-degraded.spec.ts`, `tests/session-binding.spec.ts`
     - [ ] `tests/packaging/memory-service.spec.ts`: skipped outside `make -f packages/cluster-mesh/packaging.mk test-lazy-package`; left to lot A5 and CI
     - [x] `make test-cluster-mesh SCOPE=tests/engram-memory/closing.spec.ts ENV=test-memory-host-recall`
+
+- [x] **Lot 4 — One commit per turn (designer ruling I5)**
+  - [x] The session turn and the event that cites it are one transaction; a refused event writes no turn.
+  - [x] A recall writes nothing: the caller of a session is checked by a read.
+  - [x] Each recall source has 800 ms, inside the 1,000 ms the host gives the whole recall.
+  - [x] Lot gate:
+    - [x] New `tests/memory/turn-and-event.spec.ts`
+    - [x] Updated `tests/memory/recall-view.spec.ts`
+    - [x] Typecheck, lint, `closing.spec.ts` and `h2a-host-adapter.spec.ts` rerun on this lot
+
+- [x] **Lot 5 — Review corrections (review of `625cca6fd`)**
+  - [x] I1: every accepted event reaches the index, on both recording paths, duplicates included.
+  - [x] I2: each journal list says how many turns it leaves out; the closing part says what the index does not cover; its counts are about the lines shown.
+  - [x] I3: unused room goes to the open objectives first, then to the other parts that left items out.
+  - [x] M1: a malformed event is skipped alone and counted.
+  - [x] M2: the store says why it differs from engram's rule F-02.
+  - [x] M3: no source waits more than 800 ms, and Track ends with its whole process group.
+  - [x] M4: only known states are shown; rows of another workspace are dropped.
+  - [x] M5: a front opened with a turn records one event.
+  - [x] M6: at most 400 titled items per list are decided and screened; the others are counted.
+  - [x] Lot gate:
+    - [x] `make test-cluster-mesh SCOPE=tests/memory ENV=test-memory-host-recall`
+    - [x] Typecheck, lint, `closing.spec.ts` and `h2a-host-adapter.spec.ts`
 
 - [ ] **Lot N — Final validation**
   - [x] Typecheck and lint green on the final head.
