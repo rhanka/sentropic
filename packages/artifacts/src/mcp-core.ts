@@ -333,10 +333,11 @@ export function createArtifactsAdapter(options: ArtifactsAdapterOptions): AppCon
       let outcome: ArtifactOutcome<HttpResponse>;
       try {
         // Selection and closed input checks precede even the host invocation binding.
-        options.profile.validate(request.capabilityRef, request.input, request.idempotencyKey, { deferPrecondition: true });
+        const args = options.profile.validate(request.capabilityRef, request.input, request.idempotencyKey,
+          { deferPrecondition: true });
         const invocation = await options.createInvocation(request);
         if (invocation.actorId !== request.ctx.principal.sub) throw new ArtifactProfileInputError();
-        outcome = await executor.execute({ tool: request.capabilityRef, args: request.input,
+        outcome = await executor.execute({ tool: request.capabilityRef, args,
           invocation, idempotencyKey: request.idempotencyKey });
       } catch (cause) { outcome = rejected(cause, request.ctx.requestId, request.capabilityRef, options.mapHostError); }
       return projectArtifactMcpOutcome(outcome, request.ctx.auditId, options.profile.resultEnvelopeVersion ?? 1);
