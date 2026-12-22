@@ -46,7 +46,11 @@ Build and test one image that holds the published Remote image untouched, Pages 
 - [x] JI2-FB1 `closed`: on main, Pages pins cluster-mesh 0.30.0 and Remote ships 0.45.0. With pull request A merged here, both trees hold 0.45.0 and the gate is green.
 - [x] JI2-FB2 `clarification`: no stand-in is committed. The branch builds on the JI-1 skeleton `4dcbc6d58`, whose rows JI1-D1 to JI1-D5 stay in the plan of `feat/joint-host` and go to the pull request text.
 - [ ] JI2-FB3 `attention`: Pages answers 503 to a comment written at the same moment as another one of the same user (PostgreSQL 40001, no second try in `server/comments` nor in the cluster-mesh transactions). In 2 min with two writers: 559 pages, 1200 answers 503. Not caused by the image; the traffic gate sends the command again with its idempotency key and prints the count.
-- [x] JI2-FB4 `clarification`: review of 21 December, finding 2 asks to retry only on `cause === '40001'`. The answer never holds it: Pages writes the code of the storage error, `unavailable` (seen in the first traffic run). The traffic gate reads the SQL state in the database log instead: each 503 needs one 40001, and any other database error fails.
+- [x] JI2-FB4 `clarification`: review of 21 December, finding 2 asks to retry only on `cause === '40001'`. The answer never holds it: Pages writes the code of the storage error, `unavailable` (seen in the first traffic run). The traffic gate reads the SQL state in the database log instead: there must be at least as many conflicts as 503 answers, and any other database error fails. A conflict is a 40001, or a 55P03 (lock not obtained in 250 ms) whose statement touches the `cluster_mesh` schema: one run gave 699 answers 503 for 692 errors 40001, the rest being 55P03. The two are compared by count, not matched request by request. Accepted by the conductor.
+- [x] JI2-FB5 `attention`: not covered on the joint image: the browser phase (`test-remote-browser`) and the workstation client phase (`test-remote-interop`) of Remote's candidate gate. Both take the image as `REMOTE_IMAGE`, so they should run on the same local copy as `test-joint-image-remote`; not tried. Cost seen in `validate-remote` of main `24a4c1ac2`: 6 min 14 s and 4 min 09 s for each job that runs them.
+- [x] JI2-FB6 `attention`: `heap.test.ts` already passes on the program of `92072bebf`, whose supervisor suite stopped on a full heap in CI. It shows that Pages keeps serving during a slow fill, not that this crash is fixed: that proof is the suite of JI-1.
+- [x] JI2-FB7 `attention`: the container scan cannot run on kiri: the root target gives Trivy `/var/run/docker.sock`, and the daemon behind it does not hold the image. The CI job is its only proof, so the scan runs right after the build.
+- [x] JI2-FB8 `clarification`: `publish-joint-image` did not run the suites of the program, only the image gates, so an image could be published while the supervisor suite was red. It now runs them before the credentials. In `validate-joint` each gate runs even when another one is red; the job still fails.
 
 ## AI Flaky tests
 - Not applicable: no AI test in this branch.
@@ -80,6 +84,7 @@ Build and test one image that holds the published Remote image untouched, Pages 
     - [x] `make -f apps/joint/Makefile traffic-joint-image TRAFFIC_MINUTES=2 API_PORT=8770 UI_PORT=5170 MAILDEV_UI_PORT=1070 ENV=test-joint-image`
     - [x] `make -f apps/joint/Makefile test-joint-image-remote API_PORT=8770 UI_PORT=5170 MAILDEV_UI_PORT=1070 ENV=test-joint-image` (Remote's own candidate gate, inside the joint program)
     - [x] `make -f apps/joint/Makefile traffic-joint-image TRAFFIC_MINUTES=2 JOINT_TRAFFIC_FUNCTIONS=pages,remote API_PORT=8770 UI_PORT=5170 MAILDEV_UI_PORT=1070 ENV=test-joint-image` (both functions serving, 1 GiB)
+    - [x] `make -f apps/joint/Makefile heap-joint-image API_PORT=8770 UI_PORT=5170 MAILDEV_UI_PORT=1070 ENV=test-joint-image` (`heap.test.ts`: a fixture in place of Remote fills its memory twice, Pages keeps serving, 1 GiB)
     - [x] `make check-base-images ENV=test-joint-image`
   - [x] First push; tell the conductor that k8s can try the build.
 
@@ -87,13 +92,13 @@ Build and test one image that holds the published Remote image untouched, Pages 
   - [x] Merge `feat/joint-host` at `92072bebf`.
   - [ ] Merge its final head after the review of JI-1.
   - [x] Pin the Remote image published after #1314 (main `24a4c1ac2`): `sha256:d1bc2f85a07ed8eeb87f24e6dc00308c256d3e64b234c155ca5d00fca617a353`.
-  - [ ] Pin the Remote image published after #1316: one line, the last `FROM` of the Dockerfile.
+  - [x] Pin the Remote image published after #1316 (main `e6819a744`): `sha256:8562bd3fdd141c430d45f9fee72aadedc1991baa4598b67650d908afdcb15c03`; one line, the last `FROM` of the Dockerfile.
   - [ ] Rerun the Lot 1 gate.
   - [x] Open the draft pull request C.
 
 - [ ] **Lot 3 — Production Pages (after pull request A)**
   - [x] Merge pull request A, drop the nested comments install from the recipe.
-  - [ ] Merge the final head of pull request A before this pull request leaves draft.
+  - [x] Merge the final head of pull request A (`fefbfdfd8`, main `e6819a744` included) before this pull request leaves draft.
   - [x] The one-version gate is green; rerun the Lot 1 gate.
 
 - [x] **Lot 4 — CI (after J2-2 releases `ci.yml`)**
