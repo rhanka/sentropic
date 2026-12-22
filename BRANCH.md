@@ -43,8 +43,8 @@ A session turn can end without its terminal event reaching the reader of the str
   - [x] Read the rules, the turn host, the mesh reader and the session-turn tests.
   - [x] Confirm ports, environment and allowed paths.
 - [ ] **Lot 1 — Terminal event delivery**
-  - [ ] New `api/tests/api/session-turn-stream-end.test.ts`, red on the baseline: the turn ends between the last empty read and the end check.
-  - [ ] Correct `stream()` in `api/src/services/chat/session-turn-host.ts`.
+  - [x] New `api/tests/api/session-turn-stream-end.test.ts`, red on the baseline (3 of 3 cases): the turn ends between the last empty read and the end check.
+  - [x] Correct `stream()` in `api/src/services/chat/session-turn-host.ts`.
   - [ ] Lot gate:
     - [ ] `make typecheck-api` and `make lint-api`
     - [ ] Existing API tests, unchanged: `api/tests/api/session-turn-{model,claim,transport,sessions-list}.test.ts`, `api/tests/unit/session-turn-*.test.ts`
