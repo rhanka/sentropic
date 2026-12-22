@@ -7,6 +7,7 @@ import {
 import { mountEnrollment } from '../src/server/enrollment-routes.ts';
 import type { Enrollment } from '../src/server/enrollment-store.ts';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { readRemoteConfig } from '../src/config/startup.ts';
 import { createRemoteHealth, RemoteMutationUnavailable } from '../src/health/probes.ts';
@@ -451,12 +452,20 @@ test('should serve the site connection to the signed-in owner without a client p
   const app = appWithOwner(true);
   const res = await app.request(siteConnectionPath);
   assert.equal(res.status, 200);
+  assert.equal(res.headers.get('cache-control'), 'no-store');
   const body = await res.json() as Record<string, unknown>;
   assert.deepEqual(body, siteConnectionValues);
   assert.equal('command' in body, false);
   assert.equal('ownerUserId' in body, false);
   assert.equal('userId' in body, false);
   assert.equal(JSON.stringify(body).includes('owner-secret-id'), false);
+});
+
+test('should cover the site connection path with an edge rule', () => {
+  const rules = readFileSync(new URL('../deploy/requests/sentropic-remote.md', import.meta.url), 'utf8');
+  const covered = [...rules.matchAll(/Path(Prefix)?\(`([^`]+)`\)/gu)].some(([, prefix, rule]) =>
+    prefix ? siteConnectionPath.startsWith(rule) : siteConnectionPath === rule);
+  assert.equal(covered, true, siteConnectionPath + ' is covered by an edge rule');
 });
 
 test('should refuse the site connection without an owner session', async () => {

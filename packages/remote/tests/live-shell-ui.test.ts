@@ -636,7 +636,7 @@ test('AppChrome switches the setup instructions and copies each confirmed workst
   const { root, window } = fixture;
   const { fetchImpl } = makeFetch({
     'GET /auth/session': { status: 200, body: sessionOk },
-    'GET /api/v1/site-connection': { status: 200, body: siteConnection },
+    'GET /api/v1/enrollment/site-connection': { status: 200, body: siteConnection },
   });
   const shell = await bootstrapRemoteShell(root, { fetchImpl, connect: fixture.connect, terminal: fixture.terminal });
   t.after(async () => { shell.dispose(); await window.happyDOM.close(); });
@@ -700,7 +700,7 @@ test('should display and copy the connection commands built from the site values
   const fixture = desktopFixture();
   const { fetchImpl } = makeFetch({
     'GET /auth/session': { status: 200, body: sessionOk },
-    'GET /api/v1/site-connection': { status: 200, body: siteConnection },
+    'GET /api/v1/enrollment/site-connection': { status: 200, body: siteConnection },
   });
   const shell = await bootstrapRemoteShell(fixture.root, { fetchImpl, connect: fixture.connect, terminal: fixture.terminal });
   t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });

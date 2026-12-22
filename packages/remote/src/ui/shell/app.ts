@@ -790,7 +790,7 @@ function mountRemoteShell(
     fetchImpl: fetchFn, stepUp, autoReconnect: true, schedule: options.schedule,
     onRecoverChallenge,
     onUnlinked() {
-      void fetchFn('/api/v1/site-connection', { credentials: 'same-origin' }).then(async (res) => {
+      void fetchFn('/api/v1/enrollment/site-connection', { credentials: 'same-origin' }).then(async (res) => {
         if (disposed || signedOut || !res.ok) return;
         const body: unknown = await res.json().catch(() => null);
         if (!body || typeof body !== 'object') return;
