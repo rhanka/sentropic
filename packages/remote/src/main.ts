@@ -692,6 +692,7 @@ export function createMondayRemoteRuntime(
       },
       onBarrierComplete: () => {
         audit.record('predecessor-barrier-complete');
+        server.refreshConnState();
       },
     },
   });
