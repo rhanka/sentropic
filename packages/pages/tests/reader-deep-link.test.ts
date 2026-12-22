@@ -14,7 +14,8 @@ const bare = `${raw}/index.html`;
 type Gate = { releaseId: string; targetOrigin: string; consentRequired: boolean; commentsEnabled: boolean };
 const gateOf = (overrides: Partial<Gate> = {}): Gate => ({ releaseId: id, targetOrigin: raw, consentRequired: false, commentsEnabled: false, ...overrides });
 
-async function openReader(t: TestContext, hash: string, gate: (visit: number) => Gate, clock = false) {
+async function openReader(t: TestContext, hash: string, gate: (visit: number) => Gate, clock = false,
+  onGrant: () => Promise<void> = async () => {}) {
   const browser = await chromium.launch(await browserOptions(t));
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -25,7 +26,10 @@ async function openReader(t: TestContext, hash: string, gate: (visit: number) =>
     const { origin, pathname } = new URL(route.request().url());
     if (pathname === '/auth/me') return route.fulfill({ json: { displayName: 'Camille', approved: true } });
     if (pathname === '/reader-gate') return route.fulfill({ json: gate(++beats.gate) });
-    if (pathname === '/reader-consents/grant') return route.fulfill({ status: 204 });
+    if (pathname === '/reader-consents/grant') {
+      await onGrant();
+      return route.fulfill({ status: 204 });
+    }
     if (pathname === '/reader-activation') return route.fulfill({ json: { targetOrigin: raw } });
     if (pathname.endsWith('/context')) return route.fulfill({ json: { releaseId: id, principal: 'camille', canComment: true } });
     if (origin === raw && pathname === '/_reader/bridge') {
@@ -65,12 +69,21 @@ async function publishedUrl(page: Page, hash: string) {
 const shellState = (page: Page, state: string) => page.locator(`main.reader[data-reader-state="${state}"]`).waitFor();
 
 test('initial-anchor-after-consent', { timeout: 60_000 }, async (t) => {
-  const { page } = await openReader(t, '', (visit) => gateOf({ consentRequired: visit === 1 }));
-  await page.getByRole('button', { name: 'Autoriser la lecture' }).waitFor();
+  // The consent the shell records on open is held until the fragment changed.
+  let granting!: () => void;
+  const asked = new Promise<void>((resolve) => { granting = resolve; });
+  let grant!: () => void;
+  const held = new Promise<void>((resolve) => { grant = resolve; });
+  const { page } = await openReader(t, '', (visit) => gateOf({ consentRequired: visit === 1 }), false, () => {
+    granting();
+    return held;
+  });
+  await asked;
   assert.equal(await frame(page).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Autoriser la lecture' }).count(), 0);
   // The fragment is read when the frame mounts, after consent — not at init.
   await page.evaluate(() => { location.hash = '#x'; });
-  await page.getByRole('button', { name: 'Autoriser la lecture' }).click();
+  grant();
   assert.equal(await publishedSrc(page, '/index.html#x'), `${bare}#x`);
   // Sandbox and referrer policy stay exactly as they were on the frame.
   assert.equal(await frame(page).getAttribute('referrerpolicy'), 'no-referrer');
@@ -136,3 +149,54 @@ test('renewal-does-not-remount', { timeout: 60_000 }, async (t) => {
   // Exactly one published load and one renewal: the frame never remounted.
   assert.deepEqual(beats, { gate: 2, frames: 1, bridges: 2 });
 });
+
+for (const [status, body, message] of [
+  [401, { code: 'unauthorized' }, 'Votre session a expiré. Reconnectez-vous.'],
+  [403, { code: 'forbidden' }, 'Impossible de renouveler l’accès à la page.'],
+  [404, { code: 'page_not_found' }, 'Cette page est introuvable ou n’est plus partagée.'],
+] as const) {
+  test(`legacy-gate-refused-${status}-ends-reading`, { timeout: 60_000 }, async (t) => {
+    const browser = await chromium.launch(await browserOptions(t));
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    page.setDefaultTimeout(20_000);
+    const shell = createShell(site, rawBase, 'v0');
+    let gateCalls = 0;
+    await page.route('**/*', async (route) => {
+      const { origin, pathname } = new URL(route.request().url());
+      if (pathname === '/auth/me') return route.fulfill({ json: { displayName: 'Camille', approved: true } });
+      if (pathname === '/reader-gate') {
+        gateCalls += 1;
+        // Legacy/v0 gate omits `channel`.
+        return gateCalls === 1
+          ? route.fulfill({ json: gateOf() })
+          : route.fulfill({ status, json: body });
+      }
+      if (pathname === '/reader-activation') return route.fulfill({ json: { targetOrigin: raw } });
+      if (origin === raw && pathname === '/_reader/bridge') {
+        return route.fulfill({ contentType: 'text/html', body: `<script>
+        parent.postMessage({type:'reader-nonce',nonce:'${'A'.repeat(43)}'}, '${site}');
+        onmessage = () => { document.documentElement.dataset.ack = 'true'; parent.postMessage({type:'reader-active'}, '${site}'); };</script>` });
+      }
+      if (origin === raw && pathname === '/index.html') {
+        return route.fulfill({ contentType: 'text/html', body: '<h1>Published page</h1>' });
+      }
+      const response = await shell.render(pathname, id);
+      return response ? route.fulfill({ body: Buffer.from(await response.arrayBuffer()), headers: Object.fromEntries(response.headers) }) : route.abort();
+    });
+    await page.clock.install();
+    await page.goto(`${site}/p/${id}`);
+    await shellState(page, 'reading-1');
+    assert.equal(await frame(page).count(), 1);
+    const refused = page.waitForResponse((response) => new URL(response.url()).pathname === '/reader-gate' && response.status() === status);
+    await Promise.all([refused, page.clock.fastForward(40_000)]);
+    await page.getByText(message).waitFor();
+    assert.equal(await frame(page).count(), 0);
+    assert.equal(gateCalls, 2);
+    // Renewal loop stopped: advancing well past 40 s issues no more gate reads.
+    await page.clock.fastForward(120_000);
+    await delay(200);
+    assert.equal(await frame(page).count(), 0);
+    assert.equal(gateCalls, 2);
+  });
+}

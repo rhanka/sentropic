@@ -6,7 +6,7 @@ import { describe, it } from 'vitest';
 import type { RootScopedRuntime } from '../../src/storage/root-facade.js';
 import type { ProfileId } from '../../src/storage/profiles.js';
 import { createSqliteKernel } from '../../src/storage/sqlite/index.js';
-import { createSqliteFixture } from './sqlite-fixture.js';
+import { createSqliteFixture, persistedText } from './sqlite-fixture.js';
 import { grantFor } from './authority-corpus.js';
 
 const record = (id: string) => ({ id, bytes: '{"n":1}', hash: `hash-${id}` });
@@ -32,7 +32,7 @@ describe('SQLite bound profile and capability boundaries', () => {
     try {
       const b = f.kernel.bindNew(f.grant()) as RootScopedRuntime;
       await b.capability('immutable-chains-v1').port.appendChain('port-write', record('port-write'), absent);
-      const disk = f.kernel.engine.db.prepare('SELECT state FROM cm_scopes').all() as { state: string }[];
+      const disk = persistedText(f.kernel.engine.db);
       assert.ok(disk.some(row => row.state.includes('hash-port-write')));
       assert.equal(await b.readHead('port-write'), 'hash-port-write');
     } finally { f.close(); }

@@ -1,5 +1,5 @@
 import { StorageInvalidCommandError } from './errors.js';
-import { findIndexed, indexedAt, indexedEntries, putIndexed, removeIndexed, type IndexedNode } from './indexed-tree.js';
+import { changedIndexed, findIndexed, indexedAt, indexedEntries, putIndexed, removeIndexed, type IndexedNode } from './indexed-tree.js';
 
 // Internal indexed maps enumerate keys lexically. Forking copies one root
 // pointer; updates copy balanced search paths, never the scope's entries.
@@ -13,6 +13,10 @@ export class IndexedMap<V> extends Map<string, V> {
     return successor;
   }
 
+  /** Changed keys since an earlier root of this map (null: every key). */
+  changesSince(previous: IndexedMap<V> | null): ReturnType<typeof changedIndexed<V>> {
+    return changedIndexed(previous ? previous.#root : null, this.#root);
+  }
   lock(): this { this.#locked = true; return this; }
   private writable(): void {
     if (this.#locked) throw new StorageInvalidCommandError('captured indexed state is immutable');

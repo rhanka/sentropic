@@ -491,7 +491,7 @@ describe('r12 access and degraded mode (6A-S1c)', () => {
       // Zero memory-specific sidecar store: the actual production schema is the
       // kernel's own table set, and the engram-memory module advertises the
       // scope-outbox-v1 profile (the outbox lives in the kernel's ordinary state).
-      expect(tableNames(h.memory.kernel)).toEqual(['cm_meta', 'cm_ownership', 'cm_scopes']);
+      expect(tableNames(h.memory.kernel)).toEqual(['cm_meta', 'cm_ownership', 'cm_scope_rows', 'cm_scopes']);
       expect(sqliteProfileClaims('engram-memory', true).map((claim) => claim.profile)).toContain('scope-outbox-v1');
 
       // Atomicity through the port with a LATE failure: the outbox-stage commit

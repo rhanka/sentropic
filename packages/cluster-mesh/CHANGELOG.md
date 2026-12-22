@@ -1,12 +1,13 @@
 # Changelog
 
-## 0.46.0
+## 0.48.0
 
-(Main carried the `./trunk` changes below as its 0.45.0 candidate and the
-modal-detector help-text fix as its 0.45.1 candidate, without this port;
-npm still lists 0.44.0 as latest, so all three change sets first ship
-together in 0.46.0. `0.47.0` stays allocated to the workstation-memory
-service PR.)
+(Main carried the `./trunk` changes below as its 0.45.0 candidate, the
+modal-detector help-text fix as its 0.45.1 candidate and the
+workstation-memory service as its 0.47.0 candidate (#1320), without this
+port; this branch carried the port as its 0.46.0 candidate. npm still
+lists 0.44.0 as latest, so all change sets first ship together in
+0.48.0.)
 
 - New public subpath `./workstation/local/h2a`: the verbatim h2a
   local-workstation port with a typed host-injection API
@@ -37,9 +38,25 @@ service PR.)
   `VIBE_ENABLE_UPDATE_CHECKS=false`, and `enable_update_checks = false` in
   ~/.vibe/config.toml. Detector codes and reasons are unchanged (no contract
   change). Carried on main as the unpublished 0.45.1 candidate; first ships
-  here in 0.46.0.
+  here in 0.48.0.
 - Add the structured session profile, watch and conformance vectors to `./trunk` (resynced from the `0.32.0` Remote chat candidate onto `0.44.0`, reserving `0.43.0` for the modal-hints fix).
 - Accept only one-use `allow` or `deny` in `sx.permission`. Both framing and schema validation refuse `allow-once` and `allow-always`.
+
+## 0.47.0
+
+- New command `cluster-mesh` and its local service, `sentropic-mesh`: one systemd user unit (`assets/local`),
+  one process per module, private Unix sockets and no network listener. The `messaging` module, which runs the
+  installed h2a central, is delivered off.
+- Workstation memory, the first module: the CLIs of an enrolled folder record the owner's requests, the owner's
+  answers in dialogs and their own final answers, and receive a recall block when a session starts, whichever CLI
+  wrote the content. `cluster-mesh memory` gives `enrol`, `status`, `doctor`, `recall`, `attach`, `detach`,
+  `revoke`, `disable` and `hook`. Nothing is recorded before the owner enrols a folder in a terminal. See
+  `docs/memory-workstation.md`.
+- The SQLite storage keeps one row per record, so the cost of a write no longer grows with the journal. A file of
+  an earlier version is converted by its first write, and an earlier version then refuses it (`open-refused`).
+- The SQLite writer reads `/proc/locks` again before it declares its lock lost.
+- A session turn and its event are written in one transaction.
+- Skips `0.46.0`, claimed by #1311.
 
 ## 0.44.0
 

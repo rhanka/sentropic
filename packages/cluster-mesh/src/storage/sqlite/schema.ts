@@ -31,6 +31,8 @@ export const SQLITE_OWNED_TABLE_DDL: Readonly<Record<string, string>> = Object.f
   cm_ownership:
     'CREATE TABLE IF NOT EXISTS cm_ownership(id INTEGER PRIMARY KEY CHECK(id = 1), instance_id TEXT NOT NULL, epoch TEXT NOT NULL)',
   cm_scopes: 'CREATE TABLE IF NOT EXISTS cm_scopes(key TEXT PRIMARY KEY, state TEXT NOT NULL)',
+  cm_scope_rows:
+    'CREATE TABLE IF NOT EXISTS cm_scope_rows(scope_key TEXT NOT NULL, kind TEXT NOT NULL, entry_key TEXT NOT NULL, seq INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY(scope_key, kind, entry_key, seq))',
   cm_writer_fences:
     'CREATE TABLE IF NOT EXISTS cm_writer_fences(scope_key TEXT NOT NULL, fence_id TEXT NOT NULL, owner_id TEXT NOT NULL, epoch TEXT NOT NULL, incarnation TEXT NOT NULL, expires_at TEXT, updated_at TEXT NOT NULL, PRIMARY KEY(scope_key, fence_id))',
   cm_journal_lanes:
