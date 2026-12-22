@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -65,12 +66,25 @@ function withPages(documents: any[], tier: keyof typeof tiers) {
   // restarts the pod nor takes the other one off its Service.
   for (const probe of ['startupProbe', 'readinessProbe', 'livenessProbe']) container[probe].httpGet.port = 'joint-health';
   policy.spec.ingress[0].ports.push({ protocol: 'TCP', port: 8081 });
+  policy.spec.egress[0].to[0].podSelector = { matchLabels: { 'k8s-app': 'kube-dns' } };
   return [...documents,
     { apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: configMap, namespace }, data: { ...commonSettings, ...settings } },
     { apiVersion: 'v1', kind: 'Service', metadata: { name: 'pages', namespace },
       spec: { selector: { 'app.kubernetes.io/name': 'remote' }, ports: [{ port: 8081, targetPort: 'pages' }] } },
   ];
 }
+
+// Remote alone, which every comparison below starts from. The digest is the one of the parsed
+// objects, so the version of Kustomize does not matter. A change made on purpose to Remote's
+// own manifests updates it, and the joint pod then has to be read again.
+const alone = {
+  'preprod': '34395e28057814b6', 'activation-1/preprod': 'c9ccfb50530ac4b9', 'activation-2/preprod': '550ffb2c54304f98',
+  'prod': '6edfe2c836e4bf26', 'activation-1/prod': 'cc840b7eb0f5c18f', 'activation-2/prod': '6a27a80fd21260e7',
+};
+if (renders) test('the renders of Remote alone are those that the joint pod was reviewed with', () => {
+  const digest = (path: string) => createHash('sha256').update(JSON.stringify(sorted(read(path)))).digest('hex').slice(0, 16);
+  assert.deepEqual(Object.fromEntries(Object.keys(alone).map((path) => [path, digest(path)])), alone);
+});
 
 for (const tier of renders ? ['preprod', 'prod'] as const : []) {
   for (const directory of ['', 'activation-1/', 'activation-2/']) {
