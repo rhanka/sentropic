@@ -217,3 +217,128 @@ verdict() {
   return "$different"
 }
 
+# remove: drops the copy this run wrote. The identifiers noted just before the
+# commit tell it from any other schema of the same name, and the lock waits for a
+# commit that was still in flight when the run was stopped.
+remove() {
+  cat > "$WORK/remove.sql" <<SQL
+begin;
+select pg_advisory_xact_lock(hashtext('pages-data-copy'));
+select count(*) = 0 as gone, coalesce(string_agg(oid::text, ',' order by oid), '') = :'written' as ours
+  from pg_namespace where nspname in ($SCHEMAS)
+\gset
+\if :gone
+\elif :ours
+  drop schema artifacts, artifact_host, pages_app, cluster_mesh, cluster_mesh_outbox cascade;
+\else
+  do 'begin raise exception ''the target holds other schemas than the ones of this run''; end';
+\endif
+commit;
+SQL
+  sql target "$WORK/remove.sql" -v written="$(cat "$WORK/written")" -o /dev/null
+}
+
+# Any exit but a success removes the copy that this run wrote. `owned` stays empty
+# when `compare` refuses to judge a copy: that one is not touched.
+finish() {
+  status=$?   # not `code`, which `sql` sets
+  trap - EXIT
+  trap '' HUP INT TERM
+  [ -z "$child" ] || { kill "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true; child=''; }
+  if [ "$status" -ne 0 ] && [ -n "$owned" ] && [ -s "$WORK/written" ]; then
+    if remove; then
+      say 'FAILED: the target keeps nothing of this run' >&2
+    else
+      say "FAILED: THE COPY MAY REMAIN in $target_place and must not be used: drop its five schemas" >&2
+    fi
+  fi
+  exit "$status"
+}
+
+check_servers() {
+  cat > "$WORK/probe.sql" <<SQL
+select concat_ws('|', current_setting('server_version_num')::int / 10000, current_setting('server_encoding'),
+                 (select count(*) from pg_namespace where nspname in ($SCHEMAS)),
+                 has_database_privilege(current_database(), 'create'),
+                 (select rolsuper from pg_roles where rolname = current_user));
+SQL
+  cat > "$WORK/others.sql" <<SQL
+select format('note: not copied, schema %s of the source holds %s table(s)', n.nspname, count(*))
+  from pg_class c join pg_namespace n on n.oid = c.relnamespace
+ where c.relkind in ('r', 'p', 'v', 'm', 'f') and n.nspname not in ($SCHEMAS)
+   and n.nspname !~ '^pg_' and n.nspname <> 'information_schema'
+ group by n.nspname order by 1;
+SQL
+  sql source "$WORK/probe.sql" -o "$WORK/source.probe" || fail 'the source cannot be read'
+  sql target "$WORK/probe.sql" -o "$WORK/target.probe" || fail 'the target cannot be read'
+  IFS='|' read -r major encoding schemas _ _ < "$WORK/source.probe"
+  [ "$major" = "$MAJOR" ] || fail "the source runs PostgreSQL $major, expected $MAJOR"
+  [ "$schemas" = 5 ] || fail "the source holds $schemas of the 5 Pages schemas"
+  IFS='|' read -r major target_encoding schemas creates super < "$WORK/target.probe"
+  [ "$major" = "$MAJOR" ] || fail "the target runs PostgreSQL $major, expected $MAJOR"
+  [ "$encoding" = "$target_encoding" ] || fail "the encodings differ: $encoding, $target_encoding"
+  [ "$schemas" = 0 ] || fail "the target is not empty: it holds $schemas of the 5 Pages schemas. Nothing was changed"
+  [ "$super" = f ] || fail "$target_login is a superuser: Pages must own its schemas through its own login"
+  [ "$creates" = t ] || fail "$target_login may not create a schema in $target_place"
+  sql source "$WORK/others.sql"
+}
+
+copy() {
+  owned=yes
+  rm -f "$WORK"/written "$WORK"/accepted "$WORK"/source.* "$WORK"/target.* "$WORK"/pages.*
+  date +%s > "$WORK/started"
+  say "copy from $source_place (login $source_login) to $target_place (login $target_login), keep: $COPY_KEEP"
+  write_queries
+  check_servers
+
+  # One read-only transaction holds the snapshot for the measure and the dump.
+  # The server refuses the snapshot once that transaction has ended.
+  cat > "$WORK/dump.sql" <<SQL
+begin isolation level repeatable read read only;
+select pg_export_snapshot() as snapshot \gset
+\setenv PAGES_SNAPSHOT :snapshot
+\o $WORK/source.before
+\i $WORK/sequences.sql
+\o $WORK/source.measure
+\i $WORK/measure.sql
+\o
+\! exec pg_dump --format=custom --no-owner --no-acl --no-publications --no-subscriptions --no-security-labels --no-tablespaces --strict-names --schema=artifacts --schema=artifact_host --schema=pages_app --schema=cluster_mesh --schema=cluster_mesh_outbox --lock-wait-timeout=60000 --snapshot="\$PAGES_SNAPSHOT" --file="\$WORK/pages.dump"
+\if :SHELL_ERROR
+  do 'begin raise exception ''pg_dump failed''; end';
+\endif
+\o $WORK/source.after
+\i $WORK/sequences.sql
+\o
+commit;
+SQL
+  sql source "$WORK/dump.sql" || fail 'the source could not be measured and dumped'
+
+  # Writing the archive out as SQL reads every block of it.
+  pg_restore --no-owner --no-acl --file="$WORK/pages.sql" "$WORK/pages.dump" || fail 'the archive does not read back'
+  [ -s "$WORK/pages.sql" ] || fail 'the archive is empty'
+  say "archive: $(wc -c < "$WORK/pages.dump") bytes, sha256 $(sha256sum "$WORK/pages.dump" | cut -d' ' -f1)"
+
+  # The restore and its comparison share one transaction: nothing unequal is
+  # ever visible to another session.
+  cat > "$WORK/restore.sql" <<SQL
+begin;
+select pg_advisory_xact_lock(hashtext('pages-data-copy')) \g /dev/null
+\i $WORK/pages.sql
+\o $WORK/target.measure
+\i $WORK/measure.sql
+\o $WORK/target.sequences
+\i $WORK/sequences.sql
+\o
+\! exec sh "\$COPY_SCRIPT" verdict "\$WORK/target"
+\if :SHELL_ERROR
+  do 'begin raise exception ''the restored data differ from the source''; end';
+\endif
+\o $WORK/written
+select string_agg(oid::text, ',' order by oid) from pg_namespace where nspname in ($SCHEMAS);
+\o
+commit;
+SQL
+  sql target "$WORK/restore.sql" -o /dev/null || fail 'the restore was rolled back'
+  say 'restored and equal, committed'
+}
+
