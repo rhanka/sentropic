@@ -40,7 +40,7 @@ Write and test the manifests that run both functions in the pod `remote` (design
 
 ## Feedback Loop
 - [x] JI3-EX1 `attention`: `packages/remote/Makefile`, not named by the design. Reason: its render loop, its list of manifest suites and `render-remote-preprod` know the tiers `preprod` and `prod` only, so the new overlays could be neither tested nor released. Impact: two more tiers rendered, one more suite, and `TIER` accepted by `render-remote-preprod` (default unchanged). Rollback: revert the commit.
-- [ ] JI3-FB1 `attention`: the settings of the joint program come from `feat/joint-host`, still in correction. Check them again on its final head.
+- [x] JI3-FB1 `clarification`: the settings of the joint program come from `feat/joint-host`. Checked by reading at `e7ffaed2f`: setting names, limits 448 and 256 MB, ports 8081 and 9091, and the meaning of the health answers match the manifests.
 - [ ] JI3-FB2 `attention`: `apps/remote/scripts/split-release.mjs` of sentropic-apps refuses a joint render (more than one ConfigMap reference, two more objects), and its deploy workflow knows Remote alone. A renewal of Remote through that workflow would take Pages out of the pod. Until it is extended, preprod releases use `render-remote-preprod TIER=joint-preprod`. Extended in sentropic-apps#136, not merged; the README holds a check to run before any release meanwhile.
 - [x] JI3-FB3 `clarification`: line C of `MOVE.md` in sentropic-apps reads the Deployment `pages`, which no longer exists after this roll. In preprod, line C comes first; it also ends the way back to the old home, which the conductor accepted.
 - [x] JI3-FB4 `clarification`: the Pages Secrets are required or optional exactly as in the pod `pages`. A missing required Secret keeps the whole pod down, so `deploy/k8s/joint/README.md` lists the five names before the roll.
@@ -78,5 +78,5 @@ Write and test the manifests that run both functions in the pod `remote` (design
     - [x] UI tests: none touched. E2E tests: none touched.
 
 - [ ] **Lot 2 — Final validation**
-  - [ ] Check the settings and the health answers on the final head of `feat/joint-host`.
+  - [x] Check the settings and the health answers on the final head of `feat/joint-host`.
   - [ ] Give the head to the lane that opens pull request B, whose CI runs the complete suites.
