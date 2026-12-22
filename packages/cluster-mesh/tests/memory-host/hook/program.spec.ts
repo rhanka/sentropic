@@ -56,7 +56,7 @@ describe('the hook process', () => {
     expect(ms).toBeLessThan(1_800);
   });
 
-  it.each(['starting', 'restarting', 'degraded'])('says that the memory is opening while its module is %s', async (state) => {
+  it.each(['starting', 'restarting'])('says that the memory is opening while its module is %s', async (state) => {
     station.state = state;
     const call: HookHost['call'] = (socket, ...rest) => (socket === 'control' ? station.call(socket, ...rest) : Promise.reject(Object.assign(new Error('x'), { code: 'local-socket-missing' })));
     expect(said((await run(['--cli', 'codex'], event('SessionStart'), 0, call)).out)).toEqual(missing('Memory is opening. The recall comes with your next message.'));
@@ -64,20 +64,27 @@ describe('the hook process', () => {
 
   it('gives the state of a module that is off, and the reason of one that is on', async () => {
     station.answer = async () => ({ schemaVersion: 'sentropic.memory-hook-reply/v1', state: 'off', reason: 'memory-mandate-expired' });
-    for (const [state, shown] of [['stopped', 'stopped'], ['off', 'off'], ['running', 'memory-mandate-expired'], ['serving', 'memory-mandate-expired'], ['Odd state', 'memory-mandate-expired']] as const) {
+    for (const [state, shown] of [['stopped', 'stopped'], ['off', 'off'], ['paused', 'paused'], ['running', 'memory-mandate-expired'], ['serving', 'memory-mandate-expired'], ['Odd state', 'memory-mandate-expired']] as const) {
       station.state = state;
       expect(said((await run(['--cli', 'codex'], event('SessionStart'))).out)).toEqual(missing(`Memory off: ${shown}`));
     }
     station.state = 'stopped';
     station.cause = 'exit-2';
     expect(said((await run(['--cli', 'codex'], event('SessionStart'))).out)).toEqual(missing('Memory off: exit-2'));
-    expect(station.controls).toHaveLength(6);
+    expect(station.controls).toHaveLength(7);
   });
 
-  it.each(['serving', 'running'])('says that the memory is slow when its module is %s and only the recall is late', async (state) => {
-    station.state = state;
+  it.each([['serving', false], ['serving', true], ['running', false]])('says that the memory is slow when its module is %s (degraded: %s) and only the recall is late', async (state, degraded) => {
+    Object.assign(station, { state, degraded });
     const late: HookHost['call'] = (socket, ...rest) => (socket === 'control' ? station.call(socket, ...rest) : new Promise(() => undefined));
     expect(said((await run(['--cli', 'codex'], event('SessionStart'), 600, late)).out)).toEqual(missing('Memory is slow. The recall comes with your next message.'));
+  });
+
+  it('says slow, not off, when the service has too many calls, after it tried again', async () => {
+    let tries = 0;
+    const busy: HookHost['call'] = () => { tries += 1; return Promise.reject(Object.assign(new Error('x'), { code: 'local-busy' })); };
+    expect(said((await run(['--cli', 'codex'], event('SessionStart'), 0, busy)).out)).toEqual(missing('Memory is slow. The recall comes with your next message.'));
+    expect(tries).toBeGreaterThan(2);
   });
 
   it('believes a service that says itself that the memory is opening', async () => {
