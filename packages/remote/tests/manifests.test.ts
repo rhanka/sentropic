@@ -88,6 +88,8 @@ function assertWorkload(docs: Manifest[], tier: keyof typeof tiers, namespace: s
     assert.deepEqual(container[probe]?.httpGet, { path, port: 'health' }, probe + ' targets ' + path + ' on the private port');
     assert.ok(!path.includes('/healthz') && !path.includes('/control'), 'no control-plane probe');
   }
+  // Only /startupz queries the database: its checks may take 2 s.
+  assert.deepEqual(Object.keys(probes).map((probe) => container[probe]?.timeoutSeconds), [3, 2, 2]);
   assert.equal(pod.securityContext.runAsNonRoot, true);
   assert.equal(container.securityContext.readOnlyRootFilesystem, true);
   assert.deepEqual(container.ports, [{ name: 'http', containerPort: 8080 }, { name: 'health', containerPort: 9090 }]);
@@ -493,7 +495,7 @@ test('the migration Job probes are executed end to end by a real-database witnes
   assert.ok(makefile.includes('grep -q "^# pass $(REMOTE_DB_EXPECTED_PASS)$$"'),
     'an all-skipped database run cannot read green: the pass count is pinned');
   const witnessText = readFileSync(witness, 'utf8');
-  // The witness applies all three reviewed files in the Job's order as the
+  // The witness applies all four reviewed files in the Job's order as the
   // non-superuser migration login and executes the per-role probes plus the
   // barrier guard on real connections.
   for (const marker of ['step-up-schema.sql', 'audit-schema.sql', 'asMigration',
@@ -510,7 +512,7 @@ test('the migration Job probes are executed end to end by a real-database witnes
     'make test-remote-db is the entry point for the real-database witness');
 });
 
-test('the migration Job is the single executable owner of all three reviewed SQL files', () => {
+test('the migration Job is the single executable owner of all four reviewed SQL files', () => {
   const sql = new URL('../deploy/sql/', import.meta.url);
   // The enrollment store follows the control and audit schemas.
   assert.ok(existsSync(new URL('step-up-schema.sql', sql)), 'the step-up SQL is carried verbatim from the server branch');
@@ -524,14 +526,14 @@ test('the migration Job is the single executable owner of all three reviewed SQL
   assert.match(auditSchema, /run_state = 'running'/u);
   assert.match(auditSchema, /fenced_through_generation >= p_current_generation - 1/u);
 
-  // The generator carries all three reviewed files, keyed by their own names, in
+  // The generator carries all four reviewed files, keyed by their own names, in
   // dependency order: the step-up migration creates remote.v1_control_state,
   // which the audit reconciler reads.
   const generator = read('../sql/kustomization.yaml') as unknown as { configMapGenerator: unknown };
   assert.deepEqual(generator.configMapGenerator,
-    [{ name: 'remote-sql', files: ['step-up-schema.sql', 'audit-schema.sql', 'enrollment.sql'] }]);
+    [{ name: 'remote-sql', files: ['step-up-schema.sql', 'audit-schema.sql', 'enrollment.sql', 'identity-tenancy.sql'] }]);
 
-  // The Job applies all three mounted files in the same order and names the server
+  // The Job applies all four mounted files in the same order and names the server
   // branch as the content owner of the step-up file, so first provisioning
   // needs no manual application with the owner credential.
   const job = read('base/migration-job.yaml');
@@ -543,6 +545,13 @@ test('the migration Job is the single executable owner of all three reviewed SQL
   assert.ok(script.indexOf('/sql/step-up-schema.sql') < script.indexOf('/sql/audit-schema.sql'),
     'the step-up migration is applied before the audit schema');
   assert.ok(script.indexOf('/sql/audit-schema.sql') < script.indexOf('/sql/enrollment.sql'));
+  assert.ok(script.indexOf('/sql/enrollment.sql') < script.indexOf('/sql/identity-tenancy.sql'));
+  // The identity tables are read-only for the application and closed to the writer.
+  assert.match(script, /\[ "\$\$identity" = "4" \]/u);
+  for (const statement of ['INSERT INTO', 'DELETE FROM', 'TRUNCATE']) {
+    assert.ok(script.includes('expect_denied "$$app_url" "' + statement + ' cm_identity.$$table'), 'missing identity probe: ' + statement);
+  }
+  assert.ok(script.includes('expect_denied "$$writer_url" "SELECT * FROM cm_identity.$$table'));
   assert.match(script, /select accepted_services from remote\.cme_enrolments limit 0/u);
   // The Job fails closed when the server-side objects are missing, and the
   // presence check requires a distinct count of two, not "at least one". The
