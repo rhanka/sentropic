@@ -21,6 +21,8 @@ import { readTrackSlice } from './track-slice.js';
 import type { HookReplyV1 } from './wire.js';
 
 const STORE_CHECK_MS = 30_000;
+/** Of the 9 s that a module has to close: the rest is for the journals. */
+const DRAIN_TIMEOUT_MS = 5_000;
 
 /** The screen of the recall. It also counts the marks left by the hook, so that the
  * block tells how much of the shown text is masked, whoever masked it. */
@@ -50,8 +52,6 @@ export const startMemoryModule = async ({ beforeOpen }: MemoryModuleOptions = {}
   let open!: (host: MemoryHost) => void;
   const opening = new Promise<MemoryHost>((resolve) => { open = (ready) => { host = ready; resolve(ready); }; });
 
-  /** The messages this process has accepted and not answered. Their hook may be gone already, so a stop waits for them. */
-  const taken = new Set<Promise<HookReplyV1>>();
   const opened = new Set<string>();
   let [checking, closing] = [false, false];
   /** Only a new process opens a lost journal again, and the service starts one as soon as this one ends. */
@@ -76,14 +76,12 @@ export const startMemoryModule = async ({ beforeOpen }: MemoryModuleOptions = {}
       return host.status();
     }
     if (operation !== 'hook') throw new LocalRefusal('operation-unknown');
-    const answer = opening.then((ready) => ready.handle({ operation, message, ...(token === undefined ? {} : { token }) }) as Promise<HookReplyV1>);
-    taken.add(answer);
-    const reply = await answer.finally(() => taken.delete(answer));
+    const reply = await (await opening).handle({ operation, message, ...(token === undefined ? {} : { token }) }) as HookReplyV1;
     if (reply.state === 'degraded') setImmediate(() => { void checkStore(); }); // after the reply has left
     return reply;
   };
 
-  const server = await listenLocal({ socketPath: memorySocket, uid, handle });
+  const server = await listenLocal({ socketPath: memorySocket, uid, handle, drainTimeoutMs: DRAIN_TIMEOUT_MS });
   await beforeOpen?.();
   const stops: (() => Promise<void>)[] = [];
   open(await registerMemoryHost({
@@ -102,8 +100,7 @@ export const startMemoryModule = async ({ beforeOpen }: MemoryModuleOptions = {}
   return { close: async () => {
     closing = true;
     clearInterval(timer);
-    await server.close(); // no new message from here
-    await Promise.allSettled(taken);
+    await server.close(); // also waits for the messages already accepted, whose hook may be gone
     for (const stop of stops) await stop();
   } };
 };
