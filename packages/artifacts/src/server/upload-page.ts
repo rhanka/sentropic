@@ -259,7 +259,7 @@ const api = async (path, body, method, onBusy) => {
       continue;
     }
     throw Object.assign(new Error(path.replace(/^files\\/.*\\//, '') + ' failed: ' + response.status +
-      (code ? ' ' + code : '')), { status: response.status });
+      (code ? ' ' + code : '')), { code });
   }
 };
 const EXT_TYPES = ${JSON.stringify(BROWSER_EXTENSION_FALLBACK_MIME)};
@@ -300,11 +300,9 @@ async function stage(file, relPath) {
   try {
     await commit(relPath);
   } catch (error) {
-    // A path that is already staged is refused with 409 or 500, according to the host. No other failure
-    // is cured by a new path.
-    if (error.status !== 409 && error.status !== 500) throw error;
-    const renamed = prompt(relPath + ': ' + error.message +
-      '. If this path is already staged, enter a new path. Cancel to skip this file:', relPath);
+    // The upload stays open on the server, so another path needs no second transfer. It cures no other failure.
+    if (error.code !== 'path_already_staged') throw error;
+    const renamed = prompt(relPath + ' is already staged. Enter a new path, or cancel to skip this file:', relPath);
     if (!renamed) throw error;
     await commit(renamed);
   }
