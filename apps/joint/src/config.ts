@@ -8,6 +8,8 @@ export interface FunctionConfig {
   /** Directory of the installed product, loaded by the thread only. */
   readonly root: string;
   readonly memoryMb: number;
+  /** The supervisor ends the thread above this. Always lower than its limit, which is `memoryMb`. */
+  readonly memoryCutMb: number;
   /** Pages listens where the host says. Remote reads its two ports itself. */
   readonly port?: number;
   /** Everything the thread will see as `process.env`. */
@@ -41,7 +43,7 @@ export const pagesVariables: readonly string[] = [
 const sharedVariables = ['HOME', 'NODE_ENV', 'TZ'];
 const hostVariables = new Set([
   'JOINT_FUNCTIONS', 'JOINT_HEALTH_PORT', 'JOINT_PAGES_ROOT', 'JOINT_PAGES_PORT', 'JOINT_PAGES_MEMORY_MB',
-  'JOINT_REMOTE_ROOT', 'JOINT_REMOTE_MEMORY_MB',
+  'JOINT_PAGES_MEMORY_CUT_MB', 'JOINT_REMOTE_ROOT', 'JOINT_REMOTE_MEMORY_MB', 'JOINT_REMOTE_MEMORY_CUT_MB',
 ]);
 
 const isPages = (name: string) => pagesVariables.includes(name);
@@ -52,11 +54,23 @@ function invalid(name: string, reason: string): never {
   throw new Error(`Invalid joint configuration: ${name} ${reason}`);
 }
 
-function integer(env: Environment, name: string, fallback: number, max: number): number {
+function integer(env: Environment, name: string, fallback: number, max = 65_535, min = 1): number {
   const raw = env[name] ?? String(fallback);
   const value = Number(raw);
-  if (!/^[0-9]+$/u.test(raw) || value < 1 || value > max) invalid(name, `must be a whole number from 1 to ${max}`);
+  if (!/^[0-9]+$/u.test(raw) || value < min || value > max) invalid(name, `must be a whole number from ${min} to ${max}`);
   return value;
+}
+
+/**
+ * Kept free between the cut and the limit, so that the supervisor acts before Node does:
+ * the largest rise measured between two readings, 55 MB, with some room.
+ */
+export const memoryMarginMb = 64;
+
+function memory(env: Environment, prefix: string, fallback: number) {
+  const memoryMb = integer(env, `${prefix}_MEMORY_MB`, fallback, 65_536, 2 * memoryMarginMb);
+  const most = memoryMb - memoryMarginMb;
+  return { memoryMb, memoryCutMb: integer(env, `${prefix}_MEMORY_CUT_MB`, most, most, memoryMarginMb) };
 }
 
 function directory(env: Environment, name: string, fallback: string): string {
@@ -84,20 +98,26 @@ export function takeJointConfig(env: Environment): JointConfig {
   const pick = (owns: (name: string) => boolean) => Object.fromEntries(
     Object.entries(env).filter((entry): entry is [string, string] =>
       entry[1] !== undefined && (owns(entry[0]) || sharedVariables.includes(entry[0]))));
-  const healthPort = integer(env, 'JOINT_HEALTH_PORT', 9091, 65_535);
+  const healthPort = integer(env, 'JOINT_HEALTH_PORT', 9091);
   const read: Record<FunctionName, () => FunctionConfig> = {
     pages: () => ({
       name: 'pages', root: directory(env, 'JOINT_PAGES_ROOT', '/srv/pages'),
-      memoryMb: integer(env, 'JOINT_PAGES_MEMORY_MB', 448, 65_536),
-      port: integer(env, 'JOINT_PAGES_PORT', 8081, 65_535), env: pick(isPages),
+      ...memory(env, 'JOINT_PAGES', 448),
+      port: integer(env, 'JOINT_PAGES_PORT', 8081), env: pick(isPages),
     }),
     remote: () => ({
       name: 'remote', root: directory(env, 'JOINT_REMOTE_ROOT', '/app'),
-      memoryMb: integer(env, 'JOINT_REMOTE_MEMORY_MB', 256, 65_536), env: pick(isRemote),
+      ...memory(env, 'JOINT_REMOTE', 256), env: pick(isRemote),
     }),
   };
   const functions = readFunctions(env).map((name) => read[name]());
-  if (functions.some(({ port }) => port === healthPort)) invalid('JOINT_HEALTH_PORT', 'is already used by Pages');
+  const pagesPort = functions.find(({ name }) => name === 'pages')?.port;
+  if (healthPort === pagesPort) invalid('JOINT_HEALTH_PORT', 'is already used by Pages');
+  // Remote checks its own ports, 8080 and 9090 by default. Here they are only compared.
+  const remotePorts = functions.some(({ name }) => name === 'remote')
+    ? [Number(env.REMOTE_PUBLIC_PORT ?? 8080), Number(env.REMOTE_HEALTH_PORT ?? 9090)] : [];
+  if (remotePorts.includes(healthPort)) invalid('JOINT_HEALTH_PORT', 'is already used by Remote');
+  if (pagesPort !== undefined && remotePorts.includes(pagesPort)) invalid('JOINT_PAGES_PORT', 'is already used by Remote');
   const unknown = Object.keys(env).filter((name) => name.startsWith('PAGES_') && !isPages(name)).sort();
   for (const name of Object.keys(env)) {
     if (isPages(name) || isRemote(name) || unknown.includes(name)) delete env[name];
