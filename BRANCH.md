@@ -82,7 +82,7 @@
     - [x] Without `SCOPE`, every `tests/*.test.ts` file runs, so a new database suite joins without a list to maintain
     - [x] Any skip fails the gate, except the two tests that need Docker (`gate-integrity`, `migration-ledger`); a full run requires exactly these two. Six false reports checked by hand
     - [x] Before: 332 tests, 309 pass, 23 skip (`validate-pages` job 157276539624). The 21 database tests of `790290b3b` each passed at least once through the gate
-    - [x] Node 26, once, 32/32 on `790290b3b`: the nine suites without a browser
+    - [x] Node 26, once, commit `88de2dccc` (cluster-mesh 0.45.0), `PAGES_NODE_IMAGE=ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd`: 35 tests, 35 pass, 0 skip. Suites: `artifact-sharing-reader`, `artifacts-host`, `comments-config`, `comments-deploy-migrations`, `comments-driver`, `comments-lifecycle`, `comments-listings`, `comments-migrate`, `reader-consent-versions`
     - [x] With this branch, 45/45 and no skip: `artifact-sharing-reader`, `artifacts-host`, `comments-config`, `comments-dependencies`, `comments-deploy-migrations`, `comments-driver`, `comments-lifecycle`, `comments-listings`, `comments-migrate`, `upload-publish-large-body`
     - [ ] Full run: `make -f packages/pages/Makefile test-pages-db API_PORT=8764 UI_PORT=5164 MAILDEV_UI_PORT=1064 ENV=test-pages-db-gate`: `unverified` locally (the Docker host stopped twice during it), CI job `validate-pages` decides
     - [x] `install-pages-comments` removed (`BRJP1-FL3`)
