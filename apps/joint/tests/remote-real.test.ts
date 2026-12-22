@@ -19,7 +19,7 @@ const credentials: Record<string, string> = {
 for (const [name, value] of Object.entries(credentials)) writeFileSync(`/run/remote/credentials/${name}`, value);
 
 const inDays = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString();
-const remoteSettings = (expiresAt: string, publicPort: number): Record<string, string> => ({
+const remoteSettings = (expiresAt: string, publicPort: number, healthPort: number): Record<string, string> => ({
   REMOTE_CLUSTER_PROFILE: 'qualification', REMOTE_PUBLIC_ORIGIN: 'https://preprod.remote.sent-tech.ca',
   REMOTE_MESH_ID: 'remote-preprod', REMOTE_TENANT_ID: 'sentropic', REMOTE_OWNER_USER_ID: 'owner',
   REMOTE_PINNED_NODE_ID: 'pinned-node', REMOTE_PINNED_NODE_PUBLIC_KEY_REF: 'remote-pinned-node', REMOTE_V1_EXPIRES_AT: expiresAt,
@@ -27,7 +27,7 @@ const remoteSettings = (expiresAt: string, publicPort: number): Record<string, s
   REMOTE_OIDC_REDIRECT_URI: 'https://preprod.remote.sent-tech.ca/auth/callback', REMOTE_OIDC_CLIENT_SECRET_REF: 'remote-oidc',
   REMOTE_SESSION_KEY_REF: 'remote-session', REMOTE_REFRESH_NONCE_KEY_REF: 'remote-refresh', REMOTE_DB_URL_REF: 'remote-db-app',
   REMOTE_AUDIT_BACKEND: 'postgres', REMOTE_AUDIT_DB_URL_REF: 'remote-audit', REMOTE_UTC_ERROR_BOUND_MS: '100',
-  REMOTE_PUBLIC_PORT: String(publicPort),
+  REMOTE_PUBLIC_PORT: String(publicPort), REMOTE_HEALTH_PORT: String(healthPort),
 });
 const assertNoSecret = (text: string) => {
   assert.doesNotMatch(text, pagesSecrets);
@@ -38,7 +38,7 @@ const assertNoSecret = (text: string) => {
 test('an expired Remote refuses, and the real Pages serves', { timeout: 60_000 }, async (t) => {
   const database = await startDatabase(t);
   const program = await startProgram(t, {
-    ...pagesSettings(database.url), ...remoteSettings(inDays(-1), await freePort()),
+    ...pagesSettings(database.url), ...remoteSettings(inDays(-1), await freePort(), await freePort()),
     JOINT_PAGES_PORT: String(await freePort()), JOINT_FUNCTIONS: 'pages,remote',
   });
   await program.reach('remote', 'refused');
@@ -51,9 +51,9 @@ test('an expired Remote refuses, and the real Pages serves', { timeout: 60_000 }
 
 test('both real functions run in one process, and Remote is not disturbed when Pages loses its database', { timeout: 60_000 }, async (t) => {
   const database = await startDatabase(t);
-  const publicPort = await freePort();
+  const [publicPort, healthPort] = [await freePort(), await freePort()];
   const program = await startProgram(t, {
-    ...pagesSettings(database.url), ...remoteSettings(inDays(10), publicPort),
+    ...pagesSettings(database.url), ...remoteSettings(inDays(10), publicPort, healthPort),
     JOINT_PAGES_PORT: String(await freePort()), JOINT_FUNCTIONS: 'pages,remote',
   });
   await program.reach('pages', 'serving');
@@ -62,7 +62,7 @@ test('both real functions run in one process, and Remote is not disturbed when P
   const remote = (path: string) => fetch(`http://127.0.0.1:${publicPort}${path}`, { redirect: 'manual' });
   assert.equal((await remote('/')).status, 302, 'a visitor is sent to the login page');
 
-  const stopWatching = watchAnswers(() => fetch('http://127.0.0.1:9090/livez'));
+  const stopWatching = watchAnswers(() => fetch(`http://127.0.0.1:${healthPort}/livez`));
   await database.down();
   await program.reach('pages', 'unavailable');
   await delay(1_000);
