@@ -38,7 +38,7 @@
   - [x] Read the failed run, the waiting line, the routes that use it and the image test.
 
 - [ ] **Lot 1 — Measure**
-  - [ ] The joint program gives the last and the highest reading of each heap on `/heap`.
+  - [x] The joint program gives the last and the highest reading of each heap on `/heap`.
   - [ ] The image test writes the heap of Pages for each step.
   - [ ] A unit test measures the live heap of 32 requests that wait, after a collection.
 
