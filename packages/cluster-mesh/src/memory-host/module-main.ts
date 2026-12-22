@@ -95,7 +95,7 @@ export const startMemoryModule = async ({ holds, beforeOpen }: MemoryModuleOptio
       track: () => readTrackSlice({ cwd: root, workspace: basename(root) }),
       lanes: () => readLanesSlice({ fleet: createLanePilot(), repoRoot: root }),
     } }),
-    recall: ({ service, session, authority, readerFacts }) => service.recall(session, authority, readerFacts),
+    recall: ({ service, session, authority, readerFacts, signal }) => service.recall(session, authority, readerFacts, signal),
     transport: { mount: () => () => server.close() },
     lifecycle: { onStop: (stop) => { stops.push(stop); } },
   }));
