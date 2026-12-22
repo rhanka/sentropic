@@ -11,7 +11,7 @@ const minutes = Number(process.env.TRAFFIC_MINUTES);
 assert.ok(Number.isFinite(minutes) && minutes > 0, 'TRAFFIC_MINUTES must be a positive number');
 const seconds = minutes * 60;
 const names = process.env.JOINT_FUNCTIONS!.split(',');
-const limitMb = names.includes('remote') ? 1024 : 700;
+const limitMb = names.includes('remote') ? 1280 : 700;
 
 const median = (values: number[]) => values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)]!;
 

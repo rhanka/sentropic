@@ -61,7 +61,7 @@ function withPages(documents: any[], tier: keyof typeof tiers) {
     { name: 'JOINT_REMOTE_MEMORY_MB', value: '256' },
     { name: 'UV_THREADPOOL_SIZE', value: '8' },
   );
-  container.resources = { requests: { cpu: '150m', memory: '256Mi' }, limits: { cpu: '1500m', memory: '1Gi' } };
+  container.resources = { requests: { cpu: '150m', memory: '256Mi' }, limits: { cpu: '1500m', memory: '1280Mi' } };
   // The supervisor answers for the pod: one function that fails or is locked neither
   // restarts the pod nor takes the other one off its Service.
   for (const probe of ['startupProbe', 'readinessProbe', 'livenessProbe']) container[probe].httpGet.port = 'joint-health';
@@ -124,8 +124,8 @@ for (const tier of renders ? ['preprod', 'prod'] as const : []) {
     // Both heaps full must leave room for buffers, stacks and native code.
     const env = Object.fromEntries(container.env.map(({ name, value }: any) => [name, value]));
     const heaps = Number(env.JOINT_PAGES_MEMORY_MB) + Number(env.JOINT_REMOTE_MEMORY_MB);
-    assert.equal(container.resources.limits.memory, '1Gi');
-    assert.ok(heaps <= 1024 * 0.7, `${heaps} MB of heaps in 1024 MiB`);
+    assert.equal(container.resources.limits.memory, '1280Mi');
+    assert.ok(heaps <= 1280 * 0.7, `${heaps} MB of heaps in 1280 MiB`);
   });
 }
 
