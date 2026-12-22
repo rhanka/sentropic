@@ -46,7 +46,8 @@ export const SentropicMemory = async ({ client }, { run = runHook } = {}) => {
     if (!session) return;
     const reply = await run({ moment, sessionId: id, startFolder: session.folder, ...(text === undefined ? {} : { text }), ...(opens ? { opens } : {}) });
     // A block that did not come at the start comes with a later message of the owner.
-    if (reply.block || moment === 'compacted') session.block = reply.block;
+    // One that did not come after a compaction leaves the block of before: it is old, but better than none.
+    if (reply.block && !(reply.notice && session.block)) session.block = reply.block;
     if (reply.notice) await client.tui.showToast({ body: { message: reply.notice, variant: 'warning' } }).catch(() => undefined);
   };
   const quietly = (work) => async (...args) => { try { await work(...args); } catch { /* the memory never stops OpenCode */ } };

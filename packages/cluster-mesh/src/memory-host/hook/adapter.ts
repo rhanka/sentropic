@@ -21,6 +21,8 @@ export interface HookReading {
   readonly startFolder?: string;
   /** The session opens in this folder: it is remembered for the next events. */
   readonly opensIn?: string;
+  /** The folder of the session now. It counts only when the note of its start is there but cannot be read. */
+  readonly currentFolder?: string;
   readonly steps: readonly HookStep[];
   /** Prompts the CLI will send by itself later. */
   readonly scheduled?: readonly string[];

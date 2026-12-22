@@ -15,6 +15,9 @@ cluster-mesh memory detach --apply               # remove these hooks only
 
 - Without `--apply`, nothing is written.
 - `--apply` first copies each file next to itself, as `<file>.before-memory-attach-<date>`.
+  These copies are never deleted, and hold what the file held: remove them yourself.
+- A JSON file written on one line is written back with an indent. The copy keeps
+  the exact bytes.
 - Hooks of other tools stay where they are. A second `attach` changes nothing.
 - A file that cannot be understood is refused and left as it is.
 - After `attach`, open `/hooks` once in codex and trust the new entries. An update
@@ -71,8 +74,38 @@ changed, and messaging stays off.
 | codex | `~/.codex/hooks.json` | start, resume, after a compaction | yes | yes, not verified on a live session | yes |
 | Muse | `~/.config/muse/settings.json` | start, resume, after a compaction | yes | yes, not verified on a live session | yes |
 | Vibe | `~/.vibe/hooks.toml` | start and resume; it has no compaction event | yes | yes | yes |
-| agy | `~/.gemini/config/hooks.json` | first turn of a conversation | yes | no: its events do not carry them | yes, read from the end of its transcript |
+| agy | `~/.gemini/config/hooks.json` | first turn of a conversation | yes | no, see below | yes, read near the end of its transcript |
 | OpenCode | `~/.config/opencode/plugins/sentropic-memory.js` | every request, renewed after a compaction | yes | yes | yes |
+
+Not verified for agy 1.6.1, because it needs a live session:
+
+- **Answers to question boxes.** The documentation shipped with agy says that
+  `PostToolUse` does not receive the result of the tool, so nothing is recorded.
+- **Sub-agents.** The same documentation names no field that marks them. A
+  sub-agent whose `lastUserInput` is empty is dropped. One that carries its task
+  there would be recorded as the owner's words.
+
+To settle both, in a throwaway folder with nothing private in it:
+
+1. Copy `~/.gemini/config/hooks.json`, then add this entry to it:
+
+   ```json
+   "capture": {
+     "SessionStart": [{ "command": "umask 077; (cat; echo) >> /tmp/agy-hooks.jsonl; echo '{}'" }],
+     "PreInvocation": [{ "command": "umask 077; (cat; echo) >> /tmp/agy-hooks.jsonl; echo '{}'" }],
+     "PostToolUse": [{ "matcher": "*", "hooks": [{ "command": "umask 077; (cat; echo) >> /tmp/agy-hooks.jsonl; echo '{}'" }] }],
+     "Stop": [{ "command": "umask 077; (cat; echo) >> /tmp/agy-hooks.jsonl; echo '{}'" }]
+   }
+   ```
+
+2. Start agy there and type: "Use ask_question to ask me red or blue." Answer red.
+3. Type: "Start one sub-agent that only replies hello." Wait for its end, then quit.
+4. Put the copy of `hooks.json` back.
+5. In `/tmp/agy-hooks.jsonl`, look for `red` in the `PostToolUse` lines. Then
+   compare the lines of the second `conversationId` with those of the first: its
+   `lastUserInput`, and any field that only it has.
+6. Look for the same answer in the file named by `transcriptPath`, then delete
+   `/tmp/agy-hooks.jsonl`.
 
 Another CLI can join without a change here. It runs
 `cluster-mesh memory hook --cli <name>` with one JSON object on standard input:
@@ -93,14 +126,17 @@ to it, and gets the block in the reply. The CLI must also be enrolled.
   transcript, writes nothing and prints nothing. A repository nested in the
   enrolled folder, such as a worktree or a clone, is not enrolled.
 - **Secrets are masked before the text leaves the hook**, when their format is
-  known: AWS, GitHub, Slack and `sk-` keys, JWT, and values written as
-  `NAME_PASSWORD=...`, `..._TOKEN=...` or `api_key=...`. A turn that holds a
-  private key is not sent. A password typed as an ordinary word is
-  not recognised.
+  known: AWS, GitHub, Slack and `sk-` keys, JWT, `Authorization: Bearer ...`,
+  the password in `user:pass@host`, and a value given with `=` or `:` to a name
+  that ends with `password`, `pwd`, `passphrase`, `mdp`, `secret`, `token` or
+  `api_key`. A password typed as an ordinary word, or after a space as in
+  `--password x`, is not recognised.
+- **A turn that holds a private key is not sent.** The CLI says so, without its
+  content. agy can say it only for a message of the owner.
 - **Names can be masked too.** Write one name on each line of
   `~/.local/state/sentropic/mesh/memory/masked-names.txt`, mode `0600`. Case,
-  accents and separators do not matter. If others can read the file, nothing is
-  recorded and the CLI shows `Memory off: memory-masked-names-unsafe`.
+  accents and separators do not matter. If others can read the file, or if it is
+  larger than 8 KiB, nothing is recorded and the CLI shows `Memory off: memory-masked-names-unsafe`.
 - **Machine-made turns are not the owner's words.** Notifications, wake-ups,
   scheduled prompts, messages of other sessions, sub-agents and delegated jobs
   are dropped. A text that starts like one of their frames is dropped as well,
@@ -108,7 +144,8 @@ to it, and gets the block in the reply. The CLI must also be enrolled.
 
 ## When the memory is off
 
-A hook ends within 2 s and never stops a CLI. If a session
+A hook ends within 2 s and never stops a CLI. Only a disk that does not answer can
+hold it longer: the CLI then ends it after its own limit, 5 s or less. If a session
 starts without its recall block, it shows one line and works as usual, and the
 model is told not to conclude that the memory is empty:
 
@@ -124,5 +161,5 @@ What is said while the service does not answer is not recorded.
 | --- | --- |
 | `local-socket-missing`, `local-socket-refused` | Start the service: `cluster-mesh status` |
 | `memory-authority-absent` | Enrol this CLI: `cluster-mesh memory enrol` |
-| `memory-masked-names-unsafe` | Give the list of names the mode `0600` |
+| `memory-masked-names-unsafe` | Give the list of names the mode `0600`, and at most 8 KiB |
 | others | `cluster-mesh memory doctor` |

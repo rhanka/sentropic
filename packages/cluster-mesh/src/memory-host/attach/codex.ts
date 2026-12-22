@@ -7,7 +7,7 @@ const handler = { type: 'command', command: hookCommand('codex'), timeout: 5 };
 export const codexTarget: AttachTarget = {
   folder: ({ home, env }) => folderOf(env.CODEX_HOME, join(home, '.codex')),
   file: 'hooks.json',
-  edit: (text, mode) => editHookGroups(text, mode, [
+  edit: (text, mode) => editHookGroups('codex', text, mode, [
     // A larger block is replaced by a file name above 2,500 tokens, the default.
     { event: 'SessionStart', handler: { ...handler, additionalContextLimit: 4_000 } },
     { event: 'UserPromptSubmit', handler },

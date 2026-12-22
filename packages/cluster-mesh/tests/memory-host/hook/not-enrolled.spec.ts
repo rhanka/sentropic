@@ -104,9 +104,11 @@ describe('an enrolled folder', () => {
   it('sends nothing for a turn that holds a private key, or when the list of names cannot be trusted', async () => {
     const env = { CLAUDE_PROJECT_DIR: station.enrolled };
     const run = (prompt: string): Promise<string> => station.run('claude', { session_id: 's', cwd: station.enrolled, hook_event_name: 'UserPromptSubmit', prompt }, env);
-    expect(await run('-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----')).toBe('');
+    expect(await run('-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----')).toContain('Not recorded');
+    expect(station.moments()).toEqual(['start']); // the recall, without a word of the turn
+    station.sent.length = 0;
     mkdirSync(join(station.stateDir, 'masked-names.txt'));
-    expect(await run('Go.')).toBe('');
+    expect(JSON.parse(await run('Go.'))).toEqual({ systemMessage: 'Memory off: memory-masked-names-unsafe' });
     expect(station.sent).toEqual([]);
   });
 

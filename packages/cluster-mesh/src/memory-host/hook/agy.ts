@@ -1,6 +1,6 @@
 // agy. Its start event cannot add context, so the block goes with the first
 // model call of the first turn. Its stop event has no text: the final answer is
-// read from the end of the transcript, only once the folder is known as enrolled.
+// read near the end of the transcript, only once the folder is known as enrolled.
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { objectOf, textOf, type HookAdapter, type HookStep, type Json } from './adapter.js';
 
@@ -22,11 +22,16 @@ const tailOf = (file: string): string | undefined => {
   }
 };
 
-/** The last step, when it is an answer of the model without a tool call. Anything else is not a final answer. */
+/** The last response of the model in this turn, when it calls no tool. Notices of the system may follow it. */
 const finalAnswer = (file: string): string | undefined => {
-  const last = objectOf(tailOf(file)?.trimEnd().split('\n').pop());
-  const calls = Array.isArray(last.tool_calls) ? last.tool_calls.length : 0;
-  return last.type === 'PLANNER_RESPONSE' && last.source === 'MODEL' && calls === 0 ? textOf(last.content) : undefined;
+  for (const line of (tailOf(file) ?? '').trimEnd().split('\n').reverse()) {
+    const step = objectOf(line);
+    if (step.type === 'USER_INPUT') return undefined; // the turn has no answer
+    if (step.type !== 'PLANNER_RESPONSE' || step.source !== 'MODEL') continue;
+    const calls = Array.isArray(step.tool_calls) ? step.tool_calls.length : 0;
+    return calls === 0 && (step.status ?? 'DONE') === 'DONE' ? textOf(step.content) : undefined;
+  }
+  return undefined;
 };
 
 const stepsOf = (payload: Json): readonly HookStep[] | undefined => {
@@ -48,9 +53,10 @@ const stepsOf = (payload: Json): readonly HookStep[] | undefined => {
 export const agyAdapter: HookAdapter = {
   read({ payload }) {
     const steps = stepsOf(payload);
-    return steps && { sessionId: String(payload.conversationId ?? ''), steps, ...(payload.hookEventName === 'SessionStart' ? { opensIn: String(payload.cwd ?? '') } : {}) };
+    return steps && { sessionId: String(payload.conversationId ?? ''), currentFolder: String(payload.cwd ?? ''), event: String(payload.hookEventName), steps, ...(payload.hookEventName === 'SessionStart' ? { opensIn: String(payload.cwd ?? '') } : {}) };
   },
-  render: ({ block, notice }) => JSON.stringify(block === undefined && notice === undefined ? {} : { injectSteps: [
+  // The other events take no step: agy refuses a whole reply for one key it does not know.
+  render: ({ block, notice }, event) => JSON.stringify(event !== 'PreInvocation' || (block === undefined && notice === undefined) ? {} : { injectSteps: [
     ...(notice === undefined ? [] : [{ systemMessage: { systemMessage: '', metadata: { user_markdown: notice } } }]),
     ...(block === undefined ? [] : [{ systemMessage: { systemMessage: block } }]),
   ] }),

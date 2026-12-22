@@ -17,9 +17,12 @@ export interface SessionState {
   readonly scheduled?: readonly string[];
 }
 export interface SessionStore {
+  /** Undefined when there is no note. It throws when there is one that is not private or not whole. */
   read(cli: string, sessionId: string): SessionState | undefined;
   write(cli: string, sessionId: string, state: SessionState): void;
   remove(cli: string, sessionId: string): void;
+  /** Forgets the sessions not seen for 30 days. */
+  sweep(): void;
 }
 
 const DAY_MS = 86_400_000;
@@ -34,12 +37,6 @@ export const createSessionStore = (stateDir: string, now: Date): SessionStore =>
     const known = lstatSync(file, { throwIfNoEntry: false });
     return known === undefined ? undefined : now.getTime() - known.mtimeMs;
   };
-  const sweep = (): void => {
-    for (const name of readdirSync(folder)) {
-      const file = join(folder, name);
-      if (FILE.test(name) && (ageOf(file) ?? 0) > EXPIRY_MS) removePrivateFile(stateDir, file);
-    }
-  };
   return {
     read(cli, sessionId) {
       const file = fileOf(cli, sessionId);
@@ -50,22 +47,23 @@ export const createSessionStore = (stateDir: string, now: Date): SessionStore =>
         removePrivateFile(stateDir, file);
         return undefined;
       }
+      const state = JSON.parse(text) as SessionState | null;
+      if (typeof state?.folder !== 'string') throw new Error('session note invalid');
       if (age > DAY_MS) utimesSync(file, now, now); // still in use
-      try {
-        const state = JSON.parse(text) as SessionState | null;
-        return typeof state?.folder === 'string' ? state : undefined;
-      } catch {
-        return undefined;
-      }
+      return state;
     },
     write(cli, sessionId, state) {
       const file = fileOf(cli, sessionId);
-      const isNew = ageOf(file) === undefined;
       // Replaced as a whole, but not synced: a hook has no time for it, and a lost note only costs one session.
       writePrivateFile(stateDir, file, JSON.stringify(state), true);
       utimesSync(file, now, now);
-      if (isNew) sweep();
     },
     remove: (cli, sessionId) => removePrivateFile(stateDir, fileOf(cli, sessionId)),
+    sweep() {
+      for (const name of readdirSync(folder)) {
+        const file = join(folder, name);
+        if (FILE.test(name) && (ageOf(file) ?? 0) > EXPIRY_MS) removePrivateFile(stateDir, file);
+      }
+    },
   };
 };

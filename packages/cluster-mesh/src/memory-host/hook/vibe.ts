@@ -28,7 +28,7 @@ export const vibeAdapter: HookAdapter = {
     const steps = stepsOf(payload);
     if (steps === undefined) return undefined;
     const prompt = payload.hook_event_name === 'post_tool' && toolOf(payload) === 'cron' ? textOf(objectOf(payload.tool_input).prompt) : undefined;
-    return { sessionId: String(payload.session_id ?? ''), steps, ...(prompt === undefined ? {} : { scheduled: [prompt] }),
+    return { sessionId: String(payload.session_id ?? ''), currentFolder: String(payload.cwd ?? ''), steps, ...(prompt === undefined ? {} : { scheduled: [prompt] }),
       ...(payload.hook_event_name === 'session_start' ? { opensIn: String(payload.cwd ?? '') } : {}) };
   },
   render: ({ block, notice }) => (block === undefined && notice === undefined ? '' : JSON.stringify({
