@@ -14,7 +14,7 @@ const REFUSALS: Readonly<Record<string, Answer>> = Object.freeze({
   'memory-state-unsafe': ['degraded', 'memory-state-unsafe'], 'memory-enrolment-invalid': ['degraded', 'memory-enrolment-invalid'],
   'memory-store-busy': ['degraded', 'memory-store-busy'], invalid_schema: ['degraded', 'memory-message-invalid'],
   authority_unverified: ['off', 'memory-authority-refused'], session_caller_mismatch: ['off', 'memory-binding-unavailable'],
-  memory_journal_disabled: ['off', 'memory-enrollment-absent'],
+  memory_journal_disabled: ['off', 'memory-enrollment-absent'], memory_workspace_not_enrolled: ['off', 'memory-enrollment-absent'],
 });
 export const refusalOf = (error: unknown): Answer => {
   const code = String((error as { readonly code?: unknown } | null)?.code);
