@@ -18,7 +18,7 @@ import { assertSafeId, pagePrefix, userKeyFor } from './adapters/s3.ts';
 import { publishedIcon } from './favicon.ts';
 import { MAX_PREFIX, parseHeadPrefix } from './head-prefix.ts';
 import { ZIP_LIMITS } from './adapters/zip.ts';
-import { createBodyAdmission, jsonExcess, largeBodyBytes, maxInlineBytes, maxJsonValues, maxTextBytes } from './body-admission.ts';
+import { createBodyAdmission, type BodyAdmission, jsonExcess, largeBodyBytes, maxInlineBytes, maxJsonValues, maxTextBytes } from './body-admission.ts';
 import type { PagesComments } from './comments/comments.ts';
 import type { McpAuth } from '@sentropic/mcp-auth';
 import { createPagesArtifactRoutes, pagesMcpPath, type PagesArtifactHost } from './v1/artifact-routes.ts';
@@ -216,8 +216,9 @@ const jsonAdvice = {
     'Send large data files with a signed upload (artifacts_create_upload) or with the publication form.',
 };
 
-async function json(req: IncomingMessage, limit = jsonLimit, claim?: () => void): Promise<Record<string, unknown>> {
+async function json(req: IncomingMessage, limit = jsonLimit, claim?: () => void, measured?: (bytes: number) => void): Promise<Record<string, unknown>> {
   const bytes = await body(req, limit, claim);
+  measured?.(bytes.length);
   const excess = jsonExcess(bytes);
   if (excess) throw new RequestError(413, excess, { message: jsonAdvice[excess] });
   try {
@@ -462,8 +463,8 @@ type SiteOptions = {
   auth: OidcSessionPort;
   zip: ZipReaderPort;
   ready: () => Promise<unknown>;
-  /** Aborted when the server closes: requests that wait for their turn then end at once. */
-  stopping?: AbortSignal;
+  /** The place for large bodies, given by the program that ends its line when the server closes. */
+  admission?: BodyAdmission;
   comments: PagesComments<SiteActor>;
   /** Structured log sink; reader-route refusals are logged here as one JSON line each. */
   log?: (message: string) => void;
@@ -531,15 +532,15 @@ export function createSiteRouter(options: SiteOptions) {
   const readOnlyResponse = () => errorResponse(503, 'pages_read_only');
 
   // One large body at a time, whatever the route. Every caller is signed in before it claims the place.
-  const admission = createBodyAdmission(options.stopping);
+  const { admission = createBodyAdmission() } = options;
   const busy = () => new RequestError(503, 'upload_busy', { retryAfter: 5,
     message: 'Another large upload is in progress. Send the same request again after 5 seconds.' });
   const claimFor = (req: IncomingMessage) => () => {
     if (!admission.claim(req)) throw busy();
   };
   /** For a request that reads stored files: it waits for its turn instead of being refused. */
-  const turnFor = (req: IncomingMessage) => async (owner: string) => {
-    if (!await admission.wait(req, owner)) throw busy();
+  const turnFor = (req: IncomingMessage, size: () => number) => async (owner: string) => {
+    if (!await admission.wait(req, owner, size())) throw busy();
   };
   /** Ask before the hourly count: a busy server costs no attempt. A small ZIP may unpack to 64 MiB. */
   const claimUpload = (req: IncomingMessage, format: string) => {
@@ -959,8 +960,9 @@ export function createSiteRouter(options: SiteOptions) {
       }
     }
     if (artifactsRoute) {
-      const result = await artifactsRoute(webRequest(route), () => json(route.req, publishBodyLimit(path) ?? jsonLimit, claimFor(route.req)),
-        turnFor(route.req));
+      let size = 0;
+      const read = () => json(route.req, publishBodyLimit(path) ?? jsonLimit, claimFor(route.req), (bytes) => { size = bytes; });
+      const result = await artifactsRoute(webRequest(route), read, turnFor(route.req, () => size));
       if (result) return result;
     }
     if (isComments && !comments.enabled) return notFound();

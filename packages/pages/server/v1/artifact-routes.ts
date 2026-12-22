@@ -31,6 +31,9 @@ export type PagesArtifactHost = Pick<Application, 'profile' | 'confirmation' | '
 };
 
 const error = (status: number, code: string) => Response.json({ code }, { status });
+/** The database holds one staged file for each path of an artifact. */
+const pathIsStaged = (cause: unknown) => cause instanceof Error && 'code' in cause && cause.code === '23505' &&
+  'constraint' in cause && cause.constraint === 'staged_files_artifact_id_path_key';
 const scopeFor = (name: ArtifactsToolName) => ARTIFACTS_TOOL_DEFINITIONS[name].mutability === 'read-only' ? readScope : writeScope;
 
 type CommentsReader = Pick<PagesComments<SiteActor>, 'enabled' | 'listArtifactComments'>;
@@ -72,7 +75,7 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
       ? await releaseSize(args.artifactId, releaseId, actor) : undefined;
     if (edits && release && release.text / maxEditedTextBytes + release.other / maxEditedOtherBytes > 1) {
       return Response.json({ code: 'release_too_large_to_edit', message: 'The files of this version are too large to edit in place: ' +
-        `at most ${maxEditedTextBytes / 2 ** 20} MiB of text or ${maxEditedOtherBytes / 2 ** 20} MiB of other files. ` +
+        `at most ${maxEditedTextBytes / 2 ** 20} MiB of text or ${maxEditedOtherBytes / 2 ** 20} MiB of other files, counted together. ` +
         'Publish the whole page again with signed uploads (artifacts_create_upload) or with the publication form.' }, { status: 413 });
     }
     // An edit of another release than the current one ends in a conflict, which loads the current one.
@@ -237,6 +240,10 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
       const committed = await service.commitFile({ ...call, path, mimeType, size, digest, idempotencyKey, uploadId });
       return Response.json({ path, mimeType, size, digest, uploadId: committed.uploadId });
     } catch (cause) {
+      if (pathIsStaged(cause)) {
+        return Response.json({ code: 'path_already_staged',
+          message: 'A file is already staged at this path. Commit the same upload again with another path.' }, { status: 409 });
+      }
       const message = cause instanceof Error ? cause.message : '';
       if (/expired/.test(message)) return error(410, 'page_expired');
       if (/not open|idempotency conflict/.test(message)) return error(409, 'page_conflict');
