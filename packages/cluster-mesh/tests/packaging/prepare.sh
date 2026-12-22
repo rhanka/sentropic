@@ -380,6 +380,9 @@ fixture latest
 node -e 'const fs = require("fs"); const cm = JSON.parse(fs.readFileSync(process.argv[1] + "/package.json", "utf8"));
   const dir = process.argv[2]; const pkg = JSON.parse(fs.readFileSync(dir + "/package.json", "utf8"));
   pkg.dependencies = { "@sentropic/cluster-mesh": "file:" + process.argv[3], ...cm.peerDependencies, hono: cm.dependencies.hono };
+  // TEMPORARY (BRP5-EX2, GHSA-wp8c-jm64-5g84): engram 0.36.0 pins parse5 7.3.0, no longer served by the frozen registry.
+  // Remove once engram publishes a release on parse5 >= 8.1.1; real consumers still resolve 7.3.0 until then.
+  pkg.overrides = { "@sentropic/engram": { parse5: "8.1.1" } };
   fs.writeFileSync(dir + "/package.json", JSON.stringify(pkg, null, 2));' "$(pwd)" "$work/latest" "$tgz"
 latest_overrides=""
 for sib in llm-mesh llm-gateway auth-hono comments mcp-platform mcp-auth oauth-verify contracts events artifacts; do
