@@ -99,6 +99,8 @@ Give Claude Code, codex, Muse, Vibe and agy one hook client that records the own
   - [x] `local-busy` is slow, not off, and is tried again; `degraded` is no longer a state.
   - [x] The count of masked passages includes the marks already in the text.
   - [x] Review of Muse Ember, `GO WITH CORRECTIONS`: F1, F2, F3, F6, F10 and the second half of F5; F7, F8, F9 and the plugin part of F12.
+  - [x] Delta review, `GO WITH CORRECTIONS`: N1 to N6 with tests; N7, N8, F2 and F7 in the documentation.
+    - [x] Updated: `tests/memory-host/hook/{screen,owner-text,opencode,kept-text}.spec.ts`; new: `tests/memory-host/attach-sync.spec.ts`
   - [x] Lot gate:
     - [x] `make typecheck-cluster-mesh ENV=test-memory-host-hooks` + `make lint-cluster-mesh ENV=test-memory-host-hooks`
     - [x] Updated: `tests/memory-host/hook/{program,agy,claude,codex,muse,vibe,generic,opencode,screen,not-enrolled}.spec.ts`

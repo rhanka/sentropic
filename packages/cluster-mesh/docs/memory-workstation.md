@@ -17,7 +17,12 @@ cluster-mesh memory detach --apply               # remove these hooks only
 - `--apply` first copies each file next to itself, as `<file>.before-memory-attach-<date>`.
   These copies are never deleted, and hold what the file held: remove them yourself.
 - A JSON file written on one line is written back with an indent. The copy keeps
-  the exact bytes.
+  the exact bytes. `detach` leaves the indent, the last new line it had to add to
+  a Vibe file, and only the last of two equal keys: the copy has the original.
+- A copy keeps the mode of its file. If others can read the file, they can read the copy.
+- Do not change the settings of a CLI while `--apply` runs. A change written just
+  before the new file takes its place is lost.
+- If `--apply` is killed, it can leave `<file>.<letters and digits>.tmp`. Remove it.
 - Hooks of other tools stay where they are. A second `attach` changes nothing.
 - A file that cannot be understood is refused and left as it is.
 - After `attach`, open `/hooks` once in codex and trust the new entries. An update
@@ -83,18 +88,30 @@ to it, and gets the block in the reply. The CLI must also be enrolled.
   session started. In any other folder it opens no connection, reads no
   transcript, writes nothing and prints nothing. A repository nested in the
   enrolled folder, such as a worktree or a clone, is not enrolled.
+  One exception for codex, Muse, Vibe and agy: if the hook's own note about the
+  session cannot be read, it looks at the current folder, which must be enrolled
+  too. The text then goes to the memory of that folder, and a scheduled prompt
+  declared before can be recorded as the owner's words.
 - **Secrets are masked before the text leaves the hook**, when their format is
-  known: AWS, GitHub, Slack and `sk-` keys, JWT, `Authorization: Bearer ...`,
-  the password in `user:pass@host`, and a value given with `=` or `:` to a name
-  that ends with `password`, `pwd`, `passphrase`, `mdp`, `secret`, `token` or
-  `api_key`. A password typed as an ordinary word, or after a space as in
-  `--password x`, is not recognised.
+  known: AWS, GitHub, Slack and `sk-` keys, JWT, the value of
+  `Authorization:` or after `Bearer`, the password in `user:pass@host`, and a value
+  given with `=` or `:` to a name that ends with `password`, `passwd`, `_pass`,
+  `pwd`, `passphrase`, `mot de passe`, `mdp`, `secret`, `token`, `api_key`,
+  `secret_key`, `access_key` or `private_key`. A password typed as an ordinary word,
+  or after a space as in `--password x`, is not recognised.
+- **Some ordinary words are masked too.** After `password:` and the like, the rest
+  of the line goes, or the next line when nothing follows. After `token:` or
+  `secret =`, one word goes. In `draft:me@home`, `me` goes.
+- **A very long text is cut.** The hook reads the first 98,304 characters, back to a
+  space, and sends at most 64 KiB. A longer text without any space is not recorded.
 - **A turn that holds a private key is not sent.** The CLI says so, without its
   content. agy can say it only for a message of the owner.
 - **Names can be masked too.** Write one name on each line of
-  `~/.local/state/sentropic/mesh/memory/masked-names.txt`, mode `0600`. Case,
-  accents and separators do not matter. If others can read the file, or if it is
-  larger than 8 KiB, nothing is recorded and the CLI shows `Memory off: memory-masked-names-unsafe`.
+  `~/.local/state/sentropic/mesh/memory/masked-names.txt`, mode `0600`. Case and
+  accents do not matter, nor what joins the words among a space, `-`, `_`, `.`, `/`,
+  `\` and `·`. Another sign, such as a long dash, hides the name. If others can read
+  the file, or if it is larger than 8 KiB, nothing is recorded and the CLI shows
+  `Memory off: memory-masked-names-unsafe`.
 - **Machine-made turns are not the owner's words.** Notifications, wake-ups,
   scheduled prompts, messages of other sessions, sub-agents and delegated jobs
   are dropped. A text that starts like one of their frames is dropped as well,
@@ -102,8 +119,9 @@ to it, and gets the block in the reply. The CLI must also be enrolled.
 
 ## When the memory is off
 
-A hook ends within 2 s and never stops a CLI. Only a disk that does not answer can
-hold it longer: the CLI then ends it after its own limit, 5 s or less. If a session
+A hook is made to end within 2 s and never stops a CLI. A disk that does not
+answer, a very large input or a very busy machine can hold it longer: the CLI then
+ends it after its own limit, 5 s or less. If a session
 starts without its recall block, it shows one line and works as usual, and the
 model is told not to conclude that the memory is empty:
 
