@@ -86,7 +86,8 @@ When no workstation is connected, the Remote page shows the commands of PATH §2
   - [x] F9 (401 case): owner session without live claims is refused.
   - [x] F4: loading/failed/received states, retry at next connection.
   - [ ] F6: `packages/remote/deploy/README.md` under `BR01-EX2`.
-  - [ ] F7/F8/F9: feedback clearing, quoted placeholder and character refusal, 401-without-claims test, Lot 2 gate fix.
+  - [x] F7/F8: feedback clearing, quoted placeholder and character refusal (tests in this commit).
+  - [ ] F9 (BRANCH): Lot 2 gate fix (with F6 commit).
   - [ ] Lot gate: `make -f packages/remote/Makefile test-remote ENV=remote-empty-page`, `typecheck-remote`, `lint-remote` (results recorded here).
   - [ ] UAT (preprod, after deploy): empty page shows the §2.3 commands, not "Missing on this site"; offline workstation shows connection commands again.
   - [ ] UAT (preprod, after deploy): copied feedback clears when the shown command changes.
