@@ -1,0 +1,58 @@
+# Way back: the new home to a new empty database on the old server. The old
+# database is never written. Freeze the new Pages first. Create the target once, as
+# the superuser of the old server, owned by the login of the old Pages (EXPECTED_TARGET_LOGIN):
+#   create database pages_return owner pages_app; revoke all on database pages_return from public;
+# The Secret `pages-copy-return` (here) and the Secret `pages-return-db` of the old
+# Pages pod (old namespace) both point to that database.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: sentropic-apps-remote-prod
+resources:
+  - ../../../base
+patches:
+  - patch: |-
+      apiVersion: batch/v1
+      kind: Job
+      metadata:
+        name: pages-data-copy
+      spec:
+        template:
+          spec:
+            containers:
+              - name: copy
+                env:
+                  - name: EXPECTED_SOURCE
+                    value: remote-postgres.sentropic-apps-remote-prod.svc/remote
+                  - name: EXPECTED_TARGET
+                    value: postgres.sentropic.svc/pages_return
+                  - name: EXPECTED_SOURCE_LOGIN
+                    value: pages_migration
+                  - name: EXPECTED_TARGET_LOGIN
+                    value: pages_app
+                  - name: COPY_KEEP
+                    value: "yes"
+                  - name: SOURCE_DATABASE_URL
+                    valueFrom:
+                      secretKeyRef: { name: pages-db, key: DATABASE_URL }
+                  - name: TARGET_DATABASE_URL
+                    valueFrom:
+                      secretKeyRef: { name: pages-copy-return, key: TARGET_DATABASE_URL }
+  # The old server, in the namespace of the legacy product.
+  - target:
+      kind: NetworkPolicy
+      name: pages-data-copy
+    patch: |-
+      - op: add
+        path: /spec/egress/-
+        value:
+          to:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: sentropic
+              podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: sentropic
+                  app.kubernetes.io/component: postgres
+          ports:
+            - protocol: TCP
+              port: 5432
