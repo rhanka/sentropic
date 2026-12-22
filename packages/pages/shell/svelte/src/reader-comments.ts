@@ -32,6 +32,15 @@ export class CommentsRequestError extends Error {
   constructor(status: number, code?: string) { super(`Comments request failed (${status}).`); this.status = status; this.code = code; }
 }
 
+/** Waits before the second and the third try of a request that the comments database refused for a moment. */
+const RETRY_AFTER_MS = [500, 1000];
+/** The two forms of a 503 of the comments storage: from the canonical router, and from the routes of Pages. */
+const refusedByDatabase = async (response: Response) => {
+  if (response.status !== 503) return false;
+  const error = await response.clone().json().catch(() => null) as { code?: string; cause?: string | null } | null;
+  return error?.code === 'incomplete' || (error?.code === 'comments_unavailable' && error.cause === 'unavailable');
+};
+
 const CREATION = { kind: 'creation', aggregateVersion: 0 } as const;
 type CommentMeta = { principal: string; registeredAt: number };
 
@@ -70,13 +79,20 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
   // relabelling every author (PR #53 MINOR 5).
   let labelCache: Record<string, string> = {};
 
+  // A refused write is sent again as it was, with its idempotency key: the server records it once.
   async function request(path: string, body?: object): Promise<Response> {
-    return fetch(mount + path, {
+    const send = () => fetch(mount + path, {
       credentials: 'same-origin',
       method: body === undefined ? 'GET' : 'POST',
       headers: { ...releaseHeaders, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
+    for (const wait of RETRY_AFTER_MS) {
+      const response = await send();
+      if (!await refusedByDatabase(response)) return response;
+      await new Promise((resolve) => { setTimeout(resolve, wait); });
+    }
+    return send();
   }
 
   async function expectOk<T = Record<string, unknown>>(response: Response): Promise<T> {

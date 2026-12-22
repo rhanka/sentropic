@@ -441,6 +441,49 @@ test('G1 threadReleaseId equals the releaseId returned by the artifacts publish 
   const listed = (JSON.parse(mcp.body) as { result: { isError: boolean; structuredContent: { items: { body: string; threadReleaseId: string }[] } } }).result;
   assert.equal(listed.isError, false, JSON.stringify(listed));
   assert.deepEqual(listed.structuredContent.items.map((item) => [item.body, item.threadReleaseId]), [['on-second-release', publishedReleaseId]]);
+
+  // The client of the page, against this server. The database refuses the first try of each request
+  // before or after it has recorded it: the page sends the same request again, and nothing is doubled.
+  Object.assign(globalThis, { window: globalThis.window ?? { innerWidth: 800, innerHeight: 600 } });
+  globalThis.localStorage ??= { getItem: () => null, setItem: () => undefined } as unknown as Storage;
+  const { openReaderComments } = await import('../shell/svelte/src/reader-comments.ts');
+  const real = globalThis.fetch;
+  t.after(() => { globalThis.fetch = real; });
+  const refusals = [{ code: 'comments_unavailable', cause: 'unavailable' }, { code: 'incomplete' }];
+  const sent: string[] = [];
+  let refused = (_attempt: number, _write: boolean): object | undefined => undefined;
+  let recorded = true;
+  globalThis.fetch = (async (path: string, init: { method: string; headers: Record<string, string>; body?: string }) => {
+    if (!String(path).startsWith('/api/comments/')) return real(path, init); // the server's own requests
+    const request = `${init.method} ${path} ${init.body ?? ''}`;
+    const attempt = sent.filter((one) => one === request).length;
+    sent.push(request);
+    const refusal = refused(attempt, init.method === 'POST');
+    const answer = !refusal || recorded ? await call(path, { ...init, headers: { ...headers, ...init.headers } }) : undefined;
+    return refusal ? Response.json(refusal, { status: 503 }) : new Response(answer!.body, { status: answer!.status });
+  }) as unknown as typeof fetch;
+  const page = openReaderComments(artifactId, contextReleaseId, JSON.parse(context.body));
+  const bodies = async () => (await page.list()).map(({ body }) => body).toSorted();
+  for (const [refusal, stored] of [[refusals[0], true], [refusals[1], false]] as const) {
+    const text = `${stored ? 'recorded' : 'not recorded'} before the refusal`;
+    const expected = [...await bodies(), text].toSorted();
+    recorded = stored;
+    refused = (attempt) => attempt < 1 ? refusal : undefined;
+    sent.length = 0;
+    await page.create({ body: text, sectionKey: 'hero' } as Parameters<typeof page.create>[0]);
+    assert.equal(sent.length, 6, `${text}: two tries for each of the three writes`);
+    assert.deepEqual(await bodies(), expected, `${text}: read at the second try`);
+    refused = () => undefined;
+    assert.deepEqual(await bodies(), expected, text);
+  }
+  // Three tries at most, and none for another cause: the page then says that the comment failed, and keeps its text.
+  for (const [refusal, tries] of [[refusals[0], 3], [{ code: 'comments_unavailable', cause: null }, 1], [{ code: 'upload_busy' }, 1]] as const) {
+    refused = (_attempt, write) => write ? refusal : undefined;
+    recorded = false;
+    sent.length = 0;
+    await assert.rejects(page.create({ body: 'refused', sectionKey: 'hero' } as Parameters<typeof page.create>[0]), { status: 503 });
+    assert.equal(sent.length, tries, JSON.stringify(refusal));
+  }
 });
 
 // Return-flow scenario through the real MCP comments tool: owner and non-owner comments, an edit, a stale
