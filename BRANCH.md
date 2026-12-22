@@ -1,3 +1,36 @@
+# Feature: Resolve es-toolkit 1.53.2 for GHSA-mc5p-3gj7-h877 (`fix/es-toolkit-ghsa-mc5p`)
+
+## GHSA-mc5p — Objective
+- [ ] Make `security-sca-gate` pass again on `main` and on every pull request: no live lock resolves an es-toolkit inside `>=1.26.0 <1.53.1` (CVE-2026-144776, high).
+
+## GHSA-mc5p — Scope / Guardrails
+- [x] Branch created from `origin/main` `641002ce7`; isolated clone `tmp/clones/es-toolkit-fix`.
+- [x] Make-only; `ENV=test-es-toolkit` last; one container at a time, none after 16:50 local time on 2026-12-22.
+- [x] Lock entries only: no manifest, no override, no register entry, no gate change.
+
+## GHSA-mc5p — Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths**: `BRANCH.md`, `package-lock.json`, `ui/package-lock.json`, `scripts/ci/tool-locks.json`
+- **Forbidden Paths**: every other path, including `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.security/**` and `tools/memory-mcp-l5/artifacts/lock-snapshots/**`
+- **Conditional Paths**: none
+
+## GHSA-mc5p — Feedback Loop
+- [x] `BRESTK-FL1` — `acknowledge`: three other catalog profiles already resolve es-toolkit 1.54.0, outside the advisory range. They stay as they are, so that nothing is downgraded.
+- [x] `BRESTK-FL2` — `attention`: Dependabot #1330 moves `ui/package-lock.json` alone to 1.54.0. It does not cover the root lock or the catalog.
+
+## GHSA-mc5p — Orchestration Mode (AI-selected)
+- [x] **Mono-branch**, one owner. No UAT: no user-facing change.
+
+## GHSA-mc5p — Plan / Todo (lot-based)
+- [x] **Lot 0 — Baseline**: list the live locks. Only three files name es-toolkit; `api` and `packages/remote` have no entry of their own.
+- [x] **Lot 1 — Locks**: root 1.50.0, ui 1.46.1 and one catalog profile 1.53.0 to 1.53.2 (version, URL, integrity, `workspaces` metadata of the published manifest).
+  - [x] The sha512 of the downloaded archive equals the registry integrity, and the registry signature of that integrity verifies.
+  - [x] Comparison of the three files without the es-toolkit entries: identical to the base.
+- [ ] **Lot 2 — Gates** (API, UI and E2E test files: none changed)
+  - [ ] `make test-security-sca-gate ENV=test-es-toolkit`
+  - [ ] `make test-ci-lockfile-installs ENV=test-es-toolkit`
+  - [ ] CI: `security-sca-gate`, `security-code-api (sca)`, `security-code-ui (sca)`
+- [ ] **Lot 3 — PR**: open to `main`, ready for review, not merged by this branch.
+
 # feat(workstation): port the h2a local-workstation runtime into @sentropic/cluster-mesh
 
 ## Objective
