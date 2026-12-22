@@ -3,6 +3,8 @@ import { once } from 'node:events';
 import { request, type IncomingMessage, type ServerOptions } from 'node:http';
 import { setImmediate as turn } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { signedIn, startUploadSite } from './fixtures/upload-site.ts';
 import { client, rawBase, sameOrigin, site, streamPublish } from './fixtures/v0/server-http.ts';
 
@@ -130,4 +132,29 @@ test('an anonymous request never takes the place, and is answered after 25 s at 
     const refused = await answer;
     assert.deepEqual([refused.statusCode, refused.headers.connection], [401, 'close'], route.path);
   }
+});
+
+test('memory stays flat while a refused body is dropped', { timeout: 30_000 }, async (t) => {
+  const { headers, hold, call, send } = await start(t);
+  setFlagsFromString('--expose_gc');
+  const collect = runInNewContext('gc') as () => void;
+  const kept = () => { collect(); return process.memoryUsage().arrayBuffers; };
+  const { inStorage, leave } = hold();
+  const publishing = send(routes[0]);
+  await inStorage;
+  const before = kept();
+  const block = Buffer.alloc(mebibyte, 0x61);
+  let most = 0;
+  function* blocks() {
+    for (let sent = 0; sent < 64; sent += 1) {
+      if (sent % 8 === 7) most = Math.max(most, kept() - before);
+      yield block;
+    }
+  }
+  const refused = await call(routes[0].path, { method: 'POST', body: blocks(),
+    headers: { ...headers, ...routes[0].headers, 'Content-Length': 64 * mebibyte } });
+  assert.equal(refused.status, 503);
+  assert.ok(most < 8 * mebibyte, `${most} bytes kept`);
+  leave();
+  accepted(await publishing, 'first upload');
 });
