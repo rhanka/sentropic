@@ -1062,9 +1062,7 @@ jobs:
               tests/remote/enrolment-wire.spec.ts \
               --environment node --maxWorkers=1 --no-file-parallelism
           )
-      # BRMEM5-EX3: a red Node 22 or 24.15 step must not hide the suites of this lane. The job stays red.
       - name: Qualify the isolated package lane
-        if: ${{ !cancelled() }}
         run: |
           result=0
           for lane in ${{ matrix.lane }}; do

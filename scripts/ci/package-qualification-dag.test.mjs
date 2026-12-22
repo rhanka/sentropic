@@ -106,7 +106,7 @@ test('should qualify the memory MCP tools once per run from one leg on inputs no
   assert.match(consumerSteps[3].run, /startsWith\("24\.15\."\)/);
   assert.match(consumerSteps[3].run, /tests\/workstation/);
   for (const step of cluster.steps.filter(step => step !== memory[0] && !consumerSteps.includes(step))) {
-    assert.ok([undefined, 'always()', '${{ !cancelled() }}'].includes(step.if), `${step.name ?? step.uses} runs in every leg`);
+    assert.ok([undefined, 'always()'].includes(step.if), `${step.name ?? step.uses} runs in every leg`);
   }
 });
 test('should retain seed then crash/restart then verification in the same crash fixture', () => {
