@@ -18,7 +18,7 @@ import { assertSafeId, pagePrefix, userKeyFor } from './adapters/s3.ts';
 import { publishedIcon } from './favicon.ts';
 import { MAX_PREFIX, parseHeadPrefix } from './head-prefix.ts';
 import { ZIP_LIMITS } from './adapters/zip.ts';
-import { createBodyAdmission, jsonExcess, largeBodyBytes, maxInlineBytes, maxJsonValues } from './body-admission.ts';
+import { createBodyAdmission, jsonExcess, largeBodyBytes, maxInlineBytes, maxJsonValues, maxTextBytes } from './body-admission.ts';
 import type { PagesComments } from './comments/comments.ts';
 import type { McpAuth } from '@sentropic/mcp-auth';
 import { createPagesArtifactRoutes, pagesMcpPath, type PagesArtifactHost } from './v1/artifact-routes.ts';
@@ -208,9 +208,10 @@ export async function drainBody(req: IncomingMessage, limit: number, millisecond
 }
 
 // The text an API caller or an agent reads when its JSON is refused before it is parsed.
+const mebibytes = (bytes: number) => `${bytes / 1024 / 1024} MiB`;
 const jsonAdvice = {
-  inline_bytes_too_large: `Inline "bytes" are limited to ${maxInlineBytes / 1024 / 1024} MiB for the whole request. ` +
-    'Send binary files with a signed upload (artifacts_create_upload) or with the publication form.',
+  json_content_too_large: `A JSON publication holds at most ${mebibytes(maxTextBytes)} of text or ${mebibytes(maxInlineBytes)} of inline "bytes", ` +
+    'for all its files. Send larger content with a signed upload (artifacts_create_upload) or with the publication form.',
   too_many_values: `The JSON holds more than ${maxJsonValues} values. ` +
     'Send large data files with a signed upload (artifacts_create_upload) or with the publication form.',
 };

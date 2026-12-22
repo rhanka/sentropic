@@ -8,10 +8,13 @@ import type { IncomingMessage } from 'node:http';
 export const largeBodyBytes = 1024 * 1024;
 /** Values one JSON text may hold: a publication of 40 files has about a hundred. */
 export const maxJsonValues = 100_000;
-// `bytes: [0..255, ...]` is the only binary encoding of a JSON publication, so these
-// numbers have their own limit. Each one takes about 25 bytes while it is parsed:
-// a text of 64 MiB made of them took 1 GiB.
-export const maxInlineBytes = 8 * 1024 * 1024;
+// The content one JSON publication may hold, text or inline `bytes: [0..255, ...]`. To change a
+// limit, change it here: the count, the 413 text and the tests follow. The artifacts package turns
+// every byte of content into a number several times over. Largest publications that pass ten times
+// in a row, in MiB: production 3 of text or 2 of inline bytes, shared process 4 or 2. Content that
+// mixes both shares one budget.
+export const maxTextBytes = 3 * 1024 * 1024;
+export const maxInlineBytes = 1.5 * 1024 * 1024;
 
 /** The single place for a large body. It belongs to a request until that request is over. */
 export function createBodyAdmission() {
@@ -28,46 +31,54 @@ export function createBodyAdmission() {
   };
 }
 
-const [quote, comma, digit0, digit9, openList, escape, closeList, openObject, closeObject] =
-  Buffer.from('",09[\\]{}');
+const [quote, comma, digit0, digit9, openList, escape, closeList, openObject, closeObject, unicode] =
+  Buffer.from('",09[\\]{}u');
 const space = (byte: number) => byte === 0x20 || byte === 0x0a || byte === 0x0d || byte === 0x09;
 
 /**
  * Why JSON.parse may not build this text, or undefined when it may. Works on the raw UTF-8
  * text and builds nothing: outside strings, every comma and every container that is not empty
  * announces one value. In a malformed text the count is right up to the error, where
- * JSON.parse stops too. Both limits are for the whole text, not for one file.
+ * JSON.parse stops too. All limits are for the whole text, not for one file.
  */
-export function jsonExcess(text: Uint8Array, maxValues = maxJsonValues, maxBytes = maxInlineBytes) {
+export function jsonExcess(raw: Uint8Array, maxValues = maxJsonValues, maxText = maxTextBytes, maxBytes = maxInlineBytes) {
   let values = 1;
-  let inline = 0;
+  let text = 0;
+  let bytes = 0;
   const next = (from: number) => {
-    while (space(text[from])) from += 1;
+    while (space(raw[from])) from += 1;
     return from;
   };
-  for (let at = 0; at < text.length; at += 1) {
-    const byte = text[at];
+  for (let at = 0; at < raw.length; at += 1) {
+    const byte = raw[at];
     if (byte === quote) {
-      for (at += 1; at < text.length && text[at] !== quote; at += 1) if (text[at] === escape) at += 1;
+      const start = at + 1;
+      for (at = start; at < raw.length && raw[at] !== quote; at += 1) {
+        if (raw[at] !== escape) continue;
+        at += 1;
+        // `\n` is one byte of text, `\u00e9` three at most.
+        text -= raw[at] === unicode ? 3 : 1;
+      }
+      text += at - start;
     } else if (byte === comma) {
       values += 1;
     } else if (byte === openObject || byte === openList) {
-      // Skip `12, 255, ` at the start of a list: byte values, counted on their own. The first
-      // item that is not an integer from 0 to 255 ends this, and the rest counts as values.
+      // Skip `12, 255, ` at the start of a list: byte values, counted apart. The first item
+      // that is not an integer from 0 to 255 ends this, and the rest counts as values.
       for (let from = next(at + 1); byte === openList;) {
         let to = from;
         let value = 0;
-        while (to < from + 3 && text[to] >= digit0 && text[to] <= digit9) value = value * 10 + text[to++] - digit0;
+        while (to < from + 3 && raw[to] >= digit0 && raw[to] <= digit9) value = value * 10 + raw[to++] - digit0;
         const separator = next(to);
-        if (to === from || value > 255 || text[separator] !== comma) break;
-        inline += 1;
+        if (to === from || value > 255 || raw[separator] !== comma) break;
+        bytes += 1;
         at = separator;
         from = next(separator + 1);
       }
-      const first = text[next(at + 1)];
+      const first = raw[next(at + 1)];
       if (first !== closeList && first !== closeObject) values += 1;
     }
-    if (inline > maxBytes) return 'inline_bytes_too_large';
+    if (text / maxText + bytes / maxBytes > 1) return 'json_content_too_large';
     if (values > maxValues) return 'too_many_values';
   }
 }
