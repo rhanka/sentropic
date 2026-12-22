@@ -60,23 +60,23 @@ Give `@sentropic/cluster-mesh` the part of the single local service that records
   - [x] Confirm the environment: `ENV=test-memory-host-core`, no port, one container suite at a time.
 - [x] **Lot 1 — Message format**
   - [x] `src/memory-host/wire.ts` as given by the plan, pushed first; then the open CLI type.
-- [ ] **Lot 2 — Private state, identity and enrolment**
-  - [ ] `paths.ts`, `registry.ts`, `credentials.ts`, `content-authorization.ts`, `revoke.ts`, `enrol.ts`.
-  - [ ] New tests: `tests/memory-host/{paths,credentials,content-authorization,enrol}.spec.ts`, helper `tests/memory-host/fixture.ts`.
-- [ ] **Lot 3 — Journal and host module**
-  - [ ] `envelope.ts`, `host-contract.ts`, `journal.ts`, `replies.ts`, `host.ts`.
-  - [ ] New tests: `tests/memory-host/{envelope,host}.spec.ts`.
-- [ ] **Lot 4 — Commands**
-  - [ ] `doctor.ts`, `cli.ts`: `enrol`, `status`, `doctor`, `disable`, `revoke`, for lane S1 to mount under `cluster-mesh memory`.
-  - [ ] New test: `tests/memory-host/cli.spec.ts`.
-- [ ] **Lot N — Final validation**
-  - [ ] `make test-cluster-mesh SCOPE=tests/memory-host ENV=test-memory-host-core`
-  - [ ] `make test-cluster-mesh SCOPE=tests/runtime/h2a-mandate-verifier.spec.ts ENV=test-memory-host-core`
-  - [ ] `make test-cluster-mesh SCOPE=tests/memory/r12-access-and-degraded.spec.ts ENV=test-memory-host-core`
-  - [ ] `make test-cluster-mesh SCOPE=tests/session-binding.spec.ts ENV=test-memory-host-core`
-  - [ ] `make typecheck-cluster-mesh ENV=test-memory-host-core`
-  - [ ] `make lint-cluster-mesh ENV=test-memory-host-core`
-  - [ ] API, UI and E2E tests: N-A, no file under `api/`, `ui/` or `e2e/` changes.
-  - [ ] UAT: N-A on this branch.
-  - [ ] `make down-volumes ENV=test-memory-host-core`
-  - [ ] Push the branch. No PR: lot A5 integrates.
+- [x] **Lot 2 — Private state, identity and enrolment**
+  - [x] `paths.ts`, `registry.ts`, `credentials.ts`, `content-authorization.ts`, `revoke.ts`, `enrol.ts`.
+  - [x] New tests: `tests/memory-host/{paths,credentials,content-authorization,enrol}.spec.ts`, helper `tests/memory-host/fixture.ts`.
+- [x] **Lot 3 — Journal and host module**
+  - [x] `envelope.ts`, `host-contract.ts`, `journal.ts`, `replies.ts`, `host.ts`.
+  - [x] New tests: `tests/memory-host/{envelope,host}.spec.ts`.
+- [x] **Lot 4 — Commands**
+  - [x] `doctor.ts`, `cli.ts`: `enrol`, `status`, `doctor`, `disable`, `revoke`, for lane S1 to mount under `cluster-mesh memory`.
+  - [x] New test: `tests/memory-host/cli.spec.ts`.
+- [x] **Lot N — Final validation**
+  - [x] `make test-cluster-mesh SCOPE=tests/memory-host ENV=test-memory-host-core`
+  - [x] `make test-cluster-mesh SCOPE=tests/runtime/h2a-mandate-verifier.spec.ts ENV=test-memory-host-core`
+  - [x] `make test-cluster-mesh SCOPE=tests/memory/r12-access-and-degraded.spec.ts ENV=test-memory-host-core`
+  - [x] `make test-cluster-mesh SCOPE=tests/session-binding.spec.ts ENV=test-memory-host-core`
+  - [x] `make typecheck-cluster-mesh ENV=test-memory-host-core`
+  - [x] `make lint-cluster-mesh ENV=test-memory-host-core`
+  - [x] API, UI and E2E tests: N-A, no file under `api/`, `ui/` or `e2e/` changes.
+  - [x] UAT: N-A on this branch.
+  - [x] `make down-volumes ENV=test-memory-host-core`
+  - [x] Push the branch. No PR: lot A5 integrates.
