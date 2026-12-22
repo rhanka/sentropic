@@ -20,6 +20,7 @@
 - [ ] P17 — `h2a remote` (0.48.2), in `runtime/remote-agent/`; one commit and one spec per fix, targeted specs only, CI not run yet:
   - [x] A refused handshake writes its state and `err` code to `link-status.json`; `status` says what the owner must do for `recovery-required` (`local-h2a-remote-handshake-status.spec.ts`, red before 7 of 7).
   - [x] `.runner.lock` is reclaimed when its owner is proven dead on this host, pid reuse included, and never in doubt (`local-h2a-remote-runner-lock-reclaim.spec.ts`, red before 6 of 11). Consumer note: the h2a test `remote-agent-r4-runner-lock.test.js` pins the exact keys of the record and must accept `provenance`.
+  - [x] `up` releases the worker's stderr pipe and returns; it never answers `ok` without `linkEstablished` and a `notice` (`local-h2a-remote-up-return.spec.ts`, real processes, red before 6 of 7).
 
 ## Scope / Guardrails
 - [ ] Scope limited to `packages/cluster-mesh/**`, `BRANCH.md`, the lockfiles (`package-lock.json`, `api/package-lock.json`, `scripts/ci/tool-locks.json`, `packages/cluster-mesh/tests/storage/cold-workspace.sh`, packaging fixture), and the explicit exceptions below.

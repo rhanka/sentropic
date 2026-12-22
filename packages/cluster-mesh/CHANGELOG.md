@@ -32,6 +32,16 @@
   not return it. For a record written by an earlier version, only an
   absent pid is a proof. `down` no longer signals a pid that was
   reused.
+- `h2a remote up` returns once the detached worker has reported. It
+  kept the worker's stderr pipe open and waited as long as the worker
+  lived. The worker now also survives a write to that closed pipe.
+- `h2a remote up` no longer lets a started agent pass for an open
+  link: its result carries `linkEstablished`, and a `notice` saying
+  that the link is not established yet. While the worker dials,
+  `link-status.json` says `connecting` instead of `stopped`; it is
+  written before the start, so it no longer covers what the worker
+  reports, and a start that fails is recorded as `stopped` with its
+  reason.
 
 ## 0.48.1
 

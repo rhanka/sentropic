@@ -885,13 +885,18 @@ export function spawnRemoteRunnerWorker(
       } catch {
         // already detached
       }
+      // The stderr pipe is a handle of its own: left open, it keeps `up` waiting
+      // for as long as the worker lives. The worker expects the reader to go
+      // (`tolerateClosedStderr`).
+      child.stderr?.destroy();
       resolve(result);
     };
 
     // The worker's stderr is captured, bounded, so a death at import -- before
     // any verdict could travel the IPC pipe -- still names its cause in the
     // exit report below. Past the cap the stream keeps draining and is
-    // discarded, so a serving worker is never blocked on a full pipe.
+    // discarded, so a starting worker is never blocked on a full pipe; the pipe
+    // is closed once the startup has settled.
     let workerStderr = "";
     child.stderr?.setEncoding("utf8");
     child.stderr?.on("data", (chunk: string) => {
@@ -1024,6 +1029,15 @@ export function killRunnerWorkerProcessGroup(pid: number | undefined): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * The worker's stderr is a pipe to `up`, which returns long before the worker
+ * ends. From then on a write fails with `EPIPE`, and an unhandled stream error
+ * would take a serving worker down over a diagnostic nobody reads.
+ */
+export function tolerateClosedStderr(): void {
+  process.stderr.on("error", () => undefined);
 }
 
 /** The worker's half of the startup pipe: one verdict, then stop talking. */
