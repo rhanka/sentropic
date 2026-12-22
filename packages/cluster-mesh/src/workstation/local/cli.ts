@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { existsSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { callLocalSocket, LocalCallError } from './client.js';
 import type { LocalModuleStatus } from './module-process.js';
@@ -30,20 +31,17 @@ export interface LocalCliDeps {
 
 /** The memory commands belong to the memory module, so they are loaded only when asked for. */
 async function runMemory(argv: readonly string[], deps: LocalCliDeps): Promise<number> {
-  const entry = new URL('../../memory-host/cli.js', import.meta.url);
-  if (!existsSync(entry)) {
-    deps.err('Failed: memory-not-installed');
-    return FAILED;
-  }
-  const { runMemoryCommand } = await import(entry.href) as {
-    runMemoryCommand: (argv: readonly string[], deps: object) => Promise<number>;
-  };
-  const { memoryStateDir, memorySocket } = localServicePaths(deps.env, deps.uid);
+  // First and alone: a hook runs at every turn, and the other commands are slower to load.
+  if (argv[0] === 'hook') return (await import('../../memory-host/hook/main.js')).runMemoryHook(argv.slice(1));
+  const [{ MEMORY_COMMANDS, recall, runMemoryCommand }, { createAttachCommands }] = await Promise.all([
+    import('../../memory-host/cli.js'), import('../../memory-host/attach/index.js')]);
+  const { memoryStateDir, memorySocket, controlSocket } = localServicePaths(deps.env, deps.uid);
   return runMemoryCommand(argv, {
     stateDir: memoryStateDir, out: deps.out, err: deps.err,
-    callService: (request: Parameters<typeof callLocalSocket>[2]) =>
-      callLocalSocket(memorySocket, deps.uid, request, { timeoutMs: 5_000 }),
-  });
+    callService: (request) => callLocalSocket(memorySocket, deps.uid, request, { timeoutMs: 5_000 }),
+    moduleState: async () => (await callLocalSocket(controlSocket, deps.uid, { operation: 'status' }, { timeoutMs: 1_000 }) as LocalServiceStatus)
+      .modules.memory.state,
+  }, { ...MEMORY_COMMANDS, recall, ...createAttachCommands({ home: deps.env.HOME ?? homedir(), env: deps.env }) });
 }
 
 /** SIGHUP too: a closed terminal must end the service cleanly, and never its sessions. */
