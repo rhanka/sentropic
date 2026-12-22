@@ -80,3 +80,89 @@ export function setModuleOffline(env: Env, uid: number, name: LocalModuleName, o
   const { stateDir } = localServicePaths(env, uid);
   return holdingService(stateDir, uid, async () => { writeEnabled(stateDir, uid, name, on); });
 }
+
+const MEMORY_ENV = /^(?:HOME|PATH|USER|LOGNAME|SHELL|TZ|TMPDIR|LANG|LC_[A-Z]+|XDG_[A-Z_]+)$/;
+
+/** Memory gets a short list of variables: the ones meant for messaging may hold credentials. */
+function memoryModule(env: Env): ModuleSpec {
+  const entry = fileURLToPath(new URL('../../memory-host/module-main.js', import.meta.url));
+  return {
+    name: 'memory',
+    signalsReady: true,
+    stopGraceMs: 10_000,
+    onExit: stopOnPermanentExit,
+    launch: () => {
+      if (!existsSync(entry)) throw new LocalRefusal('memory-not-installed');
+      return {
+        command: process.execPath, args: ['--max-old-space-size=1024', entry],
+        env: Object.fromEntries(Object.entries(env).filter(([name]) => MEMORY_ENV.test(name))),
+      };
+    },
+  };
+}
+
+export interface ServeOptions {
+  readonly env: Env;
+  readonly uid: number;
+  /** Ends the service. */
+  readonly stop: AbortSignal;
+  readonly modules?: readonly ModuleSpec[];
+  readonly onReady?: (service: LocalService) => void;
+}
+
+/** Runs the service until `stop`. It opens one Unix socket and no network listener. */
+export function serveLocal(options: ServeOptions): Promise<void> {
+  const { env, uid, stop } = options;
+  const { stateDir, controlSocket } = localServicePaths(env, uid);
+  return holdingService(stateDir, uid, async () => {
+    const enabled = new Set(readEnabled(stateDir, uid));
+    const modules = new Map((options.modules ?? [memoryModule(env), messagingModule(env)])
+      .map((spec) => [spec.name, new ModuleProcess(spec)] as const));
+    const startedAt = new Date().toISOString();
+    const queues = new Map<LocalModuleName, Promise<void>>();
+    /** One change at a time per module, so that two commands cannot start it twice. */
+    const change = async (name: LocalModuleName, action: (module: ModuleProcess) => Promise<void>): Promise<LocalServiceStatus> => {
+      if (stop.aborted) throw new LocalRefusal('service-stopping');
+      const module = modules.get(name)!;
+      const next = (queues.get(name) ?? Promise.resolve()).then(() => action(module));
+      queues.set(name, next.catch(() => {}));
+      await next;
+      await module.settled(SETTLE_MS);
+      return service.status();
+    };
+    const service: LocalService = {
+      status: () => ({
+        schemaVersion: 'sentropic.local-status/v1', pid: process.pid, startedAt,
+        modules: Object.fromEntries([...modules].map(([name, module]) =>
+          [name, { enabled: enabled.has(name), ...module.status() }])) as LocalServiceStatus['modules'],
+      }),
+      enable: (name) => change(name, async (module) => {
+        writeEnabled(stateDir, uid, name, true);
+        enabled.add(name);
+        await module.start();
+      }),
+      disable: (name) => change(name, async (module) => {
+        writeEnabled(stateDir, uid, name, false);
+        enabled.delete(name);
+        await module.stop();
+      }),
+      restart: (name) => change(name, async (module) => {
+        if (!enabled.has(name)) throw new LocalRefusal('module-disabled');
+        await module.restart();
+      }),
+    };
+    const control = await listenLocal({
+      socketPath: controlSocket, uid, handle: controlHandler(service), callTimeoutMs: CONTROL_TIMEOUT_MS,
+    });
+    try {
+      for (const [name, module] of modules) if (enabled.has(name)) await module.start();
+      options.onReady?.(service);
+      if (!stop.aborted) await new Promise<void>((resolve) => { stop.addEventListener('abort', () => resolve(), { once: true }); });
+    } finally {
+      await Promise.all([control.close(), ...[...modules].map(async ([name, module]) => {
+        await queues.get(name);
+        await module.stop();
+      })]);
+    }
+  });
+}
