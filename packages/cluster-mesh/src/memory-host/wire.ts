@@ -1,6 +1,8 @@
 // src/memory-host/wire.ts
 export type KnownMemoryCli = 'claude' | 'codex' | 'muse' | 'vibe' | 'agy';
 export type MemoryCli = KnownMemoryCli | (string & {});
+/** A hook may send a message again only before any newer event of the same session,
+ * and never keeps one to send it later: only the last event is recognised as a repeat. */
 export interface HookMessageV1 {
   readonly schemaVersion: 'sentropic.memory-hook/v1';
   readonly cli: MemoryCli;
