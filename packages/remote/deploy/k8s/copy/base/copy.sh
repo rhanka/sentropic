@@ -164,7 +164,7 @@ definitions(kind, name, definition) as (
   -- still cannot disappear.
   select 'objects', format('%I.%s', s.nspname, d.classid::regclass), count(*)::text
     from pg_depend d join spaces s on s.oid = d.refobjid and d.refclassid = 'pg_namespace'::regclass
-   where d.classid <> 'pg_default_acl'::regclass
+   where d.classid not in ('pg_default_acl'::regclass, 'pg_publication_namespace'::regclass)
    group by s.nspname, d.classid
 )
 select format('structure|%s|%s|%s', kind, name, md5(definition)) from definitions
@@ -195,22 +195,39 @@ SQL
   # The login that runs the copy owns it, and no other may enter: the restore
   # carries no grant, and pages_runtime gets its rights from pages-roles.sql.
   cat > "$WORK/rights.sql" <<SQL
-with offenders as (
-  select n.nspname from pg_namespace n
-   where n.nspname in ($SCHEMAS)
-     and (n.nspowner <> (select oid from pg_roles where rolname = current_user)
-          or exists (select 1 from pg_class c where c.relnamespace = n.oid and c.relowner <> n.nspowner)
-          or exists (select 1 from aclexplode(n.nspacl) a
-                      where a.grantee not in (n.nspowner, coalesce(to_regrole('pages_runtime')::oid, n.nspowner)))
-          or exists (select 1 from pg_roles r
-                      where r.rolname in ('remote_owner', 'audit_owner', 'remote_migration', 'remote_app', 'remote_audit_writer')
-                        and (has_schema_privilege(r.oid, n.oid, 'USAGE') or has_schema_privilege(r.oid, n.oid, 'CREATE'))))
+with known as (
+  select (select oid from pg_roles where rolname = current_user) as login, to_regrole('pages_runtime')::oid as runtime
+), spaces as (
+  select n.* from pg_namespace n where n.nspname in ($SCHEMAS)
+), owners(space, owner) as (
+  select oid, nspowner from spaces
+  union all select relnamespace, relowner from pg_class
+  union all select pronamespace, proowner from pg_proc
+  union all select typnamespace, typowner from pg_type
+), grants(space, grantee, privilege) as (
+  select s.oid, a.grantee, a.privilege_type from spaces s cross join lateral aclexplode(s.nspacl) a
+  union all select c.relnamespace, a.grantee, '' from pg_class c cross join lateral aclexplode(c.relacl) a
+  -- PostgreSQL lets everyone execute a function, which needs the schema first.
+  union all select p.pronamespace, a.grantee, '' from pg_proc p cross join lateral aclexplode(p.proacl) a where a.grantee <> 0
+), offenders(what) as (
+  select 'schema ' || s.nspname from spaces s cross join known k
+   where exists (select 1 from owners o where o.space = s.oid and o.owner <> k.login)
+      or exists (select 1 from grants g where g.space = s.oid and g.grantee <> k.login
+                    and (g.grantee is distinct from k.runtime or g.privilege = 'CREATE'))
+      or exists (select 1 from pg_roles r
+                  where r.rolname in ('remote_owner', 'audit_owner', 'remote_migration', 'remote_app', 'remote_audit_writer')
+                    and (has_schema_privilege(r.oid, s.oid, 'USAGE') or has_schema_privilege(r.oid, s.oid, 'CREATE')))
+  union all
+  select 'default rights of ' || current_user
+   where exists (select 1 from known k join pg_default_acl d on d.defaclrole = k.login cross join lateral aclexplode(d.defaclacl) a
+                  where a.grantee <> k.login and a.grantee is distinct from k.runtime
+                    and not (a.grantee = 0 and d.defaclobjtype in ('f', 'T')))
 )
-select count(*) = 0 as rights_ok, string_agg(nspname, ', ' order by nspname) as offenders from offenders
+select count(*) = 0 as rights_ok, string_agg(what, ', ' order by what collate "C") as offenders from offenders
 \gset
 \if :rights_ok
 \else
-  \warn difference: owner or rights on schema :offenders
+  \warn difference: owner or rights on :offenders
   do 'begin raise exception ''the copy must belong to its login, and to no other''; end';
 \endif
 SQL
@@ -294,7 +311,7 @@ select concat_ws('|', current_setting('server_version_num')::int / 10000, curren
                  (select count(*) from pg_namespace where nspname in ($SCHEMAS)),
                  has_database_privilege(current_database(), 'create'),
                  (select rolsuper from pg_roles where rolname = current_user),
-                 (select format('%s/%s/%s', datcollate, datctype, datlocprovider) from pg_database where datname = current_database()),
+                 (select format('%s/%s/%s/%s/%s', datcollate, datctype, datlocprovider, datlocale, datcollversion) from pg_database where datname = current_database()),
                  current_user);
 SQL
   cat > "$WORK/others.sql" <<SQL
@@ -303,6 +320,14 @@ select format('note: not copied, schema %s of the source holds %s table(s)', n.n
  where c.relkind in ('r', 'p', 'v', 'm', 'f') and n.nspname not in ($SCHEMAS)
    and n.nspname !~ '^pg_' and n.nspname <> 'information_schema'
  group by n.nspname order by 1;
+select format('note: not copied, publication %s of the source covers Pages tables', p.pubname)
+  from pg_publication p
+ where p.puballtables
+    or exists (select 1 from pg_publication_rel r join pg_class c on c.oid = r.prrelid
+                 join pg_namespace n on n.oid = c.relnamespace where r.prpubid = p.oid and n.nspname in ($SCHEMAS))
+    or exists (select 1 from pg_publication_namespace r join pg_namespace n on n.oid = r.pnnspid
+                where r.pnpubid = p.oid and n.nspname in ($SCHEMAS))
+ order by 1;
 SQL
   # What the measure does not describe is refused, not skipped: some relations,
   # aggregates, policies, some types, casts, event triggers, and every other kind of
@@ -331,9 +356,40 @@ unproven(class, object) as (
   union
   select classid, objid from pg_depend
    where refclassid = 'pg_namespace'::regclass and refobjid in (select oid from spaces)
-     and classid not in ('pg_class'::regclass, 'pg_proc'::regclass, 'pg_type'::regclass, 'pg_default_acl'::regclass)
+     and classid not in ('pg_class'::regclass, 'pg_proc'::regclass, 'pg_type'::regclass, 'pg_default_acl'::regclass,
+                         'pg_publication_namespace'::regclass)
+),
+-- What Pages needs from another schema is not in the dump. Identifiers from 16384
+-- on belong to users. The catalogue knows no dependency of a function body: there,
+-- an outside object is found by its name, if it is written with its schema.
+mine(class, object) as (
+  select 'pg_class'::regclass::oid, oid from relations
+  union all select 'pg_proc'::regclass, oid from functions
+  union all select 'pg_type'::regclass, oid from types
+  union all select 'pg_constraint'::regclass, oid from pg_constraint where connamespace in (select oid from spaces)
+  union all select 'pg_trigger'::regclass, oid from pg_trigger where tgrelid in (select oid from relations)
+  union all select 'pg_rewrite'::regclass, oid from pg_rewrite where ev_class in (select oid from relations)
+  union all select 'pg_attrdef'::regclass, oid from pg_attrdef where adrelid in (select oid from relations)
+),
+outside(space, name) as (
+  select n.nspname, o.name from pg_namespace n
+    join (select relnamespace, relname from pg_class union select pronamespace, proname from pg_proc
+          union select typnamespace, typname from pg_type) as o(space, name) on o.space = n.oid
+   where n.oid not in (select oid from spaces) and n.nspname !~ '^pg_' and n.nspname <> 'information_schema'
+     and n.nspname ~ '^[A-Za-z0-9_]+$' and o.name ~ '^[A-Za-z0-9_]+$'
+),
+findings(what) as (
+  select pg_describe_object(class, object, 0) from unproven
+  union
+  select pg_describe_object(d.classid, d.objid, 0) || ' needs ' || pg_describe_object(d.refclassid, d.refobjid, 0)
+    from pg_depend d join mine m on m.class = d.classid and m.object = d.objid
+   where d.refobjid >= 16384 and (d.refclassid, d.refobjid) not in (select class, object from mine)
+     and not (d.refclassid = 'pg_namespace'::regclass and d.refobjid in (select oid from spaces))
+  union
+  select format('%s names %s.%s', pg_describe_object('pg_proc'::regclass, f.oid, 0), o.space, o.name)
+    from functions f join outside o on f.prosrc ~* format('\m%s[.]%s\M', o.space, o.name)
 )
-select coalesce(string_agg(pg_describe_object(class, object, 0), ', ' order by class, object), '') from unproven;
+select coalesce(string_agg(what, ', ' order by what collate "C"), '') from findings;
 SQL
   sql source "$WORK/probe.sql" -o "$WORK/source.probe" || fail 'the source cannot be read'
   sql target "$WORK/probe.sql" -o "$WORK/target.probe" || fail 'the target cannot be read'
@@ -446,6 +502,7 @@ SQL
   : > "$WORK/accepted"
   grep '^rows|' "$WORK/target.measure"
   sed -n 's/^.*|/sequence|&/p' "$WORK/target.sequences"
+  say 'not compared: object comments. Not seen: an object of another schema that a function body names without its schema, or builds at run time'
   say "structure: $(grep -c '^structure|' "$WORK/target.measure") definitions, sha256 $(grep '^structure|' "$WORK/target.measure" | sha256sum | cut -d' ' -f1)"
   say "result: EQUAL, $(awk -F'|' '$1 == "rows" { t++; n += $3 } END { printf "%d tables, %.0f rows", t, n }' "$WORK/target.measure"), $(grep -c "|" "$WORK/target.sequences") sequences, copy $outcome, $(($(date +%s) - $(cat "$WORK/started"))) s"
 }
