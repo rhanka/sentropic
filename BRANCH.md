@@ -25,7 +25,6 @@ Assemble the five memory lanes of `@sentropic/cluster-mesh` into one working loc
   - `plan/NN-BRANCH_*.md`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `packages/remote/package.json` (`BRMEM5-EX1`, one line)
-  - `.github/workflows/ci.yml` and `scripts/ci/package-qualification-dag.test.mjs` (`BRMEM5-EX3`, one step and its check)
 - **Exception process**:
   - Declare exception ID `BRMEM5-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
   - Include reason, impact, and rollback strategy.
