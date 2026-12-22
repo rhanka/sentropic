@@ -36,17 +36,20 @@ export const CLUSTER_MESH_NAMESPACES_V0_3_0 = Object.freeze([
 export const CODE_GIT_NAMESPACE = '/code-git' as const;
 export const MEMORY_NAMESPACE = '/memory' as const;
 export const PAGES_NAMESPACE = '/pages' as const;
+export const FEEDBACKS_NAMESPACE = '/feedbacks' as const;
 
 /**
  * Frozen at 0.3.1, unlike the unfrozen readonly-typed 0.3.0 export: third-party
  * mutation that worked at 0.3.0 now throws. Recorded in the R-C release evidence.
  * `/pages` (contracts 0.3.3) is appended after `/code-git`, so every earlier index
- * keeps its position and the frozen 0.3.0 tuple is unchanged.
+ * keeps its position and the frozen 0.3.0 tuple is unchanged. `/feedbacks` is
+ * appended after `/pages` for the same reason; no earlier index moves.
  */
 export const CLUSTER_MESH_NAMESPACES = Object.freeze([
   ...CLUSTER_MESH_NAMESPACES_V0_3_0,
   CODE_GIT_NAMESPACE,
   PAGES_NAMESPACE,
+  FEEDBACKS_NAMESPACE,
 ] as const);
 
 /**

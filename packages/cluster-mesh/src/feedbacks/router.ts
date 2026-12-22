@@ -9,7 +9,6 @@ import {
   requireFeedbackStars,
   requireFeedbackTarget,
   requireFeedbackTextState,
-  type FeedbackBulkEntry,
   type FeedbackTarget,
   type FeedbackVerdict,
 } from './contract.js';
@@ -21,7 +20,7 @@ import {
   ownRatingDto as ownDto,
   readJsonBody,
 } from './router-guards.js';
-import type { FeedbacksAuthority, FeedbacksStorage, FeedbacksWriteLimiter } from './storage.js';
+import type { FeedbackBulkEntry, FeedbacksAuthority, FeedbacksStorage, FeedbacksWriteLimiter } from './storage.js';
 import { createFeedbacksWriteLimiter } from './limiter.js';
 
 export interface FeedbacksRouterOptions {

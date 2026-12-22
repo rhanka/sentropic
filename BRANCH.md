@@ -18,6 +18,8 @@
 
 ## Feedbacks — Feedback Loop
 - [x] `BRFB-EX1` — exception: registering `feedbacks` in `CLUSTER_MESH_PROVIDER_MODULE_IDS` (`src/modules/contracts.ts`) and in the module catalog (`src/modules/catalog.ts`) so the loader follows the existing registry pattern. Reason: every delivered module is registered there; impact: one provider id and one catalog entry, no behaviour change for existing modules; rollback: remove both entries and the four export lines.
+- [x] `BRFB-EX2` — exception (fourth round): appending `FEEDBACKS_NAMESPACE` (`/feedbacks`) to `CLUSTER_MESH_NAMESPACES` in `packages/contracts/src/cluster-mesh-namespace.ts`, the closed list behind `ClusterMeshNamespace`. Reason: CI typecheck refuses `/feedbacks` in `compose/feedbacks.ts` and `modules/catalog.ts` without it; impact: one appended entry after `/pages` (no earlier index moves, frozen 0.3.0 tuple and the `/code-git` fixture set unchanged, contracts version not bumped in this lot); rollback: remove the constant and its tuple entry.
+- [x] `BRFB-EX3` — exception (fourth round): updating the exact namespace-count assertions in `packages/cluster-mesh/tests/namespace-module-contract.spec.ts` (31 to 32, manifest count, unmounted list) and `packages/cluster-mesh/tests/packaging/pages-consumer.spec.ts` (packed probe length 31 to 32; the latter is inside the allowed packaging path). Reason: both fix the closed list exactly; impact: counts follow the appended entry, no assertion dropped; rollback: restore with `BRFB-EX2`.
 
 ## Feedbacks — Orchestration Mode (AI-selected)
 - [x] **Mono-branch**, one owner. No UAT: no UI in this lot.
