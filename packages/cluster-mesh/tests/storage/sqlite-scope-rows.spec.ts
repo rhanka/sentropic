@@ -141,4 +141,111 @@ describe('SQLite scope rows', { timeout: 60_000 }, () => {
       }
     } finally { next.close(); }
   });
+
+  it('should reload a scope larger than one page and one statement', async () => {
+    const kernel = open();
+    const b = bind(kernel);
+    const records = Array.from({ length: 900 }, (_, n) => ({ key: `r${n}`, bytes: text(`${n}`.repeat(n % 7)), contentHash: `c${n}` }));
+    for (let n = 0; n < 900; n += 100) await b.commitAtomic(unit({ records: records.slice(n, n + 100) }));
+    // Past 1 MiB, a page and a statement end before 500 rows.
+    for (let n = 0; n < 5; n += 1) {
+      await b.appendChain('big', { id: `big${n}`, bytes: 'x'.repeat(400_000), hash: `b${n}` }, n === 0 ? absent : { kind: 'head', hash: `b${n - 1}` });
+    }
+    const expected = dump(kernel);
+    kernel.close();
+    const next = open();
+    try { assert.equal(dump(next), expected); } finally { next.close(); }
+  });
+
+  it('should rebuild a chain whose rows are stored in another order', async () => {
+    const kernel = open();
+    await seedEveryKind(bind(kernel));
+    const expected = dump(kernel);
+    // Rows come back in storage order: put the records before their chain, last one first.
+    kernel.engine.db.exec("UPDATE cm_scope_rows SET rowid = -seq WHERE kind = 'chain-record'");
+    assert.deepEqual(kernel.engine.db.prepare('SELECT kind, seq FROM cm_scope_rows ORDER BY rowid LIMIT 3').all(), [
+      { kind: 'chain-record', seq: 1 }, { kind: 'chain-record', seq: 0 }, { kind: 'chain', seq: 0 },
+    ]);
+    kernel.close();
+    const next = open();
+    try { assert.equal(dump(next), expected); } finally { next.close(); }
+  });
+
+  it('should keep two scopes of one file apart', async () => {
+    const kernel = open();
+    const other = { tenantId: 'tenant-b', workspaceId: 'workspace-b' };
+    await seedEveryKind(bind(kernel));
+    const second = kernel.bindNew(grantFor({ moduleId: 'session-db', token: 'other', scope: other, operations: ['read', 'write'] })) as ScopedRuntime;
+    await second.appendChain('chain', { id: 'o0', bytes: 'other', hash: 'o0' }, absent);
+    const expected = [dump(kernel), encodeV1Scope(kernel.backend.scopeState(other))];
+    kernel.close();
+    const next = open();
+    try { assert.deepEqual([dump(next), encodeV1Scope(next.backend.scopeState(other))], expected); } finally { next.close(); }
+  });
+
+  // 'session-db' publishes frozen roots through the coordinator; a module
+  // without one edits the open root in place. Both paths must agree.
+  for (const moduleId of ['session-db', 'engram-live']) {
+    it(`should equal an in-memory store after random operations (${moduleId})`, async () => {
+      const memory = new MemoryBackend(createIndexedBackendScopeState);
+      const reference = bind(createKernel({ backend: memory, moduleId, incarnation: 'rows', cursorSecret: 'rows', now }), moduleId);
+      const kernel = open(moduleId);
+      const durable = bind(kernel, moduleId);
+      // Commit ids are random: compare everything else.
+      const comparable = (state: string): string => state.replace(/commit-[A-Za-z0-9_-]+/g, 'commit-id');
+      const random = randomFrom(moduleId.length);
+      const outcomes = new Set<string>();
+      const disposed = new Set<string>();
+      for (let step = 0; step < 200; step += 1) {
+        const [kind, key, value] = [random(8), `k${random(10)}`, `v${step}`];
+        const version = (await reference.readAggregate(key))?.version ?? 0;
+        const operation = async (b: ScopedRuntime): Promise<unknown> => {
+          // The coordinator also refuses other writes under a disposed name.
+          const chain = `chain-${key}`;
+          const head = await b.readHead(chain).catch(() => null);
+          if (kind <= 2) return b.appendChain(chain, { id: value, bytes: value, hash: value }, head === null ? absent : { kind: 'head', hash: head });
+          if (kind === 3) return b.indexPut(key, { digest: `d-${key}`, resultIds: [value], resultHash: null });
+          if (kind === 4) return b.genesis('g', key, `g-${key}`, { value });
+          if (kind === 5 && step % 3 === 0 && !disposed.has(chain)) return b.disposeChain(chain);
+          return b.commitAtomic(unit({
+            records: [{ key: `${key}-${kind === 6 ? 'same' : value}`, bytes: text('r'), contentHash: 'c' }],
+            updates: [{ key, version: version + (kind === 7 ? 0 : 1), value: text(value) }],
+          }), { idempotencyKey: value });
+        };
+        const settle = (b: ScopedRuntime) => operation(b).then(() => 'done', (error: Error) => error.name);
+        const [mine, theirs] = [await settle(durable), await settle(reference)];
+        assert.equal(mine, theirs, `step ${step}`);
+        outcomes.add(mine);
+        if (kind === 5 && step % 3 === 0 && mine === 'done') disposed.add(`chain-${key}`);
+      }
+      assert.ok(disposed.size > 0 && outcomes.has('done') && outcomes.size > 1, 'the sequence holds accepted and refused operations');
+      const live = dump(kernel);
+      assert.equal(comparable(live), comparable(encodeV1Scope(memory.scopeState(scope))));
+      kernel.close();
+      const reopened = open(moduleId);
+      try { assert.equal(dump(reopened), live); } finally { reopened.close(); }
+    });
+
+    it(`should leave disk and memory as before a refused commit (${moduleId})`, async () => {
+      const kernel = open(moduleId);
+      try {
+        const b = bind(kernel, moduleId);
+        await seedEveryKind(b);
+        const [memory, disk] = [dump(kernel), JSON.stringify(rowsOf(kernel))];
+        kernel.engine.db.exec("CREATE TRIGGER refuse_row BEFORE INSERT ON cm_scope_rows WHEN NEW.kind = 'record' BEGIN SELECT RAISE(ABORT, 'row refused'); END");
+        const next = unit({
+          records: [{ key: 'next', bytes: text('next'), contentHash: 'n' }],
+          appends: [{ chainId: 'chain', record: { id: 'r2', bytes: 'two', hash: 'h2' }, expectation: { kind: 'head', hash: 'h1' } }],
+        });
+        await assert.rejects(b.commitAtomic(next), /row refused/);
+        assert.equal(dump(kernel), memory);
+        assert.equal(JSON.stringify(rowsOf(kernel)), disk);
+        kernel.engine.db.exec('DROP TRIGGER refuse_row');
+        await b.commitAtomic(next);
+        assert.equal(await b.readHead('chain'), 'h2');
+      } finally { kernel.close(); }
+      const reopened = open(moduleId);
+      try { assert.equal((await bind(reopened, moduleId).readChain('chain')).length, 3); } finally { reopened.close(); }
+    });
+  }
 });
