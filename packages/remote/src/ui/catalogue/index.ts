@@ -127,7 +127,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     reconnect.textContent = doc.documentElement.lang === 'fr' ? 'Reconnecter' : 'Reconnect';
     const hint = lastConnState;
     const locked = hint && (hint.mode === 'restricted' || hasRestrictiveLatch(hint.latches) || hint.brokerFencePending)
-      ? hasRestrictiveLatch(hint.latches) ? 'button' : 'waiting' : undefined;
+      ? hasRestrictiveLatch(hint.latches) && hint.recoveryAvailable ? 'button' : 'waiting' : undefined;
     empty.update(ready && !activeRow, catalogue.linked, catalogue.available, locked);
     if (ready && !activeRow && !catalogue.linked && !unlinkedNotified) {
       unlinkedNotified = true;
