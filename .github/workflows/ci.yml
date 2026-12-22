@@ -1698,6 +1698,7 @@ jobs:
   # gates were ad-hoc. The lane is computed (LANE_WORKSPACES.pages).
   validate-pages:
     runs-on: ubuntu-latest
+    timeout-minutes: 20 # 6 min 34 s measured
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.pages == 'true' || needs.changes.outputs.global == 'true')
     permissions:
@@ -1715,6 +1716,7 @@ jobs:
   # it. No credentials here. apps/joint selects `global`; both products select it too.
   validate-joint:
     runs-on: ubuntu-latest
+    timeout-minutes: 25 # 8 min 50 s measured
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.pages == 'true' || needs.changes.outputs.remote == 'true' || needs.changes.outputs.global == 'true')
     permissions:
@@ -2989,6 +2991,7 @@ jobs:
   # is read by the login only, after the gates. The Dockerfile pins an already published Remote.
   publish-joint-image:
     runs-on: ubuntu-latest
+    timeout-minutes: 25 # the gates of validate-joint, then the push
     permissions:
       contents: read
       packages: write
