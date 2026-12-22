@@ -83,8 +83,11 @@ of text or 14 MiB of other files, with one shared budget, the answer is 413
 `release_too_large_to_edit`: publish the whole page again. Such an edit already failed
 before, and ended the Pages process.
 
-One large upload runs at a time. The next one gets 503 `upload_busy` with
-`Retry-After`: send it again after that delay.
+One large body is handled at a time. A call that reads stored files (a commit of a
+large file, a bundle, a revert, an edit) waits for its turn, up to 45 seconds. Small
+files do not wait, so several files can be committed at once. A large body that is
+itself in the request does not wait. When there is no place, the answer is 503
+`upload_busy` with `Retry-After`: send the same request again after that delay.
 
 ## Delete keeps a browser confirmation for now
 

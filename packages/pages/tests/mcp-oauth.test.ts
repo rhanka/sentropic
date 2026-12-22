@@ -145,7 +145,7 @@ function stubHost(calls: unknown[], artifactId = randomUUID()): PagesArtifactHos
     },
     upload: {
       signer: { sign: () => '', verify: () => '' } as never,
-      s3Origins: [],
+      s3Origins: [], sessions: {} as never,
       pages: {
         get: async () => undefined, create: async () => {}, markExpired: async () => {}, markExchanged: async () => {},
         listExpiredPages: async () => [], countActiveByOwner: async () => 0,
@@ -253,7 +253,7 @@ function createFlowHost(calls: unknown[]): PagesArtifactHost & { store: Map<stri
     },
     upload: {
       signer: { sign: () => '', verify: () => '' } as never,
-      s3Origins: [],
+      s3Origins: [], sessions: {} as never,
       pages: {
         get: async () => undefined, create: async () => {}, markExpired: async () => {}, markExchanged: async () => {},
         listExpiredPages: async () => [], countActiveByOwner: async () => 0,

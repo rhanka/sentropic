@@ -3,6 +3,7 @@ import { createServer, type ServerOptions } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { compileArtifactsProfile, RADAR_ARTIFACTS_PROFILE } from '@sentropic/artifacts/mcp-core';
 import { createShell } from '../../shell/svelte/host.ts';
+import { abortOnClose } from '../../server/body-admission.ts';
 import { createZipReader } from '../../server/adapters/zip.ts';
 import { createSiteRouter, drainBody, errorFor, publishBodyLimit } from '../../server/router.ts';
 import { rawBase, site } from './v0/server-http.ts';
@@ -26,7 +27,7 @@ export async function startUploadSite(publish: (args: unknown) => Promise<void>,
     emailVerified: true, admin: false, exp: Math.floor(Date.now() / 1000) + 600,
     scopes: ['pages:artifacts:read', 'pages:artifacts:write'] };
   const attempts = { count: 0 };
-  /** The release that the storage holds, as artifacts_list_assets describes it. */
+  /** What the storage holds: a release as artifacts_list_assets describes it, or a staged file. */
   const stored = { releaseId: '22222222-2222-4222-8222-222222222222', mimeType: 'text/html', size: 0 };
   const v1 = {
     artifacts: {
@@ -39,6 +40,7 @@ export async function startUploadSite(publish: (args: unknown) => Promise<void>,
             ({ operation, limits: { idempotencyKeyMaxUnits: 256 }, defaults: operation === 'create_upload' ? {} : { profile: {} } })),
           { operation: 'list_assets', limits: { listAssetsLimitMin: 1, listAssetsLimitMax: 100 }, defaults: { limit: 20 } }] }),
       storageScopeId: 'test',
+      upload: { sessions: { get: async () => ({ maxSize: stored.size }) } },
       actor: async (request: Request) => request.headers.has('authorization') ? actor : null,
       invoke: async (tool: string, args: unknown) => {
         if (tool === 'artifacts_list_assets') {
@@ -57,7 +59,8 @@ export async function startUploadSite(publish: (args: unknown) => Promise<void>,
     browserUpload: false, readOnly: false, mcpAuth: null,
   } as unknown as Site;
   const mode = (older ? { legacy: older.legacy } : { v1 }) as { v1: Site };
-  const route = createSiteRouter({ shell: createShell(site, rawBase, 'v0'), zip: createZipReader(), ...mode,
+  const stopping = new AbortController();
+  const route = createSiteRouter({ stopping: stopping.signal, shell: createShell(site, rawBase, 'v0'), zip: createZipReader(), ...mode,
     auth: { session: async () => older?.session ?? null } as unknown as SiteOptions['auth'],
     comments: { enabled: false } as SiteOptions['comments'], ready: async () => undefined });
   const server = createServer(options, async (req, res) => {
@@ -70,6 +73,7 @@ export async function startUploadSite(publish: (args: unknown) => Promise<void>,
     res.writeHead(response.status, Object.fromEntries(response.headers));
     res.end(Buffer.from(await response.arrayBuffer()));
   });
+  abortOnClose(server, stopping);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   return {

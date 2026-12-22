@@ -44,7 +44,9 @@ async function serveShell(route: Route) {
     : route.fulfill({ status: 404 });
 }
 
-function fixture(overrides: Partial<PagesArtifactHost> = {}, browserUpload = false, claim?: () => void) {
+function fixture(overrides: Partial<PagesArtifactHost> = {}, browserUpload = false, turn?: (owner: string) => Promise<void>) {
+  /** The staged file, with the exact size that its signed address accepts. */
+  const staged = { maxSize: 0 };
   const calls: unknown[] = [];
   const artifactId = randomUUID();
   const sessionId = randomUUID();
@@ -58,6 +60,7 @@ function fixture(overrides: Partial<PagesArtifactHost> = {}, browserUpload = fal
     },
     upload: {
       signer, s3Origins: ['https://storage.example'],
+      sessions: { get: async () => staged } as unknown as PagesArtifactHost['upload']['sessions'],
       pages: {
         async get(pageSessionId) {
           return { pageSessionId, artifactId, storageScopeId, ownerId: userKeyFor(actor.iss, actor.sub),
@@ -88,8 +91,8 @@ function fixture(overrides: Partial<PagesArtifactHost> = {}, browserUpload = fal
   };
   const route = createPagesArtifactRoutes(host, false, browserUpload);
   const request = (path: string, args: Record<string, unknown> = {}, headers: Record<string, string> = sameOrigin(site)) =>
-    route(new Request(site + path, { method: 'POST', headers }), async () => args, claim);
-  return { calls, artifactId, sessionId, signer, request };
+    route(new Request(site + path, { method: 'POST', headers }), async () => args, turn);
+  return { calls, artifactId, sessionId, signer, staged, request };
 }
 
 test('browser and MCP dispatch the same selected versions tool under the verified principal', async () => {
@@ -218,7 +221,18 @@ test('§8 Chromium stages and publishes a package through the real exchange, sto
   const idp = await startFakeIdp(t, site);
   // The upload page only renders for https storage origins, so the store speaks
   // TLS and the server trusts its certificate for the run.
-  const storage = await startStorage(t, new FakeS3Store(), undefined, site);
+  const large = 1024 * 1024;
+  let letGo = () => {};
+  const readable = new Promise<void>((resolve) => { letGo = resolve; });
+  // The staged large files stay in the storage until `letGo` is called.
+  const store = new class extends FakeS3Store {
+    override async get(key: string) {
+      const object = await super.get(key);
+      if (key.includes('/staging/') && object && object.bytes.length > large) await readable;
+      return object;
+    }
+  }();
+  const storage = await startStorage(t, store, undefined, site);
   const trusted = getCACertificates('default');
   assert.ok(storage.certificate);
   setDefaultCACertificates([...trusted, storage.certificate]);
@@ -287,13 +301,28 @@ test('§8 Chromium stages and publishes a package through the real exchange, sto
   const cookies = await context.cookies(site);
   assert.ok(cookies.some(({ name }) => name === '__Host-artifacts_upload'));
 
-  const files = [
+  const dialogs: string[] = [];
+  upload.on('dialog', (question) => { dialogs.push(question.message()); void question.dismiss(); });
+  const image = (fill: number) => Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(large, fill)]);
+  const largeFiles = [1, 2].map((fill) => ({ name: `large-${fill}.png`, mimeType: 'image/png', buffer: image(fill) }));
+  const smallFiles = [
     { name: 'index.html', mimeType: 'text/html',
       buffer: Buffer.from('<!doctype html><link rel="stylesheet" href="page.css"><h1>Published package</h1>') },
     { name: 'page.css', mimeType: 'text/css', buffer: Buffer.from('h1 { color: navy }') },
   ];
+  // The page commits four files at a time: the small ones do not wait for the large ones,
+  // the second large one waits for the first, and nobody is asked anything.
+  const files = [...largeFiles, ...smallFiles];
   await upload.locator('input[type=file][multiple]').setInputFiles(files);
-  for (const { name } of files) await upload.getByText(name + ': staged', { exact: true }).waitFor({ timeout: 30_000 });
+  const staged = async (names: { name: string }[]) => {
+    for (const { name } of names) await upload.getByText(name + ': staged', { exact: true }).waitFor({ timeout: 30_000 })
+      .catch(async (cause) => { throw new Error([...dialogs, await upload.locator('#files').innerText()].join('\n'), { cause }); });
+  };
+  await staged(smallFiles);
+  for (const { name } of largeFiles) await upload.getByText(name + ': committing', { exact: true }).waitFor();
+  letGo();
+  await staged(largeFiles);
+  assert.deepEqual(dialogs, []);
   assert.equal(await upload.locator('#error').textContent(), '');
   assert.deepEqual(cspBlocked, [], 'Chromium blocked the upload page under its own CSP');
 
@@ -301,11 +330,11 @@ test('§8 Chromium stages and publishes a package through the real exchange, sto
   // URL, and the commit handler closed it: three handlers per file.
   const pathname = uploadUrl.pathname;
   assert.deepEqual(exchanges.filter(({ method, url }) => method === 'POST' && url.pathname === pathname + '/files')
-    .map(({ status }) => status), [201, 201]);
+    .map(({ status }) => status), files.map(() => 201));
   const puts = exchanges.filter(({ method, url }) => method === 'PUT' && url.searchParams.has('X-Amz-Signature'));
-  assert.deepEqual(puts.map(({ status }) => status), [200, 200]);
+  assert.deepEqual(puts.map(({ status }) => status), files.map(() => 200));
   assert.deepEqual(exchanges.filter(({ method, url }) => method === 'POST' && url.pathname.endsWith('/commit'))
-    .map(({ status }) => status), [200, 200]);
+    .map(({ status }) => status), files.map(() => 200));
   // Commit promotes each staged object to its content-addressed blob, so the
   // bytes the browser PUT are already in the store before any publish.
   for (const { name, buffer } of files) {
@@ -347,18 +376,21 @@ test('§8 Chromium stages and publishes a package through the real exchange, sto
   }
 });
 
-test('a file committed by the upload page takes the place for large bodies, after the page is checked', async () => {
-  let claims = 0;
+test('a large file committed by the upload page waits for its turn, after the page is checked; a small one does not', async () => {
+  const turns: string[] = [];
   const busy = new Error('upload_busy');
-  const { request, sessionId, signer } = fixture({}, true, () => { claims += 1; throw busy; });
+  const { request, sessionId, signer, staged } = fixture({}, true, async (owner) => { turns.push(owner); throw busy; });
   const path = `/api/v1/artifacts/upload/${sessionId}/files/${randomUUID()}/commit`;
   const args = { path: 'a.png', mimeType: 'image/png', size: 10, digest: 'sha256:0', idempotencyKey: 'key' };
   const headers = (id: string) => ({ ...sameOrigin(site), 'X-Artifact-Upload': '1', Cookie: '__Host-artifacts_upload=' + signer.sign(id) });
+  staged.maxSize = 1024 * 1024 + 1;
   assert.equal((await request(path, args, headers(randomUUID())))?.status, 403);
-  assert.equal(claims, 0);
-  // The refusal leaves before the storage: `commitFile` would throw another error.
+  assert.deepEqual(turns, []);
+  // The size that counts is the signed one, not the one of the request. The refusal leaves before the storage.
   await assert.rejects(request(path, args, headers(sessionId)), busy);
-  assert.equal(claims, 1);
+  assert.deepEqual(turns, [userKeyFor(actor.iss, actor.sub)]);
   assert.equal((await request(`/api/v1/artifacts/upload/${sessionId}/files`, args, headers(sessionId)))?.status, 201);
-  assert.equal(claims, 1, 'only a commit reads the file back');
+  staged.maxSize = 1024 * 1024;
+  await assert.rejects(request(path, args, headers(sessionId)), /unexpected commit/);
+  assert.equal(turns.length, 1, 'only the commit of a large file reads many bytes back');
 });

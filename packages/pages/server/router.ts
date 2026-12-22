@@ -462,6 +462,8 @@ type SiteOptions = {
   auth: OidcSessionPort;
   zip: ZipReaderPort;
   ready: () => Promise<unknown>;
+  /** Aborted when the server closes: requests that wait for their turn then end at once. */
+  stopping?: AbortSignal;
   comments: PagesComments<SiteActor>;
   /** Structured log sink; reader-route refusals are logged here as one JSON line each. */
   log?: (message: string) => void;
@@ -529,9 +531,15 @@ export function createSiteRouter(options: SiteOptions) {
   const readOnlyResponse = () => errorResponse(503, 'pages_read_only');
 
   // One large body at a time, whatever the route. Every caller is signed in before it claims the place.
-  const admission = createBodyAdmission();
+  const admission = createBodyAdmission(options.stopping);
+  const busy = () => new RequestError(503, 'upload_busy', { retryAfter: 5,
+    message: 'Another large upload is in progress. Send the same request again after 5 seconds.' });
   const claimFor = (req: IncomingMessage) => () => {
-    if (!admission.claim(req)) throw new RequestError(503, 'upload_busy', { retryAfter: 5 });
+    if (!admission.claim(req)) throw busy();
+  };
+  /** For a request that reads stored files: it waits for its turn instead of being refused. */
+  const turnFor = (req: IncomingMessage) => async (owner: string) => {
+    if (!await admission.wait(req, owner)) throw busy();
   };
   /** Ask before the hourly count: a busy server costs no attempt. A small ZIP may unpack to 64 MiB. */
   const claimUpload = (req: IncomingMessage, format: string) => {
@@ -952,7 +960,7 @@ export function createSiteRouter(options: SiteOptions) {
     }
     if (artifactsRoute) {
       const result = await artifactsRoute(webRequest(route), () => json(route.req, publishBodyLimit(path) ?? jsonLimit, claimFor(route.req)),
-        claimFor(route.req));
+        turnFor(route.req));
       if (result) return result;
     }
     if (isComments && !comments.enabled) return notFound();
