@@ -26,7 +26,7 @@
 - [x] **Lot 1 — Contract**: types, validation, stable error codes, authority and storage ports.
 - [x] **Lot 2 — Storage**: in-memory adapter and PostgreSQL adapter over additive SQL, one shared conformance suite (PostgreSQL execution gated on a host executor in CI).
 - [x] **Lot 3 — Routes**: Hono factory with injected authority, rate limit port, same-origin and content-type checks on writes.
-- [ ] **Lot 4 — Wiring**: index, loader, compose, declared subpath exports, catalog registration (`BRFB-EX1`).
+- [x] **Lot 4 — Wiring**: index, loader, compose, declared subpath exports, catalog registration (`BRFB-EX1`).
 - [ ] **Lot 5 — Tests**: contract, conformance (memory in full, PostgreSQL gated on an injected executor), routes, isolation between two apps and two accounts, concurrent double rating, moderation, erasure of one account.
 - [ ] **Lot 6 — Review**: SQL table definitions handed to the engram team; no deployment, no publication, no version change in this lot.
 
