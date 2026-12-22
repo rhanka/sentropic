@@ -1,4 +1,7 @@
 import { randomBytes } from 'node:crypto';
+import { isSxRecord } from '#cluster-mesh/trunk';
+import { isRemoteDecision } from '../chat/decisions.ts';
+import type { ChatCommand } from './protocol.ts';
 import type { BrokerAudit } from '../audit/broker.ts';
 import {
   acquireIntent,
@@ -19,6 +22,8 @@ import type {
   StepUpGatePort,
 } from '../ports/remote.ts';
 import type { ControlStateStore } from '../server/control-state-store.ts';
+import { ChatWatch } from './chat-watch.ts';
+import type { ChatSink, ChatCheckpoint } from './chat-watch.ts';
 import { BrowserCatalogue } from './catalogue.ts';
 import { base64Bytes, CreditLedger, inputBytes, inputRecords, ordinal, recordBytes, windowBytes, windowRecords } from './flow.ts';
 import { BrokerOperationAuthorizer, WriteAheadAuditGate } from './operation-authorizer.ts';
@@ -67,6 +72,7 @@ export interface RemoteBrokerOptions {
   readonly durableAudit?: boolean;
   readonly auditTimeoutMs?: number;
   readonly termInBatchMs?: number;
+  readonly chatDiscoveryMs?: number;
   readonly v1ExpiresAtMs?: number;
   readonly controlState?: ControlStateStore;
   readonly onAuditUnavailable?: () => void;
@@ -224,7 +230,30 @@ interface Link {
   catalogueReady: boolean;
 }
 
+/** Server-internal snapshot. Re-resolve the reference before each delivery or effect. */
+export interface ChatView extends CatalogueAttachment, Identity {
+  readonly chatViewRef: string;
+  readonly connectionId: string;
+  readonly channelId: string;
+  readonly ch: number;
+  readonly sid: string;
+}
+
+export type ChatOutcome = (outcome: 'applied' | 'refused' | 'uncertain', reason?: string) => void;
+export type ChatAdmission = 202 | 403 | 409 | 413 | 503;
+
+export interface ChatMutation {
+  readonly epoch: number;
+  readonly payload: Omit<Extract<ChatCommand, { t: 'sx.input' }>, 'ch' | 'sid'>
+    | Omit<Extract<ChatCommand, { t: 'sx.permission' }>, 'ch' | 'sid'>;
+  readonly byteCount: number;
+  /** Re-read live source, consent, capability and request binding synchronously. */
+  current(): boolean;
+  dispatch(ch: number, finish: ChatOutcome): () => void;
+}
+
 interface Mapping {
+  chat?: { view: ChatView; socket: Browser['socket']; watch?: ChatWatch };
   link: Link;
   ch: number;
   credit: CreditLedger;
@@ -256,6 +285,7 @@ interface Sync {
 }
 
 interface Channel {
+  readonly channelId: string;
   browser: Browser;
   node: Node;
   ch: number;
@@ -372,6 +402,7 @@ export class RemoteBroker {
   readonly #browsers = new Map<string, Browser>();
   readonly #losses = new Map<string, LossOrLeaseExpired>();
   readonly #clock: BrokerClock;
+  readonly #chatDiscoveryMs: number;
   readonly #audit: BrokerAudit;
   readonly #stepUpGate?: StepUpGatePort;
   readonly #canMutate?: () => boolean | Promise<boolean>;
@@ -407,6 +438,7 @@ export class RemoteBroker {
 
   constructor(clock: BrokerClock, audit: BrokerAudit, options?: RemoteBrokerOptions) {
     this.#clock = clock;
+    this.#chatDiscoveryMs = options?.chatDiscoveryMs ?? 2_000;
     this.#audit = audit;
     // MAJOR-7 (server item 12): a step-up gate without durable write-ahead
     // audit would forward acquires without consuming the proof and inputs
@@ -1226,6 +1258,51 @@ export class RemoteBroker {
       browser.session.siteSessionId === siteSessionId;
   }
 
+  /** The HTTP caller supplies the independently authenticated site session. */
+  resolveChatView(session: BrowserSession, chatViewRef: string, sid?: string): ChatView | undefined {
+    if (!this.#accepting || !Number.isFinite(session.expiresAt) || session.expiresAt <= this.#clock.now() ||
+        typeof chatViewRef !== 'string' || chatViewRef.length !== 32) return;
+    for (const browser of this.#browsers.values()) {
+      if (!this.isConnectionLive(browser.id, session.siteSessionId) || !sameScope(session, browser.session)) continue;
+      for (const channel of browser.channels.values()) {
+        const view = channel.mapping?.chat?.view;
+        if (view?.chatViewRef === chatViewRef && (sid === undefined || sid === view.sid) &&
+            this.#chatLive(channel, view)) return view;
+      }
+    }
+  }
+
+  chatControllerEpoch(view: ChatView): number | undefined {
+    const channel = this.#browsers.get(view.connectionId)?.channels.get(view.ch);
+    if (!channel?.lease || channel.lease.graceAt !== undefined || !this.#chatLive(channel, view)) return;
+    if (this.#mutateDecision(channel.browser, channel, 1).ok) return channel.lease.epoch;
+  }
+
+  /** Called once on bootstrap. Only the authenticated projection supplies a checkpoint. */
+  watchChat(view: ChatView, sink: ChatSink, checkpoint?: ChatCheckpoint): boolean {
+    const channel = this.#browsers.get(view.connectionId)?.channels.get(view.ch);
+    const mapping = channel?.mapping;
+    if (!channel || !mapping?.chat || !this.#chatLive(channel, view)) return false;
+    // Keep a retired receiver for in-flight records until a fresh authorized bootstrap.
+    if (mapping.chat.watch && !mapping.chat.watch.closed) return false;
+    const watch = new ChatWatch(mapping.ch, channel.sid, sink,
+      () => this.#chatLive(channel, view), frame => this.#sendTrunk(mapping.link, frame), checkpoint);
+    mapping.chat.watch = watch;
+    return watch.start(this.#clock, this.#chatDiscoveryMs);
+  }
+
+  #chatLive(channel: Channel, view: ChatView): boolean {
+    const { browser, mapping, node, identity, sid } = channel;
+    return this.#accepting && channel.browserReady && !!browser.socket && !!identity &&
+      !!mapping?.opened && mapping.chat?.view === view && mapping.chat.socket === browser.socket &&
+      node.link === mapping.link && mapping.link.catalogueReady && mapping.link.channels.get(mapping.ch) === channel &&
+      browser.channels.get(view.ch) === channel && browser.id === view.connectionId &&
+      sameScope(browser.session, node.attachment) && sameTerminal(channel, view) &&
+      identity.shareRevision === view.shareRevision &&
+      this.#shareRevisionOf(node.attachment, sid, view.generation, view.incarnation) === view.shareRevision &&
+      this.#observeOpen(browser, node.attachment, sid, identity).ok;
+  }
+
   /** Redeems a start ticket (§2.4 phase 2). */
   redeemStartTicket(startTicket: unknown): RedeemedTicket {
     const redeemed: RedeemedTicket =
@@ -1297,7 +1374,7 @@ export class RemoteBroker {
     }
 
     const channel: Channel = previous ?? {
-      browser, node, ch, sid, credit: new CreditLedger(), delivered: copyCursor(afterSeq, receivedSegBytes),
+      channelId: randomBytes(16).toString('base64url'), browser, node, ch, sid, credit: new CreditLedger(), delivered: copyCursor(afterSeq, receivedSegBytes),
       browserReady: true, epochFloor: 0,
       size: record.t === 'term.open' ? { cols: record.cols, rows: record.rows } : { cols: 80, rows: 24 },
       acquireOnOpen: record.t === 'term.open' && record.mode === 'control',
@@ -1402,6 +1479,10 @@ export class RemoteBroker {
       this.#remove(channel);
       return;
     }
+    if (record.t === 'sx.event') {
+      if (!mapping.chat?.watch?.receive(record, encodedBytes)) this.#dropLink(link, 'protocol-error');
+      return;
+    }
     if (record.t === 'term.opened') return this.#opened(channel, mapping, record);
     if (record.t === 'term.gap') {
       mapping.opened = false;
@@ -1459,7 +1540,13 @@ export class RemoteBroker {
       this.#remove(channel);
       return;
     }
-    if (channel.identity && !sameTerminal(channel, record)) {
+    // An old peer can omit the echoed revision. The original open must still match the live row.
+    const revision = this.#shareRevisionOf(channel.node.attachment, channel.sid, generation, record.incarnation);
+    if (!record.size || !ordinal(record.size.cols, 1) || !ordinal(record.size.rows, 1)) {
+      return this.#dropLink(mapping.link, 'protocol-error');
+    }
+    if (channel.identity && (!sameTerminal(channel, record) || channel.identity.shareRevision !== revision ||
+        (record.shareRevision !== undefined && record.shareRevision !== revision))) {
       this.#forgetLease(channel, 'released', false);
       this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid });
       this.#remove(channel);
@@ -1487,12 +1574,26 @@ export class RemoteBroker {
     channel.identity = {
       generation,
       incarnation: record.incarnation,
-      shareRevision: this.#shareRevisionOf(channel.node.attachment, channel.sid, generation, record.incarnation),
+      shareRevision: revision,
     };
     channel.epochFloor = Math.max(channel.epochFloor, record.controllerEpoch);
-    channel.size = { ...record.size };
+    const { status, latestSeq, gap, modePrefix, controllerEpoch, holderKind, size } = record;
+    channel.size = { cols: size.cols, rows: size.rows };
     mapping.opened = true;
-    if (!this.#sendChannel(channel, { ...record, generation, ch: channel.ch })) return;
+    // A PTY gap can re-open the same allocation. A new mapping always gets a fresh reference.
+    mapping.chat ??= {
+      socket: channel.browser.socket,
+      view: Object.freeze({
+        ...channel.node.attachment, ...channel.identity, sid: channel.sid, ch: channel.ch,
+        connectionId: channel.browser.id, channelId: channel.channelId,
+        chatViewRef: randomBytes(24).toString('base64url'),
+      }),
+    };
+    if (!this.#sendChannel(channel, {
+      t: 'term.opened', ch: channel.ch, sid: channel.sid, generation, incarnation: record.incarnation,
+      status, latestSeq, gap, modePrefix, controllerEpoch, holderKind, size: { ...channel.size },
+      chatViewRef: mapping.chat.view.chatViewRef,
+    })) return;
     const lease = channel.lease;
     const resume = channel.resume;
     channel.resume = undefined;
@@ -2290,6 +2391,72 @@ export class RemoteBroker {
     this.#pruneBrowser(channel.browser);
   }
 
+  async mutateChat(session: BrowserSession, view: ChatView, command: ChatMutation): Promise<ChatAdmission> {
+    const browser = this.#browsers.get(view.connectionId);
+    const channel = browser?.channels.get(view.ch);
+    const mapping = channel?.mapping;
+    const lease = channel?.lease;
+    const grant = browser?.controlGrant;
+    const fence = this.#authorizationFence;
+    const audit = this.#auditGate;
+    const { epoch, payload, byteCount } = command;
+    const operation = payload.t === 'sx.input' ? 'sx-input' : 'sx-permission';
+    if (!audit || !this.#stepUpGate || !audit.isHealthy()) return 503;
+    if (!ordinal(byteCount, 1) || byteCount > 8192) return 413;
+    if (!browser || !channel || !mapping || !grant || !lease || lease.epoch !== epoch) return 403;
+    if (payload.t === 'sx.permission' && !isRemoteDecision(payload.decision)) return 409;
+    const frame = { ...payload, ch: mapping.ch, sid: view.sid };
+    if (!isSxRecord({ ...frame, v: 1, s: Number.MAX_SAFE_INTEGER })) return 409;
+
+    const allowed = () =>
+      this.resolveChatView(session, view.chatViewRef, view.sid) === view &&
+      channel.mapping === mapping && channel.lease === lease && !channel.sync && !channel.parked &&
+      lease.graceAt === undefined && lease.idleAt > this.#clock.now() && browser.controlGrant === grant &&
+      this.#authorizationFence === fence && audit.isHealthy() &&
+      this.#mutateDecision(browser, channel, byteCount).ok && command.current();
+    if (!allowed()) return 409;
+
+    // Capture ownership before enqueueing. The audit wait and synchronous write
+    // serialize with PTY input. Waiting for a provider receipt never holds the queue.
+    const run = async (): Promise<ChatAdmission> => {
+      if (!allowed()) return 409;
+      if (this.#canMutate) {
+        try { if (!await this.#canMutate()) return 503; } catch { return 503; }
+        if (!allowed()) return 409;
+      }
+      const meta = {
+        opId: audit.newOpId(), nodeId: view.nodeId, sid: view.sid,
+        connectionId: browser.id, epoch, byteCount,
+      };
+      let completed = false;
+      const finish: ChatOutcome = (outcome, reason) => {
+        if (completed) return;
+        completed = true;
+        audit.recordOutcome(`${operation}-outcome`, { ...meta, outcome, reason });
+      };
+      if (!await audit.commitIntent(`${operation}-intent`, meta)) {
+        finish('refused', 'audit-unavailable');
+        return 503;
+      }
+      if (!allowed()) {
+        finish('refused', 'revoked');
+        return 409;
+      }
+      lease.idleAt = this.#clock.now() + idleMs;
+      const lost = command.dispatch(mapping.ch, finish);
+      try {
+        if (!this.#sendTrunk(mapping.link, frame)) lost();
+      } catch {
+        lost();
+      }
+      this.#schedule();
+      return 202;
+    };
+    const pending = (channel.inputChain ?? Promise.resolve()).then(run);
+    channel.inputChain = pending.then(() => undefined, () => undefined);
+    return pending;
+  }
+
   #input(browser: Browser, channel: Channel | undefined, record: Input): void {
     const lease = channel?.lease;
     const mapping = channel?.mapping;
@@ -2979,6 +3146,7 @@ export class RemoteBroker {
     channel.pendingCtlOpId = undefined;
     channel.pendingCtlFence = undefined;
     if (!mapping) return;
+    mapping.chat?.watch?.close(mapping.link.node.link === mapping.link ? 'closed' : 'parked');
     mapping.link.channels.delete(mapping.ch);
     if (close) this.#sendTrunk(mapping.link, { t: 'term.close', ch: mapping.ch, sid: channel.sid });
   }
@@ -3027,6 +3195,7 @@ export class RemoteBroker {
     this.#audit.record(reason === 'protocol-error' ? reason : 'link-disconnected', 1, { connectionId: browser.id });
     for (const channel of browser.channels.values()) {
       channel.browserReady = false;
+      if (channel.lease) channel.mapping?.chat?.watch?.close('parked');
       if (channel.lease) this.#suspend(channel.lease);
       else this.#remove(channel);
     }
@@ -3182,6 +3351,7 @@ export class RemoteBroker {
     node.verifiedSlice = undefined;
     node.verifySeq = (node.verifySeq ?? 0) + 1;
     link.catalogueReady = false;
+    for (const channel of node.channels) channel.mapping?.chat?.watch?.close('closed');
     this.#audit.record('catalogue-invalidated', 1, {
       nodeId: node.attachment.nodeId,
       reason: record.code,
@@ -3284,6 +3454,10 @@ export class RemoteBroker {
         if (!sids.has(removed)) this.revokeShare(removed);
       }
       node.lastSids = sids;
+      for (const channel of node.channels) {
+        const chat = channel.mapping?.chat;
+        if (chat?.watch && !this.#chatLive(channel, chat.view)) chat.watch.close('closed');
+      }
     }
     for (const browser of this.#browsers.values()) {
       if (sameScope(browser.session, node.attachment)) this.#publish(browser);
