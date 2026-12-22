@@ -18,16 +18,60 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
     (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
 }
 
-/** An owned JSON snapshot, refusing non-JSON, accessors and cyclic inputs. */
-export function copyJson(value: unknown, ancestors = new Set<object>()): JsonValue {
+/**
+ * Bytes this module made: the only typed arrays accepted in arguments. A caller sends `text` or a
+ * list of integers; its own typed array stays refused, like any other value that is not plain JSON.
+ */
+const packageBytes = new WeakSet<object>();
+export function isPackageBytes(value: unknown): value is Uint8Array {
+  return typeof value === 'object' && value !== null && packageBytes.has(value);
+}
+function own(bytes: Uint8Array): Uint8Array {
+  packageBytes.add(bytes);
+  return bytes;
+}
+export function utf8Bytes(text: string): Uint8Array {
+  return own(new TextEncoder().encode(text));
+}
+/** Decoded size of a file entry that the publication schema accepted. */
+export function contentSize(file: Record<string, unknown>): number {
+  return Object.hasOwn(file, 'text') ? Buffer.byteLength(file.text as string, 'utf8') : (file.bytes as Uint8Array).byteLength;
+}
+/** Undefined unless every entry is an integer from 0 to 255: the ordinary copy then refuses it as before. */
+function packBytes(list: readonly unknown[]): Uint8Array | undefined {
+  const bytes = new Uint8Array(list.length);
+  for (let i = 0; i < list.length; i++) {
+    const entry = list[i];
+    if (typeof entry !== 'number' || (entry & 0xff) !== entry) return undefined;
+    bytes[i] = entry;
+  }
+  return own(bytes);
+}
+
+/** Where a copy stands on the way to `files[].bytes` of a publication; bytes exist nowhere else. */
+export type ContentPlace = 'arguments' | 'files' | 'file' | 'bytes';
+function placeOf(parent: ContentPlace | undefined, key: string): ContentPlace | undefined {
+  if (parent === 'arguments' && key === 'files') return 'files';
+  return parent === 'file' && key === 'bytes' ? 'bytes' : undefined;
+}
+
+/**
+ * An owned JSON snapshot, refusing non-JSON, accessors and cyclic inputs. At `files[].bytes` the
+ * snapshot holds a `Uint8Array` of its own: a later write to the input never reaches the copy.
+ */
+export function copyJson(value: unknown, place?: ContentPlace, ancestors = new Set<object>()): JsonValue {
   if (typeof value === 'string') { assertWellFormed(value); return value; }
   if (value === null || typeof value === 'boolean') return value;
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (typeof value !== 'object' || value === null || ancestors.has(value)) throw new ArtifactProfileInputError();
+  if (place === 'bytes') {
+    const bytes = isPackageBytes(value) ? own(new Uint8Array(value)) : Array.isArray(value) ? packBytes(value) : undefined;
+    if (bytes) return bytes as unknown as JsonValue;
+  }
   ancestors.add(value);
   try {
     if (Array.isArray(value)) {
-      return Array.from(value, (entry) => copyJson(entry, ancestors));
+      return Array.from(value, (entry) => copyJson(entry, place === 'files' ? 'file' : undefined, ancestors));
     }
     if (!isRecord(value) || Object.getOwnPropertySymbols(value).length) throw new ArtifactProfileInputError();
     const out: Record<string, JsonValue> = {};
@@ -35,33 +79,64 @@ export function copyJson(value: unknown, ancestors = new Set<object>()): JsonVal
       assertWellFormed(key);
       const descriptor = Object.getOwnPropertyDescriptor(value, key)!;
       if (!('value' in descriptor)) throw new ArtifactProfileInputError();
-      Object.defineProperty(out, key, { value: copyJson(descriptor.value, ancestors), enumerable: true,
+      Object.defineProperty(out, key, { value: copyJson(descriptor.value, placeOf(place, key), ancestors), enumerable: true,
         writable: true, configurable: true });
     }
     return out;
   } finally { ancestors.delete(value); }
 }
 
+/** Bytes are left as they are: `Object.freeze` refuses a typed array that holds elements. */
 export function freezeDeep<T>(value: T): T {
-  if (value !== null && typeof value === 'object') {
+  if (value !== null && typeof value === 'object' && !ArrayBuffer.isView(value)) {
     for (const child of Object.values(value)) freezeDeep(child);
     Object.freeze(value);
   }
   return value;
 }
 
-/** Command/profile codec: objects sort recursively; arrays retain order. */
-export function orderedJson(value: unknown): string {
-  const canonicalize = (entry: JsonValue): string => {
-    if (Array.isArray(entry)) return `[${entry.map(canonicalize).join(',')}]`;
-    if (entry !== null && typeof entry === 'object') {
-      return `{${Object.keys(entry).sort().map((key) =>
-        `${JSON.stringify(key)}:${canonicalize(entry[key]!)}`).join(',')}}`;
+const PIECE = 64 * 1024;
+/** Decimal digits of each byte, so that the loop below allocates nothing for each byte. */
+const DIGITS = Array.from({ length: 256 }, (_, byte) => Uint8Array.from(String(byte), (digit) => digit.charCodeAt(0)));
+
+/**
+ * Command/profile codec: objects sort recursively, arrays retain order, and bytes are written as the
+ * list of integers they stand for. The hash is fed in pieces, so no string holds the whole value.
+ * `value` must be a copy this package owns.
+ */
+export function ownedDigest(value: unknown): string {
+  const hash = createHash('sha256');
+  let text = '';
+  const flush = (): void => { hash.update(text, 'utf8'); text = ''; };
+  const write = (part: string): void => { text += part; if (text.length >= PIECE) flush(); };
+  const writeBytes = (bytes: Uint8Array): void => {
+    flush();
+    const piece = Buffer.allocUnsafe(PIECE);
+    let used = 0;
+    for (let i = 0; i < bytes.length; i++) {
+      if (used > PIECE - 4) { hash.update(piece.subarray(0, used)); used = 0; }
+      if (i > 0) piece[used++] = 0x2c;
+      const digits = DIGITS[bytes[i]];
+      for (let d = 0; d < digits.length; d++) piece[used++] = digits[d];
     }
-    return JSON.stringify(entry);
+    hash.update(piece.subarray(0, used));
   };
-  return canonicalize(copyJson(value));
+  const visit = (entry: JsonValue): void => {
+    if (isPackageBytes(entry)) { write('['); writeBytes(entry); write(']'); return; }
+    if (Array.isArray(entry)) {
+      write('[');
+      entry.forEach((child, i) => { if (i > 0) write(','); visit(child); });
+      write(']');
+    } else if (entry !== null && typeof entry === 'object') {
+      write('{');
+      Object.keys(entry).sort().forEach((key, i) => { write(`${i > 0 ? ',' : ''}${JSON.stringify(key)}:`); visit(entry[key]!); });
+      write('}');
+    } else write(JSON.stringify(entry));
+  };
+  visit(value as JsonValue);
+  flush();
+  return hash.digest('hex');
 }
 export function orderedDigest(value: unknown): string {
-  return createHash('sha256').update(orderedJson(value), 'utf8').digest('hex');
+  return ownedDigest(copyJson(value));
 }

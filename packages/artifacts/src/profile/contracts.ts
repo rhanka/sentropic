@@ -69,6 +69,11 @@ export interface CompiledArtifactsProfile extends EffectiveArtifactProfile {
   readonly schemas: Readonly<Partial<Record<ArtifactCapabilityName, ArtifactSchema>>>;
   readonly idempotency: Readonly<Partial<Record<ArtifactCapabilityName,
     { readonly required: true; readonly scope: 'principal' }>>>;
+  /**
+   * The normalized arguments, frozen. Content is the one exception to both the JSON types and the freeze:
+   * `files[].bytes` is a `Uint8Array`, which `Object.freeze` refuses. Each call returns its own copy of
+   * the bytes, so a write to the input or to another result never changes this one.
+   */
   validate(name: string, args: unknown, envelopeKey?: string,
     options?: { deferPrecondition: true }): Readonly<Record<string, JsonValue>>;
   assertSelected(name: string): asserts name is ArtifactCapabilityName;
