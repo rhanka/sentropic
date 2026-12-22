@@ -113,8 +113,10 @@ export const readPrivateFile = (stateDir: string, file: string): string | null =
   }
 };
 
-/** Replace a private file as a whole: written aside, synced, then renamed over it. */
-export const writePrivateFile = (stateDir: string, file: string, data: string): void => {
+/** Replace a private file as a whole: written aside, synced, then renamed over it. `replaceable` skips the
+ * sync, so a power cut may lose the file. Only the session note of a hook uses it, because a hook must not
+ * wait for a slow disk. Tokens, keys and the enrolment never use it. */
+export const writePrivateFile = (stateDir: string, file: string, data: string, replaceable = false): void => {
   createFolders(stateDir, file);
   readPrivateFile(stateDir, file); // an unsafe incumbent is refused, not replaced
   const aside = `${file}.${randomBytes(8).toString('hex')}.tmp`;
@@ -123,7 +125,7 @@ export const writePrivateFile = (stateDir: string, file: string, data: string): 
     try {
       fchmodSync(fd, 0o600);
       writeFileSync(fd, data);
-      fsyncSync(fd);
+      if (!replaceable) fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
@@ -132,6 +134,7 @@ export const writePrivateFile = (stateDir: string, file: string, data: string): 
     rmSync(aside, { force: true });
     throw error;
   }
+  if (replaceable) return;
   const folder = openSync(dirname(file), constants.O_RDONLY);
   try { fsyncSync(folder); } finally { closeSync(folder); }
 };
