@@ -147,7 +147,7 @@ REMOTE_JOB_RUN_DIR := $(REMOTE_REPO_DIR)/tmp/remote-job-run
 REMOTE_RENDER_DIR := $(REMOTE_REPO_DIR)/tmp/remote-manifests
 REMOTE_MANIFEST_TESTS := tests/activation-render.test.ts tests/copy-manifests.test.ts tests/credential-projection.test.ts tests/image-contract.test.ts tests/overlay-contract.test.ts tests/manifests.test.ts tests/role-names.test.ts
 # Exact pass total, as for the database legs. Update with any test change.
-REMOTE_MANIFEST_EXPECTED_PASS := 76
+REMOTE_MANIFEST_EXPECTED_PASS := 122
 REMOTE_PIPELINE_TESTS := tests/pipeline.test.ts tests/workflow-contract.test.ts
 # Both functions in one pod (deploy/k8s/joint).
 REMOTE_MANIFEST_TESTS += tests/joint-manifests.test.ts
