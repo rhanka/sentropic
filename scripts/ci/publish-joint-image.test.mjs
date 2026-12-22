@@ -95,6 +95,19 @@ test('should refuse any source but a main push of this repository, and any image
   }, { localId: `sha256:${'e'.repeat(64)}` });
 });
 
+// The scan comes first: a finding must show even when a later suite is red.
+const imageGates = ['build-joint-image', 'scan-joint-image', 'typecheck-joint lint-joint test-joint ', 'test-joint-image ',
+  'traffic-joint-image', 'heap-joint-image', 'test-joint-image-remote', 'pages,remote'];
+
+test('should run every gate of the validation even when another one is red, and still fail', () => {
+  const { steps } = ci.jobs['validate-joint'];
+  const at = imageGates.map((name) => steps.findIndex((step) => step.run?.includes(name)));
+  assert.ok(at.every((index, rank) => index >= 0 && (rank === 0 || index > at[rank - 1])), String(at));
+  assert.equal(steps[at[0]].id, 'build');
+  for (const index of at.slice(1)) assert.equal(steps[index].if, "${{ !cancelled() && steps.build.outcome == 'success' }}", steps[index].name);
+  for (const step of steps) assert.equal(step['continue-on-error'], undefined);
+});
+
 test('should run every image gate before the credentials, on main pushes only', () => {
   const job = ci.jobs['publish-joint-image'];
   assert.deepEqual(job.permissions, { contents: 'read', packages: 'write' });
@@ -103,7 +116,7 @@ test('should run every image gate before the credentials, on main pushes only', 
   assert.deepEqual(holders, job.steps.slice(-3, -2), 'only the login, right before the publication, reads the token');
   assert.equal(job.steps[0].with['persist-credentials'], false);
   const runs = job.steps.map((step) => step.run ?? '').join('\n');
-  const order = ['build-joint-image', 'test-joint-image', 'traffic-joint-image', 'test-joint-image-remote', 'pages,remote', 'scan-joint-image', 'docker-login', 'publish-joint-image.mjs'].map((name) => runs.indexOf(name));
+  const order = [...imageGates, 'docker-login', 'publish-joint-image.mjs'].map((name) => runs.indexOf(name));
   assert.ok(order.every((at, index) => at >= 0 && (index === 0 || at > order[index - 1])), String(order));
   for (const step of job.steps) assert.deepEqual([step.if, step['continue-on-error']], [undefined, undefined]);
   const selected = (event, ref, changes, inputs) => workflowExpected(ci, { event, ref, changes, inputs })
