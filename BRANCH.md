@@ -44,7 +44,7 @@ Give `@sentropic/cluster-mesh` the part of the single local service that records
 - `attention` BRMEM-Q5: no version bump here; lot A5 owns the manifests.
 - `attention` BRMEM-Q6: residual risk, to be shown to the owner, not accepted by him yet: every guard is at the level of his account. A program running under it can read the recorded sessions and the tokens, and an agent that controls a terminal can type the displayed code. The enrolment screen says so; closing it needs another account for the service.
 - `attention` BRMEM-Q7: a hook may retry a message only before any newer event of the session, and never stores it for later: an older message sent again is recorded again.
-- `attention` BRMEM-Q10: a stop waits for the opening journal, 10 to 36 s for one year of events; the stop limit of the unit (lane S1) must be longer, or the message is lost with the process.
+- `closed` BRMEM-Q10: a stop waits for the opening journal, 10 to 36 s for one year of events. Decided: `TimeoutStopSec=60`, and lane S1 waits at most 45 s for an opening that holds accepted messages.
 - `attention` BRMEM-Q8: a crash between the sealed turn and the journal commit blocks the session (review finding I5). Lot A2 writes both in one transaction; until it is merged with this lot, no real enrolment.
 - `closed` BRMEM-Q9: review finding I4 is answered by A2: `createMemoryService` awaits the index, so there is no `onJournalOpen` option.
 
@@ -83,6 +83,7 @@ Give `@sentropic/cluster-mesh` the part of the single local service that records
   - [x] N1: a stop waits for every message received, also while the journal opens.
   - [x] N2: the enrolment is read again just before the recall.
   - [x] N3: token files are synced again; the tests write fewer files instead.
+  - [x] R1: the enrolment and the sharing right are read once more before the block is sent.
   - [x] N4: `status` and `doctor` name the states `starting`, `restarting` and `degraded` of the service.
 - [x] **Lot N — Final validation**
   - [x] `make test-cluster-mesh SCOPE=tests/memory-host ENV=test-memory-host-core`
