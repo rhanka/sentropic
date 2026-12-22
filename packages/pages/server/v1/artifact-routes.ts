@@ -13,6 +13,7 @@ import { COMMENTS_LIST_TOOL_NAME, commentsListTool, runCommentsList } from './co
 import { verifyPagesMcpActor } from './mcp-auth.ts';
 
 const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
+const uploadIdPattern = new RegExp(`^${uuid}$`);
 const uploadPath = new RegExp(`^/api/v1/artifacts/upload/(${uuid})(/exchange|/files|/files/(${uuid})/commit)?$`);
 const confirmationPath = new RegExp(`^${deleteConfirmationPath}(${uuid})$`);
 export const pagesMcpPath = '/api/v1/mcp/apps/pages';
@@ -22,6 +23,7 @@ const writeScope = 'pages:artifacts:write';
 
 type Application = ReturnType<typeof createPagesArtifactApplication>;
 type Actor = SiteActor & { scopes: readonly string[] };
+type Turn = (owner: string) => Promise<void>;
 export type PagesArtifactHost = Pick<Application, 'profile' | 'confirmation' | 'upload'> & {
   storageScopeId: string;
   actor(request: Request): Promise<Actor | null>;
@@ -55,13 +57,15 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
   const mcpTools = new Map<string, { name: string }>([...tools, [COMMENTS_LIST_TOOL_NAME, commentsListTool]]);
   const mcpTool = (name: string) => name === COMMENTS_LIST_TOOL_NAME;
 
-  // The place for large bodies also covers bytes read from the storage. A revert or an edit of a small
-  // release does without it, so that it is not refused during a large upload. Its size comes from the
-  // release itself; everywhere else the size is only declared, or not known before the bytes are loaded.
+  // The place for large bodies also covers bytes read from the storage. A call whose files are known to
+  // be small does without it, so that it never waits: a small staged file, a revert to a small release or
+  // an edit of one. Their size comes from the storage; everywhere else it is only declared, or not known
+  // before the bytes are loaded.
   // Returns the refusal of an edit whose release would end the process.
-  async function claimStorage(name: ArtifactsToolName, input: unknown, actor: Actor, claim: () => void) {
+  async function claimStorage(name: ArtifactsToolName, input: unknown, actor: Actor, turn: Turn) {
     const args = (input ?? {}) as Record<string, unknown>;
     if (!readsStorage(name, args)) return;
+    if (name === 'artifacts_commit_upload' && typeof args.uploadId === 'string' && await isSmallUpload(args.uploadId)) return;
     const edits = name === 'artifacts_publish';
     const releaseId = edits ? args.expectedCurrentReleaseId : name === 'artifacts_revert' && args.targetReleaseId;
     const release = typeof args.artifactId === 'string' && typeof releaseId === 'string'
@@ -73,7 +77,13 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     }
     // An edit of another release than the current one ends in a conflict, which loads the current one.
     if (release && release.text + release.other <= largeBodyBytes && (!edits || await isCurrent(args.artifactId, releaseId, actor))) return;
-    claim();
+    await turn(userKeyFor(actor.iss, actor.sub));
+  }
+
+  // The signed upload address accepts exactly this number of bytes.
+  async function isSmallUpload(uploadId: string) {
+    const session = uploadIdPattern.test(uploadId) ? await host.upload.sessions.get(uploadId) : undefined;
+    return session !== undefined && session.maxSize <= largeBodyBytes;
   }
 
   async function releaseSize(artifactId: string, releaseId: string, actor: Actor) {
@@ -96,7 +106,7 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     return found.ok && (found.result.body as { releaseId?: string }).releaseId === releaseId;
   }
 
-  async function mcp(request: Request, actor: Actor, read: () => Promise<Record<string, unknown>>, claim: () => void) {
+  async function mcp(request: Request, actor: Actor, read: () => Promise<Record<string, unknown>>, turn: Turn) {
     const message = await read();
     const id = message.id;
     const failure = (code: number, message: string) => Response.json({
@@ -149,7 +159,7 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
         }
         if (readOnly && !allowedDuringCutover(name)) return error(503, 'pages_read_only');
         if (!uploadPageEnabled(name)) return error(503, 'browser_upload_unavailable');
-        const refused = await claimStorage(name, args.arguments, actor, claim);
+        const refused = await claimStorage(name, args.arguments, actor, turn);
         if (refused) return refused;
         const result = await host.invoke(name, args.arguments ?? {}, actor);
         const projected = projectArtifactHttpOutcome(result, true).body;
@@ -161,7 +171,7 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
   }
 
   async function upload(request: Request, actor: Actor, match: RegExpExecArray,
-    read: () => Promise<Record<string, unknown>>, claim: () => void) {
+    read: () => Promise<Record<string, unknown>>, turn: Turn) {
     const { origin } = new URL(request.url);
     const [ , pageSessionId, operation, uploadId ] = match;
     const method = request.method;
@@ -223,7 +233,7 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
         return Response.json(file, { status: 201 });
       }
       if (typeof digest !== 'string' || typeof idempotencyKey !== 'string') return error(400, 'invalid_request');
-      claim();
+      if (!await isSmallUpload(uploadId)) await turn(userKeyFor(actor.iss, actor.sub));
       const committed = await service.commitFile({ ...call, path, mimeType, size, digest, idempotencyKey, uploadId });
       return Response.json({ path, mimeType, size, digest, uploadId: committed.uploadId });
     } catch (cause) {
@@ -237,9 +247,9 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     }
   }
 
-  /** `claim` takes the place for one large body, or throws when another request holds it. */
+  /** `turn` waits for the single place for large bodies, and throws when it does not come in time. */
   return async (request: Request, read: () => Promise<Record<string, unknown>>,
-    claim: () => void = () => undefined): Promise<Response | undefined> => {
+    turn: Turn = async () => undefined): Promise<Response | undefined> => {
     const url = new URL(request.url);
     const path = url.pathname;
     const uploadMatch = uploadPath.exec(path);
@@ -276,19 +286,19 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
         return mcpAuth.challenge(new McpAuthError(403, 'insufficient_scope',
           'Missing required scope.', { requiredScopes: [readScope] }));
       }
-      return mcp(request, actor, read, claim);
+      return mcp(request, actor, read, turn);
     }
     const actor = await host.actor(request);
     if (!actor) return path === pagesMcpPath
       ? new Response(null, { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } }) : error(401, 'unauthorized');
     if (path === pagesMcpPath) {
       if (!actor.scopes.some((scope) => scope === readScope || scope === writeScope)) return error(403, 'insufficient_scope');
-      return mcp(request, actor, read, claim);
+      return mcp(request, actor, read, turn);
     }
     if (uploadMatch || confirmationMatch) {
       if (!actor.scopes.includes(writeScope)) return error(403, 'forbidden');
       if (readOnly) return error(503, 'pages_read_only');
-      if (uploadMatch) return browserUpload ? upload(request, actor, uploadMatch, read, claim) : error(503, 'browser_upload_unavailable');
+      if (uploadMatch) return browserUpload ? upload(request, actor, uploadMatch, read, turn) : error(503, 'browser_upload_unavailable');
       const ref = confirmationMatch![1];
       const actorId = userKeyFor(actor.iss, actor.sub);
       if (method === 'POST') return await host.confirmation.approve(ref, actorId)
@@ -310,7 +320,7 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     if (!uploadPageEnabled(name)) return error(503, 'browser_upload_unavailable');
     const { workspaceRef, ...args } = method === 'GET' ? Object.fromEntries(url.searchParams) : await read();
     if (workspaceRef !== undefined && workspaceRef !== 'personal') return error(403, 'forbidden');
-    const refused = await claimStorage(name, args, actor, claim);
+    const refused = await claimStorage(name, args, actor, turn);
     if (refused) return refused;
     const result = projectArtifactHttpOutcome(await host.invoke(name, args, actor), true);
     return Response.json(result.body, { status: result.status });
