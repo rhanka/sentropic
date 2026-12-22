@@ -21,7 +21,7 @@ const alone = {
 // Pages in the same pod (deploy/k8s/joint). tests/joint-manifests.test.ts holds the
 // exact list of what it adds; here Remote's own contract must still hold in full.
 const joint: typeof alone = {
-  budget: { requests: { cpu: '150m', memory: '256Mi' }, limits: { cpu: '1500m', memory: '1Gi' } },
+  budget: { requests: { cpu: '150m', memory: '256Mi' }, limits: { cpu: '1500m', memory: '1280Mi' } },
   ports: [...alone.ports, { name: 'pages', containerPort: 8081 }, { name: 'joint-health', containerPort: 9091 }],
   probes: 'joint-health',
   kinds: ['ConfigMap', 'Service'],
