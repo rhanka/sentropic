@@ -13,7 +13,7 @@ import type { SqliteConnection } from './connection.js';
 /** `cm_scopes.state` of a scope held in rows. The version 1 reader refuses it. */
 export const SQLITE_SCOPE_ROWS_HEADER = JSON.stringify({ version: '2' });
 export const SCOPE_ROWS_PER_STATEMENT = 500;
-export const SCOPE_CHARS_PER_STATEMENT = 1_048_576;
+export const SCOPE_BYTES_PER_STATEMENT = 1_048_576;
 
 type ScopeRowId = readonly [kind: string, entryKey: string, seq: number];
 type ScopeRow = readonly [...ScopeRowId, value: string];
@@ -76,9 +76,10 @@ const DELETE_ROWS = `DELETE FROM cm_scope_rows WHERE (scope_key, kind, entry_key
 const runBatched = (db: SqliteConnection, sql: string, scopeKey: string, rows: readonly (ScopeRow | ScopeRowId)[]): void => {
   for (let start = 0; start < rows.length;) {
     let end = start;
-    for (let chars = 0; end < rows.length && end - start < SCOPE_ROWS_PER_STATEMENT; end += 1) {
-      chars += rows[end]![1].length + (rows[end]![3]?.length ?? 0);
-      if (end > start && chars > SCOPE_CHARS_PER_STATEMENT) break;
+    for (let bytes = 0; end < rows.length && end - start < SCOPE_ROWS_PER_STATEMENT; end += 1) {
+      // As sent: the rows are JSON text inside a JSON request.
+      bytes += Buffer.byteLength(JSON.stringify(JSON.stringify(rows[end])));
+      if (end > start && bytes > SCOPE_BYTES_PER_STATEMENT) break;
     }
     const { changes } = db.prepare(sql).run(scopeKey, JSON.stringify(rows.slice(start, end)));
     if (Number(changes) !== end - start) {
@@ -98,10 +99,10 @@ export const writeScopeChanges = (db: SqliteConnection, scopeKey: string, change
 // page ends at 500 rows, or with the row that reaches the size bound: the
 // connection rescans its whole buffer per 64 KiB, so one large reply is slow.
 const READ_PAGE = `SELECT position, kind, entry_key AS entryKey, seq, value FROM (
-    SELECT *, SUM(length(value)) OVER (ORDER BY position) AS chars FROM (
+    SELECT *, SUM(length(CAST(value AS BLOB))) OVER (ORDER BY position) AS bytes FROM (
       SELECT rowid AS position, kind, entry_key, seq, value FROM cm_scope_rows
       WHERE rowid > ? AND +scope_key = ? ORDER BY rowid LIMIT ${SCOPE_ROWS_PER_STATEMENT}))
-  WHERE chars - length(value) < ${SCOPE_CHARS_PER_STATEMENT} ORDER BY position`;
+  WHERE bytes - length(CAST(value AS BLOB)) < ${SCOPE_BYTES_PER_STATEMENT} ORDER BY position`;
 
 const refuse = (reason: string): never => {
   throw new CanonicalOwnershipError('open-refused', `SQLite scope rows are malformed: ${reason}`);
@@ -126,16 +127,17 @@ export const readScopeRows = (db: SqliteConnection, scopeKey: string): BackendSc
     if (rows.length === 0) break;
     last = rows.at(-1)!.position;
     for (const { kind, entryKey, seq, value } of rows) {
+      // The kind comes from the file: check it before a message quotes it.
+      if (kind !== 'chain' && kind !== 'chain-record' && !Object.hasOwn(MAP_KINDS, kind)) return refuse('unknown kind');
       const key = parse(entryKey);
       const entry = parse(value);
-      if (typeof key !== 'string' || typeof entry !== 'object' || entry === null) return refuse(`a ${kind} row has the wrong shape`);
+      if (typeof key !== 'string' || typeof entry !== 'object' || entry === null || Array.isArray(entry)) return refuse(`a ${kind} row has the wrong shape`);
       if (kind === 'chain-record') {
         if (!records.has(key)) records.set(key, new Map());
         records.get(key)!.set(seq, entry as BackendChainRecord);
       } else if (seq !== 0) refuse(`a ${kind} row has a position`);
       else if (kind === 'chain') chains.set(key, entry as BackendChainState & { length: number });
-      else if (Object.hasOwn(MAP_KINDS, kind)) (state[MAP_KINDS[kind as MapKind]] as Map<string, unknown>).set(key, entry);
-      else refuse(`unknown kind ${kind}`);
+      else (state[MAP_KINDS[kind as MapKind]] as Map<string, unknown>).set(key, entry);
     }
   }
   for (const key of records.keys()) if (!chains.has(key)) refuse('a chain record has no chain');
