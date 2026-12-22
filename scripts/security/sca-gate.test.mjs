@@ -143,6 +143,22 @@ test('should exclude GHSA-p4f5-76q4-ffq7 from Vite locks including dev, docs and
   for (const { catalog, key, lock } of catalogProfiles(repoRoot)) check(`${catalog}:${key}`, lock);
 });
 
+test('should exclude GHSA-wp8c-jm64-5g84 from parse5 locks including dev and CI tools', () => {
+  // The gate audits runtime locks with --omit=dev, but the api and ui scans include jsdom.
+  let seen = 0;
+  const check = (source, lock) => {
+    for (const [location, pkg] of Object.entries(lock.packages)) {
+      if (!/(^|\/)node_modules\/parse5$/.test(location)) continue;
+      seen += 1;
+      assert.ok(!inRange(pkg.version, '>=7.0.0, <8.1.1'),
+        `${source} resolves ${location} to vulnerable parse5 ${pkg.version}`);
+    }
+  };
+  for (const file of walkLocks(repoRoot)) check(file, JSON.parse(readFileSync(path.join(repoRoot, file), 'utf8')));
+  for (const { catalog, key, lock } of catalogProfiles(repoRoot)) check(`${catalog}:${key}`, lock);
+  assert.ok(seen > 0, 'at least one parse5 resolution is checked');
+});
+
 test('should clean every field of annotation and issue templates', () => {
   const evil = { severity: 'high\n::error::s', package: 'p\r\n::warning::x', version: '1::2', dir: 'd\n::e', ghsa: 'G\n::g', title: 't\n::t', expired: true };
   for (const out of [issueLine(evil), errorAnnotation(evil).replace(/^::error::/, '')]) {
