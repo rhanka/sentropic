@@ -97,7 +97,8 @@ test('should refuse any source but a main push of this repository, and any image
 
 // The scan comes first: a finding must show even when a later suite is red.
 const imageGates = ['build-joint-image', 'scan-joint-image', 'typecheck-joint lint-joint test-joint ', 'test-joint-image ',
-  'traffic-joint-image', 'heap-joint-image', 'test-joint-image-remote', 'pages,remote'];
+  'traffic-joint-image', 'heap-joint-image', ' test-joint-image-remote', 'pages,remote',
+  'browser-joint-image-remote', 'interop-joint-image-remote'];
 
 test('should run every gate of the validation even when another one is red, and still fail', () => {
   const { steps } = ci.jobs['validate-joint'];
@@ -124,6 +125,9 @@ test('should run every image gate before the credentials, on main pushes only', 
   const order = [...imageGates, 'docker-login', 'publish-joint-image.mjs'].map((name) => runs.indexOf(name));
   assert.ok(order.every((at, index) => at >= 0 && (index === 0 || at > order[index - 1])), String(order));
   for (const step of job.steps) assert.deepEqual([step.if, step['continue-on-error']], [undefined, undefined]);
+  // A red validate-pages stops the publication; a skipped one only when it had nothing to run.
+  assert.deepEqual(job.needs, ['changes', 'validate-pages']);
+  assert.match(job.if, /needs\.validate-pages\.result == 'success' \|\| \(needs\.validate-pages\.result == 'skipped' &&/);
   const selected = (event, ref, changes, inputs) => workflowExpected(ci, { event, ref, changes, inputs })
     .find((row) => row.job === 'publish-joint-image').selected;
   for (const lane of ['pages', 'remote', 'global']) {
