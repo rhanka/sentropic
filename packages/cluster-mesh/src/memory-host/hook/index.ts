@@ -12,7 +12,7 @@ import { genericAdapter } from './generic.js';
 import { museAdapter } from './muse.js';
 import { ownerTextOf, promptDigest } from './owner-text.js';
 import { createScreen, type Screen } from './screen.js';
-import { createSessionStore } from './session-state.js';
+import { createSessionStore, type SessionState } from './session-state.js';
 import { vibeAdapter } from './vibe.js';
 
 export type { HookAdapter, HookEnv, HookOutput, HookReading, HookStep } from './adapter.js';
@@ -23,30 +23,44 @@ export const HOOK_ADAPTERS: ReadonlyMap<string, HookAdapter> = new Map(Object.en
 }));
 export const findHookAdapter = (cli: string): HookAdapter | undefined => HOOK_ADAPTERS.get(cli) ?? (isMemoryCliId(cli) ? genericAdapter : undefined);
 
-export interface MemoryCall { readonly operation: 'hook'; readonly token: string; readonly message: HookMessageV1 }
+export interface MemoryCall { readonly operation: 'hook' | 'status'; readonly token?: string; readonly message?: HookMessageV1 }
 export interface HookHost {
   /** The private folder of the memory. */
   readonly stateDir: string;
   /** `callLocal` of the local service. The token goes beside the message, never inside it. */
-  readonly call: (socket: 'memory', call: MemoryCall, options: { readonly timeoutMs: number }) => Promise<unknown>;
+  readonly call: (socket: 'memory' | 'control', call: MemoryCall, options: { readonly timeoutMs: number }) => Promise<unknown>;
   readonly clock?: () => Date;
+  /** When the hook must have answered, on the clock of `performance.now()`. By default, a full time from now. */
+  readonly limitAt?: number;
 }
 export interface HookRequest { readonly cli: string; readonly input: string; readonly env: HookEnv }
 
-/** Claude Code gives 1.5 s to its end hooks, codex 1 s; every other hook must end within 2 s, start of the process included. */
-export const HOOK_BUDGET_MS = 1_400;
-export const END_BUDGET_MS = 600;
+/** The whole hook, start of the process included. */
+export const HOOK_LIMIT_MS = 1_800;
+const TEXT_MS = 500;
+/** A text leaves even when the time is used up: this is enough to hand it to the service. */
+const TEXT_LEAST_MS = 150;
+const RECALL_MS = 1_200;
+const STATUS_MS = 200;
 const RETRY_MS = 500;
 const RETRY_EVERY_MS = 50;
-const NOT_THERE_YET: readonly unknown[] = ['local-socket-missing', 'local-socket-refused'];
+/** Nothing was taken: the socket is not there, or the service refuses because it opens. */
+const NOT_THERE_YET: readonly unknown[] = ['local-socket-missing', 'local-socket-refused', 'memory-opening'];
+/** The states of the memory module in `cluster-mesh status`. Any other one is off. */
+const [OPENING, ON]: readonly (readonly unknown[])[] = [['starting', 'restarting', 'degraded'], ['serving', 'running']];
+/** Reasons that pass by themselves. The others, an expired access for instance, need the owner even when the service works. */
+const PASSING: readonly unknown[] = ['local-call-timeout', 'memory-recall-unavailable', 'memory-nothing-to-record', 'memory-store-busy'];
+const LATER = 'The recall comes with your next message.';
+const NOT_EMPTY = 'The memory of earlier sessions could not be read now. Do not conclude that it is empty.';
 const MAX_BLOCK_BYTES = 7_500;
 const MAX_SCHEDULED = 64;
 const REASON = /^[a-z][a-z0-9-]{0,63}$/;
+const isReason = (value: unknown): value is string => typeof value === 'string' && REASON.test(value);
 
 const wait = (ms: number): Promise<void> => new Promise((done) => { setTimeout(done, ms); });
 const codeOf = (error: unknown): string => {
   const code = (error as { readonly code?: unknown } | null)?.code;
-  return typeof code === 'string' && REASON.test(code) ? code : 'memory-service-unavailable';
+  return isReason(code) ? code : 'memory-service-unavailable';
 };
 class HookFault extends Error { constructor(readonly code: string) { super(code); } }
 
@@ -58,24 +72,25 @@ const isDelegated = (cli: string, env: HookEnv): boolean => Boolean(env.REMOTE_J
 const readReply = (value: unknown): HookReplyV1 => {
   const reply = isJson(value) ? value : {};
   const known = reply.schemaVersion === 'sentropic.memory-hook-reply/v1' && ['recorded', 'duplicate', 'off', 'degraded'].includes(reply.state as string)
-    && (reply.reason === undefined || (typeof reply.reason === 'string' && REASON.test(reply.reason)))
+    && (reply.reason === undefined || isReason(reply.reason))
     && (reply.block === undefined || (typeof reply.block === 'string' && Buffer.byteLength(reply.block) <= MAX_BLOCK_BYTES));
   if (!known) throw new HookFault('memory-reply-invalid');
   return reply as unknown as HookReplyV1;
 };
 
-/** One call. Only a socket that is not there is tried again: a message that may have left is never sent twice. */
-const send = async (host: HookHost, call: MemoryCall, deadline: number): Promise<HookReplyV1> => {
-  const retryUntil = performance.now() + RETRY_MS;
+/** One call. Only one that nobody took is tried again, before the hook ends: a message that may have left is never sent twice. */
+const send = async (host: HookHost, socket: 'memory' | 'control', call: MemoryCall, waitMs: number): Promise<unknown> => {
+  const deadline = performance.now() + waitMs;
+  const retryUntil = Math.min(deadline, performance.now() + RETRY_MS);
   for (;;) {
     const timeoutMs = Math.floor(deadline - performance.now());
     if (timeoutMs <= 0) throw new HookFault('local-call-timeout');
     let timer: NodeJS.Timeout | undefined;
     try {
       const late = new Promise<never>((_done, fail) => { timer = setTimeout(() => fail(new HookFault('local-call-timeout')), timeoutMs); });
-      return readReply(await Promise.race([host.call('memory', call, { timeoutMs }), late]));
+      return await Promise.race([host.call(socket, call, { timeoutMs }), late]);
     } catch (error) {
-      if (!NOT_THERE_YET.includes(codeOf(error)) || performance.now() + RETRY_EVERY_MS > Math.min(retryUntil, deadline)) throw error;
+      if (!NOT_THERE_YET.includes(codeOf(error)) || performance.now() + RETRY_EVERY_MS > retryUntil) throw error;
     } finally {
       clearTimeout(timer);
     }
@@ -83,11 +98,44 @@ const send = async (host: HookHost, call: MemoryCall, deadline: number): Promise
   }
 };
 
+interface ModuleStatus { readonly state?: unknown; readonly reason?: unknown }
+/** What `control.sock` says of the memory module. Empty when nobody answers. */
+const moduleStatus = async (host: HookHost, waitMs: number): Promise<ModuleStatus> => {
+  try {
+    const { modules } = await send(host, 'control', { operation: 'status' }, waitMs) as { readonly modules?: { readonly memory?: ModuleStatus } };
+    return modules?.memory ?? {};
+  } catch {
+    return {};
+  }
+};
+
+/** What the owner and the model read when no block came. */
+const withoutBlock = (notice: string): HookOutput => ({ notice, block: NOT_EMPTY });
+
+type Tell = (moment: HookMessageV1['moment'], waitMs: number, screened?: ReturnType<Screen>) => Promise<HookReplyV1>;
+
+/** Ask for the block. `announced` is false when it is asked again at a message of the owner: a failure then stays silent. */
+const recall = async (host: HookHost, tell: Tell, moment: 'start' | 'compacted', announced: boolean, limitAt: number): Promise<HookOutput & { readonly served: boolean }> => {
+  let reason: string;
+  try {
+    const reply = await tell(moment, Math.min(RECALL_MS, limitAt - performance.now() - (announced ? STATUS_MS : 0)));
+    reason = reply.reason ?? reply.state;
+    if (reply.block) return { served: true, block: reply.block, ...(announced && (reply.state === 'off' || reply.state === 'degraded') ? { notice: `Memory off: ${reason}` } : {}) };
+  } catch (error) {
+    reason = codeOf(error);
+  }
+  if (!announced) return { served: false };
+  const { state, reason: cause } = reason === 'memory-opening' ? { state: 'starting', reason: undefined } : await moduleStatus(host, Math.min(STATUS_MS, limitAt - performance.now()));
+  if (OPENING.includes(state)) return { served: false, ...withoutBlock(`Memory is opening. ${LATER}`) };
+  if (ON.includes(state) && PASSING.includes(reason)) return { served: false, ...withoutBlock(`Memory is slow. ${LATER}`) };
+  return { served: false, ...withoutBlock(`Memory off: ${ON.includes(state) ? reason : [cause, state, reason].find(isReason) ?? reason}`) };
+};
+
 const serve = async (cli: string, reading: HookReading, host: HookHost): Promise<HookOutput> => {
   const { sessionId, steps, opensIn } = reading;
   if (sessionId.length === 0 || sessionId.length > 512) return {};
+  const limitAt = host.limitAt ?? performance.now() + HOOK_LIMIT_MS;
   const ends = steps.some(({ moment }) => moment === 'end');
-  const deadline = performance.now() + (ends ? END_BUDGET_MS : HOOK_BUDGET_MS);
   const sessions = createSessionStore(host.stateDir, (host.clock ?? (() => new Date()))());
   const known = opensIn === undefined ? sessions.read(cli, sessionId) : undefined;
   const startFolder = reading.startFolder ?? opensIn ?? known?.folder;
@@ -96,35 +144,41 @@ const serve = async (cli: string, reading: HookReading, host: HookHost): Promise
   if (ends || opensIn !== undefined) sessions.remove(cli, sessionId);
   if (!access.ok && access.reason === 'memory-enrollment-absent') return {};
 
+  const opening = steps.find(({ moment, once }) => (moment === 'start' || moment === 'compacted') && !(once === true && known?.announced === true));
   const scheduled = [...new Set([...(known?.scheduled ?? []), ...(reading.scheduled ?? []).map(promptDigest)])].slice(-MAX_SCHEDULED);
-  const due = steps.filter(({ once }) => once !== true || known?.served !== true);
-  const served = known?.served === true || steps.some(({ once }) => once === true);
-  const learned = scheduled.join() !== (known?.scheduled ?? []).join() || served !== (known?.served ?? false);
-  if (!ends && (opensIn !== undefined || learned)) sessions.write(cli, sessionId, { folder: startFolder, ...(served ? { served } : {}), ...(scheduled.length > 0 ? { scheduled } : {}) });
+  const state: SessionState = { folder: startFolder, ...(scheduled.length > 0 ? { scheduled } : {}),
+    ...(known?.announced === true || opening?.once === true ? { announced: true } : {}), ...(known?.served === true && opening === undefined ? { served: true } : {}) };
+  const remember = (next: SessionState): void => {
+    try { sessions.write(cli, sessionId, next); } catch { /* a full disk must not cost the text or the block */ }
+  };
+  if (!ends && JSON.stringify(state) !== JSON.stringify(known)) remember(state);
 
-  const off = (reason: string): HookOutput => (due.some(({ moment }) => moment === 'start' || moment === 'compacted') ? { notice: `Memory off: ${reason}` } : {});
-  if (!access.ok) return off(access.reason);
+  if (!access.ok) return opening === undefined ? {} : withoutBlock(`Memory off: ${access.reason}`);
   let screen: Screen;
-  try { screen = createScreen(host.stateDir); } catch { return off('memory-masked-names-unsafe'); }
+  try { screen = createScreen(host.stateDir); } catch { return opening === undefined ? {} : withoutBlock('Memory off: memory-masked-names-unsafe'); }
 
-  let output: HookOutput = {};
-  for (const { moment, text: source } of due) {
+  const tell: Tell = async (moment, waitMs, screened) => readReply(await send(host, 'memory', { operation: 'hook', token: access.token,
+    message: { schemaVersion: 'sentropic.memory-hook/v1', cli, moment, sessionId, startFolder, masked: 0, ...screened } }, waitMs));
+  // What was said goes first, and the recall is asked without waiting for its reply: neither can cost the other.
+  const sent: Promise<unknown>[] = [];
+  let ownerSpoke = false;
+  for (const { moment, text: source } of steps) {
+    if (moment === 'start' || moment === 'compacted') continue;
     let screened: ReturnType<Screen>;
-    if (moment.includes('-')) { // the three moments that carry a text
+    if (moment !== 'end') {
       const said = typeof source === 'function' ? source() : source;
       const words = said !== undefined && moment === 'owner-text' ? ownerTextOf(said, (digest) => scheduled.includes(digest)) : said;
       screened = words === undefined ? undefined : screen(words);
       if (screened === undefined || screened.text.trim().length === 0) continue;
+      ownerSpoke ||= moment === 'owner-text';
     }
-    const message: HookMessageV1 = { schemaVersion: 'sentropic.memory-hook/v1', cli, moment, sessionId, startFolder, masked: 0, ...screened };
-    try {
-      const reply = await send(host, { operation: 'hook', token: access.token, message }, deadline);
-      if (moment !== 'start' && moment !== 'compacted') continue;
-      output = { ...(reply.block ? { block: reply.block } : {}), ...(reply.state === 'off' || reply.state === 'degraded' ? off(reply.reason ?? reply.state) : {}) };
-    } catch (error) {
-      return { ...output, ...off(codeOf(error)) };
-    }
+    sent.push(tell(moment, Math.min(TEXT_MS, Math.max(TEXT_LEAST_MS, limitAt - performance.now())), screened).catch(() => undefined));
   }
+  const asks = opening !== undefined || (ownerSpoke && known?.served !== true);
+  const [found] = await Promise.all([asks ? recall(host, tell, opening?.moment === 'compacted' ? 'compacted' : 'start', opening !== undefined, limitAt) : undefined, ...sent]);
+  if (found === undefined) return {};
+  const { served, ...output } = found;
+  if (served) remember({ ...state, served });
   return output;
 };
 
@@ -135,7 +189,7 @@ export const answerHook = async ({ cli, input, env }: HookRequest, host: HookHos
   try {
     const payload: unknown = JSON.parse(input);
     const reading = isJson(payload) && !isDelegated(cli, env) ? adapter.read({ payload, env }) : undefined;
-    return adapter.render(reading === undefined ? {} : await serve(cli, reading, host));
+    return adapter.render(reading === undefined ? {} : await serve(cli, reading, host), reading?.event);
   } catch {
     return adapter.render({});
   }

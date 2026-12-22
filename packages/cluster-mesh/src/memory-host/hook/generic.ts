@@ -6,9 +6,11 @@ import { textOf, type HookAdapter } from './adapter.js';
 const MOMENTS: readonly unknown[] = ['start', 'compacted', 'owner-text', 'owner-answer', 'final-answer', 'end'] satisfies readonly HookMessageV1['moment'][];
 
 export const genericAdapter: HookAdapter = {
-  read({ payload: { moment, sessionId, startFolder, text } }) {
+  read({ payload: { moment, sessionId, startFolder, text, opens } }) {
     if (!MOMENTS.includes(moment) || typeof sessionId !== 'string' || typeof startFolder !== 'string') return undefined;
-    return { sessionId, startFolder, steps: [{ moment: moment as HookMessageV1['moment'], ...(textOf(text) === undefined ? {} : { text: text as string }) }] };
+    return { sessionId, startFolder, steps: [{ moment: moment as HookMessageV1['moment'], ...(textOf(text) === undefined ? {} : { text: text as string }) },
+      // The first message of a session, for a CLI that has no event before it.
+      ...(opens === true && moment === 'owner-text' ? [{ moment: 'start' as const }] : [])] };
   },
   render: (output) => JSON.stringify(output),
 };
