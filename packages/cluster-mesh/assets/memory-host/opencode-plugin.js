@@ -10,6 +10,8 @@ import { join } from 'node:path';
 
 /** More than the hook takes, so that its own line arrives. */
 const LIMIT_MS = 2_500;
+/** What the hook gives for the model when no block came. */
+const NOT_EMPTY = 'The memory of earlier sessions could not be read now. Do not conclude that it is empty.';
 
 /** Runs the hook with one event. It resolves to its reply, or to an empty one: OpenCode never fails because of it. */
 const runHook = (event) => new Promise((done) => {
@@ -46,8 +48,8 @@ export const SentropicMemory = async ({ client }, { run = runHook } = {}) => {
     if (!session) return;
     const reply = await run({ moment, sessionId: id, startFolder: session.folder, ...(text === undefined ? {} : { text }), ...(opens ? { opens } : {}) });
     // A block that did not come at the start comes with a later message of the owner.
-    // One that did not come after a compaction leaves the block of before: it is old, but better than none.
-    if (reply.block && !(reply.notice && session.block)) session.block = reply.block;
+    // When none came after a compaction, the block of before stays: it is old, but better than none.
+    if (reply.block && !(reply.block === NOT_EMPTY && session.block)) session.block = reply.block;
     if (reply.notice) await client.tui.showToast({ body: { message: reply.notice, variant: 'warning' } }).catch(() => undefined);
   };
   const quietly = (work) => async (...args) => { try { await work(...args); } catch { /* the memory never stops OpenCode */ } };

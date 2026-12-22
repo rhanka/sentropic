@@ -18,10 +18,10 @@ describe('screen', () => {
   });
 
   it('masks a value given to a name of a password, whatever its length', () => {
-    expect(screen('run with KVM_PWD=abc and api_key="x y"; the token is lost')).toEqual({ text: 'run with KVM_PWD=[masked] and api_key=[masked]; the token is lost', masked: 2 });
+    expect(screen('run with token=abc and api_key="x y"; the token is lost')).toEqual({ text: 'run with token=[masked] and api_key=[masked]; the token is lost', masked: 2 });
   });
 
-  it.each(['-----BEGIN RSA PRIVATE KEY-----', '-----BEGIN PRIVATE KEY-----', '-----BEGIN PGP PRIVATE KEY BLOCK-----'])('withholds a turn that holds %s', (header) => {
+  it.each(['-----BEGIN RSA PRIVATE KEY-----', '-----begin rsa private key-----', '-----BEGIN PRIVATE KEY-----', '-----BEGIN PGP PRIVATE KEY BLOCK-----'])('withholds a turn that holds %s', (header) => {
     expect(screen(`here it is\n${header}\nMIIE\n`)).toBeUndefined();
   });
 
@@ -36,6 +36,14 @@ describe('screen', () => {
     ['{\\"password\\": \\"a b\\"}', '{\\"password\\": [masked]}'], ['**Password:** hunter2', '**Password:** [masked]'], ['mot de passe : été', 'mot de passe : [masked]'],
     ['-H "Authorization: Bearer ab.c"', '-H "Authorization: Bearer [masked]"'], ['bearer abcdefgh1234', 'bearer [masked]'],
     ['https://user:pass@host/x', 'https://user:[masked]@host/x'], ['ssh user:p@ss@host', 'ssh user:[masked]@host'], ['redis://:pw@h:6379', 'redis://:[masked]@h:6379'],
+    // The whole password, whatever it holds.
+    ['https://user:p@ss@w@rd@extra@host/', 'https://user:[masked]@host/'], ['https://u:p/w@h/x', 'https://u:[masked]@h/x'], [`u:${'x@'.repeat(400)}host`, 'u:[masked]@host'],
+    [`${'u'.repeat(200)}:${'x'.repeat(400)}@host`, `${'u'.repeat(200)}:[masked]@host`],
+    ['password: correct horse battery\nnext', 'password: [masked]\nnext'], ['mot de passe :\nhunter2 x\nnext', 'mot de passe :\n[masked]\nnext'], ['DB_PASS=a b', 'DB_PASS=[masked]'],
+    ['password: "a b" c', 'password: [masked]'], ['{"password": "a b", "c": 1}', '{"password": [masked], "c": 1}'],
+    ['Authorization: abcdef123456', 'Authorization: [masked]'], ['Authorization: Custom ab cd', 'Authorization: [masked]'],
+    [`bearer ${'a'.repeat(300)}1`, 'bearer [masked]'], ['bearer a#b1', 'bearer [masked]'],
+    ['aws_secret_access_key=abc', 'aws_secret_access_key=[masked]'], ['secret_access_key: v', 'secret_access_key: [masked]'], ['secret_key=v', 'secret_key=[masked]'],
   ])('masks the value in %s, and changes nothing the second time', (text, expected) => {
     expect(screen(text)).toEqual({ text: expected, masked: 1 });
     expect(screen(expected)).toEqual({ text: expected, masked: 1 });
@@ -59,9 +67,24 @@ describe('screen', () => {
     expect(screen(`${'x '.repeat(200_000)}-----BEGIN PRIVATE KEY-----`)).toBeUndefined();
   });
 
+  it('never cuts a run without spaces, whose first part would escape the rules', () => {
+    const key = `AKIA${'B'.repeat(16)}`;
+    for (const at of [49_152, 98_304]) {
+      const run = 'x+/'.repeat(40_000);
+      expect(screen(`Look: ${run.slice(0, at - 14)}/${key}/${run}`)).toEqual({ text: 'Look: [cut]', masked: 0 });
+    }
+  });
+
+  it.each(['a:b@', ':@', '://a:', 'password:"', 'token:\\"', 'password:\n\n', 'authorization: ', 'bearer a', '"\\'])('scans a full text of %j in a small part of the time of a hook', (part) => {
+    const text = part.repeat(100_000).slice(0, 98_304);
+    const from = performance.now();
+    screen(text);
+    expect(performance.now() - from).toBeLessThan(500);
+  });
+
   it('counts the marks that the text already had', () => {
     names('Acme');
-    expect(screen('KVM_PWD=[masked] for [masked] and Acme')).toEqual({ text: 'KVM_PWD=[masked] for [masked] and [masked]', masked: 3 });
+    expect(screen('token=[masked] for [masked] and Acme')).toEqual({ text: 'token=[masked] for [masked] and [masked]', masked: 3 });
   });
 
   it('does not touch a word that only contains a name', () => {

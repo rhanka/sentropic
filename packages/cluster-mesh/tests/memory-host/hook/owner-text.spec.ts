@@ -67,6 +67,19 @@ describe('owner text', () => {
     expect(ownerTextOf('Go.\n<system-reminder>cut before its end', never)).toBe('Go.');
   });
 
+  it('drops a block whose tag is very long or never ends', () => {
+    expect(ownerTextOf(`Go.\n<system-reminder a="${'x'.repeat(5_000)}">machine</system-reminder>\nThen stop.`, never)).toBe('Go.\n\nThen stop.');
+    expect(ownerTextOf(`Go.\n  <task-notification a="${'x'.repeat(5_000)} machine`, never)).toBe('Go.');
+  });
+
+  it('reads only the part of a prompt that can be recorded', () => {
+    const from = performance.now();
+    expect(ownerTextOf(`Go.\n${'<system-reminder '.repeat(500_000)}`, never)).toBe('Go.');
+    const long = ownerTextOf(`Go. ${'<system-reminder '.repeat(500_000)}`, never)!;
+    expect(long.length).toBeLessThan(98_400);
+    expect(performance.now() - from).toBeLessThan(500);
+  });
+
   it('drops a scheduled prompt that arrives as plain text', () => {
     const digest = promptDigest('Check the objectives.\r\nReport.');
     expect(ownerTextOf('  Check the objectives.\nReport. ', (value) => value === digest)).toBeUndefined();

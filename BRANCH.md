@@ -68,7 +68,7 @@ Assemble the five memory lanes of `@sentropic/cluster-mesh` into one working loc
   - [ ] S1 `feat/mesh-local-service`, assembled at `9bf188f84`
   - [ ] A1 `feat/memory-host-core`, assembled at `915fc174f`
   - [ ] A2 `feat/memory-host-recall`, assembled at `f8e27d7b1`
-  - [ ] A3 and A4 `feat/memory-host-hooks`, assembled at `0b481a1c8`
+  - [ ] A3 and A4 `feat/memory-host-hooks`, assembled at `886a6c346`
 - [ ] **Lot 3 — Release**
   - [x] `package.json`: command `cluster-mesh`, published files, version 0.47.0; root `package-lock.json`.
   - [x] `CHANGELOG.md`, `src/memory/host-entry.ts`, `src/modules/catalog.ts`.
