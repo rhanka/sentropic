@@ -151,7 +151,7 @@ spec:
                     from pg_class c
                     join pg_namespace n on n.oid = c.relnamespace
                    where c.relkind = 'r'
-                     and n.nspname in ('remote', 'audit', 'cm_identity')
+                     and n.nspname in ('remote', 'audit', 'cm_identity', 'artifacts', 'artifact_host', 'pages_app', 'cluster_mesh', 'cluster_mesh_outbox')
                    order by n.nspname, c.relname;
                   SQL
 
@@ -235,7 +235,7 @@ spec:
                   # those counts. Comment lines start with `#`, so the restore
                   # side strips them and compares table lines only.
                   test -s "${WORK}/remote.manifest.body" \
-                    || { echo "the manifest lists no table in schemas remote, audit and cm_identity" >&2; exit 1; }
+                    || { echo "the manifest lists no table of Remote or Pages" >&2; exit 1; }
                   awk '!/[|][0-9]+$/ { exit 1 }' "${WORK}/remote.manifest.body" \
                     || { echo "missing or invalid table count in the manifest" >&2; exit 1; }
 
