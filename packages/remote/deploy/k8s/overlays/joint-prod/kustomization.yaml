@@ -1,0 +1,23 @@
+# Remote's prod overlay with Pages in the same pod.
+# Rendered and tested only: nobody applies it before the owner opens Remote in production.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: sentropic-apps-remote-prod
+resources:
+  - ../prod
+components:
+  - ../../joint
+# The same object as the one of the pod `pages` (sentropic-apps, remote-prod), name and
+# hash included. Not immutable: the API would refuse to undo that on the way back.
+configMapGenerator:
+  - name: pages-v0
+    literals:
+      - PUBLIC_URL=https://pages.sent-tech.ca
+      - PAGES_RAW_BASE=pages.sent-tech.ca
+      - PAGES_ARTIFACTS=on
+      - PAGES_COMMENTS=on
+      - PAGES_MAX_PAGES_PER_USER=200
+      - OIDC_ISSUER=https://auth.sent-tech.ca
+      - OIDC_CLIENT_ID=pages
+      - S3_PREFIX=prod
+      - SESSION_TTL_HOURS=168

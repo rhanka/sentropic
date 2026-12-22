@@ -38,7 +38,7 @@ Keep the content of a published file as bytes from the validation to the storage
 - [x] AB-EX1 `acknowledge`: version of `@sentropic/artifacts` in both locks and in the selected packaging fixture. Reason: release train. Impact: version, URL and integrity only. Rollback: revert the release commit.
 - [x] AB-EX2 `acknowledge`: five pins outside the package, allowed by the conductor on 22 December for version, digest and integrity values only. Reason: the version enters the provider manifest digest that the API pins, and the archive integrity is asserted by the packaging suite (as in `adb23127c`, `c7e8fd239`). Impact: constants only; the digest with the version string 0.2.35 must equal the pinned one. Rollback: revert the release commit.
 - [x] AB-EX3 `acknowledge`: the commit that replaces the previous `BRANCH.md` exceeds 150 lines, because it removes the plan of a merged branch.
-- [x] AB-FB1 `closed`: `main` f178605ef (PR #1320, cluster-mesh 0.47.0) is merged here. The conductor asked not to wait for PR #1321.
+- [x] AB-FB1 `closed`: `main` fb6b4016f is merged here, with PR #1320 (cluster-mesh 0.47.0) and PR #1321 (Pages upload limits).
 - [x] AB-FB2 `clarification`: on this workstation AppArmor refuses the signal that ends a vitest worker (`kill EACCES`). The whole unit suite then stops after 111 of 119 files, none red. CI proves it.
 
 ## AI Flaky tests

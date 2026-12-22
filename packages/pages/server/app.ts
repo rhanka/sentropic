@@ -10,6 +10,7 @@ import { createV0CommentsAuthority } from './comments-authority-v0.ts';
 import { openPagesComments, pagesCommentsConfigured } from './comments/comments.ts';
 import type { PageMetadata, SiteActor } from './ports.ts';
 import { createReaderGrant } from './reader-grant.ts';
+import { abortOnClose } from './body-admission.ts';
 import { consentKey, createRawRouter, createSiteRouter, drainBody, errorFor, permissionsPolicy, publishBodyLimit, rawCsp, RequestError } from './router.ts';
 import { artifactStorageEnv, openPagesArtifacts, pagesArtifactsMode, policyRevision } from './v1/artifacts.ts';
 import { createArtifactCommentsAuthority } from './v1/comments-authority.ts';
@@ -62,6 +63,7 @@ async function send(req: IncomingMessage, res: ServerResponse, response: Respons
 }
 
 export function createPagesServer({ env = process.env, s3Fetch = fetch, log = console.error }: AppOptions = {}) {
+  const stopping = new AbortController();
   const site = env.PUBLIC_URL ?? '';
   if (!siteOrigins.has(site)) throw new Error('Invalid Pages tier origins');
   const siteHost = new URL(site).host;
@@ -90,6 +92,8 @@ export function createPagesServer({ env = process.env, s3Fetch = fetch, log = co
       const sessionPool = sessionRegistry && importApproval && (!contentPool || sessionRegistry !== env.DATABASE_URL)
         ? new pg.Pool({ connectionString: sessionRegistry, max: 2, connectionTimeoutMillis: 2000 }) : undefined;
       sessionPool?.on('error', () => log('Pages session database connection failed'));
+      // Same reason as the content pool: a connection lost while checked out must not stop the process.
+      sessionPool?.on('connect', (client) => client.on('error', () => undefined));
       const registryPool = sessionPool ?? contentPool;
       // The content database can be a writable restore of the issuing registry.
       const revokeSession = sessionRegistry && registryPool && importApproval
@@ -112,7 +116,7 @@ export function createPagesServer({ env = process.env, s3Fetch = fetch, log = co
         return {
           comments, artifacts, sessionPool,
           siteRoute: createSiteRouter({
-            shell, auth, zip, comments, log,
+            shell, auth, zip, comments, log, stopping: stopping.signal,
             v1: { artifacts: { ...artifacts, actor: auth.artifactsActor }, reader, sharing, browserUpload: artifacts.browserUpload,
               moderation: createPagesModeration(host), countUpload: artifacts.countUpload,
               publishUploadedFiles: artifacts.publishUploadedFiles, readOnly,
@@ -213,6 +217,7 @@ export function createPagesServer({ env = process.env, s3Fetch = fetch, log = co
     }).finally(() => { requests.delete(request); });
     requests.add(request);
   });
+  abortOnClose(server, stopping);
   server.once('close', () => {
     // A disconnected caller can leave a handler running after its socket closes.
     const closeAdapters = () => {
