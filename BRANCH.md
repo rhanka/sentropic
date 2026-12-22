@@ -52,7 +52,7 @@ One Kubernetes Job copies the five Pages schemas from the old database to the ti
   - [x] GREEN: `deploy/k8s/copy/base/copy.sh`, `deploy/k8s/copy/pages-roles.sql`, `deploy/k8s/copy/source-reader.sql`.
   - [x] Gate: `make -f packages/remote/Makefile test-remote-copy API_PORT=8772 UI_PORT=5172 MAILDEV_UI_PORT=1072 ENV=test-pages-data-copy`
 - [x] **Lot 2 — Manifests**
-  - [x] RED then GREEN: `packages/remote/tests/copy-manifests.test.ts` (new); `deploy/k8s/copy/base/`, five overlays under `deploy/k8s/copy/overlays/`.
+  - [x] `packages/remote/tests/copy-manifests.test.ts` (new, written after the manifests); `deploy/k8s/copy/base/`, five overlays under `deploy/k8s/copy/overlays/`.
   - [x] `pgbackup-cronjob.yaml` and the restore test of `db/README.md` list the five Pages schemas.
   - [x] Gate: `make -f packages/remote/Makefile test-remote-manifests API_PORT=8772 UI_PORT=5172 MAILDEV_UI_PORT=1072 ENV=test-pages-data-copy`
 - [x] **Lot 3 — Coexistence with Remote**
