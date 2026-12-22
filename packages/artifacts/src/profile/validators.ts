@@ -1,6 +1,6 @@
 import { ArtifactProfileInputError, type ArtifactSchema, type CompiledArtifactsProfile,
   type CompiledValidators } from './contracts.js';
-import { copyJson, isRecord } from './json.js';
+import { contentSize, copyJson, isRecord } from './json.js';
 import { matchesSchema } from './validation.js';
 import { createArtifactCommand, type ArtifactCommandInput } from '../server/command-identity.js';
 
@@ -27,13 +27,11 @@ export function compileValidators(profile: CompiledArtifactsProfile): CompiledVa
       keySchemas.length > 0 && keySchemas.every((schema) => matchesSchema(copyJson(value), schema))),
     validateFileEntry: (entry) => accepts(() => {
       const schema = field(profile.schemas.artifacts_publish, 'files')?.items as ArtifactSchema | undefined;
-      const file = copyJson(entry);
+      const file = copyJson(entry, 'file');
       if (!schema || !isRecord(file) || !matchesSchema(file, schema)) return false;
       const limits = profile.operations.find((op) => op.operation === 'publish')!.limits;
-      const size = Object.hasOwn(file, 'text') ? Buffer.byteLength(file.text as string, 'utf8') :
-        (file.bytes as number[]).length;
       return Buffer.byteLength(file.path as string, 'utf8') <= profile.rules.pathMaxBytes &&
-        size <= limits.maxDecodedFileBytes;
+        contentSize(file) <= limits.maxDecodedFileBytes;
     }),
     normalizeCommand(value) {
       if (!isRecord(value) || typeof value.capability !== 'string' || !isRecord(value.authority) ||
