@@ -60,7 +60,7 @@ Remote resolves every catalogue `workspaceId` in its own process, through the Cl
   - [x] GREEN: `deploy/sql/identity-tenancy.sql`, `deploy/sql/kustomization.yaml`, `deploy/k8s/base/migration-job.yaml`, `deploy/k8s/db/base/pgbackup-cronjob.yaml`, `deploy/k8s/db/README.md`.
   - [x] Gate: `make -f packages/remote/Makefile test-remote-manifests test-remote-db ENV=test-remote-ws`
 - [x] **Lot 3 — Composition, configuration and startup probe**
-  - [x] RED: `tests/workspace-catalogue.test.ts`, `tests/main-startup.test.ts`, `tests/fixtures/enrollment-pg.ts`, `tests/fixtures/live/runtime.ts` (updated).
+  - [x] RED: `tests/workspace-catalogue.test.ts`, `tests/main-startup.test.ts`, `tests/fixtures/live/runtime.ts` (updated).
   - [x] GREEN: `src/main.ts`, `src/config/startup.ts`; delete the HTTP verifier and its tests.
   - [x] Gate: `make -f packages/remote/Makefile typecheck-remote test-remote ENV=test-remote-ws`
 - [x] **Lot 4 — Browser gate and documentation**
