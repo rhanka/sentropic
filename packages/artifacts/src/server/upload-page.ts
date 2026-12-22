@@ -241,12 +241,26 @@ const errorEl = document.getElementById('error');
 const fail = (message) => { errorEl.textContent = String(message); };
 if (!sessionId || !token) fail('This upload link is incomplete. Ask the assistant for a fresh one.');
 const base = location.pathname.replace(/\\/+$/, '').replace(/artifacts\\/upload\\/[^/]+$/, 'artifacts/upload/' + sessionId);
-const api = async (path, body, method) => {
-  const response = await fetch(base + '/' + path, { method: method || 'POST',
-    headers: { 'content-type': 'application/json', 'x-artifact-upload': '1' },
-    body: body === undefined ? undefined : JSON.stringify(body), credentials: 'same-origin' });
-  if (!response.ok) throw new Error(path + ' failed: ' + response.status);
-  return response.json();
+const BUSY_RETRIES = 12;
+const api = async (path, body, method, onBusy) => {
+  // One body for every try, so a retry keeps its idempotency key.
+  const payload = body === undefined ? undefined : JSON.stringify(body);
+  for (let tries = 0; ; tries += 1) {
+    const response = await fetch(base + '/' + path, { method: method || 'POST',
+      headers: { 'content-type': 'application/json', 'x-artifact-upload': '1' },
+      body: payload, credentials: 'same-origin' });
+    if (response.ok) return response.json();
+    const reply = await response.json().catch(() => null);
+    const code = reply && typeof reply.code === 'string' ? reply.code : '';
+    if (response.status === 503 && code === 'upload_busy' && tries < BUSY_RETRIES) {
+      if (onBusy) onBusy();
+      const seconds = Math.min(Math.max(Number(response.headers.get('retry-after')) || 5, 1), 30);
+      await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+      continue;
+    }
+    throw Object.assign(new Error(path.replace(/^files\\/.*\\//, '') + ' failed: ' + response.status +
+      (code ? ' ' + code : '')), { status: response.status });
+  }
 };
 const EXT_TYPES = ${JSON.stringify(BROWSER_EXTENSION_FALLBACK_MIME)};
 const chunked = (bytes, f) => {
@@ -280,14 +294,19 @@ async function stage(file, relPath) {
   if (!response.ok) throw new Error('PUT failed: ' + response.status);
   setStatus('committing');
   const digest = 'sha256:' + hex(await crypto.subtle.digest('SHA-256', buffer));
+  const commit = (path) => api('files/' + upload.uploadId + '/commit', { path, mimeType, digest,
+    size: file.size, idempotencyKey: crypto.randomUUID() }, 'POST',
+  () => setStatus('waiting, the server is busy'));
   try {
-    await api('files/' + upload.uploadId + '/commit', { path: relPath, mimeType, digest,
-      size: file.size, idempotencyKey: crypto.randomUUID() });
+    await commit(relPath);
   } catch (error) {
-    const renamed = prompt('That path is already staged. Enter a new path, or cancel to skip:', relPath);
+    // A path that is already staged is refused with 409 or 500, according to the host. No other failure
+    // is cured by a new path.
+    if (error.status !== 409 && error.status !== 500) throw error;
+    const renamed = prompt(relPath + ': ' + error.message +
+      '. If this path is already staged, enter a new path. Cancel to skip this file:', relPath);
     if (!renamed) throw error;
-    await api('files/' + upload.uploadId + '/commit', { path: renamed, mimeType, digest,
-      size: file.size, idempotencyKey: crypto.randomUUID() });
+    await commit(renamed);
   }
   setStatus('staged');
 }
