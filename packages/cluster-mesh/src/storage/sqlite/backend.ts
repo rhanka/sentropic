@@ -1,6 +1,7 @@
 // Durable SQLite state backend (lot 1).
-// A MemoryBackend whose scope snapshots persist in node:sqlite. One
-// SQLite transaction carries each persist: ownership is re-verified
+// A MemoryBackend whose scopes persist in node:sqlite, one row per record
+// (scope-rows.ts): a persist writes what changed since the last committed
+// root. One SQLite transaction carries each persist: ownership is re-verified
 // inside that transaction before COMMIT, so a superseded instance rolls
 // back instead of deciding. Lot 1 persists committed ordinary state
 // (records, chains, index, aggregates, genesis, idempotency commits);
@@ -12,6 +13,7 @@ import {
   MemoryBackend,
   backendScopeKey,
   createIndexedBackendScopeState,
+  forkBackendScope,
   type GenerationBackendPort,
 } from '../backend.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -23,7 +25,9 @@ import { CanonicalOwnershipError } from '../instance-ownership.js';
 import type { SqliteEngine } from './engine.js';
 import type { AppendJournalSegmentInput, DurableSnapshotRow } from './journal.js';
 import { ensureCanonicalOwnedTable } from './schema.js';
+import { hasScopeRows, readScopeRows, scopeChanges, SQLITE_SCOPE_ROWS_HEADER, writeScopeChanges } from './scope-rows.js';
 
+/** The whole scope in one `cm_scopes` row: still read, no longer written. */
 export const SQLITE_SCOPE_SNAPSHOT_VERSION = '1';
 
 interface ChainSnapshot {
@@ -42,22 +46,6 @@ interface ScopeSnapshot {
   readonly aggregates: readonly (readonly [string, unknown])[];
   readonly commits: readonly (readonly [string, unknown])[];
 }
-
-export const encodeScopeState = (state: BackendScopeState): string => {
-  const snapshot: ScopeSnapshot = {
-    version: SQLITE_SCOPE_SNAPSHOT_VERSION,
-    chains: [...state.chains].map(([key, chain]) => [
-      key,
-      { allocation: chain.allocation, head: chain.head, disposed: chain.disposed, records: [...chain.records] },
-    ]),
-    genesis: [...state.genesis],
-    index: [...state.index],
-    records: [...state.records],
-    aggregates: [...state.aggregates],
-    commits: [...state.commits],
-  };
-  return JSON.stringify(snapshot);
-};
 
 export const decodeScopeState = (json: string): BackendScopeState => {
   let snapshot: ScopeSnapshot;
@@ -87,11 +75,10 @@ export const decodeScopeState = (json: string): BackendScopeState => {
 };
 
 export interface SqliteScopeSnapshot {
-  /** Encoded ordinary state, or null when the scope has no loaded state yet. */
-  readonly state: string | null;
-  /** Pre-operation staged attachment reference. Attachments are frozen at
-   * publication, so holding the reference across the persist is safe. */
-  readonly attachment: unknown;
+  /** The frozen root itself, or a fork of a root still open to changes; null
+   * when the scope has no loaded state yet. Its staged attachment is frozen
+   * at publication, so holding the reference across the persist is safe. */
+  readonly state: BackendScopeState | null;
   /** Exact object reference in `this.scopes` prior to the operation, when present. */
   readonly ref?: BackendScopeState;
 }
@@ -104,6 +91,9 @@ export interface PendingModuleEffects {
 }
 
 export class SqliteStateBackend extends MemoryBackend {
+  /** Last root known to be on disk, to compare the next one with. A root
+   * read from a version 1 snapshot is not in rows yet. */
+  private readonly committed = new Map<string, { readonly root: BackendScopeState; readonly inRows: boolean }>();
   private readonly knownScopes = new Map<string, StorageScope>();
   private readonly pendingJournal = new Map<string, AppendJournalSegmentInput>();
   private readonly pendingEffects = new Map<string, PendingModuleEffects>();
@@ -142,6 +132,7 @@ export class SqliteStateBackend extends MemoryBackend {
   constructor(private readonly engine: SqliteEngine, generationBackend?: GenerationBackendPort) {
     super(createIndexedBackendScopeState, undefined, generationBackend);
     ensureCanonicalOwnedTable(engine.db, 'cm_scopes');
+    ensureCanonicalOwnedTable(engine.db, 'cm_scope_rows');
   }
 
   setFlushHook(
@@ -206,7 +197,13 @@ export class SqliteStateBackend extends MemoryBackend {
     const row = this.engine.db.prepare('SELECT state FROM cm_scopes WHERE key = ?').get(key) as
       | { state: string }
       | undefined;
-    const state = row === undefined ? createIndexedBackendScopeState() : decodeScopeState(row.state);
+    const inRows = row === undefined || row.state === SQLITE_SCOPE_ROWS_HEADER;
+    if (row?.state !== SQLITE_SCOPE_ROWS_HEADER && hasScopeRows(this.engine.db, key)) {
+      throw new CanonicalOwnershipError('open-refused', 'SQLite scope has rows without their header');
+    }
+    const state = row === undefined ? createIndexedBackendScopeState()
+      : inRows ? readScopeRows(this.engine.db, key) : decodeScopeState(row.state);
+    this.committed.set(key, { root: forkBackendScope(state), inRows });
     this.scopes.set(key, state);
     return state;
   }
@@ -238,8 +235,8 @@ export class SqliteStateBackend extends MemoryBackend {
    * disposal) instead of retaining them from the rejected successor. */
   snapshotScope(scope: StorageScope): SqliteScopeSnapshot {
     const state = this.scopes.get(backendScopeKey(scope));
-    if (!state) return { state: null, attachment: undefined };
-    return { state: encodeScopeState(state), attachment: state.attachment, ref: state };
+    if (!state) return { state: null };
+    return { state: Object.isFrozen(state) ? state : forkBackendScope(state), ref: state };
   }
 
   restoreScope(scope: StorageScope, snapshot: SqliteScopeSnapshot): void {
@@ -247,36 +244,20 @@ export class SqliteStateBackend extends MemoryBackend {
     this.pendingJournal.delete(key);
     this.pendingEffects.delete(key);
     this.pendingCommitChecks.delete(key);
-    if (snapshot.state === null) {
+    const { state, ref } = snapshot;
+    if (state === null || !ref) {
       this.scopes.delete(key);
+      this.committed.delete(key);
       this.knownScopes.delete(key);
       return;
     }
-    if (snapshot.ref) {
-      if (Object.isFrozen(snapshot.ref)) {
-        this.scopes.set(key, snapshot.ref);
-        return;
-      }
-      const restored = decodeScopeState(snapshot.state);
-      Object.assign(snapshot.ref, {
-        chains: restored.chains,
-        genesis: restored.genesis,
-        index: restored.index,
-        records: restored.records,
-        aggregates: restored.aggregates,
-        commits: restored.commits,
-      });
-      if (snapshot.attachment !== undefined) {
-        Object.assign(snapshot.ref, { attachment: snapshot.attachment });
-      } else {
-        delete (snapshot.ref as { attachment?: unknown }).attachment;
-      }
-      this.scopes.set(key, snapshot.ref);
-      return;
+    // Readers may hold the reference: a root still open to changes gets its
+    // previous content back in place.
+    if (!Object.isFrozen(ref)) {
+      if (state.attachment === undefined) delete (ref as { attachment?: unknown }).attachment;
+      Object.assign(ref, forkBackendScope(state));
     }
-    const restored = decodeScopeState(snapshot.state);
-    if (snapshot.attachment !== undefined) Object.assign(restored, { attachment: snapshot.attachment });
-    this.scopes.set(key, restored);
+    this.scopes.set(key, ref);
   }
 
   flushScope(scope: StorageScope, preCommitCheck?: () => void): void {
@@ -285,16 +266,21 @@ export class SqliteStateBackend extends MemoryBackend {
     const pendingJournal = this.pendingJournal.get(key) ?? null;
     const pendingEffects = this.pendingEffects.get(key) ?? null;
     const checks = this.pendingCommitChecks.get(key) ?? [];
-    if (!state && !pendingJournal && !pendingEffects) {
-      // No-state path: run the same checks as the transactional path (staged
-      // checks, then the pre-commit check) but take-and-clear the staged list
-      // first so a throwing check cannot leak it into a later flush.
+    const committed = this.committed.get(key);
+    let changes = state ? scopeChanges(committed?.root ?? null, state) : null;
+    const changed = changes !== null && changes.upserts.length + changes.deletes.length > 0;
+    if (!changed && !pendingJournal && !pendingEffects) {
+      // Nothing to write, so no transaction and no disk sync: run the same
+      // checks as the transactional path (staged checks, then the pre-commit
+      // check) but take-and-clear the staged list first so a throwing check
+      // cannot leak it into a later flush.
       this.pendingCommitChecks.delete(key);
       for (const check of checks) check();
       preCommitCheck?.();
       return;
     }
-    const snapshot = state ? encodeScopeState(state) : null;
+    // The first write of a version 1 scope converts it: every row, one header.
+    if (state && committed?.inRows === false) changes = scopeChanges(null, state);
     const db = this.engine.db;
     try {
       db.exec('BEGIN IMMEDIATE');
@@ -304,11 +290,12 @@ export class SqliteStateBackend extends MemoryBackend {
     }
     try {
       this.engine.assertOwnership();
-      if (snapshot !== null) {
+      if (changes !== null) {
         db.prepare('INSERT INTO cm_scopes(key, state) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET state = excluded.state').run(
           key,
-          snapshot,
+          SQLITE_SCOPE_ROWS_HEADER,
         );
+        writeScopeChanges(db, key, changes);
       }
       if (this.onFlushInTx) {
         this.onFlushInTx(scope, pendingJournal, pendingEffects);
@@ -317,6 +304,7 @@ export class SqliteStateBackend extends MemoryBackend {
       preCommitCheck?.();
       this.engine.assertOwnership();
       db.exec('COMMIT');
+      if (state) this.committed.set(key, { root: forkBackendScope(state), inRows: true });
       this.pendingJournal.delete(key);
       this.pendingEffects.delete(key);
       this.pendingCommitChecks.delete(key);
