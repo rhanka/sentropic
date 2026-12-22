@@ -11,18 +11,54 @@ ENV ?= test
 SCOPE ?=
 JOINT_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 JOINT_REPO_DIR := $(abspath $(JOINT_DIR)/../..)
+# Pages may come from another checkout, to try a version that is not merged yet.
+JOINT_PAGES_DIR ?= $(JOINT_REPO_DIR)/packages/pages
 JOINT_TESTS = $(if $(SCOPE),$(patsubst apps/joint/%,%,$(SCOPE)),$(patsubst $(JOINT_DIR)/%,%,$(wildcard $(JOINT_DIR)/tests/*.test.ts)))
 JOINT_CONTAINER = docker run --rm --init -i -u "$$(id -u):$$(id -g)" -e HOME=/tmp --tmpfs /tmp:mode=1777,exec \
-	--mount "type=bind,source=$(JOINT_REPO_DIR),target=/repo,readonly" -w /repo/apps/joint
+	--mount "type=bind,source=$(JOINT_REPO_DIR),target=/repo,readonly" \
+	--mount "type=bind,source=$(JOINT_PAGES_DIR),target=/repo/packages/pages,readonly" -w /repo/apps/joint
 JOINT_RUN = $(JOINT_CONTAINER) $(JOINT_NODE_IMAGE) --disable-warning=ExperimentalWarning
 
 .PHONY: check-joint-env
 check-joint-env:
 	@case "$(ENV)" in test-*|e2e-*) ;; *) echo 'A dedicated test ENV is required (ENV=test-joint-*)' >&2; exit 1;; esac
 
+# Two suites run the real products. Each product is installed in a volume named after ENV,
+# mounted read-only for the suite, and removed at the end, on failure too.
+# Remote comes from its published image: the bytes the joint image starts from.
+JOINT_REMOTE_IMAGE ?= ghcr.io/rhanka/sentropic-apps-remote@sha256:a9065829c7554f5c1599fcaf64663d12b6f2d09ae473ec1d54fcf57f39c2bf21
+JOINT_PAGES_VOLUME = joint-pages-$(ENV)
+JOINT_REMOTE_VOLUME = joint-remote-$(ENV)
+JOINT_WITH_PAGES = $(filter %/pages-alone.test.ts %/remote-real.test.ts,$(JOINT_TESTS))
+JOINT_WITH_REMOTE = $(filter %/remote-real.test.ts,$(JOINT_TESTS))
+JOINT_PRODUCT_MOUNTS = $(if $(JOINT_WITH_PAGES),-v "$(JOINT_PAGES_VOLUME):/srv/pages:ro") \
+	$(if $(JOINT_WITH_REMOTE),-v "$(JOINT_REMOTE_VOLUME):/app:ro" --tmpfs /run/remote/credentials:mode=1777)
+
+.PHONY: joint-pages-tree joint-remote-tree joint-clean
+joint-pages-tree: check-joint-env
+	@docker run --rm --init -i -u 0 -e HOME=/tmp -e npm_config_cache=/tmp/npm --entrypoint sh \
+		--mount "type=bind,source=$(JOINT_PAGES_DIR),target=/pages,readonly" \
+		-v "$(JOINT_PAGES_VOLUME):/srv/pages" $(JOINT_NODE_DEV_IMAGE) -ec '\
+		mkdir /build; cd /build; tar -C /pages --exclude=./node_modules --exclude=./dist --exclude=./tests -cf - . | tar -xf -; \
+		for tree in . server/comments; do if [ -f "$$tree/package-lock.json" ]; then echo "joint: installing Pages ($$tree)"; \
+			(cd "$$tree" && npm ci --ignore-scripts --no-audit --no-fund --no-update-notifier --loglevel=error >/dev/null); fi; done; \
+		echo "joint: building Pages"; npm run build >/tmp/build.log 2>&1 || { cat /tmp/build.log; exit 1; }; \
+		echo "joint: copying Pages"; tar -cf - . | tar -C /srv/pages -xf -; echo "joint: Pages ready"'
+
+# A new volume takes the files that the image holds at the same place.
+joint-remote-tree: check-joint-env
+	@docker run --rm -v "$(JOINT_REMOTE_VOLUME):/app" $(JOINT_REMOTE_IMAGE) --version >/dev/null
+
+# A run that was cut can leave its container behind, holding the volume of this ENV.
+joint-clean: check-joint-env
+	@docker ps -aq --filter volume=$(JOINT_PAGES_VOLUME) --filter volume=$(JOINT_REMOTE_VOLUME) | xargs -r docker rm -f >/dev/null
+	@docker volume rm -f $(JOINT_PAGES_VOLUME) $(JOINT_REMOTE_VOLUME) >/dev/null
+
 .PHONY: test-joint
-test-joint: check-joint-env
-	@$(JOINT_RUN) --test --test-concurrency=2 $(JOINT_TESTS)
+test-joint: joint-clean
+	@set -eu; joint() { $(MAKE) --no-print-directory -f "$(JOINT_DIR)/Makefile" "$$1" ENV=$(ENV); }; trap 'joint joint-clean' EXIT; \
+		$(if $(JOINT_WITH_PAGES),joint joint-pages-tree;) $(if $(JOINT_WITH_REMOTE),joint joint-remote-tree;) \
+		$(subst $(JOINT_NODE_IMAGE),$(JOINT_PRODUCT_MOUNTS) $(JOINT_NODE_IMAGE),$(JOINT_RUN)) --test --test-concurrency=2 $(JOINT_TESTS)
 
 # TypeScript and the Node types come from Remote's committed lock: the host has none.
 JOINT_TSC = $(JOINT_CONTAINER) --entrypoint sh $(JOINT_NODE_DEV_IMAGE) -ec 'mkdir -p /tmp/apps /tmp/tools; \
