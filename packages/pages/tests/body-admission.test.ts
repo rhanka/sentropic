@@ -61,7 +61,7 @@ async function start(t: TestContext, options?: ServerOptions) {
     const closed = new Promise((resolve) => { incoming.on('close', resolve); });
     return { req, closed, answer };
   };
-  return { ...upload, call, headers, send, hold, begin, failures };
+  return { ...upload, headers, send, hold, begin, failures };
 }
 
 test('a second large body is refused with Retry-After on every route, then accepted', { timeout: 30_000 }, async (t) => {
@@ -135,26 +135,37 @@ test('an anonymous request never takes the place, and is answered after 25 s at 
 });
 
 test('memory stays flat while a refused body is dropped', { timeout: 30_000 }, async (t) => {
-  const { headers, hold, call, send } = await start(t);
+  const { headers, hold, port, send } = await start(t);
   setFlagsFromString('--expose_gc');
   const collect = runInNewContext('gc') as () => void;
-  const kept = () => { collect(); return process.memoryUsage().arrayBuffers; };
+  // Node frees collected buffers in the background: collect and read again, for 2 s at most.
+  const keptAbove = async (before: number) => {
+    const deadline = performance.now() + 2000;
+    for (;;) {
+      collect();
+      await turn();
+      const kept = process.memoryUsage().arrayBuffers - before;
+      if (kept < 8 * mebibyte || performance.now() > deadline) return kept;
+    }
+  };
   const { inStorage, leave } = hold();
   const publishing = send(routes[0]);
   await inStorage;
-  const before = kept();
+  await keptAbove(0);
+  const before = process.memoryUsage().arrayBuffers;
+  const req = request({ hostname: '127.0.0.1', port, path: routes[0].path, method: 'POST', agent: false,
+    headers: { Host: rawBase, ...headers, ...routes[0].headers, 'Content-Length': 64 * mebibyte } });
+  t.after(() => req.destroy());
+  const answer = once(req, 'response') as Promise<[IncomingMessage]>;
   const block = Buffer.alloc(mebibyte, 0x61);
-  let most = 0;
-  function* blocks() {
-    for (let sent = 0; sent < 64; sent += 1) {
-      if (sent % 8 === 7) most = Math.max(most, kept() - before);
-      yield block;
-    }
+  for (let sent = 1; sent <= 64; sent += 1) {
+    if (!req.write(block)) await once(req, 'drain');
+    if (sent % 8) continue;
+    const kept = await keptAbove(before);
+    assert.ok(kept < 8 * mebibyte, `${kept} bytes kept after ${sent} MiB`);
   }
-  const refused = await call(routes[0].path, { method: 'POST', body: blocks(),
-    headers: { ...headers, ...routes[0].headers, 'Content-Length': 64 * mebibyte } });
-  assert.equal(refused.status, 503);
-  assert.ok(most < 8 * mebibyte, `${most} bytes kept`);
+  req.end();
+  assert.equal((await answer)[0].statusCode, 503);
   leave();
   accepted(await publishing, 'first upload');
 });
