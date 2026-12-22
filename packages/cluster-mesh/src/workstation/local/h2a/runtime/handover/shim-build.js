@@ -12,8 +12,9 @@ import { validate } from './formats.js';
 // from <packageRoot>/package.json; this package no longer compiles in an
 // h2a version (a compiled copy went stale at every h2a bump and failed
 // the thin host's descriptor check on rc.18 and rc.19 alike). Without a
-// registered host root the version stays undefined and the bridge
-// announces none (central reports it as unknown) instead of a wrong one.
+// registered host root, or while the host manifest is unreadable (npm i -g
+// replacing the h2a directory), the version stays undefined and the bridge
+// announces UNKNOWN_SHIM_VERSION instead of a wrong one.
 function hostPackageVersion() {
   const root = tryGetH2aPackageRoot();
   if (!root) return undefined;
@@ -23,6 +24,12 @@ function hostPackageVersion() {
     return manifest.version;
   } catch { return undefined; }
 }
+// E1: MCP requires serverInfo.version and the shim inventory requires a
+// non-empty shimVersion, so an unreadable version is announced as this
+// marker. detectBridgeVersionSkew() always reports it as unknown, never as
+// a match. The x-h2a-bridge-version header is optional and stays absent.
+export const UNKNOWN_SHIM_VERSION = 'unknown';
+export const announcedShimVersion = buildInfo => buildInfo.packageVersion ?? UNKNOWN_SHIM_VERSION;
 export function shimBuildInfo() {
   const path = fileURLToPath(import.meta.url);
   const match = /^(.*\/h2a-managed\/[0-9]+\/images\/([a-f0-9]{64}))(?:\/|$)/.exec(path);

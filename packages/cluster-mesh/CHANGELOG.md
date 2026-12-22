@@ -41,6 +41,19 @@
   `CURRENT_SHIPPED_ENTRY_DIGESTS` and `PRIOR_SHIPPED_ENTRY_DIGESTS`
   remain available from `registry/bridge-lock` as live views over
   the registered tables.
+- The bridge version is read from the registered h2a host package; no
+  h2a version is compiled into this package. `embeddedPackageVersion`
+  is no longer exported from `runtime/mcp-central-descriptor` (0.48.0
+  exported it). When the host version cannot be read, for example
+  while `npm i -g` replaces h2a, the bridge announces `unknown` in
+  `serverInfo.version` and in its registration instead of failing the
+  handshake; `unknown` is never reported as matching the installed
+  version.
+- Known limitation, already present in 0.48.0: in a managed image, the
+  image policy refuses the `--import` preload of the h2a workers.
+  Asynchronous Focus builds fail with `worker_spawn_failed`, and the
+  automatic upgrade at boot does not start (no message is shown). npm
+  installations are not affected.
 
 ## 0.48.0
 

@@ -16,7 +16,7 @@ import { tryGetH2aEntrypointPath } from '../../inject-ports.js';
 import { join } from 'node:path';
 import { readState } from './state.js';
 import { digest } from './wire.js';
-import { shimBuildInfo } from './shim-build.js';
+import { announcedShimVersion, shimBuildInfo } from './shim-build.js';
 import { requestWithRetry, transientFetchError } from './request-retry.js';
 import { comparePluginAndCentralVersions } from '../mcp-version-alignment.js';
 
@@ -592,7 +592,7 @@ export async function bridgeCentralMcpStdio(options) {
       transportState = 'READY';
       await refreshCatalogue(current).catch(() => { view.state = 'DEGRADED_CATALOGUE'; });
       if (options.attachment && !current.registration) {
-        const advertisement = { attachmentId, shimVersion: buildInfo.packageVersion, shimBuildId: buildInfo.buildId, shimProcessIdentity: options.attachment.shimProcessIdentity,
+        const advertisement = { attachmentId, shimVersion: announcedShimVersion(buildInfo), shimBuildId: buildInfo.buildId, shimProcessIdentity: options.attachment.shimProcessIdentity,
           attachmentProtocol: 1, handoverProtocol: 1, downstreamProtocolVersion: initialized.protocolVersion,
           servedDescriptorDigest: view.served.descriptorDigest, servedContractDigest: view.served.contractDigest, supportedCheckpointVersions: [1],
           capabilities: { listChanged: true, attachTransfer: true, admissionProof: true, transportResume: true },
@@ -776,7 +776,7 @@ export async function bridgeCentralMcpStdio(options) {
       const protocolVersion = PROTOCOLS.includes(message.params?.protocolVersion) ? message.params.protocolVersion : PROTOCOLS[0];
       const handshake = { protocolVersion };
       initialized = handshake;
-      const reply = () => write({ jsonrpc: '2.0', id: message.id, result: { protocolVersion, capabilities: { tools: { listChanged: true } }, serverInfo: { name: '@sentropic/h2a', version: buildInfo.packageVersion } } });
+      const reply = () => write({ jsonrpc: '2.0', id: message.id, result: { protocolVersion, capabilities: { tools: { listChanged: true } }, serverInfo: { name: '@sentropic/h2a', version: announcedShimVersion(buildInfo) } } });
       // M-a2 (review fix, PR #1217 BLOCKING 2): answer initialize locally and
       // immediately ONLY where the old path would have answered successfully —
       // a central outage (connect() fails without a verified central answer)
