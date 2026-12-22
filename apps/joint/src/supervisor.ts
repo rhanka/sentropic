@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { Worker } from 'node:worker_threads';
-import type { CheckTarget, FromThread, FunctionSpec, FunctionState, FunctionStatus, ToThread } from './protocol.ts';
+import type { CheckTarget, FromThread, FunctionSpec, FunctionState, FunctionStatus, RestartCause, ToThread } from './protocol.ts';
 
 export const defaultTimings = {
   /** Delay before each restart; the last one repeats. */
@@ -12,6 +12,12 @@ export const defaultTimings = {
   recheckMs: 1_000,
   silenceMs: 30_000,
   startMs: 45_000,
+  /**
+   * The heap of each thread is read this often, and the thread is ended above `memoryCutMb`,
+   * below its limit. Node alone does not contain a thread that reaches its limit: when a
+   * collection ends more than 16 MB above it, V8 aborts the whole process.
+   */
+  heapEveryMs: 50,
 };
 export type Timings = typeof defaultTimings;
 
@@ -30,6 +36,8 @@ function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
   let ready = false;
   let settled = false;
   let restarts = 0;
+  let lastRestart: RestartCause | undefined;
+  let cutFor: RestartCause | undefined;
   let failures = 0;
   let thread: Worker | undefined;
   let exited: Promise<number> = Promise.resolve(0);
@@ -45,11 +53,20 @@ function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
     log(`joint: ${spec.name} ${next}`);
   }
 
+  function cut(current: Worker, cause: RestartCause, why: string) {
+    log(`joint: ${spec.name} ${why}, its thread is ended`);
+    cutFor = cause;
+    void current.terminate();
+  }
+
   function died() {
     thread = undefined;
+    const cause = cutFor ?? 'failure';
+    cutFor = undefined;
     if (final()) { ready = false; return; }
     if (stopping) { enter('stopped'); return; }
     restarts += 1;
+    lastRestart = cause;
     const wait = timings.restartDelaysMs[Math.min(failures, timings.restartDelaysMs.length - 1)]!;
     failures += 1;
     enter('restarting');
@@ -58,30 +75,47 @@ function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
   }
 
   async function watch(current: Worker, target: CheckTarget) {
-    const listeningSince = performance.now();
+    let servingSince: number | undefined;
     let silentSince: number | undefined;
     let misses = 0;
     while (thread === current && !stopping && !final()) {
       const asked = performance.now();
-      const result = await spec.check(target);
+      // A check that throws must not end the process, and both functions with it.
+      const result = await (async () => spec.check(target))().catch(() => undefined);
       if (thread !== current || stopping || final()) return;
       if (result) {
         silentSince = undefined;
         misses = 0;
         enter(result.state, result.ready);
-        if (performance.now() - listeningSince >= timings.stableMs) failures = 0;
+        servingSince = result.state === 'serving' ? servingSince ?? asked : undefined;
+        if (servingSince !== undefined && performance.now() - servingSince >= timings.stableMs) failures = 0;
       } else {
+        servingSince = undefined;
         silentSince ??= asked;
         misses += 1;
         enter('unavailable');
         // Several misses are required, so that one stall of the whole process restarts nothing.
         if (misses >= 3 && performance.now() - silentSince >= timings.silenceMs) {
-          log(`joint: ${spec.name} stopped answering, its thread is ended`);
-          void current.terminate();
+          cut(current, 'silence', 'stopped answering');
           return;
         }
       }
-      await delay(state === 'serving' ? timings.checkEveryMs : timings.recheckMs, undefined, { ref: false });
+      const interval = state === 'serving' ? timings.checkEveryMs : timings.recheckMs;
+      await delay(Math.max(0, interval - (performance.now() - asked)), undefined, { ref: false });
+    }
+  }
+
+  async function watchHeap(current: Worker) {
+    while (thread === current) {
+      // The answer comes even from a busy loop, but not from inside one long native call.
+      const heap = await current.getHeapStatistics().catch(() => undefined);
+      if (!heap || thread !== current) return;
+      const usedMb = heap.used_heap_size / 1_048_576;
+      if (usedMb > spec.memoryCutMb) {
+        cut(current, 'memory', `holds ${Math.round(usedMb)} MB of memory, more than ${spec.memoryCutMb} MB`);
+        return;
+      }
+      await delay(timings.heapEveryMs, undefined, { ref: false });
     }
   }
 
@@ -99,10 +133,8 @@ function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
       return;
     }
     thread = current;
-    const startLimit = setTimeout(() => {
-      log(`joint: ${spec.name} did not start in time, its thread is ended`);
-      void current.terminate();
-    }, timings.startMs);
+    const startLimit = setTimeout(() => { cut(current, 'start', 'did not start in time'); }, timings.startMs);
+    current.once('online', () => { void watchHeap(current); });
     // A function that said its last word must still leave.
     const leave = () => { setTimeout(() => { void current.terminate(); }, spec.stopGraceMs).unref(); };
     current.on('message', (message: FromThread) => {
@@ -115,7 +147,11 @@ function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
       }
       if (message.type === 'superseded') { enter('superseded'); leave(); }
     });
-    current.on('error', (error) => { log(`joint: ${spec.name} thread failed: ${describeError(error)}`); });
+    current.on('error', (error) => {
+      log(`joint: ${spec.name} thread failed: ${describeError(error)}`);
+      // Node ends a thread itself when it reaches its limit before the supervisor sees it.
+      if ((error as NodeJS.ErrnoException).code === 'ERR_WORKER_OUT_OF_MEMORY') cutFor = 'memory';
+    });
     exited = new Promise((resolve) => {
       current.once('exit', (code) => { clearTimeout(startLimit); died(); resolve(code); });
     });
@@ -124,7 +160,7 @@ function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
   return {
     launch,
     settled: () => settled,
-    status: (): FunctionStatus => ({ state, ready, restarts }),
+    status: (): FunctionStatus => ({ state, ready, restarts, ...(lastRestart ? { lastRestart } : {}) }),
     /** Resolves to `false` when the thread had to be cut or ended with an error. */
     async stop(): Promise<boolean> {
       stopping = true;

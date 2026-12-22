@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { checkPages } from '../src/health.ts';
+import type { FunctionState } from '../src/protocol.ts';
 import { defaultTimings } from '../src/supervisor.ts';
 import { quick, runStandIns, until, watchAnswers } from './fixtures/host.ts';
 
@@ -13,9 +15,9 @@ test('the delays are those of the design', () => {
   assert.equal(defaultTimings.silenceMs, 30_000);
 });
 
-for (const [failure, what] of [
-  ['/throw', 'throws'], ['/reject', 'leaves a refused promise'],
-  ['/loop', 'loops for ever'], ['/fill', 'fills its memory little by little'],
+for (const [failure, what, cause] of [
+  ['/throw', 'throws', 'failure'], ['/reject', 'leaves a refused promise', 'failure'],
+  ['/loop', 'loops for ever', 'silence'], ['/fill', 'fills its memory little by little', 'memory'],
 ] as const) {
   test(`a function that ${what} comes back alone, and the other one never stops answering`, { timeout: 40_000 }, async (t) => {
     const host = await runStandIns(t, both);
@@ -28,6 +30,7 @@ for (const [failure, what] of [
     await until('the restart', () => host.supervisor.status().pages!.restarts === 1, 25_000);
     await host.reach('pages', 'serving');
     assert.equal((await host.call('pages', '/healthz')).status, 200);
+    assert.equal(host.supervisor.status().pages!.lastRestart, cause);
 
     const { answers, slowestMs } = await stopWatching();
     const after = await (await host.call('remote', '/whoami')).json() as { threadId: number };
@@ -75,6 +78,7 @@ for (const start of ['throw', 'loop']) {
     assert.ok(host.supervisor.started() && host.supervisor.ready());
     assert.deepEqual(host.logs.filter((line) => line.includes('restart in')).slice(0, 3).map((line) => line.replace(/^.*in /u, '')),
       ['100 ms', '300 ms', '600 ms']);
+    assert.equal(host.supervisor.status().pages!.lastRestart, start === 'loop' ? 'start' : 'failure');
     assert.equal(host.supervisor.status().remote!.restarts, 0);
     assert.doesNotMatch(host.logs.join('\n'), new RegExp(secret, 'u'));
   });
@@ -137,14 +141,14 @@ test('a stop during a restart delay cancels the restart', async (t) => {
   assert.equal(await host.supervisor.stop(), true);
   const { restarts } = host.supervisor.status().pages!;
   await delay(400);
-  assert.deepEqual(host.supervisor.status().pages, { state: 'stopped', ready: false, restarts });
+  assert.deepEqual(host.supervisor.status().pages, { state: 'stopped', ready: false, restarts, lastRestart: 'failure' });
 });
 
 test('a function that served long enough starts again from the first delay', async (t) => {
-  const delays = async (stableMs: number) => {
-    const host = await runStandIns(t, both, { ...quick, stableMs });
+  const delays = async (stableMs: number, state: FunctionState = 'serving', env: Record<string, string> = {}) => {
+    const host = await runStandIns(t, [{ name: 'pages', env }], { ...quick, stableMs });
     for (const restarts of [1, 2]) {
-      await host.reach('pages', 'serving');
+      await host.reach('pages', state);
       await delay(400);
       await host.call('pages', '/throw');
       await until(`restart ${restarts}`, () => host.supervisor.status().pages!.restarts === restarts);
@@ -153,4 +157,30 @@ test('a function that served long enough starts again from the first delay', asy
   };
   assert.deepEqual(await delays(200), ['100 ms', '100 ms']);
   assert.deepEqual(await delays(60_000), ['100 ms', '300 ms']);
+  assert.deepEqual(await delays(200, 'unavailable', { STAND_IN_READY: 'no' }), ['100 ms', '300 ms'], 'answering 503 is not serving');
+});
+
+test('a check that throws counts as a miss: it is retried, then the function is restarted, and nothing else breaks', async (t) => {
+  let broken = true;
+  const host = await runStandIns(t, [{ name: 'pages' }], quick, (target) => {
+    if (broken) throw new TypeError('broken check');
+    return checkPages(target, 300);
+  });
+  await host.reach('pages', 'unavailable');
+  await until('the restart', () => host.supervisor.status().pages!.restarts === 1);
+  broken = false;
+  await host.reach('pages', 'serving');
+});
+
+test('checks are spaced from the moment of asking, not from the answer', async (t) => {
+  const asked: number[] = [];
+  await runStandIns(t, [{ name: 'pages' }], { ...quick, checkEveryMs: 300 }, async () => {
+    asked.push(performance.now());
+    await delay(200);
+    return { state: 'serving', ready: true };
+  });
+  await until('six checks', () => asked.length >= 6);
+  const gaps = asked.slice(1).map((at, index) => at - asked[index]!);
+  // The other way of counting makes every gap 500 ms or more.
+  assert.ok(Math.min(...gaps) < 450 && Math.min(...gaps) > 250, gaps.map(Math.round).join(' '));
 });
