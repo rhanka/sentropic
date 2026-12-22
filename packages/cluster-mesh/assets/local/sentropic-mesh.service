@@ -11,16 +11,17 @@ Slice=sentropic-mesh.slice
 # The Node 24 of the service is left out on purpose: the CLIs keep their own node.
 Environment=PATH=%h/.local/bin:%h/.npm-global/bin:%h/.opencode/bin:%h/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin
 # Optional settings of the h2a central. The service does not pass them to memory.
+# SENTROPIC_MESH_MESSAGING_NODE=service runs it with the Node of the service, not the one on the PATH.
 EnvironmentFile=-%h/.config/sentropic/h2a/central.env
 ExecStart=%h/.local/share/sentropic/mesh/node %h/.local/share/sentropic/mesh/bin/cluster-mesh serve
 Restart=on-failure
 RestartSec=2
 # 2: unsafe folder or settings. 3: the service already runs. Trying again would not help.
 RestartPreventExitStatus=2 3
-# Only the service gets the stop signal, and it stops its own modules (15 s at most for messaging).
+# Only the service gets the stop signal, and it stops its own modules, 10 s at most.
 # Any other value would also kill the CLI sessions that messaging launched.
 KillMode=process
-TimeoutStopSec=25
+TimeoutStopSec=15
 # A module killed for lack of memory must not take the other one down.
 OOMPolicy=continue
 # No PrivateTmp, ProtectHome, address or privilege restriction here: the CLI sessions would inherit it.

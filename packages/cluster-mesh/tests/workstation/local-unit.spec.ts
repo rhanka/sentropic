@@ -21,7 +21,7 @@ describe.skipIf(!existsSync(assets))('sentropic-mesh.service', () => {
   it('never reaches the sessions or the other module when it stops or runs out of memory', () => {
     expect(values('KillMode')).toEqual(['process']);
     expect(values('OOMPolicy')).toEqual(['continue']);
-    expect(Number(values('TimeoutStopSec')[0])).toBeGreaterThan(17);
+    expect(Number(values('TimeoutStopSec')[0])).toBe(15);
     expect(values('MemoryMax')).toEqual([]);
   });
 

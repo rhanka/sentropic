@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { LockTimeoutError, withLock } from '../shared/locks.js';
 import { controlHandler } from './control.js';
 import { messagingModule } from './messaging.js';
-import { ModuleProcess, stopOnPermanentExit, type LocalModuleName, type LocalModuleStatus, type ModuleSpec }
+import { ModuleProcess, type LocalModuleName, type LocalModuleStatus, type ModuleSpec, type SpawnModule }
   from './module-process.js';
 import { ensurePrivateDirectory, localServicePaths } from './paths.js';
 import { listenLocal, LocalRefusal } from './server.js';
@@ -14,7 +14,7 @@ export const LOCAL_MODULES: readonly LocalModuleName[] = ['memory', 'messaging']
 const ENABLED_BY_DEFAULT: readonly LocalModuleName[] = ['memory'];
 const SETTINGS_VERSION = 'sentropic.local-modules/v1';
 const SETTLE_MS = 25_000;
-/** A stop of 15 s at most, then the wait above. */
+/** A stop of 10 s at most, then the wait above. */
 export const CONTROL_TIMEOUT_MS = 45_000;
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -88,9 +88,8 @@ function memoryModule(env: Env): ModuleSpec {
   const entry = fileURLToPath(new URL('../../memory-host/module-main.js', import.meta.url));
   return {
     name: 'memory',
-    signalsReady: true,
+    serving: 'signal',
     stopGraceMs: 10_000,
-    onExit: stopOnPermanentExit,
     launch: () => {
       if (!existsSync(entry)) throw new LocalRefusal('memory-not-installed');
       return {
@@ -107,6 +106,7 @@ export interface ServeOptions {
   /** Ends the service. */
   readonly stop: AbortSignal;
   readonly modules?: readonly ModuleSpec[];
+  readonly spawnModule?: SpawnModule;
   readonly onReady?: (service: LocalService) => void;
 }
 
@@ -117,7 +117,7 @@ export function serveLocal(options: ServeOptions): Promise<void> {
   return holdingService(stateDir, uid, async () => {
     const enabled = new Set(readEnabled(stateDir, uid));
     const modules = new Map((options.modules ?? [memoryModule(env), messagingModule(env)])
-      .map((spec) => [spec.name, new ModuleProcess(spec)] as const));
+      .map((spec) => [spec.name, new ModuleProcess(spec, options.spawnModule)] as const));
     const startedAt = new Date().toISOString();
     const queues = new Map<LocalModuleName, Promise<void>>();
     /** One change at a time per module, so that two commands cannot start it twice. */
@@ -139,7 +139,7 @@ export function serveLocal(options: ServeOptions): Promise<void> {
       enable: (name) => change(name, async (module) => {
         writeEnabled(stateDir, uid, name, true);
         enabled.add(name);
-        await module.start();
+        module.start();
       }),
       disable: (name) => change(name, async (module) => {
         writeEnabled(stateDir, uid, name, false);
@@ -155,7 +155,7 @@ export function serveLocal(options: ServeOptions): Promise<void> {
       socketPath: controlSocket, uid, handle: controlHandler(service), callTimeoutMs: CONTROL_TIMEOUT_MS,
     });
     try {
-      for (const [name, module] of modules) if (enabled.has(name)) await module.start();
+      for (const [name, module] of modules) if (enabled.has(name)) module.start();
       options.onReady?.(service);
       if (!stop.aborted) await new Promise<void>((resolve) => { stop.addEventListener('abort', () => resolve(), { once: true }); });
     } finally {

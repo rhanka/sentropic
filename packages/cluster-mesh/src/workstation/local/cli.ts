@@ -2,6 +2,7 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { callLocalSocket, LocalCallError } from './client.js';
+import type { LocalModuleStatus } from './module-process.js';
 import type { LocalServiceStatus } from './service.js';
 import { assertPrivateDirectory, localServicePaths } from './paths.js';
 
@@ -63,11 +64,14 @@ const control = (deps: LocalCliDeps, operation: string, module?: string): Promis
     { operation, ...(module === undefined ? {} : { message: { module } }) },
     { timeoutMs: CONTROL_CALL_MS }) as Promise<LocalServiceStatus>;
 
+/** Standby is healthy too: the same program already serves from outside this service. */
+const isUp = ({ state }: LocalModuleStatus): boolean => state === 'serving' || state === 'standby';
+
 function describe(status: LocalServiceStatus): string[] {
   return [`service: running, pid ${status.pid}, since ${status.startedAt}`,
-    ...Object.entries(status.modules).map(([name, { enabled, state, pid, restarts, reason }]) =>
+    ...Object.entries(status.modules).map(([name, { enabled, state, pid, failures, reason }]) =>
       `${name}: ${enabled ? 'enabled' : 'disabled'}, ${state}${pid ? `, pid ${pid}` : ''}`
-      + `${restarts ? `, restarts ${restarts}` : ''}${reason ? `, reason ${reason}` : ''}`)];
+      + `${failures ? `, failures ${failures}` : ''}${reason ? `, reason ${reason}` : ''}`)];
 }
 
 async function serve(deps: LocalCliDeps): Promise<number> {
@@ -99,7 +103,7 @@ async function changeModule(deps: LocalCliDeps, operation: string, module: strin
   }
   for (const line of describe(status)) deps.out(line);
   if (operation === 'disable') return DONE;
-  return status.modules[module as 'memory' | 'messaging'].state === 'running' ? DONE : FAILED;
+  return isUp(status.modules[module as 'memory' | 'messaging']) ? DONE : FAILED;
 }
 
 async function doctor(deps: LocalCliDeps): Promise<number> {
@@ -121,7 +125,7 @@ async function doctor(deps: LocalCliDeps): Promise<number> {
   const status = await check('service', () => control(deps, 'status')) as LocalServiceStatus | undefined;
   for (const [name, module] of Object.entries(status?.modules ?? {})) {
     if (!module.enabled) deps.out(`off   ${name}`);
-    else await check(name, () => { if (module.state !== 'running') throw new LocalCallError(module.reason ?? module.state); });
+    else await check(name, () => { if (!isUp(module)) throw new LocalCallError(module.reason ?? module.state); });
   }
   if (status?.modules.memory.enabled) {
     await check('memory socket', () => callLocalSocket(paths.memorySocket, deps.uid, { operation: 'status' }, { timeoutMs: 5_000 }));
