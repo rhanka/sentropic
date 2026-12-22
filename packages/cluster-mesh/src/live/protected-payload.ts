@@ -98,6 +98,40 @@ export const matchSecretRule = (text: string): string | null => {
 
 export const containsSecretText = (text: string): boolean => matchSecretRule(text) !== null;
 
+/** What replaces a masked passage. No secret rule matches it. */
+export const SECRET_MASK = '[masked]';
+
+export interface MaskedSecretText {
+  readonly text: string;
+  readonly masked: number;
+  /** The text held a private key: its body cannot be masked by a rule on its header. */
+  readonly privateKey: boolean;
+}
+
+/** Replace every match of every secret rule. Overlapping matches become one passage, so no part of a value stays. */
+export const maskSecretText = (text: string): MaskedSecretText => {
+  const spans: [number, number][] = [];
+  let privateKey = false;
+  for (const { rule, regex } of SECRET_TEXT_RULES) {
+    for (const match of text.matchAll(new RegExp(regex.source, `${regex.flags}g`))) {
+      const from = match.index ?? 0;
+      spans.push([from, from + match[0].length]);
+      if (rule === 'secret:private-key-pem') privateKey = true;
+    }
+  }
+  if (spans.length === 0) return { text, masked: 0, privateKey: false };
+  let [out, end, masked] = ['', 0, 0];
+  for (const [from, to] of spans.sort((a, b) => a[0] - b[0])) {
+    if (masked === 0 || from >= end) {
+      out += text.slice(end, from) + SECRET_MASK;
+      masked += 1;
+    }
+    end = Math.max(end, to);
+  }
+  const rest = maskSecretText(out + text.slice(end)); // what is left must match no rule
+  return { text: rest.text, masked: masked + rest.masked, privateKey };
+};
+
 export const evaluatePrePersistencePolicy = (input: {
   readonly path?: string;
   readonly previousPath?: string;

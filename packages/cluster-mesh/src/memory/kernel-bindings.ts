@@ -5,6 +5,7 @@
 import { createHash } from 'node:crypto';
 import { canonicalizeMemoryJcs } from '../engram-memory/codec.js';
 import { assertMemoryTrackOverwrite } from '../engram-memory/postgres.js';
+import type { RecordWrite } from '../storage/atomic.js';
 import { encodeCompoundKey } from '../storage/contracts.js';
 import { StorageIdempotencyConflictError } from '../storage/errors.js';
 import { createSessionDbEntries, SessionDbEntryError } from '../session-db/entries.js';
@@ -132,31 +133,33 @@ export const createKernelMemoryStore = (options: KernelMemoryStoreOptions): Memo
   });
 };
 
+const turnKey = (sessionId: string, entryId: string): string => encodeCompoundKey(['session-db', 'session-turn', sessionId, entryId]);
+
+/** The record that seals one turn, for a transaction that writes more than the turn. */
+export const sealedTurnRecord = (entry: SessionDbEntry): RecordWrite => {
+  const data = canonicalizeMemoryJcs(entry);
+  return { key: turnKey(entry.sessionId, entry.entryId), bytes: { format: 'utf8', data }, contentHash: `sha256:${sha256(data)}` };
+};
+
 /** Sealed session turns (B11): the first seal of (sessionId, entryId) wins, an
  * identical one confirms, a divergent one is refused and never overwrites. */
-export const createKernelSessionDb = (kernel: SessionDbKernelPort): SessionDbPort => {
-  const entryKey = (sessionId: string, entryId: string): string =>
-    encodeCompoundKey(['session-db', 'session-turn', sessionId, entryId]);
-  return Object.freeze({
-    writeEntry: (entry: SessionDbEntry) => translated(async () => {
-      const key = entryKey(entry.sessionId, entry.entryId);
-      const data = canonicalizeMemoryJcs(entry);
-      const contentHash = `sha256:${sha256(data)}`;
-      await transactOrAnswer<void>(kernel, async (tx, answer) => {
-        const sealed = await tx.readRecord(key);
-        if (sealed !== null) {
-          if (sealed.contentHash !== contentHash) throw new StorageIdempotencyConflictError('the session turn is already sealed differently');
-          return answer(undefined);
-        }
-        await tx.apply(sessionDbUnit({ records: [{ key, bytes: { format: 'utf8', data }, contentHash }] }));
-      });
-    }),
-    readEntry: (sessionId: string, entryId: string) => translated(async () => {
-      const row = await kernel.readRecord(entryKey(sessionId, entryId));
-      return row === null ? null : JSON.parse(row.bytes.data) as SessionDbEntry;
-    }),
-  });
-};
+export const createKernelSessionDb = (kernel: SessionDbKernelPort): SessionDbPort => Object.freeze({
+  writeEntry: (entry: SessionDbEntry) => translated(async () => {
+    const turn = sealedTurnRecord(entry);
+    await transactOrAnswer<void>(kernel, async (tx, answer) => {
+      const sealed = await tx.readRecord(turn.key);
+      if (sealed !== null) {
+        if (sealed.contentHash !== turn.contentHash) throw new StorageIdempotencyConflictError('the session turn is already sealed differently');
+        return answer(undefined);
+      }
+      await tx.apply(sessionDbUnit({ records: [turn] }));
+    });
+  }),
+  readEntry: (sessionId: string, entryId: string) => translated(async () => {
+    const row = await kernel.readRecord(turnKey(sessionId, entryId));
+    return row === null ? null : JSON.parse(row.bytes.data) as SessionDbEntry;
+  }),
+});
 
 /** The session is already bound to another caller or worktree. Never retriable. */
 export class SessionCallerMismatchError extends Error {
@@ -171,6 +174,8 @@ export class SessionCallerMismatchError extends Error {
 export interface SessionCallerDirectory {
   /** Note the caller of a session; the first one stays bound to it. */
   note(session: SessionCallerRefV1, principalRef: string): Promise<void>;
+  /** Refuse a session bound to another caller or worktree; an unknown one passes. It writes nothing. */
+  check(session: SessionCallerRefV1, principalRef: string): Promise<void>;
   /** The row-26 session-entries reader: who noted this session in this worktree. */
   getSessionEntry(session: SessionCallerRefV1): Promise<{ readonly subjectRef: string } | undefined>;
 }
@@ -191,6 +196,12 @@ export const createSessionCallerDirectory = (options: {
         if (error instanceof SessionDbEntryError && error.code === 'entry_conflict') throw new SessionCallerMismatchError();
         throw error;
       }
+    }),
+    check: (session: SessionCallerRefV1, principalRef: string) => translated(async () => {
+      const entry = await entries.getSessionEntry(options.scopeRef, session.sessionPseudoId);
+      if (entry === null) return;
+      const { subjectRef, worktreeRef } = entry;
+      if (subjectRef.kind !== PRINCIPAL_KIND || subjectRef.id !== principalRef || worktreeRef !== session.derivedWorktreeId) throw new SessionCallerMismatchError();
     }),
     getSessionEntry: (session: SessionCallerRefV1) => translated(async () => {
       const entry = await entries.getSessionEntry(options.scopeRef, session.sessionPseudoId);

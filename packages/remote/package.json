@@ -12,7 +12,7 @@
   },
   "config": {
     "chatServerCandidate": "0.5.0",
-    "clusterMeshCandidate": "0.45.1"
+    "clusterMeshCandidate": "0.47.0"
   },
   "imports": {
     "#chat-server": {
