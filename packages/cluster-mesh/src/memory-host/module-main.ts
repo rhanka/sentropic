@@ -50,6 +50,8 @@ export const startMemoryModule = async ({ beforeOpen }: MemoryModuleOptions = {}
   let open!: (host: MemoryHost) => void;
   const opening = new Promise<MemoryHost>((resolve) => { open = resolve; });
 
+  /** The messages this process has accepted and not answered. Their hook may be gone already, so a stop waits for them. */
+  const taken = new Set<Promise<HookReplyV1>>();
   const opened = new Set<string>();
   let [checking, closing] = [false, false];
   /** Only a new process opens a lost journal again, and the service starts one as soon as this one ends. */
@@ -74,7 +76,9 @@ export const startMemoryModule = async ({ beforeOpen }: MemoryModuleOptions = {}
       return host.status();
     }
     if (operation !== 'hook') throw new LocalRefusal('operation-unknown');
-    const reply = await (await opening).handle({ operation, message, ...(token === undefined ? {} : { token }) }) as HookReplyV1;
+    const answer = opening.then((ready) => ready.handle({ operation, message, ...(token === undefined ? {} : { token }) }) as Promise<HookReplyV1>);
+    taken.add(answer);
+    const reply = await answer.finally(() => taken.delete(answer));
     if (reply.state === 'degraded') setImmediate(() => { void checkStore(); }); // after the reply has left
     return reply;
   };
@@ -99,6 +103,7 @@ export const startMemoryModule = async ({ beforeOpen }: MemoryModuleOptions = {}
   return { close: async () => {
     closing = true;
     clearInterval(timer);
+    await Promise.allSettled(taken);
     for (const stop of stops) await stop();
   } };
 };
