@@ -17,6 +17,10 @@ export interface FeedbackRating {
   readonly stars: number;
   readonly text: string | null;
   readonly textState: FeedbackTextState | null;
+  /** Grows at each change of the text; 0 while the row carries no text. */
+  readonly textRevision: number;
+  /** Date of the last text change, or null while the row carries no text. */
+  readonly textChangedAt: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -35,14 +39,54 @@ export interface FeedbackPublicText {
   readonly updatedAt: string;
 }
 
-/** A text shown to its author or to a moderator of the app. */
-export interface FeedbackModerationText {
+/** Who may decide: a signed-in human, or an automatic reviewer running in the host. */
+export type FeedbackActorKind = 'human' | 'automatic';
+
+export interface FeedbackDecisionActor {
+  readonly kind: FeedbackActorKind;
+  /** Opaque actor reference: an account reference for a human, a service reference for an automatic reviewer. */
+  readonly ref: string;
+  /** Human only: the host already proved this account moderates the app. */
+  readonly isModerator?: boolean;
+}
+
+export type FeedbackVerdict = 'approved' | 'refused';
+
+/** Closed list of short decision reason codes; `ok` only tells an approval apart from a refusal. */
+export const FEEDBACK_REASON_CODES = Object.freeze(['ok', 'spam', 'abuse', 'off_topic', 'legal', 'other'] as const);
+export type FeedbackReasonCode = (typeof FEEDBACK_REASON_CODES)[number];
+
+/** One append-only decision record. The owner reads these and reverses a decision with a new record. */
+export interface FeedbackDecisionRecord {
   readonly target: FeedbackTarget;
-  readonly accountRef: string;
+  readonly accountId: string;
+  readonly revision: number;
+  readonly verdict: FeedbackVerdict;
+  readonly actorKind: FeedbackActorKind;
+  readonly actorRef: string;
+  readonly reasonCode: FeedbackReasonCode | null;
+  readonly decidedAt: string;
+}
+
+/** A text shown to its author or to a moderator of the app. Never carries the author account id. */
+export interface FeedbackModerationText {
+  readonly reference: string;
+  readonly target: FeedbackTarget;
   readonly stars: number;
   readonly text: string | null;
   readonly textState: FeedbackTextState;
+  readonly revision: number;
+  readonly changedAt: string | null;
   readonly updatedAt: string;
+}
+
+/** One waiting text for the batch reviewer: oldest change first, never an account id. */
+export interface FeedbackWaitingText {
+  readonly reference: string;
+  readonly target: FeedbackTarget;
+  readonly text: string;
+  readonly revision: number;
+  readonly changedAt: string;
 }
 
 export interface FeedbackPage<T> {
@@ -61,6 +105,8 @@ export type FeedbackErrorCode =
   | 'invalid_text'
   | 'invalid_cursor'
   | 'invalid_decision'
+  | 'stale_revision'
+  | 'batch_too_large'
   | 'unauthenticated'
   | 'denied'
   | 'text_not_allowed'
@@ -127,14 +173,39 @@ export const requireFeedbackDecision = (value: unknown): 'approved' | 'refused' 
   throw new FeedbackError('invalid_decision', 400);
 };
 
+export const requireFeedbackRevision = (value: unknown): number => {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+    throw new FeedbackError('invalid_decision', 400);
+  }
+  return value;
+};
+
+export const requireFeedbackReasonCode = (value: unknown): FeedbackReasonCode | undefined => {
+  if (value === undefined) return undefined;
+  if (typeof value === 'string' && (FEEDBACK_REASON_CODES as readonly string[]).includes(value)) {
+    return value as FeedbackReasonCode;
+  }
+  throw new FeedbackError('invalid_decision', 400);
+};
+
+export const requireFeedbackActor = (value: unknown): FeedbackDecisionActor => {
+  if (typeof value !== 'object' || value === null) throw new FeedbackError('invalid_decision', 400);
+  const { kind, ref, isModerator } = value as Record<string, unknown>;
+  if ((kind !== 'human' && kind !== 'automatic') || typeof ref !== 'string' || ref.length === 0 || ref.length > 256 || /\s/.test(ref)) {
+    throw new FeedbackError('invalid_decision', 400);
+  }
+  return Object.freeze({ kind, ref, ...(isModerator === true ? { isModerator: true } : {}) });
+};
+
 /** Digest of the contract surface, in the style of the comments module digest. */
 export const FEEDBACKS_CONTRACT_DIGEST = createHash('sha256')
   .update(
     JSON.stringify([
-      'feedbacks-contract-v1',
+      'feedbacks-contract-v2',
       FEEDBACKS_TEXT_MAX_LENGTH,
       FEEDBACKS_WRITE_LIMIT_PER_MINUTE,
       ['received', 'approved', 'refused'],
+      FEEDBACK_REASON_CODES,
     ]),
   )
   .digest('hex');

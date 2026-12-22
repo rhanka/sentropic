@@ -1,11 +1,16 @@
 import type {
   FeedbackAggregate,
+  FeedbackDecisionActor,
+  FeedbackDecisionRecord,
   FeedbackPage,
   FeedbackPublicText,
   FeedbackModerationText,
   FeedbackRating,
+  FeedbackReasonCode,
   FeedbackTarget,
   FeedbackTextState,
+  FeedbackVerdict,
+  FeedbackWaitingText,
 } from './contract.js';
 
 /**
@@ -39,6 +44,45 @@ export interface FeedbackPut {
   readonly text?: string | null;
 }
 
+/**
+ * One revisioned decision. `expectedRevision` names the revision that was read;
+ * `expectedState` defaults to `received` and names the state that was read for a reversal.
+ */
+export interface FeedbackDecideOptions {
+  readonly expectedRevision?: number;
+  readonly expectedState?: FeedbackTextState;
+  readonly actor?: FeedbackDecisionActor;
+  readonly reasonCode?: FeedbackReasonCode | null;
+}
+
+export interface FeedbackBulkEntry {
+  readonly reference: string;
+  readonly revision: number;
+  readonly verdict: FeedbackVerdict;
+  readonly reasonCode?: FeedbackReasonCode | null;
+}
+
+export type FeedbackBulkStatus =
+  | 'decided'
+  | 'stale_revision'
+  | 'not_found'
+  | 'duplicate'
+  | 'invalid_entry'
+  | 'forbidden';
+
+export interface FeedbackBulkResult {
+  readonly reference: string;
+  readonly revision: number;
+  readonly status: FeedbackBulkStatus;
+}
+
+export interface FeedbackBulkOptions {
+  readonly actor: FeedbackDecisionActor;
+  readonly now: string;
+  /** Caller-chosen batch size bound; there is no hidden default. */
+  readonly maxEntries: number;
+}
+
 export interface FeedbacksStorage {
   put(input: FeedbackPut, now: string): Promise<FeedbackRating>;
   withdraw(target: FeedbackTarget, accountId: string): Promise<boolean>;
@@ -53,12 +97,25 @@ export interface FeedbacksStorage {
     state: FeedbackTextState,
     page: { readonly limit: number; readonly cursor: string | null },
   ): Promise<FeedbackPage<FeedbackModerationText>>;
+  /** Waiting texts of one app, oldest text change first. */
+  listWaiting(
+    app: string,
+    page: { readonly limit: number; readonly cursor: string | null },
+  ): Promise<FeedbackPage<FeedbackWaitingText>>;
   decide(
     target: FeedbackTarget,
     accountId: string,
-    decision: 'approved' | 'refused',
+    decision: FeedbackVerdict,
     now: string,
+    options?: FeedbackDecideOptions,
   ): Promise<FeedbackRating | null>;
+  /** One result per entry, in entry order; unknown or repeated entries change nothing. */
+  decideBulk(entries: readonly FeedbackBulkEntry[], options: FeedbackBulkOptions): Promise<readonly FeedbackBulkResult[]>;
+  /** The append-only decision log of one app, newest first. */
+  listDecisions(
+    filter: { readonly app: string; readonly target?: FeedbackTarget; readonly accountId?: string },
+    page: { readonly limit: number; readonly cursor: string | null },
+  ): Promise<FeedbackPage<FeedbackDecisionRecord>>;
   /** Deletes everything written by one account, across every app, in one call. */
   eraseAccount(accountId: string): Promise<number>;
 }
