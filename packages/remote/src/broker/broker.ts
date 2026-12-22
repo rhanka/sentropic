@@ -314,6 +314,8 @@ interface Channel {
    * lease: the fence no longer matches, and the epoch is released instead.
    */
   pendingCtlFence?: number;
+  /** The deadline forwarded with the acquire: the lease installed on `granted` ends exactly there. */
+  pendingLeaseExpiresAtMs?: number;
   acquireOnOpen?: boolean;
   resume?: Pick<Resume, 'epoch' | 'lastAckedInSeq'>;
   sync?: Sync;
@@ -652,7 +654,7 @@ export class RemoteBroker {
       for (const channel of browser.channels.values()) {
         channel.acquireChecking = undefined;
         channel.acquireGrantSource = undefined;
-        // MAJOR-2: `acquireUntil`/`pendingCtlOpId`/`pendingCtlFence` are left
+        // MAJOR-2: `acquireUntil` and the `pendingCtl*`/`pendingLease*` fields are left
         // for the `granted` path to consume: a delayed `granted` must release
         // the workstation epoch and answer the browser with a loss state,
         // not drop the link. The bumped fence above is what makes it stale.
@@ -1877,6 +1879,7 @@ export class RemoteBroker {
       channel.acquireUntil = this.#clock.now() + graceMs;
       // MAJOR-2: capture the fence here too — the `granted` path rechecks it.
       channel.pendingCtlFence = this.#authorizationFence;
+      channel.pendingLeaseExpiresAtMs = leaseExpiresAtMs;
       const identity = channel.identity;
       const forward: Extract<TrunkFrame, { t: 'term.ctl' }> = {
         t: 'term.ctl', ch: mapping.ch, sid: record.sid,
@@ -2257,6 +2260,7 @@ export class RemoteBroker {
     // MAJOR-2: capture the fence (and grant identity) with the forward, so a
     // `granted` that arrives after an invalidation cannot install a lease.
     channel.pendingCtlFence = this.#authorizationFence;
+    channel.pendingLeaseExpiresAtMs = leaseExpiresAtMs;
     // Review #12: construct clean outbound object (strip acquireChallengeId & any extra keys).
     // §4.3.2: the forwarded acquire carries the per-lease deadline in server time,
     // so the end of the browser session ends each workstation lease.
@@ -2294,14 +2298,19 @@ export class RemoteBroker {
       // the previous behavior: they hold no grants to invalidate.
       const fence = channel.pendingCtlFence;
       channel.pendingCtlFence = undefined;
+      const forwardedDeadline = channel.pendingLeaseExpiresAtMs;
+      channel.pendingLeaseExpiresAtMs = undefined;
       const staleOpId = channel.pendingCtlOpId;
       channel.pendingCtlOpId = undefined;
       const grantedAtMs = this.#clock.now();
       const gated = this.#stepUpGate !== undefined;
-      const deadline = this.#lateLeaseDeadline(channel.browser);
+      // Only a check that a lease is still possible now: recomputing it here
+      // would move the 2 h cap by the time the workstation took to answer.
+      const stillPossible = this.#lateLeaseDeadline(channel.browser) !== undefined;
       const base = gated ? this.#base(channel.browser, grantedAtMs) : { ok: true as const };
       const stale = gated && (fence !== this.#authorizationFence ||
-        !this.#hasValidControlGrant(channel.browser) || !base.ok || deadline === undefined);
+        !this.#hasValidControlGrant(channel.browser) || !base.ok || !stillPossible ||
+        forwardedDeadline === undefined);
       if (stale) {
         const mapping = channel.mapping;
         if (mapping?.opened) {
@@ -2333,7 +2342,7 @@ export class RemoteBroker {
         // broker and the workstation expire it at the same instant. In a gated
         // composition the fallback is unreachable (an undefined deadline takes
         // the stale path above); gate-less compositions keep the old behavior.
-        leaseExpiresAtMs: deadline ?? grantedAtMs + idleMs,
+        leaseExpiresAtMs: forwardedDeadline ?? grantedAtMs + idleMs,
       };
       this.#armLeaseExpiry(channel);
       this.#audit.record('control-granted', 1, {
@@ -2366,6 +2375,8 @@ export class RemoteBroker {
     } else {
       channel.acquireUntil = undefined;
       channel.pendingCtlOpId = undefined;
+      channel.pendingCtlFence = undefined;
+      channel.pendingLeaseExpiresAtMs = undefined;
       this.#audit.record('control-refused', 1, {
         ...(ctlOpId ? { opId: ctlOpId } : {}),
         nodeId: channel.node.attachment.nodeId,
@@ -2551,7 +2562,12 @@ export class RemoteBroker {
     channel.inputChain = next.catch(() => undefined);
   }
 
-  /** Only the owner's own input keeps control: the terminal emulator answers program queries by itself. */
+  /**
+   * Input the page labels `user` keeps control. The shipped page labels the
+   * answers of its terminal emulator `terminal-reply`; those do not. The label
+   * is the page's word: a page that lies avoids the idle release, never the
+   * 2 h lease cap nor the end of the session or of the v1 window.
+   */
   #renewIdle(lease: Lease, origin: Input['origin']): void {
     if (origin === 'user') lease.idleAt = this.#clock.now() + idleMs;
   }
@@ -3150,6 +3166,7 @@ export class RemoteBroker {
     channel.acquireChecking = undefined;
     channel.pendingCtlOpId = undefined;
     channel.pendingCtlFence = undefined;
+    channel.pendingLeaseExpiresAtMs = undefined;
     if (!mapping) return;
     mapping.chat?.watch?.close(mapping.link.node.link === mapping.link ? 'closed' : 'parked');
     mapping.link.channels.delete(mapping.ch);

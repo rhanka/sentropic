@@ -150,6 +150,42 @@ test('a workstation link that returns within 30 seconds keeps control, a later o
   assert.equal(h.spent.size, 1);
 });
 
+test('a workstation link that returns in time does not restart the 15 minutes', async () => {
+  const h = controlledPages();
+  const { node, owner } = await h.inControl();
+  h.clock.advance(minute);
+  await owner.type(1);
+  h.clock.advance(14 * minute);
+  node.drop();
+  h.clock.advance(20_000);
+  const back = h.workstation();
+  const { ch } = back.socket.last('term.open');
+  back.opened(ch, 1);
+  back.receive({ t: 'term.in.ack', ch, inSeq: 1, result: 'applied' });
+  back.receive({ t: 'term.in.synced', ch, sid: terminal.sid, epoch: 1, syncedThroughInSeq: 1, evicted: false });
+  h.clock.advance(40_000 - 1);
+  assert.equal(owner.state().state, 'granted', 'the link came back within its grace');
+  h.clock.advance(1);
+  assert.equal(owner.state().state, 'idle-released');
+  assert.equal(h.releases(back), 1);
+});
+
+test('a late answer from the workstation does not move the end of the lease', async () => {
+  const h = controlledPages();
+  const owner = h.page();
+  const node = h.workstation();
+  owner.open(node);
+  await owner.take();
+  await owner.take(owner.confirm().challenge);
+  h.clock.advance(20_000);
+  const deadline = h.granted(node, 1);
+  while (deadline - h.clock.now() > 10 * minute) { h.clock.advance(10 * minute); await owner.type(1); }
+  h.clock.advance(deadline - h.clock.now() - 1);
+  assert.equal(owner.state().state, 'granted');
+  h.clock.advance(1);
+  assert.equal(owner.state().state, 'lease-expired', 'both sides end the lease at the forwarded deadline');
+});
+
 // Owner exception RX-MON-B1: the confirmation belongs to one live connection.
 test('a page that reconnects shows the terminal and confirms again before typing', async () => {
   const h = controlledPages();
