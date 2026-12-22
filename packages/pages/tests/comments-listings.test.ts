@@ -484,6 +484,33 @@ test('G1 threadReleaseId equals the releaseId returned by the artifacts publish 
     await assert.rejects(page.create({ body: 'refused', sectionKey: 'hero' } as Parameters<typeof page.create>[0]), { status: 503 });
     assert.equal(sent.length, tries, JSON.stringify(refusal));
   }
+  // The connection is lost once the comment is recorded: posted again by the person, the draft is still one comment.
+  recorded = true;
+  let lost = true;
+  const answering = globalThis.fetch;
+  globalThis.fetch = (async (path: string, init: RequestInit) => {
+    const response = await answering(path, init);
+    if (init.method === 'POST' && path.endsWith(`${artifactId}/`) && lost) throw new TypeError('fetch failed');
+    return response;
+  }) as typeof fetch;
+  refused = () => undefined;
+  const [{ threadId }] = await page.list();
+  for (const [text, write] of [
+    ['created, then lost', () => page.create({ body: 'created, then lost', sectionKey: 'hero' } as Parameters<typeof page.create>[0])],
+    ['replied, then lost', () => page.reply(threadId, 'replied, then lost')],
+  ] as const) {
+    const expected = [...await bodies(), text].toSorted();
+    lost = true;
+    await assert.rejects(write, TypeError);
+    Object.assign(window, { innerWidth: window.innerWidth + 100 });
+    assert.deepEqual(await bodies(), expected, `${text}: it was recorded`);
+    lost = false;
+    await write();
+    assert.deepEqual(await bodies(), expected, text);
+    // After a definitive answer, the same text is a new comment.
+    await write();
+    assert.deepEqual(await bodies(), [...expected, text].toSorted(), `${text}: posted twice on purpose`);
+  }
 });
 
 // Return-flow scenario through the real MCP comments tool: owner and non-owner comments, an edit, a stale

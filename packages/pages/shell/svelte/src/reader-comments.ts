@@ -237,13 +237,30 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     if (new TextEncoder().encode(body).length > 8192) throw new CommentsRequestError(400, 'body_too_large');
   }
 
-  async function create(payload: CommentLayerCreatePayload): Promise<void> {
+  // What a draft sends is kept until a definitive answer. When the connection is lost, the comment may
+  // be recorded or not: posted again, the same draft has the same ids, so the server records it once.
+  const drafts = new Map<string, object>();
+  function kept<T extends object>(draft: string, build: () => T): T {
+    const built = drafts.get(draft) as T | undefined ?? build();
+    drafts.set(draft, built);
+    return built;
+  }
+  async function once(draft: string, send: () => Promise<void>): Promise<void> {
+    try {
+      await send();
+    } catch (error) {
+      if (error instanceof CommentsRequestError && error.status < 500) drafts.delete(draft);
+      throw error;
+    }
+    drafts.delete(draft);
+  }
+
+  async function create(payload: CommentLayerCreatePayload, draft: string): Promise<void> {
     checkBodySize(payload.body);
-    const annotationId = crypto.randomUUID();
-    const threadId = crypto.randomUUID();
-    const commentId = crypto.randomUUID();
-    const width = Math.max(1, Math.floor(window.innerWidth));
-    const height = Math.max(1, Math.floor(window.innerHeight));
+    const { annotationId, threadId, commentId, width, height } = kept(draft, () => ({
+      annotationId: crypto.randomUUID(), threadId: crypto.randomUUID(), commentId: crypto.randomUUID(),
+      width: Math.max(1, Math.floor(window.innerWidth)), height: Math.max(1, Math.floor(window.innerHeight)),
+    }));
     const annotation = {
       annotationId,
       primary: { resource, source },
@@ -273,19 +290,18 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     await post('/', envelope('comment', commentId, comment));
   }
 
-  async function reply(threadId: string, body: string): Promise<void> {
+  async function reply(threadId: string, body: string, draft: string): Promise<void> {
     checkBodySize(body);
     const thread = threads.get(threadId);
     if (!thread) throw new CommentsRequestError(404, 'not_found');
-    const commentId = crypto.randomUUID();
-    const comment = {
-      threadId, commentId, parentCommentId: null,
+    const comment = kept(draft, () => ({
+      threadId, commentId: crypto.randomUUID(), parentCommentId: null,
       structureRevision: { id: threadId, hash: thread.structureHash },
       annotationPin: { annotationId: thread.annotationId, revisionHash: thread.annotationHash },
       body: { text: body, codec: context.bodyCodec },
       provenance: { attribution: context.attribution },
-    };
-    await post('/', envelope('comment', commentId, comment));
+    }));
+    await post('/', envelope('comment', comment.commentId, comment));
   }
 
   async function setClosed(threadId: string, closed: boolean): Promise<void> {
@@ -310,5 +326,15 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     closedThreads.set(threadId, closed);
   }
 
-  return { context, list, create, reply, setClosed };
+  return {
+    context, list, setClosed,
+    create: (payload) => {
+      const draft = JSON.stringify(['create', payload.sectionKey, payload.body]);
+      return once(draft, () => create(payload, draft));
+    },
+    reply: (threadId, body) => {
+      const draft = JSON.stringify(['reply', threadId, body]);
+      return once(draft, () => reply(threadId, body, draft));
+    },
+  };
 }
