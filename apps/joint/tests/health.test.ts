@@ -69,6 +69,15 @@ test('silence is a closed port or a late answer', async (t) => {
   assert.equal(checkTimeoutMs, 5_000);
 });
 
+test('only status 200 on the first request counts as an answer', async (t) => {
+  for (const status of [204, 404, 500]) {
+    const port = await answering(t, (req, res) => {
+      res.writeHead(req.url === '/healthz' || req.url === '/livez' ? status : 200).end();
+    });
+    for (const check of [checkPages, checkRemote]) assert.equal(await check({ port }), undefined, String(status));
+  }
+});
+
 test('Remote is serving, locked or unavailable according to its own health', async (t) => {
   const good = { pg: true, audit: true, brokerGeneration: '7', latches: [] as string[] };
   let ready = true;

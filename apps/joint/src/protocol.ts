@@ -31,15 +31,22 @@ export interface FunctionSpec {
   readonly data: ThreadData;
   readonly env: Readonly<Record<string, string>>;
   readonly memoryMb: number;
+  /** The supervisor ends the thread above this. Always lower than its limit, which is `memoryMb`. */
+  readonly memoryCutMb: number;
   readonly stopGraceMs: number;
   /** `undefined` means that nothing answered. A refusal is still an answer. */
   readonly check: (target: CheckTarget) => Promise<CheckResult | undefined>;
 }
 
+/** `failure`: the thread ended by itself. In the other cases the supervisor ended it. */
+export type RestartCause = 'failure' | 'memory' | 'silence' | 'start';
+
 export interface FunctionStatus {
   readonly state: FunctionState;
   readonly ready: boolean;
   readonly restarts: number;
+  /** Why the thread was last started again. Absent while it never was. */
+  readonly lastRestart?: RestartCause;
 }
 
 /** A thread that dies says nothing more: the supervisor sees its exit. */
