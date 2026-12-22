@@ -1,0 +1,137 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { defaultTimings } from '../src/supervisor.ts';
+import { quick, runStandIns, until, watchAnswers } from './fixtures/host.ts';
+
+const secret = 'secret-value-of-the-thread';
+const both = [{ name: 'pages', env: { STAND_IN_SECRET: secret } }, { name: 'remote' }];
+
+test('the delays are those of the design', () => {
+  assert.deepEqual(defaultTimings.restartDelaysMs, [1_000, 5_000, 30_000]);
+  assert.equal(defaultTimings.checkEveryMs, 5_000);
+  assert.equal(defaultTimings.silenceMs, 30_000);
+});
+
+for (const [failure, what] of [
+  ['/throw', 'throws'], ['/reject', 'leaves a refused promise'],
+  ['/loop', 'loops for ever'], ['/fill', 'fills its memory little by little'],
+] as const) {
+  test(`a function that ${what} comes back alone, and the other one never stops answering`, { timeout: 40_000 }, async (t) => {
+    const host = await runStandIns(t, both);
+    await host.reach('pages', 'serving');
+    await host.reach('remote', 'serving');
+    const before = await (await host.call('remote', '/whoami')).json() as { threadId: number };
+    const stopWatching = watchAnswers(() => host.call('remote', '/healthz'));
+
+    await host.call('pages', failure);
+    await until('the restart', () => host.supervisor.status().pages!.restarts === 1, 25_000);
+    await host.reach('pages', 'serving');
+    assert.equal((await host.call('pages', '/healthz')).status, 200);
+
+    const { answers, slowestMs } = await stopWatching();
+    const after = await (await host.call('remote', '/whoami')).json() as { threadId: number };
+    t.diagnostic(`${answers} answers from the other function, slowest ${Math.round(slowestMs)} ms`);
+    assert.ok(answers > 0);
+    assert.equal(after.threadId, before.threadId);
+    assert.deepEqual(host.supervisor.status().remote, { state: 'serving', ready: true, restarts: 0 });
+    assert.doesNotMatch(host.logs.join('\n'), new RegExp(secret, 'u'));
+  });
+}
+
+test('a restarted function gets its settings again, even if it erased its copy', async (t) => {
+  const host = await runStandIns(t, both);
+  await host.reach('pages', 'serving');
+  const env = async () => (await (await host.call('pages', '/whoami')).json() as { env: object }).env;
+  assert.deepEqual(await env(), { STAND_IN_SECRET: secret });
+  await host.call('pages', '/erase');
+  assert.deepEqual(await env(), {});
+  await host.call('pages', '/throw');
+  await until('the restart', () => host.supervisor.status().pages!.restarts === 1);
+  await host.reach('pages', 'serving');
+  assert.deepEqual(await env(), { STAND_IN_SECRET: secret });
+  assert.equal(process.env.STAND_IN_SECRET, undefined);
+});
+
+test('a refusal is final, is not a crash, and does not hold the other function', async (t) => {
+  const host = await runStandIns(t, [{ name: 'remote', env: { STAND_IN_START: 'refuse' } }, { name: 'pages' }]);
+  await host.reach('remote', 'refused');
+  await host.reach('pages', 'serving');
+  assert.ok(host.supervisor.started() && host.supervisor.ready());
+  await delay(500);
+  assert.deepEqual(host.supervisor.status().remote, { state: 'refused', ready: false, restarts: 0 });
+});
+
+for (const start of ['throw', 'loop']) {
+  test(`a function that cannot start (${start}) is retried with growing delays, and the start of the pod succeeds`, { timeout: 20_000 }, async (t) => {
+    const env = { STAND_IN_START: start, STAND_IN_SECRET: secret };
+    const host = await runStandIns(t, [{ name: 'pages', env }, { name: 'remote' }], { ...quick, startMs: 500 });
+    await host.reach('remote', 'serving');
+    await until('three restarts', () => host.supervisor.status().pages!.restarts >= 3);
+    assert.ok(host.supervisor.started() && host.supervisor.ready());
+    assert.deepEqual(host.logs.filter((line) => line.includes('restart in')).slice(0, 4).map((line) => line.replace(/^.*in /u, '')).slice(0, 3),
+      ['100 ms', '300 ms', '600 ms']);
+    assert.equal(host.supervisor.status().remote!.restarts, 0);
+    assert.doesNotMatch(host.logs.join('\n'), new RegExp(secret, 'u'));
+  });
+}
+
+test('a function that answers 503 is unavailable and is not restarted', async (t) => {
+  const host = await runStandIns(t, both);
+  await host.reach('pages', 'serving');
+  await host.call('pages', '/unready');
+  await host.reach('pages', 'unavailable');
+  await delay(1_500);
+  assert.deepEqual(host.supervisor.status().pages, { state: 'unavailable', ready: false, restarts: 0 });
+});
+
+test('a short pause does not restart a function', async (t) => {
+  const host = await runStandIns(t, both);
+  await host.reach('pages', 'serving');
+  await host.call('pages', '/pause');
+  await delay(1_500);
+  assert.deepEqual(host.supervisor.status().pages, { state: 'serving', ready: true, restarts: 0 });
+});
+
+test('a superseded function stays stopped, and the other one continues', async (t) => {
+  const host = await runStandIns(t, both);
+  await host.reach('remote', 'serving');
+  await host.reach('pages', 'serving');
+  await host.call('remote', '/superseded');
+  await host.reach('remote', 'superseded');
+  await delay(500);
+  assert.deepEqual(host.supervisor.status().remote, { state: 'superseded', ready: false, restarts: 0 });
+  assert.equal(host.state('pages'), 'serving');
+});
+
+test('a stop finishes the request in progress, then ends every thread', async (t) => {
+  const host = await runStandIns(t, both);
+  await host.reach('pages', 'serving');
+  await host.reach('remote', 'serving');
+  const slow = host.call('pages', '/slow').then((response) => response.text());
+  await delay(100);
+  const stopping = host.supervisor.stop();
+  assert.equal(host.supervisor.ready(), false);
+  assert.equal(await stopping, true);
+  assert.equal(await slow, 'finished');
+  assert.deepEqual([host.state('pages'), host.state('remote')], ['stopped', 'stopped']);
+});
+
+test('a function that ignores the stop is cut after its grace, and the stop is reported as not clean', async (t) => {
+  const host = await runStandIns(t, both);
+  await host.reach('pages', 'serving');
+  await host.call('pages', '/ignore-stop');
+  const asked = performance.now();
+  assert.equal(await host.supervisor.stop(), false);
+  assert.ok(performance.now() - asked < 3_000);
+  assert.equal(host.state('pages'), 'stopped');
+});
+
+test('a stop during a restart delay cancels the restart', async (t) => {
+  const host = await runStandIns(t, [{ name: 'pages', env: { STAND_IN_START: 'throw' } }]);
+  await host.reach('pages', 'restarting');
+  assert.equal(await host.supervisor.stop(), true);
+  const { restarts } = host.supervisor.status().pages!;
+  await delay(400);
+  assert.deepEqual(host.supervisor.status().pages, { state: 'stopped', ready: false, restarts });
+});

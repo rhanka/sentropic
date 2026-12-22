@@ -42,7 +42,7 @@ Build and test one image that holds the published Remote image untouched, Pages 
 - [ ] JI2-EX3 `blocked`: jobs `validate-joint` and `publish-joint-image` (switched off) in `ci.yml`. Waits for J2-2 to release the file. Impact: one more PR job. Rollback: remove the two jobs.
 - [x] JI2-EX4 `acknowledge`: the commit that replaces the previous `BRANCH.md` exceeds 150 lines, because it removes the plan of a merged branch.
 - [ ] JI2-FB1 `attention`: on main, Pages pins cluster-mesh 0.30.0 (`packages/pages/server/comments/package.json`) and Remote ships 0.45.0. The one-version gate stays red until pull request A is merged here.
-- [ ] JI2-FB2 `attention`: the program is a stand-in (`apps/joint/tests/image/fixtures/stand-in`) until JI-1 is merged here.
+- [x] JI2-FB2 `clarification`: no stand-in is committed. The branch builds on the JI-1 skeleton `4dcbc6d58`, whose rows JI1-D1 to JI1-D5 stay in the plan of `feat/joint-host` and go to the pull request text.
 
 ## AI Flaky tests
 - Not applicable: no AI test in this branch.
@@ -62,7 +62,7 @@ Build and test one image that holds the published Remote image untouched, Pages 
   - [x] Confirm the published Remote image of main `790290b3b`: `sha256:a9065829c7554f5c1599fcaf64663d12b6f2d09ae473ec1d54fcf57f39c2bf21`.
   - [x] Validate scope boundaries and declare exceptions.
 
-- [ ] **Lot 1 — Image, smoke and traffic with a stand-in**
+- [ ] **Lot 1 — Image, smoke and traffic on the JI-1 skeleton**
   - [ ] `apps/joint/Dockerfile` and `apps/joint/Dockerfile.dockerignore`.
   - [ ] `apps/joint/image.mk`: `build-joint-image`, `test-joint-image`, `traffic-joint-image`.
   - [ ] Allowlist entry JI2-EX1.
@@ -71,15 +71,16 @@ Build and test one image that holds the published Remote image untouched, Pages 
     - [ ] New image test `apps/joint/tests/image/smoke.test.ts`: Remote's files identical, no shell, no npm, no promzard, no `/srv` file missing, one cluster-mesh version, no Remote package reachable from Pages, read-only disk, user 1000, `JOINT_FUNCTIONS=pages` serves.
     - [ ] New image test `apps/joint/tests/image/traffic.test.ts`: publish, read and comment in a loop; memory and connections stay flat.
     - [ ] New fixtures `apps/joint/tests/image/fixtures/{gate.sh,inventory.ts,prepare.ts,stack.ts}`.
-    - [ ] `make -f apps/joint/image.mk build-joint-image API_PORT=8770 UI_PORT=5170 MAILDEV_UI_PORT=1070 ENV=test-joint-image`
-    - [ ] `make -f apps/joint/image.mk test-joint-image API_PORT=8770 UI_PORT=5170 MAILDEV_UI_PORT=1070 ENV=test-joint-image`
-    - [ ] `make -f apps/joint/image.mk traffic-joint-image TRAFFIC_MINUTES=2 API_PORT=8770 UI_PORT=5170 MAILDEV_UI_PORT=1070 ENV=test-joint-image`
+    - [ ] `make -f apps/joint/Makefile build-joint-image API_PORT=8770 UI_PORT=5170 MAILDEV_UI_PORT=1070 ENV=test-joint-image`
+    - [ ] `make -f apps/joint/Makefile test-joint-image API_PORT=8770 UI_PORT=5170 MAILDEV_UI_PORT=1070 ENV=test-joint-image`
+    - [ ] `make -f apps/joint/Makefile traffic-joint-image TRAFFIC_MINUTES=2 API_PORT=8770 UI_PORT=5170 MAILDEV_UI_PORT=1070 ENV=test-joint-image`
     - [ ] `make check-base-images ENV=test-joint-image`
   - [ ] First push; tell the conductor that k8s can try the build.
 
-- [ ] **Lot 2 — Real program (after JI-1)**
-  - [ ] Merge `feat/joint-host`, copy `apps/joint/src`, delete the stand-in.
-  - [ ] Rerun the Lot 1 gate with `make -f apps/joint/Makefile`.
+- [ ] **Lot 2 — Final program (after JI-1) and final Remote image**
+  - [ ] Merge the final `feat/joint-host`.
+  - [ ] Pin the Remote image published after #1314 (main `24a4c1ac2`).
+  - [ ] Rerun the Lot 1 gate.
   - [ ] Open the draft pull request C.
 
 - [ ] **Lot 3 — Production Pages (after pull request A)**
