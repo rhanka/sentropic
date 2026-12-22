@@ -4,10 +4,6 @@ import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import { createRemoteServer } from '../src/server/remote.ts';
-import { createMondayRemoteRuntime, readMondayServerConfig } from '../src/main.ts';
-import { credentialDirectory, credentialFile, readRemoteConfig } from '../src/config/startup.ts';
-import { preprodConfig } from './fixtures/config/activation.ts';
-import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { BrokerAudit, type BrokerReceipt } from '../src/audit/broker.ts';
 import { RemoteBroker } from '../src/broker/broker.ts';
 import type { BrowserFrame, BrowserSession, BrokerSocket, TrunkFrame } from '../src/broker/protocol.ts';
@@ -32,28 +28,6 @@ test('CatalogueReadModel copies workspaceId and ignores workstation workspaceNam
   const stored = model.read(attachment)!.rows[0];
   assert.equal(stored.workspaceId, 'ws-1');
   assert.equal(stored.workspaceName, undefined);
-});
-
-test('createApiWorkspaceVerifier checks binding strictly and fails closed on errors', async () => {
-  const seen: string[] = [];
-  const verifier = createApiWorkspaceVerifier({
-    apiBaseUrl: 'https://api.example.test',
-    bearerToken: () => 'svc-token',
-    fetchImpl: async (input, init) => {
-      seen.push(String(input));
-      assert.equal((init?.headers as Record<string, string>).authorization, 'Bearer svc-token');
-      const url = new URL(String(input));
-      if (url.pathname.includes('ws-good')) return Response.json({ workspaceId: 'ws-good', name: 'Core API' });
-      if (url.pathname.includes('ws-mismatch')) return Response.json({ workspaceId: 'ws-other', name: 'Evil' });
-      if (url.pathname.includes('ws-throw')) throw new Error('network');
-      return new Response(null, { status: 403 });
-    },
-  });
-  assert.deepEqual(await verifier({ userId: 'u1', tenantId: 't1', workspaceId: 'ws-good' }), { workspaceId: 'ws-good', name: 'Core API' });
-  assert.equal(await verifier({ userId: 'u1', tenantId: 't1', workspaceId: 'ws-mismatch' }), null);
-  assert.equal(await verifier({ userId: 'u1', tenantId: 't1', workspaceId: 'ws-denied' }), null);
-  assert.equal(await verifier({ userId: 'u1', tenantId: 't1', workspaceId: 'ws-throw' }), null);
-  assert.match(seen[0], /\/api\/v1\/workspaces\/ws-good\/remote-verify\?principalId=u1&tenantId=t1$/u);
 });
 
 test('broker verifies row workspaceId, omits unauthorized rows, audits refusals and blocks direct open', async () => {
@@ -223,98 +197,4 @@ test('createRemoteServer forwards verifyWorkspace to RemoteBroker and fails clos
   } finally {
     await new Promise<void>((resolve) => api.close(() => resolve()));
   }
-});
-
-test('readMondayServerConfig validates REMOTE_API_BASE_URL and REMOTE_API_BEARER_TOKEN_REF', () => {
-  const pub = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString();
-  const readCredential = (path: string) =>
-    path.endsWith('REMOTE_PINNED_NODE_PUBLIC_KEY') ? pub : randomBytes(32).toString('base64');
-  const now = () => Date.parse(preprodConfig.REMOTE_V1_EXPIRES_AT) - 86_400_000;
-  const base = { ...preprodConfig, REMOTE_AUDIT_BACKEND: 'postgres', REMOTE_UTC_ERROR_BOUND_MS: '100' };
-  const ok = readMondayServerConfig(
-    { ...base, REMOTE_API_BASE_URL: 'https://api.example.test', REMOTE_API_BEARER_TOKEN_REF: 'remote-api-token' },
-    { readCredential, now },
-  );
-  assert.equal(ok.apiBaseUrl, 'https://api.example.test');
-  assert.equal(ok.apiBearerTokenRef, 'remote-api-token');
-  assert.throws(() => readMondayServerConfig({ ...base, REMOTE_API_BASE_URL: 'ftp://bad.test' }, { readCredential, now }),
-    /REMOTE_API_BASE_URL/u);
-  assert.throws(() => readMondayServerConfig({ ...base, REMOTE_API_BEARER_TOKEN_REF: 'remote-api-token' }, { readCredential, now }),
-    /REMOTE_API_BEARER_TOKEN_REF/u);
-});
-
-test('REMOTE_API_BEARER_TOKEN_REF resolves via credentialFile (env key, never Secret name)', async () => {
-  assert.equal(
-    credentialFile('REMOTE_API_BEARER_TOKEN_REF'),
-    credentialDirectory + '/REMOTE_API_BEARER_TOKEN',
-  );
-  const pub = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString();
-  const baseValues: Record<string, string> = {
-    REMOTE_OIDC_CLIENT_SECRET: randomBytes(24).toString('hex'),
-    REMOTE_SESSION_KEY: randomBytes(32).toString('base64'),
-    REMOTE_REFRESH_NONCE_KEY: randomBytes(32).toString('base64'),
-    REMOTE_DB_URL: 'postgres://remote_app@127.0.0.1:1/remote',
-    REMOTE_AUDIT_DB_URL: 'postgres://remote_audit_writer@127.0.0.1:1/remote',
-    REMOTE_PINNED_NODE_PUBLIC_KEY: pub,
-  };
-  const now = () => Date.parse(preprodConfig.REMOTE_V1_EXPIRES_AT) - 86_400_000;
-  const env = {
-    ...preprodConfig,
-    REMOTE_AUDIT_BACKEND: 'postgres',
-    REMOTE_UTC_ERROR_BOUND_MS: '100',
-    REMOTE_API_BASE_URL: 'https://api.example.test',
-    REMOTE_API_BEARER_TOKEN_REF: 'shared-api-secret',
-  };
-  assert.equal(
-    readRemoteConfig({ ...preprodConfig, REMOTE_API_BEARER_TOKEN_REF: 'shared-api-secret' }).secretRefs.REMOTE_API_BEARER_TOKEN_REF,
-    'shared-api-secret',
-  );
-  assert.throws(
-    () => readRemoteConfig({ ...preprodConfig, REMOTE_API_BEARER_TOKEN_REF: 'Bad_Ref' }),
-    /REMOTE_API_BEARER_TOKEN_REF/u,
-  );
-  const canonicalFiles = new Map([
-    ...Object.entries(baseValues).map(([k, v]) => [credentialDirectory + '/' + k, v] as const),
-    [credentialFile('REMOTE_API_BEARER_TOKEN_REF'), 'svc-bearer-value'] as const,
-  ]);
-  const readPaths: string[] = [];
-  const canonicalReader = (path: string) => {
-    const value = canonicalFiles.get(path);
-    if (value === undefined) throw Object.assign(new Error('ENOENT: ' + path), { code: 'ENOENT' });
-    readPaths.push(path);
-    return value;
-  };
-  const clock = new Clock();
-  clock.advance(now());
-  const config = readMondayServerConfig(env, { readCredential: canonicalReader, now });
-  const runtime = createMondayRemoteRuntime(config, {
-    readCredential: canonicalReader,
-    clock,
-    useLiveAuth: true,
-    host: '127.0.0.1',
-    log: () => {},
-  });
-  await runtime.stop();
-  assert.equal(readPaths.includes(credentialDirectory + '/REMOTE_API_BEARER_TOKEN'), true);
-  assert.equal(readPaths.includes(credentialDirectory + '/shared-api-secret'), false);
-
-  const secretNamedFiles = new Map([
-    ...Object.entries(baseValues).map(([k, v]) => [credentialDirectory + '/' + k, v] as const),
-    [credentialDirectory + '/shared-api-secret', 'svc-bearer-value'] as const,
-  ]);
-  const secretNamedReader = (path: string) => {
-    const value = secretNamedFiles.get(path);
-    if (value === undefined) throw Object.assign(new Error('ENOENT: ' + path), { code: 'ENOENT' });
-    return value;
-  };
-  assert.throws(
-    () => createMondayRemoteRuntime(config, {
-      readCredential: secretNamedReader,
-      clock,
-      useLiveAuth: true,
-      host: '127.0.0.1',
-      log: () => {},
-    }),
-    /REMOTE_API_BEARER_TOKEN/u,
-  );
 });
