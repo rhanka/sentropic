@@ -320,7 +320,7 @@ test-remote-image: check-env
 
 # RC3 browser gate: a real Chromium takes control of a real shell through the same
 # candidate pod, behind the edge rules of the platform request and with the
-# identity provider on its own origin. The challenge and the grant expire for
+# identity provider on its own origin. The challenge and the proof expire for
 # real, so it takes about six minutes. The image ships the browsers but no
 # playwright package: the lock pins the release that matches its Chromium.
 REMOTE_BROWSER_IMAGE ?= mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe
