@@ -128,3 +128,118 @@ async function blocked(admin: string): Promise<void> {
   assert.fail('the script never waited for the lock');
 }
 
+/** The installer of Pages, in its order, from its own files; then rows of every kind. */
+async function installPages(): Promise<void> {
+  const pages = process.env.PAGES_COPY_SOURCES!;
+  const { applyPagesArtifactsMigrations } = await import(join(pages, 'server/v1/migrations/artifacts.ts'));
+  const { buildInstallScript } = await import(join(pages, 'server/v1/migrations/runner.ts'));
+  const { deleteConfirmationInstallScript } = await import(join(pages, 'server/v1/delete-confirmation.ts'));
+  const { v0ImportInstallScript } = await import(join(pages, 'server/v1/migrations/v0-import.ts'));
+  const pool = new pg.Pool({ connectionString: url('old', 'pages_rehearsal', 'pages_rehearsal') });
+  try {
+    await applyPagesArtifactsMigrations(pool);
+    const activation = readFileSync(new URL(import.meta.resolve('@sentropic/artifacts/sql/0001_activation.sql')), 'utf8');
+    const sharing = '0006_sharing_reader.sql';
+    for (const script of [deleteConfirmationInstallScript(),
+      buildInstallScript('artifact_host', [{ filename: '0001_activation.sql', sql: activation }]),
+      buildInstallScript('pages_app', [{ filename: sharing, sql: readFileSync(join(pages, 'server/v1/migrations', sharing), 'utf8') }]),
+      v0ImportInstallScript()]) await pool.query(script);
+    await openComments(url('old', 'pages_rehearsal', 'pages_rehearsal'));
+    await pool.query(`
+      insert into artifacts.storage_scopes (id, org_id) values ('pages-preprod', 'pages-preprod');
+      insert into pages_app.artifact_policy values ('pages-preprod', 'r1');
+      insert into pages_app.artifact_principals (storage_scope_id, actor_id, display_name, email, verified_email_at)
+        values ('pages-preprod', '${actor}', E'Zoé "O''Neil" | \\\\ \\n\\t', 'owner@example.test', '2026-10-25 01:30:00.123456+02'),
+               ('pages-preprod', '${'b'.repeat(64)}', '', '', null);
+      insert into artifacts.artifacts (id, storage_scope_id, owner_id, binding_name, metadata)
+        values ('${page}', 'pages-preprod', '${actor}', 'home', '{"b": [1.10, null], "a": "é"}');
+      insert into artifacts.releases (id, artifact_id, manifest_digest, manifest) values ('${release}', '${page}', 'd', '{"x": 1}');
+      insert into artifacts.artifact_current values ('${page}', '${release}');
+      insert into artifacts.artifact_access (artifact_id, principal_id, permission) values ('${page}', '${'b'.repeat(64)}', 'read');
+      insert into artifacts.blobs (storage_scope_id, digest, size) select 'pages-preprod', 'sha256:' || md5(n::text), n from generate_series(1, 500) n;
+      insert into artifacts.blob_bytes values ('pages-preprod', 'sha256:' || repeat('0', 64), decode('00ff5c27', 'hex'));
+      insert into artifacts.reader_consent_events (consent_id, storage_scope_id, reader_account_id, artifact_id, scope_id, scope_version, action, actor, surface)
+        select gen_random_uuid(), 'pages-preprod', 'r', '${page}', 's', '1', 'grant', 'r', 'screen' from generate_series(1, 3);
+      insert into pages_app.access_audit (artifact_id, actor_id, action) select '${page}', '${actor}', 'invite' from generate_series(1, 7);
+      delete from pages_app.access_audit where id = 7;
+      insert into pages_app.v0_import_completions (storage_scope_id, manifest_digest, page_count) values ('pages-preprod', '${actor}', 1);
+      insert into artifact_host.activation_namespaces values ('pages', 3);
+      insert into artifact_host.activation_tickets (namespace, generation, issued_ms, payload) values ('pages', 3, 1000,
+        '{"ticketId": "t", "subjectId": "s", "artifactId": "a", "releaseId": "r", "channel": "stable", "expiresAt": 2000}');
+      select cluster_mesh.map_put(cluster_mesh.map_put(null, 'k1', '\\x00'), 'k2', null);
+      insert into cluster_mesh.scopes values ('s', 'comments', 't', 'w', 'i', 2, 18446744073709551615, 1);
+      insert into cluster_mesh.journal values ('s', 18446744073709551615, 'e', '{"n": 1e3}')`);
+  } finally {
+    await pool.end();
+  }
+}
+
+/** What Pages runs at each start: a fingerprint or receipt that moved is refused. */
+async function openComments(target: string): Promise<void> {
+  const comments = join(process.env.PAGES_COPY_SOURCES!, 'server/comments');
+  const { applyCommentsMigrations } = await import(join(comments, 'migrate.ts'));
+  const { createCommentsPgDriver } = await import(join(comments, 'driver.ts'));
+  const { driver, close } = createCommentsPgDriver(target);
+  try {
+    await applyCommentsMigrations(driver);
+  } finally {
+    await close();
+  }
+}
+
+before(async () => {
+  if (skip) return;
+  const literal = (value: string) => `'${value.replaceAll("'", "''")}'`;
+  await query(url('old', 'postgres'), `create role pages_rehearsal login password ${literal(secrets.pages_rehearsal)}`);
+  await query(url('old', 'postgres'), `create role pages_app login password ${literal(secrets.pages_app)}`);
+  await query(url('old', 'postgres'), 'create database pages_rehearsal owner pages_rehearsal');
+  await query(url('old', 'postgres'), 'revoke all on database pages_rehearsal from public');
+  await installPages();
+  await query(url('new', 'postgres'), 'create database remote');
+  for (const result of [await bootstrap(), await pagesRoles()]) assert.equal(result.code, 0, result.out);
+});
+
+test('a full copy is equal, belongs to the target login and opens in Pages', { skip }, async () => {
+  const copy = await fixture();
+  const original = await content(copy.admin);
+  const { code, out } = await run('copy compare', copy);
+  assert.equal(code, 0, out);
+  assert.match(out, /result: EQUAL, \d+ tables, \d+ rows, \d+ sequences, copy kept, \d+ s/u);
+  assert.match(out, /archive: \d+ bytes, sha256 [0-9a-f]{64}/u);
+  assert.match(out, /^rows\|artifacts\.blobs\|500\|/mu);
+  // Value 7 was used and its row deleted: only the sequence remembers it.
+  assert.match(out, /^sequence\|pages_app\.access_audit_id_seq\|8$/mu);
+  assert.deepEqual(await content(copy.targetAdmin), original);
+  assert.deepEqual(await content(copy.admin), original, 'the source is untouched');
+
+  const owners = await query(copy.targetAdmin, `select distinct pg_get_userbyid(c.relowner) as owner from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace where n.nspname in (${schemaList})`);
+  assert.deepEqual(owners, [{ owner: 'pages_migration' }]);
+  await openComments(copy.target);
+  assert.deepEqual(await content(copy.targetAdmin), original, 'Pages had nothing to repair');
+  await query(copy.target, `insert into pages_app.access_audit (artifact_id, actor_id, action) values ('${page}', 'x', 'invite')`);
+});
+
+for (const [label, change, named] of [
+  ['a missing row', 'delete from pages_app.access_audit where id = 3', 'pages_app.access_audit'],
+  ['a changed value', "update pages_app.artifact_principals set display_name = ' ' where display_name = ''", 'pages_app.artifact_principals'],
+  ['an empty text turned into nothing', "update artifacts.artifacts set profile = '{\"a\": null}'", 'artifacts.artifacts'],
+  ['a wrong sequence', "select setval('pages_app.access_audit_id_seq', 6)", 'pages_app.access_audit_id_seq'],
+  ['a sequence too far', "select setval('pages_app.access_audit_id_seq', 8)", 'pages_app.access_audit_id_seq'],
+  ['a missing index', 'drop index pages_app.pages_invitations_by_email', 'pages_invitations_by_email'],
+  ['a disabled trigger', 'alter table artifacts.artifact_access disable trigger pages_access_role', 'pages_access_role'],
+] as const) {
+  test(`${label} fails the comparison and removes the copy`, { skip }, async () => {
+    const copy = { ...await fixture(), work: newWork() };
+    const copied = await run('copy', copy);
+    assert.equal(copied.code, 0, copied.out);
+    await query(copy.targetAdmin, change);
+    const { code, out } = await run('compare', copy);
+    assert.equal(code, 1, out);
+    assert.match(out, /the target differs from the source/u);
+    assert.ok(out.split('\n').some((line) => line.includes('difference') && line.includes(named)), out);
+    assert.match(out, /the target keeps nothing of this run/u);
+    assert.equal(await present(copy.targetAdmin), 0);
+  });
+}
+
