@@ -98,7 +98,7 @@ test('should refuse any source but a main push of this repository, and any image
 // The scan comes first: a finding must show even when a later suite is red.
 const imageGates = ['build-joint-image', 'scan-joint-image', 'typecheck-joint lint-joint test-joint ', 'test-joint-image ',
   'traffic-joint-image', 'heap-joint-image', ' test-joint-image-remote', 'pages,remote',
-  'browser-joint-image-remote', 'interop-joint-image-remote'];
+  'browser-joint-image-remote', 'peak-joint-image', 'interop-joint-image-remote'];
 
 test('should run every gate of the validation even when another one is red, and still fail', () => {
   const { steps } = ci.jobs['validate-joint'];
