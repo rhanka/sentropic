@@ -42,15 +42,15 @@ A session turn can end without its terminal event reaching the reader of the str
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Read the rules, the turn host, the mesh reader and the session-turn tests.
   - [x] Confirm ports, environment and allowed paths.
-- [ ] **Lot 1 — Terminal event delivery**
+- [x] **Lot 1 — Terminal event delivery**
   - [x] New `api/tests/api/session-turn-stream-end.test.ts`, red on the baseline (3 of 3 cases): the turn ends between the last empty read and the end check.
   - [x] Correct `stream()` in `api/src/services/chat/session-turn-host.ts`.
-  - [ ] Lot gate:
-    - [ ] `make typecheck-api` and `make lint-api`
-    - [ ] Existing API tests, unchanged: `api/tests/api/session-turn-{model,claim,transport,sessions-list}.test.ts`, `api/tests/unit/session-turn-*.test.ts`
-    - [ ] `make test-api-endpoints SCOPE="tests/api/session-turn-stream-end.test.ts" ... ENV=test-api-terminal-event`
-    - [ ] `session-turn-model.test.ts` repeated at least 20 times
-    - [ ] UI and E2E tests: none, no surface of these suites changes
+  - [x] Lot gate:
+    - [x] `make typecheck-api` and `make lint-api`
+    - [x] Existing API tests, unchanged: `api/tests/api/session-turn-{model,claim,transport,sessions-list}.test.ts` (17 tests), `api/tests/unit/session-turn-*.test.ts` (87 tests)
+    - [x] `make test-api-endpoints SCOPE="tests/api/session-turn-stream-end.test.ts" ... ENV=test-api-terminal-event` (3 tests)
+    - [x] `session-turn-model.test.ts` and `session-turn-stream-end.test.ts` repeated 25 times: 25 green
+    - [x] UI and E2E tests: none, no surface of these suites changes
 - [ ] **Lot 2 — Final validation**
   - [ ] Draft pull request created from this file.
   - [ ] CI followed to the end; cause of every red job recorded.
