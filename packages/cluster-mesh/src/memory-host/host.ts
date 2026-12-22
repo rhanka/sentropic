@@ -14,8 +14,12 @@ import {
 } from './host-contract.js';
 import { openWorkspaceJournal, type WorkspaceJournal } from './journal.js';
 import { findRecordedWorkspace, findTokenOwner, isRecording, readEnrolment, type EnrolledClientV1, type EnrolledWorkspaceV1 } from './registry.js';
-import { NOTHING, OUTCOMES, refusalOf, reply } from './replies.js';
-import type { HookReplyV1 } from './wire.js';
+import { NOTHING, OUTCOMES, refusalOf, reply, type Answer } from './replies.js';
+import type { HookMessageV1, HookReplyV1 } from './wire.js';
+
+type Admission =
+  | { readonly workspace: EnrolledWorkspaceV1; readonly client: EnrolledClientV1 }
+  | { readonly workspace?: EnrolledWorkspaceV1; readonly client?: undefined; readonly refusal: Answer };
 
 export const createMemoryHost = async (options: MemoryHostOptions): Promise<MemoryHost> => {
   const { stateDir } = options;
@@ -24,6 +28,8 @@ export const createMemoryHost = async (options: MemoryHostOptions): Promise<Memo
     screenText: options.screenText ?? ((text: string) => (matchSecretRule(text) === null ? text : null)) };
   const startedAt = clock().toISOString();
   const journals = new Map<string, Promise<WorkspaceJournal>>();
+  /** The messages accepted and not answered yet: a stop waits for them, wherever they wait. */
+  const accepted = new Set<Promise<HookReplyV1>>();
   const closing = new AbortController();
   let closed = false;
 
@@ -31,7 +37,6 @@ export const createMemoryHost = async (options: MemoryHostOptions): Promise<Memo
   const open = (workspace: EnrolledWorkspaceV1): Promise<WorkspaceJournal> => {
     const known = journals.get(workspace.workspaceId);
     if (known !== undefined) return known;
-    if (closed) return Promise.reject(new Error('the memory host is closed'));
     const opening = openWorkspaceJournal(workspace, journalOptions);
     journals.set(workspace.workspaceId, opening);
     opening.catch(() => journals.delete(workspace.workspaceId));
@@ -44,7 +49,22 @@ export const createMemoryHost = async (options: MemoryHostOptions): Promise<Memo
     return journal;
   };
 
-  const recall = async (journal: WorkspaceJournal, workspace: EnrolledWorkspaceV1, client: EnrolledClientV1, session: SessionCallerRefV1): Promise<HookReplyV1> => {
+  /** Read the enrolment again and check the caller, its mandate and its folder. */
+  const admit = (token: string, message: HookMessageV1): Admission => {
+    const registry = readEnrolment(stateDir);
+    const owner = findTokenOwner(registry, token);
+    if (owner === undefined || owner.client.cli !== message.cli || owner.client.revokedAt !== undefined) return { refusal: ['off', 'memory-authority-refused'] };
+    const { workspace, client } = owner;
+    if (Date.parse(client.expiresAt) <= clock().getTime()) return { workspace, refusal: ['off', 'memory-mandate-expired'] };
+    if (!isRecording(workspace) || findRecordedWorkspace(registry, message.startFolder) !== workspace) return { workspace, refusal: ['off', 'memory-enrollment-absent'] };
+    return { workspace, client };
+  };
+
+  const recall = async (journal: WorkspaceJournal, token: string, message: HookMessageV1, session: SessionCallerRefV1): Promise<HookReplyV1> => {
+    // Again: the owner may have closed the memory, or this CLI, while the recall waited its turn.
+    const admission = admit(token, message);
+    if (admission.client === undefined) return reply(admission.refusal);
+    const { workspace, client } = admission;
     if (options.recall === undefined) return reply(NOTHING);
     const { recall: read, recallTimeoutMs = DEFAULT_RECALL_TIMEOUT_MS } = options;
     const unavailable = reply(['degraded', 'memory-recall-unavailable']);
@@ -66,18 +86,14 @@ export const createMemoryHost = async (options: MemoryHostOptions): Promise<Memo
     const message = readHookMessage(value);
     if (message === undefined) return reply(['degraded', 'memory-message-invalid']);
     if (typeof token !== 'string' || token.length === 0) return reply(['off', 'memory-authority-absent']);
-    const registry = readEnrolment(stateDir);
-    const owner = findTokenOwner(registry, token);
-    if (owner === undefined || owner.client.cli !== message.cli || owner.client.revokedAt !== undefined) return reply(['off', 'memory-authority-refused']);
-    const { workspace, client } = owner;
-    if (!isRecording(workspace)) await settleDecisions(workspace);
-    if (Date.parse(client.expiresAt) <= clock().getTime()) return reply(['off', 'memory-mandate-expired']);
-    if (!isRecording(workspace) || findRecordedWorkspace(registry, message.startFolder) !== workspace) return reply(['off', 'memory-enrollment-absent']);
+    const admission = admit(token, message);
+    if (admission.workspace !== undefined && !isRecording(admission.workspace)) await settleDecisions(admission.workspace);
+    if (admission.client === undefined) return reply(admission.refusal);
+    const { workspace, client } = admission;
     const journal = await open(workspace);
     const session: SessionCallerRefV1 = { sessionPseudoId: journal.pseudonyms.session(client.cli, message.sessionId),
       derivedWorktreeId: journal.pseudonyms.worktree(workspace.root) };
     const { moment, text = '' } = message;
-    // Not refused when the host closes meanwhile: a message already received is written before the journal closes.
     const settled = await journal.inOrder(async () => {
       await journal.applyDecisions(workspace);
       if (isRecordedMoment(moment)) return reply(OUTCOMES[await journal.record({ workspace, client, session, moment, text })]);
@@ -85,7 +101,7 @@ export const createMemoryHost = async (options: MemoryHostOptions): Promise<Memo
     });
     if (settled !== undefined) return settled;
     // Outside the queue: a slow recall never delays a recording.
-    return moment === 'end' ? reply(NOTHING) : recall(journal, workspace, client, session);
+    return moment === 'end' ? reply(NOTHING) : recall(journal, token, message, session);
   };
 
   const status = async (): Promise<MemoryHostStatus> => {
@@ -105,6 +121,7 @@ export const createMemoryHost = async (options: MemoryHostOptions): Promise<Memo
   const close = async (): Promise<void> => {
     closed = true;
     closing.abort();
+    await Promise.all(accepted);
     const open = [...journals.values()];
     journals.clear();
     await Promise.all(open.map(async (opening) => (await opening.catch(() => undefined))?.close()));
@@ -124,8 +141,12 @@ export const createMemoryHost = async (options: MemoryHostOptions): Promise<Memo
 
   return Object.freeze({
     status, close,
-    handle: (request: MemoryHostRequest) => (request.operation === 'status' ? status()
-      : hook(request.token, request.message).catch((error: unknown) => reply(refusalOf(error)))),
+    handle: (request: MemoryHostRequest) => {
+      if (request.operation === 'status') return status();
+      const answer = hook(request.token, request.message).catch((error: unknown) => reply(refusalOf(error)));
+      accepted.add(answer);
+      return answer.finally(() => accepted.delete(answer));
+    },
   });
 };
 
