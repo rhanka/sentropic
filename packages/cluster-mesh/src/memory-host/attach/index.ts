@@ -36,7 +36,15 @@ const readOrAbsent = (file: string): string | undefined => {
   }
 };
 
-/** Replace the file as a whole, with its mode. A CLI that wrote it in the meantime wins: its change is not lost. */
+/** The new name reaches the disk. The change is already made, so a file system that refuses this does not undo it. */
+const syncFolder = (path: string): void => {
+  try {
+    const folder = openSync(path, constants.O_RDONLY);
+    try { fsyncSync(folder); } finally { closeSync(folder); }
+  } catch { /* the file itself is synced */ }
+};
+
+/** Replace the file as a whole, with its mode. A change that a CLI wrote before the last check is kept; one written between this check and the rename is lost. */
 const replace = (file: string, before: string | undefined, text: string): void => {
   const aside = `${file}.${randomBytes(6).toString('hex')}.tmp`;
   const fd = openSync(aside, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
@@ -50,12 +58,11 @@ const replace = (file: string, before: string | undefined, text: string): void =
     }
     if (readOrAbsent(file) !== before) throw Object.assign(new Error('changed'), { code: 'attach-file-changed' });
     renameSync(aside, file);
-    const folder = openSync(dirname(file), constants.O_RDONLY);
-    try { fsyncSync(folder); } finally { closeSync(folder); }
   } catch (error) {
     rmSync(aside, { force: true });
     throw error;
   }
+  syncFolder(dirname(file));
 };
 
 const changeOne = (cli: string, target: AttachTarget, mode: AttachMode, place: AttachPlace, apply: boolean, now: Date): AttachOutcome => {
