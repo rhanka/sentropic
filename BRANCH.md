@@ -16,7 +16,8 @@
   - `packages/pages/**`, only where the waiting uploads hold memory
 - **Forbidden Paths**: every other path, including `Makefile`, `docker-compose*.yml`, `.github/**`, `packages/remote/**` and `packages/cluster-mesh/**`.
 - **Conditional Paths**: none.
-- **Exception process**: `BRJHM-EXn`, reported to the conductor with rationale, impact and rollback before use. None so far.
+- **Exception process**: `BRJHM-EXn`, reported to the conductor with rationale, impact and rollback before use.
+  - `BRJHM-EX1`, decided by the conductor on 22 December 2026: this branch carries pull request #1327 (`feat/remote-empty-page`, `packages/remote/**`), reviewed and approved by the owner on its own, so that both pass one CI and one merge. Impact: none on Pages, no file in common except this one. Rollback: revert the merge commit of `feat/remote-empty-page`.
 
 ## Feedback Loop
 - [x] `BRJHM-FL1` — `clarification`: CI run 51138423040, job 157927765177: `pages holds 392 MB of heap, more than 384 MB`, in or before the step « many objects in heavy requests » of `peak.test.ts`. The same image content passed in run 51135810428.
