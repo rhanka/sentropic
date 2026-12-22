@@ -11,7 +11,7 @@ function session(tier: Tier) {
     const headers = new Headers(init.headers);
     const own = new URL(url).origin === tier.origin;
     if (own && cookies.size > 0) headers.set('cookie', [...cookies].map(([name, value]) => `${name}=${value}`).join('; '));
-    const response = await fetch(url, { ...init, headers, redirect: 'manual' });
+    const response = await fetch(url, { ...init, headers, redirect: 'manual', signal: AbortSignal.timeout(10_000) });
     if (own) {
       for (const cookie of response.headers.getSetCookie()) {
         const [, name, value] = /^([^=]+)=([^;]*)/u.exec(cookie)!;

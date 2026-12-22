@@ -56,7 +56,12 @@ export class SiteBrowser {
   async ask(record: BrowserRecord, answers: (record: BrowserRecord) => boolean): Promise<BrowserRecord> {
     const from = this.received.length;
     this.send(record);
-    return await this.wait((candidate) => answers(candidate) && this.received.indexOf(candidate) >= from);
+    return await this.waitFrom(from, answers);
+  }
+
+  /** The first record that matches at or after position `from` of what the page received. */
+  async waitFrom(from: number, matches: (record: BrowserRecord) => boolean): Promise<BrowserRecord> {
+    return await this.wait((candidate) => matches(candidate) && this.received.indexOf(candidate) >= from);
   }
 
   get closeCode(): number | undefined { return this.#closeCode; }
