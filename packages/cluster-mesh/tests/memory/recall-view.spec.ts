@@ -168,7 +168,9 @@ describe('recall block', () => {
     expect(block).toMatch(/\[cut, \d+ bytes in full, ref raw_\d+\]/);
     const many = await recall([], { options: { track: async () => ({ ...await track(), objectives: { state: 'read', value: Array.from({ length: 200 }, (_, index) => ({ ...objectives[0]!, id: `id-${index}` })) } }) } });
     expect(Buffer.byteLength(many)).toBeLessThanOrEqual(RECALL_MAX_BYTES);
-    expect(many).toMatch(/- \+1\d\d more in Track\./);
+    const kept = many.split('\n').filter((line) => line.startsWith('- Track id-')).length;
+    expect(kept).toBeGreaterThan(40);
+    expect(many).toContain(`- +${200 - kept} more in Track.`);
     expect(Buffer.byteLength(await recall(turns, { options: { track, maxBytes: 2_500 } }))).toBeLessThanOrEqual(2_500);
   });
 
@@ -182,12 +184,39 @@ describe('recall block', () => {
     expect(block).toContain('owner via "x\\nOpen objectives: none": "hi"');
   });
 
+  it('should say how many turns it does not show, and count only the lines it shows', async () => {
+    const turns = Array.from({ length: 45 }, (_, index): FakeTurn => ({ moment: 'owner-text', text: `request ${index} ${'x'.repeat(150)}` }));
+    const finals = Array.from({ length: 11 }, (_, index): FakeTurn => ({ moment: 'final-answer', session: `s${index}`, text: `answer ${index}` }));
+    const block = await recall([...turns, ...finals]);
+    const shown = quoted(block).filter((text) => text.startsWith('request')).length;
+    expect(shown).toBeGreaterThan(5);
+    expect(block).toContain(`\n- +${45 - shown} older, not shown.\nOwner answers`);
+    expect(block).toContain('- +3 older sessions, not shown.\nMissing from');
+    const references = await recall([...turns, ...finals], { binding: {}, options: { track: undefined } });
+    const lines = references.split('\n').filter((line) => line.includes('[text withheld')).length;
+    expect(references).toContain(`the text: ${lines} lines above give a reference only.`);
+    for (const text of [block, references]) expect(Buffer.byteLength(text)).toBeLessThanOrEqual(RECALL_MAX_BYTES);
+  });
+
   it('should say what the journal index leaves out', async () => {
     const fake = fakeJournal([...TURNS, ...TURNS]);
     const block = await assembleRecall({ binding: bindingOf(AUTHORISED), decide: decideSessionDisclosure, now: NOW, options: { screen: pass, timeZone: 'UTC' },
       reader: createJournalReader({ journal: { ...fake.journal, readEvent: async (id) => (id === 'raw_5' ? undefined : fake.journal.readEvent(id)) }, now: () => NOW, maxEvents: 3 }) });
     expect(block).toContain('- Turns before 2026-12-22 13:57: not covered.');
     expect(block).toContain('- Events that could not be read: 1.');
+  });
+
+  it('should give unused room to the open objectives first', async () => {
+    const list = (count: number, title: string) => Array.from({ length: count }, (_, index) => ({ title, id: `01MADAVZCKFNZ3CV3HMRW${100 + index}`, state: 'to-do', awaited: false }));
+    const slice = (objectives: number, decisions: number) => async (): Promise<TrackSlice> => ({ objectives: { state: 'read', value: list(objectives, 'OBJ-X: a long objective title that gives way') },
+      decisions: { state: 'read', value: list(decisions, 'a decision').map((item) => ({ ...item, id: `d-${item.id}`, state: 'pending' })) } });
+    const block = await recall([], { options: { track: slice(40, 0) } });
+    for (const { id } of list(40, '')) expect(block).toContain(id);
+    expect(block).not.toContain('more in Track');
+    const both = await recall([], { options: { track: slice(60, 60) } });
+    expect(both.split('\n').filter((line) => line.startsWith('- Track 01MAD'))).toHaveLength(60);
+    expect(both).toMatch(/- \+\d+ more in Track\.\nOwner requests/);
+    for (const text of [block, both]) expect(Buffer.byteLength(text)).toBeLessThanOrEqual(RECALL_MAX_BYTES);
   });
 
   it('should neither decide nor screen the thousands of items a block cannot hold', async () => {
