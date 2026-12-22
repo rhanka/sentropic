@@ -13,7 +13,7 @@ const upstream = { host: '127.0.0.1', port: 8080 };
 export function readEdgeRules(): { readonly kind: string; readonly path: string }[] {
   const text = readFileSync(requestFile, 'utf8');
   const rules = [...text.matchAll(/``(Path|PathPrefix)\(`([^`]+)`\)``/gu)].map(([, kind, path]) => ({ kind, path }));
-  assert.equal(rules.length, 11, 'the platform request lists eleven edge rules');
+  assert.equal(rules.length, 12, 'the platform request lists twelve edge rules');
   return rules;
 }
 

@@ -787,7 +787,7 @@ function mountRemoteShell(
     enrollment = enrollmentPage(workspace, ref, fetchFn);
   } else remote = mountRemote(workspace, {
     connectionBadge: pulse, connect: options.connect, terminal: options.terminal, stopIfIncarnation: options.stopIfIncarnation,
-    stepUp, autoReconnect: true, schedule: options.schedule,
+    fetchImpl: fetchFn, stepUp, autoReconnect: true, schedule: options.schedule,
     onRecoverChallenge,
     onUnlinked() {
       void fetchFn('/api/v1/enrollment/command', { credentials: 'same-origin' }).then(async (res) => {

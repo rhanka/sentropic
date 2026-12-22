@@ -66,6 +66,8 @@ class MemoryProofSource implements StepUpProofSource {
 }
 
 function makeBrokerHarness(options: {
+  readonly grantLifetime?: number;
+  readonly beforeAppend?: (row: BrokerReceipt) => Promise<void>;
   readonly auditTimeoutMs?: number;
   readonly sessionExpiresAtMs?: number;
   readonly pinnedKeyFingerprint?: string;
@@ -85,6 +87,7 @@ function makeBrokerHarness(options: {
     append: async (receipt: BrokerReceipt) => {
       if (auditMode === 'throw') throw new Error('pg audit writer unreachable');
       if (auditMode === 'hang') return new Promise<void>(() => {});
+      if (options.beforeAppend) await options.beforeAppend(receipt);
       auditRows.push(receipt);
     },
   };
@@ -187,7 +190,7 @@ function makeBrokerHarness(options: {
       targetId: buildOperateAcquireTargetId('remote-preprod', client.conn.connectionId, chal.acquireChallengeId!),
       binding: { kind: 'connection', value: client.conn.connectionId },
       expiresAtMs: clock.now() + 300_000,
-      authorizationExpiresAtMs: session.expiresAt,
+      authorizationExpiresAtMs: options.grantLifetime ? clock.now() + options.grantLifetime : session.expiresAt,
       acr: passkeyFreshAcr,
       amr: ['hwk', 'user', 'mfa'],
       authTime: Math.floor(clock.now() / 1000),
@@ -1504,4 +1507,234 @@ test('r4 M2/M8: a proof consumption completing after the ceremony was cancelled 
   const drained = h.broker.drain();
   h.clock.advance(5_000);
   await drained;
+});
+for (const race of ['kill', 'quarantine', 'expiry', 'takeover', 'opt-out', 'revision', 'PTY']) {
+  test('chat rechecks the live controller after audit during ' + race, async () => {
+    const writing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const h = makeBrokerHarness({
+      auditTimeoutMs: 1000,
+      grantLifetime: 300_000,
+      async beforeAppend(row) {
+        if (row.event === 'sx-input-intent') {
+          writing.resolve();
+          await release.promise;
+        }
+      },
+    });
+    const client = h.connectBrowser();
+    const ch = h.openChannel(client.conn)!;
+    const opened = client.frames.find(f => f.t === 'term.opened')!;
+    const view = h.broker.resolveChatView(h.session, opened.chatViewRef, 'sess-1')!;
+    let current = true;
+    let sent = 0;
+    const command = {
+      payload: { t: 'sx.input' as const, inputId: '1:abcdefgh12345678', text: 'literal' },
+      epoch: 1, byteCount: 105, current: () => current,
+      dispatch(mapped: number, finish: (result: 'applied') => void) {
+        assert.equal(mapped, ch);
+        assert.equal(h.trunkFrames.some(f => f.t === 'term.in'), false);
+        sent++;
+        finish('applied');
+        return () => assert.fail('unexpected loss');
+      },
+    };
+    assert.equal(await h.broker.mutateChat(h.session, view, command), 403);
+    await h.acquireWithStepUp(client, ch, jti1, 1);
+    assert.equal(await h.broker.mutateChat(h.session, view, { ...command, epoch: 2 }), 403);
+    assert.equal(await h.broker.mutateChat(h.session, view, { ...command, byteCount: 8193 }), 413);
+    const pending = h.broker.mutateChat(h.session, view, command);
+    await writing.promise;
+    switch (race) {
+      case 'kill': h.broker.killAll(); break;
+      case 'quarantine': await h.controlState.restrict('quarantined'); break;
+      case 'expiry': h.clock.advance(301_000); break;
+      case 'takeover':
+        h.trunk.receive({ t: 'term.ctl.state', ch, sid: view.sid, generation: 1,
+          incarnation: 'inc-1', state: 'taken-back', epoch: 1 });
+        break;
+      case 'opt-out': h.broker.revokeShare(view.sid); break;
+      case 'revision': current = false; break;
+      case 'PTY':
+        client.conn.receive({ t: 'term.in', ch: 2, sid: view.sid, generation: 1, incarnation: 'inc-1',
+          epoch: 1, inSeq: 1, ackThrough: 0, origin: 'user', dataB64: 'YQ==' });
+        await new Promise(r => setImmediate(r));
+        assert.equal(h.auditRows.some(r => r.event === 'term-in-intent'), false);
+    }
+    release.resolve();
+    assert.equal(await pending, race === 'PTY' ? 202 : 409);
+    await new Promise(r => setImmediate(r));
+    assert.equal(sent, race === 'PTY' ? 1 : 0);
+    assert.deepEqual(h.trunkFrames.filter(f => f.t === 'sx.input'),
+      sent ? [{ ...command.payload, ch, sid: view.sid }] : []);
+    assert.equal(h.trunkFrames.filter(f => f.t === 'term.in').length, sent);
+    const intent = h.auditRows.find(r => r.event === 'sx-input-intent');
+    assert.ok(intent?.opId);
+    const result = h.auditRows.find(r => r.opId === intent.opId && r.phase === 'outcome');
+    assert.equal(result?.outcome, sent ? 'applied' : 'refused');
+  });
+}
+import { sxWireVectors, trunkRecordJcsBytes } from '#cluster-mesh/trunk';
+import { mountChatCommands } from '../src/server/chat-command-routes.ts';
+import { mountChatRoutes } from '../src/server/chat-routes.ts';
+import { chatStream } from '../src/server/chat-stream.ts';
+import { ChatViews } from '../src/chat/views.ts';
+import { createCommands } from '../src/chat/commands.ts';
+import { VolatileCommands } from '../src/chat/reservations.ts';
+import { deliveries } from '../src/chat/delivery.ts';
+
+async function controlledChat() {
+  const h = makeBrokerHarness();
+  const client = h.connectBrowser();
+  const ch = h.openChannel(client.conn)!;
+  const ref = client.frames.find(f => f.t === 'term.opened')!.chatViewRef;
+  await h.acquireWithStepUp(client, ch, jti1, 1);
+  const app = new Hono();
+  const views = new ChatViews();
+  const store = new VolatileCommands();
+  const { broker, clock } = h;
+  const common = { views, origin, verifyOwnerSession: async () => h.session,
+    resolveChatView: broker.resolveChatView.bind(broker) };
+  mountChatRoutes(app, {
+    ...common, now: clock.now, stream: reader => chatStream(reader, clock),
+    receipts: view => store.receipts(view, clock.now()),
+    start(_, view, feed) {
+      feed.controllerEpoch = () => broker.chatControllerEpoch(view);
+      return broker.watchChat(view, { onEvent: event => feed.accept(event, clock.now()),
+        onClose: () => feed.close(), onUnavailable: () => feed.unavailable('unsupported') });
+    },
+  });
+  mountChatCommands(app, { ...common, submit: createCommands(clock, store, broker, deliveries(clock, store)) });
+  return { h, clock, ch, app, ref };
+}
+
+test('the broker refuses persistent permissions even from a current controller', async () => {
+  const { h, ref } = await controlledChat();
+  const view = h.broker.resolveChatView(h.session, ref, 'sess-1')!;
+  assert.ok(view);
+  const status = await h.broker.mutateChat(h.session, view, {
+    payload: { t: 'sx.permission', requestId: 'native-alias', argsDigest: 'b'.repeat(64), decision: 'allow-always' },
+    epoch: 1, byteCount: 180, current: () => true, dispatch: () => assert.fail('unexpected dispatch'),
+  });
+  assert.equal(status, 409);
+  assert.equal(h.auditRows.some(row => row.event.startsWith('sx-')), false);
+  assert.equal(h.trunkFrames.some(frame => frame.t === 'sx.permission'), false);
+});
+
+test('HTTP to the controlled trunk and back through native delivery, SSE, bootstrap and audit', async () => {
+  const { h, clock, ch, app, ref } = await controlledChat();
+  const base = '/api/v1/chat/sessions/sess-1/';
+  const headers = { origin, 'X-Remote-View': ref, 'X-Remote-Epoch': '1', 'X-Remote-Revision': '1',
+    'X-Remote-Server-Tool-Approval': '1', 'Content-Type': 'application/json' };
+  const post = (path: string, key: string, body: object) => app.request(path, {
+    headers: { ...headers, 'Idempotency-Key': key }, body: JSON.stringify(body), method: 'POST',
+  });
+  const bootstrap = async () => (await app.request(base + 'bootstrap', { headers })).json();
+  await bootstrap();
+  let seq = 0;
+  function send(payload: object) {
+    const frame = { ...sxWireVectors().nodeToApp[0], ch, sid: 'sess-1', payload, s: seq, cliSeq: ++seq };
+    h.trunk.receive(frame, trunkRecordJcsBytes(frame).length);
+  }
+  send(sxWireVectors().nodeToApp[0].payload);
+  const { cursor } = await bootstrap();
+  const stream = await app.request(base + 'stream', { headers: { ...headers, 'Last-Event-ID': cursor } });
+  assert.equal(stream.status, 200);
+  const reader = stream.body!.getReader();
+  const next = async () => new TextDecoder().decode((await reader.read()).value);
+  assert.match(await next(), /stream_ready/);
+  const inputId = '1:8ac03eba-41d1-4541-92c7-68f1cd409b35';
+  const content = '  ask 🌏  ';
+  assert.equal((await post(base + 'messages', inputId, { content })).status, 202);
+  assert.deepEqual(h.trunkFrames.filter(f => f.t === 'sx.input'),
+    [{ t: 'sx.input', ch, sid: 'sess-1', text: content, inputId }]);
+  send({ turnId: 'view:receipt', sequence: 1, data: { status: 'delivery',
+    metadata: { inputId, disposition: 'applied', reason: 'ok' } } });
+  assert.match(await next(), /applied/);
+  const argsDigest = 'b'.repeat(64);
+  const request = { displayId: 'display', requestId: 'native-alias', argsDigest, toolCallId: 'call',
+    toolName: 'edit', target: 'target', detail: 'file', expiresAt: clock.now() + 60_000, scope: 'file' };
+  send({ turnId: 'turn', sequence: 1, data: { status: 'approval_required', metadata: request } });
+  assert.doesNotMatch(await next(), /native-alias/);
+  const approvalEvent = (await bootstrap()).events.at(-1).data;
+  assert.equal(approvalEvent.approvalId, undefined);
+  assert.equal(approvalEvent.reason, 'choices-unavailable');
+  const path = '/api/v1/chat/messages/turn/approvals/forged-handle';
+  assert.equal((await post(path, 'permission-key', { decision: 'allow-always', argsDigest })).status, 400);
+  assert.equal((await post(path, 'permission-key', { decision: 'allow-once', argsDigest })).status, 409);
+  assert.equal(h.trunkFrames.some(f => f.t === 'sx.permission'), false);
+  await reader.cancel();
+  assert.deepEqual(h.auditRows.filter(row => row.event.startsWith('sx-')).map(row => row.outcome),
+    [undefined, 'applied']);
+  assert.doesNotMatch(JSON.stringify(h.auditRows), /native-alias|ask 🌏|bbbbbbbbbb/);
+});
+
+import { mountRemote } from '../src/ui/catalogue/index.ts';
+import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
+
+test('mobile UI through HTTP and the controlled broker keeps a permission on the workstation', async t => {
+  const { h, app, ref, ch } = await controlledChat();
+  const f = browserFixture();
+  const sid = 'sess-1';
+  const ui = mountRemote(f.root, { ...f, fetchImpl: async (path, init) => {
+    const headers = new Headers(init?.headers);
+    headers.set('origin', origin);
+    return app.request(String(path), { ...init, headers });
+  } });
+  t.after(async () => { ui.dispose(); await f.window.happyDOM.close(); });
+  const paint = () => new Promise<void>(resolve => setImmediate(() => f.window.requestAnimationFrame(() => resolve())));
+  const [socket] = f.sockets;
+  socket.ready();
+  socket.emit(snapshotPart(1, 'desk', 's', [{ ...work, sid }]));
+  socket.emit(snapshotEnd(2, 'desk', 's'));
+  button(f.root, work.name!).click();
+  socket.emit({ ...opened, sid, chatViewRef: ref });
+  button(f.root, 'Take control').click();
+  socket.emit({ ...address, sid, t: 'term.ctl.state', state: 'granted', epoch: 1 });
+  await paint();
+  const { nodeToApp } = sxWireVectors();
+  let seq = 0;
+  function emit(row: object) {
+    const frame = { ...nodeToApp[0], ...row, ch, sid, s: seq, cliSeq: ++seq };
+    h.trunk.receive(frame, trunkRecordJcsBytes(frame).length);
+  }
+  function status(turnId: string, sequence: number, status: string, metadata: object) {
+    emit({ payload: { turnId, sequence, data: { status, metadata } } });
+  }
+  emit(nodeToApp[0]);
+  await paint();
+  const input = f.root.querySelector<HTMLTextAreaElement>('st-chat-composer textarea')!;
+  const text = '  Check the build 🌐  ';
+  input.value = text;
+  input.dispatchEvent(new f.window.Event('input'));
+  button(f.root, 'Send message').click();
+  await paint();
+  const writes = h.trunkFrames.filter(frame => frame.t === 'sx.input');
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].text, text);
+  assert.equal(input.value, text);
+  status('a', 1, 'user_message', { inputId: writes[0].inputId, text, messageId: 'u' });
+  for (const event of nodeToApp.slice(2, 6)) emit(event);
+  await paint();
+  assert.equal(input.value, '');
+  assert.equal(f.root.querySelector('[data-author=user] p')?.textContent, text);
+  assert.equal(f.root.querySelector('[data-author=assistant] p')?.textContent, 'é🌐');
+  assert.equal(f.root.querySelector('st-chat-terminal-output')?.textContent, 'ok');
+  const metadata = { displayId: 'card', requestId: 'native', argsDigest: 'a'.repeat(64), toolCallId: 'c',
+    toolName: 'edit', target: 'README', detail: 'Update documentation', scope: 'file', expiresAt: Date.now() + 60000 };
+  status('a', 6, 'approval_required', metadata);
+  await paint();
+  const card = f.root.querySelector('st-chat-permission-request')!;
+  assert.equal(card.querySelectorAll('button').length, 0);
+  assert.match(card.textContent!, /Answer on the workstation/);
+  card.dispatchEvent(new f.window.CustomEvent('st-permission-choice', {
+    bubbles: true, detail: { approvalId: 'any', toolCallId: 'c', value: 'allow' },
+  }));
+  await paint();
+  assert.equal(h.trunkFrames.some(frame => frame.t === 'sx.permission'), false);
+  status('a', 7, 'approval_resolved', { displayId: 'card', outcome: 'deny' });
+  await paint();
+  assert.match(card.textContent!, /Resolved on the workstation/);
+  assert.equal(f.surfaces.length, 1);
+  assert.deepEqual(h.auditRows.filter(r => r.event.startsWith('sx-')).map(r => r.outcome), [undefined, 'applied']);
 });

@@ -7,14 +7,14 @@ const labels = {
     message: 'Run the first command in a terminal on the workstation, then type the second in your Claude session.',
     copy: 'Copy commands', copied: 'Commands copied', failed: 'Select the commands and copy them manually.',
     select: 'Select a session', open: 'Choose a session from the list to view its live terminal.',
-    waiting: 'No sessions available', start: 'Start an h2a session on your connected workstation.',
+    waiting: 'No sessions available', start: 'Start an agent and share its session with h2a remote on <session> --confirm on. Enable live chat separately on the workstation.',
   },
   fr: {
     title: 'Connecter un poste de travail',
     message: 'Exécute la première commande dans un terminal sur le poste, puis tape la seconde dans ta session Claude.',
     copy: 'Copier les commandes', copied: 'Commandes copiées', failed: 'Sélectionne les commandes et copie-les manuellement.',
     select: 'Sélectionner une session', open: 'Choisis une session dans la liste pour afficher son terminal en direct.',
-    waiting: 'Aucune session disponible', start: 'Démarre une session h2a sur ton poste connecté.',
+    waiting: 'Aucune session disponible', start: 'Démarre un agent puis partage sa session avec h2a remote on <session> --confirm on. Active le chat séparément sur le poste.',
   },
 };
 
@@ -39,7 +39,7 @@ export function sessionEmptyState(doc: Document) {
     } catch {
       feedback.textContent = text.failed;
     }
-  }, 'primary');
+  });
 
   return {
     panel,
