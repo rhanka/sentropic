@@ -9,17 +9,20 @@ import { join } from 'node:path';
 import { createEngramSessionJournalPort } from '@sentropic/engram/session-front-contracts';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  MEMORY_PATHS, SESSION_FRONT_OUTBOX_CHAIN, openSqliteSessionDb, type MemoryServiceSessionDb,
+  createMemoryService, MEMORY_PATHS, SESSION_FRONT_OUTBOX_CHAIN, openSqliteSessionDb, type MemoryServiceSessionDb,
 } from '../../src/compose/memory.js';
+import { journalEntryId, type JournalMoment } from '../../src/memory/journal-reader.js';
+import type { RecallOptions } from '../../src/memory/recall-view.js';
 import { createModuleRegistry } from '../../src/modules/registry.js';
 import { StorageUnavailableError } from '../../src/storage/errors.js';
 import { pgEnabled } from '../storage/pg-driver.js';
 import { memoryPgHost } from './pg-host.js';
 import { compileMemoryMcpHost, memoryMcpDefinition } from './mcp-host.js';
 import {
-  AGENT, ASSIGNED, DECISION, FOREIGN, OTHER_AGENT, OWNER, TENANT, WORKSPACE, decision, digest, openClosingService, pgSessionDb, scope,
-  session, sessionEvent, type PgHost,
+  AGENT, ASSIGNED, DECISION, FOREIGN, OTHER_AGENT, OWNER, TENANT, WORKSPACE, decision, digest, mandateFor, openClosingService, pgSessionDb, scope,
+  session, sessionEvent, trustRoot, type PgHost,
 } from './closing-host.js';
+import { NOW } from './mcp-dependencies.js';
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
@@ -213,6 +216,72 @@ describe.each(backends.filter((backend) => backend.enabled))('session journal on
       .toMatchObject({ status: 403, body: { error: { code: 'memory_workspace_not_enrolled', retriable: false } } });
     expect(opened.service.port.status().pendingOutboxUnits).toBe(1);
     await opened.service.close();
+  });
+});
+
+/** Two CLIs of one workspace. Roles are compared in tests/memory/recall-view.spec.ts: the vector signs one role only. */
+const cli = (name: string, rights = ['memory:capture', 'memory:context:assemble']) => mandateFor({ name, instance: `memory:${name}`, rights });
+const [CLAUDE, OPENCODE] = [cli('claude'), cli('opencode')];
+const RECALL: RecallOptions = { timeZone: 'UTC', screen: (text) => ({ text, masked: 0 }) };
+const AUTHORISED = { readerModelRef: 'provider:undeclared', readerIsLocal: false, readerContentAuthorized: true };
+const turn = (moment: JournalMoment, ordinal: number, text: string) => {
+  const event = sessionEvent({ session: 'a', ordinal, text, entryId: journalEntryId(moment, String(ordinal)), mandateRef: CLAUDE.mandateRef });
+  return { ...event, payload: { ...event.payload, hostId: 'claude', speakerRole: moment === 'final-answer' ? 'assistant' : 'owner' } };
+};
+
+describe.each(backends.filter((backend) => backend.enabled))('session recall on the durable $name kernel', { timeout: 60_000 }, ({ storage }) => {
+  const openService = async (sessionDb: MemoryServiceSessionDb, recall?: RecallOptions) => createMemoryService({
+    modules: createModuleRegistry(), sessionDb, trustRoot, storeId: 'store-closing', fenceId: 'fence-closing', tenantId: TENANT, workspaceId: WORKSPACE,
+    scopeRef: `scope-${TENANT}`, mode: 'embedded-local', remote: { probe: async () => undefined }, drainUnit: async () => undefined, clock: () => NOW,
+    audit: () => undefined, ...(recall === undefined ? {} : { recall }) });
+
+  it('should give what one CLI recorded to another CLI after a restart, word for word', async () => {
+    const open = await storage();
+    let service = await openService(await open(), RECALL);
+    await service.enrollment.set({ enrolled: true, idempotencyKey: 'opt-in', reasonRef: 'fixture:owner-request' }, OWNER);
+    const text = 'Objectif MEM-7K2Q :\n« la mémoire survit »';
+    await service.journal.deliver(turn('owner-text', 1, text), CLAUDE);
+    await service.journal.deliver(turn('owner-answer', 2, '"Couleur ?" -> "Vert"'), CLAUDE);
+    // The running service follows what it records; a duplicate adds no line.
+    await service.journal.deliver(turn('owner-text', 1, text), CLAUDE);
+    const live = await service.recall(session('b'), OPENCODE, AUTHORISED);
+    expect(live!.split(JSON.stringify(text))).toHaveLength(2);
+    await service.close();
+
+    service = await openService(await open(), RECALL);
+    const block = await service.recall(session('b'), OPENCODE, AUTHORISED);
+    expect(block).toBe(live);
+    expect(block).toContain(`owner via claude: ${JSON.stringify(text)}`);
+    expect(block).toContain(`owner via claude: ${JSON.stringify('"Couleur ?" -> "Vert"')}`);
+    // A lane in its own worktree gets nothing of the conductor.
+    const lane = await service.recall({ ...session('c'), derivedWorktreeId: `wt:${'0'.repeat(64)}` }, OPENCODE, AUTHORISED);
+    expect(lane).not.toContain('owner via');
+    await service.close();
+
+    service = await openService(await open(), RECALL);
+    const references = await service.recall(session('b'), OPENCODE);
+    expect(references).toMatch(/owner via claude: \[text withheld, \d+ bytes, ref raw_/);
+    expect(references).not.toContain('MEM-7K2Q');
+    // The same session keeps its own text after a compaction, and nobody else can name that session.
+    expect(await service.recall(session('a'), CLAUDE)).toContain(JSON.stringify(text));
+    await expect(service.recall(session('a'), OPENCODE)).rejects.toMatchObject({ code: 'session_caller_mismatch' });
+    await service.close();
+  });
+
+  it('should recall nothing by default, and refuse a caller without the right, the workspace or the enrolment', async () => {
+    const open = await storage();
+    let service = await openService(await open());
+    expect(await service.recall(session('b'), OPENCODE)).toBeUndefined();
+    await service.close();
+    service = await openService(await open(), RECALL);
+    await expect(service.recall(session('b'), OPENCODE)).rejects.toMatchObject({ code: 'memory_journal_disabled' });
+    expect(await service.callers.getSessionEntry(session('b'))).toBeUndefined();
+    await service.enrollment.set({ enrolled: true, idempotencyKey: 'opt-in', reasonRef: 'fixture:owner-request' }, OWNER);
+    await expect(service.recall(session('b'), cli('capture-only', ['memory:capture']))).rejects.toMatchObject({ code: 'authority_unverified' });
+    const foreign = mandateFor({ name: 'foreign-reader', scope: 'workspace-foreign', rights: ['memory:context:assemble'] });
+    await expect(service.recall(session('b'), foreign)).rejects.toMatchObject({ code: 'authority_unverified' });
+    expect(await service.recall(session('b'), OPENCODE)).toContain('Owner requests, word for word, newest first:\n- none');
+    await service.close();
   });
 });
 
