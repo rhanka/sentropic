@@ -646,7 +646,7 @@ const PRESENCE_PLAN = {
   // — a relauncher on another host could not use them even if it wanted to.
   launchContext: withhold("command-line"),
   providerEvidence: withhold("process-identity"), providerTransport: withhold("process-identity"),
-  attachmentId: withhold("process-identity"),
+  attachmentId: withhold("process-identity"), attachmentSeal: withhold("process-identity"),
   pid: withhold("process-identity"),
   // PROVENANCE, like `pid`: the start-time anchors the LOCAL pid it was read
   // with (conv-guard epoch). A sender-supplied value would let a row assert

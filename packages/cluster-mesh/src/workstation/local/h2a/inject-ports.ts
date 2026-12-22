@@ -15,7 +15,9 @@
  *   `trackRegistryPackageManifest`, the two readers) return empty values
  *   before registration, because copied modules read them at module-load
  *   time. Their `getX()` accessors still throw, and `assertInjected()`
- *   catches a missing registration at boot.
+ *   catches a missing registration at boot. The shipped-entry digest
+ *   tables (D3) are the exception: every read throws before registration,
+ *   because an empty allowlist must refuse a descriptor, never degrade.
  *
  * Opaque host payload types (`TrustCliDeps`, `ConductorTrustContext`,
  * `ProviderEvidencePort`, `PaneSwitchPort`) stay `Record<string, any>`
@@ -68,7 +70,8 @@ export type InjectionSeam =
   | "registerWebjobs"
   | "registerWebjobsAuth"
   | "registerWebjobsProc"
-  | "registerHostPaths";
+  | "registerHostPaths"
+  | "registerShippedEntryDigests";
 
 export interface InjectionManifestEntry {
   /** Seam id (the `registerX` function to call). */
@@ -101,6 +104,7 @@ export const INJECTION_MANIFEST: readonly InjectionManifestEntry[] = [
   { seam: "registerWebjobsAuth", source: "@sentropic/h2a-runtime/subcontractors/webjobs-auth", defaultBehavior: "throws" },
   { seam: "registerWebjobsProc", source: "@sentropic/h2a-runtime/subcontractors/webjobs-proc", defaultBehavior: "throws" },
   { seam: "registerHostPaths", source: "packages/h2a package-root assets (dist/bin.js, dist/cm-injections.js worker preload, focus-kit/, fixtures/, registry/, vendor/, focus-app/) via hostPathsFromPackageRoot", defaultBehavior: "throws" },
+  { seam: "registerShippedEntryDigests", source: "packages/h2a/src/registry/shipped-entry-digests.ts CURRENT_SHIPPED_ENTRY_DIGESTS + prior-shipped-entry-digests.ts PRIOR_SHIPPED_ENTRY_DIGESTS (D3)", defaultBehavior: "throws" },
 ];
 
 /** Every seam id, in registration order. */
@@ -1085,6 +1089,78 @@ export function getFocusAppDir(): string {
   return requireHostPath("focusAppDir");
 }
 
+// PORT-EDGE: inject (D3) — shipped registry-entry digest tables.
+// Both tables name h2a's own published versions and descriptor digests,
+// so h2a's generator and release script own them; this package previously
+// hardcoded a copy that matched no published h2a, which made every
+// bridge-lock auto-upgrade refuse. The host registers the current table
+// (`CURRENT_SHIPPED_ENTRY_DIGESTS`, keyed by entry id) and the prior
+// table (`PRIOR_SHIPPED_ENTRY_DIGESTS`, keyed by digest) once at startup.
+// Unlike the other collection seams there is no empty default: every
+// read before registration throws `InjectionNotRegisteredError`, so
+// `registry/bridge-lock.ts` verification refuses closed and can never
+// accept a descriptor against a missing allowlist.
+export interface ShippedEntryDigestRecord {
+  readonly id: string;
+  readonly packageName: string;
+  readonly packageVersion: string;
+  readonly digest: string;
+}
+
+export interface PriorShippedEntryDescriptor {
+  readonly id: string;
+  readonly packageName: string;
+  readonly packageVersion: string;
+}
+
+export interface ShippedEntryDigestsPort {
+  readonly current: ReadonlyMap<string, ShippedEntryDigestRecord>;
+  readonly prior: ReadonlyMap<string, PriorShippedEntryDescriptor>;
+}
+
+let registeredShippedEntryDigests: ShippedEntryDigestsPort | undefined;
+
+export function registerShippedEntryDigests(port: ShippedEntryDigestsPort): void {
+  registeredShippedEntryDigests = port;
+  markRegistered("registerShippedEntryDigests");
+}
+
+export function getShippedEntryDigests(): ShippedEntryDigestsPort {
+  return requireRegistered("registerShippedEntryDigests", registeredShippedEntryDigests, "shippedEntryDigests");
+}
+
+export function getCurrentShippedEntryDigests(): ReadonlyMap<string, ShippedEntryDigestRecord> {
+  return getShippedEntryDigests().current;
+}
+
+export function getPriorShippedEntryDigests(): ReadonlyMap<string, PriorShippedEntryDescriptor> {
+  return getShippedEntryDigests().prior;
+}
+
+function liveDigestMap<K, V>(resolve: () => ReadonlyMap<K, V>): ReadonlyMap<K, V> {
+  return new Proxy(new Map<K, V>(), {
+    get(_target, prop) {
+      const map = resolve();
+      const value = Reflect.get(map, prop, map);
+      return typeof value === "function" ? value.bind(map) : value;
+    },
+    has(_target, prop) {
+      return Reflect.has(resolve(), prop);
+    },
+  }) as ReadonlyMap<K, V>;
+}
+
+/**
+ * Live views over the registered tables, under the upstream constant
+ * names (`registry/bridge-lock.ts` re-exports both). Creating a view
+ * never resolves the registration, so module evaluation stays safe;
+ * the first actual read before registration throws.
+ */
+export const CURRENT_SHIPPED_ENTRY_DIGESTS: ReadonlyMap<string, ShippedEntryDigestRecord> =
+  liveDigestMap(getCurrentShippedEntryDigests);
+export const PRIOR_SHIPPED_ENTRY_DIGESTS: ReadonlyMap<string, PriorShippedEntryDescriptor> =
+  liveDigestMap(getPriorShippedEntryDigests);
+
 /**
  * Restore every seam to its unregistered default. Test isolation only:
  * production hosts register once at startup and never reset. Note
@@ -1116,6 +1192,7 @@ export function resetInjectionsForTesting(): void {
   registeredWebjobsAuth = unregisteredWebjobsAuth;
   registeredWebjobsProc = unregisteredWebjobsProc;
   registeredHostPaths = undefined;
+  registeredShippedEntryDigests = undefined;
 }
 
 

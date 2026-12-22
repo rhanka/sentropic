@@ -824,6 +824,61 @@ function hostParent(pid: number): { pid: number; startTime: number } | undefined
   return frame === undefined || comm === "systemd" || comm === "init" ? undefined : { pid: parentPid, startTime: frame.startTime };
 }
 
+/** Kernel `comm` of the one process some CLIs put between themselves and their MCP servers. */
+const MCP_HELPERS: Readonly<Record<string, string>> = { codex: "codex", vibe: "vibe-app-server" };
+
+/** Kernel frame of a local row's own live process, or undefined when unproven. */
+function ownFrame(row: H2ASession): { ppid: number; startTime: number } | undefined {
+  if (row.mirroredAt !== undefined || row.pid === undefined || !hasLivePresenceOwner(row)) return undefined;
+  const frame = readProcFrame(row.pid, true);
+  return frame && (row.startTime === undefined || row.startTime === frame.startTime) ? frame : undefined;
+}
+
+/** The `--wake native` reader: the launch wrapper forks it NEXT TO the CLI it names. */
+function isLaunchReader(row: H2ASession): boolean {
+  const pty = row.launchContext?.nativePty;
+  if (!row.host || !pty?.cliPid || pty.cliPid === row.pid) return false;
+  const [frame, cli] = [ownFrame(row), readProcFrame(pty.cliPid, true)];
+  return frame !== undefined && cli !== undefined && cli.ppid > 1 && frame.ppid === cli.ppid &&
+    !["systemd", "init"].includes(readProcFile(cli.ppid, "comm").trim());
+}
+
+/** The CLI's OWN MCP server: its direct child, or one known helper away. A mere
+ * descendant is refused, because an agent started from the CLI's shell is one too. */
+function isLaunchedMcp(row: H2ASession, reader: H2ASession): boolean {
+  const [pty, own] = [reader.launchContext!.nativePty!, row.launchContext?.nativePty];
+  const host = reader.host!.toLowerCase();
+  if (row.sessionId === reader.sessionId || row.host?.toLowerCase() !== host ||
+      !row.workspace?.path || row.workspace.path !== reader.workspace?.path ||
+      canonicalAddress(row.workspace.id) !== canonicalAddress(reader.workspace.id) ||
+      (own && (own.session !== pty.session || (own.cliPid ?? pty.cliPid) !== pty.cliPid))) return false;
+  const frame = ownFrame(row);
+  if (!frame || frame.ppid === pty.cliPid) return frame !== undefined;
+  const helper = MCP_HELPERS[host];
+  return helper !== undefined && readProcFile(frame.ppid, "comm").trim() === helper &&
+    readProcFile(pty.cliPid!, "comm").trim() !== helper && readProcFrame(frame.ppid, true)?.ppid === pty.cliPid;
+}
+
+/**
+ * Every row of the `h2a run` launch `row` belongs to, itself included. One
+ * launch publishes two identities: the wrapper's reader and the agent's MCP
+ * server. Only process parentage binds them; a terminal name is inherited by
+ * unrelated sessions and an instance name proves nothing. Unproven → `[row]`.
+ */
+export function launchedSession(rows: readonly H2ASession[], row: H2ASession): H2ASession[] {
+  const reader = isLaunchReader(row) ? row
+    : rows.find(candidate => isLaunchReader(candidate) && isLaunchedMcp(row, candidate));
+  if (!reader) return [row];
+  return [row, ...rows.filter(other => other.sessionId !== row.sessionId &&
+    (other.sessionId === reader.sessionId || isLaunchedMcp(other, reader)))];
+}
+
+/** The terminal `row` runs in; some hosts hide it from their MCP server, whose launch reader knows it. */
+export function launchedTerminal(rows: readonly H2ASession[], row: H2ASession): string | undefined {
+  const own = row.launchContext?.nativePty?.session ?? row.launchContext?.tmux?.session;
+  return own ?? launchedSession(rows, row).find(isLaunchReader)?.launchContext?.nativePty?.session;
+}
+
 /** The #913 sibling proofs: kernel facts that hold only when both rows are two
  * attachments of ONE agent — two bridges under one host CLI (A), or a native
  * wrapper's reader with the CLI's own MCP (B). Any doubt keeps the pair foreign. */

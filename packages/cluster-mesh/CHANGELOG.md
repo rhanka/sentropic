@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.48.1
+
+- Port the h2a post-rc.17 fixes (rhanka/h2a `v0.98.13-rc.17`..`b47841692`)
+  into `./workstation/local/h2a`, under the same import rewrites and
+  `PORT-EDGE` seams as the rc.17 port. An operator grant now survives a
+  reconnect of the same instance — new sessionId, same central
+  attachment, same live process launch — proven by an instance-key
+  session seal (new internal module `runtime/identity/session-seal`;
+  `H2ASession` gains the optional `attachmentSeal`, withheld as
+  process-identity at the mirror send boundary) against launch
+  evidence the grantor signs into the grant audit at grant time; the
+  session registry seals only its own instance's rows (`sealSigner`).
+  A launched session's two presences (the wrapper reader and the
+  agent's MCP server) now delegate as one: `launchedSession` /
+  `launchedTerminal` bind them by process parentage only, vibe
+  delegation accepts the seat or CONTROL held by either identity,
+  and stdio derives the delegation from the launch reader when the
+  host hides the launch environment from its MCP server. No deep
+  export is added (the new module is internal to the ported tree)
+  and no dependency changes.
+- Fix the lazy shim bridge ignoring a late Track registration while
+  its first central connection is still pending (P14-1): an empty
+  name list counts as unknown, and each request makes one local
+  attempt before it goes to central. Once the bridge has tried to
+  connect, Track reads go to central, as in h2a.
+- `h2a_session_open` no longer accepts a caller-declared `pid`, and
+  ignores a declared `pid` or `startTime` (rhanka/h2a #1264). The row
+  keeps the process observed by the bridge, so a session can no
+  longer borrow the seat of another launch.
+- The shipped registry-entry digest tables are now host-injected
+  (D3): new seam `registerShippedEntryDigests` (the 21st in
+  `INJECTION_MANIFEST`) supplies the current and prior tables that
+  `registry/bridge-lock` verifies against, replacing the copy
+  previously compiled into this package, which named an h2a version
+  and digest no published h2a carried. The bridge-lock checks are
+  unchanged, and without the registration every read of either
+  table throws, so verification refuses instead of accepting an
+  unproven descriptor. `registry/shipped-entry-digests` is removed;
+  `CURRENT_SHIPPED_ENTRY_DIGESTS` and `PRIOR_SHIPPED_ENTRY_DIGESTS`
+  remain available from `registry/bridge-lock` as live views over
+  the registered tables.
+- The bridge version is read from the registered h2a host package; no
+  h2a version is compiled into this package. `embeddedPackageVersion`
+  is no longer exported from `runtime/mcp-central-descriptor` (0.48.0
+  exported it). When the host version cannot be read, for example
+  while `npm i -g` replaces h2a, the bridge announces `unknown` in
+  `serverInfo.version` and in its registration instead of failing the
+  handshake; `unknown` is never reported as matching the installed
+  version.
+- Known limitation, already present in 0.48.0: in a managed image, the
+  image policy refuses the `--import` preload of the h2a workers.
+  Asynchronous Focus builds fail with `worker_spawn_failed`, and the
+  automatic upgrade at boot does not start (no message is shown). npm
+  installations are not affected.
+
 ## 0.48.0
 
 (Main carried the `./trunk` changes below as its 0.45.0 candidate, the
