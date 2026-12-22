@@ -84,7 +84,7 @@ try {
 // The installed command, in a temporary account: the service starts through its link and its doctor answers.
 const COMMAND_PROBE = `
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -95,11 +95,15 @@ mkdirSync(bin);
 if (spawnSync('setpriv', ['--pdeathsig', 'TERM', '--', 'true']).status !== 0) {
   writeFileSync(join(bin, 'setpriv'), '#!/bin/sh\\nshift 3\\nexec "$@"\\n', { mode: 0o755 });
 }
+// The disk of a container is not one the service accepts: only that check is told it is ext4.
+const asExt4 = join(home, 'as-ext4.mjs');
+writeFileSync(asExt4, "import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module'; const { statfsSync } = fs; fs.statfsSync = (path) => ({ ...statfsSync(path), type: 0xef53 }); syncBuiltinESMExports();");
+const disk = [0xef53, 0x58465342, 0x9123683e, 0xf2f52010].includes(statfsSync(home).type) ? [] : ['--import', asExt4];
 const env = { HOME: home, PATH: bin + ':' + process.env.PATH, XDG_RUNTIME_DIR: join(home, 'run'), XDG_STATE_HOME: join(home, 'state') };
 const command = join(process.cwd(), 'node_modules/.bin/cluster-mesh');
-const run = (...args) => { const { status, stdout, stderr } = spawnSync(process.execPath, [command, ...args], { env, encoding: 'utf8', input: '{}' }); return { status, stdout, stderr }; };
+const run = (...args) => { const { status, stdout, stderr } = spawnSync(process.execPath, [...disk, command, ...args], { env, encoding: 'utf8', input: '{}' }); return { status, stdout, stderr }; };
 const stopped = run('doctor');
-const service = spawn(process.execPath, [command, 'serve'], { env, stdio: 'ignore' });
+const service = spawn(process.execPath, [...disk, command, 'serve'], { env, stdio: 'ignore' });
 const ended = new Promise((resolve) => service.once('exit', resolve));
 try {
   let running = run('doctor');
