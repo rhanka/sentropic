@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.48.3
+
+- Retained comments export no longer re-walks the whole chain visibility
+  graph for every record read. `assertCommentsPgVisible` follows the
+  `parents` list of a chain, which grows with each appended record, so an
+  export scan cost a number of Postgres round trips that grew with the
+  square of the revisions (and the exact-hash read fetched and
+  hash-validated the same payload twice for every non-head record). One
+  frozen-root scan now asserts each chain once and reuses the
+  already-validated record. Results, digests and refusals are unchanged.
+
 ## 0.48.2
 
 - `h2a_conductor_grant`, `h2a_conductor_revoke` and
