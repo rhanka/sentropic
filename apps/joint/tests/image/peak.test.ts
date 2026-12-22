@@ -161,7 +161,7 @@ test('two uploads at the limit at once: the Remote terminal still answers and th
     files: [{ path: 'index.html', mimeType: 'text/html', text: '<img src="large.png">' }], assets: [{ path: 'large.png', uploadId }] });
   assert.equal(signed.status, 201, signed.body);
 
-  // The line at its bounds, in number and in weight: each request holds its JSON, already parsed, while the
+  // The line at its bounds, in number and in weight: each request holds the bytes of its JSON, while the
   // largest text sends its last byte, is parsed and is stored.
   const accounts = await Promise.all(Array.from({ length: maxWaiting / maxWaitingPerOwner }, (_, index) => session.signIn(`waiting${index}`)));
   const edit = (content: string) => Buffer.from(`{"artifactId":"${randomUUID()}","expectedCurrentReleaseId":"${randomUUID()}","idempotencyKey":"${randomUUID()}","edits":[${content}]}`);
@@ -173,13 +173,22 @@ test('two uploads at the limit at once: the Remote terminal still answers and th
   for (const { shape, content, sent, accepted } of [
     { shape: 'one long text', content: `"${'a'.repeat(share - 2)}"`, sent: maxWaitingPerOwner + 1, accepted: maxWaitingPerOwner },
     { shape: 'many objects', content: objects(Math.floor(share / 11)), sent: maxWaitingPerOwner + 1, accepted: maxWaitingPerOwner },
-    // Without the bound in weight all of these wait: beside the text, they ended Pages (385 MB of heap, guard at 384).
+    // Parsed, 32 of these weigh about 240 MB of heap: they must not be held as objects, even before the line refuses them.
     { shape: 'many objects in heavy requests', content: heavy, sent: maxWaitingPerOwner, accepted: Math.floor(maxWaitingBytesPerOwner / edit(heavy).length) },
   ]) {
     const [publishText, notZip] = [await uploads.text(), Buffer.from('PK')];
     let sendLastByte = () => {};
-    const publishing = publishText(new Promise<void>((resolve) => { sendLastByte = resolve; }));
-    while ((await send('/upload/publish?title=Peak', 'application/zip', notZip)).status !== 503) await delay(100);
+    const lastByte = new Promise<void>((resolve) => { sendLastByte = resolve; });
+    let over = false;
+    const start = () => {
+      over = false;
+      const sending = publishText(lastByte);
+      void sending.catch(() => undefined).then(() => { over = true; });
+      return sending;
+    };
+    let publishing = start();
+    // The ZIP takes the place for a moment when it comes before the text, which is then refused: the text comes again.
+    for (await delay(200); (await send('/upload/publish?title=Peak', 'application/zip', notZip)).status !== 503; await delay(200)) if (over) publishing = start();
     privateMb = 0;
     heapMb = 0;
     let answered = 0;

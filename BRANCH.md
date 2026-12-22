@@ -20,6 +20,11 @@
 
 ## Feedback Loop
 - [x] `BRJHM-FL1` — `clarification`: CI run 51138423040, job 157927765177: `pages holds 392 MB of heap, more than 384 MB`, in or before the step « many objects in heavy requests » of `peak.test.ts`. The same image content passed in run 51135810428.
+- [x] `BRJHM-FL3` — `clarification`, cause: a request had its JSON parsed before it asked for its place, and kept the objects during the reading of the size of its release, in the line, and until its refusal. The bound of the line counts the bytes received, so it did not see them.
+  - Measured (CI run 51145613035, job 157952940765, after a collection, so live data only): 32 requests of 502,373 bytes, 49,900 small objects each, keep 241.1 MB of heap: 7.5 MB each, 15 times their bytes.
+  - Computed: the line at its bound in weight, 8 of these requests, kept 60 MB; the 24 others kept up to 181 MB more until their refusal. How many are held at one instant depends on the speed of the database, hence one run of two.
+  - Unknown: the share of garbage in the 392 MB of the failed run.
+- [x] `BRJHM-FL4` — `clarification`: the same run did not reach a reading of the heap: `peak.test.ts` waited until the limit of 270 s. Deduced from the image log: the ZIP that looks for a taken place took it itself, just before the large text, which was then refused, and the test waited for a refusal that could not come. The test now sends the text again in that case. No assertion changes.
 - [ ] `BRJHM-FL2` — `attention`: a request of 1 MiB at most that reads no stored file, or a small release only, does not wait. Its JSON stays parsed until its answer, and nothing bounds how many are handled at once. Known since #1323 (`BRPLF-FL4`), not changed here: a bound would refuse calls that pass today, which is a decision of the owner.
 
 ## AI Flaky tests
