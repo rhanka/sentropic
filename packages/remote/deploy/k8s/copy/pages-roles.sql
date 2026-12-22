@@ -13,7 +13,8 @@
 -- Idempotent: a replay only rotates the two passwords.
 --
 -- Invocation, as the superuser of the server. The passwords arrive on STDIN,
--- never in argv, and are never echoed:
+-- never in argv, and are never echoed. Generate them with `openssl rand -hex 24`: a
+-- quote, a backslash or a space would break the \set line:
 --   { printf "\\set pages_migration_password '%s'\n" "$PAGES_MIGRATION_PASSWORD"
 --     printf "\\set pages_runtime_password '%s'\n" "$PAGES_RUNTIME_PASSWORD"
 --     cat pages-roles.sql
