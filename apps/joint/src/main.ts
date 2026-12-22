@@ -9,12 +9,12 @@ import { createSupervisor, describeError } from './supervisor.ts';
 const hardStopMs = 25_000;
 const log = (message: string) => { process.stderr.write(message + '\n'); };
 
-function specOf({ name, root, port, env, memoryMb }: FunctionConfig): FunctionSpec {
+function specOf({ name, root, port, env, memoryMb, memoryCutMb }: FunctionConfig): FunctionSpec {
   // Neither entry is loaded here: each one runs only in its own thread, when it is enabled.
   const own = name === 'pages'
     ? { entry: new URL('./pages-worker.ts', import.meta.url), check: checkPages, stopGraceMs: 10_000 }
     : { entry: new URL('./remote-worker.ts', import.meta.url), check: checkRemote, stopGraceMs: 15_000 };
-  return { name, env, memoryMb, data: { root, ...(port ? { port } : {}) }, ...own };
+  return { name, env, memoryMb, memoryCutMb, data: { root, ...(port ? { port } : {}) }, ...own };
 }
 
 async function run({ functions, healthPort, unknown }: JointConfig) {

@@ -18,6 +18,9 @@ if (start === 'throw') throw new Error(`cannot start with ${process.env.STAND_IN
 if (start === 'loop') spin(Infinity);
 
 const kept: unknown[] = [];
+/** One allocation larger than the whole limit: no reading of the heap can come in time. */
+const fillAtOnce = () => { kept.push(new Array(70_000_000).fill(0)); };
+if (start === 'fill-at-once') setTimeout(fillAtOnce, 500);
 const actions: Record<string, (res: ServerResponse) => void> = {
   '/healthz': (res) => { res.end('ok'); },
   '/readyz': (res) => { res.writeHead(ready ? 200 : 503).end(); },
@@ -30,6 +33,13 @@ const actions: Record<string, (res: ServerResponse) => void> = {
   '/pause': (res) => { res.end(); setImmediate(() => { spin(400); }); },
   // About 1 MB every 2 ms, held for ever: the heap grows little by little up to its limit.
   '/fill': (res) => { res.end(); setInterval(() => { kept.push(Array.from({ length: 16_000 }, (_, i) => ({ i }))); }, 2); },
+  // Holds about 60 MB, and throws away far more than that.
+  '/churn': (res) => {
+    res.end();
+    const piece = () => Array.from({ length: 16_000 }, (_, i) => ({ i }));
+    while (kept.length < 100) kept.push(piece());
+    setInterval(() => { for (let i = 0; i < 4; i += 1) piece(); kept[Math.floor(Math.random() * kept.length)] = piece(); }, 2);
+  },
   '/superseded': (res) => { res.end(); send({ type: 'superseded' }); setTimeout(() => process.exit(0), 50); },
   '/ignore-stop': (res) => { ignoreStop = true; res.end(); },
   '/slow': (res) => { setTimeout(() => { res.end('finished'); }, 500); },
