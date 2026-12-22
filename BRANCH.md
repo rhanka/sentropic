@@ -39,6 +39,7 @@ Keep the content of a published file as bytes from the validation to the storage
 - [x] AB-EX2 `acknowledge`: five pins outside the package, allowed by the conductor on 22 December for version, digest and integrity values only. Reason: the version enters the provider manifest digest that the API pins, and the archive integrity is asserted by the packaging suite (as in `adb23127c`, `c7e8fd239`). Impact: constants only; the digest with the version string 0.2.35 must equal the pinned one. Rollback: revert the release commit.
 - [x] AB-EX3 `acknowledge`: the commit that replaces the previous `BRANCH.md` exceeds 150 lines, because it removes the plan of a merged branch.
 - [ ] AB-FB1 `attention`: PR #1320 (cluster-mesh 0.47.0) then PR #1321 land first. Take `main` before the last push, so that the packaging fixtures change once.
+- [x] AB-FB2 `clarification`: on this workstation AppArmor refuses the signal that ends a vitest worker (`kill EACCES`). The whole unit suite then stops after 111 of 119 files, none red. CI proves it.
 
 ## AI Flaky tests
 - Not applicable: no AI test in this branch.
@@ -60,16 +61,18 @@ Keep the content of a published file as bytes from the validation to the storage
 - [x] **Lot 1 — `edits` limits without lists**
   - [x] `src/http.ts`: check counts, paths and types with the schema, sizes from the bytes.
   - [x] `tests/edits-release-limits.test.ts` (new): refusal codes on file count, file size and total size; no list of the release.
+  - [x] `src/http.ts`: on a pointer conflict, read only the edited files, within `sourceTotalBytesMax` of `artifacts_get_source`; above it the conflict has no `currentSource`, because the published result schema has no form for an omitted file.
+  - [x] `tests/edits-conflict-source.test.ts` (new): a heavy current release, the total limit and one byte above it.
 - [x] **Lot 2 — Bytes from validation to storage**
   - [x] `src/profile/json.ts`: package-owned bytes at `files[].bytes`, hash fed in pieces, freeze without typed arrays.
   - [x] `src/profile/{validation,validators}.ts`, `src/server/command-identity.ts`, `src/http.ts`, `src/mcp-core.ts`: use them, reuse the validated value.
   - [x] `tests/content-bytes.test.ts` (new): refusals, ownership, mutation, memory per byte of content.
   - [x] `tests/{command-identity,capability-profile,parameters}.test.ts` (updated): the normalized content is a `Uint8Array`.
   - [x] Lot gate: `make typecheck-artifacts lint-artifacts test-artifacts ENV=test-artifacts-bytes`
-- [ ] **Lot 3 — Release entries**
-  - [ ] `package.json`, `CHANGELOG.md`, `ARTIFACTS_PROVIDER_VERSION`, locks, selected fixture, the five pins of AB-EX2.
+- [x] **Lot 3 — Release entries**
+  - [x] `package.json`, `CHANGELOG.md`, `ARTIFACTS_PROVIDER_VERSION`, locks, selected fixture, the five pins of AB-EX2.
 - [ ] **Lot N — Final validation**
-  - [ ] Measure again with the same script.
+  - [x] Measure again with the same script.
   - [ ] Final gate step 1: create the draft pull request.
   - [ ] Final gate step 2: verify branch CI, one cause for each red job.
   - [ ] Final gate step 3: once CI is `OK`, commit removal of `BRANCH.md`, push, and merge (conductor).

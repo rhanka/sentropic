@@ -5,6 +5,9 @@
 - Content stays bytes from the validation to the storage. A publication no longer rebuilds lists of
   numbers: the time that blocks the event loop and the memory added now follow the size of the content.
 - An `edits` publication checks the limits of the edited release from its sizes, not from its content.
+- A pointer conflict on `edits` reads only the edited files of the current release. When they exceed the
+  total of `artifacts_get_source` (`sourceTotalBytesMax`, 2 MiB at most), the conflict has no
+  `currentSource`: read the release it names with `artifacts_get_source`.
 - `commandHash` is unchanged for every content form, and pinned by `tests/command-hash-fixed.test.ts`.
 - The normalized arguments and the command payload hold `files[].bytes` as a `Uint8Array` that the
   package made. It is not frozen: treat it as read-only. The tool executor passes it in the request
