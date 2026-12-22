@@ -56,6 +56,14 @@ describe('the hook process', () => {
     expect(ms).toBeLessThan(1_800);
   });
 
+  it('ends at the limit even if the hook itself never does', async () => {
+    const from = performance.now();
+    const out: string[] = [];
+    await runHookProgram(['--cli', 'codex'], { stateDir: station.stateDir, call: station.call, env: {}, stdin: pieces('{}'), write: (text) => out.push(text), elapsedMs: 1_000, answer: () => new Promise(() => undefined) });
+    expect(out).toEqual(['{}']);
+    expect(performance.now() - from).toBeLessThan(1_000);
+  });
+
   it.each(['starting', 'restarting'])('says that the memory is opening while its module is %s', async (state) => {
     station.state = state;
     const call: HookHost['call'] = (socket, ...rest) => (socket === 'control' ? station.call(socket, ...rest) : Promise.reject(Object.assign(new Error('x'), { code: 'local-socket-missing' })));
