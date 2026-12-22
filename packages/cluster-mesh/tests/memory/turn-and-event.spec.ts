@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createMemoryService, openSqliteSessionDb, SESSION_FRONT_OUTBOX_CHAIN } from '../../src/compose/memory.js';
-import { createKernelSessionDb } from '../../src/memory/access-port.js';
+import { createKernelSessionDb, sealedTurnRecord } from '../../src/memory/access-port.js';
 import { createModuleRegistry } from '../../src/modules/registry.js';
 import type { SessionDbKernelPort } from '../../src/session-db/kernel.js';
 import type { AtomicUnit } from '../../src/storage/atomic.js';
@@ -19,6 +19,7 @@ afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) awai
 const cli = (name: string) => mandateFor({ name, instance: `memory:${name}`, rights: ['memory:capture', 'memory:context:assemble'] });
 const [CLAUDE, CODEX] = [cli('claude'), cli('codex')];
 const event = (ordinal: number, text: string) => sessionEvent({ session: 'a', ordinal, text, mandateRef: CLAUDE.mandateRef });
+const times = (block: string | undefined, text: string): number => block!.split(text).length - 1;
 const appends = (units: readonly AtomicUnit[]) => units.flatMap((unit) => unit.appends).filter(({ chainId }) => chainId === SESSION_FRONT_OUTBOX_CHAIN);
 const records = (units: readonly AtomicUnit[], text: string) => units.flatMap((unit) => unit.records).filter(({ bytes }) => bytes.data.includes(text));
 
@@ -33,7 +34,7 @@ const storage = (dir = folder()) => {
     const real = openSqliteSessionDb({ path, scope, principalId: 'memory-service' });
     /** What each committed transaction wrote; a step before the transaction of an event, once its turn was read; a fault once the event is staged. */
     const commits: AtomicUnit[][] = [];
-    const fault: { beforeCommit?: () => void; beforeEvent?: () => Promise<unknown>; onEvent?: () => void } = {};
+    const fault: { beforeCommit?: () => void; beforeEvent?: () => Promise<unknown>; onEvent?: () => void; afterEvent?: () => void } = {};
     let turnRead = false;
     const kernel: SessionDbKernelPort = { ...real.kernel, readRecord: (key) => { turnRead ||= key.includes('session-turn'); return real.kernel.readRecord(key); }, transact: async (options, operation) => {
       if (turnRead) await fault.beforeEvent?.();
@@ -51,6 +52,7 @@ const storage = (dir = folder()) => {
           } });
       });
       commits.push(units);
+      if (appends(units).length > 0) fault.afterEvent?.();
       return done;
     } };
     const service = await createMemoryService({ modules: createModuleRegistry(), sessionDb: { ...real, kernel }, trustRoot, storeId: 'store', fenceId: 'fence',
@@ -179,5 +181,31 @@ describe('a session turn and its event', { timeout: 60_000 }, () => {
     expect(await position()).toBe(1);
     await service.close();
     expect(rows()).toEqual(before);
+  });
+
+  it('should recall in the same run what the ordinary path recorded, and what a retry confirmed', async () => {
+    const { service, fault } = await storage().open();
+    // The session's own turns: their text needs no authorisation.
+    expect(await service.recordSessionEvent(event(1, 'ordinary turn'), CLAUDE)).toMatchObject({ ok: true, value: { status: 'recorded' } });
+    expect(times(await service.recall(session('a'), CLAUDE), 'ordinary turn')).toBe(1);
+    const other = { ...sessionEvent({ session: 'b', ordinal: 1, text: 'its answer was lost', mandateRef: CLAUDE.mandateRef }) };
+    fault.afterEvent = () => { fault.afterEvent = undefined; throw new StorageUnavailableError('the answer of the commit was lost'); };
+    await expect(service.journal.deliver(other, CLAUDE)).rejects.toMatchObject({ retriable: true });
+    expect(await service.journal.deliver(other, CLAUDE)).toMatchObject({ status: 'duplicate_exact', cursor: '2' });
+    await service.journal.deliver(other, CLAUDE);
+    expect(times(await service.recall(session('b'), CLAUDE), 'its answer was lost')).toBe(1);
+    await service.close();
+  });
+
+  it('should refuse a second event on a front opened for the turn of the first', async () => {
+    const { service, position, turn } = await storage().open();
+    const seal = (ordinal: number, text: string) => sealedTurnRecord({ sessionId: 'a', entryId: `entry-${ordinal}`, ordinal, contentDigest: digest(text), transcriptUtf8: text });
+    const front = service.sessionFront.ordinaryFor({ tenantId: TENANT, workspaceId: WORKSPACE, session: session('a'), mandate: CLAUDE.mandateRef }, seal(1, 'one'));
+    expect(await front.recordSessionEvent(event(1, 'one'))).toMatchObject({ ok: true, value: { status: 'recorded' } });
+    expect(await front.recordSessionEvent(event(1, 'one'))).toMatchObject({ ok: true, value: { status: 'duplicate_exact' } });
+    expect(await front.recordSessionEvent(event(2, 'two'))).toMatchObject({ ok: false, error: { code: 'INVALID_SCHEMA', retryable: false } });
+    expect(await position()).toBe(1);
+    expect(await turn(2)).toBeNull();
+    await service.close();
   });
 });
