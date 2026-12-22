@@ -26,6 +26,7 @@ Assemble the five memory lanes of `@sentropic/cluster-mesh` into one working loc
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `packages/remote/package.json` (`BRMEM5-EX1`, one line)
   - `packages/remote/Makefile`, `packages/remote/equivalence.json`, `packages/remote/tests/pages-data-copy-*.test.ts`, `packages/remote/tests/fixtures/pages-copy.ts` (`BRMEM5-EX4`)
+  - `apps/joint/tests/image/traffic.test.ts` (`BRMEM5-EX5`)
 - **Exception process**:
   - Declare exception ID `BRMEM5-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
   - Include reason, impact, and rollback strategy.
@@ -35,6 +36,7 @@ Assemble the five memory lanes of `@sentropic/cluster-mesh` into one working loc
 - `BRMEM5-EX2` `refuse` (by the conductor on 21/12): a second Node image for the packed test. The packed test on the frozen Node 24.21.0 image is dropped too. Node 24.18.0 is checked on the workstation instead, before the first enrolment (`packages/cluster-mesh/docs/memory-workstation.md`).
 - `BRMEM5-EX3` `closed` (approved by the conductor on 21/12, withdrawn on 22/12): an `if` on the CI step `Qualify the isolated package lane`, so that a red Node step does not hide the memory suites. Withdrawn: `scripts/ci/publishable-ci-wiring.test.mjs` refuses it, this release does not need it, and two CI guards would have to change. `ci.yml` and `scripts/ci/` are those of main.
 - `BRMEM5-EX4` `acknowledge` (ordered by the conductor on 22/12): cherry-pick of `e937162aa` from `fix/copy-suite-split`, which splits the Pages copy suite of `packages/remote` into three files. Reason: the file was cut at its 60 s limit in CI (`validate-remote` on `1f5b87a04`, 38 passed, 0 failed); the green run on main took 57.6 s. Impact: tests only; the same 41 passes are required, the limit per file stays 60 s, and the call runner of the suite polls every 0.02 s instead of 0.1 s. Rollback: revert the commit.
+- `BRMEM5-EX5` `acknowledge` (ordered by the conductor on 22/12): cherry-pick of `127f0f6aa` from `fix/joint-traffic-leak-check`. Reason: `validate-joint` failed twice on `1f5b87a04`, because the test took one busier connection (9 instead of 8) for a leak; main has the same defect. Impact: test only; it now looks for connections that stay unused, with one left open on purpose as a control, and the limit of 17 stays. Rollback: revert the commit.
 - `attention`: main carries 0.45.1; #1311 claims 0.46.0. The conductor confirms at merge time that 0.47.0 is still the next free version.
 
 - `acknowledge`: the approved heads of A1 and A3+A4 did not compile together (`writePrivateFile`, CI on `ef88cc5ba`). On the decision of the conductor, this branch gives back the optional `replaceable` in `src/memory-host/paths.ts` (A1), for the session note only, with `tests/memory-host/paths-sync.spec.ts`.
