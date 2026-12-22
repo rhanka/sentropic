@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.48.3
+
+- The package now ships `dist/package.json`, written by the build:
+  `{"type":"module","sideEffects":[…]}`, 243 bytes. Node reads the
+  nearest `package.json` again for each imported file, to find its
+  module format. That was the root one, 71 KB because of its exports
+  map: a program that loads the whole h2a runtime read it about 1,200
+  times (82 MB), and a central with 15,000 entries went over its
+  350 MiB limit. The exports map, the entry points and the root
+  `package.json` fields are unchanged.
+- The file repeats the root `sideEffects` for `dist`, because bundlers
+  read that field from the nearest `package.json`. The esbuild bundles
+  compared are byte-identical to those made with 0.48.2.
+- The memory registry entry reads its manifest relative to its own
+  module, no longer through `import.meta.resolve` of the package name.
+- An h2a image lists every `package.json` in its manifest and refuses
+  one that is not there: rebuild the image, do not add the file to an
+  existing one.
+
 ## 0.48.2
 
 - `h2a_conductor_grant`, `h2a_conductor_revoke` and
