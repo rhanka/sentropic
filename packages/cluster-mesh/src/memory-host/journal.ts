@@ -96,7 +96,8 @@ export const openWorkspaceJournal = async (opened: EnrolledWorkspaceV1, options:
       }
     },
     record: async ({ workspace, client, session, moment, text: raw }: Parameters<WorkspaceJournal['record']>[0]): Promise<RecordOutcome> => {
-      const screened = options.screenText(raw);
+      // Normalised first: the screen reads the characters that will be on disk.
+      const screened = options.screenText(storedText(raw));
       if (screened === null) return 'text-refused';
       const text = storedText(screened);
       if (Buffer.byteLength(text, 'utf8') > MAX_TEXT_BYTES) return 'text-too-long';

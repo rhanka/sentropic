@@ -192,4 +192,80 @@ describe('memory host', { timeout: 60_000 }, () => {
     await h.host();
     expect(existsSync(memoryStatePaths(h.stateDir).databaseFile(workspaceId))).toBe(true);
   });
+
+  it('should keep recording, and stop in time, while a recall never answers', async () => {
+    await h.enrol();
+    const signals: AbortSignal[] = [];
+    const hang = (call: MemoryRecallCall) => { signals.push(call.signal); return new Promise<never>(() => undefined); };
+    const host = await h.host({ recall: hang, recallTimeoutMs: 60_000 });
+    const pending = send(host, h.token('claude'), message(h.root, { moment: 'start' }));
+    expect(await send(host, h.token('claude'), message(h.root))).toEqual(RECORDED);
+    expect(only(await host.status()).position).toBe('1');
+    await host.close();
+    expect(await pending).toMatchObject({ state: 'degraded', reason: 'memory-recall-unavailable' });
+    expect(signals.map(({ aborted }) => aborted)).toEqual([true]);
+    const again = await h.host({ recall: hang, recallTimeoutMs: 20 });
+    expect(await send(again, h.token('claude'), message(h.root, { moment: 'compacted' }))).toMatchObject({ state: 'degraded', reason: 'memory-recall-unavailable' });
+    expect(signals[1]!.aborted).toBe(true);
+  });
+
+  it('should call a recall that gives no block a failure, not an empty memory', async () => {
+    await h.enrol();
+    for (const recall of [async () => undefined, async () => '']) {
+      const host = await h.host({ recall });
+      expect(await send(host, h.token('claude'), message(h.root, { moment: 'start' }))).toMatchObject({ state: 'degraded', reason: 'memory-recall-unavailable' });
+      await host.close();
+    }
+    const without = await h.host();
+    expect(await send(without, h.token('claude'), message(h.root, { moment: 'start' }))).toMatchObject({ state: 'duplicate', reason: 'memory-nothing-to-record' });
+  });
+
+  it('should write the messages already received when it stops, and refuse the next ones', async () => {
+    await h.enrol();
+    const host = await h.host();
+    const waiting = ['one', 'two', 'three'].map((text) => send(host, h.token('claude'), message(h.root, { text })));
+    const closing = host.close();
+    expect(await send(host, h.token('claude'), message(h.root, { text: 'late' }))).toMatchObject({ state: 'off', reason: 'memory-service-unavailable' });
+    expect(await Promise.all(waiting)).toEqual([RECORDED, RECORDED, RECORDED]);
+    await closing;
+    expect(only(await (await h.host()).status()).position).toBe('3');
+  });
+
+  it('should refuse the token of one workspace in the folder of another', async () => {
+    const first = await h.enrol();
+    const other = makeWorktree(join(h.home, 'src', 'Other'));
+    const second = await h.enrol({ workspace: other });
+    const host = await h.host();
+    expect(await send(host, h.token('claude', first), message(other))).toMatchObject({ state: 'off', reason: 'memory-enrollment-absent' });
+    expect(await send(host, h.token('claude', second), message(other))).toEqual(RECORDED);
+    expect((await host.status()).workspaces.map(({ position }) => position)).toEqual(['0', '1']);
+  });
+
+  it('should record an older message sent again after a newer one: only the last event is recognised', async () => {
+    await h.enrol();
+    const host = await h.host();
+    for (const text of ['one', 'two', 'one']) expect(await send(host, h.token('claude'), message(h.root, { text }))).toEqual(RECORDED);
+    expect(only(await host.status()).position).toBe('3');
+  });
+
+  it('should look for secrets in the text as it is stored', async () => {
+    await h.enrol();
+    const seen: string[] = [];
+    const host = await h.host({ screenText: (text) => { seen.push(text); return text; } });
+    expect(await send(host, h.token('claude'), message(h.root, { text: 'cafe\u0301 \ud800' }))).toEqual(RECORDED);
+    expect(seen).toEqual(['caf\u00e9 \ufffd']);
+  });
+
+  it('should not start on a missing pseudonym key, and reject a status over a damaged state with a code', async () => {
+    const workspaceId = await h.enrol();
+    const host = await h.host();
+    const { enrolmentFile, pseudonymKeyFile } = memoryStatePaths(h.stateDir);
+    const enrolment = readFileSync(enrolmentFile, 'utf8');
+    writeFileSync(enrolmentFile, '{}');
+    await expect(host.handle({ operation: 'status' })).rejects.toMatchObject({ code: 'memory-enrolment-invalid' });
+    writeFileSync(enrolmentFile, enrolment);
+    await host.close();
+    writeFileSync(pseudonymKeyFile(workspaceId), '');
+    await expect(h.host()).rejects.toThrow('pseudonym key');
+  });
 });
