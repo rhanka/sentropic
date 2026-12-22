@@ -923,6 +923,10 @@ export async function sessionOpenRequestAsync(args: SessionOpenArgs, binding: Se
   return sessionOpenRequest(args, binding, binding?.workspaceRoot === undefined ? undefined : sessionOpenWorkspaceRef(binding, refCall, await resolveLocalWorkspaceAsync(binding.workspaceRoot)));
 }
 
+/** Launch parentage, hence delegation, anchors on the row's process: a tool
+ * caller never declares it. The registry keeps or stamps the observed one. */
+const withoutDeclaredProcess = (args: SessionOpenArgs): SessionOpenArgs => ({ ...args, pid: undefined, startTime: undefined });
+
 export function handleSessionOpen(
   sessions: SessionRegistry,
   args: SessionOpenArgs | undefined,
@@ -946,7 +950,7 @@ export function handleSessionOpen(
     };
   }
   try {
-    const session = sessions.open(sessionOpenRequest(args, binding));
+    const session = sessions.open(sessionOpenRequest(withoutDeclaredProcess(args), binding));
     const peers = sessions
       .scanFresh()
       .filter((peer) => peer.sessionId !== session.sessionId);
@@ -1002,7 +1006,7 @@ export async function handleSessionOpenAsync(
     };
   }
   try {
-    const session = await sessions.openAsync(await sessionOpenRequestAsync(args, binding));
+    const session = await sessions.openAsync(await sessionOpenRequestAsync(withoutDeclaredProcess(args), binding));
     const peers = sessions
       .scanFresh()
       .filter((peer) => peer.sessionId !== session.sessionId);

@@ -15,7 +15,7 @@ import {
 } from "../drive/index.js";
 import { MutationLockUnavailableError, withoutLockOwnership, withRequestLockBudget } from "../handover/mutation.js";
 import { createLocalStore } from "../local-files/index.js";
-import { reapDeadInstancePresence, reapDeadInstancePresenceAsync, startPresenceJanitor } from "../local-files/presence.js";
+import { launchedTerminal, listPresence, reapDeadInstancePresence, reapDeadInstancePresenceAsync, startPresenceJanitor } from "../local-files/presence.js";
 import { agentVersion } from "../version/agent-version.js";
 import { currentCliVersion } from "../upgrade/index.js";
 // PORT-EDGE: inject (P8)
@@ -553,6 +553,8 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   // becomes available after asynchronous activation is picked up with no rebuild.
   let liveClusterMesh: H2aClusterMeshMessaging | undefined;
   let liveSendContext: H2ASendSigner | undefined = options.sendContext;
+  // Seals the row an activation is opening; `h2a_send` still waits for `liveSendContext`.
+  let openingSigner: H2ASendSigner | undefined;
   // Forward reference to the identity controller; assigned below when the
   // deferred identity path is used. The server guards signed/mutating tools by
   // reading its state on every call.
@@ -567,6 +569,16 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   // The stdio transport carries live agent sessions; enable autoHeartbeat so
   // the presence file stays fresh while this mcp-serve process is alive.
   let delegation: H2aRunDelegation | undefined;
+  let delegableInstance: string | undefined;
+  // Muse and Vibe start their MCP server without the launch environment. Read
+  // per call: the launch reader that knows the terminal may publish after us.
+  const launchedDelegation = (): H2aRunDelegation | undefined => {
+    if (options.centralAttachment || !autoOpenedSessionId || !delegableInstance) return undefined;
+    const live = listPresence(root, { sweep: false });
+    const own = live.find(row => row.sessionId === autoOpenedSessionId && row.instance === delegableInstance);
+    const terminal = own && launchedTerminal(live, own);
+    return terminal ? { origin: "mcp:h2a_run", delegatorInstance: delegableInstance, delegatorTmuxSession: terminal } : undefined;
+  };
   // L1: forward reference — the notification sink is installed on the server
   // below, but the bounded emitter needs `server.frameBudget`/`payloadStore`,
   // which only exist after creation. Ticks are unref'd and interval-driven, so
@@ -616,9 +628,10 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     get identity() {
       return identityController;
     },
-    delegationContext: () => delegation,
+    delegationContext: () => delegation ?? launchedDelegation(),
     sessions: {
       autoHeartbeat: true,
+      sealSigner: () => openingSigner ?? liveSendContext,
       // One line per backoff window, not per tick: `suppressed` is how many
       // consecutive attempts that window folded into this line. `heartbeat_recovered`
       // closes the window instead of opening another one.
@@ -977,6 +990,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     if (cfg.refreshDisplayName) {
       server.sessions.setDisplayNameResolver(opened.sessionId, cfg.refreshDisplayName);
     }
+    delegableInstance = cfg.delegationEligible === true ? cfg.instance : undefined;
     if (lc && delegatorTmuxSession && cfg.delegationEligible === true) {
       delegation = {
         origin: "mcp:h2a_run",
@@ -1043,6 +1057,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     if (cfg.refreshDisplayName) {
       server.sessions.setDisplayNameResolver(opened.sessionId, cfg.refreshDisplayName);
     }
+    delegableInstance = cfg.delegationEligible === true ? cfg.instance : undefined;
     if (lc && delegatorTmuxSession && cfg.delegationEligible === true) {
       delegation = {
         origin: "mcp:h2a_run",
@@ -1183,6 +1198,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
       const cfg = activation.buildAutoOpen(identity);
       if (cfg.instance !== identity.instance) return { ok: false, cause: "session_open_failed", message: "activation identity mismatch" };
       let sessionId: string;
+      openingSigner = privateKeyPem === undefined ? undefined : { instance: cfg.instance, privateKeyPem };
       try {
         sessionId = openAutoOpenSession(cfg);
       } catch (err) {
@@ -1191,6 +1207,8 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
           cause: "session_open_failed",
           message: err instanceof Error ? err.message : String(err)
         };
+      } finally {
+        openingSigner = undefined;
       }
       autoOpenedSessionId = sessionId;
       // F1: if any later activation step fails, roll ALL partial work back so a
@@ -1263,6 +1281,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
       const cfg = activation.buildAutoOpen(identity);
       if (cfg.instance !== identity.instance) return { ok: false, cause: "session_open_failed", message: "activation identity mismatch" };
       let sessionId: string;
+      openingSigner = privateKeyPem === undefined ? undefined : { instance: cfg.instance, privateKeyPem };
       try {
         sessionId = await openAutoOpenSessionAsync(cfg);
       } catch (err) {
@@ -1271,6 +1290,8 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
           cause: "session_open_failed",
           message: err instanceof Error ? err.message : String(err)
         };
+      } finally {
+        openingSigner = undefined;
       }
       const rollbackAsync = async (): Promise<void> => {
         try {
