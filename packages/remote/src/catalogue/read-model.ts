@@ -130,7 +130,7 @@ function copyRow(row: CatalogueRow): CatalogueRow {
     workStatus: row.workStatus,
     cliHost: row.cliHost,
     name: row.name,
-    // Copy workspaceId verbatim for site-side verification against the Sentropic API.
+    // Copy workspaceId verbatim for site-side verification against the Cluster Mesh identity stores.
     // Never accept a workstation-supplied workspaceName.
     ...(typeof row.workspaceId === 'string' && row.workspaceId.length > 0 ? { workspaceId: row.workspaceId } : {}),
     workspaceLabel: row.workspaceLabel,

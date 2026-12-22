@@ -65,7 +65,7 @@ export type WorkspaceVerifier = (input: {
 }) => Promise<VerifiedWorkspace | null>;
 
 export interface RemoteBrokerOptions {
-  /** Authoritative Sentropic API check for row workspaceId membership and access (Q3). */
+  /** Authoritative Cluster Mesh identity check for row workspaceId membership and access (Q3). */
   readonly verifyWorkspace?: WorkspaceVerifier;
   readonly stepUpGate?: StepUpGatePort;
   readonly canMutate?: () => boolean | Promise<boolean>;

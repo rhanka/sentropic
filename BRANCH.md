@@ -56,10 +56,10 @@ Remote resolves every catalogue `workspaceId` in its own process, through the Cl
   - [x] RED: `packages/remote/tests/identity-schema.test.ts` (new), `tests/manifests.test.ts`, `tests/migration-job-pg.test.ts`, `tests/fixtures/migration-job-runner.ts` (updated).
   - [x] GREEN: `deploy/sql/identity-tenancy.sql`, `deploy/sql/kustomization.yaml`, `deploy/k8s/base/migration-job.yaml`, `deploy/k8s/db/base/pgbackup-cronjob.yaml`, `deploy/k8s/db/README.md`.
   - [x] Gate: `make -f packages/remote/Makefile test-remote-manifests test-remote-db ENV=test-remote-ws`
-- [ ] **Lot 3 — Composition, configuration and startup probe**
-  - [ ] RED: `tests/workspace-catalogue.test.ts`, `tests/main-startup.test.ts`, `tests/fixtures/enrollment-pg.ts`, `tests/fixtures/live/runtime.ts` (updated).
-  - [ ] GREEN: `src/main.ts`, `src/config/startup.ts`; delete the HTTP verifier and its tests.
-  - [ ] Gate: `make -f packages/remote/Makefile typecheck-remote test-remote ENV=test-remote-ws`
+- [x] **Lot 3 — Composition, configuration and startup probe**
+  - [x] RED: `tests/workspace-catalogue.test.ts`, `tests/main-startup.test.ts`, `tests/fixtures/enrollment-pg.ts`, `tests/fixtures/live/runtime.ts` (updated).
+  - [x] GREEN: `src/main.ts`, `src/config/startup.ts`; delete the HTTP verifier and its tests.
+  - [x] Gate: `make -f packages/remote/Makefile typecheck-remote test-remote ENV=test-remote-ws`
 - [ ] **Lot 4 — Browser gate and documentation**
   - [ ] Seed `ws-gate` in `cm_identity`; delete the fake API route (`scripts/candidate-gate.sh`, `tests/browser-gate/gate-server.ts`).
   - [ ] Update `deploy/README.md`, `deploy/requests/sentropic-remote.md`, `README.md`.
