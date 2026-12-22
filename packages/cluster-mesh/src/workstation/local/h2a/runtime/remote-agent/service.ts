@@ -37,6 +37,7 @@ import {
 import { validateSessionTarget, type ExclusionsLocationOptions } from "./exclusions.js";
 import { readLinkStatusFile, writeLinkStatusFile, type TrunkLinkRefusal, type TrunkLinkStatus } from "./trunk-client.js";
 import { readShareAllowlist, revokeAllShareOptIns, setShareOptIn, shareStoreStamp } from "./share-allowlist.js";
+import { isRemoteRunnerSlotLive } from "./runner-control.js";
 import { ownerAccessWarningLines } from "./up-runner.js";
 import { revokeSessionShare } from "./share-revocation.js";
 import {
@@ -278,6 +279,32 @@ export function remoteControlDurableKill(
   };
 }
 
+/**
+ * A started agent is not an open link: the worker reports before its first
+ * handshake is answered. `up` says so in words, so its `ok` cannot be read as
+ * "connected". The words are about the link only: the verb also answers before
+ * a detached worker has confirmed its start.
+ */
+export const LINK_NOT_ESTABLISHED_NOTICE =
+  "the link to the site is NOT established yet: check it with `h2a remote status`";
+
+function upLinkReport(root: string): { readonly linkEstablished: boolean; readonly notice?: string } {
+  return readLinkStatusFile(root)?.state === "ready"
+    ? { linkEstablished: true }
+    : { linkEstablished: false, notice: LINK_NOT_ESTABLISHED_NOTICE };
+}
+
+/**
+ * The detached worker's refusal arrives after the `up` verb has answered. Only
+ * the `connecting` this `up` wrote is settled: anything else is another
+ * runner's report, or the worker's own.
+ */
+export function settleFailedUpLinkStatus(root: string, reason: string): void {
+  const link = readLinkStatusFile(root);
+  if (link?.state !== "connecting" || link.reason !== "up") return;
+  writeLinkStatusFile(root, { state: "stopped", reason, updatedAt: Date.now() });
+}
+
 export type RemoteControlResult =
   | {
       readonly ok: true;
@@ -294,10 +321,15 @@ export type RemoteControlResult =
       readonly excluded?: boolean;
       readonly link?: TrunkLinkStatus;
       readonly lastRefusal?: TrunkLinkRefusal;
+      /** `up`: false while the detached start is only requested. */
       readonly agentRunning?: boolean;
       /** `up`: the owner-access warning lines to print, names only. */
       readonly warning?: readonly string[];
       readonly alreadyRunning?: boolean;
+      /** `up`: had the link reached `ready` when the verb answered? */
+      readonly linkEstablished?: boolean;
+      /** `up`: what to tell the operator while the link is not established. */
+      readonly notice?: string;
       readonly revokedOptIns?: number;
       readonly optedIn?: boolean;
       readonly entryRemoved?: boolean;
@@ -632,7 +664,14 @@ export function runRemoteControlVerb(
   if (verb === "up" || verb === "down") {
     const reason = verb === "down" ? "down" : "up";
     if (verb === "up" && (options.isAgentRunning?.() ?? false)) {
-      return { ok: true, verb, state: "ok", agentRunning: true, alreadyRunning: true };
+      return { ok: true, verb, state: "ok", agentRunning: true, alreadyRunning: true, ...upLinkReport(options.root) };
+    }
+    // Written BEFORE the start, so it can never cover what the worker reports.
+    // A runner that already holds the slot owns the file, and this `up` is about
+    // to be refused.
+    const starts = verb === "up" && (options.startRunner ?? options.startAgent) !== undefined;
+    if (starts && !isRemoteRunnerSlotLive({ ...(options.configDir !== undefined ? { configDir: options.configDir } : {}), env })) {
+      writeLinkStatusFile(options.root, { state: "connecting", reason, updatedAt: Date.now() });
     }
     // REVUE PR #691 P0-2: `up` runs the runner, and the runner is what builds
     // the effect gate and the terminal bridge. Reporting `ok` without calling
@@ -644,6 +683,7 @@ export function runRemoteControlVerb(
         : undefined;
     if (started !== undefined && !started.ok) {
       const failure = started.reason ?? "agent-start-failed";
+      settleFailedUpLinkStatus(options.root, failure);
       return {
         ok: false,
         verb,
@@ -662,12 +702,15 @@ export function runRemoteControlVerb(
         env
       });
     }
-    writeLinkStatusFile(options.root, { state: "stopped", reason, updatedAt: Date.now() });
+    if (!starts) writeLinkStatusFile(options.root, { state: "stopped", reason, updatedAt: Date.now() });
+    // Only a start that names its process is a running agent. The detached start
+    // has no pid yet: its caller adds the worker's verdict.
     return {
       ok: true,
       verb,
       state: "ok",
-      agentRunning: started !== undefined,
+      agentRunning: started?.pid !== undefined,
+      ...(started !== undefined ? upLinkReport(options.root) : {}),
       // BRIEF §3: a fresh `up` tells the operator that sharing hands over their
       // access, and which production-looking variables this environment holds.
       // Names only; the values never reach this line.
