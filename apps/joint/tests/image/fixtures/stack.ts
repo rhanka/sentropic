@@ -48,13 +48,13 @@ async function startStorage(t: TestContext) {
   t.after(() => { server.close(); server.closeAllConnections(); });
 }
 
-/** Starts the login service and the storage, then signs one user in through the image. */
+/** Starts the login service and the storage, then signs the owner in through the image. `signIn` adds other accounts. */
 export async function startStack(t: TestContext) {
   const issuer = await startFakeIdp(t, http.site, ports.issuer);
   await startStorage(t);
-  const session: string = await http.signIn(call, (url: URL) =>
-    issuer.authorize(url, { claims: { sub: 'owner', name: 'Page Owner', email: 'owner@example.test' } }));
-  return { session, principal: userKeyFor(issuer.issuer, 'owner') as string };
+  const signIn = (sub: string): Promise<string> => http.signIn(call, (url: URL) =>
+    issuer.authorize(url, { claims: { sub, name: 'Page Owner', email: `${sub}@example.test` } }));
+  return { session: await signIn('owner'), signIn, principal: userKeyFor(issuer.issuer, 'owner') as string };
 }
 
 export type Session = Awaited<ReturnType<typeof startStack>>;
@@ -71,10 +71,10 @@ export async function publish(session: Session, text: string) {
 /**
  * Pins a comment on a page, then reads the thread back. Two comments written at the
  * same moment conflict in PostgreSQL (40001), and Pages answers 503 to one of them
- * without a second try. `onConflict` accepts that answer: the same command is sent again,
- * with its idempotency key, at most four times. Without it, a 503 fails. The traffic suite
+ * without a second try. `onConflict` accepts that answer: the same request is sent again,
+ * a command with its idempotency key, at most four times. Without it, a 503 fails. The traffic suite
  * then compares the number of these answers with the conflicts in the database log.
- * Returns the check of the thread: exactly this comment, neither lost nor doubled.
+ * Returns the check of the thread, without a second try: exactly this comment, neither lost nor doubled.
  */
 export async function comment({ session, principal }: Session, page: { artifactId: string; releaseId: string }, text: string,
   onConflict?: () => void | Promise<void>) {
@@ -84,14 +84,23 @@ export async function comment({ session, principal }: Session, page: { artifactI
   const resource = { scope, namespace: 'artifacts', kind: 'artifact', id: page.artifactId };
   const source = { variant: 'observed', sourceVersion: page.releaseId, evidence: 'reader-consent' };
   const provenance = { attribution: ATTRIBUTION };
-  const create = async (path: string, id: string, content: object) => {
-    const send = () => call(mount + path, { method: 'POST', headers, body: JSON.stringify({
-      scope, content, decisionRef: '', idempotencyKey: id, expected: { kind: 'creation', aggregateVersion: 0 } }) });
+  // A 503 from the database: the comments routes name it in one of these two ways.
+  const fromDatabase = ({ status, body }: { status: number; body: string }) => {
+    if (status !== 503) return false;
+    const { code, cause } = JSON.parse(body);
+    return code === 'incomplete' || (code === 'comments_unavailable' && cause === 'unavailable');
+  };
+  const answered = async (send: () => ReturnType<typeof call>) => {
     let response = await send();
-    for (let again = 0; onConflict && again < 4 && response.status === 503; again += 1) {
+    for (let again = 0; onConflict && again < 4 && fromDatabase(response); again += 1) {
       await onConflict();
       response = await send();
     }
+    return response;
+  };
+  const create = async (path: string, id: string, content: object) => {
+    const response = await answered(() => call(mount + path, { method: 'POST', headers, body: JSON.stringify({
+      scope, content, decisionRef: '', idempotencyKey: id, expected: { kind: 'creation', aggregateVersion: 0 } }) }));
     assert.equal(response.status, 200, response.body);
     return JSON.parse(response.body).hash as string;
   };
@@ -106,11 +115,12 @@ export async function comment({ session, principal }: Session, page: { artifactI
   await create('/', commentId, { threadId, commentId, parentCommentId: null, provenance,
     structureRevision: { id: threadId, hash: threadHash }, annotationPin: { annotationId, revisionHash: annotationHash },
     body: { text, codec: BODY_CODEC } });
-  const check = async () => {
-    const listed = await call(`${mount}/threads/${threadId}/comments`, { headers });
-    assert.equal(listed.status, 200, listed.body);
-    assert.deepEqual(JSON.parse(listed.body).records.map((record: { body: { text: string } }) => record.body.text), [text]);
+  const read = () => call(`${mount}/threads/${threadId}/comments`, { headers });
+  const check = async (listed = read()) => {
+    const { status, body: found } = await listed;
+    assert.equal(status, 200, found);
+    assert.deepEqual(JSON.parse(found).records.map((record: { body: { text: string } }) => record.body.text), [text]);
   };
-  await check();
+  await check(answered(read));
   return check;
 }

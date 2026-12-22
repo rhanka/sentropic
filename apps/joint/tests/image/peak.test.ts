@@ -5,10 +5,10 @@ import { request } from 'node:http';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { crc32 } from 'node:zlib';
-import { comment, fromPages, functions, ports, publish, startStack } from './fixtures/stack.ts';
+import { call, comment, fromPages, functions, ports, publish, startStack } from './fixtures/stack.ts';
 import { watchTerminal } from './fixtures/terminal.ts';
 
-const { maxInlineBytes, maxTextBytes } = await import(fromPages.resolve('/srv/pages/server/body-admission.ts'));
+const { maxInlineBytes, maxJsonValues, maxTextBytes, maxWaiting, maxWaitingBytesPerOwner, maxWaitingPerOwner } = await import(fromPages.resolve('/srv/pages/server/body-admission.ts'));
 const { site, sameOrigin } = await import(fromPages.resolve('/srv/pages/tests/fixtures/v0/server-http.ts'));
 const mebibyte = 1024 * 1024;
 const rounds = 2;
@@ -50,14 +50,17 @@ test('two uploads at the limit at once: the Remote terminal still answers and th
   for (let attempt = 0; attempt < 60 && JSON.stringify(await functions().catch(() => null)) !== JSON.stringify(serving); attempt += 1) await delay(500);
   const session = await startStack(t);
   const terminal = await watchTerminal(t);
-  const send = (path: string, type: string, body: Buffer) => new Promise<{ status: number; retryAfter?: string; body: string }>((resolve, reject) => {
+  /** `until`: the last byte leaves only then, so that the request keeps the place for large bodies. */
+  const send = (path: string, type: string, body: Buffer, { cookie = session.session, until }: { cookie?: string; until?: Promise<void> } = {}) => new Promise<{ status: number; retryAfter?: string; body: string }>((resolve, reject) => {
     const req = request({ hostname: '127.0.0.1', port: ports.pages, path, method: 'POST', agent: false, headers: {
-      Host: new URL(site).host, ...sameOrigin(site), Cookie: session.session, 'Content-Type': type, 'Content-Length': body.length } }, (res) => {
+      Host: new URL(site).host, ...sameOrigin(site), Cookie: cookie, 'Content-Type': type, 'Content-Length': body.length } }, (res) => {
       res.toArray().then((chunks) => resolve({ status: res.statusCode!, retryAfter: res.headers['retry-after'],
         body: Buffer.concat(chunks).toString() }), reject);
     });
     req.on('error', reject);
-    req.end(body);
+    if (!until) return void req.end(body);
+    req.write(body.subarray(0, -1));
+    void until.then(() => req.end(body.subarray(-1)));
   });
   const api = async (tool: string, args: object | Buffer) => {
     const answer = await send(`/api/${tool}`, 'application/json', Buffer.isBuffer(args) ? args : Buffer.from(JSON.stringify(args)));
@@ -73,7 +76,7 @@ test('two uploads at the limit at once: the Remote terminal still answers and th
     const files = content.flatMap((part, index) => [Buffer.from(`${index ? ',' : ''}{"path":"${index || 'index'}.html","mimeType":"text/html",`), part, Buffer.from('}')]);
     const body = Buffer.concat([Buffer.from(`{"artifactId":"${await newArtifact()}","expectedCurrentReleaseId":null,"idempotencyKey":"${randomUUID()}","files":[`),
       ...files, Buffer.from(']}')]);
-    return () => send('/api/artifacts_publish', 'application/json', body);
+    return (until?: Promise<void>) => send('/api/artifacts_publish', 'application/json', body, { until });
   };
   const room = 4096; // the paths and names around the content
   const uploads = {
@@ -91,6 +94,14 @@ test('two uploads at the limit at once: the Remote terminal still answers and th
   let privateMb = 0;
   const sampler = setInterval(() => { privateMb = Math.max(privateMb, memoryMb('RssAnon')); }, 20);
   t.after(() => clearInterval(sampler));
+
+  // How long Pages answers nobody. PostgreSQL ends a transaction of the comments that stays idle for 1 s.
+  let slowest = 0;
+  const probe = setInterval(() => {
+    const started = performance.now();
+    void call('/healthz').catch(() => undefined).then(() => { slowest = Math.max(slowest, Math.round(performance.now() - started)); });
+  }, 50);
+  t.after(() => clearInterval(probe));
 
   // Small pages and their comments go on meanwhile.
   const checks: (() => Promise<void>)[] = [];
@@ -111,6 +122,7 @@ test('two uploads at the limit at once: the Remote terminal still answers and th
       for (const pair of [['zip', 'zip'], ['text', 'text'], ['bytes', 'bytes'], ['zip', 'text']] as const) {
         const [first, second] = [await uploads[pair[0]](), await uploads[pair[1]]()];
         const label = `round ${round + 1}, ${pair.join(' and ')}`;
+        slowest = 0;
         const answers = await Promise.all([first(), second()]);
         // One place: the other upload is told to come back, and then passes.
         assert.deepEqual(answers.map(({ status: code }) => code).toSorted(), [201, 503], `${label}: ${answers.map(({ body }) => body.slice(0, 200)).join(' | ')}`);
@@ -120,7 +132,7 @@ test('two uploads at the limit at once: the Remote terminal still answers and th
         const again = await [first, second][busy]!();
         assert.equal(again.status, 201, `${label}, second try: ${again.body.slice(0, 200)}`);
         assert.deepEqual(await functions(), serving, label);
-        t.diagnostic(`${label}: peak ${memoryMb('VmHWM')} MiB resident, ${privateMb} MiB private`);
+        t.diagnostic(`${label}: peak ${memoryMb('VmHWM')} MiB resident, ${privateMb} MiB private; Pages answered after ${slowest} ms at most`);
       }
     }
   } finally {
@@ -142,6 +154,44 @@ test('two uploads at the limit at once: the Remote terminal still answers and th
   const signed = await api('artifacts_publish_bundle', { artifactId, expectedCurrentReleaseId: null, idempotencyKey: randomUUID(),
     files: [{ path: 'index.html', mimeType: 'text/html', text: '<img src="large.png">' }], assets: [{ path: 'large.png', uploadId }] });
   assert.equal(signed.status, 201, signed.body);
+
+  // The line at its bounds, in number and in weight: each request holds its JSON, already parsed, while the
+  // largest text sends its last byte, is parsed and is stored.
+  const accounts = await Promise.all(Array.from({ length: maxWaiting / maxWaitingPerOwner }, (_, index) => session.signIn(`waiting${index}`)));
+  const edit = (content: string) => Buffer.from(`{"artifactId":"${randomUUID()}","expectedCurrentReleaseId":"${randomUUID()}","idempotencyKey":"${randomUUID()}","edits":[${content}]}`);
+  const share = maxWaitingBytesPerOwner / maxWaitingPerOwner - 200; // without the ids
+  // The heaviest once parsed: small objects that all have another field name.
+  const objects = (count: number) => Array.from({ length: count }, (_, index) => `{"${index.toString(36).padStart(3, '0')}":1}`).join();
+  // As many as one JSON may hold: an object and its number are two values.
+  const heavy = objects(maxJsonValues / 2 - 100);
+  for (const { shape, content, sent, accepted } of [
+    { shape: 'one long text', content: `"${'a'.repeat(share - 2)}"`, sent: maxWaitingPerOwner + 1, accepted: maxWaitingPerOwner },
+    { shape: 'many objects', content: objects(Math.floor(share / 11)), sent: maxWaitingPerOwner + 1, accepted: maxWaitingPerOwner },
+    // Without the bound in weight all of these wait, and Pages ends: its heap passes the 384 MB of the guard.
+    { shape: 'many objects in heavy requests', content: heavy, sent: maxWaitingPerOwner, accepted: Math.floor(maxWaitingBytesPerOwner / edit(heavy).length) },
+  ]) {
+    const [publishText, notZip] = [await uploads.text(), Buffer.from('PK')];
+    let sendLastByte = () => {};
+    const publishing = publishText(new Promise<void>((resolve) => { sendLastByte = resolve; }));
+    while ((await send('/upload/publish?title=Peak', 'application/zip', notZip)).status !== 503) await delay(100);
+    privateMb = 0;
+    let answered = 0;
+    const waiting = accounts.flatMap((cookie) => Array.from({ length: sent }, () =>
+      send('/api/artifacts_publish', 'application/json', edit(content), { cookie }).finally(() => { answered += 1; })));
+    // Those above the bound of their account are refused at once: the line is then full. Without that
+    // refusal, the text goes on after 5 s, beside all of them.
+    const refused = accounts.length * (sent - accepted);
+    for (let pause = 0; answered < refused && pause < 250; pause += 1) await delay(20);
+    const full = memoryMb('RssAnon');
+    slowest = 0;
+    sendLastByte();
+    assert.equal((await publishing).status, 201, shape);
+    const codes = (await Promise.all(waiting)).map(({ status: code }) => code);
+    assert.equal(codes.filter((code) => code === 503).length, refused, `${shape}: ${codes}`);
+    assert.ok(codes.every((code) => code < 500 || code === 503), `${shape}: ${codes}`);
+    assert.deepEqual(await functions(), serving, shape);
+    t.diagnostic(`${accounts.length * accepted} requests in line, ${shape}: ${full} MiB private when full, ${privateMb} at most; peak ${memoryMb('VmHWM')} MiB resident; Pages answered after ${slowest} ms at most`);
+  }
 
   const seen = await terminal.stop();
   const peakMb = memoryMb('VmHWM');
