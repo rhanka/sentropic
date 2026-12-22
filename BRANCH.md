@@ -124,6 +124,16 @@ Give a CLI, at session start and after compaction, one block of at most 7,500 by
     - [x] `make test-cluster-mesh SCOPE=tests/memory ENV=test-memory-host-recall`
     - [x] Typecheck, lint, `closing.spec.ts` and `h2a-host-adapter.spec.ts`
 
+- [x] **Lot 6 — Delta review corrections (review of `f8e27d7b1`)**
+  - [x] N1: a block reports only what its own worktree and role lack; events whose owner is unknown are a separate count.
+  - [x] N2, N3: an unreadable event is skipped and counted once; a journal where every read fails is still unknown.
+  - [x] N4: Track's process group ends after a success too.
+  - [x] N5: a front first used by a duplicate refuses another event.
+  - [x] N6: the masked count says which texts it covers; a turn without text is counted, never quoted.
+  - [x] The caller's `AbortSignal` stops the reading of turns.
+  - [x] Lot gate:
+    - [x] `make test-cluster-mesh SCOPE=tests/memory ENV=test-memory-host-recall` (includes `tests/memory-host`)
+
 - [ ] **Lot N — Final validation**
   - [x] Typecheck and lint green on the final head.
   - [x] `make down-volumes`: N-A, no compose service or volume was created

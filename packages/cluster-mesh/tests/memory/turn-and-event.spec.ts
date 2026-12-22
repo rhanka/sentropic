@@ -204,8 +204,19 @@ describe('a session turn and its event', { timeout: 60_000 }, () => {
     expect(await front.recordSessionEvent(event(1, 'one'))).toMatchObject({ ok: true, value: { status: 'recorded' } });
     expect(await front.recordSessionEvent(event(1, 'one'))).toMatchObject({ ok: true, value: { status: 'duplicate_exact' } });
     expect(await front.recordSessionEvent(event(2, 'two'))).toMatchObject({ ok: false, error: { code: 'INVALID_SCHEMA', retryable: false } });
+    // The same rule when another front recorded the first event before.
+    const late = service.sessionFront.ordinaryFor({ tenantId: TENANT, workspaceId: WORKSPACE, session: session('a'), mandate: CLAUDE.mandateRef }, seal(1, 'one'));
+    expect(await late.recordSessionEvent(event(1, 'one'))).toMatchObject({ ok: true, value: { status: 'duplicate_exact' } });
+    expect(await late.recordSessionEvent(event(2, 'two'))).toMatchObject({ ok: false, error: { code: 'INVALID_SCHEMA', retryable: false } });
     expect(await position()).toBe(1);
     expect(await turn(2)).toBeNull();
+    await service.close();
+  });
+
+  it('should hand the signal of the caller to the recall', async () => {
+    const { service } = await storage().open();
+    await service.recordSessionEvent(event(1, 'a turn'), CLAUDE);
+    expect(await service.recall(session('a'), CLAUDE, undefined, AbortSignal.abort())).toContain('Owner requests, word for word, newest first:\n- unknown (failed)');
     await service.close();
   });
 });
