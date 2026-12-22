@@ -3,6 +3,7 @@
 ## Objective
 - [x] Publish `@sentropic/cluster-mesh@0.48.0` carrying the h2a local-workstation runtime as the verbatim port under `packages/cluster-mesh/src/workstation/local/h2a/` (rhanka/h2a `v0.98.13-rc.17`, `0f224e6c4`), behind a typed host-injection API (`INJECTION_MANIFEST`, 20 `registerX` seams, `assertInjected()`) and 248 enumerated deep exports (`scripts/h2a-deep-exports.mjs` is the single writer of that `package.json` block). No production path imports the subtree yet; the h2a thin consumer (rhanka/h2a PR #1255) switches on 24 December. The 0.47.0 memory service is untouched.
 - [ ] Publish `@sentropic/cluster-mesh@0.48.1` carrying the post-rc.17 delta to `b47841692` and the R2 security port (rhanka/h2a #1264) under the same port. Open: nothing has run yet.
+- [ ] Publish `@sentropic/cluster-mesh@0.48.2` (branch `fix/cluster-mesh-mutation-lock-retry`): conductor seat writes await the mutation lock without blocking the central loop.
 
 ## Lots (P1-P15)
 - [x] P1-P6 — verbatim copy of the h2a `runtime/` and `registry/` trees (merged from `origin/port/h2a-p1` … `origin/port/h2a-p6`).
@@ -15,6 +16,7 @@
 - [x] P13 — delta-review corrections N1-N5, F2 code, F6 and F5-final defect D5 (see below); version stays 0.48.0 at P13 (0.48.1 in P15).
 - [x] P14 — REVIEW-1311-p13 corrections P13-1/3/4/5/6/7 + source-lane test fix (see below).
 - [ ] P15 — post-rc.17 port (`v0.98.13-rc.17`..`b47841692`), P14-1 lazy-bridge fix, version 0.48.1; REVIEW-rc18port corrections R1/R3/R4, R2 security port (rhanka/h2a #1264: `h2a_session_open` declared `pid`/`startTime` stripped), D1/D2 records, D3 host-injected shipped-entry digest tables (`registerShippedEntryDigests`, 21st seam; thin host registers its generator-owned current + prior tables, reads refuse without it) and D4 changelog; C1 bridge version read from the injected host (`embeddedPackageVersion` no longer exported from `runtime/mcp-central-descriptor`), C6 stale peer-load exemption removed, E1 unreadable bridge version announced as `unknown`, E2 managed-image worker preload refusal recorded as a known limitation (no code fix in 0.48.1). Runs still open.
+- [ ] P16 — mutation lock (0.48.2): `h2a_conductor_grant`, `h2a_conductor_revoke` and `h2a_conductor_claim` take the writer turn asynchronously in `runtime/mcp/handlers.ts` (`withGovernanceTurn`); spec `local-h2a-grant-lock-contention.spec.ts`, red on 0.48.1 (2 of 3) and green after. Targeted specs only; CI not run yet.
 
 ## Scope / Guardrails
 - [ ] Scope limited to `packages/cluster-mesh/**`, `BRANCH.md`, the lockfiles (`package-lock.json`, `api/package-lock.json`, `scripts/ci/tool-locks.json`, `packages/cluster-mesh/tests/storage/cold-workspace.sh`, packaging fixture), and the explicit exceptions below.
@@ -28,7 +30,7 @@
   - `BRANCH.md`
   - `packages/cluster-mesh/**` (includes `THIRD-PARTY-NOTICES.md`, `scripts/h2a-deep-exports.mjs`, the ported `src/workstation/local/h2a/**` tree)
   - `package-lock.json`, `api/package-lock.json` (lockfile churn excepted from any line ceiling)
-  - `packages/remote/package.json` (`clusterMeshCandidate` 0.48.1 only)
+  - `packages/remote/package.json` (`clusterMeshCandidate` 0.48.1, then 0.48.2 only)
   - `Makefile` (WL-EX1)
   - `.security/ci-lockfile-policy.json` (WL-EX2)
   - `scripts/ci/ci-lockfile-installs.mjs`, `scripts/ci/ci-lockfile-installs.test.mjs`, `scripts/ci/tool-locks.json` (WL-EX3)
