@@ -48,7 +48,7 @@ export const startMemoryModule = async ({ beforeOpen }: MemoryModuleOptions = {}
   const { memorySocket, memoryStateDir: stateDir } = localServicePaths(process.env, uid);
   let host: MemoryHost | undefined;
   let open!: (host: MemoryHost) => void;
-  const opening = new Promise<MemoryHost>((resolve) => { open = resolve; });
+  const opening = new Promise<MemoryHost>((resolve) => { open = (ready) => { host = ready; resolve(ready); }; });
 
   /** The messages this process has accepted and not answered. Their hook may be gone already, so a stop waits for them. */
   const taken = new Set<Promise<HookReplyV1>>();
@@ -86,7 +86,7 @@ export const startMemoryModule = async ({ beforeOpen }: MemoryModuleOptions = {}
   const server = await listenLocal({ socketPath: memorySocket, uid, handle });
   await beforeOpen?.();
   const stops: (() => Promise<void>)[] = [];
-  host = await registerMemoryHost({
+  open(await registerMemoryHost({
     stateDir, journalEntryId, screenText: createServiceScreen(stateDir),
     serviceOptions: ({ root, retentionDays }) => ({ recall: {
       retentionDays, screen: createRecallScreen(stateDir),
@@ -96,13 +96,13 @@ export const startMemoryModule = async ({ beforeOpen }: MemoryModuleOptions = {}
     recall: ({ service, session, authority, readerFacts }) => service.recall(session, authority, readerFacts),
     transport: { mount: () => () => server.close() },
     lifecycle: { onStop: (stop) => { stops.push(stop); } },
-  });
-  open(host);
+  }));
   await checkStore();
   const timer = setInterval(() => { void checkStore(); }, STORE_CHECK_MS);
   return { close: async () => {
     closing = true;
     clearInterval(timer);
+    await server.close(); // no new message from here
     await Promise.allSettled(taken);
     for (const stop of stops) await stop();
   } };
