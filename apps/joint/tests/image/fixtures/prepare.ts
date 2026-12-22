@@ -11,7 +11,7 @@ await pool.end();
 
 const key = () => randomBytes(32).toString('hex');
 const environment = {
-  JOINT_FUNCTIONS: 'pages',
+  JOINT_FUNCTIONS: process.env.JOINT_FUNCTIONS!,
   PUBLIC_URL: 'https://preprod.pages.sent-tech.ca', PAGES_RAW_BASE: 'preprod.pages.sent-tech.ca',
   OIDC_ISSUER: `http://127.0.0.1:${ports.issuer}`, OIDC_CLIENT_ID: 'pages', SESSION_TTL_HOURS: '168',
   PAGES_ARTIFACTS: 'on', PAGES_COMMENTS: 'on', DATABASE_URL: database, ...approval,

@@ -46,6 +46,7 @@ Build and test one image that holds the published Remote image untouched, Pages 
 - [x] JI2-FB1 `closed`: on main, Pages pins cluster-mesh 0.30.0 and Remote ships 0.45.0. With pull request A merged here, both trees hold 0.45.0 and the gate is green.
 - [x] JI2-FB2 `clarification`: no stand-in is committed. The branch builds on the JI-1 skeleton `4dcbc6d58`, whose rows JI1-D1 to JI1-D5 stay in the plan of `feat/joint-host` and go to the pull request text.
 - [ ] JI2-FB3 `attention`: Pages answers 503 to a comment written at the same moment as another one of the same user (PostgreSQL 40001, no second try in `server/comments` nor in the cluster-mesh transactions). In 2 min with two writers: 559 pages, 1200 answers 503. Not caused by the image; the traffic gate sends the command again with its idempotency key and prints the count.
+- [x] JI2-FB4 `clarification`: review of 21 December, finding 2 asks to retry only on `cause === '40001'`. The answer never holds it: Pages writes the code of the storage error, `unavailable` (seen in the first traffic run). The traffic gate reads the SQL state in the database log instead: each 503 needs one 40001, and any other database error fails.
 
 ## AI Flaky tests
 - Not applicable: no AI test in this branch.
@@ -77,6 +78,8 @@ Build and test one image that holds the published Remote image untouched, Pages 
     - [x] `make -f apps/joint/Makefile build-joint-image API_PORT=8770 UI_PORT=5170 MAILDEV_UI_PORT=1070 ENV=test-joint-image`
     - [x] `make -f apps/joint/Makefile test-joint-image API_PORT=8770 UI_PORT=5170 MAILDEV_UI_PORT=1070 ENV=test-joint-image`
     - [x] `make -f apps/joint/Makefile traffic-joint-image TRAFFIC_MINUTES=2 API_PORT=8770 UI_PORT=5170 MAILDEV_UI_PORT=1070 ENV=test-joint-image`
+    - [x] `make -f apps/joint/Makefile test-joint-image-remote API_PORT=8770 UI_PORT=5170 MAILDEV_UI_PORT=1070 ENV=test-joint-image` (Remote's own candidate gate, inside the joint program)
+    - [ ] `make -f apps/joint/Makefile traffic-joint-image TRAFFIC_MINUTES=2 JOINT_TRAFFIC_FUNCTIONS=pages,remote API_PORT=8770 UI_PORT=5170 MAILDEV_UI_PORT=1070 ENV=test-joint-image` (both functions serving, 1 GiB)
     - [x] `make check-base-images ENV=test-joint-image`
   - [x] First push; tell the conductor that k8s can try the build.
 
