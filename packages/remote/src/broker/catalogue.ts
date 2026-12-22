@@ -51,7 +51,6 @@ export class BrowserCatalogue {
         record = {
           ...envelope, t: 'cat.snapshot.end', partCount: snapshot.part,
           totalRows: slice.rows.length, truncatedRows: slice.truncatedRows,
-          ...(slice.offline ? { offline: true } : {}),
         };
       }
       const bytes = Buffer.byteLength(JSON.stringify(record));
