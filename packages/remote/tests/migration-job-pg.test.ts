@@ -1,9 +1,11 @@
 import { exerciseEnrollment } from './fixtures/enrollment-pg.ts';
+import { seedWorkspace } from './fixtures/identity-pg.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import pg from 'pg';
 import { parse } from 'yaml';
+import { createWorkspaceAuthority } from '../src/server/workspace-verifier.ts';
 
 /**
  * Disposable-database witness for the migration Job probes (r4 review MAJOR-4:
@@ -40,6 +42,7 @@ const auditOwner = 'audit_owner_' + suffix;
 const remoteOwner = 'remote_owner_' + suffix;
 const migration = 'remote_migration_' + suffix;
 const neighborSchema = 'fp_neighbor_' + suffix;
+const identityTables = ['cm_tenant_memberships', 'cm_tenants', 'cm_workspace_members', 'cm_workspaces'].map((name) => 'cm_identity.' + name);
 
 function bind(source: string): string {
   return source
@@ -52,6 +55,7 @@ function bind(source: string): string {
 const boundStepUp = bind(stepUpSchema);
 const boundEnrollment = bind(readFileSync(new URL('enrollment.sql', sqlDir), 'utf8'));
 const boundAudit = bind(auditSchema);
+const boundIdentity = bind(readFileSync(new URL('identity-tenancy.sql', sqlDir), 'utf8'));
 
 function url(role?: string, database = dbName): string {
   const target = new URL(superuserUrl!);
@@ -174,6 +178,7 @@ async function setup(): Promise<void> {
     await client.query(boundStepUp);
     await client.query(boundAudit);
     await client.query(boundEnrollment);
+    await client.query(boundIdentity);
   });
 }
 
@@ -228,18 +233,19 @@ test('the merged migrations apply in the Job order and touch zero neighboring ob
     await client.query(boundStepUp);
     await client.query(boundAudit);
     await client.query(boundEnrollment);
+    await client.query(boundIdentity);
   });
   assert.equal(await neighborFingerprint(), before, 'no neighboring schema object changed');
   const objects = await inspect(async (client) => {
     const { rows } = await client.query<{ name: string }>(
       `select n.nspname || '.' || c.relname as name from pg_class c
        join pg_namespace n on n.oid = c.relnamespace
-       where n.nspname in ('remote', 'audit') and c.relkind = 'r' order by 1`);
+       where n.nspname in ('remote', 'audit', 'cm_identity') and c.relkind = 'r' order by 1`);
     return rows.map((row) => row.name);
   });
   const tables = [...boundEnrollment.matchAll(/CREATE TABLE IF NOT EXISTS (cme_\w+)/gu)]
     .map(match => 'remote.' + match[1]);
-  assert.deepEqual(objects, ['audit.events', ...tables, 'remote.status_replays', 'remote.step_up_jti', 'remote.v1_control_state'].sort());
+  assert.deepEqual(objects, ['audit.events', ...identityTables, ...tables, 'remote.status_replays', 'remote.step_up_jti', 'remote.v1_control_state'].sort());
 
   // An identical broken XPath on both sides of the restore diff used to
   // silently accept blank counts. Check both queries against known data.
@@ -477,4 +483,56 @@ test('positive control: a valid caller after the barrier inserts only uncertain 
 test('signed enrollment through the Remote listener, site login and trunk', { skip }, async t => {
   await setup();
   await inspect(client => exerciseEnrollment(t, client, { app: url(app), writer: url(writer) }));
+});
+
+test('the application role verifies a workspace from cm_identity and writes nothing there', { skip }, async (t) => {
+  await setup();
+  const member = { tenantId: 'sentropic', userId: 'owner-1', workspaceId: 'ws-1' };
+  // The migration login inherits the owner: it is the identity an operator loads with.
+  await asMigration((client) => seedWorkspace(client, { ...member, name: 'Core API' }));
+
+  const authority = createWorkspaceAuthority({ connectionString: url(app) });
+  t.after(() => authority.close());
+  assert.equal(await authority.schemaCompatible(), true);
+  assert.deepEqual(await authority.verify(member), { workspaceId: 'ws-1', name: 'Core API' });
+  for (const change of [{ userId: 'owner-2' }, { tenantId: 'other' }, { workspaceId: 'ws-2' }]) {
+    assert.equal(await authority.verify({ ...member, ...change }), null, JSON.stringify(change));
+  }
+  await asMigration((client) => client.query("update cm_identity.cm_tenants set status = 'suspended'"));
+  assert.equal(await authority.verify(member), null, 'a suspended tenant is refused at the next call');
+
+  await asRole(app, async (client) => {
+    for (const table of identityTables) {
+      for (const statement of [`insert into ${table} default values`, `delete from ${table}`, `truncate ${table}`,
+        `alter table ${table} add column extra text`]) {
+        await assert.rejects(client.query(statement), (error) => expectDenied(error, statement));
+      }
+    }
+    await assert.rejects(client.query("update cm_identity.cm_workspace_members set role = 'admin'"),
+      (error) => expectDenied(error, 'app membership UPDATE'));
+    await assert.rejects(client.query('create table cm_identity.extra (id text)'),
+      (error) => expectDenied(error, 'app schema CREATE'));
+  });
+  for (const table of identityTables) {
+    await asRole(writer, (client) => assert.rejects(client.query(`select * from ${table}`), (error) => expectDenied(error, 'writer SELECT')));
+  }
+
+  // The probe holds only while the role can read every column.
+  await asMigration((client) => client.query(`revoke select on cm_identity.cm_workspace_members from ${app}`));
+  assert.equal(await authority.schemaCompatible(), false);
+  assert.equal(await authority.verify(member), null);
+});
+
+test('the identity migration replays and refuses a leaked grant or another table shape', { skip }, async () => {
+  await setup();
+  await asMigration((client) => seedWorkspace(client, { tenantId: 'sentropic', userId: 'owner-1', workspaceId: 'ws-1', name: 'Core API' }));
+  await asMigration((client) => client.query(boundIdentity));
+  const kept = await inspect((client) => client.query('select workspace_id from cm_identity.cm_workspaces'));
+  assert.deepEqual(kept.rows, [{ workspace_id: 'ws-1' }], 'a replay keeps the loaded rows');
+
+  await asMigration((client) => client.query(`grant select on cm_identity.cm_workspaces to ${writer}`));
+  await assert.rejects(asMigration((client) => client.query(boundIdentity)), /unexpected privilege SELECT on cm_workspaces/u);
+  await asMigration((client) => client.query(`revoke select on cm_identity.cm_workspaces from ${writer}`));
+  await asMigration((client) => client.query('alter table cm_identity.cm_workspaces add column name text'));
+  await assert.rejects(asMigration((client) => client.query(boundIdentity)), /unexpected cm_identity table shape/u);
 });

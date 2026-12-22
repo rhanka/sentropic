@@ -52,10 +52,10 @@ Remote resolves every catalogue `workspaceId` in its own process, through the Cl
   - [x] RED: `packages/remote/tests/workspace-verifier.test.ts` (new).
   - [x] GREEN: `packages/remote/src/server/workspace-verifier.ts`.
   - [x] Gate: `make -f packages/remote/Makefile test-remote SCOPE="tests/workspace-verifier.test.ts" ENV=test-remote-ws`
-- [ ] **Lot 2 — Schema and migration Job**
-  - [ ] RED: `packages/remote/tests/identity-schema.test.ts` (new), `tests/manifests.test.ts`, `tests/migration-job-pg.test.ts`, `tests/fixtures/migration-job-runner.ts` (updated).
-  - [ ] GREEN: `deploy/sql/identity-tenancy.sql`, `deploy/sql/kustomization.yaml`, `deploy/k8s/base/migration-job.yaml`, `deploy/k8s/db/base/pgbackup-cronjob.yaml`, `deploy/k8s/db/README.md`.
-  - [ ] Gate: `make -f packages/remote/Makefile test-remote-manifests test-remote-db ENV=test-remote-ws`
+- [x] **Lot 2 — Schema and migration Job**
+  - [x] RED: `packages/remote/tests/identity-schema.test.ts` (new), `tests/manifests.test.ts`, `tests/migration-job-pg.test.ts`, `tests/fixtures/migration-job-runner.ts` (updated).
+  - [x] GREEN: `deploy/sql/identity-tenancy.sql`, `deploy/sql/kustomization.yaml`, `deploy/k8s/base/migration-job.yaml`, `deploy/k8s/db/base/pgbackup-cronjob.yaml`, `deploy/k8s/db/README.md`.
+  - [x] Gate: `make -f packages/remote/Makefile test-remote-manifests test-remote-db ENV=test-remote-ws`
 - [ ] **Lot 3 — Composition, configuration and startup probe**
   - [ ] RED: `tests/workspace-catalogue.test.ts`, `tests/main-startup.test.ts`, `tests/fixtures/enrollment-pg.ts`, `tests/fixtures/live/runtime.ts` (updated).
   - [ ] GREEN: `src/main.ts`, `src/config/startup.ts`; delete the HTTP verifier and its tests.
