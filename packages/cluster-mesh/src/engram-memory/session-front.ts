@@ -73,13 +73,19 @@ const readJson = async <T>(tx: SessionDbTransaction, recordKey: string): Promise
 /** The published session-front store on the session-db kernel of one scope.
  * The replay receipt, the event or extraction, its dispositions, the ordinal
  * high-water mark, the cursor, the outbox unit and the cited `turn` are one
- * transaction: a stop leaves all of them or none. */
+ * transaction: a stop leaves all of them or none.
+ *
+ * This is stricter than engram's rule F-02, which writes the turn, then its
+ * event, and repairs after a crash. F-02 assumes one SQLite file per module; here
+ * both records live in the one session-db, so there is nothing to repair. */
 export const createKernelSessionFrontStore = (options: {
   readonly kernel: SessionDbKernelPort; readonly scope: StorageScope; readonly origin?: SessionFrontEventOrigin;
   /** The record that seals the turn the event cites; absent when it is sealed already or cannot be. */
   readonly turn?: RecordWrite;
 }): SessionFrontStoreV1 => {
   const { kernel, scope: bound } = options;
+  /** The one event `turn` belongs to: the first this store commits. */
+  let turnOwner: string | undefined;
 
   const persist = async (tx: SessionDbTransaction, commit: SessionFrontCommitV1, cursor: string, cursorVersion: number): Promise<void> => {
     const records: RecordWrite[] = [
@@ -159,6 +165,13 @@ export const createKernelSessionFrontStore = (options: {
           },
         });
         if (!result.ok || staged === undefined) return answer(result);
+        if (options.turn !== undefined && staged.kind === 'event') {
+          if (turnOwner !== undefined && turnOwner !== staged.idempotencyKey) {
+            return answer({ ok: false, error: { code: 'INVALID_SCHEMA', operation: 'capture', retryable: false,
+              message: 'A session front opened with a turn records one event.' } });
+          }
+          turnOwner = staged.idempotencyKey;
+        }
         await persist(tx, staged, cursor, row?.version ?? 0);
         return result;
       });
@@ -191,7 +204,8 @@ export interface VerifiedSessionCaller {
 export interface SessionFrontProvider {
   readonly validate: SessionFrontContracts['validateRawSessionEventEnvelope'];
   /** The ordinary front: no journal policy, so `recordSessionEvent` keeps its published semantics.
-   * `turn` seals the turn the event cites, in the transaction of the event. */
+   * `turn` seals the turn the event cites, in the transaction of the event: a
+   * front opened with a turn records that one event and refuses another. */
   ordinaryFor(caller: VerifiedSessionCaller, turn?: RecordWrite): EngramSessionIngestFrontPort;
   /** The published journal port over a front that records only in an enrolled workspace. */
   journalFor(caller: VerifiedSessionCaller, turn?: RecordWrite): EngramSessionJournalPortV1;
