@@ -6,6 +6,7 @@ import { registerMemoryHost } from '../../src/memory-host/host.js';
 import type { MemoryHostRequest, MemoryHostStatus, MemoryRecallCall } from '../../src/memory-host/host-contract.js';
 import { memoryStatePaths } from '../../src/memory-host/paths.js';
 import { MEMORY_CAPTURE_RIGHT, MEMORY_CONTEXT_ASSEMBLE_RIGHT } from '../../src/memory/session-binding.js';
+import { createModuleRegistry } from '../../src/modules/registry.js';
 import { CLIS, createHome, DAY, makeWorktree, message, send, type Home } from './fixture.js';
 
 let h: Home;
@@ -229,6 +230,39 @@ describe('memory host', { timeout: 60_000 }, () => {
     expect(await Promise.all(waiting)).toEqual([RECORDED, RECORDED, RECORDED]);
     await closing;
     expect(only(await (await h.host()).status()).position).toBe('3');
+  });
+
+  it('should write once a message received while the journal opens, even when the service stops then', async () => {
+    const registry = createModuleRegistry();
+    let release = () => undefined as void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const modules = { ...registry, load: async (id: Parameters<typeof registry.load>[0]) => { await held; return registry.load(id); } };
+    const host = await h.host({ modules });
+    await h.enrol(); // after the start: the first message opens the journal
+    const text = 'Said while opening.';
+    const received = send(host, h.token('claude'), message(h.root, { text }));
+    const closing = host.close();
+    expect(await send(host, h.token('claude'), message(h.root, { text: 'late' }))).toMatchObject({ state: 'off' });
+    release();
+    expect(await received).toEqual(RECORDED);
+    await closing;
+    const again = await h.host();
+    expect(await send(again, h.token('claude'), message(h.root, { text }))).toMatchObject({ state: 'duplicate' });
+    expect(only(await again.status()).position).toBe('1');
+  });
+
+  it('should give no block after a stop or a revocation that came while the recall waited its turn', async () => {
+    await h.enrol({ clients: [{ cli: 'claude' }, { cli: 'codex' }], shareText: true });
+    const calls: string[] = [];
+    const host = await h.host({ recall: async ({ cli }) => { calls.push(cli); return 'block'; } });
+    const queued = (cli: string) => [send(host, h.token(cli), message(h.root, { cli })), send(host, h.token(cli), message(h.root, { cli, moment: 'start' }))];
+    const codex = queued('codex');
+    revokeClient({ cli: 'codex' }, h);
+    expect((await Promise.all(codex))[1]).toEqual({ ...RECORDED, state: 'off', reason: 'memory-authority-refused' });
+    const claude = queued('claude');
+    disableWorkspace({}, h);
+    expect(await Promise.all(claude)).toEqual([RECORDED, { ...RECORDED, state: 'off', reason: 'memory-enrollment-absent' }]);
+    expect(calls).toEqual([]);
   });
 
   it('should refuse the token of one workspace in the folder of another', async () => {

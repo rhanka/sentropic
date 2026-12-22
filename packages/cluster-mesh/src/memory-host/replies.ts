@@ -4,7 +4,7 @@ import type { MemoryHostReason } from './host-contract.js';
 import type { RecordOutcome } from './journal.js';
 import type { HookReplyV1 } from './wire.js';
 
-type Answer = readonly [HookReplyV1['state'], MemoryHostReason?];
+export type Answer = readonly [HookReplyV1['state'], MemoryHostReason?];
 export const NOTHING: Answer = ['duplicate', 'memory-nothing-to-record'];
 export const OUTCOMES: Readonly<Record<RecordOutcome, Answer>> = Object.freeze({
   recorded: ['recorded'], duplicate: ['duplicate'], 'text-refused': ['degraded', 'memory-text-refused'], 'text-too-long': ['degraded', 'memory-message-invalid'],
