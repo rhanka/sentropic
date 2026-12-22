@@ -43,7 +43,7 @@
   - [x] A unit test measures the live heap of 32 requests that wait, after a collection.
 
 - [ ] **Lot 2 — Correct**
-  - [ ] A request that waits keeps its bytes, outside the heap, and not the objects of its JSON.
+  - [x] A request that waits keeps its bytes, outside the heap, and not the objects of its JSON.
   - [ ] Lot gate:
     - [ ] `make typecheck-pages lint-pages ENV=test-joint-heap-margin`
     - [ ] `make -f apps/joint/Makefile typecheck-joint lint-joint ENV=test-joint-heap-margin`
