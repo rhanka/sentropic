@@ -1,3 +1,4 @@
+import { spawn, type ChildProcess } from 'node:child_process';
 import { LocalRefusal } from './server.js';
 
 export type LocalModuleName = 'memory' | 'messaging';
@@ -40,6 +41,123 @@ const RESTART_DELAYS_MS = [0, 250, 1_000, 2_000, 4_000];
 /** Exits 2 and 3 mean a wrong setup or an unusable disk: trying again would not help. */
 export function stopOnPermanentExit(code: number | null): ExitDecision {
   return code === 2 || code === 3 ? { action: 'stopped', reason: `exit-${code}` } : { action: 'restart' };
+}
+
+/** Owns one child process. It never touches another module, nor a process that the child started. */
+export class ModuleProcess {
+  private state: LocalModuleState = 'off';
+  private reason: string | undefined;
+  private child: ChildProcess | undefined;
+  private timer: NodeJS.Timeout | undefined;
+  private restartTimes: number[] = [];
+  private stopping = false;
+  private readonly waiting = new Set<() => void>();
+
+  constructor(private readonly spec: ModuleSpec, private readonly options: { readonly restartDelaysMs?: readonly number[] } = {}) {}
+
+  status(): LocalModuleStatus {
+    return { state: this.state, pid: this.child?.pid, restarts: this.recentRestarts().length, reason: this.reason };
+  }
+
+  /** Does nothing when the module is already alive or about to be restarted. */
+  async start(): Promise<void> {
+    if (this.child || this.timer) return;
+    this.restartTimes = [];
+    this.stopping = false;
+    this.launch();
+  }
+
+  async stop(): Promise<void> {
+    this.stopping = true;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    const child = this.child;
+    if (child) {
+      await new Promise<void>((resolve) => {
+        // Only this process gets a signal, never its group: a CLI session it launched lives on.
+        const kill = setTimeout(() => child.kill('SIGKILL'), this.spec.stopGraceMs);
+        child.once('exit', () => { clearTimeout(kill); resolve(); });
+        child.kill('SIGTERM');
+      });
+    }
+    this.move('off', undefined);
+  }
+
+  async restart(): Promise<void> {
+    await this.stop();
+    await this.start();
+  }
+
+  /** Waits until the module runs or gives up, `timeoutMs` at most. */
+  async settled(timeoutMs: number): Promise<LocalModuleStatus> {
+    const deadline = Date.now() + timeoutMs;
+    while ((this.state === 'starting' || this.state === 'restarting') && Date.now() < deadline) {
+      await new Promise<void>((resolve) => {
+        const wake = (): void => { clearTimeout(timer); this.waiting.delete(wake); resolve(); };
+        const timer = setTimeout(wake, deadline - Date.now());
+        this.waiting.add(wake);
+      });
+    }
+    return this.status();
+  }
+
+  private move(state: LocalModuleState, reason: string | undefined): void {
+    this.state = state;
+    this.reason = reason;
+    for (const wake of [...this.waiting]) wake();
+  }
+
+  private recentRestarts(): number[] {
+    const oldest = Date.now() - RESTART_WINDOW_MS;
+    return this.restartTimes = this.restartTimes.filter((time) => time > oldest);
+  }
+
+  private launch(): void {
+    this.timer = undefined;
+    let child: ChildProcess;
+    try {
+      const { command, args, env } = this.spec.launch();
+      // Own process group, so a Ctrl-C on the service reaches no module directly. Output goes straight
+      // to the journal: a pipe held by the service would break the sessions that outlive it.
+      child = spawn(command, args, {
+        env, detached: true, stdio: ['ignore', 'inherit', 'inherit', ...(this.spec.signalsReady ? ['ipc' as const] : [])],
+      });
+    } catch (error) {
+      this.move('stopped', error instanceof LocalRefusal ? error.code : 'module-not-launched');
+      return;
+    }
+    if (child.pid === undefined) {
+      child.once('error', () => {});
+      this.move('stopped', 'module-not-launched');
+      return;
+    }
+    this.child = child;
+    child.on('error', () => {});
+    child.on('message', (message) => {
+      if (message === LOCAL_MODULE_READY && this.child === child) this.move('running', this.reason);
+    });
+    child.once('exit', (code, signal) => this.ended(code, signal));
+    this.move(this.spec.signalsReady ? 'starting' : 'running', this.reason);
+  }
+
+  private ended(code: number | null, signal: NodeJS.Signals | null): void {
+    this.child = undefined;
+    if (this.stopping) return;
+    const decision = this.spec.onExit(code);
+    if (decision.action !== 'restart') {
+      this.move(decision.action, decision.reason);
+      return;
+    }
+    const count = this.recentRestarts().length;
+    if (count >= RESTART_LIMIT) {
+      this.move('failed', 'restart-limit');
+      return;
+    }
+    this.restartTimes.push(Date.now());
+    const delays = this.options.restartDelaysMs ?? RESTART_DELAYS_MS;
+    this.timer = setTimeout(() => this.launch(), delays[Math.min(count, delays.length - 1)]);
+    this.move('restarting', signal ? `signal-${signal}` : `exit-${code}`);
+  }
 }
 
 /** What `runLocalModule` needs from `process`. */
