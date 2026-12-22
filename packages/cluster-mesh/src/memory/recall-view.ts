@@ -36,13 +36,13 @@ export interface RecallOptions {
   readonly maxEvents?: number;
   /** At most RECALL_MAX_BYTES. */
   readonly maxBytes?: number;
-  /** What each source may take; a CLI hook gives the whole call two seconds. */
+  /** What each source may take; a CLI hook gives the whole call 1.2 seconds. */
   readonly sourceTimeoutMs?: number;
   readonly timeZone?: string;
 }
 
 export const RECALL_MAX_BYTES = 7_500;
-const SOURCE_TIMEOUT_MS = 1_500;
+const SOURCE_TIMEOUT_MS = 800;
 
 const settle = async <T>(source: (() => Promise<RecallSource<T>>) | undefined, timeoutMs: number): Promise<RecallSource<T>> => {
   if (source === undefined) return unknownSource('not_configured');
