@@ -89,7 +89,7 @@ When no workstation is connected, the Remote page shows the commands of PATH §2
   - [x] F6: `packages/remote/deploy/README.md` under `BR01-EX2`.
   - [x] F7/F8: feedback clearing, quoted placeholder and character refusal (tests in this commit).
   - [x] F9 (BRANCH): Lot 2 marked complete (its three items were already checked).
-  - [ ] Lot gate: `make -f packages/remote/Makefile test-remote ENV=remote-empty-page`, `typecheck-remote`, `lint-remote` (results recorded here).
+  - [x] Lot gate: `make -f packages/remote/Makefile test-remote ENV=test-remote-empty-page` — 777 tests, 680 pass, 0 fail, 97 skipped; `typecheck-remote` and `lint-remote` both pass (`tsc --noEmit`), after merging `origin/main` `d2f57d8b4` (merge commit `1ca3c54fc`). ENV carries the `test-` prefix the Makefile gate requires.
   - [ ] UAT (preprod, after deploy): empty page shows the §2.3 commands, not "Missing on this site"; offline workstation shows connection commands again.
   - [ ] UAT (preprod, after deploy): copied feedback clears when the shown command changes.
 
