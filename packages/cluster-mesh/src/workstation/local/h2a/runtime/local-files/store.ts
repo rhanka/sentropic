@@ -51,6 +51,7 @@ import { validateSubagentBinding } from "../../subagents.js";
 import { verifyCanonical } from "../../signature.js";
 
 import { MCP_IDENTITY_TIMEOUT_MS } from '../mcp/identity-state.js';
+import { diagnosticIsTTY } from '../mcp/diagnostic-log.js';
 
 import { consentPairId, isConsentId, projectConsent, verified, evidence, instant, DRIVE_CONSENT_LIMIT, type ConsentProjection, type ConsentDecision } from '../drive/consent.js';
 import { authorizeDrive, type H2ADriveAuthorizeResult, type H2ADriveInstructionPayload } from '../drive/index.js';
@@ -86,10 +87,12 @@ export interface CreateLocalStoreOptions {
   root: string;
   /** Emit every consent verification measurement (MCP server); CLI defaults to alerts only. */
   alwaysEmitConsentBudget?: boolean;
-  /** Consent telemetry sink; defaults to console.error. */
+  /** Consent telemetry sink; defaults to console.error off-TTY and discards on a TTY. */
   consentTelemetry?: (line: string) => void;
   /** Start full consent history maintenance on the first periodic pass. */
   deferConsentHistoryVerification?: boolean;
+  /** Skip initial consent history verification and the 60s maintenance timer (for short-lived throwaway stores that never call consentTransaction). */
+  disableConsentHistoryMaintenance?: boolean;
   /**
    * Timeout (ms) for acquiring any per-store advisory file lock. Defaults to
    * 5000. Tests use a much smaller value to exercise the timeout path
@@ -1855,6 +1858,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     pruneConsentIndex(index,index.high);
     return index;
   }
+  const consentTelemetry = options.consentTelemetry ?? (diagnosticIsTTY(process.stderr) ? () => undefined : (line: string) => console.error(line));
   function emitConsentBudgetTelemetry(markerPath: string, started: number): void {
     const durationMs = performance.now() - started;
     // Reserve 90% of identity acquisition for all other startup work.
@@ -1865,7 +1869,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     const track = '01M39VC11XBNSE8W2ASMQRRKZV';
     // Emit independently of marker persistence, including on EACCES/EROFS roots.
     if (options.alwaysEmitConsentBudget || durationMs >= alertThresholdMs) {
-      (options.consentTelemetry ?? console.error)(JSON.stringify({event:'drive-consent.full-verification',durationMs,
+      consentTelemetry(JSON.stringify({event:'drive-consent.full-verification',durationMs,
         alertThresholdMs,thresholdMs,budgetFraction,identityDeadlineMs:MCP_IDENTITY_TIMEOUT_MS,
         due,track,action:due ? 'ESCALATE debt -> due' : 'observe'}));
     }
@@ -1879,7 +1883,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     // Replay before rechecking: even a recovered store reports its outstanding crossing.
     try {
       const marker = JSON.parse(readFileSync(markerPath,'utf8'));
-      (options.consentTelemetry ?? console.error)(JSON.stringify({...marker,event:'drive-consent.full-verification',
+      consentTelemetry(JSON.stringify({...marker,event:'drive-consent.full-verification',
         due:true,replayed:true,action:'ESCALATE debt -> due'}));
     } catch { /* Observability must never make a read-only store unavailable. */ }
   }
@@ -1914,7 +1918,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
         dirs = await fsPromises.readdir(paths.negotiations);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-        (options.consentTelemetry ?? console.error)(JSON.stringify({
+        consentTelemetry(JSON.stringify({
           event: "drive-consent.verification-error",
           stage: "readdir",
           code: (error as NodeJS.ErrnoException).code ?? null,
@@ -1946,8 +1950,10 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
       emitConsentBudgetTelemetry(markerPath, started);
     }
   }
-  if (!options.deferConsentHistoryVerification) verifyConsentHistory();
-  scheduleConsentMaintenance(new WeakRef(consentMaintenance), options.consentTelemetry ?? console.error);
+  if (!options.disableConsentHistoryMaintenance) {
+    if (!options.deferConsentHistoryVerification) verifyConsentHistory();
+    scheduleConsentMaintenance(new WeakRef(consentMaintenance), consentTelemetry);
+  }
 
   // Scan/rebuild before taking registryLock, then check the file stamp under
   // the original registry -> pair lock order. Never scan under registryLock.

@@ -24,10 +24,10 @@ function providerLaunch(pid: number, cliPid: number) {
   } catch { /* Inaccessible procfs leaves the address unverified. */ }
 }
 
-export function museProviderStart(env: NodeJS.ProcessEnv): number | undefined {
+export function museProviderStart(env: NodeJS.ProcessEnv, anchorPid: number = process.pid): number | undefined {
   const pid = Number(env.H2A_NATIVE_PRESENCE_PID);
-  if (!Number.isSafeInteger(pid) || pid <= 1) return;
-  const launch = providerLaunch(process.pid, pid);
+  if (!Number.isSafeInteger(pid) || pid <= 1 || !Number.isSafeInteger(anchorPid) || anchorPid <= 1) return;
+  const launch = providerLaunch(anchorPid, pid);
   if (launch && launch.binding === env.H2A_NATIVE_PRESENCE_BINDING &&
       launch.name === env.H2A_NATIVE_PRESENCE_NAME) return launch.start;
 }

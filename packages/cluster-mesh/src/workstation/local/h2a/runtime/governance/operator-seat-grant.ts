@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import type { H2ASession } from "../../session.js";
 import { signCanonical, verifyCanonical } from "../../signature.js";
 import { observeProcess } from "../handover/admission.js";
-import { withWriterMutation } from "../handover/mutation.js";
+import { GOVERNANCE_MUTATION_LOCK_WAIT_MS, withWriterMutation } from "../handover/mutation.js";
 import { appendDurable, syncDirectory, writeComplete } from "../identity/durable.js";
 import { appendOperatorAudit, operatorKeyId, ownerOperatorKeyId, privateOperatorFile } from "../identity/operator-grant.js";
 import { withLockSync } from "../local-files/locks.js";
@@ -93,7 +93,7 @@ function activeKeyMatches(store: LocalStore, instance: string, keyId: string): s
   return undefined;
 }
 
-function verifyGrantRow(row: ConductorClaimEvent, store: LocalStore): boolean {
+export function verifyGrantRow(row: ConductorClaimEvent, store: LocalStore): boolean {
   if (!row.grantor || !row.grantee || !row.signature) return false;
   if (row.grantor.instance.includes("~")) return false;
   if (canonicalAddress(row.grantor.instance) === canonicalAddress(row.grantee.instance)) return false;
@@ -103,7 +103,7 @@ function verifyGrantRow(row: ConductorClaimEvent, store: LocalStore): boolean {
   return verifyCanonical(unsignedBody(row), row.signature, pem);
 }
 
-function verifyRevokeRow(row: ConductorClaimEvent, grant: ConductorClaimEvent, store: LocalStore): boolean {
+export function verifyRevokeRow(row: ConductorClaimEvent, grant: ConductorClaimEvent, store: LocalStore): boolean {
   if (!row.grantor || !grant.grantee || !row.signature) return false;
   if (row.grantor.instance.includes("~")) return false;
   if (canonicalAddress(row.grantor.instance) === canonicalAddress(grant.grantee.instance)) return false;
@@ -160,7 +160,7 @@ function assertOperatorGrantor(
   const canonical = safeRealpath(root);
   if (!canonical) throw new Error("claim-journal-unavailable");
   const grantorKeyId = ownerOperatorKeyId(signer.privateKeyPem);
-  const store = createLocalStore({ root: canonical, initialize: false });
+  const store = createLocalStore({ root: canonical, initialize: false, disableConsentHistoryMaintenance: true });
   if (!activeKeyMatches(store, signer.instance, grantorKeyId)) {
     throw new Error(markers.length > 0
       ? `trust-caller-subagent-forbidden: grantor is unregistered (${markers.join(", ")})`
@@ -172,6 +172,16 @@ function assertOperatorGrantor(
     throw new Error(`trust-caller-subagent-forbidden: grantor lacks CONTROL role or pinned grantor key${suffix}`);
   }
   return { grantor: signer, grantorKeyId, canonical, store, authorizedBy, sessionClass, markers };
+}
+
+/** Fail-closed grantor authority check, reusable before launch / before any journal append. */
+export function assertOperatorGrantorAuthority(
+  signer: H2ASendSigner | undefined,
+  env: Readonly<Record<string, string | undefined>>,
+  root: string
+): { readonly grantor: H2ASendSigner; readonly grantorKeyId: string; readonly authorizedBy: OperatorGrantorAuthority } {
+  const checked = assertOperatorGrantor(signer, env, root);
+  return { grantor: checked.grantor, grantorKeyId: checked.grantorKeyId, authorizedBy: checked.authorizedBy };
 }
 
 function validateReason(reason: unknown): string {
@@ -331,11 +341,97 @@ export function isLegacyClaimSupersededByGrant(input: {
     ev.at > input.claimAt
   );
   if (laterGrants.length === 0) return { superseded: false };
-  const store = createLocalStore({ root: input.root, initialize: false, allowVersionMismatch: true });
+  const store = createLocalStore({ root: input.root, initialize: false, allowVersionMismatch: true, disableConsentHistoryMaintenance: true });
   for (const grant of laterGrants) {
     if (!verifyGrantRow(grant, store)) return { superseded: false, error: "operator-grant-invalid" };
   }
   return { superseded: true };
+}
+
+function scopedGrantEvents(input: {
+  readonly events: readonly ConductorClaimEvent[];
+  readonly workspaceId: string;
+  readonly legacyIds: readonly string[];
+  readonly gitCommonDir: string | undefined;
+  readonly cutoffLineCount?: number;
+}): ConductorClaimEvent[] {
+  const workspaceIds = new Set([input.workspaceId, ...input.legacyIds].map(canonicalAddress));
+  const common = normalizeGitCommonDir(input.gitCommonDir);
+  return input.events.filter((ev, idx) =>
+    (ev.type === "grant" || ev.type === "revoke") &&
+    workspaceIds.has(canonicalAddress(ev.workspaceId)) &&
+    rowMatchesGitCommonDir(ev, idx, common, input.cutoffLineCount)
+  );
+}
+
+/**
+ * Latest non-expired verified grant per grantee among scoped grant/revoke rows,
+ * dropping grantees whose latest grant is validly revoked. Invalid signatures,
+ * self-grants, future-dated grants and malformed rows fail closed with
+ * `operator-grant-invalid` — the exact validation `resolveActiveOperatorGrant`
+ * applies, shared so grant/transfer cannot diverge from election.
+ */
+function collectLiveGrants(
+  scopeEvents: readonly ConductorClaimEvent[],
+  getStore: () => LocalStore,
+  now: number
+): { readonly liveByGrantee: Map<string, ConductorClaimEvent> } | { readonly error: string } {
+  const grants = scopeEvents.filter(e => e.type === "grant");
+  const revokesByGrant = new Map<string, ConductorClaimEvent[]>();
+  for (const ev of scopeEvents) {
+    if (ev.type === "revoke" && ev.grantId) {
+      const bucket = revokesByGrant.get(ev.grantId) ?? [];
+      bucket.push(ev);
+      revokesByGrant.set(ev.grantId, bucket);
+    }
+  }
+  // Track the latest non-expired grant per grantee (even if revoked) so
+  // revoking a renewal (g2.at > g1.at) never resurrects the older grant g1.
+  const latestByGrantee = new Map<string, { grant: ConductorClaimEvent; revoked: boolean }>();
+  for (const grant of grants) {
+    if (!grant.expiresAt || !grant.decisionId || !grant.grantor || !grant.grantee) {
+      return { error: "operator-grant-invalid" };
+    }
+    const expiresMs = Date.parse(grant.expiresAt);
+    const atMs = Date.parse(grant.at);
+    // Expired grants stop electing immediately with zero writes and never block or poison.
+    if (now >= expiresMs) continue;
+    // Future-dated grant fails closed.
+    if (atMs > now) return { error: "operator-grant-invalid" };
+
+    const revokes = revokesByGrant.get(grant.decisionId) ?? [];
+    let revoked = false;
+    for (const rev of revokes) {
+      if (Date.parse(rev.at) <= atMs) return { error: "operator-grant-invalid" };
+      if (!verifyRevokeRow(rev, grant, getStore())) return { error: "operator-grant-invalid" };
+      revoked = true;
+    }
+
+    if (!revoked && !verifyGrantRow(grant, getStore())) return { error: "operator-grant-invalid" };
+    const granteeKey = canonicalAddress(grant.grantee.instance);
+    const prev = latestByGrantee.get(granteeKey);
+    if (!prev || grant.at > prev.grant.at) latestByGrantee.set(granteeKey, { grant, revoked });
+  }
+  const liveByGrantee = new Map<string, ConductorClaimEvent>();
+  for (const [granteeKey, entry] of latestByGrantee) {
+    if (!entry.revoked) liveByGrantee.set(granteeKey, entry.grant);
+  }
+  return { liveByGrantee };
+}
+
+/** Live grants per grantee for a scope; throws `operator-grant-invalid` on tampered state. */
+export function collectLiveOperatorGrants(input: {
+  readonly events: readonly ConductorClaimEvent[];
+  readonly workspaceId: string;
+  readonly legacyIds: readonly string[];
+  readonly gitCommonDir: string | undefined;
+  readonly store: LocalStore;
+  readonly now: number;
+  readonly cutoffLineCount?: number;
+}): Map<string, ConductorClaimEvent> {
+  const collected = collectLiveGrants(scopedGrantEvents(input), () => input.store, input.now);
+  if ("error" in collected) throw new Error(collected.error);
+  return collected.liveByGrantee;
 }
 
 /**
@@ -354,60 +450,15 @@ export function resolveActiveOperatorGrant(input: {
   readonly now: number;
   readonly cutoffLineCount?: number;
 }): GrantResolutionOutcome {
-  const workspaceIds = new Set([input.workspaceId, ...input.legacyIds].map(canonicalAddress));
-  const common = normalizeGitCommonDir(input.gitCommonDir);
-  const scopeEvents = input.events.filter((ev, idx) =>
-    (ev.type === "grant" || ev.type === "revoke") &&
-    workspaceIds.has(canonicalAddress(ev.workspaceId)) &&
-    rowMatchesGitCommonDir(ev, idx, common, input.cutoffLineCount)
-  );
+  const scopeEvents = scopedGrantEvents(input);
   if (scopeEvents.length === 0) return {};
 
-  const grants = scopeEvents.filter(e => e.type === "grant");
-  const revokesByGrant = new Map<string, ConductorClaimEvent[]>();
-  for (const ev of scopeEvents) {
-    if (ev.type === "revoke" && ev.grantId) {
-      const bucket = revokesByGrant.get(ev.grantId) ?? [];
-      bucket.push(ev);
-      revokesByGrant.set(ev.grantId, bucket);
-    }
-  }
-
   let store: LocalStore | undefined;
-  const getStore = () => (store ??= createLocalStore({ root: input.root, initialize: false, allowVersionMismatch: true }));
+  const getStore = () => (store ??= createLocalStore({ root: input.root, initialize: false, allowVersionMismatch: true, disableConsentHistoryMaintenance: true }));
 
-  // Track the latest non-expired grant per grantee (even if revoked) so
-  // revoking a renewal (g2.at > g1.at) never resurrects the older grant g1.
-  const latestByGrantee = new Map<string, { grant: ConductorClaimEvent; revoked: boolean }>();
-  for (const grant of grants) {
-    if (!grant.expiresAt || !grant.decisionId || !grant.grantor || !grant.grantee) {
-      return { error: "operator-grant-invalid" };
-    }
-    const expiresMs = Date.parse(grant.expiresAt);
-    const atMs = Date.parse(grant.at);
-    // Expired grants stop electing immediately with zero writes and never block or poison.
-    if (input.now >= expiresMs) continue;
-    // Future-dated grant fails closed.
-    if (atMs > input.now) return { error: "operator-grant-invalid" };
-
-    const revokes = revokesByGrant.get(grant.decisionId) ?? [];
-    let revoked = false;
-    for (const rev of revokes) {
-      if (Date.parse(rev.at) <= atMs) return { error: "operator-grant-invalid" };
-      if (!verifyRevokeRow(rev, grant, getStore())) return { error: "operator-grant-invalid" };
-      revoked = true;
-    }
-
-    if (!revoked && !verifyGrantRow(grant, getStore())) return { error: "operator-grant-invalid" };
-    const granteeKey = canonicalAddress(grant.grantee.instance);
-    const prev = latestByGrantee.get(granteeKey);
-    if (!prev || grant.at > prev.grant.at) latestByGrantee.set(granteeKey, { grant, revoked });
-  }
-
-  const liveByGrantee = new Map<string, ConductorClaimEvent>();
-  for (const [granteeKey, entry] of latestByGrantee) {
-    if (!entry.revoked) liveByGrantee.set(granteeKey, entry.grant);
-  }
+  const collected = collectLiveGrants(scopeEvents, getStore, input.now);
+  if ("error" in collected) return { error: collected.error };
+  const liveByGrantee = collected.liveByGrantee;
 
   if (liveByGrantee.size === 0) return {};
   if (liveByGrantee.size > 1) return { error: "multiple-claims-reconciliation-required" };
@@ -433,7 +484,59 @@ export function resolveActiveOperatorGrant(input: {
   };
 }
 
-export function grantConductorSeat(input: GrantConductorSeatInput) {
+export interface PreflightGrantConductorSeatInput extends GrantConductorSeatInput {
+  /** Grants the caller will revoke before granting (transfer pre-check only). */
+  readonly plannedRevokeGrantIds?: readonly string[];
+  /** Standing-claim instances the caller will release before granting (transfer pre-check only). */
+  readonly plannedReleaseInstances?: readonly string[];
+}
+
+function assertNoBlockingStandingClaims(
+  journal: ReturnType<typeof claimJournal>,
+  workspaceId: string,
+  legacyWorkspaceId: string,
+  gitCommonDir: string,
+  plannedReleaseInstances: ReadonlySet<string>
+): void {
+  const cutoffLineCount = journal.cutoff?.lineCount;
+  const standing = foldActiveClaims(journal.events, workspaceId, [legacyWorkspaceId], { gitCommonDir, cutoffLineCount });
+  if (standing.length === 0) return;
+  const scopeIds = new Set([workspaceId, legacyWorkspaceId].map(canonicalAddress));
+  const allClear = standing.every(c => {
+    if (plannedReleaseInstances.has(canonicalAddress(c.instance))) return true;
+    const idx = journal.events.findIndex((e, i) =>
+      e.type === "claim" && e.at === c.at && e.instance !== undefined &&
+      canonicalAddress(e.instance) === canonicalAddress(c.instance) &&
+      rowMatchesGitCommonDir(e, i, gitCommonDir, cutoffLineCount) &&
+      scopeIds.has(canonicalAddress(e.workspaceId))
+    );
+    return idx >= 0 && isQualifiedLegacyClaim(journal.events[idx]!, idx, journal.cutoff);
+  });
+  if (!allClear) throw new Error("conductor-claim-conflict");
+}
+
+function assertNoConflictingActiveGrant(
+  journal: ReturnType<typeof claimJournal>,
+  store: LocalStore,
+  workspaceId: string,
+  legacyWorkspaceId: string,
+  gitCommonDir: string,
+  granteeInstance: string,
+  nowMs: number,
+  plannedRevokeGrantIds: ReadonlySet<string>
+): void {
+  const live = collectLiveOperatorGrants({
+    events: journal.events, workspaceId, legacyIds: [legacyWorkspaceId], gitCommonDir,
+    store, now: nowMs, cutoffLineCount: journal.cutoff?.lineCount
+  });
+  for (const [granteeKey, grant] of live) {
+    if (granteeKey === canonicalAddress(granteeInstance)) continue;
+    if (grant.decisionId && plannedRevokeGrantIds.has(grant.decisionId)) continue;
+    throw new Error("operator-grant-conflict");
+  }
+}
+
+function planGrantConductorSeat(input: PreflightGrantConductorSeatInput) {
   const env = input.env ?? process.env;
   const { grantor, grantorKeyId, canonical, store, authorizedBy, sessionClass, markers } = assertOperatorGrantor(input.grantor, env, input.root);
   if (!input.instance || typeof input.instance !== "string") throw new Error("operator-grant-grantee-required");
@@ -458,29 +561,44 @@ export function grantConductorSeat(input: GrantConductorSeatInput) {
   if (grantorKeyId === granteeKeyId) throw new Error("operator-grant-self-forbidden");
 
   const machineId = readTrustMachineId();
+  if (!machineId) throw new Error("claim-clone-ambiguous");
+  const matchesBindingId = (b: { workspaceId: string; legacyWorkspaceId: string }, id: string) =>
+    canonicalAddress(id) === canonicalAddress(b.workspaceId) ||
+    canonicalAddress(id) === canonicalAddress(b.legacyWorkspaceId);
   const sessions = listPresence(canonical, { sweep: false, now: nowMs });
-  const initialCandidates = sessions.filter(s =>
+  const liveForInstance = sessions.filter(s =>
     s.mirroredAt === undefined && s.state !== "closed" && s.state !== "expired" &&
     Date.parse(s.heartbeatAt) <= nowMs &&
     canonicalAddress(s.instance) === canonicalAddress(input.instance) &&
     s.workspace?.path !== undefined && s.workspace?.id !== undefined &&
-    (!input.workspaceId || canonicalAddress(s.workspace.id) === canonicalAddress(input.workspaceId)) &&
     liveOwnerOk(s, {})
   );
-  const wsPath = input.workspacePath ?? (initialCandidates.length === 1 ? initialCandidates[0]!.workspace!.path : undefined);
-  if (!wsPath || !machineId) throw new Error("claim-clone-ambiguous");
-  const binding = resolveLocalRepoBinding(wsPath, machineId, env);
-  if (!binding) throw new Error("claim-clone-ambiguous");
+  let binding = input.workspacePath ? resolveLocalRepoBinding(input.workspacePath, machineId, env) : undefined;
+  if (input.workspacePath && !binding) throw new Error("claim-clone-ambiguous");
+  if (!binding) {
+    const byCommon = new Map<string, NonNullable<ReturnType<typeof resolveLocalRepoBinding>>>();
+    for (const p of new Set(liveForInstance.map(s => s.workspace!.path!))) {
+      const b = resolveLocalRepoBinding(p, machineId, env);
+      if (!b || b.isLinkedWorktree || b.targetReal !== b.repoMainRoot) continue;
+      if (input.workspaceId && !matchesBindingId(b, input.workspaceId)) continue;
+      if (!byCommon.has(b.gitCommonDir)) byCommon.set(b.gitCommonDir, b);
+    }
+    if (byCommon.size === 1) binding = [...byCommon.values()][0]!;
+    else if (byCommon.size === 0 && liveForInstance.length === 1) {
+      binding = resolveLocalRepoBinding(liveForInstance[0]!.workspace!.path!, machineId, env);
+    }
+    if (!binding) throw new Error("claim-clone-ambiguous");
+  }
   if (binding.isLinkedWorktree || binding.targetReal !== binding.repoMainRoot) {
     throw new Error("trust-not-main-root");
   }
-  if (input.workspaceId && canonicalAddress(input.workspaceId) !== canonicalAddress(binding.workspaceId)) {
+  if (input.workspaceId && !matchesBindingId(binding, input.workspaceId)) {
     throw new Error("claim-clone-ambiguous");
   }
   const { workspaceId, gitCommonDir, legacyWorkspaceId, repoMainRoot } = binding;
-  const matching = initialCandidates.filter(s =>
+  const matching = liveForInstance.filter(s =>
     safeRealpath(s.workspace!.path!) === repoMainRoot &&
-    canonicalAddress(s.workspace!.id!) === canonicalAddress(workspaceId) &&
+    matchesBindingId(binding!, s.workspace!.id!) &&
     (!input.sessionId || s.sessionId === input.sessionId)
   );
   if (matching.length !== 1) throw new Error("trust-presence-not-live");
@@ -499,6 +617,37 @@ export function grantConductorSeat(input: GrantConductorSeatInput) {
   };
   const grantorRef: ConductorGrantorRef = { instance: grantor.instance, keyId: grantorKeyId };
 
+  // Advisory journal checks (the locked section re-checks authoritatively):
+  // every failure mode that can be known before an append is refused here so
+  // callers can pre-check a whole transfer before retiring the old conductor.
+  const plannedRevokes = new Set(input.plannedRevokeGrantIds ?? []);
+  const plannedReleases = new Set((input.plannedReleaseInstances ?? []).map(canonicalAddress));
+  const snapshot = claimJournal(canonical);
+  assertNoBlockingStandingClaims(snapshot, workspaceId, legacyWorkspaceId, gitCommonDir, plannedReleases);
+  assertNoConflictingActiveGrant(snapshot, store, workspaceId, legacyWorkspaceId, gitCommonDir, presence.instance, nowMs, plannedRevokes);
+
+  return {
+    grantor, grantorKeyId, canonical, store, authorizedBy, sessionClass, markers,
+    reason, nowMs, expiresAt, workspaceId, gitCommonDir, legacyWorkspaceId, presence, grantee, grantorRef
+  };
+}
+
+/**
+ * Dry-run every grant failure mode without appending: grantor authority,
+ * self-grant, reason/ttl, grantee registration and key, clone binding, live
+ * presence, standing claims and conflicting active grants. Used to validate a
+ * whole conductor transfer before its first journal append.
+ */
+export function preflightGrantConductorSeat(input: PreflightGrantConductorSeatInput) {
+  const plan = planGrantConductorSeat(input);
+  return { workspaceId: plan.workspaceId, gitCommonDir: plan.gitCommonDir, grantor: plan.grantorRef, grantee: plan.grantee };
+}
+
+export function grantConductorSeat(input: GrantConductorSeatInput) {
+  const {
+    grantor, canonical, store, authorizedBy, sessionClass, markers,
+    reason, nowMs, expiresAt, workspaceId, gitCommonDir, legacyWorkspaceId, grantee, grantorRef
+  } = planGrantConductorSeat(input);
   const decisionId = randomUUID();
   const at = new Date(nowMs).toISOString();
   let finalRevision = "";
@@ -506,20 +655,10 @@ export function grantConductorSeat(input: GrantConductorSeatInput) {
     withLockSync(join(canonical, "registry", ".lock"), () => {
       const journal = claimJournal(canonical);
       const cutoffLineCount = journal.cutoff?.lineCount;
-      const standing = foldActiveClaims(journal.events, workspaceId, [legacyWorkspaceId], { gitCommonDir, cutoffLineCount });
-      if (standing.length > 0) {
-        const scopeIds = new Set([workspaceId, legacyWorkspaceId].map(canonicalAddress));
-        const allLegacy = standing.every(c => {
-          const idx = journal.events.findIndex((e, i) =>
-            e.type === "claim" && e.at === c.at && e.instance !== undefined &&
-            canonicalAddress(e.instance) === canonicalAddress(c.instance) &&
-            rowMatchesGitCommonDir(e, i, gitCommonDir, cutoffLineCount) &&
-            scopeIds.has(canonicalAddress(e.workspaceId))
-          );
-          return idx >= 0 && isQualifiedLegacyClaim(journal.events[idx]!, idx, journal.cutoff);
-        });
-        if (!allLegacy) throw new Error("conductor-claim-conflict");
-      }
+      assertNoBlockingStandingClaims(journal, workspaceId, legacyWorkspaceId, gitCommonDir, new Set());
+      // Election-poison guard: never leave a second active grant for another
+      // grantee, even when this grant races a transfer or a CLI grant.
+      assertNoConflictingActiveGrant(journal, store, workspaceId, legacyWorkspaceId, gitCommonDir, grantee.instance, nowMs, new Set());
       const last = journal.events
         .filter((e, i) => rowMatchesGitCommonDir(e, i, gitCommonDir, cutoffLineCount) &&
           [workspaceId, legacyWorkspaceId].includes(canonicalAddress(e.workspaceId)))
@@ -547,7 +686,7 @@ export function grantConductorSeat(input: GrantConductorSeatInput) {
         grantorSessionClass: sessionClass, grantorMarkers: markers, authorizedBy
       });
       finalRevision = claimJournal(canonical).revision;
-    }, { timeoutMs: 0 })), { bothLocks: true, nonBlocking: true });
+    }, { timeoutMs: 0 })), { bothLocks: true, timeoutMs: GOVERNANCE_MUTATION_LOCK_WAIT_MS });
 
   return {
     granted: true as const,
@@ -633,7 +772,7 @@ export function revokeConductorSeat(input: RevokeConductorSeatInput) {
       revokedWorkspaceId = grant.workspaceId;
       revokedGitCommonDir = common;
       finalRevision = claimJournal(canonical).revision;
-    }, { timeoutMs: 0 })), { bothLocks: true, nonBlocking: true });
+    }, { timeoutMs: 0 })), { bothLocks: true, timeoutMs: GOVERNANCE_MUTATION_LOCK_WAIT_MS });
 
   return {
     revoked: true as const,

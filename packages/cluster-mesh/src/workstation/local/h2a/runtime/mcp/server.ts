@@ -987,7 +987,8 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
         return runtime.queryLanes(workspaceRoot);
       });
       case "h2a_run":
-        if (typeof args?.name === "string" && Object.keys(args).length === 1) {
+        // A status read is the name alone; the constant `background: true` adds no launch intent.
+        if (typeof args?.name === "string" && Object.keys(args).every(key => key === "name" || (key === "background" && args.background === true))) {
           const previous = launch.request(args.name);
           if (!previous) return { error: "h2a_run: no launch with that name in this server", code: "launch_not_found", retrySafe: false };
           return revealRemoteVerb(authorizeRun({ ...previous, delegation: options.delegationContext?.() }).then(() => launch(previous)));

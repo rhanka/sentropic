@@ -87,12 +87,16 @@ export function defaultMechanism(host: RegistryHost): RegistryMechanism {
 /**
  * Per-host identity-establishing context preserved from the legacy direct
  * declarations (file and plugin mechanisms render the same args: one
- * rendering path). Claude keeps auto-open/auto-upgrade; Codex keeps
- * wake/auto-open and never gains auto-upgrade (existing rmcp constraint).
+ * rendering path). Claude keeps auto-open/auto-upgrade; Codex/Muse/Vibe keep
+ * wake/auto-open and never gain auto-upgrade; agy keeps auto-open without wake
+ * (fixture-only in Lot 1, live target is caged Lot 2).
  */
 const BRIDGE_CONTEXT_FLAGS: Partial<Record<RegistryHost, string[]>> = {
   claude: ["--auto-open", "--auto-upgrade"],
-  codex: ["--wake", "auto", "--auto-open"]
+  codex: ["--wake", "auto", "--auto-open"],
+  agy: ["--auto-open"],
+  muse: ["--wake", "auto", "--auto-open"],
+  vibe: ["--wake", "auto", "--auto-open"]
 };
 
 export function bridgeArgs(host: RegistryHost, profile: string): string[] {
@@ -793,9 +797,6 @@ function installVibeHost(
 export function previewInstall(options: InstallOptions): InstallPreview {
   assertRegistryHost(options.host);
   const profile = options.profile ?? "default";
-  if (options.host === "muse") {
-    throw new RegistryError("unsupported_host", "muse file install is blocked until generic stdio bridge pickup is proven; supported install hosts: claude, codex, agy, vibe");
-  }
   if (options.host === "codex") {
     const raw = existsSync(options.configPath) ? readFileSync(options.configPath, "utf8") : "";
     const servers = readCodexServers(raw);
@@ -814,7 +815,7 @@ export function previewInstall(options: InstallOptions): InstallPreview {
     if (isLegacyDirectServer(target)) return { action: "migrate-direct", reason: "interim direct h2a [[mcp_servers]] entry" };
     return { action: "conflict", reason: "unknown same-key h2a ownership" };
   }
-  // Narrowed to claude|agy by the explicit dispatch above: JSON adapter.
+  // Narrowed to claude|agy|muse by the explicit dispatch above: JSON adapter.
   const { entry } = renderBridgeEntry(options.host, { profile });
   const raw = existsSync(options.configPath) ? readFileSync(options.configPath, "utf8") : "{}\n";
   let parsed: Record<string, unknown>;
@@ -842,15 +843,10 @@ export function installBridgeEntry(options: InstallOptions): InstallResult {
   }
   const lockPath = options.lockPath;
   const tx = { interpose: options.interpose, h2aEntry: options.h2aEntry, trackEntry: options.trackEntry };
-  // Explicit host dispatch, format chosen by host, never by fallthrough. A
-  // host/format pair with no qualified adapter (muse: pickup unproven)
-  // returns unsupported_host before any write.
+  // Explicit host dispatch, format chosen by host, never by fallthrough.
   if (options.host === "vibe") return installVibeHost(options.configPath, profile, dryRun, lockPath, tx);
   if (options.host === "codex") return installCodexHost(options.configPath, profile, dryRun, lockPath, tx);
-  if (options.host === "claude" || options.host === "agy") {
-    return installJsonHost(options.host, options.configPath, profile, dryRun, lockPath, tx);
-  }
-  throw new RegistryError("unsupported_host", `muse file install is blocked until generic stdio bridge pickup is proven; supported install hosts: claude, codex, agy, vibe`);
+  return installJsonHost(options.host, options.configPath, profile, dryRun, lockPath, tx);
 }
 
 export function uninstallBridgeEntry(options: {
@@ -861,9 +857,6 @@ export function uninstallBridgeEntry(options: {
   checkPresence?: (host: string) => boolean | readonly string[];
 }): { action: "uninstalled"; backupPath?: string } {
   assertRegistryHost(options.host);
-  if (options.host === "muse") {
-    throw new RegistryError("unsupported_host", "muse file install is blocked until generic stdio bridge pickup is proven; supported install hosts: claude, codex, agy, vibe");
-  }
   const profile = options.profile ?? "default";
   const existingReceipt = readInstallReceipt(options.configPath);
   if (options.mechanism === "plugin") {
@@ -979,7 +972,7 @@ export function uninstallBridgeEntry(options: {
     }
     return { action: "uninstalled", ...(backupPath ? { backupPath } : {}) };
   }
-  // Narrowed to claude|agy by the explicit dispatch above: JSON adapter.
+  // Narrowed to claude|agy|muse by the explicit dispatch above: JSON adapter.
   const raw = readFileSync(options.configPath, "utf8");
   let parsed: Record<string, unknown>;
   try {

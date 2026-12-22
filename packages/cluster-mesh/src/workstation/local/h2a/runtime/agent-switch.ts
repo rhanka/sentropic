@@ -111,7 +111,7 @@ export async function switchAgent(raw: Parameters<typeof decode>[0], root: strin
   const transfer = a.release || a.claim, evidence: string[] = [];
   let recovery = { id: "", source: "", target: "", run: "" };
   try {
-    const store = d.store ?? createLocalStore({ root, initialize: false }), now = (d.now ?? Date.now)();
+    const store = d.store ?? createLocalStore({ root, initialize: false, disableConsentHistoryMaintenance: true }), now = (d.now ?? Date.now)();
     const sessions = (d.presence ?? listPresence)(root, { sweep: false, now }), rows = store.listInstances();
     function party(instance: string) {
       const matches = sessions.filter(s => canonicalAddress(s.instance) === canonicalAddress(instance)), s = matches[0];

@@ -91,6 +91,17 @@ export function readLockQueueSnapshot(directory, lockFile = '.mutation.lock') {
   return { depth: entry.depth, holderSeq: entry.holderSeq, holderLabel: entry.holderLabel };
 }
 
+/**
+ * Bounded fair wait for one governance mutation lock (conductor
+ * claim/grant/revoke/reconcile). These used a single `--nonblock` try on
+ * `.presence.lock`, which a fleet of heartbeat writers wins almost every
+ * time. A `flock --timeout` instead queues in the kernel behind the
+ * current holder and is granted in turn; 5 s per lock bounds `bothLocks`
+ * acquisition at ~10 s total. Heartbeats, conversely, must NOT wait like
+ * this while fresh (see SessionRegistry `heartbeatLockWaitMs`).
+ */
+export const GOVERNANCE_MUTATION_LOCK_WAIT_MS = 5_000;
+
 export class MutationLockUnavailableError extends Error {
   /** @param {{ status?: number | null, signal?: NodeJS.Signals | null, error?: unknown, holder?: string | null, holderAgeMs?: number | null, source?: string | null }} [result] */
   constructor(result = {}) {

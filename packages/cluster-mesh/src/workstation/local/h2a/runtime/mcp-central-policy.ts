@@ -1,6 +1,7 @@
 /**
- * Shared central admission is still the default Claude route. Codex enters the
- * shared central only from a managed h2a native launch.
+ * Shared central admission is host-neutral across SUPPORTED_CENTRAL_HOSTS.
+ * Each host is admitted with its native session identity: CLAUDE_CODE_SESSION_ID
+ * for claude, or a validated h2a launch binding via readNativeLaunchPresence.
  */
 export interface BridgeCentralAdmissionDiagnosis {
   admitted: boolean;
@@ -32,13 +33,12 @@ export function diagnoseBridgeCentralAttachment(
       remediation: "use a stdio-capable profile on non-linux platforms"
     };
   }
-  const managedCodex = flags.host === "codex" && readNativeLaunchPresence("codex", key => env[key]);
-  if (flags.host !== "claude" && !managedCodex) {
+  if (!isSupportedCentralHost(flags.host)) {
     return {
       admitted: false,
       condition: 1,
-      reason: `condition 1 failed (host=${flags.host ?? "unset"}; shared-central bridge attachment requires --host claude or a managed Codex launch)`,
-      remediation: "pass --host claude for shared-central bridge attachment"
+      reason: `condition 1 failed (host=${flags.host ?? "unset"}; shared-central bridge attachment requires a supported host: ${SUPPORTED_CENTRAL_HOSTS.join(", ")})`,
+      remediation: `pass --host <${SUPPORTED_CENTRAL_HOSTS.join("|")}> for shared-central bridge attachment`
     };
   }
   if (flags.instance) {
@@ -49,12 +49,20 @@ export function diagnoseBridgeCentralAttachment(
       remediation: "omit --instance to attach to shared-central"
     };
   }
-  if (flags.host === "claude" && !env.CLAUDE_CODE_SESSION_ID?.trim()) {
+  if (!hasNativeCentralIdentity(flags.host, env)) {
+    if (flags.host === "claude") {
+      return {
+        admitted: false,
+        condition: 2,
+        reason: "condition 2 failed (CLAUDE_CODE_SESSION_ID is unset or empty in the serving environment)",
+        remediation: "export CLAUDE_CODE_SESSION_ID=<session-id> in the Claude host session"
+      };
+    }
     return {
       admitted: false,
       condition: 2,
-      reason: "condition 2 failed (CLAUDE_CODE_SESSION_ID is unset or empty in the serving environment)",
-      remediation: "export CLAUDE_CODE_SESSION_ID=<session-id> in the Claude host session"
+      reason: `condition 2 failed (${flags.host} has no valid h2a native launch binding: require H2A_NATIVE_PRESENCE_NAME, H2A_NATIVE_PRESENCE_BINDING=<host>:<uuidv4|resume:id>, and H2A_NATIVE_PTY_SESSION=h2a-*)`,
+      remediation: `launch ${flags.host} through h2a so the native launch binding environment is exported`
     };
   }
   if (!centralRoutingEnabled(env, true)) {
@@ -160,10 +168,10 @@ export function bridgeCentralAttachmentAdmitted(
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import { readNativeLaunchPresence } from "./identity/resolver.js";
+import { hasNativeCentralIdentity } from "./mcp-central-context.js";
 import { readState } from "./handover/state.js";
 import { centralMcpMarkerPath, centralStateDirectory, readCentralMcpMarker } from "./mcp-central-discovery.js";
-import { qualifiedHostInitialize, isSupportedCentralHost, claudeQualificationManifest, type ClaudeQualificationManifest } from "./mcp-central-qualification.js";
+import { qualifiedHostInitialize, isSupportedCentralHost, SUPPORTED_CENTRAL_HOSTS, claudeQualificationManifest, type ClaudeQualificationManifest } from "./mcp-central-qualification.js";
 
 export function centralConfigPath(env: NodeJS.ProcessEnv = process.env): string {
   const home = env.REMOTE_CLI_CONFIG_HOME ?? env.HOME ?? homedir();
