@@ -30,6 +30,10 @@
     - Rollback: revert that commit together with the manifest change.
   - [x] `BRJP1-EX4` (approved by the conductor): `packages/pages/README.md`, only the text about the deleted nested package.
     - Rationale: the README still describes a nested `server/comments` lock. Impact: documentation only. Rollback: restore the line.
+  - [x] `BRJP1-EX5` (approved by the conductor): `packages/pages/server/comments/driver.ts` and `packages/pages/tests/comments-driver.test.ts`.
+    - Rationale: the comments pools had no `error` listener, so a PostgreSQL restart stopped Pages.
+    - Impact: both files now differ from production (`280d4632a`). A lost connection logs one fixed line, without address, credential or content.
+    - Rollback: revert the commit.
 
   - [x] `BRJ22-EX1` (approved by the conductor): `.github/workflows/ci.yml`, one step in `validate-pages`.
     - Rationale: the database suites must run in CI. Impact: about 2 min more per run. Rollback: remove the step.
@@ -43,6 +47,8 @@
 - [ ] `BRJP1-FL6` — `attention`: the full Pages suite never finished in one local run, because the `kiri` Docker host restarts and because AppArmor blocks `kill` between processes of the container.
   - Full run: 300 passed, 26 skipped, 0 failed, then the host stopped before `v0-server` and `v0-sharing` reported.
   - These two files, run alone: 14 of 15 passed with `PAGES_TEST_APPARMOR=unconfined` and no browser. The 15th needs the browser and passed in the default run.
+- [ ] `BRJP1-FL7` — `attention`: `sentropic-apps` keeps the defect of `BRJP1-EX5` until Pages is delivered by the joint image.
+- [x] `BRJP1-FL8` — `clarification`: a listener on both pools was not enough. `pg-pool` only listens to idle connections, so a connection lost while checked out still stopped the process (seen in the test). Each connection of the comments pools now has its own listener.
 
 - [x] `BRJ22-FL1` — `clarification`: with a named Docker network, 14 of 21 database tests failed: Docker DNS stalled (`EAI_AGAIN` after 5 s, connection timeout after 2 s) while PostgreSQL was up. The suite now shares the network namespace of PostgreSQL and uses `127.0.0.1`.
 - [x] `BRJ22-FL2` — `attention`: the local Docker host stops without notice and its client can then wait for ever. The gate checks PostgreSQL every 5 s, ends the run and says that the outcome is not a test result. Seen working on real stops.
