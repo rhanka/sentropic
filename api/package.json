@@ -79,7 +79,7 @@
     "@aws-sdk/client-s3": "^3.980.0",
     "@hono/node-server": "^2.1.6",
     "@hono/zod-validator": "^0.7.6",
-    "@modelcontextprotocol/sdk": "^1.31.0",
+    "@modelcontextprotocol/sdk": "^1.32.0",
     "@secretlint/core": "^13.1.0",
     "@secretlint/secretlint-rule-preset-recommend": "^13.1.0",
     "@secretlint/types": "^13.1.0",

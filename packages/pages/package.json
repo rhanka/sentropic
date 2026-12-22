@@ -31,7 +31,7 @@
     "pg": "8.23.1"
   },
   "devDependencies": {
-    "@modelcontextprotocol/sdk": "1.29.0",
+    "@modelcontextprotocol/sdk": "1.32.0",
     "@types/node": "22.19.17",
     "@types/pg": "8.23.1",
     "esbuild": "0.28.1",

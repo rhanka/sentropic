@@ -25,28 +25,41 @@
       "import": "./dist/compile/contract/index.js"
     },
     "./ui/WorkspaceMembersScreen.svelte": {
-      "types": "./ui/WorkspaceMembersScreen.svelte.d.ts", "svelte": "./ui/WorkspaceMembersScreen.svelte", "import": "./ui/WorkspaceMembersScreen.svelte"
+      "types": "./ui/WorkspaceMembersScreen.svelte.d.ts",
+      "svelte": "./ui/WorkspaceMembersScreen.svelte",
+      "import": "./ui/WorkspaceMembersScreen.svelte"
     },
     "./ui/MembershipDecisionsScreen.svelte": {
-      "types": "./ui/MembershipDecisionsScreen.svelte.d.ts", "svelte": "./ui/MembershipDecisionsScreen.svelte", "import": "./ui/MembershipDecisionsScreen.svelte"
+      "types": "./ui/MembershipDecisionsScreen.svelte.d.ts",
+      "svelte": "./ui/MembershipDecisionsScreen.svelte",
+      "import": "./ui/MembershipDecisionsScreen.svelte"
     },
     "./ui/AdminUsersScreen.svelte": {
-      "types": "./ui/AdminUsersScreen.svelte.d.ts", "svelte": "./ui/AdminUsersScreen.svelte", "import": "./ui/AdminUsersScreen.svelte"
+      "types": "./ui/AdminUsersScreen.svelte.d.ts",
+      "svelte": "./ui/AdminUsersScreen.svelte",
+      "import": "./ui/AdminUsersScreen.svelte"
     },
     "./ui/management": {
-      "types": "./ui/management-transport.ts", "import": "./ui/management-transport.ts"
+      "types": "./ui/management-transport.ts",
+      "import": "./ui/management-transport.ts"
     },
     "./ui/management-ports": {
-      "types": "./ui/management-ports.ts", "import": "./ui/management-ports.ts"
+      "types": "./ui/management-ports.ts",
+      "import": "./ui/management-ports.ts"
     },
     "./ui/auth-flow": {
-      "types": "./ui/auth-flow.ts", "import": "./ui/auth-flow.ts"
+      "types": "./ui/auth-flow.ts",
+      "import": "./ui/auth-flow.ts"
     },
     "./ui/LoginScreen.svelte": {
-      "types": "./ui/LoginScreen.svelte.d.ts", "svelte": "./ui/LoginScreen.svelte", "import": "./ui/LoginScreen.svelte"
+      "types": "./ui/LoginScreen.svelte.d.ts",
+      "svelte": "./ui/LoginScreen.svelte",
+      "import": "./ui/LoginScreen.svelte"
     },
     "./ui/RegistrationScreen.svelte": {
-      "types": "./ui/RegistrationScreen.svelte.d.ts", "svelte": "./ui/RegistrationScreen.svelte", "import": "./ui/RegistrationScreen.svelte"
+      "types": "./ui/RegistrationScreen.svelte.d.ts",
+      "svelte": "./ui/RegistrationScreen.svelte",
+      "import": "./ui/RegistrationScreen.svelte"
     },
     "./speech": {
       "types": "./dist/speech/index.d.ts",
@@ -389,32 +402,56 @@
     "hono": "^4.10.7"
   },
   "peerDependencies": {
-    "@sentropic/design-system-svelte": "^0.34.0",
-    "@sentropic/auth-ui": "^0.9.0",
-    "svelte": "^5.0.0",
-    "@sentropic/engram": ">=0.36.0 <0.37.0",
-    "@sentropic/comments": "^0.3.0 || ^0.4.0 || ^0.5.0",
-    "@sentropic/llm-mesh": "0.19.2 || >=0.22.0 <0.39.0",
-    "@sentropic/llm-gateway": ">=0.19.0 <0.28.0",
-    "@sentropic/mcp-auth": ">=0.2.1 <0.3.0",
-    "@sentropic/auth-hono": "^0.15.0 || ^0.16.0 || ^0.17.0 || ^0.18.0 || ^0.19.0",
+    "@modelcontextprotocol/sdk": "^1.32.0",
     "@sentropic/artifacts": ">=0.2.0 <0.3.0",
-    "@modelcontextprotocol/sdk": "^1.31.0",
-    "jose": "^5.10.0"
+    "@sentropic/auth-hono": "^0.15.0 || ^0.16.0 || ^0.17.0 || ^0.18.0 || ^0.19.0",
+    "@sentropic/auth-ui": "^0.9.0",
+    "@sentropic/comments": "^0.3.0 || ^0.4.0 || ^0.5.0",
+    "@sentropic/design-system-svelte": "^0.34.0",
+    "@sentropic/engram": ">=0.36.0 <0.37.0",
+    "@sentropic/llm-gateway": ">=0.19.0 <0.28.0",
+    "@sentropic/llm-mesh": "0.19.2 || >=0.22.0 <0.39.0",
+    "@sentropic/mcp-auth": ">=0.2.1 <0.3.0",
+    "jose": "^5.10.0",
+    "svelte": "^5.0.0"
   },
   "peerDependenciesMeta": {
-    "@sentropic/design-system-svelte": { "optional": true },
-    "@sentropic/auth-ui": { "optional": true },
-    "svelte": { "optional": true },
-    "@sentropic/engram": { "optional": true },
-    "@sentropic/comments": { "optional": true },
-    "@sentropic/llm-mesh": { "optional": true },
-    "@sentropic/llm-gateway": { "optional": true },
-    "@sentropic/mcp-auth": { "optional": true },
-    "@sentropic/auth-hono": { "optional": true },
-    "@sentropic/artifacts": { "optional": true },
-    "@modelcontextprotocol/sdk": { "optional": true },
-    "jose": { "optional": true }
+    "@sentropic/design-system-svelte": {
+      "optional": true
+    },
+    "@sentropic/auth-ui": {
+      "optional": true
+    },
+    "svelte": {
+      "optional": true
+    },
+    "@sentropic/engram": {
+      "optional": true
+    },
+    "@sentropic/comments": {
+      "optional": true
+    },
+    "@sentropic/llm-mesh": {
+      "optional": true
+    },
+    "@sentropic/llm-gateway": {
+      "optional": true
+    },
+    "@sentropic/mcp-auth": {
+      "optional": true
+    },
+    "@sentropic/auth-hono": {
+      "optional": true
+    },
+    "@sentropic/artifacts": {
+      "optional": true
+    },
+    "@modelcontextprotocol/sdk": {
+      "optional": true
+    },
+    "jose": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@sentropic/engram": "0.36.0",
