@@ -1,4 +1,4 @@
-import type { IncomingMessage } from 'node:http';
+import type { IncomingMessage, Server } from 'node:http';
 
 // Pages shares its process with another function: filling the memory in one go
 // would end both. Only one large body is therefore in memory at a time, and a
@@ -6,6 +6,11 @@ import type { IncomingMessage } from 'node:http';
 
 /** A body above this size needs the single place; a smaller one never waits. */
 export const largeBodyBytes = 1024 * 1024;
+/** Requests that may wait for the place, and for how long: less than the 60 s many proxies and clients allow. */
+export const maxWaiting = 32;
+/** The upload page commits four files at a time, and an account has at most eight uploads open. */
+export const maxWaitingPerOwner = 8;
+export const maxWaitMs = 45_000;
 /** Values one JSON text may hold: a publication of 40 files has about a hundred. */
 export const maxJsonValues = 100_000;
 // The content one JSON publication may hold, text or inline `bytes: [0..255, ...]`. To change a
@@ -16,24 +21,67 @@ export const maxJsonValues = 100_000;
 export const maxTextBytes = 3 * 1024 * 1024;
 export const maxInlineBytes = 1.5 * 1024 * 1024;
 
-/** The single place for a large body. It belongs to a request until that request is over. */
-export function createBodyAdmission() {
+/**
+ * The single place for a large body. It belongs to a request until that request is over.
+ * A request that already sends its large body cannot wait: `claim` answers at once. One that
+ * only reads stored files holds a small JSON, so `wait` gives it the place in its turn.
+ */
+export function createBodyAdmission(stopping?: AbortSignal) {
   let holder: IncomingMessage | undefined;
+  const line: { req: IncomingMessage; owner: string; end: (granted: boolean) => void }[] = [];
+  /** False when another request holds the place. A holder may ask again. */
+  const claim = (req: IncomingMessage) => {
+    holder ??= req;
+    return holder === req;
+  };
+  stopping?.addEventListener('abort', () => { for (const { end } of [...line]) end(false); }, { once: true });
   return {
-    /** False when another request holds the place. A holder may ask again. */
-    claim(req: IncomingMessage) {
-      holder ??= req;
-      return holder === req;
+    claim,
+    /** False when the line is full, for all or for this account, when the turn does not come in time, when the
+     *  client left or when the server stops. */
+    async wait(req: IncomingMessage, owner: string) {
+      if (claim(req)) return true;
+      if (stopping?.aborted || req.socket.destroyed || line.length >= maxWaiting ||
+        line.filter((other) => other.owner === owner).length >= maxWaitingPerOwner) return false;
+      return new Promise<boolean>((resolve) => {
+        const end = (granted: boolean) => {
+          clearTimeout(timer);
+          req.socket.off('close', left);
+          line.splice(line.indexOf(turn), 1);
+          resolve(granted);
+        };
+        const left = () => end(false);
+        const turn = { req, owner, end };
+        const timer = setTimeout(left, maxWaitMs);
+        req.socket.on('close', left);
+        line.push(turn);
+      });
     },
     release(req: IncomingMessage) {
-      if (holder === req) holder = undefined;
+      if (holder !== req) return;
+      const [next] = line;
+      holder = next?.req;
+      next?.end(true);
     },
+  };
+}
+
+/** Ends the line as soon as the server closes: a stopping program has less time than a request may wait. */
+export function abortOnClose(server: Server, stopping: AbortController) {
+  const close = server.close.bind(server);
+  server.close = (done) => {
+    stopping.abort();
+    return close(done);
   };
 }
 
 const [quote, comma, digit0, digit9, openList, escape, closeList, openObject, closeObject, unicode] =
   Buffer.from('",09[\\]{}u');
 const space = (byte: number) => byte === 0x20 || byte === 0x0a || byte === 0x0d || byte === 0x09;
+const hexDigit = (byte: number) => {
+  const lower = byte | 0x20;
+  return byte >= digit0 && byte <= digit9 ? byte - digit0 : lower >= 0x61 && lower <= 0x66 ? lower - 0x57 : NaN;
+};
 
 /**
  * Why JSON.parse may not build this text, or undefined when it may. Works on the raw UTF-8
@@ -53,8 +101,10 @@ export function jsonExcess(raw: Uint8Array, maxValues = maxJsonValues, maxText =
     const byte = raw[at];
     if (byte === quote) {
       const start = at + 1;
+      let pairAt = -1;
       for (at = start; at < raw.length && raw[at] !== quote; at += 1) {
         if (raw[at] !== escape) continue;
+        const from = at;
         at += 1;
         if (raw[at] !== unicode) {
           text -= 1; // `\n` is one byte of text.
@@ -96,9 +146,3 @@ export function jsonExcess(raw: Uint8Array, maxValues = maxJsonValues, maxText =
     if (values > maxValues) return 'too_many_values';
   }
 }
-const hexDigit = (byte: number) => {
-  const lower = byte | 0x20;
-  return byte >= digit0 && byte <= digit9 ? byte - digit0 : lower >= 0x61 && lower <= 0x66 ? lower - 0x57 : NaN;
-};
-      let pairAt = -1;
-        const from = at;
