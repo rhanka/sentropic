@@ -30,6 +30,14 @@ import {
   resolveMutationFlock,
   withRequestLockBudget,
 } from '../../src/workstation/local/h2a/runtime/handover/mutation.js';
+import { observeProcess } from '../../src/workstation/local/h2a/runtime/handover/admission.js';
+import { durableWorkspaceId } from '../../src/workstation/local/h2a/runtime/identity/workspace-id.js';
+import { writePresence } from '../../src/workstation/local/h2a/runtime/local-files/presence.js';
+import { createLocalStore } from '../../src/workstation/local/h2a/runtime/local-files/store.js';
+import {
+  handleConductorClaimAsync,
+  handleConductorReleaseAsync,
+} from '../../src/workstation/local/h2a/runtime/mcp/handlers.js';
 import { conductorSeatStore } from './fixtures/conductor-seat-store.js';
 
 const packageTmp = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'tmp');
@@ -73,6 +81,64 @@ async function externalHolder(lockDirectory: string, seconds: number) {
 const queuedTurns = (lockDirectory: string) =>
   Promise.all(Array.from({ length: 3 }, () => mutationLockAsync(lockDirectory, () => {}, { label: 'heartbeat' })));
 
+/** A verified conductor claim, ready to be released to a live receiver. */
+async function claimedSeat(f: ReturnType<typeof fixture>) {
+  const root = dirname(f.lockDirectory);
+  const { instance, workspacePath } = f.grantees[0]!;
+  const { startTime } = observeProcess(process.pid);
+  const participant = (name: string, sessionId: string) => {
+    const now = new Date().toISOString();
+    const session = {
+      instance: name,
+      sessionId,
+      state: 'live',
+      startedAt: now,
+      heartbeatAt: now,
+      interests: { scopes: [], negotiations: [] },
+      subscribedTopics: [],
+      pid: process.pid,
+      startTime,
+      workspace: { id: durableWorkspaceId(workspacePath)!, path: workspacePath, host: 'claude', label: 'fixture' },
+      providerTransport: 'stdio',
+      providerEvidence: {
+        attachmentId: `attachment-${sessionId}`,
+        attemptId: `attempt-${sessionId}`,
+        launchId: `launch-${sessionId}`,
+        agentProcessIdentity: {
+          machineId: machine.id, bootId: 'boot', pidNamespace: 'pid:[1]', nsNet: 'net:[1]',
+          pid: process.pid, startTime: Number(startTime),
+        },
+        sessionClass: 'human',
+        origin: [],
+        host: 'claude',
+      },
+    };
+    writePresence(root, session as never);
+    return session;
+  };
+  const source = participant(instance, 'sess:2');
+  const target = participant('claude:receiver:999999999999', 'sess:9');
+  const args = { instance, workspacePath };
+  const options = {
+    env: { PATH: process.env.PATH, H2A_SESSION_CLASS: 'human' },
+    identity: { state: 'identity_ready', instance, sessionId: source.sessionId },
+    provider: (session: { providerEvidence?: unknown }) => session.providerEvidence,
+  };
+  const claimed = await handleConductorClaimAsync(root, args, options as never);
+  expect(claimed).toMatchObject({ claimedBy: instance });
+  const transfer = {
+    id: '99999999-1111-4111-8111-111111111111',
+    actorKeys: createLocalStore({ root, initialize: false }).listInstanceKeys(instance),
+    ref: (f.rows('claim')[0] as unknown as { at: string }).at,
+    receiver: target.instance,
+    participants: [source, target],
+  };
+  return {
+    release: () => handleConductorReleaseAsync(root, args, { ...options, transfer } as never),
+    releaseWithoutTransfer: () => handleConductorReleaseAsync(root, args),
+  };
+}
+
 describe('conductor seat writes under mutation-lock contention', () => {
   it('grants launched together behind queued turns of the same process all land, once each', async () => {
     const f = fixture(4);
@@ -93,6 +159,41 @@ describe('conductor seat writes under mutation-lock contention', () => {
     expect(revoked.error).toBeUndefined();
     expect(f.rows('revoke')).toHaveLength(1);
   }, 60_000);
+
+  it('a release queued behind turns of the same process lands once without freezing the loop', async () => {
+    const f = fixture(1);
+    const seat = await claimedSeat(f);
+    // The holder keeps the queued turns pending until the release has joined them.
+    const holder = await externalHolder(f.lockDirectory, 2);
+    try {
+      const { value: released, freezeMs } = await longestFreeze(async () => {
+        const turns = queuedTurns(f.lockDirectory);
+        const result = await seat.release();
+        await turns;
+        return result;
+      });
+      expect(released).not.toHaveProperty('error');
+      expect(released).toMatchObject({ conductor: null, claimedBy: null });
+      expect(f.rows('release')).toHaveLength(1);
+      expect(freezeMs).toBeLessThan(2_500);
+    } finally {
+      await holder.stop();
+    }
+  }, 30_000);
+
+  it('a release without a transfer is refused at once and never waits for the lock', async () => {
+    const f = fixture(1);
+    const seat = await claimedSeat(f);
+    const holder = await externalHolder(f.lockDirectory, 20);
+    try {
+      const startedAt = performance.now();
+      expect(await seat.releaseWithoutTransfer()).toEqual({ error: 'conductor-unverified-release' });
+      expect(performance.now() - startedAt).toBeLessThan(3_000);
+      expect(f.rows('release')).toHaveLength(0);
+    } finally {
+      await holder.stop();
+    }
+  }, 30_000);
 
   it('a grant outwaits another process that holds the lock for a few seconds', async () => {
     const f = fixture(1);
