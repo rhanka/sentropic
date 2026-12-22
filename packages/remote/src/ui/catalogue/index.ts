@@ -14,6 +14,7 @@ import type { BrowserTransport, ConnectBrowser } from './transport.ts';
 import { catalogueView } from './view.ts';
 import { sessionChat } from '../chat/session.ts';
 import { sessionEmptyState } from './empty.ts';
+import type { SiteConnection } from './empty.ts';
 
 export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000] as const;
 export type ConnectionState = 'connecting' | 'live' | 'reconnecting' | 'closed';
@@ -400,7 +401,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   switchTenant();
   return {
     switchTenant,
-    setEnrollmentCommand(command: string) { empty.setCommand(command); },
+    setSiteConnection(site: Partial<SiteConnection>) { empty.setSiteConnection(site); },
     localize() {
       catalogue.localize();
       active?.localize();

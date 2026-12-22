@@ -1,20 +1,68 @@
 import { action } from '../session-controls/view.ts';
 
-const defaultCommands = 'h2a cluster enroll\n/h2a:rc';
+/** Non-secret site values a workstation needs to connect (PATH §2.3 step 2). */
+export interface SiteConnection {
+  readonly endpoint: string;
+  readonly meshId: string;
+  readonly tenantId: string;
+  readonly enrolmentRef: string;
+}
+
+const fields = [
+  ['meshId', 'H2A_REMOTE_MESH_ID'],
+  ['tenantId', 'H2A_REMOTE_TENANT_ID'],
+  ['endpoint', 'H2A_REMOTE_ENDPOINT'],
+  ['enrolmentRef', 'H2A_REMOTE_ENROLMENT_REF'],
+] as const;
+
+/** Single-quote a value for a POSIX shell, or refuse it when it cannot be quoted safely. */
+export function shellQuoted(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !value || /[\u0000-\u001f\u007f]/u.test(value)) return undefined;
+  return "'" + value.replaceAll("'", "'\\''") + "'";
+}
+
+export function missingSiteValues(site: Partial<SiteConnection> | undefined): string[] {
+  return fields
+    .filter(([key]) => shellQuoted(site?.[key]) === undefined)
+    .map(([, name]) => name);
+}
+
+export const shareCommand = 'h2a remote on <session> --confirm on';
+
+export function connectCommands(site: SiteConnection): string | undefined {
+  const quoted = fields.map(([key]) => shellQuoted(site[key]));
+  if (quoted.some(value => value === undefined)) return undefined;
+  const [meshId, tenantId, endpoint, enrolmentRef] = quoted as string[];
+  return [
+    'h2a remote identity',
+    `export H2A_REMOTE_MESH_ID=${meshId}`,
+    `export H2A_REMOTE_TENANT_ID=${tenantId}`,
+    `export H2A_REMOTE_ENDPOINT=${endpoint}`,
+    `export H2A_REMOTE_ENROLMENT_REF=${enrolmentRef}`,
+    'h2a remote up --confirm up',
+    'h2a remote status',
+    shareCommand,
+  ].join('\n');
+}
+
 const labels = {
   en: {
     title: 'Connect a workstation',
-    message: 'Run the first command in a terminal on the workstation, then type the second in your Claude session.',
+    message: 'Run these commands in a terminal on the workstation. The agent then runs in the background.',
+    missing: (names: string[]) => `Missing on this site: ${names.join(', ')}.`,
     copy: 'Copy commands', copied: 'Commands copied', failed: 'Select the commands and copy them manually.',
     select: 'Select a session', open: 'Choose a session from the list to view its live terminal.',
-    waiting: 'No sessions available', start: 'Start an agent and share its session with h2a remote on <session> --confirm on. Enable live chat separately on the workstation.',
+    waiting: 'No sessions available',
+    start: 'Share a session by its native name, replacing <session> in the command.',
   },
   fr: {
     title: 'Connecter un poste de travail',
-    message: 'Exécute la première commande dans un terminal sur le poste, puis tape la seconde dans ta session Claude.',
+    message: "Exécute ces commandes dans un terminal sur le poste. L'agent tourne alors en arrière-plan.",
+    missing: (names: string[]) => `Manquant sur ce site : ${names.join(', ')}.`,
     copy: 'Copier les commandes', copied: 'Commandes copiées', failed: 'Sélectionne les commandes et copie-les manuellement.',
     select: 'Sélectionner une session', open: 'Choisis une session dans la liste pour afficher son terminal en direct.',
-    waiting: 'Aucune session disponible', start: 'Démarre un agent puis partage sa session avec h2a remote on <session> --confirm on. Active le chat séparément sur le poste.',
+    waiting: 'Aucune session disponible',
+    start: 'Partage une session par son nom natif, en remplaçant <session> dans la commande.',
   },
 };
 
@@ -25,14 +73,17 @@ export function sessionEmptyState(doc: Document) {
   const message = Object.assign(doc.createElement('p'), { className: 'st-empty-state__message' });
   content.append(title, message);
   panel.append(content);
-  let commands = defaultCommands;
   const snippet = Object.assign(doc.createElement('pre'), { className: 'st-codeSnippet st-typography--align-start', dir: 'ltr' });
-  const code = Object.assign(doc.createElement('code'), { className: 'st-codeSnippet__code', textContent: commands });
+  const code = Object.assign(doc.createElement('code'), { className: 'st-codeSnippet__code' });
   snippet.append(code);
   const feedback = Object.assign(doc.createElement('p'), { className: 'st-empty-state__message' });
   feedback.setAttribute('role', 'status');
+  let site: Partial<SiteConnection> | undefined;
+  let commands: string | undefined;
+  let state = { visible: false, linked: false, available: false };
   const copy = action(panel, '', async () => {
     const text = labels[doc.documentElement.lang === 'fr' ? 'fr' : 'en'];
+    if (commands === undefined) return;
     try {
       await doc.defaultView!.navigator.clipboard.writeText(commands);
       feedback.textContent = text.copied;
@@ -41,26 +92,44 @@ export function sessionEmptyState(doc: Document) {
     }
   });
 
+  const render = () => {
+    const text = labels[doc.documentElement.lang === 'fr' ? 'fr' : 'en'];
+    panel.hidden = !state.visible;
+    if (!state.linked) {
+      title.textContent = text.title;
+      const missing = missingSiteValues(site);
+      commands = missing.length || !site ? undefined : connectCommands(site as SiteConnection);
+      message.textContent = commands ? text.message : text.missing(missing);
+    } else if (state.available) {
+      title.textContent = text.select;
+      message.textContent = text.open;
+      commands = undefined;
+    } else {
+      title.textContent = text.waiting;
+      message.textContent = text.start;
+      commands = shareCommand;
+    }
+    copy.textContent = text.copy;
+    if (commands === undefined || !state.visible) {
+      snippet.remove();
+      copy.remove();
+      feedback.remove();
+      feedback.textContent = '';
+    } else {
+      code.textContent = commands;
+      panel.append(snippet, copy, feedback);
+    }
+  };
+
   return {
     panel,
-    setCommand(command: string) {
-      commands = command + '\n/h2a:rc';
-      code.textContent = commands;
+    setSiteConnection(values: Partial<SiteConnection>) {
+      site = values;
+      render();
     },
     update(visible: boolean, linked: boolean, available: boolean) {
-      panel.hidden = !visible;
-      const text = labels[doc.documentElement.lang === 'fr' ? 'fr' : 'en'];
-      title.textContent = !linked ? text.title : available ? text.select : text.waiting;
-      message.textContent = !linked ? text.message : available ? text.open : text.start;
-      copy.textContent = text.copy;
-      if (linked || !visible) {
-        snippet.remove();
-        copy.remove();
-        feedback.remove();
-        feedback.textContent = '';
-      } else {
-        panel.append(snippet, copy, feedback);
-      }
+      state = { visible, linked, available };
+      render();
     },
   };
 }
