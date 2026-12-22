@@ -1,4 +1,4 @@
-import { closeSync, constants, existsSync, fstatSync, fsyncSync, openSync, readFileSync, renameSync, statfsSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { syncDirectory } from '../shared/durable.js';
@@ -6,8 +6,8 @@ import { LockTimeoutError, withLock } from '../shared/locks.js';
 import { readHostId } from '../shared/succession-lock.js';
 import { controlHandler } from './control.js';
 import { messagingModule } from './messaging.js';
-import { ModuleProcess, STOP_GRACE_MS, type LocalModuleName, type LocalModuleStatus, type ModuleSpec, type SpawnModule }
-  from './module-process.js';
+import { ModuleProcess, OPENING_GRACE_MS, STOP_GRACE_MS, type LocalModuleName, type LocalModuleStatus, type ModuleSpec, type SpawnModule,
+  type StopOutcome } from './module-process.js';
 import { ensurePrivateDirectory, localServicePaths } from './paths.js';
 import { listenLocal, LocalRefusal } from './server.js';
 
@@ -15,18 +15,27 @@ export const LOCAL_MODULES: readonly LocalModuleName[] = ['memory', 'messaging']
 /** Messaging is delivered off: `cluster-mesh enable messaging` turns it on. */
 const ENABLED_BY_DEFAULT: readonly LocalModuleName[] = ['memory'];
 const SETTINGS_VERSION = 'sentropic.local-modules/v1';
+const LAST_STOP_VERSION = 'sentropic.local-last-stop/v1';
 const SETTLE_MS = 25_000;
-/** A stop of 10 s at most, then the wait above. */
-export const CONTROL_TIMEOUT_MS = 45_000;
+/** The longest stop, then the wait above. */
+export const CONTROL_TIMEOUT_MS = OPENING_GRACE_MS + SETTLE_MS + 4_000;
 const LOCK_RECOVERY_MS = 30_000;
 
 type Env = Readonly<Record<string, string | undefined>>;
+
+/** Calls that memory had accepted and may not have written at its last stop. Never their content. */
+export interface PossibleLoss {
+  readonly at: string;
+  /** Null: unknown. */
+  readonly messages: number | null;
+}
 
 export interface LocalServiceStatus {
   readonly schemaVersion: 'sentropic.local-status/v1';
   readonly pid: number;
   readonly startedAt: string;
-  readonly modules: Readonly<Record<LocalModuleName, LocalModuleStatus & { readonly enabled: boolean }>>;
+  readonly modules: Readonly<Record<LocalModuleName, LocalModuleStatus
+    & { readonly enabled: boolean; readonly possibleLoss?: PossibleLoss }>>;
 }
 
 export interface LocalService {
@@ -63,16 +72,45 @@ function readEnabled(stateDir: string, uid: number): ReadonlySet<LocalModuleName
 function writeEnabled(stateDir: string, uid: number, name: LocalModuleName, on: boolean): void {
   const enabled = new Set(readEnabled(stateDir, uid));
   if (on) enabled.add(name); else enabled.delete(name);
-  const temporary = `${settingsFile(stateDir)}.${process.pid}.tmp`;
+  writeDurably(stateDir, settingsFile(stateDir), { schemaVersion: SETTINGS_VERSION, enabled: [...enabled] });
+}
+
+function writeDurably(stateDir: string, file: string, value: object): void {
+  const temporary = `${file}.${process.pid}.tmp`;
   const descriptor = openSync(temporary, 'w', 0o600);
   try {
-    writeFileSync(descriptor, `${JSON.stringify({ schemaVersion: SETTINGS_VERSION, enabled: [...enabled] })}\n`);
+    writeFileSync(descriptor, `${JSON.stringify(value)}\n`);
     fsyncSync(descriptor);
   } finally {
     closeSync(descriptor);
   }
-  renameSync(temporary, settingsFile(stateDir));
+  renameSync(temporary, file);
   syncDirectory(stateDir);
+}
+
+const lastStopFile = (stateDir: string): string => join(stateDir, 'last-stop.json');
+
+/** Only a notice: a file that cannot be read must not keep the service from starting. */
+function readPossibleLoss(stateDir: string): PossibleLoss | undefined {
+  try {
+    const { schemaVersion, at, messages } = JSON.parse(readFileSync(lastStopFile(stateDir), 'utf8')) as Record<string, unknown>;
+    if (schemaVersion !== LAST_STOP_VERSION || typeof at !== 'string' || !Number.isFinite(Date.parse(at))) return undefined;
+    return { at, messages: Number.isSafeInteger(messages) ? messages as number : null };
+  } catch {
+    return undefined;
+  }
+}
+
+/** The notice stays until memory is stopped again without a loss. */
+function recordStop(stateDir: string, { lost, calls }: StopOutcome): PossibleLoss | undefined {
+  const loss = lost ? { at: new Date().toISOString(), messages: calls ?? null } : undefined;
+  try {
+    if (loss) writeDurably(stateDir, lastStopFile(stateDir), { schemaVersion: LAST_STOP_VERSION, ...loss });
+    else rmSync(lastStopFile(stateDir), { force: true });
+  } catch {
+    process.stderr.write('sentropic-mesh: last-stop-not-recorded\n');
+  }
+  return loss;
 }
 
 /** ext4, xfs, btrfs and f2fs: the ones where `shared/locks.ts` recovers the lock of a dead process. */
@@ -162,6 +200,12 @@ export async function serveLocal(options: ServeOptions): Promise<void> {
     const modules = new Map((options.modules ?? [memoryModule(env), messagingModule(env)])
       .map((spec) => [spec.name, new ModuleProcess(spec, options.spawnModule)] as const));
     const startedAt = new Date().toISOString();
+    let possibleLoss = readPossibleLoss(stateDir);
+    const stopModule = async (module: ModuleProcess): Promise<void> => {
+      const outcome = await module.stop();
+      // Memory only: messaging does not count its calls.
+      if (outcome) possibleLoss = recordStop(stateDir, outcome);
+    };
     const queues = new Map<LocalModuleName, Promise<void>>();
     /** No process may start once the stop has begun: nothing would wait for its end. */
     const refuseWhenStopping = (): void => { if (stop.aborted) throw new LocalRefusal('service-stopping'); };
@@ -181,7 +225,9 @@ export async function serveLocal(options: ServeOptions): Promise<void> {
       status: () => ({
         schemaVersion: 'sentropic.local-status/v1', pid: process.pid, startedAt,
         modules: Object.fromEntries([...modules].map(([name, module]) =>
-          [name, { enabled: enabled.has(name), ...module.status() }])) as LocalServiceStatus['modules'],
+          [name, {
+            enabled: enabled.has(name), ...module.status(), ...(name === 'memory' && possibleLoss ? { possibleLoss } : {}),
+          }])) as LocalServiceStatus['modules'],
       }),
       enable: (name) => change(name, async (module) => {
         writeEnabled(stateDir, uid, name, true);
@@ -191,11 +237,11 @@ export async function serveLocal(options: ServeOptions): Promise<void> {
       disable: (name) => change(name, async (module) => {
         writeEnabled(stateDir, uid, name, false);
         enabled.delete(name);
-        await module.stop();
+        await stopModule(module);
       }),
       restart: (name) => change(name, async (module) => {
         if (!enabled.has(name)) throw new LocalRefusal('module-disabled');
-        await module.stop();
+        await stopModule(module);
         refuseWhenStopping();
         module.start();
       }),
@@ -210,7 +256,7 @@ export async function serveLocal(options: ServeOptions): Promise<void> {
     } finally {
       await Promise.all([control.close(), ...[...modules].map(async ([name, module]) => {
         await queues.get(name);
-        await module.stop();
+        await stopModule(module);
       })]);
     }
   });
