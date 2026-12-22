@@ -1,0 +1,127 @@
+// Pages of one signed-in owner that take control through a real step-up gate.
+// The proof lives 300 s, as the auth library mints it, on the injected clock.
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { BrokerAudit } from '../../../src/audit/broker.ts';
+import { RemoteBroker } from '../../../src/broker/broker.ts';
+import type { BrowserFrame, BrowserRecord, BrowserSession, TrunkFrame, TrunkRecord } from '../../../src/broker/protocol.ts';
+import { buildOperateAcquireTargetId, passkeyFreshAcr } from '../../../src/ports/remote.ts';
+import { InMemoryControlStateStore } from '../../../src/server/control-state-store.ts';
+import { createStepUpGate } from '../../../src/server/step-up.ts';
+import type { StepUpProof } from '../../../src/server/step-up.ts';
+import { attachment, b64, Clock, Socket, terminal } from './scenario.ts';
+
+export const minute = 60_000;
+export const proofMs = 5 * minute;
+const { sid } = terminal;
+export const settle = async () => { for (let i = 0; i < 20; i++) await new Promise<void>((done) => setImmediate(done)); };
+
+export function controlledPages(options: { sessionMs?: number; beforeAudit?: (event: string) => void } = {}) {
+  const clock = new Clock();
+  clock.advance(Date.parse('2026-12-21T12:00:00.000Z'));
+  const session: BrowserSession = {
+    siteSessionId: 'site-1', expiresAt: clock.now() + (options.sessionMs ?? 8 * 60 * minute),
+    meshId: attachment.meshId, tenantId: attachment.tenantId, userId: attachment.userId, loginJti: randomUUID(),
+  };
+  const proofs = new Map<string, StepUpProof>();
+  const spent = new Set<string>();
+  const stepUpGate = createStepUpGate({
+    clock,
+    proofSource: { readProof: async ({ targetId }) => proofs.get(targetId) ?? null },
+    jtiStore: { consumeOnce: async (jti) => !spent.has(jti) && Boolean(spent.add(jti)), isReady: () => true },
+  });
+  const audit = new BrokerAudit({ log() {}, metric() {}, audit: {
+    isReady: () => true, append: async ({ event }) => { options.beforeAudit?.(event); },
+  } });
+  const broker = new RemoteBroker(clock, audit, {
+    stepUpGate, durableAudit: true, termInBatchMs: 0, controlState: new InMemoryControlStateStore({ now: clock.now }),
+  });
+
+  function workstation() {
+    const socket = new Socket<TrunkFrame>();
+    const link = broker.connectTrunk(attachment, socket, () => true)!;
+    const receive = (record: TrunkRecord, bytes?: number) => link.receive(record, bytes);
+    receive({ v: 1, ch: 1, s: 1, catSeq: 1, t: 'cat.snapshot.part', nodeId: attachment.nodeId, snapId: 's', part: 0,
+      rows: [{ ...terminal, operable: true, workStatus: 'working' }] }, 300);
+    receive({ v: 1, ch: 1, s: 2, catSeq: 2, t: 'cat.snapshot.end', nodeId: attachment.nodeId, snapId: 's',
+      partCount: 1, totalRows: 1, truncatedRows: 0 }, 180);
+    return {
+      socket, receive, drop: () => link.disconnect(),
+      opened(ch: number, epoch?: number) {
+        receive({ t: 'term.opened', ch, ...terminal, status: 'running', latestSeq: 0, gap: false, modePrefix: '',
+          controllerEpoch: epoch ?? 0, holderKind: epoch === undefined ? 'none' : 'remote', size: { cols: 80, rows: 24 } });
+      },
+    };
+  }
+
+  function page(previousId?: string) {
+    const socket = new Socket<BrowserFrame>();
+    const link = broker.connectBrowser(session, socket, previousId)!;
+    const inputs = new Map<number, number>();
+    const send = (record: BrowserRecord) => link.receive(record);
+    const state = () => socket.last('term.ctl.state');
+    return {
+      id: link.connectionId, socket, send, state, drop: () => link.disconnect(),
+      grant: () => socket.last('conn.state').controlGrant,
+      open(node: ReturnType<typeof workstation>) {
+        send({ t: 'term.open', ch: 2, sid, nodeId: attachment.nodeId, mode: 'observe',
+          afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
+        const { ch } = node.socket.last('term.open');
+        node.opened(ch);
+        return ch;
+      },
+      /** One click on « Take control ». */
+      async take(acquireChallengeId?: string) {
+        send({ t: 'term.ctl', ch: 2, ...terminal, action: 'acquire', ...(acquireChallengeId ? { acquireChallengeId } : {}) });
+        await settle();
+      },
+      /** The passkey ceremony of the challenge the page was last given. */
+      confirm(change: Partial<StepUpProof> = {}) {
+        const challenge = (state() as { acquireChallengeId?: string }).acquireChallengeId;
+        assert.ok(challenge, 'the broker asked for a passkey');
+        const targetId = buildOperateAcquireTargetId(attachment.meshId, link.connectionId, challenge);
+        const proof: StepUpProof = {
+          jti: randomUUID(), siteSessionId: session.siteSessionId, userId: session.userId, purpose: 'operate-acquire',
+          targetId, expiresAtMs: clock.now() + proofMs, acr: passkeyFreshAcr, amr: ['hwk', 'user', 'mfa'],
+          authTime: Math.floor(clock.now() / 1000), issuedAtMs: clock.now(),
+          meshId: attachment.meshId, tenantId: attachment.tenantId, ...change,
+        };
+        proofs.set(targetId, proof);
+        return { challenge, proof };
+      },
+      async type(epoch: number, origin: 'user' | 'terminal-reply' = 'user', text = 'a') {
+        const inSeq = (inputs.get(epoch) ?? 0) + 1;
+        inputs.set(epoch, inSeq);
+        send({ t: 'term.in', ch: 2, ...terminal, epoch, inSeq, ackThrough: 0, origin, dataB64: b64(text) });
+        await settle();
+      },
+    };
+  }
+
+  /** Answers the acquire the broker last forwarded. */
+  function granted(node: ReturnType<typeof workstation>, epoch: number) {
+    const frame = node.socket.last('term.ctl');
+    assert.equal(frame.action, 'acquire', 'the broker forwarded an acquire');
+    node.receive({ t: 'term.ctl.state', ch: frame.ch, ...terminal, state: 'granted', epoch });
+    return (frame as { leaseExpiresAtMs?: number }).leaseExpiresAtMs!;
+  }
+
+  /** A page in control at epoch 1 after one passkey ceremony. */
+  async function inControl() {
+    // The catalogue travels only while a page watches.
+    const owner = page();
+    const node = workstation();
+    const ch = owner.open(node);
+    await owner.take();
+    const { challenge, proof } = owner.confirm();
+    await owner.take(challenge);
+    const deadline = granted(node, 1);
+    assert.equal(owner.state().state, 'granted');
+    return { node, owner, ch, challenge, proof, deadline };
+  }
+
+  const typed = (node: ReturnType<typeof workstation>) => node.socket.all('term.in').length;
+  const releases = (node: ReturnType<typeof workstation>) =>
+    node.socket.all('term.ctl').filter(({ action }) => action === 'release').length;
+  return { broker, clock, session, spent, workstation, page, granted, inControl, typed, releases };
+}
