@@ -5,7 +5,7 @@ export interface SiteConnection {
   readonly endpoint: string;
   readonly meshId: string;
   readonly tenantId: string;
-  readonly enrolmentRef: string;
+  readonly enrolmentRef?: string;
 }
 
 const fields = [
