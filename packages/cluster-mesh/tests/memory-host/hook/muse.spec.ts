@@ -27,6 +27,13 @@ describe('Muse hook', () => {
     expect(station.moments()).toEqual(['start', 'owner-text', 'final-answer', 'end']);
   });
 
+  it('gives a late block with the next message of the owner', async () => {
+    station.answer = async () => { throw Object.assign(new Error('x'), { code: 'local-call-timeout' }); };
+    await run('SessionStart', { source: 'startup' });
+    station.answer = async () => withBlock('Data recalled.');
+    expect(JSON.parse(await run('UserPromptSubmit', { prompt: 'Go.' }))).toEqual({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: 'Data recalled.' } });
+  });
+
   it('records an answer of the owner, never a box that Muse closed by itself', async () => {
     await run('SessionStart', { source: 'startup' });
     await run('PostToolUse', { ...box, tool_response: '{"status":"answered","answers":[{"id":"colour","selected_label":"Red"}]}' });

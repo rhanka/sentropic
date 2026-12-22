@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createWorkstation, withBlock, type Workstation } from './support.js';
+import { createWorkstation, NOT_EMPTY, withBlock, type Workstation } from './support.js';
 
 let station: Workstation;
 beforeEach(() => { station = createWorkstation(); });
@@ -20,16 +20,18 @@ describe('codex hook', () => {
   });
 
   it('answers an empty object everywhere else: codex refuses a stop hook without JSON', async () => {
-    expect(await open()).toBe('{}');
+    await open();
     expect(await run('UserPromptSubmit', { prompt: 'Go.' })).toBe('{}');
     expect(await run('Stop', { last_assistant_message: 'Done.', stop_hook_active: false })).toBe('{}');
     expect(await run('SessionEnd', { reason: 'other' })).toBe('{}');
     expect(station.moments()).toEqual(['start', 'owner-text', 'final-answer', 'end']);
   });
 
-  it('shows one line when the memory is off', async () => {
+  it('shows one line when the block is late, and gives it with the next message', async () => {
     station.answer = async () => ({ schemaVersion: 'sentropic.memory-hook-reply/v1', state: 'degraded', reason: 'memory-store-busy' });
-    expect(JSON.parse(await open())).toEqual({ systemMessage: 'Memory off: memory-store-busy' });
+    expect(JSON.parse(await open())).toEqual({ systemMessage: 'Memory is slow. The recall comes with your next message.', hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: NOT_EMPTY } });
+    station.answer = async () => withBlock('Data recalled.');
+    expect(JSON.parse(await run('UserPromptSubmit', { prompt: 'Go.' }))).toEqual({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: 'Data recalled.' } });
   });
 
   it('records the answers of a question box, given as text or as an object', async () => {

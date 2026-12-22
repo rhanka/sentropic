@@ -10,11 +10,13 @@ export interface HookStep {
   readonly moment: HookMessageV1['moment'];
   /** A function when the text must be read from a file: it runs only for an enrolled folder. */
   readonly text?: string | (() => string | undefined);
-  /** Sent once in the session, for a CLI whose start event cannot carry the block. */
+  /** Announced once in the session, for a CLI whose start event cannot carry the block. */
   readonly once?: boolean;
 }
 export interface HookReading {
   readonly sessionId: string;
+  /** The name of the event, for a CLI whose reply repeats it. */
+  readonly event?: string;
   /** The start folder, when the CLI gives it with every event. */
   readonly startFolder?: string;
   /** The session opens in this folder: it is remembered for the next events. */
@@ -24,7 +26,7 @@ export interface HookReading {
   readonly scheduled?: readonly string[];
 }
 export interface HookOutput {
-  /** For the model: the recalled block. */
+  /** For the model: the recalled block, or one line when there is none. */
   readonly block?: string;
   /** For the owner: one line. */
   readonly notice?: string;
@@ -33,7 +35,7 @@ export interface HookAdapter {
   /** Undefined for an event this lot does not use, or that no owner is behind. */
   read(input: { readonly payload: Json; readonly env: HookEnv }): HookReading | undefined;
   /** What this CLI expects on standard output, also when there is nothing to say. */
-  render(output: HookOutput): string;
+  render(output: HookOutput, event?: string): string;
 }
 
 export const isJson = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -67,7 +69,7 @@ export const step = (moment: HookStep['moment'], text: unknown): readonly HookSt
 
 /** Claude Code, codex and Muse share the names of their events and of most fields. */
 export const readCommonEvent = (payload: Json, answers: (payload: Json) => string | undefined, scheduled: (payload: Json) => readonly unknown[]):
-  { readonly steps: readonly HookStep[]; readonly opens: boolean; readonly scheduled: readonly string[] } | undefined => {
+  { readonly steps: readonly HookStep[]; readonly opens: boolean; readonly event: string; readonly scheduled: readonly string[] } | undefined => {
   if (payload.agent_id != null || payload.subagent_id != null) return undefined; // a sub-agent, not the owner's session
   const compacted = payload.source === 'compact';
   const steps = (): readonly HookStep[] | undefined => {
@@ -82,12 +84,12 @@ export const readCommonEvent = (payload: Json, answers: (payload: Json) => strin
   };
   const found = steps();
   if (found === undefined) return undefined;
-  return { steps: found, opens: payload.hook_event_name === 'SessionStart' && !compacted,
+  return { steps: found, event: String(payload.hook_event_name), opens: payload.hook_event_name === 'SessionStart' && !compacted,
     scheduled: scheduled(payload).filter((prompt): prompt is string => textOf(prompt) !== undefined) };
 };
 
-/** The reply Claude Code, codex and Muse read at a session start. */
-export const renderCommon = ({ block, notice }: HookOutput, quiet: string): string => (block === undefined && notice === undefined ? quiet : JSON.stringify({
+/** The reply Claude Code, codex and Muse read at a session start and at a message of the owner. */
+export const renderCommon = ({ block, notice }: HookOutput, quiet: string, event = 'SessionStart'): string => (block === undefined && notice === undefined ? quiet : JSON.stringify({
   ...(notice === undefined ? {} : { systemMessage: notice }),
-  ...(block === undefined ? {} : { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: block } }),
+  ...(block === undefined ? {} : { hookSpecificOutput: { hookEventName: event, additionalContext: block } }),
 }));

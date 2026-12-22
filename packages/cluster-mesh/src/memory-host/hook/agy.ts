@@ -34,7 +34,7 @@ const stepsOf = (payload: Json): readonly HookStep[] | undefined => {
     case 'SessionStart': return [];
     case 'PreInvocation':
       return payload.invocationNum === 0 && textOf(payload.lastUserInput) !== undefined
-        ? [{ moment: 'start', once: true }, { moment: 'owner-text', text: payload.lastUserInput as string }] : undefined;
+        ? [{ moment: 'owner-text', text: payload.lastUserInput as string }, { moment: 'start', once: true }] : undefined;
     case 'Stop': {
       const file = textOf(payload.transcriptPath);
       // A sub-agent has no input of the owner. The other reasons are a cancellation, an error or a limit.

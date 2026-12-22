@@ -8,7 +8,8 @@ import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-const LIMIT_MS = 2_000;
+/** More than the hook takes, so that its own line arrives. */
+const LIMIT_MS = 2_500;
 
 /** Runs the hook with one event. It resolves to its reply, or to an empty one: OpenCode never fails because of it. */
 const runHook = (event) => new Promise((done) => {
@@ -40,12 +41,12 @@ export const SentropicMemory = async ({ client }, { run = runHook } = {}) => {
     }
     return sessions.get(id);
   };
-  const tell = async (id, moment, text) => {
+  const tell = async (id, moment, text, opens) => {
     const session = await sessionOf(id);
     if (!session) return;
-    const reply = await run({ moment, sessionId: id, startFolder: session.folder, ...(text === undefined ? {} : { text }) });
-    if (moment !== 'start' && moment !== 'compacted') return;
-    session.block = reply.block;
+    const reply = await run({ moment, sessionId: id, startFolder: session.folder, ...(text === undefined ? {} : { text }), ...(opens ? { opens } : {}) });
+    // A block that did not come at the start comes with a later message of the owner.
+    if (reply.block || moment === 'compacted') session.block = reply.block;
     if (reply.notice) await client.tui.showToast({ body: { message: reply.notice, variant: 'warning' } }).catch(() => undefined);
   };
   const quietly = (work) => async (...args) => { try { await work(...args); } catch { /* the memory never stops OpenCode */ } };
@@ -79,13 +80,12 @@ export const SentropicMemory = async ({ client }, { run = runHook } = {}) => {
     'chat.message': quietly(async ({ sessionID }, { parts }) => {
       const session = await sessionOf(sessionID);
       if (!session) return;
-      if (!session.started) {
-        session.started = true;
-        await tell(sessionID, 'start');
-      }
       // OpenCode marks what it adds by itself as synthetic: files, reminders, the turn after a compaction.
       const text = parts.filter((part) => part.type === 'text' && !part.synthetic && !part.ignored).map((part) => part.text).join('\n');
-      if (text.trim()) await tell(sessionID, 'owner-text', text);
+      const opens = !session.started;
+      session.started = true;
+      if (text.trim()) await tell(sessionID, 'owner-text', text, opens);
+      else if (opens) await tell(sessionID, 'start');
     }),
     'experimental.text.complete': quietly(async ({ sessionID, messageID }, { text }) => {
       const session = sessions.get(sessionID);
