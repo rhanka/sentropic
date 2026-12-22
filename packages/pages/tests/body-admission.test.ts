@@ -334,6 +334,8 @@ test('a request that waits holds its bytes, not the objects of its JSON', { time
     stored.list = async () => { asked += 1; await listed; };
     const before = await heapMb();
     const waiting = Array.from({ length: maxWaiting }, () => send(route));
+    // After a failure, the end of the server cuts them all.
+    for (const sent of waiting) sent.catch(() => undefined);
     while (asked < maxWaiting) await turn();
     const kept = await heapMb() - before;
     t.diagnostic(`${maxWaiting} requests of ${route.body.length} bytes on ${route.path} keep ${kept.toFixed(1)} MB of heap`);
@@ -347,7 +349,7 @@ test('a request that waits holds its bytes, not the objects of its JSON', { time
     answer();
     const inLine = Math.floor(maxWaitingBytesPerOwner / route.body.length);
     let refused = 0;
-    for (const sent of waiting) void sent.then(({ status }) => { if (status === 503) refused += 1; });
+    for (const sent of waiting) void sent.then(({ status }) => { if (status === 503) refused += 1; }, () => undefined);
     while (refused < maxWaiting - inLine) await turn();
     upload.leave();
     accepted(await uploading);
