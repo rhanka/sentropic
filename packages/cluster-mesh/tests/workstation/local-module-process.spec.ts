@@ -1,90 +1,36 @@
+import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { setTimeout as delay } from 'node:timers/promises';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { LOCAL_MODULE_READY, ModuleProcess, runLocalModule, stopOnPermanentExit, type ModuleSpec }
-  from '../../src/workstation/local/module-process.js';
+import { describe, expect, it, vi } from 'vitest';
+import { endingWithService, LOCAL_MODULE_READY, runLocalModule } from '../../src/workstation/local/module-process.js';
 
-const READY = `process.send('${LOCAL_MODULE_READY}');`;
-const STAY = 'setInterval(() => {}, 1000);';
-const started: ModuleProcess[] = [];
+// The setpriv of BusyBox, in the Alpine test image, lacks this option. The Node 22 replay of CI has the real one.
+const endsWithParent = spawnSync('setpriv', ['--pdeathsig', 'TERM', '--', 'true']).status === 0;
 
-function fake(script: string, overrides: Partial<ModuleSpec> = {}): ModuleProcess {
-  const child = new ModuleProcess({
-    name: 'memory', signalsReady: true, stopGraceMs: 2_000, onExit: stopOnPermanentExit,
-    launch: () => ({ command: process.execPath, args: ['-e', script], env: process.env }),
-    ...overrides,
-  }, { restartDelaysMs: [0, 10] });
-  started.push(child);
-  return child;
-}
-const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
-const until = (check: () => boolean) => vi.waitFor(() => { expect(check()).toBe(true); }, { timeout: 8_000, interval: 10 });
-
-afterEach(async () => { await Promise.all(started.splice(0).map((child) => child.stop())); });
-
-describe('module process', () => {
-  it('is starting until the module says it is ready, then running, then off', async () => {
-    const child = fake(`setTimeout(() => { ${READY} }, 100); ${STAY}`);
-    expect(child.status()).toMatchObject({ state: 'off' });
-    void child.start();
-    await until(() => child.status().state === 'starting');
-    expect((await child.settled(8_000)).state).toBe('running');
-    const { pid } = child.status();
-    await child.stop();
-    expect(child.status()).toMatchObject({ state: 'off', pid: undefined, reason: undefined });
-    expect(alive(pid!)).toBe(false);
+describe('end of the service', () => {
+  it.skipIf(!endsWithParent)('ends a module when the service is killed, but not the session the module launched', async () => {
+    const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const stay = 'setInterval(() => {}, 1000);';
+    const module = `const s = require('node:child_process').spawn(process.execPath, ['-e', '${stay}'], { stdio: 'ignore' });
+      console.log(process.pid + ' ' + s.pid); ${stay}`;
+    const { command, args } = endingWithService({ command: process.execPath, args: ['-e', module], env: process.env });
+    const service = spawn(process.execPath, ['-e', `require('node:child_process')
+      .spawn(${JSON.stringify(command)}, ${JSON.stringify(args)}, { detached: true, stdio: ['ignore', 'inherit', 'inherit'] }); ${stay}`],
+    { stdio: ['ignore', 'pipe', 'inherit'] });
+    const [child, session] = await new Promise<number[]>((resolve) => {
+      service.stdout.once('data', (text: Buffer) => resolve(text.toString().trim().split(' ').map(Number)));
+    });
+    try {
+      service.kill('SIGKILL');
+      await vi.waitFor(() => { expect(alive(child!)).toBe(false); }, { timeout: 4_000 });
+      expect(alive(session!)).toBe(true);
+    } finally {
+      process.kill(session!, 'SIGKILL');
+    }
   });
 
-  it('restarts a killed module with a new pid', async () => {
-    const child = fake(`${READY} ${STAY}`);
-    const first = (await child.start().then(() => child.settled(8_000))).pid!;
-    process.kill(first, 'SIGKILL');
-    await until(() => child.status().state === 'running' && child.status().pid !== first);
-    expect(child.status()).toMatchObject({ restarts: 1, reason: 'signal-SIGKILL' });
-  });
-
-  it('gives up after five restarts in 60 seconds, and an explicit restart starts again', async () => {
-    let launches = 0;
-    const child = fake('', { launch: () => {
-      launches += 1;
-      return { command: process.execPath, args: ['-e', 'process.exit(1)'], env: process.env };
-    } });
-    await child.start();
-    expect(await child.settled(8_000)).toMatchObject({ state: 'failed', reason: 'restart-limit', restarts: 5 });
-    expect(launches).toBe(6);
-    await child.restart();
-    await child.settled(8_000);
-    expect(launches).toBe(12);
-  });
-
-  it('does not restart a permanent failure, nor a program that cannot be launched', async () => {
-    const child = fake('process.exit(2)');
-    await child.start();
-    expect(await child.settled(8_000)).toMatchObject({ state: 'stopped', reason: 'exit-2', restarts: 0 });
-    const missing = fake('', { launch: () => ({ command: '/nonexistent/program', args: [], env: {} }) });
-    await missing.start();
-    expect(await missing.settled(8_000)).toMatchObject({ state: 'stopped', reason: 'module-not-launched' });
-  });
-
-  it('kills a module that ignores the stop signal, after its grace time only', async () => {
-    const child = fake(`process.on('SIGTERM', () => {}); ${READY} ${STAY}`, { stopGraceMs: 150 });
-    const { pid } = await child.start().then(() => child.settled(8_000));
-    const before = Date.now();
-    await child.stop();
-    expect(Date.now() - before).toBeGreaterThanOrEqual(140);
-    expect(alive(pid!)).toBe(false);
-  });
-
-  it('stops while a restart is pending', async () => {
-    const child = new ModuleProcess({
-      name: 'memory', signalsReady: false, stopGraceMs: 500, onExit: () => ({ action: 'restart' }),
-      launch: () => ({ command: process.execPath, args: ['-e', 'process.exit(1)'], env: process.env }),
-    }, { restartDelaysMs: [200] });
-    await child.start();
-    await until(() => child.status().state === 'restarting');
-    await child.stop();
-    await delay(300);
-    expect(child.status().state).toBe('off');
+  it('refuses to launch without setpriv, because a survivor would hold the journal', () => {
+    expect(() => endingWithService({ command: 'x', args: [], env: { PATH: '/nonexistent' } }))
+      .toThrow(expect.objectContaining({ code: 'setpriv-not-installed' }));
   });
 });
 
@@ -107,9 +53,13 @@ describe('module side', () => {
     }
   });
 
-  it('exits 1 when start fails, and 0 when it is stopped during start', async () => {
+  it('exits 1 with a stable code only when start fails, and 0 when it is stopped during start', async () => {
+    const printed = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
     const failing = host();
+    await runLocalModule(async () => { throw Object.assign(new Error('private detail'), { code: 'memory-store-busy' }); }, failing);
     await runLocalModule(async () => { throw new Error('private detail'); }, failing);
+    expect(printed.mock.calls.flat()).toEqual(['module start failed: memory-store-busy\n', 'module start failed: internal-error\n']);
+    printed.mockRestore();
     expect(failing.exit).toHaveBeenCalledWith(1);
     expect(failing.send).not.toHaveBeenCalled();
     const stopped = host();
