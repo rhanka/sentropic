@@ -362,6 +362,7 @@ export class FocusBuildManager {
   readonly syncBuildWaitMs: number;
   private readonly baseEnv: Readonly<Record<string, string | undefined>> | undefined;
   private readonly workerScript: string;
+  private readonly workerScriptIsDefault: boolean;
   private readonly workerPreload: string | undefined;
   private readonly now: () => number;
   private readonly inMemory = new Map<string, FocusBuildJobRecord>();
@@ -380,6 +381,7 @@ export class FocusBuildManager {
     this.jobsDir = join(options.stateRoot, "focus-jobs");
     this.baseEnv = options.env;
     this.workerScript = options.workerScript ?? DEFAULT_WORKER_SCRIPT;
+    this.workerScriptIsDefault = options.workerScript === undefined;
     this.workerPreload = options.workerPreload;
     this.now = options.now ?? (() => Date.now());
     this.maxConcurrentJobs =
@@ -649,6 +651,23 @@ export class FocusBuildManager {
       updatedAtMs: startedAt
     };
 
+    const preload = this.workerPreload ?? tryGetWorkerPreload();
+    // N1 (P13): the real worker entry uses injected seams in a fresh
+    // process; without a preload every build would fail there with
+    // "not registered". Fail the job loudly here instead of spawning a
+    // doomed worker. A caller-supplied `workerScript` (isolated tests)
+    // keeps the old no-preload behaviour: its seams are its own affair.
+    if (preload === undefined && this.workerScriptIsDefault) {
+      const message =
+        "Focus build worker preload is not registered: pass workerPreload or register hostPaths.workerPreload (hostPathsFromPackageRoot derives dist/cm-injections.js)";
+      this.finishJob(runningRecord, {
+        ok: false,
+        error: message,
+        refusals: [{ code: "worker_preload_missing", message }]
+      });
+      return;
+    }
+
     let child: ChildProcessByStdio<Writable, Readable, Readable>;
     try {
       child = spawn(
@@ -657,9 +676,7 @@ export class FocusBuildManager {
           `--max-old-space-size=${this.workerMaxOldSpaceMb}`,
           // The worker is a fresh process with an empty injection
           // registry; the host preload re-registers the seams there.
-          ...((this.workerPreload ?? tryGetWorkerPreload())
-            ? ["--import", pathToFileURL((this.workerPreload ?? tryGetWorkerPreload())!).href]
-            : []),
+          ...(preload !== undefined ? ["--import", pathToFileURL(preload).href] : []),
           this.workerScript
         ],
         {

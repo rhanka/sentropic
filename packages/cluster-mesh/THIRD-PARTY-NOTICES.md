@@ -15,7 +15,7 @@ byte-identical to its upstream source in rhanka/h2a
 `v0.98.13-rc.17 (0f224e6c4)`; the required MIT copyright and permission
 notices are retained here.
 
-### bpmn-moddle@10.4.0 (MIT)
+### bpmn-moddle@10.3.1 (MIT)
 
 ```
 The MIT License (MIT)
@@ -93,7 +93,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### moddle-xml@13.0.0 (MIT)
+### moddle-xml@12.3.2 (MIT)
 
 ```
 The MIT License (MIT)
@@ -119,7 +119,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### saxen@12.1.0 (MIT)
+### saxen@11.2.0 (MIT)
 
 ```
 The MIT License (MIT)

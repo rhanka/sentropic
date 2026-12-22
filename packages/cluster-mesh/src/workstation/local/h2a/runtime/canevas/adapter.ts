@@ -1,7 +1,9 @@
-// Canevas ③ — the ONLY file that touches the heavy runtime, via LAZY import
-// (golden rule: @sentropic/h2a never hard-depends on @sentropic/h2a-runtime).
-// Same variable-specifier pattern as loop/engine/adapters.ts + bin.ts. The
-// golden-rule scan forbids a static runtime import here (only the dynamic one).
+// Canevas ③ — reaches the heavy runtime only through the injected
+// `loadH2aRuntime()` seam (P13/F2): this package never loads the peer
+// by name, so a strict-isolation install resolves it in host scope.
+
+// PORT-EDGE: inject (P8)
+import { loadH2aRuntime } from "../../inject-ports.js";
 
 export interface PaneSnapshot {
   readonly degraded: boolean;
@@ -14,9 +16,8 @@ export interface PaneSnapshot {
  * invents output.
  */
 export async function capturePaneSnapshot(tmuxName: string, lines = 200): Promise<PaneSnapshot> {
-  const RUNTIME_PKG: string = "@sentropic/h2a-runtime";
   try {
-    const rt = (await import(RUNTIME_PKG)) as {
+    const rt = (await loadH2aRuntime()) as {
       capturePaneForH2a?: (name: string, lines?: number) => string;
     };
     if (typeof rt.capturePaneForH2a !== "function") return { degraded: true, text: "" };

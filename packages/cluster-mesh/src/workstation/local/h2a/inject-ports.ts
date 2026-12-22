@@ -63,6 +63,8 @@ export type InjectionSeam =
   | "registerProviderEvidenceLoader"
   | "registerLaneScopeAdapterLoader"
   | "registerConductorTrustLoader"
+  | "registerHumanOutputLoader"
+  | "registerPeerPackageResolver"
   | "registerWebjobs"
   | "registerWebjobsAuth"
   | "registerWebjobsProc"
@@ -93,10 +95,12 @@ export const INJECTION_MANIFEST: readonly InjectionManifestEntry[] = [
   { seam: "registerProviderEvidenceLoader", source: "@sentropic/h2a-runtime/provider-evidence", defaultBehavior: "throws" },
   { seam: "registerLaneScopeAdapterLoader", source: "@sentropic/h2a-runtime/lane-scope-adapter", defaultBehavior: "throws" },
   { seam: "registerConductorTrustLoader", source: "@sentropic/h2a-runtime/conductor-trust", defaultBehavior: "throws" },
+  { seam: "registerHumanOutputLoader", source: "@sentropic/h2a-runtime/human-output getHumanOutputCatalog", defaultBehavior: "throws" },
+  { seam: "registerPeerPackageResolver", source: "host createRequire(import.meta.url).resolve bound to the host entry (Track package probe, native-terminal op, Focus runtime dependencies)", defaultBehavior: "throws" },
   { seam: "registerWebjobs", source: "@sentropic/h2a-runtime/subcontractors/webjobs", defaultBehavior: "empty" },
   { seam: "registerWebjobsAuth", source: "@sentropic/h2a-runtime/subcontractors/webjobs-auth", defaultBehavior: "throws" },
   { seam: "registerWebjobsProc", source: "@sentropic/h2a-runtime/subcontractors/webjobs-proc", defaultBehavior: "throws" },
-  { seam: "registerHostPaths", source: "packages/h2a package-root assets (dist/bin.js, focus-kit/, fixtures/, registry/, vendor/, focus-app/) via hostPathsFromPackageRoot", defaultBehavior: "throws" },
+  { seam: "registerHostPaths", source: "packages/h2a package-root assets (dist/bin.js, dist/cm-injections.js worker preload, focus-kit/, fixtures/, registry/, vendor/, focus-app/) via hostPathsFromPackageRoot", defaultBehavior: "throws" },
 ];
 
 /** Every seam id, in registration order. */
@@ -150,6 +154,13 @@ export function assertInjected(): void {
       `missing injected h2a edges (call at startup): ${missing.join(", ")}`,
       missing,
     );
+  }
+  // N1 (P13): host paths without a worker preload silently break every
+  // asynchronous Focus build (the spawned worker starts with an empty
+  // registry). `hostPathsFromPackageRoot` derives the default, so a
+  // missing value here means the host overrode it away: refuse at boot.
+  if (tryGetWorkerPreload() === undefined) {
+    throw new InjectionNotRegisteredError("registerHostPaths", "hostPaths.workerPreload");
   }
 }
 
@@ -646,8 +657,34 @@ export function getProviderEvidenceLoader(): ProviderEvidenceLoader {
   );
 }
 
+let registeredProviderEvidenceModule: H2aProviderEvidenceModulePort | undefined;
+
+/**
+ * D5 (P13): register the provider-evidence module itself, already
+ * loaded by the host, so `createMcpServer` reads `directProvider`
+ * synchronously — upstream loaded the peer synchronously, and a
+ * session opened in the same tick as server creation must already
+ * carry provider proof. Also satisfies the async loader seam.
+ */
+export function registerProviderEvidence(port: H2aProviderEvidenceModulePort): void {
+  registeredProviderEvidenceModule = port;
+  if (registeredProviderEvidence === undefined) {
+    registeredProviderEvidence = async () => port;
+  }
+  markRegistered("registerProviderEvidenceLoader");
+}
+
+/** Synchronous provider-evidence module, once registered or loaded. */
+export function tryGetProviderEvidenceSync(): H2aProviderEvidenceModulePort | undefined {
+  return registeredProviderEvidenceModule;
+}
+
 export async function loadProviderEvidence(): Promise<H2aProviderEvidenceModulePort> {
-  return getProviderEvidenceLoader()();
+  if (registeredProviderEvidenceModule !== undefined) return registeredProviderEvidenceModule;
+  const loaded = await getProviderEvidenceLoader()();
+  // A resolved load makes later synchronous reads (D5) see the module.
+  registeredProviderEvidenceModule = loaded;
+  return loaded;
 }
 
 export function registerLaneScopeAdapterLoader(loader: LaneScopeAdapterLoader): void {
@@ -682,6 +719,69 @@ export function getConductorTrustLoader(): ConductorTrustLoader {
 
 export async function loadConductorTrust(): Promise<H2aConductorTrustModulePort> {
   return getConductorTrustLoader()();
+}
+
+// PORT-EDGE: inject (P13/F2) — @sentropic/h2a-runtime/human-output
+export interface H2aHumanOutputModulePort {
+  getHumanOutputCatalog?: (locale?: string) => unknown;
+  [key: string]: any;
+}
+
+export type HumanOutputLoader = () => Promise<H2aHumanOutputModulePort>;
+
+let registeredHumanOutput: HumanOutputLoader | undefined;
+
+export function registerHumanOutputLoader(loader: HumanOutputLoader): void {
+  registeredHumanOutput = loader;
+  markRegistered("registerHumanOutputLoader");
+}
+
+export function getHumanOutputLoader(): HumanOutputLoader {
+  return requireRegistered(
+    "registerHumanOutputLoader",
+    registeredHumanOutput,
+    "@sentropic/h2a-runtime/human-output",
+  );
+}
+
+export async function loadHumanOutput(): Promise<H2aHumanOutputModulePort> {
+  return getHumanOutputLoader()();
+}
+
+// PORT-EDGE: inject (P13/F2) — peer package resolution from the host.
+// Resolution must run in the host's module scope: under a strict-
+// isolation install this package cannot see the host's peer packages
+// (`@sentropic/track`, `@sentropic/h2a-runtime`) by name. The host
+// registers its own `createRequire(import.meta.url).resolve`.
+export type PeerPackageResolver = (specifier: string) => string;
+
+let registeredPeerPackageResolver: PeerPackageResolver | undefined;
+
+export function registerPeerPackageResolver(resolver: PeerPackageResolver): void {
+  registeredPeerPackageResolver = resolver;
+  markRegistered("registerPeerPackageResolver");
+}
+
+/** Resolve a peer specifier via the host; resolver errors propagate. */
+export function resolvePeerPackage(specifier: string): string {
+  const resolver = requireRegistered(
+    "registerPeerPackageResolver",
+    registeredPeerPackageResolver,
+    "peerPackageResolver",
+  );
+  return resolver(specifier);
+}
+
+/** Fail-soft peer probe for upstream degrade paths (peer optional). */
+export function tryResolvePeerPackage(specifier: string): string | undefined {
+  if (!registeredSeams.has("registerPeerPackageResolver") || registeredPeerPackageResolver === undefined) {
+    return undefined;
+  }
+  try {
+    return registeredPeerPackageResolver(specifier);
+  } catch {
+    return undefined;
+  }
 }
 
 // PORT-EDGE: inject (P8) — @sentropic/h2a-runtime/subcontractors/{webjobs,webjobs-auth,webjobs-proc}
@@ -865,10 +965,13 @@ export interface HostPathsPort {
   /** Packaged Focus web app (`<root>/focus-app/`). */
   readonly focusAppDir: string;
   /**
-   * Optional absolute path of a host module imported first in every
-   * spawned Focus build worker (`node --import <url>`), so the worker
-   * process registers the same injection seams as the host (D2): the
-   * worker is a fresh Node process whose module registry starts empty.
+   * Absolute path of a host module imported first in every spawned
+   * Focus build worker (`node --import <url>`), so the worker process
+   * registers the same injection seams as the host (D2): the worker is
+   * a fresh Node process whose module registry starts empty. Optional
+   * in the type for per-field overrides, but `assertInjected()` refuses
+   * host paths without it (N1): `hostPathsFromPackageRoot` derives
+   * `<root>/dist/cm-injections.js`, the host composition root.
    */
   readonly workerPreload?: string;
 }
@@ -878,6 +981,11 @@ export function hostPathsFromPackageRoot(packageRoot: string): HostPathsPort {
   return {
     packageRoot,
     entrypoint: join(packageRoot, "dist", "bin.js"),
+    // N1 (P13): the Focus worker preload defaults to the host composition
+    // root (`src/cm-injections.ts` -> `dist/cm-injections.js`), which
+    // registers every seam the worker uses. Same `dist/` layout
+    // assumption as `entrypoint`; hosts with another layout override it.
+    workerPreload: join(packageRoot, "dist", "cm-injections.js"),
     focusKitDir: join(packageRoot, "focus-kit"),
     captureQualificationPath: join(packageRoot, "fixtures", "capture-qualification.json"),
     registryEntriesPath: join(packageRoot, "registry", "entries.v1.json"),
@@ -888,10 +996,27 @@ export function hostPathsFromPackageRoot(packageRoot: string): HostPathsPort {
 }
 
 let registeredHostPaths: HostPathsPort | undefined;
+const hostPathsListeners = new Set<() => void>();
+
+/**
+ * Subscribe to host-path registration (F6, P13): copied modules that
+ * captured host assets eagerly at upstream import time (the registry
+ * manifest) reload them here, so their exports are current at any read
+ * after registration even when the module evaluated first. Listeners
+ * run synchronously inside `registerHostPaths`; a failing asset load
+ * therefore fails registration loudly. Returns an unsubscribe.
+ */
+export function onHostPathsRegistered(listener: () => void): () => void {
+  hostPathsListeners.add(listener);
+  return () => {
+    hostPathsListeners.delete(listener);
+  };
+}
 
 export function registerHostPaths(port: HostPathsPort): void {
   registeredHostPaths = port;
   markRegistered("registerHostPaths");
+  for (const listener of [...hostPathsListeners]) listener();
 }
 
 export function getHostPaths(): HostPathsPort {
@@ -962,7 +1087,11 @@ export function getFocusAppDir(): string {
 
 /**
  * Restore every seam to its unregistered default. Test isolation only:
- * production hosts register once at startup and never reset.
+ * production hosts register once at startup and never reset. Note
+ * (T11): modules that snapshot seam values at import (tool
+ * descriptors, Track names, `V2_FLAG_VERB`) keep their copies — after
+ * a reset they must be re-imported (fresh process or cache-busted
+ * import), or the process runs half-old/half-empty.
  */
 export function resetInjectionsForTesting(): void {
   registeredSeams.clear();
@@ -978,6 +1107,9 @@ export function resetInjectionsForTesting(): void {
   registeredFocusDossierValidator = undefined;
   registeredH2aRuntime = undefined;
   registeredProviderEvidence = undefined;
+  registeredProviderEvidenceModule = undefined;
+  registeredHumanOutput = undefined;
+  registeredPeerPackageResolver = undefined;
   registeredLaneScopeAdapter = undefined;
   registeredConductorTrust = undefined;
   registeredWebjobs = unregisteredWebjobs;

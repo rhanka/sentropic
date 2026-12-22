@@ -1,6 +1,6 @@
 {
-  "comment": "Frozen deep specifiers of the h2a thin consumer. Regenerate: git -C <h2a> grep -h -o \"@sentropic/cluster-mesh/workstation/local/h2a/[a-z0-9/._-]*\" origin/feat/thin-h2a-p9 -- packages/ | strip prefix | sort -u",
-  "source": "rhanka/h2a origin/feat/thin-h2a-p9 ede04780f216ca7868d2ac2b2d5a6868c0095e93",
+  "comment": "Frozen deep specifiers of the h2a thin consumer. Regenerate: git -C <h2a> grep -h -o \"@sentropic/cluster-mesh/workstation/local/h2a/[a-z0-9/._-]*\" 1b93d8503 -- packages/ | strip prefix | strip .js | sort -u",
+  "source": "rhanka/h2a feat/thin-h2a-p9 merge 1b93d8503f9ac9c0719c225dfc0e68870eed5182",
   "stems": [
     "registry/bridge-lock",
     "registry/cli-registry",
@@ -56,6 +56,8 @@
     "runtime/governance/operator-seat-grant",
     "runtime/governance/reassert",
     "runtime/governance/reconcile",
+    "runtime/governance/seat-conductor",
+    "runtime/governance/seat-conductor-run",
     "runtime/governance/spawns",
     "runtime/governance/vibe-delegation",
     "runtime/handover/administration",

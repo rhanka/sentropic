@@ -6,7 +6,7 @@ import { closeSync, existsSync, mkdirSync, openSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 // PORT-EDGE: inject (P8b)
-import { getH2aEntrypointPath } from "../inject-ports.js";
+import { getH2aEntrypointPath, tryGetH2aPackageRoot } from "../inject-ports.js";
 import { centralMcpMarkerPath, readCentralClientMarker, readCentralMcpMarker, type CentralMcpMarker, type CentralMcpPathsOptions } from "./mcp-central-discovery.js";
 import { centralPausePath } from "./mcp-central-operator.js";
 import { canonicalCentralRoot, centralAttachOnly, centralRoutingEnabled, centralSettings, isMemoryConfigured } from "./mcp-central-policy.js";
@@ -47,7 +47,9 @@ export async function ensureCentralForRoot(root: string, paths: CentralMcpPathsO
   );
   delete temporary.H2A_SESSION_SCRATCHPAD;
   const result = await launchCentral({ directory: markerDirectory(paths), root, installation,
-    physicalPrefix: physicalPrefixForEntry(entry) ?? dirname(dirname(entry)), fallbackEntry: entry,
+    // T8f (P13): prefer the registered package root over a prefix
+    // invented from the (possibly overridden) entrypoint's neighbourhood.
+    physicalPrefix: physicalPrefixForEntry(entry) ?? tryGetH2aPackageRoot() ?? dirname(dirname(entry)), fallbackEntry: entry,
     environment: { ...centralDaemonEnvironment(env), ...temporary, H2A_MCP_CENTRAL: "1", ...(endpoint ? { H2A_MCP_CENTRAL_ENDPOINT: endpoint } : {}) },
     allowSpawn: !memoryConfigured,
     onSpawn: paths.onSpawn, logPath: paths.logPath, probeOptions: paths.probeOptions,

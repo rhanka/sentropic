@@ -3,7 +3,9 @@ import { dirname } from "node:path";
 
 // PORT-EDGE: inject (P8)
 import {
+  InjectionNotRegisteredError,
   buildFocusReleaseBundle,
+  loadH2aRuntime,
   writeFocusArtifactFile
 } from "../../inject-ports.js";
 import { extractFocusRefusals } from "./focus-refusals.js";
@@ -26,6 +28,21 @@ function emitResult(result: FocusWorkerResult): void {
   process.stdout.write(`${FOCUS_WORKER_RESULT_MARKER}${JSON.stringify(result)}\n`);
 }
 
+// Renderer identity is diagnostic metadata on every result. T7 makes an
+// unregistered focus kit refuse by name; that refusal must never eat
+// the worker's structured result (the build outcome stays primary), so
+// only the not-registered case degrades to "no identity" here.
+function safeRendererIdentity(
+  ...args: Parameters<typeof readFocusRendererIdentity>
+): ReturnType<typeof readFocusRendererIdentity> | undefined {
+  try {
+    return readFocusRendererIdentity(...args);
+  } catch (error) {
+    if (error instanceof InjectionNotRegisteredError) return undefined;
+    throw error;
+  }
+}
+
 async function runWorker(): Promise<void> {
   let payload: FocusWorkerPayload;
   try {
@@ -36,7 +53,7 @@ async function runWorker(): Promise<void> {
       ok: false,
       error: `invalid Focus worker payload: ${message}`,
       refusals: [{ code: "invalid_worker_payload", message }],
-      rendererIdentity: readFocusRendererIdentity("svelte")
+      rendererIdentity: safeRendererIdentity("svelte")
     });
     process.exitCode = 1;
     return;
@@ -52,7 +69,7 @@ async function runWorker(): Promise<void> {
       ok: false,
       error: message,
       refusals: [{ code: "invalid_json", message }],
-      rendererIdentity: readFocusRendererIdentity(renderer)
+      rendererIdentity: safeRendererIdentity(renderer)
     });
     return;
   }
@@ -67,7 +84,7 @@ async function runWorker(): Promise<void> {
         ok: false,
         error: message,
         refusals: [{ path: "$.previousManifest", code: "invalid_json", message }],
-        rendererIdentity: readFocusRendererIdentity(renderer)
+        rendererIdentity: safeRendererIdentity(renderer)
       });
       return;
     }
@@ -105,10 +122,10 @@ async function runWorker(): Promise<void> {
         Buffer.byteLength(bundle.artifact.compositionJson ?? "", "utf8") +
         (bundle.artifact.viewsJson !== undefined ? Buffer.byteLength(bundle.artifact.viewsJson, "utf8") : 0);
 
-      // Lazily load @sentropic/h2a-runtime ONLY when publishing so @sentropic/h2a stays a strict leaf package.
+      // The publish edge loads lazily, and only through the injected
+      // runtime loader (P13/F2): the worker preload registered it.
       // PORT-EDGE: inject (P8)
-      const runtimePkg: string = "@sentropic/h2a-runtime";
-      const runtime = (await import(runtimePkg)) as {
+      const runtime = (await loadH2aRuntime()) as {
         publishFocusRelease?: (req: Record<string, unknown>) => Promise<{
           readonly federation: string;
           readonly workspaceRef: string;
@@ -123,7 +140,7 @@ async function runWorker(): Promise<void> {
         }>;
       };
       if (typeof runtime.publishFocusRelease !== "function") {
-        throw new Error("@sentropic/h2a-runtime does not export publishFocusRelease");
+        throw new Error("the injected h2a runtime does not export publishFocusRelease");
       }
       publishResult = await runtime.publishFocusRelease({
         workspaceRoot: payload.workspaceRoot,
@@ -156,7 +173,7 @@ async function runWorker(): Promise<void> {
       ...(payload.output !== undefined ? { output: payload.output } : {}),
       bytes: wantHtml ? outputBytes : artifactBytes,
       warnings: bundle.warnings,
-      rendererIdentity: readFocusRendererIdentity(renderer, {
+      rendererIdentity: safeRendererIdentity(renderer, {
         rendererSha256: bundle.renderBundle.build.rendererSha256
       }),
       ...(publishResult !== undefined ? { publish: publishResult } : {})
@@ -167,7 +184,7 @@ async function runWorker(): Promise<void> {
       ok: false,
       error: message,
       refusals,
-      rendererIdentity: readFocusRendererIdentity(renderer)
+      rendererIdentity: safeRendererIdentity(renderer)
     });
   }
 }

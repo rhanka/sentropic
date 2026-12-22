@@ -1,10 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+
+// PORT-EDGE: inject (P13/F2)
+import { tryResolvePeerPackage } from "../../inject-ports.js";
 
 import type { H2ALaunchContext, H2ASession } from "../../session.js";
 import { classifyCliCommand } from "../onboarding-core.js";
@@ -84,26 +85,13 @@ function nativeTerminalOpPath(): string | undefined {
   if (cachedNativeTerminalOpPath !== undefined) {
     return cachedNativeTerminalOpPath ?? undefined;
   }
-  let entry: string | undefined;
-  try {
-    const resolver = (import.meta as unknown as {
-      resolve?: (specifier: string) => string;
-    }).resolve;
-    if (typeof resolver === "function") {
-      // PORT-EDGE: inject (P8)
-      entry = fileURLToPath(resolver("@sentropic/h2a-runtime"));
-    }
-  } catch {
-    entry = undefined;
-  }
+  // PORT-EDGE: inject (P13/F2): the peer entry resolves in host scope
+  // via the registered resolver; an absent peer or seam degrades to
+  // "no native-terminal op", exactly as the old direct resolve did.
+  const entry = tryResolvePeerPackage("@sentropic/h2a-runtime");
   if (entry === undefined) {
-    try {
-      // PORT-EDGE: inject (P8)
-      entry = createRequire(import.meta.url).resolve("@sentropic/h2a-runtime");
-    } catch {
-      cachedNativeTerminalOpPath = null;
-      return undefined;
-    }
+    cachedNativeTerminalOpPath = null;
+    return undefined;
   }
   const operation = join(dirname(entry), "native-terminal", "op.js");
   cachedNativeTerminalOpPath = existsSync(operation) ? operation : null;

@@ -10,6 +10,8 @@
  * `resolveOpen` and `withShareAllowed` for LH-08.
  */
 
+// PORT-EDGE: inject (P8)
+import { loadH2aRuntime } from "../../inject-ports.js";
 import { filterCatalogueForWire } from "../../../../catalogue-privacy/index.js";
 import type { H2ASession } from "../../session.js";
 import { listPresenceWithDiagnostics } from "../local-files/presence.js";
@@ -155,15 +157,14 @@ const DEFAULT_CLOCK: CatalogueClock = {
 };
 
 /**
- * Lazy runtime import via a `string`-typed specifier so `@sentropic/h2a`
- * preserves its leaf-package contract (checked by `check-public-contract.sh`).
+ * Default native-inventory reader over the injected runtime loader
+ * (P13/F2): the peer loads in host scope, never by name from here.
  */
 export async function defaultListNativeInventoryForRemote(options: {
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly signal?: AbortSignal;
 }): Promise<RemoteNativeInventory> {
-  const packageName: string = "@sentropic/h2a-runtime";
-  const runtime = (await import(packageName)) as {
+  const runtime = (await loadH2aRuntime()) as {
     listNativeInventoryForRemote?: RemoteNativeInventoryReader;
   };
   if (typeof runtime.listNativeInventoryForRemote !== "function") {

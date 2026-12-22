@@ -749,7 +749,11 @@ export function resolveRunnerWorkerEntry(candidate?: string): string | undefined
     for (const name of ["bin.js", "bin-heavy.js"]) {
       const entry = join(dir, name);
       try {
-        if (statSync(entry).isFile()) return entry;
+        // T8c (P13): accept the entry only when its package proves to be
+        // @sentropic/h2a — this walk now starts inside cluster-mesh's
+        // dist, where a namesake bin would otherwise be spawned as the
+        // h2a runner worker. Upstream's layout made the check needless.
+        if (statSync(entry).isFile() && isH2aPackageEntry(entry)) return entry;
       } catch {
         // not here: keep looking
       }
@@ -759,6 +763,18 @@ export function resolveRunnerWorkerEntry(candidate?: string): string | undefined
     dir = parent;
   }
   return undefined;
+}
+
+function isH2aPackageEntry(entry: string): boolean {
+  for (const pkgPath of [join(dirname(entry), "..", "package.json"), join(dirname(entry), "package.json")]) {
+    try {
+      const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { name?: string };
+      return pkg.name === "@sentropic/h2a";
+    } catch {
+      continue;
+    }
+  }
+  return false;
 }
 
 export interface RemoteRunnerWorkerStartup {

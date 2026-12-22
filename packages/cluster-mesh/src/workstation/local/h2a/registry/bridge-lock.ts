@@ -14,7 +14,7 @@ import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 // PORT-EDGE: inject (P8)
-import { trackRegistryPackageManifest } from "../inject-ports.js";
+import { getTrackRegistryManifest } from "../inject-ports.js";
 import { canonicalJson, normalizeConfiguration, sha256Hex, validateRegistryEntry, type RegistryEntry } from "./descriptors.js";
 import { registryPackageManifest } from "./manifest.js";
 import { MEMORY_PROVIDER_ID, missingMemoryBuiltin } from "./memory-provider.js";
@@ -139,7 +139,7 @@ export function provisionBridgeLock(
       ...(host === "claude" ? [] : ["--wake", "auto"]), "--auto-open", "--auto-upgrade"]
   };
   const h2aEntry = options.h2aEntry ?? (registryPackageManifest.entries[0] as unknown as RegistryEntry);
-  const trackEntry = options.trackEntry ?? (trackRegistryPackageManifest.entries[0] as unknown as RegistryEntry);
+  const trackEntry = options.trackEntry ?? (getTrackRegistryManifest().entries[0] as unknown as RegistryEntry);
   const configs = defaultBridgeConfigs();
   const entries: BridgeLock["entries"] = {};
   if (options.memory) configs[MEMORY_PROVIDER_ID] = options.memory.config;
@@ -405,7 +405,7 @@ function buildKnownEntriesMap(
   options: { h2aEntry?: RegistryEntry; trackEntry?: RegistryEntry; memoryEntry?: RegistryEntry }
 ): Map<string, RegistryEntry> {
   const h2a = options.h2aEntry ?? (registryPackageManifest.entries[0] as RegistryEntry);
-  const track = options.trackEntry ?? (trackRegistryPackageManifest.entries[0] as RegistryEntry);
+  const track = options.trackEntry ?? (getTrackRegistryManifest().entries[0] as RegistryEntry);
   const known = new Map<string, RegistryEntry>([
     [h2a.id, h2a],
     [track.id, track]

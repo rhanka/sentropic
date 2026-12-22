@@ -87,8 +87,11 @@ import {
   InjectionNotRegisteredError,
   TRACK_READ_TOOL_DESCRIPTORS,
   callTrackReadTool,
+  getTrackReadToolDescriptors,
+  isInjectionRegistered,
   loadH2aRuntime,
   loadProviderEvidence,
+  tryGetProviderEvidenceSync,
   type H2aProviderEvidenceModulePort,
   type H2aRuntimePort,
 } from "../../inject-ports.js";
@@ -535,6 +538,26 @@ export function createMcpRunExecutor(
 const writeProcessDiagnostic = (line: string) => createDiagnosticWriter(process.stderr)(line);
 
 export function createMcpServer(options: CreateMcpServerOptions): McpServer {
+  // T4 (P13): tools.ts/server.ts snapshot the Track surface at import.
+  // If Track was registered only after those modules evaluated, the
+  // snapshot froze empty and the import-time invariant was skipped —
+  // refuse to serve a silently Track-less surface. Hosts that never
+  // register Track (tool-only mode) keep the P10 import tolerance.
+  if (isInjectionRegistered("registerTrackMcp")) {
+    const served = new Set(H2A_CLI_MCP_TOOL_DESCRIPTORS.map((tool) => tool.name));
+    for (const name of H2A_CLI_MCP_TOOL_NAMES) {
+      if (!served.has(name)) {
+        throw new Error(`h2a MCP tool descriptor missing for ${name}`);
+      }
+    }
+    for (const descriptor of getTrackReadToolDescriptors()) {
+      if (!served.has(descriptor.name)) {
+        throw new Error(
+          `h2a MCP tool descriptor missing for ${descriptor.name} (Track registered after the tools module evaluated; register Track before importing runtime/mcp/tools or server)`,
+        );
+      }
+    }
+  }
   const store =
     options.store ??
     createLocalStore({
@@ -548,19 +571,37 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
   const centralAttachmentId = options.participant?.token?.attachmentId;
   const attachmentId = centralAttachmentId ?? crypto.randomUUID();
   // The runtime peer is optional. Only direct stdio can supply provider proof.
-  // PORT-EDGE: inject (P8). Accepted P8b delta (RV-1311 NIT-1): upstream
-  // loaded the peer synchronously; the injected loader is async, so an
-  // observe() before it resolves degrades to "no provider proof" (never
-  // corrupt state). A missing registration is still surfaced, not swallowed.
-  let directProvider: H2aProviderEvidenceModulePort["directProvider"] | undefined;
-  if (transport === "stdio") {
-    void loadProviderEvidence()
-      .then((mod) => { directProvider = mod.directProvider; })
-      .catch((error: unknown) => {
-        if (error instanceof InjectionNotRegisteredError) {
-          writeProcessDiagnostic(`provider-evidence unavailable: ${error.message}\n`);
-        }
-      });
+  // PORT-EDGE: inject (P8). D5 (P13): upstream loaded the peer
+  // synchronously, so a session opened in the same tick already carries
+  // provider proof. Read the synchronously registered module first
+  // (`registerProviderEvidence`); a loader-only registration cannot
+  // prove the opening tick, so it fills in late AND says so loudly.
+  let directProvider: H2aProviderEvidenceModulePort["directProvider"] | undefined =
+    transport === "stdio" ? tryGetProviderEvidenceSync()?.directProvider : undefined;
+  if (transport === "stdio" && directProvider === undefined) {
+    if (!isInjectionRegistered("registerProviderEvidenceLoader")) {
+      writeProcessDiagnostic(
+        "provider-evidence unavailable: registerProviderEvidenceLoader is not registered (PORT-EDGE: inject (P8))\n",
+      );
+    } else if (tryGetProviderEvidenceSync() === undefined) {
+      writeProcessDiagnostic(
+        "provider-evidence registered as an async loader only: same-tick provider proof is unavailable; register the loaded module via registerProviderEvidence (D5)\n",
+      );
+      void loadProviderEvidence()
+        .then((mod) => { directProvider = mod.directProvider; })
+        .catch((error: unknown) => {
+          // T1 (P13): no load failure stays silent. With the synchronous
+          // registration a failing peer stops the host at boot (upstream
+          // taxonomy); this degraded path can only report — loudly.
+          const code = (error as NodeJS.ErrnoException)?.code ?? "";
+          const message = error instanceof Error ? error.message : String(error);
+          if (error instanceof InjectionNotRegisteredError || ["ERR_MODULE_NOT_FOUND", "ERR_PACKAGE_PATH_NOT_EXPORTED"].includes(code)) {
+            writeProcessDiagnostic(`provider-evidence unavailable: ${message}\n`);
+          } else {
+            writeProcessDiagnostic(`provider-evidence load failed: ${message}\n`);
+          }
+        });
+    }
   }
   const observe = () => directProvider?.(store.paths.root, attachmentId);
   const sessions = new SessionRegistry(options.root, {

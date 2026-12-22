@@ -38,6 +38,7 @@ import {
   getMcpDelegationAttestationsReader,
   getMcpServe,
   getProviderEvidenceLoader,
+  getHumanOutputLoader,
   getTrackEngine,
   getTrackMcp,
   getTrackReadToolDescriptors,
@@ -51,14 +52,22 @@ import {
   listRegisteredInjections,
   loadConductorTrust,
   loadH2aRuntime,
+  loadHumanOutput,
   loadLaneScopeAdapter,
   loadProviderEvidence,
   readMcpDelegationAttestations,
   registerConductorTrustLoader,
   registerHostPaths,
+  registerHumanOutputLoader,
+  registerPeerPackageResolver,
+  registerProviderEvidence,
+  resolvePeerPackage,
   tryGetH2aEntrypointPath,
   tryGetH2aPackageRoot,
   tryGetHostPaths,
+  tryGetProviderEvidenceSync,
+  tryGetWorkerPreload,
+  tryResolvePeerPackage,
   registerFocusArtifactWriter,
   registerFocusDossierValidator,
   registerFocusReleaseBundleBuilder,
@@ -111,6 +120,8 @@ function registerAll(): void {
     launchLaneInScope: async () => ({ ok: false as const, reason: 'test' }),
   }));
   registerConductorTrustLoader(async () => ({ conductorFolderTrustSync: () => true }) as never);
+  registerHumanOutputLoader(async () => ({ getHumanOutputCatalog: () => ({ locale: 'en', strings: {} }) }));
+  registerPeerPackageResolver((specifier) => join('fixture-peers', specifier, 'index.js'));
   registerWebjobs({
     V2_KEYS: { enqueue: ['slot'] },
     foldWebjobs: () => ({ records: [] }),
@@ -135,9 +146,9 @@ function registerAll(): void {
 }
 
 describe('workstation/local/h2a injection seams (P8 + P8b)', () => {
-  it('lists all 18 seams once, exported from the subpath entry', () => {
-    expect(INJECTION_SEAMS).toHaveLength(18);
-    expect(new Set(INJECTION_SEAMS).size).toBe(18);
+  it('lists all 20 seams once, exported from the subpath entry', () => {
+    expect(INJECTION_SEAMS).toHaveLength(20);
+    expect(new Set(INJECTION_SEAMS).size).toBe(20);
     expect(INJECTION_MANIFEST.map((e) => e.seam)).toEqual([...INJECTION_SEAMS]);
     for (const seam of INJECTION_SEAMS) {
       expect(typeof (entry as Record<string, unknown>)[seam]).toBe('function');
@@ -167,6 +178,8 @@ describe('workstation/local/h2a injection seams (P8 + P8b)', () => {
       () => getProviderEvidenceLoader(),
       () => getLaneScopeAdapterLoader(),
       () => getConductorTrustLoader(),
+      () => getHumanOutputLoader(),
+      () => resolvePeerPackage('@sentropic/track/package.json'),
       () => getWebjobs(),
       () => getWebjobsAuth(),
       () => getWebjobsProc(),
@@ -187,6 +200,10 @@ describe('workstation/local/h2a injection seams (P8 + P8b)', () => {
     }
     await expect(loadH2aRuntime()).rejects.toThrow(InjectionNotRegisteredError);
     await expect(loadProviderEvidence()).rejects.toThrow(InjectionNotRegisteredError);
+    await expect(loadHumanOutput()).rejects.toThrow(InjectionNotRegisteredError);
+    expect(tryGetProviderEvidenceSync()).toBeUndefined();
+    expect(tryResolvePeerPackage('@sentropic/track/package.json')).toBeUndefined();
+    expect(tryGetWorkerPreload()).toBeUndefined();
     await expect(loadLaneScopeAdapter()).rejects.toThrow(InjectionNotRegisteredError);
     await expect(loadConductorTrust()).rejects.toThrow(InjectionNotRegisteredError);
   });
@@ -251,6 +268,8 @@ describe('workstation/local/h2a injection seams (P8 + P8b)', () => {
     const root = join('fixture-host', 'h2a');
     const derived = hostPathsFromPackageRoot(root);
     expect(derived.entrypoint).toBe(join(root, 'dist', 'bin.js'));
+    // N1 (P13): the worker preload defaults to the host composition root.
+    expect(derived.workerPreload).toBe(join(root, 'dist', 'cm-injections.js'));
     expect(derived.focusKitDir).toBe(join(root, 'focus-kit'));
     expect(derived.captureQualificationPath).toBe(join(root, 'fixtures', 'capture-qualification.json'));
     expect(derived.registryEntriesPath).toBe(join(root, 'registry', 'entries.v1.json'));
@@ -259,6 +278,7 @@ describe('workstation/local/h2a injection seams (P8 + P8b)', () => {
     expect(derived.focusAppDir).toBe(join(root, 'focus-app'));
 
     registerHostPaths({ ...derived, entrypoint: join('fixture-image', 'bin.js') });
+    expect(tryGetWorkerPreload()).toBe(join(root, 'dist', 'cm-injections.js'));
     expect(getH2aEntrypointPath()).toBe(join('fixture-image', 'bin.js'));
     expect(tryGetH2aEntrypointPath()).toBe(join('fixture-image', 'bin.js'));
     expect(tryGetH2aPackageRoot()).toBe(root);
@@ -266,6 +286,37 @@ describe('workstation/local/h2a injection seams (P8 + P8b)', () => {
     expect(getPackedAssetsRoot()).toBe(root);
     expect(getHostPaths().registryEntriesPath).toBe(join(root, 'registry', 'entries.v1.json'));
     expect(isInjectionRegistered('registerHostPaths')).toBe(true);
+  });
+
+  it('assertInjected refuses host paths without a worker preload (N1)', () => {
+    registerAll();
+    expect(() => assertInjected()).not.toThrow();
+    const withoutPreload: Record<string, string | undefined> = {
+      ...hostPathsFromPackageRoot(join('fixture-host', 'h2a')),
+    };
+    delete withoutPreload.workerPreload;
+    registerHostPaths(withoutPreload as never);
+    expect(() => assertInjected()).toThrow(InjectionNotRegisteredError);
+    expect(() => assertInjected()).toThrow(/hostPaths\.workerPreload/);
+  });
+
+  it('registers provider evidence synchronously for same-tick reads (D5)', async () => {
+    const evidence = { directProvider: () => ({ host: 'muse' }) };
+    registerProviderEvidence(evidence);
+    expect(tryGetProviderEvidenceSync()).toBe(evidence);
+    expect(isInjectionRegistered('registerProviderEvidenceLoader')).toBe(true);
+    expect(await loadProviderEvidence()).toBe(evidence);
+  });
+
+  it('resolves peer packages through the registered host resolver (F2)', () => {
+    registerPeerPackageResolver((specifier) => {
+      if (specifier === '@sentropic/track/package.json') return join('peers', 'track', 'package.json');
+      throw new Error(`Cannot find module '${specifier}'`);
+    });
+    expect(resolvePeerPackage('@sentropic/track/package.json')).toBe(join('peers', 'track', 'package.json'));
+    expect(tryResolvePeerPackage('@sentropic/track/package.json')).toBe(join('peers', 'track', 'package.json'));
+    expect(tryResolvePeerPackage('@sentropic/h2a-runtime')).toBeUndefined();
+    expect(() => resolvePeerPackage('@sentropic/h2a-runtime')).toThrow(/Cannot find module/);
   });
 
   it('assertInjected carries every missing seam on the error (NIT-7)', () => {
