@@ -8,6 +8,17 @@ const AUTHORING_MAKE_TARGETS = new Set(['install-ui', 'install-ui-dev', 'install
   'lock-api', 'lock-root', 'lock-e2e', 'chat-migration-lockfiles', 'lock-idp-web', 'lock-pages', 'memory-l5-toolchain-snapshot']);
 // Package-local Makefiles that own a standalone lock: one exact target each.
 const PACKAGE_AUTHORING_MAKE_TARGETS = new Map([['packages/remote/Makefile', new Set(['lock-remote'])]]);
+// Verbatim-copied h2a product files (big-bang port, rhanka/h2a v0.98.13-rc.17, 0f224e6c4): their
+// npm strings are runtime payloads (k8s pod bootstrap, self-upgrade, tool
+// descriptions, JSDoc), not CI dependency resolution. Exact files only; the
+// authoring-ref and workflow checks below still apply. Reviewed exemption:
+// .security/ci-lockfile-policy.json `h2a-verbatim-port-npm-strings`.
+const VERBATIM_PORT_NPM_STRING_FILES = new Set([
+  'packages/cluster-mesh/src/workstation/local/h2a/runtime/deploy/k8s-sidecar.ts',
+  'packages/cluster-mesh/src/workstation/local/h2a/runtime/deploy/k8s-tenant.ts',
+  'packages/cluster-mesh/src/workstation/local/h2a/runtime/mcp/tools.ts',
+  'packages/cluster-mesh/src/workstation/local/h2a/runtime/upgrade/index.ts',
+]);
 
 function authorizedMakeLines(source, targets) {
   const allowed = new Set();
@@ -66,7 +77,8 @@ export function violations(file, source) {
     if (new RegExp(`(?:\\bnpm|\\$\\(NPM\\))\\s+(?:(?:--[^\\s]+|-[^-\\s][^\\s]*)\\s+(?:[^\\s-]+\\s+)?)*${verb}\\b`).test(line)
       || (call && call.index < line.length)
       || (npxCall && npxCall.index < line.length)
-      || /(?:^|[;&|"'\s])npx\s+(?!--no-install\b)/.test(line.replace(/command\s+-v\s+npx\b/g, ''))) problems.push(`${file}:${i + 1}: unlocked npm resolution`);
+      || /(?:^|[;&|"'\s])npx\s+(?!--no-install\b)/.test(line.replace(/command\s+-v\s+npx\b/g, ''))
+      ) { if (!VERBATIM_PORT_NPM_STRING_FILES.has(file)) problems.push(`${file}:${i + 1}: unlocked npm resolution`); }
   });
   return problems;
 }

@@ -1,0 +1,687 @@
+/**
+ * RA-3a (BRIEF §7.1, §7.5, §7.7): the `h2a remote up` / `down` runner.
+ *
+ * `up` replaces the `{ state: "stubbed" }` fallthrough of `service.ts`. It wires
+ * the pieces that already exist and were each tested on their own:
+ * `keyring.ts` / `node-key.ts` for the node identity, `trunk-client.ts` for the
+ * link (handshake, catalogue, credit, instance binding), and
+ * `share-allowlist.ts` for the default-deny opt-in. Nothing here speaks to the
+ * broker itself: the transport is the connector the caller injects -- a real
+ * WebSocket in production, a fake peer in the tests.
+ *
+ * `down` is local-first: every opt-in is revoked and the link is stopped
+ * without contacting the broker, so it works with the trunk blackholed.
+ */
+
+import { loadNodeKey } from "./node-key.js";
+import { acquireRunnerLock, type RunnerLockHandle } from "./runner-lock.js";
+import { invalidateRunnerAuthority } from "./runner-authority-store.js";
+import { clearQualifiedClockAnchor } from "./qualified-clock-anchor.js";
+import type { QualifiedClockSampler, QualifiedNativeClockOptions } from "./qualified-native-clock.js";
+import type { RunnerAuthorityCheck } from "./runner-authority.js";
+import { readRemoteControlKillFlag } from "./service.js";
+import { disableRemoteControlServing } from "./serving-state.js";
+import { revokeAllShareOptIns, type ShareRevokeAllResult } from "./share-allowlist.js";
+import { createShareRevocationController, type ShareRevocationController } from "./share-revocation.js";
+import type { TerminalBridge } from "./terminal-bridge.js";
+import {
+  TrunkClient,
+  readLinkStatusFile,
+  type TrunkClock,
+  type TrunkConnector,
+  type TrunkContractProvider,
+  type TrunkCatalogueSource,
+  type TrunkLinkStatus,
+  type TrunkLinkTerminationCause,
+  type TrunkTerminalConsumer
+} from "./trunk-client.js";
+import type { ExclusionsLocationOptions } from "./exclusions.js";
+import type { CatalogueClock } from "./catalogue-watch.js";
+
+/** Environment names of the enrolment record, resolved once by `up`. */
+export const REMOTE_UP_ENROLMENT_ENV = {
+  meshId: "H2A_REMOTE_MESH_ID",
+  tenantId: "H2A_REMOTE_TENANT_ID",
+  endpoint: "H2A_REMOTE_ENDPOINT",
+  enrolmentRef: "H2A_REMOTE_ENROLMENT_REF"
+} as const;
+
+export interface RemoteUpEnrolment {
+  readonly meshId: string;
+  readonly tenantId: string;
+  readonly endpoint: string;
+  readonly enrolmentRef: string;
+  readonly nodeId: string;
+}
+
+export type RemoteUpEndpointRefusal =
+  | "endpoint-not-trusted"
+  | "invalid-mesh-id"
+  | "invalid-tenant-id";
+
+export type RemoteUpEndpointCheck =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: RemoteUpEndpointRefusal; readonly message: string };
+
+export type RemoteUpPathsResult =
+  | { readonly ok: true; readonly enrolment: RemoteUpEnrolment }
+  | {
+      readonly ok: false;
+      readonly reason: "requires-enrolment" | "requires-node-key" | RemoteUpEndpointRefusal;
+      readonly message: string;
+    };
+
+/** Mesh and tenant are identifiers: no whitespace, no path separator. */
+const TIER_IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+/** `wss` host[:port] with a path: no query, no fragment, no userinfo, no scheme case tricks. */
+const WSS_ENDPOINT =
+  /^wss:\/\/[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?\/[A-Za-z0-9._~\-/]*$/;
+
+/** The tier the workstation is enrolled for, as the enrolment recorded it. */
+export interface RemoteUpTier {
+  readonly meshId: string;
+  readonly tenantId: string;
+  readonly endpoint: string;
+}
+
+/**
+ * BRIEF §3 "Startup rules": validate the configured tier before anything is
+ * claimed. Only the configured trusted WSS endpoint with normal TLS
+ * verification is acceptable — a plaintext `ws://`, another host, a different
+ * path or an extra query would each mean the workstation serves effects for a
+ * tier the enrolment never named.
+ *
+ * The values are configuration, not secrets, so a refusal may quote them.
+ */
+export function validateRemoteUpEndpoints(input: {
+  readonly meshId: string;
+  readonly tenantId: string;
+  readonly endpoint: string;
+  /**
+   * The tier the enrolment record pinned. When supplied, the configured values
+   * must match it EXACTLY: a well-formed `wss://` endpoint on another host is
+   * still not the configured trusted one.
+   */
+  readonly enrolled?: RemoteUpTier;
+}): RemoteUpEndpointCheck {
+  if (!TIER_IDENTIFIER.test(input.meshId)) {
+    return {
+      ok: false,
+      reason: "invalid-mesh-id",
+      message: `${REMOTE_UP_ENROLMENT_ENV.meshId} is not a tier identifier: ${JSON.stringify(input.meshId)}`
+    };
+  }
+  if (!TIER_IDENTIFIER.test(input.tenantId)) {
+    return {
+      ok: false,
+      reason: "invalid-tenant-id",
+      message: `${REMOTE_UP_ENROLMENT_ENV.tenantId} is not a tier identifier: ${JSON.stringify(input.tenantId)}`
+    };
+  }
+  if (!WSS_ENDPOINT.test(input.endpoint)) {
+    return {
+      ok: false,
+      reason: "endpoint-not-trusted",
+      message: `${REMOTE_UP_ENROLMENT_ENV.endpoint} must be the configured trusted wss:// endpoint: ${JSON.stringify(
+        input.endpoint
+      )}`
+    };
+  }
+  if (input.enrolled !== undefined) {
+    const drifted = (["meshId", "tenantId", "endpoint"] as const).filter(
+      (field) => input[field] !== input.enrolled![field]
+    );
+    if (drifted.length > 0) {
+      return {
+        ok: false,
+        reason: "endpoint-not-trusted",
+        message: `configured tier does not match the enrolment record: ${drifted
+          .map((field) => `${REMOTE_UP_ENROLMENT_ENV[field]} is ${JSON.stringify(input[field])}, enrolled as ${JSON.stringify(input.enrolled![field])}`)
+          .join("; ")}`
+      };
+    }
+  }
+  return { ok: true };
+}
+
+/**
+ * BRIEF §3 "Startup rules": the informational warning a fresh `up` prints.
+ *
+ * A shared session is not a sandbox. Whoever drives it reaches the owner's
+ * account, credentials and files, so the warning says that in one line instead
+ * of implying remote access is scoped.
+ */
+export const OWNER_ACCESS_WARNING =
+  "warning: a shared session keeps the owner's access — the remote driver acts with your " +
+  "account, credentials and files. Share only sessions you are willing to hand over, and " +
+  "`h2a remote off` when you are done.";
+
+/**
+ * Environment variable NAMES that look like production secrets, for the
+ * warning above. Names only, sorted: a value is never read out of this
+ * environment into a log, a status line or a test failure.
+ */
+export function productionEnvironmentVariableNames(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): readonly string[] {
+  const looksLikeProduction = /^(?:PROD|PRODUCTION|LIVE)_|_(?:PROD|PRODUCTION|LIVE)($|_)|_SECRET|_TOKEN|_API_KEY|_PASSWORD|_PRIVATE_KEY|^DATABASE_URL$/;
+  return Object.keys(env)
+    .filter((name) => looksLikeProduction.test(name))
+    .sort();
+}
+
+/**
+ * The full informational block a fresh `up` prints: the owner-access warning,
+ * then the production-looking variable NAMES this environment holds. Names
+ * only, so the operator can see which credentials a remote driver would reach
+ * without the warning itself becoming the leak.
+ */
+export function ownerAccessWarningLines(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): readonly string[] {
+  const names = productionEnvironmentVariableNames(env);
+  return names.length === 0
+    ? [OWNER_ACCESS_WARNING]
+    : [
+        OWNER_ACCESS_WARNING,
+        `note: this environment holds production-looking variables: ${names.join(", ")}`
+      ];
+}
+
+export interface RemoteUpPathsOptions extends ExclusionsLocationOptions {
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  /**
+   * The tier the enrolment pinned, when a caller has it. Configured values must
+   * then equal it exactly: a well-formed `wss://` endpoint on another host is
+   * still not the trusted gate the workstation was enrolled against.
+   */
+  readonly enrolled?: RemoteUpTier;
+}
+
+/**
+ * Resolve the enrolment from the environment and the node identity from the
+ * keyring. A missing value is a named refusal, never a default: `up` must not
+ * invent a mesh, a tenant or an endpoint.
+ */
+export function resolveRemoteUpPaths(options: RemoteUpPathsOptions = {}): RemoteUpPathsResult {
+  const env = options.env ?? process.env;
+  const read = (name: string): string | null => {
+    const value = env[name];
+    return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+  };
+  const meshId = read(REMOTE_UP_ENROLMENT_ENV.meshId);
+  const tenantId = read(REMOTE_UP_ENROLMENT_ENV.tenantId);
+  const endpoint = read(REMOTE_UP_ENROLMENT_ENV.endpoint);
+  const enrolmentRef = read(REMOTE_UP_ENROLMENT_ENV.enrolmentRef);
+  const missing = [
+    meshId === null ? REMOTE_UP_ENROLMENT_ENV.meshId : null,
+    tenantId === null ? REMOTE_UP_ENROLMENT_ENV.tenantId : null,
+    endpoint === null ? REMOTE_UP_ENROLMENT_ENV.endpoint : null,
+    enrolmentRef === null ? REMOTE_UP_ENROLMENT_ENV.enrolmentRef : null
+  ].filter((name) => name !== null);
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      reason: "requires-enrolment",
+      message: `requires-enrolment: ${missing.join(", ")} unset (run \`h2a remote enrol\` first)`
+    };
+  }
+  // The tier is validated before the keyring: a configuration error is what the
+  // operator must fix, and it must not be hidden behind a missing identity.
+  const tier = validateRemoteUpEndpoints({
+    meshId: meshId!,
+    tenantId: tenantId!,
+    endpoint: endpoint!,
+    ...(options.enrolled !== undefined ? { enrolled: options.enrolled } : {})
+  });
+  if (!tier.ok) {
+    return { ok: false, reason: tier.reason, message: tier.message };
+  }
+  const key = loadNodeKey({ configDir: options.configDir, env });
+  if (key.state !== "present") {
+    return {
+      ok: false,
+      reason: "requires-node-key",
+      message: `requires-node-key: no node identity in the keyring (${key.state}); run \`h2a remote enrol\` first`
+    };
+  }
+  return {
+    ok: true,
+    enrolment: {
+      meshId: meshId!,
+      tenantId: tenantId!,
+      endpoint: endpoint!,
+      enrolmentRef: enrolmentRef!,
+      nodeId: key.nodeId
+    }
+  };
+}
+
+/** A catalogue source that publishes nothing, for a runner with no inventory. */
+export function createEmptyCatalogueSource(): TrunkCatalogueSource {
+  return {
+    startWatch: () => undefined,
+    stopWatch: () => undefined,
+    applyRevokedInstances: () => undefined,
+    setInstanceStatus: () => undefined
+  };
+}
+
+const DEFAULT_TRUNK_CLOCK: TrunkClock = {
+  now: () => Date.now(),
+  setTimeout: (fn, ms) => {
+    const timer = setTimeout(fn, ms);
+    timer.unref?.();
+    return timer;
+  },
+  clearTimeout: (handle) => {
+    clearTimeout(handle as ReturnType<typeof setTimeout>);
+  }
+};
+
+export interface RemoteUpRunnerOptions extends ExclusionsLocationOptions {
+  /** The store root holding `remote-control/link-status.json`. */
+  readonly root: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  /** The transport. Production passes `createWebSocketTrunkConnector()`. */
+  readonly connector: TrunkConnector;
+  readonly contract?: TrunkContractProvider;
+  readonly catalogue?: TrunkCatalogueSource;
+  readonly terminalConsumer?: TrunkTerminalConsumer;
+  /**
+   * BRIEF §8: the check the native host asks before every PTY effect. Absent
+   * means the terminal bridge's own deny-all stays in place, so an `up` that
+   * forgets it serves nothing rather than serving everything.
+   */
+  readonly runnerAuthority?: RunnerAuthorityCheck;
+  readonly clock?: TrunkClock;
+  /** Wall clock for authority stamps; injected by tests. */
+  readonly now?: () => number;
+  readonly catalogueClock?: CatalogueClock;
+  /**
+   * Where the qualified clock sample is read at `ready` (BRIEF §7). Omitted
+   * means the production sources; a test injects its own readings.
+   */
+  readonly qualifiedClockSources?: QualifiedNativeClockOptions;
+  /**
+   * The sampler behind that seam, for a caller that must control WHEN the
+   * sample is taken. H2 takes a fresh one at every `ready` and every strictly
+   * newer renewal, so a test injects readings here instead of spawning chronyc.
+   */
+  readonly clockSampler?: QualifiedClockSampler;
+  /**
+   * The terminal bridge serving this runner, when the caller wired one.
+   *
+   * `h2a remote off` typed in another terminal removes the opt-in and then
+   * WAITS for this agent to acknowledge the local closure; nothing answered,
+   * because nothing here listened. With the bridge handed over, this runner
+   * starts the acknowledgement controller over the same store: the removal is
+   * announced, the channels of that `sid` are closed, and the caller sees
+   * `committed` instead of a workstation latched closed for a cleanup nobody
+   * confirmed.
+   */
+  readonly terminalBridge?: Pick<
+    TerminalBridge,
+    "revokeLocal" | "openChannels" | "servedSids" | "releaseAllLeases"
+  >;
+}
+
+/**
+ * H9 (ruling Q7.2): the hard total cap of a drain. It fits strictly inside
+ * `REMOTE_RUNNER_STOP_TIMEOUT_MS = 2 000` (`runner-detached.ts:37`), so a worker
+ * that drains finishes BEFORE its caller's fallback `SIGTERM`, and inside the
+ * broker's own `KILL_BYE_WAIT_MS = 1 500` acknowledgement window
+ * (`trunk-v1-static.ts:142`).
+ */
+export const REMOTE_DRAIN_MAX_MS = 1_500 as const;
+/**
+ * Q7 (REVIEW amendment 11): the KILL path is the tight one. The broker waits
+ * 1 500 ms for the answering `bye` (`trunk-v1-static.ts:142`), so a workstation
+ * that spent 1 000 ms releasing leases first would miss that window under load;
+ * 1 000 ms total, with the `bye` flushed inside it, matches FASTLANE's kill exit
+ * budget and leaves the broker's wait untouched.
+ */
+export const REMOTE_KILL_DRAIN_MAX_MS = 1_000 as const;
+/** Q7.2: the share of the budget the lease releases may take. */
+const REMOTE_DRAIN_RELEASE_BUDGET_MS = 1_000 as const;
+
+/** What a bounded drain achieved, and what it could not finish in time. */
+export interface RemoteDrainReport {
+  /** True when every step completed inside the deadline. */
+  readonly drained: boolean;
+  readonly leasesReleased: number;
+  readonly byeFlushed: boolean;
+  readonly elapsedMs: number;
+  /** The steps that ran out of budget, in the order they are attempted. */
+  readonly timedOut?: readonly ("leases" | "bye")[];
+}
+
+export interface RemoteUpRunnerStatus {
+  /** The link state the trunk client persisted, not a second source of truth. */
+  readonly state: string;
+  readonly linkGeneration?: number;
+  readonly reason?: string;
+}
+
+export interface RemoteUpRunner {
+  /** Start the link; a refusal is returned, never thrown. */
+  start(): { readonly ok: boolean; readonly reason?: string; readonly message?: string };
+  status(): RemoteUpRunnerStatus;
+  /** `down` / `kill`: revoke every opt-in, stop the link, persist the stop. */
+  stop(reason?: string): RemoteUpRunnerStatus;
+  /**
+   * H9 (ruling Q7): the bounded exit used by `down`, `SIGTERM` and `kill`.
+   *
+   * `stop` is the local-first teardown (it never waits for anybody); `drain` is
+   * the same teardown in the ruling's ORDER, with the one thing a broker can
+   * still observe -- the final `term.ctl.state { released }` and the `bye` --
+   * given a bounded chance to travel before the process leaves.
+   */
+  drain(reason?: string, options?: { readonly deadlineMs?: number }): Promise<RemoteDrainReport>;
+  /**
+   * H9 (review amendment 11): be told when the link ends for good.
+   *
+   * The terminal bridge releases leases on these causes, but nothing told the
+   * WORKER, so a killed or superseded link left a resident process attached to
+   * a link the broker had already dropped. `null` deregisters.
+   */
+  onLinkTerminated(listener: ((cause: TrunkLinkTerminationCause) => void) | null): void;
+  readonly client: TrunkClient | null;
+  /** The exclusive runner lock, absent until a successful `start`. */
+  readonly lock: RunnerLockHandle | null;
+  /** How many previous shares the last fresh `start` revoked. */
+  readonly revokedOnStart: number;
+  /** Incarnation of the runner that owns the current authority. */
+  readonly runnerIncarnation: string | null;
+  /**
+   * REVUE PR #691 P0-2: the check the PTY boundary must ask, read LIVE from the
+   * client. `undefined` before `start` and after `stop` is the fail-closed
+   * answer: an `up` that never installed a gate authorizes nothing.
+   */
+  readonly effectGate: RunnerAuthorityCheck | undefined;
+}
+
+function countRevoked(result: ShareRevokeAllResult | undefined): number {
+  return result !== undefined && result.ok ? result.revoked : 0;
+}
+
+export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRunner {
+  const env = options.env ?? process.env;
+  const clock = options.clock ?? DEFAULT_TRUNK_CLOCK;
+  const catalogue = options.catalogue ?? createEmptyCatalogueSource();
+  let client: TrunkClient | null = null;
+  let stopped: { readonly reason: string } | null = null;
+  let lock: RunnerLockHandle | null = null;
+  let revokedOnStart = 0;
+  let runnerIncarnation: string | null = null;
+  /** H9 (amendment 11): who to tell when the link ends for good. */
+  let linkTerminationListener: ((cause: TrunkLinkTerminationCause) => void) | null = null;
+  let ackController: ShareRevocationController | null = null;
+  /**
+   * Who the acknowledgement controller must close and report: the bridge owns
+   * the channels, so it is asked for the `sid`'s open channels BEFORE the
+   * closure record is written and told about each one afterwards.
+   */
+  function startAckController(): void {
+    const bridge = options.terminalBridge;
+    if (bridge === undefined || ackController !== null) return;
+    ackController = createShareRevocationController({
+      root: options.root,
+      ...(options.now !== undefined ? { now: options.now } : {}),
+      // A host-side lease release is not observable through the bridge; the
+      // native host re-reads the runner authority per effect, which is the
+      // revocation that actually fences a PTY effect.
+      onLeaseRelease: () => undefined,
+      onTermChannelClose: () => undefined,
+      onCatalogueRemove: () => undefined,
+      onTermClosed: () => undefined,
+      getTermChannels: (sid: string) => bridge.openChannels(sid),
+      // What this agent serves is what it has open. A signal that names no sid
+      // closes every channel the bridge still holds.
+      getServedSids: () => bridge.servedSids()
+    });
+    ackController.start();
+  }
+
+  function stopAckController(): void {
+    ackController?.stop();
+    ackController = null;
+  }
+
+  function status(): RemoteUpRunnerStatus {
+    const file: TrunkLinkStatus | undefined =
+      client?.readLinkStatus() ?? readLinkStatusFile(options.root);
+    return {
+      state: stopped !== null ? "stopped" : (file?.state ?? "idle"),
+      ...(file?.linkGeneration !== undefined ? { linkGeneration: file.linkGeneration } : {}),
+      ...(stopped !== null
+        ? { reason: stopped.reason }
+        : file?.reason !== undefined
+          ? { reason: file.reason }
+          : {})
+    };
+  }
+
+  function start(): { readonly ok: boolean; readonly reason?: string; readonly message?: string } {
+    if (client !== null && stopped === null) {
+      return { ok: false, reason: "already-running" };
+    }
+    // Check the durable kill flag before touching the runner lock, shares or
+    // authority: a killed workstation must refuse immediately without side effects.
+    if (readRemoteControlKillFlag(options.root).kill) {
+      return { ok: false, reason: "killed" };
+    }
+    const paths = resolveRemoteUpPaths(options);
+    if (!paths.ok) {
+      return { ok: false, reason: paths.reason, message: paths.message };
+    }
+    if (!options.contract) {
+      return { ok: false, reason: "contract-unavailable" };
+    }
+    // BRIEF §3: exactly one runner owns the keyring/runner pair, and a fresh
+    // `up` starts with zero shared entries -- including after a revocation that
+    // failed. Both facts are decided in the same critical section: the share
+    // store is emptied while the runner lock is published, so no window exists
+    // in which a previous share survives under the new authority.
+    let revocation: ShareRevokeAllResult | undefined;
+    const claimed = acquireRunnerLock({
+      ...options,
+      onClaim: () => {
+        revocation = revokeAllShareOptIns(options);
+      }
+    });
+    if (!claimed.ok) {
+      return { ok: false, reason: claimed.reason, message: claimed.message };
+    }
+    lock = claimed.handle;
+    // A revocation that did not happen is a refusal, not a zero: opening the
+    // trunk would serve with whatever a previous runner left shared. The lock
+    // is released and the authority fenced before the caller is told.
+    if (!revocation || !revocation.ok) {
+      invalidateRunnerAuthority({ ...options });
+      lock.release();
+      lock = null;
+      runnerIncarnation = null;
+      return {
+        ok: false,
+        reason: revocation?.reason ?? "share-allowlist-unavailable",
+        ...(revocation && !revocation.ok ? { message: revocation.message } : {})
+      };
+    }
+    revokedOnStart = countRevoked(revocation);
+    // Clear any stale authority left on disk and wait for `ready` to publish
+    // the broker-authenticated identity: never publish an unauthenticated
+    // `"0"/"0"/"0"` placeholder that could be mistaken for a live grant.
+    runnerIncarnation = claimed.handle.owner.token;
+    invalidateRunnerAuthority({ ...options });
+    stopped = null;
+    client = new TrunkClient({
+      root: options.root,
+      env,
+      enrolment: paths.enrolment,
+      ...(options.configDir !== undefined
+        ? { nodeKeyOptions: { configDir: options.configDir, env } }
+        : { nodeKeyOptions: { env } }),
+      connector: options.connector,
+      contract: options.contract,
+      clock,
+      catalogue,
+      ...(options.terminalConsumer !== undefined
+        ? { terminalConsumer: options.terminalConsumer }
+        : {}),
+      // BRIEF §8: one object the consumer hands to the terminal bridge, so the
+      // effect boundary and `up` cannot disagree about who authorizes an
+      // effect. Absent keeps the bridge's deny-all.
+      ...(options.runnerAuthority !== undefined
+        ? { runnerAuthority: options.runnerAuthority }
+        : {}),
+      // `ready` republishes this same record with the broker's real identity
+      // and deadline, so both writers must address one store.
+      authorityStore: { ...options },
+      // BRIEF §7: the qualified sample is taken at the native host when this
+      // handshake becomes an authority, and the boundary judges every later
+      // deadline against that stored anchor.
+      ...(options.qualifiedClockSources !== undefined
+        ? { qualifiedClockSources: options.qualifiedClockSources }
+        : {}),
+      ...(options.clockSampler !== undefined ? { clockSampler: options.clockSampler } : {}),
+      runnerIncarnation,
+      // H9 (review amendment 11): the worker's way to learn the link is over.
+      onLinkTerminated: (info) => linkTerminationListener?.(info.cause)
+    });
+    // H7 (ruling Q6): the terminal input detects the discontinuity — it is the
+    // module with the clock and the leases — and THIS client recovers: fence,
+    // close the old link, hold off, re-handshake. Registered on the consumer
+    // because the consumer exists before the link does.
+    const recoveryClient = client;
+    options.terminalConsumer?.onClockDiscontinuity?.((info) => {
+      recoveryClient.resumeRecovery(info.reason);
+    });
+    const res = client.start();
+    if (!res.ok) {
+      // A link that never opened must not keep the slot: the next `up` would
+      // otherwise be told a runner is active when none is serving. Fence the
+      // authority FIRST, while we still own the slot: releasing the lock before
+      // the fence opens a window where a second `up` claims the slot, publishes
+      // its authority, and has it erased by this runner's late invalidate.
+      invalidateRunnerAuthority({ ...options });
+      lock?.release();
+      lock = null;
+      runnerIncarnation = null;
+      return { ok: false, ...(res.reason !== undefined ? { reason: res.reason } : {}) };
+    }
+    // The link is up, so the acknowledgment controller can now watch for the
+    // `off` another terminal types: without it nothing here ever answers the
+    // cleanup acknowledgement, and every `off` against a live worker latches
+    // the workstation closed.
+    startAckController();
+    return { ok: true };
+  }
+
+  function stop(reason = "stopped"): RemoteUpRunnerStatus {
+    stopAckController();
+    if (client !== null) {
+      client.stop(reason);
+    }
+    stopped = { reason };
+    // Fence first, revoke second: an authority that is already gone cannot
+    // authorize an effect that races the revocation write. The clock anchor
+    // goes with it: a deadline matched to a sample of a dead authority must not
+    // be reusable by the next one.
+    invalidateRunnerAuthority({ ...options });
+    clearQualifiedClockAnchor({ root: options.root });
+    revokeAllShareOptIns(options);
+    lock?.release();
+    lock = null;
+    runnerIncarnation = null;
+    return status();
+  }
+
+  /**
+   * H9 (ruling Q7): the bounded exit, in the mandatory order.
+   *
+   * The order is the whole point. The fence is FIRST and synchronous, so no
+   * effect can be authorized in the window where releases are being awaited;
+   * the releases come SECOND, while the channels and the trunk are still open,
+   * because a `term.ctl.state { released }` written after the link closed is a
+   * state the broker never reads; the `bye` comes THIRD, so the broker sees the
+   * released epoch before the link ends; the close and the cleanup come LAST.
+   *
+   * Every wait is bounded by `deadlineMs`, and the deadline covers the whole
+   * sequence rather than each step, so a slow host cannot be paid for twice.
+   */
+  async function drain(
+    reason = "down",
+    drainOptions: { readonly deadlineMs?: number } = {}
+  ): Promise<RemoteDrainReport> {
+    const deadlineMs = Math.min(
+      REMOTE_DRAIN_MAX_MS,
+      Math.max(1, drainOptions.deadlineMs ?? REMOTE_DRAIN_MAX_MS)
+    );
+    const startedAt = Date.now();
+    const timedOut: ("leases" | "bye")[] = [];
+
+    // 1. Synchronous local fence (Q7 step 1).
+    disableRemoteControlServing(options.root);
+    invalidateRunnerAuthority({ ...options });
+    clearQualifiedClockAnchor({ root: options.root });
+    revokeAllShareOptIns(options);
+    stopAckController();
+
+    // 2. Release every lease and wait for the host, while the trunk is open.
+    const bridge = options.terminalBridge;
+    const releases =
+      bridge !== undefined
+        ? await bridge.releaseAllLeases(Math.min(REMOTE_DRAIN_RELEASE_BUDGET_MS, deadlineMs))
+        : { released: 0, timedOut: false };
+    if (releases.timedOut) timedOut.push("leases");
+
+    // 3. `bye` on ch 0, then the WebSocket close in the same turn.
+    const bye = client?.stop(reason) ?? { byeSent: false };
+    if (!bye.byeSent) timedOut.push("bye");
+    // A connector that holds a socket needs one turn to leave; bounded by what
+    // is left of the budget rather than by a second timer of its own.
+    if (bye.byeSent) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    // 4. What a stopped runner must not leave behind.
+    lock?.release();
+    lock = null;
+    runnerIncarnation = null;
+    stopped = { reason };
+
+    const elapsedMs = Date.now() - startedAt;
+    return {
+      drained: timedOut.length === 0 && elapsedMs <= deadlineMs,
+      leasesReleased: releases.released,
+      byeFlushed: bye.byeSent,
+      elapsedMs,
+      ...(timedOut.length > 0 ? { timedOut } : {})
+    };
+  }
+
+  return {
+    start,
+    status,
+    stop,
+    drain,
+    onLinkTerminated(listener): void {
+      linkTerminationListener = listener;
+    },
+    get client() {
+      return client;
+    },
+    get lock() {
+      return lock;
+    },
+    get revokedOnStart() {
+      return revokedOnStart;
+    },
+    get runnerIncarnation() {
+      return runnerIncarnation;
+    },
+    get effectGate() {
+      return client?.getRunnerAuthority() ?? options.runnerAuthority;
+    }
+  };
+}
