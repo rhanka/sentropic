@@ -1,9 +1,9 @@
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { createServer, type ServerOptions } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { compileArtifactsProfile, RADAR_ARTIFACTS_PROFILE } from '@sentropic/artifacts/mcp-core';
 import { createShell } from '../../shell/svelte/host.ts';
-import { abortOnClose } from '../../server/body-admission.ts';
+import { createBodyAdmission, stopOnClose } from '../../server/body-admission.ts';
 import { createZipReader } from '../../server/adapters/zip.ts';
 import { createSiteRouter, drainBody, errorFor, publishBodyLimit } from '../../server/router.ts';
 import { rawBase, site } from './v0/server-http.ts';
@@ -27,8 +27,8 @@ export async function startUploadSite(publish: (args: unknown) => Promise<void>,
     emailVerified: true, admin: false, exp: Math.floor(Date.now() / 1000) + 600,
     scopes: ['pages:artifacts:read', 'pages:artifacts:write'] };
   const attempts = { count: 0 };
-  /** What the storage holds: a release as artifacts_list_assets describes it, or a staged file. */
-  const stored = { releaseId: '22222222-2222-4222-8222-222222222222', mimeType: 'text/html', size: 0 };
+  /** What the storage holds: a release as artifacts_list_assets describes it, one file per page, or a staged file. */
+  const stored = { releaseId: '22222222-2222-4222-8222-222222222222', mimeType: 'text/html', size: 0, others: [] as { mimeType: string; size: number }[] };
   const v1 = {
     artifacts: {
       profile: compileArtifactsProfile({ ...RADAR_ARTIFACTS_PROFILE, profileRevisionId: 'pages-artifacts.v2', resultEnvelopeVersion: 2,
@@ -44,8 +44,10 @@ export async function startUploadSite(publish: (args: unknown) => Promise<void>,
       actor: async (request: Request) => request.headers.has('authorization') ? actor : null,
       invoke: async (tool: string, args: unknown) => {
         if (tool === 'artifacts_list_assets') {
-          const { releaseId = stored.releaseId } = args as { releaseId?: string };
-          return { ...outcome, result: { status: 200, body: { releaseId, assets: [{ mimeType: stored.mimeType, size: stored.size }] } } };
+          const { releaseId = stored.releaseId, cursor = '0' } = args as { releaseId?: string; cursor?: string };
+          const files = [{ mimeType: stored.mimeType, size: stored.size }, ...stored.others];
+          const next = Number(cursor) + 1;
+          return { ...outcome, result: { status: 200, body: { releaseId, assets: files.slice(next - 1, next), ...(next < files.length && { nextCursor: String(next) }) } } };
         }
         if (tool !== 'artifacts_ensure') await publish(args);
         return outcome;
@@ -59,8 +61,15 @@ export async function startUploadSite(publish: (args: unknown) => Promise<void>,
     browserUpload: false, readOnly: false, mcpAuth: null,
   } as unknown as Site;
   const mode = (older ? { legacy: older.legacy } : { v1 }) as { v1: Site };
-  const stopping = new AbortController();
-  const route = createSiteRouter({ stopping: stopping.signal, shell: createShell(site, rawBase, 'v0'), zip: createZipReader(), ...mode,
+  const admission = createBodyAdmission();
+  /** Emits `wait` with the answer to come, once a request has asked for its turn. */
+  const line = new EventEmitter<{ wait: [{ answer: Promise<boolean> }] }>();
+  const wait: typeof admission.wait = (...asked) => {
+    const answer = admission.wait(...asked);
+    line.emit('wait', { answer });
+    return answer;
+  };
+  const route = createSiteRouter({ admission: { ...admission, wait }, shell: createShell(site, rawBase, 'v0'), zip: createZipReader(), ...mode,
     auth: { session: async () => older?.session ?? null } as unknown as SiteOptions['auth'],
     comments: { enabled: false } as SiteOptions['comments'], ready: async () => undefined });
   const server = createServer(options, async (req, res) => {
@@ -73,11 +82,11 @@ export async function startUploadSite(publish: (args: unknown) => Promise<void>,
     res.writeHead(response.status, Object.fromEntries(response.headers));
     res.end(Buffer.from(await response.arrayBuffer()));
   });
-  abortOnClose(server, stopping);
+  stopOnClose(server, admission);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   return {
-    attempts, stored, server, port: (server.address() as AddressInfo).port,
+    attempts, line, stored, server, port: (server.address() as AddressInfo).port,
     close: async () => {
       const closed = once(server, 'close');
       server.close();

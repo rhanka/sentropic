@@ -11,6 +11,10 @@ export const maxWaiting = 32;
 /** The upload page commits four files at a time, and an account has at most eight uploads open. */
 export const maxWaitingPerOwner = 8;
 export const maxWaitMs = 45_000;
+/** JSON that the requests in line may hold together, for all and for one account: each keeps its own, already parsed.
+ * 32 of 0.5 MiB, made of small objects, ended Pages beside the largest text. */
+export const maxWaitingBytes = 4 * 1024 * 1024;
+export const maxWaitingBytesPerOwner = 1024 * 1024;
 /** Values one JSON text may hold: a publication of 40 files has about a hundred. */
 export const maxJsonValues = 100_000;
 // The content one JSON publication may hold, text or inline `bytes: [0..255, ...]`. To change a
@@ -32,23 +36,25 @@ export const maxEditedOtherBytes = 14 * 1024 * 1024;
  * A request that already sends its large body cannot wait: `claim` answers at once. One that
  * only reads stored files holds a small JSON, so `wait` gives it the place in its turn.
  */
-export function createBodyAdmission(stopping?: AbortSignal) {
+export function createBodyAdmission() {
   let holder: IncomingMessage | undefined;
-  const line: { req: IncomingMessage; owner: string; end: (granted: boolean) => void }[] = [];
+  let stopped = false;
+  const line: { req: IncomingMessage; owner: string; bytes: number; end: (granted: boolean) => void }[] = [];
   /** False when another request holds the place. A holder may ask again. */
   const claim = (req: IncomingMessage) => {
     holder ??= req;
     return holder === req;
   };
-  stopping?.addEventListener('abort', () => { for (const { end } of [...line]) end(false); }, { once: true });
   return {
     claim,
-    /** False when the line is full, for all or for this account, when the turn does not come in time, when the
-     *  client left or when the server stops. */
-    async wait(req: IncomingMessage, owner: string) {
+    /** `bytes`: the size of the JSON of the request. False when the line is full, for all or for this account, when the
+     *  turn does not come in time, when the client left or when the server stops. */
+    async wait(req: IncomingMessage, owner: string, bytes: number) {
       if (claim(req)) return true;
-      if (stopping?.aborted || req.socket.destroyed || line.length >= maxWaiting ||
-        line.filter((other) => other.owner === owner).length >= maxWaitingPerOwner) return false;
+      const own = line.filter((other) => other.owner === owner);
+      const weight = (turns: typeof line) => turns.reduce((sum, turn) => sum + turn.bytes, bytes);
+      if (stopped || req.socket.destroyed || line.length >= maxWaiting || own.length >= maxWaitingPerOwner ||
+        weight(line) > maxWaitingBytes || weight(own) > maxWaitingBytesPerOwner) return false;
       return new Promise<boolean>((resolve) => {
         const end = (granted: boolean) => {
           clearTimeout(timer);
@@ -57,7 +63,7 @@ export function createBodyAdmission(stopping?: AbortSignal) {
           resolve(granted);
         };
         const left = () => end(false);
-        const turn = { req, owner, end };
+        const turn = { req, owner, bytes, end };
         const timer = setTimeout(left, maxWaitMs);
         req.socket.on('close', left);
         line.push(turn);
@@ -65,18 +71,27 @@ export function createBodyAdmission(stopping?: AbortSignal) {
     },
     release(req: IncomingMessage) {
       if (holder !== req) return;
+      // The 'close' of a client that has just left may not have run yet.
+      while (line[0]?.req.socket.destroyed) line[0].end(false);
       const [next] = line;
       holder = next?.req;
       next?.end(true);
     },
+    /** Refuses those who wait, and those who come. The holder goes on. */
+    stop() {
+      stopped = true;
+      for (const { end } of [...line]) end(false);
+    },
   };
 }
 
+export type BodyAdmission = ReturnType<typeof createBodyAdmission>;
+
 /** Ends the line as soon as the server closes: a stopping program has less time than a request may wait. */
-export function abortOnClose(server: Server, stopping: AbortController) {
+export function stopOnClose(server: Server, admission: Pick<BodyAdmission, 'stop'>) {
   const close = server.close.bind(server);
   server.close = (done) => {
-    stopping.abort();
+    admission.stop();
     return close(done);
   };
 }
