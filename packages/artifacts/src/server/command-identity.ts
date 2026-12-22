@@ -16,7 +16,8 @@ export interface CommandIdentity {
 /**
  * Frozen, except the bytes at `payload.files[].bytes` (`Uint8Array`): they are a copy that the
  * package made before the hash, never the array of the caller. Whoever receives a command must
- * treat them as read-only.
+ * treat them as read-only, and must not clone or serialize the command: it lives in one process. Only
+ * `text` and lists of integers cross a boundary.
  */
 export interface EffectiveArtifactCommand {
   readonly operation: ArtifactCommandOperation;
@@ -79,11 +80,17 @@ export function createRadarKeyDerivation(config: { readonly storageScopeId: stri
 
 export const commandDigest = orderedDigest;
 
+/** A host that is wired to another derivation is reported before any fault of the caller. */
+function requireDerivation(profile: CompiledArtifactsProfile, derivation: ArtifactKeyDerivationBinding): void {
+  if (derivation.algorithm !== profile.profile.rules.keyDerivationAlgorithm) throw new Error('profile/derivation mismatch');
+}
+
 /** No caller hash, actor, scope, transport or audit identifier enters this API through arguments. */
 export function createArtifactCommand(profile: CompiledArtifactsProfile, name: string, args: unknown,
   authority: ArtifactCommandAuthority, derivation: ArtifactKeyDerivationBinding,
   envelopeKey?: string, options?: { deferPrecondition: true }): EffectiveArtifactCommand {
   assertCompiledArtifactsProfile(profile);
+  requireDerivation(profile, derivation);
   return commandFromNormalized(profile, name, profile.validate(name, args, envelopeKey, options), authority, derivation);
 }
 
@@ -95,7 +102,7 @@ export function commandFromNormalized(profile: CompiledArtifactsProfile, name: s
   normalized: Readonly<Record<string, JsonValue>>, authority: ArtifactCommandAuthority,
   derivation: ArtifactKeyDerivationBinding): EffectiveArtifactCommand {
   assertCompiledArtifactsProfile(profile);
-  if (derivation.algorithm !== profile.profile.rules.keyDerivationAlgorithm) throw new Error('profile/derivation mismatch');
+  requireDerivation(profile, derivation);
   if (!['artifacts_ensure', 'artifacts_publish', 'artifacts_set_access', 'artifacts_delete', 'artifacts_revert',
     'artifacts_commit_upload', 'artifacts_publish_bundle',
     'artifacts_publish_bundle_v2'].includes(name)) throw new ArtifactProfileInputError(true);

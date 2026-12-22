@@ -34,6 +34,13 @@ describe('content bytes', () => {
     expect(profile.validators.validateFileEntry(args({ bytes }).files[0])).toBe(false);
   });
 
+  it('should refuse a list longer than any release before reserving memory for it', () => {
+    const before = process.memoryUsage().arrayBuffers;
+    expect(() => profile.validate('artifacts_publish', args({ bytes: new Array(64 * MIB + 1) }))).toThrowError(refused);
+    expect(() => profile.validate('artifacts_publish', args({ bytes: new Array(2 ** 31) }))).toThrowError(refused);
+    expect(process.memoryUsage().arrayBuffers - before).toBeLessThan(MIB);
+  });
+
   it('should accept the bytes of a validated publication again, and only where content stands', () => {
     const normalized = profile.validate('artifacts_publish', args({ text: 'é' }));
     const bytes = bytesOf(normalized);
@@ -64,13 +71,15 @@ describe('content bytes', () => {
     // Decoded from a buffer, so that the string is flat before the measure, as a parsed request is.
     ['text', { text: Buffer.alloc(4 * MIB, '<p>0123456789</p>').toString('utf8') }],
     ['bytes', { bytes: Array.from({ length: 4 * MIB }, (_, i) => i % 256) }],
-  ])('should add less than one heap byte per byte of %s', (_name, content) => {
+    // On Node 26, 0.4 for the text and 0.25 for the list. With lists of numbers it was 447 and 497, so the
+    // bound leaves room for another engine and still catches one list rebuilt from the content.
+  ])('should add less than two heap bytes per byte of %s', (_name, content) => {
     const value = args(content);
     command(args({ text: 'warm up' }));
     const allocated = () => (getHeapStatistics() as unknown as { total_allocated_bytes: number }).total_allocated_bytes;
     const before = allocated();
     expect(before).toBeGreaterThan(0);
     command(value);
-    expect((allocated() - before) / (4 * MIB)).toBeLessThan(1);
+    expect((allocated() - before) / (4 * MIB)).toBeLessThan(2);
   });
 });

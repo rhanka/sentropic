@@ -849,7 +849,7 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
           if (capability === 'artifacts_publish') {
             files = normalized.edits !== undefined
               ? await editedFiles(artifactId, invocation, normalized.edits as unknown as EditOperation[], input.expectedCurrentReleaseId)
-              : (normalized.files as Record<string, JsonValue>[]).map((file) => ({
+              : (command!.payload.files as Record<string, JsonValue>[]).map((file) => ({
                 path: file.path as string, mimeType: file.mimeType as string, bytes: file.bytes as unknown as Uint8Array,
               }));
             if (normalized.edits !== undefined) {
@@ -1034,7 +1034,7 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
           // Resolve the files/assets union BEFORE any commit step: one missing,
           // expired or digest-mismatched asset fails the whole publish and commits nothing.
           const { files, origins, uploadPins } = await resolveBundleAssets(invocation, artifactId, {
-            files: (normalized.files ?? []) as Record<string, JsonValue>[],
+            files: (command!.payload.files ?? []) as Record<string, JsonValue>[],
             assets: (normalized.assets ?? []) as Record<string, JsonValue>[],
           }, { allowExtendedForms: false, keepUnmodifiedPaths: false, expectedCurrentReleaseId: null });
           const outcome = await publication.publishFinalized({
@@ -1079,7 +1079,7 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
           const replay = await publication.replayFinalized(input);
           if (replay !== undefined) return commitOutcome(replay, artifactId, meta, state => { commitState = state; }, invocation.storageScopeId);
           const resolved = await resolveBundleAssets(invocation, artifactId, {
-            files: (normalized.files ?? []) as Record<string, JsonValue>[],
+            files: (command!.payload.files ?? []) as Record<string, JsonValue>[],
             assets: (normalized.assets ?? []) as Record<string, JsonValue>[],
           }, { allowExtendedForms: true,
             keepUnmodifiedPaths: normalized.keepUnmodifiedPaths === true,

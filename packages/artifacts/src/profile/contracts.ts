@@ -73,6 +73,7 @@ export interface CompiledArtifactsProfile extends EffectiveArtifactProfile {
    * The normalized arguments, frozen. Content is the one exception to both the JSON types and the freeze:
    * `files[].bytes` is a `Uint8Array`, which `Object.freeze` refuses. Each call returns its own copy of
    * the bytes, so a write to the input or to another result never changes this one.
+   * The result lives in one process: do not clone it or write it as JSON, the bytes would not be accepted again.
    */
   validate(name: string, args: unknown, envelopeKey?: string,
     options?: { deferPrecondition: true }): Readonly<Record<string, JsonValue>>;

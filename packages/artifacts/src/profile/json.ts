@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { JsonValue } from '../contracts.js';
 import { ArtifactProfileInputError } from './contracts.js';
+import { SERVER_MAX_TOTAL_BYTES } from '../server/publication-limits.js';
 
 /** Reject before UTF-8 conversion can replace an unpaired code unit. */
 export function assertWellFormed(value: string): void {
@@ -37,8 +38,12 @@ export function utf8Bytes(text: string): Uint8Array {
 export function contentSize(file: Record<string, unknown>): number {
   return Object.hasOwn(file, 'text') ? Buffer.byteLength(file.text as string, 'utf8') : (file.bytes as Uint8Array).byteLength;
 }
-/** Undefined unless every entry is an integer from 0 to 255: the ordinary copy then refuses it as before. */
+/**
+ * Undefined unless every entry is an integer from 0 to 255: the ordinary copy then refuses it as before.
+ * A list longer than any release is refused before the memory for it is reserved.
+ */
 function packBytes(list: readonly unknown[]): Uint8Array | undefined {
+  if (list.length > SERVER_MAX_TOTAL_BYTES) throw new ArtifactProfileInputError();
   const bytes = new Uint8Array(list.length);
   for (let i = 0; i < list.length; i++) {
     const entry = list[i];
@@ -48,9 +53,13 @@ function packBytes(list: readonly unknown[]): Uint8Array | undefined {
   return own(bytes);
 }
 
-/** Where a copy stands on the way to `files[].bytes` of a publication; bytes exist nowhere else. */
-export type ContentPlace = 'arguments' | 'files' | 'file' | 'bytes';
+/**
+ * Where a copy stands on the way to `files[].bytes` of a publication; bytes exist nowhere else in arguments.
+ * `digest` is not a place of the caller: it accepts the bytes of the package at any depth, only to hash them.
+ */
+export type ContentPlace = 'arguments' | 'files' | 'file' | 'bytes' | 'digest';
 function placeOf(parent: ContentPlace | undefined, key: string): ContentPlace | undefined {
+  if (parent === 'digest') return parent;
   if (parent === 'arguments' && key === 'files') return 'files';
   return parent === 'file' && key === 'bytes' ? 'bytes' : undefined;
 }
@@ -68,10 +77,12 @@ export function copyJson(value: unknown, place?: ContentPlace, ancestors = new S
     const bytes = isPackageBytes(value) ? own(new Uint8Array(value)) : Array.isArray(value) ? packBytes(value) : undefined;
     if (bytes) return bytes as unknown as JsonValue;
   }
+  if (place === 'digest' && isPackageBytes(value)) return value as unknown as JsonValue;
   ancestors.add(value);
   try {
     if (Array.isArray(value)) {
-      return Array.from(value, (entry) => copyJson(entry, place === 'files' ? 'file' : undefined, ancestors));
+      const entryPlace = place === 'files' ? 'file' : place === 'digest' ? place : undefined;
+      return Array.from(value, (entry) => copyJson(entry, entryPlace, ancestors));
     }
     if (!isRecord(value) || Object.getOwnPropertySymbols(value).length) throw new ArtifactProfileInputError();
     const out: Record<string, JsonValue> = {};
@@ -137,6 +148,7 @@ export function ownedDigest(value: unknown): string {
   flush();
   return hash.digest('hex');
 }
+/** Digest of any plain JSON value, or of a command: its bytes count as the list of integers they stand for. */
 export function orderedDigest(value: unknown): string {
-  return ownedDigest(copyJson(value));
+  return ownedDigest(copyJson(value, 'digest'));
 }
