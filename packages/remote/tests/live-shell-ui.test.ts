@@ -39,8 +39,9 @@ function connStateFrame(
   control: 'active' | 'killed' | 'quarantined' | 'recovery-required',
   latches: readonly ('killed' | 'quarantined' | 'recovery-required')[],
   brokerFencePending = false,
+  recoveryAvailable = false,
 ) {
-  return { t: 'conn.state' as const, ch: 0 as const, mode, control, controlGrant: false, latches, recoveryAvailable: false, brokerFencePending, persisted: true, stateGeneration: null };
+  return { t: 'conn.state' as const, ch: 0 as const, mode, control, controlGrant: false, latches, recoveryAvailable, brokerFencePending, persisted: true, stateGeneration: null };
 }
 
 function makeFetch(responses: Record<string, { status: number; body?: unknown }>) {
@@ -888,6 +889,25 @@ test('should hide the connection commands while a latch locks the site and show 
   assert.equal(root.querySelector('.st-codeSnippet code'), null);
   fixture.sockets[0].emit(connStateFrame('full', 'active', []));
   assert.equal(root.querySelector('.st-codeSnippet code')?.textContent, connectText);
+});
+
+test('should hide the connection commands while a latch locks the site even with a workstation connected', async (t) => {
+  const fixture = browserFixture();
+  const app = mountRemote(fixture.root, fixture);
+  t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
+  app.setSiteConnection(siteConnection);
+  fixture.sockets[0].ready();
+  const root = fixture.root;
+  fixture.sockets[0].emit(snapshotPart(1, 'studio', 'a', [work]));
+  fixture.sockets[0].emit(snapshotEnd(2, 'studio', 'a'));
+  assert.equal(root.querySelector('.st-empty-state__title')?.textContent, 'Select a session');
+  fixture.sockets[0].emit(connStateFrame('restricted', 'recovery-required', ['recovery-required'], false, true));
+  assert.equal(root.querySelector('.st-empty-state__message')?.textContent,
+    'The site is locked. Use the button at the top of this page first; no workstation can connect before that.');
+  assert.equal(root.querySelector('.st-codeSnippet code'), null);
+  assert.deepEqual([...root.querySelectorAll('button')].filter(b => /copy/i.test(b.textContent ?? '')), []);
+  fixture.sockets[0].emit(connStateFrame('full', 'active', []));
+  assert.equal(root.querySelector('.st-empty-state__title')?.textContent, 'Select a session');
 });
 
 test('should hide the connection commands while the predecessor barrier is pending', async (t) => {
