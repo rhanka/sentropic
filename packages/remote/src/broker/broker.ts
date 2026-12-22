@@ -167,6 +167,7 @@ const maxBrowserChannels = 32;
 const maxTrunkChannels = 24;
 const maxSegmentBytes = 4 * 1024 * 1024;
 const offlineCatalogue = { rows: [], truncatedRows: 0, offline: true };
+const emptyCatalogue = { rows: [], truncatedRows: 0 };
 
 interface Identity {
   generation: Generation;
@@ -3528,7 +3529,11 @@ export class RemoteBroker {
     const offlineNodes = new Set<string>();
     for (const node of this.#nodes.values()) {
       if (!node.revision || !sameScope(browser.session, node.attachment)) continue;
-      const slice = node.link?.catalogueReady ? this.#visibleSlice(node.attachment) : offlineCatalogue;
+      // Only a dropped link is marked offline; a link up with a failed
+      // catalogue clears the rows without proposing a reconnect `up`.
+      const slice = node.link?.catalogueReady ? this.#visibleSlice(node.attachment)
+        : node.link === undefined ? offlineCatalogue
+        : emptyCatalogue;
       if (slice) {
         entries.push({ nodeId: node.attachment.nodeId, revision: node.revision, slice });
         if (slice.offline) offlineNodes.add(node.attachment.nodeId);
