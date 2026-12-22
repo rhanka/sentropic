@@ -33,9 +33,14 @@ const FLAGS = { key: { type: "string" }, queue: { type: "string" }, model: { typ
 /* The flags the signature covers, in the order the envelope carries them. */
 const ARG_NAMES = ["key", "queue", "model", "label", "order", "pid", "seq", "source", "conductor-uuid",
   "exit-code", "outcome", "active", "slot", "account", "hold-reason"];
-/* Schema v2 keys (H1b), each on the one verb whose line may carry it, read from the schema's own V2_KEYS. */
-const V2_FLAG_VERB: Readonly<Record<string, string>> = Object.fromEntries(Object.entries(V2_KEYS)
-  .flatMap(([verb, keys]) => keys.map(name => [name.replace(/[A-Z]/gu, upper => `-${upper.toLowerCase()}`), verb])));
+/* Schema v2 keys (H1b), each on the one verb whose line may carry it, read from the schema's own V2_KEYS.
+   P13-4 (P14): computed inside `parseVerb` from the live table — an
+   import-time snapshot froze empty when this module evaluated before
+   `registerWebjobs`, silently accepting every flag on every verb. */
+function v2FlagVerb(): Readonly<Record<string, string>> {
+  return Object.fromEntries(Object.entries(V2_KEYS)
+    .flatMap(([verb, keys]) => keys.map(name => [name.replace(/[A-Z]/gu, upper => `-${upper.toLowerCase()}`), verb])));
+}
 
 /** A refusal: the exit code, plus a static reason the caller may see. */
 export class Refusal extends Error {
@@ -70,7 +75,7 @@ export function parseVerb(argv: readonly string[]): { verb: Verb; values: Record
     throw new Refusal(64, (error as Error).name === "TypeError" ? "unknown flag" : "malformed flag value");
   }
   if (parsed.positionals.length > 0) throw new Refusal(64, "unexpected positional argument");
-  if (Object.entries(V2_FLAG_VERB).some(([flag, on]) => parsed.values[flag] !== undefined && on !== verb)) throw new Refusal(64, "a flag is not accepted on this verb");
+  if (Object.entries(v2FlagVerb()).some(([flag, on]) => parsed.values[flag] !== undefined && on !== verb)) throw new Refusal(64, "a flag is not accepted on this verb");
   return { verb, values: parsed.values };
 }
 

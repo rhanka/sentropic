@@ -675,7 +675,10 @@ export async function bridgeCentralMcpStdio(options) {
     // PORT-EDGE: inject (P8)
     trackReadModule ??= import('../../inject-ports.js');
     void trackReadModule.then(({ TRACK_READ_TOOL_DESCRIPTORS, callTrackReadTool }) => {
-      trackReadNames ??= new Set(TRACK_READ_TOOL_DESCRIPTORS.map(tool => tool.name));
+      // P13-4 (P14): rebuild while empty — a memo frozen on the
+      // pre-registration (empty) descriptor set never healed, so
+      // Track reads were never answered locally for the bridge life.
+      if (!trackReadNames || trackReadNames.size === 0) trackReadNames = new Set(TRACK_READ_TOOL_DESCRIPTORS.map(tool => tool.name));
       if (!trackReadNames.has(name)) { track(dispatch(message, entry)); return; }
       try {
         const result = callTrackReadTool({ cwd: options.workspaceRoot ?? process.cwd() }, name, args);

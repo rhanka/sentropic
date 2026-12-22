@@ -14,8 +14,9 @@ lists 0.44.0 as latest, so all change sets first ship together in
   (`INJECTION_MANIFEST`, 20 `registerX` seams, `assertInjected()`). Every
   host edge (Track, Focus, `@sentropic/h2a-runtime` loaders, webjobs) and
   host asset/entrypoint paths (`registerHostPaths`) are registered by the
-  embedding host at startup; no module in the ported tree loads
-  `@sentropic/h2a-runtime` or `@sentropic/track` by name (focus publish,
+  embedding host at startup; no production path in the ported tree
+  loads `@sentropic/h2a-runtime` or `@sentropic/track` by name
+  (caller-supplied test seams excluded) (focus publish,
   canevas and loop adapters, remote-agent catalogue/terminal,
   human-output, the pty actuator, the Track package probe and the Focus
   runtime-dependency list all go through `inject-ports.ts` seams,

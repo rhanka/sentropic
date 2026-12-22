@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 // PORT-EDGE: inject (P13/F2)
-import { tryResolvePeerPackage } from "../../inject-ports.js";
+import { isInjectionRegistered, tryResolvePeerPackage } from "../../inject-ports.js";
 
 import type { H2ALaunchContext, H2ASession } from "../../session.js";
 import { classifyCliCommand } from "../onboarding-core.js";
@@ -81,13 +81,19 @@ type NativeTerminalState = {
 
 let cachedNativeTerminalOpPath: string | null | undefined;
 
-function nativeTerminalOpPath(): string | undefined {
+/** Exported for the P13-3 registration-order regression test. */
+export function nativeTerminalOpPath(): string | undefined {
   if (cachedNativeTerminalOpPath !== undefined) {
     return cachedNativeTerminalOpPath ?? undefined;
   }
   // PORT-EDGE: inject (P13/F2): the peer entry resolves in host scope
   // via the registered resolver; an absent peer or seam degrades to
   // "no native-terminal op", exactly as the old direct resolve did.
+  // P13-3 (P14): never memoise a miss while the resolver seam is
+  // unregistered — "not registered yet" is not "peer absent", and the
+  // permanent null silently killed native-terminal actuation until
+  // restart for any entry that probed before the composition root.
+  if (!isInjectionRegistered("registerPeerPackageResolver")) return undefined;
   const entry = tryResolvePeerPackage("@sentropic/h2a-runtime");
   if (entry === undefined) {
     cachedNativeTerminalOpPath = null;
