@@ -68,10 +68,10 @@ When no workstation is connected, the Remote page shows the commands of PATH §2
   - [x] Serve `{ endpoint, meshId, tenantId, enrolmentRef }` on the authenticated site-connection endpoint, without requiring the client profile.
   - [x] No `packages/remote/package.json` bump: private package, CI bump gate skips it (`BR01-EX1`).
 
-- [ ] **Lot 3 — UI: empty page builds the real commands**
-  - [ ] `packages/remote/src/ui/catalogue/empty.ts`: build the §2.3 commands from the site values with safe shell quoting; name missing values and show no broken command.
-  - [ ] `packages/remote/src/ui/catalogue/index.ts` and `packages/remote/src/ui/shell/app.ts`: pass the typed values through.
-  - [ ] Keep the copy button, its failure message and the existing design-system classes.
+- [x] **Lot 3 — UI: empty page builds the real commands**
+  - [x] `packages/remote/src/ui/catalogue/empty.ts`: build the §2.3 commands from the site values with safe shell quoting; name missing values and show no broken command.
+  - [x] `packages/remote/src/ui/catalogue/index.ts` and `packages/remote/src/ui/shell/app.ts`: pass the typed values through.
+  - [x] Keep the copy button, its failure message and the existing design-system classes.
 
 - [ ] **Lot 4 — Final validation**
   - [ ] `make -f packages/remote/Makefile test-remote ENV=test-remote-empty-page`
