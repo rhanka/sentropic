@@ -27,7 +27,7 @@ import { randomBytes } from "node:crypto";
 
 import { syncDirectory } from "../identity/durable.js";
 import { withLockSync } from "../local-files/locks.js";
-import { classifyLiveness, makeLockRec, me, parseLockRec, procStartInfo, type LockRec } from "../local-files/succession-lock.js";
+import { classifyLiveness, endedInThisBoot, makeLockRec, me, parseLockRec, type LockRec } from "../local-files/succession-lock.js";
 import type { NodeKeyOptions } from "./keyring.js";
 import { resolveNodeKeyDir } from "./keyring.js";
 
@@ -144,18 +144,7 @@ function ownerProvenDead(record: RunnerLockRecord): boolean {
   const seen = record.provenance;
   if (seen === undefined) return pidIsAbsent(record.pid);
   if (seen === "malformed") return false;
-  const self = me();
-  if (seen.boot !== null && seen.boot === self.boot && seen.ns !== null && seen.ns === self.ns) {
-    if (pidIsAbsent(seen.pid)) return true;
-    const start = procStartInfo(seen.pid)?.start;
-    if (
-      seen.start !== null && start !== undefined && seen.timeNs !== null && seen.timeNs === self.timeNs &&
-      seen.start.startsWith("proc:") && start.startsWith("proc:") && seen.start !== start
-    ) {
-      return true;
-    }
-  }
-  return classifyLiveness(seen, self, { protocol: "identity" }).verdict === "dead";
+  return endedInThisBoot(seen) || classifyLiveness(seen, me(), { protocol: "identity" }).verdict === "dead";
 }
 
 function readRecord(path: string): RunnerLockRecord | null {

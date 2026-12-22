@@ -21,6 +21,7 @@
   - [x] A refused handshake writes its state and `err` code to `link-status.json`; `status` says what the owner must do for `recovery-required` (`local-h2a-remote-handshake-status.spec.ts`, red before 7 of 7).
   - [x] `.runner.lock` is reclaimed when its owner is proven dead on this host, pid reuse included, and never in doubt (`local-h2a-remote-runner-lock-reclaim.spec.ts`, red before 6 of 11). Consumer note: the h2a test `remote-agent-r4-runner-lock.test.js` pins the exact keys of the record and must accept `provenance`.
   - [x] `up` releases the worker's stderr pipe and returns; it never answers `ok` without `linkEstablished` and a `notice` (`local-h2a-remote-up-return.spec.ts`, real processes, red before 6 of 7).
+  - [x] `down` waits for the last status write, signals only between writes, and leaves neither lock nor quarantine (`local-h2a-remote-down-last-write.spec.ts`, real slow worker, red before 3 of 3; the fourth case covers the new lock removal).
 
 ## Scope / Guardrails
 - [ ] Scope limited to `packages/cluster-mesh/**`, `BRANCH.md`, the lockfiles (`package-lock.json`, `api/package-lock.json`, `scripts/ci/tool-locks.json`, `packages/cluster-mesh/tests/storage/cold-workspace.sh`, packaging fixture), and the explicit exceptions below.

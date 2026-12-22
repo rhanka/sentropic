@@ -31,7 +31,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { classifyLiveness, makeLockRec, me, parseLockRec, type LockRec } from "./succession-lock.js";
+import { classifyLiveness, endedInThisBoot, makeLockRec, me, parseLockRec, type LockRec } from "./succession-lock.js";
 import { syncDirectory } from "../identity/durable.js";
 import { currentRequestLockBudget } from "../handover/mutation.js";
 
@@ -452,6 +452,45 @@ function acquire(
     return { ok: false };
   }
   return { ok: false, lastSeen: owner };
+}
+
+/**
+ * Remove the lock, and the private staging files, left by a process the CALLER
+ * itself ended. Returns whether the lock was removed.
+ *
+ * A reclaim infers a death, so it keeps a quarantine copy. Here the caller names
+ * the exact pid it ended, and the record must agree: that pid, this boot, and a
+ * process that is gone. Anything else is left to the normal reclaim.
+ */
+export function removeLockOfEndedProcess(lockPath: string, pid: number): boolean {
+  const leftBy = (path: string): LockCapture | undefined => {
+    const seen = capture(path);
+    if (!seen || seen.stat.uid !== process.geteuid?.()) return undefined;
+    const left = tryParseOwner(seen.raw.toString("utf8"));
+    return left?.pid === pid && left.provenance?.pid === pid && endedInThisBoot(left.provenance) ? seen : undefined;
+  };
+  try {
+    const dir = dirname(lockPath);
+    for (const name of readdirSync(dir)) {
+      if (!name.startsWith(`${basename(lockPath)}.tmp-`)) continue;
+      const staging = leftBy(join(dir, name));
+      if (staging) release(join(dir, name), staging);
+    }
+    const seen = leftBy(lockPath);
+    if (!seen) return false;
+    // The same guard as a reclaim, so the two never work on the lock together.
+    const guardPath = `${lockPath}.recovery`;
+    const guard = acquire(guardPath, hostname(), {}, 1);
+    if (!guard.ok) return false;
+    try {
+      if (!unchanged(lockPath, seen)) return false;
+      unlinkSync(lockPath);
+      syncDirectory(dir);
+      return true;
+    } finally { release(guardPath, guard.owned); }
+  } catch {
+    return false; // the normal reclaim still applies
+  }
 }
 
 function delay(ms: number): Promise<void> {
