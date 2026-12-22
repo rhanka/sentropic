@@ -22,10 +22,23 @@ import type { StorageScope } from '../contracts.js';
 import { IndexedHistory } from '../indexed-history.js';
 import { IndexedMap } from '../indexed-map.js';
 import { CanonicalOwnershipError } from '../instance-ownership.js';
+import { createStagedRootData, type StagedRootData } from '../staged-state.js';
 import type { SqliteEngine } from './engine.js';
 import type { AppendJournalSegmentInput, DurableSnapshotRow } from './journal.js';
 import { ensureCanonicalOwnedTable } from './schema.js';
 import { hasScopeRows, readScopeRows, scopeChanges, SQLITE_SCOPE_ROWS_HEADER, writeScopeChanges } from './scope-rows.js';
+
+/** Whether a commit changed the part of the root that stays in memory: barrier,
+ * coverage, purge job, hold. The event and receipt logs grow at every commit,
+ * even one that changes nothing, so they do not count. */
+const attachmentChanged = (before: unknown, after: unknown): boolean => {
+  if (before === after || (after as StagedRootData | undefined)?.kind !== 'staged-root-v1') return false;
+  const { journal: _journal, audit: _audit, projections, policy, kind: _kind, ...indexed } = after as StagedRootData;
+  const was = (before as StagedRootData | undefined) ?? createStagedRootData();
+  return policy !== was.policy || projections.deltaCount !== was.projections.deltaCount
+    || Object.entries(indexed).some(([name, value]) =>
+      !(value as IndexedMap<unknown>).changesSince(was[name as keyof typeof indexed] as IndexedMap<unknown>).next().done);
+};
 
 /** The whole scope in one `cm_scopes` row: still read, no longer written. */
 export const SQLITE_SCOPE_SNAPSHOT_VERSION = '1';
@@ -268,7 +281,10 @@ export class SqliteStateBackend extends MemoryBackend {
     const checks = this.pendingCommitChecks.get(key) ?? [];
     const committed = this.committed.get(key);
     let changes = state ? scopeChanges(committed?.root ?? null, state) : null;
-    const changed = changes !== null && changes.upserts.length + changes.deletes.length > 0;
+    // A change that stays in memory still writes the header: SQLite must
+    // accept the commit before anyone sees it.
+    const changed = state !== undefined && changes !== null
+      && (changes.upserts.length + changes.deletes.length > 0 || attachmentChanged(committed?.root.attachment, state.attachment));
     if (!changed && !pendingJournal && !pendingEffects) {
       // Nothing to write, so no transaction and no disk sync: run the same
       // checks as the transactional path (staged checks, then the pre-commit

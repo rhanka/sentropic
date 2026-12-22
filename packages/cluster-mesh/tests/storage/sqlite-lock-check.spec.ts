@@ -51,7 +51,8 @@ describe('SQLite lock check', { timeout: 60_000 }, () => {
       const { ino } = statSync(f.path);
       assert.ok(ino > 0);
       // The process is alive and answers, but no longer excludes writers.
-      f.kernel.engine.db.exec('PRAGMA locking_mode = NORMAL');
+      // SQLite keeps an exclusive lock as long as the file is in WAL mode.
+      f.kernel.engine.db.exec('PRAGMA journal_mode = DELETE; PRAGMA locking_mode = NORMAL');
       f.kernel.engine.db.prepare('SELECT COUNT(*) AS count FROM cm_meta').get();
       assert.equal(inspectSqliteWriterExclusivity(f.path).ownerPid, null);
       await assert.rejects(b.readHead('seed'), { code: 'terminal-loss' });
