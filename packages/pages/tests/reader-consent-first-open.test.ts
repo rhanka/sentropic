@@ -280,7 +280,7 @@ test('a grant for a malformed releaseId is refused as a mismatch', async (t) => 
   assert.equal(refusal.code, 'release_mismatch');
 });
 
-test('browser e2e: create then open immediately, consent then the published frame opens', { timeout: 180_000 }, async (t) => {
+test('browser e2e: create then open immediately, the published frame opens with no consent click', { timeout: 180_000 }, async (t) => {
   // The document and gate reads are served fresh; the grant's re-read hits the
   // lagging replica, exactly the first-opening window from production.
   const { call, idp, port } = await start(t, new LaggyS3Store(2, STALE_READS));
@@ -292,11 +292,13 @@ test('browser e2e: create then open immediately, consent then the published fram
   assert.equal(created.status, 201, created.body);
   const { url } = JSON.parse(created.body);
   const page = await openPagesBrowser(t, port, session);
+  // Opening the page records the consent: no screen, no button.
+  const grants: number[] = [];
+  page.on('response', (response) => { if (new URL(response.url()).pathname === '/reader-consents/grant') grants.push(response.status()); });
   await page.goto(url);
-  const consent = page.getByRole('button', { name: 'Allow reader' });
-  await consent.waitFor();
-  await consent.click();
   const reader = page.frameLocator('iframe.published-page');
   await reader.getByRole('heading', { name: 'Browser first open' }).waitFor();
   assert.equal(await page.locator('.reader-error').count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Allow reader' }).count(), 0);
+  assert.equal(grants.at(-1), 204);
 });
