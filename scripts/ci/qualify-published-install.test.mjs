@@ -239,6 +239,16 @@ test('a consumer resolving a vulnerable parse5 outside engram fails the qualific
   assert.match(readReport(reportDir).problems.join('\n'), /vulnerable parse5 7\.3\.0/);
 });
 
+test('a missing, truncated or empty post-install lock fails the qualification closed', async () => {
+  // The core import runs before the final parse5 check, so the fixture can damage its consumer's lock.
+  for (const [label, damage] of [['missing', "fs.rmSync('package-lock.json', { force: true });"], ['truncated', "fs.writeFileSync('package-lock.json', '{\"packages\":');"], ['empty', "fs.writeFileSync('package-lock.json', '{}');"]]) {
+    const host = build({ name: `@fx/lock-${label}` }, { 'index.js': `import fs from 'node:fs'; ${damage} export default 1;` });
+    const reportDir = tmp('qrep-');
+    assert.equal(await probe({ tarball: host, reportDir }), 1, label);
+    assert.match(readReport(reportDir).problems.join('\n'), /post-install package-lock\.json is missing, unreadable or empty/, label);
+  }
+});
+
 // ---- post-publication PEERS: registry-not-yet-visible errors are retried within the budget, others fail at once
 function peerHost() {
   const peer = build({ name: '@fx/lagpeer', version: '1.0.0' }, { 'index.js': 'export const p = 1;' });

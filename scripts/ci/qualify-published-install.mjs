@@ -251,6 +251,12 @@ export function applyEngramParse5Override(dir) {
 export const vulnerableParse5 = (lock, semver = loadSemver()) => Object.entries(lock)
   .filter(([key, entry]) => /(^|\/)node_modules\/parse5$/.test(key) && semver.lt(entry.version, PATCHED_PARSE5))
   .map(([key, entry]) => `${key} resolved vulnerable parse5 ${entry.version} (GHSA-wp8c-jm64-5g84)`);
+// Fails closed: an installed consumer always has at least one node_modules entry in its lock.
+const installedParse5Problems = (dir, semver) => {
+  const lock = lockEntries(dir);
+  if (!Object.keys(lock).some((key) => key.startsWith('node_modules/'))) return ['post-install package-lock.json is missing, unreadable or empty; parse5 versions cannot be checked'];
+  return vulnerableParse5(lock, semver);
+};
 
 export async function qualify(opts) {
   const semver = loadSemver();
@@ -462,7 +468,7 @@ export async function qualify(opts) {
       if (r.status !== 0) report.problems.push(`optional peer install failed: ${name}@${version}`);
     }
     if (report.peersAdded.length) report.treeAfter = tree(consumer, env, log);
-    report.problems.push(...vulnerableParse5(lockEntries(consumer.dir), semver));
+    report.problems.push(...installedParse5Problems(consumer.dir, semver));
     for (const e of entries.filter((x) => x.status === 'runtime')) {
       for (const r of importEntry(consumer, e, env, log)) {
         report.entrypoints.push({ phase: 'all', ...r });
