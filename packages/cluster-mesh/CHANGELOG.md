@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.47.0
+
+- New command `cluster-mesh` and its local service, `sentropic-mesh`: one systemd user unit (`assets/local`),
+  one process per module, private Unix sockets and no network listener. The `messaging` module, which runs the
+  installed h2a central, is delivered off.
+- Workstation memory, the first module: the CLIs of an enrolled folder record the owner's requests, the owner's
+  answers in dialogs and their own final answers, and receive a recall block when a session starts, whichever CLI
+  wrote the content. `cluster-mesh memory` gives `enrol`, `status`, `doctor`, `recall`, `attach`, `detach`,
+  `revoke`, `disable` and `hook`. Nothing is recorded before the owner enrols a folder in a terminal. See
+  `docs/memory-workstation.md`.
+- The SQLite storage keeps one row per record, so the cost of a write no longer grows with the journal. A file of
+  an earlier version is converted by its first write, and an earlier version then refuses it (`open-refused`).
+- The SQLite writer reads `/proc/locks` again before it declares its lock lost.
+- A session turn and its event are written in one transaction.
+- Skips `0.46.0`, claimed by #1311.
+
 ## 0.45.0
 
 - Add the structured session profile, watch and conformance vectors to `./trunk` (resynced from the `0.32.0` Remote chat candidate onto `0.44.0`, reserving `0.43.0` for the modal-hints fix).

@@ -159,8 +159,9 @@ that leaf is imported. `loadArtifactsMcp` from `./loaders/mcp` acquires the same
 provider through the module registry. The root entry remains usable without it.
 
 The memory builtin and explicit-host stdio command are described in
-[Memory MCP](docs/memory-mcp.md). The published `@sentropic/engram` 0.28.0 peer
-is qualified in [published peer qualification](docs/memory-mcp-candidate.md).
+[Memory MCP](docs/memory-mcp.md). The table above gives the
+supported `@sentropic/engram` range; the record of the 0.28.0 qualification is in
+[published peer qualification](docs/memory-mcp-candidate.md).
 The memory of a workstation, shared by its CLIs, is described in
 [Workstation memory](docs/memory-workstation.md).
 
