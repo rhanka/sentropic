@@ -582,10 +582,25 @@ test('the application role holds no table privilege on the audit trail and only 
       0,
       'reconciliation runs for remote_app with no orphan intent',
     );
+    await witness.inspect(async admin => {
+      await admin.query(`insert into audit.events(event, count, payload, op_id, phase, broker_generation, boot_id)
+        values ('sx-input-intent', 1, '{}', 'chat-a', 'intent', 0, 'old'),
+               ('sx-permission-intent', 1, '{}', 'chat-b', 'intent', 0, 'old')`);
+      const reconcile = "select audit.reconcile_unmatched_intents(1::bigint, 'boot-x') as result";
+      assert.equal((await application.query(reconcile)).rows[0].result, 2);
+      assert.equal((await application.query(reconcile)).rows[0].result, 0);
+      const { rows } = await admin.query(`select op_id, payload->>'operation' as operation,
+          payload->>'outcome' as outcome from audit.events
+        where phase = 'outcome' and op_id in ('chat-a','chat-b') order by op_id`);
+      assert.deepEqual(rows, [
+        { op_id: 'chat-a', operation: 'sx-input-intent', outcome: 'uncertain' },
+        { op_id: 'chat-b', operation: 'sx-permission-intent', outcome: 'uncertain' },
+      ]);
+    });
   } finally {
     await application.end();
   }
-  assert.equal(await rowCount(), 1);
+  assert.equal(await rowCount(), 5);
 });
 
 test('the sink reports readiness from its probe and caches it for ten seconds', async () => {

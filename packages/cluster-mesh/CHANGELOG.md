@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.44.1
+## 0.45.1
 
 - Restore two user-facing help texts in the workstation terminal modal
   detectors that were lost versus the old h2a hints (h2a request « 0 nouveau
@@ -15,9 +15,15 @@
   change). Patch bump required by the enforce-package-bump gate
   (src/workstation/terminal/modal-detectors.ts changed). Version history:
   originally 0.36.1 above main's 0.36.0, re-bumped to 0.37.1 after PR #1300
-  (0.37.0) merged, 0.41.1 after PR #1209 (0.41.0) merged, now 0.44.1 after
-  PR #1309 (0.44.0) merged — next free patch above main's 0.44.0
-  (`0.45.0` taken by #1279).
+  (0.37.0) merged, 0.41.1 after PR #1209 (0.41.0) merged, 0.44.1 after
+  PR #1309 (0.44.0) merged, now 0.45.1 after PR #1279 (0.45.0) merged —
+  conductor-allocated above main's 0.45.0 (0.45.2=#1293, 0.45.3=#1304);
+  npm published verified `0.45.0`.
+
+## 0.45.0
+
+- Add the structured session profile, watch and conformance vectors to `./trunk` (resynced from the `0.32.0` Remote chat candidate onto `0.44.0`, reserving `0.43.0` for the modal-hints fix).
+- Accept only one-use `allow` or `deny` in `sx.permission`. Both framing and schema validation refuse `allow-once` and `allow-always`.
 
 ## 0.44.0
 

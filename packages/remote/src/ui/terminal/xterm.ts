@@ -11,6 +11,7 @@ export interface TerminalSurface {
   readonly rows: number;
   write(bytes: Uint8Array, reply: ((data: string) => void) | undefined, done: () => void): void;
   reset(): void;
+  hostSize?(cols: number, rows: number): void;
   setInputEnabled(enabled: boolean): void;
   focus(): void;
   dispose(): void;
@@ -32,11 +33,21 @@ export function installOutputPolicy(terminal: Pick<Terminal, 'parser'>, reply: (
 
 export const createXterm: MountTerminal = (host, callbacks) => {
   const tokens = host.ownerDocument.defaultView!.getComputedStyle(host);
-  const foreground = tokens.getPropertyValue('--st-semantic-text-inverse').trim();
+  const token = (name: string) => tokens.getPropertyValue('--st-terminal-' + name).trim();
+  const foreground = token('fg') || tokens.getPropertyValue('--st-semantic-text-inverse').trim();
+  const ansi = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white',
+    'brightBlack', 'brightRed', 'brightGreen', 'brightYellow', 'brightBlue', 'brightMagenta', 'brightCyan', 'brightWhite'];
+  const palette = Object.fromEntries(ansi.flatMap((name, index) => {
+    const color = token('ansi-' + index);
+    return color ? [[name, color]] : [];
+  }));
   const terminal = new Terminal({
     cols: 40, rows: 18, scrollback: 2000, fontSize: 13, disableStdin: true,
     fontFamily: tokens.getPropertyValue('--st-font-mono').trim(),
-    theme: { background: tokens.getPropertyValue('--st-semantic-surface-inverse').trim(), foreground, cursor: foreground },
+    theme: {
+      ...palette, background: token('bg') || tokens.getPropertyValue('--st-semantic-surface-inverse').trim(),
+      foreground, cursor: token('cursor') || foreground, selectionBackground: token('selection') || undefined,
+    },
     linkHandler: { activate() {} },
   });
   const fit = new FitAddon();
@@ -45,7 +56,10 @@ export const createXterm: MountTerminal = (host, callbacks) => {
   installOutputPolicy(terminal, (data) => replyToOutput?.(data));
   terminal.open(host);
   fit.fit();
-  const resize = new ResizeObserver(() => fit.fit());
+  let recovering = false;
+  const resize = new ResizeObserver(() => {
+    if (!recovering && host.clientWidth && host.clientHeight) fit.fit();
+  });
   resize.observe(host);
 
   // onData also carries device responses. Only source input from DOM events.
@@ -96,6 +110,12 @@ export const createXterm: MountTerminal = (host, callbacks) => {
     get cols() { return terminal.cols; },
     get rows() { return terminal.rows; },
     write(bytes, reply, done) { queue.push({ bytes, reply, done }); drain(); },
+    hostSize(cols, rows) {
+      if (cols < 1 || rows < 1 || cols > 1000 || rows > 1000) return;
+      recovering = true;
+      host.dataset.hostGrid = 'true';
+      terminal.resize(cols, rows);
+    },
     reset() {
       // CAN cancels a partial escape sequence before RIS resets the display.
       replyToOutput = undefined;
