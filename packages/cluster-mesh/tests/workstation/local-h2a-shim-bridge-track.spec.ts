@@ -24,12 +24,14 @@
  * once. An unknown `track_*` name must still fall through to
  * central once the memo is populated.
  */
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import {
+  hostPathsFromPackageRoot,
+  registerHostPaths,
   registerTrackMcp,
   resetInjectionsForTesting,
 } from '../../src/workstation/local/h2a/inject-ports.js';
@@ -54,7 +56,10 @@ function registerFixtureTrack(): void {
 
 type RpcMessage = {
   id?: number | string | null;
-  result?: { content?: { type: string; text: string }[] };
+  result?: {
+    content?: { type: string; text: string }[];
+    serverInfo?: { name?: string; version?: string };
+  };
   error?: { message?: string; data?: { code?: string } };
 };
 
@@ -159,6 +164,31 @@ describe('lazy shim bridge Track reads (P14-1)', () => {
       const first = await bridge.trackRead(1);
       expect(first.error, JSON.stringify(first)).toBeUndefined();
       expect(first.result?.content?.[0]?.text).toBe(LOCAL_TEXT);
+    } finally {
+      await bridge.stop();
+    }
+  }, 30_000);
+
+  // C1: the initialize handshake (`serverInfo.version`, and the
+  // `x-h2a-bridge-version` header from the same `shimBuildInfo()`
+  // value) carries the injected host's version, never a copy compiled
+  // into this package.
+  it('serverInfo carries the injected host version (C1)', async () => {
+    const hostRoot = mkdtempSync(join(scratch, 'host-'));
+    mkdirSync(join(hostRoot, 'registry'), { recursive: true });
+    writeFileSync(join(hostRoot, 'package.json'), JSON.stringify({ name: '@sentropic/h2a', version: '9.9.9-c1-fixture' }));
+    writeFileSync(join(hostRoot, 'registry', 'entries.v1.json'), JSON.stringify({ format: 'sentropic.registry-package/v1', entries: [] }));
+    registerHostPaths(hostPathsFromPackageRoot(hostRoot));
+    const bridge = startBridge();
+    try {
+      bridge.send({
+        id: 0,
+        method: 'initialize',
+        params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'fixture', version: '1' } },
+      });
+      const reply = await bridge.waitFor(0);
+      expect(reply.error, JSON.stringify(reply)).toBeUndefined();
+      expect(reply.result?.serverInfo?.version).toBe('9.9.9-c1-fixture');
     } finally {
       await bridge.stop();
     }
