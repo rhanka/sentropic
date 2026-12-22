@@ -2,9 +2,11 @@
 
 ## 0.46.0
 
-(Main carried the `./trunk` changes below as its 0.45.0 candidate, without
-this port; npm still lists 0.44.0 as latest, so both change sets first ship
-together in 0.46.0.)
+(Main carried the `./trunk` changes below as its 0.45.0 candidate and the
+modal-detector help-text fix as its 0.45.1 candidate, without this port;
+npm still lists 0.44.0 as latest, so all three change sets first ship
+together in 0.46.0. `0.47.0` stays allocated to the workstation-memory
+service PR.)
 
 - New public subpath `./workstation/local/h2a`: the verbatim h2a
   local-workstation port with a typed host-injection API
@@ -18,6 +20,18 @@ together in 0.46.0.)
   deep patterns (`/*`, `/*.js`, `/*.mjs`) were removed before publication
   because the published-install qualification gate only admits enumerable
   exports, each import-probed in a clean consumer (P8c).
+- Restore two user-facing help texts in the workstation terminal modal
+  detectors that were lost versus the old h2a hints (h2a request « 0 nouveau
+  code spécifique h2a. Tout est cluster mesh »; source of truth:
+  h2a REVIEW-1229-r4-helium §2 and `onboarding-core.ts:375`/`:431-432` on h2a
+  origin/main). `cli-hooks-review-required` again documents the Codex option
+  '3. Continue without trusting (hooks won't run)' with the
+  '(persistence not verified)' caveat, and the Vibe `cli-update-modal-blocking`
+  hint again gives the runnable command `vibe update`, the env var
+  `VIBE_ENABLE_UPDATE_CHECKS=false`, and `enable_update_checks = false` in
+  ~/.vibe/config.toml. Detector codes and reasons are unchanged (no contract
+  change). Carried on main as the unpublished 0.45.1 candidate; first ships
+  here in 0.46.0.
 - Add the structured session profile, watch and conformance vectors to `./trunk` (resynced from the `0.32.0` Remote chat candidate onto `0.44.0`, reserving `0.43.0` for the modal-hints fix).
 - Accept only one-use `allow` or `deny` in `sx.permission`. Both framing and schema validation refuse `allow-once` and `allow-always`.
 

@@ -143,7 +143,8 @@ case "$CM_ACTION" in
       npm pack --loglevel error --pack-destination "$consumer" >/dev/null
       cp -R tests "$consumer/tests"
       cd "$consumer"
-      printf '%s\n' '{"private":true,"type":"module"}' > package.json
+      # TEMPORARY (BRP5-EX2, GHSA-wp8c-jm64-5g84): remove once engram publishes on parse5 >= 8.1.1.
+      printf '%s\n' '{"private":true,"type":"module","overrides":{"@sentropic/engram":{"parse5":"8.1.1"}}}' > package.json
       node /source/scripts/ci/locked-consumer.mjs --ignore-scripts --no-audit --no-fund ./sentropic-cluster-mesh-*.tgz \
         @sentropic/engram@0.36.0 vitest@4.1.5 pg@8.22.0 >/dev/null
       # Fixture relative paths target installed declarations/runtime/assets.

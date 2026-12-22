@@ -38,6 +38,8 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
     section.append(header);
     if (rows.size) {
       const hasWorkspaces = [...rows.values()].some((row) => typeof row.workspaceId === 'string' && row.workspaceId.length > 0);
+      // The site gives this id, without a name, to sessions that name no workspace.
+      const isPersonal = (row: CatalogueRow) => !row.workspaceName && row.workspaceId?.startsWith('personal:') === true;
       const renderRow = (list: HTMLElement, row: CatalogueRow) => {
         const item = Object.assign(document.createElement('li'), { className: 'st-navItem st-navItem--depth0' });
         const name = row.name || (fr ? 'Session sans nom' : 'Unnamed session');
@@ -64,7 +66,7 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
         }
         const content = Object.assign(document.createElement('span'), { className: 'st-selectableRow__content' });
         const wsCaption = row.workspaceName ?? row.workspaceLabel;
-        const caption = [row.cliHost, hasWorkspaces ? undefined : wsCaption, enabled ? undefined : row.workStatus].filter(Boolean).join(' · ');
+        const caption = [row.cliHost, hasWorkspaces && !isPersonal(row) ? undefined : wsCaption, enabled ? undefined : row.workStatus].filter(Boolean).join(' · ');
         const state = enabled ? row.workStatus : row.excluded ? (fr ? 'Partage désactivé' : 'Sharing off') : fr ? 'Terminal indisponible' : 'Terminal unavailable';
         group.sessions.push({ id, title: name, agent: row.cliHost, status: state, disabled: !enabled });
         const tone = enabled && /^(working|running|busy|active|au travail)$/i.test(state) ? 'info' : 'neutral';
@@ -82,7 +84,7 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
         const groups = new Map<string, { label: string; items: CatalogueRow[] }>();
         for (const row of rows.values()) {
           const id = row.workspaceId || '_unscoped';
-          const label = row.workspaceName ?? row.workspaceLabel ?? (fr ? 'Espace inconnu' : 'Unknown workspace');
+          const label = isPersonal(row) ? (fr ? 'Personnel' : 'Personal') : row.workspaceName ?? row.workspaceLabel ?? (fr ? 'Espace inconnu' : 'Unknown workspace');
           const group = groups.get(id) ?? { label, items: [] };
           group.items.push(row);
           groups.set(id, group);

@@ -58,7 +58,7 @@ export interface StepUpProof {
   readonly purpose: StepUpPurpose | string;
   readonly targetId: string;
   readonly expiresAtMs: number;
-  /** Optional upper bound for the resulting connection grant (defaults to expiresAtMs). */
+  /** Optional end of the consumed authorization (defaults to expiresAtMs). It bounds when control may start, never how long it lasts. */
   readonly authorizationExpiresAtMs?: number;
   readonly binding?: StepUpBinding;
   readonly meshId?: string;
