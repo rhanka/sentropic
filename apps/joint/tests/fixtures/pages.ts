@@ -18,6 +18,9 @@ const oneRow = Buffer.concat([
   message('C', Buffer.from('SELECT 1\0')), idle,
 ]);
 
+/** Simple queries belong to the comments, which this database refuses: Pages must serve without them. */
+const refused = Buffer.concat([message('E', Buffer.from('SERROR\0C0A000\0Mnot here\0\0')), idle]);
+
 /** The smallest PostgreSQL that Pages accepts as ready. It can go away and come back. */
 export async function startDatabase(t: TestContext) {
   const sockets = new Set<Socket>();
@@ -28,8 +31,9 @@ export async function startDatabase(t: TestContext) {
     socket.on('close', () => { sockets.delete(socket); });
     socket.on('data', (data) => {
       if (!started) { started = true; socket.write(Buffer.concat([message('R', int(4, 0)), idle])); return; }
-      // Each query ends with a Sync message: 'S' and its fixed length.
-      if (data.subarray(-5).equals(Buffer.from([0x53, 0, 0, 0, 4]))) socket.write(oneRow);
+      // 'Q' is a simple query. The others end with a Sync message: 'S' and its fixed length.
+      if (data[0] === 0x51) socket.write(refused);
+      else if (data.subarray(-5).equals(Buffer.from([0x53, 0, 0, 0, 4]))) socket.write(oneRow);
     });
   });
   const port = await freePort();
