@@ -7,7 +7,7 @@ import {
   ENROL_APPROVE_PURPOSE as approve, ENROL_DENY_PURPOSE as deny,
 } from '@sentropic/cluster-mesh/node-enrolment';
 import type { LiveAuth } from '../auth/site-login-live.ts';
-import { clientProfilePath, enrollmentCommandPath, type VerifiedClientProfile } from '../config/client-profile.ts';
+import { clientProfilePath, siteConnection, siteConnectionPath, type VerifiedClientProfile } from '../config/client-profile.ts';
 import { remoteMounts, type StepUpGatePort } from '../ports/remote.ts';
 import { stepUpDonePath } from './control-routes.ts';
 import type { Enrollment } from './enrollment-store.ts';
@@ -46,11 +46,15 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
     });
   });
 
-  app.get(enrollmentCommandPath, async c => {
-    if (!clientProfile) return json(404, 'profile-unavailable');
+  app.get(siteConnectionPath, async c => {
     const owner = await siteLogin.verifyOwnerSession(c.req.raw);
     if (!owner || !auth.claims.get(owner.siteSessionId)) return json(401, 'session-required');
-    return Response.json({ command: clientProfile.command });
+    return Response.json(siteConnection({
+      endpoint: authority.binding.endpoint,
+      meshId: authority.binding.meshId,
+      tenantId: owner.tenantId,
+      enrolmentRef: enrollment.enrolmentRef,
+    }));
   });
 
   for (const path of [signed + 'open', signed + 'poll', paths.status, paths.refreshChallenge, paths.refresh]) {

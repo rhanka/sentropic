@@ -27,13 +27,13 @@ When no workstation is connected, the Remote page shows the commands of PATH §2
   - `packages/remote/tests/interop-gate/**`
   - `packages/remote/tests/browser-gate/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `packages/remote/package.json` (version bump only, see `BR01-EX1`)
+  - none (`packages/remote/package.json` is `private`, so the CI bump gate skips it)
 - **Exception process**:
   - Declare exception ID `BRxx-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
   - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
-- `BR01-EX1` / `attention`: reason — `rules/workflow.md` Package Publication requires a `packages/remote/package.json` version bump for any `src/**` change (CI `enforce-package-bump`); impact — one-line patch bump `0.1.0` to `0.1.1`; rollback — revert the bump commit, publication gate then blocks merge until re-applied.
+- `BR01-EX1` / `acknowledge`: no version bump — `packages/remote/package.json` is `"private": true`, and the CI `enforce-package-bump` job skips private packages (`.github/workflows/ci.yml` bump check).
 - `BR01-F1` / `acknowledge`: the enrolment command endpoint needs the client profile, which preprod does not have (PATH §2.5); the site-connection values come from the existing server configuration instead (`endpoint`, `meshId`, `tenantId`, `enrolmentRef`).
 
 ## AI Flaky tests
@@ -56,17 +56,17 @@ When no workstation is connected, the Remote page shows the commands of PATH §2
   - [x] Read PATH §2.3, §4 gap 9, §6 lot D (read-only file outside this clone).
   - [x] Trace `setCommand`/`update` callers and the sources of endpoint, mesh id, tenant id, enrolment reference.
 
-- [ ] **Lot 1 — Red tests for the truthful empty page**
-  - [ ] Update `packages/remote/tests/live-shell-ui.test.ts`: no-workstation state shows the §2.3 commands in English and French, copied exactly.
-  - [ ] Update `packages/remote/tests/live-shell-ui.test.ts`: connected workstation with no session shows only the share command.
-  - [ ] Add unit tests: shell quoting escapes a quote breakout, refuses control characters, names each missing value.
-  - [ ] Add `packages/remote/tests/site-connection.test.ts` for the typed server values (no secret, no owner id).
-  - [ ] Run the scoped tests and record the red evidence.
+- [x] **Lot 1 — Red tests for the truthful empty page**
+  - [x] Update `packages/remote/tests/live-shell-ui.test.ts`: no-workstation state shows the §2.3 commands in English and French, copied exactly.
+  - [x] Update `packages/remote/tests/live-shell-ui.test.ts`: connected workstation with no session shows only the share command.
+  - [x] Add unit tests: shell quoting escapes a quote breakout, refuses control characters, names each missing value.
+  - [x] Add `packages/remote/tests/site-connection.test.ts` for the typed server values (no secret, no owner id).
+  - [x] Run the scoped tests and record the red evidence (both files failed on the old code: missing exports).
 
 - [ ] **Lot 2 — Server: typed non-secret site-connection values**
-  - [ ] Expose the enrolment reference from the existing enrollment store configuration.
-  - [ ] Serve `{ endpoint, meshId, tenantId, enrolmentRef }` on the authenticated site-connection endpoint, without requiring the client profile.
-  - [ ] Bump `packages/remote/package.json` patch version (`BR01-EX1`).
+  - [x] Expose the enrolment reference from the existing enrollment store configuration.
+  - [x] Serve `{ endpoint, meshId, tenantId, enrolmentRef }` on the authenticated site-connection endpoint, without requiring the client profile.
+  - [x] No `packages/remote/package.json` bump: private package, CI bump gate skips it (`BR01-EX1`).
 
 - [ ] **Lot 3 — UI: empty page builds the real commands**
   - [ ] `packages/remote/src/ui/catalogue/empty.ts`: build the §2.3 commands from the site values with safe shell quoting; name missing values and show no broken command.
