@@ -311,8 +311,8 @@
 - **Forbidden Paths**: every other path, including `scripts/ci/optional-peer-pins.json`.
 - **Exception process**:
   - [x] `BRP5-EX1` (granted by the conductor): temporary `parse5` 8.1.1 override in the published-install qualification, only under `@sentropic/engram`.
-    - Rationale: published `@sentropic/engram@0.36.0` pins `parse5` 7.3.0 exactly, and no committed lock serves that version any more, so the cluster-mesh install lane fails with ETARGET.
-    - Impact: the lane qualifies engram with the patched parser and fails if any other `parse5` below 8.1.1 is resolved. Real consumers of cluster-mesh still resolve `parse5` 7.3.0 through engram 0.36.0 until engram publishes a fixed release.
+    - Rationale: published `@sentropic/engram@0.36.0` pins `parse5` 7.3.0 exactly, and no covered lock or catalog profile serves that version any more, so the cluster-mesh install lane fails with ETARGET.
+    - Impact: the lane qualifies engram with the patched parser and fails if any other `parse5` below 8.1.1 is resolved, or if the post-install lock is missing, unreadable or empty. Real consumers of cluster-mesh still resolve `parse5` 7.3.0 through engram 0.36.0 until engram publishes a fixed release.
     - Rollback: remove the override as soon as engram publishes on `parse5` >= 8.1.1; reverting the commit restores the previous script.
 
 ### Plan / Todo (lot-based)
@@ -325,17 +325,21 @@
   - [x] `make test-api-security-sca ENV=test-sec-parse5-b` and `make test-ui-security-sca ENV=test-sec-parse5-b`
   - [x] `make test-security-sca-gate ENV=test-sec-parse5`: 0 unregistered findings.
   - [x] `make ci-build-e2e-target REGISTRY=local ENV=e2e-sec-parse5`: image built, Chromium probe passed with glib 2.88.4-r1.
-  - [ ] `make test-e2e-security-container REGISTRY=local ENV=e2e-sec-parse5`: `unverified` locally, the scanner returned no report (see `BRP5-FL3`); CI decides.
+  - [ ] `make test-e2e-security-container REGISTRY=local ENV=e2e-sec-parse5`: `unverified` locally (see `BRP5-FL3`); proven by CI job `security-container-e2e`.
   - [x] `make qualify-published-install PKG=@sentropic/cluster-mesh@0.45.0` with the CI peer list: pass, `parse5` 8.1.1 under engram.
-  - [ ] `make test-qualify-published-install ENV=test-sec-parse5`: the three new tests pass; five existing tests fail locally with `kill EACCES`, identically on the unmodified script (see `BRP5-FL3`); CI decides.
+  - [ ] `make test-qualify-published-install ENV=test-sec-parse5`: the four new tests pass, the fail-closed one seen red first; five existing tests fail locally with `kill EACCES`, identically on the unmodified script (see `BRP5-FL3`); proven by CI job `validate-publishable-manifests`.
   - [x] `make test-ci-lockfile-installs ENV=test-sec-parse5`: 32/32.
   - [x] `make test-pages SCOPE="tests/head-prefix.test.ts tests/artifact-frame.test.ts" ENV=test-sec-parse5-pages`: 32/32.
-  - [ ] `make test-pages ENV=test-sec-parse5`: 315 tests reported ok, but the local run did not exit (see `BRP5-FL3`); CI decides.
-  - [ ] `make test-ui API_PORT=8742 UI_PORT=5142 MAILDEV_UI_PORT=1042 ENV=test-sec-parse5` (jsdom 24 with parse5 8)
-  - [ ] `make typecheck-skills test-skills ENV=test-sec-parse5` (image-size) and `make typecheck-cluster-mesh ENV=test-sec-parse5` (engram profile)
+  - [ ] `make test-pages ENV=test-sec-parse5`: 315 tests reported ok, but the local run did not exit (see `BRP5-FL3`); proven by CI job `validate-pages`.
+  - [x] `make test-ui API_PORT=8742 UI_PORT=5142 MAILDEV_UI_PORT=1042 ENV=test-sec-parse5` (jsdom 24 with parse5 8): local image build lost its daemon connection; CI job `test-ui` passed on `24f150d66`.
+  - [x] `make typecheck-skills test-skills ENV=test-sec-parse5` (image-size): CI job `validate-skills` passed on `24f150d66`.
+  - [ ] `make typecheck-cluster-mesh ENV=test-sec-parse5` (engram profiles): proven by CI jobs `validate-cluster-mesh (*)`.
+  - [ ] Merge condition (review of `24f150d66`): on the final head, `security-container-e2e`, the install lane, `validate-pages`, `test-ui`, `validate-skills` and the cluster-mesh typecheck are all green.
 - [ ] **Lot 5 — PR**: push, open a draft PR, do not merge. No UAT: no user-facing surface changes.
 
 ### Feedback Loop
 - [x] `BRP5-FL1` — `acknowledge`: install lane ETARGET handled through `BRP5-EX1`; the conductor asks engram for a fixed release.
 - [x] `BRP5-FL2` — `acknowledge` (owner decision, 2026-12-21): register entry `npm_audit_ci_catalog_zod_high` renewed for two weeks (review_due 2027-01-04), this entry only. Retirement is not part of this branch: raise the auth-hono floor and move its tests to a zod 4 release, and override zod in the comments profile.
 - [ ] `BRP5-FL3` — `attention`: the local host blocks two checks. Its AppArmor profile denies signals to child processes (`kill EACCES`, documented next to `PAGES_TEST_APPARMOR` in the Makefile). The container scan target also mounts `/var/run/docker.sock`, while the image was built through the `kiri` socket; the first scan answered "No such image". Both checks must be read from CI.
+- [ ] `BRP5-FL4` — `blocked` (owner decision): GHSA-fc4x-77cm-c82f (promzard, no fixed release) now fails `security-sca-gate` for the npm CLI bundle in `e2e/npm-toolchain` and in the CI catalog. This branch does not touch those files and adds no register entry for it.
+- [x] `BRP5-FL5` — `acknowledge`: no committed positive-path fixture for the engram override. It would need the public registry for `parse5` 8.1.1 inside an offline suite; the real `@sentropic/cluster-mesh@0.45.0` qualification covers that path.
