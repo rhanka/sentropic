@@ -1,0 +1,21 @@
+# Remote's preprod overlay with Pages in the same pod.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: sentropic-apps-remote-preprod
+resources:
+  - ../preprod
+components:
+  - ../../joint
+# The same object as the one of the pod `pages` (sentropic-apps, remote-preprod), name and
+# hash included. Not immutable: the API would refuse to undo that on the way back.
+configMapGenerator:
+  - name: pages-v0
+    literals:
+      - PUBLIC_URL=https://preprod.pages.sent-tech.ca
+      - PAGES_RAW_BASE=preprod.pages.sent-tech.ca
+      - PAGES_ARTIFACTS=on
+      - PAGES_COMMENTS=on
+      - OIDC_ISSUER=https://preprod.auth.sent-tech.ca
+      - OIDC_CLIENT_ID=pages
+      - S3_PREFIX=preprod
+      - SESSION_TTL_HOURS=168
