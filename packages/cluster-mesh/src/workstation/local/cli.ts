@@ -3,7 +3,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { callLocalSocket, LocalCallError } from './client.js';
 import type { LocalServiceStatus } from './service.js';
-import { localServicePaths } from './paths.js';
+import { assertPrivateDirectory, localServicePaths } from './paths.js';
 
 // Only light imports above: hooks go through this file at every turn of a CLI.
 
@@ -12,6 +12,7 @@ const CONTROL_CALL_MS = 50_000;
 const USAGE_TEXT = `Usage: cluster-mesh <command>
   serve                              run the local service, sentropic-mesh
   status [--json]                    show the service and its modules
+  doctor                             check the folders, the service and its modules
   enable|disable|restart <module>    module: memory or messaging
   memory <command>                   commands of the memory module`;
 
@@ -101,6 +102,33 @@ async function changeModule(deps: LocalCliDeps, operation: string, module: strin
   return status.modules[module as 'memory' | 'messaging'].state === 'running' ? DONE : FAILED;
 }
 
+async function doctor(deps: LocalCliDeps): Promise<number> {
+  const paths = localServicePaths(deps.env, deps.uid);
+  let healthy = true;
+  const check = async (name: string, action: () => unknown): Promise<unknown> => {
+    try {
+      const value = await action();
+      deps.out(`ok    ${name}`);
+      return value;
+    } catch (error) {
+      healthy = false;
+      deps.out(`error ${name}: ${codeOf(error)}`);
+      return undefined;
+    }
+  };
+  await check('state folder', () => assertPrivateDirectory(paths.stateDir, deps.uid));
+  await check('runtime folder', () => assertPrivateDirectory(paths.runtimeDir, deps.uid));
+  const status = await check('service', () => control(deps, 'status')) as LocalServiceStatus | undefined;
+  for (const [name, module] of Object.entries(status?.modules ?? {})) {
+    if (!module.enabled) deps.out(`off   ${name}`);
+    else await check(name, () => { if (module.state !== 'running') throw new LocalCallError(module.reason ?? module.state); });
+  }
+  if (status?.modules.memory.enabled) {
+    await check('memory socket', () => callLocalSocket(paths.memorySocket, deps.uid, { operation: 'status' }, { timeoutMs: 5_000 }));
+  }
+  return healthy ? DONE : FAILED;
+}
+
 export async function runLocalCli(argv: readonly string[], overrides: Partial<LocalCliDeps> = {}): Promise<number> {
   const deps: LocalCliDeps = {
     env: process.env, uid: process.getuid?.() ?? -1, memory: runMemory, stop: stopOnSignal,
@@ -111,6 +139,7 @@ export async function runLocalCli(argv: readonly string[], overrides: Partial<Lo
   try {
     if (command === 'memory') return await deps.memory(args, deps);
     if (command === 'serve' && args.length === 0) return await serve(deps);
+    if (command === 'doctor' && args.length === 0) return await doctor(deps);
     if (command === 'status' && (args.length === 0 || (args.length === 1 && args[0] === '--json'))) {
       const status = await control(deps, 'status');
       for (const line of args.length ? [JSON.stringify(status)] : describe(status)) deps.out(line);
