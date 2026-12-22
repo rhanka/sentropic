@@ -1,13 +1,14 @@
-import { closeSync, constants, existsSync, fstatSync, fsyncSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, openSync, readFileSync, renameSync, statfsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { syncDirectory } from '../shared/durable.js';
 import { LockTimeoutError, withLock } from '../shared/locks.js';
+import { readHostId } from '../shared/succession-lock.js';
 import { controlHandler } from './control.js';
 import { messagingModule } from './messaging.js';
 import { ModuleProcess, STOP_GRACE_MS, type LocalModuleName, type LocalModuleStatus, type ModuleSpec, type SpawnModule }
   from './module-process.js';
-import { assertRecoverableFilesystem, ensurePrivateDirectory, localServicePaths } from './paths.js';
+import { ensurePrivateDirectory, localServicePaths } from './paths.js';
 import { listenLocal, LocalRefusal } from './server.js';
 
 export const LOCAL_MODULES: readonly LocalModuleName[] = ['memory', 'messaging'];
@@ -74,6 +75,20 @@ function writeEnabled(stateDir: string, uid: number, name: LocalModuleName, on: 
   syncDirectory(stateDir);
 }
 
+/** ext4, xfs, btrfs and f2fs: the ones where `shared/locks.ts` recovers the lock of a dead process. */
+const RECOVERABLE_FILESYSTEMS = new Set([0xef53, 0x58465342, 0x9123683e, 0xf2f52010]);
+
+/**
+ * `shared/locks.ts` proves the death of a holder only on these disks, and on a machine with an identity.
+ * Elsewhere a killed service would leave a lock that refuses every later start.
+ */
+export function assertRecoverable(stateDir: string): void {
+  if (process.platform !== 'linux' || !RECOVERABLE_FILESYSTEMS.has(statfsSync(stateDir).type >>> 0)) {
+    throw new LocalRefusal('local-state-filesystem-unsupported');
+  }
+  if (readHostId().hostKind !== 'machine-id') throw new LocalRefusal('local-machine-id-missing');
+}
+
 function isAlive(pid: number | undefined): boolean {
   if (pid === undefined) return false;
   try {
@@ -118,7 +133,8 @@ function memoryModule(env: Env): ModuleSpec {
     launch: () => {
       if (!existsSync(entry)) throw new LocalRefusal('memory-not-installed');
       return {
-        command: process.execPath, args: ['--max-old-space-size=1024', entry],
+        // The journal stays in memory, about 9.9 KB an event: 1024 would be full near 105,000 events.
+        command: process.execPath, args: ['--max-old-space-size=4096', entry],
         env: Object.fromEntries(Object.entries(env).filter(([name]) => MEMORY_ENV.test(name))),
       };
     },
@@ -140,7 +156,7 @@ export async function serveLocal(options: ServeOptions): Promise<void> {
   const { env, uid, stop } = options;
   const { stateDir, controlSocket } = localServicePaths(env, uid);
   ensurePrivateDirectory(stateDir, uid);
-  assertRecoverableFilesystem(stateDir);
+  assertRecoverable(stateDir);
   return holdingService(stateDir, uid, async () => {
     const enabled = new Set(readEnabled(stateDir, uid));
     const modules = new Map((options.modules ?? [memoryModule(env), messagingModule(env)])
