@@ -34,9 +34,9 @@ One Kubernetes Job copies the five Pages schemas from the old database to the ti
 - `BRMV-F3` `attention`: `pages_copy_reader` keeps the TEMP right that PostgreSQL gives to every login. Taking it away would change the live old database.
 - `BRMV-F4` `attention`: a stopped node may leave a complete, equal copy without a finished Job. The next run refuses it; drop the five schemas with the target login if no Pages uses them.
 - `BRMV-F5` `attention`: the namespace quota counts finished pods (`count/pods` 6, reached in the worst case). The Job is kept 30 minutes at most: delete it once its log is saved, and check the free count before a run. The dump is deleted by the script itself, on every exit but a brutal stop.
-- `BRMV-F6` `acknowledge` (review I1): a source with an object that the comparison does not describe is refused before the dump. Object comments are copied but not compared.
-- `BRMV-F7` `acknowledge` (review I3): each overlay pins the login of both URLs, and the copy is refused if another login owns it or may enter its schemas.
-- `BRMV-F8` `attention` (review M2): different database locales are reported, not refused. PostgreSQL 17 compares text byte for byte under every database locale, so uniqueness cannot change, only order.
+- `BRMV-F6` `acknowledge` (reviews I1 and N1): refused before the dump, by name: an object that the comparison does not describe, and an object of the five schemas that needs or names a user object of another schema. Publications over Pages tables are named, not copied. Object comments are copied, not compared. Stays unseen, and the report says so: an outside object that a function body names without its schema, or builds at run time. The check runs just before the snapshot of the dump.
+- `BRMV-F7` `acknowledge` (reviews I3 and N2): each overlay pins the login of both URLs. The copy is refused if another login owns one of its schemas, relations, functions or types, or holds a right on them, or gets one by default. `pages_runtime` may use, not create.
+- `BRMV-F8` `attention` (reviews M2 and N3): different database locales (provider, locale, collation version) are reported, not refused. The default collation of a database is always deterministic, so uniqueness cannot change; order and `lower()` can.
 - `BRMV-F9` `attention` (review M3): a table that the reader login reads through PUBLIC is named in a warning, not refused, because the database is live.
 - `BRMV-F10` `attention` (review M5): DNS egress stays open to port 53 of `kube-system` until k8s confirms the label of its DNS pods.
 
