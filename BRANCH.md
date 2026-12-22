@@ -40,7 +40,7 @@
 - [ ] **Lot 1 — Measure**
   - [x] The joint program gives the last and the highest reading of each heap on `/heap`.
   - [x] The image test writes the heap of Pages for each step.
-  - [ ] A unit test measures the live heap of 32 requests that wait, after a collection.
+  - [x] A unit test measures the live heap of 32 requests that wait, after a collection.
 
 - [ ] **Lot 2 — Correct**
   - [ ] A request that waits keeps its bytes, outside the heap, and not the objects of its JSON.

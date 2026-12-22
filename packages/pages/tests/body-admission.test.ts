@@ -6,7 +6,7 @@ import { test, type TestContext } from 'node:test';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { signedIn, startUploadSite } from './fixtures/upload-site.ts';
-import { createBodyAdmission, maxEditedOtherBytes, maxEditedTextBytes, maxWaiting, maxWaitingBytes, maxWaitingBytesPerOwner, maxWaitingPerOwner, maxWaitMs } from '../server/body-admission.ts';
+import { createBodyAdmission, maxEditedOtherBytes, maxEditedTextBytes, maxJsonValues, maxWaiting, maxWaitingBytes, maxWaitingBytesPerOwner, maxWaitingPerOwner, maxWaitMs } from '../server/body-admission.ts';
 import { client, rawBase, sameOrigin, site, streamPublish } from './fixtures/v0/server-http.ts';
 
 const mebibyte = 1024 * 1024;
@@ -34,7 +34,9 @@ const accepted = (answer: { status: number }, message?: string) =>
 async function start(t: TestContext, options?: ServerOptions) {
   let held: { entered: () => void; left: Promise<void> } | undefined;
   const failures: Error[] = [];
-  const upload = await startUploadSite(async () => {
+  const published: unknown[] = [];
+  const upload = await startUploadSite(async (args) => {
+    published.push(args);
     const pending = held;
     held = undefined;
     pending?.entered();
@@ -70,7 +72,7 @@ async function start(t: TestContext, options?: ServerOptions) {
   };
   // Resolves once the next request that needs a turn has asked for it, with the answer it will get.
   const inLine = () => (once(upload.line, 'wait') as Promise<[{ answer: Promise<boolean> }]>).then(([asked]) => asked);
-  return { ...upload, headers, send, hold, inLine, begin, failures };
+  return { ...upload, headers, send, hold, inLine, begin, failures, published };
 }
 
 test('a second large body is refused with Retry-After on every route, then accepted', { timeout: 30_000 }, async (t) => {
@@ -313,6 +315,46 @@ test('the line is bounded by the JSON that it holds, for all and for each accoun
   upload.leave();
   accepted(await uploading);
   accepted(await first);
+});
+
+test('a request that waits holds its bytes, not the objects of its JSON', { timeout: 60_000 }, async (t) => {
+  const { hold, published, send, stored } = await start(t);
+  setFlagsFromString('--expose_gc');
+  const collect = runInNewContext('gc') as () => void;
+  const heapMb = async () => { await turn(); collect(); return process.memoryUsage().heapUsed / mebibyte; };
+  stored.size = 2 * mebibyte;
+  // The heaviest JSON once parsed: small objects that all have another field name, as many as one text may hold.
+  const edits = Array.from({ length: maxJsonValues / 2 - 100 }, (_, index) => ({ [index.toString(36).padStart(3, '0')]: 1 }));
+  const args = { artifactId: publication.artifactId, expectedCurrentReleaseId: stored.releaseId, edits };
+  for (const route of agentRoutes('artifacts_publish', args)) {
+    // Every request has its JSON and asks the storage for the size of its release, before it may stand in line.
+    let answer = () => {};
+    const listed = new Promise<void>((resolve) => { answer = resolve; });
+    let asked = 0;
+    stored.list = async () => { asked += 1; await listed; };
+    const before = await heapMb();
+    const waiting = Array.from({ length: maxWaiting }, () => send(route));
+    while (asked < maxWaiting) await turn();
+    const kept = await heapMb() - before;
+    t.diagnostic(`${maxWaiting} requests of ${route.body.length} bytes on ${route.path} keep ${kept.toFixed(1)} MB of heap`);
+    assert.ok(kept < 16, `${kept.toFixed(1)} MB of heap kept by ${maxWaiting} requests on ${route.path}`);
+
+    // Those that the line takes are answered from their whole JSON, the others are told to come back.
+    const upload = hold();
+    const uploading = send(routes[0]);
+    await upload.inStorage;
+    published.length = 0;
+    answer();
+    const inLine = Math.floor(maxWaitingBytesPerOwner / route.body.length);
+    let refused = 0;
+    for (const sent of waiting) void sent.then(({ status }) => { if (status === 503) refused += 1; });
+    while (refused < maxWaiting - inLine) await turn();
+    upload.leave();
+    accepted(await uploading);
+    const answers = await Promise.all(waiting);
+    assert.equal(answers.filter(({ status }) => status === 503).length, maxWaiting - inLine);
+    assert.deepEqual(published, Array(inLine).fill(args));
+  }
 });
 
 test('an edit is refused before a release too large to edit is loaded, on both routes', { timeout: 30_000 }, async (t) => {
