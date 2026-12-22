@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createCommentRevision, createThreadStructureRevision } from '../server/comments/node_modules/@sentropic/comments/dist/index.js';
+import { createCommentRevision, createThreadStructureRevision } from '@sentropic/comments';
 import { COMMENTS_CAPACITY } from '../server/comments/comments.ts';
 import { ATTRIBUTION, BODY_CODEC, validateD1Creation, type D12PinReader } from '../server/comments/validate-d12.ts';
 const scope = { tenantId: 'pages-preprod', workspaceId: `personal:${'a'.repeat(64)}` };

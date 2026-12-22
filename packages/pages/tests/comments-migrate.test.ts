@@ -9,7 +9,7 @@ import { COMMENTS_LAYOUT, applyCommentsMigrations, commentsHostIdentity } from '
 import { readReceipts, type HostSession } from '../server/v1/migrations/host-history.ts';
 import { buildInstallScript } from '../server/v1/migrations/runner.ts';
 
-const requireNested = createRequire(new URL('../server/comments/package.json', import.meta.url).href);
+const requireNested = createRequire(new URL('../package.json', import.meta.url).href);
 interface RawPool { query(text: string): Promise<unknown>; end(): Promise<void>; }
 
 test('comments layout matches CP0 D6 and the host migration creates both schemas', () => {
