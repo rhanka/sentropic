@@ -66,6 +66,15 @@ changed, and messaging stays off.
 5. Enrol only if every line is as expected. Otherwise stop here: nothing has been
    recorded, and nothing has to be undone but the installation.
 
+What is proven, by version of Node:
+
+| Node | Proof |
+| --- | --- |
+| 26 | CI: all the tests, and `serve` and `doctor` from the installed package |
+| 22 and 24.15 | CI: the tests of the local service, not those of the memory and not the installed package |
+| 24.18.0 | this check, on the workstation |
+| other versions, 24.21.0 for instance | not covered |
+
 ## What each CLI records
 
 | CLI | File | Recall block | Owner's text | Answers to question boxes | Final answer |
