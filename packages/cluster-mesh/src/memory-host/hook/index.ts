@@ -44,12 +44,12 @@ const RECALL_MS = 1_200;
 const STATUS_MS = 200;
 const RETRY_MS = 500;
 const RETRY_EVERY_MS = 50;
-/** Nothing was taken: the socket is not there, or the service refuses because it opens. */
-const NOT_THERE_YET: readonly unknown[] = ['local-socket-missing', 'local-socket-refused', 'memory-opening'];
-/** The states of the memory module in `cluster-mesh status`. Any other one is off. */
-const [OPENING, ON]: readonly (readonly unknown[])[] = [['starting', 'restarting', 'degraded'], ['serving', 'running']];
+/** Nothing was taken: the socket is not there, or the service refuses because it opens or has too many calls. */
+const NOT_THERE_YET: readonly unknown[] = ['local-socket-missing', 'local-socket-refused', 'memory-opening', 'local-busy'];
+/** The states of the memory module in `cluster-mesh status`. Any other one is off. A module that serves after failures still serves. */
+const [OPENING, ON]: readonly (readonly unknown[])[] = [['starting', 'restarting'], ['serving', 'running']];
 /** Reasons that pass by themselves. The others, an expired access for instance, need the owner even when the service works. */
-const PASSING: readonly unknown[] = ['local-call-timeout', 'memory-recall-unavailable', 'memory-nothing-to-record', 'memory-store-busy'];
+const PASSING: readonly unknown[] = ['local-call-timeout', 'local-busy', 'memory-recall-unavailable', 'memory-nothing-to-record', 'memory-store-busy'];
 const LATER = 'The recall comes with your next message.';
 const NOT_EMPTY = 'The memory of earlier sessions could not be read now. Do not conclude that it is empty.';
 const MAX_BLOCK_BYTES = 7_500;
@@ -98,6 +98,8 @@ const send = async (host: HookHost, socket: 'memory' | 'control', call: MemoryCa
   }
 };
 
+/** What these refusals say of the service, without asking `control.sock`. */
+const SAID: Readonly<Record<string, ModuleStatus>> = { 'memory-opening': { state: 'starting' }, 'local-busy': { state: 'serving' } };
 interface ModuleStatus { readonly state?: unknown; readonly reason?: unknown }
 /** What `control.sock` says of the memory module. Empty when nobody answers. */
 const moduleStatus = async (host: HookHost, waitMs: number): Promise<ModuleStatus> => {
@@ -125,7 +127,7 @@ const recall = async (host: HookHost, tell: Tell, moment: 'start' | 'compacted',
     reason = codeOf(error);
   }
   if (!announced) return { served: false };
-  const { state, reason: cause } = reason === 'memory-opening' ? { state: 'starting', reason: undefined } : await moduleStatus(host, Math.min(STATUS_MS, limitAt - performance.now()));
+  const { state, reason: cause } = SAID[reason] ?? await moduleStatus(host, Math.min(STATUS_MS, limitAt - performance.now()));
   if (OPENING.includes(state)) return { served: false, ...withoutBlock(`Memory is opening. ${LATER}`) };
   if (ON.includes(state) && PASSING.includes(reason)) return { served: false, ...withoutBlock(`Memory is slow. ${LATER}`) };
   return { served: false, ...withoutBlock(`Memory off: ${ON.includes(state) ? reason : [cause, state, reason].find(isReason) ?? reason}`) };
