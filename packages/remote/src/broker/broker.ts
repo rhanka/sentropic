@@ -64,9 +64,18 @@ export type WorkspaceVerifier = (input: {
   readonly workspaceId: string;
 }) => Promise<VerifiedWorkspace | null>;
 
+/**
+ * The personal workspace of the user a connection is enrolled for, or null. The
+ * answer comes from the stored enrolment of that connection only: nothing the
+ * workstation sends in a row can choose it.
+ */
+export type PersonalWorkspaceResolver = (attachment: CatalogueAttachment) => Promise<string | null>;
+
 export interface RemoteBrokerOptions {
   /** Authoritative Cluster Mesh identity check for row workspaceId membership and access (Q3). */
   readonly verifyWorkspace?: WorkspaceVerifier;
+  /** Workspace of the rows that name none. Absent, those rows are refused. */
+  readonly personalWorkspace?: PersonalWorkspaceResolver;
   readonly stepUpGate?: StepUpGatePort;
   readonly canMutate?: () => boolean | Promise<boolean>;
   readonly durableAudit?: boolean;
@@ -421,6 +430,7 @@ export class RemoteBroker {
   readonly #onRecoveryChallenge?: (challenge: RecoveryChallenge) => void;
   readonly #revokeStepUp?: (siteSessionId: string) => void;
   readonly #verifyWorkspace?: WorkspaceVerifier;
+  readonly #personalWorkspace?: PersonalWorkspaceResolver;
   readonly #tickets: ReturnType<typeof createStartTicketRegistry>;
   /** Recovery challenges minted over `/ws/v1`, redeemed by the HTTP routes (§2.4). */
   readonly #recoveryChallenges = new Map<string, RecoveryChallenge>();
@@ -461,6 +471,7 @@ export class RemoteBroker {
     this.#onRecoveryChallenge = options?.onRecoveryChallenge;
     this.#revokeStepUp = options?.revokeStepUpAuthorizations;
     this.#verifyWorkspace = options?.verifyWorkspace;
+    this.#personalWorkspace = options?.personalWorkspace;
     this.#tickets = options?.stepUpTickets ?? createStartTicketRegistry({ clock });
     this.#auditGate = this.#durableAudit
       ? new WriteAheadAuditGate({
@@ -3421,14 +3432,20 @@ export class RemoteBroker {
       }
       return pending;
     };
+    let personal: Promise<string | null> | undefined;
     const verified: CatalogueRow[] = [];
     let refused = 0;
     for (const row of raw.rows) {
-      if (typeof row.workspaceId !== 'string' || row.workspaceId.length === 0) {
-        refused++;
+      // Only a row that names no workspace at all is personal. An id that is
+      // present but empty, malformed or unknown is refused, never reassigned.
+      if (row.workspaceId === undefined) {
+        personal ??= Promise.resolve(this.#personalWorkspace?.(node.attachment) ?? null).catch(() => null);
+        const workspaceId = await personal;
+        if (workspaceId) verified.push(Object.freeze({ ...row, workspaceId }));
+        else refused++;
         continue;
       }
-      const ws = await lookup(row.workspaceId);
+      const ws = row.workspaceId ? await lookup(row.workspaceId) : null;
       if (!ws || ws.workspaceId !== row.workspaceId) {
         refused++;
         continue;

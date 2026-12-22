@@ -67,7 +67,7 @@ Remote resolves every catalogue `workspaceId` in its own process, through the Cl
   - [x] Seed `ws-gate` in `cm_identity`; delete the fake API route (`scripts/candidate-gate.sh`, `tests/browser-gate/gate-server.ts`).
   - [x] Update `deploy/README.md`, `deploy/requests/sentropic-remote.md`, `README.md`.
 - [x] **Lot 6 — Sessions that name no workspace**
-  - [x] RED: `tests/workspace-catalogue.test.ts`, `tests/catalogue-ui.test.ts`, `tests/migration-job-pg.test.ts`, `tests/interop-verdict.test.ts`, `tests/fixtures/live/peers.ts` (updated).
+  - [x] RED: `tests/workspace-catalogue.test.ts`, `tests/migration-job-pg.test.ts`, `tests/interop-verdict.test.ts`, `tests/fixtures/live/peers.ts` (updated).
   - [x] GREEN: `src/server/enrollment-store.ts`, `src/broker/broker.ts`, `src/catalogue/read-model.ts`, `src/server/remote.ts`, `src/main.ts`, `src/ui/catalogue/view.ts`.
   - [x] Empty `tests/interop-gate/expected-failures.json`.
 - [x] **Lot 7 — Change classification (`BRWS-EX2`)**

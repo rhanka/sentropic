@@ -131,8 +131,9 @@ function copyRow(row: CatalogueRow): CatalogueRow {
     cliHost: row.cliHost,
     name: row.name,
     // Copy workspaceId verbatim for site-side verification against the Cluster Mesh identity stores.
-    // Never accept a workstation-supplied workspaceName.
-    ...(typeof row.workspaceId === 'string' && row.workspaceId.length > 0 ? { workspaceId: row.workspaceId } : {}),
+    // A malformed id becomes the empty id, which is refused: it must stay distinct
+    // from an absent one. Never accept a workstation-supplied workspaceName.
+    ...(row.workspaceId === undefined ? {} : { workspaceId: typeof row.workspaceId === 'string' ? row.workspaceId : '' }),
     workspaceLabel: row.workspaceLabel,
     startedAt: row.startedAt,
     lastHeartbeat: row.lastHeartbeat,

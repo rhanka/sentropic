@@ -7,7 +7,7 @@ import { readRemoteConfig } from '../src/config/startup.ts';
 import { preprodConfig } from './fixtures/config/activation.ts';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { BrokerAudit, type BrokerReceipt } from '../src/audit/broker.ts';
-import { RemoteBroker } from '../src/broker/broker.ts';
+import { RemoteBroker, type RemoteBrokerOptions } from '../src/broker/broker.ts';
 import type { BrowserFrame, BrowserSession, BrokerSocket, TrunkFrame } from '../src/broker/protocol.ts';
 import { CatalogueReadModel } from '../src/catalogue/read-model.ts';
 import { createClusterMeshWorkspaceVerifier } from '../src/server/workspace-verifier.ts';
@@ -196,4 +196,92 @@ test('a runtime without a workspace authority shows no session', async (t) => {
   const live = await liveRuntime(t, {}, undefined, { verifyWorkspace: undefined });
   await workstation(t, live, ['s1']);
   await assert.rejects(tab(t, live, 's1'), /not-available/u);
+});
+
+test('catalogue UI groups personal sessions and keeps their repository label', async (t) => {
+  const fixture = browserFixture();
+  const app = mountRemote(fixture.root, fixture);
+  t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
+  const [socket] = fixture.sockets;
+  socket.ready();
+  const row = { operable: true, workStatus: 'idle', cliHost: 'Claude' };
+  const personal = { ...row, workspaceId: 'personal:owner-1' };
+  socket.emit(snapshotPart(1, 'studio', 'a', [
+    { ...personal, sid: 's1', name: 'First', workspaceLabel: 'repo-a' },
+    { ...personal, sid: 's2', name: 'Second', workspaceLabel: 'repo-b' },
+    { ...row, sid: 's3', name: 'Third', workspaceId: 'ws-1', workspaceName: 'Core API', workspaceLabel: 'spoof' },
+  ]));
+  socket.emit({ ...snapshotEnd(2, 'studio', 'a'), totalRows: 3 });
+  const groups = () => [...fixture.root.querySelectorAll<HTMLElement>('.st-navGroup')].map((node) => node.textContent!);
+  assert.equal(groups().length, 2);
+  assert.match(groups()[0], /^Personal2First.*repo-a.*Second.*repo-b/su);
+  assert.match(groups()[1], /^Core API1Third/u);
+  assert.doesNotMatch(fixture.root.textContent!, /spoof|owner-1/u);
+  fixture.window.document.documentElement.lang = 'fr';
+  socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'studio', upserts: [{ ...personal, sid: 's1', name: 'First' }], removes: [] });
+  assert.match(groups()[0], /^Personnel2/u);
+});
+
+/** What the owner's browser receives for `rows`, and how a direct open of each one ends. */
+async function shown(rows: readonly Record<string, unknown>[], options: Partial<RemoteBrokerOptions>) {
+  const receipts: BrokerReceipt[] = [];
+  const audit = new BrokerAudit({ log: () => {}, metric: () => {}, audit: { isReady: () => true, append: async (r) => { receipts.push(r); } } });
+  const broker = new RemoteBroker(new Clock(), audit, { barrierComplete: () => true, verifyWorkspace: async () => null, ...options });
+  const trunkFrames: TrunkFrame[] = [];
+  const attachment = { meshId: 'm', tenantId: 'sentropic', userId: 'owner-1', enrolmentRef: 'er-1', nodeId: 'n1' };
+  const trunk = broker.connectTrunk(attachment, { write: (f) => { trunkFrames.push(f); return true; }, flush: async () => {}, close: () => {} }, () => true)!;
+  const frames: BrowserFrame[] = [];
+  const conn = broker.connectBrowser({ siteSessionId: 's', expiresAt: 8 * 3_600_000, meshId: 'm', tenantId: 'sentropic', userId: 'owner-1' },
+    { write: (f) => { frames.push(f); return true; }, flush: async () => {}, close: () => {} })!;
+  conn.receive({ v: 1, t: 'credit', ch: 1, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131072 });
+  const full = rows.map((row, i) => ({ sid: 's' + i, operable: true, workStatus: 'idle', generation: 'g', incarnation: 'i', ...row }));
+  trunk.receive({ v: 1, ch: 1, s: 1, catSeq: 1, nodeId: 'n1', t: 'cat.snapshot.part', snapId: 'a', part: 0, rows: full }, 512);
+  trunk.receive({ v: 1, ch: 1, s: 2, catSeq: 2, nodeId: 'n1', t: 'cat.snapshot.end', snapId: 'a', partCount: 1, totalRows: full.length, truncatedRows: 0 }, 128);
+  for (let i = 0; i < 4; i += 1) await settle();
+  full.forEach(({ sid }, i) => conn.receive({
+    v: 1, t: 'term.open', ch: 2 + i, nodeId: 'n1', sid, mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24,
+  }));
+  await settle();
+  return {
+    rows: frames.flatMap((f) => (f.t === 'cat.snapshot.part' ? f.rows : [])),
+    refusedOpens: frames.filter((f) => f.t === 'err' && f.code === 'not-available').length,
+    opens: trunkFrames.filter((f) => f.t === 'term.open').length,
+    omitted: receipts.filter((r) => r.event === 'catalogue-omitted').reduce((sum, r) => sum + r.count, 0),
+  };
+}
+
+test('a session that names no workspace joins the personal workspace of its enrolment', async () => {
+  const asked: unknown[] = [];
+  const named: string[] = [];
+  const result = await shown([{ workspaceLabel: 'repo-a' }, { workspaceLabel: 'repo-b' }, { workspaceId: 'ws-1' }], {
+    verifyWorkspace: async ({ workspaceId }) => { named.push(workspaceId); return { workspaceId, name: 'Core API' }; },
+    personalWorkspace: async (attachment) => { asked.push(attachment); return 'personal:owner-1'; },
+  });
+  assert.deepEqual(result.rows.map((r) => [r.sid, r.workspaceId, r.workspaceName, r.workspaceLabel]), [
+    ['s0', 'personal:owner-1', undefined, 'repo-a'], ['s1', 'personal:owner-1', undefined, 'repo-b'], ['s2', 'ws-1', 'Core API', undefined],
+  ]);
+  assert.deepEqual(named, ['ws-1'], 'only a named workspace reaches the verifier');
+  assert.deepEqual(asked, [{ meshId: 'm', tenantId: 'sentropic', userId: 'owner-1', enrolmentRef: 'er-1', nodeId: 'n1' }]);
+  assert.deepEqual([result.opens, result.refusedOpens, result.omitted], [3, 0, 0]);
+});
+
+for (const [label, personalWorkspace] of [
+  ['is refused', async () => null],
+  ['fails', async () => { throw new Error('database unavailable'); }],
+  ['is absent', undefined],
+] as const) {
+  test(`a session that names no workspace stays hidden when the personal lookup ${label}`, async () => {
+    const result = await shown([{}], { personalWorkspace });
+    assert.deepEqual([result.rows.length, result.opens, result.refusedOpens, result.omitted], [0, 0, 1, 1]);
+  });
+}
+
+test('an unknown or malformed workspace id never falls back to the personal workspace', async () => {
+  const ids = ['ws-unknown', '', ' ', 'personal:owner-1', null, 7, {}, ['ws-1']];
+  let asked = 0;
+  const result = await shown(ids.map((workspaceId) => ({ workspaceId })), {
+    personalWorkspace: async () => { asked += 1; return 'personal:owner-1'; },
+  });
+  assert.equal(asked, 0);
+  assert.deepEqual([result.rows.length, result.opens, result.refusedOpens, result.omitted], [0, 0, ids.length, ids.length]);
 });
