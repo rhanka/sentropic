@@ -3,6 +3,11 @@
 // without a clock, then in processor time. The processor time is that of
 // both processes, this one and the SQLite one. Real durations depend on how
 // busy the disk is: they are printed, not judged.
+//
+// Memory: the service keeps the whole state resident, as before, so its size
+// is of the order of the bytes stored; only the replies of a read are bounded.
+// Measured for 50,000 events: a file of 133 MiB, and 372 to 534 MiB for this
+// test process, which also built that state to seed the file.
 
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { loadavg, tmpdir } from 'node:os';
