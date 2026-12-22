@@ -14,7 +14,10 @@
  * `vibe-delegation` (the N1 emit pattern of
  * local-h2a-focus-worker-preload.spec.ts) instead of h2a's dist.
  * Upstream's final case (a real `h2a mcp-serve` delegating through
- * `h2a_run`) needs the h2a host and is not ported.
+ * `h2a_run`) needs the h2a host and is not ported. The R2 re-open
+ * cases (rhanka/h2a #1264) are ported below: the agent of a plain
+ * terminal goes through its own server's tool naming the launched
+ * MCP server's process, and still cannot borrow the seat.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
@@ -26,8 +29,14 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { H2ASession } from '../../src/workstation/local/h2a/session.js';
 import { captureLegacyClaimCutoff } from '../../src/workstation/local/h2a/runtime/governance/operator-seat-grant.js';
 import { authorizeMcpVibeDelegation } from '../../src/workstation/local/h2a/runtime/governance/vibe-delegation.js';
+import { observeProcess } from '../../src/workstation/local/h2a/runtime/handover/admission.js';
 import * as presence from '../../src/workstation/local/h2a/runtime/local-files/presence.js';
 import { createLocalStore } from '../../src/workstation/local/h2a/runtime/local-files/store.js';
+import { handleSessionOpenAsync } from '../../src/workstation/local/h2a/runtime/mcp/handlers.js';
+import {
+  createMcpServer,
+  type McpServer,
+} from '../../src/workstation/local/h2a/runtime/mcp/server.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const packageRoot = join(here, '..', '..');
@@ -249,6 +258,82 @@ describe.skipIf(process.platform !== 'linux')('launched-session vibe delegation 
       });
       f.seat(READER);
       expect(f.mcp(OTHER)).toThrow(REFUSED);
+    }, 30_000);
+  }
+
+  // Rows above are written directly; here the agent of a plain tmux terminal
+  // goes through its own server's tool and names the launched MCP server's
+  // process (R2, rhanka/h2a #1264).
+  type ReopenArgs = {
+    instance: string;
+    host: string;
+    sessionId: string;
+    pid: number;
+    startTime: number;
+  };
+  for (const [path, reopen] of [
+    ['stdio', (server: McpServer, args: ReopenArgs) =>
+      server.callTool('h2a_session_open', { ...args })],
+    ['central', (server: McpServer, args: ReopenArgs) =>
+      handleSessionOpenAsync(server.sessions, args, { instance: OTHER })],
+  ] as [string, (server: McpServer, args: ReopenArgs) => unknown][]) {
+    it(`a session re-opened with the launched MCP's pid cannot borrow the seat (${path})`, async () => {
+      const f = await launch(muse);
+      f.publishReader();
+      f.publish(AGENT, 'mcp');
+      f.seat(READER);
+      const workspace = presence
+        .listPresence(f.root, { sweep: false })
+        .find((row) => row.instance === READER)!.workspace;
+      const processOf = (role: string) => ({
+        pid: f.pids[role] as number,
+        startTime: observeProcess(f.pids[role] as number).startTime as number,
+      });
+      const [own, launched] = [processOf('outsider'), processOf('mcp')];
+      const ready = {
+        state: 'identity_ready',
+        attemptId: 'fixture',
+        instance: OTHER,
+        sessionId: 'sess:fixture',
+        signingAvailable: true,
+      } as const;
+      const server = createMcpServer({
+        root: f.root,
+        sessions: { autoHeartbeat: false, defaultPid: own.pid },
+        identity: {
+          status: () => ready,
+          start: () => {},
+          ensureReady: async () => ready,
+          retry: () => false,
+          cancel: () => {},
+          signer: () => undefined,
+        },
+      });
+      cleanups.push(() => server.sessions.closeAll());
+      const { sessionId } = server.sessions.open({
+        instance: OTHER,
+        host: 'muse',
+        workspace,
+        ...own,
+        launchContext: { cwd: f.main, command: 'fixture', tmux: { session: 'plain', pane: '%1' } },
+      });
+      expect(f.mcp(OTHER, 'plain'), 'no seat of its own').toThrow(REFUSED);
+
+      const opened = (await reopen(server, {
+        instance: OTHER,
+        host: 'muse',
+        sessionId,
+        ...launched,
+      })) as { error?: string };
+      expect(opened.error).toBeUndefined();
+      const row = presence.readPresence(f.root, sessionId);
+      expect(row).toBeDefined();
+      expect({ pid: row!.pid, startTime: row!.startTime }).toEqual(own);
+      expect(f.mcp(OTHER, 'plain')).toThrow(REFUSED);
+
+      // Control: that pid alone is what would have opened the seat.
+      presence.writePresence(f.root, { ...row!, ...launched });
+      expect(f.mcp(OTHER, 'plain')).not.toThrow();
     }, 30_000);
   }
 

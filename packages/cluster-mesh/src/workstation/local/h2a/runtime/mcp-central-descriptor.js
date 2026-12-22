@@ -586,10 +586,6 @@ export const embeddedTools = [
           "type": "string",
           "description": "Optional host CLI hint ('claude', 'codex', 'gemini', ...)."
         },
-        "pid": {
-          "type": "number",
-          "description": "Optional PID of the holding process; defaults to the mcp-serve PID."
-        },
         "interests": {
           "type": "object",
           "description": "Scopes / negotiations the session wants to observe.",
