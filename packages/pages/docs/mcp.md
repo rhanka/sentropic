@@ -60,6 +60,27 @@ Refresh tokens rotate on every use and the whole family expires after 15
 days, so a passkey sign-in is needed at most once every 15 days.
 If a call answers 401, refresh the access token and retry the same call.
 
+## Size of a publication
+
+`artifacts_publish` and the bundle tools carry the files in the JSON of the call.
+One call holds at most 3 MiB of text, or 1.5 MiB of inline `bytes`, for all its
+files. Text and bytes share one budget: 1.5 MiB of text leaves room for
+0.75 MiB of bytes. The same limits apply to `/api/artifacts_publish`.
+
+Above a limit the answer is 413 `json_content_too_large`. Then use one of these,
+which keep their limits (32 MiB a file, 64 MiB a release):
+
+- the signed upload: `artifacts_create_upload`, a PUT of the file,
+  `artifacts_commit_upload`, then `artifacts_publish_bundle` with the `uploadId`;
+- the publication form of the site, with an HTML file or a ZIP.
+
+These limits are lower than before: an image of 1.5 to 2 MiB sent as inline
+`bytes` is now refused, and so is a single text slightly above 3 MiB. Larger
+calls could end the Pages process. Both values are in `server/body-admission.ts`.
+
+One large upload runs at a time. The next one gets 503 `upload_busy` with
+`Retry-After`: send it again after that delay.
+
 ## Delete keeps a browser confirmation for now
 
 `artifacts_delete` exists, but completing it needs one browser step under
