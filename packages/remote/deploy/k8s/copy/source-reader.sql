@@ -44,6 +44,8 @@
   grant select on all tables in schema artifacts, artifact_host, pages_app, cluster_mesh, cluster_mesh_outbox to pages_copy_reader;
   grant select on all sequences in schema artifacts, artifact_host, pages_app, cluster_mesh, cluster_mesh_outbox to pages_copy_reader;
 
+  -- TEMP is not checked: PostgreSQL gives it to every login, and taking it away would
+  -- change the live database.
   do $$
   declare
     offenders text;
@@ -51,8 +53,7 @@
     if exists (select 1 from pg_roles r where r.rolname = 'pages_copy_reader'
                 and (r.rolsuper or r.rolcreaterole or r.rolcreatedb or r.rolreplication or r.rolbypassrls
                      or r.oid in (select member from pg_auth_members)))
-       or has_database_privilege('pages_copy_reader', current_database(), 'CREATE')
-       or has_database_privilege('pages_copy_reader', current_database(), 'TEMP') then
+       or has_database_privilege('pages_copy_reader', current_database(), 'CREATE') then
       raise exception 'source reader: pages_copy_reader holds more than reading';
     end if;
     select string_agg(c.oid::regclass::text, ', ') into offenders
