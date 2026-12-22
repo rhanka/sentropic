@@ -90,15 +90,19 @@ When no workstation is connected, the Remote page shows the commands of PATH §2
   - [x] F7/F8: feedback clearing, quoted placeholder and character refusal (tests in this commit).
   - [x] F9 (BRANCH): Lot 2 marked complete (its three items were already checked).
   - [x] Lot gate: `make -f packages/remote/Makefile test-remote ENV=test-remote-empty-page` — 777 tests, 680 pass, 0 fail, 97 skipped; `typecheck-remote` and `lint-remote` both pass (`tsc --noEmit`), after merging `origin/main` `d2f57d8b4` (merge commit `1ca3c54fc`). ENV carries the `test-` prefix the Makefile gate requires.
-  - [ ] **Lot 6 — Delta review corrections (REVIEW-opus-delta NO-GO on #1327)**
+  - [ ] UAT (preprod, after deploy): empty page shows the §2.3 commands, not "Missing on this site"; offline workstation shows connection commands again.
+  - [ ] UAT (preprod, after deploy): copied feedback clears when the shown command changes.
+
+- [x] **Lot 6 — Delta review corrections (REVIEW-opus-delta NO-GO, REVIEW-opus-delta2 GO WITH CORRECTIONS on #1327)**
   - [x] D1: the broker-side `offline` marker is counted in the browser catalogue credit (`broker.ts` publish only; pinned `catalogue.ts`/`flow.ts`/`transport.ts` digests untouched), so the page acknowledgement of the wire bytes never exceeds what the server sent. Test: real `receiveWindow` page accounting against the real broker in `workspace-catalogue.test.ts` (red: socket closed `protocol-error`).
   - [x] D4 (broker): a node whose link is up but whose catalogue failed is cleared without the `offline` marker (the pinned `broker.test.ts` empty-catalogue expectation at invalidation is preserved); only a dropped link (`node.link` undefined) is marked offline, so the page does not propose `up` (which cancels shares) for a still-connected agent.
   - [x] D2: while the site refuses workstations (`mode: 'restricted'` — killed/quarantined/recovery-required latch, or predecessor barrier pending), the empty page hides the connection commands and the copy button and points to the action at the top of the page (EN/FR); the top recovery button stays the first visible action (no DOM reorder). The review's latch-only condition is widened to `mode === 'restricted'` because a fence-only hint carries no latch and no button, hence a distinct "wait" sentence.
   - [x] D3 (older than this branch): on a `restricted` → `full` hint the page grants its catalogue credit again (the open-time grant is discarded by the broker while restricted), so the open page receives the catalogue after a recovery without a reload.
   - [x] D4 (UI): a failed site-connection re-read no longer erases values already read (`failure` is set only when no values were ever read); correct commands stay instead of "could not be read".
-  - [x] Lot gate: `make -f packages/remote/Makefile test-remote ENV=test-remote-empty-page` — 782 tests, 685 pass, 0 fail, 97 skipped; `typecheck-remote` and `lint-remote` both pass (`tsc --noEmit`). Not verified: browser/interop gates (other lane), live preprod behaviour including the owner recovery walkthrough, CI on the pull request.
-  - [ ] UAT (preprod, after deploy): empty page shows the §2.3 commands, not "Missing on this site"; offline workstation shows connection commands again.
-  - [ ] UAT (preprod, after deploy): copied feedback clears when the shown command changes.
+  - [x] E1: `onBarrierComplete` in `main.ts` refreshes the connection state after the audit record, so a page opened during the predecessor barrier receives a `full` hint when the barrier ends. Test: page opened during the barrier gets a second `conn.state` with `mode: 'full'` and `brokerFencePending: false` in `main-startup.test.ts`.
+  - [x] E2: the empty page tests the locked state before the linked state (`empty.ts`), so a lock also wins over "Select a session" and the share command. Test: lock with a connected workstation in `live-shell-ui.test.ts`.
+  - [x] E3: the locked sentence names the top button only when `recoveryAvailable` is true, otherwise the waiting sentence (`index.ts` `syncPane`); the latch test frames carry `recoveryAvailable: true`. Test: latch with and without available recovery in `live-shell-ui.test.ts`.
+  - [x] Lot gate (D1–D4): `make -f packages/remote/Makefile test-remote ENV=test-remote-empty-page` — 782 tests, 685 pass, 0 fail, 97 skipped; `typecheck-remote` and `lint-remote` both pass (`tsc --noEmit`). Not verified: browser/interop gates (other lane), live preprod behaviour including the owner recovery walkthrough, CI on the pull request. The E1–E3 tests were committed while the cold-workspace flock was held and rely on pull-request CI.
 
 ## Main plan (carried by merge, record only) — merged from origin/main d2f57d8b4
 
