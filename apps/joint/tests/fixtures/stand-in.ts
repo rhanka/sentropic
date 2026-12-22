@@ -10,6 +10,9 @@ const { port = 0 } = workerData as ThreadData;
 const start = process.env.STAND_IN_START;
 let ready = process.env.STAND_IN_READY !== 'no';
 let ignoreStop = false;
+/** Work left when the stop is asked, in milliseconds. */
+let stopMs = start === 'slow' ? 500 : 0;
+let fillOnStop = false;
 
 const spin = (milliseconds: number) => { const end = performance.now() + milliseconds; while (performance.now() < end); };
 
@@ -41,16 +44,24 @@ const actions: Record<string, (res: ServerResponse) => void> = {
     setInterval(() => { for (let i = 0; i < 4; i += 1) piece(); kept[Math.floor(Math.random() * kept.length)] = piece(); }, 2);
   },
   '/superseded': (res) => { res.end(); send({ type: 'superseded' }); setTimeout(() => process.exit(0), 50); },
+  // Keeps about 100 MB more while it finishes.
+  '/fill-on-stop': (res) => { fillOnStop = true; stopMs = 500; res.end(); },
   '/ignore-stop': (res) => { ignoreStop = true; res.end(); },
   '/slow': (res) => { setTimeout(() => { res.end('finished'); }, 500); },
 };
 const server = createServer((req, res) => { (actions[req.url ?? ''] ?? ((r: ServerResponse) => { r.writeHead(404).end(); }))(res); });
-server.listen(port, '127.0.0.1', () => {
-  send({ type: 'listening', target: { port: (server.address() as AddressInfo).port } });
-});
+const listen = () => {
+  server.listen(port, '127.0.0.1', () => {
+    send({ type: 'listening', target: { port: (server.address() as AddressInfo).port } });
+  });
+};
+if (start === 'slow') setTimeout(listen, 30_000).unref(); else listen();
 parentPort!.on('message', (message: ToThread) => {
   if (message.type !== 'stop' || ignoreStop) return;
-  server.close();
-  setInterval(() => { server.closeIdleConnections(); }, 20).unref();
-  parentPort!.unref();
+  if (fillOnStop) for (let i = 0; i < 160; i += 1) kept.push(Array.from({ length: 16_000 }, (_, n) => ({ n })));
+  setTimeout(() => {
+    server.close();
+    setInterval(() => { server.closeIdleConnections(); }, 20).unref();
+    parentPort!.unref();
+  }, stopMs);
 });
