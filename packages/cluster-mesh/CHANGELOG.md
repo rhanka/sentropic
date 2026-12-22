@@ -16,6 +16,26 @@
 - A session turn and its event are written in one transaction.
 - Skips `0.46.0`, claimed by #1311.
 
+## 0.45.1
+
+- Restore two user-facing help texts in the workstation terminal modal
+  detectors that were lost versus the old h2a hints (h2a request « 0 nouveau
+  code spécifique h2a. Tout est cluster mesh »; source of truth:
+  h2a REVIEW-1229-r4-helium §2 and `onboarding-core.ts:375`/`:431-432` on h2a
+  origin/main). `cli-hooks-review-required` again documents the Codex option
+  '3. Continue without trusting (hooks won't run)' with the
+  '(persistence not verified)' caveat, and the Vibe `cli-update-modal-blocking`
+  hint again gives the runnable command `vibe update`, the env var
+  `VIBE_ENABLE_UPDATE_CHECKS=false`, and `enable_update_checks = false` in
+  ~/.vibe/config.toml. Detector codes and reasons are unchanged (no contract
+  change). Patch bump required by the enforce-package-bump gate
+  (src/workstation/terminal/modal-detectors.ts changed). Version history:
+  originally 0.36.1 above main's 0.36.0, re-bumped to 0.37.1 after PR #1300
+  (0.37.0) merged, 0.41.1 after PR #1209 (0.41.0) merged, 0.44.1 after
+  PR #1309 (0.44.0) merged, now 0.45.1 after PR #1279 (0.45.0) merged —
+  conductor-allocated above main's 0.45.0 (0.45.2=#1293, 0.45.3=#1304);
+  npm published verified `0.45.0`.
+
 ## 0.45.0
 
 - Add the structured session profile, watch and conformance vectors to `./trunk` (resynced from the `0.32.0` Remote chat candidate onto `0.44.0`, reserving `0.43.0` for the modal-hints fix).
