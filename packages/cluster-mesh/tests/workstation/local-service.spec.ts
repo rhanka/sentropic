@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, symlinkSync,
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync,
   writeFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { createConnection, createServer } from 'node:net';
@@ -268,6 +268,39 @@ describe('sentropic-mesh service', () => {
     expect([modules.memory.pid, modules.messaging.pid]).toEqual([pids.memory, pids.messaging]);
   });
 
+  it('takes over the lock of a dead service, even when the disk needs more than 1 s for it', async () => {
+    const stateDir = join(root, 'state/sentropic/mesh');
+    mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(stateDir, 'service.lock'), JSON.stringify(
+      { pid: spawnSync('true').pid, hostname: hostname(), startedAt: '2026-12-21T00:00:00.000Z' }), { mode: 0o600 });
+    disk.slowSyncs = 1;
+    const { service } = await serve([]);
+    expect(service.status().pid).toBe(process.pid);
+  });
+
+  it('refuses a disk where the lock of a killed service would stay for ever', async () => {
+    disk.type = 0x01021994;
+    await expect(serve([])).rejects.toMatchObject({ code: 'local-state-filesystem-unsupported' });
+  });
+
+  it('starts nothing more once its stop has begun, even in the middle of a restart', async () => {
+    const child = Object.assign(new EventEmitter(), { pid: 999_999, kill: vi.fn() });
+    const spawnModule = vi.fn(() => child);
+    const controller = new AbortController();
+    let ended!: Promise<void>;
+    const service = await new Promise<LocalService>((resolve) => {
+      ended = serveLocal({ env, uid, stop: controller.signal, modules: [memory], spawnModule, onReady: resolve });
+    });
+    const restart = expect(service.restart('memory')).rejects.toMatchObject({ code: 'service-stopping' });
+    const queued = expect(service.restart('memory')).rejects.toMatchObject({ code: 'service-stopping' });
+    await vi.waitFor(() => { expect(child.kill).toHaveBeenCalledWith('SIGTERM'); });
+    controller.abort();
+    await delay(20);
+    child.emit('exit', 0, null);
+    await Promise.all([restart, queued, ended]);
+    expect(spawnModule).toHaveBeenCalledTimes(1);
+  });
+
   it.each([['memory', 'messaging'], ['messaging', 'memory']] as const)(
     'restarts %s alone when its process is killed: %s keeps the same pid', async (killed, other) => {
       await serve();
@@ -319,13 +352,15 @@ describe('sentropic-mesh service', () => {
 describe('installed command', () => {
   const STAY = 'setInterval(() => {}, 1000);';
   const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
-  // The shared lock recovers a dead holder on ext4, xfs and btrfs only. Elsewhere, as in a container, the lock
-  // is removed by hand, and the state is kept in memory so that a busy disk cannot slow the test down.
-  const recoverable = [0xef53, 0x58465342, 0x9123683e].includes(statfsSync(tmpdir()).type);
+  // The lock of a dead service is recovered on ext4, xfs and btrfs only. In a container, the service is told that its
+  // disk is one of them: only that check is skipped, and the recovery itself is the real one.
+  const recoverable = [0xef53, 0x58465342, 0x9123683e].includes(realStatfs(tmpdir()).type);
   let home: string;
   let state: string;
   let processes: ChildProcess[];
   let session: number | undefined;
+  // The Node 22 replay of CI has to prove these two tests: there, a missing setpriv is a failure and not a skip.
+  const provable = endsWithParent || Boolean(process.env.CI);
   // Programs must be executable here, and /dev/shm may forbid it.
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), 'mesh-bin-'));
@@ -355,22 +390,36 @@ describe('installed command', () => {
     writeFileSync(join(home, 'dist/memory-host/module-main.js'), `import { runLocalModule } from '../workstation/local/module-process.js';
       import { localServicePaths } from '../workstation/local/paths.js';
       import { listenLocal } from '../workstation/local/server.js';
+      import { existsSync, writeFileSync } from 'node:fs';
       const uid = process.getuid();
-      runLocalModule(() => listenLocal({ socketPath: localServicePaths(process.env, uid).memorySocket, uid,
-        handle: () => ({ pid: process.pid, secret: process.env.H2A_SECRET ?? null }) }));`);
+      const open = async () => {
+        writeFileSync('${home}/memory.pid', String(process.pid));
+        while (existsSync('${home}/blocked')) await new Promise((resolve) => setTimeout(resolve, 20));
+      };
+      runLocalModule(() => open().then(() => listenLocal({ socketPath: localServicePaths(process.env, uid).memorySocket, uid,
+        handle: () => ({ pid: process.pid, secret: process.env.H2A_SECRET ?? null }) })));`);
+    writeFileSync(join(home, 'ext4.mjs'), `import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const { statfsSync } = fs;
+      fs.statfsSync = (path) => ({ ...statfsSync(path), type: 0xef53 });
+      syncBuiltinESMExports();`);
     mkdirSync(join(home, 'bin'));
     writeFileSync(join(home, 'bin/package.json'), '{"type":"commonjs"}');
     symlinkSync('../dist/workstation/local/cli.js', join(home, 'bin/cluster-mesh'));
     writeFileSync(join(home, 'bin/h2a'), `#!/usr/bin/env node
-      if (process.argv[2] === 'central') console.log('{"running":false,"paused":false}');
+      const { existsSync, writeFileSync } = require('node:fs');
+      const blocked = existsSync('${home}/blocked');
+      if (blocked && process.argv[2] === 'central') { writeFileSync('${home}/status.pid', String(process.pid)); ${STAY} }
+      else if (blocked) process.exitCode = 0;
+      else if (process.argv[2] === 'central') console.log('{"running":false,"paused":false}');
       else { const s = require('node:child_process').spawn(process.execPath, ['-e', '${STAY}'], { stdio: 'ignore' });
-        require('node:fs').writeFileSync('${home}/session.pid', String(s.pid)); ${STAY} }`, { mode: 0o755 });
+        writeFileSync('${home}/session.pid', String(s.pid)); ${STAY} }`, { mode: 0o755 });
     mkdirSync(join(state, 'sentropic/mesh'), { recursive: true, mode: 0o700 });
     writeFileSync(join(state, 'sentropic/mesh/modules.json'),
       '{"schemaVersion":"sentropic.local-modules/v1","enabled":["memory","messaging"]}');
   };
   const run = (...args: string[]) => {
-    const child = spawn(process.execPath, [join(home, 'bin/cluster-mesh'), ...args], {
+    const child = spawn(process.execPath, [...(recoverable ? [] : ['--import', join(home, 'ext4.mjs')]), join(home, 'bin/cluster-mesh'), ...args], {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: { HOME: home, PATH: `${join(home, 'bin')}:${process.env.PATH}`, H2A_SECRET: 'x',
         XDG_RUNTIME_DIR: join(home, 'run'), XDG_STATE_HOME: state },
@@ -382,6 +431,12 @@ describe('installed command', () => {
     return { child, output, exit };
   };
   const call = (socket: string) => callLocalSocket(join(home, 'run/sentropic/mesh', socket), uid, { operation: 'status' }, { timeoutMs: 3_000 });
+  const pidIn = (name: string) => vi.waitFor(() => {
+    const pid = Number(readFileSync(join(home, name), 'utf8'));
+    expect(pid).toBeGreaterThan(0);
+    return pid;
+  }, { timeout: 8_000 });
+  const ends = (...pids: number[]) => vi.waitFor(() => { expect(pids.map(alive)).toEqual(pids.map(() => false)); }, { timeout: 8_000 });
   const up = async () => {
     rmSync(join(home, 'session.pid'), { force: true });
     const begun = Date.now();
@@ -389,12 +444,12 @@ describe('installed command', () => {
     const memory = await vi.waitFor(() => call('memory.sock'), { timeout: 8_000 })
       .catch((error: Error) => { throw new Error(`${error.message} after ${Date.now() - begun} ms; the service printed: ${service.output.text}`); }) as { pid: number; secret: unknown };
     const { modules } = await call('control.sock') as LocalServiceStatus;
-    await vi.waitFor(() => { session = Number(readFileSync(join(home, 'session.pid'), 'utf8')); expect(session).toBeGreaterThan(0); }, { timeout: 8_000 });
+    session = await pidIn('session.pid');
     return { ...service, memory, messaging: modules.messaging.pid! };
   };
 
   // Seven real programs run here one after the other: this budget is for the whole path.
-  it.skipIf(!endsWithParent)('serves through its link; after a kill -9 both modules end, the session lives and the next start works', async () => {
+  it.skipIf(!provable)('serves through its link; after a kill -9 both modules end, the session lives and the next start works', async () => {
     install();
     const first = await up();
     expect(first.output.text).toContain('sentropic-mesh: ready');
@@ -403,15 +458,29 @@ describe('installed command', () => {
     expect(await second.exit).toBe(3);
     expect(second.output.text).toContain('service-already-running');
     first.child.kill('SIGKILL');
-    await vi.waitFor(() => { expect([alive(first.memory.pid), alive(first.messaging)]).toEqual([false, false]); }, { timeout: 8_000 });
+    await ends(first.memory.pid, first.messaging);
     const survivor = session!;
     expect(alive(survivor)).toBe(true);
     process.kill(survivor, 'SIGKILL');
-    if (!recoverable) rmSync(join(state, 'sentropic/mesh/service.lock'));
     const next = await up();
     expect(next.memory.pid).not.toBe(first.memory.pid);
     next.child.kill('SIGTERM');
     expect(await next.exit).toBe(0);
     expect([alive(next.memory.pid), alive(next.messaging), alive(session!)]).toEqual([false, false, true]);
+  }, 30_000);
+
+  it.skipIf(!provable)('leaves nothing behind when it is killed while memory opens and h2a does not answer', async () => {
+    install();
+    writeFileSync(join(home, 'blocked'), '');
+    const service = run('serve');
+    const [memory, status] = [await pidIn('memory.pid'), await pidIn('status.pid')];
+    expect((await call('control.sock') as LocalServiceStatus).modules.memory).toMatchObject({ state: 'starting', pid: memory });
+    service.child.kill('SIGKILL');
+    await ends(status);
+    rmSync(join(home, 'blocked'));
+    await ends(memory);
+    const next = await up();
+    next.child.kill('SIGTERM');
+    expect(await next.exit).toBe(0);
   }, 30_000);
 });
