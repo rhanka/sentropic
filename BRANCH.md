@@ -53,21 +53,21 @@ Assemble the five memory lanes of `@sentropic/cluster-mesh` into one working loc
   - [x] New `packages/cluster-mesh/src/memory-host/module-main.ts`: listen, open the journal, say ready; end when the store is lost.
   - [x] `packages/cluster-mesh/src/memory-host/cli.ts`: the `recall` command.
   - [x] `packages/cluster-mesh/src/workstation/local/cli.ts`: `runMemory` sends `hook` straight to its module and mounts every memory command.
-  - [ ] New `packages/cluster-mesh/tests/memory-host/local-service.spec.ts` and `installed-service.ts`, seven cases with real processes, plus the hook with the service stopped.
+  - [ ] New `packages/cluster-mesh/tests/memory-host/local-service.spec.ts` and `installed-service.ts`, eight cases with real processes (the eighth: a stop while the journal opens), plus the hook with the service stopped.
   - [ ] Lot gate:
     - [ ] `make typecheck-cluster-mesh ENV=test-memory-host`
     - [ ] `make lint-cluster-mesh ENV=test-memory-host`
     - [ ] `make test-cluster-mesh SCOPE=tests/memory-host/local-service.spec.ts ENV=test-memory-host`
     - [ ] API, UI and E2E tests: N-A.
-- [ ] **Lot 2 — Merge of the lanes, each after its favourable review**
-  - [ ] A6 `feat/memory-sqlite-rows`
-  - [ ] S1 `feat/mesh-local-service`
-  - [ ] A1 `feat/memory-host-core`
-  - [ ] A2 `feat/memory-host-recall`
-  - [ ] A3 and A4 `feat/memory-host-hooks`
+- [ ] **Lot 2 — Merge of the lanes** (heads assembled early to find misfits; a box is checked when the approved head is merged)
+  - [ ] A6 `feat/memory-sqlite-rows`, assembled at `b6e2105ed`
+  - [ ] S1 `feat/mesh-local-service`, assembled at `ec976de14`
+  - [ ] A1 `feat/memory-host-core`, assembled at `579264450`
+  - [ ] A2 `feat/memory-host-recall`, assembled at `625cca6fd`
+  - [ ] A3 and A4 `feat/memory-host-hooks`, assembled at `6b4ecd477`
 - [ ] **Lot 3 — Release**
-  - [ ] `package.json`: command `cluster-mesh`, published files, version; root `package-lock.json`.
-  - [ ] `CHANGELOG.md`, `src/memory/host-entry.ts`, `src/modules/catalog.ts`.
+  - [x] `package.json`: command `cluster-mesh`, published files, version 0.47.0; root `package-lock.json`.
+  - [x] `CHANGELOG.md`, `src/memory/host-entry.ts`, `src/modules/catalog.ts`.
   - [ ] Updated tests: `tests/workstation/package-surface.spec.ts`, `tests/modules/registry.spec.ts`, `tests/packaging/memory-service.spec.ts`, `tests/packaging/fixtures/selected/{package.json,package-lock.json}`.
   - [ ] Lot gate:
     - [ ] `make test-cluster-mesh SCOPE=tests/memory-host ENV=test-memory-host`
@@ -76,7 +76,7 @@ Assemble the five memory lanes of `@sentropic/cluster-mesh` into one working loc
     - [ ] `make pack-cluster-mesh ENV=test-memory-host`
     - [ ] `make check-no-python ENV=test-memory-host`
     - [ ] `make scope-check ENV=test-memory-host`
-    - [ ] The packed package installed on Node 24.18.0, where `cluster-mesh doctor` answers.
+    - [ ] The packed package installed on Node 24.18.0, where `cluster-mesh doctor` answers: `make -f packages/cluster-mesh/packaging.mk test-lazy-package LLM_MESH_NODE_IMAGE=<node 24.18.0 image> ENV=test-memory-host`. No CI job installs the package on that version.
 - [ ] **Lot 4 — Final validation**
   - [ ] Draft PR with this file as its text; every CI job green.
   - [ ] Favourable review of the PR by another model family.
