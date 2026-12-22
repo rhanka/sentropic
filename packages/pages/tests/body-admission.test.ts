@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { request, type IncomingMessage, type ServerOptions } from 'node:http';
 import { setImmediate as turn } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { signedIn, startUploadSite } from './fixtures/upload-site.ts';
+import { createBodyAdmission, maxWaiting, maxWaitingPerOwner, maxWaitMs } from '../server/body-admission.ts';
 import { client, rawBase, sameOrigin, site, streamPublish } from './fixtures/v0/server-http.ts';
 
 const mebibyte = 1024 * 1024;
@@ -214,6 +215,35 @@ test('files read back from the storage take the place too, unless their release 
       accepted(await send(form), `after ${label}`);
     }
   }
+});
+
+test('the line is served in order, and is bounded in time, in number and for each account', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const admission = createBodyAdmission();
+  const caller = () => ({ socket: Object.assign(new EventEmitter(), { destroyed: false }) }) as unknown as IncomingMessage;
+  const holder = caller();
+  assert.equal(await admission.wait(holder, 'a'), true);
+  assert.equal(await admission.wait(holder, 'a'), true, 'the holder may ask again');
+  const callers = Array.from({ length: maxWaiting }, caller);
+  const answers: string[] = [];
+  const line = callers.map((req, index) => admission.wait(req, `account ${Math.floor(index / maxWaitingPerOwner)}`)
+    .then((granted) => { answers.push(`${index} ${granted}`); }));
+  assert.equal(await admission.wait(caller(), 'another account'), false, 'the line is full');
+  admission.release(callers[1]);
+  admission.release(holder);
+  await line[0];
+  assert.equal(admission.claim(caller()), false, 'the place goes straight to the next in line');
+  callers[1].socket.emit('close');
+  admission.release(callers[0]);
+  await line[2];
+  assert.deepEqual(answers, ['0 true', '1 false', '2 true']);
+  assert.equal(await admission.wait(caller(), 'account 1'), false, 'one account cannot fill the line');
+  t.mock.timers.tick(maxWaitMs);
+  await Promise.all(line);
+  assert.ok(answers.slice(3).every((answer) => answer.endsWith('false')));
+  admission.release(callers[2]);
+  assert.equal(admission.claim(holder), true, 'nobody is left in line');
+  assert.ok(callers.every(({ socket }) => socket.listenerCount('close') === 0));
 });
 
 test('in the older mode too, a refusal costs no attempt', { timeout: 30_000 }, async (t) => {
