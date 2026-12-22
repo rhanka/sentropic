@@ -124,7 +124,7 @@ describe('effective command identity', () => {
     const input = publish({ profile: { theme: 'light' } });
     const value = command(input);
     input.files[0].text = 'mutated';
-    expect(value.payload.files).toEqual([{ path: 'index.html', mimeType: 'text/html', bytes: [104, 101, 108, 108, 111] }]);
+    expect(value.payload.files).toEqual([{ path: 'index.html', mimeType: 'text/html', bytes: Uint8Array.of(104, 101, 108, 108, 111) }]);
     expect(Object.isFrozen(value.payload)).toBe(true);
     expect(command(publish({ idempotencyKey: 'other-key' })).identity.commandHash).toBe(command().identity.commandHash);
   });
