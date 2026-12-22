@@ -80,7 +80,7 @@ interface Options<Router> {
   pinnedKeyFingerprint?: string;
   /** M8: auth-hono 0.19.0 `revokeStepUpAuthorizations`, called on restrictive transitions. */
   revokeStepUpAuthorizations?: (siteSessionId: string) => void;
-  /** S3 (Q3): authoritative Sentropic API verifier for catalogue row workspaceId. */
+  /** S3 (Q3): authoritative Cluster Mesh verifier for catalogue row workspaceId. */
   verifyWorkspace?: WorkspaceVerifier;
 }
 

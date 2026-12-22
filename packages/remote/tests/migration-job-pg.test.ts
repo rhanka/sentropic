@@ -1,5 +1,7 @@
 import { exerciseEnrollment } from './fixtures/enrollment-pg.ts';
 import { seedWorkspace } from './fixtures/identity-pg.ts';
+import { tab, workstation } from './fixtures/live/peers.ts';
+import { liveRuntime } from './fixtures/live/runtime.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -536,3 +538,21 @@ test('the identity migration replays and refuses a leaked grant or another table
   await asMigration((client) => client.query('alter table cm_identity.cm_workspaces add column name text'));
   await assert.rejects(asMigration((client) => client.query(boundIdentity)), /unexpected cm_identity table shape/u);
 });
+
+for (const member of [false, true]) {
+  test(`a live runtime ${member ? 'shows' : 'hides'} the sessions of a workspace the owner ${member ? 'belongs to' : 'does not belong to'}`, { skip }, async (t) => {
+    await setup();
+    const live = await liveRuntime(t, {}, { app: url(app), writer: url(writer) });
+    const { tenantId, ownerUserId: userId } = live.config;
+    await asMigration((client) => seedWorkspace(client,
+      { tenantId, userId: member ? userId : 'someone-else', workspaceId: 'ws-live', name: 'Live Workspace' }));
+    await workstation(t, live, ['s1']);
+    if (member) await tab(t, live, 's1');
+    else await assert.rejects(tab(t, live, 's1'), /not-available/u);
+
+    const startup = async () => (await fetch(`http://127.0.0.1:${live.healthPort}/startupz`)).status;
+    assert.equal(await startup(), 200);
+    await asMigration((client) => client.query('drop table cm_identity.cm_workspace_members'));
+    assert.equal(await startup(), 503, 'a missing identity table refuses startup');
+  });
+}
