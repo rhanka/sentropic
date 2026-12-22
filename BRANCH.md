@@ -15,7 +15,7 @@
 - **Forbidden Paths**: root `Makefile`, `docker-compose*`, `.github/**`, `packages/cluster-mesh/**`, `packages/auth-hono/**`, `packages/remote/deploy/**`.
 - **Conditional Paths** (`BRRTP-EXn` required, only if the proof reveals a defect): `packages/remote/src/**` and its unit tests.
 - **Exception process**:
-  - [x] `BRRTP-EX1` (approved by the conductor): `packages/remote/tests/interop-verdict.test.ts`, lines 7, 9 and 16, and the comment on line 348 of `packages/remote/Makefile`, where the number of cases goes from 20 to 21.
+  - [x] `BRRTP-EX1` (approved by the conductor): `packages/remote/tests/interop-verdict.test.ts`, lines 7, 9 and 16, and the comment on line 347 of `packages/remote/Makefile`, where the number of cases goes from 20 to 21.
     - Rationale: the unit test pins the number of cases, so a new case turns it red.
     - Impact: the number only; no assertion is loosened, and no recipe of the Makefile changes.
     - Rollback: revert the commit that adds the case.
