@@ -1,5 +1,6 @@
 // src/memory-host/wire.ts
-export type MemoryCli = 'claude' | 'codex' | 'muse' | 'vibe' | 'agy';
+export type KnownMemoryCli = 'claude' | 'codex' | 'muse' | 'vibe' | 'agy';
+export type MemoryCli = KnownMemoryCli | (string & {});
 export interface HookMessageV1 {
   readonly schemaVersion: 'sentropic.memory-hook/v1';
   readonly cli: MemoryCli;
