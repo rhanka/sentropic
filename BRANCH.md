@@ -73,8 +73,8 @@ When no workstation is connected, the Remote page shows the commands of PATH §2
   - [x] `packages/remote/src/ui/catalogue/index.ts` and `packages/remote/src/ui/shell/app.ts`: pass the typed values through.
   - [x] Keep the copy button, its failure message and the existing design-system classes.
 
-- [ ] **Lot 4 — Final validation**
-  - [ ] `make -f packages/remote/Makefile test-remote ENV=test-remote-empty-page`
-  - [ ] Typecheck and lint for the remote package through the same Makefile.
-  - [ ] Record exact make results and unverified items here.
-  - [ ] Push `feat/remote-empty-page` and open ONE draft pull request (never merge, never force-push).
+- [x] **Lot 4 — Final validation**
+  - [x] `make -f packages/remote/Makefile test-remote ENV=test-remote-empty-page` — 767 tests, 670 pass, 0 fail, 97 skipped.
+  - [x] Typecheck and lint for the remote package through the same Makefile — both pass (`tsc --noEmit`).
+  - [x] Record exact make results and unverified items here — not verified: browser gate and interop gate (other lane, untouched), live preprod behaviour, CI on the pull request.
+  - [x] Push `feat/remote-empty-page` and open ONE draft pull request (never merge, never force-push).
