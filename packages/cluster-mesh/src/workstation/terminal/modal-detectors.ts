@@ -197,7 +197,11 @@ export const NAMED_HOST_MODALS: ReadonlyArray<{
   {
     profiles: ['claude', 'codex', 'gemini', 'muse'],
     match: /(?:hooks?\s+(?:need\s+review|are\s+new\s+or\s+changed|require\s+review)|hook\s+is\s+new\s+or\s+changed|new\s+or\s+changed\s+hooks?|Review\s+(?:plugin|project)\s+hooks?)[\s\S]{0,360}(?:[›>❯]?\s*1\.\s*(?:Review\s+hooks|Approve|Trust)|Continue\s+without\s+trusting)/i,
-    modal: { code: 'cli-hooks-review-required', reason: 'the host is waiting on its hook-review prompt', hint: 'review and approve hooks once interactively in this workspace, then relaunch' },
+    modal: {
+      code: 'cli-hooks-review-required',
+      reason: 'the host is waiting on its hook-review prompt',
+      hint: "review and approve hooks once interactively in this workspace (on Codex, an interactive session can also choose '3. Continue without trusting (hooks won't run)' for this session (persistence not verified)), then relaunch",
+    },
   },
   {
     profiles: ['claude'],
@@ -229,7 +233,9 @@ export const NAMED_HOST_MODALS: ReadonlyArray<{
     modal: {
       code: 'cli-update-modal-blocking',
       reason: 'Vibe is waiting on its "A new Vibe release is available" modal (Update now / Continue with current version), drawn before the composer',
-      hint: 'update Vibe yourself or set enable_update_checks = false in ~/.vibe/config.toml, then relaunch',
+      hint:
+        'cluster-mesh does not answer this modal. Either update Vibe yourself (`vibe update`), or turn its update check off as Vibe documents: ' +
+        '`enable_update_checks = false` in ~/.vibe/config.toml (or VIBE_ENABLE_UPDATE_CHECKS=false in the launch environment), then relaunch',
     },
   },
   {
