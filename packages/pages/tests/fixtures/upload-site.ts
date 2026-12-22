@@ -27,7 +27,7 @@ export async function startUploadSite(publish: (args: unknown) => Promise<void>,
     scopes: ['pages:artifacts:read', 'pages:artifacts:write'] };
   const attempts = { count: 0 };
   /** The release that the storage holds, as artifacts_list_assets describes it. */
-  const stored = { releaseId: '22222222-2222-4222-8222-222222222222', size: 0 };
+  const stored = { releaseId: '22222222-2222-4222-8222-222222222222', mimeType: 'text/html', size: 0 };
   const v1 = {
     artifacts: {
       profile: compileArtifactsProfile({ ...RADAR_ARTIFACTS_PROFILE, profileRevisionId: 'pages-artifacts.v2', resultEnvelopeVersion: 2,
@@ -42,7 +42,8 @@ export async function startUploadSite(publish: (args: unknown) => Promise<void>,
       actor: async (request: Request) => request.headers.has('authorization') ? actor : null,
       invoke: async (tool: string, args: unknown) => {
         if (tool === 'artifacts_list_assets') {
-          return { ...outcome, result: { status: 200, body: { releaseId: stored.releaseId, assets: [{ size: stored.size }] } } };
+          const { releaseId = stored.releaseId } = args as { releaseId?: string };
+          return { ...outcome, result: { status: 200, body: { releaseId, assets: [{ mimeType: stored.mimeType, size: stored.size }] } } };
         }
         if (tool !== 'artifacts_ensure') await publish(args);
         return outcome;

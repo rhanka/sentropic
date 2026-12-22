@@ -21,6 +21,12 @@ export const maxJsonValues = 100_000;
 export const maxTextBytes = 3 * 1024 * 1024;
 export const maxInlineBytes = 1.5 * 1024 * 1024;
 
+// The files one release may hold to be edited in place: `edits` loads them all and turns them into
+// numbers. Largest releases edited ten times in a row, in MiB, the same in production and in the
+// shared process: 9.9 in one HTML file (10.6 fails), 14 in images (15.1 fails). One shared budget.
+export const maxEditedTextBytes = 10 * 1024 * 1024;
+export const maxEditedOtherBytes = 14 * 1024 * 1024;
+
 /**
  * The single place for a large body. It belongs to a request until that request is over.
  * A request that already sends its large body cannot wait: `claim` answers at once. One that

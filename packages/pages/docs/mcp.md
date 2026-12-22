@@ -78,6 +78,11 @@ These limits are lower than before: an image of 1.5 to 2 MiB sent as inline
 `bytes` is now refused, and so is a single text slightly above 3 MiB. Larger
 calls could end the Pages process. Both values are in `server/body-admission.ts`.
 
+`artifacts_publish` with `edits` loads every file of the version it edits. Above 10 MiB
+of text or 14 MiB of other files, with one shared budget, the answer is 413
+`release_too_large_to_edit`: publish the whole page again. Such an edit already failed
+before, and ended the Pages process.
+
 One large upload runs at a time. The next one gets 503 `upload_busy` with
 `Retry-After`: send it again after that delay.
 

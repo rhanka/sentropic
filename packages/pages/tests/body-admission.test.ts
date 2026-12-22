@@ -6,7 +6,7 @@ import { test, type TestContext } from 'node:test';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { signedIn, startUploadSite } from './fixtures/upload-site.ts';
-import { createBodyAdmission, maxWaiting, maxWaitingPerOwner, maxWaitMs } from '../server/body-admission.ts';
+import { createBodyAdmission, maxEditedOtherBytes, maxEditedTextBytes, maxWaiting, maxWaitingPerOwner, maxWaitMs } from '../server/body-admission.ts';
 import { client, rawBase, sameOrigin, site, streamPublish } from './fixtures/v0/server-http.ts';
 
 const mebibyte = 1024 * 1024;
@@ -213,6 +213,29 @@ test('files read back from the storage take the place too, unless their release 
       reading.leave();
       accepted(await read, label);
       accepted(await send(form), `after ${label}`);
+    }
+  }
+});
+
+test('an edit is refused before a release too large to edit is loaded, on both routes', { timeout: 30_000 }, async (t) => {
+  const { hold, send, stored } = await start(t);
+  const args = { artifactId: publication.artifactId, expectedCurrentReleaseId: stored.releaseId, edits: [] };
+  for (const route of [
+    { path: '/api/artifacts_publish', headers: json, body: Buffer.from(JSON.stringify(args)) },
+    { path: routes[2].path, headers: json, body: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'artifacts_publish', arguments: args } })) },
+  ]) {
+    for (const [mimeType, limit] of [['text/html', maxEditedTextBytes], ['image/png', maxEditedOtherBytes]] as const) {
+      Object.assign(stored, { mimeType, size: limit + 1 });
+      // Held in the storage, a publication that got there would never answer.
+      const { leave } = hold();
+      const refused = await send(route);
+      assert.equal(refused.status, 413, `${mimeType} on ${route.path}`);
+      const { code, message } = JSON.parse(refused.body);
+      assert.equal(code, 'release_too_large_to_edit');
+      assert.match(message, /at most 10 MiB of text or 14 MiB of other files.*artifacts_create_upload.*publication form/u);
+      leave();
+      stored.size = limit;
+      accepted(await send(route), `${mimeType} at the limit on ${route.path}`);
     }
   }
 });
