@@ -153,7 +153,7 @@ REMOTE_REPOSITORY_TESTS := tests/repository/ci-workflow.repo-test.ts
 REMOTE_DB_TESTS := tests/audit-pg.test.ts tests/step-up-pg.test.ts tests/control-state-schema-pg.test.ts tests/migration-job-pg.test.ts
 # Exact TAP pass total of the DB leg, pinned so a silently skipped suite
 # cannot read green. Update together with any test change.
-REMOTE_DB_EXPECTED_PASS := 46
+REMOTE_DB_EXPECTED_PASS := 56
 REMOTE_GATE_RUN = $(REMOTE_CONTAINER) --mount "type=bind,source=$(REMOTE_PACKAGE_DIR),target=/pkg,readonly" \
 	--mount "type=bind,source=$(CHAT_SERVER_DIR),target=/chat-server,readonly" \
 	--mount "type=bind,source=$(REMOTE_PACKAGE_DIR)/../auth-hono,target=/auth-hono,readonly" \
@@ -275,7 +275,7 @@ test-remote-image: check-env
 
 # RC3 browser gate: a real Chromium takes control of a real shell through the same
 # candidate pod, behind the edge rules of the platform request and with the
-# identity provider on its own origin. The challenge and the grant expire for
+# identity provider on its own origin. The challenge and the proof expire for
 # real, so it takes about six minutes. The image ships the browsers but no
 # playwright package: the lock pins the release that matches its Chromium.
 REMOTE_BROWSER_IMAGE ?= mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe
