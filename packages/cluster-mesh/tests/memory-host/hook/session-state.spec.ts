@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createSessionStore } from '../../../src/memory-host/hook/session-state.js';
@@ -32,6 +32,7 @@ describe('session state', () => {
     expect(store(29).read('codex', 'old')?.folder).toBe(station.enrolled);
     expect(store(31 + 29).read('codex', 'old')).toBeUndefined();
     store(31 + 29).write('codex', 'new', { folder: station.enrolled });
+    store(31 + 29).sweep();
     expect(readdirSync(folder())).toHaveLength(1);
   });
 
@@ -41,11 +42,16 @@ describe('session state', () => {
     expect(store(40).read('codex', 'long')).toBeDefined();
   });
 
-  it('refuses a file that others can read, and ignores a damaged one', () => {
+  it('refuses a file that others can read, and a damaged one', () => {
     store().write('codex', 's', { folder: station.enrolled });
     const file = join(folder(), readdirSync(folder())[0]!);
     chmodSync(file, 0o644);
     expect(() => store().read('codex', 's')).toThrow();
     expect(existsSync(file)).toBe(true);
+    chmodSync(file, 0o600);
+    for (const text of ['{', 'null', '{"folder":3}']) {
+      writeFileSync(file, text);
+      expect(() => store().read('codex', 's')).toThrow();
+    }
   });
 });
