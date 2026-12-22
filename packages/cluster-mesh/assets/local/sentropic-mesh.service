@@ -10,7 +10,9 @@ Slice=sentropic-mesh.slice
 # The systemd user manager lacks the folders where the CLIs are. Messaging launches them.
 # The Node 24 of the service is left out on purpose: the CLIs keep their own node.
 Environment=PATH=%h/.local/bin:%h/.npm-global/bin:%h/.opencode/bin:%h/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin
-# Optional settings of the h2a central. The service does not pass them to memory.
+# Limits of messaging and its CLI sessions, in a scope of their own. Not limits of this unit: memory is here too.
+Environment="SENTROPIC_MESH_MESSAGING_LIMITS=CPUWeight=1000 MemoryHigh=8G MemoryMax=10G"
+# Optional settings of the h2a central; they win over the line above. The service does not pass them to memory.
 # SENTROPIC_MESH_MESSAGING_NODE=service runs it with the Node of the service, not the one on the PATH.
 EnvironmentFile=-%h/.config/sentropic/h2a/central.env
 ExecStart=%h/.local/share/sentropic/mesh/node %h/.local/share/sentropic/mesh/bin/cluster-mesh serve
