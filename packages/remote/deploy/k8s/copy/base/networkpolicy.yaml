@@ -1,0 +1,31 @@
+# The copy pod resolves names and reaches the two databases, nothing else, and
+# nothing reaches it. Each overlay names the namespace of the old server. The
+# matching ingress rules, on both servers, belong to the platform.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: pages-data-copy
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: pages-data-copy
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # The tier database, in this namespace.
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: remote-postgres
+              app.kubernetes.io/component: postgres
+      ports:
+        - protocol: TCP
+          port: 5432
