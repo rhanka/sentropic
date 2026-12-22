@@ -951,7 +951,8 @@ export function createSiteRouter(options: SiteOptions) {
       }
     }
     if (artifactsRoute) {
-      const result = await artifactsRoute(webRequest(route), () => json(route.req, publishBodyLimit(path) ?? jsonLimit, claimFor(route.req)));
+      const result = await artifactsRoute(webRequest(route), () => json(route.req, publishBodyLimit(path) ?? jsonLimit, claimFor(route.req)),
+        claimFor(route.req));
       if (result) return result;
     }
     if (isComments && !comments.enabled) return notFound();
