@@ -364,7 +364,18 @@ describe('SQLite scope rows', { timeout: 60_000 }, () => {
         kernel.backend.scopes.set(JOURNAL_KEY, lockBackendScope(older));
         kernel.backend.flushScope(scope);
         assert.equal(onDisk(), true, 'the older version left the text');
-        assert.equal((await purgeOf(kernel, 'purge', 'target')).payloadDisposition, 'erased');
+        // Stopped between the forgetting and the compaction, then resumed.
+        const { db } = kernel.engine;
+        const { exec } = db;
+        db.exec = (sql) => { if (sql === 'VACUUM') throw new Error('stopped before compaction'); exec(sql); };
+        await assert.rejects(purgeOf(kernel, 'purge', 'target'), /stopped before compaction/);
+        db.exec = exec;
+        assert.equal(kernel.backend.scopeState(scope).commits.get('keyed')!.unitHash, 'purged');
+        assert.equal(kernel.purge!.inspectPurgeJob(scope, 'purge')!.phase, 'scrubbing_temp');
+        let disposition: string | null | undefined;
+        const sent = await statementsOf(kernel, async () => { disposition = (await purgeOf(kernel, 'purge', 'target')).payloadDisposition; });
+        assert.equal(disposition, 'erased');
+        assert.ok(sent.includes('VACUUM'), 'the last attempt compacts the file');
         assert.equal(onDisk(), false);
         await assert.rejects(b.commitAtomic(append, { idempotencyKey: 'keyed' }), { code: 'idempotency-conflict' });
       } finally { kernel.close(); }
