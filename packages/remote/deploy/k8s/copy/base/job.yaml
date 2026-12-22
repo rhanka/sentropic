@@ -15,9 +15,9 @@ spec:
   # No retry: a failure has to be read before anything runs again.
   backoffLimit: 0
   activeDeadlineSeconds: 900
-  # The namespace quota counts finished pods too, as for the daily backup
-  # (../../db/README.md, Quota fit): save the log within the hour.
-  ttlSecondsAfterFinished: 3600
+  # Time to read the log again. The namespace quota counts finished pods too
+  # (../../db/README.md, Quota fit): delete the Job once its log is saved.
+  ttlSecondsAfterFinished: 1800
   template:
     metadata:
       labels:
@@ -70,7 +70,7 @@ spec:
         - name: script
           configMap:
             name: pages-data-copy
-        # The dump holds user data: it lives as long as the pod.
+        # The script deletes the dump once it is used and on every exit.
         - name: work
           emptyDir:
             sizeLimit: 2Gi
