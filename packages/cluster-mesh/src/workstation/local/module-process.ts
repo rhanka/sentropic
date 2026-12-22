@@ -46,7 +46,7 @@ export interface LocalModuleStatus {
 /** How a module ended that was asked to stop. */
 export interface StopOutcome {
   readonly lost: boolean;
-  /** Calls accepted and not ended at that time. Undefined: the module could not tell. */
+  /** Writing calls accepted and not ended at that time. Undefined: the module could not tell. */
   readonly calls: number | undefined;
 }
 
@@ -59,8 +59,10 @@ export interface ModuleChild {
 }
 
 export const LOCAL_MODULE_READY = 'sentropic.local-module/ready';
-/** Followed by the number of calls that the module accepted and has not ended. */
+/** Followed by the number of writing calls that the module accepted and has not ended, or by `unknown`. */
 export const LOCAL_MODULE_HELD = 'sentropic.local-module/held:';
+/** An unknown number may hide messages, so it waits like a positive one. */
+const mayHold = (calls: number | undefined): boolean => calls === undefined || calls > 0;
 /** Time that a module has to stop, before a SIGKILL. */
 export const STOP_GRACE_MS = 10_000;
 /** A module that cannot close ends itself just before that. */
@@ -122,7 +124,7 @@ export class ModuleProcess {
   private asking: AbortController | undefined;
   private stopping = false;
   /** What the child said of its calls since its launch, the last one at the end. */
-  private held: number[] = [];
+  private held: (number | undefined)[] = [];
   private readonly waiting = new Set<() => void>();
 
   constructor(private readonly spec: ModuleSpec, private readonly spawnChild: SpawnModule = spawnModule) {}
@@ -143,7 +145,7 @@ export class ModuleProcess {
     this.launch();
   }
 
-  /** Undefined: there was no process, or it does not count its calls. */
+  /** Undefined: this module does not count its calls. Without a process, there is nothing to lose. */
   async stop(): Promise<StopOutcome | undefined> {
     this.stopping = true;
     this.asking?.abort();
@@ -151,14 +153,14 @@ export class ModuleProcess {
     clearTimeout(this.timer);
     const { child, spec: { serving, stopGraceMs, openingGraceMs = OPENING_GRACE_MS } } = this;
     const opening = serving === 'signal' && this.state === 'starting';
-    let outcome: StopOutcome | undefined;
+    let outcome: StopOutcome | undefined = serving === 'signal' ? { lost: false, calls: 0 } : undefined;
     if (child) {
       const clean = await new Promise<boolean>((resolve) => {
         // Only this process gets a signal, never its group: a CLI session it launched lives on.
         const kill = (): unknown => child.kill('SIGKILL');
         let timer = setTimeout(() => {
           // No word at all: it is too busy with its opening to answer, so it may hold calls.
-          if (opening && (this.held.length === 0 || this.held.some((calls) => calls > 0))) {
+          if (opening && (this.held.length === 0 || this.held.some(mayHold))) {
             timer = setTimeout(kill, openingGraceMs - stopGraceMs);
           } else kill();
         }, stopGraceMs);
@@ -167,7 +169,7 @@ export class ModuleProcess {
         child.kill('SIGTERM');
       });
       const calls = this.held.at(-1);
-      if (serving === 'signal') outcome = { lost: !clean && calls !== 0, calls };
+      if (outcome) outcome = { lost: !clean && calls !== 0, calls };
     }
     this.failures = 0;
     this.move('off', undefined);
@@ -218,7 +220,8 @@ export class ModuleProcess {
         if (this.child !== child) return;
         if (message === LOCAL_MODULE_READY) this.move('serving');
         else if (typeof message === 'string' && message.startsWith(LOCAL_MODULE_HELD)) {
-          this.held.push(Number(message.slice(LOCAL_MODULE_HELD.length)));
+          const calls = Number(message.slice(LOCAL_MODULE_HELD.length));
+          this.held.push(Number.isSafeInteger(calls) ? calls : undefined);
         }
       });
     } else {
@@ -264,16 +267,16 @@ export interface LocalModuleHost {
   exit(code: number): unknown;
 }
 
-/** Given to `start`, which must use it as soon as it accepts calls. */
+/** Given to `start`, which must use it before it accepts calls. Until then, their number is unknown. */
 export interface LocalModuleOpening {
-  /** `count`: the calls accepted and not ended, so `LocalServer.pending`. */
+  /** `count`: the calls accepted and not ended that write a message. A status or a recall does not count. */
   holds(count: () => number): void;
 }
 
 /**
  * Module side of the contract. `start` must resolve only when the module can serve calls.
  * The module closes on SIGTERM, and also when the service disappears: no orphan keeps the store. It has
- * 9 s for that, even when `start` never ends, and 45 s when it still opens and holds calls.
+ * 9 s for that, even when `start` never ends, and 45 s when it still opens and may hold writing calls.
  */
 export async function runLocalModule(start: (opening: LocalModuleOpening) => Promise<{ close(): Promise<void> }>,
   host: LocalModuleHost = process as LocalModuleHost): Promise<void> {
@@ -281,14 +284,21 @@ export async function runLocalModule(start: (opening: LocalModuleOpening) => Pro
   let stopped = false;
   let closing = false;
   let limit: NodeJS.Timeout | undefined;
-  let count = (): number => 0;
+  let count: (() => number) | undefined;
   /** The callback keeps a closed channel from ending the process: the service may be gone. */
-  const report = (): number => {
-    const calls = count();
-    host.send?.(`${LOCAL_MODULE_HELD}${calls}`, () => {});
+  const report = (sent = (): void => {}): number | undefined => {
+    const calls = count?.();
+    if (host.send) host.send(`${LOCAL_MODULE_HELD}${calls ?? 'unknown'}`, sent);
+    else sent();
     return calls;
   };
-  const giveUp = (): void => { report(); host.exit(1); };
+  const giveUp = (): void => {
+    let left = false;
+    const leave = (): void => { if (!left) { left = true; host.exit(1); } };
+    // The last number must leave first, but a blocked channel must not delay the end.
+    setTimeout(leave, 500);
+    report(leave);
+  };
   const close = (): void => {
     if (!running || closing) return;
     closing = true;
@@ -301,7 +311,7 @@ export async function runLocalModule(start: (opening: LocalModuleOpening) => Pro
     const calls = report();
     limit = setTimeout(() => {
       // A call accepted since the signal counts too.
-      if (opening && (calls > 0 || report() > 0)) limit = setTimeout(giveUp, HELD_LIMIT_MS - CLOSE_LIMIT_MS);
+      if (opening && (mayHold(calls) || mayHold(report()))) limit = setTimeout(giveUp, HELD_LIMIT_MS - CLOSE_LIMIT_MS);
       else giveUp();
     }, CLOSE_LIMIT_MS);
     close();
