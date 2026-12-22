@@ -109,6 +109,17 @@ describe('SQLite scope rows', { timeout: 60_000 }, () => {
     } finally { kernel.close(); }
   });
 
+  it('should write only the header for a change that stays in memory', async () => {
+    const kernel = open();
+    try {
+      const b = bind(kernel);
+      await b.commitAtomic(unit({ records: [{ key: 'child', bytes: text('v'), contentHash: 'c' }] }));
+      const written = writes(await statementsOf(kernel, async () => { await b.declareCoverage('parent', 'child'); }));
+      assert.equal(written.length, 3, 'one transaction, one statement');
+      assert.match(written[1]!, /INTO cm_scopes\(/);
+    } finally { kernel.close(); }
+  });
+
   it('should still run the pre-commit checks when there is nothing to write', async () => {
     const kernel = open();
     try {
