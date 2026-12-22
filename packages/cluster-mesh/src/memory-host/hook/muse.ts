@@ -15,7 +15,7 @@ export const museAdapter: HookAdapter = {
   read({ payload }) {
     const event = readCommonEvent(payload, answers, scheduled);
     if (event === undefined) return undefined;
-    return { sessionId: String(payload.session_id ?? ''), steps: event.steps, scheduled: event.scheduled, ...(event.opens ? { opensIn: String(payload.cwd ?? '') } : {}) };
+    return { sessionId: String(payload.session_id ?? ''), event: event.event, steps: event.steps, scheduled: event.scheduled, ...(event.opens ? { opensIn: String(payload.cwd ?? '') } : {}) };
   },
-  render: (output) => renderCommon(output, ''),
+  render: (output, event) => renderCommon(output, '', event),
 };

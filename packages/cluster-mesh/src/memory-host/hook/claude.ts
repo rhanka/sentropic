@@ -21,7 +21,7 @@ export const claudeAdapter: HookAdapter = {
     if ((env.CLAUDE_CODE_SESSION_ATTENDED ?? '1') !== '1') return undefined;
     const event = readCommonEvent(payload, answers, scheduled);
     if (event === undefined || !env.CLAUDE_PROJECT_DIR) return undefined;
-    return { sessionId: String(payload.session_id ?? ''), startFolder: env.CLAUDE_PROJECT_DIR, steps: event.steps, scheduled: event.scheduled };
+    return { sessionId: String(payload.session_id ?? ''), startFolder: env.CLAUDE_PROJECT_DIR, event: event.event, steps: event.steps, scheduled: event.scheduled };
   },
-  render: (output) => renderCommon(output, ''),
+  render: (output, event) => renderCommon(output, '', event),
 };
