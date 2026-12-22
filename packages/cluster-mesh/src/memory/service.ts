@@ -92,6 +92,7 @@ export interface MemoryServiceCore {
   readonly port: MemoryAccessPort;
   readonly enrollment: WorkspaceEnrollment;
   readonly callers: SessionCallerDirectory;
+  /** Record through `journal`, `ingest` or `recordSessionEvent`: until a restart, a recall sees only what they recorded. */
   readonly sessionFront: SessionFrontProvider;
   readonly journal: MemoryJournalDelivery;
   /** Ordinary recording through the published front, without journal capture. */
@@ -175,6 +176,9 @@ export const composeMemoryService = async (options: MemoryServiceOptions): Promi
   // stop the service: the block says "unknown" and the index is tried again.
   await reader?.ready().catch(() => undefined);
 
+  /** A duplicate is followed too: it may confirm a commit whose answer was lost. */
+  const follow = (receipt: RawSessionEventReceipt): void => reader?.note(receipt);
+
   const verifyRight = async (authority: MemoryAccessAuthorityRequest, right: string) => {
     const verification = await verifyH2AMandateCarrier(authority?.carrier, trustRoot, { now: clock() });
     if (!verification.ok) throw new MemoryAccessUnauthorizedError(`mandate verification refused: ${verification.code} (${verification.reason})`);
@@ -230,7 +234,7 @@ export const composeMemoryService = async (options: MemoryServiceOptions): Promi
     const binding = bindingOf(envelope, verification);
     const { recorded } = await sessionFront.journalFor(caller, turn).noteSessionEvent(envelope, binding === undefined ? {} : { binding });
     if (recorded.ok) {
-      if (recorded.value.status === 'recorded') reader?.note(recorded.value);
+      follow(recorded.value);
       return recorded.value;
     }
     const { code, message, retryable } = recorded.error;
@@ -280,7 +284,9 @@ export const composeMemoryService = async (options: MemoryServiceOptions): Promi
     recordSessionEvent: (input: unknown, authority: MemoryAccessAuthorityRequest) => degradable(async () => {
       const { envelope, caller } = await admit(input, authority);
       const turn = await commitSessionFirst(envelope, caller);
-      return sessionFront.ordinaryFor(caller, turn).recordSessionEvent(envelope);
+      const recorded = await sessionFront.ordinaryFor(caller, turn).recordSessionEvent(envelope);
+      if (recorded.ok) follow(recorded.value);
+      return recorded;
     }),
     resolveSession: (input: { readonly principalRef: string; readonly meta: unknown; readonly header?: SessionMandateHeaderV1 }) => degradable(async () => {
       const session = readSessionCallerFromMcpMeta(input.meta);
