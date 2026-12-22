@@ -291,6 +291,23 @@ const findPosixWriteLockOwner = (locks: string, ino: number): number | null => {
   return null;
 };
 
+// The kernel serves /proc/locks in pieces: a lock released by any program
+// between two pieces can hide the line of another one. An absent line is
+// therefore read again; a lock that is really lost never comes back.
+const LOCK_LIST_READS = 10;
+const readProcLocks = (): string => readFileSync('/proc/locks', 'utf8');
+const firstListed = <T>(read: () => string, find: (locks: string) => T | null, tries: number): T | null => {
+  for (let attempt = 0; attempt < tries; attempt += 1) {
+    let locks: string;
+    try { locks = read(); } catch { return null; }
+    const found = find(locks);
+    if (found !== null) return found;
+  }
+  return null;
+};
+export const isWriteLockListed = (read: () => string, pid: number, ino: number, tries = LOCK_LIST_READS): boolean =>
+  firstListed(read, (locks) => holdsPosixWriteLock(locks, pid, ino) || null, tries) !== null;
+
 /** Inspects OS-level inter-process SQLite writer exclusivity via /proc/locks
  * without opening the database file (so active POSIX locks are never disturbed). */
 export const inspectSqliteWriterExclusivity = (path: string): SqliteWriterExclusivityProbe => {
@@ -306,13 +323,7 @@ export const inspectSqliteWriterExclusivity = (path: string): SqliteWriterExclus
     });
   }
   const st = statSync(realPath);
-  let ownerPid: number | null = null;
-  try {
-    const locks = readFileSync('/proc/locks', 'utf8');
-    ownerPid = findPosixWriteLockOwner(locks, st.ino);
-  } catch {
-    ownerPid = null;
-  }
+  const ownerPid = firstListed(readProcLocks, (locks) => findPosixWriteLockOwner(locks, st.ino), LOCK_LIST_READS);
   return Object.freeze({
     realPath,
     exists: true,
@@ -496,9 +507,7 @@ export const openSqliteEngine = (options: SqliteOpenOptions): SqliteEngine => {
       // a foreign close drops the POSIX lock while SQLite still believes it
       // holds EXCLUSIVE. stat/procs reads never open the store file.
       if (lockLiveness === 'procfs') {
-        let locks: string | null = null;
-        try { locks = readFileSync('/proc/locks', 'utf8'); } catch { locks = null; }
-        if (locks === null || !holdsPosixWriteLock(locks, db.ownerPid, fileId.ino)) {
+        if (!isWriteLockListed(readProcLocks, db.ownerPid, fileId.ino)) {
           registry.markTerminal(handle);
           throw new CanonicalOwnershipError('terminal-loss', 'ownership lost: POSIX lock is no longer held');
         }
