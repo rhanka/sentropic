@@ -220,6 +220,8 @@ function operationProjection(error: ArtifactOperationError): Projection {
     default: {
       const base = { kind: 'ordinary', category: kind, httpStatus: DOMAIN_STATUS[kind as keyof typeof DOMAIN_STATUS], publicCode: kind, retriable: false } as const;
       if (kind === 'precondition_required') return { ...base, details: error.details.publicDetails };
+      if (kind === 'verification_failed' && error.details.publicDetails?.variant === 'path_already_staged') return { ...base,
+        details: { variant: 'path_already_staged' } };
       if (kind === 'limit_exceeded' && error.details.publicDetails?.quota === 'git_write' &&
         ['principal', 'artifact'].includes(String(error.details.publicDetails.scope))) return { ...base,
         details: { quota: 'git_write', scope: error.details.publicDetails.scope } };

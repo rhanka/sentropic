@@ -75,7 +75,8 @@ Keep the content of a published file as bytes from the validation to the storage
   - [x] `src/profile/json.ts`: a digest accepts the bytes of the package at any depth, so `tests/publication-authorization.integration.test.ts` passes unchanged; a list longer than 64 MiB is refused before it is packed.
   - [x] `src/server/command-identity.ts`: a wrong key derivation is reported before the arguments, as before.
   - [x] `tests/command-hash-forms-fixed.test.ts` (new): number forms, digest computed again, lone surrogates; green on the code of `9849ebcb4` first.
-  - [x] `src/server/upload-page.ts`: up to 12 retries on 503 `upload_busy`, true reason for the other failures; `tests/upload-page-busy.test.ts` (new).
+  - [x] `src/server/upload-page.ts`: up to 12 retries on 503 `upload_busy`, a new path only on `path_already_staged`, true reason for the other failures; `tests/upload-page-busy.test.ts` (new).
+  - [x] `src/http.ts`, `src/server/{uploads,failures}.ts`: `artifacts_commit_upload` names a path that is already staged; `tests/upload-path-staged.test.ts` (new), `tests/postgres-uploads.integration.test.ts` (updated).
   - [x] `CHANGELOG.md`, `README.md`, guide: conflict without source, one process for commands.
 - [ ] **Lot N — Final validation**
   - [x] Measure again with the same script.

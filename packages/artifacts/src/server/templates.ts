@@ -107,6 +107,8 @@ const GUIDE_V1 = [
   '  before promoting it to the digest-addressed blob store and pinning it.',
   '  A wrong size or digest is refused with `verification_failed`: the staged',
   '  object is deleted, the session is closed, and nothing is pinned.',
+  '  A path that is already staged is refused with variant `path_already_staged`:',
+  '  commit the same `uploadId` with another path, without a new PUT.',
   '  Commit creates no release by itself.',
   '- `artifacts_publish_bundle`: one atomic release from inline `files` and/or',
   '  `assets` — each asset is `{path, uploadId}` (staged via create_upload +',
