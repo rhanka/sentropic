@@ -7,19 +7,25 @@ import { controlHandler } from '../../src/workstation/local/control.js';
 import { listenLocal, type LocalServer } from '../../src/workstation/local/server.js';
 import type { LocalService, LocalServiceStatus } from '../../src/workstation/local/service.js';
 
+// The containers of the tests have no filesystem where the lock of the service can be recovered.
+vi.mock('node:fs', async (original) => {
+  const fs = await original<typeof import('node:fs')>();
+  return { ...fs, default: fs, statfsSync: (path: string) => ({ ...fs.statfsSync(path), type: 0xef53 }) };
+});
+
 const uid = process.getuid!();
 // The service lock flushes to disk several times: in memory, a busy disk cannot slow the tests down.
 const SCRATCH = existsSync('/dev/shm') ? '/dev/shm' : tmpdir();
-const status = (memory: string): LocalServiceStatus => ({
+const status = (memory: string, degraded = false): LocalServiceStatus => ({
   schemaVersion: 'sentropic.local-status/v1', pid: 42, startedAt: '2026-12-22T00:00:00.000Z',
   modules: {
-    memory: { enabled: true, state: memory, pid: 43, failures: 0, reason: undefined },
-    messaging: { enabled: false, state: 'off', pid: undefined, failures: 0, reason: undefined },
+    memory: { enabled: true, state: memory, degraded, pid: 43, failures: degraded ? 5 : 0, reason: undefined },
+    messaging: { enabled: false, state: 'off', degraded: false, pid: undefined, failures: 0, reason: undefined },
   },
 } as LocalServiceStatus);
-const fakeService = (memory = 'serving') => ({
-  status: vi.fn(() => status(memory)), enable: vi.fn(async () => status(memory)),
-  disable: vi.fn(async () => status(memory)), restart: vi.fn(async () => status(memory)),
+const fakeService = (memory = 'serving', degraded = false) => ({
+  status: vi.fn(() => status(memory, degraded)), enable: vi.fn(async () => status(memory, degraded)),
+  disable: vi.fn(async () => status(memory, degraded)), restart: vi.fn(async () => status(memory, degraded)),
 }) satisfies LocalService;
 const call = (operation: string, message?: unknown) =>
   ({ schemaVersion: 'sentropic.local-call/v1', operation, message }) as const;
@@ -74,19 +80,50 @@ describe('cluster-mesh command', () => {
   });
 
   it('shows the status and reports whether a module really runs', async () => {
-    const service = fakeService('degraded');
+    const service = fakeService('paused');
     await listen(service);
     expect(await run('status')).toBe(0);
     expect(lines).toEqual(['service: running, pid 42, since 2026-12-22T00:00:00.000Z',
-      'memory: enabled, degraded, pid 43', 'messaging: disabled, off']);
+      'memory: enabled, paused, pid 43', 'messaging: disabled, off']);
     expect(await run('restart', 'memory')).toBe(1);
     expect(service.restart).toHaveBeenCalledWith('memory');
     expect(await run('disable', 'memory')).toBe(0);
     lines = [];
     expect(await run('doctor')).toBe(1);
-    expect(lines).toContain('error memory: degraded');
+    expect(lines).toContain('error memory: paused');
     expect(lines).toContain('error memory socket: local-socket-missing');
     expect(lines).toContain('off   messaging');
+  });
+
+  it('tells a module that is opening from one that is slow, standing by or down', async () => {
+    const again = 'A module is not ready yet: run `cluster-mesh status` again in a moment.';
+    await listen(fakeService('starting', true));
+    expect(await run('restart', 'memory')).toBe(1);
+    expect(lines.slice(1)).toEqual(['memory: enabled, starting, degraded, pid 43, failures 5', 'messaging: disabled, off', again]);
+    lines = [];
+    expect(await run('doctor')).toBe(1);
+    expect(lines).toEqual(expect.arrayContaining(['wait  memory: starting', 'warn  memory: degraded, failures 5']));
+    for (const state of ['serving', 'standby']) {
+      await server!.close();
+      await listen(fakeService(state, state === 'serving'));
+      lines = [];
+      expect(await run('restart', 'memory')).toBe(0);
+      expect(lines).not.toContain(again);
+    }
+  });
+
+  it('does not wait 50 s for a status', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      server = await listenLocal({ socketPath: join(root, 'run/sentropic/mesh/control.sock'), uid, drainTimeoutMs: 1,
+        handle: () => new Promise(() => {}) });
+      const asked = run('status');
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(await asked).toBe(1);
+      expect(lines).toEqual(['Failed: local-call-timeout']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('changes the setting without a service, but cannot restart', async () => {
@@ -108,6 +145,11 @@ describe('cluster-mesh command', () => {
     rmSync(join(root, 'state'), { recursive: true });
     mkdirSync(join(root, 'state/sentropic/mesh'), { recursive: true, mode: 0o755 });
     expect(await run('serve')).toBe(2);
+    expect(lines.at(-1)).toBe('sentropic-mesh: local-path-unsafe');
+    env.XDG_STATE_HOME = join(root, 'other');
+    env.XDG_RUNTIME_DIR = join(root, 'x'.repeat(100));
+    expect(await run('serve')).toBe(2);
+    expect(lines.at(-1)).toBe('sentropic-mesh: local-path-too-long');
   });
 
   it('serves until it is stopped, refuses a second one with exit 3, and says that memory is not installed', async () => {
@@ -116,7 +158,7 @@ describe('cluster-mesh command', () => {
     expect(await run('serve')).toBe(3);
     expect(lines.at(-1)).toBe('sentropic-mesh: service-already-running');
     expect(await run('restart', 'memory')).toBe(1);
-    expect(lines.at(-2)).toBe('memory: enabled, restarting, failures 1, reason memory-not-installed');
+    expect(lines).toContain('memory: enabled, restarting, failures 1, reason memory-not-installed');
     controller.abort();
     expect(await serving).toBe(0);
   });

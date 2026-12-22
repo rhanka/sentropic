@@ -36,9 +36,11 @@ Deliver the one local cluster-mesh service, `sentropic-mesh`, with memory as its
 - [ ] `attention` S1-F1: the package version bump, the `cluster-mesh` command and `files: assets/local` belong to lot A5, so `enforce-package-bump` stays red on this branch alone.
 - [ ] `attention` S1-F2: the Node 22 CI replay copies `src` and `tests` but not `assets`. The unit file spec skips its asset checks only when the whole `assets` folder is absent; the Node 24 suite always runs them.
 - [ ] `attention` S1-F3: `setpriv --pdeathsig` ends the modules after a `kill -9` of the service. The Alpine test image has the BusyBox `setpriv`, without that option, so two specs skip there; they run on Debian and Ubuntu, so in the Node 22 replay of CI.
-- [ ] `attention` S1-F4: the shared lock recovers a dead holder on ext4, xfs and btrfs only. The state folder of the workstation is on ext4.
+- [ ] `attention` S1-F4: the shared lock recovers a dead holder on ext4, xfs, btrfs and f2fs only, so `serve` refuses any other disk. The state folder of the workstation is on ext4.
 - [x] `clarification` S1-F5: plan corrected 21/12 20:41 after the first reading. Restarts never give up and `degraded` shows from the fifth failure on; after each exit, messaging asks `h2a central status --json`.
 - [ ] `attention` S1-F6: swarm asked on 21/12 for the limits of the current loop (CPUWeight=1000, MemoryHigh=8G, MemoryMax=10G). They apply to a systemd scope that holds messaging only. The tests use a fake `systemd-run`, so swarm checks the real scope when the central joins the service.
+- [ ] `attention` S1-F7: review of 21/12 (GO WITH CORRECTIONS on 0c74fd277). B1, B2, I1 to I4 and M1 to M7 are corrected in code and tests. NOT YET PROVEN: the test, typecheck and lint runs of these commits are still queued.
+- [ ] `attention` S1-F8: `shared/locks.ts` does not export its list of filesystems and is outside this lot. `paths.ts` holds a copy, and a test fails on any difference.
 
 ## AI Flaky tests
 - N-A, no AI test.
