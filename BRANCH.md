@@ -370,14 +370,22 @@
   - `packages/pages/server/comments/package.json`, `packages/pages/server/comments/package-lock.json` (deleted)
   - `packages/pages/tests/**`, only the files listed in Lots 1 and 2
 - **Forbidden Paths**: every other path, including `docker-compose*.yml`, `.github/workflows/**`, `packages/pages/shell/**` (JP-2) and `packages/pages/Makefile` (J2-2).
-- **Conditional Paths** (`BRJP1-EXn` required): `Makefile`, `scripts/security/sca-gate.test.mjs`.
+- **Conditional Paths** (`BRJP1-EXn` required): `Makefile`, `scripts/security/sca-gate.test.mjs`, root `package-lock.json`.
 - **Exception process**:
   - [x] `BRJP1-EX1` (approved by the conductor): root `Makefile` lines 2304 and 2307, remove the second install in `server/comments`.
   - [x] `BRJP1-EX2` (approved by the conductor): `scripts/security/sca-gate.test.mjs` line 117, remove `packages/pages/server/comments` from the fixed list of lock files.
     - Rationale: the nested package no longer exists. Impact: Pages gates and the security gate. Rollback: restore the lines.
+  - [x] `BRJP1-EX3` (approved by the conductor): regenerate the root `package-lock.json` with `make lock-root`, in its own commit.
+    - Rationale: `packages/pages` is a root workspace, so the root lock copies its dependencies and must follow its manifest.
+    - Impact: every install made from the repository root. Only `packages/pages` entries change; `node_modules/jose` keeps its version and loses its `peer` flag. No new install script, no source outside the npm registry.
+    - Rollback: revert that commit together with the manifest change.
 
 ### Feedback Loop
-- [ ] None yet.
+- [ ] `BRJP1-FL1` — `attention`: `@sentropic/cluster-mesh` 0.45.0 declares Node `>=24.15.0 <25 || >=25.9.0`, while the Pages gates and `Dockerfile` run Node 22.22.1. npm only warns. `@sentropic/engram-live` 0.2.0-pre.1 declares Node 20, 22 or 24, so Node 26 warns too.
+- [ ] `BRJP1-FL2` — `attention`: 14 tests of the updated suites need a database and skip here. The gate of J2-2 must prove them with cluster-mesh 0.45.0.
+- [ ] `BRJP1-FL3` — `attention`: outside this scope, `packages/pages/Makefile` (`install-pages-comments`) and `packages/pages/README.md` still describe the deleted nested package. Owner proposed: J2-2 and DOC.
+- [x] `BRJP1-FL4` — `acknowledge`: `make lock-root` kept the stale nested `jose` 6.2.18 for an exact 5.10.0 pin. Its entry and the SDK entry under `packages/pages` were removed, then `make lock-root` resolved them again.
+- [x] `BRJP1-FL5` — `acknowledge`: in the root workspace only, root overrides give Pages `@hono/node-server` 2.1.6 and `svelte` 5.56.8. The Pages lock, used by its gates and image, has the pinned versions.
 
 ### AI Flaky tests
 - [x] None: no AI suite is in scope.
@@ -390,23 +398,24 @@
 
 ### Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**: rules, design sections 4.2, 5.1 and 5.2 read; blob hashes compared between both repositories.
-- [ ] **Lot 1 — Upload fix (#132)**
-  - [ ] Taken as is: `server/app.ts`, `server/router.ts`
-  - [ ] New test, taken as is: `tests/upload-publish-large-body.test.ts`
-  - [ ] Updated tests, taken as is: `tests/artifact-sharing-reader.test.ts`, `tests/fixtures/v0/server-http.ts`
-  - [ ] `make test-pages SCOPE="tests/upload-publish-large-body.test.ts" API_PORT=8761 UI_PORT=5161 MAILDEV_UI_PORT=1061 ENV=test-pages-sync-server`
-- [ ] **Lot 2 — Dependencies (#118)**
-  - [ ] Taken as is: `server/v1/artifacts.ts`
-  - [ ] `package.json` and lock: production versions, except `@sentropic/cluster-mesh` 0.45.0 and `parse5` 8.1.1; `hono` 4.13.23 and `@hono/node-server` 2.1.13 added
-  - [ ] Deleted: nested `server/comments` package and lock, its install in `Dockerfile` and the root `Makefile`, `tests/comments-lock.test.ts`, `tests/fixtures/comments-lock-plan.json`, `tests/fixtures/comments-resolve-probe.mjs`
-  - [ ] New assertion: the comments SQL files are identical in cluster-mesh 0.30.0 and 0.45.0
-  - [ ] Updated tests: `artifacts-host`, `comments-config`, `comments-d12-annotation`, `comments-d12-thread-comment`, `comments-dependencies`, `comments-deploy-migrations`, `comments-lifecycle`, `comments-listings`, `comments-migrate`, `comments-ui` (`tests/*.test.ts`)
-  - [ ] Kept, sentropic only: `tests/runner-force-exit.test.ts`
-  - [ ] API, UI and E2E test files of the legacy product: none changed
+- [x] **Lot 1 — Upload fix (#132)**
+  - [x] Taken as is: `server/app.ts`, `server/router.ts`
+  - [x] New test, taken as is: `tests/upload-publish-large-body.test.ts`
+  - [x] Updated tests, taken as is: `tests/artifact-sharing-reader.test.ts`, `tests/fixtures/v0/server-http.ts`
+  - [x] 4/4: `make test-pages SCOPE="tests/upload-publish-large-body.test.ts" API_PORT=8761 UI_PORT=5161 MAILDEV_UI_PORT=1061 ENV=test-pages-sync-server`
+- [x] **Lot 2 — Dependencies (#118)**
+  - [x] Taken as is: `server/v1/artifacts.ts`
+  - [x] `package.json` and lock: production versions, except `@sentropic/cluster-mesh` 0.45.0 and `parse5` 8.1.1; `hono` 4.13.23 and `@hono/node-server` 2.1.13 added
+  - [x] Deleted: nested `server/comments` package and lock, its install in `Dockerfile` and the root `Makefile`, `tests/comments-lock.test.ts`, `tests/fixtures/comments-lock-plan.json`, `tests/fixtures/comments-resolve-probe.mjs`
+  - [x] New assertion: the comments SQL files are identical in cluster-mesh 0.30.0 and 0.45.0
+  - [x] Updated tests: `artifacts-host`, `comments-config`, `comments-d12-annotation`, `comments-d12-thread-comment`, `comments-dependencies`, `comments-deploy-migrations`, `comments-lifecycle`, `comments-listings`, `comments-migrate`, `comments-ui` (`tests/*.test.ts`)
+  - [x] Kept, sentropic only: `tests/runner-force-exit.test.ts`
+  - [x] API, UI and E2E test files of the legacy product: none changed
 - [ ] **Lot 3 — Final validation**
-  - [ ] `make test-pages SCOPE="tests/comments-dependencies.test.ts" ... ENV=test-pages-sync-server`
-  - [ ] Node 26, once: `handler`, `mcp-oauth`, `head-prefix`, `focus-csp-i1`, `v0-oidc`, `v0-s3`
-  - [ ] `make test-security-sca-gate-unit ... ENV=test-pages-sync-server`
+  - [x] With the nine other updated suites, 22 passed and 14 skipped without a database: `make test-pages SCOPE="tests/comments-dependencies.test.ts ..." ... ENV=test-pages-sync-server`
+  - [x] Node 26, once, 127/127: `handler`, `mcp-oauth`, `head-prefix`, `focus-csp-i1`, `v0-oidc`, `v0-s3`
+  - [x] 19/19: `make test-security-sca-gate-unit ... ENV=test-pages-sync-server`
+  - [x] Clean install from the root lock: `make -f packages/remote/Makefile test-remote-workspace SCOPE="tests/enrollment-schema.test.ts" ... ENV=test-pages-sync-server`
   - [ ] `make typecheck-pages lint-pages test-pages ... ENV=test-pages-sync-server`
-  - [ ] No package version bump: `@sentropic/pages` is private.
+  - [x] No package version bump: `@sentropic/pages` is private.
   - [ ] Pushed without a pull request; the conductor opens it with JP-2 and closes #1299.
