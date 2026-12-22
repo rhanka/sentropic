@@ -39,6 +39,7 @@ Give Claude Code, codex, Muse, Vibe and agy one hook client that records the own
 - `attention`: `src/memory-host/{wire,paths,registry,cli}.ts` belong to lane A1 and `src/workstation/local/**` to lane S1; this branch consumes them unchanged.
 - `attention`: the package version, `files`, the exports and the `cluster-mesh` program belong to A5: `files` needs `assets/memory-host` and `docs/memory-workstation.md`.
 - `attention`: not verified on a live session: the answer of a codex and of a Muse question box, and the OpenCode plugin.
+- `attention`: when the memory module runs but refuses for a reason that does not pass by itself, such as `memory-mandate-expired`, the owner reads `Memory off: <reason>`, not `Memory is slow`.
 - `attention`: `src/live/protected-payload.ts`, which the hook imports, loads `@sentropic/engram-live`, about 40 ms for each hook.
 
 ## AI Flaky tests
@@ -86,3 +87,16 @@ Give Claude Code, codex, Muse, Vibe and agy one hook client that records the own
   - [x] Typecheck, lint and all tests of `tests/memory-host`.
   - [x] `make down-volumes ENV=test-memory-host-hooks`
   - [x] Push the branch; no PR, A5 integrates.
+
+- [ ] **Lot 4 — Corrections after the assembly of the lanes**
+  - [x] Merge the new heads of `feat/memory-host-core` and `feat/mesh-local-service`.
+  - [x] The text of the owner leaves first; the recall does not wait for its reply.
+  - [x] No block: read `status` on `control.sock`, then say slow, opening or off, to the owner and to the model.
+  - [x] The recall is given only when a block came; each message of the owner asks again until then.
+  - [x] The 1.8 s count from the start of the process, and the line still appears.
+  - [x] `local-busy` is slow, not off, and is tried again; `degraded` is no longer a state.
+  - [x] The count of masked passages includes the marks already in the text.
+  - [ ] Lot gate:
+    - [ ] `make typecheck-cluster-mesh ENV=test-memory-host-hooks` + `make lint-cluster-mesh ENV=test-memory-host-hooks`
+    - [x] Updated: `tests/memory-host/hook/{program,agy,claude,codex,muse,vibe,generic,opencode,screen,not-enrolled}.spec.ts`
+    - [ ] `make down-volumes ENV=test-memory-host-hooks` and push.
