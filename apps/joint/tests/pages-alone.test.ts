@@ -49,9 +49,6 @@ test('Pages alone serves on its port, loads nothing of Remote and needs none of 
   assert.doesNotMatch(program.output(), pagesSecrets);
 });
 
-// Known gap of Pages, not of the host: its comments connection pool has no 'error' listener
-// (packages/pages/server/comments/driver.ts:81), so a lost connection ends the Pages thread once.
-// The design asks for no restart at all: lower the bound to 0 when Pages listens to that error.
 test('Pages that loses its database answers 503 while it is away, then serves again, in the same process', { timeout: 60_000 }, async (t) => {
   const database = await startDatabase(t);
   const port = await freePort();
@@ -62,12 +59,10 @@ test('Pages that loses its database answers 503 while it is away, then serves ag
   assert.equal((await get(port, '/readyz')).status, 503);
   assert.equal((await program.health('/readyz')).status, 503);
   assert.equal((await program.health('/livez')).status, 200);
-  const { restarts } = (await program.functions()).pages!;
-  assert.ok(restarts <= 1, program.output());
   await delay(3_000);
   await database.up();
   await program.reach('pages', 'serving');
-  assert.equal((await program.functions()).pages!.restarts, restarts, 'nothing restarts while the database is away');
+  assert.equal((await program.functions()).pages!.restarts, 0, program.output());
   assert.equal(program.child.exitCode, null);
   assert.doesNotMatch(program.output(), pagesSecrets);
 });

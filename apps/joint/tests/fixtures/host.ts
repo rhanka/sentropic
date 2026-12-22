@@ -28,7 +28,7 @@ export async function until(what: string, reached: () => boolean | Promise<boole
   }
 }
 
-export interface StandIn { readonly name: string; readonly env?: Record<string, string>; readonly memoryMb?: number }
+export interface StandIn { readonly name: string; readonly env?: Record<string, string>; readonly memoryMb?: number; readonly memoryCutMb?: number }
 
 /** Runs stand-in functions under the real supervisor. Each one keeps its port over restarts. */
 export async function runStandIns(
@@ -38,10 +38,10 @@ export async function runStandIns(
   const logs: string[] = [];
   const ports: Record<string, number> = {};
   const specs: FunctionSpec[] = [];
-  for (const { name, env = {}, memoryMb = 256 } of functions) {
+  for (const { name, env = {}, memoryMb = 256, memoryCutMb = memoryMb - 64 } of functions) {
     const port = ports[name] = await freePort();
     specs.push({
-      name, env, memoryMb, memoryCutMb: memoryMb - 64, stopGraceMs: 1_000, data: { root: '/unused', port },
+      name, env, memoryMb, memoryCutMb, stopGraceMs: 1_000, data: { root: '/unused', port },
       entry: new URL('./stand-in.ts', import.meta.url), check,
     });
   }

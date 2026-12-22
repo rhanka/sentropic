@@ -36,5 +36,5 @@ for (let fill = 1; fill <= Number(fills); fill += 1) {
 await host.reach(name, 'serving');
 assert.equal(await threadOf(), before, 'the other function never left its thread');
 assert.equal(host.supervisor.status()[other]!.restarts, 0);
-for (const line of host.logs) if (line.includes(' MB of memory')) say(line);
+for (const line of host.logs) if (line.includes(' MB of heap')) say(line);
 process.exit(0);
