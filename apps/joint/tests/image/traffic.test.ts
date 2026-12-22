@@ -26,6 +26,7 @@ test(`${minutes} min of publications, reads and comments keep memory and connect
   const samples: Sample[] = [];
   let pages = 0;
   let conflicts = 0;
+  const threads: (() => Promise<void>)[] = [];
   const started = Date.now();
   const elapsed = () => (Date.now() - started) / 1000;
   const memory = (status: string, name: string) => Number(new RegExp(`^${name}:\\s+(\\d+) kB$`, 'mu').exec(status)![1]) / 1024;
@@ -43,7 +44,7 @@ test(`${minutes} min of publications, reads and comments keep memory and connect
     while (elapsed() < seconds) {
       const count = pages += 1;
       const page = await publish(session, count % 10 === 0 ? large[(count / 10) % large.length]! : `page ${count}`);
-      await comment(session, page, `comment ${count}`, () => { conflicts += 1; });
+      threads.push(await comment(session, page, `comment ${count}`, () => { conflicts += 1; }));
     }
   }
   async function watch() {
@@ -64,6 +65,9 @@ test(`${minutes} min of publications, reads and comments keep memory and connect
       `at most ${Math.max(...of(rows, 'connections'))} connections`);
   }
   assert.ok(pages >= seconds / 10, 'the image kept answering');
+  assert.equal(threads.length, pages);
+  for (const check of threads) await check();
+  t.diagnostic(`${threads.length} threads read again at the end: every comment is there once`);
   // Compare after the warm-up: the first quarter fills caches and compiles code.
   const [early, late] = [quarter(1), quarter(3)];
   const growth = median(of(late, 'privateMb')) - median(of(early, 'privateMb'));

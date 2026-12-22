@@ -32,6 +32,7 @@ Build and test one image that holds the published Remote image untouched, Pages 
   - `scripts/ci/base-images-allowlist.json` (JI2-EX1)
   - `scripts/ci/consumer-boundaries.json` (JI2-EX2)
   - `.github/workflows/ci.yml` (JI2-EX3)
+  - `scripts/ci/{ci-dag.test.mjs,ci-expected-results.test.mjs,publish-joint-image.mjs,publish-joint-image.test.mjs}` (JI2-EX5)
 - **Exception process**:
   - Declare exception ID `JI2-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
   - Include reason, impact, and rollback strategy.
@@ -39,7 +40,7 @@ Build and test one image that holds the published Remote image untouched, Pages 
 ## Feedback Loop
 - [x] JI2-EX1 `acknowledge`: one entry in `scripts/ci/base-images-allowlist.json` for the published Remote image. Reason: `check-base-images` refuses a base outside `ghcr.io/rhanka/base`. Impact: this file and stage only. Rollback: remove the entry.
 - [x] JI2-EX2 `acknowledge`: the design asks for one entry in `scripts/ci/consumer-boundaries.json`. `assertBoundariesCovered` (`scripts/ci/ci-affected-set-lanes.mjs`) throws on a component without a lane, so the entry alone would turn every CI run into a global one. No entry is needed: a change under `apps/joint` already selects `global`. Not used; accepted by the conductor on 21 December.
-- [ ] JI2-EX3 `acknowledge`: jobs `validate-joint` and `publish-joint-image` (switched off) in `ci.yml`. J2-2 released the file on 21 December, before the merge of pull request A. Impact: one more PR job. Rollback: remove the two jobs.
+- [x] JI2-EX3 `acknowledge`: jobs `validate-joint` and `publish-joint-image` (switched on for main by decision of the conductor, 21 December) in `ci.yml`. J2-2 released the file on 21 December, before the merge of pull request A. Impact: one more PR job. Rollback: remove the two jobs.
 - [x] JI2-EX4 `acknowledge`: the commit that replaces the previous `BRANCH.md` exceeds 150 lines, because it removes the plan of a merged branch.
 - [x] JI2-EX5 `acknowledge`: `scripts/ci/ci-dag.test.mjs` (one job name, `publish-joint-image`, in the list of jobs that may hold registry credentials), `scripts/ci/publish-joint-image.mjs` and `scripts/ci/publish-joint-image.test.mjs` (new), `scripts/ci/ci-expected-results.test.mjs` line 98 (28 validators become 29). Reason: our CI publishes the joint image, k8s has no right to push packages. Impact: one job, on a push to main only. Rollback: remove the job, the two files and the name. Approved by the conductor on 21 December; the review looks at the guard change in particular.
 - [x] JI2-FB1 `closed`: on main, Pages pins cluster-mesh 0.30.0 and Remote ships 0.45.0. With pull request A merged here, both trees hold 0.45.0 and the gate is green.
@@ -64,36 +65,36 @@ Build and test one image that holds the published Remote image untouched, Pages 
   - [x] Confirm the published Remote image of main `790290b3b`: `sha256:a9065829c7554f5c1599fcaf64663d12b6f2d09ae473ec1d54fcf57f39c2bf21`.
   - [x] Validate scope boundaries and declare exceptions.
 
-- [ ] **Lot 1 — Image, smoke and traffic on the JI-1 skeleton**
+- [x] **Lot 1 — Image, smoke and traffic on the JI-1 skeleton**
   - [x] `apps/joint/Dockerfile` and `apps/joint/Dockerfile.dockerignore`.
-  - [ ] `apps/joint/image.mk`: `build-joint-image`, `test-joint-image`, `traffic-joint-image`.
+  - [x] `apps/joint/image.mk`: `build-joint-image`, `test-joint-image`, `traffic-joint-image`.
   - [x] Allowlist entry JI2-EX1.
-  - [ ] Lot gate:
-    - [ ] API tests: none touched. UI tests: none touched. E2E tests: none touched.
-    - [ ] New image test `apps/joint/tests/image/smoke.test.ts`: Remote's files identical, no shell, no npm, no promzard, no `/srv` file missing, one cluster-mesh version, no Remote package reachable from Pages, read-only disk, user 1000, `JOINT_FUNCTIONS=pages` serves.
-    - [ ] New image test `apps/joint/tests/image/traffic.test.ts`: publish, read and comment in a loop; memory and connections stay flat.
-    - [ ] New fixtures `apps/joint/tests/image/fixtures/{gate.sh,inventory.ts,prepare.ts,stack.ts}`.
-    - [ ] `make -f apps/joint/Makefile build-joint-image API_PORT=8770 UI_PORT=5170 MAILDEV_UI_PORT=1070 ENV=test-joint-image`
-    - [ ] `make -f apps/joint/Makefile test-joint-image API_PORT=8770 UI_PORT=5170 MAILDEV_UI_PORT=1070 ENV=test-joint-image`
-    - [ ] `make -f apps/joint/Makefile traffic-joint-image TRAFFIC_MINUTES=2 API_PORT=8770 UI_PORT=5170 MAILDEV_UI_PORT=1070 ENV=test-joint-image`
-    - [ ] `make check-base-images ENV=test-joint-image`
-  - [ ] First push; tell the conductor that k8s can try the build.
+  - [x] Lot gate:
+    - [x] API tests: none touched. UI tests: none touched. E2E tests: none touched.
+    - [x] New image test `apps/joint/tests/image/smoke.test.ts`: Remote's files identical, no shell, no npm, no promzard, no `/srv` file missing, one cluster-mesh version, no Remote package reachable from Pages, read-only disk, user 1000, `JOINT_FUNCTIONS=pages` serves.
+    - [x] New image test `apps/joint/tests/image/traffic.test.ts`: publish, read and comment in a loop; memory and connections stay flat.
+    - [x] New fixtures `apps/joint/tests/image/fixtures/{gate.sh,inventory.ts,prepare.ts,stack.ts}`.
+    - [x] `make -f apps/joint/Makefile build-joint-image API_PORT=8770 UI_PORT=5170 MAILDEV_UI_PORT=1070 ENV=test-joint-image`
+    - [x] `make -f apps/joint/Makefile test-joint-image API_PORT=8770 UI_PORT=5170 MAILDEV_UI_PORT=1070 ENV=test-joint-image`
+    - [x] `make -f apps/joint/Makefile traffic-joint-image TRAFFIC_MINUTES=2 API_PORT=8770 UI_PORT=5170 MAILDEV_UI_PORT=1070 ENV=test-joint-image`
+    - [x] `make check-base-images ENV=test-joint-image`
+  - [x] First push; tell the conductor that k8s can try the build.
 
 - [ ] **Lot 2 — Final program (after JI-1) and final Remote image**
   - [ ] Merge the final `feat/joint-host`.
   - [ ] Pin the Remote image published after #1314 (main `24a4c1ac2`).
   - [ ] Rerun the Lot 1 gate.
-  - [ ] Open the draft pull request C.
+  - [x] Open the draft pull request C.
 
 - [ ] **Lot 3 — Production Pages (after pull request A)**
   - [x] Merge pull request A, drop the nested comments install from the recipe.
   - [ ] Merge the final head of pull request A before this pull request leaves draft.
-  - [ ] The one-version gate is green; rerun the Lot 1 gate.
+  - [x] The one-version gate is green; rerun the Lot 1 gate.
 
-- [ ] **Lot 4 — CI (after J2-2 releases `ci.yml`)**
-  - [ ] Job `validate-joint`, required by `ci-gate`.
-  - [ ] Job `publish-joint-image`, switched off.
-  - [ ] Workflow contract suites that read `ci.yml`.
+- [x] **Lot 4 — CI (after J2-2 releases `ci.yml`)**
+  - [x] Job `validate-joint`, required by `ci-gate`.
+  - [x] Job `publish-joint-image`, on a push to main only: build, smoke, traffic, scan, then publication of the same image.
+  - [x] Workflow contract suites that read `ci.yml`.
 
 - [ ] **Lot N-2** UAT
   - [ ] None on this branch: no web app, Chrome plugin or VSCode plugin surface is touched.
