@@ -1725,20 +1725,31 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Test the publication rules of the joint image
         run: make test-publishable-manifests SCOPE=scripts/ci/publish-joint-image.test.mjs ENV=test-ci-joint
-      - name: Typecheck, lint and test the joint program
-        run: make -f apps/joint/Makefile typecheck-joint lint-joint test-joint ENV=test-ci-joint
       - name: Build the joint image
+        id: build
         run: make -f apps/joint/Makefile build-joint-image ENV=test-ci-joint
+      # Each gate runs even when another one is red, so that one failure hides no other.
+      - name: Scan the joint image against the register
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: make -f apps/joint/Makefile scan-joint-image ENV=test-ci-joint
+      - name: Typecheck, lint and test the joint program
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: make -f apps/joint/Makefile typecheck-joint lint-joint test-joint ENV=test-ci-joint
       - name: Smoke the joint image as its pod runs it
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: make -f apps/joint/Makefile test-joint-image ENV=test-ci-joint
       - name: Keep memory and connections flat under Pages traffic
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: make -f apps/joint/Makefile traffic-joint-image TRAFFIC_MINUTES=2 ENV=test-ci-joint
+      - name: Keep Pages serving while the other thread fills its memory
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: make -f apps/joint/Makefile heap-joint-image ENV=test-ci-joint
       - name: Pass the candidate gate of Remote inside the joint program
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: make -f apps/joint/Makefile test-joint-image-remote ENV=test-ci-joint
       - name: Keep both functions serving under Pages traffic
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: make -f apps/joint/Makefile traffic-joint-image TRAFFIC_MINUTES=2 JOINT_TRAFFIC_FUNCTIONS=pages,remote ENV=test-ci-joint
-      - name: Scan the joint image against the register
-        run: make -f apps/joint/Makefile scan-joint-image ENV=test-ci-joint
 
   # Remote gates: the package carries its own Makefile. One suite runs on the
   # three installation topologies (package lock, root workspace lock, packed
@@ -3004,16 +3015,20 @@ jobs:
         run: |
           make -f apps/joint/Makefile build-joint-image ENV=test-ci-joint
           echo "tested_id=$(make -s -f apps/joint/Makefile joint-image-id ENV=test-ci-joint)" >> "$GITHUB_OUTPUT"
+      - name: Scan the joint image against the register
+        run: make -f apps/joint/Makefile scan-joint-image ENV=test-ci-joint
+      - name: Typecheck, lint and test the joint program
+        run: make -f apps/joint/Makefile typecheck-joint lint-joint test-joint ENV=test-ci-joint
       - name: Smoke the joint image as its pod runs it
         run: make -f apps/joint/Makefile test-joint-image ENV=test-ci-joint
       - name: Keep memory and connections flat under Pages traffic
         run: make -f apps/joint/Makefile traffic-joint-image TRAFFIC_MINUTES=2 ENV=test-ci-joint
+      - name: Keep Pages serving while the other thread fills its memory
+        run: make -f apps/joint/Makefile heap-joint-image ENV=test-ci-joint
       - name: Pass the candidate gate of Remote inside the joint program
         run: make -f apps/joint/Makefile test-joint-image-remote ENV=test-ci-joint
       - name: Keep both functions serving under Pages traffic
         run: make -f apps/joint/Makefile traffic-joint-image TRAFFIC_MINUTES=2 JOINT_TRAFFIC_FUNCTIONS=pages,remote ENV=test-ci-joint
-      - name: Scan the joint image against the register
-        run: make -f apps/joint/Makefile scan-joint-image ENV=test-ci-joint
       - name: Log in to GHCR
         env:
           DOCKER_USERNAME: ${{ github.actor }}
