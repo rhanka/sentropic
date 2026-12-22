@@ -146,6 +146,9 @@ export function openPagesArtifacts(env: Record<string, string | undefined>, log:
   const signer = createS3UploadSigner({ client: writer, bucket });
   const pool = new pg.Pool({ connectionString, max: 8, connectionTimeoutMillis: 2000 });
   pool.on('error', () => log('Pages Artifacts database connection failed'));
+  // The pool only listens to idle connections. One lost while checked out fails its next
+  // query; without its own listener, its 'error' event would also stop the process.
+  pool.on('connect', (client) => client.on('error', () => undefined));
   const db = finalizeClient(pool);
   const store = createPostgresArtifactStore(pool);
   const executor = createPostgresCommitExecutor(pool);
