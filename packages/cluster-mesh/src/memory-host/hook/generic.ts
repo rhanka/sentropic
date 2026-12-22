@@ -1,0 +1,14 @@
+// Any other CLI: its own plugin says the moment and gives the start folder.
+// OpenCode uses it, and a CLI that joins later needs nothing else here.
+import type { HookMessageV1 } from '../wire.js';
+import { textOf, type HookAdapter } from './adapter.js';
+
+const MOMENTS: readonly unknown[] = ['start', 'compacted', 'owner-text', 'owner-answer', 'final-answer', 'end'] satisfies readonly HookMessageV1['moment'][];
+
+export const genericAdapter: HookAdapter = {
+  read({ payload: { moment, sessionId, startFolder, text } }) {
+    if (!MOMENTS.includes(moment) || typeof sessionId !== 'string' || typeof startFolder !== 'string') return undefined;
+    return { sessionId, startFolder, steps: [{ moment: moment as HookMessageV1['moment'], ...(textOf(text) === undefined ? {} : { text: text as string }) }] };
+  },
+  render: (output) => JSON.stringify(output),
+};
