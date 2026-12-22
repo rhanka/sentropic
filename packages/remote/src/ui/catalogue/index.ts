@@ -125,7 +125,10 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const isWide = () => wideQuery ? wideQuery.matches : (win?.innerWidth ?? 0) >= 768;
   const syncPane = () => {
     reconnect.textContent = doc.documentElement.lang === 'fr' ? 'Reconnecter' : 'Reconnect';
-    empty.update(ready && !activeRow, catalogue.linked, catalogue.available);
+    const hint = lastConnState;
+    const locked = hint && (hint.mode === 'restricted' || hasRestrictiveLatch(hint.latches) || hint.brokerFencePending)
+      ? hasRestrictiveLatch(hint.latches) ? 'button' : 'waiting' : undefined;
+    empty.update(ready && !activeRow, catalogue.linked, catalogue.available, locked);
     if (ready && !activeRow && !catalogue.linked && !unlinkedNotified) {
       unlinkedNotified = true;
       options.onUnlinked?.();
@@ -339,6 +342,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
             if (!hint) return;
             const previous = lastConnState;
             lastConnState = hint;
+            syncPane();
             options.onConnectionState?.('live', { connState: hint });
             // Every hint re-evaluates the write controls (grant held / lease expiry).
             active?.hintUpdated();

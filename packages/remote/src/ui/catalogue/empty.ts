@@ -51,6 +51,8 @@ const labels = {
     message: "Run these commands in a terminal on the workstation. The agent then runs in the background. Replace 'SESSION_NAME' with the native session name.",
     loading: 'Reading the connection values…',
     failedLoad: 'The connection values could not be read. Reload the page.',
+    lockedButton: 'The site is locked. Use the button at the top of this page first; no workstation can connect before that.',
+    lockedWaiting: 'The site is locked. Wait for the message at the top of this page to clear; no workstation can connect before that.',
     missing: (names: string[]) => `Missing on this site: ${names.join(', ')}.`,
     copy: 'Copy commands', copied: 'Commands copied', failed: 'Select the commands and copy them manually.',
     select: 'Select a session', open: 'Choose a session from the list to view its live terminal.',
@@ -62,6 +64,8 @@ const labels = {
     message: "Exécute ces commandes dans un terminal sur le poste. L'agent tourne alors en arrière-plan. Remplace 'SESSION_NAME' par le nom natif de la session.",
     loading: 'Lecture des valeurs de connexion…',
     failedLoad: 'Les valeurs de connexion n\'ont pas pu être lues. Recharge la page.',
+    lockedButton: 'Le site est verrouillé. Utilise d\'abord le bouton en haut de cette page ; aucun poste ne peut se connecter avant.',
+    lockedWaiting: 'Le site est verrouillé. Attends que le message en haut de cette page disparaisse ; aucun poste ne peut se connecter avant.',
     missing: (names: string[]) => `Manquant sur ce site : ${names.join(', ')}.`,
     copy: 'Copier les commandes', copied: 'Commandes copiées', failed: 'Sélectionne les commandes et copie-les manuellement.',
     select: 'Sélectionner une session', open: 'Choisis une session dans la liste pour afficher son terminal en direct.',
@@ -87,7 +91,8 @@ export function sessionEmptyState(doc: Document) {
   let commands: string | undefined;
   let drawnCommands: string | undefined;
   let drawnLang: string | undefined;
-  let state = { visible: false, linked: false, available: false };
+  let state: { visible: boolean; linked: boolean; available: boolean; locked?: 'button' | 'waiting' } =
+    { visible: false, linked: false, available: false };
   const copy = action(panel, '', async () => {
     const lang = doc.documentElement.lang === 'fr' ? 'fr' : 'en';
     const text = labels[lang];
@@ -111,12 +116,17 @@ export function sessionEmptyState(doc: Document) {
     panel.hidden = !state.visible;
     if (!state.linked) {
       title.textContent = text.title;
-      const missing = missingSiteValues(site);
-      commands = missing.length || !site ? undefined : connectCommands(site as SiteConnection);
-      message.textContent = commands ? text.message
-        : failure ? text.failedLoad
-        : site === undefined ? text.loading
-        : text.missing(missing);
+      if (state.locked) {
+        commands = undefined;
+        message.textContent = state.locked === 'button' ? text.lockedButton : text.lockedWaiting;
+      } else {
+        const missing = missingSiteValues(site);
+        commands = missing.length || !site ? undefined : connectCommands(site as SiteConnection);
+        message.textContent = commands ? text.message
+          : failure ? text.failedLoad
+          : site === undefined ? text.loading
+          : text.missing(missing);
+      }
     } else if (state.available) {
       title.textContent = text.select;
       message.textContent = text.open;
@@ -153,8 +163,8 @@ export function sessionEmptyState(doc: Document) {
       site = undefined;
       render();
     },
-    update(visible: boolean, linked: boolean, available: boolean) {
-      state = { visible, linked, available };
+    update(visible: boolean, linked: boolean, available: boolean, locked?: 'button' | 'waiting') {
+      state = { visible, linked, available, locked };
       render();
     },
   };

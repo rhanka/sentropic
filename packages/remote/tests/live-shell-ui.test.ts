@@ -34,6 +34,15 @@ const connectText = [
   "h2a remote on 'SESSION_NAME' --confirm on",
 ].join('\n');
 
+function connStateFrame(
+  mode: 'full' | 'restricted',
+  control: 'active' | 'killed' | 'quarantined' | 'recovery-required',
+  latches: readonly ('killed' | 'quarantined' | 'recovery-required')[],
+  brokerFencePending = false,
+) {
+  return { t: 'conn.state' as const, ch: 0 as const, mode, control, controlGrant: false, latches, recoveryAvailable: false, brokerFencePending, persisted: true, stateGeneration: null };
+}
+
 function makeFetch(responses: Record<string, { status: number; body?: unknown }>) {
   const calls: { url: string; method: string; credentials?: RequestCredentials }[] = [];
   const fetchImpl = (async (input: URL | RequestInfo, init?: RequestInit) => {
@@ -851,4 +860,52 @@ test('should show the connection commands again when the connected workstation g
   fixture.sockets[0].emit({ ...snapshotEnd(3, 'studio', 'a2'), partCount: 0, totalRows: 0, offline: true });
   assert.equal(fixture.root.querySelector('.st-empty-state__title')?.textContent, 'Connect a workstation');
   assert.equal(fixture.root.querySelector('.st-codeSnippet code')?.textContent, connectText);
+});
+
+test('should hide the connection commands while a latch locks the site and show them again after recovery', async (t) => {
+  const fixture = browserFixture();
+  const app = mountRemote(fixture.root, fixture);
+  t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
+  app.setSiteConnection(siteConnection);
+  fixture.sockets[0].ready();
+  const root = fixture.root;
+  assert.equal(root.querySelector('.st-codeSnippet code')?.textContent, connectText);
+  const locked = 'The site is locked. Use the button at the top of this page first; no workstation can connect before that.';
+  for (const [control, latches] of [
+    ['recovery-required', ['recovery-required']],
+    ['killed', ['killed']],
+    ['quarantined', ['quarantined']],
+  ] as const) {
+    fixture.sockets[0].emit(connStateFrame('restricted', control, latches));
+    assert.equal(root.querySelector('.st-empty-state__message')?.textContent, locked);
+    assert.equal(root.querySelector('.st-codeSnippet code'), null);
+    assert.deepEqual([...root.querySelectorAll('button')].filter(b => /copy/i.test(b.textContent ?? '')), []);
+  }
+  fixture.window.document.documentElement.lang = 'fr';
+  app.localize();
+  assert.equal(root.querySelector('.st-empty-state__message')?.textContent,
+    "Le site est verrouillé. Utilise d'abord le bouton en haut de cette page ; aucun poste ne peut se connecter avant.");
+  assert.equal(root.querySelector('.st-codeSnippet code'), null);
+  fixture.sockets[0].emit(connStateFrame('full', 'active', []));
+  assert.equal(root.querySelector('.st-codeSnippet code')?.textContent, connectText);
+});
+
+test('should hide the connection commands while the predecessor barrier is pending', async (t) => {
+  const fixture = browserFixture();
+  const app = mountRemote(fixture.root, fixture);
+  t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
+  app.setSiteConnection(siteConnection);
+  fixture.sockets[0].ready();
+  const root = fixture.root;
+  assert.equal(root.querySelector('.st-codeSnippet code')?.textContent, connectText);
+  fixture.sockets[0].emit(connStateFrame('restricted', 'active', [], true));
+  assert.equal(root.querySelector('.st-empty-state__message')?.textContent,
+    'The site is locked. Wait for the message at the top of this page to clear; no workstation can connect before that.');
+  assert.equal(root.querySelector('.st-codeSnippet code'), null);
+  fixture.window.document.documentElement.lang = 'fr';
+  app.localize();
+  assert.equal(root.querySelector('.st-empty-state__message')?.textContent,
+    'Le site est verrouillé. Attends que le message en haut de cette page disparaisse ; aucun poste ne peut se connecter avant.');
+  fixture.sockets[0].emit(connStateFrame('full', 'active', []));
+  assert.equal(root.querySelector('.st-codeSnippet code')?.textContent, connectText);
 });
