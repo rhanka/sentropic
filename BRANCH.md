@@ -40,13 +40,13 @@ Give a CLI, at session start and after compaction, one block of at most 7,500 by
   - `packages/cluster-mesh/src/workstation/local/**`
   - `packages/cluster-mesh/src/memory-host/wire.ts`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `packages/cluster-mesh/src/memory-host/cli.ts` (after lane A1, once the coordinator confirms the service shape)
+  - `packages/cluster-mesh/src/memory-host/cli.ts` (not touched: left to lot A5)
 - **Exception process**:
   - Declare exception ID `BRA2-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
   - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
-- `attention`: `cli.ts` (`recall` command) is held until the coordinator confirms the service shape.
+- `attention`: `cli.ts` (`recall` command) belongs to lot A5, which receives the exact patch in the lane report.
 - `attention`: engram exports no text screen; the host must pass one, otherwise text of another session stays a reference.
 - `attention`: engram classifies a reader as authorised only with `reader_model_ref`; the enrolment act must supply it.
 
@@ -67,37 +67,38 @@ Give a CLI, at session start and after compaction, one block of at most 7,500 by
   - [x] Confirm the clone, the branch and the baseline `790290b3b`.
   - [x] Confirm command style: `make ... ENV=test-memory-host-recall` with `ENV` last.
 
-- [ ] **Lot 1 — Journal reader and recall view**
-  - [ ] Store the verified role beside each session-front event.
-  - [ ] Index the journal once, update it per event, bound it by age and count.
-  - [ ] Render the block with engram's exported decision function.
-  - [ ] Lot gate:
-    - [ ] `make typecheck-cluster-mesh ENV=test-memory-host-recall`
-    - [ ] `make lint-cluster-mesh ENV=test-memory-host-recall`
-    - [ ] **API tests**: N-A, no file under `api/`
-    - [ ] **UI tests**: N-A, no file under `ui/`
-    - [ ] **E2E tests**: N-A, no file under `e2e/`
-    - [ ] **Package tests**
-      - [ ] New `tests/memory/journal-reader.spec.ts`
-      - [ ] New `tests/memory/recall-view.spec.ts`
-      - [ ] `make test-cluster-mesh SCOPE=tests/memory/ ENV=test-memory-host-recall`
+- [x] **Lot 1 — Journal reader and recall view**
+  - [x] Store the verified role beside each session-front event.
+  - [x] Index the journal once, update it per event, bound it by age and count.
+  - [x] Render the block with engram's exported decision function.
+  - [x] Lot gate:
+    - [x] `make typecheck-cluster-mesh ENV=test-memory-host-recall`
+    - [x] `make lint-cluster-mesh ENV=test-memory-host-recall`
+    - [x] **API tests**: N-A, no file under `api/`
+    - [x] **UI tests**: N-A, no file under `ui/`
+    - [x] **E2E tests**: N-A, no file under `e2e/`
+    - [x] **Package tests**
+      - [x] New `tests/memory/journal-reader.spec.ts`
+      - [x] New `tests/memory/recall-view.spec.ts`
+      - [x] `make test-cluster-mesh SCOPE=tests/memory/ ENV=test-memory-host-recall`
 
-- [ ] **Lot 2 — Live slices**
-  - [ ] Track slice: read-only, bounded in time, unknown when it cannot be read.
-  - [ ] Lanes slice: this workspace only, no state for a dead supervisor.
-  - [ ] Lot gate:
-    - [ ] New `tests/memory-host/track-slice.spec.ts`
-    - [ ] New `tests/memory-host/lanes-slice.spec.ts`
-    - [ ] `make test-cluster-mesh SCOPE=tests/memory-host ENV=test-memory-host-recall`
+- [x] **Lot 2 — Live slices**
+  - [x] Track slice: read-only, bounded in time, unknown when it cannot be read.
+  - [x] Lanes slice: this workspace only, no state for a dead supervisor.
+  - [x] Lot gate:
+    - [x] New `tests/memory-host/track-slice.spec.ts`
+    - [x] New `tests/memory-host/lanes-slice.spec.ts`
+    - [x] `make test-cluster-mesh SCOPE=tests/memory-host ENV=test-memory-host-recall`
 
 - [ ] **Lot 3 — Service seam**
-  - [ ] Optional `recall` option, empty by default, and `service.recall(session, authority)`.
-  - [ ] Lot gate:
-    - [ ] Updated `tests/engram-memory/closing.spec.ts` (written by one CLI, service restarted, read by another)
-    - [ ] Existing, rerun: `tests/memory/r12-access-and-degraded.spec.ts`, `tests/session-binding.spec.ts`, `tests/packaging/memory-service.spec.ts`
-    - [ ] `make test-cluster-mesh SCOPE=tests/engram-memory/closing.spec.ts ENV=test-memory-host-recall`
+  - [x] Optional `recall` option, empty by default, and `service.recall(session, authority, readerFacts)`.
+  - [x] Lot gate:
+    - [x] Updated `tests/engram-memory/closing.spec.ts` (written by one CLI, service restarted, read by another)
+    - [x] Existing, rerun: `tests/memory/r12-access-and-degraded.spec.ts`, `tests/session-binding.spec.ts`
+    - [ ] `tests/packaging/memory-service.spec.ts`: skipped outside `make -f packages/cluster-mesh/packaging.mk test-lazy-package`; left to lot A5 and CI
+    - [x] `make test-cluster-mesh SCOPE=tests/engram-memory/closing.spec.ts ENV=test-memory-host-recall`
 
 - [ ] **Lot N — Final validation**
-  - [ ] Typecheck and lint green on the final head.
+  - [x] Typecheck and lint green on the final head.
   - [ ] `make down-volumes ENV=test-memory-host-recall`
   - [ ] Push the branch. No PR: lot A5 integrates it.
