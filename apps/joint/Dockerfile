@@ -20,13 +20,13 @@ RUN npm run build && npm prune --omit=dev && npm --prefix server/comments prune 
 # Published by the CI of main 790290b3b. This line is the only pin: the image gate
 # reads it to compare the files. Runtime: /usr/bin/node only, no shell and no npm.
 FROM ghcr.io/rhanka/sentropic-apps-remote@sha256:a9065829c7554f5c1599fcaf64663d12b6f2d09ae473ec1d54fcf57f39c2bf21
-COPY --from=pages /app/package.json /srv/pages/package.json
-COPY --from=pages /app/node_modules /srv/pages/node_modules
-COPY --from=pages /app/dist /srv/pages/dist
+COPY --from=pages --chown=0:0 /app/package.json /srv/pages/package.json
+COPY --from=pages --chown=0:0 /app/node_modules /srv/pages/node_modules
+COPY --from=pages --chown=0:0 /app/dist /srv/pages/dist
 COPY packages/pages/core /srv/pages/core
 COPY packages/pages/shell/svelte/host.ts /srv/pages/shell/svelte/host.ts
 COPY packages/pages/server /srv/pages/server
-COPY --from=pages /app/server/comments/node_modules /srv/pages/server/comments/node_modules
+COPY --from=pages --chown=0:0 /app/server/comments/node_modules /srv/pages/server/comments/node_modules
 COPY apps/joint/package.json /srv/joint/package.json
 COPY apps/joint/src /srv/joint/src
 EXPOSE 8081 9091
