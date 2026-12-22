@@ -167,7 +167,7 @@ const maxBrowserChannels = 32;
 const maxTrunkChannels = 24;
 const maxSegmentBytes = 4 * 1024 * 1024;
 const offlineCatalogue = { rows: [], truncatedRows: 0, offline: true };
-const emptyCatalogue = { rows: [], truncatedRows: 0 };
+const emptyCatalogue: CatalogueSlice = { rows: [], truncatedRows: 0 };
 
 interface Identity {
   generation: Generation;
