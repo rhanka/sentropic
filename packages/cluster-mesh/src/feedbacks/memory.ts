@@ -1,7 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import {
   FeedbackError,
+  FEEDBACKS_ERASED_ACTOR_REF,
   FEEDBACK_REASON_CODES,
   requireFeedbackActor,
+  type FeedbackActorKind,
   type FeedbackAggregate,
   type FeedbackDecisionRecord,
   type FeedbackModerationText,
@@ -18,10 +21,10 @@ import {
   decodeFeedbackCursor,
   decodeFeedbackReference,
   encodeFeedbackCursor,
-  encodeFeedbackReference,
   feedbackRowKey,
   feedbackTextKey,
   feedbackWaitingKey,
+  isFeedbackReference,
 } from './paging.js';
 import type {
   FeedbackBulkEntry,
@@ -35,7 +38,44 @@ import type {
 const sameTarget = (a: FeedbackTarget, b: FeedbackTarget): boolean =>
   a.app === b.app && a.kind === b.kind && a.id === b.id;
 
-const byNewestFirst = (a: FeedbackRating, b: FeedbackRating): number => {
+/** Stored row: the account id stays in storage only and never reaches an answer. */
+type StoredRating = FeedbackRating & { readonly accountId: string };
+
+interface StoredDecision {
+  readonly target: FeedbackTarget;
+  readonly accountId: string;
+  readonly reference: string;
+  readonly revision: number;
+  readonly verdict: FeedbackVerdict;
+  readonly actorKind: FeedbackActorKind;
+  readonly actorRef: string;
+  readonly reasonCode: FeedbackDecisionRecord['reasonCode'];
+  readonly decidedAt: string;
+}
+
+const exposedRating = (row: StoredRating): FeedbackRating => Object.freeze({
+  reference: row.reference,
+  target: row.target,
+  stars: row.stars,
+  text: row.text,
+  textState: row.textState,
+  textRevision: row.textRevision,
+  textChangedAt: row.textChangedAt,
+  createdAt: row.createdAt,
+  updatedAt: row.updatedAt,
+});
+
+const exposedDecision = (record: StoredDecision): FeedbackDecisionRecord => Object.freeze({
+  reference: record.reference,
+  target: record.target,
+  revision: record.revision,
+  verdict: record.verdict,
+  actorKind: record.actorKind,
+  reasonCode: record.reasonCode,
+  decidedAt: record.decidedAt,
+});
+
+const byNewestFirst = (a: StoredRating, b: StoredRating): number => {
   if (a.updatedAt !== b.updatedAt) return a.updatedAt < b.updatedAt ? 1 : -1;
   const ka = feedbackTextKey(a);
   const kb = feedbackTextKey(b);
@@ -43,10 +83,10 @@ const byNewestFirst = (a: FeedbackRating, b: FeedbackRating): number => {
 };
 
 const pageOf = <T>(
-  rows: readonly FeedbackRating[],
+  rows: readonly StoredRating[],
   limit: number,
   cursor: string | null,
-  toItem: (row: FeedbackRating) => T,
+  toItem: (row: StoredRating) => T,
 ): FeedbackPage<T> => {
   const position = cursor === null ? null : decodeFeedbackCursor(cursor);
   const ordered = [...rows].sort(byNewestFirst);
@@ -55,7 +95,7 @@ const pageOf = <T>(
       ? ordered
       : ordered.filter((row) => {
           const key = feedbackTextKey(row);
-          return row.updatedAt < position.updatedAt || (row.updatedAt === position.updatedAt && key > position.key);
+          return row.updatedAt < position.updatedAt || (row.updatedAt === position.updatedAt && key > position.id);
         });
   const page = rest.slice(0, limit);
   const last = page[page.length - 1];
@@ -71,20 +111,33 @@ const isReasonCode = (value: unknown): value is FeedbackDecisionRecord['reasonCo
 
 /** In-memory adapter. The check-and-set of `put` and `decide` never awaits, so concurrent writes stay one row. */
 export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
-  const rows = new Map<string, FeedbackRating>();
-  const decisions: { readonly seq: number; readonly record: FeedbackDecisionRecord }[] = [];
+  const rows = new Map<string, StoredRating>();
+  const decisions: { readonly seq: number; readonly record: StoredDecision }[] = [];
   let nextSeq = 1;
 
-  const forTarget = (target: FeedbackTarget): FeedbackRating[] =>
+  const forTarget = (target: FeedbackTarget): StoredRating[] =>
     [...rows.values()].filter((row) => sameTarget(row.target, target));
 
+  const findByReference = (reference: string): StoredRating | null =>
+    [...rows.values()].find((row) => row.reference === reference) ?? null;
+
+  const requireRatingCursor = (
+    cursor: string | null,
+    inScope: (row: StoredRating) => boolean,
+  ): void => {
+    if (cursor === null) return;
+    const position = decodeFeedbackCursor(cursor);
+    if (position === null || !isFeedbackReference(position.id)) throw new FeedbackError('invalid_cursor', 400);
+    const anchor = findByReference(position.id);
+    if (anchor === null || !inScope(anchor)) throw new FeedbackError('invalid_cursor', 400);
+  };
+
   type ApplyOutcome =
-    | { readonly status: 'decided'; readonly row: FeedbackRating }
+    | { readonly status: 'decided'; readonly row: StoredRating }
     | { readonly status: 'stale_revision' | 'not_found' | 'invalid_entry' | 'forbidden' };
 
   const applyDecision = (input: {
-    readonly target: FeedbackTarget;
-    readonly accountId: string;
+    readonly existing: StoredRating | null;
     readonly verdict: FeedbackVerdict;
     readonly expectedRevision?: number;
     readonly expectedState?: FeedbackTextState;
@@ -93,23 +146,24 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
     readonly now: string;
   }): ApplyOutcome => {
     const actor = requireFeedbackActor(input.actor);
-    const existing = rows.get(feedbackRowKey(input.target, input.accountId));
+    const existing = input.existing;
     if (!existing || existing.text === null || existing.textState === null) return { status: 'not_found' };
     if (!isReasonCode(input.reasonCode)) return { status: 'invalid_entry' };
-    const selfDecision = actor.ref === input.accountId && !(actor.kind === 'human' && actor.isModerator === true);
+    const selfDecision = actor.ref === existing.accountId && !(actor.kind === 'human' && actor.isModerator === true);
     if (selfDecision) return { status: 'forbidden' };
     const expectedState = input.expectedState ?? (input.expectedRevision !== undefined ? 'received' : undefined);
     if (input.expectedRevision !== undefined && input.expectedRevision !== existing.textRevision) {
       return { status: 'stale_revision' };
     }
     if (expectedState !== undefined && existing.textState !== expectedState) return { status: 'stale_revision' };
-    const row: FeedbackRating = Object.freeze({ ...existing, textState: input.verdict, updatedAt: input.now });
-    rows.set(feedbackRowKey(input.target, input.accountId), row);
+    const row: StoredRating = Object.freeze({ ...existing, textState: input.verdict, updatedAt: input.now });
+    rows.set(feedbackRowKey(existing.target, existing.accountId), row);
     decisions.push({
       seq: nextSeq++,
       record: Object.freeze({
-        target: input.target,
-        accountId: input.accountId,
+        target: existing.target,
+        accountId: existing.accountId,
+        reference: existing.reference,
         revision: existing.textRevision,
         verdict: input.verdict,
         actorKind: actor.kind,
@@ -119,6 +173,14 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
       }),
     });
     return { status: 'decided', row };
+  };
+
+  const settleDecision = (outcome: ApplyOutcome): FeedbackRating | null => {
+    if (outcome.status === 'decided') return exposedRating(outcome.row);
+    if (outcome.status === 'stale_revision') throw new FeedbackError('stale_revision', 409);
+    if (outcome.status === 'forbidden') throw new FeedbackError('forbidden', 403);
+    if (outcome.status === 'invalid_entry') throw new FeedbackError('invalid_decision', 400);
+    return null;
   };
 
   type FeedbackDecisionActorInput = FeedbackDecideOptions['actor'];
@@ -136,8 +198,7 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
       return { ...base, status: 'invalid_entry' };
     }
     const outcome = applyDecision({
-      target: decoded.target,
-      accountId: decoded.accountId,
+      existing: findByReference(decoded),
       verdict: entry.verdict,
       expectedRevision: entry.revision,
       actor: options.actor,
@@ -170,7 +231,8 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
           textState = 'received';
         }
       }
-      const row: FeedbackRating = Object.freeze({
+      const row: StoredRating = Object.freeze({
+        reference: existing?.reference ?? randomUUID(),
         target: input.target,
         accountId: input.accountId,
         stars: input.stars,
@@ -182,7 +244,7 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
         updatedAt: now,
       });
       rows.set(key, row);
-      return row;
+      return exposedRating(row);
     },
 
     async withdraw(target: FeedbackTarget, accountId: string): Promise<boolean> {
@@ -190,7 +252,13 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
     },
 
     async getOwn(target: FeedbackTarget, accountId: string): Promise<FeedbackRating | null> {
-      return rows.get(feedbackRowKey(target, accountId)) ?? null;
+      const row = rows.get(feedbackRowKey(target, accountId));
+      return row === undefined ? null : exposedRating(row);
+    },
+
+    async targetOfReference(reference: string): Promise<FeedbackTarget | null> {
+      if (!isFeedbackReference(reference)) return null;
+      return findByReference(reference)?.target ?? null;
     },
 
     async aggregate(target: FeedbackTarget): Promise<FeedbackAggregate> {
@@ -201,6 +269,7 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
       target: FeedbackTarget,
       page: { readonly limit: number; readonly cursor: string | null },
     ): Promise<FeedbackPage<FeedbackPublicText>> {
+      requireRatingCursor(page.cursor, (row) => sameTarget(row.target, target));
       const approved = forTarget(target).filter((row) => row.text !== null && row.textState === 'approved');
       return pageOf(approved, page.limit, page.cursor, (row) =>
         Object.freeze({ stars: row.stars, text: row.text as string, updatedAt: row.updatedAt }),
@@ -212,10 +281,11 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
       state: FeedbackTextState,
       page: { readonly limit: number; readonly cursor: string | null },
     ): Promise<FeedbackPage<FeedbackModerationText>> {
+      requireRatingCursor(page.cursor, (row) => sameTarget(row.target, target));
       const selected = forTarget(target).filter((row) => row.text !== null && row.textState === state);
       return pageOf(selected, page.limit, page.cursor, (row) =>
         Object.freeze({
-          reference: encodeFeedbackReference(row.target, row.accountId),
+          reference: row.reference,
           target: row.target,
           stars: row.stars,
           text: row.text,
@@ -231,6 +301,7 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
       app: string,
       page: { readonly limit: number; readonly cursor: string | null },
     ): Promise<FeedbackPage<FeedbackWaitingText>> {
+      requireRatingCursor(page.cursor, (row) => row.target.app === app);
       const position = page.cursor === null ? null : decodeFeedbackCursor(page.cursor);
       const waiting = [...rows.values()]
         .filter((row) => row.target.app === app && row.text !== null && row.textState === 'received' && row.textChangedAt !== null)
@@ -242,12 +313,12 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
         })
         .filter((row) => position === null ||
           (row.textChangedAt as string) > position.updatedAt ||
-          (row.textChangedAt === position.updatedAt && feedbackWaitingKey(row) > position.key));
+          (row.textChangedAt === position.updatedAt && feedbackWaitingKey(row) > position.id));
       const slice = waiting.slice(0, page.limit);
       const last = slice[slice.length - 1];
       return {
         items: slice.map((row) => Object.freeze({
-          reference: encodeFeedbackReference(row.target, row.accountId),
+          reference: row.reference,
           target: row.target,
           text: row.text as string,
           revision: row.textRevision,
@@ -266,24 +337,38 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
       now: string,
       options: FeedbackDecideOptions = {},
     ): Promise<FeedbackRating | null> {
-      const existing = rows.get(feedbackRowKey(target, accountId));
+      const existing = rows.get(feedbackRowKey(target, accountId)) ?? null;
       if (!existing || existing.text === null) return null;
       if (!options.actor) throw new FeedbackError('invalid_decision', 400);
-      const outcome = applyDecision({
-        target,
-        accountId,
+      return settleDecision(applyDecision({
+        existing,
         verdict: decision,
         expectedRevision: options.expectedRevision,
         expectedState: options.expectedState,
         actor: options.actor,
         reasonCode: options.reasonCode ?? null,
         now,
-      });
-      if (outcome.status === 'decided') return outcome.row;
-      if (outcome.status === 'stale_revision') throw new FeedbackError('stale_revision', 409);
-      if (outcome.status === 'forbidden') throw new FeedbackError('forbidden', 403);
-      if (outcome.status === 'invalid_entry') throw new FeedbackError('invalid_decision', 400);
-      return null;
+      }));
+    },
+
+    async decideByReference(
+      reference: string,
+      decision: FeedbackVerdict,
+      now: string,
+      options: FeedbackDecideOptions = {},
+    ): Promise<FeedbackRating | null> {
+      const existing = isFeedbackReference(reference) ? findByReference(reference) : null;
+      if (!existing || existing.text === null) return null;
+      if (!options.actor) throw new FeedbackError('invalid_decision', 400);
+      return settleDecision(applyDecision({
+        existing,
+        verdict: decision,
+        expectedRevision: options.expectedRevision,
+        expectedState: options.expectedState,
+        actor: options.actor,
+        reasonCode: options.reasonCode ?? null,
+        now,
+      }));
     },
 
     async decideBulk(
@@ -302,22 +387,27 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
     },
 
     async listDecisions(
-      filter: { readonly app: string; readonly target?: FeedbackTarget; readonly accountId?: string },
+      filter: { readonly app: string; readonly target?: FeedbackTarget; readonly reference?: string },
       page: { readonly limit: number; readonly cursor: string | null },
     ): Promise<FeedbackPage<FeedbackDecisionRecord>> {
       const position = page.cursor === null ? null : decodeFeedbackCursor(page.cursor);
+      if (position !== null) {
+        if (!/^\d+$/.test(position.id)) throw new FeedbackError('invalid_cursor', 400);
+        const anchor = decisions.find((entry) => entry.seq === Number(position.id));
+        if (!anchor || anchor.record.target.app !== filter.app) throw new FeedbackError('invalid_cursor', 400);
+      }
       const selected = decisions
         .filter((entry) => entry.record.target.app === filter.app &&
           (filter.target === undefined || sameTarget(entry.record.target, filter.target)) &&
-          (filter.accountId === undefined || entry.record.accountId === filter.accountId))
+          (filter.reference === undefined || entry.record.reference === filter.reference))
         .sort((a, b) => b.seq - a.seq)
         .filter((entry) => position === null ||
           entry.record.decidedAt < position.updatedAt ||
-          (entry.record.decidedAt === position.updatedAt && String(entry.seq) < position.key));
+          (entry.record.decidedAt === position.updatedAt && entry.seq < Number(position.id)));
       const slice = selected.slice(0, page.limit);
       const last = slice[slice.length - 1];
       return {
-        items: slice.map((entry) => entry.record),
+        items: slice.map((entry) => exposedDecision(entry.record)),
         nextCursor: selected.length > page.limit && last !== undefined
           ? encodeFeedbackCursor(last.record.decidedAt, String(last.seq))
           : null,
@@ -333,8 +423,13 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
         }
       }
       for (let i = decisions.length - 1; i >= 0; i -= 1) {
-        const record = decisions[i]?.record;
-        if (record && (record.accountId === accountId || record.actorRef === accountId)) decisions.splice(i, 1);
+        const entry = decisions[i];
+        if (!entry) continue;
+        if (entry.record.accountId === accountId) {
+          decisions.splice(i, 1);
+        } else if (entry.record.actorRef === accountId) {
+          decisions[i] = { seq: entry.seq, record: Object.freeze({ ...entry.record, actorRef: FEEDBACKS_ERASED_ACTOR_REF }) };
+        }
       }
       return deleted;
     },
