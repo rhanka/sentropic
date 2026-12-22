@@ -29,7 +29,7 @@ import {
   type RemoteRunnerRecordOptions,
   type RunnerSelfSignalRefusal
 } from "./runner-control.js";
-import { readRunnerLockOwner } from "./runner-lock.js";
+import { isRunnerLockOwnerDead, readRunnerLockOwner } from "./runner-lock.js";
 import { disableRemoteControlServing } from "./serving-state.js";
 import { revokeAllShareOptIns } from "./share-allowlist.js";
 
@@ -94,6 +94,9 @@ export function resolveDetachedRunnerPid(
   const owner = readRunnerLockOwner(options);
   if (owner === null) return undefined;
   if (owner.pid !== record.pid) return undefined;
+  // Both files outlive a killed worker, so they can agree on a pid that belongs
+  // to another process by now.
+  if (isRunnerLockOwnerDead(options)) return undefined;
   return record.pid;
 }
 
