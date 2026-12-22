@@ -67,7 +67,7 @@ Assemble the five memory lanes of `@sentropic/cluster-mesh` into one working loc
   - [x] A6 `feat/memory-sqlite-rows`, approved head `4f3e80627`
   - [ ] S1 `feat/mesh-local-service`, assembled at `9bf188f84`
   - [x] A1 `feat/memory-host-core`, approved head `915fc174f`
-  - [ ] A2 `feat/memory-host-recall`, assembled at `f8e27d7b1`
+  - [x] A2 `feat/memory-host-recall`, approved head `108321ba3`
   - [x] A3 and A4 `feat/memory-host-hooks`, approved head `886a6c346`
 - [ ] **Lot 3 — Release**
   - [x] `package.json`: command `cluster-mesh`, published files, version 0.47.0; root `package-lock.json`.
