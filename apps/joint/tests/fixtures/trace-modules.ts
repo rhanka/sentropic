@@ -2,7 +2,10 @@
 // A thread has its own environment, so the file is named after the process.
 import { appendFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
-import { threadName } from 'node:worker_threads';
+import * as threads from 'node:worker_threads';
+
+// Node 26 has it; the pinned Node types do not know it yet.
+const { threadName } = threads as unknown as { threadName: string };
 
 registerHooks({
   load(url, context, nextLoad) {
