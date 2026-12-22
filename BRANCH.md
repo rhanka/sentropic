@@ -44,8 +44,9 @@ Give `@sentropic/cluster-mesh` the part of the single local service that records
 - `attention` BRMEM-Q5: no version bump here; lot A5 owns the manifests.
 - `attention` BRMEM-Q6: residual risk, to be shown to the owner, not accepted by him yet: every guard is at the level of his account. A program running under it can read the recorded sessions and the tokens, and an agent that controls a terminal can type the displayed code. The enrolment screen says so; closing it needs another account for the service.
 - `attention` BRMEM-Q7: a hook may retry a message only before any newer event of the session, and never stores it for later: an older message sent again is recorded again.
-- `closed` BRMEM-Q8: a crash between the sealed turn and the journal commit blocks the session (review finding I5): lot A2 writes both in one transaction, no change here.
-- `closed` BRMEM-Q9: no `onJournalOpen` option (review finding I4): the memory service of lot A2 awaits its index itself.
+- `attention` BRMEM-Q10: a stop waits for the opening journal, 10 to 36 s for one year of events; the stop limit of the unit (lane S1) must be longer, or the message is lost with the process.
+- `attention` BRMEM-Q8: a crash between the sealed turn and the journal commit blocks the session (review finding I5). Lot A2 writes both in one transaction; until it is merged with this lot, no real enrolment.
+- `closed` BRMEM-Q9: review finding I4 is answered by A2: `createMemoryService` awaits the index, so there is no `onJournalOpen` option.
 
 ## AI Flaky tests
 - N-A: no AI test is in scope.
@@ -73,12 +74,17 @@ Give `@sentropic/cluster-mesh` the part of the single local service that records
 - [x] **Lot 4 — Commands**
   - [x] `doctor.ts`, `cli.ts`: `enrol`, `status`, `doctor`, `disable`, `revoke`, for lane S1 to mount under `cluster-mesh memory`.
   - [x] New test: `tests/memory-host/cli.spec.ts`.
-- [ ] **Lot 5 — Corrections of the cross-family review**
+- [x] **Lot 5 — Corrections of the cross-family review**
   - [x] Complete enrolment screen, trust boundary, duration bounds, unique names, longer workspace id.
   - [x] Recall outside the queue with a time limit; messages already received are written at a stop; screening of the stored text.
   - [x] Updated tests: `tests/memory-host/{enrol,host,cli}.spec.ts`.
   - [x] `status` and `doctor` say that the memory is opening.
-- [ ] **Lot N — Final validation**
+- [x] **Lot 6 — Corrections of the second review**
+  - [x] N1: a stop waits for every message received, also while the journal opens.
+  - [x] N2: the enrolment is read again just before the recall.
+  - [x] N3: token files are synced again; the tests write fewer files instead.
+  - [x] N4: `status` and `doctor` name the states `starting`, `restarting` and `degraded` of the service.
+- [x] **Lot N — Final validation**
   - [x] `make test-cluster-mesh SCOPE=tests/memory-host ENV=test-memory-host-core`
   - [x] `make test-cluster-mesh SCOPE=tests/runtime/h2a-mandate-verifier.spec.ts ENV=test-memory-host-core`
   - [x] `make test-cluster-mesh SCOPE=tests/memory/r12-access-and-degraded.spec.ts ENV=test-memory-host-core`
