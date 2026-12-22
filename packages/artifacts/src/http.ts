@@ -848,8 +848,15 @@ export function createHttpArtifactApp(deps: HttpAppDeps): ArtifactApp {
                 path: file.path as string, mimeType: file.mimeType as string, bytes: Uint8Array.from(file.bytes as number[]),
               }));
             if (normalized.edits !== undefined) {
+              // An edited release obeys the limits of a full publication: the schema covers the count,
+              // the paths and the types, and the sizes come from the bytes themselves.
               const { edits: _edits, ...snapshot } = normalized;
-              profile.validate(capability, { ...snapshot, files: files.map(file => ({ ...file, bytes: Array.from(file.bytes) })) });
+              profile.validate(capability, { ...snapshot,
+                files: files.map(({ path, mimeType }) => ({ path, mimeType, bytes: [] })) });
+              if (files.some((file) => file.bytes.byteLength > limits.maxDecodedFileBytes) ||
+                files.reduce((total, file) => total + file.bytes.byteLength, 0) > limits.maxDecodedTotalBytes) {
+                throw new ArtifactProfileInputError();
+              }
             }
             source = { kind: 'inline-original' };
             releaseProfile = normalized.profile as Record<string, JsonValue>;
