@@ -1733,6 +1733,10 @@ jobs:
         run: make -f apps/joint/Makefile test-joint-image ENV=test-ci-joint
       - name: Keep memory and connections flat under Pages traffic
         run: make -f apps/joint/Makefile traffic-joint-image TRAFFIC_MINUTES=2 ENV=test-ci-joint
+      - name: Pass the candidate gate of Remote inside the joint program
+        run: make -f apps/joint/Makefile test-joint-image-remote ENV=test-ci-joint
+      - name: Keep both functions serving under Pages traffic
+        run: make -f apps/joint/Makefile traffic-joint-image TRAFFIC_MINUTES=2 JOINT_TRAFFIC_FUNCTIONS=pages,remote ENV=test-ci-joint
       - name: Scan the joint image against the register
         run: make -f apps/joint/Makefile scan-joint-image ENV=test-ci-joint
 
@@ -3004,6 +3008,10 @@ jobs:
         run: make -f apps/joint/Makefile test-joint-image ENV=test-ci-joint
       - name: Keep memory and connections flat under Pages traffic
         run: make -f apps/joint/Makefile traffic-joint-image TRAFFIC_MINUTES=2 ENV=test-ci-joint
+      - name: Pass the candidate gate of Remote inside the joint program
+        run: make -f apps/joint/Makefile test-joint-image-remote ENV=test-ci-joint
+      - name: Keep both functions serving under Pages traffic
+        run: make -f apps/joint/Makefile traffic-joint-image TRAFFIC_MINUTES=2 JOINT_TRAFFIC_FUNCTIONS=pages,remote ENV=test-ci-joint
       - name: Scan the joint image against the register
         run: make -f apps/joint/Makefile scan-joint-image ENV=test-ci-joint
       - name: Log in to GHCR

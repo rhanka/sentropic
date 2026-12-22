@@ -103,7 +103,7 @@ test('should run every image gate before the credentials, on main pushes only', 
   assert.deepEqual(holders, job.steps.slice(-3, -2), 'only the login, right before the publication, reads the token');
   assert.equal(job.steps[0].with['persist-credentials'], false);
   const runs = job.steps.map((step) => step.run ?? '').join('\n');
-  const order = ['build-joint-image', 'test-joint-image', 'traffic-joint-image', 'scan-joint-image', 'docker-login', 'publish-joint-image.mjs'].map((name) => runs.indexOf(name));
+  const order = ['build-joint-image', 'test-joint-image', 'traffic-joint-image', 'test-joint-image-remote', 'pages,remote', 'scan-joint-image', 'docker-login', 'publish-joint-image.mjs'].map((name) => runs.indexOf(name));
   assert.ok(order.every((at, index) => at >= 0 && (index === 0 || at > order[index - 1])), String(order));
   for (const step of job.steps) assert.deepEqual([step.if, step['continue-on-error']], [undefined, undefined]);
   const selected = (event, ref, changes, inputs) => workflowExpected(ci, { event, ref, changes, inputs })

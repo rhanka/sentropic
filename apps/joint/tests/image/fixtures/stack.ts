@@ -60,7 +60,7 @@ export async function publish(session: Session, text: string) {
 /**
  * Pins a comment on a page, then reads the thread back. Two comments written at the
  * same moment conflict in PostgreSQL (40001), and Pages answers 503 to one of them
- * without a second try. `onConflict` accepts that answer: the same command is sent
+ * without a second try. The traffic suite checks in the database log that each 503 was one. `onConflict` accepts that answer: the same command is sent
  * again, with its idempotency key, at most four times. Without it, a 503 fails.
  * Returns the check of the thread: exactly this comment, neither lost nor doubled.
  */

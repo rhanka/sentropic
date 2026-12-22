@@ -78,8 +78,7 @@ test('each function tree holds one cluster-mesh, at the same version', () => {
 test('Pages is installed from its own lock, with a single @sentropic/comments', () => {
   const root = '/srv/pages/node_modules/';
   assert.deepEqual(installed('/srv/pages/', '@hono/node-server'), [root + '@hono/node-server/package.json 2.1.13']);
-  const svelte = installed('/srv/pages/', 'svelte');
-  if (svelte.length) assert.deepEqual(svelte, [root + 'svelte/package.json 5.59.1']);
+  assert.deepEqual(installed('/srv/pages/', 'svelte'), [], 'svelte only builds the shell: it is not shipped');
   assert.equal(installed('/srv/pages/', '@sentropic/comments').length, 1);
   const reached = ['/srv/pages/server/app.ts', '/srv/pages/server/comments/comments.ts', root + '@sentropic/cluster-mesh/dist/index.js']
     .map((from) => findPackageJSON('@sentropic/comments', from));
@@ -120,7 +119,7 @@ test('the pod runs as user 1000 on a read-only disk and serves Pages', async (t)
   assert.match(readFileSync('/proc/1/mounts', 'utf8'), /^\S+ \/ \S+ ro[, ]/mu);
   assert.match(readFileSync('/proc/1/cmdline', 'utf8'), /\/srv\/joint\/src\/main\.ts/u);
 
-  const health = (path: string) => fetch(`http://127.0.0.1:${ports.health}${path}`);
+  const health = (path: string) => fetch(`http://127.0.0.1:${ports.health}${path}`, { signal: AbortSignal.timeout(5_000) });
   for (let attempt = 0; attempt < 60; attempt += 1) {
     if (await health('/readyz').then(({ ok }) => ok, () => false)) break;
     await delay(500);
