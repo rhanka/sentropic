@@ -7,10 +7,17 @@
 - An `edits` publication checks the limits of the edited release from its sizes, not from its content.
 - A pointer conflict on `edits` reads only the edited files of the current release. When they exceed the
   total of `artifacts_get_source` (`sourceTotalBytesMax`, 2 MiB at most), the conflict has no
-  `currentSource`: read the release it names with `artifacts_get_source`.
+  `currentSource`. It still names `currentReleaseId`: read the edited paths of that release with
+  `artifacts_get_source`, one call per batch of at most 32 `paths`.
+- The browser upload page sends a commit again when the server answers 503 `upload_busy`, after its
+  `Retry-After`, up to 12 times. Any other failure shows its status and code. The page asks for a new
+  path only after a 409 or a 500, the answers of a host to a path that is already staged.
 - `commandHash` is unchanged for every content form, and pinned by `tests/command-hash-fixed.test.ts`.
 - The normalized arguments and the command payload hold `files[].bytes` as a `Uint8Array` that the
-  package made. It is not frozen: treat it as read-only. The tool executor passes it in the request
+  package made. It is not frozen: treat it as read-only. `JSON.stringify` writes it as an object with keys,
+  not as a list, and `structuredClone` loses the mark of the package: normalized arguments and commands
+  live in one process, and only `text` or a list of integers crosses a boundary.
+- The tool executor passes the normalized arguments in the request
   body to `ArtifactsApp.execute`, so an application that is not from this package must read both forms.
 - Refusals are unchanged: a caller still sends `text` or a list of integers from 0 to 255, never a
   typed array.
