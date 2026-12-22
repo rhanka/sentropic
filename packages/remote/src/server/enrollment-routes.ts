@@ -8,6 +8,7 @@ import {
 } from '@sentropic/cluster-mesh/node-enrolment';
 import type { LiveAuth } from '../auth/site-login-live.ts';
 import { clientProfilePath, siteConnection, siteConnectionPath, type VerifiedClientProfile } from '../config/client-profile.ts';
+import type { RemoteConfig } from '../config/startup.ts';
 import { remoteMounts, type StepUpGatePort } from '../ports/remote.ts';
 import { stepUpDonePath } from './control-routes.ts';
 import type { Enrollment } from './enrollment-store.ts';
@@ -22,7 +23,8 @@ const hasRequiredUsages = (usages: readonly string[]) =>
   usages.length === requiredUsages.length && requiredUsages.every(u => usages.includes(u));
 
 export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin: string,
-  siteLogin: SiteLoginAdapter, auth: LiveAuth, gate: StepUpGatePort, clientProfile?: VerifiedClientProfile) {
+  siteLogin: SiteLoginAdapter, auth: LiveAuth, gate: StepUpGatePort, clientProfile?: VerifiedClientProfile,
+  profile: RemoteConfig['profile'] = 'production') {
   const { authority, serialized } = enrollment;
   const router = createRouter({ authority, publicOrigin });
   const json = (status: number, code: string) => Response.json({ code }, { status });
@@ -53,7 +55,9 @@ export function mountEnrollment(app: Hono, enrollment: Enrollment, publicOrigin:
       endpoint: authority.binding.endpoint,
       meshId: authority.binding.meshId,
       tenantId: owner.tenantId,
-      enrolmentRef: enrollment.enrolmentRef,
+      // The pinned node enrolment only exists on the qualification profile;
+      // on production/enterprise its reference cannot connect a workstation.
+      ...(profile === 'qualification' ? { enrolmentRef: enrollment.enrolmentRef } : {}),
     }));
   });
 

@@ -9,7 +9,7 @@ export interface SiteConnection {
   readonly endpoint: string;
   readonly meshId: string;
   readonly tenantId: string;
-  readonly enrolmentRef: string;
+  readonly enrolmentRef?: string;
 }
 
 export function siteConnection(values: SiteConnection): SiteConnection {
@@ -17,7 +17,7 @@ export function siteConnection(values: SiteConnection): SiteConnection {
     endpoint: values.endpoint,
     meshId: values.meshId,
     tenantId: values.tenantId,
-    enrolmentRef: values.enrolmentRef,
+    ...(values.enrolmentRef === undefined ? {} : { enrolmentRef: values.enrolmentRef }),
   });
 }
 const maxProfileBytes = 16 * 1024;

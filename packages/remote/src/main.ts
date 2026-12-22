@@ -890,7 +890,7 @@ export function createMondayRemoteRuntime(
   const clientProfile: VerifiedClientProfile | undefined = config.clientProfilePath
     ? verifyClientProfileBytes(readFileSync(config.clientProfilePath, 'utf8'), config.base) : undefined;
   if (enrollment && liveAuth) {
-    mountEnrollment(app, enrollment, config.base.publicOrigin, siteLogin, liveAuth, stepUpGate, clientProfile);
+    mountEnrollment(app, enrollment, config.base.publicOrigin, siteLogin, liveAuth, stepUpGate, clientProfile, config.base.profile);
   }
 
   // Mount popup step-up HTML and 2FA-gated recovery routes before auth wildcard fallback.

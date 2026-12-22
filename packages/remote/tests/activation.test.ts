@@ -418,7 +418,7 @@ test('should build the typed site connection without any secret or owner id', ()
   assert.deepEqual(Object.keys(built).sort(), ['endpoint', 'enrolmentRef', 'meshId', 'tenantId']);
 });
 
-function appWithOwner(owner: boolean) {
+function appWithOwner(owner: boolean, live = true, profile: 'production' | 'enterprise' | 'qualification' = 'qualification') {
   const app = new Hono();
   const enrollment = {
     authority: {
@@ -440,11 +440,11 @@ function appWithOwner(owner: boolean) {
     } : null,
   };
   const auth = {
-    claims: new Map([['site-session-1', { userId: 'owner-secret-id' }]]),
+    claims: new Map(live ? [['site-session-1', { userId: 'owner-secret-id' }]] : []),
     handle: { policy: { tenantId: siteConnectionValues.tenantId } },
   };
   mountEnrollment(app, enrollment, 'https://remote.example',
-    siteLogin as never, auth as never, {} as never);
+    siteLogin as never, auth as never, {} as never, undefined, profile);
   return app;
 }
 
@@ -472,4 +472,23 @@ test('should refuse the site connection without an owner session', async () => {
   const app = appWithOwner(false);
   const res = await app.request(siteConnectionPath);
   assert.equal(res.status, 401);
+});
+
+test('should refuse the site connection when the owner session has no live claims', async () => {
+  const app = appWithOwner(true, false);
+  const res = await app.request(siteConnectionPath);
+  assert.equal(res.status, 401);
+});
+
+test('should omit the enrolment reference outside the qualification profile', async () => {
+  const app = appWithOwner(true, true, 'production');
+  const res = await app.request(siteConnectionPath);
+  assert.equal(res.status, 200);
+  const body = await res.json() as Record<string, unknown>;
+  assert.equal('enrolmentRef' in body, false);
+  assert.deepEqual(body, {
+    endpoint: siteConnectionValues.endpoint,
+    meshId: siteConnectionValues.meshId,
+    tenantId: siteConnectionValues.tenantId,
+  });
 });
