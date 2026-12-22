@@ -4,9 +4,9 @@
   import { Alert, Button, CommentComposer, CommentLayer, formatAnchorLabel, Notification, type CommentLayerComposerContext, type CommentLayerCreatePayload, type CommentLayerFrameSource, type ReviewMode } from '@sentropic/design-system-svelte';
   import type { AnchorPayload, ReviewComment } from '@sentropic/design-system-review-core';
   import type { Account, ReaderGate } from '../../../core/src/ports/pages.ts';
-  import { artifactId, grantPageConsent, loginUrl, pageError, pages, requestCode, siteLogin } from './api.ts';
+  import { artifactId, grantPageConsent, loginUrl, pageError, pages, requestCode, requestStatus, siteLogin } from './api.ts';
   import { translate } from './locale.ts';
-  import { controlReaderBridge } from './reader-bridge.ts';
+  import { controlReaderBridge, type ReaderBridge } from './reader-bridge.ts';
   import { CommentsRequestError, fetchCommentsContext, openReaderComments, type ReaderComments } from './reader-comments.ts';
   import { createReaderAgentPresence } from './reader-agent-presence.ts';
   import { publishedFrameUrl } from './reader-location.ts';
@@ -123,9 +123,23 @@
   let account = $state<Awaited<typeof accountReady>>(null);
   let handshake = $state(0);
   let saving = $state(false);
+  // Opening a page records the reader's consent without a click. The automatic
+  // grant runs at most twice per page open (not per releaseId); past that, a
+  // button asks.
+  let consentFailed = $state(false);
+  let autoConsentUsed = 0;
+  const autoConsentAttempts = 2;
   let error = $state('');
-  let handleMessage: ((event: MessageEvent) => Promise<void>) | undefined;
+  let handleMessage: ReaderBridge | undefined;
   let renewal: ReturnType<typeof setTimeout> | undefined;
+  // Renewal bookkeeping. A mobile tab runs no timer while it sleeps, and its
+  // first request on wake often fails before the network is back: a failed
+  // renewal is retried with backoff instead of ending the reading, and a wake
+  // renews at once when the wall clock shows the grant is due.
+  let renewalFailures = 0;
+  let lastActive = 0;
+  let lastAttempt = 0;
+  let refreshing = false;
   let agentMissing = $state(false);
   const agentPresence = createReaderAgentPresence((missing) => { agentMissing = missing; });
   // Dismissed banner stays dismissed for this page view: only a new gate
@@ -168,6 +182,9 @@
     window.addEventListener('message', onMessage);
     window.addEventListener('keydown', onKeydown);
     window.addEventListener('hashchange', followHash);
+    document.addEventListener('visibilitychange', wake);
+    window.addEventListener('online', wake);
+    window.addEventListener('pageshow', wake);
     void load();
     return () => {
       disposed = true;
@@ -175,9 +192,13 @@
       stopReview?.();
       agentPresence.reset();
       clearTimeout(renewal);
+      handleMessage?.stop();
       window.removeEventListener('message', onMessage);
       window.removeEventListener('keydown', onKeydown);
       window.removeEventListener('hashchange', followHash);
+      document.removeEventListener('visibilitychange', wake);
+      window.removeEventListener('online', wake);
+      window.removeEventListener('pageshow', wake);
     };
   });
 
@@ -255,41 +276,99 @@
     pendingNavigation = null;
   });
 
-  function renew() {
+  // A fresh bridge asks for a new nonce after the 30 s cooldown and before the 55 s grant expires.
+  const renewAfter = 40_000;
+  // Backoff for a failed renewal (gate error, bridge load error, missing nonce,
+  // or activation failure). A retry that lands inside the activation cooldown
+  // is deferred by the bridge controller, never dropped.
+  const retryDelays = [2_000, 5_000, 10_000, 30_000];
+  // A renewal failure stays silent while the page is displayed, until it repeats.
+  const silentFailures = 2;
+  const renewError = 'Impossible de renouveler l’accès à la page.';
+
+  function schedule(delay: number) {
     if (!artifactId || disposed) return;
     clearTimeout(renewal);
-    // A fresh bridge asks for a new nonce after the 30 s cooldown and before the 55 s grant expires.
-    renewal = setTimeout(refresh, 40_000);
+    renewal = setTimeout(refresh, delay);
+  }
+
+  function renew() {
+    schedule(renewAfter);
+  }
+
+  // A failed renewal never ends the reading by itself: the page stays displayed
+  // and the renewal is retried (gate read, fresh bridge, activation).
+  function renewalFailed(message: string) {
+    handleMessage?.cancelNonce();
+    renewalFailures += 1;
+    if (!reading || renewalFailures > silentFailures) error = message;
+    schedule(retryDelays[Math.min(renewalFailures, retryDelays.length) - 1]);
+  }
+
+  // Only an explicit refusal of the gate ends the reading: no session (401),
+  // access withdrawn or page gone (403, 404). A network failure, a server
+  // error or a lagging store is retried.
+  const refused = (cause: unknown) => [401, 403, 404].includes(requestStatus(cause) ?? 0);
+
+  // Timers do not run while a phone tab sleeps, and the timer clock can lag the
+  // wall clock the grant expires on. Waking up (visible again, back online,
+  // restored from the page cache) renews at once when a renewal is due or the
+  // previous attempt did not complete (pending failure or no nonce yet).
+  function wake() {
+    if (document.visibilityState === 'hidden' || !artifactId || disposed || refreshing) return;
+    if (!gate || gate.consentRequired) return;
+    const due = reading && Date.now() - Math.max(lastActive, lastAttempt) >= renewAfter;
+    const incomplete = renewalFailures > 0 || handleMessage?.waitingForNonce() === true;
+    if (due || incomplete) void refresh();
   }
 
   async function refresh() {
-    if (!artifactId || disposed) return;
+    if (!artifactId || disposed || refreshing) return;
+    refreshing = true;
+    clearTimeout(renewal);
+    handleMessage?.cancelNonce();
+    lastAttempt = Date.now();
     try {
-      const access = await pages.readerGate();
+      let access: ReaderGate;
+      try {
+        access = await pages.readerGate();
+      } catch (cause) {
+        if (disposed) return;
+        if (!refused(cause)) {
+          renewalFailed(pageError(cause, renewError));
+          return;
+        }
+        resetReview();
+        reading = false;
+        gate = undefined;
+        handleMessage?.stop();
+        handleMessage = undefined;
+        clearTimeout(renewal);
+        renewalFailures = 0;
+        error = pageError(cause, renewError);
+        return;
+      }
       if (disposed) return;
       if (access.releaseId !== gate?.releaseId || access.consentRequired !== gate?.consentRequired) {
         reading = false;
         error = '';
         openRelease(artifactId, access);
       }
-    } catch (cause) {
-      if (gate?.channel) {
-        resetReview();
-        reading = false;
-        gate = undefined;
-        handleMessage = undefined;
+      if (gate?.consentRequired) admit();
+      else if (gate) {
+        handshake += 1;
+        handleMessage?.expectNonce();
+        renew();
       }
-      error = pageError(cause, 'Impossible de renouveler l’accès à la page.');
-    }
-    if (!disposed && gate && !gate.consentRequired) {
-      handshake += 1;
-      renew();
+    } finally {
+      refreshing = false;
     }
   }
 
   function openRelease(id: string, access: ReaderGate) {
     resetReview();
     agentBannerDismissed = false;
+    handleMessage?.stop();
     handleMessage = controlReaderBridge(
       () => bridge,
       { artifactId: access.artifactId ?? id, releaseId: access.releaseId, targetOrigin: access.targetOrigin, channel: access.channel ?? 'stable' },
@@ -297,13 +376,18 @@
       () => {
         reading = true;
         error = '';
+        renewalFailures = 0;
+        lastActive = Date.now();
         activations += 1;
         renew();
       },
       () => {
-        if (!artifactId) reading = false;
-        error = reading ? 'Impossible de renouveler l’accès à la page.' : readerError;
-        renew();
+        if (!artifactId) {
+          reading = false;
+          error = readerError;
+          return;
+        }
+        renewalFailed(reading ? renewError : readerError);
       },
     );
     gate = access;
@@ -545,22 +629,50 @@
         id = current.artifactId;
       }
       const access = await pages.readerGate();
+      if (disposed) return;
       openRelease(id, access);
-      if (!access.consentRequired) renew();
+      if (access.consentRequired) admit();
+      else {
+        handleMessage?.expectNonce();
+        renew();
+      }
     } catch (cause) {
       error = artifactId ? pageError(cause, readerError) : readerError;
     }
   }
 
-  async function consent() {
-    if (!gate || saving) return;
+  // Navigating to a page is the consent: the shell sends the same grant the
+  // former « Autoriser la lecture » button sent. The server keeps every check
+  // (verified session, same origin, read access, current release), so this
+  // never opens a page the reader could not open with the button.
+  function admit() {
+    if (!gate?.consentRequired || account?.readOnly || saving || disposed) return;
+    if (autoConsentUsed >= autoConsentAttempts) {
+      consentFailed = true;
+      return;
+    }
+    autoConsentUsed += 1;
+    void submitConsent(true);
+  }
+
+  function consent() {
+    return submitConsent(false);
+  }
+
+  async function submitConsent(automatic: boolean) {
+    if (!gate || saving || disposed) return;
     saving = true;
+    consentFailed = false;
     error = '';
+    let retry = false;
     try {
       await grantPageConsent(gate.releaseId);
+      if (disposed) return;
       gate.consentRequired = false;
+      handleMessage?.expectNonce();
       renew();
     } catch (cause) {
+      if (disposed) return;
       // A release refusal means the gate snapshot may be stale (republished
       // while the consent screen was open) or the store lagging: refresh the
       // gate so the next attempt uses the current release instead of looping
@@ -569,13 +681,29 @@
       if (artifactId && (code === 'release_not_visible' || code === 'release_mismatch')) {
         try {
           const access = await pages.readerGate();
-          if (!disposed) openRelease(artifactId, access);
-        } catch { /* Fall through to the refusal message below. */ }
+          if (disposed) return;
+          openRelease(artifactId, access);
+          if (!access.consentRequired) {
+            handleMessage?.expectNonce();
+            renew();
+            return;
+          }
+        } catch {
+          if (disposed) return;
+          /* Fall through to retry/refusal handling below. */
+        }
       }
-      error = artifactId ? pageError(cause, 'Impossible d’enregistrer votre accord.') : 'Reader consent could not be saved.';
+      if (automatic && autoConsentUsed < autoConsentAttempts && gate?.consentRequired && !account?.readOnly) {
+        retry = true;
+      } else {
+        error = artifactId ? pageError(cause, 'Impossible d’enregistrer votre accord.') : 'Reader consent could not be saved.';
+        consentFailed = true;
+      }
     } finally {
       saving = false;
     }
+    // Retry automatically only within the per-page-open cap.
+    if (retry) admit();
   }
 </script>
 
@@ -588,18 +716,20 @@
 <main class="reader" class:agent-missing={agentBannerShown} class:navigation-pending={pendingNavigation !== null} lang={artifactId ? undefined : 'en'} data-reader-state={readerState}>
   {#if error}<Alert class="reader-error" tone="error" title={error} />{/if}
   {#if gate?.consentRequired}
-    <section class="reader-consent" aria-labelledby="reader-heading">
-      <h2 id="reader-heading">{artifactId ? $translate('Ouvrir la page publiée', 'Open the published page') : 'Reader consent'}</h2>
-      <p>{artifactId ? $translate('Le contenu publié s’affiche dans un cadre séparé après votre accord.', 'Published content loads in a separate frame after you give consent.') : 'Allow this published page to open in the Pages reader.'}</p>
-      {#if account?.readOnly}
+    <!-- No consent screen: the grant is sent on open (admit). Only a read-only
+      account, which cannot record a grant, or a failed grant shows anything. -->
+    {#if account?.readOnly}
+      <section class="reader-consent">
         <p>{$translate('La lecture de cette version nécessite un accord déjà enregistré.', 'An existing consent is required to read this version.')}</p>
-      {:else}
-        <Button onclick={consent} disabled={saving}>{artifactId ? $translate('Autoriser la lecture', 'Allow reader') : 'Allow reader'}</Button>
-      {/if}
-    </section>
+      </section>
+    {:else if consentFailed && !saving}
+      <section class="reader-consent">
+        <Button onclick={consent}>{artifactId ? $translate('Autoriser la lecture', 'Allow reader') : 'Allow reader'}</Button>
+      </section>
+    {/if}
   {:else if gate}
     {#key handshake}
-      <iframe bind:this={bridge} title={artifactId ? 'Connexion au lecteur' : 'Reader bridge'} src={gate.targetOrigin + '/_reader/bridge'} {sandbox} hidden></iframe>
+      <iframe bind:this={bridge} title={artifactId ? 'Connexion au lecteur' : 'Reader bridge'} src={gate.targetOrigin + '/_reader/bridge'} {sandbox} hidden onerror={(event) => { if (event.currentTarget === bridge) handleMessage?.failLoad(); }}></iframe>
     {/key}
     {#if reading}
       {@const { targetOrigin } = gate}

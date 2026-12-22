@@ -73,10 +73,15 @@ async function openBundles(t: TestContext, pages: Record<string, PageSpec>,
   page.setDefaultTimeout(20_000);
   const shell = createShell(site, rawBase, 'v0');
   const visits = new Map<string, number>();
+  // Gate reads, consent grants and published loads, in the order they reach the hosts.
+  const trail: string[] = [];
   await page.route('**/*', async (route) => {
     const request = route.request();
     const { origin, pathname, searchParams } = new URL(request.url());
     const pageId = searchParams.get('pageId');
+    if (pathname === '/reader-gate') trail.push(`gate ${pageId}`);
+    if (pathname === '/reader-consents/grant') trail.push(`grant ${(request.postDataJSON() as { pageId?: string }).pageId}`);
+    if (pathname === '/index.html') trail.push(`frame ${new URL(origin).hostname.split('.')[0]}`);
     if (pathname === '/auth/me') return route.fulfill({ json: { displayName: 'Camille', approved: true } });
     if (pathname === '/reader-gate' && pageId && pages[pageId]) {
       const visit = (visits.get(pageId) ?? 0) + 1;
@@ -117,7 +122,7 @@ async function openBundles(t: TestContext, pages: Record<string, PageSpec>,
   });
   if (clock) await page.clock.install();
   await page.goto(destination(A, hash));
-  return { page };
+  return { page, trail };
 }
 
 const frame = (page: Page) => page.locator('iframe.published-page');
@@ -235,9 +240,10 @@ test('cancel-stays-put', { timeout: 90_000 }, async (t) => {
 });
 
 test('destination-consent-enforced', { timeout: 90_000 }, async (t) => {
-  // B requires its own consent: the shell opens the site, and B's gate still
-  // runs before B's frame — the confirmation bypasses nothing.
-  const { page } = await openBundles(t, {
+  // B requires its own consent: the shell opens the site, B's gate still runs
+  // and B's consent is recorded before B's frame — the confirmation bypasses
+  // nothing. Opening B records that consent without a click.
+  const { page, trail } = await openBundles(t, {
     [A]: { html: aHtml },
     [B]: { html: bHtml, gate: () => ({ consentRequired: true }) },
   });
@@ -246,8 +252,9 @@ test('destination-consent-enforced', { timeout: 90_000 }, async (t) => {
   await confirmation(page).waitFor();
   await page.getByRole('button', { name: 'Ouvrir', exact: true }).click();
   await page.waitForURL(destination(B, '#target'));
-  await page.getByRole('button', { name: 'Autoriser la lecture' }).waitFor();
-  assert.equal(await frame(page).count(), 0);
+  await bundle(page, 'Bundle B').waitFor();
+  assert.deepEqual(trail.filter((entry) => entry.endsWith(B)), [`gate ${B}`, `grant ${B}`, `frame ${B}`]);
+  assert.equal(await page.getByRole('button', { name: 'Autoriser la lecture' }).count(), 0);
 });
 
 test('pending-request-cannot-replace-target', { timeout: 90_000 }, async (t) => {
@@ -330,8 +337,10 @@ test('lost-reading-rejects-confirmation', { timeout: 90_000 }, async (t) => {
   await page.frameLocator('iframe.published-page').getByRole('button', { name: 'Vers B' }).click();
   await confirmation(page).waitFor();
   next = { consentRequired: true };
-  await page.clock.fastForward(40_000);
-  await page.getByRole('button', { name: 'Autoriser la lecture' }).waitFor();
+  // The renewal finds consent required again: reading stops until the shell
+  // has recorded it anew (without a click).
+  const granted = page.waitForRequest((request) => new URL(request.url()).pathname === '/reader-consents/grant');
+  await Promise.all([granted, page.clock.fastForward(40_000)]);
   assert.equal(await confirmation(page).count(), 0);
   await delay(500);
   assert.equal(page.url(), destination(A));
