@@ -39,7 +39,8 @@ Deliver the one local cluster-mesh service, `sentropic-mesh`, with memory as its
 - [ ] `attention` S1-F4: the shared lock recovers a dead holder on ext4, xfs, btrfs and f2fs only, so `serve` refuses any other disk. The state folder of the workstation is on ext4.
 - [x] `clarification` S1-F5: plan corrected 21/12 20:41 after the first reading. Restarts never give up and `degraded` shows from the fifth failure on; after each exit, messaging asks `h2a central status --json`.
 - [ ] `attention` S1-F6: swarm asked on 21/12 for the limits of the current loop (CPUWeight=1000, MemoryHigh=8G, MemoryMax=10G). They apply to a systemd scope that holds messaging only. The tests use a fake `systemd-run`, so swarm checks the real scope when the central joins the service.
-- [ ] `attention` S1-F7: review of 21/12 (GO WITH CORRECTIONS on 0c74fd277). B1, B2, I1 to I4 and M1 to M7 are corrected in code and tests. NOT YET PROVEN: the test, typecheck and lint runs of these commits are still queued.
+- [ ] `attention` S1-F7: review of 21/12 (GO WITH CORRECTIONS on 0c74fd277). B1, B2, I1 to I4 and M1 to M7 are corrected in code and tests. B2 went further than the review: the shared lock also needs `/etc/machine-id`, so `serve` refuses without it. NOT YET PROVEN as a whole: the last full run, typecheck and lint are still queued.
+- [ ] `attention` S1-F9: the memory module gets `--max-old-space-size=4096`, messaging keeps 1024. Measured by the designer on 21/12: about 9.9 KB of memory an event, on 1,600 events only; the full point of 1024, about 105,000 events, and the room of 4096, about 430,000 events, are extrapolated. Follow-up, not built: `status` and `doctor` carry no event count, so no warning is shown from 300,000 events.
 - [ ] `attention` S1-F8: `shared/locks.ts` does not export its list of filesystems and is outside this lot. `paths.ts` holds a copy, and a test fails on any difference.
 
 ## AI Flaky tests
