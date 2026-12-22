@@ -1377,7 +1377,8 @@
     "./dist/compose/**"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node scripts/dist-scope.mjs",
+    "prepack": "node scripts/dist-scope.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run tests"
   },

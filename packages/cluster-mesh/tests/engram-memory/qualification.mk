@@ -64,6 +64,7 @@ installed-memory-locked:
 	      qualification sh -lc 'set -eu; rm -rf $(INSTALLED_DIR)/pack; mkdir -p $(INSTALLED_DIR)/pack; \
 	        cp -R packages/cluster-mesh/dist packages/cluster-mesh/assets packages/cluster-mesh/contracts $(INSTALLED_DIR)/pack/; \
 	        cp packages/cluster-mesh/package.json packages/cluster-mesh/README.md packages/cluster-mesh/LICENSE $(INSTALLED_DIR)/pack/; \
+	        mkdir $(INSTALLED_DIR)/pack/scripts; cp packages/cluster-mesh/scripts/dist-scope.mjs $(INSTALLED_DIR)/pack/scripts/; \
 	        node -e "const fs=require(\"fs\");const j=JSON.parse(fs.readFileSync(\"$(INSTALLED_DIR)/pack/package.json\",\"utf8\"));if(j.version!==\"$(INSTALLED_MESH_VERSION)\"){console.error(\"workspace version \"+j.version+\" != $(INSTALLED_MESH_VERSION)\");process.exit(1)}"; \
 	        (cd $(INSTALLED_DIR)/pack && npm pack --pack-destination ../artifacts >/dev/null); \
 	        tar -tzf $(INSTALLED_DIR)/artifacts/sentropic-cluster-mesh-$(INSTALLED_MESH_VERSION).tgz | LC_ALL=C sort | sha256sum | cut -d" " -f1 > $(INSTALLED_DIR)/artifacts/mesh-file-list.sha256; \
