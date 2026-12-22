@@ -36,7 +36,7 @@ const AUTOMATIC: readonly RegExp[] = [
   /^Stop hook feedback:/,
 ];
 /** Blocks a harness adds after the words of the owner, whole or cut. */
-const ADDED = /<(system-reminder|task-notification|cross-session-message|agent-message)(?=[\s>])[^>]*>[\s\S]*?(?:<\/\1>|$)/g;
+const ADDED = /<(system-reminder|task-notification|cross-session-message|agent-message)(?=[\s>])[^>]{0,1000}>[\s\S]*?(?:<\/\1>|$)/g;
 
 /** The words of the owner in a submitted prompt, or undefined when a machine produced it. */
 export const ownerTextOf = (prompt: string, isScheduled: (digest: string) => boolean): string | undefined => {

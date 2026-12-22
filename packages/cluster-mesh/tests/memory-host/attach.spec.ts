@@ -87,6 +87,26 @@ describe('memory attach', () => {
     expect((JSON.parse(read('claude')) as typeof file).hooks.Stop).toEqual([{ hooks: [theirs] }, { hooks: [{ type: 'command', command: 'same group' }] }, { hooks: [{ type: 'command', command: 'later' }] }]);
   });
 
+  it('leaves the entry of another CLI in the same file', () => {
+    const file = JSON.parse(SAMPLES.claude[1]) as { hooks: Record<string, unknown[]> };
+    const foreign = { hooks: [{ type: 'command', command: hookCommand('codex') }] };
+    file.hooks.Stop!.push(foreign);
+    writeFileSync(fileOf('claude'), json(file));
+    change('attach', true, ['claude']);
+    expect((JSON.parse(read('claude')) as typeof file).hooks.Stop).toContainEqual(foreign);
+    change('detach', true, ['claude']);
+    expect(read('claude')).toBe(json(file));
+  });
+
+  it('writes a one-line file with an indent, and keeps its exact bytes in the backup', () => {
+    const line = JSON.stringify(JSON.parse(SAMPLES.claude[1]));
+    writeFileSync(fileOf('claude'), line);
+    const [outcome] = change('attach', true, ['claude']);
+    expect(readFileSync(outcome!.backup!, 'utf8')).toBe(line);
+    change('detach', true, ['claude']);
+    expect(read('claude')).toBe(SAMPLES.claude[1]);
+  });
+
   it('uses the frozen command, without a version', () => {
     expect(hookCommand('codex')).toBe('"$HOME/.local/share/sentropic/mesh/node" "$HOME/.local/share/sentropic/mesh/bin/cluster-mesh" memory hook --cli codex');
     change('attach');

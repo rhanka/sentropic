@@ -35,8 +35,8 @@ export interface HookHost {
 }
 export interface HookRequest { readonly cli: string; readonly input: string; readonly env: HookEnv }
 
-/** The whole hook, start of the process included. */
-export const HOOK_LIMIT_MS = 1_800;
+/** The waits of the hook end here, start of the process included. `program.ts` ends the hook itself at 1.8 s. */
+export const HOOK_LIMIT_MS = 1_700;
 const TEXT_MS = 500;
 /** A text leaves even when the time is used up: this is enough to hand it to the service. */
 const TEXT_LEAST_MS = 150;
@@ -50,6 +50,7 @@ const NOT_THERE_YET: readonly unknown[] = ['local-socket-missing', 'local-socket
 const [OPENING, ON]: readonly (readonly unknown[])[] = [['starting', 'restarting'], ['serving', 'running']];
 /** Reasons that pass by themselves. The others, an expired access for instance, need the owner even when the service works. */
 const PASSING: readonly unknown[] = ['local-call-timeout', 'local-busy', 'memory-recall-unavailable', 'memory-nothing-to-record', 'memory-store-busy'];
+const WITHHELD = 'Not recorded in the memory: this text holds a private key.';
 const LATER = 'The recall comes with your next message.';
 const NOT_EMPTY = 'The memory of earlier sessions could not be read now. Do not conclude that it is empty.';
 const MAX_BLOCK_BYTES = 7_500;
@@ -117,7 +118,7 @@ const withoutBlock = (notice: string): HookOutput => ({ notice, block: NOT_EMPTY
 type Tell = (moment: HookMessageV1['moment'], waitMs: number, screened?: ReturnType<Screen>) => Promise<HookReplyV1>;
 
 /** Ask for the block. `announced` is false when it is asked again at a message of the owner: a failure then stays silent. */
-const recall = async (host: HookHost, tell: Tell, moment: 'start' | 'compacted', announced: boolean, limitAt: number): Promise<HookOutput & { readonly served: boolean }> => {
+const recall = async (host: HookHost, tell: Tell, moment: 'start' | 'compacted', announced: boolean, limitAt: number): Promise<HookOutput & { readonly served?: boolean }> => {
   let reason: string;
   try {
     const reply = await tell(moment, Math.min(RECALL_MS, limitAt - performance.now() - (announced ? STATUS_MS : 0)));
@@ -139,49 +140,62 @@ const serve = async (cli: string, reading: HookReading, host: HookHost): Promise
   const limitAt = host.limitAt ?? performance.now() + HOOK_LIMIT_MS;
   const ends = steps.some(({ moment }) => moment === 'end');
   const sessions = createSessionStore(host.stateDir, (host.clock ?? (() => new Date()))());
-  const known = opensIn === undefined ? sessions.read(cli, sessionId) : undefined;
-  const startFolder = reading.startFolder ?? opensIn ?? known?.folder;
+  const attempt = (work: () => void): boolean => { try { work(); return true; } catch { return false; } }; // a note must not cost a text
+  const read = (): SessionState | 'lost' | undefined => { try { return sessions.read(cli, sessionId); } catch { return 'lost'; } };
+  const note = opensIn === undefined ? read() : undefined;
+  const noteLost = note === 'lost';
+  let known = note === 'lost' ? undefined : note;
+  // Only an enrolled session has a note, so one that cannot be read lets the folder of now count, if it is enrolled too.
+  const startFolder = reading.startFolder ?? opensIn ?? (noteLost ? reading.currentFolder : known?.folder);
   if (startFolder === undefined) return {}; // the start was not seen: nothing proves where this session began
   const access = resolveHookAccess(host.stateDir, cli, startFolder);
-  if (ends || opensIn !== undefined) sessions.remove(cli, sessionId);
+  const removed = !(ends || opensIn !== undefined || noteLost) || attempt(() => sessions.remove(cli, sessionId));
   if (!access.ok && access.reason === 'memory-enrollment-absent') return {};
+  // A note that cannot be replaced either: without this, each message would bring the block again.
+  if (noteLost && !removed) known = { folder: startFolder, served: true, announced: true };
 
   const opening = steps.find(({ moment, once }) => (moment === 'start' || moment === 'compacted') && !(once === true && known?.announced === true));
   const scheduled = [...new Set([...(known?.scheduled ?? []), ...(reading.scheduled ?? []).map(promptDigest)])].slice(-MAX_SCHEDULED);
   const state: SessionState = { folder: startFolder, ...(scheduled.length > 0 ? { scheduled } : {}),
     ...(known?.announced === true || opening?.once === true ? { announced: true } : {}), ...(known?.served === true && opening === undefined ? { served: true } : {}) };
-  const remember = (next: SessionState): void => {
-    try { sessions.write(cli, sessionId, next); } catch { /* a full disk must not cost the text or the block */ }
+  const remember = (): void => {
+    if (!ends && JSON.stringify(state) !== JSON.stringify(known)) attempt(() => sessions.write(cli, sessionId, state));
+    if (opening !== undefined) attempt(() => sessions.sweep());
   };
-  if (!ends && JSON.stringify(state) !== JSON.stringify(known)) remember(state);
-
-  if (!access.ok) return opening === undefined ? {} : withoutBlock(`Memory off: ${access.reason}`);
+  const off = (reason: string, tells: boolean): HookOutput => {
+    remember();
+    return opening !== undefined ? withoutBlock(`Memory off: ${reason}`) : tells ? { notice: `Memory off: ${reason}` } : {};
+  };
+  if (!access.ok) return off(access.reason, false);
   let screen: Screen;
-  try { screen = createScreen(host.stateDir); } catch { return opening === undefined ? {} : withoutBlock('Memory off: memory-masked-names-unsafe'); }
+  try { screen = createScreen(host.stateDir); } catch { return off('memory-masked-names-unsafe', steps.some(({ moment }) => moment === 'owner-text')); }
 
   const tell: Tell = async (moment, waitMs, screened) => readReply(await send(host, 'memory', { operation: 'hook', token: access.token,
     message: { schemaVersion: 'sentropic.memory-hook/v1', cli, moment, sessionId, startFolder, masked: 0, ...screened } }, waitMs));
   // What was said goes first, and the recall is asked without waiting for its reply: neither can cost the other.
   const sent: Promise<unknown>[] = [];
-  let ownerSpoke = false;
+  let [ownerSpoke, withheld] = [false, false];
   for (const { moment, text: source } of steps) {
     if (moment === 'start' || moment === 'compacted') continue;
     let screened: ReturnType<Screen>;
     if (moment !== 'end') {
       const said = typeof source === 'function' ? source() : source;
       const words = said !== undefined && moment === 'owner-text' ? ownerTextOf(said, (digest) => scheduled.includes(digest)) : said;
-      screened = words === undefined ? undefined : screen(words);
-      if (screened === undefined || screened.text.trim().length === 0) continue;
+      if (words === undefined) continue;
       ownerSpoke ||= moment === 'owner-text';
+      screened = screen(words);
+      withheld ||= screened === undefined;
+      if (screened === undefined) continue;
     }
     sent.push(tell(moment, Math.min(TEXT_MS, Math.max(TEXT_LEAST_MS, limitAt - performance.now())), screened).catch(() => undefined));
   }
   const asks = opening !== undefined || (ownerSpoke && known?.served !== true);
-  const [found] = await Promise.all([asks ? recall(host, tell, opening?.moment === 'compacted' ? 'compacted' : 'start', opening !== undefined, limitAt) : undefined, ...sent]);
-  if (found === undefined) return {};
-  const { served, ...output } = found;
-  if (served) remember({ ...state, served });
-  return output;
+  const asked = asks ? recall(host, tell, opening?.moment === 'compacted' ? 'compacted' : 'start', opening !== undefined, limitAt) : undefined;
+  await Promise.all(sent);
+  remember(); // after the text has left: a slow disk must not hold it
+  const { served = false, ...output }: HookOutput & { readonly served?: boolean } = await asked ?? {};
+  if (served) attempt(() => sessions.write(cli, sessionId, { ...state, served }));
+  return withheld ? { ...output, notice: [output.notice, WITHHELD].filter(Boolean).join(' ') } : output;
 };
 
 /** The whole hook but the process: what the CLI sent, in; what it must read, out. It never throws. */

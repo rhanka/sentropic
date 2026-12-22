@@ -67,6 +67,18 @@ describe('agy hook', () => {
     expect(station.sent.map(({ message }) => [message.moment, message.text, message.startFolder])).toEqual([['final-answer', 'Done.', station.enrolled]]);
   });
 
+  it('finds the final answer before the notices that follow it, not before a tool that was called', async () => {
+    await run('SessionStart');
+    const notice = { type: 'SYSTEM_MESSAGE', source: 'SYSTEM', content: 'x' };
+    steps(asked, said('Done.', { status: 'DONE' }), notice, notice);
+    await run('Stop', { terminationReason: 'NO_TOOL_CALL' });
+    steps(asked, said('First.'), said('Working.', { tool_calls: [{ name: 'finish' }] }), notice);
+    await run('Stop', { terminationReason: 'NO_TOOL_CALL' });
+    steps(asked, said('Half', { status: 'CANCELED' }));
+    await run('Stop', { terminationReason: 'NO_TOOL_CALL' });
+    expect(station.sent.map(({ message }) => message.text)).toEqual(['Done.']);
+  });
+
   it('does not take the answer of an earlier turn, nor a damaged transcript', async () => {
     await run('SessionStart');
     steps(asked, said('Old.'), asked);

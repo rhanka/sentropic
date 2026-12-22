@@ -31,6 +31,34 @@ describe('screen', () => {
       .toEqual({ text: '[masked], [masked], [masked] and [masked]; [masked]2, [masked]Portal.', masked: 6 });
   });
 
+  it.each([
+    ['password: hunter2', 'password: [masked]'], ['db_password=abc', 'db_password=[masked]'], ['{"token": "x y", "a": 1}', '{"token": [masked], "a": 1}'],
+    ['{\\"password\\": \\"a b\\"}', '{\\"password\\": [masked]}'], ['**Password:** hunter2', '**Password:** [masked]'], ['mot de passe : été', 'mot de passe : [masked]'],
+    ['-H "Authorization: Bearer ab.c"', '-H "Authorization: Bearer [masked]"'], ['bearer abcdefgh1234', 'bearer [masked]'],
+    ['https://user:pass@host/x', 'https://user:[masked]@host/x'], ['ssh user:p@ss@host', 'ssh user:[masked]@host'], ['redis://:pw@h:6379', 'redis://:[masked]@h:6379'],
+  ])('masks the value in %s, and changes nothing the second time', (text, expected) => {
+    expect(screen(text)).toEqual({ text: expected, masked: 1 });
+    expect(screen(expected)).toEqual({ text: expected, masked: 1 });
+  });
+
+  it.each(['the token is lost', 'bearer authentication works', 'https://host:8080/a@b', 'git@github.com:org/repo', 'Token::new()', 'password:'])('leaves %s', (text) => {
+    expect(screen(text)).toEqual({ text, masked: 0 });
+  });
+
+  it('masks a name whatever joins its words', () => {
+    names('Acme Corp\nSent.tech');
+    expect(screen('Acme.Corp Acme/Corp Acme·Corp sent tech')).toMatchObject({ masked: 4 });
+  });
+
+  it('refuses a list of names too long for the time of a hook, and scans the start of a huge text', () => {
+    names('Acme Corp\n'.repeat(1_000));
+    expect(() => screen('x')).toThrow();
+    names('Acme');
+    const out = screen(`${'word '.repeat(1_000_000)}Acme`)!;
+    expect(out.text.endsWith('[cut]')).toBe(true);
+    expect(screen(`${'x '.repeat(200_000)}-----BEGIN PRIVATE KEY-----`)).toBeUndefined();
+  });
+
   it('counts the marks that the text already had', () => {
     names('Acme');
     expect(screen('KVM_PWD=[masked] for [masked] and Acme')).toEqual({ text: 'KVM_PWD=[masked] for [masked] and [masked]', masked: 3 });
