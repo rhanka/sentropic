@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createWorkstation, withBlock, type Workstation } from './support.js';
+import { createWorkstation, NOT_EMPTY, withBlock, type Workstation } from './support.js';
 
 let station: Workstation;
 beforeEach(() => { station = createWorkstation(); });
@@ -17,9 +17,11 @@ describe('Vibe hook', () => {
     expect(station.moments()).toEqual(['start']);
   });
 
-  it('shows one line when the memory is off', async () => {
-    station.answer = async () => { throw Object.assign(new Error('gone'), { code: 'local-socket-missing' }); };
-    expect(JSON.parse(await run('session_start', { source: 'startup' }))).toEqual({ system_message: 'Memory off: local-socket-missing' });
+  it('shows one line when the block is late, and gives it with the next message', async () => {
+    station.answer = async () => { throw Object.assign(new Error('gone'), { code: 'local-call-timeout' }); };
+    expect(JSON.parse(await run('session_start', { source: 'startup' }))).toEqual({ system_message: 'Memory is slow. The recall comes with your next message.', hook_specific_output: { additional_context: NOT_EMPTY } });
+    station.answer = async () => withBlock('Data recalled.');
+    expect(JSON.parse(await typed('Go.'))).toEqual({ hook_specific_output: { additional_context: 'Data recalled.' } });
   });
 
   it('records the turns and prints nothing', async () => {
