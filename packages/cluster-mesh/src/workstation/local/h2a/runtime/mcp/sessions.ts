@@ -31,6 +31,8 @@ import {
 import { currentIdentity, observeProcess } from "../handover/admission.js";
 import { MutationLockUnavailableError, withoutLockOwnership, withRequestLockBudget } from "../handover/mutation.js";
 import { appendConductorClaim, listConductorClaims } from "../governance/claims.js";
+import { sealSession } from "../identity/session-seal.js";
+import type { H2ASendSigner } from "../send.js";
 import {
   liveWorkspaceInstances,
   reassertAttachment,
@@ -114,6 +116,8 @@ export interface OpenSessionRequest {
 }
 
 export interface SessionRegistryOptions {
+  /** Signer of the instance this server serves: seals its own central-attached rows. */
+  readonly sealSigner?: () => H2ASendSigner | undefined;
   provider?: (request: OpenSessionRequest) => Pick<H2ASession, "providerEvidence" | "providerTransport" | "attachmentId">;
   /** Heartbeat interval (ms). Defaults to H2A_SESSION_DEFAULT_HEARTBEAT_INTERVAL_MS. */
   readonly heartbeatIntervalMs?: number;
@@ -312,6 +316,7 @@ export class SessionRegistry {
   private readonly touchAttempted?: (attempt: HeartbeatAttempt) => void;
   private readonly heartbeatLockWaitMs: number;
   private readonly provider?: SessionRegistryOptions["provider"];
+  private readonly sealSigner?: SessionRegistryOptions["sealSigner"];
   private readonly defaultPid?: number;
   private readonly requireExplicitPid: boolean;
   private readonly probe: (pid: number) => ProcessProbe;
@@ -332,6 +337,7 @@ export class SessionRegistry {
     // `.presence.lock`; only the past-half-TTL urgent path waits, bounded.
     this.heartbeatLockWaitMs = options.heartbeatLockWaitMs ?? 0;
     this.provider = options.provider;
+    this.sealSigner = options.sealSigner;
     this.defaultPid = options.defaultPid;
     this.requireExplicitPid = options.requireExplicitPid ?? false;
     this.probe = options.probe ?? probeProcess;
@@ -769,7 +775,7 @@ export class SessionRegistry {
     }
     const workspace = this.boundWorkspace(request, "SessionRegistry.open");
     const now = nowIso();
-    const session = this.buildSession({ ...request, workspace }, sessionId, now);
+    const session = sealSession(this.buildSession({ ...request, workspace }, sessionId, now), this.sealSigner?.());
     this.acceptSuperseded(writePresenceSuperseding(this.root, session));
     const entry: SessionEntry = { session, lastActivityAt: now, lastHeartbeatMs: Date.parse(now) };
     if (workspace !== undefined) entry.workspaceBinding = workspace;
@@ -797,7 +803,7 @@ export class SessionRegistry {
     try {
       const workspace = this.boundWorkspace(request, "SessionRegistry.openAsync");
       const now = nowIso();
-      const session = this.buildSession({ ...request, workspace }, sessionId, now);
+      const session = sealSession(this.buildSession({ ...request, workspace }, sessionId, now), this.sealSigner?.());
       this.acceptSuperseded(await writePresenceSupersedingAsync(this.root, session));
       const entry: SessionEntry = { session, lastActivityAt: now, lastHeartbeatMs: Date.parse(now) };
       if (workspace !== undefined) entry.workspaceBinding = workspace;
@@ -824,13 +830,13 @@ export class SessionRegistry {
   ): H2ASession {
     const workspace = this.boundWorkspace(request, "SessionRegistry.open");
     const now = nowIso();
-    const next: H2ASession = {
+    const next = sealSession({
       ...this.applyRequest(entry.session, request),
       ...(workspace !== undefined ? { workspace } : {}),
       state: "live",
       heartbeatAt: now,
       lastMcpActivityAt: now
-    };
+    }, this.sealSigner?.());
     // Nothing is committed to the entry before the row is: a refused write
     // (live sibling) must not leave a name or workspace behind.
     this.acceptSuperseded(writePresenceSuperseding(this.root, next));
@@ -848,13 +854,13 @@ export class SessionRegistry {
   ): Promise<H2ASession> {
     const workspace = this.boundWorkspace(request, "SessionRegistry.openAsync");
     const now = nowIso();
-    const next: H2ASession = {
+    const next = sealSession({
       ...this.applyRequest(entry.session, request),
       ...(workspace !== undefined ? { workspace } : {}),
       state: "live",
       heartbeatAt: now,
       lastMcpActivityAt: now
-    };
+    }, this.sealSigner?.());
     this.acceptSuperseded(await writePresenceSupersedingAsync(this.root, next));
     entry.session = next;
     if (workspace !== undefined) entry.workspaceBinding = workspace;
