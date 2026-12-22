@@ -109,13 +109,25 @@ export interface FeedbacksStorage {
     now: string,
     options?: FeedbackDecideOptions,
   ): Promise<FeedbackRating | null>;
+  /** Same decision, addressed by the random rating reference only. */
+  decideByReference(
+    reference: string,
+    decision: FeedbackVerdict,
+    now: string,
+    options?: FeedbackDecideOptions,
+  ): Promise<FeedbackRating | null>;
+  /** The target of one rating reference, or null when no row carries it. */
+  targetOfReference(reference: string): Promise<FeedbackTarget | null>;
   /** One result per entry, in entry order; unknown or repeated entries change nothing. */
   decideBulk(entries: readonly FeedbackBulkEntry[], options: FeedbackBulkOptions): Promise<readonly FeedbackBulkResult[]>;
-  /** The append-only decision log of one app, newest first. */
+  /** The append-only decision log of one app, newest first, answered by rating reference only. */
   listDecisions(
-    filter: { readonly app: string; readonly target?: FeedbackTarget; readonly accountId?: string },
+    filter: { readonly app: string; readonly target?: FeedbackTarget; readonly reference?: string },
     page: { readonly limit: number; readonly cursor: string | null },
   ): Promise<FeedbackPage<FeedbackDecisionRecord>>;
-  /** Deletes everything written by one account, across every app, in one call. */
+  /**
+   * Erases one account across every app, in one call: its ratings and the decisions about its
+   * own texts go; decisions it made about other people's texts stay, with a neutral actor.
+   */
   eraseAccount(accountId: string): Promise<number>;
 }

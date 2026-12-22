@@ -10,10 +10,13 @@ export interface FeedbackTarget {
 /** Review state of the optional text attached to a rating. */
 export type FeedbackTextState = 'received' | 'approved' | 'refused';
 
-/** One stored rating row. `accountId` is an opaque host reference, never a name or an address. */
+/**
+ * One rating as answered. `reference` is the random identifier of the row, created at its
+ * first insert; the account id that wrote the rating never appears in an answer.
+ */
 export interface FeedbackRating {
+  readonly reference: string;
   readonly target: FeedbackTarget;
-  readonly accountId: string;
   readonly stars: number;
   readonly text: string | null;
   readonly textState: FeedbackTextState | null;
@@ -56,14 +59,19 @@ export type FeedbackVerdict = 'approved' | 'refused';
 export const FEEDBACK_REASON_CODES = Object.freeze(['ok', 'spam', 'abuse', 'off_topic', 'legal', 'other'] as const);
 export type FeedbackReasonCode = (typeof FEEDBACK_REASON_CODES)[number];
 
-/** One append-only decision record. The owner reads these and reverses a decision with a new record. */
+/** Neutral actor value kept in storage when the deciding account is erased; never an account id. */
+export const FEEDBACKS_ERASED_ACTOR_REF = 'erased';
+
+/**
+ * One append-only decision record as answered: the rating reference only. The account id of
+ * the author and the reference of the actor stay in internal storage columns, for erasure.
+ */
 export interface FeedbackDecisionRecord {
+  readonly reference: string;
   readonly target: FeedbackTarget;
-  readonly accountId: string;
   readonly revision: number;
   readonly verdict: FeedbackVerdict;
   readonly actorKind: FeedbackActorKind;
-  readonly actorRef: string;
   readonly reasonCode: FeedbackReasonCode | null;
   readonly decidedAt: string;
 }
@@ -201,7 +209,7 @@ export const requireFeedbackActor = (value: unknown): FeedbackDecisionActor => {
 export const FEEDBACKS_CONTRACT_DIGEST = createHash('sha256')
   .update(
     JSON.stringify([
-      'feedbacks-contract-v2',
+      'feedbacks-contract-v3',
       FEEDBACKS_TEXT_MAX_LENGTH,
       FEEDBACKS_WRITE_LIMIT_PER_MINUTE,
       ['received', 'approved', 'refused'],

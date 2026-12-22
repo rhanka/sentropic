@@ -2,6 +2,7 @@ import '../modules/topology-guard.js';
 
 export {
   FEEDBACKS_CONTRACT_DIGEST,
+  FEEDBACKS_ERASED_ACTOR_REF,
   FEEDBACKS_PAGE_DEFAULT_LIMIT,
   FEEDBACKS_PAGE_MAX_LIMIT,
   FEEDBACKS_REASON_CODES,
@@ -37,12 +38,13 @@ export {
   decodeFeedbackCursor,
   decodeFeedbackReference,
   encodeFeedbackCursor,
-  encodeFeedbackReference,
   feedbackAverage,
   feedbackRowKey,
   feedbackTextKey,
   feedbackWaitingKey,
+  isFeedbackReference,
   requireFeedbackLimit,
+  type FeedbackCursorPayload,
 } from './paging.js';
 export type {
   FeedbackBulkEntry,
