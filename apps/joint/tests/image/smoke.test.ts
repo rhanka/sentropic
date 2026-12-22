@@ -78,7 +78,8 @@ test('each function tree holds one cluster-mesh, at the same version', () => {
 test('Pages is installed from its own lock, with a single @sentropic/comments', () => {
   const root = '/srv/pages/node_modules/';
   assert.deepEqual(installed('/srv/pages/', '@hono/node-server'), [root + '@hono/node-server/package.json 2.1.13']);
-  assert.deepEqual(installed('/srv/pages/', 'svelte'), [], 'svelte only builds the shell: it is not shipped');
+  // A peer of the design system, which is a production dependency.
+  assert.deepEqual(installed('/srv/pages/', 'svelte'), [root + 'svelte/package.json 5.59.1']);
   assert.equal(installed('/srv/pages/', '@sentropic/comments').length, 1);
   const reached = ['/srv/pages/server/app.ts', '/srv/pages/server/comments/comments.ts', root + '@sentropic/cluster-mesh/dist/index.js']
     .map((from) => findPackageJSON('@sentropic/comments', from));
