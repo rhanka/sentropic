@@ -22,6 +22,8 @@ finish() {
   if [ "$status" -ne 0 ]; then
     echo "--- image log (last 40 lines)" >&2
     docker logs --tail 40 "$app" >&2 2>&1 || true
+    echo "--- database log (last 40 lines)" >&2
+    docker logs --tail 40 "$pg" >&2 2>&1 || true
   fi
   remove_stack
   exit "$status"

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { createRequire, findPackageJSON } from 'node:module';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -62,11 +62,28 @@ test('every file of Pages and of the program is there, owned by root and readabl
   }
 });
 
-test('both trees hold the same single version of cluster-mesh', () => {
-  const versions = [...joint.keys()].filter((path) => path.endsWith('/node_modules/@sentropic/cluster-mesh/package.json'))
-    .map((path) => [path, JSON.parse(readFileSync(path, 'utf8')).version as string] as const);
-  for (const tree of ['/app/', '/srv/pages/']) assert.ok(versions.some(([path]) => path.startsWith(tree)), tree);
-  assert.equal(new Set(versions.map(([, version]) => version)).size, 1, JSON.stringify(versions));
+/** Every installed copy of a package in one function tree, nested ones included. */
+const installed = (tree: string, name: string) => [...joint.keys()]
+  .filter((path) => path.startsWith(tree) && path.endsWith(`/node_modules/${name}/package.json`))
+  .map((path) => `${path} ${JSON.parse(readFileSync(path, 'utf8')).version}`);
+
+test('each function tree holds one cluster-mesh, at the same version', () => {
+  for (const tree of ['/app', '/srv/pages']) {
+    assert.deepEqual(installed(tree + '/', '@sentropic/cluster-mesh'),
+      [tree + '/node_modules/@sentropic/cluster-mesh/package.json 0.45.0']);
+  }
+});
+
+// Production versions. The root workspace lock resolves both packages differently.
+test('Pages is installed from its own lock, with a single @sentropic/comments', () => {
+  const root = '/srv/pages/node_modules/';
+  assert.deepEqual(installed('/srv/pages/', '@hono/node-server'), [root + '@hono/node-server/package.json 2.1.13']);
+  const svelte = installed('/srv/pages/', 'svelte');
+  if (svelte.length) assert.deepEqual(svelte, [root + 'svelte/package.json 5.59.1']);
+  assert.equal(installed('/srv/pages/', '@sentropic/comments').length, 1);
+  const reached = ['/srv/pages/server/app.ts', '/srv/pages/server/comments/comments.ts', root + '@sentropic/cluster-mesh/dist/index.js']
+    .map((from) => findPackageJSON('@sentropic/comments', from));
+  assert.deepEqual([...new Set(reached)], [root + '@sentropic/comments/package.json']);
 });
 
 test('Pages and the program cannot load a package of Remote', () => {
