@@ -13,11 +13,11 @@ const SCRATCH = existsSync('/dev/shm') ? '/dev/shm' : tmpdir();
 const status = (memory: string): LocalServiceStatus => ({
   schemaVersion: 'sentropic.local-status/v1', pid: 42, startedAt: '2026-12-22T00:00:00.000Z',
   modules: {
-    memory: { enabled: true, state: memory, pid: 43, restarts: 0, reason: undefined },
-    messaging: { enabled: false, state: 'off', pid: undefined, restarts: 0, reason: undefined },
+    memory: { enabled: true, state: memory, pid: 43, failures: 0, reason: undefined },
+    messaging: { enabled: false, state: 'off', pid: undefined, failures: 0, reason: undefined },
   },
 } as LocalServiceStatus);
-const fakeService = (memory = 'running') => ({
+const fakeService = (memory = 'serving') => ({
   status: vi.fn(() => status(memory)), enable: vi.fn(async () => status(memory)),
   disable: vi.fn(async () => status(memory)), restart: vi.fn(async () => status(memory)),
 }) satisfies LocalService;
@@ -28,7 +28,7 @@ describe('control operations', () => {
   it('routes the four operations and refuses anything else', async () => {
     const service = fakeService();
     const handle = controlHandler(service);
-    expect(handle(call('status'))).toEqual(status('running'));
+    expect(handle(call('status'))).toEqual(status('serving'));
     for (const operation of ['enable', 'disable', 'restart'] as const) {
       await handle(call(operation, { module: 'messaging' }));
       expect(service[operation]).toHaveBeenCalledExactlyOnceWith('messaging');
@@ -74,17 +74,17 @@ describe('cluster-mesh command', () => {
   });
 
   it('shows the status and reports whether a module really runs', async () => {
-    const service = fakeService('failed');
+    const service = fakeService('degraded');
     await listen(service);
     expect(await run('status')).toBe(0);
     expect(lines).toEqual(['service: running, pid 42, since 2026-12-22T00:00:00.000Z',
-      'memory: enabled, failed, pid 43', 'messaging: disabled, off']);
+      'memory: enabled, degraded, pid 43', 'messaging: disabled, off']);
     expect(await run('restart', 'memory')).toBe(1);
     expect(service.restart).toHaveBeenCalledWith('memory');
     expect(await run('disable', 'memory')).toBe(0);
     lines = [];
     expect(await run('doctor')).toBe(1);
-    expect(lines).toContain('error memory: failed');
+    expect(lines).toContain('error memory: degraded');
     expect(lines).toContain('error memory socket: local-socket-missing');
     expect(lines).toContain('off   messaging');
   });
@@ -116,7 +116,7 @@ describe('cluster-mesh command', () => {
     expect(await run('serve')).toBe(3);
     expect(lines.at(-1)).toBe('sentropic-mesh: service-already-running');
     expect(await run('restart', 'memory')).toBe(1);
-    expect(lines.at(-2)).toBe('memory: enabled, stopped, reason memory-not-installed');
+    expect(lines.at(-2)).toBe('memory: enabled, restarting, failures 1, reason memory-not-installed');
     controller.abort();
     expect(await serving).toBe(0);
   });
