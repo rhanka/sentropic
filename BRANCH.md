@@ -2,9 +2,9 @@
 
 ## Objective (this branch)
 - [x] Case (a), product: `assertCommentsPgVisible` re-walked the chain `parents` list (one entry per appended record) for every record read, and `readCommentsPgRecord` fetched and hash-validated the same payload twice for every non-head record. One frozen-root export scan now asserts each chain once (`export-readers.ts`, `postgres-records.ts`); results, digests and refusals unchanged. No timeout raised, no test skipped or weakened.
-- [x] Bump `@sentropic/cluster-mesh` 0.48.2 -> 0.48.3 as in 0.48.2 (package.json, CHANGELOG, surface spec, packaging fixture); root locks and `packages/remote` pin are outside allowed paths and belong to the release.
+- [x] Bump `@sentropic/cluster-mesh` 0.48.2 -> 0.48.3 as in 0.48.2 (package.json, CHANGELOG, surface spec, packaging fixture); root and api locks, `packages/remote` pin and the memory host entry follow.
 - [x] Scoped comments container runs before 16:45 local (`ENV=test-comments-spec` last): `comments-export.spec.ts` 1 test passed in 1329 ms, `comments-store.spec.ts` 3 tests passed in 1208 ms, no type errors. The CI run on the pull request still measures the installed lane.
-- Scope for this branch: `packages/cluster-mesh/**` and `BRANCH.md` only. The workstation plan below is carried from base `main` unchanged.
+- Scope for this branch: `packages/cluster-mesh/**`, `BRANCH.md`, and the version references in `package-lock.json`, `api/package-lock.json`, `packages/remote/package.json`. The workstation plan below is carried from base `main` unchanged.
 
 # feat(workstation): port the h2a local-workstation runtime into @sentropic/cluster-mesh
 
