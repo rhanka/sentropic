@@ -950,6 +950,7 @@ export function createMondayRemoteRuntime(
     v1ExpiresAtMs: config.v1ExpiresAtMs,
     controlState,
     verifyWorkspace,
+    personalWorkspace: enrollment?.personalWorkspace,
     isGenerationConfirmed: () => generationConfirmed(),
     clockQualified,
     authorityValid: () => brokerGeneration.authorityValid(),
