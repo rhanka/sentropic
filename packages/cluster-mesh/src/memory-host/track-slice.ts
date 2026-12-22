@@ -32,16 +32,23 @@ const readRows = (options: TrackSliceOptions, args: readonly string[]): Promise<
   const out: Buffer[] = [];
   let size = 0;
   let notice = '';
-  let running = true;
+  let exited = false;
+  /** End the command and what it started. After its exit the number of the group may be given to another one. */
+  const endGroup = (): void => {
+    if (exited || child.pid === undefined) return;
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch { /* the group is gone */ }
+  };
+  // At once, on a success too: a helper may outlive the command.
+  child.on('exit', () => {
+    endGroup();
+    exited = true;
+  });
   const end = (answer: RecallSource<readonly Row[]>): void => {
     clearTimeout(timer);
-    // A grandchild may hold the pipes open: the answer does not wait for it, and
-    // the whole process group ends with the command.
-    if (running && child.pid !== undefined) {
-      try {
-        process.kill(-child.pid, 'SIGKILL');
-      } catch { /* the group is gone */ }
-    }
+    // A grandchild may hold the pipes open: the answer does not wait for it.
+    endGroup();
     child.stdout.destroy();
     child.stderr.destroy();
     resolve(answer);
@@ -55,7 +62,6 @@ const readRows = (options: TrackSliceOptions, args: readonly string[]): Promise<
     else out.push(chunk);
   });
   child.on('close', (code) => {
-    running = false;
     if (code !== 0) return end(unknownSource('failed'));
     if (/no \.track resolved/.test(notice)) return end(unknownSource('not_found'));
     try {

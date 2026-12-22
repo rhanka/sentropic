@@ -66,6 +66,14 @@ describe('track slice', () => {
     await vi.waitFor(() => { for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow('ESRCH'); }, { timeout: 2_000 });
   });
 
+  it('should leave no process behind after a success either', async () => {
+    const track = fakeTrack(`sleep 30 >/dev/null 2>&1 &\necho $! >> "$0.pids"\n${answer([item('1', 'OBJ-A: a', 'to-do')])}`);
+    expect((await readTrackSlice(track)).objectives.state).toBe('read');
+    const pids = readFileSync(`${track.command}.pids`, 'utf8').trim().split('\n').map(Number);
+    expect(pids).toHaveLength(2);
+    await vi.waitFor(() => { for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow('ESRCH'); }, { timeout: 2_000 });
+  });
+
   it('should drop the rows of another workspace', async () => {
     const other = { ...item('2', 'OBJ-B: client', 'in-progress'), workspace: 'client' };
     const track = fakeTrack(answer([item('1', 'OBJ-A: a', 'to-do'), other], [{ id: '01A', title: 'theirs', outcome: 'pending', workspace: 'client' }]));
