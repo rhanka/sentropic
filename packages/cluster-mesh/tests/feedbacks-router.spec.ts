@@ -191,7 +191,7 @@ describe('feedbacks routes', () => {
     expect(listBody.items[0]).not.toHaveProperty('accountRef');
     expect(listBody.items[0]).not.toHaveProperty('accountId');
     const reference = listBody.items[0]?.reference as string;
-    expect(reference).not.toContain('a1');
+    expect(reference).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 
     const publicBefore = await app.request(`/feedbacks/texts?${chessQuery}`);
     await expect(publicBefore.json()).resolves.toEqual({ items: [], nextCursor: null });

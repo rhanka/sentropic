@@ -76,13 +76,14 @@ export const runFeedbacksStorageConformance = (label: string, make: () => Feedba
       for (const item of first.items) {
         expect(item).not.toHaveProperty('accountId');
         expect(item).not.toHaveProperty('accountRef');
+        expect(item).not.toHaveProperty('reference');
       }
       const second = await storage.listApproved(chess, { limit: 2, cursor: first.nextCursor });
       expect(second.items.map((item) => item.text)).toEqual(['text-a1']);
       expect(second.nextCursor).toBeNull();
     });
 
-    it('lists received texts for moderation only, with the opaque account reference', async () => {
+    it('lists received texts for moderation only, with the random rating reference', async () => {
       const storage = make();
       await storage.put({ target: chess, accountId: 'a1', stars: 5, text: 'Great' }, one);
       await storage.put({ target: chess, accountId: 'a2', stars: 4 }, one);
@@ -91,7 +92,23 @@ export const runFeedbacksStorageConformance = (label: string, make: () => Feedba
       expect(page.items[0]).toMatchObject({ text: 'Great', textState: 'received', revision: 1 });
       expect(page.items[0]).not.toHaveProperty('accountId');
       expect(page.items[0]).not.toHaveProperty('accountRef');
-      expect(page.items[0]?.reference).not.toContain('a1');
+      expect(page.items[0]?.reference).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+      expect(page.items[0]?.reference).toBe((await storage.getOwn(chess, 'a1'))?.reference);
+      expect(await storage.targetOfReference(page.items[0]?.reference as string)).toEqual(chess);
+    });
+
+    it('keeps one random reference across changes and renews it after a withdrawal', async () => {
+      const storage = make();
+      const first = await storage.put({ target: chess, accountId: 'a1', stars: 5, text: 'Great' }, one);
+      const other = await storage.put({ target: chess, accountId: 'a2', stars: 4, text: 'Good' }, one);
+      expect(first.reference).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+      expect(other.reference).not.toBe(first.reference);
+      expect(first).not.toHaveProperty('accountId');
+      const changed = await storage.put({ target: chess, accountId: 'a1', stars: 3, text: 'Changed' }, two);
+      expect(changed.reference).toBe(first.reference);
+      expect(await storage.withdraw(chess, 'a1')).toBe(true);
+      const renewed = await storage.put({ target: chess, accountId: 'a1', stars: 2 }, three);
+      expect(renewed.reference).not.toBe(first.reference);
     });
 
     it('refuses a decision on a rating without a text', async () => {

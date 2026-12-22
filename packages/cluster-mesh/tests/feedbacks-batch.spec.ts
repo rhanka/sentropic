@@ -68,7 +68,7 @@ describe('feedbacks batch moderation (memory)', () => {
     const refFirst = byText.get('first') as string;
     const refSecond = byText.get('second') as string;
     const refThird = byText.get('third') as string;
-    const unknown = 'WyJzdHAtZ2FtZXMiLCJnYW1lIiwiY2hlc3MiLCJub2JvZHkiXQ';
+    const unknown = '00000000-0000-4000-8000-000000000001';
     const results = await storage.decideBulk([
       { reference: refFirst, revision: 1, verdict: 'approved' },
       { reference: unknown, revision: 1, verdict: 'approved' },
@@ -89,21 +89,32 @@ describe('feedbacks batch moderation (memory)', () => {
     )).resolves.toMatchObject([{ status: 'stale_revision' }]);
   });
 
-  it('records who decided, lets the owner read and reverse, and erases decisions with the account', async () => {
+  it('records decisions by rating reference, reverses them, erases the author rows and keeps the erased actor rows', async () => {
     const storage = await setup();
+    const refFirst = (await storage.getOwn(chess, 'acct-1'))?.reference as string;
+    const refSecond = (await storage.getOwn(chess, 'acct-2'))?.reference as string;
     await storage.decide(chess, 'acct-1', 'approved', three, { ...opts(1, auto), reasonCode: 'ok' });
     const log = await storage.listDecisions({ app: 'stp-games' }, { limit: 20, cursor: null });
     expect(log.items[0]).toMatchObject({
-      accountId: 'acct-1', revision: 1, verdict: 'approved', actorKind: 'automatic', actorRef: 'reviewer-1', decidedAt: three,
+      reference: refFirst, revision: 1, verdict: 'approved', actorKind: 'automatic', reasonCode: 'ok', decidedAt: three,
     });
+    expect(log.items[0]).not.toHaveProperty('accountId');
+    expect(log.items[0]).not.toHaveProperty('actorRef');
+    expect(JSON.stringify(log)).not.toContain('acct-1');
+    expect(JSON.stringify(log)).not.toContain('reviewer-1');
     await storage.decide(chess, 'acct-1', 'refused', four, { ...opts(1), expectedState: 'approved', reasonCode: 'spam' });
     expect((await storage.getOwn(chess, 'acct-1'))?.textState).toBe('refused');
     expect((await storage.listDecisions({ app: 'stp-games' }, { limit: 20, cursor: null })).items).toHaveLength(2);
+    expect((await storage.listDecisions({ app: 'stp-games', reference: refFirst }, { limit: 20, cursor: null })).items).toHaveLength(2);
     expect(await storage.eraseAccount('acct-1')).toBe(1);
     expect((await storage.listDecisions({ app: 'stp-games' }, { limit: 20, cursor: null })).items).toEqual([]);
     await storage.decide(chess, 'acct-2', 'approved', four, opts(1));
     expect(await storage.eraseAccount('mod-user')).toBe(0);
-    expect((await storage.listDecisions({ app: 'stp-games' }, { limit: 20, cursor: null })).items).toEqual([]);
+    const kept = await storage.listDecisions({ app: 'stp-games' }, { limit: 20, cursor: null });
+    expect(kept.items).toHaveLength(1);
+    expect(kept.items[0]).toMatchObject({ reference: refSecond, verdict: 'approved', actorKind: 'human' });
+    expect(JSON.stringify(kept)).not.toContain('mod-user');
+    expect(JSON.stringify(kept)).not.toContain('acct-2');
   });
 
   it('never lets an account approve its own text unless it is a moderator', async () => {

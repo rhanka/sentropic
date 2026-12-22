@@ -10,7 +10,7 @@ import {
   decodeFeedbackCursor,
   decodeFeedbackReference,
   encodeFeedbackCursor,
-  encodeFeedbackReference,
+  isFeedbackReference,
   requireFeedbackLimit,
 } from '../src/feedbacks/paging.js';
 import { requireFeedbackReasonCode, requireFeedbackRevision } from '../src/feedbacks/contract.js';
@@ -84,19 +84,28 @@ describe('feedbacks contract', () => {
     }
   });
 
-  it('round-trips an opaque reference without exposing the account id', () => {
-    const target = { app: 'stp-games', kind: 'game', id: 'chess' };
-    const reference = encodeFeedbackReference(target, 'acct-1');
-    expect(reference).not.toContain('acct-1');
-    expect(decodeFeedbackReference(reference)).toEqual({ target, accountId: 'acct-1' });
+  it('accepts only a random rating reference, never an encoded account id', () => {
+    const reference = '123e4567-e89b-42d3-a456-426614174000';
+    expect(isFeedbackReference(reference)).toBe(true);
+    expect(decodeFeedbackReference(reference)).toBe(reference);
     expect(decodeFeedbackReference('%%bad%%')).toBeNull();
-    expect(decodeFeedbackReference(Buffer.from('{"a":1}').toString('base64url'))).toBeNull();
+    expect(decodeFeedbackReference('acct-1')).toBeNull();
+    expect(decodeFeedbackReference(42)).toBeNull();
+    const legacyBlob = Buffer.from(JSON.stringify(['stp-games', 'game', 'chess', 'acct-1']), 'utf8').toString('base64url');
+    expect(decodeFeedbackReference(legacyBlob)).toBeNull();
   });
 
-  it('round-trips a cursor and refuses a forged one', () => {
-    const cursor = encodeFeedbackCursor('2026-12-22T22:00:00.000Z', '["stp-games","game","chess","a1","2026-12-22T22:00:00.000Z"]');
-    expect(decodeFeedbackCursor(cursor)?.updatedAt).toBe('2026-12-22T22:00:00.000Z');
+  it('round-trips a cursor of one date and one identifier and refuses a forged one', () => {
+    const reference = '123e4567-e89b-42d3-a456-426614174000';
+    const cursor = encodeFeedbackCursor('2026-12-22T22:00:00.000Z', reference);
+    expect(decodeFeedbackCursor(cursor)).toEqual({ updatedAt: '2026-12-22T22:00:00.000Z', id: reference });
     expect(codeOf(() => decodeFeedbackCursor('%%not-a-cursor%%'))).toBe('invalid_cursor');
     expect(codeOf(() => decodeFeedbackCursor(Buffer.from('{"a":1}').toString('base64url')))).toBe('invalid_cursor');
+    const legacy = Buffer.from(JSON.stringify({ updatedAt: '2026-12-22T22:00:00.000Z', key: '["stp-games","game","chess","a1"]' }), 'utf8').toString('base64url');
+    expect(codeOf(() => decodeFeedbackCursor(legacy))).toBe('invalid_cursor');
+    const extra = Buffer.from(JSON.stringify({ updatedAt: '2026-12-22T22:00:00.000Z', id: reference, accountId: 'a1' }), 'utf8').toString('base64url');
+    expect(codeOf(() => decodeFeedbackCursor(extra))).toBe('invalid_cursor');
+    const badDate = Buffer.from(JSON.stringify({ updatedAt: 'not-a-date', id: reference }), 'utf8').toString('base64url');
+    expect(codeOf(() => decodeFeedbackCursor(badDate))).toBe('invalid_cursor');
   });
 });
