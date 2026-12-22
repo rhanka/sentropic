@@ -14,6 +14,7 @@ import type { BrowserTransport, ConnectBrowser } from './transport.ts';
 import { catalogueView } from './view.ts';
 import { sessionChat } from '../chat/session.ts';
 import { sessionEmptyState } from './empty.ts';
+import type { SiteConnection } from './empty.ts';
 
 export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000] as const;
 export type ConnectionState = 'connecting' | 'live' | 'reconnecting' | 'closed';
@@ -124,7 +125,10 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const isWide = () => wideQuery ? wideQuery.matches : (win?.innerWidth ?? 0) >= 768;
   const syncPane = () => {
     reconnect.textContent = doc.documentElement.lang === 'fr' ? 'Reconnecter' : 'Reconnect';
-    empty.update(ready && !activeRow, catalogue.linked, catalogue.available);
+    const hint = lastConnState;
+    const locked = hint && (hint.mode === 'restricted' || hasRestrictiveLatch(hint.latches) || hint.brokerFencePending)
+      ? hasRestrictiveLatch(hint.latches) && hint.recoveryAvailable ? 'button' : 'waiting' : undefined;
+    empty.update(ready && !activeRow, catalogue.linked, catalogue.available, locked);
     if (ready && !activeRow && !catalogue.linked && !unlinkedNotified) {
       unlinkedNotified = true;
       options.onUnlinked?.();
@@ -321,6 +325,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
         open() {
           if (current !== scope || ready) return;
           ready = true;
+          unlinkedNotified = false;
           reconnectAttempt = 0;
           clearReconnect();
           status.textContent = '';
@@ -337,6 +342,9 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
             if (!hint) return;
             const previous = lastConnState;
             lastConnState = hint;
+            // The credit granted at open was discarded while restricted; grant again so the broker publishes.
+            if (previous?.mode === 'restricted' && hint.mode === 'full') credit.grant();
+            syncPane();
             options.onConnectionState?.('live', { connState: hint });
             // Every hint re-evaluates the write controls (grant held / lease expiry).
             active?.hintUpdated();
@@ -400,7 +408,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   switchTenant();
   return {
     switchTenant,
-    setEnrollmentCommand(command: string) { empty.setCommand(command); },
+    setSiteConnection(site: Partial<SiteConnection>) { empty.setSiteConnection(site); },
+    setSiteConnectionFailed() { empty.setSiteConnectionFailed(); },
     localize() {
       catalogue.localize();
       active?.localize();

@@ -166,7 +166,8 @@ const maxBrowserChannels = 32;
 // max-size record's worth of raw credit. RM-L2 can stage another 256 KiB.
 const maxTrunkChannels = 24;
 const maxSegmentBytes = 4 * 1024 * 1024;
-const offlineCatalogue = { rows: [], truncatedRows: 0 };
+const offlineCatalogue = { rows: [], truncatedRows: 0, offline: true };
+const emptyCatalogue: CatalogueSlice = { rows: [], truncatedRows: 0 };
 
 interface Identity {
   generation: Generation;
@@ -3525,12 +3526,31 @@ export class RemoteBroker {
     // and the `ctl.recover` exchange only — no catalogue.
     if (!this.#base(browser).ok) return;
     const entries = [];
+    const offlineNodes = new Set<string>();
     for (const node of this.#nodes.values()) {
       if (!node.revision || !sameScope(browser.session, node.attachment)) continue;
-      const slice = node.link?.catalogueReady ? this.#visibleSlice(node.attachment) : offlineCatalogue;
-      if (slice) entries.push({ nodeId: node.attachment.nodeId, revision: node.revision, slice });
+      // Only a dropped link is marked offline; a link up with a failed
+      // catalogue clears the rows without proposing a reconnect `up`.
+      const slice = node.link?.catalogueReady ? this.#visibleSlice(node.attachment)
+        : node.link === undefined ? offlineCatalogue
+        : emptyCatalogue;
+      if (slice) {
+        entries.push({ nodeId: node.attachment.nodeId, revision: node.revision, slice });
+        if (slice.offline) offlineNodes.add(node.attachment.nodeId);
+      }
     }
-    const write = (record: CatalogueRecord) => this.#sendBrowser(browser, record);
+    // Browser-bound only: the marker never enters a trunk (h2a) record.
+    const write = (record: CatalogueRecord) => {
+      if (record.t !== 'cat.snapshot.end' || !offlineNodes.has(record.nodeId)) {
+        return this.#sendBrowser(browser, record);
+      }
+      const marked = { ...record, offline: true };
+      if (!this.#sendBrowser(browser, marked)) return false;
+      // The catalogue counts the unmarked record; the page acknowledges the wire bytes.
+      browser.catalogue.credit.bytes +=
+        Buffer.byteLength(JSON.stringify(marked)) - Buffer.byteLength(JSON.stringify(record));
+      return true;
+    };
     const nextSequence = () => browser.sent + 1;
     if (!browser.catalogue.publish(entries, write, nextSequence) && browser.socket) {
       this.#dropBrowser(browser, 'protocol-error');
