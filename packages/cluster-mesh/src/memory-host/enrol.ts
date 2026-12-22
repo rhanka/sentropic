@@ -5,10 +5,13 @@ import { createHash, randomBytes } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { basename } from 'node:path';
 import { generateConsentConfirmationCode, runConsentPrompt, type ConsentTtyPort } from '../workstation/consent/tty-prompt.js';
+import { consentScreen, keptAccess, type CheckedClient, type KeptClient } from './consent-screen.js';
 import { authorizeContent, authorizedReaders, defaultProviderOf, isProviderId, type AuthorizedReaderV1 } from './content-authorization.js';
 import { CLIENT_RIGHTS, clientInstance, issueMandate, LIFECYCLE_RIGHTS, mintToken, OWNER_INSTANCE, ownerTrustBundle } from './credentials.js';
 import { ensurePrivateFile, memoryStatePaths, readPrivateFile, writePrivateFile } from './paths.js';
-import { isMemoryCliId, isRecording, readEnrolment, tokenDigest, worktreeRootOf, type EnrolledClientV1, type EnrolledWorkspaceV1 } from './registry.js';
+import {
+  isMemoryCliId, isRecording, MAX_RETENTION_DAYS, readEnrolment, tokenDigest, worktreeRootOf, type EnrolledClientV1, type EnrolledWorkspaceV1,
+} from './registry.js';
 import { newDecision, nowOf, updateWorkspace, type OwnerActDeps } from './revoke.js';
 import type { MemoryCli } from './wire.js';
 
@@ -16,7 +19,6 @@ import type { MemoryCli } from './wire.js';
 export const DEFAULT_MANDATE_DAYS = 365;
 export const DEFAULT_RETENTION_DAYS = 365;
 const MAX_MANDATE_DAYS = 366;
-const MAX_RETENTION_DAYS = 3_650;
 const DAY_MS = 86_400_000;
 export interface EnrolRequest {
   readonly workspace: string;
@@ -33,12 +35,11 @@ export interface EnrolDeps extends OwnerActDeps {
   readonly timeoutMs?: number;
 }
 export type EnrolRefusal =
-  | 'invalid-cli' | 'invalid-provider' | 'invalid-duration' | 'workspace-not-a-worktree' | 'no-terminal'
+  | 'invalid-cli' | 'invalid-provider' | 'invalid-duration' | 'workspace-not-a-worktree' | 'no-terminal' | 'enrolment-changed'
   | 'empty-or-enter' | 'code-mismatch' | 'eof' | 'timeout' | 'type-ahead-flush-failed';
 export type EnrolOutcome =
   | { readonly ok: true; readonly workspaceId: string; readonly expiresAt: string; readonly clients: readonly MemoryCli[] }
   | { readonly ok: false; readonly reason: EnrolRefusal };
-interface CheckedClient { readonly cli: MemoryCli; readonly provider?: string; readonly text: boolean }
 
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
 const days = (value: number | undefined, fallback: number, max: number): number | undefined => {
@@ -49,18 +50,8 @@ const days = (value: number | undefined, fallback: number, max: number): number 
 /** Derived from the path, so that a later enrolment of the same folder finds its journal again. */
 export const workspaceIdOf = (root: string): string => {
   const name = basename(root).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'workspace';
-  return `${name}-${createHash('sha256').update(root, 'utf8').digest('hex').slice(0, 8)}`;
+  return `${name}-${createHash('sha256').update(root, 'utf8').digest('hex').slice(0, 16)}`;
 };
-
-const screenText = (root: string, clients: readonly CheckedClient[], mandateDays: number, retentionDays: number, code: string): string => [
-  '', `[memory] Record the sessions of this workspace: ${root}`,
-  '  Recorded: your requests, your answers in dialogs, and the final answers of the CLIs below.',
-  '  Known secret formats are masked. A password typed as an ordinary word is not recognised.',
-  `  Kept ${retentionDays} days. Access of the CLIs: ${mandateDays} days.`, '',
-  ...clients.map(({ cli, provider, text }) => `  - ${cli} (provider: ${provider ?? 'undeclared'}): ${text
-    ? 'receives the TEXT recorded by the other CLIs' : 'receives references only, no text of the other CLIs'}`),
-  '', '  Press Enter (or anything else) to REFUSE: nothing is written.', `  To ACCEPT, type the displayed code exactly: ${code}`, '> ',
-].join('\n');
 
 /** The consent engine writes the text of the remote control: this port shows ours in its place. */
 const showing = (tty: ConsentTtyPort, text: string): ConsentTtyPort => ({
@@ -89,19 +80,21 @@ export const enrolWorkspace = async (request: EnrolRequest, deps: EnrolDeps): Pr
   if (typeof clients === 'string') return refuse(clients);
   const mandateDays = days(request.mandateDays, DEFAULT_MANDATE_DAYS, MAX_MANDATE_DAYS);
   const retentionDays = days(request.retentionDays, DEFAULT_RETENTION_DAYS, MAX_RETENTION_DAYS);
-  if (mandateDays === undefined || retentionDays === undefined) return refuse('invalid-duration');
+  if (mandateDays === undefined || retentionDays === undefined || mandateDays < retentionDays) return refuse('invalid-duration');
   const root = worktreeRootOf(request.workspace);
   // Exactly the root of a worktree: a sub-folder or a path that could rewrite the screen is not one.
   if (root === undefined || CONTROL.test(root) || !sameFolder(root, request.workspace)) return refuse('workspace-not-a-worktree');
-  readEnrolment(deps.stateDir); // an unsafe or damaged state is refused before the question
+  const askedAt = nowOf(deps);
+  // An unsafe or damaged state is refused here, before the question.
+  const kept = keptAccess(readEnrolment(deps.stateDir).workspaces.find((workspace) => workspace.root === root), clients, askedAt);
 
   let tty: ConsentTtyPort;
   try { tty = deps.openTty(); } catch { return refuse('no-terminal'); }
   const confirmationCode = generateConsentConfirmationCode();
-  const consent = await runConsentPrompt(showing(tty, screenText(root, clients, mandateDays, retentionDays, confirmationCode)),
+  const consent = await runConsentPrompt(showing(tty, consentScreen({ root, clients, kept, mandateDays, retentionDays, code: confirmationCode })),
     { sessionLabel: root, source: 'human-rc-line', confirmationCode, ...(deps.timeoutMs === undefined ? {} : { timeoutMs: deps.timeoutMs }) });
   if (!consent.approved) return refuse(consent.reason);
-  return writeEnrolment({ root, clients, mandateDays, retentionDays }, deps);
+  return writeEnrolment({ root, clients, kept, askedAt, mandateDays, retentionDays }, deps);
 };
 
 const sameFolder = (root: string, folder: string): boolean => {
@@ -109,8 +102,8 @@ const sameFolder = (root: string, folder: string): boolean => {
   return a.dev === b.dev && a.ino === b.ino;
 };
 
-const writeEnrolment = (accepted: { readonly root: string; readonly clients: readonly CheckedClient[]; readonly mandateDays: number;
-  readonly retentionDays: number }, deps: EnrolDeps): EnrolOutcome => {
+const writeEnrolment = (accepted: { readonly root: string; readonly clients: readonly CheckedClient[]; readonly kept: readonly KeptClient[];
+  readonly askedAt: Date; readonly mandateDays: number; readonly retentionDays: number }, deps: EnrolDeps): EnrolOutcome => {
   const { root, clients, mandateDays, retentionDays } = accepted;
   const now = nowOf(deps).getTime();
   const [issuedAt, expiresAt] = [now, now + mandateDays * DAY_MS].map((at) => new Date(at).toISOString()) as [string, string];
@@ -118,7 +111,9 @@ const writeEnrolment = (accepted: { readonly root: string; readonly clients: rea
   const paths = memoryStatePaths(deps.stateDir);
   // The state folder and the key of the pseudonyms: a later enrolment keeps the key, and so the sessions already recorded.
   ensurePrivateFile(deps.stateDir, paths.pseudonymKeyFile(workspaceId));
-  return updateWorkspace(deps, root, (current) => {
+  return updateWorkspace<EnrolOutcome>(deps, root, (current) => {
+    // The owner accepted what he read: another act since then needs a new question.
+    if (JSON.stringify(keptAccess(current, clients, accepted.askedAt)) !== JSON.stringify(accepted.kept)) return { result: { ok: false, reason: 'enrolment-changed' } };
     const keyFile = paths.pseudonymKeyFile(workspaceId);
     if (readPrivateFile(deps.stateDir, keyFile) === '') writePrivateFile(deps.stateDir, keyFile, randomBytes(32).toString('hex'));
     const named = new Set<string>(clients.map(({ cli }) => cli));
@@ -131,7 +126,8 @@ const writeEnrolment = (accepted: { readonly root: string; readonly clients: rea
       const mandate = issueMandate({ instance: clientInstance(cli), role: 'CONDUCTOR', workspaceId, rights: CLIENT_RIGHTS, issuedAt, expiresAt });
       const token = mintToken();
       keys.push(mandate.key);
-      writePrivateFile(deps.stateDir, paths.tokenFile(workspaceId, cli), token);
+      // Not synced: the enrolment holds its digest, so a lost token is refused and `doctor` asks for a new enrolment.
+      writePrivateFile(deps.stateDir, paths.tokenFile(workspaceId, cli), token, true);
       return { cli, tokenSha256: tokenDigest(token), kid: mandate.key.kid, mandate: mandate.carrier, issuedAt, expiresAt };
     });
     const readers: AuthorizedReaderV1[] = [
@@ -145,6 +141,6 @@ const writeEnrolment = (accepted: { readonly root: string; readonly clients: rea
       trust: { bundle: ownerTrustBundle(keys), revocations: (current?.trust.revocations ?? []).filter(({ kid }) => isKept(kid)) },
       ...(readers.length === 0 ? {} : { content: authorizeContent(workspaceId, readers) }),
     };
-    return { next, result: { ok: true, workspaceId, expiresAt, clients: issued.map(({ cli }) => cli) } as const };
+    return { next, result: { ok: true, workspaceId, expiresAt, clients: issued.map(({ cli }) => cli) } };
   });
 };
