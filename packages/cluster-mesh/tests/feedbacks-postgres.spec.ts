@@ -96,8 +96,9 @@ describe('feedbacks PostgreSQL adapter', () => {
     const page = await storage.listWaiting('stp-games', { limit: 2, cursor: null });
     expect(statements[0]?.text).toContain("text_state = 'received'");
     expect(statements[0]?.text).toContain('ORDER BY text_changed_at ASC, rating_id ASC');
-    expect(statements[0]?.text).not.toContain('account_id');
-    expect(statements[0]?.values).toEqual(['stp-games', null, null]);
+    expect(statements[0]?.text).not.toContain('account_id ASC');
+    expect(statements[0]?.text).not.toContain('account_id >');
+    expect(statements[0]?.values).toEqual(['stp-games', null, null, 3]);
     expect(page.items[0]).toMatchObject({ target, text: 'Great', revision: 1, changedAt: now, reference: '11111111-2222-4333-8444-555555555555' });
     expect(page.items[0]).not.toHaveProperty('accountId');
   });
