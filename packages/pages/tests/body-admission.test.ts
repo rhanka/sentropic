@@ -215,3 +215,25 @@ test('files read back from the storage take the place too, unless their release 
     }
   }
 });
+
+test('in the older mode too, a refusal costs no attempt', { timeout: 30_000 }, async (t) => {
+  let leave = () => {};
+  const left = new Promise<void>((resolve) => { leave = resolve; });
+  let entered = () => {};
+  const inStorage = new Promise<void>((resolve) => { entered = resolve; });
+  const actor = { iss: 'https://idp.example.test', sub: 'owner', name: 'Owner', email: 'owner@example.test', emailVerified: true, admin: false };
+  // Two attempts an hour: the two uploads that are accepted.
+  const legacy = { readOnly: false, uploadAttemptsPerHour: 2, lookupAttemptsPerHour: 1,
+    pages: { publishPage: async () => { entered(); await left; } } };
+  const upload = await startUploadSite(async () => undefined, {}, { legacy, session: actor });
+  t.after(upload.close);
+  const call = client(upload.port);
+  const send = () => call(routes[0].path, { method: 'POST', headers: { ...sameOrigin(site), ...routes[0].headers }, body: html });
+  const publishing = send();
+  await inStorage;
+  for (let refusals = 0; refusals < 3; refusals += 1) assert.equal((await send()).status, 503);
+  leave();
+  assert.equal((await publishing).status, 201);
+  assert.equal((await send()).status, 201);
+  assert.equal((await send()).status, 429);
+});
