@@ -39,6 +39,9 @@
     - Impact: tests only, bash stays the default. Rollback: revert the commit.
   - [x] `BRJ24-EX7` (requested by the conductor): `packages/remote/Makefile`, `equivalence.json` and the three files of the Pages copy suite, taken from `fix/copy-suite-split` `e937162aa`.
     - Rationale: the suite passed its 60 s limit per file in CI (run 50983839084). Impact: tests only, 41 tests as before, same limit. Rollback: revert the commit.
+  - [x] `BRJ24-EX8`: `packages/pages/server/{app.ts,v1/artifact-application.ts}` and `packages/pages/tests/mcp-oauth.test.ts`, for the waiting line of `BRJ24-FL11`.
+    - Rationale: the line must end when the server closes, and the routes must read the signed size of a staged file. The conductor approved the correction; it was told of these files after the change.
+    - Impact: one signal, one field, one fixture. Rollback: revert the commit.
   - [x] `JI3-EX1` (from JI-3): `packages/remote/Makefile` knows the two joint tiers. Its exact total of manifest tests goes from 76 to 122: JI-3 adds 46.
     - Rationale: without it the new overlays can be neither tested nor released. Impact: `render-remote-preprod` accepts `TIER`, default unchanged. Rollback: revert the commit.
 
@@ -52,12 +55,19 @@
   - Text: production 3 MiB (3.3 fails), joint thread 4 MiB (4.4 fails). Inline bytes: 2 MiB on both (2.2 fails on both).
   - The conductor chose 3 MiB of text and 1.5 MiB of inline bytes for preprod, with one shared budget. Both values stand together in `server/body-admission.ts`.
   - Change for users, for the owner to accept or not before production: an image of 1.5 to 2 MiB sent in JSON is refused, and so is a single text publication slightly above 3 MiB. The signed upload and the form keep their limits.
-- [x] `BRJ24-FL7` — `clarification`: bytes read back from the storage take the single place too: a commit of a signed upload, a bundle with assets, a revert, and edits. A revert or an edit goes without it when the files of its release, listed from the database, hold 1 MiB at most. A declared size is never trusted.
-- [ ] `BRJ24-FL8` — `attention`: `artifacts_publish` with `edits` loads the whole release and turns it into lists of numbers (`packages/artifacts/src/http.ts:852`). A small edit of a heavy page may end the Pages thread, and no size limit sees it. Not measured yet; no refusal is added before the measure.
+- [x] `BRJ24-FL7` — `clarification`: bytes read back from the storage take the single place too: a commit of a signed upload, a bundle with assets, a revert, and edits. A revert or an edit goes without it when the files of its release, listed from the database, hold 1 MiB at most. A declared size is never trusted; the signed size of a staged file is (`BRJ24-FL11`).
+- [x] `BRJ24-FL8` — `acceptance`: `artifacts_publish` with `edits` loads the whole release and turns it into lists of numbers (`packages/artifacts/src/http.ts:852`), and no size limit of the request sees it. Largest release edited ten times in a row, the same in production conditions and in the joint thread:
+  - One HTML file: 9.9 MiB passes, 10.6 fails. A page with two images: 14 MiB passes, 15.1 fails. One series, loaded machine.
+  - No page that can be edited today is lost, within these steps. The conductor accepted a 413 `release_too_large_to_edit` above 10 MiB of text or 14 MiB of other files, with one shared budget.
 - [x] `BRJ24-FL9` — `acceptance`: with 1 GiB, two uploads at the limit beside a live Remote terminal took 699, 718, 829, 848, 858, 866, 910 and 913 MiB of resident memory: two runs out of eight above 85 % (870 MiB), none at the limit.
   - Worst run: 846 MiB private, of which 140 MiB before the uploads. Likely cause, not proved: the lists of numbers of `BRJ24-FL2`, since the peak rises mostly with JSON publications.
   - The conductor chose a limit of 1280Mi for the pod, 85 % kept (1088 MiB), same heaps. The preprod quota of 3Gi already asked for covers it: 2432Mi by calculation, 2944Mi with a second backup.
 - [ ] `BRJ24-FL10` — `attention`: while Pages reads a large JSON publication, a comment may get 503 and must be sent again (Track `01MADW3X3SZ8YYBGZCR0BNBC3K`). No accepted comment was lost.
+- [x] `BRJ24-FL11` — `clarification`: the upload page commits four files at a time. Since `d84f18188` each commit took the single place, so the others got 503, and the page then asked for a new path and dropped the file (run 50992709692, `validate-pages`). Reproduced in Chromium with four files.
+  - A staged file of 1 MiB at most no longer takes the place: the signed address accepts exactly the size kept in its session.
+  - Every other call that reads stored files waits for its turn: 45 s at most, 32 requests, 8 for one account. A waiting request leaves the line when its client goes away, and the line ends when the server closes.
+  - The wrong question of the page is in `packages/artifacts/src/server/upload-page.ts`, outside this branch; it is described in the note of the other lane.
+- [ ] `BRJ24-FL12` — `attention`: known limit. A small edit goes without the place. If another publication makes a heavy release current between the check and the commit, the conflict loads that whole release beside another large body (`packages/artifacts/src/http.ts:527`). It is rare, and taking the place for every small edit would make them all wait. The conductor has it corrected at the source: `conflictSource` will load only the edited files.
 - [ ] `JI3-FB2` — `attention`: `split-release.mjs` of sentropic-apps refuses a joint render, and a renewal of Remote through its workflow would take Pages out of the pod. Until sentropic-apps#136 is merged, release preprod with `render-remote-preprod TIER=joint-preprod`; the README of the joint overlay holds the check to run first.
 - [x] `JI3-FB1`, `JI3-FB3`, `JI3-FB4` — `clarification`: settings and health answers match the joint program; line C of `MOVE.md` comes first in preprod; the required Pages Secrets are listed in `packages/remote/deploy/k8s/joint/README.md`, and a missing one keeps the whole pod down.
 
@@ -82,6 +92,7 @@
   - [x] The place is freed when the request ends, whatever the reason. An anonymous request never takes it.
   - [x] Bytes read back from the storage take the place too (`BRJ24-FL7`), on the direct, agent and upload page routes.
   - [x] In the older mode too, a busy refusal costs no hourly attempt.
+  - [x] Calls that read stored files wait for their turn, small ones pass at once (`BRJ24-FL11`), four files at a time in Chromium.
   - [x] A refused body is dropped for 25 s at most, then the answer leaves.
   - [x] ZIP: the 64 MiB limit already applies to the bytes really unpacked (`adapters/zip.ts`, `inflateRawSync` with the remaining budget; `v0-s3.test.ts` "caps real inflated bytes").
   - [ ] Lot gate:
@@ -92,6 +103,8 @@
   - [x] Limit the content of a JSON publication (`BRJ24-FL6`): both sides of each limit are tested on both routes, and the form passes above.
   - [x] Two shapes cost far more than their size: 64 MiB of empty lists end a process of 448 MB, 64 MiB of one-digit numbers take 1 GiB. Both are counted and refused before `JSON.parse`, on both routes.
   - [x] 413 with a text that names the signed upload and the form, the same for the API and the agent route.
+  - [x] A character written `\uXXXX` counts as its own size, pairs included, whatever the encoder of the client.
+  - [x] An edit of a release too large to edit is refused before it is loaded (`BRJ24-FL8`).
   - [ ] Lot gate:
     - [x] `make test-pages SCOPE="tests/json-shape-limit.test.ts" API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
     - [ ] `make test-pages SCOPE="tests/upload-publish-large-body.test.ts" API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
@@ -117,4 +130,4 @@
 - [ ] **Lot 5 — Final validation**
   - [x] `make typecheck-pages lint-pages API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
   - [ ] Draft pull request B; `validate-pages` green in CI, still with exactly 2 skips.
-  - [ ] Merge `origin/main` once #1320 is merged, with its root lock.
+  - [x] Merge `origin/main` `f178605ef` (#1320) with its root lock.
