@@ -73,7 +73,7 @@ function assertNoErrors(document: { errors: unknown[] }): void {
   if (document.errors.length > 0) throw new Error('migration-job-runner: invalid YAML: ' + JSON.stringify(document.errors));
 }
 
-const reviewedSqlFiles = ['step-up-schema.sql', 'audit-schema.sql', 'enrollment.sql'];
+const reviewedSqlFiles = ['step-up-schema.sql', 'audit-schema.sql', 'enrollment.sql', 'identity-tenancy.sql'];
 
 function extractSqlConfigMap(renderPath: string): Record<string, string> {
   const documents = parseAllDocuments(readFileSync(renderPath, 'utf8'));
