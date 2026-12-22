@@ -8,6 +8,7 @@
 #
 # SOURCE_DATABASE_URL, TARGET_DATABASE_URL  postgresql://login:password@host[:port]/database
 # EXPECTED_SOURCE, EXPECTED_TARGET          host/database (host:port/database off 5432)
+# EXPECTED_SOURCE_LOGIN, EXPECTED_TARGET_LOGIN  the login of each URL
 # COPY_KEEP                                 yes, or no to remove the copy once it is compared
 # WORK                                      private directory shared by the two commands
 #
@@ -191,6 +192,28 @@ select format('select %L || (last_value + case when is_called then %s else 0 end
 \gexec
 \qecho end
 SQL
+  # The login that runs the copy owns it, and no other may enter: the restore
+  # carries no grant, and pages_runtime gets its rights from pages-roles.sql.
+  cat > "$WORK/rights.sql" <<SQL
+with offenders as (
+  select n.nspname from pg_namespace n
+   where n.nspname in ($SCHEMAS)
+     and (n.nspowner <> (select oid from pg_roles where rolname = current_user)
+          or exists (select 1 from pg_class c where c.relnamespace = n.oid and c.relowner <> n.nspowner)
+          or exists (select 1 from aclexplode(n.nspacl) a
+                      where a.grantee not in (n.nspowner, coalesce(to_regrole('pages_runtime')::oid, n.nspowner)))
+          or exists (select 1 from pg_roles r
+                      where r.rolname in ('remote_owner', 'audit_owner', 'remote_migration', 'remote_app', 'remote_audit_writer')
+                        and (has_schema_privilege(r.oid, n.oid, 'USAGE') or has_schema_privilege(r.oid, n.oid, 'CREATE'))))
+)
+select count(*) = 0 as rights_ok, string_agg(nspname, ', ' order by nspname) as offenders from offenders
+\gset
+\if :rights_ok
+\else
+  \warn difference: owner or rights on schema :offenders
+  do 'begin raise exception ''the copy must belong to its login, and to no other''; end';
+\endif
+SQL
 }
 
 # verdict <file>: compares one measure of the target with the source. A sequence
@@ -270,7 +293,9 @@ check_servers() {
 select concat_ws('|', current_setting('server_version_num')::int / 10000, current_setting('server_encoding'),
                  (select count(*) from pg_namespace where nspname in ($SCHEMAS)),
                  has_database_privilege(current_database(), 'create'),
-                 (select rolsuper from pg_roles where rolname = current_user));
+                 (select rolsuper from pg_roles where rolname = current_user),
+                 (select format('%s/%s/%s', datcollate, datctype, datlocprovider) from pg_database where datname = current_database()),
+                 current_user);
 SQL
   cat > "$WORK/others.sql" <<SQL
 select format('note: not copied, schema %s of the source holds %s table(s)', n.nspname, count(*))
@@ -279,17 +304,55 @@ select format('note: not copied, schema %s of the source holds %s table(s)', n.n
    and n.nspname !~ '^pg_' and n.nspname <> 'information_schema'
  group by n.nspname order by 1;
 SQL
+  # What the measure does not describe is refused, not skipped: some relations,
+  # aggregates, policies, some types, casts, event triggers, and every other kind of
+  # object that belongs to a schema (operators, collations, statistics, extensions...).
+  cat > "$WORK/unproven.sql" <<SQL
+set search_path = '';
+with spaces as (select oid from pg_namespace where nspname in ($SCHEMAS)),
+types as (select t.* from pg_type t join spaces s on s.oid = t.typnamespace),
+functions as (select p.* from pg_proc p join spaces s on s.oid = p.pronamespace),
+relations as (select c.* from pg_class c join spaces s on s.oid = c.relnamespace),
+unproven(class, object) as (
+  select 'pg_class'::regclass, oid from relations
+   where relkind in ('m', 'p', 'f') or oid in (select inhrelid from pg_inherits)
+  union
+  select 'pg_proc'::regclass, oid from functions where prokind in ('a', 'w')
+  union
+  select 'pg_policy'::regclass, oid from pg_policy where polrelid in (select oid from relations)
+  union
+  select 'pg_type'::regclass, oid from types
+   where typtype in ('r', 'p') or (typtype = 'b' and typinput <> 'array_in'::regproc)
+  union
+  select 'pg_cast'::regclass, oid from pg_cast
+   where castsource in (select oid from types) or casttarget in (select oid from types) or castfunc in (select oid from functions)
+  union
+  select 'pg_event_trigger'::regclass, oid from pg_event_trigger where evtfoid in (select oid from functions)
+  union
+  select classid, objid from pg_depend
+   where refclassid = 'pg_namespace'::regclass and refobjid in (select oid from spaces)
+     and classid not in ('pg_class'::regclass, 'pg_proc'::regclass, 'pg_type'::regclass, 'pg_default_acl'::regclass)
+)
+select coalesce(string_agg(pg_describe_object(class, object, 0), ', ' order by class, object), '') from unproven;
+SQL
   sql source "$WORK/probe.sql" -o "$WORK/source.probe" || fail 'the source cannot be read'
   sql target "$WORK/probe.sql" -o "$WORK/target.probe" || fail 'the target cannot be read'
-  IFS='|' read -r major encoding schemas _ _ < "$WORK/source.probe"
+  sql source "$WORK/unproven.sql" -o "$WORK/source.unproven" || fail 'the kinds of objects of the source cannot be read'
+  IFS='|' read -r major encoding schemas _ _ locale login < "$WORK/source.probe"
   [ "$major" = "$MAJOR" ] || fail "the source runs PostgreSQL $major, expected $MAJOR"
   [ "$schemas" = 5 ] || fail "the source holds $schemas of the 5 Pages schemas"
-  IFS='|' read -r major target_encoding schemas creates super < "$WORK/target.probe"
+  [ "$login" = "$source_login" ] || fail "the source sees the login $login, not $source_login"
+  unproven="$(cat "$WORK/source.unproven")"
+  [ -z "$unproven" ] || fail "the source holds objects that this copy cannot prove: $unproven"
+  IFS='|' read -r major target_encoding schemas creates super target_locale login < "$WORK/target.probe"
   [ "$major" = "$MAJOR" ] || fail "the target runs PostgreSQL $major, expected $MAJOR"
   [ "$encoding" = "$target_encoding" ] || fail "the encodings differ: $encoding, $target_encoding"
   [ "$schemas" = 0 ] || fail "the target is not empty: it holds $schemas of the 5 Pages schemas. Nothing was changed"
   [ "$super" = f ] || fail "$target_login is a superuser: Pages must own its schemas through its own login"
+  [ "$login" = "$target_login" ] || fail "the target sees the login $login, not $target_login"
   [ "$creates" = t ] || fail "$target_login may not create a schema in $target_place"
+  # Text is equal byte for byte under every database locale; only its order may differ.
+  [ "$locale" = "$target_locale" ] || say "note: the locales differ, $locale on the source, $target_locale on the target"
   sql source "$WORK/others.sql"
 }
 
@@ -346,6 +409,7 @@ select pg_advisory_xact_lock(hashtext('pages-data-copy')) \g /dev/null
 \if :SHELL_ERROR
   do 'begin raise exception ''the restored data differ from the source''; end';
 \endif
+\i $WORK/rights.sql
 \o $WORK/written
 select string_agg(oid::text, ',' order by oid) from pg_namespace where nspname in ($SCHEMAS);
 \o
@@ -367,9 +431,10 @@ begin isolation level repeatable read read only;
 \o $WORK/target.sequences
 \i $WORK/sequences.sql
 \o
+\i $WORK/rights.sql
 commit;
 SQL
-  sql target "$WORK/compare.sql" || fail 'the target could not be read again'
+  sql target "$WORK/compare.sql" || fail 'the target could not be read again, or its rights are wrong'
   verdict "$WORK/target" || fail 'the target differs from the source'
 
   outcome=kept
@@ -405,6 +470,8 @@ target_host="$host" target_port="$port" target_database="$database" target_login
 unset SOURCE_DATABASE_URL TARGET_DATABASE_URL password account rest PGSERVICE PGHOSTADDR PGPASSFILE PGSSLMODE
 [ "$source_place" = "${EXPECTED_SOURCE:-}" ] || fail "the source is $source_place, EXPECTED_SOURCE is ${EXPECTED_SOURCE:-not set}"
 [ "$target_place" = "${EXPECTED_TARGET:-}" ] || fail "the target is $target_place, EXPECTED_TARGET is ${EXPECTED_TARGET:-not set}"
+[ "$source_login" = "${EXPECTED_SOURCE_LOGIN:-}" ] || fail "the source login is $source_login, EXPECTED_SOURCE_LOGIN is ${EXPECTED_SOURCE_LOGIN:-not set}"
+[ "$target_login" = "${EXPECTED_TARGET_LOGIN:-}" ] || fail "the target login is $target_login, EXPECTED_TARGET_LOGIN is ${EXPECTED_TARGET_LOGIN:-not set}"
 [ "$source_place" != "$target_place" ] || fail 'the source and the target are the same database'
 
 COPY_SCRIPT="$0"

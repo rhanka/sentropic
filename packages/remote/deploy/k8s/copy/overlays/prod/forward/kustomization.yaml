@@ -21,6 +21,10 @@ patches:
                     value: postgres.sentropic.svc/pages
                   - name: EXPECTED_TARGET
                     value: remote-postgres.sentropic-apps-remote-prod.svc/remote
+                  - name: EXPECTED_SOURCE_LOGIN
+                    value: pages_copy_reader
+                  - name: EXPECTED_TARGET_LOGIN
+                    value: pages_migration
                   - name: COPY_KEEP
                     value: "yes"
                   - name: SOURCE_DATABASE_URL

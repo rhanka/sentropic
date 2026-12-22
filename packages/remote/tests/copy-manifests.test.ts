@@ -23,6 +23,8 @@ const overlays = [
 ] as const;
 
 for (const [tier, direction, keep, from, to, fromSecret, toSecret] of overlays) {
+  const oldLogin = tier === 'prod' ? 'pages_app' : 'pages_rehearsal';
+  const [fromLogin, toLogin] = direction === 'return' ? ['pages_migration', oldLogin] : ['pages_copy_reader', 'pages_migration'];
   test(`${tier}/${direction} copies ${from} to ${to}`, { skip }, () => {
     const docs = parseAllDocuments(readFileSync(join(renderDir!, 'copy', tier, direction + '.yaml'), 'utf8'))
       .map((document) => { assert.deepEqual(document.errors, []); return document.toJS(); });
@@ -41,6 +43,8 @@ for (const [tier, direction, keep, from, to, fromSecret, toSecret] of overlays) 
     assert.equal(pod.restartPolicy, 'Never');
     assert.equal(pod.terminationGracePeriodSeconds, 60);
     assert.equal(pod.securityContext.runAsNonRoot, true);
+    assert.equal(pod.securityContext.runAsUser, 65534);
+    assert.equal(pod.enableServiceLinks, false);
     assert.deepEqual(pod.securityContext.seccompProfile, { type: 'RuntimeDefault' });
 
     assert.equal(pod.containers.length, 1);
@@ -52,9 +56,11 @@ for (const [tier, direction, keep, from, to, fromSecret, toSecret] of overlays) 
     assert.deepEqual(container.resources, { requests: { cpu: '100m', memory: '128Mi' }, limits: { cpu: '500m', memory: '512Mi' } });
     assert.deepEqual(Object.fromEntries(container.env.map(({ name, value, valueFrom }: Record<string, any>) => [name, value ?? valueFrom.secretKeyRef])), {
       WORK: '/work', EXPECTED_SOURCE: from, EXPECTED_TARGET: to, COPY_KEEP: keep,
+      EXPECTED_SOURCE_LOGIN: fromLogin, EXPECTED_TARGET_LOGIN: toLogin,
       SOURCE_DATABASE_URL: fromSecret, TARGET_DATABASE_URL: toSecret,
     });
     assert.deepEqual(pod.volumes.map(({ name }: { name: string }) => name), ['script', 'work']);
+    assert.deepEqual(pod.volumes[1].emptyDir, { sizeLimit: '2Gi' });
     assert.equal(pod.volumes[0].configMap.name, script.metadata.name);
     assert.match(script.metadata.name, /^pages-data-copy-[a-z0-9]+$/u);
     assert.deepEqual(script.data, { 'copy.sh': source('copy/base/copy.sh') });
