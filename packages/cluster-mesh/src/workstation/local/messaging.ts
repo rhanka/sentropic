@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { findProgram, type ExitDecision, type ModuleLaunch, type ModuleSpec }
+import { endingWithService, findProgram, STOP_GRACE_MS, type ExitDecision, type ModuleLaunch, type ModuleSpec }
   from './module-process.js';
 import { LocalRefusal } from './server.js';
 
@@ -68,7 +68,7 @@ export function centralDecision(output: string): ExitDecision {
  * central is alive. So its own status is asked, 10 s at most. No answer means restart, after a wait.
  */
 export function askCentral(env: Env, signal: AbortSignal): Promise<ExitDecision> {
-  const { command, args, env: childEnv } = h2a(env, ['central', 'status', '--json']);
+  const { command, args, env: childEnv } = endingWithService(h2a(env, ['central', 'status', '--json']));
   return new Promise((resolve) => {
     const limit = new AbortController();
     const abort = (): void => limit.abort();
@@ -91,7 +91,7 @@ export function messagingModule(env: Env, ask: typeof askCentral = askCentral): 
     name: 'messaging',
     // It gives no ready signal. When another central is alive, it ends within a few seconds.
     serving: 10_000,
-    stopGraceMs: 10_000,
+    stopGraceMs: STOP_GRACE_MS,
     // The heap limit is an argument, as today: in NODE_OPTIONS, the CLI sessions would inherit it.
     launch: () => limited(h2a(env, ['mcp-central-serve', '--supervised'], ['--max-old-space-size=1024']),
       env.SENTROPIC_MESH_MESSAGING_LIMITS),
