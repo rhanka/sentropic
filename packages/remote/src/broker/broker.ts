@@ -71,6 +71,9 @@ export type WorkspaceVerifier = (input: {
  */
 export type PersonalWorkspaceResolver = (attachment: CatalogueAttachment) => Promise<string | null>;
 
+/** The whole of one workspace check, however many queries it takes. */
+const workspaceDeadlineMs = 2_000;
+
 export interface RemoteBrokerOptions {
   /** Authoritative Cluster Mesh identity check for row workspaceId membership and access (Q3). */
   readonly verifyWorkspace?: WorkspaceVerifier;
@@ -3420,6 +3423,14 @@ export class RemoteBroker {
     this.#commitCatalogue(node, node.link?.catalogueReady ? this.#readModel.read(node.attachment) : undefined);
   }
 
+  /** Null on an error or past the deadline. A later answer is discarded. */
+  #answerInTime<T>(ask: () => Promise<T | null>): Promise<T | null> {
+    return new Promise((resolve) => {
+      const cancel = this.#clock.schedule(workspaceDeadlineMs, () => resolve(null));
+      void Promise.resolve().then(ask).catch(() => null).then((answer) => { cancel(); resolve(answer); });
+    });
+  }
+
   async #verifySlice(node: Node, link: Link, raw: CatalogueSlice, seq: number): Promise<void> {
     const verify = this.#verifyWorkspace!;
     const { userId, tenantId } = node.attachment;
@@ -3427,7 +3438,7 @@ export class RemoteBroker {
     const lookup = (workspaceId: string) => {
       let pending = cache.get(workspaceId);
       if (!pending) {
-        pending = verify({ userId, tenantId, workspaceId }).catch(() => null);
+        pending = this.#answerInTime(() => verify({ userId, tenantId, workspaceId }));
         cache.set(workspaceId, pending);
       }
       return pending;
@@ -3439,7 +3450,7 @@ export class RemoteBroker {
       // Only a row that names no workspace at all is personal. An id that is
       // present but empty, malformed or unknown is refused, never reassigned.
       if (row.workspaceId === undefined) {
-        personal ??= Promise.resolve(this.#personalWorkspace?.(node.attachment) ?? null).catch(() => null);
+        personal ??= this.#answerInTime(async () => await this.#personalWorkspace?.(node.attachment) ?? null);
         const workspaceId = await personal;
         if (workspaceId) verified.push(Object.freeze({ ...row, workspaceId }));
         else refused++;
