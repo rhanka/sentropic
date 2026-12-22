@@ -671,7 +671,10 @@ export async function bridgeCentralMcpStdio(options) {
       if (mappings.settle(entry)) write({ jsonrpc: '2.0', id: entry.downstreamId, result: refused });
       return true;
     }
-    if (typeof name !== 'string' || !name.startsWith('track_') || (trackReadNames && !trackReadNames.has(name))) return false;
+    if (typeof name !== 'string' || !name.startsWith('track_') || entry.trackLocalTried || (trackReadNames?.size && !trackReadNames.has(name))) return false;
+    // One local attempt per request: the fallback dispatch below must
+    // reach central, not re-enter here while the memo is still empty.
+    entry.trackLocalTried = true;
     // PORT-EDGE: inject (P8)
     trackReadModule ??= import('../../inject-ports.js');
     void trackReadModule.then(({ TRACK_READ_TOOL_DESCRIPTORS, callTrackReadTool }) => {
