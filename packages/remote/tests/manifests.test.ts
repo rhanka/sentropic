@@ -88,6 +88,8 @@ function assertWorkload(docs: Manifest[], tier: keyof typeof tiers, namespace: s
     assert.deepEqual(container[probe]?.httpGet, { path, port: 'health' }, probe + ' targets ' + path + ' on the private port');
     assert.ok(!path.includes('/healthz') && !path.includes('/control'), 'no control-plane probe');
   }
+  // Only /startupz queries the database: its checks may take 2 s.
+  assert.deepEqual(Object.keys(probes).map((probe) => container[probe]?.timeoutSeconds), [3, 2, 2]);
   assert.equal(pod.securityContext.runAsNonRoot, true);
   assert.equal(container.securityContext.readOnlyRootFilesystem, true);
   assert.deepEqual(container.ports, [{ name: 'http', containerPort: 8080 }, { name: 'health', containerPort: 9090 }]);
