@@ -10,6 +10,8 @@
 # JOINT_FUNCTIONS=pages,remote also starts Remote, on a second database. Its settings,
 # credentials and migration Job are those that Remote's own candidate gate left in
 # REMOTE_PREPARED_DIR: run test-joint-image-remote first.
+# JOINT_TERMINAL=1 adds a page that watches a terminal of Remote: run browser-joint-image-remote
+# first, which leaves the key of the workstation and the certificates.
 # JOINT_FUNCTIONS=pages,filling-remote puts a fixture that fills its memory in its place.
 set -eu
 
@@ -26,7 +28,8 @@ case "$JOINT_FUNCTIONS" in
   pages) limits='--cpus 0.5 --memory 700m --memory-swap 700m' ;;
   pages,remote)
     limits='--cpus 1.5 --memory 1280m --memory-swap 1280m'
-    [ -s "$prepared/pod.env" ] || { echo "nothing prepared in $prepared: run test-joint-image-remote first" >&2; exit 1; } ;;
+    [ -s "$prepared/pod.env" ] || { echo "nothing prepared in $prepared: run test-joint-image-remote first" >&2; exit 1; }
+    [ -z "$JOINT_TERMINAL" ] || [ -s "$prepared/gate/tls.key" ] || { echo "no certificate in $prepared: run browser-joint-image-remote first" >&2; exit 1; } ;;
   pages,filling-remote) limits='--cpus 1.5 --memory 1280m --memory-swap 1280m' ;;
   *) echo "unknown functions: $JOINT_FUNCTIONS" >&2; exit 2 ;;
 esac
@@ -69,6 +72,7 @@ set --
   --mount "type=bind,source=$prepared/sql,target=/sql,readonly"
 # The log is a file of the server, with the SQL state of each error: the traffic suite reads it.
 docker run -d --name "$pg" --network none --tmpfs /var/lib/postgresql/data "$@" \
+  --add-host preprod.remote.sent-tech.ca:127.0.0.1 --add-host preprod.auth.sent-tech.ca:127.0.0.1 \
   -e POSTGRES_USER=pages -e POSTGRES_PASSWORD=pages -e POSTGRES_DB=pages "$JOINT_PG_IMAGE" \
   -c logging_collector=on -c log_rotation_size=0 -c log_rotation_age=0 -c log_error_verbosity=verbose -c 'log_line_prefix=%d|' >/dev/null
 ready=
@@ -94,6 +98,8 @@ grant create on database remote to remote_migration;
 SQL
   docker exec -e MIGRATION_URL_FILE=/run-dir/REMOTE_DB_MIGRATION_URL -e AUDIT_WRITER_URL_FILE=/run-dir/REMOTE_AUDIT_DB_URL \
     -e APP_URL_FILE=/run-dir/REMOTE_DB_URL "$pg" sh -ec '. /run-dir/job.sh' >/dev/null
+  # The workspace that lets the owner see the workstation of the terminal.
+  [ -z "$JOINT_TERMINAL" ] || docker exec -i "$pg" psql -U pages -d remote -v ON_ERROR_STOP=1 -q < "$JOINT_REPO/packages/remote/tests/browser-gate/workspace.sql"
 fi
 
 # The suites run on the image itself, with the test files mounted beside its code.
@@ -110,14 +116,23 @@ start_app() {
 }
 # The suite keeps its own arguments: the image gets others.
 app_with() (
+  set --
   case "$JOINT_FUNCTIONS" in
     pages) start_app ;;
-    pages,remote) start_app --env-file "$prepared/pod.env" \
+    pages,remote)
+      [ -z "$JOINT_TERMINAL" ] || set -- -e NODE_EXTRA_CA_CERTS=/remote-gate/ca.crt --mount "type=bind,source=$prepared/gate/ca.crt,target=/remote-gate/ca.crt,readonly"
+      start_app "$@" --env-file "$prepared/pod.env" \
       --mount "type=bind,source=$prepared/credentials,target=/run/remote/credentials,readonly" ;;
     pages,filling-remote) start_app -e JOINT_REMOTE_ROOT=/fixtures/filling-remote \
       --mount "type=bind,source=$JOINT_REPO/apps/joint/tests/image/fixtures,target=/fixtures,readonly" ;;
   esac
 )
+# The page, the edge and the workstation come from the browser gate of Remote.
+if [ -n "$JOINT_TERMINAL" ]; then
+  set -- "$@" --user "$(id -u):$(id -g)" -e NODE_EXTRA_CA_CERTS=/remote-gate/ca.crt --mount "type=bind,source=$prepared/gate,target=/remote-gate,readonly" \
+    --mount "type=bind,source=$JOINT_REPO/packages/remote/tests,target=/app/tests,readonly" \
+    --mount "type=bind,source=$JOINT_REPO/packages/remote/deploy/requests,target=/app/deploy/requests,readonly"
+fi
 app_with
 # shellcheck disable=SC2086
 timeout "$limit" docker run --rm --name "$runner" --pid "container:$app" "$@" $node -e "TRAFFIC_MINUTES=$TRAFFIC_MINUTES" \
