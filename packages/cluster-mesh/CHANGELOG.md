@@ -1,5 +1,63 @@
 # Changelog
 
+## 0.48.2
+
+- `h2a_conductor_grant`, `h2a_conductor_revoke` and
+  `h2a_conductor_claim` no longer fail with
+  `mutation_lock_unavailable` when several run together on the
+  central. They waited for the writer lock synchronously, on the event
+  loop that also had to release the turns already queued by the same
+  process: the wait could only time out, and it froze the central for
+  up to 5 s, which made other processes time out behind it. The turn
+  is now awaited without blocking the loop, for up to 10 s and never
+  past the 8 s budget of a central call. The seat write starts only
+  once the lock is held, so it runs once or not at all. Exclusion, lock
+  order and the refusal returned when the wait expires are unchanged.
+  The synchronous functions used by the CLI are unchanged.
+- `h2a remote`: a handshake the broker refuses with a retryable `err`
+  (`recovery-required`, `broker-fence-pending`,
+  `broker-generation-unconfirmed`) is now written to
+  `link-status.json` as `disconnected` with its code, at every
+  attempt. Before, the file kept `stopped` / `up` and nothing showed
+  the refusal. The `status` line names the reason of a disconnected
+  link, and for `recovery-required` it says that the owner must
+  confirm the recovery on the site page (new field
+  `status.linkAdvice`, `null` otherwise).
+- `h2a remote up` takes `.runner.lock` back when its owner is proven
+  dead on this host; before, a killed worker blocked every later `up`
+  with `runner-lock-held`. A lock of another host, of a live process,
+  or with any doubt is still refused. The lock record gains a
+  `provenance` field (machine, boot, pid namespace, process start),
+  which exposes a reused pid; `readRunnerLockOwner` and `status` do
+  not return it. For a record written by an earlier version, only an
+  absent pid is a proof. `down` no longer signals a pid that was
+  reused.
+- `h2a remote up` returns once the detached worker has reported. It
+  kept the worker's stderr pipe open and waited as long as the worker
+  lived. The worker now also survives a write to that closed pipe.
+- `h2a remote up` no longer lets a started agent pass for an open
+  link: its result carries `linkEstablished`, and a `notice` saying
+  that the link is not established yet. While the worker dials,
+  `link-status.json` says `connecting` instead of `stopped`; it is
+  written before the start, so it no longer covers what the worker
+  reports, and a start that fails is recorded as `stopped` with its
+  reason.
+- `runRemoteControlVerb('up')` answers `agentRunning: true` only when
+  the start gives the pid of the agent. While the detached worker has
+  not answered, it says `false`, and the `notice` speaks of the link
+  only; before, a start the worker then refused had already been
+  announced as a running agent. The caller adds the worker's verdict,
+  as the `h2a remote up` command does.
+- `h2a remote down` no longer kills a slow worker inside its last
+  status write. After the unchanged 2 s bound it lets the worker finish
+  for up to 3 s more; `kill` and an unacknowledged revoke do not wait.
+  The signal is then sent while the command holds the state locks (1 s
+  at most for each), so the worker cannot be in a write. A worker
+  frozen inside one is still ended. Once the process is gone, the
+  command removes what it left: the state locks, `.runner.lock` and
+  the runner record. No `.lock.quarantine-*` file is created.
+- `handleConductorReleaseAsync` awaits the same turn for a release that carries a transfer; without one, `h2a_conductor_release` is still refused at once.
+
 ## 0.48.1
 
 - Port the h2a post-rc.17 fixes (rhanka/h2a `v0.98.13-rc.17`..`b47841692`)

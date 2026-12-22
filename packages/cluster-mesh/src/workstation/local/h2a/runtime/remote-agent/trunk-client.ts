@@ -1306,6 +1306,15 @@ export class TrunkClient {
       this.#notifyTermination("auth-refused", at);
       return;
     }
+    // A retryable refusal is still a failed handshake. Without this write the
+    // file kept whatever `up` left there, and `status` could not name a refusal
+    // that only the site's owner can clear (`recovery-required`).
+    this.#state = "disconnected";
+    this.#persistStatus({
+      state: "disconnected",
+      reason: code,
+      updatedAt: this.#opts.clock.now()
+    });
     this.#scheduleReconnectBackoff();
   }
 

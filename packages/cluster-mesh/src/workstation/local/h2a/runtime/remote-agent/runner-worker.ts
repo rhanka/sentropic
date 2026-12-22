@@ -32,6 +32,7 @@ import {
   remoteRunnerSocketPath,
   reportRemoteRunnerStartup,
   startRemoteRunnerControlServer,
+  tolerateClosedStderr,
   writeRemoteRunnerRecord,
   type RemoteRunnerControlRequest,
   type RemoteRunnerControlResponse,
@@ -298,6 +299,7 @@ export async function runRemoteRunnerWorkerCli(
     );
     return 1;
   }
+  tolerateClosedStderr();
   const result = await startRemoteRunnerWorker(options);
   // Armed BEFORE the verdict is reported, and on BOTH outcomes. A worker that
   // refused still holds the whole module graph: leaving it alive until the
