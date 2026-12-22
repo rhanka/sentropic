@@ -342,3 +342,61 @@ SQL
   say 'restored and equal, committed'
 }
 
+compare() {
+  [ -s "$WORK/written" ] || fail 'there is no copy to compare: run copy first, with the same WORK'
+  [ ! -e "$WORK/accepted" ] || fail 'this copy was already accepted: Pages may have changed it since'
+  owned=yes
+  cat > "$WORK/compare.sql" <<SQL
+begin isolation level repeatable read read only;
+\o $WORK/target.measure
+\i $WORK/measure.sql
+\o $WORK/target.sequences
+\i $WORK/sequences.sql
+\o
+commit;
+SQL
+  sql target "$WORK/compare.sql" || fail 'the target could not be read again'
+  verdict "$WORK/target" || fail 'the target differs from the source'
+
+  outcome=kept
+  if [ "$COPY_KEEP" = no ]; then
+    remove || fail 'the copy could not be removed'
+    rm -f "$WORK/written"
+    outcome=removed
+  fi
+  : > "$WORK/accepted"
+  grep '^rows|' "$WORK/target.measure"
+  sed -n 's/^.*|/sequence|&/p' "$WORK/target.sequences"
+  say "structure: $(grep -c '^structure|' "$WORK/target.measure") definitions, sha256 $(grep '^structure|' "$WORK/target.measure" | sha256sum | cut -d' ' -f1)"
+  say "result: EQUAL, $(awk -F'|' '$1 == "rows" { t++; n += $3 } END { printf "%d tables, %.0f rows", t, n }' "$WORK/target.measure"), $(grep -c "|" "$WORK/target.sequences") sequences, copy $outcome, $(($(date +%s) - $(cat "$WORK/started"))) s"
+}
+
+: "${WORK:?WORK is required}"
+if [ "${1:-}" = verdict ]; then
+  verdict "$2"
+  exit
+fi
+
+[ "$#" -gt 0 ] || fail 'usage: copy.sh copy | compare | copy compare'
+for command in "$@"; do
+  case "$command" in copy | compare) ;; *) fail 'usage: copy.sh copy | compare | copy compare' ;; esac
+done
+case "${COPY_KEEP:-}" in yes | no) ;; *) fail 'COPY_KEEP must be yes or no' ;; esac
+[ -d "$WORK" ] && [ -w "$WORK" ] || fail 'WORK must be a writable directory'
+
+read_url SOURCE_DATABASE_URL "${SOURCE_DATABASE_URL:-}"
+source_host="$host" source_port="$port" source_database="$database" source_login="$login" source_password="$password" source_place="$place"
+read_url TARGET_DATABASE_URL "${TARGET_DATABASE_URL:-}"
+target_host="$host" target_port="$port" target_database="$database" target_login="$login" target_password="$password" target_place="$place"
+unset SOURCE_DATABASE_URL TARGET_DATABASE_URL password account rest PGSERVICE PGHOSTADDR PGPASSFILE PGSSLMODE
+[ "$source_place" = "${EXPECTED_SOURCE:-}" ] || fail "the source is $source_place, EXPECTED_SOURCE is ${EXPECTED_SOURCE:-not set}"
+[ "$target_place" = "${EXPECTED_TARGET:-}" ] || fail "the target is $target_place, EXPECTED_TARGET is ${EXPECTED_TARGET:-not set}"
+[ "$source_place" != "$target_place" ] || fail 'the source and the target are the same database'
+
+COPY_SCRIPT="$0"
+export WORK COPY_SCRIPT HOME="$WORK" PGAPPNAME=pages-data-copy PGCONNECT_TIMEOUT=10
+trap finish EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+for command in "$@"; do "$command"; done
