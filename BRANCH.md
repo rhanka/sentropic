@@ -36,6 +36,8 @@ Assemble the five memory lanes of `@sentropic/cluster-mesh` into one working loc
 - `BRMEM5-EX3` `acknowledge` (approved by the conductor on 21/12): `.github/workflows/ci.yml`, job `validate-cluster-mesh`, step `Qualify the isolated package lane`: add `if: ${{ !cancelled() }}`; and that exact value in the list of `scripts/ci/package-qualification-dag.test.mjs`. Reason: a red test in the Node 22 or 24.15 step hides the memory suites, as on `a7ee4a5a7`. Impact: the lane also runs after an earlier step failed; the job stays red. If the candidates are missing, the lane fails at once on its own check. No order changes. Rollback: remove both.
 - `attention`: main carries 0.45.1; #1311 claims 0.46.0. The conductor confirms at merge time that 0.47.0 is still the next free version.
 
+- `attention`: a text accepted while the journal opens can be lost when the service stops and the opening then lasts more than 9 s. The service is to wait 45 s (S1, `holds`). The last assembly wires it in `module-main.ts` and makes the eighth case hold the opening for 12 s; without that line the case must fail. Today the case covers a short opening only.
+
 ## AI Flaky tests
 - N-A: no test calls a model.
 
@@ -63,10 +65,10 @@ Assemble the five memory lanes of `@sentropic/cluster-mesh` into one working loc
     - [ ] API, UI and E2E tests: N-A.
 - [ ] **Lot 2 — Merge of the lanes** (heads assembled early to find misfits; a box is checked when the approved head is merged)
   - [ ] A6 `feat/memory-sqlite-rows`, assembled at `c681854c5`
-  - [ ] S1 `feat/mesh-local-service`, assembled at `ec976de14`
+  - [ ] S1 `feat/mesh-local-service`, assembled at `e5e825248`
   - [ ] A1 `feat/memory-host-core`, assembled at `efd49ddba`
-  - [ ] A2 `feat/memory-host-recall`, assembled at `625cca6fd`
-  - [ ] A3 and A4 `feat/memory-host-hooks`, assembled at `430a836ec`
+  - [ ] A2 `feat/memory-host-recall`, assembled at `f8e27d7b1`
+  - [ ] A3 and A4 `feat/memory-host-hooks`, assembled at `0b481a1c8`
 - [ ] **Lot 3 — Release**
   - [x] `package.json`: command `cluster-mesh`, published files, version 0.47.0; root `package-lock.json`.
   - [x] `CHANGELOG.md`, `src/memory/host-entry.ts`, `src/modules/catalog.ts`.
