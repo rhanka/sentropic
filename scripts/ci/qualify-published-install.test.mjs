@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { GuardError, createRegistry, readPackedManifest, runNpmPack, sha256File } from './publishable-manifests.mjs';
-import { SLSA_V1, checkProvenance, checkSiblingRanges, entryPoints, loadSiblings, missingSibling, parseExactSpec, qualify, registryNotVisible } from './qualify-published-install.mjs';
+import { SLSA_V1, applyEngramParse5Override, checkProvenance, checkSiblingRanges, entryPoints, loadSiblings, missingSibling, parseExactSpec, qualify, registryNotVisible, vulnerableParse5 } from './qualify-published-install.mjs';
 
 const tmp = (p) => fs.mkdtempSync(path.join(os.tmpdir(), p));
 function build(manifest, files) {
@@ -212,6 +212,31 @@ test('post-publication: an absent-then-present registry answer passes after a fr
   } finally {
     server.child.kill();
   }
+});
+
+// ---- BRP5-EX1: temporary parse5 override, scoped to the engram optional peer
+test('engram parse5 override touches only the engram subtree and keeps sibling overrides', () => {
+  const dir = tmp('ovr-');
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ private: true, overrides: { '@sentropic/fx-b': 'file:b.tgz' } }));
+  const expected = { '@sentropic/fx-b': 'file:b.tgz', '@sentropic/engram': { parse5: '8.1.1' } };
+  assert.deepEqual(applyEngramParse5Override(dir), expected);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).overrides, expected);
+});
+
+test('any resolved parse5 below 8.1.1 is reported, wherever it nests', () => {
+  assert.deepEqual(vulnerableParse5({ 'node_modules/parse5': { version: '8.1.1' }, 'node_modules/parse5-htmlparser2-tree-adapter': { version: '7.1.0' } }), []);
+  const found = vulnerableParse5({ 'node_modules/parse5': { version: '7.3.0' }, 'node_modules/x/node_modules/parse5': { version: '8.1.0' } });
+  assert.equal(found.length, 2);
+  assert.match(found[1], /^node_modules\/x\/node_modules\/parse5 resolved vulnerable parse5 8\.1\.0/);
+});
+
+test('a consumer resolving a vulnerable parse5 outside engram fails the qualification', async () => {
+  const parse5 = build({ name: 'parse5', version: '7.3.0' }, { 'index.js': 'export const parse = 1;' });
+  const host = build({ name: '@fx/html', peerDependencies: { parse5: '7.3.0' }, peerDependenciesMeta: { parse5: { optional: true } } }, { 'index.js': 'export default 1;' });
+  const reportDir = tmp('qrep-');
+  assert.equal(await qualify({ tarball: host, siblingsDir: siblingDir([parse5]), peers: ['parse5@7.3.0'], registry: registry.url, reportDir }), 1);
+  assert.deepEqual(readReport(reportDir).overrides, {}, 'no override without the engram peer');
+  assert.match(readReport(reportDir).problems.join('\n'), /vulnerable parse5 7\.3\.0/);
 });
 
 // ---- post-publication PEERS: registry-not-yet-visible errors are retried within the budget, others fail at once
