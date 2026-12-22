@@ -1708,6 +1708,8 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Typecheck, lint and test Pages
         run: make typecheck-pages lint-pages test-pages ENV=test-ci-pages
+      - name: Test Pages on PostgreSQL (two Docker-only skips)
+        run: make -f packages/pages/Makefile test-pages-db ENV=test-ci-pages
 
   # Remote gates: the package carries its own Makefile. One suite runs on the
   # three installation topologies (package lock, root workspace lock, packed
