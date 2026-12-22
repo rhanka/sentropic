@@ -1,5 +1,5 @@
 // The process around the hook: standard input, the hard time limit, standard output.
-import { answerHook, findHookAdapter, type HookEnv, type HookHost } from './index.js';
+import { answerHook, HOOK_LIMIT_MS, type HookEnv, type HookHost } from './index.js';
 
 export interface HookProgram extends HookHost {
   readonly env: HookEnv;
@@ -9,7 +9,8 @@ export interface HookProgram extends HookHost {
   readonly elapsedMs?: number;
 }
 
-const HARD_LIMIT_MS = 1_800;
+/** The CLI writes the event as soon as it starts the hook: this is enough to read it on a late start. */
+const INPUT_LEAST_MS = 150;
 const MAX_INPUT_BYTES = 8 * 1_048_576;
 
 const readAll = async (stdin: HookProgram['stdin']): Promise<string> => {
@@ -29,13 +30,15 @@ const readAll = async (stdin: HookProgram['stdin']): Promise<string> => {
  * stop a CLI. The caller must end the process as soon as it returns, because a
  * call that came too late may still be open.
  */
-export const runHookProgram = async (args: readonly string[], program: HookProgram): Promise<0> => {
+export const runHookProgram = async (args: readonly string[], { stdin, write, env, elapsedMs, ...host }: HookProgram): Promise<0> => {
   const cli = args.length === 2 && args[0] === '--cli' ? args[1]! : '';
+  const limitAt = performance.now() + HOOK_LIMIT_MS - (elapsedMs ?? performance.now());
   let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<string>((done) => {
-    timer = setTimeout(() => done(findHookAdapter(cli)?.render({}) ?? '{}'), Math.max(0, HARD_LIMIT_MS - (program.elapsedMs ?? performance.now())));
-  });
-  const answer = readAll(program.stdin).catch(() => '').then((input) => answerHook({ cli, input, env: program.env }, program));
-  try { program.write(await Promise.race([answer, late])); } catch { /* the CLI closed the pipe */ } finally { clearTimeout(timer); }
+  // Only the input is cut here: once it is read, the hook keeps the limit itself, sends the text and says why there is no block.
+  const never = new Promise<string>((done) => { timer = setTimeout(() => done(''), Math.max(INPUT_LEAST_MS, limitAt - performance.now())); });
+  const input = await Promise.race([readAll(stdin).catch(() => ''), never]);
+  clearTimeout(timer);
+  const text = await answerHook({ cli, input, env }, { ...host, limitAt });
+  try { write(text); } catch { /* the CLI closed the pipe */ }
   return 0;
 };
