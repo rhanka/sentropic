@@ -7,27 +7,29 @@ import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import ts from 'typescript';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { callLocalSocket } from '../../src/workstation/local/client.js';
 import { encodeLocalCall, LOCAL_FRAME_MAX_BYTES, type LocalCallV1 } from '../../src/workstation/local/frame.js';
-import { LOCAL_MODULE_READY, type ModuleSpec, type SpawnModule } from '../../src/workstation/local/module-process.js';
+import { LOCAL_MODULE_READY, type ModuleLaunch, type ModuleSpec, type SpawnModule } from '../../src/workstation/local/module-process.js';
 import { listenLocal, LocalRefusal, type LocalServer } from '../../src/workstation/local/server.js';
 import { serveLocal, type LocalService, type LocalServiceStatus } from '../../src/workstation/local/service.js';
 
-// The containers of the tests have no filesystem where the lock of a dead service can be recovered.
-const disk = vi.hoisted(() => ({ type: 0xef53, slowSyncs: 0 }));
+// The containers of the tests have neither a disk where the lock of a dead service can be recovered, nor a machine id.
+const disk = vi.hoisted(() => ({ type: 0xef53, slowSyncs: 0, machineId: 'a1'.repeat(16), memoryInstalled: false }));
 vi.mock('node:fs', async (original) => {
   const fs = await original<typeof import('node:fs')>();
   return {
     ...fs, default: fs,
+    existsSync: (path: string) => fs.existsSync(path) || (disk.memoryInstalled && path.endsWith('/memory-host/module-main.js')),
     statfsSync: (path: string) => ({ ...fs.statfsSync(path), type: disk.type }),
+    readFileSync: (path: string, ...rest: []) => (path === '/etc/machine-id' ? disk.machineId : fs.readFileSync(path, ...rest)),
     fsyncSync: (descriptor: number) => {
       if (disk.slowSyncs-- > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1_100);
       fs.fsyncSync(descriptor);
     },
   };
 });
-const { statfsSync: realStatfs } = await vi.importActual<typeof import('node:fs')>('node:fs');
+const { existsSync: realExists, statfsSync: realStatfs } = await vi.importActual<typeof import('node:fs')>('node:fs');
 
 const uid = process.getuid!();
 // The service lock flushes to disk several times: in memory, a busy disk cannot slow the tests down.
@@ -39,7 +41,10 @@ const unprotected: SpawnModule = ({ command, args, env }, withSignal) => spawn(c
   { env, detached: true, stdio: ['ignore', 'inherit', 'inherit', ...(withSignal ? ['ipc' as const] : [])] });
 let root: string;
 beforeEach(() => { root = mkdtempSync(join(SCRATCH, 'mesh-svc-')); });
-afterEach(() => { Object.assign(disk, { type: 0xef53, slowSyncs: 0 }); rmSync(root, { recursive: true, force: true }); });
+afterEach(() => {
+  Object.assign(disk, { type: 0xef53, slowSyncs: 0, machineId: 'a1'.repeat(16), memoryInstalled: false });
+  rmSync(root, { recursive: true, force: true });
+});
 
 describe('local server', () => {
   const servers: LocalServer[] = [];
@@ -278,9 +283,38 @@ describe('sentropic-mesh service', () => {
     expect(service.status().pid).toBe(process.pid);
   });
 
-  it('refuses a disk where the lock of a killed service would stay for ever', async () => {
+  it('refuses a disk or a machine where the lock of a killed service would stay for ever', async () => {
     disk.type = 0x01021994;
     await expect(serve([])).rejects.toMatchObject({ code: 'local-state-filesystem-unsupported' });
+    disk.type = 0xef53;
+    disk.machineId = '';
+    await expect(serve([])).rejects.toMatchObject({ code: 'local-machine-id-missing' });
+  });
+
+  it('gives each module its own memory limit', async () => {
+    disk.memoryInstalled = true;
+    // Not in /dev/shm, which may forbid programs.
+    const bin = mkdtempSync(join(tmpdir(), 'mesh-path-'));
+    onTestFinished(() => { rmSync(bin, { recursive: true, force: true }); });
+    for (const name of ['h2a', 'node']) writeFileSync(join(bin, name), '#!/bin/sh\n', { mode: 0o755 });
+    const launches: ModuleLaunch[] = [];
+    const controller = new AbortController();
+    let ended!: Promise<void>;
+    const service = await new Promise<LocalService>((resolve) => {
+      ended = serveLocal({ env: { ...env, PATH: bin }, uid, stop: controller.signal, onReady: resolve, spawnModule: (launch) => {
+        launches.push(launch);
+        const child = new EventEmitter();
+        return Object.assign(child, { pid: 999_999, kill: () => setImmediate(() => child.emit('exit', 0, null)) });
+      } });
+    });
+    void service.enable('messaging');
+    await vi.waitFor(() => { expect(launches).toHaveLength(2); });
+    controller.abort();
+    await ended;
+    const [memoryLaunch, messagingLaunch] = launches;
+    expect(memoryLaunch!.args).toEqual(['--max-old-space-size=4096', expect.stringMatching(/\/memory-host\/module-main\.js$/)]);
+    expect(messagingLaunch!.args).toEqual(['--max-old-space-size=1024', join(bin, 'h2a'), 'mcp-central-serve', '--supervised']);
+    expect(launches.map(({ env: given }) => given.NODE_OPTIONS)).toEqual([undefined, undefined]);
   });
 
   it('starts nothing more once its stop has begun, even in the middle of a restart', async () => {
@@ -352,9 +386,9 @@ describe('sentropic-mesh service', () => {
 describe('installed command', () => {
   const STAY = 'setInterval(() => {}, 1000);';
   const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
-  // The lock of a dead service is recovered on ext4, xfs and btrfs only. In a container, the service is told that its
-  // disk is one of them: only that check is skipped, and the recovery itself is the real one.
-  const recoverable = [0xef53, 0x58465342, 0x9123683e].includes(realStatfs(tmpdir()).type);
+  // The lock of a dead service is recovered on some disks only, and with a machine id. A container has neither, so the
+  // service gets both there. The recovery itself is the real one, with the real proof that the holder is dead.
+  const recoverable = [0xef53, 0x58465342, 0x9123683e].includes(realStatfs(tmpdir()).type) && realExists('/etc/machine-id');
   let home: string;
   let state: string;
   let processes: ChildProcess[];
@@ -398,10 +432,11 @@ describe('installed command', () => {
       };
       runLocalModule(() => open().then(() => listenLocal({ socketPath: localServicePaths(process.env, uid).memorySocket, uid,
         handle: () => ({ pid: process.pid, secret: process.env.H2A_SECRET ?? null }) })));`);
-    writeFileSync(join(home, 'ext4.mjs'), `import fs from 'node:fs';
+    writeFileSync(join(home, 'machine.mjs'), `import fs from 'node:fs';
       import { syncBuiltinESMExports } from 'node:module';
-      const { statfsSync } = fs;
+      const { readFileSync, statfsSync } = fs;
       fs.statfsSync = (path) => ({ ...statfsSync(path), type: 0xef53 });
+      fs.readFileSync = (path, ...rest) => (path === '/etc/machine-id' ? '${'a1'.repeat(16)}' : readFileSync(path, ...rest));
       syncBuiltinESMExports();`);
     mkdirSync(join(home, 'bin'));
     writeFileSync(join(home, 'bin/package.json'), '{"type":"commonjs"}');
@@ -419,7 +454,7 @@ describe('installed command', () => {
       '{"schemaVersion":"sentropic.local-modules/v1","enabled":["memory","messaging"]}');
   };
   const run = (...args: string[]) => {
-    const child = spawn(process.execPath, [...(recoverable ? [] : ['--import', join(home, 'ext4.mjs')]), join(home, 'bin/cluster-mesh'), ...args], {
+    const child = spawn(process.execPath, [...(recoverable ? [] : ['--import', join(home, 'machine.mjs')]), join(home, 'bin/cluster-mesh'), ...args], {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: { HOME: home, PATH: `${join(home, 'bin')}:${process.env.PATH}`, H2A_SECRET: 'x',
         XDG_RUNTIME_DIR: join(home, 'run'), XDG_STATE_HOME: state },
@@ -442,7 +477,9 @@ describe('installed command', () => {
     const begun = Date.now();
     const service = run('serve');
     const memory = await vi.waitFor(() => call('memory.sock'), { timeout: 8_000 })
-      .catch((error: Error) => { throw new Error(`${error.message} after ${Date.now() - begun} ms; the service printed: ${service.output.text}`); }) as { pid: number; secret: unknown };
+      .catch((error: Error) => {
+        throw new Error(`${error.message} after ${Date.now() - begun} ms; the service printed: ${service.output.text}`);
+      }) as { pid: number; secret: unknown };
     const { modules } = await call('control.sock') as LocalServiceStatus;
     session = await pidIn('session.pid');
     return { ...service, memory, messaging: modules.messaging.pid! };
