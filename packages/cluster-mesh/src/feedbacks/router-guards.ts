@@ -12,6 +12,8 @@ export const ownRatingDto = (row: FeedbackRating) => ({
   stars: row.stars,
   text: row.text,
   textState: row.textState,
+  textRevision: row.textRevision,
+  textChangedAt: row.textChangedAt,
   updatedAt: row.updatedAt,
 });
 

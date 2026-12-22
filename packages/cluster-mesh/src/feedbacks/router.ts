@@ -1,14 +1,19 @@
 import { Hono } from 'hono';
 import {
   FeedbackError,
+  isFeedbackSegment,
   normalizeFeedbackText,
   requireFeedbackDecision,
+  requireFeedbackReasonCode,
+  requireFeedbackRevision,
   requireFeedbackStars,
   requireFeedbackTarget,
   requireFeedbackTextState,
+  type FeedbackBulkEntry,
   type FeedbackTarget,
+  type FeedbackVerdict,
 } from './contract.js';
-import { requireFeedbackLimit } from './paging.js';
+import { decodeFeedbackReference, requireFeedbackLimit } from './paging.js';
 import {
   assertAllowedKeys,
   assertSameOrigin,
@@ -24,12 +29,18 @@ export interface FeedbacksRouterOptions {
   readonly authority: FeedbacksAuthority;
   /** Optional host limiter; defaults to the in-memory 30 writes per minute and per account. */
   readonly limiter?: FeedbacksWriteLimiter;
+  /** Caller-chosen bound for one bulk decision request; required, there is no hidden default. */
+  readonly moderationBatchLimit: number;
   readonly now?: () => Date;
 }
 
 export const createFeedbacksRouter = (options: FeedbacksRouterOptions): Hono => {
   const { storage, authority } = options;
   const limiter = options.limiter ?? createFeedbacksWriteLimiter();
+  if (!Number.isInteger(options.moderationBatchLimit) || options.moderationBatchLimit < 1) {
+    throw new Error('feedbacks: moderationBatchLimit must be a positive integer');
+  }
+  const batchLimit = options.moderationBatchLimit;
   const now = options.now ?? (() => new Date());
   const router = new Hono();
 
@@ -156,21 +167,76 @@ export const createFeedbacksRouter = (options: FeedbacksRouterOptions): Hono => 
     return context.json(page);
   });
 
+  router.get('/moderation/waiting', async (context) => {
+    const accountId = await requireAccount(context);
+    const query = context.req.query();
+    assertAllowedKeys(query, ['app', 'limit', 'cursor']);
+    if (!isFeedbackSegment(query.app)) throw new FeedbackError('invalid_target', 400);
+    if (!(await allow(() => authority.isModerator(accountId, query.app)))) {
+      throw new FeedbackError('forbidden', 403);
+    }
+    const limit = requireFeedbackLimit(context.req.query('limit'));
+    const page = await storage.listWaiting(query.app, { limit, cursor: context.req.query('cursor') ?? null });
+    return context.json(page);
+  });
+
   router.post('/moderation/decision', async (context) => {
     const accountId = await requireAccount(context);
     const body = await guardWrite(context);
-    assertAllowedKeys(body, ['app', 'kind', 'id', 'accountId', 'decision']);
-    const target = requireFeedbackTarget(body);
-    if (typeof body.accountId !== 'string' || body.accountId.length === 0 || body.accountId.length > 256 || /\s/.test(body.accountId)) {
-      throw new FeedbackError('invalid_target', 400);
-    }
-    const decision = requireFeedbackDecision(body.decision);
-    if (!(await allow(() => authority.isModerator(accountId, target.app)))) {
+    assertAllowedKeys(body, ['reference', 'revision', 'decision', 'reasonCode', 'expectedState']);
+    const decoded = decodeFeedbackReference(body.reference);
+    if (!decoded) throw new FeedbackError('invalid_decision', 400);
+    const revision = requireFeedbackRevision(body.revision);
+    const decision: FeedbackVerdict = requireFeedbackDecision(body.decision);
+    const reasonCode = requireFeedbackReasonCode(body.reasonCode);
+    const expectedState = body.expectedState === undefined ? undefined : requireFeedbackTextState(body.expectedState);
+    if (!(await allow(() => authority.isModerator(accountId, decoded.target.app)))) {
       throw new FeedbackError('forbidden', 403);
     }
-    const row = await storage.decide(target, body.accountId, decision, now().toISOString());
+    const row = await storage.decide(decoded.target, decoded.accountId, decision, now().toISOString(), {
+      expectedRevision: revision,
+      ...(expectedState !== undefined ? { expectedState } : {}),
+      actor: { kind: 'human', ref: accountId, isModerator: true },
+      ...(reasonCode !== undefined ? { reasonCode } : {}),
+    });
     if (!row) throw new FeedbackError('not_found', 404);
     return context.json(ownDto(row));
+  });
+
+  router.post('/moderation/decisions', async (context) => {
+    const accountId = await requireAccount(context);
+    const body = await guardWrite(context);
+    assertAllowedKeys(body, ['entries']);
+    if (!Array.isArray(body.entries)) throw new FeedbackError('invalid_decision', 400);
+    const entries: FeedbackBulkEntry[] = [];
+    let app: string | null = null;
+    for (const raw of body.entries) {
+      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new FeedbackError('invalid_decision', 400);
+      const entry = raw as Record<string, unknown>;
+      assertAllowedKeys(entry, ['reference', 'revision', 'decision', 'reasonCode']);
+      if (typeof entry.reference !== 'string') throw new FeedbackError('invalid_decision', 400);
+      const decoded = decodeFeedbackReference(entry.reference);
+      if (decoded) {
+        if (app === null) app = decoded.target.app;
+        if (decoded.target.app !== app) throw new FeedbackError('invalid_decision', 400);
+      }
+      entries.push(Object.freeze({
+        reference: entry.reference,
+        revision: entry.revision as number,
+        verdict: entry.decision as FeedbackVerdict,
+        ...(entry.reasonCode === undefined ? {} : { reasonCode: requireFeedbackReasonCode(entry.reasonCode) }),
+      }));
+    }
+    if (app === null) throw new FeedbackError('invalid_decision', 400);
+    if (!(await allow(() => authority.isModerator(accountId, app)))) {
+      throw new FeedbackError('forbidden', 403);
+    }
+    const results = await storage.decideBulk(entries, {
+      actor: { kind: 'human', ref: accountId, isModerator: true },
+      now: now().toISOString(),
+      maxEntries: batchLimit,
+    });
+    return context.json({ results });
   });
 
   return router;
