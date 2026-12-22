@@ -32,7 +32,7 @@ test('comments capacity matches CP0 D5 and is frozen', () => {
 
 test('CP2b issues scoped daily grants and frozen v0 rollback retains authorized comment reads and labels', { skip: !process.env.DATABASE_URL }, async (t) => {
   const url = process.env.DATABASE_URL!;
-  const { Pool } = createRequire(new URL('../server/comments/package.json', import.meta.url).href)('pg') as typeof import('../server/comments/node_modules/@types/pg/index.d.ts');
+  const { Pool } = createRequire(new URL('../package.json', import.meta.url).href)('pg') as typeof import('pg');
   const admin = new Pool({ connectionString: url });
   try { await admin.query('DROP DATABASE IF EXISTS pages_cp2b'); await admin.query('CREATE DATABASE pages_cp2b'); }
   finally { await admin.end(); }
@@ -169,7 +169,7 @@ test('without comments configuration the comments routes answer 404 and nothing 
 
 test('comments admission runs before canonical storage and the page still renders', { skip: process.env.DATABASE_URL ? false : 'needs DATABASE_URL' }, async (t) => {
   const databaseUrl = process.env.DATABASE_URL as string;
-  const { Pool } = createRequire(new URL('../server/comments/package.json', import.meta.url).href)('pg') as typeof import('pg');
+  const { Pool } = createRequire(new URL('../package.json', import.meta.url).href)('pg') as typeof import('pg');
   const admin = new Pool({ connectionString: databaseUrl, max: 1, connectionTimeoutMillis: 2000 });
   try {
     await admin.query('DROP DATABASE IF EXISTS pages_cp1c_empty');
