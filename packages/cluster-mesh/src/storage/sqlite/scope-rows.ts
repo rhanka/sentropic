@@ -3,9 +3,11 @@
 // text: a NUL or a lone surrogate comes back unchanged.
 
 import type { BackendChainRecord, BackendChainState, BackendScopeState } from '../backend.js';
+import { createIndexedBackendScopeState } from '../backend.js';
 import { StorageInvalidCommandError, StorageUnavailableError } from '../errors.js';
 import { IndexedHistory } from '../indexed-history.js';
 import { IndexedMap } from '../indexed-map.js';
+import { CanonicalOwnershipError } from '../instance-ownership.js';
 import type { SqliteConnection } from './connection.js';
 
 /** `cm_scopes.state` of a scope held in rows. The version 1 reader refuses it. */
@@ -90,4 +92,63 @@ const runBatched = (db: SqliteConnection, sql: string, scopeKey: string, rows: r
 export const writeScopeChanges = (db: SqliteConnection, scopeKey: string, changes: ScopeChanges): void => {
   runBatched(db, DELETE_ROWS, scopeKey, changes.deletes);
   runBatched(db, UPSERT_ROWS, scopeKey, changes.upserts);
+};
+
+// Pages follow the storage order: in key order each row is a random read. A
+// page ends at 500 rows, or with the row that reaches the size bound: the
+// connection rescans its whole buffer per 64 KiB, so one large reply is slow.
+const READ_PAGE = `SELECT position, kind, entry_key AS entryKey, seq, value FROM (
+    SELECT *, SUM(length(value)) OVER (ORDER BY position) AS chars FROM (
+      SELECT rowid AS position, kind, entry_key, seq, value FROM cm_scope_rows
+      WHERE rowid > ? AND +scope_key = ? ORDER BY rowid LIMIT ${SCOPE_ROWS_PER_STATEMENT}))
+  WHERE chars - length(value) < ${SCOPE_CHARS_PER_STATEMENT} ORDER BY position`;
+
+const refuse = (reason: string): never => {
+  throw new CanonicalOwnershipError('open-refused', `SQLite scope rows are malformed: ${reason}`);
+};
+
+export const hasScopeRows = (db: SqliteConnection, scopeKey: string): boolean =>
+  db.prepare('SELECT 1 AS present FROM cm_scope_rows WHERE scope_key = ? LIMIT 1').get(scopeKey) !== undefined;
+
+interface StoredRow { readonly position: number; readonly kind: string; readonly entryKey: string; readonly seq: number; readonly value: string; }
+
+export const readScopeRows = (db: SqliteConnection, scopeKey: string): BackendScopeState => {
+  const state = createIndexedBackendScopeState();
+  // Records can come before their chain and out of order: build chains last.
+  const chains = new Map<string, Omit<BackendChainState, 'records'> & { readonly length: number }>();
+  const records = new Map<string, Map<number, BackendChainRecord>>();
+  const parse = (text: string): unknown => {
+    try { return JSON.parse(text); } catch { return refuse('a key or a value is not JSON'); }
+  };
+  const page = db.prepare(READ_PAGE);
+  for (let last = Number.MIN_SAFE_INTEGER;;) {
+    const rows = page.all(last, scopeKey) as unknown as readonly StoredRow[];
+    if (rows.length === 0) break;
+    last = rows.at(-1)!.position;
+    for (const { kind, entryKey, seq, value } of rows) {
+      const key = parse(entryKey);
+      const entry = parse(value);
+      if (typeof key !== 'string' || typeof entry !== 'object' || entry === null) return refuse(`a ${kind} row has the wrong shape`);
+      if (kind === 'chain-record') {
+        if (!records.has(key)) records.set(key, new Map());
+        records.get(key)!.set(seq, entry as BackendChainRecord);
+      } else if (seq !== 0) refuse(`a ${kind} row has a position`);
+      else if (kind === 'chain') chains.set(key, entry as BackendChainState & { length: number });
+      else if (Object.hasOwn(MAP_KINDS, kind)) (state[MAP_KINDS[kind as MapKind]] as Map<string, unknown>).set(key, entry);
+      else refuse(`unknown kind ${kind}`);
+    }
+  }
+  for (const key of records.keys()) if (!chains.has(key)) refuse('a chain record has no chain');
+  for (const [key, { allocation, head, disposed, length }] of chains) {
+    const stored = records.get(key) ?? new Map<number, BackendChainRecord>();
+    if (stored.size !== length) refuse('chain records do not match their chain');
+    const history = new IndexedHistory<BackendChainRecord>();
+    for (let seq = 0; seq < length; seq += 1) {
+      const record = stored.get(seq);
+      if (record?.seq !== seq) return refuse('chain records are not dense');
+      history.push(record);
+    }
+    state.chains.set(key, { allocation, head, disposed, records: history });
+  }
+  return state;
 };
