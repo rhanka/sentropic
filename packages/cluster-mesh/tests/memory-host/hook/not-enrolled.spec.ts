@@ -131,3 +131,72 @@ describe('an enrolled folder', () => {
     expect(JSON.stringify(station.sent[0]!.message) + out).not.toContain('token-of-claude');
   });
 });
+
+describe('the time limit', () => {
+  const start = { session_id: 's', cwd: '', hook_event_name: 'SessionStart', source: 'startup' };
+  const timed = async (host: Parameters<Workstation['run']>[3], event = 'SessionStart'): Promise<{ out: string; ms: number }> => {
+    const from = performance.now();
+    const out = await station.run('claude', { ...start, hook_event_name: event, prompt: 'Go.', reason: 'other' }, { CLAUDE_PROJECT_DIR: station.enrolled }, host);
+    return { out, ms: performance.now() - from };
+  };
+  const off = (reason: string): object => ({ systemMessage: `Memory off: ${reason}` });
+
+  it('ends within 2 s when the service never answers', async () => {
+    const { out, ms } = await timed({ call: () => new Promise(() => undefined) });
+    expect(JSON.parse(out)).toEqual(off('local-call-timeout'));
+    expect(ms).toBeLessThan(1_900);
+    expect((await timed({ call: () => new Promise(() => undefined) }, 'SessionEnd')).ms).toBeLessThan(900);
+  });
+
+  it('tries again for 500 ms when the socket is missing or refuses, then gives up', async () => {
+    const refused = (): Promise<unknown> => Promise.reject(Object.assign(new Error('x'), { code: 'local-socket-refused' }));
+    const lost = await timed({ call: refused });
+    expect(JSON.parse(lost.out)).toEqual(off('local-socket-refused'));
+    expect(lost.ms).toBeGreaterThan(400);
+    expect(lost.ms).toBeLessThan(1_000);
+    let tries = 0;
+    const back = await timed({ call: () => { tries += 1; return tries < 3 ? refused() : Promise.resolve(NOTHING); } });
+    expect(back.out).toBe('');
+  });
+
+  it('does not send a message twice when the connection breaks after it', async () => {
+    let tries = 0;
+    await timed({ call: () => { tries += 1; return Promise.reject(Object.assign(new Error('x'), { code: 'local-call-failed' })); } }, 'UserPromptSubmit');
+    expect(tries).toBe(1);
+  });
+
+  it.each([null, 'text', { state: 'recorded' }, { ...NOTHING, block: 'x'.repeat(7_501) }, { ...NOTHING, state: 'other' }])('does not break the CLI on a wrong reply', async (reply) => {
+    const { out } = await timed({ call: async () => reply });
+    expect(JSON.parse(out)).toEqual({ systemMessage: 'Memory off: memory-reply-invalid' });
+  });
+
+  it.each(['', 'not json', '[]', 'null', '{"hook_event_name":3}', '{}'])('ignores an input it cannot read: %s', async (input) => {
+    for (const cli of [...Object.keys(ALL), 'opencode']) expect(['', '{}']).toContain(await station.run(cli, input, { CLAUDE_PROJECT_DIR: station.enrolled }));
+    expect(await station.run('unknown', input)).toBe('{}');
+    expect(station.sent).toEqual([]);
+  });
+});
+
+describe('a lane in a cage', () => {
+  it('finds no socket, even with the fallback to /run/user/<uid>', async () => {
+    const cage = compileCageSocketArgs({ policy: DEFAULT_WORKSTATION_POLICY, authorizedRepoRoot: station.enrolled,
+      hostEnv: { HOME: station.home, XDG_RUNTIME_DIR: '/run/user/1000', PATH: '/bin' }, facts: { exists: (path) => path === '/run/systemd/resolve', isSymlink: () => true } });
+    if (!cage.ok) throw new Error('the cage is refused');
+    // The cage removes the variable, so the client falls back to the folder of the user...
+    const { memorySocket } = localServicePaths(cage.env, 1000);
+    expect(memorySocket).toBe('/run/user/1000/sentropic/mesh/memory.sock');
+    // ...but the whole /run is an empty folder there, and only the DNS folder comes back.
+    const args = cage.bwrapArgs;
+    expect(args[args.indexOf('--tmpfs') + 1]).toBe('/run');
+    const back = args.filter((arg, at) => /^--(ro-)?bind(-try)?$/.test(args[at - 1] ?? ''));
+    expect(back).toEqual(['/run/systemd/resolve']);
+    // So the call fails as on a missing socket: nothing is recorded and the lane goes on.
+    const missing: HookHost['call'] = (_socket, message, options) => callLocalSocket(join(station.home, 'cage', memorySocket), process.getuid!(), message, options);
+    const lane = makeRepository(join(station.enrolled, 'tmp', 'lane'));
+    const input = JSON.stringify({ session_id: 's', cwd: lane, hook_event_name: 'UserPromptSubmit', prompt: 'Go.' });
+    expect(await answerHook({ cli: 'claude', input, env: { ...cage.env, CLAUDE_PROJECT_DIR: station.enrolled } }, { stateDir: station.stateDir, call: missing })).toBe('');
+    expect(await answerHook({ cli: 'claude', input, env: { ...cage.env, CLAUDE_PROJECT_DIR: lane } }, { stateDir: station.stateDir, call })).toBe('');
+    expect(readdirSync(station.stateDir)).not.toContain('hook-sessions');
+    expect(connections).toBe(0);
+  });
+});
