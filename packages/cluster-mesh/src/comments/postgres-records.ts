@@ -54,12 +54,20 @@ export const readCommentsPgRecord = async (
   context: PgProjectionContext,
   selection: CanonicalReadSelection,
   hash?: string,
+  visible?: Set<string>,
 ): Promise<CanonicalChainRecord | null> => {
   const chain = chainIdentity(selection).key;
-  await assertCommentsPgVisible(context, chain);
+  // A caller scanning one frozen root may share the visibility walk: at a
+  // fixed coverage root the barrier/disposed/parents answers cannot change
+  // between record reads, so re-walking the whole chain per record is waste.
+  if (!visible?.has(chain)) {
+    await assertCommentsPgVisible(context, chain);
+    visible?.add(chain);
+  }
   const metadata = await commentsPgValue<PgChain>(context, 'chain', chain);
   if (!metadata || metadata.disposed) return null;
   let sequence = metadata.count - 1;
+  let decoded: CanonicalChainRecord | null = null;
   if (hash !== undefined && hash !== metadata.head) {
     const ref = await commentsPgValue<PgRecordRef>(context, 'record', canonicalRecordKey(chain, hash));
     if (!ref) return null;
@@ -67,12 +75,15 @@ export const readCommentsPgRecord = async (
     if (encoded.format !== 'utf8') throw new CommentsTransportError('unavailable', 'Canonical encoding differs');
     const record = decodeRecord(encoded.data, hash);
     if (!('link' in record)) return null;
+    decoded = record;
     sequence = record.link.sequence - 1;
   }
   if (!Number.isSafeInteger(sequence) || sequence < 0 || sequence >= metadata.count) return null;
   const ref = await commentsPgValue<PgChainRef>(context, 'chain-record', chainRecordKey(chain, sequence));
   if (!ref || (hash !== undefined && ref.hash !== hash)) return null;
-  const record = decodeRecord(await payload(context, ref.payload), ref.hash);
+  // The exact-hash branch already fetched and hash-validated this record;
+  // reuse it instead of fetching and validating the same payload again.
+  const record = decoded ?? decodeRecord(await payload(context, ref.payload), ref.hash);
   validateRecordIdentity(context.grant.scope, selection, record);
   return record;
 };
