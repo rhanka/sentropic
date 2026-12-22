@@ -35,6 +35,7 @@ When no workstation is connected, the Remote page shows the commands of PATH §2
 ## Feedback Loop
 - `BR01-EX1` / `acknowledge`: no version bump — `packages/remote/package.json` is `"private": true`, and the CI `enforce-package-bump` job skips private packages (`.github/workflows/ci.yml` bump check).
 - `BR01-F1` / `acknowledge`: the enrolment command endpoint needs the client profile, which preprod does not have (PATH §2.5); the site-connection values come from the existing server configuration instead (`endpoint`, `meshId`, `tenantId`, `enrolmentRef`).
+- `BR01-EX2` / `exception` (`packages/remote/deploy/README.md` only, granted by the conductor for this single documentation file): rationale — F6 of REVIEW-opus: the guide still describes `GET /api/v1/enrollment/command` as the empty page's trusted channel for the profile SHA-256 pin, an endpoint no running code uses. Impact — documentation only: one paragraph is corrected to state that the pin currently has no channel in the page. Rollback — revert the README commit; no code or runtime effect.
 
 ## AI Flaky tests
 - Acceptance rule: only non-systematic provider/network/model nondeterminism may be accepted as flaky, with command, failing file and signature recorded here plus explicit user sign-off.
@@ -63,7 +64,7 @@ When no workstation is connected, the Remote page shows the commands of PATH §2
   - [x] Add the typed server-value tests (no secret, no owner id) to `packages/remote/tests/activation.test.ts` — a new test file would require listing it in `packages/remote/equivalence.json`, outside the allowed paths.
   - [x] Run the scoped tests and record the red evidence (both files failed on the old code: missing exports).
 
-- [ ] **Lot 2 — Server: typed non-secret site-connection values**
+- [x] **Lot 2 — Server: typed non-secret site-connection values**
   - [x] Expose the enrolment reference from the existing enrollment store configuration.
   - [x] Serve `{ endpoint, meshId, tenantId, enrolmentRef }` on the authenticated site-connection endpoint, without requiring the client profile.
   - [x] No `packages/remote/package.json` bump: private package, CI bump gate skips it (`BR01-EX1`).
@@ -87,7 +88,7 @@ When no workstation is connected, the Remote page shows the commands of PATH §2
   - [x] F4: loading/failed/received states, retry at next connection.
   - [ ] F6: `packages/remote/deploy/README.md` under `BR01-EX2`.
   - [x] F7/F8: feedback clearing, quoted placeholder and character refusal (tests in this commit).
-  - [ ] F9 (BRANCH): Lot 2 gate fix (with F6 commit).
+  - [x] F9 (BRANCH): Lot 2 marked complete (its three items were already checked).
   - [ ] Lot gate: `make -f packages/remote/Makefile test-remote ENV=remote-empty-page`, `typecheck-remote`, `lint-remote` (results recorded here).
   - [ ] UAT (preprod, after deploy): empty page shows the §2.3 commands, not "Missing on this site"; offline workstation shows connection commands again.
   - [ ] UAT (preprod, after deploy): copied feedback clears when the shown command changes.
