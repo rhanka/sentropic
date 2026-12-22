@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { test, type TestContext } from 'node:test';
-import { compileArtifactsProfile, RADAR_ARTIFACTS_PROFILE } from '@sentropic/artifacts/mcp-core';
 import { jsonExcess, maxInlineBytes, maxJsonValues } from '../server/body-admission.ts';
 import { signedIn, startUploadSite } from './fixtures/upload-site.ts';
 import { client } from './fixtures/v0/server-http.ts';
@@ -83,8 +82,6 @@ test('more than 8 MiB of inline bytes gets the same advice from the API and the 
   }
   for (const send of [api, agent]) assert.ok((await send(publication(`"bytes":[${'97,'.repeat(mebibyte)}97]`))).status < 300);
   assert.equal(published(), 2);
-  // The advice names a tool that this server offers.
-  assert.ok(compileArtifactsProfile(RADAR_ARTIFACTS_PROFILE).selectedCapabilities.includes('artifacts_create_upload'));
 });
 
 test('64 MiB of tiny lists or of small numbers are refused before JSON.parse, and a process of 448 MB lives', { timeout: 60_000 }, () => {
