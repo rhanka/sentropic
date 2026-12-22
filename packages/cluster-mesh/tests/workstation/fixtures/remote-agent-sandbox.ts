@@ -1,13 +1,31 @@
 /**
  * A private remote-agent sandbox: its own root, keyring directory and runtime
- * directory under the package `tmp/`, never the operator's real ones.
+ * directory, never the operator's real ones.
  */
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { generateNodeKey } from '../../../src/workstation/local/h2a/runtime/remote-agent/node-key.js';
+import { canonicalWorkPath, isSystemTempPath } from '../../../src/workstation/local/h2a/runtime/scoped-temp.mjs';
 
 const packageTmp = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'tmp');
+
+/**
+ * The runner refuses to work under the host's /tmp, and the CI source lane
+ * copies the package there. Same order as `nonTmpRoot` in the lane-pilot specs:
+ * the package, then /dev/shm, then the user's cache.
+ */
+function makeBase(): string {
+  for (const parent of [packageTmp, '/dev/shm', join(homedir(), '.cache')]) {
+    if (isSystemTempPath(canonicalWorkPath(parent))) continue;
+    try {
+      if (parent !== '/dev/shm') mkdirSync(parent, { recursive: true });
+      return mkdtempSync(join(parent, 'ra-'));
+    } catch { /* try the next one */ }
+  }
+  throw new Error('no writable directory outside the host temp dir');
+}
 
 export const FAKE_ENROLMENT = {
   meshId: 'example-mesh',
@@ -26,8 +44,7 @@ export interface RemoteAgentSandbox {
 }
 
 export function createRemoteAgentSandbox(): RemoteAgentSandbox {
-  mkdirSync(packageTmp, { recursive: true });
-  const base = mkdtempSync(join(packageTmp, 'ra-'));
+  const base = makeBase();
   const root = join(base, 'root');
   const configDir = join(base, 'cfg');
   const home = join(base, 'home');

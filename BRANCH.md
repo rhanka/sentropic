@@ -21,6 +21,7 @@
   - [x] A refused handshake writes its state and `err` code to `link-status.json`; `status` says what the owner must do for `recovery-required` (`local-h2a-remote-handshake-status.spec.ts`, red before 7 of 7).
   - [x] `.runner.lock` is reclaimed when its owner is proven dead on this host, pid reuse included, and never in doubt (`local-h2a-remote-runner-lock-reclaim.spec.ts`, red before 6 of 11). Consumer note: the h2a test `remote-agent-r4-runner-lock.test.js` pins the exact keys of the record and must accept `provenance`.
   - [x] `up` releases the worker's stderr pipe and returns; it never answers `ok` without `linkEstablished` and a `notice` (`local-h2a-remote-up-return.spec.ts`, real processes, red before 6 of 7).
+  - [x] The `up` verb says `agentRunning: true` only for a start that gives a pid (same spec, 2 new cases, red before 2 of 2). CI source lane: the remote sandbox leaves the package `tmp/` when the package is under the host's /tmp (`fixtures/remote-agent-sandbox.ts`); the refusal of /tmp is unchanged. CI not run yet.
   - [x] `down` waits for the last status write, signals only between writes, and leaves neither lock nor quarantine (`local-h2a-remote-down-last-write.spec.ts`, real slow worker, red before 3 of 3; the fourth case covers the new lock removal).
 
 ## Scope / Guardrails
