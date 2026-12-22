@@ -332,3 +332,14 @@ test('broker marks the catalogue snapshot of a dropped node as offline', { timeo
   }
   assert.equal(browser.socket.closed, undefined);
 });
+
+test('broker does not mark a node offline while its link is up and its catalogue failed', { timeout: 2_000 }, async (t) => {
+  const s = scenario(t);
+  const { browser, node } = await controlled(s);
+  browser.credit(1);
+  node.receive({ t: 'err', ch: 1, code: 'catalogue-too-large', retryable: false });
+  assert.equal(node.socket.closed, undefined);
+  const end = browser.socket.last('cat.snapshot.end');
+  assert.equal(end.totalRows, 0);
+  assert.equal(end.offline, undefined);
+});
