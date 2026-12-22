@@ -60,6 +60,16 @@ describe('OpenCode plugin', () => {
     expect(toasts).toHaveLength(1);
   });
 
+  it('replaces the first notice to the model by a real block, also when a text is withheld at the same time', async () => {
+    station.answer = async () => NOTHING;
+    await say('o', { text: 'Go.' });
+    expect(await system('o')).toEqual(['base', NOT_EMPTY]);
+    station.answer = async () => withBlock('Real block.');
+    await say('o', { text: 'Look:\n-----BEGIN PRIVATE KEY-----' });
+    expect(await system('o')).toEqual(['base', 'Real block.']);
+    expect(toasts.at(-1)).toContain('holds a private key');
+  });
+
   it('records what the owner typed, not what OpenCode added', async () => {
     await say('o', { text: 'Read this.' }, { text: 'content of a file', synthetic: true }, { text: 'x', ignored: true });
     await say('o', { text: 'Continue if you have next steps', synthetic: true });
