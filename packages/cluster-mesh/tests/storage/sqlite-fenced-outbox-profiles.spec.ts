@@ -19,7 +19,7 @@ import { grantFor } from './authority-corpus.js';
 const MODULES = ['session-db', 'engram-memory'] as const;
 const TRIO = ['fenced-writers-v1', 'immutable-boundaries-v1', 'scope-outbox-v1'] as const;
 const WITHHELD = ['staged-units-v1', 'visibility-barriers-v1', 'purge-jobs-v1', 'generations-v1', 'leased-snapshots-v1', 'restore-witness-v1'] as const;
-const CORE_TABLES = ['cm_meta', 'cm_ownership', 'cm_scopes'];
+const CORE_TABLES = ['cm_meta', 'cm_ownership', 'cm_scope_rows', 'cm_scopes'];
 
 interface Row18Fence { readonly fenceId: string; readonly epoch: string; readonly ownerId: string; readonly incarnation: string }
 
