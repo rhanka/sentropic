@@ -1,5 +1,5 @@
 // The owner on the Remote site, over HTTPS through the tier edge: the sign-in of
-// the identity provider, then the kill route.
+// the identity provider, the passkey step before control, and the kill route.
 import type { Tier } from '../browser-gate/tier.ts';
 
 export interface KillAnswer { readonly fenced: boolean; readonly persisted: boolean; readonly workstationAcked: boolean }
@@ -25,23 +25,37 @@ function session(tier: Tier) {
     if (target === null) throw new Error(`sign-in: ${new URL(from).pathname} answered ${response.status} without a redirect`);
     return new URL(target, from);
   };
-  /** The four steps of the owner sign-in, once the provider approves the request. */
-  const signIn = async () => {
-    const login = new URL('/auth/login', tier.origin);
-    const authorize = location(await call(login), login);
+  /** Approves at the provider the request a site response leads to, then returns to the site. */
+  const approved = async (response: Response, from: URL) => {
+    const authorize = location(response, from);
     const id = /name="id" value="([^"]+)"/u.exec(await (await call(authorize)).text())?.[1] ?? '';
     const approve = new URL('/gate/approve', tier.issuer);
     const callback = location(await call(approve, { method: 'POST', body: new URLSearchParams({ id }) }), approve);
-    await call(callback);
+    return location(await call(callback), callback);
   };
-  return { call, signIn, cookie: () => [...cookies].map(([name, value]) => `${name}=${value}`).join('; ') };
+  const signIn = async () => {
+    const login = new URL('/auth/login', tier.origin);
+    await approved(await call(login), login);
+  };
+  /** What the popup does with the ticket of the page: post it, confirm the passkey, land on the done page. */
+  const stepUp = async (startTicket: string) => {
+    const start = new URL('/auth/step-up/start', tier.origin);
+    const body = new URLSearchParams({ startTicket });
+    const end = await approved(await call(start, { method: 'POST', headers: { origin: tier.origin }, body }), start);
+    if (end.href !== `${tier.origin}/auth/step-up/done`) throw new Error(`the passkey step ended on ${end.pathname}`);
+  };
+  return { call, signIn, stepUp, cookie: () => [...cookies].map(([name, value]) => `${name}=${value}`).join('; ') };
 }
 
-/** The cookie header of a signed-in owner, for a socket the site's edge admits. */
-export async function ownerSignIn(tier: Tier): Promise<string> {
+/** A signed-in owner: the cookie header of the page's socket, and the passkey step for its ticket. */
+export async function ownerSession(tier: Tier) {
   const owner = session(tier);
   await owner.signIn();
-  return owner.cookie();
+  return { cookie: owner.cookie(), stepUp: owner.stepUp };
+}
+
+export async function ownerSignIn(tier: Tier): Promise<string> {
+  return (await ownerSession(tier)).cookie;
 }
 
 export async function ownerKill(tier: Tier): Promise<KillAnswer> {

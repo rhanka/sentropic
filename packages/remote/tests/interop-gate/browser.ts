@@ -52,6 +52,13 @@ export class SiteBrowser {
     throw new Error(`the page saw no matching record in ${limitMs} ms: ${seen === '' ? 'nothing' : seen}`);
   }
 
+  /** Sends one record, then waits for the first later record that matches. */
+  async ask(record: BrowserRecord, answers: (record: BrowserRecord) => boolean): Promise<BrowserRecord> {
+    const from = this.received.length;
+    this.send(record);
+    return await this.wait((candidate) => answers(candidate) && this.received.indexOf(candidate) >= from);
+  }
+
   get closeCode(): number | undefined { return this.#closeCode; }
 
   close(): void { this.#socket.terminate(); }
