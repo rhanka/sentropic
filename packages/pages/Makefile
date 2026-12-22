@@ -50,9 +50,9 @@ test-pages-db: check-pages-db-env ## Run the Pages suites against a throwaway Po
 	cleanup; timeout 300 docker run -d --name "$$pg" --memory 2g --memory-swap 2g --pids-limit 4096 \
 		-e POSTGRES_USER=pages -e POSTGRES_PASSWORD=pages -e POSTGRES_DB=pages "$(PAGES_PG_IMAGE)" -c fsync=off >/dev/null; \
 	ready=; for _ in $$(seq 1 60); do \
-		if [ "$$(timeout 10 docker exec -e PGPASSWORD=pages "$$pg" psql -h 127.0.0.1 -U pages -d pages -tAc 'SELECT 1' 2>/dev/null)" = 1 ]; then ready=1; break; fi; sleep 2; \
+		if [ "$$(timeout 10 docker exec -e PGPASSWORD=pages "$$pg" psql -h 127.0.0.1 -U pages -d pages -tAc 'SELECT 1' 2>/dev/null)" = 1 ]; then ready=1; break; fi; alive || break; sleep 2; \
 	done; \
-	[ -n "$$ready" ] || { timeout 20 docker logs --tail 50 "$$pg" >&2 || true; echo 'PostgreSQL never became ready' >&2; exit 1; }; \
+	[ -n "$$ready" ] || { timeout 20 docker logs --tail 50 "$$pg" >&2 || true; echo 'PostgreSQL stopped or never became ready. This is not a test result: run the gate again.' >&2; exit 1; }; \
 	watch & watcher=$$!; \
 	{ docker run --rm --name "$$suite" --network "container:$$pg" $(if $(PAGES_TEST_APPARMOR),--security-opt apparmor=unconfined) \
 		-u "$$(id -u):$$(id -g)" --memory 6g --memory-swap 6g --pids-limit 4096 \
