@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import { createRemoteServer } from '../src/server/remote.ts';
+import { readMondayServerConfig } from '../src/main.ts';
+import { readRemoteConfig } from '../src/config/startup.ts';
+import { preprodConfig } from './fixtures/config/activation.ts';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { BrokerAudit, type BrokerReceipt } from '../src/audit/broker.ts';
 import { RemoteBroker } from '../src/broker/broker.ts';
 import type { BrowserFrame, BrowserSession, BrokerSocket, TrunkFrame } from '../src/broker/protocol.ts';
@@ -10,6 +14,8 @@ import { createClusterMeshWorkspaceVerifier } from '../src/server/workspace-veri
 import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { Clock } from './fixtures/broker/scenario.ts';
 import { identityClient, identityTables } from './fixtures/identity-client.ts';
+import { liveRuntime } from './fixtures/live/runtime.ts';
+import { tab, workstation } from './fixtures/live/peers.ts';
 import { browserFixture, snapshotEnd, snapshotPart } from './fixtures/ui/browser.ts';
 
 test('CatalogueReadModel copies workspaceId and ignores workstation workspaceName', () => {
@@ -170,4 +176,24 @@ test('createRemoteServer forwards verifyWorkspace to RemoteBroker and fails clos
   assert.equal(frames.some((f) => f.t === 'err' && f.ch === 2 && f.code === 'not-available'), true);
   assert.equal(frames.some((f) => f.t === 'err' && f.ch === 3 && f.code === 'not-available'), true);
   await server.drain();
+});
+
+test('the retired API keys are refused at startup, with no fallback', () => {
+  const pub = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString();
+  const readCredential = (path: string) =>
+    path.endsWith('REMOTE_PINNED_NODE_PUBLIC_KEY') ? pub : randomBytes(32).toString('base64');
+  const now = () => Date.parse(preprodConfig.REMOTE_V1_EXPIRES_AT) - 86_400_000;
+  const base = { ...preprodConfig, REMOTE_AUDIT_BACKEND: 'postgres', REMOTE_UTC_ERROR_BOUND_MS: '100' };
+  assert.doesNotThrow(() => readMondayServerConfig(base, { readCredential, now }));
+  for (const [key, value] of [['REMOTE_API_BASE_URL', 'https://api.example.test'], ['REMOTE_API_BEARER_TOKEN_REF', 'remote-api-token']]) {
+    const refused = new RegExp(key + ' is unsupported', 'u');
+    assert.throws(() => readMondayServerConfig({ ...base, [key]: value }, { readCredential, now }), refused);
+    assert.throws(() => readRemoteConfig({ ...base, [key]: value }, { now: now() }), refused);
+  }
+});
+
+test('a runtime without a workspace authority shows no session', async (t) => {
+  const live = await liveRuntime(t, {}, undefined, { verifyWorkspace: undefined });
+  await workstation(t, live, ['s1']);
+  await assert.rejects(tab(t, live, 's1'), /not-available/u);
 });
