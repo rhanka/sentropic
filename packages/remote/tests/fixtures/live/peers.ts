@@ -84,6 +84,9 @@ export async function tab(t: TestContext, live: LiveRuntime, sid: string) {
   return {
     received,
     acquire,
+    type(epoch: number, inSeq: number) {
+      send({ t: 'term.in', ch: 2, sid, ...identity, epoch, inSeq, ackThrough: 0, origin: 'user', dataB64: 'YQ==' });
+    },
     /** Asks for control and starts the ceremony, up to the provider's prompt. */
     async startCeremony() {
       acquire();
