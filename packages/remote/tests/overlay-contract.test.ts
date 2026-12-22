@@ -10,9 +10,22 @@ import { parse, parseAllDocuments } from 'yaml';
 const k8s = new URL('../deploy/k8s/', import.meta.url);
 const kustomization = { apiVersion: 'kustomize.config.k8s.io/v1beta1', kind: 'Kustomization' };
 const image = 'ghcr.io/rhanka/sentropic-apps-remote@sha256:' + '0'.repeat(64);
-const budget = {
-  requests: { cpu: '100m', memory: '128Mi' },
-  limits: { cpu: '500m', memory: '256Mi' },
+const alone = {
+  budget: { requests: { cpu: '100m', memory: '128Mi' }, limits: { cpu: '500m', memory: '256Mi' } },
+  ports: [{ name: 'http', containerPort: 8080 }, { name: 'health', containerPort: 9090 }],
+  probes: 'health',
+  // Objects and environment sources next to those of Remote.
+  kinds: [] as string[],
+  sources: 0,
+};
+// Pages in the same pod (deploy/k8s/joint). tests/joint-manifests.test.ts holds the
+// exact list of what it adds; here Remote's own contract must still hold in full.
+const joint: typeof alone = {
+  budget: { requests: { cpu: '150m', memory: '256Mi' }, limits: { cpu: '1500m', memory: '1Gi' } },
+  ports: [...alone.ports, { name: 'pages', containerPort: 8081 }, { name: 'joint-health', containerPort: 9091 }],
+  probes: 'joint-health',
+  kinds: ['ConfigMap', 'Service'],
+  sources: 6,
 };
 const tiers = {
   preprod: 'https://preprod.remote.sent-tech.ca',
@@ -57,13 +70,13 @@ function workload(resources) {
   return {
     resources,
     deployment: resources.find(({ kind }) => kind === 'Deployment'),
-    service: resources.find(({ kind }) => kind === 'Service'),
+    service: resources.find(({ kind, metadata }) => kind === 'Service' && metadata.name === 'remote'),
     job: resources.find(({ kind }) => kind === 'Job'),
     config: appConfig(resources),
   };
 }
 
-function violations(resources, namespace: string): string[] {
+function violations(resources, namespace: string, shape = alone): string[] {
   const problems: string[] = [];
   const { deployment, job, config } = workload(resources);
   const pod = deployment?.spec.template.spec;
@@ -179,15 +192,15 @@ function violations(resources, namespace: string): string[] {
       pod.terminationGracePeriodSeconds < 1 || pod.terminationGracePeriodSeconds > 30) {
     problems.push('termination grace must be between 1 and 30 seconds');
   }
-  for (const [kind, limits] of Object.entries(budget)) {
+  for (const [kind, limits] of Object.entries(shape.budget)) {
     if (Object.entries(limits).some(([unit, value]) => container?.resources?.[kind]?.[unit] !== value)) {
       problems.push('resource budget must match the platform request');
       break;
     }
   }
 
-  const privatePorts = new Set([9090, '9090', ...(container?.ports ?? [])
-    .filter(({ containerPort }) => containerPort === 9090).map(({ name }) => name)]);
+  const privatePorts = new Set([9090, '9090', 9091, '9091', ...(container?.ports ?? [])
+    .filter(({ containerPort }) => [9090, 9091].includes(containerPort)).map(({ name }) => name)]);
   for (const resource of resources) {
     if (resource.metadata.namespace === 'sentropic') problems.push('forbidden namespace sentropic');
     else if (resource.metadata.namespace !== namespace) problems.push('resource is outside the overlay namespace');
@@ -205,13 +218,13 @@ function violations(resources, namespace: string): string[] {
   return problems;
 }
 
-function checkOverlay(resources, tier: string, namespace: string, origin: string) {
-  assert.deepEqual(violations(resources, namespace), []);
+function checkOverlay(resources, tier: string, namespace: string, origin: string, shape = alone) {
+  assert.deepEqual(violations(resources, namespace, shape), []);
   // Monday adds the edge, the pod perimeter and the pre-deploy migration next
   // to the workload. The shared SQL ConfigMap is generated from `deploy/sql`
   // and only reaches the Job, never the app container, so it is absent from the
   // source-graph pass that cannot walk a sibling kustomization.
-  const kinds = ['ConfigMap', 'Deployment', 'Job', 'NetworkPolicy', 'NetworkPolicy', 'Service'];
+  const kinds = ['ConfigMap', 'Deployment', 'Job', 'NetworkPolicy', 'NetworkPolicy', 'Service', ...shape.kinds];
   // Kustomize appends a content hash to the generated name, so a SQL change
   // renames the generated ConfigMap instead of updating it in place. Jobs
   // never roll: the pod template is immutable, so rerunning the migration
@@ -235,21 +248,22 @@ function checkOverlay(resources, tier: string, namespace: string, origin: string
   assert.ok(!pod.hostNetwork);
   const [container] = pod.containers;
   assert.ok(container.ports.every(({ hostPort }) => hostPort === undefined));
-  assert.deepEqual(container.ports, [{ name: 'http', containerPort: 8080 }, { name: 'health', containerPort: 9090 }]);
+  assert.deepEqual(container.ports, shape.ports);
   assert.equal(pod.securityContext.runAsNonRoot, true);
   assert.equal(service.spec.type, 'ClusterIP');
   assert.equal(service.metadata.name, 'remote');
   assert.deepEqual(service.spec.selector, deployment.spec.template.metadata.labels);
   assert.deepEqual(service.spec.ports, [{ name: 'http', port: 8080, targetPort: 'http' }]);
   assert.equal(config.immutable, true);
-  assert.deepEqual(container.envFrom, [{ configMapRef: { name: config.metadata.name } }]);
+  assert.deepEqual(container.envFrom[0], { configMapRef: { name: config.metadata.name } });
+  assert.equal(container.envFrom.length, 1 + shape.sources);
   assert.deepEqual(container.volumeMounts, [
     { name: 'remote-credentials', mountPath: '/run/remote/credentials', readOnly: true },
   ]);
   for (const [probe, path] of [
     ['startupProbe', '/startupz'], ['readinessProbe', '/readyz'], ['livenessProbe', '/livez'],
   ]) {
-    assert.deepEqual(container[probe].httpGet, { path, port: 'health' });
+    assert.deepEqual(container[probe].httpGet, { path, port: shape.probes });
     for (const key of ['periodSeconds', 'timeoutSeconds', 'failureThreshold']) {
       assert.ok(Number.isInteger(container[probe][key]) && container[probe][key] > 0, probe + ' ' + key);
     }
@@ -320,6 +334,10 @@ for (const [tier, origin] of Object.entries(tiers)) {
     test(tier + ' Kustomize render satisfies the Remote deployment contract', () => {
       checkOverlay(readRender(join(renderDirectory, tier + '.yaml')), tier, namespace, origin);
     });
+
+    test(tier + ' Kustomize render with Pages in the pod satisfies the Remote deployment contract', () => {
+      checkOverlay(readRender(join(renderDirectory, 'joint-' + tier + '.yaml')), tier, namespace, origin, joint);
+    });
   }
 }
 
@@ -331,6 +349,12 @@ for (const { change, violation } of negativeFixtures) {
       : stagedResources('preprod', namespace);
     change(workload(resources));
     assert.deepEqual(violations(resources, namespace), [violation]);
+  });
+
+  if (renderDirectory) test('rejects manifest fixture with Pages in the pod - ' + violation, () => {
+    const resources = readRender(join(renderDirectory, 'joint-preprod.yaml'));
+    change(workload(resources));
+    assert.deepEqual(violations(resources, 'sentropic-apps-remote-preprod', joint), [violation]);
   });
 }
 
