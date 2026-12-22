@@ -62,11 +62,17 @@ export const readCommentsExportRecords = async (
   const records: CanonicalChainRecord[] = [];
   let encoded = 2;
   const captured: PgProjectionContext = { ...context, root: state.root, coverageRoot: context.root };
-  const lookup = (selection: CanonicalReadSelection, hash?: string) => readCommentsPgRecord(captured, selection, hash);
+  // One frozen-root scan: assert each chain's visibility once instead of
+  // re-walking every record key covered by the chain for every record read.
+  const visible = new Set<string>();
+  const lookup = (selection: CanonicalReadSelection, hash?: string) => readCommentsPgRecord(captured, selection, hash, visible);
   while (position.chain < state.selection.selections.length && records.length < maximum) {
     const selection = state.selection.selections[position.chain]!;
     const chain = chainIdentity(selection).key;
-    await assertCommentsPgVisible(context, chain);
+    if (!visible.has(chain)) {
+      await assertCommentsPgVisible(context, chain);
+      visible.add(chain);
+    }
     if (BigInt(position.sequence) > terminalSequence(state, position.chain)) {
       position.chain += 1;
       position.sequence = 0;
