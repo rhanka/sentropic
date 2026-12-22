@@ -25,13 +25,14 @@
     - Impact: this file no longer equals the production copy (`sentropic-apps` `280d4632a`). A later synchronisation must keep this line.
     - Rollback: remove the line.
   - [x] `BRJ24-EX3` (requested by the conductor): `packages/pages/server/app.ts`, an `error` listener on each connection of the session pool.
-    - Rationale: the pool only listens to its idle connections. It runs single queries today, which are safe; a later transaction would stop Pages, as happened in production with the content pool.
+    - Rationale: the pool only listens to its idle connections. It runs single queries today, which are safe; a later transaction could stop Pages, the defect seen in production.
     - Impact: none today. `database-connection-loss.test.ts` already cuts this pool during a sign-out, and passes with or without this line. Rollback: remove the two lines.
 
 ## Feedback Loop
 - [x] `BRJ24-FL1` — `clarification`: the design limits a JSON text to 100,000 values. `bytes: [0..255, ...]` is the only binary encoding of a JSON publication, so this would refuse any image above about 100 KB. Integers from 0 to 255 at the start of a list are therefore counted apart.
 - [ ] `BRJ24-FL2` — `attention`: `@sentropic/artifacts` turns the content of a JSON publication into lists of numbers at least three times (`mcp-core.ts:278`, `http.ts:635`, `http.ts:654`), 8 bytes of heap per byte of content. A publication far below 64 MiB can end the process. This branch limits its size; keeping `Uint8Array` in the package is a separate lot, after the landing.
 - [x] `BRJ24-FL3` — `clarification`: a client that stops sending is cut by the HTTP server's own limit (`requestTimeout` 30 s, applied between 30 s and 60 s), which frees the place. A shorter limit of our own would refuse slow uploads accepted today.
+- [ ] `BRJ24-FL5` — `attention`: merging main (cluster-mesh 0.45.1) in `331eaac79` lost the nested `packages/pages/node_modules/@sentropic/cluster-mesh` 0.45.0 entry of the root `package-lock.json`. Root installs then fail (`EUSAGE`, `ERESOLVE`; 20 red checks in run 50974304895). Fixed in #1319 (`JI2-EX6`). At the next merge, take the lock of main and check the root install before any push.
 - [x] `BRJ24-FL4` — `clarification`: after a disconnect during the publication itself, the place is free when that work ends, not before, because its memory is still in use.
 
 ## AI Flaky tests
