@@ -18,6 +18,13 @@ const { ATTRIBUTION, BODY_CODEC } = await import(fromPages.resolve('/srv/pages/s
 
 export const call = http.client(ports.pages);
 
+/** What the program says of each function: its state and how often it started again. */
+export async function functions() {
+  const response = await fetch(`http://127.0.0.1:${ports.health}/functions`, { signal: AbortSignal.timeout(5_000) });
+  const { functions } = await response.json() as { functions: Record<string, { state: string; restarts: number }> };
+  return Object.fromEntries(Object.entries(functions).sort().map(([name, { state, restarts }]) => [name, `${state} ${restarts}`]));
+}
+
 async function startStorage(t: TestContext) {
   const objects = new Map<string, Buffer>();
   const server = createServer(async (req, res) => {
@@ -60,8 +67,9 @@ export async function publish(session: Session, text: string) {
 /**
  * Pins a comment on a page, then reads the thread back. Two comments written at the
  * same moment conflict in PostgreSQL (40001), and Pages answers 503 to one of them
- * without a second try. The traffic suite checks in the database log that each 503 was one. `onConflict` accepts that answer: the same command is sent
- * again, with its idempotency key, at most four times. Without it, a 503 fails.
+ * without a second try. `onConflict` accepts that answer: the same command is sent again,
+ * with its idempotency key, at most four times. Without it, a 503 fails. The traffic suite
+ * then compares the number of these answers with the conflicts in the database log.
  * Returns the check of the thread: exactly this comment, neither lost nor doubled.
  */
 export async function comment({ session, principal }: Session, page: { artifactId: string; releaseId: string }, text: string,

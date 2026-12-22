@@ -3,6 +3,7 @@
 # Run from the repository root, ENV last:
 #   make -f apps/joint/Makefile build-joint-image ENV=test-joint-image
 #   make -f apps/joint/Makefile test-joint-image [SCOPE="tests/image/x.test.ts"] ENV=test-joint-image
+#   make -f apps/joint/Makefile heap-joint-image ENV=test-joint-image
 #   make -f apps/joint/Makefile test-joint-image-remote ENV=test-joint-image
 #   make -f apps/joint/Makefile traffic-joint-image [TRAFFIC_MINUTES=120] [JOINT_TRAFFIC_FUNCTIONS=pages,remote] ENV=test-joint-image
 #   make -f apps/joint/Makefile scan-joint-image ENV=test-joint-image
@@ -27,7 +28,7 @@ JOINT_IMAGE_GATE = JOINT_STACK="sentropic-joint-$(ENV)" JOINT_STACK_RUN_DIR="$(J
 	JOINT_FUNCTIONS="$(JOINT_IMAGE_FUNCTIONS)" REMOTE_PREPARED_DIR="$(JOINT_IMAGE_REPO)/tmp/remote-candidate-run-$(ENV)" \
 	sh "$(JOINT_IMAGE_REPO)/apps/joint/tests/image/fixtures/gate.sh"
 
-.PHONY: check-joint-image-env build-joint-image test-joint-image traffic-joint-image test-joint-image-remote scan-joint-image joint-image-id
+.PHONY: check-joint-image-env build-joint-image test-joint-image heap-joint-image traffic-joint-image test-joint-image-remote scan-joint-image joint-image-id
 check-joint-image-env:
 	@case "$(ENV)" in test-*|e2e-*) ;; *) echo 'A dedicated test ENV is required (ENV=test-joint-*)' >&2; exit 1;; esac
 	@test -n "$(JOINT_IMAGE_REMOTE)" || { echo 'The Dockerfile must pin the published Remote image by digest' >&2; exit 1; }
@@ -42,6 +43,11 @@ joint-image-id: check-joint-image-env
 
 test-joint-image: check-joint-image-env
 	@set -e; for suite in $(or $(patsubst apps/joint/%,%,$(SCOPE)),tests/image/smoke.test.ts); do $(JOINT_IMAGE_GATE) "$$suite"; done
+
+# One thread fills its memory: the other function must not notice.
+heap-joint-image: JOINT_IMAGE_FUNCTIONS = pages,filling-remote
+heap-joint-image: check-joint-image-env
+	@$(JOINT_IMAGE_GATE) tests/image/heap.test.ts
 
 traffic-joint-image: JOINT_IMAGE_FUNCTIONS = $(JOINT_TRAFFIC_FUNCTIONS)
 traffic-joint-image: check-joint-image-env
