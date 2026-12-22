@@ -81,8 +81,10 @@ Build and test one image that holds the published Remote image untouched, Pages 
   - [x] First push; tell the conductor that k8s can try the build.
 
 - [ ] **Lot 2 — Final program (after JI-1) and final Remote image**
-  - [ ] Merge the final `feat/joint-host`.
-  - [ ] Pin the Remote image published after #1314 (main `24a4c1ac2`).
+  - [x] Merge `feat/joint-host` at `92072bebf`.
+  - [ ] Merge its final head after the review of JI-1.
+  - [x] Pin the Remote image published after #1314 (main `24a4c1ac2`): `sha256:d1bc2f85a07ed8eeb87f24e6dc00308c256d3e64b234c155ca5d00fca617a353`.
+  - [ ] Pin the Remote image published after #1316: one line, the last `FROM` of the Dockerfile.
   - [ ] Rerun the Lot 1 gate.
   - [x] Open the draft pull request C.
 
