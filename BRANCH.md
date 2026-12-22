@@ -38,7 +38,7 @@ The SQLite journal of `@sentropic/cluster-mesh` holds one year of events within 
   - Declare exception ID `BRA6-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
 
 ## Feedback Loop
-- `attention`: a commit made with an idempotency key keeps its input text beside its receipt, so a purge of the chain left the text in the file. Fixed in `purge.ts`: the kept input is erased, and a replay of a purged commit is refused instead of answered. Every attempt does it, also one that resumes the job of an older version.
+- `attention`: a commit made with an idempotency key keeps its input text beside its receipt, so a purge of the chain left the text in the file. Fixed in `purge.ts`: the kept input is erased, and a replay of a purged commit is refused instead of answered. Every attempt does it, also one that resumes the job of an older version. A job that an older version already recorded as `erased` is not opened again.
 - `attention`: the whole state stays resident while the service runs, as before, so memory is of the order of the bytes stored. Measured for 50,000 events: a file of 133 MiB, and 372 to 534 MiB for the test process, which also built that state to seed the file. No ceiling is asserted.
 - `attention`: the package version bump asked by `enforce-package-bump` belongs to lane A5.
 
@@ -61,28 +61,29 @@ The SQLite journal of `@sentropic/cluster-mesh` holds one year of events within 
   - [x] Measure the time per event of the current code at several sizes.
 
 - [ ] **Lot 1 — One row per record**
-  - [ ] Comparison of two indexed roots that skips shared subtrees.
-  - [ ] Table `cm_scope_rows`, writer, reader, refusal of malformed rows.
-  - [ ] Backend: flush of the changes only, no transaction without a change, undo without JSON, conversion of version 1 files.
-  - [ ] Physical disposal publishes a new root, and erases the input kept by keyed commits.
-  - [ ] Lock list read again before a loss is declared.
+  - [x] Comparison of two indexed roots that skips shared subtrees.
+  - [x] Table `cm_scope_rows`, writer, reader, refusal of malformed rows.
+  - [x] Backend: flush of the changes only, no transaction without a change, undo without JSON, conversion of version 1 files.
+  - [x] Physical disposal publishes a new root, and erases the input kept by keyed commits.
+  - [x] Lock list read again before a loss is declared.
   - [ ] Lot gate:
     - [ ] `make typecheck-cluster-mesh ENV=test-memory-sqlite-rows`
-    - [ ] `make lint-cluster-mesh ENV=test-memory-sqlite-rows`
+    - [x] `make lint-cluster-mesh ENV=test-memory-sqlite-rows`
     - [ ] **Package tests** (`make test-cluster-mesh SCOPE=<file> ENV=test-memory-sqlite-rows`)
-      - [ ] New: `tests/storage/indexed-changes.spec.ts`
-      - [ ] New: `tests/storage/sqlite-scope-rows.spec.ts`
-      - [ ] New: `tests/storage/sqlite-scope-migration.spec.ts`
-      - [ ] New: `tests/storage/sqlite-volume.spec.ts`
-      - [ ] New: `tests/storage/sqlite-lock-check.spec.ts`
+      - [x] New: `tests/storage/indexed-changes.spec.ts`
+      - [x] New: `tests/storage/sqlite-scope-rows.spec.ts`
+      - [x] New: `tests/storage/sqlite-scope-migration.spec.ts`
+      - [x] New: `tests/storage/sqlite-volume.spec.ts`
+      - [x] New: `tests/storage/sqlite-lock-check.spec.ts`
       - [ ] Updated: `tests/storage/sqlite-crashes.spec.ts` (death in the pre-commit check)
       - [ ] Updated, helper only: `tests/storage/{instance-ownership,sqlite-admission,sqlite-capabilities,sqlite-s0}.spec.ts`
       - [ ] Updated, table list only: `tests/storage/sqlite-fenced-outbox-profiles.spec.ts`, `tests/memory/r12-access-and-degraded.spec.ts`
-      - [ ] Existing, rerun: `SCOPE=tests/storage`, `SCOPE=tests/engram-memory`, `SCOPE=tests/memory`, `SCOPE=tests/live`
+      - [ ] Existing, rerun locally: `SCOPE=tests/storage`
+      - [ ] Existing, rerun in CI of the integrated branch: `SCOPE=tests/engram-memory`, `SCOPE=tests/memory`, `SCOPE=tests/live`
     - [ ] **API tests**: N-A
     - [ ] **UI tests**: N-A
     - [ ] **E2E tests**: N-A
 
 - [ ] **Lot 2 — Final validation**
-  - [ ] Re-read the A6 section of the brief for late corrections.
+  - [x] Re-read the A6 section of the brief for late corrections.
   - [ ] Push the branch and hand over to lane A5.
