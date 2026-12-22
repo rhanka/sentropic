@@ -501,6 +501,11 @@ caps may only go below it, and larger listings belong to dedicated listing
 tools. Hosts must qualify
 a 2 MiB serialized MCP result budget before selecting this capability.
 
+A pointer conflict on `edits` always names `currentReleaseId`. It carries
+`currentSource`, the edited files of that release, only while they fit in the total
+of `get_source` (`sourceTotalBytesMax`). Without it, read that release with
+`artifacts_get_source`: `releaseId` set to `currentReleaseId`, at most 32 `paths` per call.
+
 `POST /fetch_app_source`, `POST /git_attach` and `POST /git_publish` (G0 v3 §1.3,
 §1.4, §2.6; A-LIVE v2 S03) are dispatched through `deps.gitTools`, built with
 `createGitToolService({ bindings, registry, codeRights, git, authorize, build?,
