@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { isArtifactId, type JsonValue } from '../contracts.js';
 import { assertCompiledArtifactsProfile, ArtifactProfileInputError,
   type CompiledArtifactsProfile } from '../profile/index.js';
-import { assertWellFormed, copyJson, freezeDeep, orderedDigest } from '../profile/json.js';
+import { assertWellFormed, freezeDeep, orderedDigest, ownedDigest } from '../profile/json.js';
 
 export const COMMAND_CODEC_VERSION = 'artifacts-command/v1' as const;
 export type CallerIdempotencyKey = string & { readonly __brand: 'caller-key' };
@@ -13,6 +13,11 @@ export interface CommandIdentity {
   readonly commandHash: string;
   readonly codecVersion: typeof COMMAND_CODEC_VERSION;
 }
+/**
+ * Frozen, except the bytes at `payload.files[].bytes` (`Uint8Array`): they are a copy that the
+ * package made before the hash, never the array of the caller. Whoever receives a command must
+ * treat them as read-only.
+ */
 export interface EffectiveArtifactCommand {
   readonly operation: ArtifactCommandOperation;
   readonly scopeBinding: string;
@@ -79,8 +84,18 @@ export function createArtifactCommand(profile: CompiledArtifactsProfile, name: s
   authority: ArtifactCommandAuthority, derivation: ArtifactKeyDerivationBinding,
   envelopeKey?: string, options?: { deferPrecondition: true }): EffectiveArtifactCommand {
   assertCompiledArtifactsProfile(profile);
+  return commandFromNormalized(profile, name, profile.validate(name, args, envelopeKey, options), authority, derivation);
+}
+
+/**
+ * `normalized` must be the value that `profile.validate` returned for `name`: it is a frozen copy
+ * this package owns, so the command and its hash use it as it is, without another copy.
+ */
+export function commandFromNormalized(profile: CompiledArtifactsProfile, name: string,
+  normalized: Readonly<Record<string, JsonValue>>, authority: ArtifactCommandAuthority,
+  derivation: ArtifactKeyDerivationBinding): EffectiveArtifactCommand {
+  assertCompiledArtifactsProfile(profile);
   if (derivation.algorithm !== profile.profile.rules.keyDerivationAlgorithm) throw new Error('profile/derivation mismatch');
-  const normalized = profile.validate(name, args, envelopeKey, options);
   if (!['artifacts_ensure', 'artifacts_publish', 'artifacts_set_access', 'artifacts_delete', 'artifacts_revert',
     'artifacts_commit_upload', 'artifacts_publish_bundle',
     'artifacts_publish_bundle_v2'].includes(name)) throw new ArtifactProfileInputError(true);
@@ -92,12 +107,11 @@ export function createArtifactCommand(profile: CompiledArtifactsProfile, name: s
   assertWellFormed(authority.actorId);
   if (!scopeBinding || !authority.actorId) throw new ArtifactProfileInputError();
   const provenance = { kind: 'inline-original' } as const;
-  const effective = copyJson({ operation, scopeBinding, payload: { ...payload, provenance } }) as unknown as
-    Omit<EffectiveArtifactCommand, 'identity' | 'provenance'>;
+  const effective = { operation, scopeBinding, payload: { ...payload, provenance } };
   const internalKey = derivation.derive({ storageScopeId: scopeBinding, actorId: authority.actorId, operation,
     objectId: operation === 'ensure' ? '' : normalized.artifactId as string,
     callerKey: idempotencyKey as CallerIdempotencyKey });
   if (!/^[0-9a-f]{64}$/.test(internalKey) || !derivation.algorithm) throw new Error('invalid key derivation binding');
   return freezeDeep({ ...effective, provenance, identity: { internalKey,
-    commandHash: commandDigest(effective), codecVersion: COMMAND_CODEC_VERSION } });
+    commandHash: ownedDigest(effective), codecVersion: COMMAND_CODEC_VERSION } });
 }
