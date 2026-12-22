@@ -215,6 +215,7 @@ test('two uploads at the limit at once: the Remote terminal still answers and th
   t.diagnostic(`private memory: ${atRest} MiB before the uploads, ${privateMb} MiB at most`);
   const { peakMb: heapPeakMb, cutMb } = await pagesHeap();
   t.diagnostic(`heap of Pages: ${heapPeakMb} MB at most, ${cutMb - heapPeakMb} MB under the bound that ends its thread`);
+  assert.ok(cutMb - heapPeakMb >= 32, `${heapPeakMb} MB of heap is too close to the ${cutMb} MB that end the thread of Pages`);
   t.diagnostic(`peak ${peakMb} MiB resident; ${refusals} uploads refused once, then accepted; ${checks.length} comments, ${conflicts} more tries after a 503`);
   t.diagnostic(`terminal: ${seen.lines} lines, the slowest after ${seen.slowest} ms, longest silence ${seen.silence} ms`);
   assert.ok(checks.length > 0, 'comments were written during the uploads');
