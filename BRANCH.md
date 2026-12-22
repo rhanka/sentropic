@@ -60,12 +60,12 @@ Keep the content of a published file as bytes from the validation to the storage
 - [x] **Lot 1 — `edits` limits without lists**
   - [x] `src/http.ts`: check counts, paths and types with the schema, sizes from the bytes.
   - [x] `tests/edits-release-limits.test.ts` (new): refusal codes on file count, file size and total size; no list of the release.
-- [ ] **Lot 2 — Bytes from validation to storage**
-  - [ ] `src/profile/json.ts`: package-owned bytes at `files[].bytes`, hash fed in pieces, freeze without typed arrays.
-  - [ ] `src/profile/{validation,validators}.ts`, `src/server/command-identity.ts`, `src/http.ts`, `src/mcp-core.ts`: use them, reuse the validated value.
-  - [ ] `tests/content-bytes.test.ts` (new): refusals, ownership, mutation, memory per byte of content.
-  - [ ] `tests/command-identity.test.ts`, `tests/capability-profile.test.ts` (updated): the normalized content is a `Uint8Array`.
-  - [ ] Lot gate: `make typecheck-artifacts lint-artifacts test-artifacts ENV=test-artifacts-bytes`
+- [x] **Lot 2 — Bytes from validation to storage**
+  - [x] `src/profile/json.ts`: package-owned bytes at `files[].bytes`, hash fed in pieces, freeze without typed arrays.
+  - [x] `src/profile/{validation,validators}.ts`, `src/server/command-identity.ts`, `src/http.ts`, `src/mcp-core.ts`: use them, reuse the validated value.
+  - [x] `tests/content-bytes.test.ts` (new): refusals, ownership, mutation, memory per byte of content.
+  - [x] `tests/{command-identity,capability-profile,parameters}.test.ts` (updated): the normalized content is a `Uint8Array`.
+  - [x] Lot gate: `make typecheck-artifacts lint-artifacts test-artifacts ENV=test-artifacts-bytes`
 - [ ] **Lot 3 — Release entries**
   - [ ] `package.json`, `CHANGELOG.md`, `ARTIFACTS_PROVIDER_VERSION`, locks, selected fixture, the five pins of AB-EX2.
 - [ ] **Lot N — Final validation**

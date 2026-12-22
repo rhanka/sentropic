@@ -410,6 +410,11 @@ The server encodes `text` as UTF-8 before calculating digests and byte sizes:
 Use `bytes` for binary formats such as PNG or PDF. Both fields together, neither
 field, a non-string `text`, or a non-text MIME type with `text` are rejected.
 
+Inside the package, content is a `Uint8Array` from the validation to the storage. The command
+hash still covers the list of integers, so a retry of an earlier command keeps its identity.
+Only bytes that the package made itself are accepted in that form: a typed array sent by a
+caller is refused with `invalid_request`.
+
 Content responses include `Cross-Origin-Resource-Policy: same-origin`, preventing
 cross-origin no-CORS resource embedding even between sibling subdomains sharing
 a registrable domain. Assets within the same artifact origin remain loadable.
