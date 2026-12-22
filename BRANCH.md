@@ -36,7 +36,7 @@ Assemble the five memory lanes of `@sentropic/cluster-mesh` into one working loc
 - `BRMEM5-EX3` `acknowledge` (approved by the conductor on 21/12): `.github/workflows/ci.yml`, job `validate-cluster-mesh`, step `Qualify the isolated package lane`: add `if: ${{ !cancelled() }}`; and that exact value in the list of `scripts/ci/package-qualification-dag.test.mjs`. Reason: a red test in the Node 22 or 24.15 step hides the memory suites, as on `a7ee4a5a7`. Impact: the lane also runs after an earlier step failed; the job stays red. If the candidates are missing, the lane fails at once on its own check. No order changes. Rollback: remove both.
 - `attention`: main carries 0.45.1; #1311 claims 0.46.0. The conductor confirms at merge time that 0.47.0 is still the next free version.
 
-- `attention`: the assembly of 21/12, 23:45 (heads in Lot 2) was pushed before its local typecheck and tests, on the decision of the conductor: the workstation was busy. The CI of the PR is its first check.
+- `acknowledge`: the approved heads of A1 and A3+A4 did not compile together (`writePrivateFile`, CI on `ef88cc5ba`). On the decision of the conductor, this branch gives back the optional `replaceable` in `src/memory-host/paths.ts` (A1), for the session note only, with `tests/memory-host/paths-sync.spec.ts`.
 
 ## AI Flaky tests
 - N-A: no test calls a model.
@@ -66,9 +66,9 @@ Assemble the five memory lanes of `@sentropic/cluster-mesh` into one working loc
 - [ ] **Lot 2 — Merge of the lanes** (heads assembled early to find misfits; a box is checked when the approved head is merged)
   - [x] A6 `feat/memory-sqlite-rows`, approved head `4f3e80627`
   - [ ] S1 `feat/mesh-local-service`, assembled at `9bf188f84`
-  - [ ] A1 `feat/memory-host-core`, assembled at `915fc174f`
+  - [x] A1 `feat/memory-host-core`, approved head `915fc174f`
   - [ ] A2 `feat/memory-host-recall`, assembled at `f8e27d7b1`
-  - [ ] A3 and A4 `feat/memory-host-hooks`, assembled at `886a6c346`
+  - [x] A3 and A4 `feat/memory-host-hooks`, approved head `886a6c346`
 - [ ] **Lot 3 — Release**
   - [x] `package.json`: command `cluster-mesh`, published files, version 0.47.0; root `package-lock.json`.
   - [x] `CHANGELOG.md`, `src/memory/host-entry.ts`, `src/modules/catalog.ts`.
