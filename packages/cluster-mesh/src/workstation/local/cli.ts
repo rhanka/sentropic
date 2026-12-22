@@ -5,12 +5,14 @@ import { fileURLToPath } from 'node:url';
 import { callLocalSocket, LocalCallError } from './client.js';
 import type { LocalModuleStatus } from './module-process.js';
 import type { LocalServiceStatus } from './service.js';
-import { assertPrivateDirectory, localServicePaths } from './paths.js';
+import { assertPrivateDirectory, assertRecoverableFilesystem, assertSocketPathLength, localServicePaths } from './paths.js';
 
 // Only light imports above: hooks go through this file at every turn of a CLI.
 
 const [DONE, FAILED, USAGE, ALREADY_RUNNING] = [0, 1, 2, 3];
-const CONTROL_CALL_MS = 50_000;
+/** `status` answers at once. A change waits for the module. */
+const STATUS_CALL_MS = 3_000;
+const CHANGE_CALL_MS = 50_000;
 const USAGE_TEXT = `Usage: cluster-mesh <command>
   serve                              run the local service, sentropic-mesh
   status [--json]                    show the service and its modules
@@ -60,17 +62,24 @@ function codeOf(error: unknown): string {
 const control = (deps: LocalCliDeps, operation: string, module?: string): Promise<LocalServiceStatus> =>
   callLocalSocket(localServicePaths(deps.env, deps.uid).controlSocket, deps.uid,
     { operation, ...(module === undefined ? {} : { message: { module } }) },
-    { timeoutMs: CONTROL_CALL_MS }) as Promise<LocalServiceStatus>;
+    { timeoutMs: operation === 'status' ? STATUS_CALL_MS : CHANGE_CALL_MS }) as Promise<LocalServiceStatus>;
 
 /** Standby is healthy too: the same program already serves from outside this service. */
 const isUp = ({ state }: LocalModuleStatus): boolean => state === 'serving' || state === 'standby';
 
+const isOpening = ({ state }: LocalModuleStatus): boolean => state === 'starting' || state === 'restarting';
+
 function describe(status: LocalServiceStatus): string[] {
+  const opening = Object.values(status.modules).some(isOpening);
   return [`service: running, pid ${status.pid}, since ${status.startedAt}`,
-    ...Object.entries(status.modules).map(([name, { enabled, state, pid, failures, reason }]) =>
-      `${name}: ${enabled ? 'enabled' : 'disabled'}, ${state}${pid ? `, pid ${pid}` : ''}`
-      + `${failures ? `, failures ${failures}` : ''}${reason ? `, reason ${reason}` : ''}`)];
+    ...Object.entries(status.modules).map(([name, { enabled, state, degraded, pid, failures, reason }]) =>
+      `${name}: ${enabled ? 'enabled' : 'disabled'}, ${state}${degraded ? ', degraded' : ''}${pid ? `, pid ${pid}` : ''}`
+      + `${failures ? `, failures ${failures}` : ''}${reason ? `, reason ${reason}` : ''}`),
+    ...(opening ? ['A module is not ready yet: run `cluster-mesh status` again in a moment.'] : [])];
 }
+
+const NOT_RETRIED: ReadonlySet<string> = new Set(
+  ['local-path-unsafe', 'local-path-too-long', 'local-state-filesystem-unsupported', 'module-settings-invalid']);
 
 async function serve(deps: LocalCliDeps): Promise<number> {
   const { serveLocal } = await import('./service.js');
@@ -82,7 +91,7 @@ async function serve(deps: LocalCliDeps): Promise<number> {
     deps.err(`sentropic-mesh: ${code}`);
     if (code === 'service-already-running' || code === 'local-socket-in-use') return ALREADY_RUNNING;
     // The unit file does not retry these: only the owner can repair them.
-    return code === 'local-path-unsafe' || code === 'module-settings-invalid' ? USAGE : FAILED;
+    return NOT_RETRIED.has(code) ? USAGE : FAILED;
   }
 }
 
@@ -118,12 +127,22 @@ async function doctor(deps: LocalCliDeps): Promise<number> {
       return undefined;
     }
   };
-  await check('state folder', () => assertPrivateDirectory(paths.stateDir, deps.uid));
-  await check('runtime folder', () => assertPrivateDirectory(paths.runtimeDir, deps.uid));
+  await check('state folder', () => {
+    assertPrivateDirectory(paths.stateDir, deps.uid);
+    assertRecoverableFilesystem(paths.stateDir);
+  });
+  await check('runtime folder', () => {
+    assertSocketPathLength(paths.controlSocket);
+    assertPrivateDirectory(paths.runtimeDir, deps.uid);
+  });
   const status = await check('service', () => control(deps, 'status')) as LocalServiceStatus | undefined;
   for (const [name, module] of Object.entries(status?.modules ?? {})) {
     if (!module.enabled) deps.out(`off   ${name}`);
-    else await check(name, () => { if (!isUp(module)) throw new LocalCallError(module.reason ?? module.state); });
+    else if (isOpening(module)) {
+      healthy = false;
+      deps.out(`wait  ${name}: ${module.state}${module.reason ? `, reason ${module.reason}` : ''}`);
+    } else await check(name, () => { if (!isUp(module)) throw new LocalCallError(module.reason ?? module.state); });
+    if (module.degraded) deps.out(`warn  ${name}: degraded, failures ${module.failures}`);
   }
   if (status?.modules.memory.enabled) {
     await check('memory socket', () => callLocalSocket(paths.memorySocket, deps.uid, { operation: 'status' }, { timeoutMs: 5_000 }));

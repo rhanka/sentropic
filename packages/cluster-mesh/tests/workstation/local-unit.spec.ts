@@ -1,4 +1,8 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const assets = new URL('../../assets/', import.meta.url);
@@ -22,12 +26,35 @@ describe.skipIf(!existsSync(assets))('sentropic-mesh.service', () => {
     expect(values('KillMode')).toEqual(['process']);
     expect(values('OOMPolicy')).toEqual(['continue']);
     expect(Number(values('TimeoutStopSec')[0])).toBe(15);
-    expect(values('MemoryMax')).toEqual([]);
+    // A limit of the unit would be shared by both modules, so messaging puts its own on a scope.
+    expect(settings.map(([name]) => name).filter((name) => /^(Memory|CPU|IO|Tasks)/.test(name))).toEqual([]);
+    expect(values('Environment')).toContain('"SENTROPIC_MESH_MESSAGING_LIMITS=CPUWeight=1000 MemoryHigh=8G MemoryMax=10G"');
   });
 
-  it('retries a crash, but neither a second service nor a setup error', () => {
+  it('retries a crash without end, but neither a second service nor a setup error', () => {
     expect(values('Restart')).toEqual(['on-failure']);
     expect(values('RestartPreventExitStatus')).toEqual(['2 3']);
+    // Zero must be written: without this line, the user manager applies its own limit.
+    expect(values('StartLimitIntervalSec')).toEqual(['0']);
+    expect(text.indexOf('StartLimitIntervalSec')).toBeLessThan(text.indexOf('[Service]'));
+  });
+
+  // It only reads the file: nothing is installed or loaded.
+  it.skipIf(spawnSync('systemd-analyze', ['--version']).status !== 0)('is a unit that systemd accepts', () => {
+    const home = mkdtempSync(join(tmpdir(), 'mesh-unit-'));
+    try {
+      for (const name of ['node', 'bin/cluster-mesh']) {
+        const file = join(home, '.local/share/sentropic/mesh', name);
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, '#!/bin/sh\n', { mode: 0o755 });
+      }
+      const { status, stderr } = spawnSync('systemd-analyze', ['--user', '--recursive-errors=no', 'verify',
+        fileURLToPath(new URL('local/sentropic-mesh.service', assets))],
+      { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: home, XDG_RUNTIME_DIR: home, XDG_CONFIG_HOME: home } });
+      expect([status, stderr]).toEqual([0, '']);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it('sets nothing that would break messaging or its sessions', () => {
@@ -47,14 +74,21 @@ describe('local service sources', () => {
   const files = readdirSync(sources).filter((name) => name.endsWith('.ts'))
     .map((name) => [name, readFileSync(new URL(name, sources), 'utf8')] as const);
 
-  it('import only Node built-ins, their own folder and the shared lock', () => {
+  it('import only Node built-ins, their own folder and the shared lock and folder sync', () => {
     expect(files).toHaveLength(9);
     for (const [name, text] of files) {
       const imports = [...text.matchAll(/(?:from|import)\s*\(?\s*'([^']+)'/g)].map((match) => match[1]!);
       const others = imports.filter((path) => !/^node:(fs|os|path|url|net|child_process)$/.test(path)
-        && !/^\.\/[a-z-]+\.js$/.test(path) && path !== '../shared/locks.js');
+        && !/^\.\/[a-z-]+\.js$/.test(path) && !/^\.\.\/shared\/(locks|durable)\.js$/.test(path));
       expect([name, others]).toEqual([name, []]);
     }
+  });
+
+  it('trust the same filesystems as the shared lock, which does not export its list', () => {
+    const lists = [new URL('paths.ts', sources), new URL('../shared/locks.ts', sources)]
+      .map((file) => /new Set\(\[(0x[^\]]+)\]\)/.exec(readFileSync(file, 'utf8'))?.[1]);
+    expect(lists[0]).toBeDefined();
+    expect(lists[0]).toBe(lists[1]);
   });
 
   it('listen on a path only', () => {

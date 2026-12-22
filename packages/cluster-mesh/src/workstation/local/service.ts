@@ -1,12 +1,13 @@
-import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { syncDirectory } from '../shared/durable.js';
 import { LockTimeoutError, withLock } from '../shared/locks.js';
 import { controlHandler } from './control.js';
 import { messagingModule } from './messaging.js';
-import { ModuleProcess, type LocalModuleName, type LocalModuleStatus, type ModuleSpec, type SpawnModule }
+import { ModuleProcess, STOP_GRACE_MS, type LocalModuleName, type LocalModuleStatus, type ModuleSpec, type SpawnModule }
   from './module-process.js';
-import { ensurePrivateDirectory, localServicePaths } from './paths.js';
+import { assertRecoverableFilesystem, ensurePrivateDirectory, localServicePaths } from './paths.js';
 import { listenLocal, LocalRefusal } from './server.js';
 
 export const LOCAL_MODULES: readonly LocalModuleName[] = ['memory', 'messaging'];
@@ -16,6 +17,7 @@ const SETTINGS_VERSION = 'sentropic.local-modules/v1';
 const SETTLE_MS = 25_000;
 /** A stop of 10 s at most, then the wait above. */
 export const CONTROL_TIMEOUT_MS = 45_000;
+const LOCK_RECOVERY_MS = 30_000;
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -61,17 +63,40 @@ function writeEnabled(stateDir: string, uid: number, name: LocalModuleName, on: 
   const enabled = new Set(readEnabled(stateDir, uid));
   if (on) enabled.add(name); else enabled.delete(name);
   const temporary = `${settingsFile(stateDir)}.${process.pid}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify({ schemaVersion: SETTINGS_VERSION, enabled: [...enabled] })}\n`, { mode: 0o600 });
+  const descriptor = openSync(temporary, 'w', 0o600);
+  try {
+    writeFileSync(descriptor, `${JSON.stringify({ schemaVersion: SETTINGS_VERSION, enabled: [...enabled] })}\n`);
+    fsyncSync(descriptor);
+  } finally {
+    closeSync(descriptor);
+  }
   renameSync(temporary, settingsFile(stateDir));
+  syncDirectory(stateDir);
+}
+
+function isAlive(pid: number | undefined): boolean {
+  if (pid === undefined) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
 }
 
 /** One holder per state folder. The lock of a dead holder is recovered, with a proof of its death. */
 async function holdingService<T>(stateDir: string, uid: number, action: () => Promise<T>): Promise<T> {
   ensurePrivateDirectory(stateDir, uid);
-  try {
-    return await withLock(join(stateDir, 'service.lock'), action, { timeoutMs: 1_000 });
-  } catch (error) {
-    throw error instanceof LockTimeoutError ? new LocalRefusal('service-already-running') : error;
+  const deadline = Date.now() + LOCK_RECOVERY_MS;
+  for (;;) {
+    try {
+      return await withLock(join(stateDir, 'service.lock'), action, { timeoutMs: 1_000 });
+    } catch (error) {
+      if (!(error instanceof LockTimeoutError)) throw error;
+      if (isAlive(error.lastSeenOwner?.pid)) throw new LocalRefusal('service-already-running');
+      // The holder is dead. On a busy disk, its lock can take longer than 1 s to recover.
+      if (Date.now() >= deadline) throw new LocalRefusal('service-lock-not-recovered');
+    }
   }
 }
 
@@ -89,7 +114,7 @@ function memoryModule(env: Env): ModuleSpec {
   return {
     name: 'memory',
     serving: 'signal',
-    stopGraceMs: 10_000,
+    stopGraceMs: STOP_GRACE_MS,
     launch: () => {
       if (!existsSync(entry)) throw new LocalRefusal('memory-not-installed');
       return {
@@ -111,20 +136,26 @@ export interface ServeOptions {
 }
 
 /** Runs the service until `stop`. It opens one Unix socket and no network listener. */
-export function serveLocal(options: ServeOptions): Promise<void> {
+export async function serveLocal(options: ServeOptions): Promise<void> {
   const { env, uid, stop } = options;
   const { stateDir, controlSocket } = localServicePaths(env, uid);
+  ensurePrivateDirectory(stateDir, uid);
+  assertRecoverableFilesystem(stateDir);
   return holdingService(stateDir, uid, async () => {
     const enabled = new Set(readEnabled(stateDir, uid));
     const modules = new Map((options.modules ?? [memoryModule(env), messagingModule(env)])
       .map((spec) => [spec.name, new ModuleProcess(spec, options.spawnModule)] as const));
     const startedAt = new Date().toISOString();
     const queues = new Map<LocalModuleName, Promise<void>>();
+    /** No process may start once the stop has begun: nothing would wait for its end. */
+    const refuseWhenStopping = (): void => { if (stop.aborted) throw new LocalRefusal('service-stopping'); };
     /** One change at a time per module, so that two commands cannot start it twice. */
     const change = async (name: LocalModuleName, action: (module: ModuleProcess) => Promise<void>): Promise<LocalServiceStatus> => {
-      if (stop.aborted) throw new LocalRefusal('service-stopping');
       const module = modules.get(name)!;
-      const next = (queues.get(name) ?? Promise.resolve()).then(() => action(module));
+      const next = (queues.get(name) ?? Promise.resolve()).then(() => {
+        refuseWhenStopping();
+        return action(module);
+      });
       queues.set(name, next.catch(() => {}));
       await next;
       await module.settled(SETTLE_MS);
@@ -148,14 +179,16 @@ export function serveLocal(options: ServeOptions): Promise<void> {
       }),
       restart: (name) => change(name, async (module) => {
         if (!enabled.has(name)) throw new LocalRefusal('module-disabled');
-        await module.restart();
+        await module.stop();
+        refuseWhenStopping();
+        module.start();
       }),
     };
     const control = await listenLocal({
       socketPath: controlSocket, uid, handle: controlHandler(service), callTimeoutMs: CONTROL_TIMEOUT_MS,
     });
     try {
-      for (const [name, module] of modules) if (enabled.has(name)) module.start();
+      for (const [name, module] of modules) if (enabled.has(name) && !stop.aborted) module.start();
       options.onReady?.(service);
       if (!stop.aborted) await new Promise<void>((resolve) => { stop.addEventListener('abort', () => resolve(), { once: true }); });
     } finally {
