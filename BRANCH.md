@@ -29,6 +29,7 @@ Build and test one image that holds the published Remote image untouched, Pages 
   - `apps/joint/src/**`, `apps/joint/Makefile`, `apps/joint/package.json`, `apps/joint/tsconfig.json` (lane JI-1)
   - `.security/vulnerability-register.yaml`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `package-lock.json` (JI2-EX6)
   - `scripts/ci/base-images-allowlist.json` (JI2-EX1)
   - `scripts/ci/consumer-boundaries.json` (JI2-EX2)
   - `.github/workflows/ci.yml` (JI2-EX3)
@@ -43,6 +44,7 @@ Build and test one image that holds the published Remote image untouched, Pages 
 - [x] JI2-EX3 `acknowledge`: jobs `validate-joint` and `publish-joint-image` (switched on for main by decision of the conductor, 21 December) in `ci.yml`. J2-2 released the file on 21 December, before the merge of pull request A. Impact: one more PR job. Rollback: remove the two jobs.
 - [x] JI2-EX4 `acknowledge`: the commit that replaces the previous `BRANCH.md` exceeds 150 lines, because it removes the plan of a merged branch.
 - [x] JI2-EX5 `acknowledge`: `scripts/ci/ci-dag.test.mjs` (one job name, `publish-joint-image`, in the list of jobs that may hold registry credentials), `scripts/ci/publish-joint-image.mjs` and `scripts/ci/publish-joint-image.test.mjs` (new), `scripts/ci/ci-expected-results.test.mjs` line 98 (28 validators become 29). Reason: our CI publishes the joint image, k8s has no right to push packages. Impact: one job, on a push to main only. Rollback: remove the job, the two files and the name. Approved by the conductor on 21 December; the review looks at the guard change in particular.
+- [x] JI2-EX6 `acknowledge`: one entry in the root `package-lock.json`, `packages/pages/node_modules/@sentropic/cluster-mesh` 0.45.0, identical to the one in `packages/pages/package-lock.json`. Reason: main `1abc568cd` moves the workspace to 0.45.1 while Pages asks for exactly 0.45.0, and the merged lock was refused (`ERESOLVE`, `test-remote-workspace`). Impact: root installs only; the joint image installs Pages from its own lock and keeps 0.45.0 in both trees. Rollback: remove the entry when Pages follows the workspace version. Approved by the conductor on 21 December.
 - [x] JI2-FB1 `closed`: on main, Pages pins cluster-mesh 0.30.0 and Remote ships 0.45.0. With pull request A merged here, both trees hold 0.45.0 and the gate is green.
 - [x] JI2-FB2 `clarification`: no stand-in is committed. The branch builds on the JI-1 skeleton `4dcbc6d58`, whose rows JI1-D1 to JI1-D5 stay in the plan of `feat/joint-host` and go to the pull request text.
 - [ ] JI2-FB3 `attention`: Pages answers 503 to a comment written at the same moment as another one of the same user (PostgreSQL 40001, no second try in `server/comments` nor in the cluster-mesh transactions). In 2 min with two writers: 559 pages, 1200 answers 503. Not caused by the image; the traffic gate sends the command again with its idempotency key and prints the count.
