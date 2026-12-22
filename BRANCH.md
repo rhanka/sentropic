@@ -1,14 +1,14 @@
-# Feature: Follow-ups of the shared process, before the joint trial (`feat/pages-line-followups`)
+# Feature: Follow-ups of the shared process, artifacts 0.2.36 and the terminal event of a turn (`feat/pages-line-followups`)
 
 ## Objective
 - [ ] Bound the memory of the requests that wait beside a large upload, stop a comment from failing for a moment of load, and answer clearly when a path is already staged.
-- [ ] In the same pull request, once #1322 is published: Pages on `@sentropic/artifacts` 0.2.36, and its limits measured again.
+- [ ] Bring #1324 and #1322 in, so that CI runs once: the terminal event of a session turn reaches every reader, and `@sentropic/artifacts` 0.2.36 keeps file content as bytes.
 
 ## Scope / Guardrails
 - [x] Branch created from `fb6b4016f` (main after #1321); isolated clone `tmp/clones/pages-upload-limit`.
 - [x] Make-only; `DOCKER_CONTEXT=kiri`; API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 `ENV=test-pages-upload-limit` last. One heavy run at a time, through the shared queue.
 - [x] Commits of at most 150 changed lines; no attribution trailer; no force-push; no merge to main.
-- [ ] No pull request before the signal of the conductor: the owner has not accepted this one yet.
+- [x] The owner approved the merge of #1323, #1324 and #1322. The conductor merges.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths**:
@@ -16,8 +16,10 @@
   - `packages/pages/server/{body-admission.ts,router.ts,app.ts}`, `packages/pages/server/v1/artifact-routes.ts`
   - `packages/pages/tests/{body-admission,artifact-routes,comments-listings}.test.ts`, `packages/pages/tests/fixtures/upload-site.ts`
   - `apps/joint/tests/image/peak.test.ts`, `apps/joint/tests/image/fixtures/stack.ts`
-  - After #1322: `packages/pages/package.json`, its lock and the root lock
-- **Forbidden Paths**: every other path, including `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `packages/artifacts/**` and `packages/cluster-mesh/**`.
+  - By merge, never edited here: the files of #1324 (`api/src/services/chat/session-turn-host.ts`, `api/tests/api/session-turn-stream-end.test.ts`)
+  - By merge, never edited here: the files of #1322 (`packages/artifacts/**`, both locks, `api/src/services/mcp/cluster-registry.ts` and three API tests, `packages/cluster-mesh/tests/packaging/{artifacts-tuple.spec.ts,fixtures/selected/**}`)
+  - By merge, never edited here: everything of `origin/main` `50be98b27` (#1311, cluster-mesh 0.48.0)
+- **Forbidden Paths**: every other path, including `Makefile`, `docker-compose*.yml` and `.cursor/rules/**`. Files that come by merge are never edited here.
 - **Conditional Paths** (`BRPLF-EXn` required): `packages/pages/shell/svelte/src/reader-comments.ts`.
 - **Exception process**:
   - [x] `BRPLF-EX1` (approved by the conductor): `packages/pages/shell/svelte/src/reader-comments.ts`, the page sends a refused comment request again.
@@ -38,6 +40,8 @@
 - [x] `BRPLF-FL7` — `clarification`: the comment form blocks a second send while the first one runs. `CommentComposer.svelte` of `@sentropic/design-system-svelte` 0.73.0, the installed version: `submitBody` sets `internalSubmitting` before any `await` and returns at once while it is set; the text, both buttons and the keyboard shortcut are blocked.
 - [x] `BRPLF-FL8` — `clarification`: a connection lost after the comment was recorded made a duplicate when the person posted again. A draft now keeps its ids until a definitive answer. Seen red on PostgreSQL first. A page reload loses these ids, and the draft with them.
 - [ ] `BRPLF-FL6` — `attention`: with artifacts 0.2.34, Pages stays without an answer for 1159 ms at most during an upload at the limit (four runs on a workstation), and 1212 ms at most beside a full line (three runs). PostgreSQL ends an idle transaction of the comments after 1 s. To compare with 0.2.36.
+- [x] `BRPLF-FL9` — `clarification`: three merge commits, `origin/main` `50be98b27`, #1324 `164f5ae26` and #1322 `1e817ea34`. Only `BRANCH.md` was in conflict. The locks and the packaging fixture merged by themselves and keep both versions: artifacts 0.2.36, cluster-mesh 0.48.0.
+- [ ] `BRPLF-FL10` — `deferred`: Pages still installs artifacts 0.2.34 and cluster-mesh 0.45.0 from the registry, so it gains nothing from 0.2.36 yet. A later pull request takes 0.2.36 once it is published: `packages/pages/package.json`, the root lock and the version pinned by `tests/artifacts-host.test.ts`. It then measures the limits and the silence of Pages again (`BRPLF-FL6`).
 
 ## AI Flaky tests
 - [x] N-A: no AI provider in this scope.
@@ -45,7 +49,7 @@
 ## Orchestration Mode (AI-selected)
 - [x] **Mono-branch + cherry-pick**
 - [ ] **Multi-branch**
-- Rationale: one small lot, one test cycle. The change of `packages/artifacts` belongs to #1322.
+- Rationale: three reviewed pull requests, one test cycle.
 
 ## UAT Management (in orchestration context)
 - No UAT on this branch. The owner checks preprod after the joint image is deployed.
@@ -54,7 +58,7 @@
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Read the review of #1321, its four minor points, and declare scope and exceptions.
 
-- [ ] **Lot 1 — The waiting line**
+- [x] **Lot 1 — The waiting line (#1323)**
   - [x] A request whose client has just left never gets the place.
   - [x] The line is bounded by the JSON that it holds (`BRPLF-FL1`).
   - [x] The 413 says that text and other files are counted together.
@@ -64,20 +68,23 @@
     - [x] `make test-pages SCOPE="tests/body-admission.test.ts" API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
     - [x] `make -f apps/joint/Makefile peak-joint-image API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
 
-- [ ] **Lot 2 — Clear answers**
+- [x] **Lot 2 — Clear answers (#1323)**
   - [x] 409 `path_already_staged`, seen red (500) on PostgreSQL first.
   - [x] The page sends a refused comment request again: same key, three tries at most, only for the two answers of the comments storage.
   - [x] Against PostgreSQL: one comment, whether the first try was recorded or not; an error after three tries.
   - [x] Lot gate:
     - [x] `make -f packages/pages/Makefile test-pages-db SCOPE="tests/comments-listings.test.ts tests/artifact-routes.test.ts" PAGES_TEST_APPARMOR=unconfined API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
 
-- [ ] **Lot 3 — Pages on `@sentropic/artifacts` 0.2.36** (after #1322 is published)
-  - [ ] Version and locks; the root install is checked before any push.
-  - [ ] Measure the largest publication and the largest edited release again, then set the limits in `server/body-admission.ts`.
-  - [ ] Measure how long a large publication holds the server, with the peak test.
+- [x] **Lot 3 — Terminal event of a session turn (#1324)**
+  - [x] The end of a turn is delivered to every reader; `api/tests/api/session-turn-stream-end.test.ts` was red first.
+  - [x] Merged unchanged from its reviewed head.
 
-- [ ] **Lot 4 — Final validation**
+- [x] **Lot 4 — `@sentropic/artifacts` 0.2.36 (#1322)**
+  - [x] Content stays bytes from the validation to the storage, with the same command hash and the same refusals.
+  - [x] Merged unchanged from its reviewed head; versions, locks and the packaging fixture checked line by line against both sides.
+
+- [ ] **Lot 5 — Final validation**
   - [x] `make typecheck-pages lint-pages API_PORT=8766 UI_PORT=5166 MAILDEV_UI_PORT=1066 ENV=test-pages-upload-limit`
-  - [x] Full Pages suite with PostgreSQL before lot 3: 400 passed, 2 expected skips.
-  - [ ] The same suite again after lot 3.
+  - [x] Full Pages suite with PostgreSQL before the three merges: 400 passed, 2 expected skips.
+  - [ ] The suites of the touched packages after the three merges.
   - [ ] CI green, with the peak step of `validate-joint`.
