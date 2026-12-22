@@ -29,7 +29,7 @@ wiring-adapted in the equivalence proof.
 
 - `core/src/` — shared ports and profile contracts.
 - `server/` — HTTP server, router, adapters, v1 artifacts integration,
-  comments integration (with its nested `server/comments` lock), and applied
+  comments integration, and applied
   SQL migrations (`server/v1/migrations/`).
 - `shell/svelte/` — browser shell, host, and entry point (`serve.ts`).
 - `tests/` — `node --test` suites ported from `apps/pages/tests`.

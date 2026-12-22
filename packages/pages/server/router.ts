@@ -40,6 +40,12 @@ const unsupportedRequestMethods = new Set(['CONNECT', 'TRACE', 'TRACK']);
 // the form limit would let one JSON body take several hundred MiB of heap.
 const publicationJsonLimit = 65 * 1024 * 1024;
 
+/** The body limit of a route that accepts publications, or undefined for any other path. */
+export function publishBodyLimit(path: string) {
+  if (path === '/upload/publish') return ZIP_LIMITS.maxRequestBytes;
+  if (path === pagesMcpPath || /^\/api\/artifacts_publish(?:_bundle(?:_v2)?)?$/.test(path)) return publicationJsonLimit;
+}
+
 export const permissionsPolicy = 'publickey-credentials-get=(), publickey-credentials-create=()';
 export const rawCsp = (site: string) => `sandbox allow-scripts allow-same-origin; default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; media-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors ${site}`;
 
@@ -158,6 +164,22 @@ async function body(req: IncomingMessage, limit: number) {
     chunks.push(chunk);
   }
   return Buffer.concat(chunks, length);
+}
+
+// Read and drop what is left of a refused upload. Answering while the client is
+// still sending closes the socket and hides the refusal. Nothing is retained, so
+// an anonymous caller costs bandwidth, never memory.
+export async function drainBody(req: IncomingMessage, limit: number) {
+  if (req.complete || Number(req.headers['content-length']) > limit) return;
+  let length = 0;
+  try {
+    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+      length += chunk.length;
+      if (length > limit) return;
+    }
+  } catch {
+    // The client went away: there is nobody left to answer.
+  }
 }
 
 async function json(req: IncomingMessage, limit = jsonLimit): Promise<Record<string, unknown>> {
@@ -881,8 +903,7 @@ export function createSiteRouter(options: SiteOptions) {
       }
     }
     if (artifactsRoute) {
-      const canPublish = path === pagesMcpPath || /^\/api\/artifacts_publish(?:_bundle(?:_v2)?)?$/.test(path);
-      const result = await artifactsRoute(webRequest(route), () => json(route.req, canPublish ? publicationJsonLimit : jsonLimit));
+      const result = await artifactsRoute(webRequest(route), () => json(route.req, publishBodyLimit(path) ?? jsonLimit));
       if (result) return result;
     }
     if (isComments && !comments.enabled) return notFound();
