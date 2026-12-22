@@ -66,7 +66,6 @@ class MemoryProofSource implements StepUpProofSource {
 }
 
 function makeBrokerHarness(options: {
-  readonly grantLifetime?: number;
   readonly beforeAppend?: (row: BrokerReceipt) => Promise<void>;
   readonly auditTimeoutMs?: number;
   readonly sessionExpiresAtMs?: number;
@@ -190,7 +189,7 @@ function makeBrokerHarness(options: {
       targetId: buildOperateAcquireTargetId('remote-preprod', client.conn.connectionId, chal.acquireChallengeId!),
       binding: { kind: 'connection', value: client.conn.connectionId },
       expiresAtMs: clock.now() + 300_000,
-      authorizationExpiresAtMs: options.grantLifetime ? clock.now() + options.grantLifetime : session.expiresAt,
+      authorizationExpiresAtMs: session.expiresAt,
       acr: passkeyFreshAcr,
       amr: ['hwk', 'user', 'mfa'],
       authTime: Math.floor(clock.now() / 1000),
@@ -1514,7 +1513,6 @@ for (const race of ['kill', 'quarantine', 'expiry', 'takeover', 'opt-out', 'revi
     const release = Promise.withResolvers<void>();
     const h = makeBrokerHarness({
       auditTimeoutMs: 1000,
-      grantLifetime: 300_000,
       async beforeAppend(row) {
         if (row.event === 'sx-input-intent') {
           writing.resolve();
@@ -1548,7 +1546,7 @@ for (const race of ['kill', 'quarantine', 'expiry', 'takeover', 'opt-out', 'revi
     switch (race) {
       case 'kill': h.broker.killAll(); break;
       case 'quarantine': await h.controlState.restrict('quarantined'); break;
-      case 'expiry': h.clock.advance(301_000); break;
+      case 'expiry': h.clock.advance(15 * 60_000); break;
       case 'takeover':
         h.trunk.receive({ t: 'term.ctl.state', ch, sid: view.sid, generation: 1,
           incarnation: 'inc-1', state: 'taken-back', epoch: 1 });
