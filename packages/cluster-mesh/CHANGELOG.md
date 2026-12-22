@@ -14,6 +14,15 @@
   once the lock is held, so it runs once or not at all. Exclusion, lock
   order and the refusal returned when the wait expires are unchanged.
   The synchronous functions used by the CLI are unchanged.
+- `h2a remote`: a handshake the broker refuses with a retryable `err`
+  (`recovery-required`, `broker-fence-pending`,
+  `broker-generation-unconfirmed`) is now written to
+  `link-status.json` as `disconnected` with its code, at every
+  attempt. Before, the file kept `stopped` / `up` and nothing showed
+  the refusal. The `status` line names the reason of a disconnected
+  link, and for `recovery-required` it says that the owner must
+  confirm the recovery on the site page (new field
+  `status.linkAdvice`, `null` otherwise).
 
 ## 0.48.1
 
