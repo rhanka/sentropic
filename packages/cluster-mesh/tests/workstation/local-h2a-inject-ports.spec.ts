@@ -7,9 +7,11 @@
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  CURRENT_SHIPPED_ENTRY_DIGESTS,
   INJECTION_MANIFEST,
   INJECTION_SEAMS,
   InjectionNotRegisteredError,
+  PRIOR_SHIPPED_ENTRY_DIGESTS,
   TRACK_READ_TOOL_DESCRIPTORS,
   V2_KEYS,
   assertInjected,
@@ -38,6 +40,9 @@ import {
   getMcpDelegationAttestationsReader,
   getMcpServe,
   getProviderEvidenceLoader,
+  getCurrentShippedEntryDigests,
+  getPriorShippedEntryDigests,
+  getShippedEntryDigests,
   getHumanOutputLoader,
   getTrackEngine,
   getTrackMcp,
@@ -78,6 +83,7 @@ import {
   registerMcpDelegationAttestationsReader,
   registerMcpServe,
   registerProviderEvidenceLoader,
+  registerShippedEntryDigests,
   registerTrackEngine,
   registerTrackMcp,
   registerTrackRegistryManifest,
@@ -143,12 +149,20 @@ function registerAll(): void {
     readProcessIdentity: () => undefined,
   });
   registerHostPaths(hostPathsFromPackageRoot(join('fixture-host', 'h2a')));
+  registerShippedEntryDigests({
+    current: new Map([
+      ['sentropic.h2a', { id: 'sentropic.h2a', packageName: '@sentropic/h2a', packageVersion: '1.2.3', digest: 'c'.repeat(64) }],
+    ]),
+    prior: new Map([
+      ['d'.repeat(64), { id: 'sentropic.h2a', packageName: '@sentropic/h2a', packageVersion: '1.2.2' }],
+    ]),
+  });
 }
 
 describe('workstation/local/h2a injection seams (P8 + P8b)', () => {
-  it('lists all 20 seams once, exported from the subpath entry', () => {
-    expect(INJECTION_SEAMS).toHaveLength(20);
-    expect(new Set(INJECTION_SEAMS).size).toBe(20);
+  it('lists all 21 seams once, exported from the subpath entry', () => {
+    expect(INJECTION_SEAMS).toHaveLength(21);
+    expect(new Set(INJECTION_SEAMS).size).toBe(21);
     expect(INJECTION_MANIFEST.map((e) => e.seam)).toEqual([...INJECTION_SEAMS]);
     for (const seam of INJECTION_SEAMS) {
       expect(typeof (entry as Record<string, unknown>)[seam]).toBe('function');
@@ -194,6 +208,12 @@ describe('workstation/local/h2a injection seams (P8 + P8b)', () => {
       () => getDesignSystemElementsVendorDir(),
       () => getUiRenderInlineDir(),
       () => getFocusAppDir(),
+      () => getShippedEntryDigests(),
+      () => getCurrentShippedEntryDigests(),
+      () => getPriorShippedEntryDigests(),
+      () => CURRENT_SHIPPED_ENTRY_DIGESTS.get('sentropic.h2a'),
+      () => PRIOR_SHIPPED_ENTRY_DIGESTS.get('d'.repeat(64)),
+      () => [...PRIOR_SHIPPED_ENTRY_DIGESTS],
     ]) {
       expect(use).toThrow(InjectionNotRegisteredError);
       expect(use).toThrow(/is not registered \(PORT-EDGE: inject \(P8\)\)/);
@@ -329,6 +349,32 @@ describe('workstation/local/h2a injection seams (P8 + P8b)', () => {
     expect(caught).toBeInstanceOf(InjectionNotRegisteredError);
     expect((caught as InjectionNotRegisteredError).missing).toEqual([...INJECTION_SEAMS]);
     expect((caught as InjectionNotRegisteredError).injection).toBe(INJECTION_SEAMS[0]);
+  });
+
+  it('shipped-entry digests: live views follow registration, never empty (D3)', () => {
+    expect(isInjectionRegistered('registerShippedEntryDigests')).toBe(false);
+    expect(() => CURRENT_SHIPPED_ENTRY_DIGESTS.size).toThrow(InjectionNotRegisteredError);
+
+    const current = new Map([
+      ['sentropic.h2a', { id: 'sentropic.h2a', packageName: '@sentropic/h2a', packageVersion: '1.2.3', digest: 'c'.repeat(64) }],
+      ['sentropic.track', { id: 'sentropic.track', packageName: '@sentropic/track', packageVersion: '1.2.3', digest: 'e'.repeat(64) }],
+    ]);
+    const prior = new Map([
+      ['d'.repeat(64), { id: 'sentropic.h2a', packageName: '@sentropic/h2a', packageVersion: '1.2.2' }],
+    ]);
+    registerShippedEntryDigests({ current, prior });
+    expect(getShippedEntryDigests()).toEqual({ current, prior });
+    expect(getCurrentShippedEntryDigests()).toBe(current);
+    expect(getPriorShippedEntryDigests()).toBe(prior);
+    expect(CURRENT_SHIPPED_ENTRY_DIGESTS.get('sentropic.h2a')?.digest).toBe('c'.repeat(64));
+    expect(CURRENT_SHIPPED_ENTRY_DIGESTS.has('sentropic.track')).toBe(true);
+    expect(CURRENT_SHIPPED_ENTRY_DIGESTS.size).toBe(2);
+    expect([...PRIOR_SHIPPED_ENTRY_DIGESTS].map(([, desc]) => desc.packageVersion)).toEqual(['1.2.2']);
+
+    registerShippedEntryDigests({ current: new Map(), prior: new Map() });
+    expect(CURRENT_SHIPPED_ENTRY_DIGESTS.get('sentropic.h2a')).toBeUndefined();
+    resetInjectionsForTesting();
+    expect(() => PRIOR_SHIPPED_ENTRY_DIGESTS.get('d'.repeat(64))).toThrow(InjectionNotRegisteredError);
   });
 
   it('reset restores the unregistered state', () => {
