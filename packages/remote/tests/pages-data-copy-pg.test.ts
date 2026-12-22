@@ -243,3 +243,129 @@ for (const [label, change, named] of [
   });
 }
 
+test('a comparison never judges a copy twice, nor one it did not write', { skip }, async () => {
+  const copy = { ...await fixture(), work: newWork() };
+  assert.equal((await run('copy compare', copy)).code, 0);
+  await query(copy.targetAdmin, 'delete from pages_app.access_audit');
+  for (const work of [copy.work, newWork()]) {
+    const { code, out } = await run('compare', { ...copy, work });
+    assert.equal(code, 1, out);
+    assert.equal(await present(copy.targetAdmin), 5, 'Pages already lives there: nothing is removed');
+  }
+  // The same names, written by someone else since the copy.
+  const second = { ...await fixture(), work: newWork() };
+  assert.equal((await run('copy', second)).code, 0);
+  await query(second.targetAdmin, `drop schema ${schemas.join(', ')} cascade; ${schemas.map((name) => `create schema ${name}`).join('; ')}`);
+  const { code, out } = await run('compare', second);
+  assert.equal(code, 1, out);
+  assert.match(out, /THE COPY MAY REMAIN/u);
+  assert.equal(await present(second.targetAdmin), 5);
+});
+
+test('a wrong name, a target in use or a missing right is refused before any write', { skip }, async () => {
+  const copy = await fixture();
+  const refusals: [string, Partial<Copy>, RegExp][] = [
+    ['source name', { expectedSource: 'old-postgres/pages' }, /the source is old-postgres\/pages_rehearsal_\d+, EXPECTED_SOURCE is old-postgres\/pages$/mu],
+    ['target name', { expectedTarget: 'new-postgres/pages_return' }, /the target is new-postgres\/remote/u],
+    ['same database', { target: copy.source }, /the same database/u],
+    ['target login', { target: copy.targetAdmin }, /is a superuser/u],
+    ['target right', { target: url('new', 'remote', 'pages_runtime') }, /may not create a schema/u],
+    ['COPY_KEEP', { keep: 'maybe' }, /COPY_KEEP/u],
+    ['source without Pages', { source: url('old', 'postgres') }, /holds 0 of the 5 Pages schemas/u],
+    ['password', { target: copy.target.replace('Password', 'Passwort') }, /the target cannot be read/u],
+  ];
+  for (const [label, change, message] of refusals) {
+    const { code, out } = await run('copy compare', { ...copy, ...change });
+    assert.equal(code, 1, label + ': ' + out);
+    assert.match(out, message, label);
+    assert.equal(await present(copy.targetAdmin), 0, label);
+  }
+  await query(copy.targetAdmin, 'create schema cluster_mesh_outbox');
+  const { code, out } = await run('copy compare', copy);
+  assert.equal(code, 1, out);
+  assert.match(out, /the target is not empty: it holds 1 of the 5/u);
+  assert.equal(await present(copy.targetAdmin), 1, 'the schema that was there stays');
+});
+
+test('writes during the copy do not disturb it', { skip }, async () => {
+  const copy = await fixture();
+  const original = await content(copy.admin);
+  const holder = await connect(copy.admin);
+  try {
+    await holder.query('begin; lock table pages_app.invitations in access exclusive mode');
+    const running = run('copy compare', copy);
+    await blocked(copy.admin);
+    await query(copy.source, `
+      insert into pages_app.access_audit (artifact_id, actor_id, action) values ('${page}', 'later', 'invite');
+      update pages_app.artifact_principals set display_name = 'later';
+      delete from artifacts.blobs where size < 100`);
+    await holder.query('commit');
+    const { code, out } = await running;
+    assert.equal(code, 0, out);
+    assert.deepEqual(await content(copy.targetAdmin), original, 'the copy shows one instant');
+    assert.match(out, /^sequence\|pages_app\.access_audit_id_seq\|[89]$/mu);
+  } finally {
+    await holder.end();
+  }
+});
+
+test('the return copy carries what changed in the new home, and the old database stays as it was', { skip }, async () => {
+  const forward = await fixture();
+  const frozen = await content(forward.admin);
+  assert.equal((await run('copy compare', forward)).code, 0);
+  await query(forward.target, `
+    insert into pages_app.access_audit (artifact_id, actor_id, action) values ('${page}', 'after', 'invite');
+    update artifacts.artifacts set metadata = '{"title": "after"}'`);
+  const changed = await content(forward.targetAdmin);
+  assert.notDeepEqual(changed, frozen);
+  await query(url('old', 'postgres'), 'drop database if exists pages_return');
+  await query(url('old', 'postgres'), 'create database pages_return owner pages_app');
+  const back = { source: forward.target, target: url('old', 'pages_return', 'pages_app') };
+  const { code, out } = await run('copy compare', back);
+  assert.equal(code, 0, out);
+  assert.deepEqual(await content(url('old', 'pages_return')), changed);
+  assert.deepEqual(await content(forward.targetAdmin), changed);
+  assert.deepEqual(await content(forward.admin), frozen);
+  await openComments(back.target);
+});
+
+test('COPY_KEEP=no compares, then leaves nothing', { skip }, async () => {
+  const copy = await fixture();
+  const { code, out } = await run('copy compare', { ...copy, keep: 'no' });
+  assert.equal(code, 0, out);
+  assert.match(out, /result: EQUAL.*copy removed/u);
+  assert.equal(await present(copy.targetAdmin), 0);
+});
+
+test('a restore that fails halfway leaves nothing and quotes no row', { skip }, async () => {
+  // A row that breaks its own foreign key: the last step of the restore refuses it.
+  const copy = await fixture(`set session_replication_role = replica;
+    insert into pages_app.invitations (artifact_id, email, grantor_id, role, expires_at)
+      values ('33333333-3333-4333-8333-333333333333', 'private@example.test', 'g', 'viewer', now())`);
+  const { code, out } = await run('copy compare', copy);
+  assert.equal(code, 1, out);
+  assert.match(out, /the restore was rolled back/u);
+  assert.doesNotMatch(out, /private@example|33333333/u);
+  assert.equal(await present(copy.targetAdmin), 0);
+});
+
+test('a definition that the target cannot hold fails, and tables outside the five schemas are named', { skip }, async () => {
+  const outside = await fixture('create table public.forgotten (id int)');
+  const noted = await run('copy compare', outside);
+  assert.equal(noted.code, 0, noted.out);
+  assert.match(noted.out, /note: not copied, schema public of the source holds 1 table/u);
+  const dependent = await fixture("create type public.kind as enum ('a'); alter table pages_app.access_audit add column kind public.kind");
+  const { code, out } = await run('copy compare', dependent);
+  assert.equal(code, 1, out);
+  assert.equal(await present(dependent.targetAdmin), 0);
+  // Restored, then unequal: nothing is committed. A restore prints this nested
+  // condition otherwise, and Pages would refuse to start on it.
+  const unequal = await fixture(`alter table cluster_mesh.scopes add constraint nested
+    check (length(scopes::text) between 1 and 999 and length(scopes::text) between 1 and 999)`);
+  const refused = await run('copy compare', unequal);
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /difference: target structure\|constraint\|cluster_mesh\.scopes\.nested/u);
+  assert.match(refused.out, /the restore was rolled back/u);
+  assert.equal(await present(unequal.targetAdmin), 0);
+});
+
