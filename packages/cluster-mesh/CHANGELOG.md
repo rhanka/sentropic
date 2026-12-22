@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.48.1
+
+- Port the h2a rc.18 fixes (rhanka/h2a `v0.98.13-rc.17`..`origin/main`)
+  into `./workstation/local/h2a`, under the same import rewrites and
+  `PORT-EDGE` seams as the rc.17 port. An operator grant now survives a
+  reconnect of the same instance — new sessionId, same central
+  attachment, same live process launch — proven by an instance-key
+  session seal (new internal module `runtime/identity/session-seal`;
+  `H2ASession` gains the optional `attachmentSeal`, withheld as
+  process-identity at the mirror send boundary) against launch
+  evidence the grantor signs into the grant audit at grant time; the
+  session registry seals only its own instance's rows (`sealSigner`).
+  A launched session's two presences (the wrapper reader and the
+  agent's MCP server) now delegate as one: `launchedSession` /
+  `launchedTerminal` bind them by process parentage only, vibe
+  delegation accepts the seat or CONTROL held by either identity,
+  and stdio derives the delegation from the launch reader when the
+  host hides the launch environment from its MCP server. No deep
+  export is added (the new module is internal to the ported tree)
+  and no dependency changes.
+- Fix the lazy shim bridge freezing its Track read-tool names empty
+  when the first `track_*` read arrived before Track registration
+  (P14-1): an empty memo is unknown again, so the next read rebuilds
+  it and answers locally; each request keeps one local attempt, so
+  its fallback still reaches central.
+
 ## 0.48.0
 
 (Main carried the `./trunk` changes below as its 0.45.0 candidate, the
