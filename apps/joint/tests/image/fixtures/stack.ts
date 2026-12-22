@@ -57,8 +57,14 @@ export async function publish(session: Session, text: string) {
   return page as { artifactId: string; releaseId: string };
 }
 
-/** Pins a comment on a page, then reads the thread back. */
-export async function comment({ session, principal }: Session, page: { artifactId: string; releaseId: string }, text: string) {
+/**
+ * Pins a comment on a page, then reads the thread back. Two comments written at the
+ * same moment conflict in PostgreSQL (40001), and Pages answers 503 to one of them
+ * without a second try. `onConflict` accepts that answer: the same command is sent
+ * again, with its idempotency key, at most four times. Without it, a 503 fails.
+ */
+export async function comment({ session, principal }: Session, page: { artifactId: string; releaseId: string }, text: string,
+  onConflict?: () => void) {
   const mount = `/api/comments/${page.artifactId}`;
   const headers = { ...http.sameOrigin(http.site), Cookie: session, 'Content-Type': 'application/json' };
   const scope = { tenantId: 'pages-preprod', workspaceId: `personal:${principal}` };
@@ -66,8 +72,13 @@ export async function comment({ session, principal }: Session, page: { artifactI
   const source = { variant: 'observed', sourceVersion: page.releaseId, evidence: 'reader-consent' };
   const provenance = { attribution: ATTRIBUTION };
   const create = async (path: string, id: string, content: object) => {
-    const response = await call(mount + path, { method: 'POST', headers, body: JSON.stringify({
+    const send = () => call(mount + path, { method: 'POST', headers, body: JSON.stringify({
       scope, content, decisionRef: '', idempotencyKey: id, expected: { kind: 'creation', aggregateVersion: 0 } }) });
+    let response = await send();
+    for (let again = 0; onConflict && again < 4 && response.status === 503; again += 1) {
+      onConflict();
+      response = await send();
+    }
     assert.equal(response.status, 200, response.body);
     return JSON.parse(response.body).hash as string;
   };

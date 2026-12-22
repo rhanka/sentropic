@@ -25,6 +25,7 @@ test(`${minutes} min of publications, reads and comments keep memory and connect
 
   const samples: Sample[] = [];
   let pages = 0;
+  let conflicts = 0;
   const started = Date.now();
   const elapsed = () => (Date.now() - started) / 1000;
   const memory = (status: string, name: string) => Number(new RegExp(`^${name}:\\s+(\\d+) kB$`, 'mu').exec(status)![1]) / 1024;
@@ -42,7 +43,7 @@ test(`${minutes} min of publications, reads and comments keep memory and connect
     while (elapsed() < seconds) {
       const count = pages += 1;
       const page = await publish(session, count % 10 === 0 ? large[(count / 10) % large.length]! : `page ${count}`);
-      await comment(session, page, `comment ${count}`);
+      await comment(session, page, `comment ${count}`, () => { conflicts += 1; });
     }
   }
   async function watch() {
@@ -56,7 +57,7 @@ test(`${minutes} min of publications, reads and comments keep memory and connect
   const peakMb = Math.round(memory(readFileSync('/proc/1/status', 'utf8'), 'VmHWM'));
   const quarter = (index: number) => samples.filter(({ second }) => second >= seconds * index / 4 && second < seconds * (index + 1) / 4);
   const of = (rows: Sample[], name: keyof Sample) => rows.map((row) => row[name]);
-  t.diagnostic(`${pages} pages published, read and commented; peak ${peakMb} MiB resident`);
+  t.diagnostic(`${pages} pages published, read and commented; ${conflicts} comment writes answered 503 and sent again; peak ${peakMb} MiB resident`);
   for (const index of [0, 1, 2, 3]) {
     const rows = quarter(index);
     t.diagnostic(`quarter ${index + 1}: private ${median(of(rows, 'privateMb'))} MiB, resident ${median(of(rows, 'residentMb'))} MiB, ` +
