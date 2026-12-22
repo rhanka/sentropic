@@ -38,6 +38,7 @@ Deliver the one local cluster-mesh service, `sentropic-mesh`, with memory as its
 - [ ] `attention` S1-F3: `setpriv --pdeathsig` ends the modules after a `kill -9` of the service. The Alpine test image has the BusyBox `setpriv`, without that option, so two specs skip there; they run on Debian and Ubuntu, so in the Node 22 replay of CI.
 - [ ] `attention` S1-F4: the shared lock recovers a dead holder on ext4, xfs and btrfs only. The state folder of the workstation is on ext4.
 - [x] `clarification` S1-F5: plan corrected 21/12 20:41 after the first reading. Restarts never give up and `degraded` shows from the fifth failure on; after each exit, messaging asks `h2a central status --json`.
+- [ ] `attention` S1-F6: swarm asked on 21/12 for the limits of the current loop (CPUWeight=1000, MemoryHigh=8G, MemoryMax=10G). They apply to a systemd scope that holds messaging only. The tests use a fake `systemd-run`, so swarm checks the real scope when the central joins the service.
 
 ## AI Flaky tests
 - N-A, no AI test.

@@ -22,7 +22,9 @@ describe.skipIf(!existsSync(assets))('sentropic-mesh.service', () => {
     expect(values('KillMode')).toEqual(['process']);
     expect(values('OOMPolicy')).toEqual(['continue']);
     expect(Number(values('TimeoutStopSec')[0])).toBe(15);
-    expect(values('MemoryMax')).toEqual([]);
+    // A limit of the unit would be shared by both modules, so messaging puts its own on a scope.
+    expect(settings.map(([name]) => name).filter((name) => /^(Memory|CPU|IO|Tasks)/.test(name))).toEqual([]);
+    expect(values('Environment')).toContain('"SENTROPIC_MESH_MESSAGING_LIMITS=CPUWeight=1000 MemoryHigh=8G MemoryMax=10G"');
   });
 
   it('retries a crash, but neither a second service nor a setup error', () => {
