@@ -15,7 +15,7 @@
  */
 
 import type { RunnerAuthorityCheck } from "./runner-authority.js";
-import type { RemoteControlRunnerStart } from "./service.js";
+import { settleFailedUpLinkStatus, type RemoteControlRunnerStart } from "./service.js";
 import { createCatalogueProjector } from "./catalogue-watch.js";
 import { resolveNodeKeyDir } from "./keyring.js";
 import { enableRemoteControlServing } from "./serving-state.js";
@@ -250,6 +250,7 @@ export async function startRemoteUpInProcess(
   });
   if (!spawned.ok) {
     const reason = spawned.reason ?? "worker-refused";
+    settleFailedUpLinkStatus(options.root, reason);
     return {
       ok: false,
       reason,
