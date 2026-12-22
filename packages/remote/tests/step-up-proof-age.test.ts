@@ -7,16 +7,21 @@ import { liveRuntime } from './fixtures/live/runtime.ts';
 // here differs from 300, the default of the auth library and of the broker's
 // own check, so a setting that stops at the parser fails each case.
 
-test('a grant lives exactly as long as the configured proof age', async (t) => {
+test('the configured proof age does not bound the control it opened', async (t) => {
   const live = await liveRuntime(t, { REMOTE_MAX_STEP_UP_PROOF_AGE: '120' });
-  await workstation(t, live, ['sess-1']);
+  const station = await workstation(t, live, ['sess-1']);
   const page = await tab(t, live, 'sess-1');
   const { id, location } = await page.startCeremony();
   assert.equal((await live.request(live.provider.approve(location, live.clock.now()))).status, 303);
   page.acquire(id);
   const { grantExpiresAtMs } = await page.received.next('conn.state', (frame) => frame.controlGrant === true);
-  assert.equal(Number(grantExpiresAtMs) - live.clock.now(), 120_000);
+  assert.ok(Number(grantExpiresAtMs) - live.clock.now() > 7 * 3_600_000, 'the site session bounds it');
   assert.equal((await page.received.next('term.ctl.state')).state, 'granted');
+  await live.pass(150_000);
+  page.type(1, 1);
+  assert.equal((await station.next('term.in')).inSeq, 1, 'typing goes on past the proof age');
+  page.acquire(id);
+  assert.equal((await page.received.next('term.ctl.state')).state, 'refused-held');
 });
 
 test('a passkey older than the configured proof age mints no proof', async (t) => {

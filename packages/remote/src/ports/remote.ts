@@ -87,6 +87,7 @@ export type StepUpConsumeResult =
       readonly ok: true;
       readonly jti: string;
       readonly binding: StepUpBinding;
+      /** Last instant this proof may open control. The broker bounds the control that follows. */
       readonly expiresAtMs: number;
       readonly authorization: StepUpAuthorization;
     }
@@ -105,6 +106,7 @@ export interface ConnectionControlGrant {
   readonly meshId: string;
   readonly tenantId: string;
   readonly grantedAtMs: number;
+  /** End of the site session (or of the v1 window): the age of the proof plays no part. */
   readonly expiresAtMs: number;
   /** r4 §2.4: the grant is captured with the broker identity and fence at issuance. */
   readonly brokerGeneration: number;

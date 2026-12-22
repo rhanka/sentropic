@@ -2135,11 +2135,11 @@ export class RemoteBroker {
         channel.acquireChecking = undefined;
         return;
       }
-      const grantExpiresAt = Math.min(
-        result.expiresAtMs,
-        browser.session.expiresAt,
-        this.#v1ExpiresAtMs ?? Infinity,
-      );
+      // The proof only opens control: it must still hold here, after the audit
+      // waits. How long the grant then lasts is the session's bound, while each
+      // lease ends on its own idle, grace and deadline rules (spec 5.4, 8.1).
+      if (result.expiresAtMs <= this.#clock.now()) return fail('step-up-expired', true);
+      const grantExpiresAt = Math.min(browser.session.expiresAt, this.#v1ExpiresAtMs ?? Infinity);
       const identity = this.#brokerIdentity?.();
       browser.controlGrant = {
         jti: result.jti,
@@ -2536,7 +2536,7 @@ export class RemoteBroker {
         lease.sentThrough = record.inSeq;
         lease.pending.set(record.inSeq, bytes);
         lease.pendingBytes += bytes;
-        lease.idleAt = this.#clock.now() + idleMs;
+        this.#renewIdle(lease, record.origin);
       }
       return;
     }
@@ -2549,6 +2549,11 @@ export class RemoteBroker {
     const prev = channel.inputChain ?? Promise.resolve();
     const next = prev.then(() => this.#durableInput(browser, channel, mapping, lease, cleanOutbound, bytes));
     channel.inputChain = next.catch(() => undefined);
+  }
+
+  /** Only the owner's own input keeps control: the terminal emulator answers program queries by itself. */
+  #renewIdle(lease: Lease, origin: Input['origin']): void {
+    if (origin === 'user') lease.idleAt = this.#clock.now() + idleMs;
   }
 
   async #durableInput(
@@ -2660,7 +2665,7 @@ export class RemoteBroker {
     }
 
     lease.opIds.set(outbound.inSeq, opId);
-    lease.idleAt = this.#clock.now() + idleMs;
+    this.#renewIdle(lease, outbound.origin);
     this.#sendTrunk(mapping.link, outbound);
     this.#schedule();
   }
