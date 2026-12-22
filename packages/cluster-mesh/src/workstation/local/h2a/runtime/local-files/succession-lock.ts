@@ -752,6 +752,29 @@ export function publishLockRecord(path: string, rec: LockRec, mode: number = 0o6
   }
 }
 
+/**
+ * Death proof from the running kernel alone. The same boot id and pid namespace
+ * mean the same machine, so no machine id is needed. True for an absent pid, a
+ * pid whose process started at another time (reused), and a fully ended zombie;
+ * false means "alive or unknown".
+ */
+export function endedInThisBoot(rec: LockIdent): boolean {
+  const self = me();
+  if (rec.boot === null || rec.boot !== self.boot || rec.ns === null || rec.ns !== self.ns || rec.pid <= 0) return false;
+  try {
+    process.kill(rec.pid, 0);
+  } catch (e) {
+    const code = errnoOf(e);
+    if (code === "ESRCH") return true;
+    if (code !== "EPERM") return false;
+  }
+  const seen = procStartInfo(rec.pid);
+  if (rec.start === null || seen?.start === undefined) return false;
+  if (startSource(rec.start) !== "proc" || startSource(seen.start) !== "proc") return false;
+  if (rec.timeNs === null || rec.timeNs !== self.timeNs) return false;
+  return rec.start !== seen.start || (seen.state === "Z" && seen.threads === 1);
+}
+
 type Liveness = "dead" | "live" | "undecidable";
 
 /** Injected only by tests (platform / start-probe sims); production passes none. */

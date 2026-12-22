@@ -15,7 +15,7 @@
  */
 
 import type { RunnerAuthorityCheck } from "./runner-authority.js";
-import type { RemoteControlRunnerStart } from "./service.js";
+import { settleFailedUpLinkStatus, type RemoteControlRunnerStart } from "./service.js";
 import { createCatalogueProjector } from "./catalogue-watch.js";
 import { resolveNodeKeyDir } from "./keyring.js";
 import { enableRemoteControlServing } from "./serving-state.js";
@@ -122,7 +122,7 @@ export function productionUpWiring(options: {
  */
 export function startRemoteUpRunnerForCli(options: CliUpRunnerOptions): RemoteControlRunnerStart {
   if (active !== null) {
-    return { ok: true, reason: "already-running" };
+    return { ok: true, reason: "already-running", pid: process.pid };
   }
   // RULING H2A-RA §2.1: "Retain in-process execution in
   // `startRemoteUpRunnerForCli` only when unit tests inject in-memory mock
@@ -250,6 +250,7 @@ export async function startRemoteUpInProcess(
   });
   if (!spawned.ok) {
     const reason = spawned.reason ?? "worker-refused";
+    settleFailedUpLinkStatus(options.root, reason);
     return {
       ok: false,
       reason,
