@@ -90,6 +90,8 @@ export function createPagesServer({ env = process.env, s3Fetch = fetch, log = co
       const sessionPool = sessionRegistry && importApproval && (!contentPool || sessionRegistry !== env.DATABASE_URL)
         ? new pg.Pool({ connectionString: sessionRegistry, max: 2, connectionTimeoutMillis: 2000 }) : undefined;
       sessionPool?.on('error', () => log('Pages session database connection failed'));
+      // Same reason as the content pool: a connection lost while checked out must not stop the process.
+      sessionPool?.on('connect', (client) => client.on('error', () => undefined));
       const registryPool = sessionPool ?? contentPool;
       // The content database can be a writable restore of the issuing registry.
       const revokeSession = sessionRegistry && registryPool && importApproval
