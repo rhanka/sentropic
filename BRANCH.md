@@ -1,7 +1,7 @@
 # Feature: Prove typing in Remote with the published h2a client (`feat/remote-typing-proof`)
 
 ## Objective
-- [ ] Prove, with the published h2a workstation client and the candidate image, that a signed-in page takes control of a shared terminal after the passkey step, types a line and sees the answer, and that nothing is typed without control.
+- [x] Prove, with the published h2a workstation client and the candidate image, that a signed-in page takes control of a shared terminal after the passkey step, types a line and sees the answer, and that nothing is typed without control.
 
 ## Scope / Guardrails
 - [x] Branch created from `fb7e72744` (`origin/main`); isolated clone `tmp/clones/remote-typing-proof`.
@@ -22,6 +22,8 @@
 
 ## Feedback Loop
 - [x] `BRRTP-FL1` `clarification`: the conductor approved `BRRTP-EX1` on 22/12.
+- [ ] `BRRTP-FL2` `attention`: on a workstation without a working `chronyc`, h2a refuses control with `authority-absent`, and the page only shows `not-available` after a confirmed passkey. This is a rule of h2a, not changed here.
+- [ ] `BRRTP-FL3` `attention`: not covered here: a native PTY host (the terminal is a double below the bridge), Chromium with the published client, h2a later than rc.6.
 
 ## AI Flaky tests
 - [x] None: no AI call in this scope.
@@ -37,19 +39,19 @@
   - [x] Read the control and step-up code of the broker, the page and the h2a client pinned by the gate.
   - [x] Build the candidate image of this commit: `make -f packages/remote/Makefile build-remote-image ENV=test-remote-typing-proof`
 
-- [ ] **Lot 1 — The case `shared-control-input`**
+- [x] **Lot 1 — The case `shared-control-input`**
   - [x] Updated `tests/interop-gate/h2a-workstation.ts`: a terminal below the real h2a bridge that keeps each write and answers each line.
   - [x] Same file: every case with a terminal uses it, for output and for control; the case states the clock error h2a reads from chrony on a workstation.
   - [x] Updated `tests/interop-gate/site.ts`: the passkey step through the test issuer of the gate, from the ticket of the page.
   - [x] Updated `tests/interop-gate/browser.ts`: send one record and wait for its answer.
   - [x] Updated `tests/interop-gate/cases.ts`: refused without the passkey step, exact bytes and reply with control, refused after the release.
-  - [ ] Lot gate:
+  - [x] Lot gate:
     - [x] `make -f packages/remote/Makefile test-remote SCOPE="tests/interop-verdict.test.ts" ENV=test-remote-typing-proof`
-    - [ ] Red: broken expectations fail in `make -f packages/remote/Makefile test-remote-interop ENV=test-remote-typing-proof`
-    - [ ] Green: the same command on the committed files, 21 cases passed.
+    - [x] Red, one run of `make -f packages/remote/Makefile test-remote-interop ENV=test-remote-typing-proof` with three altered copies: other bytes expected, passkey step left out, release left out; 3 failed of 3.
+    - [x] Green: the same command on the committed files, h2a 0.98.13-rc.6, 21 cases passed of 21.
   - [x] API, UI and E2E suites of the main product: not concerned, no file of theirs changes.
 
 - [ ] **Lot 2 — Final validation**
-  - [ ] `make -f packages/remote/Makefile typecheck-remote lint-remote test-remote ENV=test-remote-typing-proof`
+  - [x] `make -f packages/remote/Makefile typecheck-remote lint-remote test-remote ENV=test-remote-typing-proof`: 664 passed, 0 failed, 97 skipped.
   - [ ] Draft pull request with this file as its text.
   - [ ] CI green.
