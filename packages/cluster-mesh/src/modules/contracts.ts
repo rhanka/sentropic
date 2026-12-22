@@ -28,6 +28,7 @@ export const CLUSTER_MESH_PROVIDER_MODULE_IDS = [
   'engram-memory/session-front',
   'memory',
   'comments',
+  'feedbacks',
   'notifications',
   'workspace-store',
   'execution',

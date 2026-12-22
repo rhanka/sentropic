@@ -100,6 +100,18 @@
       "types": "./dist/integrations/comments/index.d.ts",
       "import": "./dist/integrations/comments/index.js"
     },
+    "./feedbacks": {
+      "types": "./dist/feedbacks/index.d.ts",
+      "import": "./dist/feedbacks/index.js"
+    },
+    "./loaders/feedbacks": {
+      "types": "./dist/loaders/feedbacks/index.d.ts",
+      "import": "./dist/loaders/feedbacks/index.js"
+    },
+    "./compose/feedbacks": {
+      "types": "./dist/compose/feedbacks.d.ts",
+      "import": "./dist/compose/feedbacks.js"
+    },
     "./comments/hono": {
       "types": "./dist/hono/comments-router.d.ts",
       "import": "./dist/hono/comments-router.js"
