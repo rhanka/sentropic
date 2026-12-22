@@ -1,7 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createWorkstation, withBlock, type Workstation } from './support.js';
+import { createWorkstation, NOT_EMPTY, NOTHING, RECORDED, withBlock, type Workstation } from './support.js';
 
 let station: Workstation;
 let transcript: string;
@@ -24,13 +24,38 @@ describe('agy hook', () => {
     expect(JSON.parse(await turn())).toEqual({ injectSteps: [{ systemMessage: { systemMessage: 'Data recalled.' } }] });
     expect(await turn({ invocationNum: 1 })).toBe('{}');
     expect(await turn({ lastUserInput: 'Next.' })).toBe('{}');
-    expect(station.sent.map(({ message }) => [message.moment, message.text])).toEqual([['start', undefined], ['owner-text', 'Go.'], ['owner-text', 'Next.']]);
+    expect(station.sent.map(({ message }) => [message.moment, message.text])).toEqual([['owner-text', 'Go.'], ['start', undefined], ['owner-text', 'Next.']]);
   });
 
-  it('shows one line to the owner, not to the model, when the memory is off', async () => {
+  it('sends the request of the owner first, and does not wait for its reply to ask for the recall', async () => {
+    await run('SessionStart');
+    station.answer = ({ moment }) => (moment === 'start' ? Promise.resolve(withBlock('Data recalled.')) : new Promise(() => undefined));
+    expect(await turn()).toContain('Data recalled.');
+    expect(station.moments()).toEqual(['owner-text', 'start']);
+  });
+
+  it('does not lose the request of the owner when the recall never comes', async () => {
+    await run('SessionStart');
+    station.answer = ({ moment }) => (moment === 'start' ? new Promise(() => undefined) : Promise.resolve(RECORDED));
+    expect(await turn()).toContain('Memory is slow.');
+    expect(station.sent[0]!.message).toMatchObject({ moment: 'owner-text', text: 'Go.' });
+  });
+
+  it('asks again at each message of the owner until a block has come, without a second notice', async () => {
+    await run('SessionStart');
+    station.answer = async () => NOTHING;
+    expect(await turn()).toContain('Memory is slow.');
+    expect(await turn({ lastUserInput: 'Next.' })).toBe('{}');
+    station.answer = async () => withBlock('Data recalled.');
+    expect(JSON.parse(await turn({ lastUserInput: 'Third.' }))).toEqual({ injectSteps: [{ systemMessage: { systemMessage: 'Data recalled.' } }] });
+    expect(await turn({ lastUserInput: 'Fourth.' })).toBe('{}');
+    expect(station.moments()).toEqual(['owner-text', 'start', 'owner-text', 'start', 'owner-text', 'start', 'owner-text']);
+  });
+
+  it('shows one line to the owner, and another to the model, when the memory is off', async () => {
     station.answer = async () => ({ schemaVersion: 'sentropic.memory-hook-reply/v1', state: 'off', reason: 'memory-authority-refused' });
     await run('SessionStart');
-    expect(JSON.parse(await turn())).toEqual({ injectSteps: [{ systemMessage: { systemMessage: '', metadata: { user_markdown: 'Memory off: memory-authority-refused' } } }] });
+    expect(JSON.parse(await turn())).toEqual({ injectSteps: [{ systemMessage: { systemMessage: '', metadata: { user_markdown: 'Memory off: memory-authority-refused' } } }, { systemMessage: { systemMessage: NOT_EMPTY } }] });
     expect(await turn({ lastUserInput: 'Next.' })).toBe('{}');
   });
 
