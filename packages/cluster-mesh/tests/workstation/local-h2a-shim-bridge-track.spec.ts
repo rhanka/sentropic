@@ -1,23 +1,28 @@
 /**
  * P14-1 (REVIEW-1311-p14): the lazy shim bridge memoises the Track
  * read-tool names on its first `track_*` read. A read arriving
- * before `registerTrackMcp` froze that memo EMPTY, and the guard in
- * `localRead` then refused every later read entry to the handler
- * where the rebuild-while-empty lives — Track reads were never
- * answered locally for the bridge's life. The guard now treats an
- * empty memo as unknown (`trackReadNames?.size`), so the next read
- * re-enters and rebuilds; each request still gets one local
+ * before `registerTrackMcp` memoised an EMPTY set, and the guard in
+ * `localRead` then refused re-entry to the handler where the
+ * rebuild-while-empty lives, so a late registration stayed ignored
+ * even while the bridge was still in its lazy state. The guard now
+ * treats an empty memo as unknown (`trackReadNames?.size`), so a
+ * later read re-enters and rebuilds while the first central
+ * connection is still pending; each request still gets one local
  * attempt, so its own fallback dispatch reaches central instead of
- * re-entering while the memo is empty.
+ * re-entering while the memo is empty. Once the bridge has tried
+ * to connect it has left the lazy state and Track reads go to
+ * central, as in h2a; this spec does not claim a heal there.
  *
  * Both cases drive the real lazy bridge over in-memory stdio with
  * the central marker pointed at a missing fixture file (a read the
  * bridge cannot answer locally fails `central_unavailable` without
- * any network or real installation state): read-before-registration
- * then read-after-registration must heal, and the production order
- * (Track registered before the bridge) answers locally at once. An
- * unknown `track_*` name must still fall through to central once
- * the memo is populated.
+ * any network or real installation state). The first case holds
+ * the first central connection pending (a gated `ensure`), reads
+ * once before Track registration, then registers Track and reads
+ * again while that connection is still pending. The production
+ * order (Track registered before the bridge) answers locally at
+ * once. An unknown `track_*` name must still fall through to
+ * central once the memo is populated.
  */
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -53,7 +58,7 @@ type RpcMessage = {
   error?: { message?: string; data?: { code?: string } };
 };
 
-function startBridge() {
+function startBridge(options?: { ensure?: () => Promise<unknown> }) {
   const dir = mkdtempSync(join(scratch, 'bridge-'));
   const stdin = new PassThrough();
   const stdout = new PassThrough();
@@ -77,6 +82,7 @@ function startBridge() {
     stderr: { write: () => true },
     signal: abort.signal,
     env: { H2A_MCP_AUTHORITY: join(dir, 'absent-runtime', 'marker.json') },
+    ensure: options?.ensure,
     attachment: { id: 'fixture-attachment', lazy: true, root: dir },
     workspaceRoot: dir,
   } as never);
@@ -109,7 +115,7 @@ function startBridge() {
     abort.abort();
     await done;
   };
-  return { initialize, trackRead, stop };
+  return { initialize, trackRead, stop, send, waitFor, received };
 }
 
 function answerCode(message: RpcMessage): string | undefined {
@@ -117,24 +123,30 @@ function answerCode(message: RpcMessage): string | undefined {
 }
 
 describe('lazy shim bridge Track reads (P14-1)', () => {
-  it('a read before Track registration heals on the next read after registration', async () => {
-    const bridge = startBridge();
+  it('a late Track registration answers locally while the first central connection is still pending', async () => {
+    let failEnsure!: (error: Error) => void;
+    let ensureCalled!: () => void;
+    const called = new Promise<void>((resolve) => { ensureCalled = resolve; });
+    const gate = new Promise<never>((_, reject) => { failEnsure = reject; });
+    gate.catch(() => {});
+    const bridge = startBridge({ ensure: () => { ensureCalled(); return gate; } });
+    const call = (id: number, name: string) =>
+      bridge.send({ id, method: 'tools/call', params: { name, arguments: {} } });
     try {
       await bridge.initialize();
-      // First read: no Track registration yet. The handler memoises
-      // the empty descriptor set and this read falls to central.
-      const before = await bridge.trackRead(1);
-      expect(answerCode(before), JSON.stringify(before)).toBe('central_unavailable');
+      call(1, READ_NAME);
+      await called;                 // read 1 reached central; the state is still LAZY
       registerFixtureTrack();
-      // Second read: the empty memo must not block re-entry — the
-      // rebuild sees the registered descriptors and answers locally.
-      const after = await bridge.trackRead(2);
-      expect(after.error, JSON.stringify(after)).toBeUndefined();
+      call(2, READ_NAME);
+      const after = await bridge.waitFor(2);
       expect(after.result?.content?.[0]?.text).toBe(LOCAL_TEXT);
-      // A populated memo still refuses unknown Track names locally.
-      const unknown = await bridge.trackRead(3, 'track_unknown_fixture');
-      expect(answerCode(unknown), JSON.stringify(unknown)).toBe('central_unavailable');
+      call(3, 'track_unknown_fixture');
+      failEnsure(new Error('fixture central down'));
+      expect(answerCode(await bridge.waitFor(1))).toBe('central_unavailable');
+      expect(answerCode(await bridge.waitFor(3))).toBe('central_unavailable');
+      for (const id of [1, 2, 3]) expect(bridge.received.filter((m) => m.id === id)).toHaveLength(1);
     } finally {
+      failEnsure(new Error('fixture stop'));   // stop() waits for pending work
       await bridge.stop();
     }
   }, 30_000);
