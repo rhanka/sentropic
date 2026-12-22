@@ -66,7 +66,7 @@ Assemble the five memory lanes of `@sentropic/cluster-mesh` into one working loc
     - [ ] API, UI and E2E tests: N-A.
 - [ ] **Lot 2 — Merge of the lanes** (heads assembled early to find misfits; a box is checked when the approved head is merged)
   - [x] A6 `feat/memory-sqlite-rows`, approved head `4f3e80627`
-  - [ ] S1 `feat/mesh-local-service`, assembled at `e5e825248`
+  - [ ] S1 `feat/mesh-local-service`, assembled at `9bf188f84`
   - [ ] A1 `feat/memory-host-core`, assembled at `915fc174f`
   - [ ] A2 `feat/memory-host-recall`, assembled at `f8e27d7b1`
   - [ ] A3 and A4 `feat/memory-host-hooks`, assembled at `0b481a1c8`

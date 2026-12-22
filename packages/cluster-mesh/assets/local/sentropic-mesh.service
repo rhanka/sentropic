@@ -20,10 +20,11 @@ Restart=on-failure
 RestartSec=2
 # 2: unsafe folder or settings. 3: the service already runs. Trying again would not help.
 RestartPreventExitStatus=2 3
-# Only the service gets the stop signal, and it stops its own modules, 10 s at most.
+# Only the service gets the stop signal, and it stops its own modules: 10 s at most, or 46 s when memory still
+# opens its journal and holds messages of the owner.
 # Any other value would also kill the CLI sessions that messaging launched.
 KillMode=process
-TimeoutStopSec=15
+TimeoutStopSec=60
 # A module killed for lack of memory must not take the other one down.
 OOMPolicy=continue
 # No PrivateTmp, ProtectHome, address or privilege restriction here: the CLI sessions would inherit it.

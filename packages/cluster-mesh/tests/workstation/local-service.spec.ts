@@ -10,7 +10,7 @@ import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { callLocalSocket } from '../../src/workstation/local/client.js';
 import { encodeLocalCall, LOCAL_FRAME_MAX_BYTES, type LocalCallV1 } from '../../src/workstation/local/frame.js';
-import { LOCAL_MODULE_READY, type ModuleLaunch, type ModuleSpec, type SpawnModule } from '../../src/workstation/local/module-process.js';
+import { LOCAL_MODULE_HELD, LOCAL_MODULE_READY, type ModuleLaunch, type ModuleSpec, type SpawnModule } from '../../src/workstation/local/module-process.js';
 import { listenLocal, LocalRefusal, type LocalServer } from '../../src/workstation/local/server.js';
 import { serveLocal, type LocalService, type LocalServiceStatus } from '../../src/workstation/local/service.js';
 
@@ -359,6 +359,40 @@ describe('sentropic-mesh service', () => {
     expect(modules.messaging.pid).toBe(pids.messaging);
   });
 
+  it('gives up on a memory that does not finish opening, without delaying messaging, and says so at the next start', async () => {
+    const wedged: ModuleSpec = {
+      name: 'memory', serving: 'signal', stopGraceMs: 200, openingGraceMs: 1_200,
+      launch: node(`process.on('SIGTERM', () => process.send('${LOCAL_MODULE_HELD}2')); process.send('up'); ${STAY}`),
+    };
+    let up!: () => void;
+    const opened = new Promise<void>((resolve) => { up = resolve; });
+    const controller = new AbortController();
+    let ended!: Promise<void>;
+    const service = await new Promise<LocalService>((resolve) => {
+      ended = serveLocal({ env, uid, stop: controller.signal, modules: [wedged, messaging()], onReady: resolve,
+        spawnModule: (launch, withSignal) => {
+          const child = unprotected(launch, withSignal);
+          child.on('message', (message) => { if (message === 'up') up(); });
+          return child;
+        } });
+    });
+    await opened;
+    const { modules } = await service.enable('messaging');
+    const begun = Date.now();
+    controller.abort();
+    await vi.waitFor(() => { expect(alive(modules.messaging.pid!)).toBe(false); }, { interval: 10 });
+    expect(alive(modules.memory.pid!)).toBe(true);
+    await ended;
+    expect(Date.now() - begun).toBeGreaterThanOrEqual(1_190);
+    expect(alive(modules.memory.pid!)).toBe(false);
+    const next = await serve([memory]);
+    expect(next.service.status().modules.memory.possibleLoss).toEqual({ at: expect.stringMatching(/^2\d{3}-.*Z$/), messages: 2 });
+    expect(next.service.status().modules.memory.enabled).toBe(true);
+    await next.stop();
+    // The last stop was clean.
+    expect((await serve([memory])).service.status().modules.memory).not.toHaveProperty('possibleLoss');
+  });
+
   it('leaves the CLI sessions of messaging alive on restart, on a crash and on stop', async () => {
     const file = join(root, 'session.pid');
     // The hardest case: a plain child, in the process group of messaging.
@@ -424,14 +458,27 @@ describe('installed command', () => {
     writeFileSync(join(home, 'dist/memory-host/module-main.js'), `import { runLocalModule } from '../workstation/local/module-process.js';
       import { localServicePaths } from '../workstation/local/paths.js';
       import { listenLocal } from '../workstation/local/server.js';
-      import { existsSync, writeFileSync } from 'node:fs';
+      import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
       const uid = process.getuid();
       const open = async () => {
         writeFileSync('${home}/memory.pid', String(process.pid));
         while (existsSync('${home}/blocked')) await new Promise((resolve) => setTimeout(resolve, 20));
       };
-      runLocalModule(() => open().then(() => listenLocal({ socketPath: localServicePaths(process.env, uid).memorySocket, uid,
-        handle: () => ({ pid: process.pid, secret: process.env.H2A_SECRET ?? null }) })));`);
+      runLocalModule(async ({ holds }) => {
+        let opened;
+        const opening = new Promise((resolve) => { opened = resolve; });
+        const server = await listenLocal({ socketPath: localServicePaths(process.env, uid).memorySocket, uid,
+          handle: async ({ operation, message }) => {
+            if (operation === 'status') return { pid: process.pid, secret: process.env.H2A_SECRET ?? null };
+            await opening;
+            appendFileSync('${home}/journal', message + '\\n');
+            return 'recorded';
+          } });
+        holds(() => server.pending());
+        await open();
+        opened();
+        return server;
+      });`);
     writeFileSync(join(home, 'machine.mjs'), `import fs from 'node:fs';
       import { syncBuiltinESMExports } from 'node:module';
       const { readFileSync, statfsSync } = fs;
@@ -520,4 +567,26 @@ describe('installed command', () => {
     next.child.kill('SIGTERM');
     expect(await next.exit).toBe(0);
   }, 30_000);
+
+  // The opening lasts longer than the 10 s of an ordinary stop: that is the point.
+  it.skipIf(!provable)('writes once, before it ends, a text accepted while memory opens', async () => {
+    install();
+    writeFileSync(join(home, 'blocked'), '');
+    const service = run('serve');
+    const memory = await pidIn('memory.pid');
+    const text = { operation: 'hook', message: 'a text of the owner' };
+    await expect(callLocalSocket(join(home, 'run/sentropic/mesh/memory.sock'), uid, text, { timeoutMs: 300 }))
+      .rejects.toMatchObject({ code: 'local-call-timeout' });
+    service.child.kill('SIGTERM');
+    await delay(11_000);
+    expect([alive(service.child.pid!), alive(memory), existsSync(join(home, 'journal'))]).toEqual([true, true, false]);
+    rmSync(join(home, 'blocked'));
+    expect(await service.exit).toBe(0);
+    expect(alive(memory)).toBe(false);
+    const next = await up();
+    expect(readFileSync(join(home, 'journal'), 'utf8')).toBe('a text of the owner\n');
+    expect((await call('control.sock') as LocalServiceStatus).modules.memory).not.toHaveProperty('possibleLoss');
+    next.child.kill('SIGTERM');
+    expect(await next.exit).toBe(0);
+  }, 40_000);
 });

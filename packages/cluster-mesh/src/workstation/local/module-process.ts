@@ -26,6 +26,8 @@ export interface ModuleSpec {
   /** `signal`: the module calls `runLocalModule`. A number: it is serving after so many ms alive. */
   readonly serving: 'signal' | number;
   readonly stopGraceMs: number;
+  /** The same, for a module stopped while it opens with calls that it accepted. 46 s by default. */
+  readonly openingGraceMs?: number;
   /** Absent: always restart. A rejection means restart too. */
   readonly afterExit?: (signal: AbortSignal) => Promise<ExitDecision>;
 }
@@ -41,6 +43,13 @@ export interface LocalModuleStatus {
   readonly reason: string | undefined;
 }
 
+/** How a module ended that was asked to stop. */
+export interface StopOutcome {
+  readonly lost: boolean;
+  /** Calls accepted and not ended at that time. Undefined: the module could not tell. */
+  readonly calls: number | undefined;
+}
+
 /** What this class needs from a child process. */
 export interface ModuleChild {
   readonly pid?: number | undefined;
@@ -50,10 +59,15 @@ export interface ModuleChild {
 }
 
 export const LOCAL_MODULE_READY = 'sentropic.local-module/ready';
+/** Followed by the number of calls that the module accepted and has not ended. */
+export const LOCAL_MODULE_HELD = 'sentropic.local-module/held:';
 /** Time that a module has to stop, before a SIGKILL. */
 export const STOP_GRACE_MS = 10_000;
 /** A module that cannot close ends itself just before that. */
 const CLOSE_LIMIT_MS = STOP_GRACE_MS - 1_000;
+/** The same two limits for a module that still opens and holds calls: a year of events opens in 10 to 36 s. */
+export const OPENING_GRACE_MS = 46_000;
+const HELD_LIMIT_MS = OPENING_GRACE_MS - 1_000;
 const STABLE_MS = 60_000;
 const DEGRADED_FAILURES = 5;
 const LONGEST_WAIT_MS = 60_000;
@@ -107,6 +121,8 @@ export class ModuleProcess {
   private timer: NodeJS.Timeout | undefined;
   private asking: AbortController | undefined;
   private stopping = false;
+  /** What the child said of its calls since its launch, the last one at the end. */
+  private held: number[] = [];
   private readonly waiting = new Set<() => void>();
 
   constructor(private readonly spec: ModuleSpec, private readonly spawnChild: SpawnModule = spawnModule) {}
@@ -127,22 +143,35 @@ export class ModuleProcess {
     this.launch();
   }
 
-  async stop(): Promise<void> {
+  /** Undefined: there was no process, or it does not count its calls. */
+  async stop(): Promise<StopOutcome | undefined> {
     this.stopping = true;
     this.asking?.abort();
     this.asking = undefined;
     clearTimeout(this.timer);
-    const child = this.child;
+    const { child, spec: { serving, stopGraceMs, openingGraceMs = OPENING_GRACE_MS } } = this;
+    const opening = serving === 'signal' && this.state === 'starting';
+    let outcome: StopOutcome | undefined;
     if (child) {
-      await new Promise<void>((resolve) => {
+      const clean = await new Promise<boolean>((resolve) => {
         // Only this process gets a signal, never its group: a CLI session it launched lives on.
-        const kill = setTimeout(() => child.kill('SIGKILL'), this.spec.stopGraceMs);
-        child.once('exit', () => { clearTimeout(kill); resolve(); });
+        const kill = (): unknown => child.kill('SIGKILL');
+        let timer = setTimeout(() => {
+          // No word at all: it is too busy with its opening to answer, so it may hold calls.
+          if (opening && (this.held.length === 0 || this.held.some((calls) => calls > 0))) {
+            timer = setTimeout(kill, openingGraceMs - stopGraceMs);
+          } else kill();
+        }, stopGraceMs);
+        // Ended by the SIGTERM itself: it had not reached `runLocalModule`, so it accepted nothing.
+        child.once('exit', (code, signal) => { clearTimeout(timer); resolve(code === 0 || signal === 'SIGTERM'); });
         child.kill('SIGTERM');
       });
+      const calls = this.held.at(-1);
+      if (serving === 'signal') outcome = { lost: !clean && calls !== 0, calls };
     }
     this.failures = 0;
     this.move('off', undefined);
+    return outcome;
   }
 
   /** Waits for the outcome of the current try, `timeoutMs` at most. */
@@ -182,10 +211,15 @@ export class ModuleProcess {
       return;
     }
     this.child = child;
+    this.held = [];
     this.launchedAt = Date.now();
     if (serving === 'signal') {
       child.on('message', (message) => {
-        if (message === LOCAL_MODULE_READY && this.child === child) this.move('serving');
+        if (this.child !== child) return;
+        if (message === LOCAL_MODULE_READY) this.move('serving');
+        else if (typeof message === 'string' && message.startsWith(LOCAL_MODULE_HELD)) {
+          this.held.push(Number(message.slice(LOCAL_MODULE_HELD.length)));
+        }
       });
     } else {
       this.timer = setTimeout(() => this.move('serving'), serving);
@@ -226,34 +260,55 @@ export class ModuleProcess {
 /** What `runLocalModule` needs from `process`. */
 export interface LocalModuleHost {
   once(event: 'SIGTERM' | 'SIGINT' | 'disconnect', listener: () => void): unknown;
-  send?: (message: string) => unknown;
+  send?: (message: string, sent?: () => void) => unknown;
   exit(code: number): unknown;
+}
+
+/** Given to `start`, which must use it as soon as it accepts calls. */
+export interface LocalModuleOpening {
+  /** `count`: the calls accepted and not ended, so `LocalServer.pending`. */
+  holds(count: () => number): void;
 }
 
 /**
  * Module side of the contract. `start` must resolve only when the module can serve calls.
  * The module closes on SIGTERM, and also when the service disappears: no orphan keeps the store. It has
- * 9 s for that, even when `start` never ends.
+ * 9 s for that, even when `start` never ends, and 45 s when it still opens and holds calls.
  */
-export async function runLocalModule(start: () => Promise<{ close(): Promise<void> }>,
+export async function runLocalModule(start: (opening: LocalModuleOpening) => Promise<{ close(): Promise<void> }>,
   host: LocalModuleHost = process as LocalModuleHost): Promise<void> {
   let running: { close(): Promise<void> } | undefined;
   let stopped = false;
   let closing = false;
   let limit: NodeJS.Timeout | undefined;
+  let count = (): number => 0;
+  /** The callback keeps a closed channel from ending the process: the service may be gone. */
+  const report = (): number => {
+    const calls = count();
+    host.send?.(`${LOCAL_MODULE_HELD}${calls}`, () => {});
+    return calls;
+  };
+  const giveUp = (): void => { report(); host.exit(1); };
   const close = (): void => {
     if (!running || closing) return;
     closing = true;
     running.close().then(() => { clearTimeout(limit); host.exit(0); }, () => host.exit(1));
   };
   const stop = (): void => {
-    limit ??= setTimeout(() => host.exit(1), CLOSE_LIMIT_MS);
+    if (stopped) return;
     stopped = true;
+    const opening = !running;
+    const calls = report();
+    limit = setTimeout(() => {
+      // A call accepted since the signal counts too.
+      if (opening && (calls > 0 || report() > 0)) limit = setTimeout(giveUp, HELD_LIMIT_MS - CLOSE_LIMIT_MS);
+      else giveUp();
+    }, CLOSE_LIMIT_MS);
     close();
   };
   for (const event of ['SIGTERM', 'SIGINT', 'disconnect'] as const) host.once(event, stop);
   try {
-    running = await start();
+    running = await start({ holds: (calls) => { count = calls; } });
   } catch (error) {
     // A message may quote private data, so only a stable code is printed.
     const code = (error as { readonly code?: unknown } | null)?.code;
