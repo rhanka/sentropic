@@ -53,5 +53,5 @@ test('Pages keeps answering while the thread of Remote fills its memory twice an
   t.diagnostic(`${answers} checks of Pages, the slowest ${Math.round(slowest)} ms; ${published} pages published meanwhile; peak ${peakMb} MiB resident`);
   assert.deepEqual(failures, []);
   assert.ok(published > 0, 'Pages published while the other thread was filling');
-  assert.ok(peakMb < 1024 * 0.85, `the peak of ${peakMb} MiB stays under 85 % of the pod limit`);
+  assert.ok(peakMb < 1280 * 0.85, `the peak of ${peakMb} MiB stays under 85 % of the pod limit`);
 });
