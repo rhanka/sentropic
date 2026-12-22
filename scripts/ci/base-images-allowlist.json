@@ -57,6 +57,14 @@
       "reason": "Pending PR2 auth-idp/web rebase onto ghcr.io/rhanka/base/node-dev:26."
     },
     {
+      "file": "apps/joint/Dockerfile",
+      "stage": "",
+      "image": "ghcr.io/rhanka/sentropic-apps-remote",
+      "owner": "joint image (JI-2)",
+      "removalPr": "permanent",
+      "reason": "The joint image extends the published Remote image, itself built from ghcr.io/rhanka/base/node:26, so that Remote's tested files stay identical."
+    },
+    {
       "file": "apps/sandbox-node/k8s/Dockerfile",
       "stage": "rootfs",
       "image": "node:24-bookworm-slim",

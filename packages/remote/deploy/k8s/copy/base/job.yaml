@@ -1,0 +1,76 @@
+# One copy of the five Pages schemas, then its proof (copy.sh). An overlay names
+# the source, the target and their Secrets; without them the script refuses.
+#
+# Run by hand, one direction at a time, never through continuous deployment. The
+# name is fixed, so two copies cannot run together: delete the finished Job, after
+# saving its log, before the next one. The log is the report.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: pages-data-copy
+  labels:
+    app.kubernetes.io/name: pages-data-copy
+    app.kubernetes.io/part-of: remote
+spec:
+  # No retry: a failure has to be read before anything runs again.
+  backoffLimit: 0
+  activeDeadlineSeconds: 900
+  # Time to read the log again. The namespace quota counts finished pods too
+  # (../../db/README.md, Quota fit): delete the Job once its log is saved.
+  ttlSecondsAfterFinished: 1800
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pages-data-copy
+        app.kubernetes.io/part-of: remote
+    spec:
+      restartPolicy: Never
+      # Provisioned by the platform in each tier namespace, without RBAC.
+      serviceAccountName: pages-data-copy
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # Time to remove an unproven copy after the deadline or a deletion.
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: copy
+          # The image of the target server and of the daily backup, same digest.
+          image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          # One process for both commands: it receives the signals and cleans up.
+          command: [sh, /copy/copy.sh]
+          args: [copy, compare]
+          env:
+            - name: WORK
+              value: /work
+          volumeMounts:
+            - name: script
+              mountPath: /copy
+              readOnly: true
+            - name: work
+              mountPath: /work
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+      volumes:
+        - name: script
+          configMap:
+            name: pages-data-copy
+        # The script deletes the dump once it is used and on every exit.
+        - name: work
+          emptyDir:
+            sizeLimit: 2Gi
