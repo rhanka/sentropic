@@ -81,6 +81,41 @@ try {
 }
 `;
 
+// The installed command, in a temporary account: the service starts through its link and its doctor answers.
+const COMMAND_PROBE = `
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+const home = mkdtempSync(join(tmpdir(), 'cm-pkg-command-'));
+const bin = join(home, 'bin');
+mkdirSync(bin);
+// BusyBox has no --pdeathsig; the unit runs where util-linux gives it.
+if (spawnSync('setpriv', ['--pdeathsig', 'TERM', '--', 'true']).status !== 0) {
+  writeFileSync(join(bin, 'setpriv'), '#!/bin/sh\\nshift 3\\nexec "$@"\\n', { mode: 0o755 });
+}
+const env = { HOME: home, PATH: bin + ':' + process.env.PATH, XDG_RUNTIME_DIR: join(home, 'run'), XDG_STATE_HOME: join(home, 'state') };
+const command = join(process.cwd(), 'node_modules/.bin/cluster-mesh');
+const run = (...args) => { const { status, stdout, stderr } = spawnSync(process.execPath, [command, ...args], { env, encoding: 'utf8', input: '{}' }); return { status, stdout, stderr }; };
+const stopped = run('doctor');
+const service = spawn(process.execPath, [command, 'serve'], { env, stdio: 'ignore' });
+const ended = new Promise((resolve) => service.once('exit', resolve));
+try {
+  let running = run('doctor');
+  for (let tries = 0; running.status !== 0 && tries < 100; tries += 1) { await delay(100); running = run('doctor'); }
+  const hook = run('memory', 'hook', '--cli', 'codex');
+  const memory = run('memory', 'status');
+  service.kill('SIGTERM');
+  const root = 'node_modules/@sentropic/cluster-mesh/';
+  console.log(JSON.stringify({ stopped, running, hook, memory, exit: await ended,
+    files: ['assets/local/sentropic-mesh.service', 'assets/memory-host/opencode-plugin.js', 'docs/memory-workstation.md'].map((path) => existsSync(root + path)) }));
+} finally {
+  service.kill('SIGKILL');
+  rmSync(home, { recursive: true, force: true });
+}
+`;
+
 describe.skipIf(!enabled)('packed memory service with the installed Engram peer', () => {
   it('should journal once across a restart from the packed compose/memory subpath', () => {
     const dir = fixtureDir('latest');
@@ -96,6 +131,18 @@ describe.skipIf(!enabled)('packed memory service with the installed Engram peer'
       ordinal: 1,
     });
     // A real node process on the packed dist with fsynced commits (see types-and-bundlers.spec.ts).
+  }, 60_000);
+
+  it('should install the cluster-mesh command, whose doctor answers for a running service', () => {
+    const run = runNode(fixtureDir('latest'), COMMAND_PROBE);
+    expect(run.status, run.stderr).toBe(0);
+    const { stopped, running, hook, memory, exit, files } = JSON.parse(run.stdout.trim().split('\n').pop()!);
+    expect(stopped).toMatchObject({ status: 1, stdout: expect.stringContaining('error service: local-socket-missing') });
+    expect(running, running.stdout).toMatchObject({ status: 0 });
+    expect(running.stdout.trim().split('\n')).toEqual(['ok    state folder', 'ok    runtime folder', 'ok    service', 'ok    memory', 'off   messaging', 'ok    memory socket']);
+    expect(hook).toEqual({ status: 0, stdout: '{}', stderr: '' });
+    expect(memory).toMatchObject({ status: 0, stdout: expect.stringContaining('Service: process') });
+    expect({ exit, files }).toEqual({ exit: 0, files: [true, true, true] });
   }, 60_000);
 
   it('should refuse the service without the optional Engram peer and keep the namespace module and the h2a host exports usable', () => {
