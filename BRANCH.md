@@ -48,10 +48,10 @@ Remote resolves every catalogue `workspaceId` in its own process, through the Cl
   - [x] Read the rules, the study (sections 1.1, 1.3, 1.4, 2, 3.1 to 3.4, 6) and `packages/remote/README.md`.
   - [x] Verify the branch, the baseline `790290b3b` and the free ports.
   - [x] Verify that `@sentropic/cluster-mesh` 0.30.18 exports `createPostgresIdentityStores`, `createTenantBoundaryPortV1` and `identityA22PostgresDdl`, and that the identity stores are unchanged up to 0.45.0.
-- [ ] **Lot 1 — In-process verifier**
-  - [ ] RED: `packages/remote/tests/workspace-verifier.test.ts` (new).
-  - [ ] GREEN: `packages/remote/src/server/workspace-verifier.ts`.
-  - [ ] Gate: `make -f packages/remote/Makefile test-remote SCOPE="tests/workspace-verifier.test.ts" ENV=test-remote-ws`
+- [x] **Lot 1 — In-process verifier**
+  - [x] RED: `packages/remote/tests/workspace-verifier.test.ts` (new).
+  - [x] GREEN: `packages/remote/src/server/workspace-verifier.ts`.
+  - [x] Gate: `make -f packages/remote/Makefile test-remote SCOPE="tests/workspace-verifier.test.ts" ENV=test-remote-ws`
 - [ ] **Lot 2 — Schema and migration Job**
   - [ ] RED: `packages/remote/tests/identity-schema.test.ts` (new), `tests/manifests.test.ts`, `tests/migration-job-pg.test.ts`, `tests/fixtures/migration-job-runner.ts` (updated).
   - [ ] GREEN: `deploy/sql/identity-tenancy.sql`, `deploy/sql/kustomization.yaml`, `deploy/k8s/base/migration-job.yaml`, `deploy/k8s/db/base/pgbackup-cronjob.yaml`, `deploy/k8s/db/README.md`.
