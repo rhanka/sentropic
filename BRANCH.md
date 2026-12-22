@@ -57,9 +57,9 @@ Keep the content of a published file as bytes from the validation to the storage
   - [x] Define the environment: `ENV=test-artifacts-bytes`, `API_PORT=8846 UI_PORT=5246 MAILDEV_UI_PORT=1146`.
   - [x] Pin fixed command hashes on the unchanged code: `tests/command-hash-fixed.test.ts` (new).
   - [x] Measure the unchanged code: 3, 8, 16 MB of text, 2 and 8 MB of inline bytes, `edits` on a release of 16 MB.
-- [ ] **Lot 1 — `edits` limits without lists**
-  - [ ] `src/http.ts`: check counts, paths and types with the schema, sizes from the bytes.
-  - [ ] `tests/edits-release-limits.test.ts` (new): refusal codes on file count, file size and total size; no list of the release.
+- [x] **Lot 1 — `edits` limits without lists**
+  - [x] `src/http.ts`: check counts, paths and types with the schema, sizes from the bytes.
+  - [x] `tests/edits-release-limits.test.ts` (new): refusal codes on file count, file size and total size; no list of the release.
 - [ ] **Lot 2 — Bytes from validation to storage**
   - [ ] `src/profile/json.ts`: package-owned bytes at `files[].bytes`, hash fed in pieces, freeze without typed arrays.
   - [ ] `src/profile/{validation,validators}.ts`, `src/server/command-identity.ts`, `src/http.ts`, `src/mcp-core.ts`: use them, reuse the validated value.
