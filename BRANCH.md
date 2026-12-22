@@ -100,5 +100,5 @@ Give a CLI, at session start and after compaction, one block of at most 7,500 by
 
 - [ ] **Lot N — Final validation**
   - [x] Typecheck and lint green on the final head.
-  - [ ] `make down-volumes ENV=test-memory-host-recall`
-  - [ ] Push the branch. No PR: lot A5 integrates it.
+  - [x] `make down-volumes`: N-A, no compose service or volume was created
+  - [x] Push the branch. No PR: lot A5 integrates it.
