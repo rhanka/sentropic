@@ -52,6 +52,14 @@ describe('OpenCode plugin', () => {
     expect(sent()).toEqual([['owner-text', 'Go.'], ['start', undefined], ['owner-text', 'Next.'], ['compacted', undefined]]);
   });
 
+  it('keeps the old block when none comes after a compaction', async () => {
+    await say('o', { text: 'Go.' });
+    station.answer = async () => NOTHING;
+    await emit('session.compacted', { sessionID: 'o' });
+    expect(await system('o')).toEqual(['base', 'Data recalled.']);
+    expect(toasts).toHaveLength(1);
+  });
+
   it('records what the owner typed, not what OpenCode added', async () => {
     await say('o', { text: 'Read this.' }, { text: 'content of a file', synthetic: true }, { text: 'x', ignored: true });
     await say('o', { text: 'Continue if you have next steps', synthetic: true });
