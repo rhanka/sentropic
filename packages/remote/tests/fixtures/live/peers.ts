@@ -28,7 +28,8 @@ function inbox(label: string) {
 }
 
 /** Dials the trunk, shares `sids` and grants every acquire. */
-export async function workstation(t: TestContext, live: LiveRuntime, sids: readonly string[], expected = 'state.active') {
+export async function workstation(t: TestContext, live: LiveRuntime, sids: readonly string[], expected = 'state.active',
+  workspace: Wire = { workspaceId: 'ws-live' }) {
   const socket = new WebSocket(`ws://127.0.0.1:${live.publicPort}/trunk/v1`);
   t.after(() => socket.terminate());
   const decoder = new FrameDecoder();
@@ -49,7 +50,7 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
     } else if (frame.t === 'ping') {
       send({ t: 'pong', ch: 0, at: frame.at, ...(frame.probeId === undefined ? {} : { probeId: frame.probeId }) });
     } else if (frame.t === 'credit' && ch === 1 && seq === 2) {
-      const rows = sids.map((id) => ({ sid: id, name: id, workStatus: 'idle', cliHost: 'claude', operable: true, workspaceId: 'ws-live', ...identity }));
+      const rows = sids.map((id) => ({ sid: id, name: id, workStatus: 'idle', cliHost: 'claude', operable: true, ...workspace, ...identity }));
       send({ t: 'cat.snapshot.part', ch, catSeq: 1, nodeId, snapId: 's1', part: 0, rows });
       send({ t: 'cat.snapshot.end', ch, catSeq: 2, nodeId, snapId: 's1', partCount: 1, totalRows: rows.length, truncatedRows: 0 });
     } else if (frame.t === 'term.open') {

@@ -87,7 +87,8 @@ spec:
               path: /startupz
               port: health
             periodSeconds: 2
-            timeoutSeconds: 1
+            # Up to 2 s of database checks answer in one attempt.
+            timeoutSeconds: 3
             failureThreshold: 30
           readinessProbe:
             httpGet:
