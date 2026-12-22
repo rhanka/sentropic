@@ -80,7 +80,8 @@ kubectl -n "$NEW_NS" exec -i deployment/remote -c remote -- node --input-type=mo
 public_mode
 ```
 
-Expected: `successfully rolled out`; `pages` and `remote` both `serving`, without restarts;
+Expected: `successfully rolled out`; `pages` and `remote` both `serving`, without restarts
+(after one, `lastRestart` gives its cause: `failure`, `memory`, `silence` or `start`);
 every check `yes`; `401` from the public address. If Remote is `locked`, the owner unlocks it as usual,
 then read `/functions` again until it says `serving`: a locked Remote also looks ready.
 Otherwise go back.
