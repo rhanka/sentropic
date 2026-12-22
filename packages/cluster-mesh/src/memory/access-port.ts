@@ -67,7 +67,7 @@ export type {
 
 // The production bindings of this port on the durable session-db kernel.
 export {
-  createKernelMemoryStore, createKernelSessionDb, createSessionCallerDirectory, SessionCallerMismatchError,
+  createKernelMemoryStore, createKernelSessionDb, createSessionCallerDirectory, sealedTurnRecord, SessionCallerMismatchError,
   type KernelMemoryStoreOptions, type SessionCallerDirectory,
 } from './kernel-bindings.js';
 

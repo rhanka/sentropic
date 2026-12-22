@@ -42,6 +42,11 @@ const ensurePublishSpy = (): void => {
   });
 };
 
+/** What the file holds of each scope: its header and all its rows, as one text. */
+export const persistedText = (db: SqliteKernel['engine']['db']): { state: string }[] =>
+  db.prepare(`SELECT state || COALESCE((SELECT group_concat(value, char(10)) FROM cm_scope_rows WHERE scope_key = key), '') AS state
+    FROM cm_scopes`).all() as { state: string }[];
+
 export interface SqliteFixture {
   readonly kernel: SqliteKernel;
   readonly dir: string;
