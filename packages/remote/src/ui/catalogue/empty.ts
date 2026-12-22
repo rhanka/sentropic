@@ -159,8 +159,8 @@ export function sessionEmptyState(doc: Document) {
       render();
     },
     setSiteConnectionFailed() {
-      failure = true;
-      site = undefined;
+      // Keep values already read: a later failed re-read must not erase them.
+      if (site === undefined) failure = true;
       render();
     },
     update(visible: boolean, linked: boolean, available: boolean, locked?: 'button' | 'waiting') {

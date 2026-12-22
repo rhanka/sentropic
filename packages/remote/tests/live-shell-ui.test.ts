@@ -924,3 +924,16 @@ test('should grant the catalogue credit again when a restricted connection becom
   fixture.sockets[0].emit(connStateFrame('full', 'active', []));
   assert.equal(credits(), 2, 'the recovery re-grants the catalogue credit');
 });
+
+test('should keep the connection commands when a later site-connection read fails', async (t) => {
+  const fixture = browserFixture();
+  const app = mountRemote(fixture.root, fixture);
+  t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
+  app.setSiteConnection(siteConnection);
+  fixture.sockets[0].ready();
+  const root = fixture.root;
+  assert.equal(root.querySelector('.st-codeSnippet code')?.textContent, connectText);
+  app.setSiteConnectionFailed();
+  assert.equal(root.querySelector('.st-codeSnippet code')?.textContent, connectText);
+  assert.doesNotMatch(root.querySelector('.st-empty-state__message')?.textContent!, /could not be read/);
+});
