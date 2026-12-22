@@ -256,12 +256,13 @@ test-remote-db: check-env test-remote-copy
 # in the call directory, one directory per run. The Pages structure comes from the
 # installer files of this repository, copied next to Remote's closure, which
 # provides their packages. The servers are reached by fixed addresses, because the
-# name server of a loaded Docker host times out.
-REMOTE_COPY_TESTS := tests/pages-data-copy-pg.test.ts
+# name server of a loaded Docker host times out. The files share the servers, so they
+# run one after the other; the time limit is for each file, the pass total for all.
+REMOTE_COPY_TESTS := tests/pages-data-copy-pg.test.ts tests/pages-data-copy-refusals-pg.test.ts tests/pages-data-copy-live-pg.test.ts
 REMOTE_COPY_EXPECTED_PASS := 41
 REMOTE_COPY_SUPERUSER_PASSWORD := postgres-superuser-password
 REMOTE_COPY_RUNNER = cd /calls; while :; do for call in *.req; do [ -e "$$call" ] || continue; name="$${call%.req}"; mv "$$call" "$$name.sh"; \
-	(code=0; sh "$$name.sh" > "$$name.out" 2>&1 || code=$$?; echo "$$code" > "$$name.tmp"; mv "$$name.tmp" "$$name.code") & done; sleep 0.1; done
+	(code=0; sh "$$name.sh" > "$$name.out" 2>&1 || code=$$?; echo "$$code" > "$$name.tmp"; mv "$$name.tmp" "$$name.code") & done; sleep 0.02; done
 .PHONY: test-remote-copy
 test-remote-copy: check-env
 	@set -e; c="sentropic-remote-$(ENV)-copy"; \

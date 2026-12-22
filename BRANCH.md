@@ -38,7 +38,7 @@ Keep the content of a published file as bytes from the validation to the storage
 - [x] AB-EX1 `acknowledge`: version of `@sentropic/artifacts` in both locks and in the selected packaging fixture. Reason: release train. Impact: version, URL and integrity only. Rollback: revert the release commit.
 - [x] AB-EX2 `acknowledge`: five pins outside the package, allowed by the conductor on 22 December for version, digest and integrity values only. Reason: the version enters the provider manifest digest that the API pins, and the archive integrity is asserted by the packaging suite (as in `adb23127c`, `c7e8fd239`). Impact: constants only; the digest with the version string 0.2.35 must equal the pinned one. Rollback: revert the release commit.
 - [x] AB-EX3 `acknowledge`: the commit that replaces the previous `BRANCH.md` exceeds 150 lines, because it removes the plan of a merged branch.
-- [ ] AB-FB1 `attention`: PR #1320 (cluster-mesh 0.47.0) then PR #1321 land first. Take `main` before the last push, so that the packaging fixtures change once.
+- [x] AB-FB1 `closed`: `main` f178605ef (PR #1320, cluster-mesh 0.47.0) is merged here. The conductor asked not to wait for PR #1321.
 - [x] AB-FB2 `clarification`: on this workstation AppArmor refuses the signal that ends a vitest worker (`kill EACCES`). The whole unit suite then stops after 111 of 119 files, none red. CI proves it.
 
 ## AI Flaky tests
@@ -50,7 +50,7 @@ Keep the content of a published file as bytes from the validation to the storage
 - Rationale: one package, one pull request; the `edits` fix is its own commit and can be released alone.
 
 ## UAT Management (in orchestration context)
-- No UAT: no user interface changes. Pages measures its limits again after it takes the released version.
+- No UAT here: the only change of interface is the message and the retry of the upload page, covered by unit tests. Pages measures its limits again after it takes the released version.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
@@ -71,8 +71,14 @@ Keep the content of a published file as bytes from the validation to the storage
   - [x] Lot gate: `make typecheck-artifacts lint-artifacts test-artifacts ENV=test-artifacts-bytes`
 - [x] **Lot 3 — Release entries**
   - [x] `package.json`, `CHANGELOG.md`, `ARTIFACTS_PROVIDER_VERSION`, locks, selected fixture, the five pins of AB-EX2.
+- [x] **Lot 4 — Corrections of the review and of CI**
+  - [x] `src/profile/json.ts`: a digest accepts the bytes of the package at any depth, so `tests/publication-authorization.integration.test.ts` passes unchanged; a list longer than 64 MiB is refused before it is packed.
+  - [x] `src/server/command-identity.ts`: a wrong key derivation is reported before the arguments, as before.
+  - [x] `tests/command-hash-forms-fixed.test.ts` (new): number forms, digest computed again, lone surrogates; green on the code of `9849ebcb4` first.
+  - [x] `src/server/upload-page.ts`: up to 12 retries on 503 `upload_busy`, true reason for the other failures; `tests/upload-page-busy.test.ts` (new).
+  - [x] `CHANGELOG.md`, `README.md`, guide: conflict without source, one process for commands.
 - [ ] **Lot N — Final validation**
   - [x] Measure again with the same script.
-  - [ ] Final gate step 1: create the draft pull request.
+  - [x] Final gate step 1: create the draft pull request.
   - [ ] Final gate step 2: verify branch CI, one cause for each red job.
   - [ ] Final gate step 3: once CI is `OK`, commit removal of `BRANCH.md`, push, and merge (conductor).
