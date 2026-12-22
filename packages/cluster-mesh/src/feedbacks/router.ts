@@ -184,16 +184,18 @@ export const createFeedbacksRouter = (options: FeedbacksRouterOptions): Hono => 
     const accountId = await requireAccount(context);
     const body = await guardWrite(context);
     assertAllowedKeys(body, ['reference', 'revision', 'decision', 'reasonCode', 'expectedState']);
-    const decoded = decodeFeedbackReference(body.reference);
-    if (!decoded) throw new FeedbackError('invalid_decision', 400);
+    const reference = decodeFeedbackReference(body.reference);
+    if (!reference) throw new FeedbackError('invalid_decision', 400);
     const revision = requireFeedbackRevision(body.revision);
     const decision: FeedbackVerdict = requireFeedbackDecision(body.decision);
     const reasonCode = requireFeedbackReasonCode(body.reasonCode);
     const expectedState = body.expectedState === undefined ? undefined : requireFeedbackTextState(body.expectedState);
-    if (!(await allow(() => authority.isModerator(accountId, decoded.target.app)))) {
+    const target = await storage.targetOfReference(reference);
+    if (!target) throw new FeedbackError('not_found', 404);
+    if (!(await allow(() => authority.isModerator(accountId, target.app)))) {
       throw new FeedbackError('forbidden', 403);
     }
-    const row = await storage.decide(decoded.target, decoded.accountId, decision, now().toISOString(), {
+    const row = await storage.decideByReference(reference, decision, now().toISOString(), {
       expectedRevision: revision,
       ...(expectedState !== undefined ? { expectedState } : {}),
       actor: { kind: 'human', ref: accountId, isModerator: true },
@@ -215,10 +217,13 @@ export const createFeedbacksRouter = (options: FeedbacksRouterOptions): Hono => 
       const entry = raw as Record<string, unknown>;
       assertAllowedKeys(entry, ['reference', 'revision', 'decision', 'reasonCode']);
       if (typeof entry.reference !== 'string') throw new FeedbackError('invalid_decision', 400);
-      const decoded = decodeFeedbackReference(entry.reference);
-      if (decoded) {
-        if (app === null) app = decoded.target.app;
-        if (decoded.target.app !== app) throw new FeedbackError('invalid_decision', 400);
+      const reference = decodeFeedbackReference(entry.reference);
+      if (reference) {
+        const resolved = await storage.targetOfReference(reference);
+        if (resolved) {
+          if (app === null) app = resolved.app;
+          if (resolved.app !== app) throw new FeedbackError('invalid_decision', 400);
+        }
       }
       entries.push(Object.freeze({
         reference: entry.reference,
