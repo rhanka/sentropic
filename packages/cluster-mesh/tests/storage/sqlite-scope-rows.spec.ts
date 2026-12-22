@@ -113,8 +113,8 @@ describe('SQLite scope rows', { timeout: 60_000 }, () => {
     const kernel = open();
     try {
       const b = bind(kernel);
-      await b.commitAtomic(unit({ records: [{ key: 'child', bytes: text('v'), contentHash: 'c' }] }));
-      const written = writes(await statementsOf(kernel, async () => { await b.declareCoverage('parent', 'child'); }));
+      const barrier = unit({ barriers: [{ boundary: 'sealed', reason: 'review' }] });
+      const written = writes(await statementsOf(kernel, () => b.commitAtomic(barrier)));
       assert.equal(written.length, 3, 'one transaction, one statement');
       assert.match(written[1]!, /INTO cm_scopes\(/);
     } finally { kernel.close(); }
