@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.48.2
+
+- `h2a_conductor_grant`, `h2a_conductor_revoke` and
+  `h2a_conductor_claim` no longer fail with
+  `mutation_lock_unavailable` when several run together on the
+  central. They waited for the writer lock synchronously, on the event
+  loop that also had to release the turns already queued by the same
+  process: the wait could only time out, and it froze the central for
+  up to 5 s, which made other processes time out behind it. The turn
+  is now awaited without blocking the loop, for up to 10 s and never
+  past the 8 s budget of a central call. The seat write starts only
+  once the lock is held, so it runs once or not at all. Exclusion, lock
+  order and the refusal returned when the wait expires are unchanged.
+  The synchronous functions used by the CLI are unchanged.
+
 ## 0.48.1
 
 - Port the h2a post-rc.17 fixes (rhanka/h2a `v0.98.13-rc.17`..`b47841692`)
