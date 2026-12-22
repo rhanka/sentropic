@@ -27,7 +27,8 @@ export class AttachRefusal extends Error {
 /** It names no version, so an update of the package changes no entry and codex asks for no new trust. */
 export const hookCommand = (cli: string): string =>
   `"$HOME/.local/share/sentropic/mesh/node" "$HOME/.local/share/sentropic/mesh/bin/cluster-mesh" memory hook --cli ${cli}`;
-const isOwn = (handler: unknown): boolean => isJson(handler) && typeof handler.command === 'string' && /\/sentropic\/mesh\/bin\/cluster-mesh" memory hook --cli [a-z0-9-]+$/.test(handler.command);
+/** The entries of one CLI. One that names another CLI is left as it is, even in this file. */
+const ownOf = (cli: string) => (handler: unknown): boolean => isJson(handler) && typeof handler.command === 'string' && handler.command.endsWith(`/sentropic/mesh/bin/cluster-mesh" memory hook --cli ${cli}`);
 
 export const folderOf = (override: string | undefined, fallback: string): string => (override?.startsWith('/') ? override : fallback);
 
@@ -44,7 +45,8 @@ export const writeJsonFile = (before: string | undefined, value: Json): string =
 export interface HookEntry { readonly event: string; readonly matcher?: string; readonly handler: Json }
 
 /** The file format that Claude Code, codex and Muse share: `{ "hooks": { event: [{ matcher, hooks: [handler] }] } }`. */
-export const editHookGroups = (text: string | undefined, mode: AttachMode, wanted: readonly HookEntry[]): AttachEdit => {
+export const editHookGroups = (cli: string, text: string | undefined, mode: AttachMode, wanted: readonly HookEntry[]): AttachEdit => {
+  const isOwn = ownOf(cli);
   const file = readJsonFile(text);
   const events = file.hooks ?? {};
   if (!isJson(events)) throw new AttachRefusal('attach-file-unsupported');
