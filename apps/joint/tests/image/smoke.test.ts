@@ -1,0 +1,119 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { basename, join } from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { call, comment, ports, publish, startStack } from './fixtures/stack.ts';
+
+type Entry = { path: string; type: string; mode: number; uid: number; gid: number; elf?: boolean; content?: string };
+type Image = { RootFS: { Layers: string[] }; Config: { User: string; Entrypoint: string[]; Cmd: string[] } };
+
+const image = (side: string) => (JSON.parse(readFileSync(`/run-dir/${side}-image.json`, 'utf8')) as Image[])[0]!;
+const files = (side: string) => new Map(readFileSync(`/run-dir/${side}-files.jsonl`, 'utf8').trim().split('\n')
+  .map((line) => JSON.parse(line) as Entry).map((entry) => [entry.path, entry]));
+const joint = files('joint');
+const remote = files('remote');
+
+test('the published Remote image is the base, and none of its files changed', () => {
+  const layers = image('remote').RootFS.Layers;
+  assert.deepEqual(image('joint').RootFS.Layers.slice(0, layers.length), layers);
+  assert.ok(remote.has('/app/src/main.ts') && remote.has('/app/node_modules/@sentropic/cluster-mesh/package.json'));
+  for (const [path, entry] of remote) assert.deepEqual(joint.get(path), entry, path);
+  const added = [...joint.keys()].filter((path) => !remote.has(path) && path !== '/srv' && !path.startsWith('/srv/'));
+  assert.deepEqual(added, [], 'the joint image adds files under /srv only');
+});
+
+test('the image has no shell, no package manager and no promzard (CVE-2026-127109)', () => {
+  const refused = new Set(['sh', 'bash', 'ash', 'dash', 'zsh', 'ksh', 'busybox', 'toybox', 'apk', 'npm', 'npx', 'corepack', 'yarn', 'pnpm']);
+  const paths = [...joint.values()];
+  assert.deepEqual(paths.filter(({ path, type }) => type !== 'directory' && refused.has(basename(path))).map(({ path }) => path), []);
+  assert.deepEqual(paths.filter(({ path }) => /\/node_modules\/(?:npm|promzard)(?:\/|$)/u.test(path)).map(({ path }) => path), []);
+  const programs = paths.filter(({ path, elf, mode }) => elf && mode & 0o111 && !/\.so(?:\.|$)/u.test(path)).map(({ path }) => path);
+  // Both come from the runtime base of Remote; ldconfig belongs to its C library.
+  assert.deepEqual(programs, ['/usr/bin/ldconfig', '/usr/bin/node']);
+});
+
+test('every file of Pages and of the program is there, owned by root and readable by the pod', () => {
+  const sources = { '/srv/pages/server': 'packages/pages/server', '/srv/pages/core': 'packages/pages/core',
+    '/srv/joint/src': 'apps/joint/src' };
+  for (const [target, source] of Object.entries(sources)) {
+    const expected = readdirSync(join('/repo', source), { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name).slice(join('/repo', source).length))
+      .filter((path) => !path.includes('/node_modules/')).sort();
+    const shipped = [...joint.values()].filter(({ path, type }) => type === 'file' && path.startsWith(target + '/') &&
+      !path.includes('/node_modules/')).map(({ path }) => path.slice(target.length)).sort();
+    assert.ok(expected.length > 0, source);
+    assert.deepEqual(shipped, expected, target);
+    for (const path of expected) {
+      const digest = createHash('sha256').update(readFileSync(join('/repo', source, path))).digest('hex');
+      assert.equal(joint.get(target + path)!.content, digest, target + path);
+    }
+  }
+  for (const path of ['shell/svelte/host.ts', 'dist/shell.js', 'dist/shell.css', 'dist/favicon.ico', 'dist/SENT-logo-squared.svg', 'package.json']) {
+    assert.ok(joint.has('/srv/pages/' + path), path);
+  }
+  for (const { path, type, mode, uid, gid } of joint.values()) {
+    if (!path.startsWith('/srv') || type === 'link') continue;
+    assert.deepEqual([uid, gid], [0, 0], path);
+    assert.equal(mode & 0o004, 0o004, `${path} is readable by everyone`);
+    assert.equal(mode & 0o002, 0, `${path} is not writable by everyone`);
+  }
+});
+
+test('both trees hold the same single version of cluster-mesh', () => {
+  const versions = [...joint.keys()].filter((path) => path.endsWith('/node_modules/@sentropic/cluster-mesh/package.json'))
+    .map((path) => [path, JSON.parse(readFileSync(path, 'utf8')).version as string] as const);
+  for (const tree of ['/app/', '/srv/pages/']) assert.ok(versions.some(([path]) => path.startsWith(tree)), tree);
+  assert.equal(new Set(versions.map(([, version]) => version)).size, 1, JSON.stringify(versions));
+});
+
+test('Pages and the program cannot load a package of Remote', () => {
+  const packages = [...remote.values()].map(({ path }) => /^\/app\/node_modules\/((?:@[^/]+\/)?[^/.@][^/]*)\/package\.json$/u.exec(path)?.[1])
+    .filter((name): name is string => name !== undefined);
+  assert.ok(packages.includes('ws') && packages.includes('@xterm/xterm'));
+  let refused = 0;
+  for (const from of ['/srv/pages/server/app.ts', '/srv/joint/src/main.ts']) {
+    const load = createRequire(from);
+    for (const name of packages) {
+      try {
+        assert.doesNotMatch(load.resolve(`${name}/package.json`), /^\/app\//u, `${name} from ${from}`);
+      } catch (error) {
+        if (error instanceof assert.AssertionError) throw error;
+        // A closed `exports` map still names the package it belongs to.
+        assert.doesNotMatch((error as Error).message, /\/app\//u, `${name} from ${from}`);
+        refused += 1;
+      }
+    }
+  }
+  assert.ok(refused > 0, 'some packages exist only in Remote');
+  for (const { path, type, content } of joint.values()) {
+    if (path.startsWith('/srv/') && type === 'link') assert.doesNotMatch(content!, /^\//u, `${path} stays in its own tree`);
+  }
+});
+
+test('the pod runs as user 1000 on a read-only disk and serves Pages', async (t) => {
+  const { Entrypoint, Cmd, User } = image('joint').Config;
+  assert.deepEqual([Entrypoint, Cmd.at(-1), User], [['/usr/bin/node'], '/srv/joint/src/main.ts', image('remote').Config.User]);
+  const status = readFileSync('/proc/1/status', 'utf8');
+  assert.match(status, /^Uid:\t1000\t1000\t1000\t1000$/mu);
+  assert.match(status, /^CapEff:\t0+$/mu);
+  assert.match(status, /^NoNewPrivs:\t1$/mu);
+  assert.match(readFileSync('/proc/1/mounts', 'utf8'), /^\S+ \/ \S+ ro[, ]/mu);
+  assert.match(readFileSync('/proc/1/cmdline', 'utf8'), /\/srv\/joint\/src\/main\.ts/u);
+
+  const health = (path: string) => fetch(`http://127.0.0.1:${ports.health}${path}`);
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    if (await health('/readyz').then(({ ok }) => ok, () => false)) break;
+    await delay(500);
+  }
+  for (const path of ['/livez', '/startupz', '/readyz']) assert.equal((await health(path)).status, 200, path);
+  assert.match(await (await health('/functions')).text(), /"serving"/u);
+  await assert.rejects(fetch('http://127.0.0.1:8080/'), 'Remote is not enabled');
+
+  const session = await startStack(t);
+  assert.equal((await call('/readyz')).status, 200);
+  for (const asset of ['/', '/shell.js', '/shell.css']) assert.equal((await call(asset)).status, 200, asset);
+  await comment(session, await publish(session, 'smoke'), 'first comment');
+});
