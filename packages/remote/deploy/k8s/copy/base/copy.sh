@@ -98,3 +98,122 @@ sql() {
 # drops the redundant ones, except in cluster_mesh: Pages compares that text as is.
 # sequences.sql prints the next value of each sequence. It is apart because a
 # sequence ignores snapshots: a source in use moves it during the copy.
+write_queries() {
+  cat > "$WORK/measure.sql" <<SQL
+set search_path = '';
+set datestyle = 'ISO, YMD';
+set timezone = 'UTC';
+set intervalstyle = 'postgres';
+set extra_float_digits = 1;
+set bytea_output = 'hex';
+with spaces as (select oid, nspname from pg_namespace where nspname in ($SCHEMAS)),
+relations as (select c.*, format('%I.%I', s.nspname, c.relname) as name, s.nspname <> 'cluster_mesh' as pretty
+                from pg_class c join spaces s on s.oid = c.relnamespace),
+definitions(kind, name, definition) as (
+  select 'schema', nspname::text, '' from spaces
+  union all
+  select 'relation', name, concat_ws('|', relkind, relpersistence, relrowsecurity, relforcerowsecurity,
+                                     relreplident, relispartition, reloptions::text)
+    from relations where relkind not in ('i', 'I')
+  union all
+  select 'column', format('%s.%I', r.name, a.attname),
+         concat_ws('|', a.attnum, format_type(a.atttypid, a.atttypmod), a.attnotnull, a.attidentity,
+                   a.attgenerated, a.attcollation::regcollation, pg_get_expr(d.adbin, d.adrelid, r.pretty))
+    from relations r join pg_attribute a on a.attrelid = r.oid and a.attnum > 0 and not a.attisdropped
+    left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
+   where r.relkind not in ('i', 'I')
+  union all
+  select 'constraint', format('%s.%I', coalesce(r.name, k.contypid::regtype::text), k.conname),
+         concat_ws('|', k.convalidated, pg_get_constraintdef(k.oid, coalesce(r.pretty, true)))
+    from pg_constraint k left join relations r on r.oid = k.conrelid
+   where k.connamespace in (select oid from spaces)
+  union all
+  select 'index', format('%s.%s', r.name, i.indexrelid::regclass),
+         concat_ws('|', i.indisvalid, i.indisreplident, pg_get_indexdef(i.indexrelid, 0, r.pretty))
+    from relations r join pg_index i on i.indrelid = r.oid
+  union all
+  select 'function', p.oid::regprocedure::text,
+         case when p.prokind in ('f', 'p') then pg_get_functiondef(p.oid) else p.prokind::text end
+    from pg_proc p join spaces s on s.oid = p.pronamespace
+  union all
+  select 'trigger', format('%s.%I', r.name, t.tgname), concat_ws('|', t.tgenabled, pg_get_triggerdef(t.oid, true))
+    from relations r join pg_trigger t on t.tgrelid = r.oid and not t.tgisinternal
+  union all
+  select 'rule', format('%s.%I', r.name, w.rulename), pg_get_ruledef(w.oid, true)
+    from relations r join pg_rewrite w on w.ev_class = r.oid
+  union all
+  select 'policy', format('%s.%I', r.name, p.polname),
+         concat_ws('|', p.polcmd, p.polpermissive, pg_get_expr(p.polqual, p.polrelid, true), pg_get_expr(p.polwithcheck, p.polrelid, true))
+    from relations r join pg_policy p on p.polrelid = r.oid
+  union all
+  select 'type', t.oid::regtype::text,
+         concat_ws('|', t.typtype, t.typnotnull, format_type(t.typbasetype, t.typtypmod), t.typdefault,
+                   (select string_agg(e.enumlabel, ',' order by e.enumsortorder) from pg_enum e where e.enumtypid = t.oid))
+    from pg_type t join spaces s on s.oid = t.typnamespace where t.typtype in ('d', 'e', 'r')
+  union all
+  select 'sequence', r.name, concat_ws('|', q.seqtypid::regtype, q.seqstart, q.seqincrement, q.seqmax, q.seqmin,
+                                       q.seqcache, q.seqcycle, d.deptype, d.refobjid::regclass, d.refobjsubid)
+    from relations r join pg_sequence q on q.seqrelid = r.oid
+    left join pg_depend d on d.objid = r.oid and d.classid = 'pg_class'::regclass
+                         and d.refclassid = 'pg_class'::regclass and d.deptype in ('a', 'i')
+  union all
+  -- Every object of a schema, by catalogue: a kind that no line above describes
+  -- still cannot disappear.
+  select 'objects', format('%I.%s', s.nspname, d.classid::regclass), count(*)::text
+    from pg_depend d join spaces s on s.oid = d.refobjid and d.refclassid = 'pg_namespace'::regclass
+   where d.classid <> 'pg_default_acl'::regclass
+   group by s.nspname, d.classid
+)
+select format('structure|%s|%s|%s', kind, name, md5(definition)) from definitions
+ order by format('structure|%s|%s|%s', kind, name, md5(definition)) collate "C";
+-- Each row is hashed whole. The sums do not depend on the order of the rows, and
+-- a row present twice counts twice.
+select format(\$query\$
+  select 'rows|%1\$s|' || count(*) || '|' || coalesce(sum(('x' || left(hashed.hash, 16))::bit(64)::bigint), 0)
+         || ':' || coalesce(sum(('x' || substr(hashed.hash, 17, 16))::bit(64)::bigint), 0)
+    from only %1\$s as pages_copy_row
+   cross join lateral (select encode(sha256(convert_to(pages_copy_row::text, 'UTF8')), 'hex') as hash) as hashed
+\$query\$, format('%I.%I', n.nspname, c.relname))
+  from pg_class c join pg_namespace n on n.oid = c.relnamespace
+ where c.relkind = 'r' and n.nspname in ($SCHEMAS)
+ order by n.nspname collate "C", c.relname collate "C"
+\gexec
+\qecho end
+SQL
+  cat > "$WORK/sequences.sql" <<SQL
+select format('select %L || (last_value + case when is_called then %s else 0 end) from %I.%I',
+              format('%I.%I|', n.nspname, c.relname), q.seqincrement, n.nspname, c.relname)
+  from pg_sequence q join pg_class c on c.oid = q.seqrelid join pg_namespace n on n.oid = c.relnamespace
+ where n.nspname in ($SCHEMAS)
+ order by n.nspname collate "C", c.relname collate "C"
+\gexec
+\qecho end
+SQL
+}
+
+# verdict <file>: compares one measure of the target with the source. A sequence
+# must lie between its two readings of the source, which are equal once the
+# source is frozen. Prints names, counts and hashes only.
+verdict() {
+  different=0
+  grep -q '^rows|' "$WORK/source.measure" || fail 'the source has no table to compare'
+  # A file cut short, by a full disk for instance, lacks its last line.
+  for file in source.measure source.before source.after; do
+    [ "$(tail -n 1 "$WORK/$file")" = end ] || fail "$file is incomplete"
+  done
+  diff -U 0 "$WORK/source.measure" "$1.measure" > "$WORK/differences" || different=1
+  sed -n -e 's/^-\([rs]\)/difference: source \1/p' -e 's/^+\([rs]\)/difference: target \1/p' "$WORK/differences" >&2
+  cut -d'|' -f1 "$WORK/source.before" > "$WORK/source.names"
+  cut -d'|' -f1 "$WORK/source.after" | cmp -s "$WORK/source.names" - || fail 'the sequences of the source changed during the copy'
+  cut -d'|' -f1 "$1.sequences" | cmp -s "$WORK/source.names" - || { say 'difference: list of sequences' >&2; return 1; }
+  paste -d'|' "$WORK/source.before" "$WORK/source.after" "$1.sequences" > "$WORK/sequences" || fail 'the sequences cannot be compared'
+  while IFS='|' read -r name before _ after _ next; do
+    [ "$name" != end ] || break
+    if ! { [ "$next" -ge "$before" ] && [ "$next" -le "$after" ]; }; then
+      say "difference: sequence $name, next value $next, source $before to $after" >&2
+      different=1
+    fi
+  done < "$WORK/sequences"
+  return "$different"
+}
+
