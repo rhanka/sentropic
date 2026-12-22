@@ -24,6 +24,9 @@
     - Rationale: without it the browser only says that the page could not be published.
     - Impact: this file no longer equals the production copy (`sentropic-apps` `280d4632a`). A later synchronisation must keep this line.
     - Rollback: remove the line.
+  - [x] `BRJ24-EX3` (requested by the conductor): `packages/pages/server/app.ts`, an `error` listener on each connection of the session pool.
+    - Rationale: the pool only listens to its idle connections. It runs single queries today, which are safe; a later transaction would stop Pages, as happened in production with the content pool.
+    - Impact: none today. `database-connection-loss.test.ts` already cuts this pool during a sign-out, and passes with or without this line. Rollback: remove the two lines.
 
 ## Feedback Loop
 - [x] `BRJ24-FL1` — `clarification`: the design limits a JSON text to 100,000 values. `bytes: [0..255, ...]` is the only binary encoding of a JSON publication, so this would refuse any image above about 100 KB. Integers from 0 to 255 at the start of a list are therefore counted apart.
