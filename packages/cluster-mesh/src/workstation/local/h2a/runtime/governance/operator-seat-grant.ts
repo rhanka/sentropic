@@ -8,6 +8,7 @@ import { observeProcess } from "../handover/admission.js";
 import { GOVERNANCE_MUTATION_LOCK_WAIT_MS, withWriterMutation } from "../handover/mutation.js";
 import { appendDurable, syncDirectory, writeComplete } from "../identity/durable.js";
 import { appendOperatorAudit, operatorKeyId, ownerOperatorKeyId, privateOperatorFile } from "../identity/operator-grant.js";
+import { liveProcessLaunch, sealedLaunch, type ProcessLaunch } from "../identity/session-seal.js";
 import { withLockSync } from "../local-files/locks.js";
 import { canonicalAddress } from "../local-files/paths.js";
 import { hasLivePresenceOwner, listPresence, withGovernanceLock } from "../local-files/presence.js";
@@ -434,6 +435,36 @@ export function collectLiveOperatorGrants(input: {
   return collected.liveByGrantee;
 }
 
+/** What the grantor signs about the process holding the granted session. It lives in the
+ * audit log: a new field in the seat journal would make older centrals refuse the journal. */
+const launchBody = (grantId: string, grantee: ConductorGranteeRef, launch: ProcessLaunch) =>
+  ({ kind: "h2a.operator-grant-launch.v1", grantId, grantee, launch });
+
+/**
+ * True when `session` is the granted attachment back under a new sessionId: same
+ * central attachment, a seal by the granted key, and the very process launch the
+ * grantor signed at grant time, still alive. Read-only; any doubt refuses.
+ */
+function isReattachedGrantee(root: string, grant: ConductorClaimEvent, session: H2ASession, store: LocalStore): boolean {
+  try {
+    const grantee = grant.grantee!, grantor = grant.grantor!;
+    if (grantee.attachmentId === undefined || session.attachmentId !== grantee.attachmentId) return false;
+    const granteePem = activeKeyMatches(store, grantee.instance, grantee.keyId);
+    const grantorPem = activeKeyMatches(store, grantor.instance, grantor.keyId);
+    const live = granteePem && grantorPem ? sealedLaunch(session, granteePem) : undefined;
+    if (!live) return false;
+    return (privateOperatorFile(join(root, "governance", OPERATOR_GRANT_AUDIT_FILE)) ?? "").split("\n").some(line => {
+      if (!line.includes(grant.decisionId!)) return false;
+      // A torn audit line only loses its own evidence.
+      try {
+        const row = JSON.parse(line);
+        return row.type === "grant" && row.grantId === grant.decisionId && row.launchSignature?.by === grantor.instance &&
+          verifyCanonical(launchBody(grant.decisionId!, grantee, live), row.launchSignature, grantorPem!);
+      } catch { return false; }
+    });
+  } catch { return false; }
+}
+
 /**
  * Resolve the single active operator grant (if any) for `(workspaceId, gitCommonDir)`.
  * Expired and validly revoked grants stop electing immediately and never block
@@ -471,10 +502,10 @@ export function resolveActiveOperatorGrant(input: {
     const reg = s.findInstance(grantee.instance);
     if (!reg || reg.agentUuid !== grantee.agentUuid) return { bindingMismatch: true };
   }
-  const matches = input.inWorkspace.filter(sess =>
-    canonicalAddress(sess.instance) === canonicalAddress(grantee.instance) &&
-    sess.sessionId === grantee.sessionId
-  );
+  const present = input.inWorkspace.filter(sess => canonicalAddress(sess.instance) === canonicalAddress(grantee.instance));
+  const matches = present.filter(sess => sess.sessionId === grantee.sessionId);
+  // A reconnect mints a new sessionId: only the proven same launch takes its seat back.
+  if (matches.length === 0 && present.length === 1 && isReattachedGrantee(input.root, grant, present[0]!, s)) matches.push(present[0]!);
   if (matches.length !== 1) return { bindingMismatch: true };
   if (grantee.attachmentId !== undefined && matches[0]!.attachmentId !== grantee.attachmentId) {
     return { bindingMismatch: true };
@@ -646,9 +677,11 @@ export function preflightGrantConductorSeat(input: PreflightGrantConductorSeatIn
 export function grantConductorSeat(input: GrantConductorSeatInput) {
   const {
     grantor, canonical, store, authorizedBy, sessionClass, markers,
-    reason, nowMs, expiresAt, workspaceId, gitCommonDir, legacyWorkspaceId, grantee, grantorRef
+    reason, nowMs, expiresAt, workspaceId, gitCommonDir, legacyWorkspaceId, presence, grantee, grantorRef
   } = planGrantConductorSeat(input);
   const decisionId = randomUUID();
+  const launch = grantee.attachmentId === undefined ? undefined : liveProcessLaunch(presence);
+  const launchSignature = launch && signCanonical(launchBody(decisionId, grantee, launch), { by: grantor.instance, privateKeyPem: grantor.privateKeyPem });
   const at = new Date(nowMs).toISOString();
   let finalRevision = "";
   withWriterMutation(canonical, "governance", () => withGovernanceLock(canonical, () =>
@@ -683,7 +716,8 @@ export function grantConductorSeat(input: GrantConductorSeatInput) {
       appendDurable(journal.file, JSON.stringify(row) + "\n", () => claimJournal(canonical).revision === journal.revision);
       appendOperatorAudit(join(canonical, "governance", OPERATOR_GRANT_AUDIT_FILE), {
         at, type: "grant", grantId: decisionId, workspaceId, grantor: grantorRef,
-        grantorSessionClass: sessionClass, grantorMarkers: markers, authorizedBy
+        grantorSessionClass: sessionClass, grantorMarkers: markers, authorizedBy,
+        ...(launchSignature ? { launch, launchSignature } : {})
       });
       finalRevision = claimJournal(canonical).revision;
     }, { timeoutMs: 0 })), { bothLocks: true, timeoutMs: GOVERNANCE_MUTATION_LOCK_WAIT_MS });
