@@ -165,15 +165,25 @@ const PURGED_INPUT = 'purged';
 /** A commit made with an idempotency key keeps its whole input, to recognise a
  * replay. Where that input wrote to a purged target it holds the payload too:
  * forget it, with the module result. A replay then conflicts, so it neither
- * runs again nor answers. */
-const forgetPurgedInputs = (state: BackendScopeState, targets: ReadonlySet<string>): void => {
+ * runs again nor answers. An input that cannot be read cannot be proven free
+ * of the payload: refuse. Returns whether anything was forgotten. */
+const forgetPurgedInputs = (state: BackendScopeState, targets: ReadonlySet<string>): boolean => {
+  const holdsTarget = (input: string): boolean => {
+    try {
+      return (JSON.parse(input) as readonly AtomicUnit[]).some((unit) =>
+        unit.appends.some(({ chainId }) => targets.has(chainId)) || unit.records.some((record) => targets.has(record.key)));
+    } catch {
+      throw Object.assign(new StorageUnavailableError('a stored commit input is unreadable'), { condition: 'corruption' });
+    }
+  };
+  let forgotten = false;
   for (const [key, commit] of [...state.commits]) {
-    if (commit.unitHash === PURGED_INPUT) continue;
-    const units = JSON.parse(commit.unitHash) as readonly AtomicUnit[];
-    if (!units.some((unit) => unit.appends.some(({ chainId }) => targets.has(chainId)) || unit.records.some((record) => targets.has(record.key)))) continue;
+    if (commit.unitHash === PURGED_INPUT || !holdsTarget(commit.unitHash)) continue;
     const { moduleResult: _erased, ...receipt } = commit.receipt;
     state.commits.set(key, { receipt, unitHash: PURGED_INPUT });
+    forgotten = true;
   }
+  return forgotten;
 };
 
 export class SqlitePurgeStore {
@@ -580,6 +590,17 @@ export class SqlitePurgeStore {
       return state.chains.has(chainId) || state.records.has(chainId);
     };
 
+    const publishScope = (state: BackendScopeState): void => {
+      const previous = input.backend.snapshotScope(input.scope);
+      try {
+        input.backend.scopes.set(scopeKey, lockBackendScope(state));
+        input.backend.flushScope(input.scope);
+      } catch (error) {
+        input.backend.restoreScope(input.scope, previous);
+        throw error;
+      }
+    };
+
     // Phase 1: erasing_data (runs on first attempt and on resume)
     if (phase === 'pending' || phase === 'erasing_data') {
       if (!evidence.some((e) => e.startsWith('present:'))) {
@@ -642,16 +663,11 @@ export class SqlitePurgeStore {
             pushEvidence(`record:${chainId}`);
           }
         }
+        // On every attempt: an earlier one, by a version that kept these
+        // inputs, may already have emptied the targets.
+        if (forgetPurgedInputs(state, new Set(normChains))) modifiedScope = true;
         if (modifiedScope) {
-          forgetPurgedInputs(state, new Set(normChains));
-          const previous = input.backend.snapshotScope(input.scope);
-          try {
-            input.backend.scopes.set(scopeKey, lockBackendScope(state));
-            input.backend.flushScope(input.scope);
-          } catch (error) {
-            input.backend.restoreScope(input.scope, previous);
-            throw error;
-          }
+          publishScope(state);
           persistEvidence(evidence);
         }
       }
@@ -693,6 +709,13 @@ export class SqlitePurgeStore {
 
       phase = 'erasing_data';
       this.phaseHook?.('erasing_data');
+    } else if (normChains.length > 0) {
+      // Same, when that earlier attempt went further: compact once more.
+      const state = forkBackendScope(input.backend.scopeState(input.scope));
+      if (forgetPurgedInputs(state, new Set(normChains))) {
+        publishScope(state);
+        phase = 'scrubbing_temp';
+      }
     }
 
     // Phase 2: scrubbing_temp (and redacting private view names before VACUUM)

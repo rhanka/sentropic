@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'vitest';
 import type { AtomicUnit } from '../../src/storage/atomic.js';
-import { MemoryBackend, createIndexedBackendScopeState } from '../../src/storage/backend.js';
+import { MemoryBackend, createIndexedBackendScopeState, forkBackendScope, lockBackendScope } from '../../src/storage/backend.js';
 import { createKernel } from '../../src/storage/kernel.js';
 import type { ScopedRuntime } from '../../src/storage/scope-runtime.js';
 import { createSqliteKernel, type SqliteKernel } from '../../src/storage/sqlite/index.js';
@@ -117,6 +117,10 @@ describe('SQLite scope rows', { timeout: 60_000 }, () => {
       const written = writes(await statementsOf(kernel, () => b.commitAtomic(barrier)));
       assert.equal(written.length, 3, 'one transaction, one statement');
       assert.match(written[1]!, /INTO cm_scopes\(/);
+      const before = kernel.backend.scopeState(scope);
+      kernel.engine.db.exec("CREATE TRIGGER refuse_header BEFORE INSERT ON cm_scopes BEGIN SELECT RAISE(ABORT, 'header refused'); END");
+      await assert.rejects(b.commitAtomic(unit({ barriers: [{ boundary: 'other', reason: 'review' }] })), /header refused/);
+      assert.equal(kernel.backend.scopeState(scope), before, 'the refused barrier is not visible');
     } finally { kernel.close(); }
   });
 
@@ -280,6 +284,7 @@ describe('SQLite scope rows', { timeout: 60_000 }, () => {
     ['a record past the end', row('chain-record', '"chain"', 2, '{"id":"r","seq":2,"hash":"h","bytes":"b"}')],
     ['a value that is not JSON', "UPDATE cm_scope_rows SET value = '{' WHERE kind = 'record'"],
     ['a value of another shape', "UPDATE cm_scope_rows SET value = '1' WHERE kind = 'record'"],
+    ['a list in place of a record', "UPDATE cm_scope_rows SET value = '[]' WHERE kind = 'record'"],
     ['a position on another kind', "UPDATE cm_scope_rows SET seq = 1 WHERE kind = 'record'"],
     ['rows without their header', 'DELETE FROM cm_scopes'],
     ['an unknown header version', `UPDATE cm_scopes SET state = '{"version":"3"}'`],
@@ -291,7 +296,8 @@ describe('SQLite scope rows', { timeout: 60_000 }, () => {
       kernel.close();
       const damaged = open();
       const before = JSON.stringify(rowsOf(damaged));
-      try { assert.throws(() => damaged.backend.scopeState(scope), { code: 'open-refused' }); } finally { damaged.close(); }
+      try { assert.throws(() => damaged.backend.scopeState(scope), (error: { code?: string; message: string }) =>
+        error.code === 'open-refused' && !error.message.includes('surprise')); } finally { damaged.close(); }
       const again = open();
       try { assert.equal(JSON.stringify(rowsOf(again)), before, 'a refused file is left alone'); } finally { again.close(); }
     });
@@ -336,6 +342,48 @@ describe('SQLite scope rows', { timeout: 60_000 }, () => {
       const chain = next.backend.scopeState(scope).chains.get('target')!;
       assert.deepEqual([chain.disposed, chain.head, chain.records.length, chain.allocation], [true, null, 0, '3']);
     } finally { next.close(); }
+  });
+
+  // An older version emptied the targets and kept the inputs of keyed commits.
+  for (const phase of ['erasing_data', 'scrubbing_temp', 'compacting_wal'] as const) {
+    it(`should forget the stored inputs of a purge resumed after ${phase}`, async () => {
+      const marker = 'ERASE-RESUMED-28f1';
+      const onDisk = (): boolean => [path, `${path}-wal`].some((file) => existsSync(file) && readFileSync(file).includes(marker));
+      const kernel = open('engram-live', { lifecycle: true });
+      try {
+        const b = bind(kernel, 'engram-live');
+        const append = unit({ appends: [{ chainId: 'target', record: { id: 'r0', bytes: marker, hash: 'h0' }, expectation: absent }] });
+        await b.commitAtomic(append, { idempotencyKey: 'keyed' });
+        const kept = kernel.backend.scopeState(scope).commits.get('keyed')!;
+        kernel.purge!.createPurgeJob(scope, 'purge', 'target', 'committed');
+        kernel.purge!.setPhaseHook((reached) => { if (reached === phase) throw new Error('stopped'); });
+        await assert.rejects(purgeOf(kernel, 'purge', 'target'), /stopped/);
+        kernel.purge!.setPhaseHook(undefined);
+        const older = forkBackendScope(kernel.backend.scopeState(scope));
+        older.commits.set('keyed', kept);
+        kernel.backend.scopes.set(JOURNAL_KEY, lockBackendScope(older));
+        kernel.backend.flushScope(scope);
+        assert.equal(onDisk(), true, 'the older version left the text');
+        assert.equal((await purgeOf(kernel, 'purge', 'target')).payloadDisposition, 'erased');
+        assert.equal(onDisk(), false);
+        await assert.rejects(b.commitAtomic(append, { idempotencyKey: 'keyed' }), { code: 'idempotency-conflict' });
+      } finally { kernel.close(); }
+    });
+  }
+
+  it('should refuse to purge while a stored commit input is unreadable', async () => {
+    const kernel = open('engram-live', { lifecycle: true });
+    try {
+      const b = bind(kernel, 'engram-live');
+      await b.appendChain('target', { id: 'r0', bytes: 'body', hash: 'h0' }, absent);
+      await b.commitAtomic(unit({ records: [{ key: 'r', bytes: text('v'), contentHash: 'c' }] }), { idempotencyKey: 'keyed' });
+      const damaged = forkBackendScope(kernel.backend.scopeState(scope));
+      damaged.commits.set('keyed', { ...damaged.commits.get('keyed')!, unitHash: '{' });
+      kernel.backend.scopes.set(JOURNAL_KEY, lockBackendScope(damaged));
+      kernel.purge!.createPurgeJob(scope, 'purge', 'target', 'committed');
+      await assert.rejects(purgeOf(kernel, 'purge', 'target'), { condition: 'corruption' });
+      assert.equal((await b.readChain('target')).length, 1, 'nothing was erased');
+    } finally { kernel.close(); }
   });
 
   it('should keep the previous state when the flush of a purge is refused', async () => {
