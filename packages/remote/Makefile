@@ -68,7 +68,7 @@ REMOTE_SUITE = if [ -n "$$SCOPE" ]; then set -f; set -- $$SCOPE; set +f; \
 remote-auth-candidate: check-remote-env
 	@$(MAKE) --no-print-directory -C "$(REMOTE_REPO_DIR)" -f Makefile build-auth-hono ENV=$(ENV)
 
-build-remote typecheck-remote lint-remote test-remote test-remote-manifests test-remote-db test-remote-pipeline \
+build-remote typecheck-remote lint-remote test-remote test-remote-manifests test-remote-db test-remote-copy test-remote-pipeline \
 	test-remote-image test-remote-browser test-remote-interop render-remote-preprod: remote-auth-candidate
 
 .PHONY: check-remote-env
@@ -145,7 +145,7 @@ KUSTOMIZE ?= kubectl kustomize
 REMOTE_PG_IMAGE := postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
 REMOTE_JOB_RUN_DIR := $(REMOTE_REPO_DIR)/tmp/remote-job-run
 REMOTE_RENDER_DIR := $(REMOTE_REPO_DIR)/tmp/remote-manifests
-REMOTE_MANIFEST_TESTS := tests/activation-render.test.ts tests/credential-projection.test.ts tests/image-contract.test.ts tests/overlay-contract.test.ts tests/manifests.test.ts tests/role-names.test.ts
+REMOTE_MANIFEST_TESTS := tests/activation-render.test.ts tests/copy-manifests.test.ts tests/credential-projection.test.ts tests/image-contract.test.ts tests/overlay-contract.test.ts tests/manifests.test.ts tests/role-names.test.ts
 REMOTE_PIPELINE_TESTS := tests/pipeline.test.ts tests/workflow-contract.test.ts
 # Suites that read the repository outside this package. Their name does not match
 # the package test glob, so the three installation topologies never select them.
@@ -153,7 +153,7 @@ REMOTE_REPOSITORY_TESTS := tests/repository/ci-workflow.repo-test.ts
 REMOTE_DB_TESTS := tests/audit-pg.test.ts tests/step-up-pg.test.ts tests/control-state-schema-pg.test.ts tests/migration-job-pg.test.ts
 # Exact TAP pass total of the DB leg, pinned so a silently skipped suite
 # cannot read green. Update together with any test change.
-REMOTE_DB_EXPECTED_PASS := 56
+REMOTE_DB_EXPECTED_PASS := 57
 REMOTE_GATE_RUN = $(REMOTE_CONTAINER) --mount "type=bind,source=$(REMOTE_PACKAGE_DIR),target=/pkg,readonly" \
 	--mount "type=bind,source=$(CHAT_SERVER_DIR),target=/chat-server,readonly" \
 	--mount "type=bind,source=$(REMOTE_PACKAGE_DIR)/../auth-hono,target=/auth-hono,readonly" \
@@ -173,6 +173,9 @@ render-remote-manifests: check-env
 		$(KUSTOMIZE) "$(REMOTE_PACKAGE_DIR)/deploy/k8s/overlays/$$tier" > "$(REMOTE_RENDER_DIR)/$$tier.yaml"; \
 		for activation in 1 2; do KUSTOMIZE="$(KUSTOMIZE)" sh "$(REMOTE_PACKAGE_DIR)/scripts/render-activation.sh" "$$tier" \
 			"$(REMOTE_PACKAGE_DIR)/tests/fixtures/manifests/activation-$$activation.env" "$(REMOTE_RENDER_DIR)/activation-$$activation/$$tier.yaml"; done; \
+	done; \
+	for copy in preprod/forward preprod/return prod/test prod/forward prod/return; do mkdir -p "$(REMOTE_RENDER_DIR)/copy/$${copy%/*}"; \
+		$(KUSTOMIZE) "$(REMOTE_PACKAGE_DIR)/deploy/k8s/copy/overlays/$$copy" > "$(REMOTE_RENDER_DIR)/copy/$$copy.yaml"; \
 	done; echo "rendered preprod/prod to $(REMOTE_RENDER_DIR)"
 
 # One deployment of a tier, with the values its receipt issues (deploy/README.md):
@@ -210,7 +213,7 @@ test-remote-manifests: render-remote-manifests
 # removal of a witness database.
 REMOTE_JOB_EXEC = docker exec --env MIGRATION_URL_FILE=/jobrun/REMOTE_DB_MIGRATION_URL --env AUDIT_WRITER_URL_FILE=/jobrun/REMOTE_AUDIT_DB_URL --env APP_URL_FILE=/jobrun/REMOTE_DB_URL
 REMOTE_DB_SUPERUSER_URL := postgres://postgres:postgres@127.0.0.1:5432/postgres
-test-remote-db: check-env
+test-remote-db: check-env test-remote-copy
 	@set -e; c="sentropic-remote-$(ENV)-pg"; \
 	docker rm -f "$$c" >/dev/null 2>&1 || true; \
 	mkdir -p "$(REMOTE_JOB_RUN_DIR)/renders" "$(REMOTE_JOB_RUN_DIR)/sql"; \
@@ -242,6 +245,48 @@ test-remote-db: check-env
 		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); $(REMOTE_NODE_TEST) --test-reporter=tap --test-concurrency=1 --test-timeout=300000 -- $(REMOTE_DB_TESTS)' 2>&1) || status=$$?; \
 	printf '%s\n' "$$out"; \
 	[ $$status -eq 0 ] && printf '%s\n' "$$out" | grep -q "^# pass $(REMOTE_DB_EXPECTED_PASS)$$" && \
+	printf '%s\n' "$$out" | grep -q '^# skipped 0$$' && printf '%s\n' "$$out" | grep -q '^# fail 0$$'
+
+# The copy Job of the Pages schemas (deploy/k8s/copy): its REAL script between two
+# PostgreSQL servers. The runner is the container of the Job (image, memory limit,
+# read-only root, non-root user) and executes the shell files that the suite writes
+# in the call directory, one directory per run. The Pages structure comes from the
+# installer files of this repository, copied next to Remote's closure, which
+# provides their packages. The servers are reached by fixed addresses, because the
+# name server of a loaded Docker host times out.
+REMOTE_COPY_TESTS := tests/pages-data-copy-pg.test.ts
+REMOTE_COPY_EXPECTED_PASS := 21
+REMOTE_COPY_SUPERUSER_PASSWORD := postgres-superuser-password
+REMOTE_COPY_RUNNER = cd /calls; while :; do for call in *.req; do [ -e "$$call" ] || continue; name="$${call%.req}"; mv "$$call" "$$name.sh"; \
+	(code=0; sh "$$name.sh" > "$$name.out" 2>&1 || code=$$?; echo "$$code" > "$$name.tmp"; mv "$$name.tmp" "$$name.code") & done; sleep 0.1; done
+.PHONY: test-remote-copy
+test-remote-copy: check-env
+	@set -e; c="sentropic-remote-$(ENV)-copy"; \
+	stop() { docker rm -f "$$c-old" "$$c-new" "$$c-run" >/dev/null 2>&1 || true; docker network rm "$$c" >/dev/null 2>&1 || true; }; \
+	stop; trap stop EXIT; mkdir -p "$(REMOTE_REPO_DIR)/tmp"; calls=$$(mktemp -d "$(REMOTE_REPO_DIR)/tmp/remote-copy.XXXXXXXX"); \
+	docker network create "$$c" >/dev/null; \
+	for server in old:app new:postgres; do \
+		docker run --init -d --name "$$c-$${server%:*}" --network "$$c" --tmpfs /var/lib/postgresql/data \
+			-e POSTGRES_USER="$${server#*:}" -e POSTGRES_PASSWORD=$(REMOTE_COPY_SUPERUSER_PASSWORD) -e POSTGRES_DB=postgres $(REMOTE_PG_IMAGE) >/dev/null; \
+	done; \
+	address='{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}'; \
+	hosts="--add-host old-postgres:$$(docker inspect -f "$$address" "$$c-old") --add-host new-postgres:$$(docker inspect -f "$$address" "$$c-new")"; \
+	docker run --init -d --name "$$c-run" --network "$$c" $$hosts -u "$$(id -u):$$(id -g)" --read-only --cap-drop ALL --security-opt no-new-privileges \
+		--memory 512m --tmpfs /work:mode=1777,exec --mount "type=bind,source=$(REMOTE_PACKAGE_DIR)/deploy/k8s/copy,target=/copy,readonly" \
+		--mount "type=bind,source=$(REMOTE_PACKAGE_DIR)/deploy/k8s/db/base,target=/db,readonly" \
+		--mount "type=bind,source=$$calls,target=/calls" --entrypoint sh $(REMOTE_PG_IMAGE) -c '$(REMOTE_COPY_RUNNER)' >/dev/null; \
+	for server in old:app new:postgres; do ready=; for i in $$(seq 1 60); do \
+		docker exec -e PGPASSWORD=$(REMOTE_COPY_SUPERUSER_PASSWORD) "$$c-run" psql -h "$${server%:*}-postgres" -U "$${server#*:}" -d postgres -tAc 'select 1' >/dev/null 2>&1 \
+			&& ready=1 && break; sleep 1; \
+	done; [ -n "$$ready" ] || { echo "$${server%:*}-postgres not ready" >&2; exit 1; }; done; \
+	status=0; out=$$($(REMOTE_GATE_RUN) --network "$$c" $$hosts --mount "type=bind,source=$(REMOTE_REPO_DIR)/packages,target=/packages,readonly" \
+		--mount "type=bind,source=$$calls,target=/calls" -e PAGES_COPY_CALLS=/calls -e PAGES_COPY_SOURCES=/work/pkg/.pages $(REMOTE_NODE_IMAGE) \
+		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); mkdir -p .pages node_modules/@sentropic/artifacts; \
+			tar -C /packages/pages -cf - server/v1/migrations server/v1/delete-confirmation.ts server/comments/migrate.ts server/comments/driver.ts | tar -C .pages -xf -; \
+			cp -R /packages/artifacts/package.json /packages/artifacts/migrations /packages/artifacts/sql node_modules/@sentropic/artifacts/; \
+			$(REMOTE_NODE_TEST) --test-reporter=tap --test-concurrency=1 --test-timeout=60000 -- $(REMOTE_COPY_TESTS)' 2>&1) || status=$$?; \
+	printf '%s\n' "$$out"; \
+	[ $$status -eq 0 ] && printf '%s\n' "$$out" | grep -q "^# pass $(REMOTE_COPY_EXPECTED_PASS)$$" && \
 	printf '%s\n' "$$out" | grep -q '^# skipped 0$$' && printf '%s\n' "$$out" | grep -q '^# fail 0$$'
 
 # Pipeline + workflow contract suites (vendored linter, fixture-driven), then
