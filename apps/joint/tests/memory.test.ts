@@ -23,7 +23,7 @@ function fillAgainAndAgain(t: TestContext, name: string, other: string, load = '
     `exit code ${status}, signal ${signal}, in fill ${stdout.match(/^fill \d+$/gmu)?.at(-1)?.slice(5)} of ${fills}`,
     `last readings: ${reads.join('; ')}`, stderr.trim().slice(0, 3_000),
   ].join('\n'));
-  const held = [...stdout.matchAll(/ holds (\d+) MB of memory/gu)].map(([, megabytes]) => megabytes);
+  const held = [...stdout.matchAll(/ holds (\d+) MB of heap/gu)].map(([, megabytes]) => megabytes);
   t.diagnostic(`${name}: MB held when cut: ${held.join(' ')}`);
   assert.equal(held.length, fills, 'each time the supervisor cut it, before its limit');
 }
@@ -40,8 +40,9 @@ test('a function cut for its memory again and again waits longer each time, and 
     await host.reach('pages', 'serving');
     await host.call('pages', '/fill');
     await until(`restart ${restarts}`, () => host.supervisor.status().pages!.restarts === restarts, 20_000);
-    const { state, ready, lastRestart } = host.supervisor.status().pages!;
-    assert.deepEqual({ state, ready, lastRestart }, { state: 'restarting', ready: false, lastRestart: 'memory' });
+    assert.deepEqual([host.state('pages'), host.supervisor.status().pages!.ready], ['restarting', false]);
+    await host.reach('pages', 'serving');
+    assert.equal(host.supervisor.status().pages!.lastRestart, 'memory');
   }
   assert.deepEqual(host.logs.flatMap((line) => /restart in (\d+) ms/u.exec(line)?.[1] ?? []), ['100', '300', '600', '600']);
 });
