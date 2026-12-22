@@ -1,6 +1,6 @@
 import { isArtifactId, type JsonValue } from '../contracts.js';
 import { ArtifactProfileInputError, type EffectiveArtifactProfile, type ArtifactSchema } from './contracts.js';
-import { copyJson, freezeDeep, isRecord } from './json.js';
+import { contentSize, copyJson, freezeDeep, isPackageBytes, isRecord, utf8Bytes } from './json.js';
 import { operationProfile } from './schemas.js';
 import { SERVER_MAX_FILE_BYTES, SERVER_MAX_FILES_PER_RELEASE, SERVER_MAX_TOTAL_BYTES } from '../server/publication-limits.js';
 
@@ -29,7 +29,7 @@ export function matchesSchema(value: unknown, schema: ArtifactSchema): boolean {
   const type = schema.type;
   if (Array.isArray(type)) return type.some((entry) => matchesSchema(value, { ...schema, type: entry }));
   if (type === 'object' && !isRecord(value)) return false;
-  if (type === 'array' && !Array.isArray(value)) return false;
+  if (type === 'array' && !Array.isArray(value) && !isPackageBytes(value)) return false;
   if (type === 'string' && typeof value !== 'string') return false;
   if (type === 'number' && (typeof value !== 'number' || !Number.isFinite(value))) return false;
   if (type === 'integer' && !Number.isSafeInteger(value)) return false;
@@ -47,10 +47,13 @@ export function matchesSchema(value: unknown, schema: ArtifactSchema): boolean {
     if (typeof schema.maxLength === 'number' && value.length > schema.maxLength) return false;
     if (typeof schema.pattern === 'string' && !new RegExp(schema.pattern).test(value)) return false;
   }
-  if (Array.isArray(value)) {
+  if (Array.isArray(value) || isPackageBytes(value)) {
     if (typeof schema.minItems === 'number' && value.length < schema.minItems) return false;
     if (typeof schema.maxItems === 'number' && value.length > schema.maxItems) return false;
-    if (schema.items && !value.every((v) => matchesSchema(v, schema.items as ArtifactSchema))) return false;
+    // Bytes are integers from 0 to 255 by construction: both ends of the range stand for all of them.
+    const entries: readonly unknown[] = Array.isArray(value) ? value : [0, 255];
+    if (schema.items && !entries.every((v) => matchesSchema(v, schema.items as ArtifactSchema))) return false;
+    return true;
   }
   if (isRecord(value)) {
     if (Array.isArray(schema.required) && schema.required.some((key) => !Object.hasOwn(value, key))) return false;
@@ -65,20 +68,32 @@ export function matchesSchema(value: unknown, schema: ArtifactSchema): boolean {
   return true;
 }
 
+/** Whether a strict profile still waits for the caller's compare-and-swap value. */
+function lacksPrecondition(profile: EffectiveArtifactProfile, name: string, args: Record<string, unknown>): boolean {
+  return profile.requireExpectedCurrentReleaseId === true &&
+    ['artifacts_publish', 'artifacts_revert', 'artifacts_delete'].includes(name) &&
+    !Object.hasOwn(args, 'expectedCurrentReleaseId');
+}
+
+/** The one check that `deferPrecondition` leaves open, on arguments that are already normalized. */
+export function requirePrecondition(profile: EffectiveArtifactProfile, name: string, args: Record<string, unknown>): void {
+  if (lacksPrecondition(profile, name, args)) throw new ArtifactProfileInputError(false, true, {
+    profileRevisionId: profile.profileRevisionId ?? profile.version, resultEnvelopeVersion: profile.resultEnvelopeVersion ?? 1,
+    requiredField: 'expectedCurrentReleaseId', readTools: ['artifacts_get', 'artifacts_list'],
+  });
+}
+
 export function normalizeArguments(profile: EffectiveArtifactProfile, name: string, input: unknown,
   schema: ArtifactSchema, envelopeKey?: string,
   options?: { deferPrecondition: true }): Readonly<Record<string, JsonValue>> {
-  const args = copyJson(input);
-  if (profile.requireExpectedCurrentReleaseId && ['artifacts_publish', 'artifacts_revert', 'artifacts_delete'].includes(name) &&
-    isRecord(args) && !Object.hasOwn(args, 'expectedCurrentReleaseId')) {
-    if (!options?.deferPrecondition) throw new ArtifactProfileInputError(false, true, {
-      profileRevisionId: profile.profileRevisionId ?? profile.version, resultEnvelopeVersion: profile.resultEnvelopeVersion ?? 1,
-      requiredField: 'expectedCurrentReleaseId', readTools: ['artifacts_get', 'artifacts_list'],
-    });
+  const operation = name.slice('artifacts_'.length);
+  const isBundle = operation === 'publish_bundle' || operation === 'publish_bundle_v2';
+  const args = copyJson(input, operation === 'publish' || isBundle ? 'arguments' : undefined);
+  if (isRecord(args) && lacksPrecondition(profile, name, args)) {
+    if (!options?.deferPrecondition) requirePrecondition(profile, name, args);
     schema = { ...schema, required: (schema.required as string[]).filter(key => key !== 'expectedCurrentReleaseId') };
   }
   requireInput(isRecord(args) && matchesSchema(args, schema));
-  const operation = name.slice('artifacts_'.length);
   const { defaults, limits } = operationProfile(profile, operation);
   const normalized = { ...copyJson(defaults) as Record<string, JsonValue>, ...args } as Record<string, JsonValue>;
   if (['ensure', 'publish', 'commit_upload', 'publish_bundle', 'publish_bundle_v2',
@@ -99,7 +114,6 @@ export function normalizeArguments(profile: EffectiveArtifactProfile, name: stri
   }
   if (Object.hasOwn(args, 'releaseId')) requireInput(isArtifactId(args.releaseId));
   if (Object.hasOwn(args, 'expectedCurrentReleaseId')) requireInput(args.expectedCurrentReleaseId === null || isArtifactId(args.expectedCurrentReleaseId));
-  const isBundle = operation === 'publish_bundle' || operation === 'publish_bundle_v2';
   if (operation === 'publish' || isBundle) {
     const hasFiles = Object.hasOwn(args, 'files');
     if (operation === 'publish') {
@@ -119,10 +133,12 @@ export function normalizeArguments(profile: EffectiveArtifactProfile, name: stri
         const path = file.path as string;
         requireInput(!paths.has(path) && Buffer.byteLength(path, 'utf8') <= profile.rules.pathMaxBytes);
         paths.add(path);
-        const bytes = Object.hasOwn(file, 'text') ? Array.from(Buffer.from(file.text as string, 'utf8')) : file.bytes as number[];
-        total += bytes.length;
-        requireInput(bytes.length <= inlineFileBytesMax && total <= inlineTotalBytesMax);
-        return { path, mimeType: file.mimeType, bytes };
+        // The schema accepted `bytes`, so the copy above already packed them.
+        const size = contentSize(file);
+        total += size;
+        requireInput(size <= inlineFileBytesMax && total <= inlineTotalBytesMax);
+        return { path, mimeType: file.mimeType,
+          bytes: Object.hasOwn(file, 'text') ? utf8Bytes(file.text as string) as unknown as JsonValue : file.bytes };
       });
       if (isBundle && Object.hasOwn(args, 'assets')) {
         // Duplicate path refused across the files/assets union.

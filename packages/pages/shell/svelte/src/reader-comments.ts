@@ -32,6 +32,15 @@ export class CommentsRequestError extends Error {
   constructor(status: number, code?: string) { super(`Comments request failed (${status}).`); this.status = status; this.code = code; }
 }
 
+/** Waits before the second and the third try of a request that the comments database refused for a moment. */
+const RETRY_AFTER_MS = [500, 1000];
+/** The two forms of a 503 of the comments storage: from the canonical router, and from the routes of Pages. */
+const refusedByDatabase = async (response: Response) => {
+  if (response.status !== 503) return false;
+  const error = await response.clone().json().catch(() => null) as { code?: string; cause?: string | null } | null;
+  return error?.code === 'incomplete' || (error?.code === 'comments_unavailable' && error.cause === 'unavailable');
+};
+
 const CREATION = { kind: 'creation', aggregateVersion: 0 } as const;
 type CommentMeta = { principal: string; registeredAt: number };
 
@@ -70,13 +79,20 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
   // relabelling every author (PR #53 MINOR 5).
   let labelCache: Record<string, string> = {};
 
+  // A refused write is sent again as it was, with its idempotency key: the server records it once.
   async function request(path: string, body?: object): Promise<Response> {
-    return fetch(mount + path, {
+    const send = () => fetch(mount + path, {
       credentials: 'same-origin',
       method: body === undefined ? 'GET' : 'POST',
       headers: { ...releaseHeaders, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
+    for (const wait of RETRY_AFTER_MS) {
+      const response = await send();
+      if (!await refusedByDatabase(response)) return response;
+      await new Promise((resolve) => { setTimeout(resolve, wait); });
+    }
+    return send();
   }
 
   async function expectOk<T = Record<string, unknown>>(response: Response): Promise<T> {
@@ -221,13 +237,30 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     if (new TextEncoder().encode(body).length > 8192) throw new CommentsRequestError(400, 'body_too_large');
   }
 
-  async function create(payload: CommentLayerCreatePayload): Promise<void> {
+  // What a draft sends is kept until a definitive answer. When the connection is lost, the comment may
+  // be recorded or not: posted again, the same draft has the same ids, so the server records it once.
+  const drafts = new Map<string, object>();
+  function kept<T extends object>(draft: string, build: () => T): T {
+    const built = drafts.get(draft) as T | undefined ?? build();
+    drafts.set(draft, built);
+    return built;
+  }
+  async function once(draft: string, send: () => Promise<void>): Promise<void> {
+    try {
+      await send();
+    } catch (error) {
+      if (error instanceof CommentsRequestError && error.status < 500) drafts.delete(draft);
+      throw error;
+    }
+    drafts.delete(draft);
+  }
+
+  async function create(payload: CommentLayerCreatePayload, draft: string): Promise<void> {
     checkBodySize(payload.body);
-    const annotationId = crypto.randomUUID();
-    const threadId = crypto.randomUUID();
-    const commentId = crypto.randomUUID();
-    const width = Math.max(1, Math.floor(window.innerWidth));
-    const height = Math.max(1, Math.floor(window.innerHeight));
+    const { annotationId, threadId, commentId, width, height } = kept(draft, () => ({
+      annotationId: crypto.randomUUID(), threadId: crypto.randomUUID(), commentId: crypto.randomUUID(),
+      width: Math.max(1, Math.floor(window.innerWidth)), height: Math.max(1, Math.floor(window.innerHeight)),
+    }));
     const annotation = {
       annotationId,
       primary: { resource, source },
@@ -257,19 +290,18 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     await post('/', envelope('comment', commentId, comment));
   }
 
-  async function reply(threadId: string, body: string): Promise<void> {
+  async function reply(threadId: string, body: string, draft: string): Promise<void> {
     checkBodySize(body);
     const thread = threads.get(threadId);
     if (!thread) throw new CommentsRequestError(404, 'not_found');
-    const commentId = crypto.randomUUID();
-    const comment = {
-      threadId, commentId, parentCommentId: null,
+    const comment = kept(draft, () => ({
+      threadId, commentId: crypto.randomUUID(), parentCommentId: null,
       structureRevision: { id: threadId, hash: thread.structureHash },
       annotationPin: { annotationId: thread.annotationId, revisionHash: thread.annotationHash },
       body: { text: body, codec: context.bodyCodec },
       provenance: { attribution: context.attribution },
-    };
-    await post('/', envelope('comment', commentId, comment));
+    }));
+    await post('/', envelope('comment', comment.commentId, comment));
   }
 
   async function setClosed(threadId: string, closed: boolean): Promise<void> {
@@ -294,5 +326,15 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     closedThreads.set(threadId, closed);
   }
 
-  return { context, list, create, reply, setClosed };
+  return {
+    context, list, setClosed,
+    create: (payload) => {
+      const draft = JSON.stringify(['create', payload.sectionKey, payload.body]);
+      return once(draft, () => create(payload, draft));
+    },
+    reply: (threadId, body) => {
+      const draft = JSON.stringify(['reply', threadId, body]);
+      return once(draft, () => reply(threadId, body, draft));
+    },
+  };
 }
