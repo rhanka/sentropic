@@ -21,6 +21,48 @@ cluster-mesh memory detach --apply               # remove these hooks only
   of the package does not change them, so codex does not ask again.
 - A session already open keeps its old hooks. Start a new one.
 
+## Check the installation before the first enrolment
+
+Do this once, in a terminal opened for it and closed after it, with the Node that
+will run the service. It uses a temporary folder: nothing is recorded, no CLI is
+changed, and messaging stays off.
+
+1. Install the published package, without starting its systemd unit.
+2. Start the service on a temporary folder. The folder is in the home because the
+   service refuses a disk where a dead lock cannot be recovered, such as `tmpfs`.
+
+   ```sh
+   NODE=<the Node of the service>; MESH=<the installed cluster-mesh command>
+   CHECK=$(mktemp -d "$HOME/.mesh-check-XXXXXX")
+   export XDG_STATE_HOME="$CHECK/state" XDG_RUNTIME_DIR="$CHECK/run"
+   "$NODE" --version
+   "$NODE" "$MESH" serve & PID=$!
+   sleep 5; "$NODE" "$MESH" doctor; echo "doctor: $?"
+   ```
+
+3. Expect the version of that Node, then exactly this. On `wait  memory`, run the
+   `doctor` line again a few seconds later.
+
+   ```text
+   ok    state folder
+   ok    runtime folder
+   ok    service
+   ok    memory
+   off   messaging
+   ok    memory socket
+   doctor: 0
+   ```
+
+4. Stop it, expect `serve: 0`, and delete the folder.
+
+   ```sh
+   kill "$PID"; wait "$PID"; echo "serve: $?"
+   rm -rf "$CHECK"
+   ```
+
+5. Enrol only if every line is as expected. Otherwise stop here: nothing has been
+   recorded, and nothing has to be undone but the installation.
+
 ## What each CLI records
 
 | CLI | File | Recall block | Owner's text | Answers to question boxes | Final answer |
