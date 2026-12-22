@@ -126,4 +126,58 @@ describe('a session turn and its event', { timeout: 60_000 }, () => {
     expect(commits.flatMap((units) => [...appends(units), ...records(units, 'second')])).toEqual([]);
     await service.close();
   });
+
+  it('should write no turn for an event engram refuses', async () => {
+    const { service, turn, position } = await storage().open();
+    const late = { ...event(1, 'too late'), deadlineAt: '2026-10-29T17:59:00.000Z' };
+    await expect(service.journal.deliver(late, CLAUDE)).rejects.toThrow('deadlineAt');
+    expect(await turn(1)).toBeNull();
+    expect(await position()).toBe(0);
+    await service.close();
+  });
+
+  it('should accept the turn an ingest sealed first, and refuse a different one', async () => {
+    const { service, position } = await storage().open();
+    const ingest = (ordinal: number, text: string) => service.ingest({ citation: { sessionId: 'a', entryId: `entry-${ordinal}`, ordinal, contentDigest: digest(text) },
+      metamodelClass: 'turn_text', payloadDigestSha256: digest('payload'), idempotencyKey: `ingest-${ordinal}`, transcriptUtf8: text }, CLAUDE,
+    { principalRef: 'memory:claude', session: { ...session('a'), sessionPseudoId: 'a' } });
+    await ingest(1, 'sealed first');
+    await ingest(2, 'sealed first too');
+    expect(await service.journal.deliver(event(1, 'sealed first'), CLAUDE)).toMatchObject({ status: 'recorded' });
+    await expect(service.journal.deliver(event(2, 'something else'), CLAUDE)).rejects.toMatchObject({ code: 'invalid_schema' });
+    expect(await position()).toBe(1);
+    await service.close();
+  });
+
+  it('should never overwrite a turn another writer sealed since it was read', async () => {
+    const { service, fault, turn, seal, position } = await storage().open();
+    fault.beforeEvent = () => seal(1, 'theirs');
+    await expect(service.journal.deliver(event(1, 'ours'), CLAUDE)).rejects.toMatchObject({ code: 'cluster_mesh_memory_degraded', retriable: true });
+    expect(await turn(1)).toMatchObject({ transcriptUtf8: 'theirs' });
+    expect(await position()).toBe(0);
+    await expect(service.journal.deliver(event(1, 'ours'), CLAUDE), 'the retry compares with the sealed turn').rejects.toMatchObject({ code: 'invalid_schema' });
+    fault.beforeEvent = () => seal(2, 'the same');
+    expect(await service.journal.deliver(event(2, 'the same'), CLAUDE)).toMatchObject({ status: 'recorded' });
+    await service.close();
+  });
+
+  it('should write nothing for a recall, and still refuse the session of another caller', async () => {
+    const { open, rows } = storage();
+    const first = await open();
+    await first.service.journal.deliver(event(1, 'first'), CLAUDE);
+    await first.service.close();
+    const before = rows();
+
+    const { service, commits, position } = await open();
+    commits.length = 0;
+    expect(await service.recall(session('a'), CLAUDE)).toContain('Owner requests');
+    expect(await service.recall(session('new'), CODEX)).toContain('Owner requests');
+    for (const [known, caller] of [[session('a'), CODEX], [{ ...session('a'), derivedWorktreeId: `wt:${'0'.repeat(64)}` }, CLAUDE]] as const) {
+      await expect(service.recall(known, caller)).rejects.toMatchObject({ code: 'session_caller_mismatch' });
+    }
+    expect(commits).toEqual([]);
+    expect(await position()).toBe(1);
+    await service.close();
+    expect(rows()).toEqual(before);
+  });
 });
