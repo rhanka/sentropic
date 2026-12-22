@@ -29,6 +29,8 @@ export interface LocalServerOptions {
 }
 
 export interface LocalServer {
+  /** Calls accepted and not ended yet, also those whose caller left. */
+  pending(): number;
   /** Removes the socket, then waits for the calls in progress, also those whose caller left. */
   close(): Promise<void>;
 }
@@ -161,5 +163,5 @@ export async function listenLocal(options: LocalServerOptions): Promise<LocalSer
     throw error;
   }
   let closing: Promise<void> | undefined;
-  return { close: () => closing ??= close() };
+  return { pending: () => pending.size, close: () => closing ??= close() };
 }

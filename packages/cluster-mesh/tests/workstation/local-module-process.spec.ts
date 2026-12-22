@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { endingWithService, LOCAL_MODULE_READY, ModuleProcess, runLocalModule, type ExitDecision, type ModuleSpec }
+import { endingWithService, LOCAL_MODULE_HELD, LOCAL_MODULE_READY, ModuleProcess, runLocalModule, type ExitDecision, type ModuleSpec }
   from '../../src/workstation/local/module-process.js';
 import { LocalRefusal } from '../../src/workstation/local/server.js';
 
@@ -46,9 +46,10 @@ describe('module process', () => {
     expect(children).toHaveLength(1);
   });
 
-  it('kills a module that ignores SIGTERM, after its grace time only', async () => {
+  it('kills a serving module that ignores SIGTERM, after its grace time only', async () => {
     const module = create();
     module.start();
+    last().emit('message', LOCAL_MODULE_READY);
     const stopped = module.stop();
     await pass(9_999);
     expect(last().signals).toEqual(['SIGTERM']);
@@ -56,6 +57,52 @@ describe('module process', () => {
     expect(last().signals).toEqual(['SIGTERM', 'SIGKILL']);
     last().end(null, 'SIGKILL');
     await stopped;
+  });
+
+  it('waits 46 s for a module that opens and holds calls, or that is too busy to tell', async () => {
+    for (const [said, calls] of [[['2', '3'], 3], [[], undefined]] as const) {
+      const module = create();
+      module.start();
+      const stopped = module.stop();
+      for (const count of said) last().emit('message', `${LOCAL_MODULE_HELD}${count}`);
+      await pass(45_999);
+      expect(last().signals).toEqual(['SIGTERM']);
+      await pass(1);
+      expect(last().signals).toEqual(['SIGTERM', 'SIGKILL']);
+      last().end(null, 'SIGKILL');
+      expect(await stopped).toEqual({ lost: true, calls });
+    }
+  });
+
+  it('keeps the 10 s of a module that serves, or that opens without any call', async () => {
+    for (const [first, count, lost] of [[LOCAL_MODULE_READY, 2, true], [undefined, 0, false]] as const) {
+      const module = create();
+      module.start();
+      if (first) last().emit('message', first);
+      const stopped = module.stop();
+      last().emit('message', `${LOCAL_MODULE_HELD}${count}`);
+      await pass(10_000);
+      expect(last().signals).toEqual(['SIGTERM', 'SIGKILL']);
+      last().end(null, 'SIGKILL');
+      expect(await stopped).toEqual({ lost, calls: count });
+    }
+  });
+
+  it('reports a possible loss when the module dies while it is awaited, and none after a clean end', async () => {
+    const ends = [[1, null, true], [0, null, false], [null, 'SIGTERM', false], [null, 'SIGABRT', true]] as const;
+    for (const [code, signal, lost] of ends) {
+      const module = create();
+      module.start();
+      const stopped = module.stop();
+      last().end(code, signal);
+      expect(await stopped).toEqual({ lost, calls: undefined });
+    }
+    const uncounted = create({ serving: 0 });
+    uncounted.start();
+    const stopped = uncounted.stop();
+    last().end(1);
+    expect(await stopped).toBeUndefined();
+    expect(await uncounted.stop()).toBeUndefined();
   });
 
   it('never gives up: waits from 1 s to 60 s, and is degraded from the fifth failure on', async () => {
@@ -207,6 +254,39 @@ describe('module side', () => {
     }
   });
 
+  it('has 45 s when it still opens and holds calls, then says how many it leaves', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      // The first holds calls at the signal, the second accepts one just after it.
+      for (const early of [2, 0]) {
+        const wedged = host();
+        let calls = early;
+        void runLocalModule(({ holds }) => { holds(() => calls); return new Promise(() => {}); }, wedged);
+        wedged.emit('SIGTERM');
+        expect(wedged.send.mock.calls.map(([message]) => message)).toEqual([`${LOCAL_MODULE_HELD}${early}`]);
+        calls = 3;
+        await vi.advanceTimersByTimeAsync(44_999);
+        expect(wedged.exit).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(wedged.exit.mock.calls).toEqual([[1]]);
+        expect(wedged.send).toHaveBeenLastCalledWith(`${LOCAL_MODULE_HELD}3`, expect.any(Function));
+      }
+      const slow = host();
+      const close = vi.fn(async () => {});
+      void runLocalModule(async ({ holds }) => {
+        holds(() => 1);
+        await new Promise((resolve) => { setTimeout(resolve, 36_000); });
+        return { close };
+      }, slow);
+      slow.emit('SIGTERM');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(slow.exit.mock.calls).toEqual([[0]]);
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('announces ready after start, and closes once when stopped or when the service disappears', async () => {
     for (const event of ['SIGTERM', 'disconnect']) {
       const fakeHost = host();
@@ -237,6 +317,6 @@ describe('module side', () => {
     await runLocalModule(async () => { stopped.emit('SIGTERM'); return { close }; }, stopped);
     await vi.waitFor(() => { expect(stopped.exit).toHaveBeenCalledWith(0); });
     expect(close).toHaveBeenCalledTimes(1);
-    expect(stopped.send).not.toHaveBeenCalled();
+    expect(stopped.send).not.toHaveBeenCalledWith(LOCAL_MODULE_READY);
   });
 });

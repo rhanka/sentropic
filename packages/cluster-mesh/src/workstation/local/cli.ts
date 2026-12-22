@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { callLocalSocket, LocalCallError } from './client.js';
 import type { LocalModuleStatus } from './module-process.js';
-import type { LocalServiceStatus } from './service.js';
+import type { LocalServiceStatus, PossibleLoss } from './service.js';
 import { assertPrivateDirectory, assertSocketPathLength, localServicePaths } from './paths.js';
 
 // Only light imports above: hooks go through this file at every turn of a CLI.
@@ -12,7 +12,7 @@ import { assertPrivateDirectory, assertSocketPathLength, localServicePaths } fro
 const [DONE, FAILED, USAGE, ALREADY_RUNNING] = [0, 1, 2, 3];
 /** `status` answers at once. A change waits for the module. */
 const STATUS_CALL_MS = 3_000;
-const CHANGE_CALL_MS = 50_000;
+const CHANGE_CALL_MS = 80_000;
 const USAGE_TEXT = `Usage: cluster-mesh <command>
   serve                              run the local service, sentropic-mesh
   status [--json]                    show the service and its modules
@@ -61,6 +61,12 @@ function codeOf(error: unknown): string {
   return typeof code === 'string' ? code : 'internal-error';
 }
 
+/** What the owner can repair is said in words too. */
+function explain(error: unknown): string {
+  const code = codeOf(error);
+  return code === 'local-machine-id-missing' ? `${code} (/etc/machine-id is absent, empty or not valid)` : code;
+}
+
 const control = (deps: LocalCliDeps, operation: string, module?: string): Promise<LocalServiceStatus> =>
   callLocalSocket(localServicePaths(deps.env, deps.uid).controlSocket, deps.uid,
     { operation, ...(module === undefined ? {} : { message: { module } }) },
@@ -71,12 +77,16 @@ const isUp = ({ state }: LocalModuleStatus): boolean => state === 'serving' || s
 
 const isOpening = ({ state }: LocalModuleStatus): boolean => state === 'starting' || state === 'restarting';
 
+const describeLoss = ({ at, messages }: PossibleLoss): string =>
+  `${messages === null ? 'messages, number unknown,' : `${messages} message${messages === 1 ? '' : 's'}`} may have been lost at the last stop, ${at}`;
+
 function describe(status: LocalServiceStatus): string[] {
   const opening = Object.values(status.modules).some(isOpening);
   return [`service: running, pid ${status.pid}, since ${status.startedAt}`,
     ...Object.entries(status.modules).map(([name, { enabled, state, degraded, pid, failures, reason }]) =>
       `${name}: ${enabled ? 'enabled' : 'disabled'}, ${state}${degraded ? ', degraded' : ''}${pid ? `, pid ${pid}` : ''}`
       + `${failures ? `, failures ${failures}` : ''}${reason ? `, reason ${reason}` : ''}`),
+    ...Object.entries(status.modules).flatMap(([name, { possibleLoss }]) => (possibleLoss ? [`${name}: ${describeLoss(possibleLoss)}`] : [])),
     ...(opening ? ['A module is not ready yet: run `cluster-mesh status` again in a moment.'] : [])];
 }
 
@@ -91,7 +101,7 @@ async function serve(deps: LocalCliDeps): Promise<number> {
     return DONE;
   } catch (error) {
     const code = codeOf(error);
-    deps.err(`sentropic-mesh: ${code}`);
+    deps.err(`sentropic-mesh: ${explain(error)}`);
     if (code === 'service-already-running' || code === 'local-socket-in-use') return ALREADY_RUNNING;
     // The unit file does not retry these: only the owner can repair them.
     return NOT_RETRIED.has(code) ? USAGE : FAILED;
@@ -126,7 +136,7 @@ async function doctor(deps: LocalCliDeps): Promise<number> {
       return value;
     } catch (error) {
       healthy = false;
-      deps.out(`error ${name}: ${codeOf(error)}`);
+      deps.out(`error ${name}: ${explain(error)}`);
       return undefined;
     }
   };
@@ -146,6 +156,7 @@ async function doctor(deps: LocalCliDeps): Promise<number> {
       deps.out(`wait  ${name}: ${module.state}${module.reason ? `, reason ${module.reason}` : ''}`);
     } else await check(name, () => { if (!isUp(module)) throw new LocalCallError(module.reason ?? module.state); });
     if (module.degraded) deps.out(`warn  ${name}: degraded, failures ${module.failures}`);
+    if (module.possibleLoss) deps.out(`warn  ${name}: ${describeLoss(module.possibleLoss)}`);
   }
   if (status?.modules.memory.enabled) {
     await check('memory socket', () => callLocalSocket(paths.memorySocket, deps.uid, { operation: 'status' }, { timeoutMs: 5_000 }));
@@ -172,7 +183,7 @@ export async function runLocalCli(argv: readonly string[], overrides: Partial<Lo
     if ((command === 'enable' || command === 'disable' || command === 'restart') && args.length === 1
       && (args[0] === 'memory' || args[0] === 'messaging')) return await changeModule(deps, command, args[0]);
   } catch (error) {
-    deps.err(`Failed: ${codeOf(error)}`);
+    deps.err(`Failed: ${explain(error)}`);
     return FAILED;
   }
   deps.err(USAGE_TEXT);
