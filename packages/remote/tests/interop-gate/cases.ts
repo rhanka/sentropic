@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { Tier } from '../browser-gate/tier.ts';
 import { SiteBrowser } from './browser.ts';
 import type { Workstation, WorkstationOptions } from './h2a-workstation.ts';
-import { ownerKill, ownerSignIn } from './site.ts';
+import { ownerKill, ownerSession, ownerSignIn } from './site.ts';
 import type { WireRecord } from './wire-tap.ts';
 
 export interface Context {
@@ -257,6 +257,74 @@ async function resumeGeneration(context: Context): Promise<void> {
   }
 }
 
+// A person drives the terminal from a signed-in page: no control before the
+// passkey step, every key reaches the terminal once it is confirmed, and none
+// after the release. The checks read the terminal itself, below h2a.
+async function controlsInput(context: Context): Promise<void> {
+  const workstation = await serve(context, { terminal: 'available', clockErrorMs: 100 });
+  const { tap, terminal } = workstation;
+  const owner = await ownerSession(context.tier);
+  const page = await SiteBrowser.attach(context.tier, owner.cookie);
+  try {
+    const identity = await catalogue(page);
+    open(page, identity);
+    const opened = await page.wait((record) => record.t === 'term.opened' || record.t === 'err');
+    assert.equal(opened.t, 'term.opened', `page open failed: ${opened.code}`);
+    checkForward(workstation, identity);
+    page.send({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
+
+    const { sid, generation, incarnation } = opened;
+    const control = async (fields: WireRecord) => await page.ask({ t: 'term.ctl', ch: 2, sid, generation, incarnation, ...fields },
+      (record) => record.t === 'term.ctl.state' || record.t === 'err');
+    const key = async (epoch: unknown, inSeq: number, ackThrough: number, text: string) => {
+      const dataB64 = Buffer.from(text).toString('base64');
+      const { result, reason } = await page.ask(
+        { t: 'term.in', ch: 2, sid, generation, incarnation, epoch, inSeq, ackThrough, origin: 'user', dataB64 },
+        (record) => record.t === 'term.in.ack' && record.inSeq === inSeq);
+      return reason === undefined ? result : `${result} ${reason}`;
+    };
+    // A renewal follows anything the broker forwarded before it on the same trunk.
+    const settled = async () => {
+      const before = tap.count('broker', 'authority.renew');
+      assert.ok(await until(5_000, () => tap.count('broker', 'authority.renew') > before), 'no renewal on the trunk');
+    };
+
+    const asked = await control({ action: 'acquire' });
+    assert.deepEqual([asked.state, asked.reason], ['refused-step-up-required', 'step-up-required']);
+    const retry = { action: 'acquire', acquireChallengeId: asked.acquireChallengeId };
+    assert.equal((await control(retry)).state, 'step-up-pending', 'control without the passkey step');
+    assert.equal(await key(1, 1, 0, 'x'), 'refused stale-epoch', 'typing without control');
+    await settled();
+    assert.deepEqual([tap.count('broker', 'term.ctl'), tap.count('broker', 'term.in'), terminal.acquired], [0, 0, 0]);
+
+    await owner.stepUp(asked.startTicket as string);
+    const granted = await control(retry);
+    assert.equal(granted.state, 'granted', `after the passkey step: ${granted.state ?? granted.code} ${granted.reason ?? ''}, h2a answered ${tap.last('h2a', 'err')?.code}`);
+    assert.deepEqual([terminal.held, terminal.writes], [true, []]);
+
+    // The page sends one record per key and does not wait for the previous answer.
+    const line = 'echo "déjà vu" | wc -c';
+    const keys = [...line];
+    const answers = await Promise.all(keys.map(async (text, index) => await key(granted.epoch, index + 1, 0, text)));
+    assert.deepEqual([...new Set(answers)], ['applied']);
+    assert.equal(await key(granted.epoch, keys.length + 1, keys.length, '\r'), 'applied');
+    assert.deepEqual(terminal.writes, [...keys, '\r'], 'the terminal received other bytes');
+    const reply = await page.wait((record) => record.t === 'term.out');
+    assert.equal(Buffer.from(reply.dataB64 as string, 'base64').toString(), `\r\nheard: ${line}\r\n`);
+
+    assert.equal((await control({ action: 'release', epoch: granted.epoch })).state, 'released');
+    assert.ok(await until(2_000, () => !terminal.held), 'h2a kept the lease after the release');
+    assert.equal(await key(granted.epoch, keys.length + 2, keys.length + 1, 'rm\r'), 'refused stale-epoch', 'typing after the release');
+    await settled();
+    assert.equal(tap.count('broker', 'term.in'), keys.length + 1);
+    assert.equal(terminal.writes.length, keys.length + 1, 'the terminal received input after the release');
+    assert.equal(workstation.status().state, 'ready');
+    assert.equal(page.closeCode, undefined);
+  } finally {
+    page.close();
+  }
+}
+
 // The overlap probe requires the exact probeId in the answer.
 async function echoesProbeId(context: Context): Promise<void> {
   const { tap } = await serve(context);
@@ -300,4 +368,5 @@ export const cases: readonly InteropCase[] = [
   { id: 'b1-err-before-term-opened', phase: 'link', run: errBeforeOpened },
   { id: 'b1-probe-pong-echoes-probe-id', phase: 'link', run: echoesProbeId },
   { id: 'b1-string-generation-resume', phase: 'link', run: resumeGeneration },
+  { id: 'shared-control-input', phase: 'link', run: controlsInput },
 ];
