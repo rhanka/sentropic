@@ -38,8 +38,8 @@
   - [x] Build the candidate image of this commit: `make -f packages/remote/Makefile build-remote-image ENV=test-remote-typing-proof`
 
 - [ ] **Lot 1 — The case `shared-control-input`**
-  - [x] New `tests/interop-gate/shared-terminal.ts`: a terminal below the real h2a bridge that keeps each write and answers each line.
-  - [x] Updated `tests/interop-gate/h2a-workstation.ts`: every case with a terminal uses it, for output and for control.
+  - [x] Updated `tests/interop-gate/h2a-workstation.ts`: a terminal below the real h2a bridge that keeps each write and answers each line.
+  - [x] Same file: every case with a terminal uses it, for output and for control; the case states the clock error h2a reads from chrony on a workstation.
   - [x] Updated `tests/interop-gate/site.ts`: the passkey step through the test issuer of the gate, from the ticket of the page.
   - [x] Updated `tests/interop-gate/browser.ts`: send one record and wait for its answer.
   - [x] Updated `tests/interop-gate/cases.ts`: refused without the passkey step, exact bytes and reply with control, refused after the release.
