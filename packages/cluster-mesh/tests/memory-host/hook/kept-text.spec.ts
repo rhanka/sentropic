@@ -93,6 +93,12 @@ describe('a text that is withheld', () => {
     expect(station.moments()).toEqual(['start']);
   });
 
+  it('is withheld also when the key comes after the part that is read', async () => {
+    const out = await run('claude', 'owner', `${'word '.repeat(30_000)}\n-----BEGIN PRIVATE KEY-----`);
+    expect(out).toContain('holds a private key');
+    expect(station.moments()).not.toContain('owner-text');
+  });
+
   it('is told for a final answer too', async () => {
     const out = await station.run('claude', { session_id: 's', hook_event_name: 'Stop', last_assistant_message: KEY }, { CLAUDE_PROJECT_DIR: station.enrolled });
     expect(JSON.parse(out)).toEqual({ systemMessage: 'Not recorded in the memory: this text holds a private key.' });

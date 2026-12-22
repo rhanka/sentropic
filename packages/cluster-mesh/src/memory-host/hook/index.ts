@@ -11,7 +11,7 @@ import { codexAdapter } from './codex.js';
 import { genericAdapter } from './generic.js';
 import { museAdapter } from './muse.js';
 import { ownerTextOf, promptDigest } from './owner-text.js';
-import { createScreen, type Screen } from './screen.js';
+import { createScreen, holdsPrivateKey, type Screen } from './screen.js';
 import { createSessionStore, type SessionState } from './session-state.js';
 import { vibeAdapter } from './vibe.js';
 
@@ -183,7 +183,7 @@ const serve = async (cli: string, reading: HookReading, host: HookHost): Promise
       const words = said !== undefined && moment === 'owner-text' ? ownerTextOf(said, (digest) => scheduled.includes(digest)) : said;
       if (words === undefined) continue;
       ownerSpoke ||= moment === 'owner-text';
-      screened = screen(words);
+      screened = holdsPrivateKey(said!) ? undefined : screen(words); // the key may be after the part that `words` keeps
       withheld ||= screened === undefined;
       if (screened === undefined) continue;
     }
