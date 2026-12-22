@@ -1,0 +1,6 @@
+# Traefik also reaches Pages. Nothing is added to the outgoing traffic: Remote's rules
+# already hold the four destinations of Pages (DNS, PostgreSQL, Traefik, S3 on 443).
+# 9091 stays out of the policy, like 9090: only the kubelet reads it.
+- op: add
+  path: /spec/ingress/0/ports/-
+  value: { protocol: TCP, port: 8081 }
