@@ -466,6 +466,7 @@ test('should flip /readyz to 503 immediately on write-ahead audit outage and rec
     lookupApprovedKey: approvedKey(config),
     readCredential: readFakeCredential,
     clock,
+    verifyWorkspace: async ({ workspaceId }) => (workspaceId === 'ws-main' ? { workspaceId, name: 'Main' } : null),
     siteLoginBackend: {
       isAvailable: () => true,
       mount(root, routes) {
@@ -610,7 +611,7 @@ test('should flip /readyz to 503 immediately on write-ahead audit outage and rec
   sendTrunk({
     t: 'cat.snapshot.part', ch: 1, catSeq: 1, nodeId: 'ws-1', snapId: 's1', part: 0,
     rows: [{
-      sid: 'sess-1', name: 'main', workspaceLabel: 'repo', cliHost: 'claude',
+      sid: 'sess-1', name: 'main', workspaceId: 'ws-main', workspaceLabel: 'repo', cliHost: 'claude',
       workStatus: 'idle', terminalHost: 'h2a', updatedAt: '2026-12-07T12:00:00.000Z', operable: true,
       // r4 §4.3.4: the SHARED predicate requires the exact current identity.
       generation: 1, incarnation: 'inc-1',

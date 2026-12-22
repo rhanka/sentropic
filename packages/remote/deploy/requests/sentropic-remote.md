@@ -44,7 +44,7 @@ under `packages/remote/deploy`; the deploy contract it belongs to is
   through the Secrets below); membership of `remote_migration` in both owner
   roles with inheritance (no admin option: the reviewed SQL grants no role
   membership); and `CREATE` on the tier database for `remote_migration` (it
-  creates the `remote` and `audit` schemas itself). `remote_migration` holds
+  creates the `remote`, `audit` and `cm_identity` schemas itself). `remote_migration` holds
   no superuser, no `CREATEROLE`, and no other privilege: every remaining grant
   the SQL needs is an object grant the migration issues as inheriting member
   of the owning role. Provisioning exactly this (and nothing less) is what the
@@ -59,8 +59,8 @@ under `packages/remote/deploy`; the deploy contract it belongs to is
   projected only by the pre-install migration Job, never by the app pod.
 - First application of the reviewed migrations has one executable owner: the
   pre-install migration Job (`remote-migration`). Using the identity in
-  `remote-db-migration`, the Job applies `step-up-schema.sql`, `audit-schema.sql`
-  and `enrollment.sql` from `deploy/sql` in that order. It fails closed if any grant or barrier probe does not hold. No manual SQL application
+  `remote-db-migration`, the Job applies `step-up-schema.sql`, `audit-schema.sql`,
+  `enrollment.sql` and `identity-tenancy.sql` from `deploy/sql` in that order. It fails closed if any grant or barrier probe does not hold. No manual SQL application
   with the owner credential is required or permitted.
 
 | Secret reference | Required keys |
