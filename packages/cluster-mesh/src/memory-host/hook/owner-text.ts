@@ -5,6 +5,7 @@
 // text can be read both ways it is dropped: a missing line is better than a
 // machine's words recorded as the owner's.
 import { createHash } from 'node:crypto';
+import { scannedPart } from './screen.js';
 
 /** Characters without a shape, which could hide the first character of a tag. */
 const EDGE = /^[\s\p{Cf}]+/u;
@@ -35,14 +36,14 @@ const AUTOMATIC: readonly RegExp[] = [
   /^This session is being continued from a previous conversation/,
   /^Stop hook feedback:/,
 ];
-/** Blocks a harness adds after the words of the owner, whole or cut. */
-const ADDED = /<(system-reminder|task-notification|cross-session-message|agent-message)(?=[\s>])[^>]{0,1000}>[\s\S]*?(?:<\/\1>|$)/g;
+/** Blocks a harness adds on a new line after the words of the owner. One that is cut, even inside its tag, goes to the end of the text. */
+const ADDED = /(?<=\n[^\S\n]{0,8})<(system-reminder|task-notification|cross-session-message|agent-message)(?=[\s>])[\s\S]*?(?:<\/\1>|$)/g;
 
-/** The words of the owner in a submitted prompt, or undefined when a machine produced it. */
+/** The words of the owner in a submitted prompt, or undefined when a machine produced it. Only the part that can be recorded is read. */
 export const ownerTextOf = (prompt: string, isScheduled: (digest: string) => boolean): string | undefined => {
   const text = trimmed(prompt);
   if (text.length === 0 || isScheduled(promptDigest(text))) return undefined;
   if (!PASTED.test(text) && AUTOMATIC.some((form) => form.test(text))) return undefined;
-  const words = trimmed(text.replace(ADDED, (block, _tag, from: number, whole: string) => (from > 0 && whole[from - 1] === '\n' ? '' : block)));
+  const words = trimmed(scannedPart(text).replace(ADDED, ''));
   return words.length === 0 ? undefined : words;
 };
