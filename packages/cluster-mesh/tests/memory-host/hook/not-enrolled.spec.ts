@@ -9,7 +9,7 @@ import { DEFAULT_WORKSTATION_POLICY } from '../../../src/workstation/lane-pilot/
 import { callLocalSocket } from '../../../src/workstation/local/client.js';
 import { encodeLocalRefusal, encodeLocalResult } from '../../../src/workstation/local/frame.js';
 import { localServicePaths } from '../../../src/workstation/local/paths.js';
-import { createWorkstation, makeRepository, NOTHING, putPrivate, type Workstation } from './support.js';
+import { createWorkstation, makeRepository, NOT_EMPTY, NOTHING, putPrivate, withBlock, type Workstation } from './support.js';
 
 let station: Workstation;
 let server: Server;
@@ -30,6 +30,8 @@ beforeEach(async () => {
 });
 afterEach(async () => { await new Promise((done) => server.close(done)); station.remove(); });
 
+/** The answer at a start without a block. */
+const off = (reason: string): object => ({ systemMessage: `Memory off: ${reason}`, hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: NOT_EMPTY } });
 /** The real client of the local service, on a real socket. */
 const call: HookHost['call'] = (_socket, message, options) => callLocalSocket(socketOf(), process.getuid!(), message, options);
 const ALL = { claude: 'SessionStart', codex: 'SessionStart', muse: 'SessionStart', vibe: 'session_start', agy: 'SessionStart' } as const;
@@ -94,7 +96,7 @@ describe('an enrolled folder', () => {
   it('opens no connection for a CLI without a token, and says so once at the start', async () => {
     rmSync(join(station.stateDir, 'workspaces', 'ws-test', 'tokens', 'codex'));
     const run = (event: string): Promise<string> => station.run('codex', { session_id: 's', cwd: station.enrolled, hook_event_name: event, source: 'startup', prompt: 'Go.' });
-    expect(JSON.parse(await run('SessionStart'))).toEqual({ systemMessage: 'Memory off: memory-authority-absent' });
+    expect(JSON.parse(await run('SessionStart'))).toEqual(off('memory-authority-absent'));
     expect(await run('UserPromptSubmit')).toBe('{}');
     expect(station.sent).toEqual([]);
   });
@@ -112,7 +114,7 @@ describe('an enrolled folder', () => {
     putPrivate(join(station.stateDir, 'masked-names.txt'), 'Acme');
     chmodSync(join(station.stateDir, 'masked-names.txt'), 0o644);
     const out = await station.run('claude', { session_id: 's', hook_event_name: 'SessionStart' }, { CLAUDE_PROJECT_DIR: station.enrolled });
-    expect(JSON.parse(out)).toEqual({ systemMessage: 'Memory off: memory-masked-names-unsafe' });
+    expect(JSON.parse(out)).toEqual(off('memory-masked-names-unsafe'));
     expect(station.sent).toEqual([]);
   });
 
@@ -129,14 +131,14 @@ describe('an enrolled folder', () => {
     const payload = { session_id: 's', cwd: station.enrolled, prompt: 'Acme asks.', last_assistant_message: 'Acme agrees.', tool_name: 'AskUserQuestion', tool_input: {}, tool_response: { answers: { 'Tell Acme?': 'acme first' } } };
     for (const event of ['UserPromptSubmit', 'PostToolUse', 'Stop']) await station.run('claude', { ...payload, hook_event_name: event }, env);
     expect(JSON.stringify(station.sent)).not.toMatch(/acme/i);
-    expect(station.sent.map(({ message }) => message.masked)).toEqual([1, 2, 1]);
+    expect(station.sent.filter(({ message }) => message.text !== undefined).map(({ message }) => message.masked)).toEqual([1, 2, 1]);
   });
 
   it('says why the service refused, and hides a name of a wrong shape', async () => {
     const start = { cli: 'claude', input: JSON.stringify({ session_id: 's', hook_event_name: 'SessionStart' }), env: { CLAUDE_PROJECT_DIR: station.enrolled } };
     for (const [code, shown] of [['memory-authority-refused', 'memory-authority-refused'], ['Not:A.reason', 'memory-service-unavailable']] as const) {
       reply = encodeLocalRefusal(code);
-      expect(JSON.parse(await answerHook(start, { stateDir: station.stateDir, call }))).toEqual({ systemMessage: `Memory off: ${shown}` });
+      expect(JSON.parse(await answerHook(start, { stateDir: station.stateDir, call }))).toEqual(off(shown));
     }
   });
 
@@ -154,7 +156,6 @@ describe('the time limit', () => {
     const out = await station.run('claude', { ...start, hook_event_name: event, prompt: 'Go.', reason: 'other' }, { CLAUDE_PROJECT_DIR: station.enrolled }, host);
     return { out, ms: performance.now() - from };
   };
-  const off = (reason: string): object => ({ systemMessage: `Memory off: ${reason}` });
 
   it('ends within 2 s when the service never answers', async () => {
     const { out, ms } = await timed({ call: () => new Promise(() => undefined) });
@@ -170,19 +171,19 @@ describe('the time limit', () => {
     expect(lost.ms).toBeGreaterThan(400);
     expect(lost.ms).toBeLessThan(1_000);
     let tries = 0;
-    const back = await timed({ call: () => { tries += 1; return tries < 3 ? refused() : Promise.resolve(NOTHING); } });
-    expect(back.out).toBe('');
+    const back = await timed({ call: () => { tries += 1; return tries < 3 ? refused() : Promise.resolve(withBlock('Data recalled.')); } });
+    expect(back.out).toContain('Data recalled.');
   });
 
   it('does not send a message twice when the connection breaks after it', async () => {
     let tries = 0;
-    await timed({ call: () => { tries += 1; return Promise.reject(Object.assign(new Error('x'), { code: 'local-call-failed' })); } }, 'UserPromptSubmit');
+    await timed({ call: (_socket, { message }) => { tries += message?.moment === 'owner-text' ? 1 : 0; return Promise.reject(Object.assign(new Error('x'), { code: 'local-call-failed' })); } }, 'UserPromptSubmit');
     expect(tries).toBe(1);
   });
 
   it.each([null, 'text', { state: 'recorded' }, { ...NOTHING, block: 'x'.repeat(7_501) }, { ...NOTHING, state: 'other' }])('does not break the CLI on a wrong reply', async (reply) => {
     const { out } = await timed({ call: async () => reply });
-    expect(JSON.parse(out)).toEqual({ systemMessage: 'Memory off: memory-reply-invalid' });
+    expect(JSON.parse(out)).toEqual(off('memory-reply-invalid'));
   });
 
   it.each(['', 'not json', '[]', 'null', '{"hook_event_name":3}', '{}'])('ignores an input it cannot read: %s', async (input) => {
@@ -209,9 +210,9 @@ describe('a lane in a cage', () => {
     const missing: HookHost['call'] = (_socket, message, options) => callLocalSocket(join(station.home, 'cage', memorySocket), process.getuid!(), message, options);
     const lane = makeRepository(join(station.enrolled, 'tmp', 'lane'));
     const input = JSON.stringify({ session_id: 's', cwd: lane, hook_event_name: 'UserPromptSubmit', prompt: 'Go.' });
-    expect(await answerHook({ cli: 'claude', input, env: { ...cage.env, CLAUDE_PROJECT_DIR: station.enrolled } }, { stateDir: station.stateDir, call: missing })).toBe('');
     expect(await answerHook({ cli: 'claude', input, env: { ...cage.env, CLAUDE_PROJECT_DIR: lane } }, { stateDir: station.stateDir, call })).toBe('');
     expect(readdirSync(station.stateDir)).not.toContain('hook-sessions');
+    expect(await answerHook({ cli: 'claude', input, env: { ...cage.env, CLAUDE_PROJECT_DIR: station.enrolled } }, { stateDir: station.stateDir, call: missing })).toBe('');
     expect(connections).toBe(0);
   });
 });
