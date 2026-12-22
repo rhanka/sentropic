@@ -74,7 +74,7 @@ describe('enrolment by the owner', () => {
   });
 
   it('should refuse a state that is not private before it asks', async () => {
-    await h.enrol();
+    await h.enrol({ clients: [{ cli: 'claude' }] });
     chmodSync(h.stateDir, 0o755);
     let asked = false;
     await expect(enrol({}, { openTty: () => { asked = true; return accepting(); } })).rejects.toMatchObject({ code: 'memory-state-unsafe' });
@@ -82,7 +82,7 @@ describe('enrolment by the owner', () => {
   });
 
   it('should enrol the worktree itself, never a worktree nested in it', async () => {
-    const workspaceId = await h.enrol();
+    const workspaceId = await h.enrol({ clients: [{ cli: 'claude' }] });
     mkdirSync(join(h.root, 'packages', 'a'), { recursive: true });
     symlinkSync(h.root, join(h.home, 'link'));
     const nested = makeWorktree(join(h.root, 'tmp', 'clones', 'lane'));
@@ -95,20 +95,20 @@ describe('enrolment by the owner', () => {
   });
 
   it('should revoke one CLI, keep the others, and give it a new token when it is enrolled again', async () => {
-    await h.enrol({ shareText: true });
+    await h.enrol({ clients: [{ cli: 'claude' }, { cli: 'agy' }], shareText: true });
     const before = readEnrolment(h.stateDir).workspaces[0]!;
     const old = h.token('agy');
     expect(revokeClient({ cli: 'agy' }, h)).toMatchObject({ ok: true });
     const revoked = readEnrolment(h.stateDir).workspaces[0]!;
     expect(h.token('agy')).toBeNull();
     expect(revoked.clients.filter((client) => client.revokedAt !== undefined).map(({ cli }) => cli)).toEqual(['agy']);
-    expect(revoked.content?.readers.map(({ cli }) => cli)).toEqual(['claude', 'codex', 'muse', 'vibe']);
+    expect(revoked.content?.readers.map(({ cli }) => cli)).toEqual(['claude']);
     expect(revokeClient({ cli: 'opencode' }, h)).toEqual({ ok: false, reason: 'cli-not-enrolled' });
     await h.enrol({ clients: [{ cli: 'agy' }] });
     const again = readEnrolment(h.stateDir).workspaces[0]!;
     expect(h.token('agy')).not.toBe(old);
     expect(again.clients.filter(({ cli }) => cli !== 'agy')).toEqual(before.clients.filter(({ cli }) => cli !== 'agy'));
-    expect(again.content?.readers.map(({ cli }) => cli), 'text sharing is not renewed by itself').toEqual(['claude', 'codex', 'muse', 'vibe']);
+    expect(again.content?.readers.map(({ cli }) => cli), 'text sharing is not renewed by itself').toEqual(['claude']);
     expect(again.decisions).toEqual(before.decisions);
   });
 
@@ -116,7 +116,7 @@ describe('enrolment by the owner', () => {
     expect(disableWorkspace({}, h)).toEqual({ ok: false, reason: 'workspace-not-enrolled' });
     expect(revokeClient({ cli: 'agy' }, h)).toEqual({ ok: false, reason: 'workspace-not-enrolled' });
     expect(h.files()).toEqual([]);
-    await h.enrol();
+    await h.enrol({ clients: [{ cli: 'claude' }] });
     expect(disableWorkspace({}, h)).toMatchObject({ ok: true });
     expect(disableWorkspace({ workspace: h.root }, h)).toMatchObject({ ok: true });
     const workspace = readEnrolment(h.stateDir).workspaces[0]!;
@@ -148,8 +148,8 @@ describe('enrolment by the owner', () => {
   });
 
   it('should ask for the workspace when two are enrolled, and leave the other one alone', async () => {
-    const first = await h.enrol();
-    const second = await h.enrol({ workspace: makeWorktree(join(h.home, 'src', 'Other')) });
+    const first = await h.enrol({ clients: [{ cli: 'agy' }] });
+    const second = await h.enrol({ clients: [{ cli: 'agy' }], workspace: makeWorktree(join(h.home, 'src', 'Other')) });
     expect(revokeClient({ cli: 'agy' }, h)).toEqual({ ok: false, reason: 'workspace-not-enrolled' });
     expect(disableWorkspace({}, h)).toEqual({ ok: false, reason: 'workspace-not-enrolled' });
     expect(revokeClient({ cli: 'agy', workspace: second }, h)).toEqual({ ok: true, workspaceId: second });
@@ -161,8 +161,8 @@ describe('enrolment by the owner', () => {
   });
 
   it('should refuse an enrolment file that names something twice or out of its folder', async () => {
-    await h.enrol();
-    await h.enrol({ workspace: makeWorktree(join(h.home, 'src', 'Other')) });
+    await h.enrol({ clients: [{ cli: 'claude' }, { cli: 'agy' }] });
+    await h.enrol({ clients: [{ cli: 'claude' }, { cli: 'agy' }], workspace: makeWorktree(join(h.home, 'src', 'Other')) });
     const { enrolmentFile } = memoryStatePaths(h.stateDir);
     const good = readFileSync(enrolmentFile, 'utf8');
     type Entry = Record<string, unknown> & { clients: Record<string, unknown>[] };

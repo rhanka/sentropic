@@ -1,14 +1,16 @@
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ensurePrivateFile, memoryStatePaths, readPrivateFile, removePrivateFile, writePrivateFile } from '../../src/memory-host/paths.js';
+import { TEMPORARY } from './fixture.js';
 
 let home: string;
 let stateDir: string;
-beforeEach(() => { home = mkdtempSync(join(tmpdir(), 'mem-host-paths-')); stateDir = join(home, 'state', 'memory'); });
+beforeEach(() => { home = mkdtempSync(join(TEMPORARY, 'mem-host-paths-')); stateDir = join(home, 'state', 'memory'); });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
 
+/** Set the scene without a disk sync. */
+const place = (file: string, text: string): void => { ensurePrivateFile(stateDir, file); writeFileSync(file, text); };
 const mode = (path: string): number => statSync(path).mode & 0o777;
 const refusal = (run: () => unknown): unknown => {
   try { run(); } catch (error) { return (error as { refusal?: unknown }).refusal ?? error; }
@@ -38,7 +40,7 @@ describe('private state of the memory host', () => {
 
   it('should refuse a file that others can read, a link and a hard link, on read and on write', () => {
     const { enrolmentFile: file } = memoryStatePaths(stateDir);
-    writePrivateFile(stateDir, file, 'kept');
+    place(file, 'kept');
     const both = () => [refusal(() => readPrivateFile(stateDir, file)), refusal(() => writePrivateFile(stateDir, file, 'x')),
       refusal(() => ensurePrivateFile(stateDir, file))];
     chmodSync(file, 0o640);
@@ -57,7 +59,7 @@ describe('private state of the memory host', () => {
 
   it('should refuse an open or linked folder anywhere below the state folder', () => {
     const file = memoryStatePaths(stateDir).tokenFile('w', 'claude');
-    writePrivateFile(stateDir, file, 'kept');
+    place(file, 'kept');
     chmodSync(join(stateDir, 'workspaces'), 0o750);
     expect(refusal(() => readPrivateFile(stateDir, file))).toBe('wrong-mode');
     rmSync(join(stateDir, 'workspaces'), { recursive: true });
@@ -69,7 +71,7 @@ describe('private state of the memory host', () => {
 
   it('should refuse a foreign owner', () => {
     const { enrolmentFile } = memoryStatePaths(stateDir);
-    writePrivateFile(stateDir, enrolmentFile, 'kept');
+    place(enrolmentFile, 'kept');
     const real = process.geteuid!;
     process.geteuid = () => real() + 1;
     try { expect(refusal(() => readPrivateFile(stateDir, enrolmentFile))).toBe('foreign-owner'); } finally { process.geteuid = real; }
