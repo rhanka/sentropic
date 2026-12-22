@@ -149,7 +149,9 @@ to it, and gets the block in the reply. The CLI must also be enrolled.
   given with `=` or `:` to a name that ends with `password`, `passwd`, `_pass`,
   `pwd`, `passphrase`, `mot de passe`, `mdp`, `secret`, `token`, `api_key`,
   `secret_key`, `access_key` or `private_key`. A password typed as an ordinary word,
-  or after a space as in `--password x`, is not recognised.
+  or after a space as in `--password x`, is not recognised. In
+  `https://user:1234/x@host`, a value of 1 to 5 digits followed by `/` reads as a
+  port and is not masked.
 - **Some ordinary words are masked too.** After `password:` and the like, the rest
   of the line goes, or the next line when nothing follows. After `token:` or
   `secret =`, one word goes. In `draft:me@home`, `me` goes.
