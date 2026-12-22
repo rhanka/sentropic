@@ -236,6 +236,8 @@ async function signIn(page) {
   assert.equal(page.url(), `${origin}/`);
   assert.equal(await page.locator('.st-appShell--workspace').count(), 1);
   assert.equal(await page.locator('.remote-signin, .remote-cta').count(), 0);
+  // The label comes from cm_identity: the workstation only sends the workspace id.
+  assert.match(await page.locator('.st-navGroup[data-workspace-id="ws-gate"]').textContent(), /Gate Workspace/u);
   const font = await page.evaluate(async () => {
     const faces = await document.fonts.load('16px Inter');
     return { loaded: faces.length, family: getComputedStyle(document.body).fontFamily };

@@ -30,8 +30,10 @@ Once the owner has taken control of a session in Remote, control lasts until 15 
 - `BRRC-F1` `attention`: `spec/SPEC_EVOL_REMOTE_FASTLANE.md` lines 105, 571 and 908 ask for no passkey beyond sign-in. The later owner decision RX-MON-B1 (option B, limited control plus 2FA) asks for one passkey per browser connection before its first control. The code keeps the stricter rule.
 - `BRRC-F2` `attention`: lines 294 and 524 keep the lease for 30 seconds when the browser socket drops. RX-MON-B1 ends the confirmation with its connection, so a reload or a reconnect shows the terminal but needs a new passkey before typing. The code keeps the stricter rule.
 - `BRRC-F3` `attention`: the owner-approved plan also caps one lease at 2 hours. Continuous typing therefore pauses at most once every 2 hours, and one tap without a passkey takes control back. The cap is kept.
-- `BRRC-F4` `attention`: the rules of F1 to F3 come from the owner-approved plan `.tmp/remote-build/MONDAY.r4.md`, which is outside the repository (local, not versioned). RX-MON-B1: lines 110 and 164. Selected option B: line 953. End of the confirmation with its connection: lines 168 and 185 to 187. 2-hour cap: line 1113. The three rules pre-date this branch in the code. The conductor asks the owner to confirm them.
+- `BRRC-F4` `attention`: the rules of F1 to F3 come from the owner-approved plan `.tmp/remote-build/MONDAY.r4.md`, which is outside the repository (local, not versioned). RX-MON-B1: lines 110 and 164. Selected option B: line 953. End of the confirmation with its connection: lines 168 and 185 to 187. 2-hour cap: line 1113. The three rules pre-date this branch in the code. The 2-hour cap is confirmed by the owner (`BRRC-D1`); the conductor puts the two others to the owner.
 - `BRRC-F5` `attention`: residual risk. The idle timer trusts the `origin` label the page puts on its input. The shipped page labels keys and the prompt bar `user`, and the answers of its terminal emulator `terminal-reply` (`src/ui/terminal/view.ts`). A page that lies can avoid the idle release, but not the 2-hour lease cap, the end of the site session or the end of the v1 window.
+- `BRRC-D1` `acknowledge`: owner decision relayed by the conductor on 2026-12-21, on the 2-hour cap: « Garder (Recommandé) ».
+- `BRRC-D2` `acknowledge`: owner decision relayed by the conductor on 2026-12-21: the merge of #1316 is approved on entirely green CI and a favourable review, for preprod only.
 
 ## AI Flaky tests
 - Not applicable: no AI suite is in scope.
@@ -62,11 +64,13 @@ Once the owner has taken control of a session in Remote, control lasts until 15 
 - [x] **Lot 2 — Browser gate and documentation**
   - [x] `tests/browser-gate/gate-driver.mjs`: control still types after the proof lifetime, then comes back in one tap.
   - [x] `README.md` and `packages/remote/Makefile` describe the new ceremony.
+- [x] **Lot 2b — Merge of `origin/main` `24a4c1ac2` (#1314 and #1315)**
+  - [x] Conflicts: this file and one row of `packages/remote/README.md`. The expected-failure list is the empty one of `main`.
 - [ ] **Lot 3 — Final validation**
   - [x] API tests: none in scope (`api/**` is forbidden).
   - [x] UI tests (existing): `tests/step-up-ui.test.ts`, `tests/step-up-connection.test.ts`, `tests/conn-state-ui.test.ts`, `tests/step-up-recovery-ui.test.ts`, in `test-remote`.
-  - [x] `make -f packages/remote/Makefile typecheck-remote lint-remote build-remote test-remote API_PORT=8744 UI_PORT=5144 MAILDEV_UI_PORT=1044 ENV=test-remote-control`: 634 passed, 40 database cases skipped here.
-  - [x] `make -f packages/remote/Makefile test-remote-db API_PORT=8744 UI_PORT=5144 MAILDEV_UI_PORT=1044 ENV=test-remote-control`: 46 passed.
+  - [x] `make -f packages/remote/Makefile typecheck-remote lint-remote build-remote test-remote API_PORT=8744 UI_PORT=5144 MAILDEV_UI_PORT=1044 ENV=test-remote-control`: 662 passed on the merged tree, 50 database cases skipped here.
+  - [x] `make -f packages/remote/Makefile test-remote-db API_PORT=8744 UI_PORT=5144 MAILDEV_UI_PORT=1044 ENV=test-remote-control`: 56 passed on the merged tree.
   - [x] `make -f packages/remote/Makefile test-remote-manifests test-remote-pipeline test-remote-packed API_PORT=8744 UI_PORT=5144 MAILDEV_UI_PORT=1044 ENV=test-remote-control`: 70, 32 and 632 passed.
   - [x] `make -f packages/remote/Makefile build-remote-image API_PORT=8744 UI_PORT=5144 MAILDEV_UI_PORT=1044 ENV=e2e-remote-control`
   - [x] E2E: `make -f packages/remote/Makefile test-remote-browser API_PORT=8744 UI_PORT=5144 MAILDEV_UI_PORT=1044 ENV=e2e-remote-control`: 9 ceremonies passed.

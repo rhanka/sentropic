@@ -38,6 +38,7 @@
     "deploy/k8s/overlays/prod/kustomization.yaml",
     "deploy/requests/sentropic-remote.md",
     "deploy/sql/enrollment.sql",
+    "deploy/sql/identity-tenancy.sql",
     "deploy/sql/kustomization.yaml",
     "src/audit/broker.ts",
     "src/auth/site-login-live.ts",
@@ -117,6 +118,7 @@
     "tests/browser-gate/login.html",
     "tests/browser-gate/tier-hosts.ts",
     "tests/browser-gate/tier.ts",
+    "tests/browser-gate/workspace.sql",
     "tests/browser-gate/workstation.ts",
     "tests/candidate/image-smoke.ts",
     "tests/candidate/prepare.ts",
@@ -143,6 +145,8 @@
     "tests/fixtures/broker/controlled-pages.ts",
     "tests/fixtures/config/activation.ts",
     "tests/fixtures/enrollment-pg.ts",
+    "tests/fixtures/identity-client.ts",
+    "tests/fixtures/identity-pg.ts",
     "tests/fixtures/lint-repo.mjs",
     "tests/fixtures/live/identity.ts",
     "tests/fixtures/live/peers.ts",
@@ -178,6 +182,7 @@
     "tests/fixtures/workflows/placeholder-action.yml",
     "tests/fixtures/workflows/unpinned-action.yml",
     "tests/fixtures/workflows/valid-deploy.yml",
+    "tests/identity-schema.test.ts",
     "tests/image-contract.test.ts",
     "tests/interop-gate/browser.ts",
     "tests/interop-gate/cases.ts",
@@ -227,7 +232,8 @@
     "tests/trunk-v1.test.ts",
     "tests/trunk-wire-interop.test.ts",
     "tests/workflow-contract.test.ts",
-    "tests/workspace-catalogue.test.ts"
+    "tests/workspace-catalogue.test.ts",
+    "tests/workspace-verifier.test.ts"
   ],
   "files": {
     "Dockerfile": "00d2b6665e935aa99d7d847c0828a1836f26b0769b406f319af2631ce07f0170",
