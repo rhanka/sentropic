@@ -4,7 +4,8 @@
 #   make -f apps/joint/Makefile build-joint-image ENV=test-joint-image
 #   make -f apps/joint/Makefile test-joint-image [SCOPE="tests/image/x.test.ts"] ENV=test-joint-image
 #   make -f apps/joint/Makefile traffic-joint-image [TRAFFIC_MINUTES=120] ENV=test-joint-image
-# The two gates run JOINT_IMAGE as built or pulled, never a rebuild.
+#   make -f apps/joint/Makefile scan-joint-image ENV=test-joint-image
+# The three gates run JOINT_IMAGE as built or pulled, never a rebuild.
 ENV ?= test
 SCOPE ?=
 JOINT_IMAGE ?= sentropic-joint:$(ENV)
@@ -19,7 +20,7 @@ JOINT_IMAGE_GATE = JOINT_STACK="sentropic-joint-$(ENV)" JOINT_STACK_RUN_DIR="$(J
 	REMOTE_PUBLISHED_IMAGE="$(JOINT_IMAGE_REMOTE)" TRAFFIC_MINUTES="$(TRAFFIC_MINUTES)" \
 	sh "$(JOINT_IMAGE_REPO)/apps/joint/tests/image/fixtures/gate.sh"
 
-.PHONY: check-joint-image-env build-joint-image test-joint-image traffic-joint-image
+.PHONY: check-joint-image-env build-joint-image test-joint-image traffic-joint-image scan-joint-image
 check-joint-image-env:
 	@case "$(ENV)" in test-*|e2e-*) ;; *) echo 'A dedicated test ENV is required (ENV=test-joint-*)' >&2; exit 1;; esac
 	@test -n "$(JOINT_IMAGE_REMOTE)" || { echo 'The Dockerfile must pin the published Remote image by digest' >&2; exit 1; }
@@ -34,3 +35,8 @@ test-joint-image: check-joint-image-env
 
 traffic-joint-image: check-joint-image-env
 	@$(JOINT_IMAGE_GATE) tests/image/traffic.test.ts
+
+# The container scan of the repository, with its register: it reads sentropic-joint:latest.
+scan-joint-image: check-joint-image-env
+	@docker tag "$(JOINT_IMAGE)" sentropic-joint:latest
+	@$(MAKE) --no-print-directory -C "$(JOINT_IMAGE_REPO)" -f Makefile test-joint-security-container ENV="$(ENV)"
