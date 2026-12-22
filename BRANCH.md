@@ -60,7 +60,7 @@ When no workstation is connected, the Remote page shows the commands of PATH §2
   - [x] Update `packages/remote/tests/live-shell-ui.test.ts`: no-workstation state shows the §2.3 commands in English and French, copied exactly.
   - [x] Update `packages/remote/tests/live-shell-ui.test.ts`: connected workstation with no session shows only the share command.
   - [x] Add unit tests: shell quoting escapes a quote breakout, refuses control characters, names each missing value.
-  - [x] Add `packages/remote/tests/site-connection.test.ts` for the typed server values (no secret, no owner id).
+  - [x] Add the typed server-value tests (no secret, no owner id) to `packages/remote/tests/activation.test.ts` — a new test file would require listing it in `packages/remote/equivalence.json`, outside the allowed paths.
   - [x] Run the scoped tests and record the red evidence (both files failed on the old code: missing exports).
 
 - [ ] **Lot 2 — Server: typed non-secret site-connection values**
