@@ -14,7 +14,11 @@ JOINT_REPO_DIR := $(abspath $(JOINT_DIR)/../..)
 # Pages may come from another checkout, to try a version that is not merged yet.
 JOINT_PAGES_DIR ?= $(JOINT_REPO_DIR)/packages/pages
 JOINT_TESTS = $(if $(SCOPE),$(patsubst apps/joint/%,%,$(SCOPE)),$(patsubst $(JOINT_DIR)/%,%,$(wildcard $(JOINT_DIR)/tests/*.test.ts)))
-JOINT_CONTAINER = docker run --rm --init -i -u "$$(id -u):$$(id -g)" -e HOME=/tmp --tmpfs /tmp:mode=1777,exec \
+# Limits of the container, to run the suites on as little as a pod has: JOINT_LIMITS="--cpus=1.5 --memory=1g".
+JOINT_LIMITS ?=
+# How many times the memory suite fills each function; empty means the default of the suite.
+JOINT_FILLS ?=
+JOINT_CONTAINER = docker run --rm --init -i $(JOINT_LIMITS) -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e JOINT_FILLS=$(JOINT_FILLS) --tmpfs /tmp:mode=1777,exec \
 	--mount "type=bind,source=$(JOINT_REPO_DIR),target=/repo,readonly" \
 	--mount "type=bind,source=$(JOINT_PAGES_DIR),target=/repo/packages/pages,readonly" -w /repo/apps/joint
 JOINT_RUN = $(JOINT_CONTAINER) $(JOINT_NODE_IMAGE) --disable-warning=ExperimentalWarning
@@ -31,6 +35,9 @@ JOINT_PAGES_VOLUME = joint-pages-$(ENV)
 JOINT_REMOTE_VOLUME = joint-remote-$(ENV)
 JOINT_WITH_PAGES = $(filter %/pages-alone.test.ts %/remote-real.test.ts,$(JOINT_TESTS))
 JOINT_WITH_REMOTE = $(filter %/remote-real.test.ts,$(JOINT_TESTS))
+# This suite occupies every processor: it runs alone, after the others.
+JOINT_MEMORY_TESTS = $(filter %/memory.test.ts,$(JOINT_TESTS))
+JOINT_OTHER_TESTS = $(filter-out %/memory.test.ts,$(JOINT_TESTS))
 JOINT_PRODUCT_MOUNTS = $(if $(JOINT_WITH_PAGES),-v "$(JOINT_PAGES_VOLUME):/srv/pages:ro") \
 	$(if $(JOINT_WITH_REMOTE),-v "$(JOINT_REMOTE_VOLUME):/app:ro" --tmpfs /run/remote/credentials:mode=1777)
 
@@ -58,7 +65,14 @@ joint-clean: check-joint-env
 test-joint: joint-clean
 	@set -eu; joint() { $(MAKE) --no-print-directory -f "$(JOINT_DIR)/Makefile" "$$1" ENV=$(ENV); }; trap 'joint joint-clean' EXIT; \
 		$(if $(JOINT_WITH_PAGES),joint joint-pages-tree;) $(if $(JOINT_WITH_REMOTE),joint joint-remote-tree;) \
-		$(subst $(JOINT_NODE_IMAGE),$(JOINT_PRODUCT_MOUNTS) $(JOINT_NODE_IMAGE),$(JOINT_RUN)) --test --test-concurrency=2 $(JOINT_TESTS)
+		$(if $(JOINT_OTHER_TESTS),$(subst $(JOINT_NODE_IMAGE),$(JOINT_PRODUCT_MOUNTS) $(JOINT_NODE_IMAGE),$(JOINT_RUN)) --test --test-concurrency=2 $(JOINT_OTHER_TESTS);) \
+		$(if $(JOINT_MEMORY_TESTS),$(JOINT_RUN) --test $(JOINT_MEMORY_TESTS); joint test-joint-sudden-fill)
+
+# In the pod the program is process 1, which ends in its own way when it aborts.
+.PHONY: test-joint-sudden-fill
+test-joint-sudden-fill: check-joint-env
+	@code=0; $(subst --init,,$(JOINT_RUN)) tests/fixtures/sudden-fill.ts >/dev/null 2>&1 || code=$$?; \
+		echo "joint: exit code after a sudden fill, as process 1: $$code"; case "$$code" in 134|139) ;; *) exit 1;; esac
 
 # TypeScript and the Node types come from Remote's committed lock: the host has none.
 JOINT_TSC = $(JOINT_CONTAINER) --entrypoint sh $(JOINT_NODE_DEV_IMAGE) -ec 'mkdir -p /tmp/apps /tmp/tools; \
