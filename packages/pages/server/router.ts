@@ -632,13 +632,13 @@ export function createSiteRouter(options: SiteOptions) {
     // TEMPORARY (owner 30/11): interim page versioning, to be removed when Pages migrates to the cluster-mesh artifacts brick — see sentropic .tmp/cm-capitalize/OWNER-VERBATIM.md
     const existingId = params.get('pageId');
     if (existingId !== null) await requirePageOwner(existingId, actor);
-    countLegacyUpload(actor);
     checkLength(route.req, ZIP_LIMITS.maxRequestBytes);
     const title = params.get('title')?.trim() ?? '';
     if ((!title && existingId === null) || title.length > 200) return errorResponse(400, 'invalid_title');
     const format = route.req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase();
     if (format !== 'text/html' && format !== 'application/zip') return errorResponse(415, 'unsupported_media_type');
     claimUpload(route.req, format);
+    countLegacyUpload(actor);
     const bytes = await body(route.req, ZIP_LIMITS.maxRequestBytes, claimFor(route.req));
     let files: ReleaseFile[];
     try {
