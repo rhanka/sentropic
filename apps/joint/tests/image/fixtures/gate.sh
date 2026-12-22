@@ -25,9 +25,9 @@ node="--entrypoint /usr/bin/node"
 case "$JOINT_FUNCTIONS" in
   pages) limits='--cpus 0.5 --memory 700m --memory-swap 700m' ;;
   pages,remote)
-    limits='--cpus 1.5 --memory 1g --memory-swap 1g'
+    limits='--cpus 1.5 --memory 1280m --memory-swap 1280m'
     [ -s "$prepared/pod.env" ] || { echo "nothing prepared in $prepared: run test-joint-image-remote first" >&2; exit 1; } ;;
-  pages,filling-remote) limits='--cpus 1.5 --memory 1g --memory-swap 1g' ;;
+  pages,filling-remote) limits='--cpus 1.5 --memory 1280m --memory-swap 1280m' ;;
   *) echo "unknown functions: $JOINT_FUNCTIONS" >&2; exit 2 ;;
 esac
 # A suite that hangs ends here. Measured: 3 s for the smoke, the asked minutes plus 9 s per

@@ -14,6 +14,8 @@ component: one process, one thread per function, in the pod `remote`.
   Read `/functions`.
 - **The threads share one process.** Each receives only its own settings, but a thread is
   not a security boundary: code that runs in one can reach the files of the other.
+- **The pod may use 1280Mi of memory**, 704 MB of it for the two heaps. With 1Gi, two uploads at the size
+  limit passed 85 % in two runs out of eight (910 and 913 MiB). `apps/joint/tests/image/peak.test.ts` measures it.
 - Pages keeps no closed list of outgoing addresses here: Remote's rule opens port 443.
 - **Before applying any release of Remote**, ask the cluster who holds Pages:
 

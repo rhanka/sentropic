@@ -34,7 +34,7 @@
 - op: add
   path: /spec/template/spec/containers/0/env/-
   value: { name: JOINT_FUNCTIONS, value: "pages,remote" }
-# Heap of each thread, in MB: 704 of the 1024 MiB below. The rest is for upload
+# Heap of each thread, in MB: 704 of the 1280 MiB below. The rest is for upload
 # buffers, stacks and native code, which these limits do not count.
 - op: add
   path: /spec/template/spec/containers/0/env/-
@@ -50,7 +50,7 @@
   path: /spec/template/spec/containers/0/resources
   value:
     requests: { cpu: 150m, memory: 256Mi }
-    limits: { cpu: 1500m, memory: 1Gi }
+    limits: { cpu: 1500m, memory: 1280Mi }
 # The supervisor answers for the pod. /livez: the process answers. /startupz: each
 # function started, refused or failed once. /readyz: at least one function is ready.
 # So a function that fails or is locked never restarts the other one, and a ready pod
