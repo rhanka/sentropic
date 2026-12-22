@@ -11,6 +11,7 @@ import { loadEngramSessionFront } from '../loaders/mcp/memory.js';
 import type { ClusterMeshModules } from '../modules/contracts.js';
 import type { AggregateUpdate, RecordWrite } from '../storage/atomic.js';
 import { encodeCompoundKey, type StorageScope } from '../storage/contracts.js';
+import { StorageIdempotencyConflictError } from '../storage/errors.js';
 import { sessionDbUnit, transactOrAnswer, type SessionDbKernelPort, type SessionDbTransaction } from '../session-db/kernel.js';
 import { SESSION_FRONT_OUTBOX_CHAIN } from '../session-db/open.js';
 import type { VerifiedH2AMandateV1 } from '../runtime/h2a-mandate-verifier.js';
@@ -71,9 +72,12 @@ const readJson = async <T>(tx: SessionDbTransaction, recordKey: string): Promise
 
 /** The published session-front store on the session-db kernel of one scope.
  * The replay receipt, the event or extraction, its dispositions, the ordinal
- * high-water mark, the cursor and the outbox unit are one transaction. */
+ * high-water mark, the cursor, the outbox unit and the cited `turn` are one
+ * transaction: a stop leaves all of them or none. */
 export const createKernelSessionFrontStore = (options: {
   readonly kernel: SessionDbKernelPort; readonly scope: StorageScope; readonly origin?: SessionFrontEventOrigin;
+  /** The record that seals the turn the event cites; absent when it is sealed already or cannot be. */
+  readonly turn?: RecordWrite;
 }): SessionFrontStoreV1 => {
   const { kernel, scope: bound } = options;
 
@@ -94,6 +98,13 @@ export const createKernelSessionFrontStore = (options: {
       records.push(record(eventKey(receipt.eventRecordId), { scope: commit.scope, event,
         ...(turnText === undefined ? {} : { turnText }), ...(contextRecord === undefined ? {} : { contextRecord }),
         ...(options.origin === undefined ? {} : { origin: options.origin }) }));
+      if (options.turn !== undefined) {
+        const sealed = await tx.readRecord(options.turn.key);
+        // Another writer sealed this turn since it was read. The front answers
+        // "retry", and the retry compares the event with the sealed turn.
+        if (sealed !== null && sealed.contentHash !== options.turn.contentHash) throw new StorageIdempotencyConflictError('the session turn is already sealed differently');
+        if (sealed === null) records.push(options.turn);
+      }
       await advance(dispositionKey(receipt.eventRecordId), () => receipt.extractionDisposition);
       if (commit.ordinal !== undefined) {
         const { sessionId, branchEpoch, throughOrdinal } = commit.ordinal;
@@ -179,10 +190,11 @@ export interface VerifiedSessionCaller {
 
 export interface SessionFrontProvider {
   readonly validate: SessionFrontContracts['validateRawSessionEventEnvelope'];
-  /** The ordinary front: no journal policy, so `recordSessionEvent` keeps its published semantics. */
-  ordinaryFor(caller: VerifiedSessionCaller): EngramSessionIngestFrontPort;
+  /** The ordinary front: no journal policy, so `recordSessionEvent` keeps its published semantics.
+   * `turn` seals the turn the event cites, in the transaction of the event. */
+  ordinaryFor(caller: VerifiedSessionCaller, turn?: RecordWrite): EngramSessionIngestFrontPort;
   /** The published journal port over a front that records only in an enrolled workspace. */
-  journalFor(caller: VerifiedSessionCaller): EngramSessionJournalPortV1;
+  journalFor(caller: VerifiedSessionCaller, turn?: RecordWrite): EngramSessionJournalPortV1;
   /** The committed events of the scope, for a recall. */
   readonly journal: SessionFrontJournal;
   /** Engram's own decision: text or reference. */
@@ -202,9 +214,9 @@ export const createSessionFrontProvider = async (options: {
   readonly screenCandidate?: EngramSessionIngestFrontOptionsV1['screenCandidate'];
 }): Promise<SessionFrontProvider> => {
   const contracts = await loadEngramSessionFront(options.modules);
-  const frontFor = (caller: VerifiedSessionCaller, journaled: boolean): EngramSessionIngestFrontPort =>
+  const frontFor = (caller: VerifiedSessionCaller, journaled: boolean, turn?: RecordWrite): EngramSessionIngestFrontPort =>
     contracts.createEngramSessionIngestFront({
-      store: createKernelSessionFrontStore({ kernel: options.kernel, scope: options.scope, origin: { roleRef: caller.mandate.role } }),
+      store: createKernelSessionFrontStore({ kernel: options.kernel, scope: options.scope, origin: { roleRef: caller.mandate.role }, turn }),
       clock: { now: () => Date.parse(options.clock()) },
       getReadySlices: options.readySlices,
       screenCandidate: options.screenCandidate ?? (async () => ({ ok: true, value: 'withheld' })),
@@ -218,9 +230,9 @@ export const createSessionFrontProvider = async (options: {
     validate: contracts.validateRawSessionEventEnvelope,
     journal: createKernelSessionFrontJournal(options.kernel),
     disclose: contracts.decideSessionDisclosure,
-    ordinaryFor: (caller: VerifiedSessionCaller) => frontFor(caller, false),
-    journalFor: (caller: VerifiedSessionCaller) =>
-      contracts.createEngramSessionJournalPort({ ingest: frontFor(caller, true) }),
+    ordinaryFor: (caller: VerifiedSessionCaller, turn?: RecordWrite) => frontFor(caller, false, turn),
+    journalFor: (caller: VerifiedSessionCaller, turn?: RecordWrite) =>
+      contracts.createEngramSessionJournalPort({ ingest: frontFor(caller, true, turn) }),
     ingestedOrdinal: async (sessionId: string, branchEpoch = 0) => {
       const row = await options.kernel.readAggregate(ordinalKey(sessionId, branchEpoch));
       return row === null ? undefined : Number(row.value.data);
