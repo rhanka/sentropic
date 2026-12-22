@@ -26,18 +26,18 @@ function ask({ port, host }: CheckTarget, path: string, timeoutMs: number): Prom
 }
 
 /**
- * `/healthz` tells whether the thread answers; it touches no backend. `/readyz` waits for
+ * `/healthz` tells whether the thread answers (always 200); it touches no backend. `/readyz` waits for
  * PostgreSQL: its silence means "not ready", and must never restart the thread.
  */
 export async function checkPages(target: CheckTarget, timeoutMs = checkTimeoutMs): Promise<CheckResult | undefined> {
-  if (!await ask(target, '/healthz', timeoutMs)) return undefined;
+  if ((await ask(target, '/healthz', timeoutMs))?.status !== 200) return undefined;
   const ready = (await ask(target, '/readyz', timeoutMs))?.status === 200;
   return { state: ready ? 'serving' : 'unavailable', ready };
 }
 
 /** Remote stays ready while locked or without PostgreSQL, so that its emergency pages stay reachable. */
 export async function checkRemote(target: CheckTarget, timeoutMs = checkTimeoutMs): Promise<CheckResult | undefined> {
-  if (!await ask(target, '/livez', timeoutMs)) return undefined;
+  if ((await ask(target, '/livez', timeoutMs))?.status !== 200) return undefined;
   const ready = (await ask(target, '/readyz', timeoutMs))?.status === 200;
   const control = await ask(target, '/healthz/control', timeoutMs);
   let status: { pg?: unknown; audit?: unknown; brokerGeneration?: unknown; latches?: unknown } = {};

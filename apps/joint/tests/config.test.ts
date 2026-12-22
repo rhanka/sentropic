@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { pagesVariables, takeJointConfig } from '../src/config.ts';
+import { type FunctionConfig, pagesVariables, takeJointConfig } from '../src/config.ts';
 
 const remote = { REMOTE_TENANT_ID: 'tenant-value', REMOTE_SESSION_KEY_REF: 'remote-session' };
 const pages = { PUBLIC_URL: 'https://pages.sent-tech.ca', DATABASE_URL: 'postgres://pages-secret', PAGES_ARTIFACTS: 'on' };
@@ -46,9 +46,9 @@ test('Remote still receives the names it must refuse itself', () => {
 test('defaults follow the image layout and the memory limits of the design', () => {
   const config = takeJointConfig({ JOINT_FUNCTIONS: 'pages,remote' });
   assert.equal(config.healthPort, 9091);
-  assert.deepEqual(config.functions.map(({ root, memoryMb, port }) => ({ root, memoryMb, port })), [
-    { root: '/srv/pages', memoryMb: 448, port: 8081 },
-    { root: '/app', memoryMb: 256, port: undefined },
+  assert.deepEqual(config.functions.map(({ root, memoryMb, memoryCutMb, port }) => ({ root, memoryMb, memoryCutMb, port })), [
+    { root: '/srv/pages', memoryMb: 448, memoryCutMb: 384, port: 8081 },
+    { root: '/app', memoryMb: 256, memoryCutMb: 192, port: undefined },
   ]);
 });
 
@@ -59,10 +59,34 @@ test('host settings are checked, and a refusal names the setting without its val
   );
   refused({ JOINT_HEALTH_PORT: 'leaked-value' }, /JOINT_HEALTH_PORT/u);
   refused({ JOINT_PAGES_PORT: '70000' }, /JOINT_PAGES_PORT/u);
-  refused({ JOINT_PAGES_MEMORY_MB: '0' }, /JOINT_PAGES_MEMORY_MB/u);
+  refused({ JOINT_PAGES_MEMORY_MB: '127' }, /JOINT_PAGES_MEMORY_MB/u);
   refused({ JOINT_PAGES_ROOT: 'leaked-value' }, /JOINT_PAGES_ROOT/u);
   refused({ JOINT_TYPO: 'leaked-value' }, /JOINT_TYPO/u);
   refused({ JOINT_HEALTH_PORT: '8081' }, /JOINT_HEALTH_PORT/u);
+});
+
+test('the memory limit of a thread and the cut below it are settings, checked against each other', () => {
+  const read = (extra: Record<string, string>) => {
+    const [{ memoryMb, memoryCutMb }] = takeJointConfig({ JOINT_FUNCTIONS: 'pages', ...extra }).functions as [FunctionConfig];
+    return [memoryMb, memoryCutMb];
+  };
+  assert.deepEqual(read({ JOINT_PAGES_MEMORY_MB: '640' }), [640, 576]);
+  assert.deepEqual(read({ JOINT_PAGES_MEMORY_MB: '640', JOINT_PAGES_MEMORY_CUT_MB: '500' }), [640, 500]);
+  assert.throws(() => read({ JOINT_PAGES_MEMORY_CUT_MB: '385' }), /JOINT_PAGES_MEMORY_CUT_MB must be a whole number from 64 to 384/u);
+  assert.throws(() => read({ JOINT_PAGES_MEMORY_MB: '300', JOINT_PAGES_MEMORY_CUT_MB: '384' }), /JOINT_PAGES_MEMORY_CUT_MB/u);
+});
+
+test('a port of Remote, set or by default, is refused for the host and for Pages when Remote is enabled', () => {
+  const read = (functions: string, extra: Record<string, string>) => () => takeJointConfig({ JOINT_FUNCTIONS: functions, ...extra });
+  for (const name of ['JOINT_HEALTH_PORT', 'JOINT_PAGES_PORT']) {
+    for (const extra of [
+      { [name]: '8080' }, { [name]: '9090' },
+      { [name]: '7001', REMOTE_PUBLIC_PORT: '7001' }, { [name]: '7002', REMOTE_HEALTH_PORT: '7002' },
+    ]) assert.throws(read('pages,remote', extra), new RegExp(`${name} is already used by Remote`, 'u'));
+    assert.doesNotThrow(read('pages', { [name]: '8080' }), 'Remote is off');
+    assert.doesNotThrow(read('pages,remote', { [name]: '8080', REMOTE_PUBLIC_PORT: '7001' }), 'Remote has moved');
+  }
+  assert.throws(read('remote', { JOINT_HEALTH_PORT: '9090' }), /JOINT_HEALTH_PORT is already used by Remote/u);
 });
 
 test('a Pages setting the host does not know is reported by name', () => {

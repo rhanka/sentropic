@@ -1,18 +1,21 @@
 // The Remote thread entry with a small Remote product, under the whole program.
 import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { freePort } from './fixtures/host.ts';
+import { freePort, until } from './fixtures/host.ts';
 import { startProgram } from './fixtures/program.ts';
 
 const root = fileURLToPath(new URL('./fixtures/remote', import.meta.url));
 const secret = 'remote-secret-value';
 
-async function start(t: TestContext, name = 'good') {
+async function start(t: TestContext, name = 'good', extra: Record<string, string> = {}) {
   const port = await freePort();
   const program = await startProgram(t, {
-    JOINT_FUNCTIONS: 'remote', JOINT_REMOTE_ROOT: root, REMOTE_CASE: name, REMOTE_SECRET: secret, REMOTE_HEALTH_PORT: String(port),
+    ...extra, JOINT_FUNCTIONS: 'remote', JOINT_REMOTE_ROOT: root, REMOTE_CASE: name, REMOTE_SECRET: secret, REMOTE_HEALTH_PORT: String(port),
   });
   return { ...program, call: (path: string) => fetch(`http://127.0.0.1:${port}${path}`) };
 }
@@ -40,10 +43,22 @@ test('an expired activation is a refusal: the setting is named, nothing restarts
   assert.equal(await program.stop(), 0);
 });
 
-test('a refusal whose message is not a known one is reported without its text', { timeout: 30_000 }, async (t) => {
+test('a start failure that is not a configuration refusal is retried, and its text is not logged', { timeout: 30_000 }, async (t) => {
   const program = await start(t, 'opaque');
-  await program.reach('remote', 'refused');
+  await program.reach('remote', 'restarting');
+  await until('a second attempt', async () => (await program.functions()).remote!.restarts >= 2);
+  assert.doesNotMatch(program.output(), /refused/u);
   assert.doesNotMatch(program.output(), new RegExp(secret, 'u'));
+});
+
+test('a Remote whose credential file is missing for a moment serves once the file is back', { timeout: 30_000 }, async (t) => {
+  const file = join(mkdtempSync(join(tmpdir(), 'joint-')), 'credential');
+  const program = await start(t, 'good', { REMOTE_CREDENTIAL_FILE: file });
+  await program.reach('remote', 'restarting');
+  assert.match(program.output(), /ENOENT/u);
+  writeFileSync(file, secret);
+  await program.reach('remote', 'serving');
+  assert.equal(await program.stop(), 0);
 });
 
 test('a superseded Remote stops cleanly and never comes back', { timeout: 30_000 }, async (t) => {
