@@ -40,6 +40,32 @@ const killOwnerAndClose = (kernel: ReturnType<typeof createSqliteKernel>): void 
 };
 
 describe('S3 SQLite crash-window hardening and in-transaction §4.3 ordering', () => {
+  it('recovers the previous state when the SQLite process dies in the pre-commit check, after the rows are written', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-s3-pre-commit-'));
+    const path = join(dir, 'pre-commit.db');
+    const scope = { tenantId: 't-pc', workspaceId: 'w-pc' };
+    const openKernel = () => createSqliteKernel({ path, moduleId: 'engram-live', incarnation: 's3-pc-inc', cursorSecret: 's3-pc-secret' });
+    const bind = (k: ReturnType<typeof openKernel>) => k.bindNew(liveGrant({ token: 'g-pc', scope })) as unknown as ScopedRuntime;
+    try {
+      const k1 = openKernel();
+      await bind(k1).appendChain('chain', { id: 'r0', bytes: 'kept', hash: 'h0' }, { kind: 'absent', allocation: '0' });
+      let rowsBeforeDeath = 0;
+      k1.backend.stagePendingCommitCheck(scope, () => {
+        rowsBeforeDeath = Number((k1.engine.db.prepare('SELECT COUNT(*) AS count FROM cm_scope_rows').get() as { count: number }).count);
+        process.kill(k1.engine.receipt.ownerPid, 'SIGKILL');
+      });
+      await assert.rejects(
+        bind(k1).appendChain('chain', { id: 'r1', bytes: 'lost', hash: 'h1' }, { kind: 'head', hash: 'h0' }), { code: 'terminal-loss' });
+      assert.equal(rowsBeforeDeath, 3, 'the new record was already written in the open transaction');
+      killOwnerAndClose(k1);
+      const k2 = openKernel();
+      try {
+        assert.deepEqual((await bind(k2).readChain('chain')).map((record) => record.bytes), ['kept']);
+        await bind(k2).appendChain('chain', { id: 'r1', bytes: 'again', hash: 'h1' }, { kind: 'head', hash: 'h0' });
+      } finally { k2.close(); }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }, 60_000);
+
   it('every staging sealing publication and disposal crash window recovers to the previous complete generation with pending work rescheduled', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cm-s3-crashes-'));
     const path = join(dir, 'crash-windows.db');

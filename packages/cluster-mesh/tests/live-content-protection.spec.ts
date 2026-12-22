@@ -36,6 +36,7 @@ import {
   type LiveSealedPayloadEnvelope,
   type LiveStorageDiagnosticEvent,
 } from '../src/live/index.js';
+import { maskSecretText } from '../src/live/protected-payload.js';
 import { createInMemoryPrivateKeyProvider } from '../src/storage/sqlite/index.js';
 import {
   deriveCloneIdentity,
@@ -622,6 +623,21 @@ describe('Row 21 (L4b-S) — Content protection on real SQLite', () => {
     });
     assert.equal(prevPathMatch.excluded, true);
     assert.equal(prevPathMatch.surface, 'path');
+  });
+
+  it('masks every match of the secret rules, not only the first one', () => {
+    const github = 'ghp_0123456789abcdefghijklmnopqrstuvwxyz';
+    const aws = 'AKIAIOSFODNN7EXAMPLE';
+    const two = maskSecretText(`first ${github}, then ${github} and ${aws}.`);
+    assert.deepEqual(two, { text: 'first [masked], then [masked] and [masked].', masked: 3, privateKey: false });
+    assert.equal(containsSecretText(two.text), false);
+
+    // A token inside an assignment is one passage, and no part of the value stays.
+    const nested = maskSecretText(`access_token=abc.def/${github} done`);
+    assert.deepEqual(nested, { text: '[masked] done', masked: 1, privateKey: false });
+
+    assert.equal(maskSecretText('-----BEGIN OPENSSH PRIVATE KEY-----\nabc').privateKey, true);
+    assert.deepEqual(maskSecretText('nothing here'), { text: 'nothing here', masked: 0, privateKey: false });
   });
 
   it('unavailable key provider downgrades to metadata-only and content_unavailable with zero plaintext fallback', async () => {
