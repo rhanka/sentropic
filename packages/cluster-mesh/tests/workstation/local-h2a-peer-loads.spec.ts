@@ -8,7 +8,6 @@
  * peer specifier. Allowlists, each with its reason:
  * - `inject-ports.ts` itself: it NAMES the peers in seam metadata and
  *   diagnostics; the loads live in the host registrations it receives.
- * - `registry/bridge-lock.ts`: published entry-digest tables (data).
  * - Seam calls `resolvePeerPackage("...")` / `tryResolvePeerPackage("...")`:
  *   the specifier is an argument handed to the host resolver, not a load.
  * - `registry/cli-registry.ts` `createRequire(fromUrl).resolve(...)`: the
@@ -46,7 +45,7 @@ const LOAD_PATTERNS: { name: string; re: RegExp }[] = [
   },
 ];
 
-const FILE_ALLOWLIST = new Set(['inject-ports.ts', 'registry/bridge-lock.ts']);
+const FILE_ALLOWLIST = new Set(['inject-ports.ts']);
 // Exact line shapes that stay legal: hand-off of a specifier to a seam or
 // to a caller-supplied base/import, and the two data constants above.
 const LINE_ALLOWLIST: { file: string; re: RegExp }[] = [

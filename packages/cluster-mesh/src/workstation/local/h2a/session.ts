@@ -14,6 +14,7 @@
 
 import { isH2AWorkspaceRef } from "./identity.js";
 import type { H2AWorkspaceRef } from "./identity.js";
+import type { H2ASignature } from "./types.js";
 
 export const H2A_SESSION_STATES = [
   "opening",
@@ -100,6 +101,8 @@ export interface H2ASession {
   readonly providerTransport?: "central" | "stdio";
   /** Central server-owned attachment id (from participant.token.attachmentId), when attached over central. */
   readonly attachmentId?: string;
+  /** Instance-key signature binding this row to its attachment and process launch (see `sealSession`). */
+  readonly attachmentSeal?: H2ASignature;
   readonly sessionId: string;
   readonly instance: string;
   /** Optional host CLI hint (e.g. "claude", "codex", "gemini"). */
