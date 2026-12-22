@@ -342,6 +342,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
             if (!hint) return;
             const previous = lastConnState;
             lastConnState = hint;
+            // The credit granted at open was discarded while restricted; grant again so the broker publishes.
+            if (previous?.mode === 'restricted' && hint.mode === 'full') credit.grant();
             syncPane();
             options.onConnectionState?.('live', { connState: hint });
             // Every hint re-evaluates the write controls (grant held / lease expiry).
