@@ -6,14 +6,13 @@ import { LocalRefusal } from './server.js';
 
 export type LocalModuleName = 'memory' | 'messaging';
 /**
- * off: not started. starting: alive, not ready yet. paused: ended by its operator.
- * stopped: a restart would not help. failed: too many restarts.
+ * off: not started. starting: alive, not proven yet. restarting: waits before the next try.
+ * degraded: five failures without a stable minute, still tried again. paused: its operator stopped it.
+ * standby: the same program already runs outside this service.
  */
-export type LocalModuleState = 'off' | 'starting' | 'running' | 'restarting' | 'paused' | 'stopped' | 'failed';
-
-export type ExitDecision =
-  | { readonly action: 'restart' }
-  | { readonly action: 'paused' | 'stopped'; readonly reason: string };
+export type LocalModuleState = 'off' | 'starting' | 'serving' | 'restarting' | 'degraded' | 'paused' | 'standby';
+/** What to do once the process has ended. */
+export type ExitDecision = 'restart' | 'paused' | 'standby';
 
 export interface ModuleLaunch {
   readonly command: string;
@@ -25,17 +24,19 @@ export interface ModuleSpec {
   readonly name: LocalModuleName;
   /** Throws a `LocalRefusal` when the program is not installed. */
   readonly launch: () => ModuleLaunch;
-  /** True when the module calls `runLocalModule`: it is running only once it says so. */
-  readonly signalsReady: boolean;
+  /** `signal`: the module calls `runLocalModule`. A number: it is serving after so many ms alive. */
+  readonly serving: 'signal' | number;
   readonly stopGraceMs: number;
-  readonly onExit: (code: number | null) => ExitDecision;
+  /** Absent: always restart. A rejection means restart too. */
+  readonly afterExit?: (signal: AbortSignal) => Promise<ExitDecision>;
 }
 
 export interface LocalModuleStatus {
   readonly state: LocalModuleState;
   readonly pid: number | undefined;
-  /** Restarts after a failure in the last 60 seconds. */
-  readonly restarts: number;
+  /** Failures in a row, without a stable minute between them. */
+  readonly failures: number;
+  /** Why the last process ended. */
   readonly reason: string | undefined;
 }
 
@@ -48,15 +49,10 @@ export interface ModuleChild {
 }
 
 export const LOCAL_MODULE_READY = 'sentropic.local-module/ready';
-const RESTART_WINDOW_MS = 60_000;
-const RESTART_LIMIT = 5;
-/** The first restart is immediate, so that a caller that retries for 500 ms can bridge it. */
-const RESTART_DELAYS_MS = [0, 250, 1_000, 2_000, 4_000];
-
-/** Exits 2 and 3 mean a wrong setup or an unusable disk: trying again would not help. */
-export function stopOnPermanentExit(code: number | null): ExitDecision {
-  return code === 2 || code === 3 ? { action: 'stopped', reason: `exit-${code}` } : { action: 'restart' };
-}
+const STABLE_MS = 60_000;
+const DEGRADED_FAILURES = 5;
+const LONGEST_WAIT_MS = 60_000;
+const STANDBY_RETRY_MS = 15_000;
 
 /** The first program of that name on the PATH. */
 export function findProgram(name: string, path: string | undefined): string | undefined {
@@ -98,32 +94,40 @@ export type SpawnModule = (launch: ModuleLaunch, withSignal: boolean) => ModuleC
 
 /** Owns one child process. It never touches another module, nor a process that the child started. */
 export class ModuleProcess {
-  private state: LocalModuleState = 'off';
+  private state: Exclude<LocalModuleState, 'degraded'> = 'off';
   private reason: string | undefined;
   private child: ModuleChild | undefined;
+  private launchedAt = 0;
+  private failures = 0;
   private timer: NodeJS.Timeout | undefined;
-  private restartTimes: number[] = [];
+  private asking: AbortController | undefined;
   private stopping = false;
   private readonly waiting = new Set<() => void>();
 
-  constructor(private readonly spec: ModuleSpec, private readonly options: { readonly restartDelaysMs?: readonly number[] } = {}) {}
+  constructor(private readonly spec: ModuleSpec, private readonly spawnChild: SpawnModule = spawnModule) {}
 
   status(): LocalModuleStatus {
-    return { state: this.state, pid: this.child?.pid, restarts: this.recentRestarts().length, reason: this.reason };
+    this.forgetOldFailures();
+    const trying = this.state === 'starting' || this.state === 'serving' || this.state === 'restarting';
+    return {
+      state: trying && this.failures >= DEGRADED_FAILURES ? 'degraded' : this.state,
+      pid: this.child?.pid, failures: this.failures, reason: this.reason,
+    };
   }
 
-  /** Does nothing when the module is already alive or about to be restarted. */
-  async start(): Promise<void> {
-    if (this.child || this.timer) return;
-    this.restartTimes = [];
+  /** Does nothing when the module is alive or about to be tried again. */
+  start(): void {
+    if (this.state !== 'off' && this.state !== 'paused') return;
+    this.failures = 0;
     this.stopping = false;
     this.launch();
   }
 
   async stop(): Promise<void> {
     this.stopping = true;
+    this.asking?.abort();
+    this.asking = undefined;
     clearTimeout(this.timer);
-    this.timer = undefined;
     const child = this.child;
     if (child) {
       await new Promise<void>((resolve) => {
@@ -133,18 +137,19 @@ export class ModuleProcess {
         child.kill('SIGTERM');
       });
     }
+    this.failures = 0;
     this.move('off', undefined);
   }
 
   async restart(): Promise<void> {
     await this.stop();
-    await this.start();
+    this.start();
   }
 
-  /** Waits until the module runs or gives up, `timeoutMs` at most. */
+  /** Waits for the outcome of the current try, `timeoutMs` at most. */
   async settled(timeoutMs: number): Promise<LocalModuleStatus> {
     const deadline = Date.now() + timeoutMs;
-    while ((this.state === 'starting' || this.state === 'restarting') && Date.now() < deadline) {
+    while ((this.state === 'starting' || this.asking) && Date.now() < deadline) {
       await new Promise<void>((resolve) => {
         const wake = (): void => { clearTimeout(timer); this.waiting.delete(wake); resolve(); };
         const timer = setTimeout(wake, deadline - Date.now());
@@ -154,57 +159,68 @@ export class ModuleProcess {
     return this.status();
   }
 
-  private move(state: LocalModuleState, reason: string | undefined): void {
+  private move(state: Exclude<LocalModuleState, 'degraded'>, reason = this.reason): void {
     this.state = state;
-    this.reason = reason;
+    this.reason = state === 'off' ? undefined : reason;
     for (const wake of [...this.waiting]) wake();
   }
 
-  private recentRestarts(): number[] {
-    const oldest = Date.now() - RESTART_WINDOW_MS;
-    return this.restartTimes = this.restartTimes.filter((time) => time > oldest);
+  private forgetOldFailures(): void {
+    if (this.child && Date.now() - this.launchedAt >= STABLE_MS) this.failures = 0;
   }
 
   private launch(): void {
-    this.timer = undefined;
+    const { serving } = this.spec;
+    // A try from standby stays in standby until it proves itself: the other program usually still runs.
+    if (this.state !== 'standby') this.move('starting');
     let child: ModuleChild;
     try {
-      child = spawnModule(this.spec.launch(), this.spec.signalsReady);
-    } catch (error) {
-      this.move('stopped', error instanceof LocalRefusal ? error.code : 'module-not-launched');
-      return;
-    }
-    if (child.pid === undefined) {
+      child = this.spawnChild(this.spec.launch(), serving === 'signal');
       child.on('error', () => {});
-      this.move('stopped', 'module-not-launched');
+      if (child.pid === undefined) throw new LocalRefusal('module-not-launched');
+    } catch (error) {
+      this.failed(error instanceof LocalRefusal ? error.code : 'module-not-launched');
       return;
     }
     this.child = child;
-    child.on('error', () => {});
-    child.on('message', (message) => {
-      if (message === LOCAL_MODULE_READY && this.child === child) this.move('running', this.reason);
-    });
-    child.once('exit', (code, signal) => this.ended(code, signal));
-    this.move(this.spec.signalsReady ? 'starting' : 'running', this.reason);
+    this.launchedAt = Date.now();
+    if (serving === 'signal') {
+      child.on('message', (message) => {
+        if (message === LOCAL_MODULE_READY && this.child === child) this.move('serving');
+      });
+    } else {
+      this.timer = setTimeout(() => this.move('serving'), serving);
+    }
+    child.once('exit', (code, signal) => { void this.ended(signal ? `signal-${signal}` : `exit-${code}`); });
   }
 
-  private ended(code: number | null, signal: string | null): void {
+  private async ended(reason: string): Promise<void> {
+    this.forgetOldFailures();
     this.child = undefined;
+    clearTimeout(this.timer);
     if (this.stopping) return;
-    const decision = this.spec.onExit(code);
-    if (decision.action !== 'restart') {
-      this.move(decision.action, decision.reason);
+    let decision: ExitDecision = 'restart';
+    if (this.spec.afterExit) {
+      const asking = this.asking = new AbortController();
+      if (this.state === 'serving') this.move('restarting', reason);
+      decision = await this.spec.afterExit(asking.signal).catch(() => 'restart' as const);
+      if (this.asking !== asking) return;
+      this.asking = undefined;
+    }
+    if (decision === 'restart') {
+      this.failed(reason);
       return;
     }
-    const count = this.recentRestarts().length;
-    if (count >= RESTART_LIMIT) {
-      this.move('failed', 'restart-limit');
-      return;
-    }
-    this.restartTimes.push(Date.now());
-    const delays = this.options.restartDelaysMs ?? RESTART_DELAYS_MS;
-    this.timer = setTimeout(() => this.launch(), delays[Math.min(count, delays.length - 1)]);
-    this.move('restarting', signal ? `signal-${signal}` : `exit-${code}`);
+    this.failures = 0;
+    if (decision === 'standby') this.timer = setTimeout(() => this.launch(), STANDBY_RETRY_MS);
+    this.move(decision, reason);
+  }
+
+  /** Never gives up: 1 s, then twice the last wait, 60 s at most. */
+  private failed(reason: string): void {
+    this.failures += 1;
+    this.timer = setTimeout(() => this.launch(), Math.min(1_000 * 2 ** (this.failures - 1), LONGEST_WAIT_MS));
+    this.move('restarting', reason);
   }
 }
 
