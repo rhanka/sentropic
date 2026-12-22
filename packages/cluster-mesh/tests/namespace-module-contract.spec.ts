@@ -14,6 +14,7 @@ import {
   CODE_GIT_NAMESPACE,
   CODE_GIT_NAMESPACE_CONTRACT_MANIFEST,
   CODE_GIT_READ_SIDE_CAPABILITIES,
+  FEEDBACKS_NAMESPACE,
   isClusterMeshNamespace,
   isCodeGitCapability,
   isLegacyClusterMeshNamespaceV030,
@@ -146,8 +147,8 @@ describe('cluster mesh namespace module contract', () => {
 
   it('code Git is in the closed namespace contract and N-1 clients explicitly reject unsupported capabilities', () => {
     expect(CODE_GIT_NAMESPACE).toBe('/code-git');
-    expect(CLUSTER_MESH_NAMESPACES).toHaveLength(31);
-    expect(new Set(CLUSTER_MESH_NAMESPACES).size).toBe(31);
+    expect(CLUSTER_MESH_NAMESPACES).toHaveLength(32);
+    expect(new Set(CLUSTER_MESH_NAMESPACES).size).toBe(32);
     expect(CLUSTER_MESH_NAMESPACES).toContain('/code-git');
     expect(isClusterMeshNamespace('/code-git')).toBe(true);
     expect(CODE_GIT_NAMESPACE).not.toBe(MEMORY_NAMESPACE);
@@ -395,7 +396,7 @@ describe('cluster mesh namespace module contract', () => {
       namespaceContractVersion: CLUSTER_MESH_NAMESPACE_CONTRACT_VERSION,
       legacyNamespaceContractVersion: CLUSTER_MESH_NAMESPACE_LEGACY_CONTRACT_VERSION,
       codeGitContractVersion: CODE_GIT_CONTRACT_VERSION,
-      namespaceCount: 31,
+      namespaceCount: 32,
       legacyNamespaceCount: 29,
       fixtureCount: CODE_GIT_N_N1_NEGOTIATION_FIXTURES.length,
       fixtureDigest: digest,
@@ -422,6 +423,26 @@ describe('cluster mesh namespace module contract', () => {
     ).toMatchObject({ ok: true, status: 'compatible', namespace: '/pages', contractVersion: CLUSTER_MESH_NAMESPACE_CONTRACT_VERSION });
   });
 
+  it('should append /feedbacks after /pages without moving an earlier key', () => {
+    expect(FEEDBACKS_NAMESPACE).toBe('/feedbacks');
+    expect(CLUSTER_MESH_NAMESPACES.slice(0, 31)).toEqual([...CLUSTER_MESH_NAMESPACES_V0_3_0, CODE_GIT_NAMESPACE, PAGES_NAMESPACE]);
+    expect(CLUSTER_MESH_NAMESPACES[31]).toBe('/feedbacks');
+    expect(CLUSTER_MESH_NAMESPACES_V0_3_0).not.toContain('/feedbacks');
+    expect(isClusterMeshNamespace('/feedbacks')).toBe(true);
+    expect(isLegacyClusterMeshNamespaceV030('/feedbacks')).toBe(false);
+    // An N-1 client whose closed set predates /feedbacks refuses it explicitly.
+    expect(
+      negotiateNamespaceCapabilities({ namespace: '/feedbacks', supportedNamespaces: CLUSTER_MESH_NAMESPACES_V0_3_0 }),
+    ).toMatchObject({ ok: false, status: 'incompatible', reason: 'unsupported_namespace', namespace: '/feedbacks' });
+    expect(
+      negotiateNamespaceCapabilities({
+        namespace: '/feedbacks',
+        clientVersion: CLUSTER_MESH_NAMESPACE_CONTRACT_VERSION,
+        supportedNamespaces: CLUSTER_MESH_NAMESPACES,
+      }),
+    ).toMatchObject({ ok: true, status: 'compatible', namespace: '/feedbacks', contractVersion: CLUSTER_MESH_NAMESPACE_CONTRACT_VERSION });
+  });
+
   it.each(DISABLEABLE_NAMESPACES)('should prepare %s as an unmounted contract namespace', (namespace) => {
     expect(CLUSTER_MESH_NAMESPACES).toContain(namespace);
     const module: ClusterMeshNamespaceModule = disabledNamespaceModule(namespace);
@@ -433,15 +454,16 @@ describe('cluster mesh namespace module contract', () => {
     })).toThrow(`Cluster Mesh namespace ${namespace} is disabled`);
   });
 
-  it('should mount only contract keys and keep /pages unmounted in the API registry', () => {
+  it('should mount only contract keys and keep /pages and /feedbacks unmounted in the API registry', () => {
     const mounted = mountedNamespaces();
     // Guard the source scan itself: the API registry declares 28 namespace registrations.
     expect(mounted).toHaveLength(28);
     for (const namespace of mounted) expect(CLUSTER_MESH_NAMESPACES).toContain(namespace);
-    // Pages boundary registration is deferred: the contract declares it, the registry does not mount it.
+    // Pages and feedbacks boundary registrations are deferred: the contract declares them, the registry does not mount them.
     expect(mounted).not.toContain('/pages');
+    expect(mounted).not.toContain('/feedbacks');
     const unmounted = CLUSTER_MESH_NAMESPACES.filter((namespace) => !mounted.includes(namespace));
-    expect([...unmounted]).toEqual(['/focus', '/code-git', '/pages']);
+    expect([...unmounted]).toEqual(['/focus', '/code-git', '/pages', '/feedbacks']);
     for (const namespace of DISABLEABLE_NAMESPACES.filter((entry) => entry !== '/pages')) {
       expect(mounted).toContain(namespace);
     }
