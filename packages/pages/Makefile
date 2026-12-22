@@ -1,15 +1,6 @@
-# Package-local Makefile (M1 wiring).
-# Canonical build/typecheck/test targets live in the repository root Makefile
-# (build-pages, typecheck-pages, test-pages). In the source repo this file
-# delegated to the repo-root generic targets and provided the
-# install-pages-comments helper; the nested comments install now runs inside
-# the root targets' container scratch copies. This stub keeps the
-# install-pages-comments name available for package-local invocation.
+# Package-local Makefile. The build, typecheck, lint and test-pages targets live
+# in the repository root Makefile; the database gate lives here.
 PAGES_NODE_IMAGE ?= node:22.22.1-alpine3.23@sha256:8094c002d08262dba12645a3b4a15cd6cd627d30bc782f53229a2ec13ee22a00
-
-.PHONY: install-pages-comments
-install-pages-comments: ## Install the nested server/comments lock (requires Docker)
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR)/server/comments:/work" $(PAGES_NODE_IMAGE) sh -lc 'cd /work && npm ci --no-audit --no-fund'
 
 # Database gate, run from the repository root, ENV last:
 #   make -f packages/pages/Makefile test-pages-db [SCOPE="tests/x.test.ts"] [PAGES_NODE_IMAGE=...] ENV=test-...
@@ -32,7 +23,6 @@ PAGES_TEST_APPARMOR ?=
 # Same layout as the root test-pages: tests read ../../../Makefile.
 PAGES_DB_SUITE = set -eu; mkdir -p /tmp/ws/packages; cp /repo/Makefile /tmp/ws/Makefile; cp -a /work /tmp/ws/packages/pages; \
 	cd /tmp/ws/packages/pages; rm -rf dist; npm ci --no-audit --no-fund; \
-	if [ -f server/comments/package-lock.json ]; then (cd server/comments && npm ci --no-audit --no-fund); fi; \
 	npm run build; exec node scripts/run-pages-tests.mjs --concurrency 1 --scope "$$SCOPE"
 
 .PHONY: check-pages-db-env test-pages-db
@@ -44,6 +34,8 @@ check-pages-db-env:
 # The suite shares the network namespace of PostgreSQL and reaches it on
 # 127.0.0.1. With a named network, Docker DNS stalled for 5 s (EAI_AGAIN) on a
 # loaded host, longer than the 2 s connection limit of the Pages pools.
+# fsync is off because the data is thrown away: on a busy disk, one commit could
+# take longer than the 10 s limit of the HTTP fixtures.
 # When the Docker host dies, its client can wait for ever: `watch` then ends the
 # run, and the message says that the outcome is not a test result.
 test-pages-db: SHELL := /bin/bash
@@ -56,7 +48,7 @@ test-pages-db: check-pages-db-env ## Run the Pages suites against a throwaway Po
 	watch() { misses=0; while sleep 5; do if alive; then misses=0; else misses=$$((misses + 1)); fi; \
 		[ $$misses -lt 3 ] || { echo lost > "$$state.lost"; kill -KILL "$$(cat "$$state.client")"; return; }; done; }; \
 	cleanup; timeout 300 docker run -d --name "$$pg" --memory 2g --memory-swap 2g --pids-limit 4096 \
-		-e POSTGRES_USER=pages -e POSTGRES_PASSWORD=pages -e POSTGRES_DB=pages "$(PAGES_PG_IMAGE)" >/dev/null; \
+		-e POSTGRES_USER=pages -e POSTGRES_PASSWORD=pages -e POSTGRES_DB=pages "$(PAGES_PG_IMAGE)" -c fsync=off >/dev/null; \
 	ready=; for _ in $$(seq 1 60); do \
 		if [ "$$(timeout 10 docker exec -e PGPASSWORD=pages "$$pg" psql -h 127.0.0.1 -U pages -d pages -tAc 'SELECT 1' 2>/dev/null)" = 1 ]; then ready=1; break; fi; sleep 2; \
 	done; \
