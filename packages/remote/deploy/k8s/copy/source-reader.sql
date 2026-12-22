@@ -3,7 +3,8 @@
 -- connected to the old Pages database: `pages_rehearsal` in preprod, `pages` in
 -- production. A replay rotates the password.
 --
--- Create. The password arrives on STDIN, never in argv:
+-- Create. The password arrives on STDIN, never in argv. Generate it with
+-- `openssl rand -hex 24`: a quote, a backslash or a space would break the \set line:
 --   { printf "\\set reader_password '%s'\n" "$PAGES_COPY_READER_PASSWORD"; cat source-reader.sql; } \
 --     | kubectl -n "$OLD_NS" exec -i postgres-0 -- sh -ec 'psql -X -q -U app -d pages_rehearsal -v ON_ERROR_STOP=1'
 -- Remove, at the closing receipt, connected to the same database:
@@ -62,6 +63,15 @@
        and has_table_privilege('pages_copy_reader', c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE');
     if offenders is not null then
       raise exception 'source reader: pages_copy_reader may write %', offenders;
+    end if;
+    -- Not a refusal: the right comes from PUBLIC, on a live database.
+    select string_agg(c.oid::regclass::text, ', ') into offenders
+      from pg_class c join pg_namespace n on n.oid = c.relnamespace
+     where c.relkind in ('r', 'p') and n.nspname !~ '^pg_'
+       and n.nspname not in ('information_schema', 'artifacts', 'artifact_host', 'pages_app', 'cluster_mesh', 'cluster_mesh_outbox')
+       and has_schema_privilege('pages_copy_reader', n.oid, 'USAGE') and has_table_privilege('pages_copy_reader', c.oid, 'SELECT');
+    if offenders is not null then
+      raise warning 'source reader: pages_copy_reader also reads, through PUBLIC, %', offenders;
     end if;
   end
   $$;

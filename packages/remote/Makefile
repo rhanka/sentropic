@@ -187,9 +187,10 @@ render-remote-activation: check-env
 	@KUSTOMIZE="$(KUSTOMIZE)" sh "$(REMOTE_PACKAGE_DIR)/scripts/render-activation.sh" "$(TIER)" "$(ACTIVATION)" "$(REMOTE_REPO_DIR)/tmp/remote-activation/$(TIER).yaml"
 
 test-remote-manifests: render-remote-manifests
-	@$(REMOTE_GATE_RUN) -e REMOTE_RENDERED_MANIFESTS=/render \
+	@status=0; out=$$($(REMOTE_GATE_RUN) -e REMOTE_RENDERED_MANIFESTS=/render \
 		--mount "type=bind,source=$(REMOTE_RENDER_DIR),target=/render,readonly" $(REMOTE_NODE_IMAGE) \
-		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); $(REMOTE_NODE_TEST) --test-concurrency=2 $(REMOTE_MANIFEST_TESTS)'
+		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); $(REMOTE_NODE_TEST) --test-reporter=tap --test-concurrency=2 $(REMOTE_MANIFEST_TESTS)' 2>&1) || status=$$?; printf '%s\n' "$$out"; \
+	[ $$status -eq 0 ] && printf '%s\n' "$$out" | grep -q "^# skipped 0$$" && printf '%s\n' "$$out" | grep -q "^# fail 0$$"
 
 # The migration Job's REAL script runs end to end against a disposable
 # database here — never a TypeScript mirror of its probes. The setup runner
@@ -255,7 +256,7 @@ test-remote-db: check-env test-remote-copy
 # provides their packages. The servers are reached by fixed addresses, because the
 # name server of a loaded Docker host times out.
 REMOTE_COPY_TESTS := tests/pages-data-copy-pg.test.ts
-REMOTE_COPY_EXPECTED_PASS := 22
+REMOTE_COPY_EXPECTED_PASS := 38
 REMOTE_COPY_SUPERUSER_PASSWORD := postgres-superuser-password
 REMOTE_COPY_RUNNER = cd /calls; while :; do for call in *.req; do [ -e "$$call" ] || continue; name="$${call%.req}"; mv "$$call" "$$name.sh"; \
 	(code=0; sh "$$name.sh" > "$$name.out" 2>&1 || code=$$?; echo "$$code" > "$$name.tmp"; mv "$$name.tmp" "$$name.code") & done; sleep 0.1; done
