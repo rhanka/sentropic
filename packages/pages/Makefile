@@ -38,6 +38,8 @@ check-pages-db-env:
 # take longer than the 10 s limit of the HTTP fixtures.
 # When the Docker host dies, its client can wait for ever: `watch` then ends the
 # run, and the message says that the outcome is not a test result.
+# It also ends a run that hangs, after PAGES_DB_LIMIT seconds.
+PAGES_DB_LIMIT ?= 1800
 test-pages-db: SHELL := /bin/bash
 test-pages-db: check-pages-db-env ## Run the Pages suites against a throwaway PostgreSQL (SCOPE=<test files> narrows)
 	@set -euo pipefail; pg="$(PAGES_DB_PROJECT)-pg-1"; suite="$(PAGES_DB_PROJECT)-suite-1"; watcher=; status=0; \
@@ -46,7 +48,8 @@ test-pages-db: check-pages-db-env ## Run the Pages suites against a throwaway Po
 	trap '[ -z "$$watcher" ] || kill "$$watcher" 2>/dev/null || true; cleanup' EXIT; trap 'exit 130' INT TERM; \
 	alive() { [ "$$(timeout 20 docker inspect -f '{{.State.Running}}' "$$pg" 2>/dev/null)" = true ]; }; \
 	watch() { misses=0; while sleep 5; do if alive; then misses=0; else misses=$$((misses + 1)); fi; \
-		[ $$misses -lt 3 ] || { echo lost > "$$state.lost"; kill -KILL "$$(cat "$$state.client")"; return; }; done; }; \
+		reason=; [ $$misses -lt 3 ] || reason=lost; [ $$SECONDS -lt $(PAGES_DB_LIMIT) ] || reason=late; \
+		[ -z "$$reason" ] || { echo "$$reason" > "$$state.lost"; kill -KILL "$$(cat "$$state.client")"; return; }; done; }; \
 	cleanup; timeout 300 docker run -d --name "$$pg" --memory 2g --memory-swap 2g --pids-limit 4096 \
 		-e POSTGRES_USER=pages -e POSTGRES_PASSWORD=pages -e POSTGRES_DB=pages "$(PAGES_PG_IMAGE)" -c fsync=off >/dev/null; \
 	ready=; for _ in $$(seq 1 60); do \
@@ -59,8 +62,9 @@ test-pages-db: check-pages-db-env ## Run the Pages suites against a throwaway Po
 		-e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -e SCOPE="$(SCOPE)" -e DATABASE_URL=postgres://pages:pages@127.0.0.1:5432/pages \
 		-v "$(PAGES_PACKAGE_DIR):/work:ro" -v "$(PAGES_ROOT_MAKEFILE):/repo/Makefile:ro" $(PAGES_NODE_IMAGE) sh -lc '$(PAGES_DB_SUITE)' & \
 		echo $$! > "$$state.client"; wait $$!; } 2>&1 | tee "$$log" || status=$$?; \
+	if [ "$$(cat "$$state.lost")" = late ]; then echo "The suite was still running after $(PAGES_DB_LIMIT) s and was stopped: look for a test that hangs." >&2; exit 1; fi; \
 	if [ -s "$$state.lost" ] || ! alive; then echo 'PostgreSQL disappeared during the run. This is not a test result: run the gate again.' >&2; exit 1; fi; \
-	[ $$status -eq 0 ] || exit $$status; \
+	[ $$status -eq 0 ] || { echo "PostgreSQL log of this failed run (last lines):" >&2; timeout 20 docker logs --tail 60 "$$pg" >&2 || true; exit $$status; }; \
 	total() { sed -nE "s/^(#|ℹ) $$1 ([0-9]+)$$/\2/p" "$$log" | tail -n 1; }; \
 	skips="$$(grep -E '^ *(ok [0-9]+ - .*# SKIP|﹣ )' "$$log" | grep -vE '$(PAGES_DB_DOCKER_TESTS)' || true)"; \
 	[ -z "$$skips" ] || { printf 'These tests must run here, not skip:\n%s\n' "$$skips" >&2; exit 1; }; \
