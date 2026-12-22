@@ -17,12 +17,13 @@ import { accepting, makeWorktree } from './fixture.js';
 
 const PACKAGE = fileURLToPath(new URL('../../', import.meta.url));
 const uid = process.getuid!();
-/** The service keeps its state on ext4, xfs, btrfs or f2fs only. The disk of a container is none of them: only that check is told it is. */
+/** The service needs ext4, xfs, btrfs or f2fs, and a machine id. A container has neither: only these two reads are answered for it. */
 const DISKS = [0xef53, 0x58465342, 0x9123683e, 0xf2f52010];
-const AS_EXT4 = `import fs from 'node:fs';
+const AS_MACHINE = `import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-const { statfsSync } = fs;
+const { readFileSync, statfsSync } = fs;
 fs.statfsSync = (path) => ({ ...statfsSync(path), type: 0xef53 });
+fs.readFileSync = (path, ...rest) => (path === '/etc/machine-id' ? '${'a1'.repeat(16)}' : readFileSync(path, ...rest));
 syncBuiltinESMExports();`;
 
 /** The compiled files, inside the package folder so that Node finds the dependencies. */
@@ -71,13 +72,13 @@ export const createAccount = async (place: string) => {
   if (spawnSync('setpriv', ['--pdeathsig', 'TERM', '--', 'true']).status !== 0) {
     writeFileSync(join(bin, 'setpriv'), '#!/bin/sh\nshift 3\nexec "$@"\n', { mode: 0o755 });
   }
-  const disk = DISKS.includes(statfsSync(home).type) ? [] : ['--import', join(home, 'as-ext4.mjs')];
-  if (disk.length > 0) writeFileSync(join(home, 'as-ext4.mjs'), AS_EXT4);
+  const machine = DISKS.includes(statfsSync(home).type) && existsSync('/etc/machine-id') ? [] : ['--import', join(home, 'as-machine.mjs')];
+  if (machine.length > 0) writeFileSync(join(home, 'as-machine.mjs'), AS_MACHINE);
   const env = { HOME: home, PATH: `${bin}:${process.env.PATH}`, TZ: 'UTC', XDG_STATE_HOME: stateHome, XDG_RUNTIME_DIR: runtimeHome };
   const children = new Set<ChildProcess>();
   const start = (args: readonly string[], more: Readonly<Record<string, string>> = {}, input = '') => {
     const begun = performance.now();
-    const child = spawn(process.execPath, [...disk, join(place, 'dist/workstation/local/cli.js'), ...args], { cwd: root, env: { ...env, ...more } });
+    const child = spawn(process.execPath, [...machine, join(place, 'dist/workstation/local/cli.js'), ...args], { cwd: root, env: { ...env, ...more } });
     children.add(child);
     const seen = { out: '', err: '' };
     child.stdout.on('data', (chunk: Buffer) => { seen.out += chunk.toString(); });
