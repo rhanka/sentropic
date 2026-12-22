@@ -24,7 +24,7 @@
 
 ## Feedbacks — Plan / Todo (lot-based)
 - [x] **Lot 1 — Contract**: types, validation, stable error codes, authority and storage ports.
-- [ ] **Lot 2 — Storage**: in-memory adapter and PostgreSQL adapter over additive SQL, one shared conformance suite.
+- [x] **Lot 2 — Storage**: in-memory adapter and PostgreSQL adapter over additive SQL, one shared conformance suite (PostgreSQL execution gated on a host executor in CI).
 - [ ] **Lot 3 — Routes**: Hono factory with injected authority, rate limit port, same-origin and content-type checks on writes.
 - [ ] **Lot 4 — Wiring**: index, loader, compose, declared subpath exports, catalog registration (`BRFB-EX1`).
 - [ ] **Lot 5 — Tests**: contract, conformance (memory in full, PostgreSQL gated on an injected executor), routes, isolation between two apps and two accounts, concurrent double rating, moderation, erasure of one account.
