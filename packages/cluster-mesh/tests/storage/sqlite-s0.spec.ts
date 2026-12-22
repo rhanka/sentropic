@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { describe, it } from 'vitest';
 import type { RootScopedRuntime } from '../../src/storage/root-facade.js';
 import { openSqliteEngine } from '../../src/storage/sqlite/engine.js';
-import { createSqliteFixture } from './sqlite-fixture.js';
+import { createSqliteFixture, persistedText } from './sqlite-fixture.js';
 
 const loadEngineSource = `
 import { registerHooks } from 'node:module';
@@ -73,7 +73,7 @@ describe('SQLite S0 process-isolated possession', () => {
       await b.appendChain('late-loss', record('late-loss'), absent);
       assert.deepEqual(successor, { acquired: false, code: 'instance-busy' });
       assert.equal(await b.readHead('late-loss'), 'hash-late-loss');
-      const rows = f.kernel.engine.db.prepare('SELECT state FROM cm_scopes').all() as { state: string }[];
+      const rows = persistedText(f.kernel.engine.db);
       assert.ok(rows.some(row => row.state.includes('hash-late-loss')));
       f.kernel.engine.db.exec('DROP TRIGGER late_close');
       console.log('SQLite S0 late-close PASS', JSON.stringify({ ...f.kernel.engine.receipt, filesystem: statfsSync(f.path).type }));
@@ -106,7 +106,7 @@ describe('SQLite S0 process-isolated possession', () => {
       const next = openSqliteEngine({ path: f.path });
       try {
         assert.equal(next.receipt.storageEpoch, '2');
-        const rows = next.db.prepare('SELECT state FROM cm_scopes').all() as { state: string }[];
+        const rows = persistedText(next.db);
         assert.ok(rows.some(row => row.state.includes('hash-seed')));
       } finally { next.close(); }
     } finally { f.close(); }
