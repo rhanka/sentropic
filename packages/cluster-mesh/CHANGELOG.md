@@ -1,17 +1,22 @@
 # Changelog
 
-## 0.45.0
+## 0.46.0
 
-- New public subpath `./workstation/local/h2a` (plus deep `/*`, `/*.js` and
-  `/*.mjs` patterns): the verbatim h2a local-workstation port with a typed
-  host-injection API (`INJECTION_MANIFEST`, 18 `registerX` seams,
-  `assertInjected()`). Host edges (Track, Focus, `@sentropic/h2a-runtime`
-  loaders, webjobs) and host asset/entrypoint paths (`registerHostPaths`)
-  are registered by the embedding host at startup; this package gains the
-  h2a runtime npm dependencies (`@hono/mcp`, `@hono/node-server`, `ajv`,
+(0.45.0 was published from main without this port; the changes below first
+ship in 0.46.0.)
+
+- New public subpath `./workstation/local/h2a`: the verbatim h2a
+  local-workstation port with a typed host-injection API
+  (`INJECTION_MANIFEST`, 18 `registerX` seams, `assertInjected()`). Host
+  edges (Track, Focus, `@sentropic/h2a-runtime` loaders, webjobs) and host
+  asset/entrypoint paths (`registerHostPaths`) are registered by the
+  embedding host at startup; this package gains the h2a runtime npm
+  dependencies (`@hono/mcp`, `@hono/node-server`, `ajv`,
   `hono-rate-limiter`, `toml-eslint-parser`, `hono ^4.13.16`) the ported
-  tree imports. Deep `*.js`-suffixed specifiers now resolve like their
-  extensionless forms.
+  tree imports. The subpath is a single enumerated entry point: wildcard
+  deep patterns (`/*`, `/*.js`, `/*.mjs`) were removed before publication
+  because the published-install qualification gate only admits enumerable
+  exports, each import-probed in a clean consumer (P8c).
 
 ## 0.44.0
 
