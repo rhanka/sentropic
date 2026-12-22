@@ -791,9 +791,10 @@ function mountRemoteShell(
     onRecoverChallenge,
     onUnlinked() {
       void fetchFn('/api/v1/enrollment/site-connection', { credentials: 'same-origin' }).then(async (res) => {
-        if (disposed || signedOut || !res.ok) return;
+        if (disposed || signedOut) return;
+        if (!res.ok) { remote?.setSiteConnectionFailed(); return; }
         const body: unknown = await res.json().catch(() => null);
-        if (!body || typeof body !== 'object') return;
+        if (!body || typeof body !== 'object') { remote?.setSiteConnectionFailed(); return; }
         const record = body as Record<string, unknown>;
         const pick = (key: string) => {
           const value = record[key];
@@ -803,7 +804,7 @@ function mountRemoteShell(
           endpoint: pick('endpoint'), meshId: pick('meshId'),
           tenantId: pick('tenantId'), enrolmentRef: pick('enrolmentRef'),
         });
-      }, () => {});
+      }, () => { if (!disposed && !signedOut) remote?.setSiteConnectionFailed(); });
     },
     onRestrictiveTransition() {
       // A restrictive transition clears any pending recovery ceremony on this connection.

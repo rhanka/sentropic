@@ -17,7 +17,7 @@ const fields = [
 
 /** Single-quote a value for a POSIX shell, or refuse it when it cannot be quoted safely. */
 export function shellQuoted(value: unknown): string | undefined {
-  if (typeof value !== 'string' || !value || /[\u0000-\u001f\u007f]/u.test(value)) return undefined;
+  if (typeof value !== 'string' || !value || /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(value)) return undefined;
   return "'" + value.replaceAll("'", "'\\''") + "'";
 }
 
@@ -27,7 +27,7 @@ export function missingSiteValues(site: Partial<SiteConnection> | undefined): st
     .map(([, name]) => name);
 }
 
-export const shareCommand = 'h2a remote on <session> --confirm on';
+export const shareCommand = "h2a remote on 'SESSION_NAME' --confirm on";
 
 export function connectCommands(site: SiteConnection): string | undefined {
   const quoted = fields.map(([key]) => shellQuoted(site[key]));
@@ -48,21 +48,25 @@ export function connectCommands(site: SiteConnection): string | undefined {
 const labels = {
   en: {
     title: 'Connect a workstation',
-    message: 'Run these commands in a terminal on the workstation. The agent then runs in the background.',
+    message: "Run these commands in a terminal on the workstation. The agent then runs in the background. Replace 'SESSION_NAME' with the native session name.",
+    loading: 'Reading the connection values…',
+    failedLoad: 'The connection values could not be read. Reload the page.',
     missing: (names: string[]) => `Missing on this site: ${names.join(', ')}.`,
     copy: 'Copy commands', copied: 'Commands copied', failed: 'Select the commands and copy them manually.',
     select: 'Select a session', open: 'Choose a session from the list to view its live terminal.',
     waiting: 'No sessions available',
-    start: 'Share a session by its native name, replacing <session> in the command.',
+    start: "Share a session by its native name, replacing 'SESSION_NAME' in the command.",
   },
   fr: {
     title: 'Connecter un poste de travail',
-    message: "Exécute ces commandes dans un terminal sur le poste. L'agent tourne alors en arrière-plan.",
+    message: "Exécute ces commandes dans un terminal sur le poste. L'agent tourne alors en arrière-plan. Remplace 'SESSION_NAME' par le nom natif de la session.",
+    loading: 'Lecture des valeurs de connexion…',
+    failedLoad: 'Les valeurs de connexion n\'ont pas pu être lues. Recharge la page.',
     missing: (names: string[]) => `Manquant sur ce site : ${names.join(', ')}.`,
     copy: 'Copier les commandes', copied: 'Commandes copiées', failed: 'Sélectionne les commandes et copie-les manuellement.',
     select: 'Sélectionner une session', open: 'Choisis une session dans la liste pour afficher son terminal en direct.',
     waiting: 'Aucune session disponible',
-    start: 'Partage une session par son nom natif, en remplaçant <session> dans la commande.',
+    start: "Partage une session par son nom natif, en remplaçant 'SESSION_NAME' dans la commande.",
   },
 };
 
@@ -79,27 +83,40 @@ export function sessionEmptyState(doc: Document) {
   const feedback = Object.assign(doc.createElement('p'), { className: 'st-empty-state__message' });
   feedback.setAttribute('role', 'status');
   let site: Partial<SiteConnection> | undefined;
+  let failure = false;
   let commands: string | undefined;
+  let drawnCommands: string | undefined;
+  let drawnLang: string | undefined;
   let state = { visible: false, linked: false, available: false };
   const copy = action(panel, '', async () => {
-    const text = labels[doc.documentElement.lang === 'fr' ? 'fr' : 'en'];
+    const lang = doc.documentElement.lang === 'fr' ? 'fr' : 'en';
+    const text = labels[lang];
     if (commands === undefined) return;
+    const copied = commands;
     try {
-      await doc.defaultView!.navigator.clipboard.writeText(commands);
-      feedback.textContent = text.copied;
+      await doc.defaultView!.navigator.clipboard.writeText(copied);
+      if (commands === copied && lang === (doc.documentElement.lang === 'fr' ? 'fr' : 'en')) {
+        feedback.textContent = text.copied;
+      }
     } catch {
-      feedback.textContent = text.failed;
+      if (commands === copied && lang === (doc.documentElement.lang === 'fr' ? 'fr' : 'en')) {
+        feedback.textContent = text.failed;
+      }
     }
   });
 
   const render = () => {
-    const text = labels[doc.documentElement.lang === 'fr' ? 'fr' : 'en'];
+    const lang = doc.documentElement.lang === 'fr' ? 'fr' : 'en';
+    const text = labels[lang];
     panel.hidden = !state.visible;
     if (!state.linked) {
       title.textContent = text.title;
       const missing = missingSiteValues(site);
       commands = missing.length || !site ? undefined : connectCommands(site as SiteConnection);
-      message.textContent = commands ? text.message : text.missing(missing);
+      message.textContent = commands ? text.message
+        : failure ? text.failedLoad
+        : site === undefined ? text.loading
+        : text.missing(missing);
     } else if (state.available) {
       title.textContent = text.select;
       message.textContent = text.open;
@@ -109,6 +126,9 @@ export function sessionEmptyState(doc: Document) {
       message.textContent = text.start;
       commands = shareCommand;
     }
+    if (commands !== drawnCommands || lang !== drawnLang) feedback.textContent = '';
+    drawnCommands = commands;
+    drawnLang = lang;
     copy.textContent = text.copy;
     if (commands === undefined || !state.visible) {
       snippet.remove();
@@ -125,6 +145,12 @@ export function sessionEmptyState(doc: Document) {
     panel,
     setSiteConnection(values: Partial<SiteConnection>) {
       site = values;
+      failure = false;
+      render();
+    },
+    setSiteConnectionFailed() {
+      failure = true;
+      site = undefined;
       render();
     },
     update(visible: boolean, linked: boolean, available: boolean) {

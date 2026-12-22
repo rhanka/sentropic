@@ -84,7 +84,7 @@ When no workstation is connected, the Remote page shows the commands of PATH §2
   - [ ] F2: offline workstation not shown as connected.
   - [x] F3: omit `enrolmentRef` unless profile is `qualification`; production test.
   - [x] F9 (401 case): owner session without live claims is refused.
-  - [ ] F4: loading/failed/received states, retry at next connection.
+  - [x] F4: loading/failed/received states, retry at next connection.
   - [ ] F6: `packages/remote/deploy/README.md` under `BR01-EX2`.
   - [ ] F7/F8/F9: feedback clearing, quoted placeholder and character refusal, 401-without-claims test, Lot 2 gate fix.
   - [ ] Lot gate: `make -f packages/remote/Makefile test-remote ENV=remote-empty-page`, `typecheck-remote`, `lint-remote` (results recorded here).

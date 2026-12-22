@@ -322,6 +322,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
         open() {
           if (current !== scope || ready) return;
           ready = true;
+          unlinkedNotified = false;
           reconnectAttempt = 0;
           clearReconnect();
           status.textContent = '';
@@ -402,6 +403,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   return {
     switchTenant,
     setSiteConnection(site: Partial<SiteConnection>) { empty.setSiteConnection(site); },
+    setSiteConnectionFailed() { empty.setSiteConnectionFailed(); },
     localize() {
       catalogue.localize();
       active?.localize();
