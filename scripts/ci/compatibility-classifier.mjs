@@ -24,9 +24,13 @@ const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArr
 
 const DOC = /^(?:README|CHANGELOG)(?:\.(?:md|txt|rst))?$/i;
 
-const SUPPORT_REST = (rest) => rest === 'Makefile'
+// Only the Remote package owns `deploy/k8s/` manifests here: its validation
+// (validate-remote) renders them and runs the migration Job on PostgreSQL. No
+// other package has that proof, so its manifests stay unknown.
+const SUPPORT_REST = (rest, slug) => rest === 'Makefile'
   || rest === 'equivalence.json'
   || rest.startsWith('deploy/sql/')
+  || (slug === 'remote' && rest.startsWith('deploy/k8s/'))
   || rest.startsWith('scripts/');
 
 let cachedBoundaries = null;
@@ -53,7 +57,7 @@ export function isPackageSupportFile(file, slug = null) {
   const match = file.match(/^packages\/([^/]+)\/(.+)$/);
   if (!match) return false;
   if (slug !== null && match[1] !== slug) return false;
-  return SUPPORT_REST(match[2]);
+  return SUPPORT_REST(match[2], match[1]);
 }
 
 export function classifyFileArea(file, knownPackages = null) {
@@ -84,7 +88,7 @@ export function classifyFileArea(file, knownPackages = null) {
   const known = knownPackages instanceof Set
     ? knownPackages
     : Array.isArray(knownPackages) ? new Set(knownPackages) : knownLibrarySlugs(defaultBoundaries());
-  if (known.has(slug) && SUPPORT_REST(rest)) return 'package-support';
+  if (known.has(slug) && SUPPORT_REST(rest, slug)) return 'package-support';
   return 'unknown';
 }
 

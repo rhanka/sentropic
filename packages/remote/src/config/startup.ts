@@ -15,7 +15,6 @@ const secretReferenceKeys = [
 
 const optionalSecretReferenceKeys = [
   'REMOTE_PREVIOUS_SESSION_KEY_REF',
-  'REMOTE_API_BEARER_TOKEN_REF',
 ] as const;
 
 const configKeys = new Set([
@@ -420,8 +419,8 @@ export function readRemoteConfig(env: Environment, options: StartupOptions = {})
     }
     secretRefs[key] = requiredName(env, key);
   }
-  // Optional references not bound directly by readAuditBinding: previous session
-  // key (rotation only) and Remote API bearer token (workspace verification).
+  // Optional reference not bound directly by readAuditBinding: the previous
+  // session key (rotation only).
   for (const key of optionalSecretReferenceKeys) {
     const value = env[key];
     if (value !== undefined) {

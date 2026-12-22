@@ -6,7 +6,7 @@ import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import type { TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { BrokerReceipt } from '../../../src/audit/broker.ts';
-import { createMondayRemoteRuntime, readMondayServerConfig } from '../../../src/main.ts';
+import { createMondayRemoteRuntime, readMondayServerConfig, type MondayRuntimeDeps } from '../../../src/main.ts';
 import { InMemoryControlStateStore } from '../../../src/server/control-state-store.ts';
 import { fakeClaimedBrokerGeneration } from '../broker/claimed-generation.ts';
 import { Clock } from '../broker/scenario.ts';
@@ -15,7 +15,8 @@ import { identityProvider } from './identity.ts';
 
 const origin = preprodConfig.REMOTE_PUBLIC_ORIGIN;
 
-export async function liveRuntime(t: TestContext, env: Record<string, string> = {}, database?: { app: string; writer: string }) {
+export async function liveRuntime(t: TestContext, env: Record<string, string> = {}, database?: { app: string; writer: string },
+  overrides: MondayRuntimeDeps = {}) {
   const clock = new Clock();
   clock.advance(Date.now());
   const keys = generateKeyPairSync('ed25519');
@@ -44,7 +45,10 @@ export async function liveRuntime(t: TestContext, env: Record<string, string> = 
     controlStateStore: new InMemoryControlStateStore({ now: clock.now }),
     brokerGeneration: fakeClaimedBrokerGeneration(clock),
     qualifiedClock: { sample: () => ({ bootTimeMs: 1_000, utcMs: clock.now(), utcErrorBoundMs: 10 }) },
-    verifyWorkspace: async ({ workspaceId }) => (workspaceId === 'ws-live' ? { workspaceId, name: 'Live Workspace' } : null),
+    // A database run reads cm_identity itself.
+    verifyWorkspace: database ? undefined
+      : async ({ workspaceId }) => (workspaceId === 'ws-live' ? { workspaceId, name: 'Live Workspace' } : null),
+    ...overrides,
   }));
   const { publicPort, healthPort } = await runtime.start();
   t.after(async () => { const stopping = runtime.stop(); clock.advance(5_000); await stopping; });

@@ -41,7 +41,8 @@ decision API through the [edge rules](requests/sentropic-remote.md).
 Preserve the query string on login.
 
 Run the rendered migration Job before rolling the app. The Job applies
-`enrollment.sql` after the control and audit schemas, under the owner role.
+`enrollment.sql` and `identity-tenancy.sql` after the control and audit schemas,
+under the owner role.
 Recreate a completed Job to pick up the new ConfigMap. Remote uses
 `REMOTE_DB_URL_REF=remote-db-app` and `REMOTE_AUDIT_BACKEND=postgres` with
 `REMOTE_AUDIT_DB_URL_REF=remote-audit`. Inspect `audit.events` for
@@ -191,12 +192,57 @@ make -f packages/remote/Makefile render-remote-preprod API_PORT=9221 UI_PORT=542
   (`S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT`,
   `S3_PREFIX`) for upload and restore. Neither Secret reaches the app or migration Job.
 - Migrations run in the `remote-migration` Job, never at startup. It applies
-  `sql/step-up-schema.sql` then `sql/audit-schema.sql` as `remote_migration`, then
+  `sql/step-up-schema.sql`, `sql/audit-schema.sql`, `sql/enrollment.sql` and
+  `sql/identity-tenancy.sql` in that order as `remote_migration`, then
   proves the grants, the refusals and the writer DSN, and fails closed.
 - `REMOTE_AUDIT_DB_URL` is the DSN of `remote_audit_writer`, the INSERT-only role on
   `audit.events`. The application DSN is not a substitute: `remote_app` cannot
   append, so startup stays refused and the Job fails.
 - A rerun after a SQL change first deletes the finished Job.
+
+## Workspace authority
+
+Remote shows a session only when its workspace is verified. For a session that names
+a workspace, it reads the Cluster Mesh identity tables of schema `cm_identity`, in
+its own database, on every catalogue update. It calls no other service and has no fallback: a database error
+hides the sessions. `remote_app` can only read these tables.
+
+The migration creates the four tables empty, and `/startupz` checks that Remote can
+read them, not that they hold rows. Until an operator loads them, a session that names
+a workspace stays hidden. It is shown when all of these hold:
+
+| Table | Condition |
+| --- | --- |
+| `cm_tenants` | `tenant_id` is `REMOTE_TENANT_ID` and `status` is `active` |
+| `cm_tenant_memberships` | The owner (`REMOTE_OWNER_USER_ID`) is `approved` in that tenant |
+| `cm_workspaces` | `workspace_id` is the id the workstation sends, in the same tenant |
+| `cm_workspace_members` | The owner has role `viewer`, `commenter`, `editor` or `admin` in it |
+
+The label is the first non-empty entry of `cm_workspaces.aliases` (a JSON array of
+strings), else `repo_identity`, else the workspace id. `tests/browser-gate/workspace.sql`
+is a complete example. Load the rows as `remote_migration` or the database
+superuser. The source of the rows is an owner decision.
+
+A session that names no workspace belongs to the personal workspace of the enrolled
+user, group "Personal". No row of `cm_identity` is needed. Remote derives it from its
+own records only: the live enrolment of that connection must have scope `personal`,
+and Cluster Mesh (`findWorkspaceOwner`) must name the same user as the owner of the
+workspace. An empty, malformed or unknown workspace id is refused, never treated as
+personal. Expected result before a rollout is `1`:
+
+```sql
+select count(*) from remote.cme_enrolments e
+  join remote.cme_workspaces w on w.mesh_id = e.mesh_id and w.tenant_id = e.tenant_id
+   and w.workspace_id = 'personal:' || e.user_id and w.user_id = e.user_id
+ where e.enrolment_ref = 'remote-pinned-node' and e.status = 'live'
+   and e.workspace_scope = 'personal';
+```
+
+Every other session stays hidden, counted as `catalogue-omitted` in the audit, and
+cannot be opened directly.
+
+`REMOTE_API_BASE_URL` and `REMOTE_API_BEARER_TOKEN_REF` no longer exist. Startup
+refuses them when set.
 
 ## Configuration issued at activation
 
@@ -237,7 +283,7 @@ file.
 
 | Path on 9090 | Meaning |
 | --- | --- |
-| `/startupz` | The binding and the schema are compatible, the auth backends are live, the audit writer can append. |
+| `/startupz` | The binding and the schemas are compatible, `cm_identity` included, the auth backends are live, the audit writer can append. |
 | `/readyz` | The HTTP surface serves and the broker accepts. A database or audit failure after startup does not turn it red: kill and recovery must stay reachable. |
 | `/livez` | The process answers. |
 | `/healthz/control` | Diagnostic state of the control plane, always 200. Read it through the kubelet or a port-forward; it is neither probed nor routed. |

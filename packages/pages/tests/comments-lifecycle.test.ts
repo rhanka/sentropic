@@ -50,7 +50,7 @@ async function start(t: TestContext, overrides: Record<string, string> = {}, sha
 test('thread lifecycle open/close/reopen and per-block anchoring on the v1 mount (#1141)',
   { skip: !databaseUrl && 'Run test-pages-db' }, async (t) => {
     const url = process.env.DATABASE_URL!;
-    const { Pool } = createRequire(new URL('../server/comments/package.json', import.meta.url).href)('pg') as typeof import('pg');
+    const { Pool } = createRequire(new URL('../package.json', import.meta.url).href)('pg') as typeof import('pg');
     const admin = new Pool({ connectionString: url });
     try { await admin.query('DROP DATABASE IF EXISTS pages_lifecycle'); await admin.query('CREATE DATABASE pages_lifecycle'); }
     finally { await admin.end(); }
