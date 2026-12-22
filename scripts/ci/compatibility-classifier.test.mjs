@@ -250,6 +250,28 @@ test('should recognize non-src support files only for known packages', () => {
   assert.equal(classifyCompatibility({ files: ['packages/remote/unknown.bin'], packages: [] }).kind, 'unknown');
 });
 
+test('should give the Remote manifests, and only those, to the Remote validation', () => {
+  const priv = { ...lib('remote', '0.1.0'), private: true };
+  const packages = [{ slug: 'remote', scope: 'library', published: priv, candidate: priv }];
+  for (const rest of ['base/migration-job.yaml', 'db/base/pgbackup-cronjob.yaml', 'db/base/bootstrap-roles.sql']) {
+    const file = `packages/remote/deploy/k8s/${rest}`;
+    assert.equal(classifyFileArea(file), 'package-support', file);
+    assert.equal(isPackageSupportFile(file, 'remote'), true, file);
+    assert.equal(classifyCompatibility({ files: [file], packages }).kind, 'internal-fix', file);
+    for (const slug of ['pages', 'comments', 'unregistered-pkg']) {
+      const other = file.replace('packages/remote/', `packages/${slug}/`);
+      assert.equal(classifyFileArea(other), 'unknown', other);
+      assert.equal(isPackageSupportFile(other), false, other);
+      assert.equal(classifyCompatibility({ files: [file, other], packages }).kind, 'unknown', other);
+    }
+  }
+  for (const file of ['packages/remote/deploy/other.yaml', 'packages/remote/deploy/k8s', 'packages/remote/deploy/k8s-extra/a.yaml',
+    'packages/remote/k8s/a.yaml']) {
+    assert.equal(classifyFileArea(file), 'unknown', file);
+    assert.equal(classifyCompatibility({ files: [file], packages }).kind, 'unknown', file);
+  }
+});
+
 test('should classify a private zero-edge owned package without a semver bump as internal fix', () => {
   const privRemote = { ...lib('remote', '0.1.0'), private: true };
   const verdict = classifyCompatibility({

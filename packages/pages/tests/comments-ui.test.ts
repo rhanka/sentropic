@@ -23,7 +23,7 @@ const commentedHtml = pageHtml.replace('<!doctype html>', '<!doctype html>' + ag
 
 test('reader creates, displays, closes and reopens a thread on a published page block, with no 5xx',
   { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
-    const { Pool } = createRequire(new URL('../server/comments/package.json', import.meta.url).href)('pg') as typeof pg;
+    const { Pool } = createRequire(new URL('../package.json', import.meta.url).href)('pg') as typeof pg;
     const admin = new Pool({ connectionString: databaseUrl });
     try {
       await admin.query('DROP DATABASE IF EXISTS pages_comments_ui');
@@ -312,7 +312,7 @@ test('reader creates, displays, closes and reopens a thread on a published page 
 
 test('reader composer on a block without data-anchor-id shows a human label, not a CSS selector',
   { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
-    const { Pool } = createRequire(new URL('../server/comments/package.json', import.meta.url).href)('pg') as typeof pg;
+    const { Pool } = createRequire(new URL('../package.json', import.meta.url).href)('pg') as typeof pg;
     const admin = new Pool({ connectionString: databaseUrl });
     try {
       await admin.query('DROP DATABASE IF EXISTS pages_comments_ui_polish');

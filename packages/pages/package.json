@@ -20,18 +20,22 @@
   "dependencies": {
     "@aws-sdk/client-s3": "3.1053.0",
     "@aws-sdk/s3-request-presigner": "3.1053.0",
+    "@hono/node-server": "2.1.13",
     "@sentropic/artifacts": "0.2.34",
+    "@sentropic/cluster-mesh": "0.45.0",
+    "@sentropic/comments": "0.4.0",
     "@sentropic/design-system-review-core": "0.2.2",
     "@sentropic/design-system-svelte": "0.73.0",
     "@sentropic/design-system-themes": "0.22.0",
-    "@sentropic/mcp-auth": ">=0.2.1 <0.3.0",
-    "@sentropic/oauth-verify": "^0.1.0",
-    "jose": "6.2.18",
-    "parse5": "7.3.0",
+    "@sentropic/mcp-auth": "0.2.1",
+    "@sentropic/oauth-verify": "0.1.0",
+    "hono": "4.13.23",
+    "jose": "5.10.0",
+    "parse5": "8.1.1",
     "pg": "8.23.1"
   },
   "devDependencies": {
-    "@modelcontextprotocol/sdk": "1.29.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@types/node": "22.19.17",
     "@types/pg": "8.23.1",
     "esbuild": "0.28.1",
@@ -42,6 +46,12 @@
     "typescript": "5.9.3"
   },
   "overrides": {
-    "jose": "$jose"
+    "@modelcontextprotocol/sdk": {
+      "@hono/node-server": "2.1.13"
+    },
+    "@sentropic/cluster-mesh": {
+      "@sentropic/design-system-svelte": "$@sentropic/design-system-svelte",
+      "@modelcontextprotocol/sdk": "$@modelcontextprotocol/sdk"
+    }
   }
 }
