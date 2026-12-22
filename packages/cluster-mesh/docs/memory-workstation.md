@@ -32,7 +32,7 @@ changed, and messaging stays off.
 
 1. Install the published package, without starting its systemd unit.
 2. Start the service on a temporary folder. The folder is in the home because the
-   service refuses a disk where a dead lock cannot be recovered, such as `tmpfs`.
+   service needs ext4, xfs, btrfs or f2fs, and a valid `/etc/machine-id`.
 
    ```sh
    NODE=<the Node of the service>; MESH=<the installed cluster-mesh command>
