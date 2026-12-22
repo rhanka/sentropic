@@ -1,11 +1,15 @@
 #!/bin/sh
-# Runs the joint image as the pod of step 2 does (design 3.5, 3.6), then one test
-# file against it. Called by apps/joint/image.mk, never directly.
+# Runs the joint image as its pod does (design 3.5, 3.6), then one test file against
+# it. Called by apps/joint/image.mk, never directly.
 #
 # One network namespace without any outside route holds everything:
 #   <stack>-pg      a throwaway PostgreSQL, owner of the namespace
 #   <stack>-app     the image: read-only disk, user 1000, limits of the pod
 #   <stack>-suite   the test file; it sees the processes of the pod
+#
+# JOINT_FUNCTIONS=pages,remote also starts Remote, on a second database. Its settings,
+# credentials and migration Job are those that Remote's own candidate gate left in
+# REMOTE_PREPARED_DIR: run test-joint-image-remote first.
 set -eu
 
 suite=$1
@@ -13,8 +17,20 @@ pg=$JOINT_STACK-pg
 app=$JOINT_STACK-app
 runner=$JOINT_STACK-suite
 run=$JOINT_STACK_RUN_DIR
+prepared=$REMOTE_PREPARED_DIR
 database=postgres://pages:pages@127.0.0.1:5432/pages
 node="--entrypoint /usr/bin/node"
+
+case "$JOINT_FUNCTIONS" in
+  pages) limits='--cpus 0.5 --memory 700m --memory-swap 700m' ;;
+  pages,remote)
+    limits='--cpus 1.5 --memory 1g --memory-swap 1g'
+    [ -s "$prepared/pod.env" ] || { echo "nothing prepared in $prepared: run test-joint-image-remote first" >&2; exit 1; } ;;
+  *) echo "unknown functions: $JOINT_FUNCTIONS" >&2; exit 2 ;;
+esac
+# A suite that hangs ends here. Measured: 3 s for the smoke, the asked minutes plus 5 s for
+# the traffic; the rest is room for a loaded machine.
+limit=$((TRAFFIC_MINUTES * 60 + TRAFFIC_MINUTES * 15 + 120))
 
 remove_stack() { docker rm -f -v "$runner" "$app" "$pg" >/dev/null 2>&1 || true; }
 finish() {
@@ -23,7 +39,7 @@ finish() {
     echo "--- image log (last 40 lines)" >&2
     docker logs --tail 40 "$app" >&2 2>&1 || true
     echo "--- database log (last 40 lines)" >&2
-    docker logs --tail 40 "$pg" >&2 2>&1 || true
+    docker exec "$pg" sh -c 'tail -n 40 "$PGDATA"/log/*' >&2 2>&1 || true
   fi
   remove_stack
   exit "$status"
@@ -46,8 +62,13 @@ for side in joint remote; do
     "$image" /gate/inventory.ts > "$run/$side-files.jsonl"
 done
 
-docker run -d --name "$pg" --network none --tmpfs /var/lib/postgresql/data \
-  -e POSTGRES_USER=pages -e POSTGRES_PASSWORD=pages -e POSTGRES_DB=pages "$JOINT_PG_IMAGE" >/dev/null
+set --
+[ "$JOINT_FUNCTIONS" = pages ] || set -- --mount "type=bind,source=$prepared,target=/run-dir,readonly" \
+  --mount "type=bind,source=$prepared/sql,target=/sql,readonly"
+# The log is a file of the server, with the SQL state of each error: the traffic suite reads it.
+docker run -d --name "$pg" --network none --tmpfs /var/lib/postgresql/data "$@" \
+  -e POSTGRES_USER=pages -e POSTGRES_PASSWORD=pages -e POSTGRES_DB=pages "$JOINT_PG_IMAGE" \
+  -c logging_collector=on -c log_rotation_size=0 -c log_rotation_age=0 -c log_error_verbosity=verbose >/dev/null
 ready=
 for _ in $(seq 1 60); do
   if docker exec -e PGPASSWORD=pages "$pg" psql -h 127.0.0.1 -U pages -d pages -tAc 'SELECT 1' >/dev/null 2>&1; then ready=1; break; fi
@@ -55,21 +76,45 @@ for _ in $(seq 1 60); do
 done
 [ -n "$ready" ] || { echo 'PostgreSQL never became ready' >&2; exit 1; }
 
+if [ "$JOINT_FUNCTIONS" = pages,remote ]; then
+  # The database and the roles of the platform, as Remote's gate creates them
+  # (packages/remote/tests/fixtures/migration-job-runner.ts), then the real Job script.
+  password=$(sed -E 's#^.*//[^:]+:([^@]+)@.*$#\1#' "$prepared/REMOTE_DB_URL")
+  docker exec -i "$pg" psql -U pages -d pages -v ON_ERROR_STOP=1 -v "password=$password" -q <<'SQL'
+create database remote;
+create role remote_owner nologin;
+create role audit_owner nologin;
+create role remote_migration login password :'password';
+create role remote_app login password :'password';
+create role remote_audit_writer login password :'password';
+grant remote_owner, audit_owner to remote_migration;
+grant create on database remote to remote_migration;
+SQL
+  docker exec -e MIGRATION_URL_FILE=/run-dir/REMOTE_DB_MIGRATION_URL -e AUDIT_WRITER_URL_FILE=/run-dir/REMOTE_AUDIT_DB_URL \
+    -e APP_URL_FILE=/run-dir/REMOTE_DB_URL "$pg" sh -ec '. /run-dir/job.sh' >/dev/null
+fi
+
 # The suites run on the image itself, with the test files mounted beside its code.
-set -- --network "container:$pg" --read-only --user 1000:1000 -e "DATABASE_URL=$database" \
+set -- --network "container:$pg" --read-only --user 1000:1000 -e "DATABASE_URL=$database" -e "JOINT_FUNCTIONS=$JOINT_FUNCTIONS" \
   --mount "type=bind,source=$JOINT_REPO/apps/joint/tests,target=/srv/joint/tests,readonly" \
   --mount "type=bind,source=$JOINT_REPO/packages/pages/tests,target=/srv/pages/tests,readonly"
 # shellcheck disable=SC2086
 docker run --rm "$@" $node "$JOINT_IMAGE" /srv/joint/tests/image/fixtures/prepare.ts > "$run/pod.env"
 
-docker run -d --name "$app" --network "container:$pg" --read-only --user 1000:1000 --cap-drop ALL \
-  --security-opt no-new-privileges --cpus 0.5 --memory 700m --memory-swap 700m --env-file "$run/pod.env" "$JOINT_IMAGE" >/dev/null
+start_app() {
+  # shellcheck disable=SC2086
+  docker run -d --name "$app" --network "container:$pg" --read-only --user 1000:1000 --cap-drop ALL \
+    --security-opt no-new-privileges $limits "$@" --env-file "$run/pod.env" "$JOINT_IMAGE" >/dev/null
+}
+if [ "$JOINT_FUNCTIONS" = pages ]; then start_app; else
+  start_app --env-file "$prepared/pod.env" --mount "type=bind,source=$prepared/credentials,target=/run/remote/credentials,readonly"
+fi
 # shellcheck disable=SC2086
-docker run --rm --name "$runner" --pid "container:$app" "$@" $node -e "TRAFFIC_MINUTES=$TRAFFIC_MINUTES" \
+timeout "$limit" docker run --rm --name "$runner" --pid "container:$app" "$@" $node -e "TRAFFIC_MINUTES=$TRAFFIC_MINUTES" \
   --mount "type=bind,source=$JOINT_REPO,target=/repo,readonly" --mount "type=bind,source=$run,target=/run-dir,readonly" \
   "$JOINT_IMAGE" --disable-warning=ExperimentalWarning --test-reporter=spec "/srv/joint/$suite"
 
 docker stop --time 30 "$app" >/dev/null
 code=$(docker inspect --format '{{.State.ExitCode}} {{.State.OOMKilled}}' "$app")
 [ "$code" = '0 false' ] || { echo "the image did not stop cleanly on SIGTERM: $code" >&2; exit 1; }
-echo "joint image $(docker image inspect --format '{{.Id}} {{.Size}} bytes' "$JOINT_IMAGE"): $suite passed"
+echo "joint image $(docker image inspect --format '{{.Id}} {{.Size}} bytes' "$JOINT_IMAGE") with $JOINT_FUNCTIONS: $suite passed"
