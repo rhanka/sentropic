@@ -215,7 +215,7 @@ test('a full copy is equal, belongs to the target login and opens in Pages', { s
   assert.equal(code, 0, out);
   assert.doesNotMatch(out, /cannot prove/u, 'the installers of Pages create nothing that is refused');
   assert.match(out, /result: EQUAL, \d+ tables, \d+ rows, \d+ sequences, copy kept, \d+ s/u);
-  assert.match(out, /Not seen: an object of another schema that a function body names without its schema/u);
+  assert.match(out, /any other way to reach it is not seen/u);
   assert.match(out, /archive: \d+ bytes, sha256 [0-9a-f]{64}/u);
   assert.match(out, /^rows\|artifacts\.blobs\|500\|/mu);
   // Value 7 was used and its row deleted: only the sequence remembers it.
@@ -461,6 +461,7 @@ for (const [kind, change, name] of [
   ['extension', 'create extension pg_trgm schema pages_app', /extension pg_trgm/u],
   ['event trigger', "create function pages_app.odd() returns event_trigger language plpgsql as 'begin end'; create event trigger odd on ddl_command_end execute function pages_app.odd()", /^event trigger odd$/u],
   ['function that calls a helper of another schema', "create function public.helper() returns int language sql as 'select 1'; create function pages_app.odd() returns int language plpgsql as 'begin return public.helper(); end'", /^function pages_app\.odd\(\) names public\.helper$/u],
+  ['function that quotes and spaces an outside name', `create schema "odd-space"; create function "odd-space"."Odd+helper"() returns int language sql as 'select 1'; create function pages_app.odd() returns int language plpgsql as 'begin return "odd-space" . "Odd+helper"(); end'`, /^function pages_app\.odd\(\) names odd-space\.Odd\+helper$/u],
   ['trigger that runs a function of another schema', "create function public.helper() returns trigger language plpgsql as 'begin return new; end'; create trigger odd before insert on pages_app.access_audit for each row execute function public.helper()", /^trigger odd on table pages_app\.access_audit needs function public\.helper\(\)$/u],
   ['cast', "create type pages_app.odd as enum ('a'); create cast (pages_app.odd as int) with inout", /^cast from pages_app\.odd to integer$/u],
 ] as const) {
@@ -491,19 +492,22 @@ test('a copy that another login owns or may use is refused', { skip }, async () 
     const { code, out } = await run('copy compare', copy);
     await query(copy.targetAdmin, `alter default privileges for role pages_migration revoke ${right} from ${grantee}`);
     assert.equal(code, 1, out);
-    assert.match(out, /difference: owner or rights on (default rights of pages_migration, )?schema artifact_host, schema artifacts, /u);
+    assert.match(out, /difference: owner or rights on default rights of pages_migration, schema artifact_host, schema artifacts, /u);
     assert.equal(await present(copy.targetAdmin), 0);
   }
   // The same, changed between the copy and the comparison.
-  for (const [change, named] of [['grant usage on schema pages_app to remote_app', 'pages_app'],
+  for (const [change, named, undo] of [['grant usage on schema pages_app to remote_app', 'schema pages_app', ''],
+    ['alter default privileges for role pages_migration grant create on schemas to pages_runtime', 'default rights of pages_migration',
+      'alter default privileges for role pages_migration revoke create on schemas from pages_runtime'],
     [`do $$ begin execute format('alter function %s owner to remote_app', (select oid::regprocedure from pg_proc
-        where pronamespace = 'cluster_mesh'::regnamespace and prokind = 'f' limit 1)); end $$`, 'cluster_mesh']] as const) {
+        where pronamespace = 'cluster_mesh'::regnamespace and prokind = 'f' limit 1)); end $$`, 'schema cluster_mesh', '']] as const) {
     const late = { ...await fixture(), work: newWork() };
     assert.equal((await run('copy', late)).code, 0);
     await query(late.targetAdmin, change);
     const { code, out } = await run('compare', late);
+    if (undo) await query(late.targetAdmin, undo);
     assert.equal(code, 1, out);
-    assert.match(out, new RegExp(`difference: owner or rights on schema ${named}$`, 'mu'));
+    assert.match(out, new RegExp(`difference: owner or rights on ${named}$`, 'mu'));
     assert.equal(await present(late.targetAdmin), 0);
   }
 });

@@ -220,7 +220,7 @@ with known as (
   union all
   select 'default rights of ' || current_user
    where exists (select 1 from known k join pg_default_acl d on d.defaclrole = k.login cross join lateral aclexplode(d.defaclacl) a
-                  where a.grantee <> k.login and a.grantee is distinct from k.runtime
+                  where a.grantee <> k.login and (a.grantee is distinct from k.runtime or a.privilege_type = 'CREATE')
                     and not (a.grantee = 0 and d.defaclobjtype in ('f', 'T')))
 )
 select count(*) = 0 as rights_ok, string_agg(what, ', ' order by what collate "C") as offenders from offenders
@@ -361,7 +361,8 @@ unproven(class, object) as (
 ),
 -- What Pages needs from another schema is not in the dump. Identifiers from 16384
 -- on belong to users. The catalogue knows no dependency of a function body: there,
--- an outside object is found by its name, if it is written with its schema.
+-- an outside object is found by its name, if it is written with its schema. Case,
+-- quotes and spaces around the dot do not matter.
 mine(class, object) as (
   select 'pg_class'::regclass::oid, oid from relations
   union all select 'pg_proc'::regclass, oid from functions
@@ -372,11 +373,10 @@ mine(class, object) as (
   union all select 'pg_attrdef'::regclass, oid from pg_attrdef where adrelid in (select oid from relations)
 ),
 outside(space, name) as (
-  select n.nspname, o.name from pg_namespace n
+  select replace(n.nspname, '"', ''), replace(o.name, '"', '') from pg_namespace n
     join (select relnamespace, relname from pg_class union select pronamespace, proname from pg_proc
           union select typnamespace, typname from pg_type) as o(space, name) on o.space = n.oid
    where n.oid not in (select oid from spaces) and n.nspname !~ '^pg_' and n.nspname <> 'information_schema'
-     and n.nspname ~ '^[A-Za-z0-9_]+$' and o.name ~ '^[A-Za-z0-9_]+$'
 ),
 findings(what) as (
   select pg_describe_object(class, object, 0) from unproven
@@ -387,7 +387,9 @@ findings(what) as (
      and not (d.refclassid = 'pg_namespace'::regclass and d.refobjid in (select oid from spaces))
   union
   select format('%s names %s.%s', pg_describe_object('pg_proc'::regclass, f.oid, 0), o.space, o.name)
-    from functions f join outside o on f.prosrc ~* format('\m%s[.]%s\M', o.space, o.name)
+    from functions f join outside o
+      on replace(f.prosrc, '"', '') ~* format('(^|[^[:alnum:]_$])%s\s*[.]\s*%s($|[^[:alnum:]_$])',
+           regexp_replace(o.space, '([^[:alnum:]_])', '\\\\\\1', 'g'), regexp_replace(o.name, '([^[:alnum:]_])', '\\\\\\1', 'g'))
 )
 select coalesce(string_agg(what, ', ' order by what collate "C"), '') from findings;
 SQL
@@ -502,7 +504,7 @@ SQL
   : > "$WORK/accepted"
   grep '^rows|' "$WORK/target.measure"
   sed -n 's/^.*|/sequence|&/p' "$WORK/target.sequences"
-  say 'not compared: object comments. Not seen: an object of another schema that a function body names without its schema, or builds at run time'
+  say 'not compared: object comments. Function bodies are searched as text for schema.name of another schema: any other way to reach it is not seen'
   say "structure: $(grep -c '^structure|' "$WORK/target.measure") definitions, sha256 $(grep '^structure|' "$WORK/target.measure" | sha256sum | cut -d' ' -f1)"
   say "result: EQUAL, $(awk -F'|' '$1 == "rows" { t++; n += $3 } END { printf "%d tables, %.0f rows", t, n }' "$WORK/target.measure"), $(grep -c "|" "$WORK/target.sequences") sequences, copy $outcome, $(($(date +%s) - $(cat "$WORK/started"))) s"
 }

@@ -258,7 +258,7 @@ test-remote-db: check-env test-remote-copy
 # provides their packages. The servers are reached by fixed addresses, because the
 # name server of a loaded Docker host times out.
 REMOTE_COPY_TESTS := tests/pages-data-copy-pg.test.ts
-REMOTE_COPY_EXPECTED_PASS := 40
+REMOTE_COPY_EXPECTED_PASS := 41
 REMOTE_COPY_SUPERUSER_PASSWORD := postgres-superuser-password
 REMOTE_COPY_RUNNER = cd /calls; while :; do for call in *.req; do [ -e "$$call" ] || continue; name="$${call%.req}"; mv "$$call" "$$name.sh"; \
 	(code=0; sh "$$name.sh" > "$$name.out" 2>&1 || code=$$?; echo "$$code" > "$$name.tmp"; mv "$$name.tmp" "$$name.code") & done; sleep 0.1; done
