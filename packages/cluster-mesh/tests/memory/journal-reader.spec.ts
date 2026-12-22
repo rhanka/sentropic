@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { SessionFrontJournal } from '../../src/engram-memory/session-front.js';
 import { createJournalReader } from '../../src/memory/journal-reader.js';
 import { DAY, fakeJournal, NOW, OTHER_WORKTREE, pseudo, WORKTREE, type FakeTurn } from './journal-fixture.js';
 
@@ -96,5 +97,31 @@ describe('journal reader', () => {
     await expect(reader.latest(KEY, 'owner-text', 10)).rejects.toThrow('down');
     setDown(false);
     expect((await reader.latest(KEY, 'owner-text', 10)).map((entry) => entry.eventRecordId)).toEqual(['raw_2', 'raw_1']);
+  });
+
+  it('should skip a malformed event and count it, never lose the others', async () => {
+    const fake = fakeJournal([owner('good'), owner('no citation'), owner('no payload'), owner('good too')]);
+    const journal: SessionFrontJournal = { ...fake.journal,
+      eventUnits: async () => [...await fake.journal.eventUnits(), { cursor: 'not a number', idempotencyKey: 'key-1' }],
+      readEvent: async (id) => {
+        const stored = await fake.journal.readEvent(id);
+        if (id === 'raw_2') return { ...stored!, event: { ...stored!.event, payload: { kind: 'speech_turn', speakerRole: 'owner' } } };
+        return id === 'raw_3' ? {} as never : stored;
+      } };
+    const reader = createJournalReader({ journal, now: () => NOW });
+    expect((await reader.latest(KEY, 'owner-text', 10)).map((entry) => entry.eventRecordId)).toEqual(['raw_4', 'raw_1']);
+    expect(() => reader.note({ eventRecordId: 'raw_1', cursor: 'x' })).not.toThrow();
+    expect(await reader.latest(KEY, 'owner-text', 10)).toHaveLength(2);
+    expect(await reader.coverage()).toEqual({ older: false, since: NOW, unreadable: 3 });
+  });
+
+  it('should say when older turns exist outside the index', async () => {
+    const at = (day: number) => ({ at: NOW - day * DAY });
+    expect(await readerOf([owner('a', at(2)), owner('b', at(1))]).reader.coverage()).toEqual({ older: false, since: NOW - 2 * DAY, unreadable: 0 });
+    expect(await readerOf([owner('a', at(2)), owner('b', at(1))], { maxEvents: 1 }).reader.coverage()).toEqual({ older: true, since: NOW - DAY, unreadable: 0 });
+    expect(await readerOf([owner('a', at(400)), owner('b', at(1))]).reader.coverage()).toEqual({ older: true, since: NOW - DAY, unreadable: 0 });
+    const full = readerOf([owner('a', at(2))], { maxEvents: 1 });
+    full.reader.note(full.append(owner('b', at(1))));
+    expect(await full.reader.coverage()).toEqual({ older: true, since: NOW - DAY, unreadable: 0 });
   });
 });
