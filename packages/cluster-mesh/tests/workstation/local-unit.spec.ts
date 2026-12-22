@@ -79,13 +79,13 @@ describe('local service sources', () => {
     for (const [name, text] of files) {
       const imports = [...text.matchAll(/(?:from|import)\s*\(?\s*'([^']+)'/g)].map((match) => match[1]!);
       const others = imports.filter((path) => !/^node:(fs|os|path|url|net|child_process)$/.test(path)
-        && !/^\.\/[a-z-]+\.js$/.test(path) && !/^\.\.\/shared\/(locks|durable)\.js$/.test(path));
+        && !/^\.\/[a-z-]+\.js$/.test(path) && !/^\.\.\/shared\/(locks|durable|succession-lock)\.js$/.test(path));
       expect([name, others]).toEqual([name, []]);
     }
   });
 
   it('trust the same filesystems as the shared lock, which does not export its list', () => {
-    const lists = [new URL('paths.ts', sources), new URL('../shared/locks.ts', sources)]
+    const lists = [new URL('service.ts', sources), new URL('../shared/locks.ts', sources)]
       .map((file) => /new Set\(\[(0x[^\]]+)\]\)/.exec(readFileSync(file, 'utf8'))?.[1]);
     expect(lists[0]).toBeDefined();
     expect(lists[0]).toBe(lists[1]);

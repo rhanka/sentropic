@@ -1,4 +1,4 @@
-import { chmodSync, lstatSync, mkdirSync, statfsSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 
@@ -26,7 +26,7 @@ export const localServicePaths: LocalServicePaths = (env, uid) => {
   };
 };
 
-export type LocalPathCode = 'local-path-missing' | 'local-path-unsafe' | 'local-path-too-long' | 'local-state-filesystem-unsupported';
+export type LocalPathCode = 'local-path-missing' | 'local-path-unsafe' | 'local-path-too-long';
 
 export class LocalPathError extends Error {
   constructor(readonly code: LocalPathCode, readonly path: string) {
@@ -81,14 +81,4 @@ export function ensurePrivateDirectory(path: string, uid: number): void {
 /** Linux takes 107 bytes at most for the path of a socket. */
 export function assertSocketPathLength(path: string): void {
   if (Buffer.byteLength(path) > 107) throw new LocalPathError('local-path-too-long', path);
-}
-
-/** ext4, xfs, btrfs and f2fs: the ones where `shared/locks.ts` recovers the lock of a dead process. */
-const RECOVERABLE_FILESYSTEMS = new Set([0xef53, 0x58465342, 0x9123683e, 0xf2f52010]);
-
-/** Elsewhere a killed service would leave a lock that refuses every later start. */
-export function assertRecoverableFilesystem(path: string): void {
-  if (process.platform !== 'linux' || !RECOVERABLE_FILESYSTEMS.has(statfsSync(path).type >>> 0)) {
-    throw new LocalPathError('local-state-filesystem-unsupported', path);
-  }
 }

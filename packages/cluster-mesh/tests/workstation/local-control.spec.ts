@@ -7,10 +7,14 @@ import { controlHandler } from '../../src/workstation/local/control.js';
 import { listenLocal, type LocalServer } from '../../src/workstation/local/server.js';
 import type { LocalService, LocalServiceStatus } from '../../src/workstation/local/service.js';
 
-// The containers of the tests have no filesystem where the lock of the service can be recovered.
+// The containers of the tests have neither a disk where the lock of the service can be recovered, nor a machine id.
 vi.mock('node:fs', async (original) => {
   const fs = await original<typeof import('node:fs')>();
-  return { ...fs, default: fs, statfsSync: (path: string) => ({ ...fs.statfsSync(path), type: 0xef53 }) };
+  return {
+    ...fs, default: fs,
+    statfsSync: (path: string) => ({ ...fs.statfsSync(path), type: 0xef53 }),
+    readFileSync: (path: string, ...rest: []) => (path === '/etc/machine-id' ? 'a1'.repeat(16) : fs.readFileSync(path, ...rest)),
+  };
 });
 
 const uid = process.getuid!();
