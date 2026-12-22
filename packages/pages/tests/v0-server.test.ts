@@ -222,7 +222,7 @@ test('quiesces a baseline writer before its first replacement and drains SIGTERM
   assert.equal(inventory.pages[0].meta.title, 'Second');
 });
 
-test('an open legacy reader asks for new consent and activates the republished release', async (t) => {
+test('an open legacy reader records new consent and activates the republished release without a click', async (t) => {
   const { call, idp, port } = await start(t);
   const owner = await signIn(call, idp.authorize);
   const publish = (query: string, heading: string) => call('/upload/publish?' + query, {
@@ -232,22 +232,27 @@ test('an open legacy reader asks for new consent and activates the republished r
   assert.equal(first.status, 201, first.body);
   const { url, artifactId } = JSON.parse(first.body);
   const page = await openPagesBrowser(t, port, owner);
+  // Legacy consent is per release: each one is recorded when the reader opens it.
+  const grants: string[] = [];
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === '/reader-consents/grant') grants.push((request.postDataJSON() as { releaseId: string }).releaseId);
+  });
   await page.clock.install();
   await page.goto(url);
   const consent = page.getByRole('button', { name: 'Allow reader' });
   const reader = page.frameLocator('iframe.published-page');
-  await consent.click();
   await reader.getByRole('heading', { name: 'First edition' }).waitFor();
+  assert.equal(grants.length, 1);
 
   const replacement = await publish('pageId=' + artifactId, 'Second edition');
   assert.equal(replacement.status, 201, replacement.body);
   const navigations: string[] = [];
   page.on('framenavigated', (frame) => { if (frame === page.mainFrame()) navigations.push(frame.url()); });
   await page.clock.fastForward(40_000);
-  await consent.waitFor();
-  assert.equal(await page.locator('iframe.published-page').count(), 0);
-  await consent.click();
   await reader.getByRole('heading', { name: 'Second edition' }).waitFor();
+  assert.equal(grants.length, 2);
+  assert.notEqual(grants[1], grants[0]);
+  assert.equal(await consent.count(), 0);
   assert.deepEqual(navigations, []);
 });
 

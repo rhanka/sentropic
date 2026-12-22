@@ -1,0 +1,10 @@
+# Allowlist of the joint image context (repository root).
+*
+!packages/pages/package.json
+!packages/pages/package-lock.json
+!packages/pages/core
+!packages/pages/server
+!packages/pages/shell/svelte
+!apps/joint/package.json
+!apps/joint/src
+**/node_modules

@@ -160,27 +160,29 @@ test('PG-0 publishes and reads ordinary HTML and Focus at mobile widths', { time
       const trackRequest = (request: { url(): string }) => requests.push(request.url());
       page.on('request', trackRequest);
       scenario.after(() => { page.off('request', trackRequest); });
-      const [start, shell] = await Promise.all([page.waitForResponse(`${link}_session/start`), page.goto(link)]);
+      // Opening the link records the reader consent: no button, and the grant
+      // request precedes every request to the raw origin.
+      const [start, shell, response] = await Promise.all([
+        page.waitForResponse(`${link}_session/start`), page.goto(link), page.waitForResponse(`${raw}/index.html`),
+      ]);
       assert.match(shell!.headers()['content-security-policy'], new RegExp(`connect-src 'self'; frame-src ${raw.replaceAll('.', '\\.')}(?:;|$)`));
-      await page.getByRole('button', { name: 'Allow reader' }).waitFor();
       await assertHandoffCookie(start, '__Host-pages_prehandoff');
-      assert.equal(await page.locator('iframe').count(), 0);
-      assert.equal(requests.some((url) => url.startsWith(raw)), false);
+      assert.equal(await page.getByRole('button', { name: 'Allow reader' }).count(), 0);
+      const granted = requests.findIndex((url) => url === `${link}reader-consents/grant`);
+      assert.ok(granted >= 0, 'no consent grant request');
+      assert.ok(requests.findIndex((url) => url.startsWith(raw)) > granted, 'the raw origin was reached before consent');
       for (const path of ['/_session/start', '/_session/mint', '/_session/accept']) {
         assert.equal(requests.some((url) => new URL(url).pathname === path), true, path);
       }
       assert.deepEqual(
-        (await reader.cookies([hosts.site, link, raw])).map(({ name, domain, secure, httpOnly, sameSite, path }) =>
-          ({ name, domain, secure, httpOnly, sameSite, path })).sort((a, b) => a.name.localeCompare(b.name)),
+        (await reader.cookies([hosts.site, link, raw])).filter(({ name }) => name.startsWith('__Host-pages_'))
+          .map(({ name, domain, secure, httpOnly, sameSite, path }) =>
+            ({ name, domain, secure, httpOnly, sameSite, path })).sort((a, b) => a.name.localeCompare(b.name)),
         [
           { name: '__Host-pages_artifact_session', domain: new URL(link).hostname, secure: true, httpOnly: true, sameSite: 'Lax', path: '/' },
           { name: '__Host-pages_session', domain: new URL(hosts.site).hostname, secure: true, httpOnly: true, sameSite: 'Lax', path: '/' },
         ],
       );
-      const [response] = await Promise.all([
-        page.waitForResponse(`${raw}/index.html`),
-        page.getByRole('button', { name: 'Allow reader' }).click(),
-      ]);
       assert.equal(response.status(), 200);
       assert.deepEqual(await response.body(), bytes);
       assert.match(response.headers()['content-security-policy'], /script-src 'self' 'unsafe-inline'/);
@@ -217,7 +219,6 @@ test('PG-0 publishes and reads ordinary HTML and Focus at mobile widths', { time
         const view = await viewer.newPage();
         await hosts.signIn(view, 'viewer');
         await view.goto(link);
-        await view.getByRole('button', { name: 'Allow reader' }).click();
         await view.frameLocator('iframe[title="Published page"]').getByRole('heading', { level: 1, name: heading }).waitFor();
       } finally {
         await viewer.close();
