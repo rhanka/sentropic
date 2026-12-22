@@ -1,3 +1,32 @@
+# Feature: Module scope of the cluster-mesh dist folder, 0.48.3 (`fix/cluster-mesh-dist-module-scope`)
+
+## Dist scope — Objective
+- [ ] Publish `@sentropic/cluster-mesh@0.48.3` with a small `dist/package.json`, so that Node no longer reads the 71 KB root manifest again for each imported file (h2a central over its 350 MiB limit; needed for the 24 December switch).
+
+## Dist scope — Scope / Guardrails
+- [x] Branch created from `origin/fix/es-toolkit-ghsa-mc5p` `db623179f` (#1331, which merges first); isolated clone `tmp/clones/cm-dist-scope`.
+- [x] No container on this machine: CI is the judge. Make-only for the rest; commits of at most 150 changed lines, except lockfiles.
+- [x] The exports map does not change; no timeout raised, no test skipped.
+
+## Dist scope — Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths**: `BRANCH.md`, `packages/cluster-mesh/**`, `package-lock.json`, `api/package-lock.json`, `packages/remote/package.json` (`clusterMeshCandidate` only)
+- **Forbidden Paths**: every other path, including `Makefile`, `docker-compose*.yml`, `.github/workflows/**`, `.cursor/rules/**`
+- **Conditional Paths**: none
+
+## Dist scope — Feedback Loop
+- [x] `BRDS-FL1` — `attention`: `{"type":"module"}` alone would break tree shaking. Bundlers read `sideEffects` from the nearest `package.json`: one esbuild import of the package went from 1,885 to 37,919 bytes. The file therefore repeats the root list for `dist` (243 bytes); the esbuild outputs are then identical to 0.48.2.
+- [x] `BRDS-FL2` — `attention`: one file resolved the package by its own name (`registry/memory-provider.ts`). It now uses a relative URL, and a guard refuses any new case.
+- [ ] `BRDS-FL3` — `attention`: h2a must build a new image with 0.48.3. Its image policy refuses a `package.json` that the image manifest does not list.
+
+## Dist scope — Orchestration Mode (AI-selected)
+- [x] **Mono-branch**, one owner. No UAT: no user-facing change.
+
+## Dist scope — Plan / Todo (lot-based)
+- [x] **Lot 1 — File**: `scripts/dist-scope.mjs`, run by `build` after tsc and by `prepack` (the release candidate runs tsc directly, then packs).
+- [x] **Lot 2 — Tests**: `tests/workstation/dist-module-scope.spec.ts` (new), `tests/workstation/local-h2a-image-dist-scope.spec.ts` (new), `tests/packaging/dist-module-scope.spec.ts` (new, on the installed archive), `tests/workstation/package-surface.spec.ts` (version). API, UI and E2E test files: none changed.
+- [x] **Lot 3 — Version 0.48.3**: every reference that 0.48.2 changed.
+- [ ] **Lot 4 — PR**: open to `main`, ready for review, after #1331; CI green; not merged and not published by this branch.
+
 # Feature: Resolve es-toolkit 1.53.2 for GHSA-mc5p-3gj7-h877 (`fix/es-toolkit-ghsa-mc5p`)
 
 ## GHSA-mc5p — Objective
