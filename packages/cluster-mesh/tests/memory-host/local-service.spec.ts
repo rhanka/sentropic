@@ -110,6 +110,25 @@ describe('memory in the installed local service', { timeout: 90_000 }, () => {
     expect(await account.send('Sent just before the stop.')).toMatchObject({ state: 'duplicate' });
   });
 
+  it('should not wait longer at a stop for a recall or a status, nor speak of a loss', async () => {
+    const held = holdOpening(place);
+    places.push(held.place);
+    await account.remove();
+    account = await createAccount(held.place);
+    const service = account.serve();
+    await vi.waitFor(() => { expect(existsSync(account.socket('memory.sock'))).toBe(true); }, { timeout: 20_000 });
+    await account.hook('claude', { hook_event_name: 'SessionStart', source: 'startup' });
+    expect((await account.run('memory', 'status')).out).toContain('Memory: opening.');
+    const asked = Date.now();
+    service.child.kill('SIGTERM');
+    expect((await service.ended).code).toBe(0);
+    expect(Date.now() - asked).toBeLessThan(25_000); // 9 s, but 45 s when a text waits
+    held.open();
+    account.serve();
+    await account.serving();
+    expect((await account.run('status')).out).not.toContain('may have been lost');
+  });
+
   it('should let the hook leave in time while SQLite is frozen, and record its text exactly once', async () => {
     account.serve();
     const sqlite = account.sqliteOf(await account.serving());
