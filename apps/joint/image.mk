@@ -5,6 +5,7 @@
 #   make -f apps/joint/Makefile test-joint-image [SCOPE="tests/image/x.test.ts"] ENV=test-joint-image
 #   make -f apps/joint/Makefile heap-joint-image ENV=test-joint-image
 #   make -f apps/joint/Makefile test-joint-image-remote ENV=test-joint-image
+#   make -f apps/joint/Makefile browser-joint-image-remote interop-joint-image-remote ENV=test-joint-image
 #   make -f apps/joint/Makefile traffic-joint-image [TRAFFIC_MINUTES=120] [JOINT_TRAFFIC_FUNCTIONS=pages,remote] ENV=test-joint-image
 #   make -f apps/joint/Makefile scan-joint-image ENV=test-joint-image
 # The gates run JOINT_IMAGE as built or pulled, never a rebuild.
@@ -28,7 +29,7 @@ JOINT_IMAGE_GATE = JOINT_STACK="sentropic-joint-$(ENV)" JOINT_STACK_RUN_DIR="$(J
 	JOINT_FUNCTIONS="$(JOINT_IMAGE_FUNCTIONS)" REMOTE_PREPARED_DIR="$(JOINT_IMAGE_REPO)/tmp/remote-candidate-run-$(ENV)" \
 	sh "$(JOINT_IMAGE_REPO)/apps/joint/tests/image/fixtures/gate.sh"
 
-.PHONY: check-joint-image-env build-joint-image test-joint-image heap-joint-image traffic-joint-image test-joint-image-remote scan-joint-image joint-image-id
+.PHONY: check-joint-image-env build-joint-image test-joint-image heap-joint-image traffic-joint-image test-joint-image-remote browser-joint-image-remote interop-joint-image-remote scan-joint-image joint-image-id
 check-joint-image-env:
 	@case "$(ENV)" in test-*|e2e-*) ;; *) echo 'A dedicated test ENV is required (ENV=test-joint-*)' >&2; exit 1;; esac
 	@test -n "$(JOINT_IMAGE_REMOTE)" || { echo 'The Dockerfile must pin the published Remote image by digest' >&2; exit 1; }
@@ -57,9 +58,14 @@ traffic-joint-image: check-joint-image-env
 # pod, its migration Job, PostgreSQL, one restart, a refused audit writer. That gate starts
 # an image without extra settings, so a local copy of the image carries JOINT_FUNCTIONS.
 JOINT_IMAGE_COPY = sentropic-joint-remote:$(ENV)
-test-joint-image-remote: check-joint-image-env
+# Then the two other gates of the candidate: a real browser, and the published h2a client. They
+# replace the prepared files that traffic-joint-image reads for `pages,remote`: run them after it.
+test-joint-image-remote: JOINT_REMOTE_GATE = test-remote-image
+browser-joint-image-remote: JOINT_REMOTE_GATE = test-remote-browser
+interop-joint-image-remote: JOINT_REMOTE_GATE = test-remote-interop INTEROP_STRICT=0
+test-joint-image-remote browser-joint-image-remote interop-joint-image-remote: check-joint-image-env
 	@docker create "$(JOINT_IMAGE)" | xargs -I{} sh -ec 'docker commit --change "ENV JOINT_FUNCTIONS=remote" {} $(JOINT_IMAGE_COPY) >/dev/null; docker container rm {} >/dev/null'
-	@$(MAKE) --no-print-directory -C "$(JOINT_IMAGE_REPO)" -f packages/remote/Makefile test-remote-image REMOTE_IMAGE="$(JOINT_IMAGE_COPY)" ENV="$(ENV)"
+	@$(MAKE) --no-print-directory -C "$(JOINT_IMAGE_REPO)" -f packages/remote/Makefile $(JOINT_REMOTE_GATE) REMOTE_IMAGE="$(JOINT_IMAGE_COPY)" ENV="$(ENV)"
 
 # The container scan of the repository, with its register: it reads sentropic-joint:latest.
 scan-joint-image: check-joint-image-env

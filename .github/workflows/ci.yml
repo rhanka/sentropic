@@ -1716,7 +1716,7 @@ jobs:
   # it. No credentials here. apps/joint selects `global`; both products select it too.
   validate-joint:
     runs-on: ubuntu-latest
-    timeout-minutes: 40 # 8 min 50 s measured, about 12 min with the repeated memory suite
+    timeout-minutes: 40 # about 12 min, then about 10 min for the browser and the h2a client
     needs: [changes]
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.pages == 'true' || needs.changes.outputs.remote == 'true' || needs.changes.outputs.global == 'true')
     permissions:
@@ -1752,6 +1752,13 @@ jobs:
       - name: Keep both functions serving under Pages traffic
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: make -f apps/joint/Makefile traffic-joint-image TRAFFIC_MINUTES=2 JOINT_TRAFFIC_FUNCTIONS=pages,remote ENV=test-ci-joint
+      - name: Drive Remote inside the joint program with a real browser
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: make -f apps/joint/Makefile browser-joint-image-remote ENV=test-ci-joint
+      # Same temporary exception as validate-remote (BR1294-EX1): the 6 recorded failures only.
+      - name: Hold Remote inside the joint program with the published h2a client
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: make -f apps/joint/Makefile interop-joint-image-remote ENV=test-ci-joint
 
   # Remote gates: the package carries its own Makefile. One suite runs on the
   # three installation topologies (package lock, root workspace lock, packed
@@ -2998,7 +3005,7 @@ jobs:
     concurrency:
       group: joint-image-publication
       cancel-in-progress: false
-    needs: [changes]
+    needs: [changes, validate-pages]
     if: >-
       !cancelled() &&
       github.event_name == 'push' &&
@@ -3006,7 +3013,9 @@ jobs:
       inputs.decision_fixtures_only != true &&
       inputs.capacity_publish_dry_run != true &&
       needs.changes.result == 'success' &&
-      (needs.changes.outputs.pages == 'true' || needs.changes.outputs.remote == 'true' || needs.changes.outputs.global == 'true')
+      (needs.changes.outputs.pages == 'true' || needs.changes.outputs.remote == 'true' || needs.changes.outputs.global == 'true') &&
+      (needs.validate-pages.result == 'success' || (needs.validate-pages.result == 'skipped' &&
+      (needs.changes.outputs.tested_tree == 'true' || (needs.changes.outputs.pages != 'true' && needs.changes.outputs.global != 'true'))))
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -3032,6 +3041,11 @@ jobs:
         run: make -f apps/joint/Makefile test-joint-image-remote ENV=test-ci-joint
       - name: Keep both functions serving under Pages traffic
         run: make -f apps/joint/Makefile traffic-joint-image TRAFFIC_MINUTES=2 JOINT_TRAFFIC_FUNCTIONS=pages,remote ENV=test-ci-joint
+      - name: Drive Remote inside the joint program with a real browser
+        run: make -f apps/joint/Makefile browser-joint-image-remote ENV=test-ci-joint
+      # Same temporary exception as validate-remote (BR1294-EX1): the 6 recorded failures only.
+      - name: Hold Remote inside the joint program with the published h2a client
+        run: make -f apps/joint/Makefile interop-joint-image-remote ENV=test-ci-joint
       - name: Log in to GHCR
         env:
           DOCKER_USERNAME: ${{ github.actor }}
