@@ -11,13 +11,13 @@
  * - Delegates catalogue framing to the injected contract provider and manages
  *   per-channel monotonic credit (`TrunkCreditManager`) and instance lifecycle
  *   (`TrunkInstanceManager`).
- * - Persists non-sensitive link state and last refusal in
- *   `<root>/remote-control/link-status.json` under `<root>/remote-control/.lock`.
+ * - Publishes non-sensitive status and last refusal under a sibling lock.
  */
 
 import { randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { bootRecordPath } from "../../../boot-record.js";
 
 import { LockTimeoutError, withLockSync } from "../local-files/locks.js";
 import { planCatalogueUpdate, type CatalogueProjection } from "./catalogue-plan.js";
@@ -64,7 +64,6 @@ import {
   type CreditAvailability
 } from "./trunk-credit.js";
 import {
-  remoteControlLockPath,
   TrunkInstanceManager,
   type InstanceActResult
 } from "./trunk-instance.js";
@@ -411,8 +410,8 @@ export interface TrunkClientOptions {
   readonly runnerIncarnation?: string;
 }
 
-export function linkStatusFilePath(root: string): string {
-  return join(root, "remote-control", "link-status.json");
+export function linkStatusFilePath(root: string, access: "read" | "write" = "read"): string {
+  return bootRecordPath(join(root, "remote-control", "link-status.json"), access);
 }
 
 function sanitizeStatus(raw: unknown): TrunkLinkStatus | undefined {
@@ -474,8 +473,7 @@ function sanitizeStatus(raw: unknown): TrunkLinkStatus | undefined {
   return out;
 }
 
-function readLinkStatusUnlocked(root: string): TrunkLinkStatus | undefined {
-  const file = linkStatusFilePath(root);
+function readLinkStatusUnlocked(file: string): TrunkLinkStatus | undefined {
   if (!existsSync(file)) return undefined;
   try {
     return sanitizeStatus(JSON.parse(readFileSync(file, "utf8")));
@@ -485,16 +483,16 @@ function readLinkStatusUnlocked(root: string): TrunkLinkStatus | undefined {
 }
 
 export function readLinkStatusFile(root: string, options?: { readonly timeoutMs?: number }): TrunkLinkStatus | undefined {
-  const dir = join(root, "remote-control");
-  if (!existsSync(dir)) return undefined;
+  const file = linkStatusFilePath(root);
+  if (!existsSync(file)) return undefined;
   try {
     return withLockSync(
-      remoteControlLockPath(root),
-      () => readLinkStatusUnlocked(root),
+      join(dirname(file), ".lock"),
+      () => readLinkStatusUnlocked(file),
       { timeoutMs: options?.timeoutMs ?? 250 }
     );
   } catch {
-    return readLinkStatusUnlocked(root);
+    return readLinkStatusUnlocked(file);
   }
 }
 
@@ -503,7 +501,8 @@ export function writeLinkStatusFile(
   patch: Partial<TrunkLinkStatus>,
   options?: { readonly timeoutMs?: number }
 ): { readonly ok: boolean; readonly busy?: boolean; readonly status?: TrunkLinkStatus } {
-  const dir = join(root, "remote-control");
+  const file = linkStatusFilePath(root, "write");
+  const dir = dirname(file);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   try {
     chmodSync(dir, 0o700);
@@ -512,16 +511,16 @@ export function writeLinkStatusFile(
   }
   try {
     const status = withLockSync(
-      remoteControlLockPath(root),
+      join(dir, ".lock"),
       () => {
-        const existing = readLinkStatusUnlocked(root);
+        const existing = readLinkStatusUnlocked(file);
+        if (existing && patch.updatedAt !== undefined && patch.updatedAt < existing.updatedAt) return existing;
         const merged = sanitizeStatus({
           ...(existing ?? {}),
           ...patch,
           state: patch.state ?? existing?.state ?? "idle",
           updatedAt: patch.updatedAt ?? existing?.updatedAt ?? Date.now()
         })!;
-        const file = linkStatusFilePath(root);
         const tmp = join(dir, `.link-status.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
         writeFileSync(tmp, JSON.stringify(merged, null, 2) + "\n", { mode: 0o600 });
         try {
