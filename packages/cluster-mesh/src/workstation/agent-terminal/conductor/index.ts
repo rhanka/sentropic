@@ -15,6 +15,8 @@ export interface ConductorOptions {
   readonly messages: Messages;
   readonly screen: Pick<PlainScreen, 'line'>;
   readonly mask: (text: string) => string;
+  /** What a regular look is about. The model is not called while it stays the same. */
+  readonly state: () => string;
 }
 
 const LOOK_MS = 10_000, SEAT_EVERY = 6, GAP_MS = 30_000, FAILURES = 3, AT_ONCE = 10, MINUTE = 60_000;
@@ -25,11 +27,13 @@ const framed = ({ from, at, text }: PeerMessage): string => [`Message from ${fro
   ...Buffer.from(text).subarray(0, MESSAGE_BYTES).toString('utf8').split('\n').map((line) => `| ${line}`)].join('\n');
 
 /** The part of stp that works while nobody types: the messages, a regular look, the seat. It reads and answers, nothing else. */
-export function createConductor({ settings, messages, screen, mask }: ConductorOptions): Conductor {
+export function createConductor({ settings, messages, screen, mask, state }: ConductorOptions): Conductor {
   let session: Session | null = null, budget = createReplyBudget(settings), queue: PeerMessage[] = [], handled = new Set<string>();
   let earlier: ReturnType<Session['addresses']> = [], address: string | null = null, held: boolean | null = null, trouble = '';
   let every = settings.everyMinutes || 20, ticking = settings.everyMinutes > 0, timer: NodeJS.Timeout | undefined, look: NodeJS.Timeout | undefined;
   let tick = false, busy = false, paused = false, looking = false, looks = 0, failures = 0, freeAt = 0, waker = new AbortController();
+  /** The state at the last look that worked, and at the one that runs. */
+  let seen: string | null = null, looked: string | null = null;
   const cost = { requests: 0, input: 0, output: 0 };
 
   const answering = (): boolean => queue.length > 0 && Date.now() >= freeAt;
@@ -42,6 +46,8 @@ export function createConductor({ settings, messages, screen, mask }: ConductorO
       if (paused) return;
       // A look that comes during an answer is dropped, not kept for later.
       if (busy) return screen.line('notice', TEXTS.loopSkipped);
+      // A message wakes stp by itself: it never waits for this look.
+      if (seen === state()) return;
       tick = true;
       ring();
     }, every * MINUTE) : undefined;
@@ -92,7 +98,7 @@ export function createConductor({ settings, messages, screen, mask }: ConductorO
     hand,
     serve(next) {
       const past = next.exchanges();
-      [session, budget, queue, address] = [next, createReplyBudget(settings, past), [], null];
+      [session, budget, queue, address, seen] = [next, createReplyBudget(settings, past), [], null, null];
       handled = new Set(past.flatMap((one) => (one.way === 'in' ? [one.id] : [])));
       // A message can wait under the address of the run that ended.
       earlier = next.addresses();
@@ -114,13 +120,15 @@ export function createConductor({ settings, messages, screen, mask }: ConductorO
         return { text: `${TEXTS.messagesPrompt}\n\n${some.map(framed).join('\n\n')}`, origin: { from: 'messages', messages: some.map(({ id, from }) => ({ id, from })) } };
       }
       tick = false;
+      looked = state();
       return { text: TEXTS.loopPrompt(new Date().toISOString()), origin: { from: 'loop' } };
     },
     began() { busy = true; },
     ended(status) {
       busy = false;
       freeAt = Date.now() + GAP_MS;
-      if (status === 'done') { failures = 0; paused = false; }
+      if (status === 'done') { failures = 0; paused = false; seen = looked ?? seen; } else seen = null; // what failed is looked at again
+      looked = null;
       if (status !== 'failed' || (failures += 1) < FAILURES || paused) return;
       paused = true;
       tick = false;

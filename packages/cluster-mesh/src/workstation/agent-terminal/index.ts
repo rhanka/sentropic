@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { createApprover, ownerAbsent, presenceFacts } from './approval/index.js';
 import { createConductor, type Conductor } from './conductor/index.js';
+import { stateOf } from './conductor/changes.js';
 import { conductorSettings } from './conductor/settings.js';
 import { inside } from './hands/folder.js';
 import { gitPlaces } from './hands/git-data.js';
@@ -85,7 +86,7 @@ export async function runStp(argv: readonly string[], options: ProgramOptions = 
     const keyboard = options.parts?.keyboard ?? (process.stdin.isTTY && process.stdout.isTTY ? createKeyboard({ input: process.stdin, output: process.stdout }) : null);
     // Its lines come while the owner may be typing.
     const beside: Pick<typeof screen, 'line'> = { line: (kind, text) => { if (keyboard) keyboard.aside(() => screen.line(kind, text)); else screen.line(kind, text); } };
-    const conductor: Conductor | null = conducts && messages ? createConductor({ settings, messages, screen: beside, mask: masked }) : null;
+    const conductor: Conductor | null = conducts && messages ? createConductor({ settings, messages, screen: beside, mask: masked, state: () => stateOf(folder) }) : null;
     if (conducts) for (const notice of notices) screen.line('notice', notice);
 
     // A closed terminal or a polite stop: the running command must not stay behind.
