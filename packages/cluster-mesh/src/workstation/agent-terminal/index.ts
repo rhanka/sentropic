@@ -82,7 +82,10 @@ export async function runStp(argv: readonly string[], options: ProgramOptions = 
     const models = options.models ?? createModels({ stateDir, folder, env });
     const { settings, notices } = conductorSettings(env);
     const messages = options.parts?.messages === undefined ? createMessages({ folder, env, ...(conducts && { conductor: { name: settings.name } }) }) : options.parts.messages;
-    const conductor: Conductor | null = conducts && messages ? createConductor({ settings, messages, screen, mask: masked }) : null;
+    const keyboard = options.parts?.keyboard ?? (process.stdin.isTTY && process.stdout.isTTY ? createKeyboard({ input: process.stdin, output: process.stdout }) : null);
+    // Its lines come while the owner may be typing.
+    const beside: Pick<typeof screen, 'line'> = { line: (kind, text) => { if (keyboard) keyboard.aside(() => screen.line(kind, text)); else screen.line(kind, text); } };
+    const conductor: Conductor | null = conducts && messages ? createConductor({ settings, messages, screen: beside, mask: masked }) : null;
     if (conducts) for (const notice of notices) screen.line('notice', notice);
 
     // A closed terminal or a polite stop: the running command must not stay behind.
@@ -101,7 +104,7 @@ export async function runStp(argv: readonly string[], options: ProgramOptions = 
 
     return await runTerminal(argv, {
       version: version(), folder, env, stateDir, screen, mask: masked, answer: process.stdout, absent,
-      keyboard: process.stdin.isTTY && process.stdout.isTTY ? createKeyboard({ input: process.stdin, output: process.stdout }) : null,
+      keyboard,
       store: store!, models, conductor, branch: () => branchOf(folder),
       memory: (provider) => createMemory({ folder, provider, env, notice: (text) => screen.line('notice', text) }),
       commandsMissing: async () => (canAsk ? await hands!.commandsMissing() : absent ?? TEXTS.conductorReads),
