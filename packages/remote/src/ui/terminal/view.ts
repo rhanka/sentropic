@@ -42,6 +42,8 @@ interface Options {
   stepUp?: StepUpClientPort;
   /** r3 hint (`conn.state`): decides whether the click must open the popup. Display hint only. */
   getConnState?: () => ConnStateHint | undefined;
+  /** The list says that the workstation of this terminal is not connected. */
+  away?: () => boolean;
   close(): void;
 }
 
@@ -49,6 +51,8 @@ const encoder = new TextEncoder();
 const maxInput = 4096;
 /** An open the workstation leaves unanswered this long ends in a message and a retry. */
 export const OPEN_TIMEOUT_MS = 10_000;
+// The site and the workstation keep a control for as long.
+export const AWAY_MS = 30_000;
 
 function encode(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes));
@@ -127,6 +131,13 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let pendingBytes = 0;
   let credit = receiveWindow(ch, send);
   let cancelOpenTimeout: (() => void) | undefined;
+  // The workstation is away while this page stays connected: the terminal keeps its content.
+  let onHold = false;
+  // What the status says once the workstation is back.
+  let afterHold: MessageKey | undefined;
+  let cancelAway: (() => void) | undefined;
+  // The site no longer knows this channel, or what it was painting is incomplete.
+  let mustRequest = false;
   const reopen = action(view, 'terminal.retry', () => {
     if (mapped || ended || disposed) return;
     if (epoch !== undefined) fenceWrites();
@@ -145,14 +156,44 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     reopen.hidden = true;
   }
 
+  function note(message: MessageKey) {
+    if (onHold) afterHold = message;
+    else setText(status, message);
+  }
+
+  function endHold() {
+    onHold = false;
+    afterHold = undefined;
+    cancelAway?.();
+    cancelAway = undefined;
+  }
+
+  // Leaves what the site knew of this terminal; the next request opens another channel.
+  function leaveChannel() {
+    ch = options.nextChannel();
+    mustRequest = true;
+  }
+
   // The window leaves right behind the open: a workstation with output to replay
   // waits for it before it answers.
   function request() {
     settleOpen();
+    if (mustRequest && !opened) surface.reset();
+    mustRequest = false;
     credit = receiveWindow(ch, send);
     resuming = !!opened;
     if (!stepUpRequest && !stepUpPrompt.isVisible()) setText(status, opened ? 'terminal.resuming' : 'terminal.opening');
     refresh();
+    awaitOpen();
+    if (send(opened ? {
+      t: 'resume', ch, nodeId, sid, generation: opened.generation, incarnation: opened.incarnation,
+      afterSeq, receivedSegBytes, epoch: epoch ?? null, lastAckedInSeq: epoch === undefined ? 0 : ackThrough,
+    } : {
+      t: 'term.open', ch, nodeId, sid, mode: 'observe', afterSeq, receivedSegBytes, cols: surface.cols, rows: surface.rows,
+    })) credit.grant();
+  }
+
+  function awaitOpen() {
     const timer = setTimeout(() => {
       if (mapped || ended || disposed) return;
       // A control withdrawn meanwhile stays on screen, next to the missing answer.
@@ -162,12 +203,6 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     }, OPEN_TIMEOUT_MS);
     (timer as unknown as { unref?: () => void }).unref?.();
     cancelOpenTimeout = () => clearTimeout(timer);
-    if (send(opened ? {
-      t: 'resume', ch, nodeId, sid, generation: opened.generation, incarnation: opened.incarnation,
-      afterSeq, receivedSegBytes, epoch: epoch ?? null, lastAckedInSeq: epoch === undefined ? 0 : ackThrough,
-    } : {
-      t: 'term.open', ch, nodeId, sid, mode: 'observe', afterSeq, receivedSegBytes, cols: surface.cols, rows: surface.rows,
-    })) credit.grant();
   }
 
   function address() {
@@ -184,12 +219,12 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
 
   function canType() {
-    return !recovery && !applying && mapped && epoch !== undefined && !waiting && !syncing && !uncertain && !ended &&
+    return !recovery && !applying && mapped && !onHold && epoch !== undefined && !waiting && !syncing && !uncertain && !ended &&
       !disposed && !writeFenced && !grantHintOff();
   }
 
   function snapshot(): TerminalState {
-    const live = mapped && !disposed && !ended;
+    const live = mapped && !onHold && !disposed && !ended;
     return Object.freeze({
       mapped: live, ended: ended || disposed || revoked, view: live && !revoked ? viewRef : undefined,
       epoch: live ? epoch : undefined, writable: canType(), status: status.textContent ?? '',
@@ -199,8 +234,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   function refresh() {
     // A click that starts a flow keeps the button disabled until the flow releases the popup.
-    take.disabled = !!recovery || applying || !mapped || epoch !== undefined || waiting || syncing || ended || (!!stepUpRequest && !detached);
-    release.disabled = epoch === undefined || waiting || ended;
+    take.disabled = !!recovery || applying || !mapped || onHold || epoch !== undefined || waiting || syncing || ended || (!!stepUpRequest && !detached);
+    release.disabled = epoch === undefined || waiting || ended || onHold;
     if (options.toolbar) { take.hidden = epoch !== undefined; release.hidden = epoch === undefined; }
     stop.disabled = !stopIfIncarnation || !canType() || !!stopRequest;
     const enabled = canType();
@@ -244,7 +279,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   // challenge there is nothing to retry. The initial acquire stays bare.
   function retryAcquire() {
     const target = address();
-    if (!target || !mapped || epoch !== undefined || ended || disposed) return;
+    if (!target || !mapped || onHold || epoch !== undefined || ended || disposed) return;
     // r4 §2.4: one in-flight retry per pending challenge — a timer or wake tick while a
     // retry is still unanswered sends nothing; the broker reply re-arms the chain.
     if (waiting) return;
@@ -611,7 +646,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       stepUpPrompt.hide();
     }
     waiting = false;
-    setText(status, frame.state === 'refused-step-up-required' ? 'stepUp.step-up-required' : `control.${frame.state}`);
+    note(frame.state === 'refused-step-up-required' ? 'stepUp.step-up-required' : `control.${frame.state}`);
     refresh();
     if (frame.state === 'granted' && !options.focusChat?.() && isTerminalPaneVisible()) surface.focus();
   }
@@ -619,6 +654,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   function finish(message: MessageKey) {
     ended = true;
     settleOpen();
+    endHold();
     cancelGrantExpiry();
     clearPending();
     challenge = undefined;
@@ -666,6 +702,54 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     clearStepUpError();
   }
 
+  // The link of the workstation dropped, not the one of this page. The site keeps the terminal
+  // and opens it again by itself; until its list confirms the session, nothing can be typed.
+  function hold() {
+    if (disposed || ended) return;
+    settleOpen();
+    if (recovery || applying) {
+      // Half a screen cannot be continued: start over on return, and leave the last one in place.
+      if (epoch !== undefined) fenceWrites();
+      if (!send({ t: 'term.close', ch, sid })) return;
+      leaveChannel();
+      recovery = opened = undefined;
+      applying = false;
+      afterSeq = null;
+      receivedSegBytes = 0;
+    }
+    resuming = !!opened;
+    mapped = waiting = syncing = false;
+    if (!onHold) {
+      onHold = true;
+      if (!revoked) say('terminal.reconnecting');
+      const timer = setTimeout(() => {
+        if (!revoked) say('terminal.away');
+        refresh();
+      }, AWAY_MS);
+      (timer as unknown as { unref?: () => void }).unref?.();
+      cancelAway = () => clearTimeout(timer);
+    }
+    refresh();
+  }
+
+  // The list of the workstation is back and still holds this session.
+  function back() {
+    if (!onHold || disposed || ended) return;
+    const next = afterHold;
+    endHold();
+    if (mustRequest) { request(); return; }
+    if (mapped) say(next ?? 'control.released');
+    else {
+      say(opened ? 'terminal.resuming' : 'terminal.opening');
+      awaitOpen();
+    }
+    refresh();
+  }
+
+  function say(message: MessageKey) {
+    if (!stepUpRequest && !stepUpPrompt.isVisible()) setText(status, message);
+  }
+
   return {
     localize() { localizeTexts(view); refresh(); },
     visibilityChanged() { surface.setInputEnabled(canType() && !host.closest('[hidden], [inert]')); },
@@ -690,7 +774,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           settleOpen();
           if (!firstOpen && (mapped || wasResuming)) {
             syncing = epoch !== undefined;
-            if (syncing) setText(status, 'terminal.inputChecking');
+            if (syncing) note('terminal.inputChecking');
             if (epoch === undefined) waiting = false;
           }
           revoked = false;
@@ -704,7 +788,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
             surface.hostSize?.(frame.size.cols, frame.size.rows);
           }
           if (epoch === undefined && !waiting && !stepUpRequest && !stepUpPrompt.isVisible()) {
-            setText(status, 'control.released');
+            note('control.released');
           }
           refresh();
           return;
@@ -783,7 +867,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           if (frame.evicted) markUncertain();
           inSeq = ackThrough = frame.syncedThroughInSeq;
           syncing = false;
-          setText(status, 'control.granted');
+          note('control.granted');
           refresh();
           return;
         case 'term.gap':
@@ -810,6 +894,11 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           finish(frame.reason === 'opt-out' ? 'terminal.optOut' : 'terminal.ended');
           return;
         case 'err':
+          if (frame.code === 'not-available' && options.away?.()) {
+            leaveChannel();
+            hold();
+            return;
+          }
           finish('terminal.unavailable');
       }
     },
@@ -818,6 +907,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     restrict() {
       if (disposed || ended) return;
       settleOpen();
+      cancelAway?.();
       fenceWrites();
       revoked = true;
       surface.reset();
@@ -839,8 +929,11 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       armGrantExpiry();
       refresh();
     },
+    hold,
+    back,
     suspend() {
       if (disposed || ended) return;
+      endHold();
       mapped = false;
       waiting = false;
       syncing = false;
@@ -875,6 +968,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       for (const listener of listeners) listener(snapshot());
       listeners.clear();
       settleOpen();
+      endHold();
       cancelGrantExpiry();
       challenge = undefined;
       clearConfirmations();
