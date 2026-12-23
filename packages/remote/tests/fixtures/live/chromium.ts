@@ -22,16 +22,16 @@ const certificates = fileURLToPath(new URL('../../browser-gate/certificates.sh',
 export const locked = (latch: 'recoveryRequired' | 'killed' | 'quarantined') => new InMemoryControlStateStore({
   initial: { brokerGeneration: 1, bootId: 'boot-test', runState: 'running', [latch]: true },
 });
-/** The wide and the phone width, in the folder the browser target mounts. */
+/** The wide, the tablet and the phone width, in the folder the browser target mounts. */
 export const screenshots = async (page: Page, name: string) => {
-  for (const width of [1440, 412]) {
+  for (const width of [1440, 768, 412]) {
     await page.setViewportSize({ width, height: 900 });
     await page.screenshot({ path: `/shots/${name}-${width}.png` });
   }
   await page.setViewportSize({ width: 1440, height: 900 });
 };
 
-export async function liveBrowser(t: TestContext, overrides: MondayRuntimeDeps = {}, locale = 'fr-CA') {
+export async function liveBrowser(t: TestContext, overrides: MondayRuntimeDeps = {}, locale = 'fr-CA', colorScheme: 'light' | 'dark' = 'light') {
   const live = await liveRuntime(t, { REMOTE_PUBLIC_PORT: '8080' }, undefined, overrides);
   const origin = live.config.base.publicOrigin;
   const issuer = live.config.base.oidcIssuer;
@@ -63,7 +63,7 @@ export async function liveBrowser(t: TestContext, overrides: MondayRuntimeDeps =
     args: ['--disable-dev-shm-usage', '--host-resolver-rules=MAP ' + hosts.remote + ' 127.0.0.1,MAP ' + hosts.issuer + ' 127.0.0.1,MAP * ~NOTFOUND,EXCLUDE 127.0.0.1'],
   });
   t.after(() => browser.close());
-  const context = await browser.newContext({ ignoreHTTPSErrors: true, locale, viewport: { width: 1440, height: 900 } });
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, locale, colorScheme, viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
   const confirmPasskey = (target: Page) => target.getByRole('button', { name: 'Passkey', exact: true }).click();
   await page.goto(origin + '/');
