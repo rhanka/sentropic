@@ -3,6 +3,6 @@
   "private": true,
   "version": "0.0.0",
   "dependencies": {
-    "@sentropic/h2a": "0.98.13-rc.6"
+    "@sentropic/h2a": "0.98.13-rc.16"
   }
 }

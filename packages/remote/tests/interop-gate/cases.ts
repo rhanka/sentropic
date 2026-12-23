@@ -154,6 +154,8 @@ async function catalogue(browser: SiteBrowser) {
 
 function open(browser: SiteBrowser, { nodeId, sid }: Awaited<ReturnType<typeof catalogue>>) {
   browser.send({ t: 'term.open', ch: 2, nodeId, sid, mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
+  // The page grants its window with the open: h2a answers for a terminal with output only once it has credit.
+  browser.send({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
 }
 
 function checkForward(workstation: Workstation, identity: Awaited<ReturnType<typeof catalogue>>) {
@@ -257,6 +259,42 @@ async function resumeGeneration(context: Context): Promise<void> {
   }
 }
 
+// The usual share: a terminal that already has output. With `cut`, a first page
+// leaves while its open is still unanswered, then the next one gets everything.
+function opensFilled(cut: boolean) {
+  return async (context: Context): Promise<void> => {
+    const workstation = await serve(context, { terminal: 'available' });
+    const { tap, terminal } = workstation;
+    const screen = terminal.fill(78);
+    const cookie = await ownerSignIn(context.tier);
+    let page = await SiteBrowser.attach(context.tier, cookie);
+    try {
+      let identity = await catalogue(page);
+      if (cut) {
+        open(page, identity);
+        assert.ok(await until(2_000, () => tap.count('broker', 'term.open') === 1), 'the open never reached h2a');
+        page.close();
+        assert.ok(await until(2_000, () => tap.count('broker', 'term.close') === 1), 'the cut open was not retired');
+        page = await SiteBrowser.attach(context.tier, cookie);
+        identity = await catalogue(page);
+      }
+      open(page, identity);
+      const answer = await page.wait((record) => record.t === 'term.opened' || record.t === 'err');
+      assert.deepEqual([answer.t, answer.latestSeq], ['term.opened', 78]);
+      const ch = checkForward(workstation, identity);
+      const shown = () => page.received.filter((record) => record.t === 'term.out')
+        .map((record) => Buffer.from(record.dataB64 as string, 'base64').toString()).join('');
+      assert.ok(await until(5_000, () => shown().length >= screen.length), `the page got ${shown().length} of ${screen.length} characters`);
+      assert.equal(shown(), screen);
+      assert.equal(tap.last('h2a', 'term.opened')?.ch, ch);
+      assert.equal(tap.count('broker', 'hello'), 1, 'the trunk reconnected');
+      assert.equal(page.closeCode, undefined);
+    } finally {
+      page.close();
+    }
+  };
+}
+
 // A person drives the terminal from a signed-in page: no control before the
 // passkey step, every key reaches the terminal once it is confirmed, and none
 // after the release. The checks read the terminal itself, below h2a.
@@ -271,7 +309,6 @@ async function controlsInput(context: Context): Promise<void> {
     const opened = await page.wait((record) => record.t === 'term.opened' || record.t === 'err');
     assert.equal(opened.t, 'term.opened', `page open failed: ${opened.code}`);
     checkForward(workstation, identity);
-    page.send({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
 
     const { sid, generation, incarnation } = identity;
     assert.deepEqual([opened.ch, opened.sid, opened.generation, opened.incarnation], [2, sid, generation, incarnation]);
@@ -381,5 +418,7 @@ export const cases: readonly InteropCase[] = [
   { id: 'b1-err-before-term-opened', phase: 'link', run: errBeforeOpened },
   { id: 'b1-probe-pong-echoes-probe-id', phase: 'link', run: echoesProbeId },
   { id: 'b1-string-generation-resume', phase: 'link', run: resumeGeneration },
+  { id: 'filled-terminal-open', phase: 'link', run: opensFilled(false) },
+  { id: 'filled-terminal-cut-open', phase: 'link', run: opensFilled(true) },
   { id: 'shared-control-input', phase: 'link', run: controlsInput },
 ];

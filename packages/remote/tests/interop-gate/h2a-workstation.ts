@@ -4,6 +4,7 @@
 // the cases with a terminal put `SharedTerminal` underneath the real bridge.
 import { randomUUID } from 'node:crypto';
 import { cpSync, existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Tier } from '../browser-gate/tier.ts';
@@ -51,6 +52,12 @@ class SharedTerminal {
   constructor(socketPath: string) { this.#socketPath = socketPath; }
 
   get held(): boolean { return this.#held; }
+
+  /** Output written before anyone looks; returns the whole of it. */
+  fill(lines: number): string {
+    for (let line = 1; line <= lines; line++) this.#chunks.push({ seq: this.#chunks.length + 1, data: `line ${line}\r\n` });
+    return this.#chunks.map(({ data }) => data).join('');
+  }
 
   state() {
     return {
@@ -141,7 +148,10 @@ export class Workstation {
       wiring.catalogue = wiring.catalogueSource = catalogue;
       wiring.bridge = {
         async connectNativeClient() {
-          if (terminal === 'unavailable') throw new Error('native host went away after discovery');
+          // The native host went away after discovery: nobody listens on its socket any more.
+          if (terminal === 'unavailable') {
+            await new Promise<void>((resolve, reject) => { connect(shared.state().socketPath, resolve).once('error', reject); });
+          }
           return shared.observer();
         },
       };
