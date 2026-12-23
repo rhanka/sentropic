@@ -2221,68 +2221,56 @@ export class RemoteBroker {
       }
     }
 
-    if (!isStillLive()) {
-      // MAJOR-4 / SAT-16: torn down after the `term-ctl-intent` commit —
-      // zero forward, and the correlated refused outcome closes the intent
-      // so reconciliation never appends `uncertain` for a refused acquire.
-      if (ctlOpId && this.#auditGate) {
-        this.#auditGate.recordOutcome('term-ctl-outcome', {
-          opId: ctlOpId,
-          outcome: 'refused',
-          reason: 'revoked-during-audit-wait',
-          nodeId: channel.node.attachment.nodeId,
-          sid: channel.sid,
-          connectionId: browser.id,
-        });
-      }
-      channel.acquireChecking = undefined;
-      return;
-    }
+    // MAJOR-4 / SAT-16: an acquire that is not forwarded closes its intent, so
+    // that reconciliation never appends `uncertain` for it.
+    const closeIntent = (reason: string) => {
+      if (!ctlOpId || !this.#auditGate) return;
+      this.#auditGate.recordOutcome('term-ctl-outcome', {
+        opId: ctlOpId,
+        outcome: 'refused',
+        reason,
+        nodeId: channel.node.attachment.nodeId,
+        sid: channel.sid,
+        connectionId: browser.id,
+      });
+    };
     // §4.3.2 / SAT-16: the full acquire predicate is evaluated a second time
-    // here, and the forward below follows in the SAME synchronous turn. There
-    // is deliberately no `await` between this recheck and `#sendTrunk`.
-    const lateDecision = this.#recheck(channel, browser, channel.acquireGrantSource, false);
-    if (!lateDecision.ok) {
-      // MAJOR-4 / SAT-16: a kill, lease deadline, opt-out or logout during
-      // the audit wait forwards zero bytes; the correlated refused outcome
-      // records exactly that.
-      if (ctlOpId && this.#auditGate) {
+    // here, and the forward follows in the SAME synchronous turn: there is
+    // deliberately no `await` between these checks and `#sendTrunk`. Returns the
+    // lease deadline to forward, or nothing when the request ends here.
+    const lastChecks = (): number | undefined => {
+      if (!isStillLive()) {
+        closeIntent('revoked-during-audit-wait');
+        channel.acquireChecking = undefined;
+        return undefined;
+      }
+      const lateDecision = this.#recheck(channel, browser, channel.acquireGrantSource, false);
+      if (!lateDecision.ok) {
+        // A kill, lease deadline, opt-out or logout during the audit wait
+        // forwards zero bytes, and the refused outcome records exactly that.
         const decisionReason = lateDecision.reason;
-        this.#auditGate.recordOutcome('term-ctl-outcome', {
-          opId: ctlOpId,
-          outcome: 'refused',
-          reason:
-            decisionReason === 'killed' || decisionReason === 'node-quarantined' ||
-            decisionReason === 'recovery-required' || decisionReason === 'not-controller' ||
-            decisionReason === 'stale-incarnation' || decisionReason === 'not-opted-in' ||
-            decisionReason === 'step-up-required'
-              ? 'revoked-during-audit-wait'
-              : this.#refusalReason(lateDecision),
-          nodeId: channel.node.attachment.nodeId,
-          sid: channel.sid,
-          connectionId: browser.id,
-        });
+        closeIntent(
+          decisionReason === 'killed' || decisionReason === 'node-quarantined' ||
+          decisionReason === 'recovery-required' || decisionReason === 'not-controller' ||
+          decisionReason === 'stale-incarnation' || decisionReason === 'not-opted-in' ||
+          decisionReason === 'step-up-required'
+            ? 'revoked-during-audit-wait'
+            : this.#refusalReason(lateDecision),
+        );
+        channel.acquireGrantSource = undefined;
+        fail(this.#refusalReason(lateDecision));
+        return undefined;
       }
-      channel.acquireGrantSource = undefined;
-      return fail(this.#refusalReason(lateDecision));
-    }
-    const leaseExpiresAtMs = this.#lateLeaseDeadline(browser);
-    if (leaseExpiresAtMs === undefined) {
-      // MAJOR-4 / SAT-16: a lease too short after the intent commit is a
-      // refusal, not an `uncertain`: record the correlated outcome.
-      if (ctlOpId && this.#auditGate) {
-        this.#auditGate.recordOutcome('term-ctl-outcome', {
-          opId: ctlOpId,
-          outcome: 'refused',
-          reason: 'lease-too-short',
-          nodeId: channel.node.attachment.nodeId,
-          sid: channel.sid,
-          connectionId: browser.id,
-        });
+      const deadline = this.#lateLeaseDeadline(browser);
+      if (deadline === undefined) {
+        closeIntent('lease-too-short');
+        channel.acquireGrantSource = undefined;
+        fail('lease-too-short');
       }
-      channel.acquireGrantSource = undefined;
-      return fail('lease-too-short');
-    }
+      return deadline;
+    };
+    const leaseExpiresAtMs = lastChecks();
+    if (leaseExpiresAtMs === undefined) return;
 
     channel.acquireChecking = undefined;
     channel.acquireGrantSource = undefined;
