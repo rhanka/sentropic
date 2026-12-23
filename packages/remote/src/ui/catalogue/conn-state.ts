@@ -194,10 +194,3 @@ export const recoveryDialogCopy = {
   keepStopped: 'Rester arrêté',
   revokeKey: 'Révoquer la clé du poste',
 } as const;
-
-export const recoveryErrorCopy = {
-  'refused-state-changed': 'L’état a changé pendant la vérification ; rien n’a été réactivé.',
-  'key-rotation-required': 'La clé du poste est révoquée : renouvelle la paire de clés avant de réessayer.',
-  'recovery-unavailable': 'Récupération indisponible pour le moment (base de données ou audit injoignable). Réessaie.',
-  generic: 'La récupération a échoué. Réessaie.',
-} as const;
