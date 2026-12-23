@@ -27,18 +27,19 @@ const quoted = (text: string): string => makeVisible(text).split('\n').map((line
 
 /** The whole text that will run or be written. Nothing is shortened: what is not shown cannot be accepted. */
 export function questionText(preview: Preview): string {
-  const target = makeVisible(preview.target), detail = preview.detail ? `  (${makeVisible(preview.detail)})` : '';
+  const target = makeVisible(preview.target), [short = '', ...notes] = makeVisible(preview.detail ?? '').split('\n'), detail = short ? `  (${short})` : '';
   if (preview.asks === 'edit') {
     return `\n  ${preview.verb}  ${target}${detail}\n${makeVisible(preview.diff ?? '')}\n  [y] accept   [n] refuse${preview.turn ? '   [a] all edits of this turn' : ''} : `;
   }
   const hidden = countHidden(preview.target), lines = preview.target.split('\n').length;
   const warning = (hidden > 0 ? `\n  Warning: ${hidden} hidden characters, written <U+...>.` : '')
-    + (lines > MANY_LINES ? `\n  Warning: ${lines} lines: read them from the top.` : '');
+    + (lines > MANY_LINES ? `\n  Warning: ${lines} lines: read them from the top.` : '')
+    + notes.map((note) => `\n  Warning: ${note}`).join('');
   const text = `${quoted(preview.target)}${warning}`;
   if (preview.space === 'outside') {
     return `\n  ${preview.verb}  OUTSIDE the closed space: network, Docker and every file of the owner${detail}\n${text}\n  type "outside" to accept, Enter to refuse : `;
   }
-  const more = [preview.network ? 'NETWORK, with the services of this machine' : 'no network', ...(preview.gitWrite ? ['WRITES the git history'] : [])].join(', ');
+  const more = [preview.network ? 'NETWORK: the internet and the services that run on this machine (databases, gateway, agents)' : 'no network', ...(preview.gitWrite ? ['WRITES the git history'] : [])].join(', ');
   return `\n  ${preview.verb}  closed space, ${more}${detail}\n${text}\n  [y] once${canRemember(preview) ? '   [s] this exact command for the session' : ''}   [n] refuse : `;
 }
 
