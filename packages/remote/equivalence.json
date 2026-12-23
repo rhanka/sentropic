@@ -205,6 +205,7 @@
     "tests/fixtures/pipeline/unpinned-run/Makefile",
     "tests/fixtures/pipeline/uv-command/Dockerfile",
     "tests/fixtures/role-names.ts",
+    "tests/fixtures/ui/elements.ts",
     "tests/fixtures/ui/language.ts",
     "tests/fixtures/ui/joined.ts",
     "tests/fixtures/workflows/kubectl-apply.yml",
