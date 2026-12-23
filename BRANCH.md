@@ -42,7 +42,7 @@
   - [x] Confirm scope and exceptions.
 - [ ] **Lot 1 — Client**
   - [x] The ceremony accepts a key held by its caller.
-  - [ ] `enrolOnSite`: known site only, pinned key, typed yes, 10-minute limit, clear endings.
+  - [x] `enrolOnSite`: known site only, pinned key, typed yes, 10-minute limit, clear endings.
   - [ ] `cluster-mesh enroll`: options, private subject file, terminal prompt.
   - [ ] Lot gate: `make typecheck-cluster-mesh lint-cluster-mesh test-cluster-mesh ENV=test-cluster-enroll`
 - [ ] **Lot 2 — Proof on the real routes**
