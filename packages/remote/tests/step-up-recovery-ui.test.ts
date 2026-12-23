@@ -338,16 +338,21 @@ test('should send one stop at a time, from the header or the recovery card, unti
   assert.deepEqual(stops(), [{ revokeKey: false }], 'the first choice alone reaches the server');
   assert.equal(root.querySelector<HTMLElement>('[role="group"][aria-label="Confirm stop all"]')!.hidden, true);
   assert.deepEqual(choices().map((node) => node.disabled), [true, true, true], 'the answer is not read yet');
+  // No passkey window opens while the stop is sent: the two answers would contradict each other.
+  const resume = () => button(root, recoveryButtonLabels['resume-after-unclean']);
+  assert.equal(resume().disabled, true);
+  press(resume());
+  assert.equal(h.popups.length, 0);
 
   // The connection comes back while the answer is read: the new card stays held too.
   socket.emit(connState(recoveryRequired));
-  assert.deepEqual(choices().map((node) => node.disabled), [true, true, true]);
+  assert.deepEqual([...choices(), resume()].map((node) => node.disabled), [true, true, true, true]);
   press(button(root, recoveryDialogCopy.revokeKey));
   press(button(root, messages['stop.confirmRevoke'].en));
   release();
   await flush();
   assert.match(root.textContent!, /Stop active/);
-  assert.deepEqual(choices().map((node) => node.disabled), [false, false, false]);
+  assert.deepEqual([...choices(), resume()].map((node) => node.disabled), [false, false, false, false]);
   button(root, recoveryDialogCopy.revokeKey).click();
   button(root, messages['stop.confirmRevoke'].en).click();
   await flush();
@@ -621,6 +626,29 @@ test('should end the wait at once when a recovery is refused, and ignore the ans
   socket.emit(recoverState('resume-after-unclean'));
   sendReady(h.fixture, h.popups[2]);
   assert.equal(h.popups[2].posted.length, 1);
+});
+
+test('should name the action being confirmed, and say when its window never answered', async (t) => {
+  const h = harness({ quarantineResponse: { status: 202, body: { code: 'step-up-pending', retryAfterMs: 2_000 } } });
+  const shell = await mountShell(h);
+  t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
+  const { root, sockets: [socket] } = h.fixture;
+  const notice = () => root.querySelector('.st-alert__message')!.textContent!;
+  socket.emit(connState(['quarantined', 'recovery-required']));
+  button(root, 'Stop all').click();
+  button(root, recoveryButtonLabels.unquarantine).click();
+  assert.equal(root.querySelector<HTMLElement>('[role="group"][aria-label="Confirm stop all"]')!.hidden, true, 'another choice closes the review');
+  assert.match(notice(), /^Leaving quarantine\. Confirm with your passkey/);
+  socket.emit(recoverState('unquarantine', { expiresAtMs: Date.now() + 1_500 }));
+  await flush();
+  await flush();
+  assert.match(notice(), /^Leaving quarantine\. Checking your passkey/);
+
+  // The window never says that it is ready: nothing was confirmed, and nobody cancelled.
+  h.scheduler.advance(1_500);
+  await flush();
+  assert.equal(notice(), messages['recover.noAnswer'].en);
+  assert.equal(button(root, messages['recover.restart'].en).hidden, false);
 });
 
 test('should keep the help of a blocked window while the check waits, and offer Continue only with a live ticket', async (t) => {
