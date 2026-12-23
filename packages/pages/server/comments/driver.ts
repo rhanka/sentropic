@@ -46,13 +46,27 @@ export const createDriverWithPool = (pool: CommentsPgPool, openControl?: () => C
   },
 });
 
-export const createCommentsPgDriver = (connectionString: string | undefined = process.env.DATABASE_URL): {
+export const createCommentsPgDriver = (connectionString: string | undefined = process.env.DATABASE_URL,
+  log: (message: string) => void = console.error): {
   driver: InjectedPgDriver; close(): Promise<void>;
   withAdvisoryLock<T>(key: string, run: () => Promise<T>): Promise<T>;
 } => {
   if (!connectionString) throw new Error('DATABASE_URL is required');
-  const pg = createRequire(import.meta.url)('pg') as { Pool: new (options: unknown) => CommentsPgPool };
-  const pool = new pg.Pool({ connectionString, max: 8, connectionTimeoutMillis: 2000 });
+  const pg = createRequire(import.meta.url)('pg') as { Pool: new (options: unknown) => CommentsPgPool & {
+    on(event: 'error', listener: () => void): void;
+    on(event: 'connect', listener: (client: { on(event: 'error', listener: () => void): void }) => void): void;
+  } };
+  const openPool = (max: number): CommentsPgPool => {
+    const opened = new pg.Pool({ connectionString, max, connectionTimeoutMillis: 2000 });
+    // pg emits 'error' when the server cuts a connection, and an 'error' without
+    // a listener stops the process. The error itself is never logged.
+    opened.on('error', () => log('Pages comments database connection failed'));
+    // The pool only listens to idle connections. A connection lost while it is
+    // checked out fails its next query, which reports the loss to the caller.
+    opened.on('connect', (client) => client.on('error', () => undefined));
+    return opened;
+  };
+  const pool = openPool(8);
   let control: CommentsPgPool | undefined;
   // Session-level advisory lock held across `run`, acquired before any
   // transaction so a waiting caller's later snapshot cannot predate the
@@ -79,7 +93,7 @@ export const createCommentsPgDriver = (connectionString: string | undefined = pr
   };
   return {
     close: async () => { try { await pool.end(); } finally { await control?.end(); } },
-    driver: createDriverWithPool(pool, () => (control ??= new pg.Pool({ connectionString, max: 1, connectionTimeoutMillis: 2000 }))),
+    driver: createDriverWithPool(pool, () => (control ??= openPool(1))),
     withAdvisoryLock,
   };
 };

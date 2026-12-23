@@ -84,3 +84,37 @@ export function* indexedEntries<V>(tree: Tree<V>): IterableIterator<[string, V]>
   yield [tree.key, tree.value];
   yield* indexedEntries(tree.right);
 }
+
+type Change<V> = readonly [key: string, before: Tree<V>, after: Tree<V>];
+interface Step<V> { readonly node: IndexedNode<V>; readonly opened: boolean; }
+const openTop = <V>(pending: Step<V>[]): void => {
+  const { node: top } = pending.pop()!;
+  if (top.right) pending.push({ node: top.right, opened: false });
+  pending.push({ node: top, opened: true });
+  if (top.left) pending.push({ node: top.left, opened: false });
+};
+
+/** Keys whose value object differs between two roots, in key order. Both
+ * roots are walked together and a subtree held by both is skipped unopened,
+ * so the cost follows the edits between them and not their size. At the same
+ * position the taller side is opened first, and equal heights open both. */
+export function* changedIndexed<V>(before: Tree<V>, after: Tree<V>): IterableIterator<Change<V>> {
+  const left: Step<V>[] = before ? [{ node: before, opened: false }] : [];
+  const right: Step<V>[] = after ? [{ node: after, opened: false }] : [];
+  while (left.length > 0 || right.length > 0) {
+    const a = left.at(-1);
+    const b = right.at(-1);
+    if (a && b && a.opened === b.opened && a.node === b.node) { left.pop(); right.pop(); continue; }
+    const leftHeight = a && !a.opened ? a.node.height : 0;
+    const rightHeight = b && !b.opened ? b.node.height : 0;
+    if (leftHeight > 0 || rightHeight > 0) {
+      if (leftHeight >= rightHeight) openTop(left);
+      if (rightHeight >= leftHeight) openTop(right);
+      continue;
+    }
+    if (a && (!b || a.node.key < b.node.key)) { left.pop(); yield [a.node.key, a.node, null]; continue; }
+    if (b && (!a || b.node.key < a.node.key)) { right.pop(); yield [b.node.key, null, b.node]; continue; }
+    left.pop(); right.pop();
+    if (a!.node.value !== b!.node.value) yield [a!.node.key, a!.node, b!.node];
+  }
+}

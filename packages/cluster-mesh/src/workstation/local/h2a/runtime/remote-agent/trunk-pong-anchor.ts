@@ -1,0 +1,85 @@
+/**
+ * H7 (ruling Q6, REVIEW amendment 10): the durable `CLOCK_BOOTTIME` reading the
+ * broker's pong window is measured from.
+ *
+ * The window the broker enforces starts at its own heartbeat scheduling and is
+ * refreshed by every `pong` it receives, so the freshest proof this workstation
+ * ever gave is either its `ready` or a later `pong` -- `max(readyBootMs,
+ * lastPongSentBootMs)`, which one monotone reading covers.
+ *
+ * It has to be DURABLE because the process that has to wait is often not the one
+ * that learned the reading: a worker killed by a crash, a host rebooted after a
+ * power loss or a `SIGKILL` leaves no in-memory anchor behind, and dialling
+ * blind into a link the broker still holds is what durably quarantines this
+ * node. A clean stop removes the file instead: a `bye` and a close mean the
+ * broker dropped the link, so the next worker must not wait for anything.
+ */
+
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { dirname, join } from "node:path";
+
+export const REMOTE_TRUNK_PONG_ANCHOR_FILENAME = "trunk-pong-anchor.json" as const;
+
+export function resolveTrunkPongAnchorPath(root: string): string {
+  return join(root, "remote-control", REMOTE_TRUNK_PONG_ANCHOR_FILENAME);
+}
+
+/** The last `CLOCK_BOOTTIME` reading this node proved liveness at, or `null`. */
+export function readTrunkPongAnchorBootMs(root: string): number | null {
+  let raw: string;
+  try {
+    raw = readFileSync(resolveTrunkPongAnchorPath(root), "utf8");
+  } catch {
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const rec = parsed as Record<string, unknown>;
+  if (Object.keys(rec).length !== 1) return null;
+  const bootMs = rec["lastPongSentBootMs"];
+  if (typeof bootMs !== "number" || !Number.isFinite(bootMs) || bootMs < 0) return null;
+  return bootMs;
+}
+
+/**
+ * Record a newer reading. Written through a temporary file and renamed, so a
+ * crash mid-write leaves the previous anchor rather than half a number -- the
+ * direction that fails closed.
+ */
+export function publishTrunkPongAnchorBootMs(root: string, bootMs: number): void {
+  if (!Number.isFinite(bootMs) || bootMs < 0) return;
+  const previous = readTrunkPongAnchorBootMs(root);
+  if (previous !== null && previous >= bootMs) return;
+  const path = resolveTrunkPongAnchorPath(root);
+  const dir = dirname(path);
+  const tmp = `${path}.${randomUUID()}.tmp`;
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(tmp, `${JSON.stringify({ lastPongSentBootMs: bootMs })}\n`, { mode: 0o600 });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, path);
+  } catch {
+    // A hold-off this workstation cannot record is one the next worker cannot
+    // honour; it is not a reason to fail the link that is working right now.
+    try {
+      rmSync(tmp, { force: true });
+    } catch {
+      // nothing else to clean
+    }
+  }
+}
+
+/** A clean stop: the broker dropped the link, so nothing is owed. */
+export function clearTrunkPongAnchor(root: string): void {
+  try {
+    rmSync(resolveTrunkPongAnchorPath(root), { force: true });
+  } catch {
+    // absent is the goal
+  }
+}

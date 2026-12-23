@@ -9,10 +9,18 @@
     "outDir": "dist",
     "rootDir": "src",
     "strict": true,
+    "allowJs": true,
+    "checkJs": false,
+    "noEmitOnError": true,
+    "isolatedModules": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["src/**/*.ts"],
+  "include": [
+    "src/**/*.ts",
+    "src/workstation/local/h2a/**/*.js",
+    "src/workstation/local/h2a/**/*.mjs"
+  ],
   "exclude": ["dist", "node_modules", "tests"]
 }

@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { test, type TestContext } from 'node:test';
 import pg from 'pg';
 import { PLATFORM_PRINCIPAL, PUBLIC_PRINCIPAL } from '@sentropic/artifacts/server/access';
+import { createOidcSession } from '../server/adapters/oidc.ts';
 import { createPagesServer } from '../server/app.ts';
 import type { SiteActor } from '../server/ports.ts';
 import { openPagesArtifacts } from '../server/v1/artifacts.ts';
@@ -13,7 +14,7 @@ import { createPagesReader } from '../server/v1/reader.ts';
 import { createPagesSharing, principalOf } from '../server/v1/sharing.ts';
 import { startFakeIdp } from './fixtures/v0/oidc.ts';
 import { importEmptyPreprod } from './fixtures/v0/empty-import.ts';
-import { client, cookie, grantName, nonceName, rawBase, sameOrigin, signIn, site } from './fixtures/v0/server-http.ts';
+import { client, cookie, grantName, nonceName, rawBase, sameOrigin, signIn, site, streamPublish } from './fixtures/v0/server-http.ts';
 
 const databaseUrl = process.env.DATABASE_URL;
 const storageScopeId = 'pages-preprod';
@@ -100,6 +101,7 @@ async function fixture(t: TestContext) {
     await pool.query('INSERT INTO artifacts.artifact_current (artifact_id,release_id) VALUES ($1,$2)', [artifactId, releaseId]);
   }
 
+  let port = 0;
   async function start() {
     const server = createPagesServer({ env: { ...env } });
     close.push(() => new Promise<void>((resolve, reject) => {
@@ -110,12 +112,27 @@ async function fixture(t: TestContext) {
     await once(server, 'listening');
     const address = server.address();
     assert.ok(address && typeof address !== 'string');
-    return client(address.port);
+    port = address.port;
+    return client(port);
   }
   const call = await start();
   const login = (actor: SiteActor) => signIn(call, (url) => idp.authorize(url, {
     claims: { sub: actor.sub, email: actor.email, name: actor.name },
   }));
+  // The cookie a v0 pod issued before the v1 cutover: same key, no v1 audience.
+  async function legacyLogin(actor: SiteActor) {
+    const legacy = createOidcSession({ siteOrigin: site, issuer: idp.issuer, sessionEncryptionKey: Buffer.alloc(32, 1) });
+    const pair = (response: Response, name: string) =>
+      response.headers.getSetCookie().find((value) => value.startsWith(name + '='))!.split(';', 1)[0];
+    const begun = await legacy.login(new Request(site + '/auth/login'));
+    const callback = await idp.authorize(new URL(begun.headers.get('location')!), {
+      claims: { sub: actor.sub, email: actor.email, name: actor.name },
+    });
+    const signed = await legacy.callback(new Request(callback, { headers: { Cookie: pair(begun, '__Host-pages_preauth') } }));
+    const session = pair(signed, '__Host-pages_session');
+    assert.equal((await legacy.session(new Request(site, { headers: { Cookie: session } })))?.sub, actor.sub);
+    return session;
+  }
   const post = (path: string, session: string, body: object) => call(path, {
     method: 'POST', headers: { ...sameOrigin(site), Cookie: session, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
@@ -142,13 +159,80 @@ async function fixture(t: TestContext) {
     return releaseId as string;
   }
 
-  return { pool, host: artifacts.readerHost, call, start, login, post, owner, viewer, admin, setAccess, publishB, reads,
+  const stream = (headers: Record<string, string>, path?: string) =>
+    streamPublish(port, headers, Array<Buffer>(8).fill(Buffer.alloc(64 * 1024, 0x61)), { path });
+
+  return { pool, host: artifacts.readerHost, call, start, login, legacyLogin, stream, post, owner, viewer, admin, setAccess, publishB, reads,
     async userRef(actor: SiteActor) {
       const principal = await artifacts.directory.describePrincipal(storageScopeId, principalOf(actor));
       assert.ok(principal);
       return principal.userRef;
     } };
 }
+
+test('v1 publishing follows the principal directory and every refusal survives a large body',
+  { skip: !databaseUrl && 'Run test-pages-db' }, async (t) => {
+    const f = await fixture(t);
+    const principal = principalOf(f.viewer);
+    const rows = async () => (await f.pool.query(
+      'SELECT approved FROM pages_app.artifact_principals WHERE actor_id=$1', [principal])).rows;
+    const publish = async (session: string, origin: Record<string, string> = sameOrigin(site)) => {
+      const { status, body } = await f.stream({ ...origin, ...(session && { Cookie: session }) });
+      return status === 201 ? status : [status, JSON.parse(body).code];
+    };
+    const pages = async (session: string) => (await f.call('/api/pages', { headers: { Cookie: session } })).status;
+
+    // A pre-cutover cookie is no v1 session at all: it asks for a sign-in and provisions nothing.
+    const legacy = await f.legacyLogin(f.viewer);
+    assert.equal(await pages(legacy), 401);
+    assert.deepEqual(await publish(legacy), [401, 'unauthorized']);
+    assert.deepEqual(await rows(), []);
+
+    // Every v1 sign-in writes the directory row before it issues the session.
+    const session = await f.login(f.viewer);
+    assert.deepEqual(await rows(), [{ approved: true }]);
+    assert.equal(await publish(session), 201);
+
+    assert.deepEqual(await publish(''), [401, 'unauthorized']);
+    assert.deepEqual(await publish(session, { Origin: 'https://studio.example.test', 'Sec-Fetch-Site': 'same-site' }), [403, 'origin_forbidden']);
+    // A shell probe without browser headers gets this 403 whatever its session is.
+    assert.deepEqual(await publish(session, {}), [403, 'origin_forbidden']);
+
+    // The session stays readable while the directory refuses to publish.
+    await f.pool.query('UPDATE pages_app.artifact_principals SET approved=false WHERE actor_id=$1', [principal]);
+    assert.equal(await pages(session), 200);
+    assert.deepEqual(await publish(session), [403, 'forbidden']);
+    assert.deepEqual(await rows(), [{ approved: false }]);
+
+    // Removing the row revokes the live session's rights; only a sign-in, which
+    // checks the account with the IdP again, may restore them.
+    await f.pool.query('DELETE FROM pages_app.artifact_attempts WHERE actor_id=$1', [principal]);
+    await f.pool.query('DELETE FROM pages_app.artifact_principals WHERE actor_id=$1', [principal]);
+    assert.deepEqual(await publish(session), [403, 'forbidden']);
+    assert.deepEqual(await rows(), []);
+    assert.equal(await publish(await f.login(f.viewer)), 201);
+  });
+
+test('a refused large JSON publish stays readable on the API and MCP routes',
+  { skip: !databaseUrl && 'Run test-pages-db' }, async (t) => {
+    const f = await fixture(t);
+    const session = await f.login(f.owner);
+    const json = { 'Content-Type': 'application/json' };
+    const foreign = { ...json, Origin: 'https://studio.example.test', 'Sec-Fetch-Site': 'cross-site' };
+    const api = ['/api/artifacts_publish', '/api/artifacts_publish_bundle', '/api/artifacts_publish_bundle_v2'];
+    for (const path of api) {
+      const anonymous = await f.stream({ ...json, ...sameOrigin(site) }, path);
+      assert.deepEqual([anonymous.status, JSON.parse(anonymous.body)], [401, { code: 'unauthorized' }], path);
+    }
+    const mcp = '/api/v1/mcp/apps/pages';
+    const challenged = await f.stream(json, mcp);
+    assert.equal(challenged.status, 401);
+    assert.match(String(challenged.headers['www-authenticate']), /^Bearer /);
+    for (const path of [...api, mcp]) {
+      const forged = await f.stream({ ...foreign, Cookie: session }, path);
+      assert.deepEqual([forged.status, JSON.parse(forged.body)], [403, { code: 'origin_forbidden' }], path);
+    }
+  });
 
 test('invitation redemption, package ACL lifetime, comments authority and audited moderation',
   { skip: !databaseUrl && 'Run test-pages-db' }, async (t) => {

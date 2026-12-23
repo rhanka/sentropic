@@ -118,7 +118,7 @@ describe('compiled capability profile', () => {
     const args = { artifactId: '123e4567-e89b-12d3-a456-426614174000', idempotencyKey: 'key',
       files: [{ path: 'a', mimeType: 'text/html', text: 'a' }] };
     expect(compiled.validate('artifacts_publish', args).files)
-      .toEqual([{ path: 'a', mimeType: 'text/html', bytes: [97] }]);
+      .toEqual([{ path: 'a', mimeType: 'text/html', bytes: Uint8Array.of(97) }]);
     expect(() => compiled.validate('artifacts_publish', { ...args,
       files: [{ ...args.files[0], text: 'ab' }] })).toThrow();
   });

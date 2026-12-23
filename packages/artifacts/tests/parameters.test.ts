@@ -77,7 +77,7 @@ describe('effective Radar arguments', () => {
   it('should apply effective defaults for minimal ensure, publish and list', () => {
     expect(validate('artifacts_ensure', ensure())).toEqual({ ...ensure(), parameters: {} });
     expect(validate('artifacts_publish', publish())).toEqual({ ...publish(), profile: {},
-      files: [{ path: 'index.html', mimeType: 'text/html', bytes: [] }] });
+      files: [{ path: 'index.html', mimeType: 'text/html', bytes: new Uint8Array() }] });
     expect(validate('artifacts_list', {})).toEqual({ limit: 20, offset: 0 });
     expect(validate('artifacts_get', { artifactId: id })).toEqual({ artifactId: id });
   });

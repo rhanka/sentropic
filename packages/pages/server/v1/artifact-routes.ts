@@ -1,9 +1,11 @@
 import { projectArtifactHttpOutcome, type ArtifactApp } from '@sentropic/artifacts/http';
 import { ARTIFACTS_TOOL_DEFINITIONS, createArtifactsManifest, type ArtifactsToolName } from '@sentropic/artifacts/mcp-core';
 import { parseUploadPageCookie, renderUploadPageDocument } from '@sentropic/artifacts/server/upload-page';
+import { TEXT_MIME_RE } from '@sentropic/artifacts/server/mime';
 import { McpAuthError, type McpAuth } from '@sentropic/mcp-auth';
 import { userKeyFor } from '../adapters/s3.ts';
 import type { SiteActor } from '../ports.ts';
+import { largeBodyBytes, maxEditedOtherBytes, maxEditedTextBytes } from '../body-admission.ts';
 import type { createPagesArtifactApplication } from './artifact-application.ts';
 import { deleteConfirmationPath } from './delete-confirmation.ts';
 import type { PagesComments } from '../comments/comments.ts';
@@ -11,6 +13,7 @@ import { COMMENTS_LIST_TOOL_NAME, commentsListTool, runCommentsList } from './co
 import { verifyPagesMcpActor } from './mcp-auth.ts';
 
 const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
+const uploadIdPattern = new RegExp(`^${uuid}$`);
 const uploadPath = new RegExp(`^/api/v1/artifacts/upload/(${uuid})(/exchange|/files|/files/(${uuid})/commit)?$`);
 const confirmationPath = new RegExp(`^${deleteConfirmationPath}(${uuid})$`);
 export const pagesMcpPath = '/api/v1/mcp/apps/pages';
@@ -20,6 +23,12 @@ const writeScope = 'pages:artifacts:write';
 
 type Application = ReturnType<typeof createPagesArtifactApplication>;
 type Actor = SiteActor & { scopes: readonly string[] };
+type Turn = (owner: string) => Promise<void>;
+/**
+ * Gives the JSON of the request to `take`. Its objects last only as long as `take` keeps them. When `take` calls
+ * `again`, the bytes stay, outside the heap, and the next call parses them once more.
+ */
+export type ReadJson = <T>(take: (input: Record<string, unknown>, again: () => void) => T) => Promise<T>;
 export type PagesArtifactHost = Pick<Application, 'profile' | 'confirmation' | 'upload'> & {
   storageScopeId: string;
   actor(request: Request): Promise<Actor | null>;
@@ -27,9 +36,31 @@ export type PagesArtifactHost = Pick<Application, 'profile' | 'confirmation' | '
 };
 
 const error = (status: number, code: string) => Response.json({ code }, { status });
+/** The database holds one staged file for each path of an artifact. */
+const pathIsStaged = (cause: unknown) => cause instanceof Error && 'code' in cause && cause.code === '23505' &&
+  'constraint' in cause && cause.constraint === 'staged_files_artifact_id_path_key';
 const scopeFor = (name: ArtifactsToolName) => ARTIFACTS_TOOL_DEFINITIONS[name].mutability === 'read-only' ? readScope : writeScope;
 
 type CommentsReader = Pick<PagesComments<SiteActor>, 'enabled' | 'listArtifactComments'>;
+
+/** What a call asks of the stored files. Only this stays in the heap while the call waits: its JSON is parsed again after. */
+type StorageNeed = { edits: boolean; uploadId?: string; artifactId?: string; releaseId?: string };
+const text = (value: unknown) => typeof value === 'string' ? value : undefined;
+
+/** Undefined, unless the call reads whole files back from the storage: they weigh as much as their upload did. */
+function storageNeed(name: unknown, input: unknown): StorageNeed | undefined {
+  const args = (input ?? {}) as Record<string, unknown>;
+  const artifactId = text(args.artifactId);
+  switch (name) {
+    case 'artifacts_commit_upload': return { edits: false, uploadId: text(args.uploadId) };
+    case 'artifacts_revert': return { edits: false, artifactId, releaseId: text(args.targetReleaseId) };
+    case 'artifacts_publish':
+      return args.edits === undefined ? undefined : { edits: true, artifactId, releaseId: text(args.expectedCurrentReleaseId) };
+    case 'artifacts_publish_bundle':
+    case 'artifacts_publish_bundle_v2':
+      return args.assets !== undefined || args.keepUnmodifiedPaths === true ? { edits: false } : undefined;
+  }
+}
 
 export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = false, browserUpload = false,
   mcpAuth: McpAuth | null = null, comments: CommentsReader | null = null) {
@@ -48,8 +79,58 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
   const mcpTools = new Map<string, { name: string }>([...tools, [COMMENTS_LIST_TOOL_NAME, commentsListTool]]);
   const mcpTool = (name: string) => name === COMMENTS_LIST_TOOL_NAME;
 
-  async function mcp(request: Request, actor: Actor, read: () => Promise<Record<string, unknown>>) {
-    const message = await read();
+  // The place for large bodies also covers bytes read from the storage. A call whose files are known to
+  // be small does without it, so that it never waits: a small staged file, a revert to a small release or
+  // an edit of one. Their size comes from the storage; everywhere else it is only declared, or not known
+  // before the bytes are loaded.
+  // Returns the refusal of an edit whose release would end the process.
+  async function claimStorage({ edits, uploadId, artifactId, releaseId }: StorageNeed, actor: Actor, turn: Turn) {
+    if (uploadId !== undefined && await isSmallUpload(uploadId)) return;
+    const release = artifactId !== undefined && releaseId !== undefined ? await releaseSize(artifactId, releaseId, actor) : undefined;
+    if (edits && release && release.text / maxEditedTextBytes + release.other / maxEditedOtherBytes > 1) {
+      return Response.json({ code: 'release_too_large_to_edit', message: 'The files of this version are too large to edit in place: ' +
+        `at most ${maxEditedTextBytes / 2 ** 20} MiB of text or ${maxEditedOtherBytes / 2 ** 20} MiB of other files, counted together. ` +
+        'Publish the whole page again with signed uploads (artifacts_create_upload) or with the publication form.' }, { status: 413 });
+    }
+    // An edit of another release than the current one ends in a conflict, which loads the current one.
+    if (release && release.text + release.other <= largeBodyBytes && (!edits || await isCurrent(artifactId, releaseId, actor))) return;
+    await turn(userKeyFor(actor.iss, actor.sub));
+  }
+
+  // The signed upload address accepts exactly this number of bytes.
+  async function isSmallUpload(uploadId: string) {
+    const session = uploadIdPattern.test(uploadId) ? await host.upload.sessions.get(uploadId) : undefined;
+    return session !== undefined && session.maxSize <= largeBodyBytes;
+  }
+
+  async function releaseSize(artifactId: string, releaseId: string, actor: Actor) {
+    const size = { text: 0, other: 0 };
+    let cursor: string | undefined;
+    do {
+      const listed = await host.invoke('artifacts_list_assets',
+        { artifactId, releaseId, state: 'released', limit: 100, ...(cursor && { cursor }) }, actor);
+      if (!listed.ok) return;
+      const page = listed.result.body as { releaseId?: string; nextCursor?: string; assets: { mimeType: string; size: number }[] };
+      if (page.releaseId !== releaseId) return;
+      for (const file of page.assets) size[TEXT_MIME_RE.test(file.mimeType) ? 'text' : 'other'] += file.size;
+      cursor = page.nextCursor;
+    } while (cursor);
+    return size;
+  }
+
+  async function isCurrent(artifactId: unknown, releaseId: unknown, actor: Actor) {
+    const found = await host.invoke('artifacts_list_assets', { artifactId, state: 'released', limit: 1 }, actor);
+    return found.ok && (found.result.body as { releaseId?: string }).releaseId === releaseId;
+  }
+
+  async function mcp(request: Request, actor: Actor, read: ReadJson, turn: Turn) {
+    const { message, need } = await read((input, again) => {
+      const { name, arguments: args } = (input.params ?? {}) as Record<string, unknown>;
+      const need = input.method === 'tools/call' ? storageNeed(name, args) : undefined;
+      if (!need) return { message: input };
+      again();
+      return { need, message: { jsonrpc: input.jsonrpc, id: input.id, method: input.method, params: { name } } as Record<string, unknown> };
+    });
     const id = message.id;
     const failure = (code: number, message: string) => Response.json({
       jsonrpc: '2.0', id: typeof id === 'string' || typeof id === 'number' ? id : null, error: { code, message },
@@ -101,7 +182,10 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
         }
         if (readOnly && !allowedDuringCutover(name)) return error(503, 'pages_read_only');
         if (!uploadPageEnabled(name)) return error(503, 'browser_upload_unavailable');
-        const result = await host.invoke(name, args.arguments ?? {}, actor);
+        const refused = need && await claimStorage(need, actor, turn);
+        if (refused) return refused;
+        const input = need ? await read(({ params }) => (params as Record<string, unknown>).arguments) : args.arguments;
+        const result = await host.invoke(name, input ?? {}, actor);
         const projected = projectArtifactHttpOutcome(result, true).body;
         return reply({ isError: !result.ok, structuredContent: projected,
           content: [{ type: 'text', text: JSON.stringify(projected) }] });
@@ -111,7 +195,7 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
   }
 
   async function upload(request: Request, actor: Actor, match: RegExpExecArray,
-    read: () => Promise<Record<string, unknown>>) {
+    read: ReadJson, turn: Turn) {
     const { origin } = new URL(request.url);
     const [ , pageSessionId, operation, uploadId ] = match;
     const method = request.method;
@@ -143,7 +227,7 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
         } });
       }
       if (method === 'POST' && operation === '/exchange') {
-        const { token } = await read();
+        const token = await read((input) => input.token);
         if (typeof token !== 'string' || !token) return error(400, 'invalid_request');
         const exchanged = await service.exchange({ pageSessionId, token, origin });
         return Response.json({ ok: true, maxAgeSeconds: exchanged.maxAgeSeconds }, {
@@ -164,7 +248,9 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
           ({ uploadId, path, mimeType, size, digest })),
       });
       if (method !== 'POST' || (operation !== '/files' && !uploadId)) return error(405, 'method_not_allowed');
-      const { path, mimeType, size, digest, idempotencyKey } = await read();
+      // Only these fields: the request may wait for its turn.
+      const { path, mimeType, size, digest, idempotencyKey } = await read((input) =>
+        ({ path: input.path, mimeType: input.mimeType, size: input.size, digest: input.digest, idempotencyKey: input.idempotencyKey }));
       if (typeof path !== 'string' || typeof mimeType !== 'string' || typeof size !== 'number') {
         return error(400, 'invalid_request');
       }
@@ -173,9 +259,14 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
         return Response.json(file, { status: 201 });
       }
       if (typeof digest !== 'string' || typeof idempotencyKey !== 'string') return error(400, 'invalid_request');
+      if (!await isSmallUpload(uploadId)) await turn(userKeyFor(actor.iss, actor.sub));
       const committed = await service.commitFile({ ...call, path, mimeType, size, digest, idempotencyKey, uploadId });
       return Response.json({ path, mimeType, size, digest, uploadId: committed.uploadId });
     } catch (cause) {
+      if (pathIsStaged(cause)) {
+        return Response.json({ code: 'path_already_staged',
+          message: 'A file is already staged at this path. Commit the same upload again with another path.' }, { status: 409 });
+      }
       const message = cause instanceof Error ? cause.message : '';
       if (/expired/.test(message)) return error(410, 'page_expired');
       if (/not open|idempotency conflict/.test(message)) return error(409, 'page_conflict');
@@ -186,7 +277,9 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     }
   }
 
-  return async (request: Request, read: () => Promise<Record<string, unknown>>): Promise<Response | undefined> => {
+  /** `turn` waits for the single place for large bodies, and throws when it does not come in time. */
+  return async (request: Request, read: ReadJson,
+    turn: Turn = async () => undefined): Promise<Response | undefined> => {
     const url = new URL(request.url);
     const path = url.pathname;
     const uploadMatch = uploadPath.exec(path);
@@ -223,19 +316,19 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
         return mcpAuth.challenge(new McpAuthError(403, 'insufficient_scope',
           'Missing required scope.', { requiredScopes: [readScope] }));
       }
-      return mcp(request, actor, read);
+      return mcp(request, actor, read, turn);
     }
     const actor = await host.actor(request);
     if (!actor) return path === pagesMcpPath
       ? new Response(null, { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } }) : error(401, 'unauthorized');
     if (path === pagesMcpPath) {
       if (!actor.scopes.some((scope) => scope === readScope || scope === writeScope)) return error(403, 'insufficient_scope');
-      return mcp(request, actor, read);
+      return mcp(request, actor, read, turn);
     }
     if (uploadMatch || confirmationMatch) {
       if (!actor.scopes.includes(writeScope)) return error(403, 'forbidden');
       if (readOnly) return error(503, 'pages_read_only');
-      if (uploadMatch) return browserUpload ? upload(request, actor, uploadMatch, read) : error(503, 'browser_upload_unavailable');
+      if (uploadMatch) return browserUpload ? upload(request, actor, uploadMatch, read, turn) : error(503, 'browser_upload_unavailable');
       const ref = confirmationMatch![1];
       const actorId = userKeyFor(actor.iss, actor.sub);
       if (method === 'POST') return await host.confirmation.approve(ref, actorId)
@@ -255,9 +348,17 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     if (!actor.scopes.includes(scopeFor(name))) return error(403, 'forbidden');
     if (readOnly && !allowedDuringCutover(name)) return error(503, 'pages_read_only');
     if (!uploadPageEnabled(name)) return error(503, 'browser_upload_unavailable');
-    const { workspaceRef, ...args } = method === 'GET' ? Object.fromEntries(url.searchParams) : await read();
+    const take = ({ workspaceRef, ...args }: Record<string, unknown>, again?: () => void) => {
+      const need = again && storageNeed(name, args);
+      if (need) again();
+      return need ? { workspaceRef, need } : { workspaceRef, args };
+    };
+    const { workspaceRef, need, args = {} } = method === 'GET' ? take(Object.fromEntries(url.searchParams)) : await read(take);
     if (workspaceRef !== undefined && workspaceRef !== 'personal') return error(403, 'forbidden');
-    const result = projectArtifactHttpOutcome(await host.invoke(name, args, actor), true);
+    const refused = need && await claimStorage(need, actor, turn);
+    if (refused) return refused;
+    const input = need ? await read(({ workspaceRef: _checked, ...given }) => given) : args;
+    const result = projectArtifactHttpOutcome(await host.invoke(name, input, actor), true);
     return Response.json(result.body, { status: result.status });
   };
 }

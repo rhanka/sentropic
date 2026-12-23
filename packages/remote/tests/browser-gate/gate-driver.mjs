@@ -2,8 +2,8 @@
 // RC3 browser gate driver: a real Chromium against the candidate image through
 // the tier edge, with the identity provider on its own origin.
 //   sign-in, success (plus a visible terminal), refusal, cancellation, two tabs at once, then
-//   challenge expiry and installed-grant expiry, waited for together on two pages.
-// Every ceremony that ends without control, or loses it, must leave the input
+//   challenge expiry and control outliving its passkey proof, waited for together on two pages.
+// Every ceremony that ends without control, and every release, must leave the input
 // disabled and nothing typed may reach the workstation.
 //
 // Started by scripts/candidate-gate.sh. One PASS line per ceremony; a failure
@@ -32,10 +32,9 @@ const copy = {
   granted: 'You have control',
   released: 'Viewing only',
   refused: 'Someone recently used this terminal locally',
-  grantInvalidated: 'Autorisation de contrôle révoquée sur cette connexion. Reprends le contrôle avec une nouvelle confirmation passkey.',
 };
 
-// The acquire challenge and the control grant both live 300 s.
+// The acquire challenge and the passkey proof both live 300 s.
 const ttlMs = 300_000;
 const ttlWaitMs = ttlMs + 120_000;
 
@@ -237,6 +236,8 @@ async function signIn(page) {
   assert.equal(page.url(), `${origin}/`);
   assert.equal(await page.locator('.st-appShell--workspace').count(), 1);
   assert.equal(await page.locator('.remote-signin, .remote-cta').count(), 0);
+  // The label comes from cm_identity: the workstation only sends the workspace id.
+  assert.match(await page.locator('.st-navGroup[data-workspace-id="ws-gate"]').textContent(), /Gate Workspace/u);
   const font = await page.evaluate(async () => {
     const faces = await document.fonts.load('16px Inter');
     return { loaded: faces.length, family: getComputedStyle(document.body).fontFamily };
@@ -266,7 +267,36 @@ async function acquire(page, shell) {
 }
 
 async function success(page) {
-  await acquire(page, shells.main);
+  const [bootstrap] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname ===
+      '/api/v1/chat/sessions/' + encodeURIComponent(shells.main.sid) + '/bootstrap'),
+    acquire(page, shells.main),
+  ]);
+  assert.equal(bootstrap.status(), 200, 'chat bootstrap must reach the authenticated API through the edge');
+  assert.equal(bootstrap.headers()['sentropic-chat-protocol'], '1');
+  const viewport = page.viewportSize();
+  const terminal = await page.locator('#terminal-panel').elementHandle();
+  for (const width of [1440, 1024, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    // The Chromium resize event and ResizeObserver run after setViewportSize resolves.
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    assert.equal(await page.locator('st-chat-code-workspace').count(), 1);
+    assert.equal(await page.locator('main#main-panel').count(), 1);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+  }
+  await page.getByRole('button', { name: 'Conversation', exact: true }).click();
+  const draft = page.locator('st-chat-composer textarea');
+  await draft.fill('unsent local text');
+  await page.getByRole('button', { name: 'Sessions', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Terminal', exact: true }).click();
+  assert.ok(await terminal.evaluate(node => node === document.getElementById('terminal-panel')));
+  await page.getByRole('button', { name: 'Conversation', exact: true }).click();
+  assert.equal(await draft.inputValue(), 'unsent local text');
+  await draft.fill('');
+  await page.getByRole('button', { name: 'Terminal', exact: true }).click();
+  await page.setViewportSize(viewport);
+  await assertInput(page);
   const input = page.locator('.st-chatComposer input');
   await input.fill('echo RC3-PROMPT-$((40+2))');
   await input.press('Enter');
@@ -365,19 +395,25 @@ async function grantInstall(page) {
   assert.ok((await eventsOf('term-in', shells.grant.sid)).length > before, 'the grant delivers input');
 }
 
-// A grant that was installed and used lapses on its own, with no user action.
-async function grantExpiry(page) {
-  // Most of the lifetime later it still does, so what follows is the expiry.
-  await sleep(ttlMs - 60_000 - (Date.now() - grantedAt));
-  await assertInput(page);
+// Control outlives the proof that opened it, and comes back in one tap after a release.
+async function controlLasts(page) {
+  await sleep(ttlMs + 10_000 - (Date.now() - grantedAt));
   assert.equal(await statusOf(page).textContent(), copy.granted);
-  await waitStatus(page, copy.grantInvalidated, ttlWaitMs);
-  console.log(`installed grant expired after ${Math.round((Date.now() - grantedAt) / 1000)} s`);
-  await assertNoInput(page, shells.grant);
-  // Only a new passkey confirmation brings control back.
-  await confirmPasskey(await takeControl(page));
-  await waitStatus(page, copy.granted, 20_000);
   await assertInput(page);
+  await typeInTerminal(page, 'echo LASTS-$((40+2))');
+  await assertVisibleOutput(page, 'LASTS-42');
+  console.log(`still in control ${Math.round((Date.now() - grantedAt) / 1000)} s after the passkey`);
+
+  await page.getByRole('button', { name: 'Release control', exact: true }).click();
+  await waitStatus(page, copy.released, 15_000);
+  await assertNoInput(page, shells.grant);
+  let popups = 0;
+  page.on('popup', () => { popups++; });
+  await page.getByRole('button', { name: 'Take control', exact: true }).click();
+  await waitStatus(page, copy.granted, 20_000);
+  await typeInTerminal(page, 'echo AGAIN-$((40+2))');
+  await assertVisibleOutput(page, 'AGAIN-42');
+  assert.equal(popups, 0, 'taking control back asks for no passkey');
   await closeTerminal(page);
 }
 
@@ -418,9 +454,9 @@ try {
   await run('cancellation', page, cancellation);
   await run('concurrent-tabs', page, (first) => concurrentTabs(first, second));
   // A browser holds one step-up ceremony at a time (one `__Host-…_stepup` cookie):
-  // the grant is in place before the next ceremony opens, then both lapse together.
+  // the grant is in place before the next ceremony opens, then both proofs lapse together.
   await run('grant-install', second, grantInstall);
-  await Promise.all([run('challenge-expiry', page, challengeExpiry), run('grant-expiry', second, grantExpiry)]);
+  await Promise.all([run('challenge-expiry', page, challengeExpiry), run('control-lasts', second, controlLasts)]);
   assert.equal((await eventsOf('issuer-saw-cookie')).length, 0, 'no Remote cookie reaches the identity provider');
   assert.equal((await eventsOf('issuer-refused')).length, 0);
   assert.deepEqual(policyRefusals(), []);

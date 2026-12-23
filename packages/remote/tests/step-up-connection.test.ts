@@ -485,7 +485,7 @@ test('should disable write controls immediately when the grant is invalidated on
   bus.complete();
   await flushMicrotasks();
   socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 7 });
-  const input = fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send prompt or reply"]')!;
+  const input = fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send line to terminal"]')!;
   assert.equal(input.disabled, false, 'typing enabled while the grant is held');
   socket.emit(full({ grantExpiresAtMs: Date.now() + 60_000 }));
   assert.equal(input.disabled, false);
@@ -664,7 +664,7 @@ test('should fence writes when the grant lease lapses with no fresh hint', async
   bus.complete();
   await flushMicrotasks();
   socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 7 });
-  const input = fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send prompt or reply"]')!;
+  const input = fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send line to terminal"]')!;
   assert.equal(input.disabled, false, 'typing enabled while the grant is held');
 
   // MINOR-5: the lease lapses while the tab sits idle and the broker sends no fresh
