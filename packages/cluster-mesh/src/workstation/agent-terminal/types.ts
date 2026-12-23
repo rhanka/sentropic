@@ -87,6 +87,9 @@ export type TurnOrigin = { from: 'loop' } | { from: 'messages'; messages: readon
 /** One message with another session, from the journal. `at` is in milliseconds. */
 export type Exchange = { way: 'in'; id: string; peer: string; at: number } | { way: 'out'; peer: string; at: number };
 
+/** What a conductor did, to be counted by the hour. `at` is in milliseconds. */
+export type Work = { at: number; turns: number; sent: number; tokens: number };
+
 /** One line of the journal. */
 export type SessionRecord =
   | { type: 'open'; id: string; folder: string; conductor?: true }
@@ -94,6 +97,8 @@ export type SessionRecord =
   /** Address under which the other sessions reach this run of a conductor. */
   | { type: 'address'; instance: string }
   | { type: 'sent'; to: string; text: string }
+  /** One model call, for a conductor only: a line when it starts, then its tokens. */
+  | ({ type: 'spent' } & Spent)
   | { type: 'reply'; model: string; content: readonly SessionBlock[] }
   | { type: 'intent'; callId: string; name: string }
   | { type: 'outcome'; callId: string; name: string; result: HandResult }
@@ -109,6 +114,8 @@ export interface Session {
   /** Conversation rebuilt from the journal. Roles alternate and every tool call has its result. */
   history(): readonly SessionMessage[];
   exchanges(): readonly Exchange[];
+  /** The last hour, for a conductor: also in the other conversations of this folder. */
+  work(): readonly Work[];
   /** Addresses of the runs of this conductor, with the start of each, in milliseconds. */
   addresses(): readonly { instance: string; since: number }[];
   /** Model of the last reply, null when there is none. */

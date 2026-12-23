@@ -5,8 +5,8 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { syncDirectory } from '../../shared/durable.js';
 import { LockTimeoutError, withLock } from '../../shared/locks.js';
-import type { Session, SessionRecord, SessionRow, SessionStore } from '../types.js';
-import { Conversation } from './conversation.js';
+import type { Session, SessionRecord, SessionRow, SessionStore, Work } from '../types.js';
+import { Conversation, HOUR } from './conversation.js';
 import { masked } from './mask.js';
 
 const RECORD_LIMIT = 2 ** 21, SESSION_LIMIT = 2 ** 26, LISTED = 50;
@@ -73,6 +73,18 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
     });
   }
 
+  /** What the other conductors of this folder did: a new conversation gives no new allowance. */
+  function workOfOthers(id: string): readonly Work[] {
+    return readdirSync(dir).filter(name => name.endsWith('.jsonl') && name !== id + '.jsonl').flatMap(name => {
+      let fd = -1;
+      try {
+        if (lstatSync(join(dir, name)).mtimeMs < Date.now() - HOUR) return [];
+        const { conversation } = read(fd = openSync(join(dir, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK));
+        return conversation.conductor ? conversation.work : [];
+      } catch { return []; } finally { if (fd >= 0) closeSync(fd); }
+    });
+  }
+
   async function open(wanted?: string, conductor = false): Promise<Session> {
     const id = wanted ?? `${new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-')}-${randomBytes(3).toString('hex')}`;
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new Error('Invalid session name');
@@ -116,6 +128,7 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
       return {
         id, folder, unknownEffects, append,
         exchanges: () => [...conversation.exchanges],
+        work: () => [...conversation.work, ...(conductor ? workOfOthers(id) : [])].filter(({ at }) => at > Date.now() - HOUR),
         addresses: () => [...conversation.addresses],
         history: () => conversation.history(),
         lastModel: () => conversation.model,

@@ -1,8 +1,10 @@
 import { visibleLine } from '../terminal/visible.js';
-import type { Exchange, HandResult, SessionBlock, SessionMessage, SessionRecord } from '../types.js';
+import type { Exchange, HandResult, SessionBlock, SessionMessage, SessionRecord, Work } from '../types.js';
 
 const calls = (message?: SessionMessage) => message?.role === 'assistant' && typeof message.content !== 'string'
   ? message.content.flatMap(block => block.type === 'tool_use' ? [block] : []) : [];
+
+export const HOUR = 3_600_000;
 
 /** The conversation told by the records of a journal. One path serves a stop, a crash, a resume and a model change. */
 export class Conversation {
@@ -18,20 +20,30 @@ export class Conversation {
   model: string | null = null;
   conductor = false;
   exchanges: Exchange[] = [];
+  work: Work[] = [];
   addresses: { instance: string; since: number }[] = [];
+
+  private worked(at: number, more: Partial<Work>): void {
+    this.work = [...this.work.filter((one) => one.at > at - HOUR), { at, turns: 0, sent: 0, tokens: 0, ...more }];
+  }
 
   apply(record: SessionRecord & { at?: string }): void {
     const at = Date.parse(record.at ?? '') || 0;
     switch (record.type) {
       case 'open': this.conductor = record.conductor === true; break;
       case 'address': this.addresses.push({ instance: record.instance, since: at }); break;
-      case 'sent': this.exchanges.push({ way: 'out', peer: record.to, at }); break;
+      case 'sent':
+        this.exchanges.push({ way: 'out', peer: record.to, at });
+        this.worked(at, { sent: 1 });
+        break;
+      case 'spent': this.worked(at, { tokens: record.input + record.output }); break;
       case 'prompt':
         this.end('The turn did not end.');
         this.base = this.messages.length;
         this.messages.push({ role: 'user', content: record.text });
         this.open = true;
         this.turns += 1;
+        this.worked(at, { turns: 1 });
         // The words of another session or of the loop never name the conversation.
         if (!record.origin) this.title ||= visibleLine(record.text.replace(/\s+/g, ' ').trim().slice(0, 80));
         if (record.origin?.from === 'messages') for (const { id, from } of record.origin.messages) this.exchanges.push({ way: 'in', id, peer: from, at });
