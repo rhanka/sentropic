@@ -19,9 +19,9 @@
 
 ## Feedback Loop
 - [x] `BRRT-FL1` — `clarification`, root cause: h2a answers the open of a terminal with output only once it holds credit; the site gave credit only after that answer. The published 0.98.13-rc.16 and a local copy of rc.19 both do so, shown by running their terminal bridge in memory.
-- [x] `BRRT-FL2` — `clarification`: the interoperability gate missed it, because its terminal was empty at the first open. It also pinned rc.6; it now pins rc.16, the version in use.
+- [ ] `BRRT-FL2` — `attention`: the interoperability gate missed the defect, because its terminal was empty at the first open. Its pin stays unchanged here: h2a 0.98.13-rc.16 bundles parse5 7.3.0 inside its own archive, which `overrides` cannot replace and `security-sca-gate` refuses. No exception is added. The two new cases and the new pin wait on `test/remote-h2a-rc16` for an h2a release that bundles parse5 8.1.1 or later.
 - [ ] `BRRT-FL3` — `attention`: h2a drops its whole link when a credit reaches a channel it has just refused. The credit therefore leaves right behind the open, without a delay: a refusal that needs any input or output of the workstation comes after it and is harmless. A refusal h2a decides at once, for a session that ended or was withdrawn while the open travelled, can still drop the link; h2a then reconnects by itself. The durable repair belongs to `packages/cluster-mesh`: ignore a credit or a close for a channel already retired.
-- [ ] `BRRT-FL4` — `attention`: rc.19 is not published, so the gate cannot pin it yet.
+- [ ] `BRRT-FL4` — `attention`: until then, the published rc.16 is covered outside the CI only: its terminal bridge run in memory, and the real journey on a phone screen.
 - [ ] `BRRT-FL5` — `attention`: the real journey on a phone screen, with timings, is the acceptance of this branch; green tests are not enough.
 
 ## AI Flaky tests
@@ -45,6 +45,7 @@
   - [ ] Lot gate:
     - [x] `make -f packages/remote/Makefile typecheck-remote ENV=test-remote-open`
     - [x] Broker, terminal, shell, catalogue and baseline tests: 103 passed; the two new broker tests fail on the broker of main.
-    - [ ] Full suite and interoperability gate, two new cases included, in the CI.
+    - [x] `make test-security-sca-gate-unit ENV=test-remote-open`
+    - [ ] Full suite and the unchanged interoperability gate, in the CI.
 - [ ] **Lot 2 — The real journey**
   - [ ] Phone screen, real h2a rc.16, a session with a long history: open, read, take control, send, read the answer, leave 60 seconds, come back; seconds and captures for each step.
