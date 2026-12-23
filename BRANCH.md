@@ -25,10 +25,12 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
   - `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json` (`STPA-EX1`)
+  - `scripts/ci/package-candidate.mjs` and its test (`STPA-EX2`)
 - **Exception process**: `STPA-EXn`, declared in `## Feedback Loop` with reason, impact and rollback before use.
 
 ## Feedback Loop
 - [x] `STPA-EX1` — `closed`: the frozen lock of the packed fixture repeats the manifest of cluster-mesh; its test asks for the new optional peer and program. Impact: test data only. Rollback: revert these lines with the manifest.
+- [ ] `STPA-EX2` — `acknowledge`: `candidateClosure` no longer follows the optional peers of a package that is itself only an optional peer. Reason: chat-core and chat-ui name each other as optional peers, so no candidate could be made. Impact: chat-core joins the 12 packages, whose order is unchanged; a cycle between required packages fails with the same message. Rollback: revert the commit.
 - [ ] `STPA-FL1` — `attention`: no version bump and no changelog here. They come with the merge into main, after pull requests #1304 and #1293.
 - [ ] `STPA-FL2` — `attention`: Muse and Google refuse the program itself; llm-gateway records it as `reauth_required` (from `feat/stp-face`, not corrected here).
 - [ ] `STPA-FL3` — `attention`: the shared gateway of h2a is used when it runs; stp does not restart it after an enrolment.

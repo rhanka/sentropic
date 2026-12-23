@@ -88,6 +88,28 @@ test('should reject workspace dependency cycles and missing roots', t => {
   assert.throws(() => candidateClosure(opts.root, ['missing']), /missing public candidate/);
 });
 
+// STPA-EX2: chat-core and chat-ui name each other as optional peers.
+test('should stop at the optional peers of an optional peer, and nowhere else', t => {
+  const { root } = fixture(t);
+  const put = (slug, required, optional = []) => write(path.join(root, 'packages', slug, 'package.json'), { name: `@fx/${slug}`, version: '1.0.0',
+    dependencies: Object.fromEntries(required.map(name => [`@fx/${name}`, '*'])), peerDependencies: Object.fromEntries(optional.map(name => [`@fx/${name}`, '*'])),
+    peerDependenciesMeta: Object.fromEntries(optional.map(name => [`@fx/${name}`, { optional: true }])) });
+  put('base', []); put('ui', ['base'], ['core']); put('core', ['base'], ['ui']); put('host', ['lib'], ['core']); put('lib', [], ['extra']); put('extra', []);
+  assert.deepEqual(candidateClosure(root, ['host']), ['extra', 'lib', 'base', 'core', 'host']);
+  // As a root, a package brings its optional peers again, whatever reached it first.
+  put('ui', ['base']);
+  assert.deepEqual(candidateClosure(root, ['host', 'core']), ['extra', 'lib', 'base', 'ui', 'core', 'host']);
+  put('ui', ['core']);
+  assert.throws(() => candidateClosure(root, ['core']), /candidate dependency cycle: core$/);
+  put('core', ['ui']);
+  assert.throws(() => candidateClosure(root, ['host']), /candidate dependency cycle: core$/);
+});
+test('should keep the packages of this repository in their order', () => {
+  const root = path.resolve(import.meta.dirname, '../..');
+  assert.deepEqual(candidateClosure(root, ['llm-mesh', 'llm-gateway', 'cluster-mesh']), ['llm-mesh', 'oauth-verify', 'auth-hono', 'mcp-auth',
+    'llm-gateway', 'contracts', 'events', 'mcp-platform', 'artifacts', 'auth-ui', 'chat-core', 'comments', 'cluster-mesh']);
+});
+
 test('should reject unsealed, substituted and corrupted preparation before extraction', async t => {
   const opts = fixture(t); const { result } = await produce(opts);
   assert.throws(() => verifyPrepared(opts.dir, tuple), /prepared candidate hash\/tuple mismatch/);
