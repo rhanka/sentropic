@@ -1,10 +1,44 @@
 import { describe, expect, it } from 'vitest';
 import { validateTrunkRecord } from '../../../src/trunk/records.js';
 import { trunkRecordJcsBytes } from '../../../src/trunk/wire.js';
+import { workstationName } from '../../../src/workstation/workstation-name.js';
+import { ownerAccessWarningLines } from '../../../src/workstation/local/h2a/runtime/remote-agent/up-runner.js';
+import { FAKE_ENROLMENT } from '../fixtures/remote-agent-sandbox.js';
 import { shared, until } from './broker.js';
 import { wait } from './reader.js';
 
 describe('catalogue heading', () => {
+  it('accepts a chosen line up to 64 UTF-8 bytes, never an identifier or formatting control', () => {
+    const identity = { ...FAKE_ENROLMENT, nodeId: 'node-1' };
+    const name = (value: string) => workstationName(value, identity);
+    expect(name('🎨'.repeat(16))).toBe('🎨'.repeat(16));
+    for (const invalid of [' ', '🎨'.repeat(16) + 'a', 'a\u0000b', 'a\u0085b', 'a\u200bb', 'a\u2028b',
+      'a\u2029b', 'a\u202eb', 'a\u2067b', 'a\ud800b', 'NODE-1', ' example-mesh ', 'Example-Tenant', 'enr-example']) {
+      expect(name(invalid)).toBeUndefined();
+    }
+    const warning = ownerAccessWarningLines({ SENTROPIC_WORKSTATION_NAME: 'My desk' }).join(' ');
+    expect(warning).toContain('SENTROPIC_WORKSTATION_NAME');
+    expect(warning).not.toContain('My desk');
+  });
+
+  it('rechecks the choice at dispatch and refuses direct name injection', async () => {
+    const { broker, client, where } = await shared(false);
+    broker.say({ t: 'watch.stop', ch: 1 });
+    where.env.SENTROPIC_WORKSTATION_NAME = 'Blue Studio';
+    let encoded = false;
+    broker.beforeSend = record => {
+      if (record.t === 'x-workstation-name') {
+        encoded = true;
+        delete where.env.SENTROPIC_WORKSTATION_NAME;
+      }
+    };
+    broker.say({ t: 'watch.start', ch: 1 });
+    await until(() => encoded);
+    expect(broker.of('x-workstation-name')).toEqual([]);
+    expect(client.sendControl(0, { t: 'x-workstation-name', name: 'another\nline' })).toBe(false);
+    expect(client.getState()).toBe('ready');
+  });
+
   it('sends only the chosen workstation name once per watch, independently of live chat', async () => {
     const { broker, where, client } = await shared(false, 'Session name', undefined, 'Atelier bleu');
     const names = () => broker.of('x-workstation-name');
@@ -14,17 +48,16 @@ describe('catalogue heading', () => {
     broker.say({ t: 'watch.start', ch: 1 });
     await wait(60);
     expect(names()).toHaveLength(1);
-    for (const name of [undefined, 'Blue Studio', 'Blue Studio\n', 'Blue\u0085Studio', 'Blue\u2028Studio',
-      'Blue\u202eStudio', 'a'.repeat(32), 'x'.repeat(80), 'person@example.org', '10.0.0.1', 'office.local',
-      'https://user:secret@host', 'sk-live-access-token', 'Bearer PRIVATE', 'a secret passphrase']) {
+    for (const name of [undefined, 'Bureau de Zoé 🌻', 'Blue Studio\n', 'Blue\u0085Studio', 'Blue\u2028Studio',
+      'Blue\u202eStudio', 'x'.repeat(80), 'EXAMPLE-TENANT', 'enr-example']) {
       broker.say({ t: 'watch.stop', ch: 1 });
       if (name) where.env.SENTROPIC_WORKSTATION_NAME = name;
       else delete where.env.SENTROPIC_WORKSTATION_NAME;
       broker.say({ t: 'watch.start', ch: 1 });
-      if (name === 'Blue Studio') await until(() => names().length === 2);
+      if (name === 'Bureau de Zoé 🌻') await until(() => names().length === 2);
       else await wait(10);
     }
-    expect(names().map(item => item.name)).toEqual(['Atelier bleu', 'Blue Studio']);
+    expect(names().map(item => item.name)).toEqual(['Atelier bleu', 'Bureau de Zoé 🌻']);
     expect(client.getState()).toBe('ready');
   });
 });
