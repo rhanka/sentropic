@@ -121,6 +121,20 @@ describe('rooms: the limits', () => {
     expect(state(one)).toBe('4004 limit'); expect(two.got).toHaveLength(120); expect(state(two)).toBe('open');
   });
 
+  const boundary = (): void => { world.advance(3_000 - (world.mono() % 1_000) - 100); };
+  it.each([['60 messages', 60, 1], ['16,384 bytes', 2, 8_192]])('should count %s in any second, and not in those of the clock', (_what, count, size) => {
+    const one = service.enter(service.ticket(room)); boundary();
+    for (let i = 0; i < count; i += 1) one.send(new Uint8Array(size));
+    world.advance(200); expect(state(one)).toBe('open'); // the next second of the clock has begun
+    one.send(new Uint8Array(size)); world.advance(10); expect(state(one)).toBe('4004 limit');
+  });
+
+  it('should accept as much again once a whole second has passed', () => {
+    const one = service.enter(service.ticket(room, 1, { game: 'echo' })); boundary();
+    for (let round = 0; round < 3; round += 1) { for (let i = 0; i < 60; i += 1) one.send(Uint8Array.of(i)); world.advance(1_000); }
+    expect(state(one)).toBe('open'); expect(one.got).toHaveLength(180);
+  });
+
   it('should count bytes too, and texts', () => {
     const one = service.enter(service.ticket(room)); world.advance(1_000);
     one.send(new Uint8Array(8_192)); one.send(new Uint8Array(8_192)); world.advance(10); expect(state(one)).toBe('open');
