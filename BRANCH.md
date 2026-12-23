@@ -44,7 +44,7 @@
 - [x] **Lot 1 — Contract**
   - [x] `packages/contracts/src/rooms.ts`: the frozen block, then `connect` for the browser; entry `./rooms`; namespace `/rooms`; version 0.3.4.
 - [ ] **Lot 2 — Service**
-  - [ ] `src/connection/websocket.ts`: admission, bounded writing, bounded closing.
+  - [x] `src/connection/websocket.ts`: admission, bounded writing, bounded closing.
   - [ ] `src/rooms/{ticket,rules-process,runner,engine,index}.ts`, `src/compose/rooms.ts`, exports and version 0.49.0.
 - [ ] **Lot 3 — Tests** (`make test-cluster-mesh SCOPE=tests/<file> ENV=test-cluster-mesh-rooms`)
   - [ ] New: `connection-websocket.spec.ts`, `rooms-{ticket,engine,runner,realm,games,late,reload,connect,privacy}.spec.ts`.
