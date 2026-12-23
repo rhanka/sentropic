@@ -32,7 +32,7 @@ import { join } from "node:path";
 import { removeLockOfEndedProcess, withLocksAsync } from "../local-files/locks.js";
 import { endedInThisBoot, me, procStartInfo, type LockIdent } from "../local-files/succession-lock.js";
 import { resolveExclusionsLockPath } from "./exclusions.js";
-import { invalidateRunnerAuthority } from "./runner-authority-store.js";
+import { retireRunnerAuthority } from "./service.js";
 import {
   clearRemoteRunnerRecord,
   killRunnerWorkerProcessGroup,
@@ -232,12 +232,9 @@ async function stopDetachedRunnerOrReport(
     : revokeAllShareOptIns({
         ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
         ...(options.env !== undefined ? { env: options.env } : {})
-      });
+      }, "immediate");
   if (options.commitLocalStateOnly !== true) {
-    invalidateRunnerAuthority({
-      ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
-      ...(options.env !== undefined ? { env: options.env } : {})
-    });
+    retireRunnerAuthority(options.root, options);
   }
 
   const base = {
