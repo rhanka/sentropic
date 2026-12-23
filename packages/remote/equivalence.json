@@ -159,6 +159,7 @@
     "tests/chat/stream.test.ts",
     "tests/conn-state-ui.test.ts",
     "tests/control-duration.test.ts",
+    "tests/control-takeover.test.ts",
     "tests/copy-manifests.test.ts",
     "tests/credential-projection.test.ts",
     "tests/enrollment-schema.test.ts",
