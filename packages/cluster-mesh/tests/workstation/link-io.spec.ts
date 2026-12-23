@@ -1,11 +1,13 @@
 import { readlinkSync, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
-import { readRunnerAuthority } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-authority-store.js';
+import { readRunnerAuthority, resolveRunnerAuthorityPath } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-authority-store.js';
+import { createNativeEffectGate } from '../../src/workstation/local/h2a/runtime/remote-agent/native-effect-gate.js';
+import { acquireRunnerLock } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js';
 import { readPublishedQualifiedClock, resolveQualifiedClockPath } from '../../src/workstation/local/h2a/runtime/remote-agent/qualified-clock-anchor.js';
 import { linkStatusFilePath, readLinkStatusFile, writeLinkStatusFile } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import { createRemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
-import { epoch, rollingLink } from './fixtures/rolling-link.js';
+import { epoch, identity, rollingLink } from './fixtures/rolling-link.js';
 
 const probe = vi.hoisted(() => vi.fn<(path: string) => void>());
 vi.mock('node:fs', async (original) => {
@@ -29,17 +31,48 @@ function locations() {
 
 afterEach(() => { probe.mockReset(); vi.unstubAllEnvs(); });
 
-it('rebuilds the clock and authority together after runtime cleanup', async () => {
-  const { base } = locations();
-  const { store, box, renew } = await rollingLink();
+it('rebuilds the clock, authority and ready status together after runtime cleanup', async () => {
+  const box = createRemoteAgentSandbox();
+  const base = box.env.XDG_RUNTIME_DIR!;
+  vi.stubEnv('XDG_RUNTIME_DIR', base);
+  const { store, renew } = await rollingLink({}, 120_000, box);
   const clock = resolveQualifiedClockPath(box.root);
   expect(clock.startsWith(base + '/')).toBe(true);
-  rmSync(dirname(clock), { recursive: true });
+  for (const file of [clock, resolveRunnerAuthorityPath(store), linkStatusFilePath(box.root)]) {
+    expect(file.startsWith(base + '/')).toBe(true);
+    rmSync(dirname(file), { recursive: true });
+  }
   expect(readPublishedQualifiedClock(box).state).not.toBe('valid');
+  expect(readRunnerAuthority(store).state).toBe('invalid');
   renew(7800);
   await Promise.resolve();
   expect(readPublishedQualifiedClock(box)).toMatchObject({ anchor: { boundExpiresAtMs: epoch + 7800 } });
   expect(readRunnerAuthority(store)).toMatchObject({ record: { authorityExpiresAtMs: epoch + 7800 } });
+  expect(readLinkStatusFile(box.root)).toMatchObject({ state: 'ready', linkGeneration: 1, clockQualified: true });
+});
+
+it('rejects a mismatched pair mid-renewal even with a live runner in the runtime directory', async () => {
+  const box = createRemoteAgentSandbox();
+  const base = box.env.XDG_RUNTIME_DIR!;
+  vi.stubEnv('XDG_RUNTIME_DIR', base);
+  const lock = acquireRunnerLock(box);
+  if (!lock.ok) throw new Error(lock.message);
+  const { store, renew } = await rollingLink({ runnerIncarnation: lock.handle.owner.token }, 120_000, box);
+  const check = createNativeEffectGate({ ...store, root: box.root, identity });
+  const path = resolveRunnerAuthorityPath(store);
+  expect(path.startsWith(base + '/')).toBe(true);
+  let decision;
+  probe.mockImplementation(target => {
+    if (target !== path) return;
+    decision = check({ sid: 'n-test', generation: 'g', incarnation: 'i', operation: 'observe' });
+    throw new Error('simulated crash before authority rename');
+  });
+  renew(7800);
+  await Promise.resolve();
+  expect(decision).toEqual({ allowed: false, reason: 'clock-anchor-deadline' });
+  expect(readPublishedQualifiedClock(box).state).toBe('absent');
+  expect(readRunnerAuthority(store).state).toBe('invalid');
+  lock.handle.release();
 });
 
 it.each([[6500], [3100, 1500, 1800]])('keeps renewals off a slow disk (%i ms first wait)', async (...delays) => {

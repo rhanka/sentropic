@@ -12,8 +12,7 @@ export const identity = { brokerGeneration: '4', bootId: 'b', stateGeneration: '
 
 // The boot clock advances even when callbacks are frozen. Deliver complete wire
 // frames either before or after overdue timers, as both orders occur in Node.
-export async function rollingLink(options: Partial<TrunkClientOptions> = {}, hardMs = 120_000) {
-  const box = createRemoteAgentSandbox();
+export async function rollingLink(options: Partial<TrunkClientOptions> = {}, hardMs = 120_000, box = createRemoteAgentSandbox()) {
   onTestFinished(() => box.dispose());
   const { root, configDir, env, nodeId } = box;
   let elapsed = 0;
