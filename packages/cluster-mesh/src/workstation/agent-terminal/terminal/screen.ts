@@ -14,6 +14,8 @@ export interface ScreenOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
   /** Hides the known forms of secrets. The loop does it for its own lines; the messages and the causes come here directly. */
   readonly mask?: (text: string) => string;
+  /** For `-p`: the answer goes to the output of the script, not here. */
+  readonly withoutAnswer?: boolean;
 }
 
 const PREFIX: Readonly<Record<Exclude<LineKind, 'progress'>, string>> = {
@@ -22,7 +24,7 @@ const PREFIX: Readonly<Record<Exclude<LineKind, 'progress'>, string>> = {
 const COLOR: Readonly<Partial<Record<LineKind, string>>> = { tool: '36', notice: '2', warning: '33', error: '31', memory: '2', message: '35', progress: '2' };
 
 /** Plain lines, no window: the same in tmux and in Remote. All text is untrusted here, so it is made visible first. */
-export function createScreen({ out, env = process.env, mask = (text) => text }: ScreenOptions): PlainScreen {
+export function createScreen({ out, env = process.env, mask = (text) => text, withoutAnswer = false }: ScreenOptions): PlainScreen {
   const terminal = out.isTTY === true, colored = terminal && !env.NO_COLOR && env.TERM !== 'dumb';
   let waiting = false, lastStatus = '';
   const paint = (code: string | undefined, text: string): string => (colored && code && text ? `\u001b[${code}m${text}\u001b[0m` : text);
@@ -33,6 +35,7 @@ export function createScreen({ out, env = process.env, mask = (text) => text }: 
     settle,
     text(text) { settle(); out.write(`${visible(mask(text))}\n`); },
     line(kind, text) {
+      if (withoutAnswer && kind === 'assistant') return;
       settle();
       if (kind === 'progress') {
         // Without a terminal nothing could replace this line.
