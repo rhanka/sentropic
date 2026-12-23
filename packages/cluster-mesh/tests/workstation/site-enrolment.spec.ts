@@ -1,4 +1,6 @@
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -49,7 +51,7 @@ const enrolled = { status: 'enrolled', pollNonce: 'n2', enrolmentRef: 'er_new-1'
 describe('enrolOnSite', () => {
   it('enrols the existing key after a typed yes, and changes no file', async () => {
     const { key, configDir, lines, calls, before, run } = setup([OPEN, pending, enrolled]);
-    expect(await run()).toEqual({ status: 'enrolled', enrolmentRef: 'er_new-1', settings: {
+    expect(await run()).toEqual({ status: 'enrolled', enrolmentRef: 'er_new-1', linkUntil: expect.any(String), settings: {
       H2A_REMOTE_ENDPOINT: 'wss://remote.sent-tech.ca/trunk/v1', H2A_REMOTE_MESH_ID: 'remote-prod',
       H2A_REMOTE_TENANT_ID: 'sentropic', H2A_REMOTE_ENROLMENT_REF: 'er_new-1',
     } });
@@ -117,9 +119,31 @@ describe('enrolOnSite', () => {
     ['another key', [{ ...OPEN, fingerprint: 'AAAA-AAAA-AAAA-AAAA' }], refused('ceremony-fingerprint-mismatch')],
     ['a reference unsafe in a shell', [OPEN, { ...enrolled, enrolmentRef: 'er_$(id)' }], refused('ceremony-reference-invalid')],
   ])('ends clearly: %s', async (_name, replies, result) => {
-    const { calls, run } = setup([...replies]);
-    expect(await run()).toEqual(result);
+    const { key, configDir, lines, calls, before, run } = setup([...replies]);
+    const outcome = await run();
+    expect(outcome).toEqual(result);
     expect(calls).toHaveLength(replies.length);
+    expect(snapshot(configDir)).toEqual(before);
+    const secret = JSON.parse(readFileSync(join(configDir, 'remote', 'keyring', `${key.keyId}.json`), 'utf8')).privateKeyPem;
+    expect(secret).toContain('PRIVATE KEY');
+    for (const part of secret.split('\n').filter(Boolean)) expect(JSON.stringify([lines, outcome, calls])).not.toContain(part);
+  });
+
+  it('refuses a real redirect without following it', async () => {
+    const paths: (string | undefined)[] = [];
+    const server = createServer((request, response) => {
+      paths.push(request.url);
+      response.writeHead(307, { location: '/elsewhere' }).end();
+    });
+    await new Promise<void>((ready) => { server.listen(0, '127.0.0.1', ready); });
+    try {
+      const local = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const { run } = setup([], { fetchImpl: (url, init) => fetch(String(url).replace(ORIGIN, local), init) });
+      expect(await run()).toEqual(refused('site-unreachable'));
+      expect(paths).toEqual(['/enrolment/v1/ceremony/open']);
+    } finally {
+      server.close();
+    }
   });
 
   it('ends as expired when its own ten minutes are over', async () => {

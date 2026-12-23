@@ -46,6 +46,7 @@
   - [x] `enrolOnSite`: known site only, pinned key, typed yes, 10-minute limit, clear endings.
   - [x] `cluster-mesh enroll`: options, private subject file, terminal prompt.
   - [ ] Lot gate: `make typecheck-cluster-mesh lint-cluster-mesh test-cluster-mesh ENV=test-cluster-enroll`
+  - [x] Review by another family on `24be2dcbf`: 0 blocker; its major and four of its six minor findings are closed; MINOR-1 and MINOR-5 are protocol follow-ups.
 - [ ] **Lot 2 — Proof on the real routes**
   - [x] Database test: denied, refused, cancelled, approved, the trunk accepts the settings, expired.
   - [ ] Browser gate: enrolment with a sign-in window isolated by `Cross-Origin-Opener-Policy: same-origin`.

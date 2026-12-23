@@ -23,6 +23,8 @@ const SITES: Readonly<Record<string, { readonly publicOrigin: string; readonly t
 
 /** Life of a request on the site (WET-2.2 clause 10). */
 const CEREMONY_MS = 600_000;
+/** Life of a link after an approval: the default of the authority, which Remote does not change. The answer does not carry it. */
+const LINK_MS = 24 * 3_600_000;
 const POLL_MS = 2_000;
 const POLL_ATTEMPTS = 3;
 
@@ -52,7 +54,7 @@ export interface SiteEnrolmentOptions extends NodeKeyOptions {
 }
 
 export type SiteEnrolmentResult =
-  | { readonly status: 'enrolled'; readonly enrolmentRef: string; readonly settings: Readonly<Record<string, string>> }
+  | { readonly status: 'enrolled'; readonly enrolmentRef: string; readonly linkUntil: string; readonly settings: Readonly<Record<string, string>> }
   | { readonly status: 'cancelled' | 'denied' | 'expired' }
   | { readonly status: 'refused'; readonly reason: string };
 
@@ -126,7 +128,7 @@ export async function enrolOnSite(opts: SiteEnrolmentOptions): Promise<SiteEnrol
   // The reference is pasted in a shell: accept the form the site mints and nothing else.
   if (!/^er_[A-Za-z0-9_-]{1,125}$/u.test(outcome.enrolmentRef ?? '')) return { status: 'refused', reason: 'ceremony-reference-invalid' };
   const enrolmentRef = outcome.enrolmentRef!;
-  return { status: 'enrolled', enrolmentRef, settings: {
+  return { status: 'enrolled', enrolmentRef, linkUntil: new Date(Date.now() + LINK_MS).toISOString(), settings: {
     H2A_REMOTE_ENDPOINT: site.trunkUrl,
     H2A_REMOTE_MESH_ID: site.meshId,
     H2A_REMOTE_TENANT_ID: site.tenantId,

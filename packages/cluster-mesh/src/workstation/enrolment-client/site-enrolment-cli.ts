@@ -23,10 +23,15 @@ const HINTS: Readonly<Record<string, string>> = {
   'node-id-differs': 'the node key of this workstation has another node id',
   'fingerprint-differs': 'the node key of this workstation has another fingerprint',
   'node-key-missing': 'this workstation has no node key; this command never creates one',
-  'node-key-not-migrated': 'the node key is still in the old format; this command never moves it',
+  'node-key-invalid': 'the node key file is damaged; stop here and do not edit it',
+  'node-key-not-migrated': 'the node key is still in the old format; start `h2a remote up` once on the current site, then run this command again',
   'subject-file-unsafe': 'the subject file must be a regular file of yours with mode 0600',
+  'subject-invalid': 'the subject file must hold one identifier on one line, without spaces',
   'terminal-required': 'run the command yourself in a terminal',
-  'enrolment-http-400:invalid-request': 'the site does not accept this owner, tenant or permissions',
+  'enrolment-http-400:invalid-request': 'the site does not accept this owner; check the subject file with its operator',
+  'enrolment-http-400:browser-refused': 'a proxy adds browser headers to the request; run the command without this proxy',
+  'enrolment-http-403:binding-mismatch': 'the site is set up for another mesh, address or tenant; its operator must check it',
+  'enrolment-http-429:ceremony_busy': 'too many requests are waiting; wait 10 minutes and run the command again',
   'site-unreachable': 'no usable answer; if you had already approved, run the command again and approve again',
   'ceremony-unknown': 'the site no longer knows this request; run the command again and approve again',
 };
@@ -66,8 +71,11 @@ async function askOnTerminal(question: string): Promise<string | null> {
 }
 
 function ownVersion(): string {
-  const manifest = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')) as { version: string };
-  return manifest.version;
+  try {
+    return (JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')) as { version: string }).version;
+  } catch {
+    return 'unknown';
+  }
 }
 
 export interface SiteEnrolmentCliDeps extends Partial<Pick<SiteEnrolmentOptions, 'ask' | 'fetchImpl' | 'sleepImpl' | 'deadline'>> {
@@ -103,6 +111,7 @@ export async function runSiteEnrolment(argv: readonly string[], deps: SiteEnrolm
       out('');
       out(`Enrolled. Reference ${result.enrolmentRef}. Settings for \`h2a remote up\`:`);
       for (const [name, value] of Object.entries(result.settings)) out(`export ${name}=${value}`);
+      out(`The site accepts this link until about ${result.linkUntil}. After that, run this command again and approve again.`);
       return ENROLLED;
     }
     err(result.status === 'refused' ? `Not enrolled. ${explain(result.reason)}` : ENDINGS[result.status]);
