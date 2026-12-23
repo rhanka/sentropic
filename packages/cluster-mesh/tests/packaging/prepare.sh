@@ -33,6 +33,7 @@ MESH="$(train_version llm-mesh)"
 GATEWAY="$(train_version llm-gateway)"
 AHONO="$(train_version auth-hono)"
 COMMENTS="$(train_version comments)"
+CHAT_CORE="$(train_version chat-core)"
 MPLATFORM="$(train_version mcp-platform)"
 ARTIFACTS="$(train_version artifacts)"
 AUTH_UI="$(train_version auth-ui)"
@@ -172,7 +173,8 @@ train_spec() {
 mesh_spec="$(train_spec @sentropic/llm-mesh llm-mesh "$MESH")"
 gateway_spec="$(train_spec @sentropic/llm-gateway llm-gateway "$GATEWAY")"
 comments_spec="$(train_spec @sentropic/comments comments "$COMMENTS")"
-echo "[train] mesh=$mesh_spec gateway=$gateway_spec comments=$comments_spec"
+chat_core_spec="$(train_spec @sentropic/chat-core chat-core "$CHAT_CORE")"
+echo "[train] mesh=$mesh_spec gateway=$gateway_spec comments=$comments_spec chat-core=$chat_core_spec"
 # src NAME VERSION: a verified sibling archive (`file:`) for exactly NAME@VERSION, else the registry version.
 src() {
   node "$here/siblings.mjs" spec "$siblings" "$1" "$2"
@@ -306,6 +308,7 @@ consumer "$work/selected" "@sentropic/llm-mesh=$mesh_spec" \
   "@sentropic/auth-hono=$(src @sentropic/auth-hono "$AHONO")" \
   "@sentropic/auth-ui=$auth_ui_spec" \
   "@sentropic/comments=$comments_spec" \
+  "@sentropic/chat-core=$chat_core_spec" \
   "@sentropic/mcp-auth=$(src @sentropic/mcp-auth "$MCP_AUTH")" \
   $selected_oauth_verify \
   "@sentropic/mcp-platform=$(src @sentropic/mcp-platform "$MPLATFORM")" \
@@ -385,12 +388,13 @@ node -e 'const fs = require("fs"); const cm = JSON.parse(fs.readFileSync(process
   pkg.overrides = { "@sentropic/engram": { parse5: "8.1.1" } };
   fs.writeFileSync(dir + "/package.json", JSON.stringify(pkg, null, 2));' "$(pwd)" "$work/latest" "$tgz"
 latest_overrides=""
-for sib in llm-mesh llm-gateway auth-hono comments mcp-platform mcp-auth oauth-verify contracts events artifacts; do
+for sib in llm-mesh llm-gateway auth-hono comments chat-core mcp-platform mcp-auth oauth-verify contracts events artifacts; do
   sib_ver="$(train_version "$sib")"
   case "$sib" in
     llm-mesh) sib_spec="$mesh_spec" ;;
     llm-gateway) sib_spec="$gateway_spec" ;;
     comments) sib_spec="$comments_spec" ;;
+    chat-core) sib_spec="$chat_core_spec" ;;
     contracts) sib_spec="$contracts_spec" ;;
     *) sib_spec="$(src @sentropic/"$sib" "$sib_ver")" ;;
   esac

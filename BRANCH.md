@@ -27,6 +27,7 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json` (`STPA-EX1`)
   - `scripts/ci/package-candidate.mjs` and its test (`STPA-EX2`)
   - `api/package-lock.json`, `ui/package-lock.json`, `packages/{chat-core,remote}/package.json`, `packages/{chat-core,cluster-mesh}/CHANGELOG.md`, `packages/cluster-mesh/src/memory/host-entry.ts`, `packages/cluster-mesh/tests/workstation/package-surface.spec.ts`, fixture `selected/package.json`: version references only (`STPA-EX3`)
+  - `packages/cluster-mesh/src/modules/catalog.ts` (range of the comments leaf), `packages/cluster-mesh/tests/modules/registry.spec.ts`, `packages/cluster-mesh/packaging.mk`, `packages/cluster-mesh/tests/packaging/prepare.sh` (`STPA-EX5`)
 - **Exception process**: `STPA-EXn`, declared in `## Feedback Loop` with reason, impact and rollback before use.
 
 ## Feedback Loop
@@ -34,6 +35,7 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
 - [ ] `STPA-EX2` — `acknowledge`: `candidateClosure` no longer follows the optional peers of a package that is itself only an optional peer. Reason: chat-core and chat-ui name each other as optional peers, so no candidate could be made. Impact: chat-core joins the 12 packages, whose order is unchanged; a cycle between required packages fails with the same message. Rollback: revert the commit.
 - [ ] `STPA-EX3` — `acknowledge`: chat-core 0.3.6 and cluster-mesh 0.50.0 everywhere the version is written, and the peer range starts at 0.3.6. Reason: the bump check of the CI. Impact: numbers only, no publication from this branch; #1335 keeps 0.49.0. Rollback: revert the commit.
 - [ ] `STPA-EX4` — `acknowledge`: three `PEERS=` lists of cluster-mesh name chat-core 0.3.6, one in `Makefile` and two in `.github/workflows/ci.yml`; the constant of `scripts/ci/publishable-ci-wiring.test.mjs` repeats the list. Reason: the qualification installs every optional peer of the manifest. Impact: these four lines, the assertion is unchanged. Rollback: revert the commit.
+- [ ] `STPA-EX5` — `acknowledge`: the comments leaf accepts cluster-mesh below 0.51.0, as each release raised it before; chat-core joins the frozen fixture and the preparation of the packed consumers. Reason: 0.50.0 was refused, and chat-core is now an archive of the candidate that the frozen lock did not know. Impact: one range and the packaging test; to look at with `STPA-FL1`. Rollback: revert the commit.
 - [ ] `STPA-FL1` — `attention`: the two version numbers are looked at again at the merge, after the cutover.
 - [ ] `STPA-FL2` — `attention`: Muse and Google refuse the program itself; llm-gateway records it as `reauth_required` (from `feat/stp-face`, not corrected here).
 - [ ] `STPA-FL3` — `attention`: the shared gateway of h2a is used when it runs; stp does not restart it after an enrolment.
@@ -53,6 +55,7 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
 - [ ] `STPA-FL17` — `attention`: MINOR-8R, `diff.external`, the filters and the drivers named by a repository still start inside the closed space. Opinion: not for a conductor; warn before daily use of `run`.
 - [ ] `STPA-FL18` — `attention`: MINOR-N4, the last call can pass the budget of tokens and a failed call counts none; deleting a journal or moving the clock forward empties the hour. Opinion: accepted, the 30 turns stay a hard limit.
 - [ ] `STPA-FL19` — `attention`: MINOR-N5, the private gateway stays open while another stp uses it, and outlives its keeper if that one is killed. Opinion: check at the end of the trial; compare the start time in `readRunning` before any use without a person.
+- [ ] `STPA-FL20` — `attention`: `validate-local-scheduler` failed twice here (jobs 158867107668 and 158884175655), each time with `undefined` in place of `interrupted`. The branch is not the cause: the tested archive has the same sha256 `62bc30185982b4137edfae55959c577f33eecfe1f0541ae00afb2aab330883b6` in the green run of main (job 158846987930). The runner says `running` before it listens for a stop. Corrected on `fix/local-scheduler-stop`, a separate PR; no repeated run here.
 - [ ] `STPA-FL8` — `attention`: the model gateway of h2a gives a token without a credential to any program of the workstation (`POST /v1/session`, and `GET /v1/sessions` lists the open ones). To decide with h2a before a conductor keeps a gateway open for hours.
 
 ## AI Flaky tests
@@ -121,6 +124,7 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
   - [x] On the same build: `kill -9` then `-c`, the conversation stays and a signed message still waits without the seat.
   - [ ] An answer with the seat held: not proven, to see in the trial, the seat is given by swarm only.
   - [x] First CI of the lot: a package that comes anyway is built before those that name it (`STPA-EX2`), and the test of chat-core names 0.3.6.
+  - [x] Second CI of the lot: the comments leaf accepts 0.50.0, and the frozen lock knows chat-core 0.3.6 (its check fails before, passes after, on the archive with the sha256 of the CI). The rest of the lazy lane: to see in CI.
   - [ ] Types, tests and lint in CI or in container on this head.
 - [ ] **Lot 4 — Final validation**
   - [x] Final head of `feat/stp-hands` merged (461d41f622).

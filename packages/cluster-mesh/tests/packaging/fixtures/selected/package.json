@@ -10,6 +10,7 @@
     "@sentropic/cluster-mesh": "file:../sentropic-cluster-mesh-0.50.0.tgz",
     "@sentropic/contracts": "0.3.3",
     "@sentropic/comments": "0.5.0",
+    "@sentropic/chat-core": "0.3.6",
     "@sentropic/llm-gateway": "0.26.4",
     "@sentropic/llm-mesh": "0.38.20",
     "@sentropic/mcp-auth": "0.2.3",

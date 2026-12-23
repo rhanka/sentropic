@@ -62,6 +62,7 @@ ifeq ($(CI_PACKAGE_CANDIDATES),)
 	@$(MAKE) --no-print-directory -f Makefile build-llm-mesh ENV=$(ENV)
 	@$(MAKE) --no-print-directory -f Makefile build-llm-gateway ENV=$(ENV)
 	@$(MAKE) --no-print-directory -f Makefile build-comments ENV=$(ENV)
+	@$(MAKE) --no-print-directory -f Makefile build-chat-core ENV=$(ENV)
 endif
 	@$(LAZY_PACKAGE_RUN) sh -lc 'set -eu; work=/tmp/lazy-package; sh tests/packaging/prepare.sh "$$work"; \
 		unset CLUSTER_MESH_CANDIDATES; \
