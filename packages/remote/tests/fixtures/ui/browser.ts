@@ -4,6 +4,7 @@ import type { BrowserFrame, BrowserRecord } from '../../../src/broker/protocol.t
 import type { CatalogueRow } from '../../../src/catalogue/read-model.ts';
 import type { BrowserHandlers, BrowserTransport } from '../../../src/ui/catalogue/transport.ts';
 import type { TerminalCallbacks, TerminalSurface } from '../../../src/ui/terminal/xterm.ts';
+import { defineElements } from './elements.ts';
 
 export const mobileViewport = { width: 390, height: 844 };
 
@@ -30,6 +31,7 @@ class SocketFixture implements BrowserTransport {
 
 export function browserFixture() {
   const window = new Window({ url: 'https://remote.example/', ...mobileViewport });
+  defineElements(window);
   const root = window.document.createElement('main');
   window.document.body.append(root);
   const sockets: SocketFixture[] = [];
