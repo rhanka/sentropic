@@ -1,0 +1,114 @@
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join } from 'node:path';
+import { createApprover, ownerAbsent, presenceFacts } from './approval/index.js';
+import { gitPlaces } from './hands/git-data.js';
+import { createHands } from './hands/index.js';
+import { createMemory } from './memory/index.js';
+import { createMessages } from './messages/index.js';
+import { createModels, type Models } from './models/index.js';
+import type { CreateAgent } from './session/agent.js';
+import { createLoop } from './session/loop.js';
+import { masked } from './session/mask.js';
+import { createSessionStore } from './session/store.js';
+import { readArguments } from './terminal/arguments.js';
+import { askingOn, createKeyboard, createScreen, runTerminal, type TerminalParts } from './terminal/index.js';
+import { TEXTS } from './terminal/texts.js';
+import type { Loop } from './types.js';
+
+export interface ProgramOptions {
+  readonly env?: NodeJS.ProcessEnv;
+  /** Folder where stp is started. */
+  readonly start?: string;
+  /** Null when the owner is here to answer. By default, read from the terminal and the programs above this one. */
+  readonly absent?: string | null;
+  readonly createAgent?: CreateAgent;
+  readonly models?: Models;
+  /** `keyboard`, `messages`, `answer` and `screen`, for a program that has no terminal. */
+  readonly parts?: Partial<TerminalParts>;
+}
+
+const EXIT_CODES = { SIGHUP: 129, SIGTERM: 143 } as const;
+const LEAVE_MS = 4_000;
+
+/** The folder that holds `.git`, from the start folder upwards; the start folder itself when there is none. */
+export function repositoryRoot(start: string): string {
+  const real = realpathSync(start);
+  for (let path = real; ; path = dirname(path)) {
+    if (existsSync(join(path, '.git'))) return path;
+    if (dirname(path) === path) return real;
+  }
+}
+
+/** Name of the branch, or the first signs of the commit. Read without git: a repository can start programs. */
+export function branchOf(root: string): string | null {
+  try {
+    const head = readFileSync(join(gitPlaces({ root })!.own, 'HEAD'), 'utf8').trim();
+    return /^ref: refs\/heads\/(.+)$/.exec(head)?.[1] ?? head.slice(0, 9);
+  } catch { return null; }
+}
+
+/** chat-core is an optional peer, so the other users of cluster-mesh do not install it. */
+async function loadAgent(): Promise<CreateAgent> {
+  try { return (await import('@sentropic/chat-core/agent')).createAgentSession; } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ERR_MODULE_NOT_FOUND') throw new Error(TEXTS.agentMissing, { cause: error });
+    throw error;
+  }
+}
+
+/** The program `stp`: joins its parts on this workstation, then gives them to the terminal. Gives the exit code. */
+export async function runStp(argv: readonly string[], options: ProgramOptions = {}): Promise<number> {
+  const env = options.env ?? process.env, request = readArguments(argv), script = request.do === 'answer';
+  const screen = options.parts?.screen ?? createScreen({ out: script ? process.stderr : process.stdout, env, mask: masked, withoutAnswer: script });
+  const absent = options.absent === undefined ? ownerAbsent(presenceFacts()) : options.absent;
+  const canAsk = absent === null && !script;
+  let loop: Loop | null = null, leaving = false;
+  const release: (() => void)[] = [];
+  try {
+    const folder = repositoryRoot(options.start ?? process.cwd());
+    const home = env.HOME || homedir();
+    const base = env.XDG_STATE_HOME && isAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : join(home, '.local', 'state');
+    const stateDir = join(base, 'sentropic', 'stp');
+    // The lists of models and accounts work in any folder; a conversation needs one that stp accepts.
+    const works = script || request.do === 'talk';
+    const hands = works ? createHands({ folder, canAsk, closedSpace: { home, env }, command: { env } }) : null, store = works ? createSessionStore({ folder, env }) : null;
+    const createAgent = works ? options.createAgent ?? await loadAgent() : null;
+    const models = options.models ?? createModels({ stateDir, folder, env });
+    const messages = options.parts?.messages === undefined ? createMessages({ folder, env }) : options.parts.messages;
+
+    // A closed terminal or a polite stop: the running command must not stay behind.
+    const leave = (signal: keyof typeof EXIT_CODES): void => {
+      if (leaving) return;
+      leaving = true;
+      for (const out of [process.stdout, process.stderr]) out.on('error', () => { /* the terminal is gone */ });
+      setTimeout(() => process.exit(EXIT_CODES[signal]), LEAVE_MS);
+      void Promise.allSettled([loop?.close(), messages?.close()]).then(() => models.stop()).finally(() => process.exit(EXIT_CODES[signal]));
+    };
+    for (const signal of ['SIGHUP', 'SIGTERM'] as const) {
+      const act = (): void => leave(signal);
+      process.on(signal, act);
+      release.push(() => { process.off(signal, act); });
+    }
+
+    return await runTerminal(argv, {
+      version: version(), folder, env, stateDir, screen, mask: masked, answer: process.stdout, absent,
+      keyboard: process.stdin.isTTY && process.stdout.isTTY ? createKeyboard({ input: process.stdin, output: process.stdout }) : null,
+      store: store!, models, branch: () => branchOf(folder),
+      memory: (provider) => createMemory({ folder, provider, env, notice: (text) => screen.line('notice', text) }),
+      commandsMissing: async () => (canAsk ? await hands!.commandsMissing() : absent ?? ''),
+      openLoop: ({ session, model, memory, instructions }) => loop = createLoop({
+        createAgent: createAgent!, session, model, access: models, hands: hands!.hands, screen,
+        approver: askingOn(screen, createApprover({ canAsk })),
+        ...(memory ? { memory } : {}), ...(instructions === undefined ? {} : { instructions }) }),
+      ...options.parts, messages,
+    });
+  } catch (error) {
+    screen.line('error', error instanceof Error ? error.message : String(error));
+    return 1;
+  } finally { for (const free of release) free(); }
+}
+
+function version(): string {
+  const { version: number } = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')) as { version: string };
+  return `stp, cluster-mesh ${number}`;
+}
