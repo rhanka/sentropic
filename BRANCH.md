@@ -50,5 +50,5 @@
   - [ ] Browser gate: enrolment with a sign-in window isolated by `Cross-Origin-Opener-Policy: same-origin`.
   - [ ] Lot gate: `make -f packages/remote/Makefile test-remote-db ENV=test-cluster-enroll`
 - [ ] **Lot 3 — Delivery**
-  - [ ] Version 0.48.4 and changelog.
+  - [x] Version 0.48.4 and changelog.
   - [ ] Archive packed and draft pull request opened.
