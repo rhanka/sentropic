@@ -89,4 +89,89 @@ describe('stp session on disk', () => {
     expect(texts()).toEqual([expect.stringContaining('still counting'), expect.any(String), 'three', 'reply']);
     await session.close();
   });
+
+  it('lists the sessions of this folder, latest first, without the empty ones', async () => {
+    const first = await store().open();
+    await write(first, prompt('  the\n first  question '), said('yes'), { type: 'end', status: 'done' });
+    await first.close();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const second = await store().open(), empty = await store().open();
+    await write(second, prompt('second'));
+    await empty.close();
+    mkdirSync(join(root, 'other'));
+    expect(await createSessionStore({ folder: join(root, 'other'), env }).list()).toEqual([]);
+    expect(await store().list()).toMatchObject([
+      { id: second.id, title: 'second', turns: 1, model: null, busy: true },
+      { id: first.id, title: 'the first question', turns: 1, model: 'm', busy: false, folder: join(root, 'repo') }]);
+    await second.close();
+    expect(files().filter(name => name.includes(empty.id))).toEqual([]);
+  });
+
+  it('has one writer', async () => {
+    const session = await store().open();
+    await write(session, prompt('x'));
+    await expect(store().open(session.id)).rejects.toThrow('open in another stp');
+    await session.close();
+    await (await store().open(session.id)).close();
+  });
+
+  it('takes over the lock of a dead process', async context => {
+    // Only the file systems that the lock module accepts. The container mounts the sources from one of them.
+    if (existsSync('/source/packages')) mkdirSync('/source/tmp', { recursive: true });
+    const base = [tmpdir(), '/source/tmp'].find(dir => existsSync(dir)
+      && [0xef53, 0x58465342, 0x9123683e, 0xf2f52010].includes(statfsSync(dir).type >>> 0));
+    if (!base) return context.skip();
+    const place = mkdtempSync(join(base, 'stp-lock-'));
+    try {
+      const local = createSessionStore({ folder: place, env: { HOME: place } });
+      const session = await local.open();
+      await write(session, prompt('x'));
+      await session.close();
+      const name = readdirSync(place, { recursive: true }).map(String).find(file => file.endsWith('.jsonl'))!;
+      const { pid } = spawnSync('true');
+      writeFileSync(join(place, name + '.lock'), JSON.stringify({ pid, hostname: hostname(), startedAt: new Date().toISOString() }), { mode: 0o600 });
+      expect(await local.list()).toMatchObject([{ busy: false }]);
+      await (await local.open(session.id)).close();
+    } finally { rmSync(place, { recursive: true, force: true }); }
+  });
+
+  it('is private and holds no known secret form', async () => {
+    const session = await store().open(), path = fileOf(session.id);
+    const token = 'ghp_' + 'a1B2'.repeat(8);
+    await write(session, prompt(`use ${token}`), { type: 'reply', model: 'm', content: [
+      { type: 'thinking', thinking: '', signature: token }, { ...use('a'), input: { command: `x ${token}` } }] },
+      { type: 'outcome', callId: 'a', name: 'read', result: ok('-----BEGIN RSA ' + 'PRIVATE KEY-----\nabcdef') });
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(statSync(dirname(path)).mode & 0o777).toBe(0o700);
+    const raw = readFileSync(path, 'utf8');
+    expect(raw.split(token)).toHaveLength(2); // the signature must go back unchanged
+    expect(raw).not.toContain('abcdef');
+    expect(JSON.stringify(session.history()[0])).not.toContain(token);
+    await session.close();
+  });
+
+  it('refuses a damaged, linked, open to others, unknown or badly named file, and changes none', async () => {
+    const session = await store().open();
+    await write(session, prompt('x'), said('y'), { type: 'end', status: 'done' });
+    const path = await crash(session, 'not json\n' + JSON.stringify(prompt('later')) + '\n');
+    const evidence = readFileSync(path);
+    await expect(store().open(session.id)).rejects.toThrow('damaged at line 5');
+    expect(await store().list()).toMatchObject([{ id: session.id, title: expect.stringContaining('damaged') }]);
+    expect(readFileSync(path)).toEqual(evidence);
+    chmodSync(path, 0o644);
+    await expect(store().open(session.id)).rejects.toThrow('Unsafe session file');
+    symlinkSync(path, join(dirname(path), 'link.jsonl'));
+    await expect(store().open('link')).rejects.toThrow();
+    await expect(store().open('absent')).rejects.toThrow('No session absent');
+    await expect(store().open('../x')).rejects.toThrow('Invalid session name');
+  });
+
+  it('refuses a record that is too large and accepts the next one', async () => {
+    const session = await store().open();
+    await expect(session.append(prompt('é'.repeat(2 ** 20)))).rejects.toThrow('full');
+    await write(session, prompt('small'));
+    expect(session.history()[0].content).toBe('small');
+    await session.close();
+    await expect(session.append(prompt('late'))).rejects.toThrow('closed');
+  });
 });
