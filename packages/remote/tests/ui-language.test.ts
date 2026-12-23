@@ -37,9 +37,23 @@ function writtenTexts(path: string, source: string): string[] {
   const found = new Map<number, string>();
   const report = (node: ts.LiteralLikeNode) =>
     found.set(node.pos, `${path}:${file.getLineAndCharacterOfPosition(node.pos).line + 1} ${node.text}`);
-  // A key of the catalogue is not a text: calls and indexes are not followed.
+  // A name that reaches the screen is read where it is declared.
+  const declared = new Map<string, ts.Expression[]>();
+  const declare = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      declared.set(node.name.text, [...declared.get(node.name.text) ?? [], node.initializer]);
+    }
+    ts.forEachChild(node, declare);
+  };
+  declare(file);
+  // A key of the catalogue is not a text: calls, indexes and properties are not followed.
   const literals = (node: ts.Node): void => {
-    if (ts.isCallExpression(node) || ts.isElementAccessExpression(node)) return;
+    if (ts.isCallExpression(node) || ts.isElementAccessExpression(node) || ts.isPropertyAccessExpression(node)) return;
+    if (ts.isIdentifier(node)) {
+      const values = declared.get(node.text) ?? [];
+      declared.delete(node.text);
+      return values.forEach(literals);
+    }
     if (ts.isBinaryExpression(node) && /^[=!]==$/.test(node.operatorToken.getText())) return;
     if ((ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddleOrTemplateTail(node)) &&
       /\p{L}{2,}/u.test(node.text) && !names.has(node.text)) report(node);
@@ -72,6 +86,7 @@ test('the scan finds a text written outside the catalogue', () => {
     "status.textContent = 'Stop failed';", "x.textContent = ok ? t(doc, 'a') : 'No sessions';", "b.setAttribute('aria-label', `Close ${name}`);",
     "Object.assign(p, { textContent: 'Send' });", "action(bar, { text: 'Stop all' }, run);", "p.append('Waiting');", "const copy = { a: 'Arrêté' };",
     "const text = 'Stop failed'; status.textContent = text;", "tell('No session is open');",
+    "const ended = 'session ended'; status.textContent = ended;",
   ]) assert.equal(writtenTexts('sample.ts', line).length, 1, line);
   assert.deepEqual(writtenTexts('sample.ts', "setText(p, 'stop.unconfirmed'); p.textContent = t(doc, 'stop.unconfirmed'); p.className = 'st-alert st-alert--error'; throw new TypeError('Not a node'); throw Error('Invalid frame');"), []);
 });

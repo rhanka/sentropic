@@ -804,7 +804,7 @@ test('should say what to do without a workstation, from the exact answer of prod
   assert.equal(panel.querySelector('code'), null);
   assert.match(panel.textContent!, /Checking workstations/);
   again.click();
-  assert.equal(reads(), 2, 'one read at a time');
+  assert.equal(reads(), 3, 'a read that never ends does not hold the button');
   await settleProbe();
   assert.match(panel.textContent!, /Couldn’t check workstations\. Try again\./);
   assert.equal(fixture.window.document.activeElement, again as unknown);
