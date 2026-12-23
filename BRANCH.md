@@ -49,7 +49,7 @@
 - [ ] **Lot 1 — The takeover**
   - [x] The last checks of an acquire in one place, without change.
   - [x] The answers of the workstation that name only the channel are read.
-  - [ ] The takeover, its order, its bounded wait and its audit event.
+  - [x] The takeover, its order, its bounded wait and its audit event.
   - [ ] The refusals: two open pages, another user, a workstation cut, a refused or abandoned request, two requests at once.
   - [ ] Lot gate:
     - [ ] `make -f packages/remote/Makefile typecheck-remote ENV=test-remote-retake`
