@@ -4,6 +4,8 @@ import { test } from 'node:test';
 import ts from 'typescript';
 import { messages } from '../src/ui/i18n/messages.ts';
 import { preferredLocale } from '../src/ui/i18n/text.ts';
+import { bootstrapRemoteShell } from '../src/ui/shell/app.ts';
+import { browserFixture, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
 
 const entries = Object.entries(messages);
 const texts = (lang: 'en' | 'fr') => new Set<string>(entries.map(([, message]) => message[lang]));
@@ -86,4 +88,64 @@ test('the page starts in the remembered language, else in the first of the brows
   assert.equal(start(['en-US'], 'fr'), 'fr');
   assert.equal(start(['en-US'], 'de'), 'en', 'an unknown stored value is ignored');
   assert.equal(preferredLocale({ navigator: { languages: ['en'] }, get localStorage() { throw new Error('refused'); } } as unknown as Window), 'en');
+});
+
+test('a screen never mixes the two languages, before and after a change of language', async (t) => {
+  const fixture = browserFixture();
+  const { root, window } = fixture;
+  window.document.documentElement.lang = 'fr';
+  const answer = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+  const shell = await bootstrapRemoteShell(root, {
+    connect: fixture.connect, terminal: fixture.terminal,
+    fetchImpl: (async (url) => String(url) === '/auth/session'
+      ? answer({ userId: 'owner-1', email: 'owner@sent-tech.ca', tenantId: 'sentropic', expiresAt: 1_900_000_000_000 })
+      : answer({ fenced: true, persisted: false, workstationAcked: false, stateGeneration: '42' })) as typeof fetch,
+  });
+  t.after(async () => { shell.dispose(); await window.happyDOM.close(); });
+  const select = root.querySelector('select')!;
+  const [socket] = fixture.sockets;
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  const spoken = () => [...root.querySelectorAll('*')].flatMap((node) => [
+    ...[...node.childNodes].filter((child) => child.nodeType === 3).map((child) => child.textContent ?? ''),
+    ...['aria-label', 'placeholder', 'title'].map((name) => node.getAttribute(name) ?? ''),
+  ]).filter(Boolean);
+  let checked = 0;
+  const oneLanguage = (screen: string) => {
+    for (const lang of ['en', 'fr'] as const) {
+      select.value = lang;
+      select.dispatchEvent(new window.Event('change') as unknown as Event);
+      const [own, other] = lang === 'en' ? [texts('en'), texts('fr')] : [texts('fr'), texts('en')];
+      const seen = spoken();
+      checked += seen.filter((text) => own.has(text)).length;
+      assert.deepEqual(seen.filter((text) => other.has(text) && !own.has(text)), [], `${screen} in ${lang}`);
+    }
+  };
+  const state = (latches: readonly ('killed' | 'quarantined' | 'recovery-required')[], extra = {}) => socket.emit({
+    t: 'conn.state', ch: 0, mode: 'restricted', control: latches[0] ?? 'active', controlGrant: false, latches,
+    recoveryAvailable: true, brokerFencePending: false, persisted: true, stateGeneration: '42', ...extra,
+  });
+
+  oneLanguage('connecting');
+  socket.ready();
+  oneLanguage('empty');
+  for (const latch of ['killed', 'quarantined', 'recovery-required'] as const) { state([latch]); oneLanguage(latch); }
+  state(['recovery-required'], { recoveryAvailable: false, brokerFencePending: true, persisted: false });
+  oneLanguage('waiting for the previous server');
+  const press = (text: string) => [...root.querySelectorAll('button')].find((button) => button.textContent === text)!.click();
+  press(messages['stop.all'].fr);
+  press(messages['stop.confirm'].fr);
+  await settle();
+  oneLanguage('stopped');
+  state([], { mode: 'full' });
+  socket.emit(snapshotPart(1, 'desk', 's1', [work]));
+  socket.emit(snapshotEnd(2, 'desk', 's1'));
+  oneLanguage('sessions');
+  press(work.name!);
+  socket.emit(opened);
+  oneLanguage('terminal');
+  socket.handlers.close({ code: 1006 });
+  oneLanguage('disconnected');
+  assert.ok(checked > 200, `${checked} texts of the catalogue were on screen`);
+  assert.equal(window.localStorage.getItem('locale'), 'fr', 'the last choice is remembered');
 });
