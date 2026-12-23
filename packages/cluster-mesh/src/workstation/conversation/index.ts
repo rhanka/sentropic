@@ -1,0 +1,111 @@
+/**
+ * The conversations this workstation sends, one stream per open channel.
+ * The site asks with `x-sx-watch`. Nothing is read before it asks.
+ */
+import { listenForDisplay } from './display.js';
+import { isSxWatch } from '../../trunk/index.js';
+import { findClaudeSession } from './claude-session.js';
+import { bounded, type ConversationChannel } from './journal.js';
+import { ConversationStream, type StreamOptions } from './stream.js';
+
+export type { ConversationChannel } from './journal.js';
+
+export interface ConversationModule {
+  /** A watch record on an open channel: a new reader, a resume, or more credit. */
+  watch(channel: ConversationChannel, record: unknown): void;
+  /** The channel closed or the link dropped. A reader can resume for two minutes. */
+  detach(ch: number): void;
+  dispose(): void;
+}
+
+export interface ConversationOptions {
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly findSession?: StreamOptions['findSession'];
+  readonly now?: () => number;
+  readonly intervalMs?: number;
+}
+
+export const CONVERSATION_POLL_MS = 250;
+/** The site keeps its own copy for the same time. */
+const PARK_MS = 120_000;
+const MAX_PARKED = 16;
+
+export function createConversationModule(options: ConversationOptions): ConversationModule {
+  const now = options.now ?? Date.now;
+  const findSession = options.findSession ?? (pid => findClaudeSession(pid, { env: options.env }));
+  const live = new Map<number, ConversationStream>();
+  const parked = new Map<ConversationStream, number>();
+  let timer: NodeJS.Timeout | null = null;
+  const path = options.env.SENTROPIC_MESSAGE_DISPLAY_SOCKET;
+  const stopDisplay = path && listenForDisplay(path, update => {
+    for (const stream of live.values()) stream.display(update);
+  });
+
+  function schedule(): void {
+    if (timer !== null || (live.size === 0 && parked.size === 0)) return;
+    timer = setTimeout(() => {
+      timer = null;
+      for (const [stream, since] of parked) if (now() - since >= PARK_MS) drop(stream);
+      // Each stream serializes its own reads. A busy store must not delay other channels.
+      for (const stream of live.values()) void stream.tick().catch(() => undefined);
+      schedule();
+    }, options.intervalMs ?? CONVERSATION_POLL_MS);
+    timer.unref();
+  }
+
+  function drop(stream: ConversationStream): void {
+    parked.delete(stream);
+    stream.close();
+  }
+
+  function detach(ch: number): void {
+    const stream = live.get(ch);
+    if (!stream) return;
+    live.delete(ch);
+    stream.detach();
+    parked.set(stream, now());
+    if (parked.size > MAX_PARKED) drop(parked.keys().next().value!);
+  }
+
+  function open(channel: ConversationChannel): ConversationStream {
+    const stream = new ConversationStream(channel.identity, channel.sid, {
+      findSession, now,
+      onWithdrawn: () => { for (const [ch, item] of live) if (item === stream) live.delete(ch); },
+    });
+    return stream;
+  }
+
+  return {
+    watch(channel, record) {
+      const current = live.get(channel.ch);
+      if (current?.identity === channel.identity && (record as { t?: string } | null)?.t === 'x-sx-history') {
+        return current.history(record);
+      }
+      if (!isSxWatch(record) || !bounded(record) || record.ch !== channel.ch || record.sid !== channel.sid) return;
+      if (current) {
+        if (current.identity === channel.identity) current.grant(record);
+        return;
+      }
+      if (record.receivedThroughSeq !== 0 || record.receivedThroughBytes !== 0) return;
+      // An unknown producer starts again from the file. The site clears its old copy.
+      let stream = [...parked.keys()].find(item => item.producer === record.producer && item.attach(channel, record, true));
+      if (stream) parked.delete(stream);
+      else {
+        stream = open(channel);
+        stream.attach(channel, record, false);
+      }
+      live.set(channel.ch, stream);
+      void stream.tick().catch(() => undefined);
+      schedule();
+    },
+    detach,
+    dispose() {
+      if (stopDisplay) stopDisplay();
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+      for (const stream of [...live.values(), ...parked.keys()]) stream.close();
+      live.clear();
+      parked.clear();
+    },
+  };
+}
