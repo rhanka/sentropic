@@ -23,6 +23,7 @@
 
 ## Feedback Loop
 - [x] `BRSTP1-FL1` — `attention`: `types.ts` adds to section 4.4 of the design what the lanes need to compile alone: `Hand.description`, `Loop`, `MessageClient.sessions()` for `/sessions`, and the journal records.
+- [x] `BRSTP1-FL2` — `attention`: on this workstation a container may not signal its own child processes (`kill EACCES`), so vitest ends in error after every test has passed. Worker threads avoid it; no file changes.
 
 ## AI Flaky tests
 - [x] None: every model reply is a fake.
@@ -36,13 +37,13 @@
 - [x] No UAT on this branch; the owner tries the assembled tool of lane L4.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 0 — Shared types**
+- [x] **Lot 0 — Shared types**
   - [x] Write `agent-terminal/types.ts`, frozen for the day once pushed.
-  - [ ] Copy it to the worktrees of L2 and L3 and announce its commit and SHA-256.
-- [ ] **Lot 1 — chat-core settings**
-  - [ ] Failing cases on the present code: a real edit needs more than 1,024 tokens; a task needs more than ten rounds.
-  - [ ] Settings `maxTokens` and `maxRounds`; defaults unchanged for the other callers.
-  - [ ] Gate: `make typecheck-chat-core`, `make test-pkg-chat-core`.
+  - [x] Copy it to the worktrees of L2 and L3 and announce its commit and SHA-256.
+- [x] **Lot 1 — chat-core settings**
+  - [x] Failing cases on the present code: a real edit needs more than 1,024 tokens; a task needs more than ten rounds.
+  - [x] Settings `maxTokens` and `maxRounds`; chat-core keeps 1,024 and 10, because its default context is 8,192; `stp` sets 16,000 and 40.
+  - [x] Gate: `make typecheck-chat-core`, `make test-pkg-chat-core SCOPE="tests --pool=threads" ENV=test-stp-session` (805 passed).
 - [ ] **Lot 2 — Journal**
   - [ ] `packages/cluster-mesh/tests/workstation/agent-terminal/session/journal.spec.ts`
   - [ ] Append, torn last line, repair, list, resume, one writer.
