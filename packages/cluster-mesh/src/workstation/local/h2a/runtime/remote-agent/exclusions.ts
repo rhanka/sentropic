@@ -21,7 +21,7 @@ import {
   writeFileSync
 } from "node:fs";
 import { join } from "node:path";
-import { drainHandoffs } from "../../../../conversation/handoff.js";
+import { drainHandoffs, WITHDRAWAL_PENDING } from "../../../../conversation/handoff.js";
 
 import { LockTimeoutError, withLock, withLockSync } from "../local-files/locks.js";
 import { listPresenceWithDiagnostics } from "../local-files/presence.js";
@@ -122,7 +122,7 @@ function ensurePrivateDir(dir: string): void {
   }
 }
 
-function atomicWriteJson0600(dir: string, targetPath: string, payload: unknown): void {
+function atomicWriteJson0600(dir: string, targetPath: string, payload: unknown, deny = false): boolean {
   ensurePrivateDir(dir);
   const tmpPath = join(dir, `.tmp-${process.pid}-${randomUUID()}.json`);
   const body = `${JSON.stringify(payload, null, 2)}\n`;
@@ -133,8 +133,9 @@ function atomicWriteJson0600(dir: string, targetPath: string, payload: unknown):
     } catch {
       // mode already requested at write
     }
+    if (deny) drainHandoffs(dir, "immediate");
     renameSync(tmpPath, targetPath);
-    if (targetPath === join(dir, EXCLUSIONS_FILENAME)) drainHandoffs(dir);
+    return !deny || drainHandoffs(dir);
   } catch (err) {
     try {
       rmSync(tmpPath, { force: true });
@@ -531,7 +532,9 @@ function applyExclusionLocked(
     version: 2,
     entries: remaining
   };
-  atomicWriteJson0600(dir, filePath, nextFile);
+  if (!atomicWriteJson0600(dir, filePath, nextFile, excluded)) {
+    return { ok: false, reason: "exclusion-state-unavailable", message: WITHDRAWAL_PENDING };
+  }
   return { ok: true, sessionId: resolved.sid, excluded };
 }
 
@@ -691,7 +694,9 @@ export function linkExclusionAlias(
       });
       remaining.sort((a, b) => (a.sid < b.sid ? -1 : a.sid > b.sid ? 1 : 0));
       const nextFile: StoredExclusionsFile = { version: 2, entries: remaining };
-      atomicWriteJson0600(dir, filePath, nextFile);
+      if (!atomicWriteJson0600(dir, filePath, nextFile, true)) {
+        return { ok: false, reason: "exclusion-state-unavailable", message: WITHDRAWAL_PENDING };
+      }
       return { ok: true, file: nextFile };
     });
   } catch (err) {
