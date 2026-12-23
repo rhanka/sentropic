@@ -107,7 +107,7 @@ export interface TerminalBridgeOptions {
   readonly catalogue: Pick<
     CatalogueProjector,
     "resolveOpen" | "withShareAllowed" | "onUnavailable"
-  > & Partial<Pick<CatalogueProjector, "withLiveChatAllowed" | "conversationAllowed">>;
+  > & Partial<Pick<CatalogueProjector, "withLiveChatAllowed" | "conversationAllowed" | "conversationHandoff">>;
   readonly clock?: TerminalBridgeClock;
   readonly rangeIndex?: CoalescedRangeIndex;
   readonly connectNativeClient?: (
@@ -271,6 +271,8 @@ interface ChannelState {
   incarnation?: string;
   client: NativeTerminalObserverClient | null;
   assembler: TerminalOutputAssembler | null;
+  /** Last observed geometry and the last native chunk observed at that size. */
+  geometry?: { cols: number; rows: number; through: number };
   pollTimer: unknown;
   coalesceTimer: unknown;
   lastShareCheckAtMs: number;
@@ -729,6 +731,35 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       }
     }
 
+    // A native replay gives one size for the batch. A gap already supplied it
+    // in term.opened. Otherwise finish old output (including a partially sent
+    // chunk read back after a credit pause) before changing the reader's grid.
+    const previous = chState.geometry;
+    const { cols, rows } = validState;
+    if (previous && !replay.gap && (previous.cols !== cols || previous.rows !== rows)) {
+      if (previous.through > chState.assembler.lastSentSeq) {
+        chState.assembler.pushChunks(replay.chunks.filter(chunk => chunk.seq <= previous.through), clock.now());
+        if (!pumpSend(chState, true)) {
+          if (!chState.closed) pauseForCredit(chState);
+          return;
+        }
+        if (previous.through > chState.assembler.lastSentSeq) {
+          schedulePoll(chState);
+          return;
+        }
+      }
+      let sent = false;
+      const gate = catalogue.withShareAllowed(chState.sid, () => {
+        if (!chState.closed) sent = chState.ctx.sendControl({
+          t: "x-term-size", sid: chState.sid, incarnation: chState.incarnation, size: { cols, rows }
+        });
+      }, shareFrame(chState.open));
+      if (!gate.allowed) return abortChannelWithErr(chState, gate.reason, false, true);
+      if (!sent || chState.closed) return teardownChannelLocal(chState, "link");
+    }
+    chState.geometry = { cols, rows, through: Math.max(
+      replay.gap ? 0 : previous?.through ?? 0, chState.assembler.lastSentSeq, replay.chunks.at(-1)?.seq ?? 0
+    ) };
     chState.assembler.pushChunks(replay.chunks, clock.now());
 
     const isExited = validState.status === "exited";
@@ -855,6 +886,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     });
 
     if (effectiveAfterSeq === validState.latestSeq && chState.open.receivedSegBytes === 0) {
+      chState.geometry = { cols: validState.cols, rows: validState.rows, through: effectiveAfterSeq };
       const shareRes = catalogue.withShareAllowed(chState.sid, () => {
         if (chState.closed) return;
         chState.ctx.sendControl({
@@ -1100,7 +1132,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     onConversationWatch(ch: number, record: TrunkExtensionRecord): void {
       const chState = channels.get(ch);
       const shareRevision = chState?.open.shareRevision;
-      if (disposed || !conversation || !chState?.openedSent || chState.closed || !shareRevision ||
+      if (disposed || !conversation || !catalogue.conversationHandoff || !chState?.openedSent || chState.closed || !shareRevision ||
           !chState.generation || !chState.incarnation || !isSafePosInt(chState.pid)) return;
       const { generation, incarnation } = chState;
       conversation.watch({
@@ -1111,7 +1143,9 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         allowed: async () => !chState.closed &&
           await catalogue.conversationAllowed?.(chState.sid, shareRevision, generation, incarnation) === true &&
           await chState.ctx.authorized() && !chState.closed,
-        send: (event) => (chState.closed ? 0 : chState.ctx.sendMeasured(event))
+        handoff: catalogue.conversationHandoff(chState.sid, shareRevision, generation, incarnation,
+          async () => !chState.closed && await chState.ctx.authorized() && !chState.closed),
+        send: (event, current) => (chState.closed ? 0 : chState.ctx.sendMeasured(event, current))
       }, record);
     },
 
