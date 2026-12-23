@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.39.0
+## 0.50.0
 
 - Durable SQLite/Postgres messaging store and dossier-return registration (PR #1293, lots S3a-c + S6):
   - Added `./messaging` durable store behind the existing `ClusterMeshMessagingPort`:

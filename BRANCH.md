@@ -42,6 +42,7 @@
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json` (BRRF-EX1, tgz filename follows the 0.33.1 bump)
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json` (BRRF-EX1, peer-range metadata + version/tgz lines)
   - `packages/cluster-mesh/tests/workstation/package-surface.spec.ts` (BRRF-EX3, version assertion follows the 0.33.1 bump)
+  - `packages/remote/package.json` (BR36-EX4, `config.clusterMeshCandidate` only)
   - `package-lock.json` (BRRF-EX1, lockfile churn excepted from the 150-line ceiling)
   - `api/package-lock.json` (BRRF-EX1, lockfile churn excepted)
   - `ui/package-lock.json` (BRRF-EX1, lockfile churn excepted)
@@ -63,6 +64,7 @@
   - [x] **BR36-EX1** — Allow conditional path `package-lock.json`: refreshed via `make lock-root` (`packages/cluster-mesh` `0.31.5` -> `0.32.0`, then `0.33.0` -> `0.34.0` after PR #1296 merged on main, 1-line diff each; synced to `0.39.0` with main `#1292`/`#1294`) to satisfy the CI release-train lock-sync check in `changes`. Impact: root workspace lockfile matches `packages/cluster-mesh/package.json`; no dependency graph changes. Rollback: revert this commit (alongside the version bump if reverted).
   - [x] **BR36-EX2** — Allow conditional path `api/package-lock.json`: refreshed via `make lock-api` (`@sentropic/cluster-mesh` `0.31.5` -> `0.32.0`, then `0.32.0` -> `0.34.0`, synced to `0.39.0` with main `#1292`/`#1294`) to match `packages/cluster-mesh/package.json` and root `package-lock.json`. Impact: zero dependency graph changes. Rollback: revert the lock sync commit.
   - [x] **BR36-EX3** — Allow `packages/cluster-mesh/CHANGELOG.md` and `packages/cluster-mesh/tests/workstation/package-surface.spec.ts`: re-version 0.33.0 -> 0.34.0 (and later 0.39.0 above main 0.35.0/0.35.1). The CHANGELOG keeps both 0.39.0 and 0.35.1 entries; the workstation package-surface spec pins PR #1293's 5 subpath exports. Impact: version pins and surface assertions only, no behavior change. Rollback: revert the version bump commit.
+  - [x] **BR36-EX4** — Allow one line of `packages/remote/package.json`: `config.clusterMeshCandidate` follows the cluster-mesh version (`0.48.3` -> `0.50.0`). `packages/remote/Makefile` and `verify-packed-consumer.mjs` refuse a candidate whose version differs; main does the same at each cluster-mesh bump (`4b0a3124a`). Impact: no source, dependency or published version change in Remote. Rollback: revert the version commit.
 
 ## Feedback Loop
 - [ ] attention: F2 (SUPPORT-PASS) changes the `dra:` id to `sha256(artifactId|commentId|editedAt|live-or-archived)[0:24]`; S2 implements the corrected triple so an archive notice never overwrites the original in the inbox. The h2a-side consumer (H4) must adopt the same formula.
