@@ -6,7 +6,9 @@ import { epoch, rollingLink } from './fixtures/rolling-link.js';
 const terminal = (ch: number) => ({ ch, sid: 'session-' + ch, mode: 'observe', afterSeq: null, receivedSegBytes: 0 });
 const credit = (ch: number) => ({ ch, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 1, sendLimitBytes: 100 });
 
-it('answers an open with history before credit and sends the output only after credit', async () => {
+it.each([false, true])('opens once and gates output with credit during replay = %s', async duringReplay => {
+  let reads = 0;
+  let states = 0;
   const target = { id: 's', generation: 'g', incarnation: 'i' };
   const bridge = createTerminalBridge({
     coalesceMs: 0,
@@ -17,9 +19,15 @@ it('answers an open with history before credit and sends the output only after c
     },
     connectNativeClient: async () => ({
       attachObserver: async () => ({ ...target, role: 'observer', controllerEpoch: 1 }),
-      state: async () => ({ ...target, status: 'running', latestSeq: 1, cols: 80, rows: 24, holderKind: 'none',
-        exit: null, stopSignal: null, controlled: false }),
-      readOutput: async () => ({ ...target, latestSeq: 1, gap: null, chunks: [{ seq: 1, data: 'history' }] }),
+      state: async () => {
+        if (++states === 2 && duringReplay) send('credit', credit(2));
+        return { ...target, status: 'running', latestSeq: 1, cols: 80, rows: 24, holderKind: 'none',
+          exit: null, stopSignal: null, controlled: false };
+      },
+      readOutput: async () => {
+        reads++;
+        return { ...target, latestSeq: 1, gap: null, chunks: [{ seq: 1, data: 'history' }] };
+      },
       close() {},
     }),
   });
@@ -27,9 +35,12 @@ it('answers an open with history before credit and sends the output only after c
   const { send, sent } = await rollingLink({ terminalConsumer: bridge });
   send('term.open', terminal(2));
   await new Promise<void>(resolve => setImmediate(resolve));
-  expect(sent).toEqual(['term.opened']);
-  send('credit', credit(2));
-  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(reads).toBe(1);
+  if (!duringReplay) {
+    expect(sent).toEqual(['term.opened']);
+    send('credit', credit(2));
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
   expect(sent).toEqual(['term.opened', 'term.out']);
 });
 
