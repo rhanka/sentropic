@@ -70,6 +70,22 @@ describe('stp loop: ordinary turns', () => {
     expect(sent[3].messages).toHaveLength(7);
   });
 
+  it('sends a long result once when it is told to be brief, and keeps it for a summary', async () => {
+    const long = 'x'.repeat(5_000), reader = () => [{ ...hand('read', 'nothing', async () => done(long)), resultBytes: 9_000 }];
+    for (const brief of [true, false]) {
+      answers = [ask(use(`a${brief}`)), text('seen'), text('again')];
+      sent = [];
+      const { loop } = start({ brief, hands: reader() });
+      await loop.turn('look');
+      expect(JSON.stringify(sent[1])).toContain(long);
+      await loop.turn('and now?');
+      const later = JSON.stringify(sent[2]!.messages.slice(-4));
+      expect(later.includes(long)).toBe(!brief);
+      if (brief) expect(later).toContain('5000 characters given in an earlier turn by read ');
+    }
+    expect(JSON.stringify(session.history())).toContain(long);
+  });
+
   it('works 39 rounds with tools, stops at 40 with a cause, then continues', async () => {
     answers = Array.from({ length: 40 }, (_, n) => ask(use(`c${n}`)));
     const reader = read(), { loop } = start({ hands: [reader] });

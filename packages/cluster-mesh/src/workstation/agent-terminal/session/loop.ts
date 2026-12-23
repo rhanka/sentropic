@@ -1,6 +1,6 @@
 import type { Approver, Hand, HandResult, LineKind, Loop, MemoryClient, ModelAccess, ModelRow, Screen, Session,
   Spent, TurnEnd } from '../types.js';
-import { dressed, forAgent, signatures, systemText, tokens, type CreateAgent } from './agent.js';
+import { dressed, forAgent, signatures, systemText, tokens, withoutOldResults, type CreateAgent } from './agent.js';
 import { createCalls, failure } from './calls.js';
 import { askModel, explain } from './gateway.js';
 import { masked } from './mask.js';
@@ -18,6 +18,8 @@ export interface LoopOptions {
   instructions?: string;
   /** What the model is told of its place, when it does not only answer the owner. */
   role?: string;
+  /** The long results of the earlier turns stay in the journal and are not sent again. */
+  brief?: boolean;
   /** Told of every model call, of those that fail too. */
   spent?(more: Spent): void;
   fetch?: typeof fetch;
@@ -42,7 +44,8 @@ export function createLoop(options: LoopOptions): Loop {
   const call = createCalls({ session, approver, show, stopMs });
 
   function agentFor(prompt: string | null, turn: string, system: string) {
-    const history = session.history(), signed = signatures(history, model.id);
+    // A summary is made from everything.
+    const all = session.history(), history = options.brief && prompt !== null ? withoutOldResults(all) : all, signed = signatures(history, model.id);
     const results = new Map<string, HandResult>(), names = new Map<string, string>();
     const taken = new Set(history.flatMap(({ content }) => typeof content === 'string' ? []
       : content.flatMap(block => block.type === 'tool_use' ? [block.id] : [])));

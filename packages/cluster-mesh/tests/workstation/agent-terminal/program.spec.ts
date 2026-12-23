@@ -125,6 +125,17 @@ describe('the program stp', () => {
     expect(out).toContain('h2a identity: stp:me | process: ');
   });
 
+  it('should not send again to a conductor what it read for an earlier message', async () => {
+    writeFileSync(join(folder, 'src', 'long.txt'), 'heron '.repeat(400));
+    replies = [use('read', { path: 'src/long.txt' }), text('seen'), text('seen again')];
+    await run(['--conductor'], [], conduct([{ id: 'm1', text: 'look' }]));
+    expect(JSON.stringify(sent[1])).toContain('heron heron');
+    await run(['--conductor', '-c'], [], conduct([{ id: 'm2', text: 'and now?' }]));
+    expect(sent).toHaveLength(3);
+    expect(JSON.stringify(sent[2])).not.toContain('heron heron');
+    expect(JSON.stringify(sent[2])).toContain('characters given in an earlier turn by read');
+  });
+
   it('should give a conductor nothing outside the folder, by a path or by a link, even when a message asks for it', async () => {
     const kept = join(base, '.claude', 'projects');
     mkdirSync(kept, { recursive: true });
