@@ -21,6 +21,7 @@ import {
   writeFileSync
 } from "node:fs";
 import { join } from "node:path";
+import { drainHandoffs } from "../conversation/handoff.js";
 
 import { LockTimeoutError, withLock, withLockSync } from "../shared/locks.js";
 import { listPresenceWithDiagnostics } from "./presence-port.js";
@@ -128,6 +129,7 @@ function atomicWriteJson0600(dir: string, targetPath: string, payload: unknown):
       // mode already requested at write
     }
     renameSync(tmpPath, targetPath);
+    if (targetPath === join(dir, EXCLUSIONS_FILENAME)) drainHandoffs(dir);
   } catch (err) {
     try {
       rmSync(tmpPath, { force: true });

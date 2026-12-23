@@ -25,6 +25,7 @@ import {
   writeFileSync
 } from "node:fs";
 import { join } from "node:path";
+import { drainHandoffs } from "../../../../conversation/handoff.js";
 
 import { LockTimeoutError, withLockSync } from "../local-files/locks.js";
 import {
@@ -167,6 +168,7 @@ function atomicWriteJson0600(dir: string, targetPath: string, payload: unknown):
   try {
     writeFileSync(tmpPath, body, { encoding: "utf8", mode: 0o600 });
     renameSync(tmpPath, targetPath);
+    drainHandoffs(dir);
   } catch (err) {
     try {
       rmSync(tmpPath, { force: true });

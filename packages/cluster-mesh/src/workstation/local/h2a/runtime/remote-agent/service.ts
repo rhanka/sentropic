@@ -26,6 +26,7 @@ import {
 import { join } from "node:path";
 
 import { syncDirectory } from "../identity/durable.js";
+import { drainHandoffs } from "../../../../conversation/handoff.js";
 
 import {
   isRemoteControlEnabled,
@@ -134,6 +135,7 @@ export function setRemoteControlKillFlag(root: string): string {
   const dir = join(root, "remote-control");
   const file = join(dir, "kill");
   writeDurablePrivateJson(dir, file, { at: new Date().toISOString() });
+  drainHandoffs(root);
   return file;
 }
 
@@ -560,9 +562,8 @@ async function remoteOn(
   if (!identity.ok) {
     return { ok: false, verb: "on", reason: identity.reason, message: `h2a remote on: ${identity.message}` };
   }
-  // A caller that vouches for its own terminal must bring its own question.
-  const ask = options.askConversation ?? (options.isInteractive === undefined ? askConversationConsent : undefined);
-  const answer = liveChat ? await ask?.(options.session!) ?? "no-terminal" : "no-terminal";
+  const ask = options.askConversation ?? askConversationConsent;
+  const answer = liveChat ? await ask(options.session!) : "no-terminal";
   if (answer === "refused") {
     return { ok: false, verb: "on", reason: "terminal-gate", message: "h2a remote on: conversation not accepted, nothing changed" };
   }
@@ -664,8 +665,12 @@ export function runRemoteControlVerb(
     };
   }
   if (verb === "kill") {
-    const killFlagFile = setRemoteControlKillFlag(options.root);
-    return { ok: true, verb, state: "ok", killFlagFile };
+    try {
+      const killFlagFile = setRemoteControlKillFlag(options.root);
+      return { ok: true, verb, state: "ok", killFlagFile };
+    } catch {
+      return { ok: false, verb, reason: "durable-flag-unconfirmed", message: "Cannot confirm the stop." };
+    }
   }
   if (verb === "reactivate") {
     // The terminal gate above already required a TTY and `--confirm reactivate`.
@@ -710,10 +715,11 @@ export function runRemoteControlVerb(
     if (verb === "down") {
       options.stopAgent?.(reason);
       // `down` executes the global revoke path for every entry.
-      revokeAllShareOptIns({
+      const stopped = revokeAllShareOptIns({
         ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
         env
       });
+      if (!stopped.ok) return { ...stopped, verb };
     }
     if (!starts) writeLinkStatusFile(options.root, { state: "stopped", reason, updatedAt: Date.now() });
     // Only a start that names its process is a running agent. The detached start
