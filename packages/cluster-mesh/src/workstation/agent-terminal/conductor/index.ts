@@ -30,8 +30,8 @@ const framed = ({ from, at, text }: PeerMessage): string => [`Message from ${vis
 export function createConductor({ settings, messages, screen, mask, state }: ConductorOptions): Conductor {
   let session: Session | null = null, budget = createReplyBudget(settings), queue: PeerMessage[] = [], handled = new Set<string>();
   let earlier: ReturnType<Session['addresses']> = [], address: string | null = null, held: boolean | null = null, trouble = '';
-  /** The session that holds the seat, when it is not this conductor, under its present address or an older one. */
-  let other: string | null = null, seatSaid = '', mineBefore = new Set<string>();
+  /** The seat was read, and no other session holds it. This conductor can hold it under an older address. */
+  let free = false, seatSaid = '', mineBefore = new Set<string>();
   let every = settings.everyMinutes || 20, ticking = settings.everyMinutes > 0, timer: NodeJS.Timeout | undefined, look: NodeJS.Timeout | undefined;
   let tick = false, busy = false, paused = false, looking = false, looks = 0, failures = 0, freeAt = 0, waker = new AbortController();
   /** The state at the last look that worked, and at the one that runs. */
@@ -49,7 +49,7 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
     told = used;
     return used === null;
   };
-  const due = (): boolean => !paused && !busy && !other && (tick || answering()) && allowed();
+  const due = (): boolean => !paused && !busy && free && (tick || answering()) && allowed();
   const ring = (): void => { if (due()) waker.abort(); };
 
   function plan(): void {
@@ -66,9 +66,9 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
   }
 
   async function checkSeat(): Promise<string> {
-    const { mine, holder, until } = await messages.seat();
-    other = mine || !holder || mineBefore.has(holder) ? null : holder;
-    const text = mine ? TEXTS.seatHeld(until) : TEXTS.seatNotHeld(holder && visibleLine(holder), other !== null);
+    const { mine, holder, until } = await messages.seat().catch((error: unknown) => { free = false; throw error; });
+    free = mine || !holder || mineBefore.has(holder);
+    const text = mine ? TEXTS.seatHeld(until) : TEXTS.seatNotHeld(holder && visibleLine(holder), !free);
     if (`${mine} ${holder}` !== seatSaid) screen.line('notice', text);
     [held, seatSaid] = [mine, `${mine} ${holder}`];
     return text;
@@ -97,7 +97,7 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
         if (message.verified) fresh.push(message);
       }
       // The seat first: it says whether this session is the one that answers.
-      try { if (looks % SEAT_EVERY === 0) await checkSeat(); } finally { if (session === mine) queue.push(...fresh); }
+      try { if (!free || queue.length + fresh.length > 0 || looks % SEAT_EVERY === 0) await checkSeat(); } finally { if (session === mine) queue.push(...fresh); }
       looks += 1;
       trouble = '';
     } catch (error) {
@@ -115,6 +115,7 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
     serve(next) {
       const past = next.exchanges();
       [session, budget, queue, address, seen] = [next, createReplyBudget(settings, past, next.work()), [], null, null];
+      free = false;
       handled = new Set(past.flatMap((one) => (one.way === 'in' ? [one.id] : [])));
       // A message can wait under the address of the run that ended.
       earlier = next.addresses();
