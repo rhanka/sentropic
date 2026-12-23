@@ -19,3 +19,143 @@ export interface LoopOptions {
   fetch?: typeof fetch;
   limits?: { maxTokens?: number; maxRounds?: number; callTimeoutMs?: number; stopMs?: number };
 }
+
+const DAY = 86_400_000;
+
+export function createLoop(options: LoopOptions): Loop {
+  const { session, screen, access, approver, memory } = options;
+  const { maxRounds = 40, callTimeoutMs = 300_000, stopMs = 3000 } = options.limits ?? {};
+  let model = options.model;
+  let active: { controller: AbortController; done: Promise<TurnEnd> } | undefined;
+  let turns = 0, recalled: string | null | undefined;
+
+  const remember = (work: Promise<string | null>) => work.catch(() => null);
+  const show = (kind: LineKind, text: string) => screen.line(kind, masked(text));
+  const call = createCalls({ session, approver, show, stopMs });
+
+  function agentFor(prompt: string | null, turn: string, system: string) {
+    const history = session.history(), signed = signatures(history, model.id);
+    const results = new Map<string, HandResult>(), names = new Map<string, string>();
+    const taken = new Set(history.flatMap(({ content }) => typeof content === 'string' ? []
+      : content.flatMap(block => block.type === 'tool_use' ? [block.id] : [])));
+    const maxTokens = Math.min(options.limits?.maxTokens ?? 16_000, model.maxOutput ?? Infinity, Math.floor(model.contextWindow / 4));
+    let current = '', folded = 0;
+
+    return options.createAgent({
+      scope: { workspaceId: session.folder, sessionId: session.id, userId: 'owner', readOnly: false, canWrite: true, currentUserRole: null },
+      model: { providerId: model.provider, modelId: model.id },
+      recall: system,
+      history: forAgent(history, model.state === 'answers'),
+      limits: { contextWindow: model.contextWindow, maxTokens, maxRounds, timeoutMs: DAY },
+      countTokens: async (_path, body) => Response.json({ input_tokens: tokens(Buffer.byteLength(JSON.stringify(body))) }),
+      checkpoints: { async save(_key, { coveredSequence, summary }) {
+        // chat-core counts from the start of this object; the session counts from its last summary, two messages long.
+        const covered = folded ? coveredSequence - folded + 2 : coveredSequence;
+        if (coveredSequence) await session.append({ type: 'compact', summary, covered });
+        folded = coveredSequence;
+        show('notice', 'The start of the conversation is now a summary.');
+        return { version: 1, success: true };
+      } },
+      tools: model.state === 'answers' ? [] : options.hands.map(hand => ({
+        name: hand.name, description: hand.description, inputSchema: hand.schema,
+        projectedResultBytes: tokens(hand.resultBytes), validate: () => true,
+        async execute(args, signal) {
+          const id = current, result = await call(hand, args, id, turn, signal);
+          await session.append({ type: 'outcome', callId: id, name: hand.name, result });
+          results.set(id, result);
+          return result;
+        },
+      })),
+      // `authorize` runs just before `execute`, one call after the other. The question itself is asked in `act`.
+      authorize: async (_name, _args, _signal, id) => { current = id; return true; },
+      effect: async () => {},
+      async transport(_path, body, signal) {
+        const last = body.messages.at(-1)!;
+        const round = typeof last.content !== 'string' || last.content === prompt;
+        if (typeof last.content !== 'string') for (const block of last.content) {
+          // Results made by chat-core itself, such as a call put off for lack of room.
+          if (block.type !== 'tool_result' || results.has(block.tool_use_id) || !names.has(block.tool_use_id)) continue;
+          const result = failure(masked(block.content));
+          await session.append({ type: 'outcome', callId: block.tool_use_id, name: names.get(block.tool_use_id)!, result });
+          results.set(block.tool_use_id, result);
+        }
+        show('progress', round ? `${model.id} is working` : `${model.id} is making a summary`);
+        const { content } = await askModel({ access, model, taken, signal, timeoutMs: callTimeoutMs,
+          fetch: options.fetch ?? fetch, body: { ...body, max_tokens: maxTokens, messages: dressed(body.messages, signed, results) } as typeof body });
+        const plain = content.filter(block => block.type !== 'thinking');
+        if (round) {
+          await session.append({ type: 'reply', model: model.id, content });
+          for (const [id, blocks] of signatures([{ role: 'assistant', content, model: model.id }], model.id)) signed.set(id, blocks);
+          for (const block of plain) {
+            if (block.type === 'tool_use') names.set(block.id, block.name);
+            if (block.type === 'text' && block.text.trim()) show('assistant', block.text);
+          }
+        }
+        return Response.json({ type: 'message', role: 'assistant', content: plain,
+          stop_reason: plain.some(block => block.type === 'tool_use') ? 'tool_use' : 'end_turn' });
+      },
+    });
+  }
+
+  function start(work: (signal: AbortSignal) => Promise<string>): Promise<TurnEnd> {
+    if (active) return Promise.resolve({ status: 'failed', text: '', cause: 'A turn is already running.' });
+    const controller = new AbortController();
+    const run = async (): Promise<TurnEnd> => {
+      try { return { status: 'done', text: await work(controller.signal) }; }
+      catch (error) {
+        return controller.signal.aborted ? { status: 'stopped', text: '', cause: 'Stopped by the owner.' }
+          : { status: 'failed', text: '', cause: explain(error, model, maxRounds) };
+      } finally { active = undefined; }
+    };
+    const done = Promise.resolve().then(run);
+    active = { controller, done };
+    return done;
+  }
+
+  async function drive(prompt: string, agent: ReturnType<CreateAgent>, signal: AbortSignal): Promise<string> {
+    signal.throwIfAborted();
+    const stop = () => agent.abort();
+    signal.addEventListener('abort', stop, { once: true });
+    try { return await agent.turn(prompt); }
+    finally { signal.removeEventListener('abort', stop); }
+  }
+
+  const loop: Loop = {
+    turn(input) {
+      const command = /^\s*\/compact\b\s*([\s\S]*)$/.exec(input);
+      if (command) return loop.compact(command[1]);
+      if (!input.trim()) return Promise.resolve({ status: 'failed', text: '', cause: 'The message is empty.' });
+      return start(async signal => {
+        const text = masked(input), turn = `${session.id}/${turns += 1}`;
+        if (text !== input) show('warning', 'A secret in your message was masked before it was sent.');
+        if (recalled === undefined) recalled = memory ? await remember(memory.start(session.id)) : null;
+        const now = memory ? await remember(memory.said(session.id, 'owner', text)) : null;
+        const system = systemText(session.folder, options.instructions, masked([recalled, now].filter(Boolean).join('\n\n')));
+        const agent = agentFor(text, turn, system);
+        await session.append({ type: 'prompt', turn, text });
+        let end: Omit<TurnEnd, 'text'> = { status: 'done' };
+        try {
+          const answer = masked(await drive(text, agent, signal));
+          if (memory) await remember(memory.said(session.id, 'final', answer));
+          return answer;
+        } catch (error) {
+          end = signal.aborted ? { status: 'stopped', cause: 'The owner stopped it.' } : { status: 'failed', cause: explain(error, model, maxRounds) };
+          throw error;
+        } finally { await session.append({ type: 'end', ...end }); }
+      });
+    },
+    compact: (focus = '') => start(signal => drive(`/compact ${focus}`, agentFor(null, '', ''), signal)),
+    stop: () => active?.controller.abort(),
+    model: () => model,
+    useModel(row) {
+      if (active) throw new Error('The model changes between two turns only');
+      model = row;
+    },
+    async close() {
+      loop.stop();
+      await active?.done;
+      await session.close();
+    },
+  };
+  return loop;
+}
