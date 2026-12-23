@@ -3,7 +3,7 @@
  * `(sid, hostGeneration, incarnation)` (MONDAY.md r3b `§4.3.4`, BRIEF §5).
  *
  * Stored beside `exclusions.json` under the same `<configDir>/remote-control/`
- * directory: `share-allowlist.json` (0600, v1 terminal or v2 live, atomic rename under
+ * directory: `share-allowlist.json` (0600, v1 terminal, v2 live or v3 history, atomic rename under
  * the SHARED `.exclusions.lock` used by `off` / `on`). Directory mode is 0700.
  *
  * A missing file means an empty allowlist: nothing is shared. A corrupt or
@@ -59,6 +59,8 @@ export interface StoredShareOptInEntry {
    */
   readonly shareRevision: string;
   readonly liveChatRevision?: string;
+  /** V3. Explicit unmasked history permission for this exact live-chat share. */
+  readonly historyRevision?: string;
 }
 
 /** Mint the 128-bit base64url revision of one successful opt-in. */
@@ -67,7 +69,7 @@ export function mintShareRevision(): string {
 }
 
 export interface StoredShareAllowlistFile {
-  readonly version: 1 | 2;
+  readonly version: 1 | 2 | 3;
   readonly entries: readonly StoredShareOptInEntry[];
 }
 
@@ -181,10 +183,10 @@ function isNonEmptyString(value: unknown): value is string {
 
 // Keep the v1 layout readable by terminal-only installations whenever possible.
 function shareFile(entries: readonly StoredShareOptInEntry[]): StoredShareAllowlistFile {
-  return { version: entries.some(e => e.liveChatRevision !== undefined) ? 2 : 1, entries };
+  return { version: entries.some(e => e.historyRevision) ? 3 : entries.some(e => e.liveChatRevision !== undefined) ? 2 : 1, entries };
 }
 
-function parseShareAllowlistFile(raw: string): StoredShareAllowlistFile | null {
+export function parseShareAllowlistFile(raw: string): StoredShareAllowlistFile | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -197,14 +199,17 @@ function parseShareAllowlistFile(raw: string): StoredShareAllowlistFile | null {
     if (key !== "version" && key !== "entries") return null;
   }
   const version = obj["version"];
-  if ((version !== 1 && version !== 2) || !Array.isArray(obj["entries"])) return null;
+  if ((version !== 1 && version !== 2 && version !== 3) || !Array.isArray(obj["entries"])) return null;
   const entries: StoredShareOptInEntry[] = [];
   for (const item of obj["entries"] as unknown[]) {
     if (!item || typeof item !== "object" || Array.isArray(item)) return null;
     const rec = item as Record<string, unknown>;
-    const live = version === 2 && Object.hasOwn(rec, "liveChatRevision");
+    const live = version !== 1 && Object.hasOwn(rec, "liveChatRevision");
     if (live && rec["liveChatRevision"] !== rec["shareRevision"]) return null;
-    const keys = Object.keys(rec).filter(key => !live || key !== "liveChatRevision").sort();
+    const history = version === 3 && Object.hasOwn(rec, "historyRevision");
+    if (history && (!live || rec["historyRevision"] !== rec["shareRevision"])) return null;
+    const keys = Object.keys(rec).filter(key =>
+      !(live && key === "liveChatRevision") && !(history && key === "historyRevision")).sort();
     if (keys.length !== 5) return null;
     if (
       keys[0] !== "hostGeneration" ||
@@ -227,6 +232,7 @@ function parseShareAllowlistFile(raw: string): StoredShareAllowlistFile | null {
       incarnation: rec["incarnation"],
       optedInAt: rec["optedInAt"],
       shareRevision: rec["shareRevision"],
+      ...(history ? { historyRevision: rec["shareRevision"] } : {}),
       ...(live ? { liveChatRevision: rec["shareRevision"] } : {})
     });
   }
@@ -482,6 +488,7 @@ export function setShareOptIn(
   input: ShareTriple & ShareAllowlistOptions & {
     readonly force?: boolean;
     readonly liveChat?: boolean;
+    readonly historyConsent?: "unmasked-history-v1";
     readonly expectedStoreStamp?: string;
   }
 ): ShareOptInResult {
@@ -530,6 +537,7 @@ export function setShareOptIn(
         optedInAt: pre.nowIso,
         // Always fresh: re-opting an unchanged incarnation is a new share.
         shareRevision,
+        ...(input.liveChat && input.historyConsent === "unmasked-history-v1" ? { historyRevision: shareRevision } : {}),
         ...(input.liveChat === true ? { liveChatRevision: shareRevision } : {})
       };
       const next = shareFile(
