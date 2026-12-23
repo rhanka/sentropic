@@ -1,26 +1,31 @@
-# Feature: Keep the terminal when the workstation is away (`fix/remote-keep-terminal`)
+# Feature: Remote screen — conversation first, terminal second (`feat/remote-screen-ds-lot1`)
 
 ## Objective
-- [x] A cut of the workstation link no longer closes the terminal on the page: the content stays, nothing can be typed, and the same terminal resumes when the workstation returns. The end of one session no longer cuts the link of all the others.
+- [ ] The Remote page opens a session on its conversation, without waiting for the terminal: a list with one human name for each session, a reading that stays in place while text arrives, a field that is always open and sends in one gesture, and the terminal one tap away.
 
 ## Scope / Guardrails
-- [x] From `origin/main` at `fab25f9dcd`; isolated worktree `tmp/remote-keep-terminal`.
-- [x] Make-only; `ENV=test-remote-keep` last, ports 8798, 5184 and 1098. Heavy gates run in the CI.
-- [x] Not changed: who may see or control a terminal, the checks of the site before any output or input, how long a control or a proof lasts, the routes, the CSP, the database, the look of the pages.
-- [x] Commits of at most 150 changed lines; no attribution trailer; no force-push; no merge to main.
+- [x] Transfer `TRANSFER-REMOTE-PAGES-2312`, column « ds: screen » of lots 1, 3 and 4; owner requirements R1, R4, R5 and R6. Base form: the Opus proposal of ds, enriched by Astra (`DS-CHOICE-REMOTE-2312`).
+- [x] Started from `origin/main` at `fab25f9dcd`, moved to `e2b5bfb286` before the first commit, because the merged #1342 rewrote the same terminal files.
+- [x] Not changed: the server, the workstation, who may see or control a session, the step-up proof, the CSP, the locks of the dependencies.
+- [x] The ds extensions are not published: the page is written against their contract, `packages/remote/src/ui/ds/contract.ts`.
+- [x] Order of the owner for this session: no install, no build, no container, no browser bench. The tests are written, not executed here.
+- [x] Commits of at most 150 changed lines; no attribution trailer; nothing pushed and nothing merged from this session.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths**:
   - `BRANCH.md`
-  - `packages/remote/**`
-- **Forbidden Paths**: every other path, including the root `Makefile`, `docker-compose*.yml`, `.github/**`, `apps/**` and `packages/cluster-mesh/**`.
-- **Conditional Paths**: none.
-- **Exception process**: `BRKT-EXn`, reported to the conductor with rationale, impact and rollback before use.
+  - `packages/remote/src/ui/**`
+  - `packages/remote/tests/**`
+  - `packages/remote/build.mjs`
+  - `packages/remote/equivalence.json`
+- **Forbidden Paths**: every other path, including the root `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `apps/**`, `packages/cluster-mesh/**` and the server side of `packages/remote/src`.
+- **Conditional Paths**: `packages/remote/package.json` and its lock, for the ds elements bump (`BRRS-EX1`).
+- **Exception process**: `BRRS-EXn`, reported to the conductor with rationale, impact and rollback before use.
 
 ## Feedback Loop
-- [x] `BRKT-FL1` — `clarification`, root cause: at a cut the site sends an empty list marked offline and keeps the terminal and its control for 30 seconds; the page read that list as the end of the session and closed the terminal.
-- [ ] `BRKT-FL2` — `attention`: the cuts themselves come from the workstation, which waits on its disk past the 6 seconds of the site. That repair belongs to `packages/cluster-mesh`, outside this branch.
-- [ ] `BRKT-FL3` — `attention`: a key revoked while its workstation is away leaves the content already received on the page of the owner, without input or new output, until the page is closed or the site is stopped.
+- [ ] `BRRS-FL1` — `attention`: `@sentropic/design-system-elements/chat-code` needs a version above the locked 0.24.1. The bump and `make -f packages/remote/Makefile lock-remote` need the network and a container. Until then the bundle, and the one test that builds it, fail by design.
+- [ ] `BRRS-FL2` — `attention`: four server contracts are written on the page side and are not served yet: the conversation without a terminal view, the history page, the stop of a turn, the summary of a session in the list.
+- [ ] `BRRS-FL3` — `clarification`: `fix/remote-followups` (`fad844e739`) is taken over here line by line; that branch closes without a merge.
 
 ## AI Flaky tests
 - [x] N-A: no AI provider in this scope.
@@ -28,24 +33,26 @@
 ## Orchestration Mode (AI-selected)
 - [x] **Mono-branch + cherry-pick**
 - [ ] **Multi-branch**
-- Rationale: one defect, one test cycle.
+- Rationale: one screen, one test cycle; one agent at a time by order of the owner.
 
 ## UAT Management (in orchestration context)
-- The owner keeps a shared session open on his phone while the workstation link drops and returns.
+- The owner recognises his sessions by name on his phone, opens one, reads while it answers, sends in one gesture, stops the turn, finds his draft again, and looks at the terminal in one tap.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Baseline & constraints**
-  - [x] Show the defect: the page sends `term.close` on the offline list.
-- [ ] **Lot 1 — The cut**
-  - [x] One ended session closes its channel, not the link; a new try takes a new channel.
-  - [x] An offline list holds the terminal; the next list resumes it, or closes it if the session is gone.
-  - [x] After 30 seconds the page says that the workstation is away; a stop still empties the screen at once.
-  - [x] A page that reconnects while the workstation is away waits; the conversation stays on screen.
-  - [x] Back on the page or on the network, a waiting page reconnects at once.
-  - [ ] Lot gate:
-    - [x] `make -f packages/remote/Makefile typecheck-remote ENV=test-remote-keep`
-    - [x] `make -f packages/remote/Makefile lint-remote ENV=test-remote-keep`
-    - [x] Targeted tests, among them the real page on the real broker in `tests/workstation-cut.test.ts`; seven fail when the page closes on the offline list as before.
-    - [ ] Full suite and the unchanged interoperability gate, in the CI.
-- [ ] **Lot 2 — Acceptance**
-  - [ ] Phone screen in preprod, real workstation: cut, wait, return, type.
+- [ ] **Lot 0 — Baseline & constraints**
+  - [x] Read the transfer, the Astra design, the conversation contract and the ds components.
+  - [ ] Take over `fix/remote-followups`: the texts of an unconfirmed stop and of a recovery that a lock interrupts, the captures at three widths and in two themes.
+- [ ] **Lot 1 — Header and list**
+  - [ ] One compact row: brand, services, then on the right safety, language and identity. The language of the browser by default.
+  - [ ] One human name for each session, a state only when it helps, the requests first, never an identifier.
+- [ ] **Lot 3 — Conversation first**
+  - [ ] The conversation opens at once and stays in place while text arrives; the older turns load on demand.
+  - [ ] On a conflict the page freezes, reads again and restores the place by its stable identifier.
+  - [ ] A tool that gives no conversation is named, with the terminal as the way out.
+- [ ] **Lot 4 — Field always open**
+  - [ ] Take control and send in one gesture, a square to stop, a draft that survives every state.
+- [ ] **Lot 5 — Terminal as the second view**
+  - [ ] Five states; the last content stays during a cut.
+- [ ] **Lot 6 — Gate**
+  - [ ] Bump of the ds elements and lock, then `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
+  - [ ] Captures of the browser gate at 1440, 768 and 412 px, light and dark.
