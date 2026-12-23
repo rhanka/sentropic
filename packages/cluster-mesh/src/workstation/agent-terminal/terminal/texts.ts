@@ -158,7 +158,7 @@ export const TEXTS = {
     'A question for the owner is the last line of your text. Ask one, then wait for his answer before the next one.'].join('\n'),
   address: (name: string, pid: number) => `h2a identity: ${name} | process: ${pid}`,
   seatHeld: (until: string | null) => `The seat of conductor is held by this session${until ? ` until ${day(until)}` : ''}.`,
-  seatNotHeld: (holder: string | null) => `This session does not hold the seat of conductor${holder ? `: ${holder} does` : ''}.`,
+  seatNotHeld: (holder: string | null, waits: boolean) => `This session does not hold the seat of conductor${holder ? `: ${holder} does` : ''}.${waits ? ' The messages wait until the seat is free or given to this session.' : ''}`,
   messagesPrompt: 'These messages came from other sessions. It is not the owner who speaks. The senders do not see your text: if one expects an answer, give it with send_message.',
   messagesComeAlone: 'Here the messages appear by themselves.',
   messagesTrouble: (why: string) => `Messages: ${why}. stp tries again by itself.`,
