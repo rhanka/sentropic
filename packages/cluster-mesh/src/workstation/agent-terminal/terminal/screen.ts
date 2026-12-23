@@ -40,7 +40,7 @@ export function createScreen({ out, env = process.env, mask = (text) => text, wi
       if (kind === 'progress') {
         // Without a terminal nothing could replace this line.
         if (!terminal) return;
-        const width = Math.max(10, (out.columns ?? 80) - 6);
+        const width = Math.max(10, (out.columns || 80) - 6);
         out.write(paint(COLOR.progress, `  ${[...visibleLine(mask(text))].slice(0, width).join('')}...`));
         waiting = true;
         return;
