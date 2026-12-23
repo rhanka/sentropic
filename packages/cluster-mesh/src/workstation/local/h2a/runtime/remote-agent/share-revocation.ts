@@ -317,7 +317,7 @@ export type ShareRevocationResult =
     }
   | {
       readonly ok: false;
-      readonly reason: "invalid-session" | "share-allowlist-unavailable";
+      readonly reason: "invalid-session" | "share-allowlist-unavailable" | "deny-unconfirmed";
       readonly message: string;
     };
 
@@ -381,10 +381,8 @@ export async function revokeSessionShare(
     };
   }
   const cleared = clearShareOptIn(options.sid, options);
-  if (!cleared.ok) {
-    return { ok: false, reason: cleared.reason, message: cleared.message };
-  }
-  const sessionId = cleared.sessionId;
+  if (!cleared.ok && cleared.reason !== "deny-unconfirmed") return cleared;
+  const sessionId = cleared.ok ? cleared.sessionId : options.sid;
   // The acknowledgement file is keyed by the CALLER's `scope`, not by the sid:
   // the per-sid records are the agent's own closure log.
   const ackPath = resolveShareRevocationAckPath({ root: options.root, scope });
@@ -401,6 +399,9 @@ export async function revokeSessionShare(
     signalled = false;
   }
 
+  // The store already denies this session. Signal its closure even if a
+  // conversation sender has yet to confirm, then preserve that result.
+  if (!cleared.ok) return cleared;
   if (!signalled) {
     return {
       ok: true,
