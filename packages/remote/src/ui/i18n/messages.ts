@@ -1,5 +1,53 @@
-// Texts of the passkey steps, in both languages. `satisfies` refuses a key without one of them.
+// Every text a person can read or hear on a Remote screen, in both languages. `satisfies`
+// refuses a key without one of them, and `tests/ui-language.test.ts` a visible text written
+// anywhere else under `src/ui`. `{name}` marks a value.
 export const messages = {
+  // Header and connection
+  'language.label': { en: 'Language', fr: 'Langue' },
+  'account.menu': { en: 'Account and controls', fr: 'Compte et commandes' },
+  'account.signOut': { en: 'Sign out', fr: 'Se déconnecter' },
+  'account.signOutFailed': { en: 'Sign-out failed. Try again.', fr: 'Échec de la déconnexion. Réessaie.' },
+  'session.unavailable': { en: 'Your session cannot be verified right now.', fr: 'Impossible de vérifier ta session pour le moment.' },
+  'session.checking': { en: 'Checking your session…', fr: 'Vérification de la session…' },
+  'session.retry': { en: 'Try again', fr: 'Réessayer' },
+  'link.connecting': { en: 'Connecting…', fr: 'Connexion…' },
+  'link.live': { en: '● live', fr: '● en ligne' },
+  'link.reconnecting': { en: 'Reconnecting…', fr: 'Reconnexion…' },
+  'link.closed': { en: 'Disconnected', fr: 'Déconnecté' },
+  'link.stopped': { en: 'Stopped', fr: 'Arrêté' },
+  'link.retryIn': { en: 'Disconnected. Next try in {seconds} s.', fr: 'Déconnecté. Nouvel essai dans {seconds} s.' },
+  'link.reconnect': { en: 'Reconnect', fr: 'Reconnecter' },
+
+  // Stop everything
+  'stop.all': { en: 'Stop all', fr: 'Tout arrêter' },
+  'stop.confirm': { en: 'Confirm stop all', fr: 'Confirmer l’arrêt' },
+  'stop.cancel': { en: 'Cancel', fr: 'Annuler' },
+  'stop.explain': { en: 'Stops remote access and locks it. Local processes keep running on your workstation.', fr: 'Arrête l’accès distant et le verrouille. Les processus locaux continuent sur ton poste.' },
+  'stop.revokeKey': { en: 'Permanently revoke the workstation key (if compromised)', fr: 'Révoquer définitivement la clé du poste (si compromise)' },
+  'stop.failed': { en: 'Stop failed. Try again.', fr: 'Échec de l’arrêt. Réessaie.' },
+  'stop.unconfirmed': { en: 'Stop not confirmed: unreadable answer. Try again.', fr: 'Arrêt non confirmé : réponse illisible. Réessaie.' },
+  'stop.fenced': { en: 'Stop active on the server that answered.', fr: 'Arrêt actif sur le serveur qui a répondu.' },
+  'stop.persisted': { en: 'Stop recorded.', fr: 'Arrêt enregistré.' },
+  'stop.notPersisted': { en: 'Stop not recorded yet.', fr: 'Arrêt pas encore enregistré.' },
+  'stop.acked': { en: 'Workstation confirmed.', fr: 'Poste de travail confirmé.' },
+  'stop.notAcked': { en: 'Workstation not confirmed.', fr: 'Poste de travail non confirmé.' },
+  'stop.keyRequested': { en: 'Key revocation requested.', fr: 'Révocation de la clé demandée.' },
+
+  // Locks
+  'lock.killed': { en: 'Remote access stopped.', fr: 'Accès distant arrêté.' },
+  'lock.quarantined': { en: 'Two connections used the workstation key at the same time, so the key is withdrawn. Create a new key pair on the workstation, register it on the site, then leave quarantine.', fr: 'Deux connexions ont utilisé la clé du poste en même temps : la clé est retirée. Crée une nouvelle paire de clés sur le poste, enregistre-la sur le site, puis sors de quarantaine.' },
+  'lock.recoveryRequired': {
+    en: 'The service restarted abruptly. A stop, a key revocation or a quarantine sent just before may not have been recorded.',
+    fr: 'Le service a redémarré brutalement. Un arrêt, une révocation de clé ou une quarantaine émis juste avant peut ne pas avoir été enregistré.',
+  },
+  'lock.notPersisted': { en: 'The stop is active on the server that answered, but not confirmed as recorded. The workstation and the other servers may not have it yet. After an abrupt restart, the site starts locked and needs a recovery.', fr: 'L’arrêt est actif sur le serveur qui a répondu, mais pas confirmé comme enregistré. Le poste et les autres serveurs ne l’ont peut-être pas encore. Après un redémarrage brutal, le site démarre verrouillé et exige une récupération.' },
+  'lock.restricted': { en: 'Restricted mode: passkey confirmations only.', fr: 'Mode restreint : confirmations passkey uniquement.' },
+  'lock.barrier': { en: 'Waiting for the previous server’s authority to expire. No recovery for now.', fr: 'Attente de l’expiration de l’autorité du serveur précédent. Aucune récupération pour le moment.' },
+  'lock.keepStopped': { en: 'Stay stopped', fr: 'Rester arrêté' },
+  'lock.revokeKey': { en: 'Revoke the key', fr: 'Révoquer la clé' },
+  'recover.reactivate': { en: 'Reactivate', fr: 'Réactiver' },
+  'recover.resume-after-unclean': { en: 'Resume', fr: 'Reprendre' },
+  'recover.unquarantine': { en: 'Leave quarantine', fr: 'Sortir de quarantaine' },
   'recover.done': { en: 'Unlocked. Taking control needs its own passkey confirmation.', fr: 'Verrou levé. La prise de contrôle demande sa propre confirmation passkey.' },
   'recover.doneOne': { en: 'One lock lifted. Another one remains.', fr: 'Un verrou levé. Il en reste un autre.' },
   'recover.restart': { en: 'Start again', fr: 'Recommencer' },
@@ -8,7 +56,7 @@ export const messages = {
   'recover.key-rotation-required': { en: 'Not unlocked: the workstation key is revoked. Renew the key pair first.', fr: 'Pas de déverrouillage : la clé du poste est révoquée. Renouvelle d’abord la paire de clés.' },
   'recover.recovery-unavailable': { en: 'Not unlocked: database or audit unreachable. Try again.', fr: 'Pas de déverrouillage : base de données ou audit injoignable. Réessaie.' },
   'recover.generic': { en: 'Unlocking failed. Try again.', fr: 'Échec du déverrouillage. Réessaie.' },
-  'recover.barrier': { en: 'No recovery until the previous broker is excluded.', fr: 'Récupération indisponible tant que le broker précédent n’est pas exclu.' },
+  'recover.barrier': { en: 'No recovery yet: the previous server’s authority has not expired.', fr: 'Pas encore de récupération : l’autorité du serveur précédent n’a pas expiré.' },
 
   'stepUp.connection-lost': { en: 'The connection changed during the confirmation. Take control again.', fr: 'La connexion a changé pendant la confirmation. Reprends le contrôle.' },
   'stepUp.name': { en: 'Passkey confirmation', fr: 'Confirmation passkey' },
@@ -20,9 +68,9 @@ export const messages = {
   'stepUp.step-up-already-consumed': { en: 'This confirmation was already used. Confirm again.', fr: 'Cette confirmation a déjà servi. Confirme à nouveau.' },
   'stepUp.acquire-challenge-expired': { en: 'Confirmation timed out. Start again.', fr: 'Délai de confirmation dépassé. Recommence.' },
   'stepUp.inProgress': { en: 'Confirm with your passkey in the open window…', fr: 'Confirme avec ta passkey dans la fenêtre ouverte…' },
-  'stepUp.pending': { en: 'Checking your passkey…', fr: 'Vérification de ta clé…' },
+  'stepUp.pending': { en: 'Checking your passkey…', fr: 'Vérification de ta passkey…' },
   // The popup reads as closed: by the person, or cut from this page by the provider.
-  'stepUp.detached': { en: 'Checking your passkey… Closed the window? Start again.', fr: 'Vérification de ta clé… Fenêtre fermée ? Recommence.' },
+  'stepUp.detached': { en: 'Checking your passkey… Closed the window? Start again.', fr: 'Vérification de ta passkey… Fenêtre fermée ? Recommence.' },
   'stepUp.popupClosed': { en: 'The confirmation window was closed too early. Try again.', fr: 'Fenêtre de confirmation fermée trop tôt. Réessaie.' },
   'stepUp.popupBlocked': { en: 'The browser blocked the confirmation window. Allow pop-ups, then select Continue.', fr: 'Le navigateur a bloqué la fenêtre de confirmation. Autorise les popups, puis choisis Continuer.' },
   'stepUp.timeout': { en: 'Passkey confirmation timed out. Start again.', fr: 'La confirmation passkey a expiré. Recommence.' },
@@ -32,6 +80,31 @@ export const messages = {
   'stepUp.unavailable': { en: 'Passkey confirmation is unavailable in this browser.', fr: 'Confirmation passkey indisponible dans ce navigateur.' },
   'stepUp.noChallenge': { en: 'Nothing to confirm on this connection. Start again.', fr: 'Rien à confirmer sur cette connexion. Recommence.' },
   'stepUp.restricted': { en: 'Restricted connection: passkey confirmations only.', fr: 'Connexion restreinte : confirmations passkey uniquement.' },
+
+  // Windows of the passkey step
+  'stepUp.blank.title': { en: 'Passkey confirmation', fr: 'Confirmation passkey' },
+  'stepUp.blank.status': { en: 'Preparing confirmation…', fr: 'Préparation de la confirmation…' },
+  'stepUp.done.title': { en: 'Confirmation complete', fr: 'Confirmation terminée' },
+  'stepUp.done.status': { en: 'Confirmation recorded. Close this window if it stays open.', fr: 'Confirmation enregistrée. Ferme cette fenêtre si elle reste ouverte.' },
+  'stepUp.page.noOpener': { en: 'Start the confirmation from the Remote tab.', fr: 'Lance la confirmation depuis l’onglet Remote.' },
+  'stepUp.page.unexpectedInput': { en: 'This page accepts no parameters. Return to the Remote tab.', fr: 'Cette page n’accepte aucun paramètre. Reviens à l’onglet Remote.' },
+  'stepUp.page.expired': { en: 'Confirmation timed out. Close this window and try again from the Remote tab.', fr: 'Délai de confirmation dépassé. Ferme cette fenêtre et réessaie depuis l’onglet Remote.' },
+
+  // Control of a terminal, named after the states of the broker
+  'control.take': { en: 'Take control', fr: 'Prendre le contrôle' },
+  'control.release': { en: 'Release control', fr: 'Rendre le contrôle' },
+  'control.requesting': { en: 'Requesting control…', fr: 'Demande de contrôle…' },
+  'control.releasing': { en: 'Releasing control…', fr: 'Restitution du contrôle…' },
+  'control.revoked': { en: 'Control revoked on this connection. Take control again with your passkey.', fr: 'Contrôle révoqué sur cette connexion. Reprends-le avec ta passkey.' },
+  'control.granted': { en: 'You have control', fr: 'Tu as le contrôle' },
+  'control.released': { en: 'Viewing only', fr: 'Lecture seule' },
+  'control.taken-back': { en: 'Control taken back on the workstation', fr: 'Contrôle repris sur le poste' },
+  'control.lost-link': { en: 'Control lost with the workstation connection', fr: 'Contrôle perdu avec la connexion du poste' },
+  'control.idle-released': { en: 'Control released after inactivity', fr: 'Contrôle rendu après inactivité' },
+  // Cond5 row 16: the workstation's own lease clock jumped and it released the lease.
+  'control.clock-jump': { en: 'Control released: the workstation clock jumped', fr: 'Contrôle rendu : l’horloge du poste a sauté' },
+  'control.refused-held': { en: 'Another connection holds control', fr: 'Une autre connexion a le contrôle' },
+  'control.refused-recent-human': { en: 'Someone recently used this terminal locally', fr: 'Quelqu’un vient d’utiliser ce terminal sur place' },
 } as const satisfies Record<string, { readonly en: string; readonly fr: string }>;
 
 export type MessageKey = keyof typeof messages;
