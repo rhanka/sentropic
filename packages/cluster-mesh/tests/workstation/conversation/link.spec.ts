@@ -1,0 +1,101 @@
+import { describe, expect, it } from 'vitest';
+import { trunkRecordJcsBytes } from '../../../src/trunk/wire.js';
+import { clearShareOptIn } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
+import { createStaticTrunkContractProvider } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
+import { answer, turnEnd, user } from './fixtures.js';
+import { shared, until } from './broker.js';
+
+describe('conversation over the workstation link', () => {
+  it('publishes one human summary per change and stops with the list', async () => {
+    const { broker, sid, claude, revision, client } = await shared(true, 'Build fixes');
+    const summaries = () => broker.of('x-sx-summary');
+    await until(() => summaries().length === 1);
+    expect(summaries()[0]).toMatchObject({ ch: 0, sid, shareRevision: revision,
+      name: 'Build fixes', state: 'idle', lastLine: 'answer' });
+    claude.setSession({ name: 'Build fixes', status: 'busy' });
+    claude.append(user('u2', 'new question'), answer('a2', 'intro\n' + '🌎'.repeat(200)));
+    await until(() => summaries().length === 2);
+    expect(summaries()[1]).toMatchObject({ state: 'busy', lastLine: '🌎'.repeat(160) });
+    broker.say({ t: 'watch.stop', ch: 1 });
+    claude.append(answer('a3', 'PRIVATE'));
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(summaries()).toHaveLength(2);
+    expect(client.getState()).toBe('ready');
+  });
+
+  it('uses a prompt for an identifier-like name and withholds summaries after withdrawal', async () => {
+    const { broker, sid, claude, where } = await shared(true, '11111111-2222-4333-8444-555555555555');
+    await until(() => broker.of('x-sx-summary').length === 1);
+    expect(broker.of('x-sx-summary')[0]!.name).toBe('question');
+    clearShareOptIn(sid, where);
+    claude.append(user('u2', 'PRIVATE'));
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(broker.of('x-sx-summary')).toHaveLength(1);
+  });
+
+  it('does not send after a suspend that outlasts the link authority', async () => {
+    let boot = 10_000;
+    const { broker, claude, watch } = await shared(true, 'demo', () => boot);
+    watch();
+    await until(() => broker.of('sx.event').length === 4);
+    boot += 8_000;
+    claude.append(user('u', 'AFTER_SUSPEND'));
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(JSON.stringify(broker.heard.map(item => item.record))).not.toContain('AFTER_SUSPEND');
+  });
+
+  it('drains large escaped replies with the real encoder, eight records per grant', async () => {
+    const { broker, claude, watch, client, sid } = await shared(true);
+    const long = '🌎\\\n"'.repeat(12_000);
+    claude.append(user('u', 'test'), answer('a', long), turnEnd('end'));
+    watch();
+    const frames = () => broker.heard.filter(item => item.record.t === 'sx.event');
+    await until(() => frames().length === 8);
+    for (let round = 1; round <= 3 && frames().at(-1)!.record.kind !== 'done'; round++) {
+      const rows = frames();
+      const bytes = rows.reduce((sum, item) => sum + item.body.byteLength, 0);
+      broker.say({ t: 'x-sx-watch', ch: 2, sid, producer: null, afterCliSeq: 0,
+        receivedThroughSeq: rows.length, receivedThroughBytes: bytes, sendLimitSeq: rows.length + 8, sendLimitBytes: bytes + 131_072 });
+      await until(() => frames().at(-1)!.record.kind === 'done' || frames().length === rows.length + 8);
+    }
+    const events = broker.of('sx.event');
+    expect(events.filter(event => event.kind === 'content_delta').map(event => event.payload.data.delta).join('')).toBe('answer' + long);
+    expect(frames().every(item => item.body.byteLength <= 8192)).toBe(true);
+    const single = events.find(event => event.kind === 'content_delta')!;
+    expect(() => createStaticTrunkContractProvider().encodeFrame({ ...single, payload: { ...single.payload, data: { delta: long.slice(0, 5000) } } }))
+      .toThrow('signalling-record-too-large');
+    expect(client.getState()).toBe('ready');
+  });
+
+  it('answers a watch with the last turn, then with the new one, in canonical frames', async () => {
+    const { broker, claude, client, watch } = await shared(true);
+    watch();
+    await until(() => broker.of('sx.event').length === 4);
+    claude.append(user('u2', 'next'), answer('a2', 'more'), turnEnd('e2'));
+    await until(() => broker.of('sx.event').length === 7);
+    const events = broker.of('sx.event');
+    expect(events.map(event => event.payload.data.status ?? event.kind)).toEqual(
+      ['capabilities', 'user_message', 'content_delta', 'done', 'user_message', 'content_delta', 'done']);
+    expect(events.every(event => event.ch === 2)).toBe(true);
+    for (const { record, body } of broker.heard) expect(body).toEqual(Buffer.from(trunkRecordJcsBytes(record as never)));
+    expect(client.getState()).toBe('ready');
+  });
+
+  it('sends no conversation under the older live-chat agreement, and keeps the terminal', async () => {
+    const { broker, client, watch } = await shared(false);
+    watch();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect([broker.of('sx.event'), broker.of('x-sx-summary'), client.getState()]).toEqual([[], [], 'ready']);
+  });
+
+  it('stops at once when the share is withdrawn', async () => {
+    const { broker, claude, sid, where, watch } = await shared(true);
+    watch();
+    await until(() => broker.of('sx.event').length === 4);
+    clearShareOptIn(sid, where);
+    claude.append(user('u2', 'secret'), answer('a2', 'secret'), turnEnd('e2'));
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(broker.of('sx.event').length).toBe(4);
+    expect(JSON.stringify(broker.heard.map(({ record }) => record))).not.toContain('secret');
+  });
+});
