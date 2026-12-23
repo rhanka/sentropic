@@ -1,3 +1,20 @@
+/* The bars of the page. A control is at least 44 px, and its name shows under a pointer. */
+.remote-touch { min-block-size: 2.75rem; min-inline-size: 2.75rem; }
+.remote-line { align-items: center; display: flex; gap: var(--st-spacing-2); }
+.remote-tip:not(:hover):not(:has(:focus-visible)) > .st-tooltip__content { opacity: 0; }
+.remote-tip--end > .st-tooltip__content { inset-inline: auto 0; transform: none; }
+.remote-identity { justify-content: center; padding-inline: var(--st-spacing-1); }
+.remote-identity-panel { max-inline-size: calc(100vw - 2 * var(--st-spacing-3)); }
+.remote-identity-text { padding: var(--st-spacing-2) var(--st-spacing-3); }
+@media (hover: none) { .remote-tip > .st-tooltip__content { display: none; } }
+/* The words of the brand give way first. The logo, the product and the stop stay at every width. */
+@media (max-width: 29.999rem) {
+  .remote-bar { gap: var(--st-spacing-2); padding-inline: var(--st-spacing-3); }
+  .remote-bar-end { gap: var(--st-spacing-1); }
+  .remote-brand-family, .remote-globe { display: none; }
+}
+@media (max-width: 22.499rem) { .remote-stop { inline-size: min-content; white-space: normal; } }
+
 /* Embedded Elements adapter. Inherit the host theme and its inverse terminal. */
 st-chat-code-workspace {
   --st-terminal-bg: var(--st-semantic-surface-inverse);
