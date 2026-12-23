@@ -57,6 +57,13 @@ describe('rooms: what arrives late', () => {
     expect([again.all(), tablet.all()]).toEqual(['open', 'open, closed 4002']);
   });
 
+  it('should leave one connection in the service, and no `replaced`, when the page asks again during its first attempts', () => {
+    const page = service.connect(new Network(world, 40), service.ticket(service.room()), { take: true });
+    for (let i = 0; i < 4; i += 1) { world.advance(60); page.channel.retry(); }
+    world.advance(2_000); expect(page.all()).toBe('open'); expect(page.sockets).toHaveLength(5);
+    expect(page.sockets.map(({ end }) => end)).not.toContain('4002 replaced'); expect(service.engine.measures().rooms).toBe(1);
+  });
+
   it('should see within 3 s, when the page is visible again, that a connection that looks open is dead', () => {
     const net = new Network(world); const page = service.connect(net, service.ticket(service.room()), { take: true }); world.advance(300);
     net.silence(3_600_000); world.advance(200); page.channel.retry(); const from = world.now();
