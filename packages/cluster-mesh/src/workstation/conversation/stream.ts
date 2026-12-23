@@ -141,8 +141,12 @@ export class ConversationStream {
         this.#display = null;
         this.#log.append(this.#turns.preview(update.message_id, update.text));
       }
-      while (this.#log.writable && await this.#permitted(channel)) {
-        if (this.#channel !== channel || !this.#log.send(channel)) return;
+      while (this.#log.writable && this.#channel === channel) {
+        let sent = false;
+        await channel.handoff(current => {
+          if (this.#channel === channel) sent = this.#log.send(channel, current);
+        });
+        if (!sent) return;
       }
     } finally { this.#running = false; }
   }

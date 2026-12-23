@@ -3,6 +3,7 @@ import {
   acceptsSxWatch, isSxRecord, type SxWatch, TRUNK_DAY1_RECORD_MAX_BYTES, trunkRecordJcsBytes,
 } from '../../trunk/index.js';
 import type { TurnEvent } from './claude-turns.js';
+import type { Current, Handoff } from './handoff.js';
 
 export interface ConversationChannel {
   readonly ch: number;
@@ -11,8 +12,10 @@ export interface ConversationChannel {
   /** Session, generation, incarnation and revision. */
   readonly identity: string;
   allowed(): boolean | Promise<boolean>;
+  /** Revalidate inside the withdrawal barrier and dispatch at most once. */
+  handoff: Handoff;
   /** Return actual encoded body size, or zero on a retired channel. */
-  send(record: Record<string, unknown>): number;
+  send(record: Record<string, unknown>, current: Current): number;
 }
 
 interface Entry {
@@ -56,6 +59,7 @@ export class ConversationJournal {
   }
 
   attach(watch: SxWatch, resume: boolean): boolean {
+    if (!bounded(watch)) return false;
     if (resume) {
       const first = this.#journal[0]?.cliSeq ?? this.#sent + 1;
       if (watch.producer !== this.producer || watch.afterCliSeq > this.#sent || watch.afterCliSeq < first - 1) return false;
@@ -72,7 +76,8 @@ export class ConversationJournal {
   }
 
   grant(watch: SxWatch): boolean {
-    if (!this.#watch || !acceptsSxWatch(watch, { ...this.#watch, producer: this.#watch.producer ?? undefined }, this.#watch) ||
+    if (!this.#watch || !bounded(watch) ||
+        !acceptsSxWatch(watch, { ...this.#watch, producer: this.#watch.producer ?? undefined }, this.#watch) ||
         this.#acks.get(watch.receivedThroughSeq) !== watch.receivedThroughBytes) return false;
     for (const seq of this.#acks.keys()) if (seq < watch.receivedThroughSeq) this.#acks.delete(seq);
     this.#watch = watch;
@@ -113,9 +118,9 @@ export class ConversationJournal {
   }
 
   /** Synchronous dispatch immediately after the last consent check. */
-  send(channel: ConversationChannel): boolean {
+  send(channel: ConversationChannel, current: Current): boolean {
     const entry = this.#pending[0]!;
-    const bytes = channel.send(entry.record);
+    const bytes = channel.send(entry.record, current);
     if (bytes === 0) return false;
     this.#bytes += bytes;
     this.#acks.set(++this.#records, this.#bytes);

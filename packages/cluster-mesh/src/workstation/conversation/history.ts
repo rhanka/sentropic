@@ -40,7 +40,10 @@ export class History {
         const record = { v: 1, t: 'x-sx-page', ch: channel.ch, sid, producer, requestId,
           index, last, partial: page.partial, ...(last ? { before } : {}), ...(event ? { event } : {}) };
         const size = trunkRecordJcsBytes({ ...record, s: Number.MAX_SAFE_INTEGER }).byteLength;
-        if (size > TRUNK_DAY1_RECORD_MAX_BYTES || !await permitted() || !channel.send(record)) return;
+        if (size > TRUNK_DAY1_RECORD_MAX_BYTES || !await permitted()) return;
+        let sent = false;
+        await channel.handoff(current => { sent = channel.send(record, current) > 0; });
+        if (!sent) return;
       }
       this.#cursor = before;
       this.#position = before ? { before: page.before, prefix: page.prefix } : null;
