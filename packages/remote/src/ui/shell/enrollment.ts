@@ -29,6 +29,7 @@ export function enrollmentPage(root: HTMLElement, ceremonyRef: string, send: typ
     details.append(name, field);
     return field;
   });
+  values[2].tabIndex = -1;
   const message = el('p', 'st-empty-state__message');
   const decision = Object.assign(el('form', 'st-filterBar'), { method: 'post', target: '_blank', rel: 'noopener' });
   const hidden = (name: string, value: string) => Object.assign(doc.createElement('input'), { type: 'hidden', name, value });
@@ -100,7 +101,8 @@ export function enrollmentPage(root: HTMLElement, ceremonyRef: string, send: typ
         [body.deviceName, body.publicOrigin, body.fingerprint].forEach((v, i) => { values[i].textContent = v; });
         prompt.replaceWith(review);
         update(undefined);
-        approve.focus();
+        // Never a button: the Enter that sent the code would approve before the comparison.
+        values[2].focus();
       } else update(action === 'approve' ? 'approved' : 'denied');
     } catch { if (!signal.aborted) update('failed'); }
   }
