@@ -927,8 +927,9 @@ function mountRemoteShell(
       // A restrictive transition clears any pending recovery on this connection, unless it is
       // its own success: the answer follows, and says that another lock remains.
       if (recoveryLift) return;
+      const pending = recoveryRequest !== undefined;
       cancelRecovery();
-      if (noticeKey !== 'recover.connection-lost') tell('stepUp.restricted');
+      if (noticeKey !== 'recover.connection-lost') tell(pending ? confirming('stepUp.restricted') : 'stepUp.restricted');
     },
     onConnectionState(next, detail) {
       updateBadge(next);
