@@ -1,26 +1,36 @@
-# Feature: Keep the terminal when the workstation is away (`fix/remote-keep-terminal`)
+# Fix: Take control back from a page that is gone (`fix/remote-retake-control`)
 
 ## Objective
-- [x] A cut of the workstation link no longer closes the terminal on the page: the content stays, nothing can be typed, and the same terminal resumes when the workstation returns. The end of one session no longer cuts the link of all the others.
+- [ ] A page closes while it holds control. The same person opens Remote again and takes control at once, instead of reading "another connection has control" with no way out.
+
+## Rule
+- An acquire that meets a lease on the same terminal takes it over at once when all hold: the page of the holder is gone (its browser has no socket and the lease is in grace), and the holder is the same user, in the same tenant and mesh, as the requester.
+- The acquire passes every check it passes today (base, opt-in, session, grant or passkey, audit, deadlines): none removed, none added. The takeover happens only when the acquire is authorized, never at a mere request: a refused or abandoned request leaves the old lease as it is.
+- Order: the old epoch is forgotten by the broker and released on the workstation, on the old channel; the broker waits for the answer of the workstation; then it sends the new acquire. No input of the old epoch is replayed or moved. The old page, if it comes back, is told that it lost control and does not get it back by itself.
+- The wait is bounded by the deadline of an acquire (30 s). Without an answer the new request ends with `refused-held`. If the new page leaves during the wait, control stays free. A second request during the wait is `refused-held`.
+- Nothing changes between two open pages, for another user, or when the workstation link is cut while the pages are open.
+- One audit event names the takeover: `control-taken-over`.
 
 ## Scope / Guardrails
-- [x] From `origin/main` at `fab25f9dcd`; isolated worktree `tmp/remote-keep-terminal`.
-- [x] Make-only; `ENV=test-remote-keep` last, ports 8798, 5184 and 1098. Heavy gates run in the CI.
-- [x] Not changed: who may see or control a terminal, the checks of the site before any output or input, how long a control or a proof lasts, the routes, the CSP, the database, the look of the pages.
+- [x] From `origin/main` at `e2b5bfb286`; isolated worktree `tmp/remote-retake-control`.
+- [x] Make-only; `ENV=test-remote-retake` last; no port used. Heavy gates run in the CI.
+- [x] Server only. Not changed: the pages (`packages/remote/src/ui`), the workstation (`packages/cluster-mesh`), the routes, the database, how long a control, a grace or a proof lasts.
 - [x] Commits of at most 150 changed lines; no attribution trailer; no force-push; no merge to main.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths**:
   - `BRANCH.md`
   - `packages/remote/**`
-- **Forbidden Paths**: every other path, including the root `Makefile`, `docker-compose*.yml`, `.github/**`, `apps/**` and `packages/cluster-mesh/**`.
+- **Forbidden Paths**: every other path, including the root `Makefile`, `docker-compose*.yml`, `.github/**`, `apps/**`, `spec/**` and `packages/cluster-mesh/**`; and `packages/remote/src/ui/**`.
 - **Conditional Paths**: none.
-- **Exception process**: `BRKT-EXn`, reported to the conductor with rationale, impact and rollback before use.
+- **Exception process**: `BRTC-EXn`, reported to the conductor with rationale, impact and rollback before use.
 
 ## Feedback Loop
-- [x] `BRKT-FL1` — `clarification`, root cause: at a cut the site sends an empty list marked offline and keeps the terminal and its control for 30 seconds; the page read that list as the end of the session and closed the terminal.
-- [ ] `BRKT-FL2` — `attention`: the cuts themselves come from the workstation, which waits on its disk past the 6 seconds of the site. That repair belongs to `packages/cluster-mesh`, outside this branch.
-- [ ] `BRKT-FL3` — `attention`: a key revoked while its workstation is away leaves the content already received on the page of the owner, without input or new output, until the page is closed or the site is stopped.
+- [ ] `BRTC-FL1` — `attention`: the phone-size trial measured 60.9 s before a reloaded page could take control. The grace of the server is 30 s. The rest is in the page: after `refused-held` it keeps its passkey step open and its button grey for up to 60 s (`packages/remote/src/ui/step-up/port.ts`). Nothing is sent to a refused page when control becomes free, so it has to ask again. Both belong to the pages, outside this branch.
+- [ ] `BRTC-FL2` — `attention`: the workstation answers a refused or ended control with the channel and the session only, without the generation and incarnation of the terminal. The broker ignored those answers; it now reads them. The records themselves belong to `packages/cluster-mesh`.
+- [ ] `BRTC-FL3` — `attention`: if the workstation link is also cut after the page is gone, the workstation keeps its own lease for 30 s after the cut and no channel is left to release it on: the request stays `refused-held` until then.
+- [ ] `BRTC-FL4` — `attention`: the broker sends no ping to the pages. A page that disappears without closing its connection still counts as open, and the takeover does not apply to it.
+- [ ] `BRTC-FL5` — `attention`: `spec/SPEC_EVOL_REMOTE_FASTLANE.md` section 5.4, "One controller, browser side", states the former rule. To amend with its owner.
 
 ## AI Flaky tests
 - [x] N-A: no AI provider in this scope.
@@ -31,21 +41,21 @@
 - Rationale: one defect, one test cycle.
 
 ## UAT Management (in orchestration context)
-- The owner keeps a shared session open on his phone while the workstation link drops and returns.
+- The owner takes control on his phone, closes the page, opens Remote again and takes control.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Baseline & constraints**
-  - [x] Show the defect: the page sends `term.close` on the offline list.
-- [ ] **Lot 1 — The cut**
-  - [x] One ended session closes its channel, not the link; a new try takes a new channel.
-  - [x] An offline list holds the terminal; the next list resumes it, or closes it if the session is gone.
-  - [x] After 30 seconds the page says that the workstation is away; a stop still empties the screen at once.
-  - [x] A page that reconnects while the workstation is away waits; the conversation stays on screen.
-  - [x] Back on the page or on the network, a waiting page reconnects at once.
+- [ ] **Lot 0 — Baseline & constraints**
+  - [ ] Show the defect: the new tests fail on the broker of `origin/main`.
+- [ ] **Lot 1 — The takeover**
+  - [ ] The last checks of an acquire in one place, without change.
+  - [ ] The answers of the workstation that name only the channel are read.
+  - [ ] The takeover, its order, its bounded wait and its audit event.
+  - [ ] The refusals: two open pages, another user, a workstation cut, a refused or abandoned request, two requests at once.
   - [ ] Lot gate:
-    - [x] `make -f packages/remote/Makefile typecheck-remote ENV=test-remote-keep`
-    - [x] `make -f packages/remote/Makefile lint-remote ENV=test-remote-keep`
-    - [x] Targeted tests, among them the real page on the real broker in `tests/workstation-cut.test.ts`; seven fail when the page closes on the offline list as before.
+    - [ ] `make -f packages/remote/Makefile typecheck-remote ENV=test-remote-retake`
+    - [ ] `make -f packages/remote/Makefile lint-remote ENV=test-remote-retake`
+    - [ ] `make -f packages/remote/Makefile test-remote SCOPE="<files>" ENV=test-remote-retake`
     - [ ] Full suite and the unchanged interoperability gate, in the CI.
-- [ ] **Lot 2 — Acceptance**
-  - [ ] Phone screen in preprod, real workstation: cut, wait, return, type.
+- [ ] **Lot 2 — Review and acceptance**
+  - [ ] Security review by another model family.
+  - [ ] Phone screen in preprod, real workstation: take control, close the page, open it again, take control.
