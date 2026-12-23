@@ -12,13 +12,18 @@
   },
   "config": {
     "chatServerCandidate": "0.5.0",
-    "clusterMeshCandidate": "0.48.3"
+    "clusterMeshCandidate": "0.48.4"
   },
   "imports": {
     "#chat-server": {
       "types": "./.cm/chat-server.ts",
       "cluster-mesh-sources": "./.cm/chat-server.ts",
       "default": "@sentropic/chat-server"
+    },
+    "#cluster-mesh/enrolment-client": {
+      "types": "./.cm/workstation/enrolment-client/index.d.ts",
+      "cluster-mesh-sources": "./.cm/workstation/enrolment-client/index.js",
+      "default": "@sentropic/cluster-mesh/workstation/enrolment-client"
     },
     "#cluster-mesh/trunk": {
       "types": "./.cm/trunk/index.d.ts",

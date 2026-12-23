@@ -59,7 +59,7 @@ REMOTE_BRIDGE_SOURCES = mkdir -p .cm/hono .cm/runtime; \
 	sed -i "s/\.js'\''/\.ts'\''/g; s/\.js\"/\.ts\"/g" .cm/hono/*.ts .cm/runtime/*.ts; \
 	test "$$(node -p "require(\"./package.json\").config.clusterMeshCandidate")" = "$$(node -p "require(\"$$mesh/package.json\").version")"; \
 	node "$$(node -p "require.resolve(\"typescript/bin/tsc\")")" --target ES2022 --module ESNext --declaration --noCheck \
-		--rootDir "$$mesh/src" --outDir .cm "$$mesh/src/trunk/index.ts"; \
+		--rootDir "$$mesh/src" --outDir .cm "$$mesh/src/trunk/index.ts" "$$mesh/src/workstation/enrolment-client/index.ts"; \
 	export NODE_OPTIONS=--conditions=cluster-mesh-sources
 REMOTE_SUITE = if [ -n "$$SCOPE" ]; then set -f; set -- $$SCOPE; set +f; \
 	node --disable-warning=ExperimentalWarning --test --test-concurrency=2 -- "$$@"; else npm run test; fi
@@ -157,7 +157,7 @@ REMOTE_REPOSITORY_TESTS := tests/repository/ci-workflow.repo-test.ts
 REMOTE_DB_TESTS := tests/audit-pg.test.ts tests/step-up-pg.test.ts tests/control-state-schema-pg.test.ts tests/migration-job-pg.test.ts
 # Exact TAP pass total of the DB leg, pinned so a silently skipped suite
 # cannot read green. Update together with any test change.
-REMOTE_DB_EXPECTED_PASS := 57
+REMOTE_DB_EXPECTED_PASS := 58
 REMOTE_GATE_RUN = $(REMOTE_CONTAINER) --mount "type=bind,source=$(REMOTE_PACKAGE_DIR),target=/pkg,readonly" \
 	--mount "type=bind,source=$(CHAT_SERVER_DIR),target=/chat-server,readonly" \
 	--mount "type=bind,source=$(REMOTE_PACKAGE_DIR)/../auth-hono,target=/auth-hono,readonly" \

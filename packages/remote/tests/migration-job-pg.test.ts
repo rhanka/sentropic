@@ -1,4 +1,5 @@
 import { exerciseEnrollment } from './fixtures/enrollment-pg.ts';
+import { exerciseSiteEnrolment } from './fixtures/site-enrolment-pg.ts';
 import { seedWorkspace } from './fixtures/identity-pg.ts';
 import { tab, workstation } from './fixtures/live/peers.ts';
 import { liveRuntime } from './fixtures/live/runtime.ts';
@@ -539,6 +540,10 @@ test('positive control: a valid caller after the barrier inserts only uncertain 
 test('signed enrollment through the Remote listener, site login and trunk', { skip }, async t => {
   await setup();
   await inspect(client => exerciseEnrollment(t, client, { app: url(app), writer: url(writer) }));
+});
+test('the workstation client enrols its existing key: denied, refused, approved, expired', { skip }, async t => {
+  await setup();
+  await inspect(client => exerciseSiteEnrolment(t, client, { app: url(app), writer: url(writer) }));
 });
 
 test('the application role verifies a workspace from cm_identity and writes nothing there', { skip }, async (t) => {
