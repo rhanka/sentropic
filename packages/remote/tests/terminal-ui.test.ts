@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { inputRecords } from '../src/broker/flow.ts';
+import { clockJumpLoss, leaseExpiredLoss } from '../src/broker/protocol.ts';
+import { messages } from '../src/ui/i18n/messages.ts';
+import { localizeTexts } from '../src/ui/i18n/text.ts';
 import { openTerminal } from '../src/ui/terminal/view.ts';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { mountPromptBar } from '../src/ui/terminal/prompt-bar.ts';
@@ -377,6 +380,26 @@ test('gap recovery credits fragments but paints only a complete host screen with
   assert.equal(surface.chunks.length, 0);
 });
 
+test('should name every way the broker ends control, and give the control back to take', async (t) => {
+  // `lease-expired` and `clock-jump` are wire-only: no type of the page lists them.
+  for (const state of ['released', 'taken-back', 'lost-link', 'idle-released', leaseExpiredLoss, clockJumpLoss] as const) {
+    const f = browserFixture();
+    const app = mountRemote(f.root, f);
+    t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+    const [socket] = f.sockets;
+    socket.ready();
+    socket.emit(snapshotPart(1, 'desk', 'o', [work]));
+    socket.emit(snapshotEnd(2, 'desk', 'o'));
+    button(f.root, work.name!).click();
+    socket.emit(opened);
+    button(f.root, 'Take control').click();
+    socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
+    socket.emit({ ...address, t: 'term.ctl.state', state, epoch: 1 });
+    assert.ok(f.root.textContent!.includes(messages[`control.${state}`].en), state);
+    assert.equal(button(f.root, 'Take control').disabled, false, state);
+  }
+});
+
 test('should show raw key chips only and send single digits without Enter across all five CLI menus', async (t) => {
   // Permission menu vectors copied from h2a cli-question.test.ts: option 2 always remembers/allows, never denies.
   const cliMenus = [
@@ -399,13 +422,13 @@ test('should show raw key chips only and send single digits without Enter across
     focusTerminal: () => {},
   });
   bar.setEnabled(true);
-  for (const fr of [false, true]) {
-    bar.localize(fr);
+  for (const lang of ['fr', 'en']) {
+    fixture.window.document.documentElement.lang = lang;
+    localizeTexts(fixture.root);
     const labels = [...fixture.root.querySelectorAll('.st-filterBar button')].map((el) => el.textContent);
     for (const label of labels) assert.doesNotMatch(label ?? '', /Approve|Deny|Accepter|Refuser/iu);
     assert.deepEqual(labels.slice(0, 3), ['1', '2', '3']);
   }
-  bar.localize(false);
   for (const key of ['1', '2', '3', 'Enter', 'Esc']) button(fixture.root, key).click();
   assert.deepEqual(sent, ['1', '2', '3', '\r', '\x1b']);
   bar.dispose();

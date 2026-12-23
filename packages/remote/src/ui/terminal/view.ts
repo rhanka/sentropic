@@ -559,7 +559,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       stepUpPrompt.hide();
     }
     waiting = false;
-    setText(status, `control.${frame.state}`);
+    setText(status, frame.state === 'refused-step-up-required' ? 'stepUp.step-up-required' : `control.${frame.state}`);
     refresh();
     if (frame.state === 'granted' && !options.focusChat?.() && isTerminalPaneVisible()) surface.focus();
   }
