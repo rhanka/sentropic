@@ -387,6 +387,10 @@ function mountRemoteShell(
   // Renders the latch set of `conn.state` (display hint only, zero trust). r4: every effective
   // latch is listed separately, and the predecessor-barrier hint gets its own distinct state.
   function renderConnState(hint: ConnState) {
+    if (connHint?.latches.killed && !hint.latches.killed) {
+      killFacts.hidden = true;
+      if (shows(status, 'stop.fenced')) status.textContent = '';
+    }
     connHint = hint;
     if (!notice.hidden && (noticeKey === 'recover.done' || noticeKey === 'recover.doneOne')) tellLifted();
     latchBanner.replaceChildren();
@@ -398,41 +402,36 @@ function mountRemoteShell(
       return;
     }
     latchBanner.hidden = false;
-    if (latches.killed) latchBanner.append(latchLine(latchBannerCopy.killed), recoveryButton('reactivate'));
-    if (latches.quarantined) latchBanner.append(latchLine(latchBannerCopy.quarantined), recoveryButton('unquarantine'));
+    if (latches.killed) latchBanner.append(line('lock.killed'), recoveryButton('reactivate'));
+    if (latches.quarantined) latchBanner.append(line('lock.quarantined'), recoveryButton('unquarantine'));
     if (latches.recoveryRequired) {
-      latchBanner.append(latchLine(latchBannerCopy.recoveryRequired));
+      latchBanner.append(line('lock.recoveryRequired'));
       latchBanner.append(recoveryButton('resume-after-unclean'));
-      latchBanner.append(action(latchBanner, recoveryDialogCopy.keepStopped, () => { void postKill(false); }));
-      latchBanner.append(action(latchBanner, recoveryDialogCopy.revokeKey, () => { void postKill(true); }));
+      latchBanner.append(action(latchBanner, 'lock.keepStopped', () => { void postKill(false); }));
+      latchBanner.append(action(latchBanner, 'lock.revokeKey', () => { void postKill(true); }));
     }
     // r4 §4.3.9: distinct « waiting for the previous broker authority to expire » state while the
     // predecessor-fencing barrier has not completed. Display hint, not client-side authorization.
     if (hint.brokerFencePending) {
-      latchBanner.append(latchLine(latchBannerCopy.brokerFencePending));
-      if (!hint.recoveryAvailable) latchBanner.append(latchLine(latchBannerCopy.recoveryUnavailable));
+      latchBanner.append(line('lock.barrier'));
+      if (!hint.recoveryAvailable) latchBanner.append(line('recover.barrier'));
     }
     if (!hint.persisted) {
-      const danger = doc.createElement('p');
+      const danger = line('lock.notPersisted');
       danger.className = 'st-field__error';
-      danger.textContent = latchBannerCopy.persistedPending;
       latchBanner.append(danger);
     }
-    if (hint.mode === 'restricted') latchBanner.append(latchLine(latchBannerCopy.restrictedMode));
-    if (hint.stateGeneration !== undefined) {
-      // Decimal string, displayed verbatim — never a JS number.
-      latchBanner.append(latchLine(`Génération d'état : ${hint.stateGeneration}`));
-    }
+    if (hint.mode === 'restricted') latchBanner.append(line('lock.restricted'));
   }
 
-  function latchLine(copy: string): HTMLElement {
+  function line(key: MessageKey): HTMLElement {
     const p = doc.createElement('p');
-    p.textContent = copy;
+    setText(p, key);
     return p;
   }
 
   function recoveryButton(op: RecoveryOp): HTMLButtonElement {
-    const buttonEl = action(latchBanner, recoveryButtonLabels[op], () => { startRecovery(op); });
+    const buttonEl = action(latchBanner, `recover.${op}`, () => { startRecovery(op); });
     // r4: recovery controls stay disabled while recoveryAvailable is false (e.g. during the
     // predecessor barrier). The hint never authorizes anything; the server re-checks anyway.
     buttonEl.disabled = !(connHint?.recoveryAvailable ?? true);
@@ -447,20 +446,17 @@ function mountRemoteShell(
       body: JSON.stringify({ revokeKey }),
     }).then(async (res) => {
       if (disposed || signedOut) return;
-      if (!res.ok) { status.textContent = 'Stop all request failed'; return; }
+      if (!res.ok) { setText(status, 'stop.failed'); return; }
       const result = readKillResult(await res.json().catch(() => null));
       if (!result) {
-        // Same fail-closed rule as the banner path: an unparseable 200 never latches
-        // `killed`, so a reconnect still re-enables the stop control for a retry.
-        status.textContent = killUnconfirmedCopy;
+        setText(status, 'stop.unconfirmed');
         return;
       }
-      killed = true;
       renderKillFacts(result, revokeKey);
       updateBadge('stopped');
-      status.textContent = killStatusCopy(result);
+      setText(status, factsOf(result));
     }, () => {
-      if (!disposed && !signedOut) status.textContent = 'Stop all request failed';
+      if (!disposed && !signedOut) setText(status, 'stop.failed');
     });
   }
 
@@ -573,10 +569,8 @@ function mountRemoteShell(
   // One persistent second-gesture button, rendered outside the replaced banner children so a
   // conn.state re-render never wipes it. The gesture reopens a fresh popup with the held
   // ticket — it never mints a second challenge.
-  const recoveryFallback = action(noticeActions, '', () => { reopenRecovery(); }, 'primary');
-  setText(recoveryFallback, 'stepUp.continue');
-  const recoveryRestart = action(noticeActions, '', () => { if (currentRecoveryOp) startRecovery(currentRecoveryOp); }, 'primary');
-  setText(recoveryRestart, 'recover.restart');
+  const recoveryFallback = action(noticeActions, 'stepUp.continue', () => { reopenRecovery(); }, 'primary');
+  const recoveryRestart = action(noticeActions, 'recover.restart', () => { if (currentRecoveryOp) startRecovery(currentRecoveryOp); }, 'primary');
   recoveryRestart.hidden = true;
   recoveryFallback.hidden = true;
 
@@ -841,7 +835,6 @@ function mountRemoteShell(
       }
       if (next === 'reconnecting' || next === 'closed') {
         killConfirm.hide();
-        if (!killInFlight && !killed) stopAll.disabled = false;
       }
       if (next === 'live') cancelAuthReprobe();
       recoveryRestart.disabled = next !== 'live';
@@ -875,8 +868,7 @@ function mountRemoteShell(
 if (typeof document !== 'undefined') {
   const mountPoint = document.getElementById('remote-root');
   if (mountPoint) {
-    const wanted = navigator.languages.map((tag) => tag.slice(0, 2).toLowerCase());
-    document.documentElement.lang = wanted.find((tag) => tag === 'fr' || tag === 'en') ?? 'en';
+    document.documentElement.lang = preferredLocale(window);
     void bootstrapRemoteShell(mountPoint);
   }
 }
