@@ -36,7 +36,7 @@ export function createIssuer(tier: Tier, record: RecordEvent, assetOrigin = 'htt
     return `${input}.${base64url(sign(null, Buffer.from(input), keys.privateKey))}`;
   }
 
-  function authorize(query: URLSearchParams, response: ServerResponse): void {
+  function authorize(query: URLSearchParams, response: ServerResponse, isolated: boolean): void {
     const expected = {
       client_id: tier.clientId, redirect_uri: tier.redirectUri, response_type: 'code',
       code_challenge_method: 'S256', tenant: tier.tenantId, prompt: 'login',
@@ -48,7 +48,10 @@ export function createIssuer(tier: Tier, record: RecordEvent, assetOrigin = 'htt
     }
     const id = randomUUID();
     pending.set(id, { state, nonce, challenge });
+    // The production provider isolates its windows; the gate asks for it ceremony by ceremony.
+    if (isolated) record('issuer-isolated');
     response.writeHead(200, {
+      ...(isolated ? { 'cross-origin-opener-policy': 'same-origin' } : {}),
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
       'content-security-policy': `default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self' ${tier.origin}; frame-ancestors 'none'`,
@@ -104,7 +107,7 @@ export function createIssuer(tier: Tier, record: RecordEvent, assetOrigin = 'htt
         jwks_uri: `${tier.issuer}/.well-known/jwks.json`,
       });
       case 'GET /.well-known/jwks.json': return json(response, 200, { keys: [jwk] });
-      case 'GET /api/v1/auth/oauth/authorize': return authorize(url.searchParams, response);
+      case 'GET /api/v1/auth/oauth/authorize': return authorize(url.searchParams, response, request.headers['x-gate-isolate'] === '1');
       case 'POST /gate/approve': return await approve(request, response);
       case 'POST /api/v1/auth/oauth/token': return await token(request, response);
       default: json(response, 404, { error: 'not_found' });

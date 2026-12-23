@@ -213,10 +213,14 @@ async function enroll(page) {
     await page.getByRole('button', { name: 'Review request' }).click();
     await page.getByText(fingerprint, { exact: true }).waitFor();
     assert.deepEqual(await page.locator('dd').allTextContents(), [name, origin, fingerprint, 'View and control']);
+    // The sign-in window answers with `Cross-Origin-Opener-Policy: same-origin`, as in production.
+    await page.context().setExtraHTTPHeaders({ 'x-gate-isolate': '1' });
     const opened = page.context().waitForEvent('page', { timeout: 15000 });
     await page.getByRole('button', { name: 'Approve with passkey' }).click();
     const popup = await opened;
     await popup.getByRole('button', { name: 'Sign in with passkey' }).waitFor({ timeout: 30_000 });
+    await page.context().setExtraHTTPHeaders({});
+    assert.equal((await eventsOf('issuer-isolated')).length, 1, 'the sign-in window is isolated');
     assert.equal(new URL(popup.url()).origin, issuerOrigin);
     await confirmPasskey(popup);
     await page.getByText('Workstation enrolled.', { exact: true }).waitFor();
