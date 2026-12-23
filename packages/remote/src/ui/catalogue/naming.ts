@@ -23,10 +23,13 @@ const EDGES = /^[\s._:#@/-]+|[\s._:#@/-]+$/g;
 const REPEATED = /^(.+?)(?:[\s·:/_-]+\1)+$/iu;
 const AGENTS = /^(claude|codex|gemini|muse|vibe)(?![a-z])/i;
 
+/** One visible line of a text that comes from a workstation. */
+export const lineOf = (value: unknown): string =>
+  typeof value === 'string' ? value.slice(0, 512).replace(UNSEEN, ' ').replace(/\s+/g, ' ').trim() : '';
+
 /** The words of a name, without what only a machine reads. Empty when nothing else is left. */
 export function readable(value: unknown, id?: string): string {
-  if (typeof value !== 'string' || value === id) return '';
-  let name = value.slice(0, 512).replace(UNSEEN, ' ').replace(/\s+/g, ' ').trim();
+  let name = value === id ? '' : lineOf(value);
   if (PATH.test(name)) name = name.split(/[/\\]+/).filter(Boolean).at(-1) ?? '';
   const words = name.replace(TECHNICAL, '');
   // What an identifier leaves behind. A name without one keeps its own signs: « Passage à C# ».
