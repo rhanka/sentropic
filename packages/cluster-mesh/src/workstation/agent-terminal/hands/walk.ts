@@ -1,0 +1,115 @@
+import { readdirSync, realpathSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { inside, type Folder } from './folder.js';
+import { secretRule } from './secrets.js';
+
+/** Never entered by list and search unless the path asked for is inside: products of tools and scratch folders. */
+const SKIPPED = new Set(['node_modules', 'dist', 'build', 'coverage', '.svelte-kit', '.next', '.turbo', '.cache', 'tmp', '.tmp']);
+
+export interface WalkEntry { readonly rel: string; readonly name: string; readonly kind: 'file' | 'folder' | 'link' | 'other'; readonly secret: boolean }
+
+const kindOf = (e: { isFile(): boolean; isDirectory(): boolean; isSymbolicLink(): boolean }): WalkEntry['kind'] =>
+  e.isFile() ? 'file' : e.isDirectory() ? 'folder' : e.isSymbolicLink() ? 'link' : 'other';
+
+/** Entries of one folder in name order, git data left out. Links are named and never followed. */
+export function entriesOf(folder: Folder, rel: string): WalkEntry[] {
+  return readdirSync(join(folder.root, rel), { withFileTypes: true })
+    .filter((entry) => entry.name.toLowerCase() !== '.git')
+    .map((entry) => {
+      const child = rel ? `${rel}/${entry.name}` : entry.name, kind = kindOf(entry);
+      return { rel: child, name: entry.name, kind, secret: secretRule(child, kind === 'folder' ? 'folder' : 'file') !== null };
+    })
+    .sort((a, b) => (a.name < b.name ? -1 : 1));
+}
+
+/** Gives the keyboard its turn every 30 ms, then throws when the owner stopped the call. */
+function breather(signal: AbortSignal): () => Promise<void> {
+  let last = Date.now();
+  return async () => {
+    if (Date.now() - last > 30) { await new Promise((done) => { setImmediate(done); }); last = Date.now(); }
+    signal.throwIfAborted();
+  };
+}
+
+/** Walks a folder without blocking the keyboard. `skipped` receives the folders that were not entered. */
+export async function* walk(folder: Folder, start: string, signal: AbortSignal, skipped: Set<string>): AsyncGenerator<WalkEntry> {
+  const waiting = [start], breathe = breather(signal);
+  while (waiting.length > 0) {
+    let entries: WalkEntry[];
+    try { entries = entriesOf(folder, waiting.pop()!); } catch { continue; }
+    const folders: string[] = [];
+    for (const entry of entries) {
+      await breathe();
+      yield entry;
+      if (entry.kind !== 'folder' || entry.secret) continue;
+      if (SKIPPED.has(entry.name)) skipped.add(entry.name);
+      else folders.push(entry.rel);
+    }
+    waiting.push(...folders.reverse());
+  }
+}
+
+/** What the closed space must cover, as paths relative to the folder. */
+export interface Hidden {
+  readonly files: readonly string[];
+  readonly folders: readonly string[];
+  /** Folders covered because they hold too many entries to be checked. */
+  readonly unchecked: readonly string[];
+}
+
+/** With a working tree, or without one: `config` and `hooks` of both kinds can start programs. */
+const isRepository = (names: readonly string[]): boolean => names.includes('.git') || ['HEAD', 'objects', 'refs'].every((name) => names.includes(name));
+
+/** One folder at the top of the repository with more entries than this is covered whole. */
+const MAX_ENTRIES = 100_000;
+
+/**
+ * Finds the secret files, the secret folders and the other repositories of a folder. Whatever cannot be checked is
+ * covered: an unreadable folder, a folder with too many entries. `node_modules` is left visible and is not checked.
+ */
+export async function findHidden(folder: Folder, signal: AbortSignal, tooLarge: Set<string>, max = MAX_ENTRIES): Promise<Hidden> {
+  const files: string[] = [], folders: string[] = [], unchecked: string[] = [], breathe = breather(signal);
+  const scan = async (top: string): Promise<void> => {
+    const found = { files: [] as string[], folders: [] as string[] }, waiting = [top];
+    let entries = 0;
+    while (waiting.length > 0) {
+      await breathe();
+      const rel = waiting.pop()!;
+      let list;
+      try { list = readdirSync(join(folder.root, rel), { withFileTypes: true }); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') found.folders.push(rel);
+        continue;
+      }
+      if (isRepository(list.map((entry) => entry.name))) { found.folders.push(rel); continue; }
+      if ((entries += list.length) > max) { tooLarge.add(top); unchecked.push(top); return; }
+      for (const entry of list) visit(`${rel}/${entry.name}`, entry, found, waiting);
+    }
+    files.push(...found.files);
+    folders.push(...found.folders);
+  };
+  const visit = (rel: string, entry: Parameters<typeof kindOf>[0] & { name: string },
+    found: { files: string[]; folders: string[] }, waiting: string[]): void => {
+    const kind = kindOf(entry);
+    if (kind === 'folder') {
+      if (secretRule(rel, 'folder')) found.folders.push(rel);
+      else if (entry.name !== 'node_modules') waiting.push(rel);
+    } else if (kind === 'file' && secretRule(rel)) found.files.push(rel);
+    else if (kind === 'link' && secretRule(rel)) {
+      // A link named `.env` gives another file of the folder the role of a secret.
+      try {
+        const real = realpathSync(join(folder.root, rel)), target = inside(folder.root, real);
+        if (target) (statSync(real).isDirectory() ? found.folders : found.files).push(target);
+      } catch { /* a link to a missing place shows nothing */ }
+    }
+  };
+  const tops: string[] = [];
+  for (const entry of readdirSync(folder.root, { withFileTypes: true })) {
+    if (entry.name !== '.git') visit(entry.name, entry, { files, folders }, tops);
+  }
+  for (const top of tops) {
+    if (tooLarge.has(top)) unchecked.push(top);
+    else await scan(top);
+  }
+  return { files, folders, unchecked };
+}
