@@ -68,7 +68,8 @@ export interface RunnerOptions {
   readonly startRules: StartRules;
   readonly log: (message: string) => void;
   readonly onAnswer: (call: RulesCall, answer: RulesAnswer) => void;
-  /** Every room is lost and may be opened again. `culprit`: the one at fault, or 0. `hopeless`: the script itself never loads. */
+  /** Every room is lost and may be opened again. `culprit`: the one at fault, or 0. `hopeless`: the script itself does not load,
+   *  and this runner has stopped for good. */
   readonly onLost: (culprit: number, hopeless: boolean) => void;
 }
 export interface Runner {
@@ -82,7 +83,7 @@ export function createRunner({ source, clock, startRules, log, onAnswer, onLost 
   const limits = runnerLimits;
   let current: { readonly rules: RulesProcess; why?: string } | undefined;
   let waiting: RulesCall[] = []; let sent: RulesCall[] = [];
-  let ready = false; let loaded = false; let stopped = false;
+  let ready = false; let loaded = false; let stopped = false; // `loaded`: the script has answered without an error
   let running = 0; let greedy = 0; let silent = 0;
   let restarts: number[] = [];
   let cancelStart = (): void => undefined; let cancelLook = (): void => undefined;
@@ -108,8 +109,12 @@ export function createRunner({ source, clock, startRules, log, onAnswer, onLost 
       begins(room, guilty) { if (current === mine) { running = room; greedy = guilty; silent = 0; } },
       answers(answers) {
         if (current !== mine) return;
-        const asked = sent; sent = []; loaded = true;
-        answers.forEach((answer, i) => { const call = asked[i]; if (call && call.op !== 'load') onAnswer(call, answer); else if (answer.error) log(`the script does not load: ${answer.error}`); });
+        const asked = sent; sent = [];
+        if (!loaded) { // the answer to `load`, which is sent alone
+          const error = answers[0]?.error;
+          if (error !== undefined) { log(`the script does not load: ${error}`); cut('load'); return; }
+          loaded = true;
+        } else answers.forEach((answer, i) => { const call = asked[i]; if (call) onAnswer(call, answer); });
         flush();
       },
       ended() { if (current === mine) lost(mine.why); },
@@ -122,13 +127,15 @@ export function createRunner({ source, clock, startRules, log, onAnswer, onLost 
     if (stopped) return;
     // An end that we did not ask for is one of memory too: V8 stops at its limit, and the kernel at that of the pod.
     const fault = asked === 'no answer' ? running : greedy;
-    const hopeless = !loaded;
     waiting = []; sent = []; restarts.push(clock.mono());
     log(`rules process ended, ${asked ?? 'by itself'}, at fault: ${fault ? 'one room' : 'nobody'}`);
     const often = count() > limits.restartsPerMinute;
-    if (often) { ready = false; loaded = false; cancelStart = clock.after(limits.pauseMs, start); } else start();
-    onLost(fault, often && hopeless);
+    // An error of the script is the same each time; an end without an answer may be chance, and is tried again.
+    const hopeless = asked === 'load' || (often && !loaded);
+    if (hopeless) stop(); else if (often) { ready = false; loaded = false; cancelStart = clock.after(limits.pauseMs, start); } else start();
+    onLost(fault, hopeless);
   }
+  function stop(): void { stopped = true; cancelStart(); cancelLook(); current?.rules.stop(); }
   function count(): number { const now = clock.mono(); restarts = restarts.filter((at) => now - at < limits.minuteMs); return restarts.length; }
 
   start();
@@ -136,6 +143,6 @@ export function createRunner({ source, clock, startRules, log, onAnswer, onLost 
   return {
     call(call) { waiting.push(call); flush(); },
     restarts: count,
-    stop() { stopped = true; cancelStart(); cancelLook(); current?.rules.stop(); },
+    stop,
   };
 }

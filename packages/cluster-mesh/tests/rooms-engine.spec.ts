@@ -2,7 +2,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { limits } from '../src/rooms/engine.js';
 import { signTicket } from '../src/rooms/ticket.js';
-import { rules, source } from './fixtures/rooms/script.js';
+import { rules, sha256, source } from './fixtures/rooms/script.js';
 import { Network, origin, Service, World, type Socket } from './fixtures/rooms/world.js';
 
 let world: World; let service: Service; let room: string;
@@ -247,6 +247,19 @@ describe('rooms: the end of the rules process', () => {
     for (let i = 0; i < 4; i += 1) { service.rules.end(); world.advance(1_100); }
     expect(state(service.enter(service.ticket(service.room())))).toBe('4010 full'); expect(state(good)).toBe('open');
     world.advance(minute); expect(state(service.enter(service.ticket(service.room())))).toBe('open');
+  });
+
+  it('should end at once the rooms of a script that does not load, and start nothing for it until the next room', () => {
+    const script = 'var rooms = ('; const own = sha256(script);
+    const broken = new Service(world, { games: { ...service.apps.games!, source: script, rules: own } });
+    const enter = (): Socket => broken.enter(broken.ticket(broken.room()), { rules: own });
+    const [one, two] = [enter(), enter()]; world.advance(minute);
+    expect([state(one), state(two)]).toEqual(['4001 failed', '4001 failed']);
+    expect(broken.logs.filter((line) => line.startsWith('the script does not load'))).toHaveLength(broken.rules.starts);
+    expect(broken.logs.join()).not.toContain('error of its rules'); expect(broken.rules.starts).toBeLessThan(3);
+    const starts = broken.rules.starts; world.advance(minute); expect(broken.rules.starts).toBe(starts);
+    expect(broken.engine.measures()).toEqual({ rooms: 0, processes: 0 });
+    const next = enter(); world.advance(100); expect(state(next)).toBe('4001 failed'); expect(broken.rules.starts).toBe(starts + 1);
   });
 
   it('should end the rooms of a script that no longer loads', () => {

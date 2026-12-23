@@ -52,12 +52,12 @@
   - [x] Updated: `namespace-module-contract.spec.ts`, `packaging/pages-consumer.spec.ts`, `packaging/fixtures/selected/*`, `workstation/package-surface.spec.ts`.
   - [x] API, UI and E2E tests: not applicable, nothing is mounted there.
 - [ ] **Lot 4 — Final validation**
-  - [ ] `make typecheck-contracts`, `make pack-contracts`, `make lint-cluster-mesh`, `make typecheck-cluster-mesh`, scoped tests.
-  - [ ] Draft pull request; its CI is read and the red jobs caused by the branch are corrected, with `validate-remote` and `validate-joint` whole.
+  - [x] `make typecheck-contracts`, `make pack-contracts`, `make lint-cluster-mesh`, `make typecheck-cluster-mesh`, scoped tests.
+  - [x] Draft pull request; its CI is read and the red jobs caused by the branch are corrected, with `validate-remote` and `validate-joint` whole.
   - [ ] Merge: not by this branch owner.
-- [ ] **Lot 5 — Corrections after the independent review**
+- [x] **Lot 5 — Corrections after the independent review**
   - [x] `BRRM-EX3`: each version left out is named in the job, the request is bounded, any other answer keeps the version.
   - [x] Engine: 60 messages and 16,384 bytes in any second, not in those of the clock.
   - [x] WebSocket endpoint: a handshake that throws refuses its socket only.
   - [x] `connect`: `retry()` during an attempt makes a fresh one; the frozen block is unchanged; new integrity of contracts 0.3.4.
-  - [ ] Runner: loaded only by an answer without an error; a script that does not load ends its rooms at once.
+  - [x] Runner: loaded only by an answer without an error; a script that does not load ends its rooms at once.
