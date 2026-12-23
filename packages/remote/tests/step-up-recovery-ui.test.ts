@@ -111,6 +111,8 @@ const ticket = 'tk_' + 'R'.repeat(19);
 const recoveryChallengeId = 'rc_' + 'R'.repeat(19);
 
 interface HarnessOptions {
+  // Holds the body of each answer to a stop until the promise resolves.
+  killBody?: () => Promise<void>;
   killResponse?: { status: number; body?: unknown };
   reactivateResponse?: { status: number; body?: unknown };
   quarantineResponse?: { status: number; body?: unknown };
@@ -153,6 +155,10 @@ function harness(options: HarnessOptions = {}) {
     const res = new Response(next.body === undefined ? null : JSON.stringify(next.body), {
       status: next.status, headers: { 'content-type': 'application/json' },
     });
+    if (options.killBody && url === '/api/v1/kill') {
+      const readJson = res.json.bind(res);
+      res.json = async () => { await options.killBody!(); return readJson(); };
+    }
     if (options.signalAwareBodies) {
       const signal = init?.signal as AbortSignal | null | undefined;
       const readJson = res.json.bind(res);
@@ -307,6 +313,68 @@ test('should stop again after a stop and a recovery, without a reload', async (t
   assert.equal(button(h.fixture.root, 'Stop all').disabled, false);
   await stop();
   assert.equal(stops(), 2, 'the second stop reaches the server');
+});
+
+test('should send one stop at a time, from the header or the recovery card, until its answer is read', async (t) => {
+  let release = () => {};
+  const h = harness({ killBody: () => new Promise((resolve) => { release = resolve; }) });
+  const shell = await mountShell(h);
+  t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
+  const { root, sockets: [socket] } = h.fixture;
+  const stops = () => h.calls.filter((call) => call.url === '/api/v1/kill').map((call) => call.body);
+  const choices = () => ['Stop all', recoveryDialogCopy.keepStopped, recoveryDialogCopy.revokeKey].map((name) => button(root, name));
+  const press = (node: HTMLElement) => node.dispatchEvent(new h.fixture.window.Event('click') as unknown as Event);
+  socket.emit(connState(recoveryRequired));
+
+  const [stopAll, keep, revoke] = choices();
+  stopAll.click();
+  // The events are sent to the nodes themselves: a disabled button is not the only guard.
+  press(keep);
+  press(keep);
+  press(revoke);
+  press(button(root, 'Confirm stop all'));
+  await flush();
+  assert.deepEqual(stops(), [{ revokeKey: false }], 'the first choice alone reaches the server');
+  assert.equal(root.querySelector<HTMLElement>('[role="group"][aria-label="Confirm stop all"]')!.hidden, true);
+  assert.deepEqual(choices().map((node) => node.disabled), [true, true, true], 'the answer is not read yet');
+
+  // The connection comes back while the answer is read: the new card stays held too.
+  socket.emit(connState(recoveryRequired));
+  assert.deepEqual(choices().map((node) => node.disabled), [true, true, true]);
+  press(button(root, recoveryDialogCopy.revokeKey));
+  release();
+  await flush();
+  assert.match(root.textContent!, /Stop active/);
+  assert.deepEqual(choices().map((node) => node.disabled), [false, false, false]);
+  button(root, recoveryDialogCopy.revokeKey).click();
+  await flush();
+  assert.deepEqual(stops(), [{ revokeKey: false }, { revokeKey: true }]);
+
+  // The lock lifts before the second answer is read: its facts are older than the page.
+  socket.emit(connState([]));
+  release();
+  await flush();
+  assert.doesNotMatch(root.textContent!, /Stop active/);
+  assert.equal(button(root, 'Stop all').disabled, false);
+});
+
+test('should drop the text of a failed stop with the lock, and never hide a new failure', async (t) => {
+  const h = harness({ killResponse: { status: 503 } });
+  const shell = await mountShell(h);
+  t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
+  const { root, sockets: [socket] } = h.fixture;
+  socket.emit(connState(recoveryRequired));
+  button(root, recoveryDialogCopy.keepStopped).click();
+  await flush();
+  assert.match(root.textContent!, /Stop failed/);
+  socket.emit(connState([]));
+  assert.doesNotMatch(root.textContent!, /Stop failed/);
+
+  socket.emit(connState(recoveryRequired));
+  button(root, recoveryDialogCopy.keepStopped).click();
+  socket.emit(connState([]));
+  await flush();
+  assert.match(root.textContent!, /Stop failed/, 'this stop did not reach the site, whatever lock was lifted');
 });
 
 test('should keep the unconfirmed stop facts distinct and never infer workstation ack from socket closure', async (t) => {
