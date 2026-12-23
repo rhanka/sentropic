@@ -133,3 +133,32 @@ it('limits the scan to two seconds even when the peer never goes quiet', async (
   expect(client.readLinkStatus()?.reason).toBe('authority-expired');
   expect(sent).toEqual([]);
 });
+
+it('does not let a simultaneous clock discontinuity cut off a queued stop', async () => {
+  const { advance, client, renew, send, sent, open, box } = await rollingLink();
+  advance(8000);
+  renew(9800);
+  expect(client.resumeRecovery('clock-jump').holdOffMs).toBe(39_000);
+  send('kill', { killId: 'stop' });
+  advance(60_000);
+  expect(readRemoteControlKillFlag(box.root).kill).toBe(true);
+  expect(sent).toEqual(['bye']);
+  expect(open).toHaveBeenCalledTimes(1);
+});
+
+it('keeps scanning if the deadline passes between frame dispatch and renewal validation', async () => {
+  const { advance, store, renew, send, sent, box } = await rollingLink();
+  advance(5799, false);
+  const boot = store.readBootMs;
+  store.readBootMs = () => {
+    const now = boot();
+    store.readBootMs = boot;
+    advance(2, false);
+    return now;
+  };
+  renew(7800);
+  advance(0);
+  send('kill', { killId: 'stop' });
+  expect(readRemoteControlKillFlag(box.root).kill).toBe(true);
+  expect(sent).toEqual(['bye']);
+});

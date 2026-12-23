@@ -143,6 +143,7 @@ const RESUME_HOLD_OFF_CLEAN_ERR: ReadonlySet<string> = new Set([
 const RESUME_HOLD_OFF_LOST_LIVENESS: ReadonlySet<string> = new Set([
   "pong-timeout",
   "sync-timeout",
+  "clock-discontinuity",
   "write-error",
   "encode-error"
 ]);
@@ -599,7 +600,7 @@ interface ActiveConnectionState {
   lastPongAt: number;
   pingTimer: unknown;
   pongTimer: unknown;
-  wakeTimeout?: "pong-timeout" | "sync-timeout";
+  wakeLoss?: "pong-timeout" | "sync-timeout" | "clock-discontinuity";
   livenessTimer: unknown;
   killWatchdogTimer: unknown;
   syncDeadlineTimer: unknown;
@@ -963,7 +964,7 @@ export class TrunkClient {
         return this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
       }
       // A liveness timeout retains its original reconnect hold-off.
-      this.#handleConnectionLoss(conn, conn.wakeTimeout ?? "authority-expired", true);
+      this.#handleConnectionLoss(conn, conn.wakeLoss ?? "authority-expired", true);
     }, delayMs);
   }
 
@@ -1551,7 +1552,7 @@ export class TrunkClient {
       conn.syncDeadlineTimer = null;
       if (this.#activeConn !== conn || conn.closed || !conn.sync || conn.sync.state === "active") return;
       if (this.#fenceIfExpired(conn)) {
-        conn.wakeTimeout ??= "sync-timeout";
+        conn.wakeLoss ??= "sync-timeout";
         return;
       }
       this.#handleConnectionLoss(conn, "sync-timeout", true);
@@ -1915,11 +1916,12 @@ export class TrunkClient {
       return;
     }
     const server = this.#serverClock(conn);
-    if (server === null) {
-      this.#closeProtocolError(conn, "authority-unavailable");
-      return;
-    }
     const hardExpiresAtMs = conn.hardDeadlineFloor.current();
+    // The clock may have crossed the deadline since dispatch. An expired
+    // renewal is still followed by the rest of the authenticated stream.
+    if (!server || server.serverNowMs >= Math.min(conn.authority.authorityExpiresAtMs, hardExpiresAtMs)) {
+      return this.#beginDrain(conn);
+    }
     const checked = checkAuthorityRenewal(conn.authority, rec, server.serverNowMs, hardExpiresAtMs);
     if (!checked.ok) {
       this.#closeProtocolError(conn, checked.reason);
@@ -1961,8 +1963,7 @@ export class TrunkClient {
     if (expiresAtMs !== previous) {
       const server = this.#serverClock(conn);
       if (!server || server.serverNowMs >= expiresAtMs) {
-        this.#closeProtocolError(conn, server ? "authority-expired" : "authority-unavailable");
-        return;
+        return this.#beginDrain(conn);
       }
       const bootDeadlineMs = localBootDeadline(result.sample, expiresAtMs);
       if (bootDeadlineMs === null) return refuse("clock-anchor-invalid");
@@ -2260,7 +2261,7 @@ export class TrunkClient {
       if (this.#activeConn !== conn || conn.closed || (conn.phase !== "ready" && conn.phase !== "syncing")) return;
       conn.pongTimer = null;
       if (this.#fenceIfExpired(conn)) {
-        conn.wakeTimeout ??= "pong-timeout";
+        conn.wakeLoss ??= "pong-timeout";
         return;
       }
       this.#handleConnectionLoss(conn, "pong-timeout", true);
@@ -2535,6 +2536,13 @@ export class TrunkClient {
     const at = this.#opts.clock.now();
     if (conn !== null) {
       if (conn.phase === "ready" || conn.phase === "syncing") this.#sendRecord(conn, { t: "bye", ch: 0 });
+      // The send gate also catches a deadline crossed during the local fence.
+      // Keep the scan and its stop priority, including the original hold-off.
+      if (conn.draining) {
+        conn.wakeLoss ??= "clock-discontinuity";
+        this.#holdOffAfterLoss(conn.wakeLoss, "local");
+        return { ok: true, holdOffMs: this.#resumeHoldOffRemainingMs() };
+      }
       this.#teardownConnection(conn, `resume-recovery:${reason}`, { notifyLoss: false });
       // A synchronous close or send failure may have scheduled normal backoff.
       this.#clearReconnectTimer();
