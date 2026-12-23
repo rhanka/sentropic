@@ -167,21 +167,6 @@ export function checkAuthorityRenewal(
   serverNowMs: number,
   hardExpiresAtMs: number
 ): RenewalCheck {
-  return validateRenewal(current, renewal, serverNowMs, hardExpiresAtMs, "live");
-}
-
-/** Validate an ordered backlog while fenced. Even a well-formed entry
- * grants nothing until its own deadline and clock are checked at wake. */
-export function stageWakeRenewal(
-  current: GenerationAuthority, renewal: unknown, serverNowMs: number, hardExpiresAtMs: number
-): RenewalCheck {
-  return validateRenewal(current, renewal, serverNowMs, hardExpiresAtMs, "fenced");
-}
-
-function validateRenewal(
-  current: GenerationAuthority, renewal: unknown, serverNowMs: number, hardExpiresAtMs: number,
-  mode: "live" | "fenced"
-): RenewalCheck {
   if (!isAbsoluteDeadlineMs(hardExpiresAtMs)) {
     return { ok: false, reason: "hard-deadline-malformed" };
   }
@@ -200,14 +185,14 @@ function validateRenewal(
   if (!isAbsoluteDeadlineMs(rec["authorityExpiresAtMs"])) {
     return { ok: false, reason: "generation-field-malformed" };
   }
-  // The hard deadline applies even to a staged record.
+  // Neither the current authority nor the session hard deadline may have passed.
   if (!Number.isFinite(serverNowMs)) {
     return { ok: false, reason: "authority-already-expired" };
   }
   if (serverNowMs >= hardExpiresAtMs) {
     return { ok: false, reason: "hard-deadline-passed" };
   }
-  if (mode === "live" && serverNowMs >= current.authorityExpiresAtMs) {
+  if (serverNowMs >= current.authorityExpiresAtMs) {
     return { ok: false, reason: "authority-already-expired" };
   }
   if (rec["authorityExpiresAtMs"] < current.authorityExpiresAtMs) {

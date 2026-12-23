@@ -24,7 +24,6 @@ import { planCatalogueUpdate, type CatalogueProjection } from "./catalogue-plan.
 import { isRemoteControlEnabled, isRemoteControlKilledByEnv } from "./flag.js";
 import {
   checkAuthorityRenewal,
-  stageWakeRenewal,
   createDeadlineFloor,
   parseReadyGenerationAuthority,
   type DeadlineFloor,
@@ -44,7 +43,7 @@ import {
   publishTrunkPongAnchorBootMs,
   readTrunkPongAnchorBootMs
 } from "./trunk-pong-anchor.js";
-import { checkQualifiedClock, localBootDeadline, type QualifiedClockSampleResult } from "./qualified-clock.js";
+import { localBootDeadline, type QualifiedClockSampleResult } from "./qualified-clock.js";
 import {
   createChronyClockSampler,
   readQualifiedNativeClock,
@@ -151,7 +150,6 @@ const IDLE_LIVENESS_INTERVAL_MS = 5_000;
 const KILL_WATCHDOG_INTERVAL_MS = 500;
 const LATE_WAKE_MS = 100;
 const WAKE_DRAIN_MS = 50;
-const WAKE_MAX_RECORDS = 64;
 const BACKOFF_BASE_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000] as const;
 const BACKOFF_MIN_MS = 1_000;
 const BACKOFF_MAX_MS = 30_000;
@@ -575,15 +573,6 @@ interface SyncConnectionState {
   pending: PendingAuthoritySnapshot | null;
 }
 
-interface WakeDrain {
-  readonly start: number;
-  readonly heartbeats: TrunkRecord[];
-  candidate: GenerationAuthority;
-  remaining: number;
-  sample?: QualifiedClockSampleResult;
-  sampling?: boolean;
-}
-
 interface ActiveConnectionState {
   readonly id: number;
   handle: TrunkConnection | null;
@@ -615,7 +604,7 @@ interface ActiveConnectionState {
   syncDeadlineTimer: unknown;
   /** Fires at the authority deadline this link is bound to (BRIEF §4, §7). */
   authorityDeadlineTimer: unknown;
-  draining?: WakeDrain;
+  draining?: boolean;
   sync: SyncConnectionState | null;
   /** Retain the deadline even after refusal so it can never be projected twice. */
   clockDeadlineMs?: number;
@@ -942,83 +931,25 @@ export class TrunkClient {
     const late = server.serverNowMs - conn.authority.authorityExpiresAtMs;
     if (late < 0 && this.#hardDeadlineBootMs !== null && server.bootMs < this.#hardDeadlineBootMs) return false;
     if (late <= LATE_WAKE_MS) return true;
-    const wake: WakeDrain = { start: server.bootMs, candidate: conn.authority, heartbeats: [], remaining: WAKE_MAX_RECORDS };
-    conn.draining = wake;
+    conn.draining = true;
     conn.clockSeq++;
     this.#clearAuthorityDeadline(conn);
     this.#fenceRunnerAuthority();
-    // A renewal is only a candidate until the bounded drain has finished.
+    // Only restrictive orders are actionable. A new connection is the only
+    // way to obtain authority once this link has expired.
     conn.authorityDeadlineTimer = this.#opts.clock.setTimeout(() => {
       conn.authorityDeadlineTimer = null;
       if (this.#activeConn !== conn || conn.closed) return;
       // A liveness timeout cannot discard a queued stop, but it still
-      // precludes recovery and carries its original reconnect hold-off.
+      // carries its original reconnect hold-off.
       if (conn.wakeTimeout && this.getHardExpiryRemainingMs() !== 0) {
         return this.#handleConnectionLoss(conn, conn.wakeTimeout, true);
       }
       if (this.getHardExpiryRemainingMs() === 0) {
         return this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
       }
-      if (this.#resumeWake(conn, wake)) return;
       this.#handleConnectionLoss(conn, "authority-expired", true);
     }, WAKE_DRAIN_MS);
-    return true;
-  }
-
-  #stageWake(conn: ActiveConnectionState, wake: WakeDrain, rec: TrunkRecord): void {
-    const server = this.#serverClock(conn);
-    if (!server || server.bootMs < wake.start || server.bootMs >= wake.start + WAKE_DRAIN_MS ||
-        --wake.remaining < 0 || conn.phase !== "ready" || !conn.hardDeadlineFloor) {
-      wake.remaining = -1;
-      return;
-    }
-    if (rec.t === "ping" || rec.t === "pong") {
-      wake.heartbeats.push(rec);
-      return;
-    }
-    // Never replay an effect, lose a credit or skip a sync transition. Keep
-    // scanning for terminal orders even after recovery becomes impossible.
-    const checked = stageWakeRenewal(wake.candidate, rec, server.serverNowMs, conn.hardDeadlineFloor.current());
-    if (!checked.ok) {
-      wake.remaining = -1;
-      return;
-    }
-    wake.candidate = checked.authority;
-    if (!wake.sampling && wake.candidate.authorityExpiresAtMs > server.serverNowMs) {
-      wake.sampling = true;
-      void this.#sampleWake(wake);
-    }
-  }
-
-  async #sampleWake(wake: WakeDrain): Promise<void> {
-    try {
-      wake.sample = await this.#clockSampler.sample({ fresh: true });
-    } catch {
-      wake.remaining = -1;
-    }
-  }
-
-  #resumeWake(conn: ActiveConnectionState, wake: WakeDrain): boolean {
-    const server = this.#serverClock(conn);
-    const expires = wake.candidate.authorityExpiresAtMs;
-    const env = this.#resolveEnv();
-    if (conn.draining !== wake || wake.remaining < 0 || !server || !wake.sample?.ok ||
-        server.bootMs < wake.start || server.bootMs > wake.start + WAKE_DRAIN_MS ||
-        wake.sample.sample.bootTimeMs < wake.start || wake.sample.sample.bootTimeMs > server.bootMs ||
-        server.serverNowMs >= expires ||
-        checkQualifiedClock(wake.sample.sample, expires, undefined, server.bootMs).state !== "valid" ||
-        !isRemoteControlEnabled(env) || isRemoteControlKilledByEnv(env) || readRemoteControlKillFlag(this.#opts.root).kill) {
-      return false;
-    }
-    conn.authority = wake.candidate;
-    this.#publishClock(conn, expires, wake.sample);
-    if (conn.closed || !conn.clockQualified || conn.clockDeadlineMs !== expires) return false;
-    conn.draining = undefined;
-    this.#armAuthorityDeadline(conn, expires);
-    for (const beat of wake.heartbeats) {
-      if (this.#fenced(conn)) break;
-      this.#dispatchReadyRecord(conn, beat);
-    }
     return true;
   }
 
@@ -1305,8 +1236,7 @@ export class TrunkClient {
         this.#instanceManager?.onInstanceRevoked(rec);
         this.#invalidateAuthoritySyncByFloor(conn);
       }
-      if (conn.draining) this.#stageWake(conn, conn.draining, rec);
-      else this.#handleConnectionLoss(conn, "authority-expired", true);
+      if (!conn.draining) this.#handleConnectionLoss(conn, "authority-expired", true);
       return;
     }
 
