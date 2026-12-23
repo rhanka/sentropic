@@ -23,6 +23,9 @@ import { LockTimeoutError, withLockSync } from "../local-files/locks.js";
 import { planCatalogueUpdate, type CatalogueProjection } from "./catalogue-plan.js";
 import { isRemoteControlEnabled, isRemoteControlKilledByEnv } from "./flag.js";
 import { bootTime } from "../../../../conversation/deadline.js";
+import type { Current } from "../../../../conversation/handoff.js";
+import type { SummarySink } from "../../../../conversation/summary.js";
+import { workstationName } from "../../../../workstation-name.js";
 import {
   checkAuthorityRenewal,
   createDeadlineFloor,
@@ -206,7 +209,7 @@ export interface TrunkConnector {
 export type CatalogueEmitEvent = CatalogueProjection;
 
 export interface TrunkCatalogueSource {
-  startWatch(emit: (event: CatalogueEmitEvent) => void, summary?: (record: Record<string, unknown>) => boolean,
+  startWatch(emit: (event: CatalogueEmitEvent) => void, summary?: SummarySink,
     authorized?: () => Promise<boolean>): void;
   stopWatch(): void;
   applyRevokedInstances(ids: readonly string[]): void;
@@ -220,7 +223,7 @@ export interface TrunkChannelContext {
   trySendOutput(record: Record<string, unknown>, rawBytes: number): "sent" | "no-credit" | "closed";
   sendControl(record: Record<string, unknown>): boolean;
   /** Like `sendControl`, but answers the encoded bytes of the record. Zero: not sent. */
-  sendMeasured(record: Record<string, unknown>): number;
+  sendMeasured(record: Record<string, unknown>, current: Current): number;
   authorized(): Promise<boolean>;
   close(): void;
 }
@@ -602,6 +605,7 @@ interface ActiveConnectionState {
   credit: TrunkCreditManager;
   activeChannels: Set<number>;
   watching: boolean;
+  watchNumber: number;
   lastPongAt: number;
   pingTimer: unknown;
   pongTimer: unknown;
@@ -1072,6 +1076,7 @@ export class TrunkClient {
       credit: new TrunkCreditManager(),
       activeChannels: new Set(),
       watching: false,
+      watchNumber: 0,
       lastPongAt: this.#opts.clock.now(),
       pingTimer: null,
       pongTimer: null,
@@ -1128,10 +1133,11 @@ export class TrunkClient {
     return { ok: true };
   }
 
-  #sendRecord(conn: ActiveConnectionState, partial: Record<string, unknown>): boolean {
+  #sendRecord(conn: ActiveConnectionState, partial: Record<string, unknown>, current?: Current): boolean {
     if (conn.closed || this.#activeConn !== conn || !this.#opts.contract) {
       return false;
     }
+    if (!current && (partial.t === "sx.event" || partial.t === "x-sx-page" || partial.t === "x-sx-summary")) return false;
     const nextSeq = conn.outboundSeq + 1;
     // `partial` may carry an `s` (a prepared record, or a caller that copied a
     // wire template): the stream counter is owned by the connection, so it
@@ -1149,6 +1155,11 @@ export class TrunkClient {
       this.#handleConnectionLoss(conn, "encode-error", true);
       return false;
     }
+    // The last test and socket handoff run in one turn, inside the registered
+    // send. Never queue a protected frame or spend its sequence on cancellation.
+    if (current && (!current() || !conn.handle || conn.closed || this.#activeConn !== conn ||
+        this.#terminalStopped || this.#instanceManager?.isRegistryCorrupt() ||
+        conn.phase !== "ready" || conn.outboundSeq + 1 !== nextSeq)) return false;
     // Reserve `s` at actual dispatch.
     conn.outboundSeq = nextSeq;
     conn.lastBodyBytes = frame.byteLength - 4;
@@ -1938,8 +1949,8 @@ export class TrunkClient {
       availableOutput: () => (this.#activeConn === conn && !conn.closed ? conn.credit.availableOutput(ch) : { records: 0, bytes: 0 }),
       trySendOutput: (record, rawBytes) => (this.#activeConn === conn && !conn.closed ? this.trySendOutput(ch, record, rawBytes) : "closed"),
       sendControl: (record) => (this.#activeConn === conn && !conn.closed ? this.sendControl(ch, record) : false),
-      sendMeasured: (record) =>
-        this.#activeConn === conn && !conn.closed && this.sendControl(ch, record) ? conn.lastBodyBytes : 0,
+      sendMeasured: (record, current) =>
+        this.#sendRecord(conn, { ...record, ch }, () => conn.activeChannels.has(ch) && current()) ? conn.lastBodyBytes : 0,
       authorized: () => this.#mayReadConversation(conn),
       close: () => {
         if (this.#activeConn === conn && !conn.closed) {
@@ -1997,8 +2008,17 @@ export class TrunkClient {
   }
 
   #startWatch(conn: ActiveConnectionState): void {
+    if (conn.watching) return;
     this.#stopIdleLiveness(conn);
     conn.watching = true;
+    const watch = ++conn.watchNumber;
+    const name = workstationName(this.#resolveEnv().SENTROPIC_WORKSTATION_NAME, this.#opts.enrolment);
+    if (name) {
+      void this.#mayReadConversation(conn).then(allowed => {
+        if (allowed) this.#sendRecord(conn, { t: "x-workstation-name", ch: 0, name },
+          () => conn.watching && conn.watchNumber === watch);
+      });
+    }
     conn.delivered = null;
     conn.latest = null;
     conn.refused = null;
@@ -2007,7 +2027,8 @@ export class TrunkClient {
     this.#opts.catalogue.startWatch((projection) => {
       if (this.#activeConn !== conn || conn.closed || !conn.watching) return;
       this.#onCatalogueEmit(conn, projection);
-    }, record => this.#activeConn === conn && !conn.closed && conn.watching && this.sendControl(0, record),
+    }, (record, current) => this.#sendRecord(conn, { ...record, ch: 0 },
+      () => conn.watching && conn.watchNumber === watch && current()),
     () => this.#mayReadConversation(conn));
   }
 
