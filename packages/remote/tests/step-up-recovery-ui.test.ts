@@ -589,6 +589,84 @@ test('should keep the blocked-popup recovery fallback across re-renders and reop
   assert.equal(h.calls.filter((call) => call.url === '/api/v1/reactivate').length, 1, 'the poll started once, from the held challenge');
 });
 
+test('should end the wait at once when a recovery is refused, and ignore the answer to anything else', async (t) => {
+  const h = harness();
+  const shell = await mountShell(h);
+  t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
+  const { root, sockets: [socket] } = h.fixture;
+  const refused = (op: string, reason?: string) => ({ t: 'ctl.recover.state', ch: 0, op, state: 'refused', reason }) as const;
+  const resume = () => button(root, recoveryButtonLabels['resume-after-unclean']).click();
+  const waiting = messages['stepUp.inProgress'].en;
+  socket.emit(connState(['killed', 'recovery-required']));
+
+  // Another action, then the reason of ours: shown at once, and the empty window closes.
+  resume();
+  socket.emit(refused('reactivate', 'recovery-unavailable'));
+  assert.ok(root.textContent!.includes(waiting));
+  assert.equal(h.popups[0].closed, false);
+  socket.emit(refused('resume-after-unclean', 'recovery-unavailable'));
+  assert.equal(h.popups[0].closed, true);
+  assert.ok(root.textContent!.includes(messages['recover.recovery-unavailable'].en));
+  assert.equal(root.textContent!.includes(waiting), false);
+
+  // The first of two attempts was given up: its late answer says nothing about the second one.
+  resume();
+  h.popups[1].closed = true;
+  h.scheduler.advance(5_000);
+  await flush();
+  resume();
+  assert.equal(h.popups.length, 3);
+  socket.emit(refused('resume-after-unclean', 'refused-state-changed'));
+  assert.ok(root.textContent!.includes(waiting));
+  socket.emit(recoverState('resume-after-unclean'));
+  sendReady(h.fixture, h.popups[2]);
+  assert.equal(h.popups[2].posted.length, 1);
+});
+
+test('should keep the help of a blocked window while the check waits, and offer Continue only with a live ticket', async (t) => {
+  const h = harness({ popupOpens: false, reactivateResponse: { status: 202, body: { code: 'step-up-pending', retryAfterMs: 2_000 } } });
+  const shell = await mountShell(h);
+  t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
+  const { root, sockets: [socket] } = h.fixture;
+  t.mock.timers.enable({ apis: ['Date'], now: 1_900_000_000_000 });
+  socket.emit(connState(recoveryRequired));
+  button(root, recoveryButtonLabels['resume-after-unclean']).click();
+  await flush();
+  const next = button(root, messages['stepUp.continue'].en);
+  assert.equal(next.hidden, true, 'without a ticket it would do nothing');
+  socket.emit(recoverState('resume-after-unclean'));
+  await flush();
+  await flush();
+  assert.equal(next.hidden, false);
+  assert.ok(root.textContent!.includes(messages['stepUp.popupBlocked'].en), 'the answer 202 does not replace the help');
+  t.mock.timers.setTime(1_900_000_060_000);
+  h.scheduler.advance(2_000);
+  await flush();
+  await flush();
+  assert.equal(next.hidden, true, 'the ticket is dead');
+  assert.ok(root.textContent!.includes(messages['stepUp.ticketExpired'].en));
+});
+
+test('should offer to reconnect when the answer of a recovery is lost or unreadable', async (t) => {
+  for (const response of [{ status: 200, body: 'no' }, { status: 202, body: {} }, { status: 502 }, null]) {
+    const h = harness(response ? { reactivateResponse: response } : {});
+    const fetchImpl = h.fetchImpl;
+    if (!response) h.fetchImpl = (async (input, init) => {
+      if (input === '/api/v1/reactivate') throw new TypeError('network');
+      return fetchImpl(input, init);
+    }) as typeof fetch;
+    const shell = await mountShell(h);
+    t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
+    const { root, sockets } = h.fixture;
+    await driveRecoveryToExecution(h, 'reactivate');
+    const text = messages['recover.unconfirmed'].en;
+    assert.ok(root.textContent!.includes(text), JSON.stringify(response));
+    [...root.querySelectorAll<HTMLElement>('.st-alert__actions button')].find((item) => !item.hidden)!.click();
+    assert.equal(sockets.length, 2, 'a new connection brings the live state');
+    assert.equal(root.querySelector<HTMLElement>('.st-alert')!.hidden, true);
+  }
+});
+
 test('should show the predecessor-barrier state and keep recovery controls disabled while recoveryAvailable is false', async (t) => {
   const h = harness();
   const shell = await mountShell(h);
@@ -1000,7 +1078,7 @@ test('should not replace the locks on screen by an answer that is not proven new
     page.socket.emit(connState(killed, { stateGeneration: shown }));
     await page.answer();
     assert.equal(page.card.hidden, false, `${shown} then ${answered}: the lock stays`);
-    assert.match(page.text(), /One lock lifted/);
+    assert.match(page.text(), /Restart lock cleared\. The stop remains\./);
     page.socket.emit(connState(noLatches, { mode: 'full', stateGeneration: '45' }));
     assert.equal(page.card.hidden, true);
     assert.match(page.text(), /Unlocked/, 'the text follows the locks on screen');
@@ -1025,7 +1103,7 @@ test('should name the lock that remains when the state of our own success arrive
   h.scheduler.advance(2_000);
   await flush();
   await flush();
-  assert.match(h.fixture.root.textContent!, /One lock lifted\. Another one remains/);
+  assert.match(h.fixture.root.textContent!, /Restart lock cleared\. Quarantine remains\./);
   assert.equal(h.fixture.root.querySelector<HTMLElement>('.remote-latch-banner')!.hidden, false, 'the other lock still shows');
 });
 
