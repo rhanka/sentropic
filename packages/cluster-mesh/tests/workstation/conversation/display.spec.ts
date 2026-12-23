@@ -18,7 +18,8 @@ async function start() {
   close.push(() => module.dispose());
   const received: Record<string, any>[] = [];
   let allowed = true;
-  module.watch({ ch: 2, pid: fake.pid, sid: 'native:demo', identity: 'one', allowed: () => allowed, send: record => {
+  module.watch({ ch: 2, pid: fake.pid, sid: 'native:demo', identity: 'one', allowed: () => allowed,
+    handoff: async send => { if (allowed) send(() => allowed); }, send: record => {
     received.push(record);
     return Buffer.byteLength(JSON.stringify(record));
   } }, { v: 1, t: 'x-sx-watch', s: 1, ch: 2, sid: 'native:demo', afterCliSeq: 0, producer: null,

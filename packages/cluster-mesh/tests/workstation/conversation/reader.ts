@@ -31,7 +31,8 @@ export class Reader {
 
   constructor(readonly module: ConversationModule, claude: FakeClaude, readonly ch = 2, readonly grants = true) {
     this.channel = { ch, sid: 'native:demo', pid: claude.pid, identity: 'one-share',
-      allowed: () => this.allowed, send: record => this.#receive(record) };
+      allowed: () => this.allowed, send: record => this.#receive(record),
+      handoff: async send => { if (await this.channel.allowed()) send(() => this.allowed); } };
   }
 
   #receive(partial: Record<string, unknown>): number {

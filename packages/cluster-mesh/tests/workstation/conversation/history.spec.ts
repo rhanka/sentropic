@@ -16,6 +16,7 @@ async function opened(count: number, last = 'end') {
   let bytes = 0;
   let allowed = true;
   const channel: ConversationChannel = { ch: 2, sid: 'native:demo', identity: 'share', pid: fake.pid,
+    handoff: async send => { if (allowed) send(() => allowed); },
     allowed: async () => allowed, send(record) {
       const size = Buffer.byteLength(JSON.stringify({ ...record, ch: 2, s: 123 }));
       if (record.t === 'sx.event') {
