@@ -82,7 +82,6 @@ export function sessionEmptyState(doc: Document, read: () => void) {
   });
 
   const again = action(panel, 'empty.again', () => {
-    if (site === undefined && !failure) return;
     site = undefined;
     failure = false;
     render();
