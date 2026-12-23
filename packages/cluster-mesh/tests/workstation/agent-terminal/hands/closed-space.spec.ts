@@ -1,0 +1,147 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { DEFAULT_WORKSTATION_POLICY } from '../../../../src/workstation/lane-pilot/policy.js';
+import { createClosedSpace, type ClosedSpaceOptions } from '../../../../src/workstation/agent-terminal/hands/closed-space.js';
+import { openFolder } from '../../../../src/workstation/agent-terminal/hands/folder.js';
+import { gitPlaces, gitSettings } from '../../../../src/workstation/agent-terminal/hands/git-data.js';
+import { cleanScratch, fakeBwrap, never, scratch } from './scratch.js';
+
+afterEach(cleanScratch);
+
+const GIT = { '.git/HEAD': 'ref: refs/heads/main\n', '.git/config': '[core]\n', '.git/hooks/x': '', '.git/objects/info/x': '' };
+
+const setup = (files: Record<string, string>, options: ClosedSpaceOptions = {}) => {
+  const place = scratch(files), { bwrap, argsFile } = fakeBwrap(place.base);
+  const folder = openFolder(place.root, place.home);
+  const space = createClosedSpace(folder, { bwrap, home: place.home, policy: DEFAULT_WORKSTATION_POLICY, env: { PATH: process.env['PATH'], HOME: place.home, DOCKER_HOST: 'unix:///x', DBUS_SESSION_BUS_ADDRESS: 'x', GH_TOKEN: 'x' }, ...options });
+  const run = async (extra: { network?: boolean; gitWrite?: boolean; readOnly?: boolean; script?: string } = {}) => {
+    const { script = 'env', ...rest } = extra;
+    const end = await space.run({ argv: ['/bin/sh', '-c', script], network: false, gitWrite: false, timeoutMs: 10_000, signal: never(), ...rest });
+    return { end, args: readFileSync(argsFile, 'utf8').split('\n') };
+  };
+  return { ...place, folder, space, run };
+};
+
+/** Mounts in order, as `kind from to`, with the private folder of the run written `STATE`. */
+const mounts = (args: readonly string[]): string[] => args.flatMap((arg, i) =>
+  (arg === '--bind' || arg === '--ro-bind' ? [`${arg} ${args[i + 1]!.replace(/.*\/closed-[^/]+/, 'STATE')} ${args[i + 2]}`] : arg === '--tmpfs' ? [`--tmpfs ${args[i + 1]}`] : []));
+
+/** The mount that decides for a path: the last one that holds it. */
+const deciding = (args: readonly string[], path: string): string | undefined => mounts(args).filter((mount) => {
+  const to = mount.split(' ').at(-1)!;
+  return to === '/' || path === to || path.startsWith(`${to}/`);
+}).at(-1);
+
+describe('stp hands: what the closed space opens', () => {
+  it('opens one writable folder, without network, with an empty home and its own processes', async () => {
+    const { run, root, home } = setup({ ...GIT, 'a.txt': '' }), { args, end } = await run();
+    for (const option of ['--unshare-net', '--unshare-pid', '--unshare-ipc', '--unshare-user', '--disable-userns', '--new-session', '--die-with-parent']) expect(args).toContain(option);
+    expect(mounts(args).filter((mount) => mount.startsWith('--bind '))).toEqual([`--bind ${root} ${root}`]);
+    expect(deciding(args, `${home}/.ssh/id_ed25519`)).toBe(`--tmpfs ${home}`);
+    expect(deciding(args, '/run/docker.sock')).toBe('--tmpfs /run');
+    expect(deciding(args, '/tmp/x')).toBe('--tmpfs /tmp');
+    expect(deciding(args, '/etc/passwd')).toBe('--ro-bind / /');
+    expect(deciding(args, `${root}/a.txt`)).toBe(`--bind ${root} ${root}`);
+    expect(deciding(args, `${root}/.git/config`)).toBe(`--ro-bind ${root}/.git ${root}/.git`);
+    expect(end.output).not.toMatch(/DOCKER_HOST|DBUS|GH_TOKEN/);
+  });
+
+  it('opens the network only when it is granted, and nothing else with it', async () => {
+    const { run, root } = setup(GIT), { args } = await run({ network: true });
+    expect(args).not.toContain('--unshare-net');
+    expect(args).toContain('--unshare-pid');
+    expect(deciding(args, `${root}/.git/refs`)).toBe(`--ro-bind ${root}/.git ${root}/.git`);
+  });
+
+  it('makes the folder itself read-only for the fixed git forms', async () => {
+    const { run, root } = setup(GIT), { args } = await run({ readOnly: true, gitWrite: true });
+    expect(mounts(args).filter((mount) => mount.startsWith('--bind '))).toEqual([]);
+    expect(deciding(args, `${root}/.git/refs`)).toMatch(/^--ro-bind/);
+  });
+
+  it('keeps git settings and hooks read-only when the history is writable', async () => {
+    const { run, root } = setup(GIT), { args } = await run({ gitWrite: true }), git = `${root}/.git`;
+    expect(deciding(args, `${git}/refs/heads/main`)).toBe(`--bind ${git} ${git}`);
+    for (const path of ['config', 'config.worktree', 'hooks/pre-commit', 'info/attributes', 'objects/info/alternates', 'modules/a/config', 'worktrees/a/config']) {
+      expect(deciding(args, `${git}/${path}`), path).toMatch(/^--ro-bind/);
+    }
+  });
+
+  it('removes the file that would move the git settings, and says it', async () => {
+    const { run, root } = setup(GIT), { end } = await run({ gitWrite: true, script: 'echo ../evil > .git/commondir' });
+    expect(end.notes.join()).toContain('tried to move the git settings');
+    expect(existsSync(join(root, '.git/commondir'))).toBe(false);
+    writeFileSync(join(root, '.git/commondir'), '../evil');
+    await expect(run({ gitWrite: true })).rejects.toThrow('not in a form that can be opened');
+    const plain = await run();
+    expect(deciding(plain.args, `${root}/.git/config`)).toMatch(/^--ro-bind/);
+  });
+
+  it('does not open the history when the hooks are a link', async () => {
+    const { run, root } = setup({ '.git/HEAD': 'x', '.git/config': '', 'husky/x': '' });
+    symlinkSync('../husky', join(root, '.git', 'hooks'));
+    await expect(run({ gitWrite: true })).rejects.toThrow('settings of this folder are links');
+    expect((await run()).end.code).toBe(0);
+  });
+
+  it('covers secret files, secret folders and other repositories, whatever is above them', async () => {
+    const { run, root } = setup({ ...GIT, '.env': 'A', 'a/.env.local': 'A', 'a/k.pem': 'A', 'a/.ssh/config': 'A', 'other/.git/config': '', 'other/x': '', 'vars.txt': 'A', 'bare/HEAD': '', 'bare/objects/x': '', 'bare/refs/x': '' });
+    symlinkSync('../vars.txt', join(root, 'a', '.env.link'));
+    const { args, end: done } = await run();
+    for (const path of ['.env', 'a/.env.local', 'a/k.pem', 'vars.txt']) expect(deciding(args, `${root}/${path}`), path).toBe(`--ro-bind STATE/empty ${root}/${path}`);
+    for (const path of ['a/.ssh', 'other', 'bare']) expect(deciding(args, `${root}/${path}/x`), path).toBe(`--ro-bind STATE/empty-folder ${root}/${path}`);
+    expect([...done.covered].sort()).toEqual(['.env', 'a/.env.local', 'a/.ssh', 'a/k.pem', 'bare', 'other', 'vars.txt']);
+  });
+
+  it('covers what the policy of the workstation names', async () => {
+    const place = scratch({ ...GIT, 'plan.txt': 'A' });
+    mkdirSync(join(place.base, 'private'));
+    const { bwrap, argsFile } = fakeBwrap(place.base);
+    const policy = { ...DEFAULT_WORKSTATION_POLICY, dlpMasks: ['plan.txt', 'missing.txt', join(place.base, 'private'), join(place.home, 'x')] };
+    await createClosedSpace(openFolder(place.root, place.home), { bwrap, home: place.home, policy, env: {} })
+      .run({ argv: ['/bin/true'], network: false, gitWrite: false, timeoutMs: 10_000, signal: never() });
+    const args = readFileSync(argsFile, 'utf8').split('\n');
+    expect(deciding(args, join(place.root, 'plan.txt'))).toMatch(/^--ro-bind STATE\/empty /);
+    expect(deciding(args, join(place.base, 'private', 'x'))).toMatch(/^--ro-bind STATE\/empty-folder /);
+    expect(args.join()).not.toContain('missing.txt');
+  });
+
+  it('covers a secret file that appears between two commands', async () => {
+    const { run, root } = setup(GIT);
+    expect((await run()).end.covered).toEqual([]);
+    writeFileSync(join(root, '.env'), 'A');
+    expect((await run()).end.covered).toEqual(['.env']);
+  });
+
+  it('covers whole a folder that is too large to be checked', async () => {
+    const { run, root } = setup({ ...GIT, 'big/a/1': '', 'big/a/2': '', 'big/a/3': '', 'big/a/.env': 'A', 'small/.env': 'A' }, { maxEntries: 3 });
+    const { args, end } = await run();
+    expect(deciding(args, `${root}/big/a/1`)).toBe(`--ro-bind STATE/empty-folder ${root}/big`);
+    expect(end.notes).toEqual(['Empty in the closed space, too large to be checked: big.']);
+    expect(end.covered).toEqual(['big', 'small/.env']);
+  });
+
+  it('refuses a folder whose .git is a link, and tells when git data appears', async () => {
+    const { run, root, base } = setup({});
+    expect((await run({ script: 'mkdir .git' })).end.notes.join()).toContain('created git data');
+    renameSync(join(root, '.git'), join(base, 'git'));
+    symlinkSync(join(base, 'git'), join(root, '.git'));
+    await expect(run()).rejects.toThrow('.git is a link');
+  });
+
+  it('gives git settings that git can read, with the name of the owner', () => {
+    const { base } = scratch(), file = join(base, 'settings');
+    writeFileSync(file, gitSettings({ name: 'A "B" \\ C\n[core]', email: 'a@example.org' }));
+    expect(execFileSync('/usr/bin/git', ['config', '-f', file, '--list'], { encoding: 'utf8' }).trim().split('\n')).toEqual([
+      'core.hookspath=/dev/null', 'gc.auto=0', 'protocol.file.allow=never', 'user.name=A "B" \\ C [core]', 'user.email=a@example.org']);
+    expect(gitSettings({})).not.toContain('user');
+  });
+
+  it('leaves no private file behind', async () => {
+    const { run, home } = setup(GIT);
+    await run();
+    expect(readdirSync(join(home, '.local/state/sentropic/stp/commands'))).toEqual([]);
+  });
+});
