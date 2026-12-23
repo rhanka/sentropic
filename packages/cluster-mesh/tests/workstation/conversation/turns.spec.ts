@@ -65,6 +65,20 @@ describe('Claude records to conversation events', () => {
     expect(text(events)).toBe('safe');
   });
 
+  it('withholds inline image data from string and block tool results before truncation', () => {
+    for (const content of ['prefix DATA:image/png;base64,PRIVATE', [
+      { type: 'text', text: 'data:image/svg+xml,PRIVATE' }, { type: 'text', text: 'PRIVATE' },
+    ], [
+      { type: 'text', text: 'data:im' }, { type: 'text', text: 'age/png;base64,PRIVATE' },
+    ], 'PRIVATE' + 'x'.repeat(8000) + 'data:image/jpeg;base64,abc']) {
+      const events = read(user('q', 'check'), toolUse('a', 't', {}), toolResult('r', 't', content, true),
+        toolUse('b', 's', {}), toolResult('ok', 's', 'visible'));
+      expect(events.filter(e => e.kind === 'tool_call_result').map(e => e.data)).toEqual([
+        { toolCallId: 't', output: '', isError: true }, { toolCallId: 's', output: 'visible', isError: false },
+      ]);
+    }
+  });
+
   it('cuts very long tool arguments and says so', () => {
     const events = read(user('u', 'q'), toolUse('t', 'toolu_1', { content: 'w'.repeat(100_000) }));
     expect(kinds(events)).toEqual(['user_message', 'tool_call_start', 'tool_call_delta', 'tool_call_delta']);
