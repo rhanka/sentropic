@@ -27,7 +27,7 @@ export function action(parent: HTMLElement, label: MessageKey | { readonly text:
 
 export interface ConfirmationOptions {
   /** Optional danger checkbox, reported via `dangerChecked()`. Ticked, it adds its effect to the text and names the button. */
-  readonly danger?: { readonly label: MessageKey; readonly effect: MessageKey; readonly confirm: MessageKey };
+  readonly danger?: { readonly caption: MessageKey; readonly effect: MessageKey; readonly confirm: MessageKey };
   /** Called when the panel opens or closes. */
   readonly onToggle?: (open: boolean) => void;
 }
@@ -55,7 +55,7 @@ export function confirmation(
     danger.type = 'checkbox';
     danger.checked = false;
     const caption = parent.ownerDocument.createElement('span');
-    setText(caption, options.danger.label);
+    setText(caption, options.danger.caption);
     danger.addEventListener('change', render);
     label.append(danger, caption);
     panel.append(label);

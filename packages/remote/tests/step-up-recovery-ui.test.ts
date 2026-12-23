@@ -417,7 +417,7 @@ test('should show the quarantine latch with its own copy and the 2FA recovery bu
   h.fixture.sockets[0].emit(connState(quarantined, { stateGeneration: '42' }));
   const banner = h.fixture.root.querySelector<HTMLElement>('.remote-latch-banner')!;
   assert.equal(banner.hidden, false);
-  assert.match(banner.textContent!, /Two connections used the workstation key/);
+  assert.match(banner.textContent!, /Two connections used the same key/);
   assert.ok(button(h.fixture.root, recoveryButtonLabels.unquarantine), 'the 2FA recovery path is explicit');
 
   h.fixture.sockets[0].emit(connState(noLatches, { mode: 'full', stateGeneration: '43' }));
