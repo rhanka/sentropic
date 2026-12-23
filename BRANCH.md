@@ -25,7 +25,7 @@
 ## Feedback Loop
 - [ ] `BRRS-FL1` — `attention`: `@sentropic/design-system-elements/chat-code` needs a version above the locked 0.24.1. The bump and `make -f packages/remote/Makefile lock-remote` need the network and a container. Until then the bundle, and the one test that builds it, fail by design.
 - [ ] `BRRS-FL2` — `attention`: four server contracts are written on the page side and are not served yet: the conversation without a terminal view, the history page, the stop of a turn, the summary of a session in the list.
-- [ ] `BRRS-FL3` — `clarification`: `fix/remote-followups` (`fad844e739`) is taken over here line by line; that branch closes without a merge.
+- [x] `BRRS-FL3` — `clarification`: `fix/remote-followups` (`fad844e739`) is taken over here line by line; that branch closes without a merge.
 
 ## AI Flaky tests
 - [x] N-A: no AI provider in this scope.
@@ -39,9 +39,9 @@
 - The owner recognises his sessions by name on his phone, opens one, reads while it answers, sends in one gesture, stops the turn, finds his draft again, and looks at the terminal in one tap.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 0 — Baseline & constraints**
+- [x] **Lot 0 — Baseline & constraints**
   - [x] Read the transfer, the Astra design, the conversation contract and the ds components.
-  - [ ] Take over `fix/remote-followups`: the texts of an unconfirmed stop and of a recovery that a lock interrupts, the captures at three widths and in two themes.
+  - [x] Take over `fix/remote-followups`: the texts of an unconfirmed stop and of a recovery that a lock interrupts, the captures at three widths and in two themes.
 - [ ] **Lot 1 — Header and list**
   - [ ] One compact row: brand, services, then on the right safety, language and identity. The language of the browser by default.
   - [ ] One human name for each session, a state only when it helps, the requests first, never an identifier.

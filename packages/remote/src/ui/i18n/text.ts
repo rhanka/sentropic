@@ -8,16 +8,24 @@ type Keys = MessageKey | readonly MessageKey[];
 const STORED_LOCALE = 'locale';
 const isLocale = (value: unknown): value is Locale => value === 'en' || value === 'fr';
 
-/** The language chosen by hand on this browser, else the first of ours it asks for, else French. */
-export function preferredLocale(win: Window): Locale {
-  let stored: string | null = null;
-  try { stored = win.localStorage.getItem(STORED_LOCALE); } catch { /* storage refused: follow the browser */ }
-  if (isLocale(stored)) return stored;
-  return win.navigator.languages.map((tag) => tag.slice(0, 2).toLowerCase()).find(isLocale) ?? 'fr';
+/** The language chosen by hand on this browser, if any. A detected language is never one. */
+export function chosenLocale(win: Window | null): Locale | undefined {
+  let stored: string | null | undefined;
+  try { stored = win?.localStorage.getItem(STORED_LOCALE); } catch { /* storage refused: follow the browser */ }
+  return isLocale(stored) ? stored : undefined;
 }
 
-export function rememberLocale(win: Window | null, locale: Locale): void {
-  try { win?.localStorage.setItem(STORED_LOCALE, locale); } catch { /* storage refused: this page only */ }
+/** That language, else the first one of the browser whose base tag is exactly ours, else French. */
+export function preferredLocale(win: Window): Locale {
+  return chosenLocale(win) ?? win.navigator.languages.map((tag) => tag.split('-')[0].toLowerCase()).find(isLocale) ?? 'fr';
+}
+
+/** Without a language, the page follows the browser again. */
+export function rememberLocale(win: Window | null, locale?: Locale): void {
+  try {
+    if (locale) win?.localStorage.setItem(STORED_LOCALE, locale);
+    else win?.localStorage.removeItem(STORED_LOCALE);
+  } catch { /* storage refused: this page only */ }
 }
 
 export const localeOf = (doc: Document): Locale => doc.documentElement.lang.startsWith('fr') ? 'fr' : 'en';
@@ -45,8 +53,8 @@ export function setText(node: Element, keys: Keys, values?: Values): void {
 }
 
 /** The same for an attribute: an accessible name, a placeholder. */
-export function setLabel(node: Element, key: MessageKey, name = 'aria-label'): void {
-  bind(node, name, key);
+export function setLabel(node: Element, key: MessageKey, name = 'aria-label', values?: Values): void {
+  bind(node, name, key, values);
 }
 
 /** Whether a node still shows this message, alone or first: compare keys, never texts. */
