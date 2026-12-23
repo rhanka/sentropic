@@ -5,6 +5,7 @@ import { chromium } from 'playwright';
 import { liveRuntime } from '../fixtures/live/runtime.ts';
 import { createIssuer } from './issuer.ts';
 import { checkLogin } from './login-check.mjs';
+import './unlock.browser.ts';
 
 test('Remote redirects to the strict-CSP issuer login screen', async (t) => {
   const { publicPort, config } = await liveRuntime(t);
