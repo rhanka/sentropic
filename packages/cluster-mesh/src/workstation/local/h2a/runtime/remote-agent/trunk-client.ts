@@ -148,6 +148,8 @@ const RESUME_HOLD_OFF_LOST_LIVENESS: ReadonlySet<string> = new Set([
 ]);
 const IDLE_LIVENESS_INTERVAL_MS = 5_000;
 const KILL_WATCHDOG_INTERVAL_MS = 500;
+const LATE_WAKE_MS = 100;
+const WAKE_DRAIN_MS = 50;
 const BACKOFF_BASE_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000] as const;
 const BACKOFF_MIN_MS = 1_000;
 const BACKOFF_MAX_MS = 30_000;
@@ -600,6 +602,7 @@ interface ActiveConnectionState {
   syncDeadlineTimer: unknown;
   /** Fires at the authority deadline this link is bound to (BRIEF §4, §7). */
   authorityDeadlineTimer: unknown;
+  draining?: boolean;
   sync: SyncConnectionState | null;
   /** Retain the deadline even after refusal so it can never be projected twice. */
   clockDeadlineMs?: number;
@@ -723,11 +726,13 @@ export class TrunkClient {
       bootId: bound.bootId,
       trunkId: bound.trunkId
     };
-    return (request) => supplied(request, identity);
+    return (request) => link && this.#activeConn === link && !this.#fenced(link)
+      ? supplied(request, identity)
+      : { allowed: false, reason: "authority-expired" };
   }
 
   getAuthority(): TrunkAuthorityState | null {
-    if (!this.#activeAuthority) return null;
+    if (!this.#activeAuthority || !this.#activeConn || this.#fenced(this.#activeConn)) return null;
     return {
       stateRevision: this.#activeAuthority.stateRevision,
       grants: this.#activeAuthority.grants.map((g) => ({
@@ -809,7 +814,7 @@ export class TrunkClient {
   }
 
   bindInstance(instanceId: string): { readonly ok: boolean; readonly reason?: string } {
-    if (!this.#activeConn || this.#activeConn.closed || !this.#instanceManager) {
+    if (!this.#activeConn || this.#fenced(this.#activeConn) || !this.#instanceManager) {
       return { ok: false, reason: "link-not-ready" };
     }
     if (this.#activeConn.phase !== "ready") {
@@ -819,7 +824,7 @@ export class TrunkClient {
   }
 
   admitInstanceAct(instanceId: string): InstanceActResult {
-    if (!this.#instanceManager) {
+    if (!this.#activeConn || this.#fenced(this.#activeConn) || !this.#instanceManager) {
       return { ok: false, reason: "link-not-ready" };
     }
     return this.#instanceManager.admitAct(instanceId);
@@ -827,7 +832,7 @@ export class TrunkClient {
 
   availableOutput(ch: number): CreditAvailability {
     const conn = this.#activeConn;
-    if (!conn || conn.closed || conn.phase !== "ready") {
+    if (!conn || this.#fenced(conn) || conn.phase !== "ready") {
       return { records: 0, bytes: 0 };
     }
     if (ch !== 1 && !conn.activeChannels.has(ch)) {
@@ -907,6 +912,33 @@ export class TrunkClient {
    */
   #fenceRunnerAuthority(): void {
     invalidateRunnerAuthority(this.#authorityStoreOptions());
+    clearQualifiedClockAnchor({ root: this.#opts.root });
+  }
+
+  // Timers, socket callbacks and clock samples can each run first after a
+  // stall. Withdraw access synchronously at whichever boundary we reach first.
+  #fenced(conn: ActiveConnectionState): boolean {
+    if (conn.closed || conn.draining) return true;
+    if (!conn.authority) return false;
+    const server = this.#serverClock(conn);
+    const late = server ? server.serverNowMs - conn.authority.authorityExpiresAtMs : 0;
+    if (late < 0 && this.getHardExpiryRemainingMs() !== 0) return false;
+    if (late <= LATE_WAKE_MS) return true;
+    conn.draining = true;
+    conn.clockSeq++;
+    this.#clearAuthorityDeadline(conn);
+    this.#fenceRunnerAuthority();
+    // Consume only restrictive orders already in flight. No effects or
+    // renewals while the previous authority is withdrawn.
+    conn.authorityDeadlineTimer = this.#opts.clock.setTimeout(() => {
+      conn.authorityDeadlineTimer = null;
+      if (this.#activeConn !== conn || conn.closed) return;
+      if (this.getHardExpiryRemainingMs() === 0) {
+        return this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
+      }
+      this.#handleConnectionLoss(conn, "authority-expired", true);
+    }, WAKE_DRAIN_MS);
+    return true;
   }
 
   /** Stop serving when the authority this link was bound to has passed. */
@@ -918,6 +950,8 @@ export class TrunkClient {
       conn.authorityDeadlineTimer = null;
       if (this.#activeConn !== conn || conn.closed) return;
       if (delayMs > 2_147_483_647) return this.#armAuthorityDeadline(conn, expiresAtMs);
+      this.#fenced(conn);
+      if (conn.draining) return;
       // A rolling lease fences this link. Only the hard deadline ends the worker.
       if (this.getHardExpiryRemainingMs() === 0) {
         return this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
@@ -1117,10 +1151,11 @@ export class TrunkClient {
     return { ok: true };
   }
 
-  #sendRecord(conn: ActiveConnectionState, partial: Record<string, unknown>): boolean {
+  #sendRecord(conn: ActiveConnectionState, partial: Record<string, unknown>, killAck = false): boolean {
     if (conn.closed || this.#activeConn !== conn || !this.#opts.contract) {
       return false;
     }
+    if (!killAck && this.#fenced(conn)) return false;
     const nextSeq = conn.outboundSeq + 1;
     // `partial` may carry an `s` (a prepared record, or a caller that copied a
     // wire template): the stream counter is owned by the connection, so it
@@ -1175,6 +1210,17 @@ export class TrunkClient {
       return;
     }
     conn.expectedInboundSeq += 1;
+
+    if (this.#fenced(conn)) {
+      if (rec.t === "kill") return this.#handleTerminalCause(conn, "killed", rec.reason ?? "kill", rec.killId);
+      if (rec.t === "revoked") return this.#handleTerminalCause(conn, "revoked", rec.reason ?? "revoked");
+      if (rec.t === "instance.revoked" && conn.phase === "ready") {
+        this.#instanceManager?.onInstanceRevoked(rec);
+        this.#invalidateAuthoritySyncByFloor(conn);
+      }
+      if (!conn.draining) this.#handleConnectionLoss(conn, "authority-expired", true);
+      return;
+    }
 
     // Unknown `x-*` extension: ignore after validating envelope, channel and `s`.
     if (rec.t.startsWith("x-")) {
@@ -1846,14 +1892,13 @@ export class TrunkClient {
     } catch {
       result = { ok: false, reason: "clock-invalid" };
     }
-    if (conn.closed || this.#activeConn !== conn || conn.clockSeq !== seq || !conn.authority) return;
+    if (conn.closed || this.#activeConn !== conn || conn.clockSeq !== seq || !conn.authority || this.#fenced(conn)) return;
     const previous = conn.clockDeadlineMs;
     if (previous !== undefined && expiresAtMs < previous) return;
     conn.clockDeadlineMs = expiresAtMs;
     const at = this.#opts.clock.now();
     const refuse = (reason: string): void => {
       this.#fenceRunnerAuthority();
-      clearQualifiedClockAnchor({ root: this.#opts.root });
       this.#persistStatus({ clockQualified: false, clockRefusalReason: reason, clockSampledAt: at, updatedAt: at });
       this.#noteClockQualification(false, reason, conn);
     };
@@ -1920,7 +1965,7 @@ export class TrunkClient {
     const ctx: TrunkChannelContext = {
       linkGeneration: gen,
       ch,
-      availableOutput: () => (this.#activeConn === conn && !conn.closed ? conn.credit.availableOutput(ch) : { records: 0, bytes: 0 }),
+      availableOutput: () => (this.#activeConn === conn ? this.availableOutput(ch) : { records: 0, bytes: 0 }),
       trySendOutput: (record, rawBytes) => (this.#activeConn === conn && !conn.closed ? this.trySendOutput(ch, record, rawBytes) : "closed"),
       sendControl: (record) => (this.#activeConn === conn && !conn.closed ? this.sendControl(ch, record) : false),
       close: () => {
@@ -2228,9 +2273,6 @@ export class TrunkClient {
     // serves another runner's trunk now, a revoked or killed one must never act
     // again. Fence before the teardown so no effect races the removal.
     this.#fenceRunnerAuthority();
-    if (state === "hard-expired") {
-      clearQualifiedClockAnchor({ root: this.#opts.root });
-    }
 
     // BRIEF r4 §9: commit the durable flag, then the deny, and answer `bye`
     // only once both are confirmed. A failure at either step sends nothing:
@@ -2240,7 +2282,7 @@ export class TrunkClient {
     if (state === "killed") {
       kill = remoteControlDurableKill(this.#opts.root, this.#exclusionsLocation(), killId === undefined ? {} : { killId });
       if (kill.ok && !conn.closed) {
-        if (this.#sendRecord(conn, { v: TRUNK_PROTOCOL_VERSION, ...kill.bye })) this.#byeFlushed = true;
+        if (this.#sendRecord(conn, { v: TRUNK_PROTOCOL_VERSION, ...kill.bye }, true)) this.#byeFlushed = true;
         this.#emitAudit({ kind: "kill-bye", reason, linkGeneration: conn.linkGeneration });
       } else if (!kill.ok) {
         this.#emitAudit({
