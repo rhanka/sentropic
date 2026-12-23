@@ -1,5 +1,5 @@
 import type { Generation } from '../../broker/protocol.ts';
-import { STEP_UP_PROMPT_COPY } from '../step-up/port.ts';
+import { messages } from '../i18n/messages.ts';
 
 export interface StoppableTerminal {
   ch: number;
@@ -22,7 +22,7 @@ export const controlMessages = {
   'clock-jump': 'Control released: the workstation clock jumped',
   'refused-held': 'Another connection holds control',
   'refused-recent-human': 'Someone recently used this terminal locally',
-  'refused-step-up-required': STEP_UP_PROMPT_COPY,
+  'refused-step-up-required': messages['stepUp.step-up-required'].en,
 };
 
 export function action(parent: HTMLElement, label: string, run: () => void, variant: 'secondary' | 'primary' | 'danger' | 'ghost' = 'secondary'): HTMLButtonElement {
