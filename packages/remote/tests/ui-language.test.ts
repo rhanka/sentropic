@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import ts from 'typescript';
 import { messages } from '../src/ui/i18n/messages.ts';
-import { preferredLocale } from '../src/ui/i18n/text.ts';
+import { chosenLocale, preferredLocale, rememberLocale } from '../src/ui/i18n/text.ts';
 import { bootstrapRemoteShell } from '../src/ui/shell/app.ts';
 import { browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
 import { foreignTexts } from './fixtures/ui/language.ts';
@@ -104,9 +104,28 @@ test('the page starts in the remembered language, else in the first of the brows
   assert.equal(start(['en-US', 'fr']), 'en');
   assert.equal(start(['de-DE', 'en-GB', 'fr']), 'en');
   assert.equal(start(['de-DE']), 'fr');
+  assert.equal(start(['enm-GB', 'de']), 'fr', 'a tag that only starts like ours is another language');
   assert.equal(start(['en-US'], 'fr'), 'fr');
   assert.equal(start(['en-US'], 'de'), 'en', 'an unknown stored value is ignored');
   assert.equal(preferredLocale({ navigator: { languages: ['en'] }, get localStorage() { throw new Error('refused'); } } as unknown as Window), 'en');
+});
+
+test('a detected language is never a choice, and a choice can be taken back', () => {
+  const stored = new Map<string, string>();
+  const win = {
+    navigator: { languages: ['en-US'] },
+    localStorage: {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => { stored.set(key, value); },
+      removeItem: (key: string) => { stored.delete(key); },
+    },
+  } as unknown as Window;
+  assert.deepEqual([preferredLocale(win), chosenLocale(win), stored.size], ['en', undefined, 0]);
+  rememberLocale(win, 'fr');
+  assert.deepEqual([preferredLocale(win), chosenLocale(win)], ['fr', 'fr']);
+  rememberLocale(win);
+  assert.deepEqual([preferredLocale(win), chosenLocale(win), stored.size], ['en', undefined, 0]);
+  assert.doesNotThrow(() => rememberLocale(null, 'fr'));
 });
 
 test('a screen never mixes the two languages, before and after a change of language', async (t) => {
