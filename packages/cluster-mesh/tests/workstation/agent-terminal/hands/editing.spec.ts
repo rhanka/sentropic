@@ -5,12 +5,12 @@ import { unifiedDiff } from '../../../../src/workstation/agent-terminal/hands/di
 import { createCreateHand, createEditHand } from '../../../../src/workstation/agent-terminal/hands/editing.js';
 import { openFolder } from '../../../../src/workstation/agent-terminal/hands/folder.js';
 import { createReadHand, type ReadLedger } from '../../../../src/workstation/agent-terminal/hands/reading.js';
-import { call, cleanScratch, never, scratch, yes } from './scratch.js';
+import { MEMORY, call, cleanScratch, never, scratch, yes } from './scratch.js';
 
 afterEach(cleanScratch);
 
 const hands = (files: Record<string, string>) => {
-  const { base, root, home } = scratch(files), folder = openFolder(root, home), ledger: ReadLedger = new Map();
+  const { base, root, home } = scratch(files, MEMORY), folder = openFolder(root, home), ledger: ReadLedger = new Map();
   const text = (name: string) => readFileSync(join(root, name), 'utf8');
   return { base, root, text, read: createReadHand(folder, ledger), edit: createEditHand(folder, ledger), create: createCreateHand(folder, ledger) };
 };

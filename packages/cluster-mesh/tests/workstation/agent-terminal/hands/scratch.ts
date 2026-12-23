@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { Hand, HandResult, Verdict } from '../../../../src/workstation/agent-terminal/types.js';
@@ -6,8 +6,11 @@ import type { Hand, HandResult, Verdict } from '../../../../src/workstation/agen
 const made: string[] = [];
 export const cleanScratch = (): void => { while (made.length > 0) rmSync(made.pop()!, { recursive: true, force: true }); };
 
-export function scratch(files: Readonly<Record<string, string>> = {}): { base: string; root: string; home: string } {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), 'stp-hands-')));
+/** Memory: a test that writes to the disk waits for every other program that writes. No program can start there. */
+export const MEMORY = existsSync('/dev/shm') ? '/dev/shm' : tmpdir();
+
+export function scratch(files: Readonly<Record<string, string>> = {}, where = tmpdir()): { base: string; root: string; home: string } {
+  const base = realpathSync(mkdtempSync(join(where, 'stp-hands-')));
   made.push(base);
   const root = join(base, 'repository'), home = join(base, 'home');
   mkdirSync(root); mkdirSync(home);
