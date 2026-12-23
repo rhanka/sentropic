@@ -105,6 +105,7 @@ import {
 
 const PING_INTERVAL_MS = 15_000;
 const PONG_TIMEOUT_MS = 45_000;
+const RETIRED_CHANNEL_LIMIT = 256;
 /**
  * H7 (ruling Q6, audit G16): a link lost without the broker saying it let go may
  * still be held by the broker until ITS pong window closes, and dialling inside
@@ -603,6 +604,7 @@ interface ActiveConnectionState {
   loadedPrivateKeyPem: string;
   credit: TrunkCreditManager;
   activeChannels: Set<number>;
+  retiredChannels: Set<number>;
   watching: boolean;
   lastPongAt: number;
   pingTimer: unknown;
@@ -887,6 +889,10 @@ export class TrunkClient {
     if (ch >= 2 && conn.activeChannels.has(ch)) {
       conn.activeChannels.delete(ch);
       conn.credit.closeChannel(ch);
+      conn.retiredChannels.add(ch);
+      if (conn.retiredChannels.size > RETIRED_CHANNEL_LIMIT) {
+        conn.retiredChannels.delete(conn.retiredChannels.values().next().value!);
+      }
     }
   }
 
@@ -1163,6 +1169,7 @@ export class TrunkClient {
       loadedPrivateKeyPem: keyResult.privateKeyPem,
       credit: new TrunkCreditManager(),
       activeChannels: new Set(),
+      retiredChannels: new Set(),
       watching: false,
       lastPongAt: this.#opts.clock.now(),
       pingTimer: null,
@@ -1906,6 +1913,12 @@ export class TrunkClient {
     }
 
     // ch >= 2
+    // A final credit or close can cross our exit or refusal in transit.
+    // Envelope and sequence validation have already consumed this frame.
+    if (conn.retiredChannels.has(rec.ch)) {
+      if (rec.t !== "credit" && rec.t !== "term.close") this.#closeProtocolError(conn, "unallocated-channel");
+      return;
+    }
     if (rec.t === "term.open") {
       if (conn.activeChannels.has(rec.ch)) {
         this.#closeProtocolError(conn, "channel-already-allocated");
@@ -1926,8 +1939,7 @@ export class TrunkClient {
     }
 
     if (rec.t === "term.close") {
-      conn.activeChannels.delete(rec.ch);
-      conn.credit.closeChannel(rec.ch);
+      this.closeChannel(rec.ch);
       this.#opts.terminalConsumer?.onClose?.(rec.ch, "peer-close");
       return;
     }
@@ -2064,8 +2076,7 @@ export class TrunkClient {
         code: result.code,
         retryable: result.retryable ?? false
       });
-      conn.activeChannels.delete(ch);
-      conn.credit.closeChannel(ch);
+      if (this.#activeConn === conn) this.closeChannel(ch);
       return;
     }
     if (result && result.ok && result.opened) {
