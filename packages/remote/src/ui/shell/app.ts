@@ -419,10 +419,16 @@ function mountRemoteShell(
     killFacts.hidden = false;
   }
 
+  // The success text follows the locks on screen, never the answer alone.
+  function tellLifted() {
+    tell(connHint && hasRestrictiveLatch(connHint.latches) ? 'recover.doneOne' : 'recover.done', 'success');
+  }
+
   // Renders the latch set of `conn.state` (display hint only, zero trust). r4: every effective
   // latch is listed separately, and the predecessor-barrier hint gets its own distinct state.
   function renderConnState(hint: ConnState) {
     connHint = hint;
+    if (!notice.hidden && (noticeKey === 'recover.done' || noticeKey === 'recover.doneOne')) tellLifted();
     latchBanner.replaceChildren();
     const latches = hint.latches;
     const anyLatch = hasRestrictiveLatch(latches);
@@ -512,6 +518,7 @@ function mountRemoteShell(
 
   function cancelRecovery() {
     const request = recoveryRequest;
+    recoveryLift = false;
     recoveryRequest = undefined;
     recoveryCeremony = undefined;
     recoveryChallenge = undefined;
@@ -533,6 +540,7 @@ function mountRemoteShell(
       resetRecoveryPoll(request);
       recoveryFallback.hidden = true;
       if (recoveryRequest === request) {
+        recoveryLift = false;
         recoveryRequest = undefined;
         recoveryChallenge = undefined;
         recoveryCeremony = undefined;
@@ -803,15 +811,16 @@ function mountRemoteShell(
           return;
         }
         // The answer is enough to close the card: do not wait for the `conn.state` it triggers.
-        // A newer hint wins: a stop sent since the unlock must stay on screen.
+        // Only an answer proven newer than the state on screen replaces it: a stop sent since
+        // the unlock must stay. Without that proof, the next `conn.state` closes the card.
         const known = connHint?.stateGeneration;
-        if (connHint && (!known || !success.stateGeneration || BigInt(success.stateGeneration) > BigInt(known))) {
+        if (connHint && known && success.stateGeneration && BigInt(success.stateGeneration) > BigInt(known)) {
           renderConnState({
             ...connHint, control: success.control, latches: success.latches, stateGeneration: success.stateGeneration,
             recoveryAvailable: hasRestrictiveLatch(success.latches) && connHint.recoveryAvailable,
           });
         }
-        tell(hasRestrictiveLatch(success.latches) ? 'recover.doneOne' : 'recover.done', 'success');
+        tellLifted();
         return;
       }
       const payload: unknown = await res.json().catch(() => null);
