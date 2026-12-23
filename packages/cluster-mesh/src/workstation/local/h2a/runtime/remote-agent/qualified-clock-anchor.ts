@@ -42,7 +42,7 @@
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
-import { bootRecordPath } from "../../../../link/boot-record.js";
+import { bootRecordPath, clearBootRecord } from "../../../../link/boot-record.js";
 
 import { isCanonicalDecimalString } from "./authority-ids.js";
 import { MAX_UTC_ERROR_MS, type QualifiedClockSample } from "./qualified-clock.js";
@@ -258,5 +258,5 @@ export function readPublishedQualifiedClock(
 
 /** Drop the anchor: `down`, a kill, or a fence of the whole authority. */
 export function clearQualifiedClockAnchor(options: QualifiedClockAnchorOptions): void {
-  rmSync(resolveQualifiedClockPath(options.root), { force: true });
+  clearBootRecord(join(options.root, "remote-control", REMOTE_QUALIFIED_CLOCK_FILENAME));
 }

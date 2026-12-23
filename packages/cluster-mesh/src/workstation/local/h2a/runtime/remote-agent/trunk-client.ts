@@ -503,15 +503,15 @@ export function writeLinkStatusFile(
   patch: Partial<TrunkLinkStatus>,
   options?: { readonly timeoutMs?: number; readonly initial?: Pick<TrunkLinkStatus, "state" | "linkGeneration"> }
 ): { readonly ok: boolean; readonly busy?: boolean; readonly status?: TrunkLinkStatus } {
-  const file = linkStatusFilePath(root, "write");
-  const dir = dirname(file);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
   try {
-    chmodSync(dir, 0o700);
-  } catch {
-    // ignore
-  }
-  try {
+    const file = linkStatusFilePath(root, "write");
+    const dir = dirname(file);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    try {
+      chmodSync(dir, 0o700);
+    } catch {
+      // ignore
+    }
     const status = withLockSync(
       join(dir, ".lock"),
       () => {
