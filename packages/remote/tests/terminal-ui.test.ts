@@ -441,7 +441,7 @@ test('an open grants its window at once, survives a cut and offers a retry when 
   const reconnects: (() => void)[] = [];
   const app = mountRemote(f.root, { ...f, autoReconnect: true, schedule(_delay, run) { reconnects.push(run); return () => {}; } });
   t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
-  const channel = (index: number) => f.sockets[index].sent.filter(({ ch }) => ch === 2).map((record) => record.t);
+  const channel = (index: number, ch = 2) => f.sockets[index].sent.filter((record) => record.ch === ch).map((record) => record.t);
   const list = (index: number) => {
     f.sockets[index].ready();
     f.sockets[index].emit(snapshotPart(1, 'desk', 'a', [work]));
@@ -463,13 +463,22 @@ test('an open grants its window at once, survives a cut and offers a retry when 
   assert.equal(text(), 'The workstation did not open this terminal.');
   assert.equal(button(f.root, 'Try again').hidden, false);
   button(f.root, 'Try again').click();
-  assert.deepEqual(channel(1).slice(2), ['term.close', 'term.open', 'credit']);
+  assert.deepEqual(channel(1).slice(2), ['term.close']);
+  assert.deepEqual(channel(1, 3), ['term.open', 'credit'], 'another try takes another channel');
   assert.equal(text(), 'Opening terminal…');
+  // Late answers to the abandoned open neither open nor end the new one.
   f.sockets[1].emit(opened);
+  f.sockets[1].emit({ t: 'err', ch: 2, code: 'not-available', retryable: true });
+  assert.equal(button(f.root, 'Take control').disabled, true);
+  t.mock.timers.tick(OPEN_TIMEOUT_MS);
+  assert.equal(text(), 'The workstation did not open this terminal.');
+  button(f.root, 'Try again').click();
+  f.sockets[1].emit({ ...opened, ch: 4 });
+  assert.equal(button(f.root, 'Take control').disabled, false);
   t.mock.timers.tick(OPEN_TIMEOUT_MS);
   assert.equal(button(f.root, 'Try again').hidden, true);
   assert.notEqual(text(), 'The workstation did not open this terminal.');
-  assert.equal(channel(1).length, 5, 'one window for each open');
+  assert.deepEqual(channel(1, 4), ['term.open', 'credit'], 'one window for each open');
 });
 
 test('a write finished after a cut credits nothing on the next connection', async t => {
@@ -492,4 +501,65 @@ test('a write finished after a cut credits nothing on the next connection', asyn
   const before = sent.length;
   written[0]();
   assert.equal(sent.length, before);
+});
+
+test('the wait for an answer ends with its open: closed, cut or restricted', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const end of ['dispose', 'suspend', 'restrict'] as const) {
+    const f = browserFixture();
+    const view = openTerminal(f.root, {
+      ...address, nodeId: 'desk', title: 'Work', close() {}, nextChannel: () => 3, terminal: f.terminal, send: () => true,
+    });
+    const retry = button(f.root, 'Try again');
+    view.start();
+    view[end]();
+    const text = f.root.querySelector('[role="status"]')?.textContent;
+    t.mock.timers.tick(OPEN_TIMEOUT_MS);
+    assert.equal(f.root.querySelector('[role="status"]')?.textContent, text, end);
+    assert.equal(retry.hidden, true, end);
+    if (end !== 'dispose') view.dispose();
+    await f.window.happyDOM.close();
+  }
+});
+
+test('another try after a resume without an answer gives up control and keeps the place in the output', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = browserFixture();
+  const sent: BrowserRecord[] = [];
+  const view = openTerminal(f.root, {
+    ...address, nodeId: 'desk', title: 'Work', close() {}, nextChannel: () => 3, terminal: f.terminal,
+    send(record) { sent.push(record); return true; },
+  });
+  t.after(async () => { view.dispose(); await f.window.happyDOM.close(); });
+  view.start();
+  view.receive({ ...opened, v: 1, s: 1 });
+  view.receive({ ...address, v: 1, s: 2, t: 'term.out', firstSeq: 1, lastSeq: 5, seg: 0, segLast: true, dataB64: btoa('x') });
+  view.acquire();
+  view.receive({ ...address, v: 1, s: 3, t: 'term.ctl.state', state: 'granted', epoch: 7 });
+  view.suspend();
+  view.resume();
+  const resumes = () => sent.filter((record) => record.t === 'resume').map(({ ch, epoch, afterSeq }) => [ch, epoch, afterSeq]);
+  assert.deepEqual(resumes(), [[2, 7, 5]]);
+  t.mock.timers.tick(OPEN_TIMEOUT_MS);
+  button(f.root, 'Try again').click();
+  assert.deepEqual(resumes(), [[2, 7, 5], [3, null, 5]]);
+  view.receive({ ...opened, ch: 3, v: 1, s: 4 });
+  assert.deepEqual([view.snapshot().writable, view.snapshot().canAcquire], [false, true]);
+});
+
+test('a control withdrawn during an open stays on screen when nothing answers', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = browserFixture();
+  const view = openTerminal(f.root, {
+    ...address, nodeId: 'desk', title: 'Work', close() {}, nextChannel: () => 3, terminal: f.terminal, send: () => true,
+  });
+  t.after(async () => { view.dispose(); await f.window.happyDOM.close(); });
+  const shown = () => [...f.root.querySelectorAll('p[role="status"]')].map((node) => node.textContent).filter(Boolean);
+  view.start();
+  view.grantRevoked();
+  t.mock.timers.tick(OPEN_TIMEOUT_MS);
+  assert.deepEqual(shown(), [messages['control.revoked'].en, messages['terminal.noAnswer'].en]);
+  assert.equal(button(f.root, 'Try again').hidden, false);
+  button(f.root, 'Try again').click();
+  assert.deepEqual(shown(), [messages['terminal.opening'].en]);
 });
