@@ -1,4 +1,8 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { stateOf } from '../../../../src/workstation/agent-terminal/conductor/changes.js';
 import { createReplyBudget } from '../../../../src/workstation/agent-terminal/conductor/budget.js';
 import { createConductor, type Conductor } from '../../../../src/workstation/agent-terminal/conductor/index.js';
 import type { Exchange, PeerMessage, Session, SessionRecord, Verdict } from '../../../../src/workstation/agent-terminal/types.js';
@@ -9,8 +13,9 @@ const yes: Verdict = { allow: true, space: 'closed', network: false, gitWrite: f
 const message = (id: string, from = PEER, verified = true, text = 'hello'): PeerMessage => ({ id, from, at: 'noon', text, verified });
 
 let inbox: PeerMessage[], sent: string[], lines: string[], records: SessionRecord[], past: Exchange[], conductor: Conductor;
-const start = (extra: Partial<typeof settings> = {}): void => {
+const start = (extra: Partial<typeof settings> = {}, state = () => String(Date.now())): void => {
   conductor = createConductor({
+    state,
     settings: { ...settings, ...extra }, mask: (text) => text.replace('sk-secret', '[masked]'), screen: { line: (kind, text) => { lines.push(`${kind}: ${text}`); } },
     messages: { name: () => 'stp:me', count: async () => 0, read: async () => inbox.splice(0), sessions: async () => [], close: async () => {},
       send: async (to, text) => { sent.push(`${to}: ${text}`); }, seat: async () => ({ mine: false, holder: SWARM, until: null }) },
@@ -99,6 +104,41 @@ describe('the loop of a conductor', () => {
     expect(conductor.loop('off')).toContain('No regular look');
     await pass(60 * MINUTE);
     expect(conductor.take()).toBeNull();
+  });
+
+  it('should not call the model while nothing changed, unless a message waits', async () => {
+    let state = 'one';
+    start({}, () => state);
+    const look = async (status: 'done' | 'failed' | null) => {
+      await pass(20 * MINUTE);
+      const from = conductor.take()?.origin.from ?? null;
+      if (from) { conductor.began(); conductor.ended(status!); }
+      return from;
+    };
+    expect(await look('failed')).toBe('loop');
+    expect(await look('done')).toBe('loop');
+    expect(await look(null)).toBeNull();
+    inbox = [message('m1')];
+    expect(await look('failed')).toBe('messages');
+    expect(await look('done')).toBe('loop');
+    expect(await look(null)).toBeNull();
+    inbox = [message('m2')];
+    expect(await look('done')).toBe('messages');
+    expect(await look(null)).toBeNull();
+    state = 'two';
+    expect(await look('done')).toBe('loop');
+    expect(await look(null)).toBeNull();
+  });
+
+  it('should see a commit, another branch and a new plan', () => {
+    const folder = mkdtempSync(join(tmpdir(), 'stp-state-')), put = (name: string, text: string) => { mkdirSync(dirname(join(folder, name)), { recursive: true }); writeFileSync(join(folder, name), text); };
+    try {
+      const states = [() => put('.git/HEAD', 'ref: refs/heads/main\n'), () => put('.git/packed-refs', 'aaa refs/heads/main\n'), () => put('.git/refs/heads/main', 'bbb\n'),
+        () => put('.git/HEAD', 'ref: refs/heads/side\n'), () => put('plan.md', 'one'), () => put('plan.md', 'longer')].map((change) => { change(); return stateOf(folder); });
+      expect(new Set(states).size).toBe(states.length);
+      put('other.txt', '');
+      expect(stateOf(folder)).toBe(states.at(-1));
+    } finally { rmSync(folder, { recursive: true, force: true }); }
   });
 
   it('should stop after three failed calls in a row, say so, and start again at the word of the owner', async () => {
