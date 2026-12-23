@@ -104,3 +104,65 @@ describe('stp loop: ordinary turns', () => {
     expect(kept).toEqual(['owner: look at [masked]', 'final: it is [masked]']);
   });
 });
+
+describe('stp loop: limits of chat-core', () => {
+  /** chat-core alone, as published in 0.3.5: what the loop host has to answer. */
+  function bare(run: () => Promise<unknown>) {
+    const agent = createAgentSession({
+      scope: { workspaceId: 'w', sessionId: 's', userId: 'u', readOnly: false, canWrite: true, currentUserRole: null },
+      model: { providerId: 'p', modelId: 'm' }, authorize: async () => true, effect: async () => {},
+      tools: [{ name: 'read', inputSchema: {}, validate: () => true, execute: run }],
+      transport: async (_, body) => {
+        sent.push(structuredClone(body) as Sent);
+        return Response.json({ type: 'message', role: 'assistant', ...answers.shift() as object });
+      },
+    });
+    return agent;
+  }
+
+  it('chat-core alone ends the session on a throwing tool; the loop continues', async () => {
+    const boom = async () => { throw new Error('no such file'); };
+    answers = [ask(use('a'))];
+    const agent = bare(boom);
+    await expect(agent.turn('x')).rejects.toThrow('no such file');
+    await expect(agent.turn('again')).rejects.toThrow('Ambiguous tool effect');
+    answers = [ask(use('a')), text('It is absent.')];
+    const { loop } = start({ hands: [hand('read', 'nothing', boom)] });
+    expect(await loop.turn('x')).toEqual({ status: 'done', text: 'It is absent.' });
+    expect(sent.at(-1)!.messages.at(-1)!.content[0]).toMatchObject({ is_error: true, content: 'read failed: no such file' });
+  });
+
+  it('chat-core alone forgets a failed turn; the loop keeps its edits', async () => {
+    answers = [ask(use('a')), { content: [], stop_reason: 'max_tokens' } as Answer, text('ok')];
+    const agent = bare(async () => done('saved'));
+    await expect(agent.turn('first')).rejects.toThrow();
+    await agent.turn('second');
+    expect(JSON.stringify(sent.at(-1))).not.toContain('saved');
+    answers = [ask(use('a')), { content: [], stop_reason: 'max_tokens' } as Answer, text('ok')];
+    const { loop } = start({ hands: [hand('read', 'edit', async () => done('saved'))] });
+    expect(await loop.turn('first')).toMatchObject({ status: 'failed', cause: expect.stringContaining('cut at 16000 tokens') });
+    expect(await loop.turn('second')).toMatchObject({ status: 'done' });
+    expect(JSON.stringify(sent.at(-1))).toContain('saved');
+    expect(roles()).toBe('user assistant user assistant user assistant');
+  });
+
+  it('chat-core alone refuses a repeated call name and drops signatures; the loop gives both back', async () => {
+    const signed = (signature: string) => ({ type: 'thinking', thinking: '', signature });
+    const same = () => [ask(signed('s1'), use('read')), ask(signed('s2'), use('read'), use('read')), text('ok')];
+    answers = same();
+    const agent = bare(async () => done('code'));
+    await expect(agent.turn('x')).rejects.toThrow();
+    expect(JSON.stringify(sent.at(-1))).not.toContain('s1');
+    answers = same();
+    const { loop } = start();
+    expect(await loop.turn('x')).toMatchObject({ status: 'done' });
+    expect(sent.at(-1)!.messages.slice(1)).toMatchObject([{ content: [signed('s1'), use('read')] }, { content: [{ tool_use_id: 'read' }] },
+      { content: [signed('s2'), use('read-2'), use('read-3')] }, { content: [{ tool_use_id: 'read-2' }, { tool_use_id: 'read-3' }] }]);
+    await loop.turn('same model');
+    expect(JSON.stringify(sent.at(-1))).toContain('s2');
+    loop.useModel(row('m2'));
+    await loop.turn('other model');
+    expect(sent.at(-1)).toMatchObject({ model: 'm2' });
+    expect(JSON.stringify(sent.at(-1))).not.toContain('signature');
+  });
+});
