@@ -41,7 +41,7 @@
   - [x] Read the ceremony, the keyring and the routes of the site.
   - [x] Confirm scope and exceptions.
 - [ ] **Lot 1 — Client**
-  - [ ] The ceremony accepts a key held by its caller.
+  - [x] The ceremony accepts a key held by its caller.
   - [ ] `enrolOnSite`: known site only, pinned key, typed yes, 10-minute limit, clear endings.
   - [ ] `cluster-mesh enroll`: options, private subject file, terminal prompt.
   - [ ] Lot gate: `make typecheck-cluster-mesh lint-cluster-mesh test-cluster-mesh ENV=test-cluster-enroll`

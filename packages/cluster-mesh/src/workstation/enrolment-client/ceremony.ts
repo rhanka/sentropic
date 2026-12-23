@@ -15,29 +15,50 @@ import {
   loadOrCreateKeyringNodeIdentity,
   nodePrivateKeyObject,
   saveEnrolmentRecord,
+  type NodeKeyIdentity,
   type StoredEnrolmentRecord,
 } from './enrolment-record.js';
 
-export interface RunCeremonyOptions {
-  readonly stateRootDir: string;
-  readonly profile: RemoteClientProfile;
+/** The site a ceremony talks to: the part of a verified profile the wire needs. */
+export type CeremonySite = Pick<RemoteClientProfile, 'meshId' | 'tenantId' | 'publicOrigin' | 'trunkUrl'>;
+
+/** Where the signing key comes from: the keyring of `stateRootDir`, created when absent, or a key the caller holds. */
+export type CeremonyKeySource =
+  | { readonly stateRootDir: string; readonly identity?: undefined }
+  | { readonly identity: NodeKeyIdentity };
+
+export interface OpenCeremonyOptions {
+  readonly profile: CeremonySite;
   readonly userId: string;
-  readonly accessToken: string;
+  readonly accessToken?: string;
   readonly deviceName: string;
   readonly clientMeta: ClientMetaTuple;
   readonly usages?: readonly EnrolmentUsage[];
   readonly workspaceScope?: string;
   readonly approvalPagePath?: string;
+  readonly fetchImpl?: typeof fetch;
+}
+
+export interface PollCeremonyOptions {
+  readonly profile: Pick<CeremonySite, 'publicOrigin'>;
+  readonly ceremonyRef: string;
+  readonly initialPollNonce: string;
+  readonly pollIntervalMs?: number;
+  readonly maxPolls?: number;
+  readonly sleepImpl?: (ms: number) => Promise<void>;
+  readonly fetchImpl?: typeof fetch;
+}
+
+export interface RunCeremonyOptions extends OpenCeremonyOptions,
+  Omit<PollCeremonyOptions, 'profile' | 'ceremonyRef' | 'initialPollNonce'> {
+  readonly stateRootDir: string;
+  readonly profile: RemoteClientProfile;
   readonly onApprovalReady?: (info: {
     readonly code: string;
     readonly fingerprint: string;
     readonly approvalUrl: string;
     readonly expiresAt: string;
   }) => void | Promise<void>;
-  readonly pollIntervalMs?: number;
-  readonly maxPolls?: number;
-  readonly sleepImpl?: (ms: number) => Promise<void>;
-  readonly fetchImpl?: typeof fetch;
   readonly nowIso?: () => string;
 }
 
@@ -45,6 +66,18 @@ export interface RunCeremonyResult {
   readonly record: StoredEnrolmentRecord;
   readonly approvalUrl: string;
   readonly code: string;
+}
+
+function signingIdentity(source: CeremonyKeySource): NodeKeyIdentity {
+  if (source.identity !== undefined) return source.identity;
+  return loadOrCreateKeyringNodeIdentity(source.stateRootDir);
+}
+
+/** The site names a refusal by a short code: keep it, and nothing else of the answer. */
+async function refusalOf(res: Response): Promise<string> {
+  const body = await res.json().catch(() => null) as { readonly code?: unknown } | null;
+  const code = body?.code;
+  return `enrolment-http-${res.status}${typeof code === 'string' && /^[a-z0-9_-]{1,64}$/u.test(code) ? `:${code}` : ''}`;
 }
 
 async function postJson(
@@ -62,15 +95,15 @@ async function postJson(
     body: JSON.stringify(body),
   });
   if (!res.ok) {
-    throw new Error(`enrolment-http-${res.status}`);
+    throw new Error(await refusalOf(res));
   }
   return res.json();
 }
 
 export async function openEnrolmentCeremony(
-  opts: RunCeremonyOptions,
+  opts: OpenCeremonyOptions & CeremonyKeySource,
 ): Promise<{ readonly open: CeremonyOpenOutcome; readonly approvalUrl: string; readonly nodeId: string; readonly fingerprint: string }> {
-  const identity = loadOrCreateKeyringNodeIdentity(opts.stateRootDir);
+  const identity = signingIdentity(opts);
   const signedOpen = signCeremonyOpenRequest(
     {
       meshId: opts.profile.meshId,
@@ -104,9 +137,9 @@ export async function openEnrolmentCeremony(
 }
 
 export async function pollEnrolmentCeremony(
-  opts: RunCeremonyOptions & { readonly ceremonyRef: string; readonly initialPollNonce: string },
+  opts: PollCeremonyOptions & CeremonyKeySource,
 ): Promise<CeremonyPollOutcome> {
-  const identity = loadOrCreateKeyringNodeIdentity(opts.stateRootDir);
+  const identity = signingIdentity(opts);
   const privKey = nodePrivateKeyObject(identity);
   const fetchImpl = opts.fetchImpl ?? globalThis.fetch;
   const sleep = opts.sleepImpl ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
