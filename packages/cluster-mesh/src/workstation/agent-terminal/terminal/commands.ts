@@ -27,7 +27,7 @@ export interface CommandParts {
 export function createCommands({ choosing, mask, memory, messages, conductor, model, use, turn, restart }: CommandParts): Readonly<Record<string, Command>> {
   const { screen, models } = choosing;
   return {
-    help: async () => screen.text(TEXTS.commandHelp),
+    help: async () => screen.text(conductor ? TEXTS.conductorHelp : TEXTS.commandHelp),
     exit: async () => 'leave',
     quit: async () => 'leave',
     async model(rest) {
@@ -82,5 +82,7 @@ export function createCommands({ choosing, mask, memory, messages, conductor, mo
   };
 }
 
+/** What is typed in the pane of a conductor can come from another program: only what sends nothing, spends nothing and forgets nothing. */
+export const IN_CONDUCTOR: ReadonlySet<string> = new Set(['help', 'exit', 'quit', 'loop', 'seat']);
 /** The commands that need the message service. */
 export const NEED_MESSAGES: ReadonlySet<string> = new Set(['sessions', 'inbox', 'send']);

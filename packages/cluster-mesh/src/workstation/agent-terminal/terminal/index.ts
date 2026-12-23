@@ -4,7 +4,7 @@ import type { Loop, ModelRow, Session, TurnEnd } from '../types.js';
 import { saysNothing } from '../session/loop.js';
 import { readArguments } from './arguments.js';
 import { chosenSession, modelMenu, seatMenu, startModel, type ChoosingParts } from './choosing.js';
-import { createCommands, NEED_MESSAGES } from './commands.js';
+import { createCommands, IN_CONDUCTOR, NEED_MESSAGES } from './commands.js';
 import type { TerminalParts } from './parts.js';
 import { TEXTS } from './texts.js';
 import { projectInstructions, trustedFolder } from './trust.js';
@@ -20,7 +20,8 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
   // A conductor speaks in its own name, and only reads whoever starts it.
   const conductor = request.do === 'talk' && request.conductor ? parts.conductor ?? null : null;
   const messages = unsure && !conductor ? null : parts.messages;
-  const choosing: ChoosingParts = { screen, models, keyboard, env };
+  // Another program can type in the pane of a conductor: no choice of the owner is asked there.
+  const choosing: ChoosingParts = { screen, models, keyboard: conductor ? null : keyboard, env };
   let model: ModelRow | null = null, loop: Loop | null = null, session: Session | null = null;
   const memory = unsure || conductor ? null : parts.memory?.(() => model?.provider ?? '') ?? null;
   let instructions: string | undefined;
@@ -80,6 +81,7 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
     const [, name = '', rest = ''] = /^\/(\S*)\s*([\s\S]*)$/.exec(line)!;
     const action = Object.hasOwn(commands, name) ? commands[name]! : null;
     if (!action) return screen.line('warning', TEXTS.unknownCommand(name));
+    if (conductor && !IN_CONDUCTOR.has(name)) return screen.line('warning', TEXTS.commandNotInConductor(name));
     if (NEED_MESSAGES.has(name) && !messages) return screen.line('warning', TEXTS.messagesNone);
     // Outside a turn, Ctrl-C during a command must not end stp.
     const free = keyboard!.onInterrupt(() => {});
@@ -132,12 +134,12 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
         if (!keyboard) { screen.line('error', TEXTS.needsTerminal(parts.absent ?? '')); return 1; } break;
       case 'answer': break;
     }
-    const trusted = await trustedFolder(parts.stateDir, folder, keyboard);
+    const trusted = await trustedFolder(parts.stateDir, folder, choosing.keyboard);
     if (trusted) {
       const { text, read, left } = projectInstructions(folder);
       if (text) { instructions = text; screen.line('notice', TEXTS.instructionsRead(read)); }
       if (left.length > 0) screen.line('notice', TEXTS.instructionsLeft(left));
-    } else screen.line('notice', TEXTS.notTrusted);
+    } else screen.line('notice', conductor ? TEXTS.notTrustedConductor : TEXTS.notTrusted);
 
     const id = request.do === 'answer' ? undefined : await chosenSession(request.session, { store, keyboard, screen, conductor: conductor !== null });
     if (id === null) return 0;

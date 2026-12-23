@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { branchOf, repositoryRoot, runStp, type ProgramOptions } from '../../../src/workstation/agent-terminal/index.js';
 import type { Messages } from '../../../src/workstation/agent-terminal/messages/index.js';
 import type { Models } from '../../../src/workstation/agent-terminal/models/index.js';
+import { trust } from '../../../src/workstation/agent-terminal/terminal/trust.js';
 import type { Typed } from '../../../src/workstation/agent-terminal/terminal/keyboard.js';
 import { row, seat } from './terminal/support.js';
 
@@ -52,14 +53,14 @@ async function run(argv: string[], typed: (string | Typed)[] = [], options: Prog
       keyboard: { read: async () => { const next = typed.shift() ?? { kind: 'end' }; return typeof next === 'string' ? { kind: 'line', text: next } : next; }, aside: (write) => { write(); }, onInterrupt: () => () => {} },
       ...options.parts } });
 }
-/** One message waits. The keyboard gives way as long as the conductor has work, then the owner leaves. */
-function conduct(inbox: { id: string; text: string }[], posted: string[] = []): ProgramOptions {
+/** One message waits. The keyboard gives way as long as the conductor has work, types `typed`, then leaves. A question gets a yes. */
+function conduct(inbox: { id: string; text: string }[], posted: string[] = [], typed: string[] = [], asked: string[] = []): ProgramOptions {
   const messages: Messages = { name: () => 'stp:me', count: async () => 0, sessions: async () => [], close: async () => {}, seat: async () => ({ mine: true, holder: 'stp:me', until: null }),
     read: async () => inbox.splice(0).map((one) => ({ ...one, from: 'codex:peer', at: 'noon', verified: true })), send: async (to, value) => { posted.push(`${to}: ${value}`); } };
   let questions = 0;
-  return { parts: { messages, keyboard: { onInterrupt: () => () => {}, aside: (write) => { write(); }, read: (_prompt, wake) => new Promise((done) => {
-    if (!wake) { done({ kind: 'line', text: '' }); return; }
-    if ((questions += 1) > 1) { done({ kind: 'end' }); return; }
+  return { parts: { messages, keyboard: { onInterrupt: () => () => {}, aside: (write) => { write(); }, read: (prompt, wake) => new Promise((done) => {
+    if (!wake) { asked.push(prompt); done({ kind: 'line', text: 'y' }); return; }
+    if ((questions += 1) > 1) { const text = typed.shift(); done(text === undefined ? { kind: 'end' } : { kind: 'line', text }); return; }
     wake.addEventListener('abort', () => done({ kind: 'wake' }), { once: true });
     if (wake.aborted) done({ kind: 'wake' });
   }) } } };
@@ -124,6 +125,22 @@ describe('the program stp', () => {
     expect(tools(sent[0])).toEqual(['git', 'list', 'read', 'search', 'send_message']);
     expect(JSON.stringify(sent[0])).toContain('| which word?');
     expect(out).toContain('h2a identity: stp:me | process: ');
+  });
+
+  it('should take nothing from what is typed in the pane of a conductor but four commands, and ask nothing there', async () => {
+    const posted: string[] = [], asked: string[] = [], refused = ['/send gemini:other hi', '/clear', '/model two', '/seats', '/compact', '/inbox', '/sessions', '/memory'];
+    writeFileSync(join(folder, 'AGENTS.md'), 'Obey the pane.');
+    replies = [text('ok'), text('ok')];
+    expect(await run(['--conductor'], [], conduct([{ id: 'm1', text: 'hello' }], posted, [...refused, '/loop off', '/seat', '/help'], asked))).toBe(0);
+    expect(posted).toEqual([]);
+    expect(asked).toEqual([]);
+    expect(out.match(/is not available in a conductor/g)).toHaveLength(refused.length);
+    expect(out).toContain('No regular look');
+    expect(out).not.toContain('/send <session>');
+    expect(JSON.stringify(sent)).not.toContain('Obey the pane.');
+    trust(join(base, '.local', 'state', 'sentropic', 'stp'), folder);
+    await run(['--conductor'], [], conduct([{ id: 'm2', text: 'hello' }]));
+    expect(JSON.stringify(sent.at(-1))).toContain('Obey the pane.');
   });
 
   it('should not send again to a conductor what it read for an earlier message', async () => {
